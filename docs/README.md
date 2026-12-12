@@ -4,7 +4,7 @@
 
 ## 1. 全局规范
 
-**当前：pre-M1，正式软件设计基线 Accepted。** F1–F5 已批准；正式产品源码已落位但不等于完整 M1，剩余 T-DoD 和真实环境验收以 J06/J04 为准。
+**当前：M1 基础工程，正式软件设计基线 Accepted。** F1–F5 已批准，M1 基础切片已进入 main。正式阶段退出、剩余 T-DoD 和真实环境验收以 J06/J04 为准。
 
 **新人及工程 Agent 阅读顺序：** 产品愿景/路线 → 现行软件详细设计 → 任务涉及的 DD 和原领域契约 → J04/J05 实施与验收 → AGENTS 与实际获准 Issue。没有必要读取全部研究、历史轮次或原模拟实现。
 
@@ -37,6 +37,7 @@
 
 | 用途 | 入口 |
 | --- | --- |
+| 项目治理与日常管理 | [项目如何持续运转](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转) |
 | Agent 协作、授权、交付 | [AGENTS.md](../AGENTS.md) |
 | 现行工程授权及准备 | [GitHub Issues](https://github.com/LordVenatagon/dsh-worknerve/issues)、[J06](architecture/software/README.md#j06) / [J04/J05](architecture/software/ENGINEERING.md)；[CODEX-TASK-01](CODEX-TASK-01.md) 为 #4 已验收历史规格 |
 | 迁移及复用边界 | [TRANSITION](TRANSITION.md) |
@@ -57,15 +58,19 @@
 
 | 资产 | 路径及用途 |
 | --- | --- |
-| 正式源码与测试 | [packages](../packages/)、[tests](../tests/)；pre-M1，当前有限结构 smoke，不是业务实现 |
+| 正式源码与测试 | [packages](../packages/)、[tests](../tests/)；M1 基础工程，覆盖依赖边界、合成装配、运行资源、存储及浏览器用例 |
 | 详细设计 | [architecture/software](architecture/software/)；软件唯一总体入口为 [J06](architecture/software/README.md#j06)，各卷维护具体接口与行为 |
 | 领域契约与共享图 | [adapter](adapter/)、[architecture](architecture/) 及第 2 节各专项 |
 | 历史验证 | [verification/legacy](../verification/legacy/)、[reference](../reference/)、[历史 evidence](https://github.com/LordVenatagon/dsh-worknerve/tree/fcc13a8facabf9447ad536cff9c5aebf092cdf8b/evidence)；不进入正式产品默认构建 |
 | 冻结基准与归档 | [baseline](../baseline/)、[reports](reports/)；[历史 archives](https://github.com/LordVenatagon/dsh-worknerve/tree/fcc13a8facabf9447ad536cff9c5aebf092cdf8b/archives) 仅从固定版本访问，保留原始字节、验收及复现边界 |
 | 研究与决策依据 | [软件研究](research/SOFTWARE-RESEARCH.md)、[市场研究](research/market/README.md)、[ADR](adr/)；研究不能替代现行契约 |
-| 研发辅助 | [scripts](../scripts/)、[.github](../.github/)；正式 CI 及 M1 工具链尚待验证 |
+| 研发辅助 | [scripts](../scripts/)、[Windows 基础工程 CI](../.github/workflows/foundation.yml)、[锁文件](../pnpm-lock.yaml) |
 
-**当前工程事实。** main 已建立四个私有 workspace 包、六域四内核与前后端独立源码入口；SDK/执行器/平台目录尚未激活。旧 SIM03/04 已迁出默认构建；原环境通过 [固定 checkout](https://github.com/LordVenatagon/dsh-worknerve/tree/e8a00f1a1974cf487de151bd20bf9b2c45d79023) 复现。目标 Node26、pnpm12.27.0、TypeScript7.0.2 为待实测配置；新 lock 未生成，Nx/Syncpack、完整 M1、真实 DSH、企业及生产验收仍开放。原有限结构 smoke 4/4 的证据与限制见[主线结构迁移记录](https://github.com/LordVenatagon/dsh-worknerve/blob/806401e6f3f2e77822ce752bfed970e695c59962/docs/README.md#5-仓库资产与证据维护)，不是目标版本或独立验收通过。#10/PR21 独立；PR27 未合并。
+**当前工程入口。** main 已建立四个私有 workspace 包、六域四内核与前后端独立源码入口。合并提交 `1630f19` 的 Windows CI 使用 Node 26.15.0 与 pnpm 12.27.0，通过冻结锁安装、Syncpack 依赖检查、类型检查、Nx 构建和测试。干净工作区须先构建，再运行测试。详见[根 README](../README.md)、[固定 CI 运行证据](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228)。
+
+**宿主证据与范围。** #50 记录了独立浏览器合成 A/B 验证，以及真实 DSH Web 加载工作台前后端、认证读取合成数据和卸载的验证。Electron 专项经维护者批准后置，未运行。正式阶段退出仍待确认，M2 继续暂停。平台 SDK／执行器、企业及生产验收继续沿各自门禁。详见 [#50 报告](reports/WN-M01-FOUNDATION-COVERAGE.md) 与 [DSH 包入口](../packages/dsh-plugin/README.md)。
+
+**历史复现。** 旧 SIM03/04 原环境通过[固定 checkout](https://github.com/LordVenatagon/dsh-worknerve/tree/e8a00f1a1974cf487de151bd20bf9b2c45d79023)复现。有限结构 smoke 4/4 保留于[主线结构迁移记录](https://github.com/LordVenatagon/dsh-worknerve/blob/806401e6f3f2e77822ce752bfed970e695c59962/docs/README.md#5-仓库资产与证据维护)。#10/PR21 独立。
 
 **历史分支与重复资产治理（Final Readiness，2026-12-09）。** 对初始 `c73547aceadbed59e019b9c476e2af447e558a54` 的 11 个非 main 分支逐项 compare，以下九个 ahead 0；本轮对 `396d1a750f79b0deba961c080fe9da138710de68` 回读全部分支头一致。当前唯一工作流 Pages 仅监听 main；正式接手与历史 SIM03/04 复现使用固定 commit，旧报告分支名是历史定位，旧 SIM03 workflow 仅在历史 checkout。检查 18 个主要导航、工程、报告、辅助脚本及 workflow 文本，未发现要求这些旧 ref 继续存在的现行执行入口。删除时仍以实际最新 SHA/权限、未合并 PR 与当前工作区复核为准；本轮连接无删除 ref 权限接口，未删除。
 
@@ -89,7 +94,7 @@
 
 **现行清理决定（2026-12-10，用户明确允许清理不再需要的历史资产）。** 将八个旧 ZIP、三份根 evidence 日志及旧交接 SHA256 清单共 12 个文件移出 main 工作树；原始字节、独立历史版本与验证证据保留于 [清理前固定提交](https://github.com/LordVenatagon/dsh-worknerve/tree/fcc13a8facabf9447ad536cff9c5aebf092cdf8b)（main 祖先，不重写 Git 历史）。历史独立性不等于必须存在于现行工作树。现行引用已转向固定版本；保留 canonical rc.2、Atlas/P2 与 Pages 输入、领域契约、reference、独立 oracle、SIM03/04 按需参考及原复现 checkout。此操作仅清理现行树，不等同于消除公开历史分发或完成权属核查，不新增工程授权。
 
-**仓库基础设置（建议，尚未启用）。** 实际 repo 为 public、默认 main、三种 merge 方法均启用、auto-merge 与 allow-update-branch 关闭；main protected=false、rulesets 空列表，详细 branch-protection API 返回 403，不能核实其他管理项。建议在正式实施前由 owner 启用 main 禁删除/强推、PR 合流及一名非提交者审核、对新变更重新审核、会话解决；仅在实际 CI 稳定并验证正反例后将相应检查设为 required，保留明确的管理员应急路径。普通任务可 squash 合并，但应保留固定证据 SHA 的可达性（如需要独立原始提交则正常 merge 或固定保留 ref）；不得自动删除 #10/#21 或 #27 分支、不得启用自动合并。当前不引入付费工具、复杂 Project 自动化、未经确认的 CODEOWNERS 或 #28 治理任务。管理写入接口不可用；未实际修改设置或执行 ref 删除。许可和授权范围见 [CONTRIBUTING](../CONTRIBUTING.md)，工程就绪状态见 [J06](architecture/software/README.md#j06)。
+**GitHub 交付门禁。** 仓库可见性、访问与许可见 [CONTRIBUTING](../CONTRIBUTING.md)。main 的实际规则和适用实证见 [仓库运营说明 §7](SELF-HOSTING.md#7-github-delivery-gates--交付门禁)，人工批准与独立证据的适用条件见 [GOV-001 §7.1](DEVELOPMENT-GOVERNANCE.md#71-github-最小充分门禁g01g30)。
 
 **完整性。** 历史校验清单按各自固定版本和字节验证，不把旧清单当当前全仓校验。原根清单已移除，见 [69a699ee](https://github.com/LordVenatagon/dsh-worknerve/blob/69a699ee4058cad4dc7f06c4e9936e6ea65de06c/SHA256SUMS.txt)；原始交接清单见 [4791e4b](https://github.com/LordVenatagon/dsh-worknerve/blob/4791e4b9f9fb41379c9c772144ef841d9395079c/docs/engineering-transition-1.0.SHA256SUMS.txt)。冻结 Atlas、S1、SIM02 各自独立，唯一 canonical Schema 仍为 S1 rc.2。实际发布时生成并验证新发布清单。
 

@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **当前阶段：正式工程建设前准备（pre-M1）。** 目标源码结构已进入 main，J06 / DD-01～12 正式设计基线已获 F1–F5 联合批准；完整 M1 和剩余 T-DoD 尚未关闭。当前没有可安装的正式产品、已验证的真实 DSH 集成或企业生产接入。进度与门槛以 [J06](docs/architecture/software/README.md#j06)、[J04/J05](docs/architecture/software/ENGINEERING.md) 和实际授权 Issue 为准。
+> **当前阶段：M1 基础工程。** J06 / DD-01～12 正式设计基线已获 F1–F5 联合批准。M1 基础切片已进入 main，正式阶段退出和剩余 T-DoD 仍待确认，M2 继续暂停。发布与企业生产接入仍需各自验收。进度与门槛见 [J06](docs/architecture/software/README.md#j06)、[J04/J05](docs/architecture/software/ENGINEERING.md) 和实际获准的 Issue。
 
 ## WorkNerve 是什么
 
@@ -54,7 +54,7 @@ Connect. Understand. Perceive. Collaborate.
 
 ### 技术基线
 
-TypeScript-first、Node 26 LTS 目标方向（Node 24 为实证兼容备选）、SQLite / node:sqlite、pnpm workspace + catalog；M1 计划采用轻量 Nx。Effect 稳定核心内部编排、独立运行拓扑、React 与具体渲染方案仍按现行候选及 H1–5 实证收敛。不把选型方向写成已经安装或验证的依赖。
+主线基础工程使用 TypeScript、Node 26、SQLite / node:sqlite、pnpm workspace + catalog，并用 Nx 构建、Syncpack 检查依赖。M1 切片使用 Effect 管理运行资源，并以 React 验证浏览器与宿主渲染。部署拓扑与后续宿主承诺仍以现行设计及 H1–5 验收为准。
 
 具体版本、状态、替代条件见 [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) 和 [J04](docs/architecture/software/ENGINEERING.md)。
 
@@ -75,9 +75,10 @@ Atlas 用于探索业务观察意图，不是最终产品截图。演示使用�
 | 产品方向及主要软件结构 | 正式设计基线 Accepted |
 | DD-01～12 | 已有现行分卷和直接索引；F1–F5 已批准，剩余 T-DoD 开放 |
 | 正式源码目录 | main 已落位；四个私有 workspace 包、六域四内核 |
-| M1 | 未完成；有限结构探针不等于完整可执行骨架 |
-| 正式依赖、构建与 CI | 目标版本待实测，新 lock、Nx/Syncpack、完整构建和依赖门禁待验证 |
-| 真实 DSH、平台 SDK / executor、企业接入 | 尚未验证；各自受原授权与验收门槛保护 |
+| M1 | #50 基础切片经 #56 合入。正式阶段退出仍待确认 |
+| 依赖、构建与 CI | 主线 `1630f19` 的 Windows CI 通过冻结锁安装、依赖检查、类型检查、构建与测试。[运行证据](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) |
+| DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
+| 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
 | 发布 | 尚未发布；#10 独立验收轨继续保持 |
 
 工程路线：M0 基准保护与环境准备 → M1 统一可执行骨架 → M2 首条合成业务纵向切片 → M3 领域并行填充及合流 → M4 联合验收与真实试接入。详细定义、依赖和开放风险仅由 [J04/J05](docs/architecture/software/ENGINEERING.md) 及 [J06](docs/architecture/software/README.md#j06) 维护；此路线不授予开工或创建任务权限。
@@ -122,20 +123,22 @@ git clone https://github.com/LordVenatagon/dsh-worknerve.git
 cd dsh-worknerve
 ```
 
-当前没有经验证的新 lockfile 或正式安装包。以下为获准 M1 时的首次工具链验证命令，不是已验证的安装流程。目标配置为 Node ^26.0.0、pnpm 12.27.0、TypeScript 7.0.2。
+在仓库根目录用 Node 26.15.0 和 pnpm 12.27.0 复现 Windows CI 的基础工程检查。安装使用提交的锁文件，构建先生成测试使用的包产物。[根工具链](package.json) · [锁文件](pnpm-lock.yaml)
 
 ```sh
-pnpm install --no-frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile
+pnpm check:deps
 pnpm typecheck
+pnpm build --skip-nx-cache
 pnpm test
-pnpm architecture-check
+node tests/harness/main.mjs
 ```
 
-生成并审查真实 lock 后才启用 frozen install；当前结构测试不代表业务实现或生产就绪。未获授权不访问真实平台、不运行外部制品、不修改 #10 封存验收域。
+上述检查覆盖仓库内合成基础场景。真实 DSH 宿主探针按单独授权与环境条件运行。正式发布、生产接入与 #10 封存验收各依原有门禁。[DSH 探针入口](packages/dsh-plugin/README.md)
 
 **工程接手顺序：** [产品路线](docs/PRODUCT-ROADMAP.md) → [J06 现行设计](docs/architecture/software/README.md#j06) → 相关 DD / 领域契约 → [J04/J05 工程与验收](docs/architecture/software/ENGINEERING.md) → [AGENTS](AGENTS.md)、[GOV](docs/DEVELOPMENT-GOVERNANCE.md) 与实际获准 [Issue](https://github.com/LordVenatagon/dsh-worknerve/issues)。不需要默认阅读所有历史讨论。
 
-ChatGPT 与 Codex 分别承担设计/审计和获准工程/实证工作，用户确认重大决策及验收。优先免费开源、源码可审计的依赖，遵循可复现测试和独立预期；不得以文档或测试数量代替验收。
+阶段负责人根据实际能力差距安排实现、接手实验或集成验证。独立验证者从原目标通过正式入口复验，维护者决定重大取舍及阶段退出。冻结安装和构建后可单跑 `pnpm test:handover` 复现 M1 合成接手场景。见[阶段治理](docs/DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001)和[本轮接手证据](docs/reports/WN-M01-FOUNDATION-COVERAGE.md#2026-12-12--主线合成接手复跑)。
 
 ## 历史资产与研究
 

@@ -66,7 +66,7 @@ The Attention label provides one shared filter because GitHub Projects supports 
 ### Native workflows and audit
 
 1. Open the Project's top-right menu → **Workflows** → **Default workflows**. Open **Auto-add to project**, select **Edit**, choose only `LordVenatagon/dsh-worknerve`, enter `is:issue`, then **Save and turn on workflow**. Provision existing Issues explicitly. Verify the next genuine new Issue enters the Project. [Auto-add configuration](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/adding-items-automatically)
-2. Use **Item added to project** → **Status: Todo** if a technical intake default is needed. The task template declares **Proposed**. During triage set empty custom Execution to **Proposed** and record who classified it. Only an authorized decision advances it to **Ready**. Create new Issues from the repository templates or an unfiltered view. Adding from a filtered view can populate fields implicitly. [Built-in workflows](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations) · [Filter behavior](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/filtering-projects)
+2. Use **Item added to project** → **Status: Todo** if a technical intake default is needed. The task template declares **Proposed**. During triage set empty custom Execution to **Proposed** and record who classified it. The coordinator records Ready after verifying current task or stage authorization, dependencies, ownership and scope. Create new Issues from the repository templates or an unfiltered view. Adding from a filtered view can populate fields implicitly. [Built-in workflows](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations) · [Filter behavior](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/filtering-projects)
 3. Turn off **Item closed**, **Pull request merged**, **Auto-close issue**, and any rule that accepts, closes or archives work based on a merge or CI. In **Statuses** → **Sync with issue status**, verify that the toggle is off. Inspect **Pull request linked to issue** and **Item reopened** before enabling either. Keep automated archival disabled until the user approves an explicit acceptance-based rule. Disable **Auto-add sub-issues to project** so related items never import from another repository through this rule. [Workflow defaults and status sync](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations)
 4. Link delivery PRs and Issues both ways. Use `Refs #N` and omit auto-closing keywords from delivery PRs. Record Actions run URL, head SHA and result on the task. Reproducible local evidence may carry **CI Not Run**. For schedule changes record old and new dates, decision, reason and observed time on the affected Issue.
 5. Reopen each view and workflow to confirm saved state. Read back exposed configuration via supported APIs. Record remaining settings, unobserved trigger behavior and unavailable history on #3. Configuration, capability discovery and observed execution each require their own evidence.
@@ -81,11 +81,21 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 ## 4. Operating loop / 执行闭环
 
-1. ChatGPT records the requirement or task with its stable ID, parent and related work, authoritative specification, baseline commit, objective, allowed scope and exclusions, dependencies, executor and acceptance criteria. Keep one authoritative specification and link to it from tracking records. Record Ready and Stage after verifying task authorization or inherited stage authorization, scope and dependencies; do not request duplicate approval.
-2. Codex checks the latest Issue, AGENTS, task specification and existing branches and PRs. Record observed start and In Progress, then work on an authorized branch. Link the authorized session ID or URL if available, otherwise use Unknown. A coordination session can reference several tasks; each implementation or independent verification session is scoped to one task. A task can span several attempts/sessions.
-3. Codex records substantive checkpoints, blockers, local test results and delivery links. Use a new Issue for independently managed, assigned or accepted work. Leave individual tool calls and session steps in their session.
-4. Codex sets Review Ready after the task's delivery conditions are evidenced. ChatGPT independently reviews the actual diff and evidence. Record the review recommendation or requested rework, including failed checks, open blockers and checks marked Not Run.
-5. Record merge, integration and acceptance separately. For an explicitly delegated ordinary Task, the non-implementing verifier may record Accepted, update Project, set observed end and close the Issue when all predefined gates pass. Otherwise obtain the maintainer's decision. Main merge and parent/stage/product acceptance remain separate. Reconcile stale Proposed text with verified authorization/actual state. Automatically clean task-owned temporary resources and preserve evidence, then reassess the stage and create/reuse and start the next eligible task without waiting for a reminder; see Agent Engineering Guide §8.2.
+**当班交接。** 先看[项目运行规则](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转)。在仓库根目录运行 `pnpm project:review`（Node 26、pnpm 12.27、可读取本仓库的 GitHub CLI）。它只读开放事项、PR 的基准和提交、文件列表及重命名前路径。人工与各宿主 Agent 复用同一输出。多人共改同一文件时由整合人协调。同一任务占用、不同目录影响同一契约、未推送的工作及暂停仍须查原始记录。
+
+| 读回 | 如何处理 |
+| --- | --- |
+| `observed`（退出码 0） | 按 `next` 核对原交付、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
+| `partial` 或 `changed_during_read`（退出码 2） | 定位 `incomplete` 涉及的 PR 或重新读取已漂移的基准；已发现的交叠仍值得核实。 |
+| 读取失败（退出码 1） | 记录证据不可用，核实现有 GitHub 读取通道。缺失信息不解释为零工作。 |
+
+协调者在原事项记录有业务意义的变化。Issue 的指派与清单只提供检索线索，实际准入仍需可信授权、依赖及有效认领。该命令不会认领、写入、派发、签发验收或通知成员。独立验证可用 `pnpm test:governance` 在离线合成输入上复跑规则回归。
+
+1. On the parent requirement, the stage owner records the intended user, the capability they should gain, the supported environment and an observation that would disprove the claim. Link the approved design, scope, baseline and authority. Use the same record across sessions.
+2. At each handoff, compare that claim with the current integrated result. Reuse the relevant task or choose an experiment when the missing piece is evidence. Check the current authorization, dependencies and active owner before writing. Keep one implementation attempt per task.
+3. Record substantive checkpoints, tested commits, environments, actual outcomes and limitations in the original Issue/PR. Repair and retest routine failures there within the grant and budget.
+4. The independent verifier derives expectations from the authoritative design, tries the supported entry from a clean environment and reconciles the results with the implementation report. Link the applicable positive and negative evidence. An ordinary delegated task can be accepted after its own gates pass.
+5. The stage owner returns to the parent objective even when the queue is empty. For stage acceptance, report what the next user can rely on, failures and approved deferrals, and the decision requested. Only the maintainer can confirm stage exit. Main integration, release and downstream execution have their own decisions. Record a material contradiction to a prior conclusion once, identify affected dependents and continue independent authorized work. See [GOV-001](DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001).
 6. The future read-only GitHub Adapter in #5 captures available fields, relationships, PR/CI and supported history after separate authorization. Preserve source IDs, evidence and unknowns. File a defect with raw evidence, intended semantics and an independently verified correction when needed.
 
 ### Concurrent collaboration / 并发协作
@@ -147,6 +157,8 @@ Sources: [GitHub rulesets](https://docs.github.com/en/repositories/configuring-b
 
 ### 8.1 权威入口与可核对的计算
 
+运行页 Summary 给出采集时的范围、计数、证据定位与待核对事项。可对下载的同次产物运行 `node scripts/engineering-snapshot-summary.mjs engineering-readback/engineering-snapshot.json`。范围中即使全部登记项都有记录，仍需从父目标独立检查未登记义务、交接与退出决定。只有执行授权及其现行前置能决定是否开工。
+
 - 入口：[Engineering control snapshot](https://github.com/LordVenatagon/dsh-worknerve/actions/workflows/engineering-control.yml)。读默认分支最近成功运行的 `engineering-snapshot` artifact 内的 `engineering-snapshot.json`。按 `authorityCommit` 读取同一版本的 [能力基线](architecture/engineering-control.json)，按快照链接抽查 Issue、PR、独立验收记录与对应 Windows CI。能力基线是验收口径，不是 GitHub 项目看板的工单数量。Projects 现有 Modules / Execution / Acceptance 只做观察，不生成另一份数字。
 - 完整性与可信证明复审（#52）：区分已登记范围进度、已确认阶段覆盖、正式阶段退出、开工授权。仅登记能力全部通过不能证明权威阶段目标完整；partial、未知、前置阶段无效、正式退出证据缺失不能表示阶段就绪。实际实现须对账阶段覆盖及跨阶段依赖传播；不以 Issue/Project 字段当作授权。现有脚本的 verificationComment 只校验文本与不同会话字符串，并未验证独立作者/受信签发、不可变证据摘要；现有 CI 检查校验 app/head/name 而非完整 workflow/run/job 及政策版本，均是待修复缺口，不是已启用安全保证。不得据此抹去原 #37 历史验收，也不能自动将旧证明迁移为新门禁通过。#52 独立实证前保持 Not Operational。
 - 初始口径由 Issue [#37](https://github.com/LordVenatagon/dsh-worknerve/issues/37) 的 F01 骨架验收清单约束，旧 WN-ENGINEERING-01 只锚定 M0/M1 的这一项能力；WN-ENGINEERING-02 补登记 #50 的实际阶段缺口，不撤销旧事件，两个版本不比较百分点。M2–M4 没有可核验能力分母时显示 Unknown，不编百分比，不把仓库总体宣布为 0%。原 [#38](https://github.com/LordVenatagon/dsh-worknerve/pull/38) 合并和 [Pilot 02](https://github.com/LordVenatagon/dsh-worknerve/pull/39#issuecomment-7587952352) 复验记录是原始事实，不等于 #37 正式验收或本体系试运行通过。
@@ -190,6 +202,6 @@ V02、V06、V10、V11、V13、V14 必须在真实环境通过。V03–V05、V07�
 
 **独立会话与定时任务的输入**（仅给仓库地址和本节，不给建设者的主观结论）：
 
-> 只读 `LordVenatagon/dsh-worknerve` 的本节、权威快照及其 GitHub 原证据。报告当前真实工程进度、模块及阶段状态、最近有效增量、验收证据、关键路径与阻塞、下一阶段就绪、建设速度及趋势、偏差或风险、待维护者决定事项、更新时间与可信度。每个结论附源链接，不能核对应标 Unknown 或 Not Run。不要改仓库、调度工作或填补数据。首两次有效读取分别记录 run ID 和证据；之后仅在真实进展或异常变化时发送更新。
+> 只读本节、主线快照及其 GitHub 原证据。依次核对十项：项目已证能力与登记范围、模块及阶段状态、最近有效增量、独立验收证据、关键依赖与阻塞、后续阶段前置与单独授权、建设速度及趋势、偏差与风险、待维护者决定事项、更新时间与可信度。附来源、生成时间和基准。单次 Actions Summary 只反映该次采集，先对账最新主线、较新失败及现场决定。缺证记 Unknown，未实跑记 Not Run。首两次有效读取记录 run ID 与源证据。以后按 GOV-001 §3.1，仅对需要维护者介入或推翻关键结论的新事实发送通知。普通进展留在原记录，无变化安静退出。
 
 后续在正常交付期间保存两次读回、跨日对账、Dot 未参与的自动更新及独立验收的证据链接。没达到真实运行门槛前保持 Not Operational；不为凑样本编造工程任务。

@@ -7,6 +7,10 @@ The private Node export `@worknerve/contracts/protocol` provides `decodeCanonica
 rc.2 snapshot envelope. The built entry validates the original schema and binds namespace, workspace
 and epoch to a context supplied by its trusted caller. Success is structural and contextual validation,
 not an authorization grant or a check of extension registries, data semantics or C08 transaction rules.
+For raw rc.2 snapshot JSON, pass the original string and trusted scope to `decodeBackendSnapshot`
+from `@worknerve/dsh-plugin/backend`. That wire entry checks the revision is a safe integer
+before passing the parsed object to the structure codec.
+
 The browser/client bundles do not include the codec or its runtime dependencies. Integration tests
 exercise the built entry rather than compiling an independent copy of the codec.
 

@@ -3,27 +3,21 @@ name: Task / 任务
 about: An independently verifiable work item
 title: "[TASK] "
 ---
-Initial execution / 初始执行状态: **Proposed**. Scope approval and Ready are recorded separately.
 
-## Stable ID, parent and related work / 标识、父事项及关联工作
-Use native sub-issues for the approved parent relationship.
+<!-- 需要独立分责或验收时使用。新任务从 Proposed 开始；已有任务直接链接原权威入口。批准范围、Ready 和实际启动分别记录。 -->
 
-## Authoritative specification and base commit / 权威规范与基准
-Link the single authoritative entry point and record the baseline commit SHA.
+## 任务及边界 / Scope
 
-## Objective and authorized scope / 目标及授权范围
-## Exclusions / 禁止事项
-## Dependencies and executor / 依赖及执行者
-Link native dependencies and any confirmed executor. Use Unknown where evidence is unavailable.
+- 稳定 ID、父事项或原任务、权威规范和基准 SHA。已确认的父子关系使用原生关联。
+- 解决的具体缺口、执行者、依赖、允许范围与排除项。实验补充研究问题及会改变下一步的结果。
+- 链接本任务承接的设计 ID 和验收项。父事项汇总其他任务及获准延后的范围，保留负责人、触发条件和决定链接。
 
-## Design coverage / 设计承接
-Link applicable authoritative design/requirement IDs or sections, acceptance baseline and the actual stage objective. Map required outcomes to this task, another task or an explicitly justified deferred path (owner, trigger/stage, decision). Do not copy the entire design or treat this task's own list as proof of completeness.
+## 受托执行 / Delegated execution
 
-## Admission / 准入
-Record applicable authorization revision, prerequisites/evidence, owner/attempt, write scope and stop/resume conditions. No additional per-task approval for ordinary authorized work.
+- 链接适用授权、版本与前置证据。记录本次执行者、尝试、写入范围及停止或恢复条件。可引用父授权中的共用信息。
+- 确认 Ready 和实际启动后，分别记录事实。普通已授权工作直接在范围内推进；权限或目标需变更时在原事项提出决定请求。
 
-## Acceptance and expected evidence / 验收及证据
-- [ ]
+## 验证与交棒 / Verification and handover
 
-## Actual delivery evidence and handoff / 实际交付证据及交接
-Link the commits, PR, CI or reproducible test report and independent review when they exist. Record schedule decisions and lifecycle activities in the Issue.
+- 记录支持入口、验证环境、预期行为、反例和验收证据。交付时链接 PR、实际 SHA、测试及适用的独立验收。未知项用 Unknown，未运行检查用 Not Run。
+- 说明使用方现在能做什么、还缺什么、由谁接手以及下一步。适用时链接受托验收记录和结果。在各自的责任事项记录待授权或待验证的能力。

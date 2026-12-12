@@ -1,16 +1,19 @@
-## Related task / 关联任务
-Refs #N
+## 关联事项与交付范围 / Related work and scope
 
-Link the authoritative task specification if it is outside the Issue. Omit auto-closing keywords from delivery PRs.
+<!-- 交付 PR 使用 Refs #N 并链接权威任务入口，避免自动关闭关键字。轻量修正可在此直接说明改动、影响及检查，无需新建 Issue；删去无关栏目。 -->
 
-## Baseline and delivery commit / 基准与交付
-## Scope, changes and ADR / 范围、修改、决策
-## Test evidence / 测试证据
-Record commands, passed/failed/skipped counts and log or report links. Link the Actions run and tested SHA where available. Use Not Run for checks without execution evidence.
+- 基准及交付 SHA、变更范围、适用决定或 ADR。
+- 已授权任务引用父事项中的授权版本和验收项。如有共享契约变更，列出受影响的契约和所有者。范围变化须链接已批准决定。
 
-## Acceptance criteria / 验收项
-Link applicable authoritative design anchors, task criteria and actual evidence. State any omitted, deferred, unverified or changed requirement and its owner/decision; do not replace necessary tests with mock success. For changes to governance, tests or gates, link independent protected-base review and negative cases.
-## Risks, blockers and unknowns / 风险、阻塞、未知
-If applicable, link design feedback (GOV-001 §4.1): baseline/design ID, observed counterexample or uncertainty, L0–L3, affected paths, disposition, owner/next check, safe independent work and required design/acceptance updates. No separate report for ordinary local fixes.
-## Independent review and owner decision / 独立评审与人工决定
-Record independent reviewer identity/trusted evidence source, exact base/head, task/design/authorization revision and evidence references; bind final delivery/CI separately. Review design-to-implementation completeness as well as code correctness. Link the user's merge and acceptance decisions when made. Treat the PR merge, CI conclusion, task acceptance and requirement completion as separate events.
+## 验证与风险 / Verification and risks
+
+- 链接实际验证的 SHA、命令、结果与日志或 Actions。使用通过、失败、跳过或 Not Run，写明缺口和责任人。
+- 对相关验收项记录受支持入口、环境、证据和回归反例。修改治理、测试或门禁时，链接以保护基线为依据的独立评审及反例证据。
+- 补充适用风险、阻塞和回滚方式。涉及设计反证时链接原事项的 GOV-001 §4.1 记录。
+
+## 交棒与决定 / Handover and decisions
+
+<!-- 独立复核、受托任务验收或阶段退出适用时填写；共用信息引用原记录。 -->
+
+- 可用结果、使用入口、适用范围、证据、剩余限制与接手人。独立复核记录验证者、基准与候选 SHA、授权版本和实测结果；合流后关联实际交付 SHA 的证据。
+- 链接受托任务验收或维护者决定。申请阶段退出时，链接父事项中整个阶段的覆盖结论、独立交棒、剩余风险及延后决定。合流、阶段退出和发布分别记录。
