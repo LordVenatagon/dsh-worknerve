@@ -10,14 +10,16 @@ test('candidate handover requires per-obligation evidence, distinct dispositions
   const coverage = checkCoverage(source());
   const sha = 'a'.repeat(40);
   const rows = coverage.obligations.map(row =>
-    '| `' + row.id + '` | ' + (row.issue === 37 ? 'ORIGINAL' : row.followup ? 'HANDOFF' : 'PASS') + ' | [case](test.js) |');
+    '| `' + row.id + '` | ' + (row.issue === 37 ? 'ORIGINAL' : row.followup ? 'HANDOFF' : 'PASS') + ' | [case](' + row.entry + ') |');
   const report = ['<!-- M01 evidence -->', 'Candidate ' + sha, ...rows, '<!-- /M01 evidence -->'].join('\n');
-  const review = text => checkHandover(coverage, text, sha, file => file === 'test.js');
+  const review = text => checkHandover(coverage, text, sha, file => file !== 'unknown');
   assert.equal(review(report).reviewIndex, 'linked');
   assert.equal(review(report).formalExit, 'unverified');
   for (const broken of [
     report.replace(sha, 'b'.repeat(40)), report.replace(rows[0], ''), report.replace(rows[3], rows[0]),
-    report.replace('test.js', 'unknown'), report.replace('PASS', 'FAIL'), report.replace('PASS', 'NOT RUN'),
+    report.replace('WN-M01-FOUNDATION.md', 'unknown'), report.replace('PASS', 'FAIL'), report.replace('PASS', 'NOT RUN'),
+    report.replace('WN-M01-FOUNDATION.md', '../../package.json'),
+    report.replace('WN-M01-FOUNDATION.md', 'WN-M01-FOUNDATION.md#nonexistent'),
     report.replace('PASS', 'HANDOFF'), report.replace('HANDOFF', 'PASS'), report + report,
   ]) assert.equal(review(broken).reviewIndex, 'blocked');
 });
@@ -28,10 +30,18 @@ const evaluate = registry => calculation(registry, {
 test('fixed design maps to the two real tasks without implying implementation or formal exit', () => {
   const current = evaluate(source());
   assert.deepEqual(current.designCoverage.errors, []);
-  assert.equal(current.designCoverage.obligations.length, 60);
+  assert.equal(current.designCoverage.obligations.length, 71);
   assert.equal(current.stages[0].percent, 50);
   assert.equal(current.stages[0].ready, false);
   assert.equal(current.operationalStatus, 'not_operational');
+});
+
+test('a changed live acceptance contract cannot inherit the reviewed browser assignments', () => {
+  const snapshot = calculation(source(), { commit: 'a'.repeat(40), tasks: { 50: { body: 'changed' } } },
+    '2026-12-13T00:00:00Z');
+  assert.equal(snapshot.designCoverage.mapping, 'blocked');
+  assert.equal(snapshot.dataHealth, 'partial');
+  assert.equal(snapshot.stages[0].percent, null);
 });
 
 test('every design assignment is independently necessary, including deferred ownership', () => {

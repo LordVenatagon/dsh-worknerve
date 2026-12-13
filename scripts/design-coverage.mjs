@@ -14,6 +14,11 @@ const blobs = {
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
+// The task adds observable browser states to J04. Reconcile edits before trusting a live snapshot.
+export function matchesSupplement(body) {
+  return typeof body === 'string' && createHash('sha256').update(body.replaceAll('\r\n', '\n')).digest('hex')
+    === 'f77b9a73ecec72606c3b97a2083ff44184f92711e00db3dba1a68b0ae9580070';
+}
 // Existing PRs establish provenance. Neither pre-repair PR delivered the full supplement.
 const historicalPRs = new Map([[foundation, [38, 39]], [supplement, [54, 56]]]);
 // J04 C, lines 190–203. These are the stage edges only. H/ABI and #49 need separate decisions.
@@ -51,7 +56,13 @@ const groups = [
   [supplement, 50, 'dependencies', {
     license: 'STRUCTURE:190', provenance: 'STRUCTURE:190', integrity: 'STRUCTURE:190',
     controlledScripts: 'STRUCTURE:190', cleanWindowsBuild: 171, uncachedExecution: 'STRUCTURE:205',
+    strictPeerConflict: 'STRUCTURE:192', catalogDrift: 'STRUCTURE:192', undeclaredImport: 'STRUCTURE:192',
+    cacheEquivalence: 'STRUCTURE:205', affectedCoverage: 'STRUCTURE:203',
     sharedRoots: 165, sealedIsolation: 165, validatorReferral: 165,
+  }],
+  [supplement, 50, 'browserAndHost', {
+    browserLoading: 151, browserUnavailable: 151, browserCancel: 151, browserUnsubscribe: 151,
+    browserIsolation: 151, hostSingleton: 'STRUCTURE:192',
   }],
   [supplement, 50, 'integration', {
     buildDecision: 145, importGuards: 146, browser: 151, host: 152, diagnostics: 153,
@@ -63,6 +74,40 @@ const groups = [
     executorAfterABI: 154, optionalTechnologies: 155, desktop: 137, deliveryFence: 147, resume: 159,
   }],
 ];
+
+// Primary review entry per obligation, relative to the handover report. A generic
+// link to any tracked file must not substitute for the corresponding consumer.
+const reviewEntries = new Map([
+  ['WN-M01-FOUNDATION.md', 'baseline continuity'],
+  ['WN-M01-FOUNDATION.md', 'workspace composition architecture handover'],
+  ['../../tests/foundation/runtime.test.ts', 'effect cancellation'],
+  ['../../tests/integration/foundation-boundaries.test.mjs', 'acquisitionFailure releaseAndRestart'],
+  ['../../tests/integration/canonical-rc02.test.mjs', 'canonicalCodec codecExamples'],
+  ['../../tests/foundation/canonical.test.ts', 'exactRevision resultFailure schemaHash'],
+  ['../../tests/foundation/runtime.test.ts', 'driver repository rollback reopen'],
+  ['../../tests/integration/view.test.mjs', 'accessBoundary subjectIsolation unknownCoverage'],
+  ['../../packages/worknerve/src/kernels/authorization/index.ts', 'scopeOwner proofOwner'],
+  ['../../packages/worknerve/src/capabilities/view-sessions.ts', 'fenceOwner guardOwner'],
+  ['../../tests/integration/foundation-boundaries.test.mjs', 'unsubscribe destination connectionGeneration boundedQueue'],
+  ['../../pnpm-workspace.yaml', 'license provenance integrity controlledScripts'],
+  ['../../package.json', 'cleanWindowsBuild uncachedExecution tooling'],
+  ['../architecture/software/ENGINEERING.md', 'sharedRoots sealedIsolation validatorReferral'],
+  ['../../pnpm-workspace.yaml', 'strictPeerConflict catalogDrift'],
+  ['../../tests/architecture/structure.test.mjs', 'undeclaredImport'],
+  ['../../nx.json', 'cacheEquivalence affectedCoverage'],
+  ['../../tests/browser/foundation.spec.ts', 'browserLoading browserUnavailable browserCancel browserUnsubscribe browserIsolation'],
+  ['../../tests/host/fixtures/dsh-foundation-client.ts', 'hostSingleton'],
+  ['../../scripts/build.mjs', 'buildDecision importGuards'],
+  ['../../tests/browser/foundation.spec.ts', 'browser diagnostics'],
+  ['../../tests/host/dsh-foundation.mjs', 'host'],
+  ['PROJECT-DESIGN-AUDIT.md', 'cacheInvalidation regression'],
+  ['../../packages/worknerve/src/composition/index.ts', 'ownership ownerPorts'],
+  ['../../verification/handover/m1-consumer.test.mjs', 'independentOracle independentHandover'],
+  ['../../scripts/tests/design-coverage.test.mjs', 'omissionControl originalEvidence newEvidence approvedDeferral'],
+  ['../architecture/software/ENGINEERING.md', 'desktop'],
+  ['../architecture/software/ENGINEERING.md', 'deliveryFence resume'],
+  ['../architecture/software/STRUCTURE.md', 'executorAfterABI optionalTechnologies'],
+].flatMap(([file, ids]) => ids.split(' ').map(id => [id, file])));
 
 const readDesign = name => readFileSync(new URL('../docs/architecture/software/' + name + '.md', import.meta.url), 'utf8');
 
@@ -86,7 +131,10 @@ export function checkCoverage(registry, read = readDesign) {
       const source = typeof ref === 'number' ? 'ENGINEERING:' + ref : ref;
       const [name, line] = source.split(':');
       if (!sources[name]?.[Number(line) - 1]?.trim() || pending.has(id)) errors.push('invalid anchor ' + id);
-      const row = { id, source, capability, issue, task };
+      const entry = reviewEntries.get(id);
+      if (!entry) errors.push('missing review entry ' + id);
+      const row = { id, source, capability, issue, task, entry };
+      if (task === 'browserAndHost') row.taskSource = id === 'hostSingleton' ? '#50:13' : '#50:12';
       if (task === 'laterConditions') {
         const [owner, target, trigger] = followups[id] ?? [];
         if (!owner || !target || !trigger) errors.push('incomplete followup ' + id);
@@ -155,13 +203,13 @@ export function checkHandover(coverage, report, candidate, hasEvidence) {
       body.trim().split(/\r?\n/)[0] !== 'Candidate ' + candidate) errors.push('missing or different candidate');
   for (const line of body.split(/\r?\n/).filter(line => line.startsWith('| `'))) {
     const [, ids, status, detail, tail] = line.split('|').map(cell => cell.trim());
-    const link = detail?.match(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/);
+    const link = detail?.match(/\[[^\]]+\]\(([^)]+)\)/);
     if (tail !== '' || !/^`[a-zA-Z]+(?:, [a-zA-Z]+)*`$/.test(ids) || !link ||
         !hasEvidence(link[1])) errors.push('missing evidence ' + ids);
     for (const id of ids.slice(1, -1).split(', ')) {
       const row = pending.get(id);
       const expected = row?.followup ? 'HANDOFF' : row?.issue === 37 ? 'ORIGINAL' : 'PASS';
-      if (!row || status !== expected) errors.push('unresolved or conflicting evidence ' + id);
+      if (!row || status !== expected || link?.[1] !== row.entry) errors.push('unresolved or conflicting evidence ' + id);
       pending.delete(id);
     }
   }

@@ -56,7 +56,8 @@
         "protocol": ["canonicalCodec", "exactRevision", "resultFailure", "codecExamples", "schemaHash"],
         "storage": ["driver", "repository", "rollback", "reopen"],
         "connection": ["accessBoundary", "subjectIsolation", "unknownCoverage", "unsubscribe", "scopeOwner", "proofOwner", "fenceOwner", "guardOwner", "destination", "connectionGeneration", "boundedQueue"],
-        "dependencies": ["license", "provenance", "integrity", "controlledScripts", "cleanWindowsBuild", "uncachedExecution", "sharedRoots", "sealedIsolation", "validatorReferral"],
+        "dependencies": ["license", "provenance", "integrity", "controlledScripts", "cleanWindowsBuild", "uncachedExecution", "sharedRoots", "sealedIsolation", "validatorReferral", "strictPeerConflict", "catalogDrift", "undeclaredImport", "cacheEquivalence", "affectedCoverage"],
+        "browserAndHost": ["browserLoading", "browserUnavailable", "browserCancel", "browserUnsubscribe", "browserIsolation", "hostSingleton"],
         "integration": ["buildDecision", "importGuards", "browser", "host", "diagnostics", "cacheInvalidation", "tooling", "ownership", "regression", "independentHandover", "omissionControl", "ownerPorts", "independentOracle", "originalEvidence", "newEvidence", "approvedDeferral"],
         "laterConditions": ["executorAfterABI", "optionalTechnologies", "desktop", "deliveryFence", "resume"]
       },

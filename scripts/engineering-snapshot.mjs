@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkCoverage, stageDependencies } from './design-coverage.mjs';
+import { checkCoverage, matchesSupplement, stageDependencies } from './design-coverage.mjs';
 
 export const repository = 'LordVenatagon/dsh-worknerve';
 const root = 'https://github.com/' + repository;
@@ -54,6 +54,10 @@ export function validate(registry) {
 
 export function calculation(registry, observed, generatedAt) {
   const coverage = checkCoverage(registry);
+  if (observed.tasks && !matchesSupplement(observed.tasks[50]?.body)) {
+    coverage.errors.push('missing or changed acceptance criteria #50');
+    coverage.mapping = 'blocked';
+  }
   const checked = { ...observed, errors: { ...observed.errors } };
   if (coverage.errors.length) checked.errors.design = 'incomplete_or_changed';
   const result = registeredCalculation(registry, checked, generatedAt);
