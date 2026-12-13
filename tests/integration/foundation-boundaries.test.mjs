@@ -7,10 +7,55 @@ const query = { capability: 'requirements.read' };
 const unavailable = { status: 'unavailable' };
 const binding = (subject, channel = subject) => ({ channel, subject, destination: 'screen', scope: 'demo' });
 
+test('a synchronous restart has its full budget before old promises settle', () => {
+  const runtime = createBackendRuntime({ ...publicFixture(), maxPending: 1 });
+  assert.equal(runtime.start(), 'started');
+  const old = runtime.openView('A').query(query);
+  assert.equal(runtime.close(), 'closed');
+  assert.equal(runtime.start(), 'started');
+  const fresh = runtime.openView('B').query(query);
+  return Promise.all([old, fresh]).then(([stale, current]) => {
+    assert.deepEqual(stale, unavailable);
+    assert.equal(current.requirements[0].id, 'R-102');
+  }).finally(() => runtime.close());
+});
+
 for (const [name, create] of [
   ['direct', createBackendRuntime],
   ['managed', ports => createManagedBackendRuntime({ ports })],
 ]) {
+  test(name + ' keeps the peer boundary when a bootstrap resolver disappears', async t => {
+    const ports = { ...publicFixture(), authorizePeer: () => binding('A') };
+    const runtime = create(ports);
+    t.after(() => runtime.close());
+    await runtime.start();
+    const live = runtime.connectView({});
+    assert.equal((await live.query(query)).status, 'ok');
+    delete ports.authorizePeer;
+    assert.deepEqual(await live.query(query), unavailable);
+    assert.equal(runtime.connectView({}), undefined);
+    assert.deepEqual(await runtime.openView('A').query(query), unavailable);
+    await runtime.close();
+    await runtime.start();
+    assert.deepEqual(await runtime.openView('A').query(query), unavailable);
+  });
+
+  test(name + ' unsubscribes only the selected registration of a close listener', async t => {
+    const runtime = create({ ...publicFixture(), authorizePeer: () => binding('A') });
+    t.after(() => runtime.close());
+    await runtime.start();
+    const live = runtime.connectView({});
+    let calls = 0;
+    const increment = () => ++calls;
+    const remove = live.onClose(increment);
+    live.onClose(increment);
+    remove();
+    remove();
+    live.disconnect();
+    live.disconnect();
+    assert.equal(calls, 1);
+  });
+
   test(name + ' limits work before touching the source and frees capacity on cancellation', async t => {
     const fixture = publicFixture();
     let reads = 0;

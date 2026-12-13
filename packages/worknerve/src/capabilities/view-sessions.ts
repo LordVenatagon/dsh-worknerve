@@ -18,6 +18,8 @@ export function createViewSessions(
   open: (subject: string, current: () => boolean, context?: ReadContext) => ActiveView | undefined
 ) {
   const limit = admission?.maxPending ?? 64;
+  // Once a peer resolver is configured, losing it must never enable direct access.
+  const peerOnly = admission !== undefined && 'authorizePeer' in admission;
   if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid view admission limit');
   const channels = new Map<string, () => void>();
   let pending = 0;
@@ -34,6 +36,8 @@ export function createViewSessions(
           if (held) --pending;
           held = false;
         };
+        // A synchronous restart may run before this promise's finally block.
+        const unsubscribe = view.onClose(release);
         let cancelled: AbortSignal | undefined;
         try {
           cancelled = stop && signal ? AbortSignal.any([stop, signal]) : stop ?? signal;
@@ -44,6 +48,7 @@ export function createViewSessions(
         } catch {
           return requestUnavailable();
         } finally {
+          unsubscribe();
           cancelled?.removeEventListener('abort', release);
           release();
         }
@@ -66,7 +71,7 @@ export function createViewSessions(
   return {
     openView(subject: string): ViewClient {
       // The original trusted direct port cannot bypass a configured peer policy.
-      if (admission?.authorizePeer) return denied;
+      if (peerOnly || admission?.authorizePeer) return denied;
       const view = open(subject, () => true);
       return view ? bounded(view, () => true) : denied;
     },
@@ -106,8 +111,9 @@ export function createViewSessions(
         query: bounded(view, current, controller.signal).query,
         disconnect,
         onClose(listener) {
-          if (!controller.signal.aborted) listeners.add(listener);
-          return () => { listeners.delete(listener); };
+          const subscription = () => listener();
+          if (!controller.signal.aborted) listeners.add(subscription);
+          return () => { listeners.delete(subscription); };
         }
       };
     }
