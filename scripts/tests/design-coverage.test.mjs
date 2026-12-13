@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { checkCoverage } from '../design-coverage.mjs';
+import { checkCoverage, checkHandover } from '../design-coverage.mjs';
 import { calculation } from '../engineering-snapshot.mjs';
 
 const source = () => JSON.parse(readFileSync(new URL('../../docs/architecture/engineering-control.json', import.meta.url)));
+
+test('candidate handover requires per-obligation evidence, distinct dispositions and exact revision', () => {
+  const coverage = checkCoverage(source());
+  const sha = 'a'.repeat(40);
+  const rows = coverage.obligations.map(row =>
+    '| `' + row.id + '` | ' + (row.issue === 37 ? 'ORIGINAL' : row.followup ? 'HANDOFF' : 'PASS') + ' | [case](test.js) |');
+  const report = ['<!-- M01 evidence -->', 'Candidate ' + sha, ...rows, '<!-- /M01 evidence -->'].join('\n');
+  const review = text => checkHandover(coverage, text, sha, file => file === 'test.js');
+  assert.equal(review(report).reviewIndex, 'linked');
+  assert.equal(review(report).formalExit, 'unverified');
+  for (const broken of [
+    report.replace(sha, 'b'.repeat(40)), report.replace(rows[0], ''), report.replace(rows[3], rows[0]),
+    report.replace('test.js', 'unknown'), report.replace('PASS', 'FAIL'), report.replace('PASS', 'NOT RUN'),
+    report.replace('PASS', 'HANDOFF'), report.replace('HANDOFF', 'PASS'), report + report,
+  ]) assert.equal(review(broken).reviewIndex, 'blocked');
+});
 const evaluate = registry => calculation(registry, {
   commit: 'a'.repeat(40), proofs: { [registry.events[0].id]: true },
 }, '2026-12-13T00:00:00Z');
@@ -12,10 +28,41 @@ const evaluate = registry => calculation(registry, {
 test('fixed design maps to the two real tasks without implying implementation or formal exit', () => {
   const current = evaluate(source());
   assert.deepEqual(current.designCoverage.errors, []);
-  assert.equal(current.designCoverage.obligations.length, 38);
+  assert.equal(current.designCoverage.obligations.length, 60);
   assert.equal(current.stages[0].percent, 50);
   assert.equal(current.stages[0].ready, false);
   assert.equal(current.operationalStatus, 'not_operational');
+});
+
+test('every design assignment is independently necessary, including deferred ownership', () => {
+  for (const row of checkCoverage(source()).obligations) {
+    const registry = source();
+    const tasks = registry.capabilities.find(c => c.issue === row.issue).designTasks;
+    tasks[row.task] = tasks[row.task].filter(id => id !== row.id);
+    assert.ok(evaluate(registry).designCoverage.errors.includes('unassigned ' + row.id));
+    if (row.task === 'laterConditions') {
+      assert.ok(row.followup.owner && row.followup.target && row.followup.trigger);
+    }
+  }
+});
+
+test('stage ordering is immaterial but the J04 dependency chain cannot be edited away', () => {
+  const registry = source();
+  registry.stages.reverse();
+  assert.equal(evaluate(registry).dataHealth, 'current');
+  for (const stage of registry.stages.filter(s => s.requires.length)) {
+    const expected = stage.requires;
+    stage.requires = [];
+    const result = evaluate(registry);
+    assert.equal(result.dataHealth, 'partial');
+    assert.deepEqual(result.stages.find(s => s.id === stage.id).waitingFor, expected);
+    stage.requires = expected;
+  }
+  registry.stages.shift();
+  assert.equal(evaluate(registry).dataHealth, 'partial');
+  const different = source();
+  different.baselineId = 'OTHER-BASELINE';
+  assert.equal(evaluate(different).dataHealth, 'partial');
 });
 
 test('deleting #50 and every one of its assignments cannot produce 1/1 ready', () => {
@@ -37,6 +84,8 @@ test('reject missing subcases, wrong owner, duplicate, incorrect stage, reassign
     (_, b) => { b.stage = 'M2'; },
     (_, b) => { b.issue = 37; },
     (_, b) => { b.requires = []; },
+    (_, b) => { b.prs = []; },
+    (_, b) => { b.prs = [38, 39]; },
     (_, b) => b.designTasks.laterConditions.push(b.designTasks.storage.pop()),
     (_, b) => { delete b.designTasks; },
   ]) {
@@ -44,6 +93,26 @@ test('reject missing subcases, wrong owner, duplicate, incorrect stage, reassign
     mutate(...registry.capabilities);
     assert.equal(evaluate(registry).designCoverage.mapping, 'blocked');
   }
+});
+
+test('old partial deliveries cannot accept #50 and a full count cannot sign a stage decision', () => {
+  const registry = source();
+  const old = registry.events[0];
+  const followup = { ...old, id: 'SYNTHETIC-50', capability: registry.capabilities[1].id,
+    issue: 50, pr: 56, head: 'b'.repeat(40), delivery: 'c'.repeat(40) };
+  registry.events.push(followup);
+  const facts = { commit: 'a'.repeat(40), proofs: { [old.id]: true, [followup.id]: true } };
+  const snapshot = () => calculation(registry, facts, '2026-12-13T00:00:00Z');
+  assert.equal(snapshot().dataHealth, 'partial');
+  assert.equal(snapshot().stages[0].percent, null);
+  followup.pr = 99999;
+  registry.capabilities[1].prs.push(followup.pr);
+  const result = snapshot();
+  assert.equal(result.dataHealth, 'current');
+  assert.equal(result.stages[0].registeredScopeComplete, true);
+  assert.equal(result.stages[0].formalExit, 'unverified');
+  assert.equal(result.stages[0].ready, false);
+  assert.deepEqual(result.stages[1].waitingFor, ['M01']);
 });
 
 test('a changed obligation or additional design row requires renewed reconciliation', () => {

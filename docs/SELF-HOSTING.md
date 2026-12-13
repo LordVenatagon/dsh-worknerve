@@ -161,7 +161,11 @@ Sources: [GitHub rulesets](https://docs.github.com/en/repositories/configuring-b
 
 **设计与任务对账。** 拆分、接手和退出前运行 `pnpm project:coverage`。当前已核对范围为 M01。在 [99101e3 的设计](architecture/software/ENGINEERING.md) 上从 J06、J04 两张表、未编号行为、J05 与适用 DD 独立选取原行，由[检查器](../scripts/design-coverage.mjs)记录原文位置、Git blob 和验收义务。任务侧只在[现有登记](architecture/engineering-control.json)的 designTasks 引用这些义务。#37 原范围保留；#50 承接生命周期、协议、仓储、连接、集成交接，laterConditions 只保留后续触发条件。读原文时按输出的文件名和行号定位。来源变化先复读变更及其消费者，再更新锚点和任务分工，不可只刷新哈希。
 
-遗漏、重复、错派、缺前置、擅自移入后置或基准漂移会阻止检查通过。实际快照此时显示 partial，进度不显示为 100%，ready 为 false。映射通过仅表示知道谁承接什么，还要在任务对应的实际组合提交上复跑正反例并独立验收。未完成设计对账的阶段不计算为 ready。扩展阶段时先独立枚举源义务，补删项与错接反例，再接入该阶段任务。候选不能用本地检查自签，底稿及检查器自身的变化仍需独立核对，#52 的受保护验证与执行门禁另验。
+遗漏、重复、错派、缺前置、擅自移入后置、用已知局部交付接受整个补项或基准漂移会阻止检查通过。实际快照此时显示 partial，百分比为空。J04 的阶段依赖单独核对，即使登记丢失了 M2 对 M01 的依赖，快照仍保留等待关系。扩展阶段时先由非实施方从原设计枚举可分别失败的结果、实际消费者和跨阶段依赖，补删项与错接反例，再接入该阶段任务。
+
+**复验与返工。** 每个任务明确可交接结果、由哪个入口消费、允许改动哪些文件、正反例和未满足时的行为。按现场已有实现和授权选择执行者，未指派不能推定已认领。共享出口由本次整合人统一改动，其他人核实独立部分。复核人从原设计反查实际制品，固定 SHA 和命令。失败先保留可复现反例，回到对应任务修复，再用新制品独立复验。缺批准、跨范围变更及阶段决定交回维护者。
+
+M01 提交阶段复核前运行 `pnpm project:coverage --handover`。在 [#50 现有报告](reports/WN-M01-FOUNDATION-COVERAGE.md) 逐条引用同一候选证据。原范围用 ORIGINAL，当期复验用 PASS，明确的后续条件用 HANDOFF，失败或未测保留 FAIL / NOT RUN 并阻断交接。候选必须是当前提交或仅差本报告的祖先。缺行、重复、引用文件丢失和候选变化都会阻止核对。linked 只证明索引齐全，仍须独立复读来源、测试内容、实跑输出与后置批准。报告自述和本地检查不能签发验收，#52 的受保护验证与执行门禁另验。
 
 ### 8.1 权威入口与可核对的计算
 
@@ -170,7 +174,7 @@ Sources: [GitHub rulesets](https://docs.github.com/en/repositories/configuring-b
 - 入口：[Engineering control snapshot](https://github.com/LordVenatagon/dsh-worknerve/actions/workflows/engineering-control.yml)。读默认分支最近成功运行的 `engineering-snapshot` artifact 内的 `engineering-snapshot.json`。按 `authorityCommit` 读取同一版本的 [能力基线](architecture/engineering-control.json)，按快照链接抽查 Issue、PR、独立验收记录与对应 Windows CI。能力基线是验收口径，不是 GitHub 项目看板的工单数量。Projects 现有 Modules / Execution / Acceptance 只做观察，不生成另一份数字。
 - 完整性与可信证明复审（#52）：区分已登记范围进度、已确认阶段覆盖、正式阶段退出、开工授权。仅登记能力全部通过不能证明权威阶段目标完整；partial、未知、前置阶段无效、正式退出证据缺失不能表示阶段就绪。实际实现须对账阶段覆盖及跨阶段依赖传播；不以 Issue/Project 字段当作授权。现有脚本的 verificationComment 只校验文本与不同会话字符串，并未验证独立作者/受信签发、不可变证据摘要；现有 CI 检查校验 app/head/name 而非完整 workflow/run/job 及政策版本，均是待修复缺口，不是已启用安全保证。不得据此抹去原 #37 历史验收，也不能自动将旧证明迁移为新门禁通过。#52 独立实证前保持 Not Operational。
 - 初始口径由 Issue [#37](https://github.com/LordVenatagon/dsh-worknerve/issues/37) 的 F01 骨架验收清单约束，旧 WN-ENGINEERING-01 只锚定 M0/M1 的这一项能力；WN-ENGINEERING-02 补登记 #50 的实际阶段缺口，不撤销旧事件，两个版本不比较百分点。M2–M4 没有可核验能力分母时显示 Unknown，不编百分比，不把仓库总体宣布为 0%。原 [#38](https://github.com/LordVenatagon/dsh-worknerve/pull/38) 合并和 [Pilot 02](https://github.com/LordVenatagon/dsh-worknerve/pull/39#issuecomment-7587952352) 复验记录是原始事实，不等于 #37 正式验收或本体系试运行通过。
-- **基线迁移期读法（#51/#52）：** 新快照若仍显示旧事件 `WN-M01-FOUNDATION-E46F538-ACCEPTED` 为 `accepted`，只表示 #37 按原口径通过，其原作品、独立复验及历史 1/1 保留。新基线里的登记范围 1/2 不可与旧百分比直接比较，也不说明该事件通过新可信门禁。#52 独立实证前，新证明口径及未核覆盖按 `unverified` / `Unknown` 报告；当前脚本的 `ready` 只当作已登记范围信号，不作阶段退出、开工或恢复依据。后续在 #52 分开记录证明版本、覆盖和退出决定；不得重写旧事件或快照。
+- **基线迁移期读法（#51/#52）**。新快照若仍显示旧事件 `WN-M01-FOUNDATION-E46F538-ACCEPTED` 为 `accepted`，只表示 #37 按原口径通过。保留原独立复验和历史 1/1，新登记范围 1/2 不可与旧百分比直接比较。只有数据完整且登记项全部获验时 `registeredScopeComplete` 才为 true。在可信阶段签发输入经 #52 独立验证前，`formalExit` 保持 unverified，`ready` 保持 false。即使阶段获验，#49 恢复也须另有明确决定。
 - 任务、交付、能力验收分开统计。只有基线中的能力有现行的获准验收事件，并核对独立复验证据、维护者决策、产品交付合并 SHA 已被 main 包含、对应 Windows CI 成功且必要依赖仍有效，才计入已验收。Issue 关闭、合并、CI 绿灯、任务拆分、GitHub Project 字段或执行者自报均不改变分母和正式进度。按稳定能力 ID 及唯一事件 ID 去重；同 ID 不同内容应拒绝。基线增减用新版本表达；不同版本不得直接比较百分点。
 - 执行者完成交付后按既有 Issue/PR 报告，不手工填进度。经正式验收，才在现有基线文件追加具时间和证据的事件：`accepted` 包含 `id, capability, at, issue, pr, head, delivery, decisionComment, verificationComment`；独立 Issue 评论含 `Engineering verification: PASS <head>`、`Implementation session: <ref>`、`Independent verification session: <ref>`（必须不同），维护者明确决策评论含 `Engineering decision: accepted <capability> @ <delivery>`。确实回退、撤销或交付已不再有效时，按原证据追加 `revoked` 事件（`id, capability, at, issue, decisionComment`）及维护者评论 `Engineering decision: revoked <capability>`；不改旧数据或现场数字，不要求为简单进度变化另建 Issue。语义回退不能只靠 Git 祖先检测，应记录撤销；缺凭据或读取失败则不把失效或未知状态算成已验收。
 - 快照由 GitHub Actions 的主线 push、Issue 事件、定时或人工触发自动生成，使用只读 GitHub 权限，不依赖 Dot、Agent 心跳或外部数据库。请求 PR 只跑计算测试，不发布权威快照。发布保留每次运行自己的快照（90 天），不用不断提交进度文件；更早的可追溯证据来自 Git 版本化能力事件、原 Issue/PR 和仍可用的 CI 记录。过期的历史快照不冒称可重建到任意时刻。真实趋势用两个以上的独立有效快照按同一分母核算，展示净增、撤销和实际耗时，样本不足不外推。

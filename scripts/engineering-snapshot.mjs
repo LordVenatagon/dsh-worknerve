@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkCoverage } from './design-coverage.mjs';
+import { checkCoverage, stageDependencies } from './design-coverage.mjs';
 
 export const repository = 'LordVenatagon/dsh-worknerve';
 const root = 'https://github.com/' + repository;
@@ -58,10 +58,13 @@ export function calculation(registry, observed, generatedAt) {
   if (coverage.errors.length) checked.errors.design = 'incomplete_or_changed';
   const result = registeredCalculation(registry, checked, generatedAt);
   result.designCoverage = coverage;
-  // Never infer downstream readiness for stages without an independently reviewed mapping.
+  // The registry contains capability events only. There is no trusted stage exit input yet.
   for (const stage of result.stages) {
-    if (stage.id !== coverage.stage || result.dataHealth !== 'current') stage.ready = false;
-    stage.waitingFor = stage.requires.filter(id => !result.stages.find(s => s.id === id)?.ready);
+    stage.registeredScopeComplete = result.dataHealth === 'current' && stage.scope > 0 &&
+      stage.confirmedAccepted === stage.scope;
+    stage.formalExit = 'unverified';
+    stage.ready = false;
+    stage.waitingFor = [...new Set([...stage.requires, ...(stageDependencies[stage.id] ?? [])])];
   }
   return result;
 }

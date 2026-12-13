@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Independently reviewed source anchors. Pin Git blobs, not checkout-specific CRLF.
@@ -13,6 +14,20 @@ const blobs = {
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
+// Existing PRs establish provenance. Neither pre-repair PR delivered the full supplement.
+const historicalPRs = new Map([[foundation, [38, 39]], [supplement, [54, 56]]]);
+// J04 C, lines 190–203. These are the stage edges only. H/ABI and #49 need separate decisions.
+export const stageDependencies = Object.freeze({
+  M01: Object.freeze([]), M2: Object.freeze(['M01']), M3: Object.freeze(['M2']), M4: Object.freeze(['M3']),
+});
+// A future trigger is a handoff, never a successful test for the current stage.
+const followups = {
+  executorAfterABI: ['Adapter / H4', 'M3–M4', 'accepted #10 ABI, isolation and separate authorization'],
+  optionalTechnologies: ['relevant DD owner', 'M2–M3', 'applicable H/DP probe and demonstrated benefit'],
+  desktop: ['DSH integration / DD09', 'Electron delivery', 'before using the desktop-specific path'],
+  deliveryFence: ['Authorization / Transaction', '#49 and H1/H2', 'before real commit or delivery'],
+  resume: ['maintainer', '#49', 'independent acceptance and explicit decision to resume'],
+};
 // Each group is a task outcome, with a distinct proof obligation per anchor.
 // The right side of the reconciliation lives on the actual capability in engineering-control.json.
 const groups = [
@@ -23,22 +38,29 @@ const groups = [
     effect: 149, cancellation: 169, acquisitionFailure: 169, releaseAndRestart: 169,
   }],
   [supplement, 50, 'protocol', {
-    canonicalCodec: 148, exactRevision: 'KERNELS:182',
+    canonicalCodec: 148, exactRevision: 'KERNELS:182', resultFailure: 148, codecExamples: 148, schemaHash: 148,
   }],
   [supplement, 50, 'storage', {
     driver: 150, repository: 150, rollback: 150, reopen: 150,
   }],
   [supplement, 50, 'connection', {
     accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
+    scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
     destination: 'WORKBENCH:783', connectionGeneration: 'WORKBENCH:783', boundedQueue: 'WORKBENCH:783',
+  }],
+  [supplement, 50, 'dependencies', {
+    license: 'STRUCTURE:190', provenance: 'STRUCTURE:190', integrity: 'STRUCTURE:190',
+    controlledScripts: 'STRUCTURE:190', cleanWindowsBuild: 171, uncachedExecution: 'STRUCTURE:205',
+    sharedRoots: 165, sealedIsolation: 165, validatorReferral: 165,
   }],
   [supplement, 50, 'integration', {
     buildDecision: 145, importGuards: 146, browser: 151, host: 152, diagnostics: 153,
     cacheInvalidation: 'STRUCTURE:205', tooling: 171, ownership: 173, regression: 328,
     independentHandover: 157, omissionControl: 159, ownerPorts: 167, independentOracle: 321,
+    originalEvidence: 157, newEvidence: 157, approvedDeferral: 157,
   }],
   [supplement, 50, 'laterConditions', {
-    executorAfterABI: 154, optionalTechnologies: 155,
+    executorAfterABI: 154, optionalTechnologies: 155, desktop: 137, deliveryFence: 147, resume: 159,
   }],
 ];
 
@@ -64,7 +86,13 @@ export function checkCoverage(registry, read = readDesign) {
       const source = typeof ref === 'number' ? 'ENGINEERING:' + ref : ref;
       const [name, line] = source.split(':');
       if (!sources[name]?.[Number(line) - 1]?.trim() || pending.has(id)) errors.push('invalid anchor ' + id);
-      obligations.push({ id, source, capability, issue, task });
+      const row = { id, source, capability, issue, task };
+      if (task === 'laterConditions') {
+        const [owner, target, trigger] = followups[id] ?? [];
+        if (!owner || !target || !trigger) errors.push('incomplete followup ' + id);
+        row.followup = { owner, target, trigger };
+      }
+      obligations.push(row);
       pending.add(id);
     }
   }
@@ -77,14 +105,26 @@ export function checkCoverage(registry, read = readDesign) {
   });
   const caps = registry.capabilities;
   if (!Array.isArray(caps) || !Array.isArray(registry.stages)) throw new Error('Invalid registry');
-  if (registry.stages.filter(s => s.id === 'M01').length !== 1) errors.push('missing or duplicate M01');
+  if (registry.baselineId !== 'WN-ENGINEERING-02') errors.push('unreviewed design baseline');
+  if (registry.stages.length !== Object.keys(stageDependencies).length) errors.push('stage inventory changed');
+  for (const [id, required] of Object.entries(stageDependencies)) {
+    const matches = registry.stages.filter(s => s.id === id);
+    const actual = matches[0]?.requires;
+    if (matches.length !== 1 || !Array.isArray(actual) || actual.length !== required.length ||
+        required.some(parent => !actual.includes(parent))) errors.push('wrong stage dependencies ' + id);
+  }
   for (const cap of caps) {
     if (cap.stage !== 'M01' && !cap.designTasks && ![foundation, supplement].includes(cap.id)) continue;
     if (cap.stage !== 'M01' || cap.module !== 'F01' || caps.filter(c => c.id === cap.id).length !== 1 ||
         !groups.some(([key, issue]) => key === cap.id && issue === cap.issue)) {
       errors.push('wrong assignment ' + cap.id);
     }
-    if (cap.id === supplement && !cap.requires?.includes(foundation)) errors.push('missing prerequisite #37');
+    if (!Array.isArray(cap.requires) || (cap.id === foundation ? cap.requires.length !== 0 :
+        cap.requires.length !== 1 || cap.requires[0] !== foundation)) errors.push('wrong prerequisites ' + cap.id);
+    if (!Array.isArray(cap.prs) || !historicalPRs.get(cap.id)?.every(pr => cap.prs.includes(pr)) ||
+        cap.prs.some(pr => !Number.isSafeInteger(pr) || pr < 1) || new Set(cap.prs).size !== cap.prs.length) {
+      errors.push('missing or invalid delivery references ' + cap.id);
+    }
     for (const [task, ids] of Object.entries(cap.designTasks ?? {})) {
       if (!Array.isArray(ids) || !ids.length) { errors.push('invalid task ' + task); continue; }
       for (const id of ids) {
@@ -96,12 +136,68 @@ export function checkCoverage(registry, read = readDesign) {
     }
   }
   for (const id of pending) errors.push('unassigned ' + id);
+  for (const event of registry.events ?? []) {
+    if (event.capability === supplement && event.type === 'accepted' &&
+        historicalPRs.get(supplement).includes(event.pr)) {
+      errors.push('partial delivery cannot establish all of #50: PR ' + event.pr);
+    }
+  }
   return { stage: 'M01', mapping: errors.length ? 'blocked' : 'mapped', errors, obligations };
+}
+
+// The report is a review aid, not a signature. Never convert this result into an acceptance event.
+export function checkHandover(coverage, report, candidate, hasEvidence) {
+  const errors = [...coverage.errors];
+  const pending = new Map(coverage.obligations.map(row => [row.id, row]));
+  const sections = report.split('<!-- M01 evidence -->');
+  const [body, ...end] = (sections[1] ?? '').split('<!-- /M01 evidence -->');
+  if (sections.length !== 2 || end.length !== 1 || !/^[a-f0-9]{40}$/.test(candidate) ||
+      body.trim().split(/\r?\n/)[0] !== 'Candidate ' + candidate) errors.push('missing or different candidate');
+  for (const line of body.split(/\r?\n/).filter(line => line.startsWith('| `'))) {
+    const [, ids, status, detail, tail] = line.split('|').map(cell => cell.trim());
+    const link = detail?.match(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/);
+    if (tail !== '' || !/^`[a-zA-Z]+(?:, [a-zA-Z]+)*`$/.test(ids) || !link ||
+        !hasEvidence(link[1])) errors.push('missing evidence ' + ids);
+    for (const id of ids.slice(1, -1).split(', ')) {
+      const row = pending.get(id);
+      const expected = row?.followup ? 'HANDOFF' : row?.issue === 37 ? 'ORIGINAL' : 'PASS';
+      if (!row || status !== expected) errors.push('unresolved or conflicting evidence ' + id);
+      pending.delete(id);
+    }
+  }
+  for (const id of pending.keys()) errors.push('missing evidence ' + id);
+  return { candidate, reviewIndex: errors.length ? 'blocked' : 'linked', formalExit: 'unverified', errors };
+}
+
+function readHandover(coverage) {
+  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const path = 'docs/reports/WN-M01-FOUNDATION-COVERAGE.md';
+  const report = readFileSync(resolve(cwd, path), 'utf8');
+  const candidate = report.match(/^Candidate ([a-f0-9]{40})\r?$/m)?.[1] ?? '';
+  const files = new Set(git('ls-files', '-z').split('\0'));
+  const result = checkHandover(coverage, report, candidate, ref => {
+    const target = relative(cwd, resolve(cwd, 'docs/reports', ref)).replaceAll('\\', '/');
+    return !!target && target !== path && files.has(target);
+  });
+  if (candidate) {
+    git('merge-base', '--is-ancestor', candidate, 'HEAD');
+    const inputs = ['--', '.', ':(exclude)' + path];
+    if (git('diff', '--name-only', candidate, ...inputs) || git('status', '--porcelain', ...inputs)) {
+      result.errors.push('checkout changed since verification');
+      result.reviewIndex = 'blocked';
+    }
+  }
+  return result;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const registry = JSON.parse(readFileSync(new URL('../docs/architecture/engineering-control.json', import.meta.url)));
-  const result = checkCoverage(registry);
+  const coverage = checkCoverage(registry);
+  if (process.argv.length > 3 || (process.argv.length === 3 && process.argv[2] !== '--handover')) {
+    throw new Error('Expected no arguments or --handover');
+  }
+  const result = process.argv[2] === '--handover' ? readHandover(coverage) : coverage;
   console.log(JSON.stringify(result, null, 2));
   if (result.errors.length) process.exitCode = 1;
 }

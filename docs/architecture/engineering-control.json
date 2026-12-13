@@ -53,11 +53,12 @@
       "issue": 50,
       "designTasks": {
         "lifecycle": ["effect", "cancellation", "acquisitionFailure", "releaseAndRestart"],
-        "protocol": ["canonicalCodec", "exactRevision"],
+        "protocol": ["canonicalCodec", "exactRevision", "resultFailure", "codecExamples", "schemaHash"],
         "storage": ["driver", "repository", "rollback", "reopen"],
-        "connection": ["accessBoundary", "subjectIsolation", "unknownCoverage", "unsubscribe", "destination", "connectionGeneration", "boundedQueue"],
-        "integration": ["buildDecision", "importGuards", "browser", "host", "diagnostics", "cacheInvalidation", "tooling", "ownership", "regression", "independentHandover", "omissionControl", "ownerPorts", "independentOracle"],
-        "laterConditions": ["executorAfterABI", "optionalTechnologies"]
+        "connection": ["accessBoundary", "subjectIsolation", "unknownCoverage", "unsubscribe", "scopeOwner", "proofOwner", "fenceOwner", "guardOwner", "destination", "connectionGeneration", "boundedQueue"],
+        "dependencies": ["license", "provenance", "integrity", "controlledScripts", "cleanWindowsBuild", "uncachedExecution", "sharedRoots", "sealedIsolation", "validatorReferral"],
+        "integration": ["buildDecision", "importGuards", "browser", "host", "diagnostics", "cacheInvalidation", "tooling", "ownership", "regression", "independentHandover", "omissionControl", "ownerPorts", "independentOracle", "originalEvidence", "newEvidence", "approvedDeferral"],
+        "laterConditions": ["executorAfterABI", "optionalTechnologies", "desktop", "deliveryFence", "resume"]
       },
       "prs": [
         54,

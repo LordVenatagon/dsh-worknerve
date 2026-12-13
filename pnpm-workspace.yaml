@@ -5,6 +5,7 @@ packages:
   - packages/dsh-plugin
 
 catalogMode: strict
+strictPeerDependencies: true
 catalog:
   '@playwright/test': 1.65.2
   '@types/node': 26.6.11

@@ -1,5 +1,7 @@
 # 现有项目从设计到交付的独立对账
 
+本文记录修复前的主线实测和初始反例。后续修复、独立拒收与再次复验见 [#50 候选交接](WN-M01-FOUNDATION-COVERAGE.md)。
+
 2026-12-13 · [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2) 产品范围 · [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50) 骨架接手 · [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 治理验证
 
 **M1 尚未达到阶段退出条件。** 已经能通过真实入口读取合成需求并卸载。反向复核找到两个关闭失败场景、一个输入精度错误、一个缺失的仓储交接和一组尚未证明的连接约束。当前没有完整的 R-101 改期链路。[#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 仍暂停。下列划分是原事项内的验证结果和建议分工，不新建 Issue、不变更授权或验收状态。
