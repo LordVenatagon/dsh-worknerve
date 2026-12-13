@@ -22,7 +22,10 @@ function source({ issues = [], pulls = [], files = {}, after = {} } = {}) {
 test('an empty queue sends the coordinator back to the original outcomes', () => {
   const report = projectReview(source());
   assert.equal(report.observation, 'observed');
-  assert.deepEqual(report.next, ['compare_outcomes_with_independent_evidence']);
+  assert.deepEqual(report.next, [
+    'trace_design_to_tasks_and_consumers',
+    'compare_outcomes_with_independent_evidence',
+  ]);
 });
 
 test('an assignee and an open PR call for ownership and delivery checks', () => {
@@ -30,6 +33,7 @@ test('an assignee and an open PR call for ownership and delivery checks', () => 
     issues: [issue], pulls: [pull], files: { 11: [{ filename: 'src/feature.ts' }] },
   }));
   assert.deepEqual(report.next, [
+    'trace_design_to_tasks_and_consumers',
     'check_existing_delivery_and_dependencies',
     'verify_scope_owner_and_current_attempt',
     'compare_outcomes_with_independent_evidence',

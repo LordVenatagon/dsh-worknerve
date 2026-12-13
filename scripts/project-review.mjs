@@ -92,6 +92,7 @@ export function projectReview(read = github) {
     next: [
       ...(changed || incomplete.length ? ['refresh_evidence'] : []),
       ...(overlaps.length ? ['coordinate_shared_paths'] : []),
+      'trace_design_to_tasks_and_consumers',
       ...(pulls.length ? ['check_existing_delivery_and_dependencies'] : []),
       ...(issues.length ? ['verify_scope_owner_and_current_attempt'] : []),
       'compare_outcomes_with_independent_evidence',

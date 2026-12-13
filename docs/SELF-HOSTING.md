@@ -85,11 +85,15 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 | 读回 | 如何处理 |
 | --- | --- |
-| `observed`（退出码 0） | 按 `next` 核对原交付、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
+| `observed`（退出码 0） | 按 `next` 从原设计查到任务及实际消费方，再核对交付、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
 | `partial` 或 `changed_during_read`（退出码 2） | 定位 `incomplete` 涉及的 PR 或重新读取已漂移的基准；已发现的交叠仍值得核实。 |
 | 读取失败（退出码 1） | 记录证据不可用，核实现有 GitHub 读取通道。缺失信息不解释为零工作。 |
 
-协调者在原事项记录有业务意义的变化。Issue 的指派与清单只提供检索线索，实际准入仍需可信授权、依赖及有效认领。该命令不会认领、写入、派发、签发验收或通知成员。独立验证可用 `pnpm test:governance` 在离线合成输入上复跑规则回归。
+**查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
+
+工具只读软件 DD、Adapter ED、PER 和 Business Context 的 Markdown 表格首列及部分编号标题。可按 ID 或同族前缀检索（如 `BC-A`、`PE-A`、`IE-A`、`SKL`）。返回 0 只代表检索成功，1 表示输入或 Git 读取失败，2 表示未找到指定项或 XCON 两表行数、列结构需核对。其他格式、未列明的族成员、不同层级的证据与语义必须回原文独立审查。检索结果不授予权限，不签发验收。
+
+协调者在原事项记录有业务意义的变化。Issue 的指派与清单只提供检索线索，实际准入仍需可信授权、依赖及有效认领。上述命令不会认领、写入、派发或通知成员。独立验证可用 `pnpm test:governance` 在本地设计和合成输入上复跑规则回归。
 
 1. On the parent requirement, the stage owner records the intended user, the capability they should gain, the supported environment and an observation that would disprove the claim. Link the approved design, scope, baseline and authority. Use the same record across sessions.
 2. At each handoff, compare that claim with the current integrated result. Reuse the relevant task or choose an experiment when the missing piece is evidence. Check the current authorization, dependencies and active owner before writing. Keep one implementation attempt per task.

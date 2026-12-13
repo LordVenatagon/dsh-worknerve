@@ -19,7 +19,7 @@ Engineering feedback / 工程反馈：follow [GOV-001 §4.1](docs/DEVELOPMENT-GO
 | 工作情境 | 记录位置与最少内容 |
 | --- | --- |
 | 首次提出目标或阶段 | 用 [需求模板](.github/ISSUE_TEMPLATE/requirement.md) 写使用方、场景、可验证结果、范围、负责人及决定状态。目标和阶段已有权威入口时，补到原父事项。 |
-| 父事项下需要独立分责或验收 | 用 [任务模板](.github/ISSUE_TEMPLATE/task.md) 链接父事项、授权和设计，只补本任务的交付范围、执行边界和证据。 |
+| 父事项下需要独立分责或验收 | 按[原设计核对任务](docs/DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)。用 [任务模板](.github/ISSUE_TEMPLATE/task.md) 链接父事项、授权、原场景与验收，指明本项补哪段行为、谁验证组合、什么反例能判错。 |
 | 轻量修正或日常进展 | 在原 Issue/PR 写改动或进展及检查结果。小型文档修正可直接用 PR。 |
 | 观察到缺陷或设计反例 | 在原事项记录基准、预期与观察、证据、影响、负责人和回归。确需独立跟进时用 [反馈模板](.github/ISSUE_TEMPLATE/feedback.md)。 |
 | 交付、受托验收与阶段退出 | 用 [PR 模板](.github/pull_request_template.md) 链接实现及验证证据。在权威任务留交棒及适用的受托验收。阶段退出由维护者在父事项依据全范围覆盖和独立交棒作出决定。 |

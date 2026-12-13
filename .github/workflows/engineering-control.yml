@@ -12,6 +12,12 @@ on:
       - 'scripts/tests/engineering-snapshot-summary.test.mjs'
       - 'scripts/project-review.mjs'
       - 'scripts/tests/project-review.test.mjs'
+      - 'scripts/project-trace.mjs'
+      - 'scripts/tests/project-trace.test.mjs'
+      - 'docs/architecture/software/*.md'
+      - 'docs/PERCEPTION-ARCHITECTURE.md'
+      - 'docs/BUSINESS-CONTEXT.md'
+      - 'docs/adapter/ED-*.md'
       - 'docs/architecture/engineering-control.json'
   issues:
     types: [opened, closed, reopened, edited, milestoned, demilestoned]
@@ -46,6 +52,7 @@ jobs:
       - run: node --test scripts/tests/engineering-snapshot.test.mjs
       - run: node --test scripts/tests/engineering-snapshot-summary.test.mjs
       - run: node --test scripts/tests/project-review.test.mjs
+      - run: node --test scripts/tests/project-trace.test.mjs
       - name: Generate authoritative snapshot from default branch
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
