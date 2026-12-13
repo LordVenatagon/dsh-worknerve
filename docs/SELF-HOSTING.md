@@ -159,6 +159,10 @@ Sources: [GitHub rulesets](https://docs.github.com/en/repositories/configuring-b
 
 ## 8. Engineering Control / 工程状态与独立验收
 
+**设计与任务对账。** 拆分、接手和退出前运行 `pnpm project:coverage`。当前已核对范围为 M01。在 [99101e3 的设计](architecture/software/ENGINEERING.md) 上从 J06、J04 两张表、未编号行为、J05 与适用 DD 独立选取原行，由[检查器](../scripts/design-coverage.mjs)记录原文位置、Git blob 和验收义务。任务侧只在[现有登记](architecture/engineering-control.json)的 designTasks 引用这些义务。#37 原范围保留；#50 承接生命周期、协议、仓储、连接、集成交接，laterConditions 只保留后续触发条件。读原文时按输出的文件名和行号定位。来源变化先复读变更及其消费者，再更新锚点和任务分工，不可只刷新哈希。
+
+遗漏、重复、错派、缺前置、擅自移入后置或基准漂移会阻止检查通过。实际快照此时显示 partial，进度不显示为 100%，ready 为 false。映射通过仅表示知道谁承接什么，还要在任务对应的实际组合提交上复跑正反例并独立验收。未完成设计对账的阶段不计算为 ready。扩展阶段时先独立枚举源义务，补删项与错接反例，再接入该阶段任务。候选不能用本地检查自签，底稿及检查器自身的变化仍需独立核对，#52 的受保护验证与执行门禁另验。
+
 ### 8.1 权威入口与可核对的计算
 
 运行页 Summary 给出采集时的范围、计数、证据定位与待核对事项。可对下载的同次产物运行 `node scripts/engineering-snapshot-summary.mjs engineering-readback/engineering-snapshot.json`。范围中即使全部登记项都有记录，仍需从父目标独立检查未登记义务、交接与退出决定。只有执行授权及其现行前置能决定是否开工。

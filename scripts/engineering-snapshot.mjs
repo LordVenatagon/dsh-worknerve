@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkCoverage } from './design-coverage.mjs';
 
 export const repository = 'LordVenatagon/dsh-worknerve';
 const root = 'https://github.com/' + repository;
@@ -52,6 +53,21 @@ export function validate(registry) {
 }
 
 export function calculation(registry, observed, generatedAt) {
+  const coverage = checkCoverage(registry);
+  const checked = { ...observed, errors: { ...observed.errors } };
+  if (coverage.errors.length) checked.errors.design = 'incomplete_or_changed';
+  const result = registeredCalculation(registry, checked, generatedAt);
+  result.designCoverage = coverage;
+  // Never infer downstream readiness for stages without an independently reviewed mapping.
+  for (const stage of result.stages) {
+    if (stage.id !== coverage.stage || result.dataHealth !== 'current') stage.ready = false;
+    stage.waitingFor = stage.requires.filter(id => !result.stages.find(s => s.id === id)?.ready);
+  }
+  return result;
+}
+
+// Pure registered-scope arithmetic, tested with synthetic registries. Never publish it directly.
+export function registeredCalculation(registry, observed, generatedAt) {
   if (!instant(generatedAt) || !sha.test(observed?.commit)) fail('Invalid snapshot provenance');
   const history = validate(registry).filter((e) => Date.parse(e.at) <= Date.parse(generatedAt));
   const latest = new Map(history.map((e) => [e.capability, e]));

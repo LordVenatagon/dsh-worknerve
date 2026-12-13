@@ -10,6 +10,7 @@
   "scripts": {
     "project:review": "node scripts/project-review.mjs",
     "project:trace": "node scripts/project-trace.mjs",
+    "project:coverage": "node scripts/design-coverage.mjs",
     "test:governance": "node --test scripts/tests/*.test.mjs",
     "typecheck": "node ./node_modules/typescript-native/bin/tsc -p tsconfig.json",
     "build": "nx run-many -t build --exclude dsh-worknerve",

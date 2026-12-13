@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/engineering-control.yml'
       - 'scripts/engineering-snapshot.mjs'
+      - 'scripts/design-coverage.mjs'
+      - 'scripts/tests/design-coverage.test.mjs'
       - 'scripts/engineering-snapshot-summary.mjs'
       - 'scripts/tests/engineering-snapshot.test.mjs'
       - 'scripts/tests/engineering-snapshot-summary.test.mjs'
@@ -53,6 +55,8 @@ jobs:
           node-version: 26.15.0
           package-manager-cache: false
       - run: node --test scripts/tests/engineering-snapshot.test.mjs
+      - run: node --test scripts/tests/design-coverage.test.mjs
+      - run: node scripts/design-coverage.mjs
       - run: node --test scripts/tests/engineering-snapshot-summary.test.mjs
       - run: node --test scripts/tests/project-review.test.mjs
       - run: node --test scripts/tests/project-trace.test.mjs

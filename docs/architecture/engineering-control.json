@@ -36,6 +36,9 @@
       "stage": "M01",
       "module": "F01",
       "issue": 37,
+      "designTasks": {
+        "original": ["baseline", "workspace", "composition", "architecture", "continuity", "handover"]
+      },
       "prs": [
         38,
         39
@@ -48,6 +51,14 @@
       "stage": "M01",
       "module": "F01",
       "issue": 50,
+      "designTasks": {
+        "lifecycle": ["effect", "cancellation", "acquisitionFailure", "releaseAndRestart"],
+        "protocol": ["canonicalCodec", "exactRevision"],
+        "storage": ["driver", "repository", "rollback", "reopen"],
+        "connection": ["accessBoundary", "subjectIsolation", "unknownCoverage", "unsubscribe", "destination", "connectionGeneration", "boundedQueue"],
+        "integration": ["buildDecision", "importGuards", "browser", "host", "diagnostics", "cacheInvalidation", "tooling", "ownership", "regression", "independentHandover", "omissionControl", "ownerPorts", "independentOracle"],
+        "laterConditions": ["executorAfterABI", "optionalTechnologies"]
+      },
       "prs": [
         54,
         56
