@@ -66,7 +66,7 @@ The Attention label provides one shared filter because GitHub Projects supports 
 ### Native workflows and audit
 
 1. Open the Project's top-right menu → **Workflows** → **Default workflows**. Open **Auto-add to project**, select **Edit**, choose only `LordVenatagon/dsh-worknerve`, enter `is:issue`, then **Save and turn on workflow**. Provision existing Issues explicitly. Verify the next genuine new Issue enters the Project. [Auto-add configuration](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/adding-items-automatically)
-2. Use **Item added to project** → **Status: Todo** if a technical intake default is needed. The task template declares **Proposed**. During triage set empty custom Execution to **Proposed** and record who classified it. Only an authorized decision advances it to **Ready**. Create new Issues from the repository templates or an unfiltered view. Adding from a filtered view can populate fields implicitly. [Built-in workflows](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations) · [Filter behavior](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/filtering-projects)
+2. Use **Item added to project** → **Status: Todo** if a technical intake default is needed. The task template declares **Proposed**. During triage set empty custom Execution to **Proposed** and record who classified it. The coordinator records Ready after verifying current task or stage authorization, dependencies, ownership and scope. Create new Issues from the repository templates or an unfiltered view. Adding from a filtered view can populate fields implicitly. [Built-in workflows](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations) · [Filter behavior](https://docs.github.com/en/issues/planning-and-tracking-with-projects/customizing-views-in-your-project/filtering-projects)
 3. Turn off **Item closed**, **Pull request merged**, **Auto-close issue**, and any rule that accepts, closes or archives work based on a merge or CI. In **Statuses** → **Sync with issue status**, verify that the toggle is off. Inspect **Pull request linked to issue** and **Item reopened** before enabling either. Keep automated archival disabled until the user approves an explicit acceptance-based rule. Disable **Auto-add sub-issues to project** so related items never import from another repository through this rule. [Workflow defaults and status sync](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations)
 4. Link delivery PRs and Issues both ways. Use `Refs #N` and omit auto-closing keywords from delivery PRs. Record Actions run URL, head SHA and result on the task. Reproducible local evidence may carry **CI Not Run**. For schedule changes record old and new dates, decision, reason and observed time on the affected Issue.
 5. Reopen each view and workflow to confirm saved state. Read back exposed configuration via supported APIs. Record remaining settings, unobserved trigger behavior and unavailable history on #3. Configuration, capability discovery and observed execution each require their own evidence.
@@ -81,11 +81,25 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 ## 4. Operating loop / 执行闭环
 
-1. ChatGPT records the requirement or task with its stable ID, parent and related work, authoritative specification, baseline commit, objective, allowed scope and exclusions, dependencies, executor and acceptance criteria. Keep one authoritative specification and link to it from tracking records. Record Ready and Stage after verifying task authorization or inherited stage authorization, scope and dependencies; do not request duplicate approval.
-2. Codex checks the latest Issue, AGENTS, task specification and existing branches and PRs. Record observed start and In Progress, then work on an authorized branch. Link the authorized session ID or URL if available, otherwise use Unknown. A coordination session can reference several tasks; each implementation or independent verification session is scoped to one task. A task can span several attempts/sessions.
-3. Codex records substantive checkpoints, blockers, local test results and delivery links. Use a new Issue for independently managed, assigned or accepted work. Leave individual tool calls and session steps in their session.
-4. Codex sets Review Ready after the task's delivery conditions are evidenced. ChatGPT independently reviews the actual diff and evidence. Record the review recommendation or requested rework, including failed checks, open blockers and checks marked Not Run.
-5. Record merge, integration and acceptance separately. For an explicitly delegated ordinary Task, the non-implementing verifier may record Accepted, update Project, set observed end and close the Issue when all predefined gates pass. Otherwise obtain the maintainer's decision. Main merge and parent/stage/product acceptance remain separate. Reconcile stale Proposed text with verified authorization/actual state. Automatically clean task-owned temporary resources and preserve evidence, then reassess the stage and create/reuse and start the next eligible task without waiting for a reminder; see Agent Engineering Guide §8.2.
+**当班交接。** 先看[项目运行规则](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转)。在仓库根目录运行 `pnpm project:review`（Node 26、pnpm 12.27、可读取本仓库的 GitHub CLI）。它只读开放事项、PR 的基准和提交、文件列表及重命名前路径。人工与各宿主 Agent 复用同一输出。多人共改同一文件时由整合人协调。同一任务占用、不同目录影响同一契约、未推送的工作及暂停仍须查原始记录。
+
+| 读回 | 如何处理 |
+| --- | --- |
+| `observed`（退出码 0） | 按 `next` 从原设计查到任务及实际消费方，再核对交付、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
+| `partial` 或 `changed_during_read`（退出码 2） | 定位 `incomplete` 涉及的 PR 或重新读取已漂移的基准；已发现的交叠仍值得核实。 |
+| 读取失败（退出码 1） | 记录证据不可用，核实现有 GitHub 读取通道。缺失信息不解释为零工作。 |
+
+**查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
+
+工具只读软件 DD、Adapter ED、T02 §3、PER、Business Context、首发门槛和产品路线的 Markdown 表格首列及部分编号标题。可按 ID 或同族前缀检索（如 `BC-A`、`PE-A`、`IE-A`、`SKL`）。T02 §2 仅用于枚举，须回 ED 或 §3 读取用例。核对 FR、EP 和 P2 时按原文和原编号区分同前缀的其他条目。返回 0 只代表检索成功，1 表示输入或 Git 读取失败，2 表示未找到指定项或 XCON 两表行数、列结构需核对。其他格式、未列明的族成员、不同层级的证据与语义必须回原文独立审查。检索结果不授予权限，不签发验收。见[项目实测与反例](reports/PROJECT-DESIGN-AUDIT.md)。
+
+协调者在原事项记录有业务意义的变化。Issue 的指派与清单只提供检索线索，实际准入仍需可信授权、依赖及有效认领。上述命令不会认领、写入、派发或通知成员。独立验证可用 `pnpm test:governance` 在本地设计和合成输入上复跑规则回归。
+
+1. On the parent requirement, the stage owner records the intended user, the capability they should gain, the supported environment and an observation that would disprove the claim. Link the approved design, scope, baseline and authority. Use the same record across sessions.
+2. At each handoff, compare that claim with the current integrated result. Reuse the relevant task or choose an experiment when the missing piece is evidence. Check the current authorization, dependencies and active owner before writing. Keep one implementation attempt per task.
+3. Record substantive checkpoints, tested commits, environments, actual outcomes and limitations in the original Issue/PR. Repair and retest routine failures there within the grant and budget.
+4. The independent verifier derives expectations from the authoritative design, tries the supported entry from a clean environment and reconciles the results with the implementation report. Link the applicable positive and negative evidence. An ordinary delegated task can be accepted after its own gates pass.
+5. The stage owner returns to the parent objective even when the queue is empty. For stage acceptance, report what the next user can rely on, failures and approved deferrals, and the decision requested. Only the maintainer can confirm stage exit. Main integration, release and downstream execution have their own decisions. Record a material contradiction to a prior conclusion once, identify affected dependents and continue independent authorized work. See [GOV-001](DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001).
 6. The future read-only GitHub Adapter in #5 captures available fields, relationships, PR/CI and supported history after separate authorization. Preserve source IDs, evidence and unknowns. File a defect with raw evidence, intended semantics and an independently verified correction when needed.
 
 ### Concurrent collaboration / 并发协作
@@ -145,12 +159,22 @@ Sources: [GitHub rulesets](https://docs.github.com/en/repositories/configuring-b
 
 ## 8. Engineering Control / 工程状态与独立验收
 
+**设计与任务对账。** 拆分、接手和退出前运行 `pnpm project:coverage`。当前已核对范围为 M01。在 [99101e3 的设计](architecture/software/ENGINEERING.md) 上从 J06、J04 两张表、未编号行为、J05 与适用 DD 独立选取原行，由[检查器](../scripts/design-coverage.mjs)记录原文位置、Git blob 和验收义务。任务侧只在[现有登记](architecture/engineering-control.json)的 designTasks 引用这些义务。#37 原范围保留；#50 承接生命周期、协议、仓储、连接、集成交接，laterConditions 只保留后续触发条件。读原文时按输出的文件名和行号定位。来源变化先复读变更及其消费者，再更新锚点和任务分工，不可只刷新哈希。
+
+遗漏、重复、错派、缺前置、擅自移入后置、用已知局部交付接受整个补项或基准漂移会阻止检查通过。实际快照此时显示 partial，百分比为空。J04 的阶段依赖单独核对，即使登记丢失了 M2 对 M01 的依赖，快照仍保留等待关系。扩展阶段时先由非实施方从原设计枚举可分别失败的结果、实际消费者和跨阶段依赖，补删项与错接反例，再接入该阶段任务。
+
+**复验与返工。** 每个任务明确可交接结果、由哪个入口消费、允许改动哪些文件、正反例和未满足时的行为。按现场已有实现和授权选择执行者，未指派不能推定已认领。共享出口由本次整合人统一改动，其他人核实独立部分。复核人从原设计反查实际制品，固定 SHA 和命令。失败先保留可复现反例，回到对应任务修复，再用新制品独立复验。缺批准、跨范围变更及阶段决定交回维护者。
+
+M01 提交阶段复核前运行 `pnpm project:coverage --handover`。在 [#50 现有报告](reports/WN-M01-FOUNDATION-COVERAGE.md) 逐条引用同一候选证据。原范围用 ORIGINAL，当期复验用 PASS，明确的后续条件用 HANDOFF，失败或未测保留 FAIL / NOT RUN 并阻断交接。候选必须是当前提交或仅差本报告的祖先。缺行、重复、引用文件丢失和候选变化都会阻止核对。linked 只证明索引齐全，仍须独立复读来源、测试内容、实跑输出与后置批准。报告自述和本地检查不能签发验收，#52 的受保护验证与执行门禁另验。
+
 ### 8.1 权威入口与可核对的计算
+
+运行页 Summary 给出采集时的范围、计数、证据定位与待核对事项。可对下载的同次产物运行 `node scripts/engineering-snapshot-summary.mjs engineering-readback/engineering-snapshot.json`。范围中即使全部登记项都有记录，仍需从父目标独立检查未登记义务、交接与退出决定。只有执行授权及其现行前置能决定是否开工。
 
 - 入口：[Engineering control snapshot](https://github.com/LordVenatagon/dsh-worknerve/actions/workflows/engineering-control.yml)。读默认分支最近成功运行的 `engineering-snapshot` artifact 内的 `engineering-snapshot.json`。按 `authorityCommit` 读取同一版本的 [能力基线](architecture/engineering-control.json)，按快照链接抽查 Issue、PR、独立验收记录与对应 Windows CI。能力基线是验收口径，不是 GitHub 项目看板的工单数量。Projects 现有 Modules / Execution / Acceptance 只做观察，不生成另一份数字。
 - 完整性与可信证明复审（#52）：区分已登记范围进度、已确认阶段覆盖、正式阶段退出、开工授权。仅登记能力全部通过不能证明权威阶段目标完整；partial、未知、前置阶段无效、正式退出证据缺失不能表示阶段就绪。实际实现须对账阶段覆盖及跨阶段依赖传播；不以 Issue/Project 字段当作授权。现有脚本的 verificationComment 只校验文本与不同会话字符串，并未验证独立作者/受信签发、不可变证据摘要；现有 CI 检查校验 app/head/name 而非完整 workflow/run/job 及政策版本，均是待修复缺口，不是已启用安全保证。不得据此抹去原 #37 历史验收，也不能自动将旧证明迁移为新门禁通过。#52 独立实证前保持 Not Operational。
 - 初始口径由 Issue [#37](https://github.com/LordVenatagon/dsh-worknerve/issues/37) 的 F01 骨架验收清单约束，旧 WN-ENGINEERING-01 只锚定 M0/M1 的这一项能力；WN-ENGINEERING-02 补登记 #50 的实际阶段缺口，不撤销旧事件，两个版本不比较百分点。M2–M4 没有可核验能力分母时显示 Unknown，不编百分比，不把仓库总体宣布为 0%。原 [#38](https://github.com/LordVenatagon/dsh-worknerve/pull/38) 合并和 [Pilot 02](https://github.com/LordVenatagon/dsh-worknerve/pull/39#issuecomment-7587952352) 复验记录是原始事实，不等于 #37 正式验收或本体系试运行通过。
-- **基线迁移期读法（#51/#52）：** 新快照若仍显示旧事件 `WN-M01-FOUNDATION-E46F538-ACCEPTED` 为 `accepted`，只表示 #37 按原口径通过，其原作品、独立复验及历史 1/1 保留。新基线里的登记范围 1/2 不可与旧百分比直接比较，也不说明该事件通过新可信门禁。#52 独立实证前，新证明口径及未核覆盖按 `unverified` / `Unknown` 报告；当前脚本的 `ready` 只当作已登记范围信号，不作阶段退出、开工或恢复依据。后续在 #52 分开记录证明版本、覆盖和退出决定；不得重写旧事件或快照。
+- **基线迁移期读法（#51/#52）**。新快照若仍显示旧事件 `WN-M01-FOUNDATION-E46F538-ACCEPTED` 为 `accepted`，只表示 #37 按原口径通过。保留原独立复验和历史 1/1，新登记范围 1/2 不可与旧百分比直接比较。只有数据完整且登记项全部获验时 `registeredScopeComplete` 才为 true。在可信阶段签发输入经 #52 独立验证前，`formalExit` 保持 unverified，`ready` 保持 false。即使阶段获验，#49 恢复也须另有明确决定。
 - 任务、交付、能力验收分开统计。只有基线中的能力有现行的获准验收事件，并核对独立复验证据、维护者决策、产品交付合并 SHA 已被 main 包含、对应 Windows CI 成功且必要依赖仍有效，才计入已验收。Issue 关闭、合并、CI 绿灯、任务拆分、GitHub Project 字段或执行者自报均不改变分母和正式进度。按稳定能力 ID 及唯一事件 ID 去重；同 ID 不同内容应拒绝。基线增减用新版本表达；不同版本不得直接比较百分点。
 - 执行者完成交付后按既有 Issue/PR 报告，不手工填进度。经正式验收，才在现有基线文件追加具时间和证据的事件：`accepted` 包含 `id, capability, at, issue, pr, head, delivery, decisionComment, verificationComment`；独立 Issue 评论含 `Engineering verification: PASS <head>`、`Implementation session: <ref>`、`Independent verification session: <ref>`（必须不同），维护者明确决策评论含 `Engineering decision: accepted <capability> @ <delivery>`。确实回退、撤销或交付已不再有效时，按原证据追加 `revoked` 事件（`id, capability, at, issue, decisionComment`）及维护者评论 `Engineering decision: revoked <capability>`；不改旧数据或现场数字，不要求为简单进度变化另建 Issue。语义回退不能只靠 Git 祖先检测，应记录撤销；缺凭据或读取失败则不把失效或未知状态算成已验收。
 - 快照由 GitHub Actions 的主线 push、Issue 事件、定时或人工触发自动生成，使用只读 GitHub 权限，不依赖 Dot、Agent 心跳或外部数据库。请求 PR 只跑计算测试，不发布权威快照。发布保留每次运行自己的快照（90 天），不用不断提交进度文件；更早的可追溯证据来自 Git 版本化能力事件、原 Issue/PR 和仍可用的 CI 记录。过期的历史快照不冒称可重建到任意时刻。真实趋势用两个以上的独立有效快照按同一分母核算，展示净增、撤销和实际耗时，样本不足不外推。
@@ -190,6 +214,6 @@ V02、V06、V10、V11、V13、V14 必须在真实环境通过。V03–V05、V07�
 
 **独立会话与定时任务的输入**（仅给仓库地址和本节，不给建设者的主观结论）：
 
-> 只读 `LordVenatagon/dsh-worknerve` 的本节、权威快照及其 GitHub 原证据。报告当前真实工程进度、模块及阶段状态、最近有效增量、验收证据、关键路径与阻塞、下一阶段就绪、建设速度及趋势、偏差或风险、待维护者决定事项、更新时间与可信度。每个结论附源链接，不能核对应标 Unknown 或 Not Run。不要改仓库、调度工作或填补数据。首两次有效读取分别记录 run ID 和证据；之后仅在真实进展或异常变化时发送更新。
+> 只读本节、主线快照及其 GitHub 原证据。依次核对十项：项目已证能力与登记范围、模块及阶段状态、最近有效增量、独立验收证据、关键依赖与阻塞、后续阶段前置与单独授权、建设速度及趋势、偏差与风险、待维护者决定事项、更新时间与可信度。附来源、生成时间和基准。单次 Actions Summary 只反映该次采集，先对账最新主线、较新失败及现场决定。缺证记 Unknown，未实跑记 Not Run。首两次有效读取记录 run ID 与源证据。以后按 GOV-001 §3.1，仅对需要维护者介入或推翻关键结论的新事实发送通知。普通进展留在原记录，无变化安静退出。
 
 后续在正常交付期间保存两次读回、跨日对账、Dot 未参与的自动更新及独立验收的证据链接。没达到真实运行门槛前保持 Not Operational；不为凑样本编造工程任务。

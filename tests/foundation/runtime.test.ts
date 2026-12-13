@@ -85,6 +85,33 @@ describe('managed foundation', () => {
     expect(events).toEqual(['acquire', 'release', 'acquire', 'release', 'view-close', 'acquire', 'release']);
   });
 
+  it('commits and rolls back through the managed repository, fencing handles across restarts', async () => {
+    const runtime = createManagedBackendRuntime({ databasePath: databasePath() });
+    expect(runtime.foundationChecks()).toBeUndefined();
+    try {
+      expect(await runtime.start()).toBe('started');
+      const first = runtime.foundationChecks()!;
+      first.record('a', [{ name: 'boot', outcome: 'pass' }, { name: 'probe', outcome: 'fail' }]);
+      expect(() => first.record('a', [
+        { name: 'rollback', outcome: 'pass' }, { name: 'boot', outcome: 'fail' }
+      ])).toThrow();
+      expect(first.lookup('a', 'rollback')).toBeUndefined();
+      expect(first.lookup('a', 'boot')).toBe('pass');
+      const closing = runtime.close();
+      expect(() => first.lookup('a', 'boot')).toThrow();
+      expect(await closing).toBe('closed');
+      expect(await runtime.start()).toBe('started');
+      expect(() => first.record('b', [{ name: 'boot', outcome: 'fail' }])).toThrow();
+      const reopened = runtime.foundationChecks()!;
+      expect(reopened.lookup('a', 'boot')).toBe('pass');
+      expect(reopened.lookup('a', 'probe')).toBe('fail');
+      expect(reopened.lookup('a', 'rollback')).toBeUndefined();
+      expect(reopened.lookup('b', 'boot')).toBeUndefined();
+    } finally {
+      expect(await runtime.close()).toBe('closed');
+    }
+  });
+
   it('rolls back and reopens a real WAL database after a process exits before COMMIT', () => {
     const path = databasePath();
     const owner = openFoundationDatabase(path);

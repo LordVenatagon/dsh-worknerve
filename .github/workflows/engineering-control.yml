@@ -7,7 +7,22 @@ on:
     paths:
       - '.github/workflows/engineering-control.yml'
       - 'scripts/engineering-snapshot.mjs'
+      - 'scripts/design-coverage.mjs'
+      - 'scripts/tests/design-coverage.test.mjs'
+      - 'scripts/engineering-snapshot-summary.mjs'
       - 'scripts/tests/engineering-snapshot.test.mjs'
+      - 'scripts/tests/engineering-snapshot-summary.test.mjs'
+      - 'scripts/project-review.mjs'
+      - 'scripts/tests/project-review.test.mjs'
+      - 'scripts/project-trace.mjs'
+      - 'scripts/tests/project-trace.test.mjs'
+      - 'docs/architecture/software/*.md'
+      - 'docs/PERCEPTION-ARCHITECTURE.md'
+      - 'docs/BUSINESS-CONTEXT.md'
+      - 'docs/adapter/ED-*.md'
+      - 'docs/adapter/T02-ACCEPTANCE-MATRIX.md'
+      - 'docs/FIRST-RELEASE-GATES.md'
+      - 'docs/PRODUCT-ROADMAP.md'
       - 'docs/architecture/engineering-control.json'
   issues:
     types: [opened, closed, reopened, edited, milestoned, demilestoned]
@@ -40,12 +55,20 @@ jobs:
           node-version: 26.15.0
           package-manager-cache: false
       - run: node --test scripts/tests/engineering-snapshot.test.mjs
+      - run: node --test scripts/tests/design-coverage.test.mjs
+      - run: node scripts/design-coverage.mjs
+      - run: node --test scripts/tests/engineering-snapshot-summary.test.mjs
+      - run: node --test scripts/tests/project-review.test.mjs
+      - run: node --test scripts/tests/project-trace.test.mjs
       - name: Generate authoritative snapshot from default branch
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           ENGINEERING_BASE_SHA: ${{ github.sha }}
         run: node scripts/engineering-snapshot.mjs engineering-snapshot.json
+      - name: Show registered capability progress
+        if: (success() || failure()) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: node scripts/engineering-snapshot-summary.mjs engineering-snapshot.json
       - name: Preserve immutable snapshot evidence
         if: (success() || failure()) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && hashFiles('engineering-snapshot.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

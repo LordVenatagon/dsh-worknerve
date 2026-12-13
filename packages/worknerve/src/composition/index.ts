@@ -2,11 +2,11 @@ import { decodeCanonicalSnapshot as decodeSnapshot } from '@worknerve/contracts/
 import { openFoundationDatabase } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
-import type { ViewClient } from '@worknerve/contracts/view';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
-import { bindRequirementReader, type RequirementAccess } from '../kernels/authorization/index.ts';
+import { bindRequirementReader, type RequirementAccess, type ReadContext } from '../kernels/authorization/index.ts';
 import type { RequirementSource } from '../domains/context/index.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
+import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
 import { checkAvailability as checkIntegration, owner as integration } from '../domains/integration/index.ts';
 import { checkAvailability as checkAdapter, owner as adapter } from '../domains/adapter/index.ts';
 import { owner as context } from '../domains/context/index.ts';
@@ -55,22 +55,30 @@ export function createStructureProbe() {
 }
 
 /** Trusted bootstrap ports. The default assembly exposes no requirement access. */
-export interface RuntimePorts {
+export interface RuntimePorts extends ViewAdmission {
   readonly access: RequirementAccess;
   readonly source: RequirementSource;
   readonly resources?: readonly AcquireResource[];
 }
 
-export function createWorkNerveRuntime(ports?: RuntimePorts) {
+function assemble(ports?: RuntimePorts) {
   const runtime = createRuntime(ports?.resources ?? []);
   return {
     start: runtime.start,
     close: runtime.close,
-    openView(verifiedSubject: string): ViewClient {
-      const mayRead = ports ? bindRequirementReader(ports.access, verifiedSubject) : () => false;
-      return createViewClient(runtime.generation(), ports?.source, mayRead);
+    released: runtime.released,
+    openView(verifiedSubject: string, current: () => boolean, context?: ReadContext) {
+      const generation = runtime.generation();
+      if (!generation) return;
+      const mayRead = ports ? bindRequirementReader(ports.access, verifiedSubject, context) : () => false;
+      return { ...createViewClient(generation, ports?.source, mayRead, current), active: generation.active };
     }
   };
+}
+
+export function createWorkNerveRuntime(ports?: RuntimePorts) {
+  const { start, close, openView } = assemble(ports);
+  return { start, close, ...createViewSessions(ports, openView) };
 }
 
 export interface ManagedRuntimeOptions {
@@ -78,15 +86,30 @@ export interface ManagedRuntimeOptions {
   readonly databasePath?: string;
 }
 
+// JSON.parse can round a non-integer onto an integer. Count decimal places in
+// the original numeric token, including exponent shifts and trailing zeros.
+function exactInteger(token: string) {
+  const [mantissa, exponent = '0'] = token.split(/[eE]/);
+  const [whole, fraction = ''] = mantissa.replace(/^-/, '').split('.');
+  const digits = whole + fraction;
+  let last = digits.length;
+  while (last && digits[last - 1] === '0') last--;
+  return !last || Number(exponent) >= fraction.length - (digits.length - last);
+}
+
 export function decodeCanonicalSnapshot(wire: string, expected: Parameters<typeof decodeSnapshot>[1]) {
   let candidate: unknown;
+  const invalid = new WeakSet<object>();
   try {
-    candidate = JSON.parse(wire);
+    candidate = JSON.parse(wire, function (this: object, key: string, value: unknown, context?: { source?: string }) {
+      if (key === 'revision' && typeof value === 'number' &&
+          (!context?.source || !exactInteger(context.source))) invalid.add(this);
+      return value;
+    });
   } catch {
     return { ok: false, error: { code: 'invalid-data' } } as const;
   }
-  if (candidate && typeof candidate === 'object' && 'revision' in candidate &&
-      !Number.isSafeInteger(candidate.revision)) {
+  if (candidate && typeof candidate === 'object' && invalid.has(candidate)) {
     return { ok: false, error: { code: 'invalid-data' } } as const;
   }
   const decoded = decodeSnapshot(candidate, expected);
@@ -100,21 +123,15 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
 
   function createOwner() {
     return createFoundationScope(() => {
-      const runtime = createWorkNerveRuntime(options.ports);
+      const runtime = assemble(options.ports);
       const store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
-      if (runtime.start() === 'started') return { runtime, store };
-      if (runtime.close() !== 'closed') unusable = true;
+      return { runtime, store, started: runtime.start() === 'started' };
+    }, async ({ runtime, store }) => {
       try {
-        store?.close();
-      } catch {
-        unusable = true;
-      }
-      throw new Error('Could not start the WorkNerve runtime');
-    }, ({ runtime, store }) => {
-      try {
-        if (runtime.close() !== 'closed') throw new Error('WorkNerve runtime cleanup did not finish');
+        runtime.close();
+        if (!await runtime.released()) unusable = true;
       } finally {
-        store?.close();
+        try { store?.close(); } catch { unusable = true; }
       }
     });
   }
@@ -122,7 +139,6 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
   let owner: ReturnType<typeof createOwner> | undefined;
   let current: Awaited<ReturnType<ReturnType<typeof createOwner>['ready']>> | undefined;
   let closing: Promise<'closed' | 'unavailable'> | undefined;
-  const unavailableView = createViewClient(undefined, undefined, () => false);
 
   function close(): Promise<'closed' | 'unavailable'> {
     if (closing) return closing;
@@ -130,8 +146,8 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     if (!previous) return Promise.resolve(unusable ? 'unavailable' : 'closed');
     owner = undefined;
     current = undefined;
-    closing = previous.close().then(
-      () => 'closed' as const,
+    closing = Promise.resolve().then(() => previous.close()).then(
+      () => unusable ? 'unavailable' as const : 'closed' as const,
       () => {
         unusable = true;
         return 'unavailable' as const;
@@ -147,6 +163,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       try {
         const acquired = await generation.ready();
         if (owner !== generation) return 'unavailable';
+        if (!acquired.started) {
+          await close();
+          return 'unavailable';
+        }
         current = acquired;
         return 'started';
       } catch {
@@ -156,11 +176,31 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     },
     close,
     storageInfo: () => current?.store?.info,
-    openView(verifiedSubject: string): ViewClient {
+    foundationChecks() {
       const generation = owner;
-      if (!generation || !current) return unavailableView;
-      const view = current.runtime.openView(verifiedSubject);
+      const checks = current?.store?.checks;
+      if (!generation || !checks) return undefined;
+      function assertActive() {
+        if (owner !== generation) throw new Error('Foundation store unavailable');
+      }
       return {
+        record(...args: Parameters<typeof checks.record>) {
+          assertActive();
+          checks.record(...args);
+        },
+        lookup(run: string, name: string) {
+          assertActive();
+          return checks.lookup(run, name);
+        }
+      };
+    },
+    ...createViewSessions(options.ports, (verifiedSubject, connected, context) => {
+      const generation = owner;
+      if (!generation || !current) return;
+      const view = current.runtime.openView(verifiedSubject, () => owner === generation && connected(), context);
+      if (!view) return;
+      return {
+        active: () => owner === generation && view.active(),
         async query(request, signal) {
           if (owner !== generation) return requestUnavailable();
           if (signal?.aborted) return { status: 'cancelled' };
@@ -174,6 +214,6 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         },
         onClose: listener => view.onClose(listener)
       };
-    }
+    })
   };
 }

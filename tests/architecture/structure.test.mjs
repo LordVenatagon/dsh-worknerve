@@ -69,7 +69,22 @@ function rejects(command, args, cwd, pattern) {
   assert.match(result.stdout + result.stderr, pattern);
 }
 
+test('shared fixture, schema, catalog and lock changes reach all four build targets', () => {
+  const nx = join(root, 'node_modules/nx');
+  const cli = join(nx, JSON.parse(readFileSync(join(nx, 'package.json'), 'utf8')).bin.nx);
+  for (const file of ['tests/fixtures/requirements.mjs', 'reference/S1-RC02-05/schemas/protocol.json',
+    'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.json']) {
+    const result = spawnSync(process.execPath, [cli, 'show', 'projects', '--affected', '--files=' + file, '--json'],
+      { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).sort(),
+      ['@worknerve/contracts', '@worknerve/core', '@worknerve/dsh-plugin', '@worknerve/presentation'], file);
+  }
+});
+
 const sourceCases = [
+  ['undeclared package import', 'presentation/src/bad.ts',
+    "import 'ajv';", /Forbidden or unresolved import.*ajv/],
   ['client side-effect import', 'dsh-plugin/src/client/bad.ts',
     "import '@worknerve/core/structure';", /Forbidden or unresolved import.*core\/structure/],
   ['backend private store read', 'dsh-plugin/src/backend/bad.ts',

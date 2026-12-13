@@ -134,6 +134,8 @@ src/sim03/ src/sim04/    # legacy reference until replacement proof and approval
 
 **B.0 当前 M1 技术基础覆盖与退出修正（2026-12-11，维护者确认补齐方向）**
 
+**接手证据更新（2026-12-12）。** 下表的初始分工与待验证项按 [#50 实际交付及复验](../../reports/WN-M01-FOUNDATION-COVERAGE.md#阶段决定所需的剩余证据) 逐项对账。主线 `1630f193` 已可复跑锁定构建、协议、Effect、合成消费与浏览器用例。DSH Web 沿用获准历史证据，Electron 桌面专项批准后置。SQLite 已验证驱动和资源管理，尚缺经项目窄 repository 的持久操作及回滚验证。此项阻断当前阶段退出。
+
 #37 原六项独立验收（e46f538）保留。复审发现 J04 对 canonical codec 的明确要求未进入实际验收，其他技术的优先验证/后置也缺少逐项承接。按 GOV-002 §8.4 增量复审，完整 M1 技术基础退出暂未满足。执行入口 [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50)，M2 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 已暂停；恢复需补齐验收及维护者明确恢复。能力基线以新版本 WN-ENGINEERING-02 补登记 WN-M01-FOUNDATION-COVERAGE（不撤销 #37 事件）；旧 F01 1/1 仅适用旧口径，不直接比较不同基线百分点。
 
 下表是 §12 到阶段交付/验收的增量映射，非第二选型规范；具体库版本、替代及 H/DP 判据仍以 §12/原领域契约为准。#50 记录执行证据并更新本表状态，其他当期设计要求仍须核对。

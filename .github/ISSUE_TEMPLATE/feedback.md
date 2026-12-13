@@ -4,13 +4,15 @@ about: Record an observed gap with evidence
 title: "[DEFECT] "
 labels: bug
 ---
-## Stable ID and related requirement/task / 标识及关联需求或任务
-## Observed behavior and source evidence / 实际情况及原始证据
-Record the relevant source, observed timestamp and baseline commit or version. Use Unknown where unavailable.
 
-## Expected behavior / 预期
-## Reproduction and impact / 复现与影响
-## Candidate correction and human verification / 修正候选及人工核实
-For engineering/design feedback, use GOV-001 §4.1: design ID, L0–L3 impact, candidate/uncertainty, disposition (accepted/rejected/deferred/needs validation), responsible owner, next check and affected paths/independent work. Use existing related Issue/PR first. Report sensitive security issues via SECURITY.md instead of this public form.
-## Regression acceptance / 回归验收
-- [ ]
+<!-- 能在原需求、任务或 PR 内处理时直接追加记录。敏感安全问题通过 SECURITY.md 报告。 -->
+
+## 观察与反证 / Observation and counterexample
+
+- 稳定 ID、关联事项或设计 ID、观察时间、环境、入口及基准 SHA 或版本。未知项用 Unknown。
+- 写明预期行为、实际结果、最小可复现条件及证据链接。指出反例推翻了哪项设计假设或验收声明，以及影响范围。
+
+## 处置与回归 / Disposition and regression
+
+- 按 GOV-001 §4.1 记录 L0–L3、修正候选或待验证问题、处置结果、负责人和下次检查。列出受影响路径及可继续的独立工作。
+- 记录回归断言、验证人及实际证据。通过后链接已更新的权威设计、验收基准或任务。确需用户决定时在原事项使用 CONTRIBUTING 的决定请求格式。

@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkCoverage, matchesSupplement, stageDependencies } from './design-coverage.mjs';
 
 export const repository = 'LordVenatagon/dsh-worknerve';
 const root = 'https://github.com/' + repository;
@@ -52,6 +53,28 @@ export function validate(registry) {
 }
 
 export function calculation(registry, observed, generatedAt) {
+  const coverage = checkCoverage(registry);
+  if (observed.tasks && !matchesSupplement(observed.tasks[50]?.body)) {
+    coverage.errors.push('missing or changed acceptance criteria #50');
+    coverage.mapping = 'blocked';
+  }
+  const checked = { ...observed, errors: { ...observed.errors } };
+  if (coverage.errors.length) checked.errors.design = 'incomplete_or_changed';
+  const result = registeredCalculation(registry, checked, generatedAt);
+  result.designCoverage = coverage;
+  // The registry contains capability events only. There is no trusted stage exit input yet.
+  for (const stage of result.stages) {
+    stage.registeredScopeComplete = result.dataHealth === 'current' && stage.scope > 0 &&
+      stage.confirmedAccepted === stage.scope;
+    stage.formalExit = 'unverified';
+    stage.ready = false;
+    stage.waitingFor = [...new Set([...stage.requires, ...(stageDependencies[stage.id] ?? [])])];
+  }
+  return result;
+}
+
+// Pure registered-scope arithmetic, tested with synthetic registries. Never publish it directly.
+export function registeredCalculation(registry, observed, generatedAt) {
   if (!instant(generatedAt) || !sha.test(observed?.commit)) fail('Invalid snapshot provenance');
   const history = validate(registry).filter((e) => Date.parse(e.at) <= Date.parse(generatedAt));
   const latest = new Map(history.map((e) => [e.capability, e]));

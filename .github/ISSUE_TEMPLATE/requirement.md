@@ -4,16 +4,20 @@ about: Define a business outcome and acceptance boundary
 title: "[REQ] "
 labels: enhancement
 ---
-## Stable ID / 稳定标识
-## Background and desired outcome / 背景与目标
-## Scope and exclusions / 范围与排除项
-## Source decision and baseline commit / 决策与基准
-Identify the authoritative specification, link any source decision, and record the baseline commit SHA.
 
-## Acceptance criteria / 验收
-- [ ]
-## Dependencies and schedule / 依赖与排期
-Use native links for approved task and dependency relationships. Leave unconfirmed schedule values Unknown.
+<!-- 先查现有父需求。已有目标时，在原事项补充或链接证据；需要独立负责、决策或验收时再建事项。 -->
 
-## Owner decision / 人工确认
-Link the user's explicit scope or acceptance decision when recorded.
+## 目标与范围 / Outcome and scope
+
+- 稳定 ID、父事项（如有）、负责人与权威规范版本。
+- 已有设计直接引用原场景、正式入口、目标结果和排除项。阶段目标指明整阶段的设计和验收基准，沿原逻辑检查每段由哪个交付承接，标出未覆盖、重复和跨任务组合处。
+- 关联依赖、授权来源与基准 SHA。排期未知时用 Unknown。
+
+## 可验证结果 / Acceptance evidence
+
+- 给出可观察结果和至少一个足以推翻目标已达成的反例。说明由谁独立验证、使用什么入口和环境，以及需要什么证据。
+- 链接已有验收项和已批准延后事项。阶段退出时在父事项汇总全部适用范围、独立交棒、缺口及延后依据，再记录维护者的退出决定。
+
+## 决定 / Decision
+
+<!-- 提案保留待决定状态。现有决定直接引用；只有确需产品负责人或维护者决定时，按 CONTRIBUTING 的决定请求格式填写。记录决定人、结果、依据及生效范围。 -->

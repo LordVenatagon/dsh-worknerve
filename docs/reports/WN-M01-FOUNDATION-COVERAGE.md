@@ -1,4 +1,101 @@
-# WorkNerve #50 · M1 暂停交接
+# WorkNerve #50 · M1 基础交付与接手验证
+
+## 2026-12-13 · 本地组合候选独立接手
+
+**本地工程复验通过，提交维护者判断。** 固定候选 `f739a14` 的 78 项产品回归、40 项治理检查、1 项浏览器测试全部通过，双宿主命令通过。独立复核确认交接索引对应 6 条原证据、60 条当期核对、5 条后续条件。实测逐一替换本表 71 个义务 ID 均被拒绝，换成无关的已跟踪文件也被拒绝。索引不能判断原文是否还有未被枚举的义务。
+
+**#50 的工程复核与阶段决定分开记录。** 当前核对的是本地 `codex/stage-capability-review`，远程 main 仍为 `1630f193e9b77d0bbac872bb9c5297efa9617196`。主线当时的仓储缺口见 [J04 B.0](../architecture/software/ENGINEERING.md)。以下记录对应补齐后的制品。未推送、未合并、未替维护者接受 #50，未恢复 #49。#52 仍未通过正式运行验收。
+
+先按 [设计原文](../architecture/software/ENGINEERING.md) 与未编号的 [DD09](../architecture/software/WORKBENCH.md) 拆分，保留 #37 原范围，#50 在同一任务下分工。本次由主会话整合共享 composition、包出口、工作区配置和测试。GPT-6.2 Sol 另起上下文复核设计、依赖、构建制品及真实宿主。未给空白 assignee 虚设负责人。
+
+| 核对位置 | 当时结论与动作 |
+| --- | --- |
+| 主线 `1630f193` | [初审记录](PROJECT-DESIGN-AUDIT.md) 的 4 项产品反例仅 1 项通过。旧快照在内存去掉 #50 后误报 1/1 就绪。 |
+| `5876685` → `3dc4fd3` | 先核对 38 条任务映射，再修复关闭、精度、仓储和连接。产品反例 4/4 转绿。独立复核仍拒收，发现同回调退订、旧请求占用新代容量、可信启动对象删除授权函数后直连降级。5 个新增用例在旧制品均失败。另发现快照能删掉阶段前置，且登记满额会误报阶段就绪。 |
+| `e2b363a91caabbbc9e84f1e56c8025c72a2171a4` | 5 个反例全部转绿。独立测试从构建后的 backend 入口另写探针，重复注册三次移除一次仍通知两次，移除验证器拒绝在途请求和直连，容量 1 时同步重启的首次 B 查询成功。 |
+| 下列组合候选 | 生产代码与上一行一致。严格检查 peer 依赖，拆出单独能失败的设计条件，经独立复查补入 71 条原文到任务的核对和交接索引。登记接受计数、阶段决定和恢复授权分别呈现。 |
+
+### 原文到实际证据
+
+本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
+
+<!-- M01 evidence -->
+Candidate f739a14e868b293f3d0c3e03f06f4773f98dffac
+
+| 设计条目 | 结果 | 入口、反例与适用范围 |
+| --- | --- | --- |
+| `baseline, continuity` | ORIGINAL | [旧回归](WN-M01-FOUNDATION.md) 与固定 e8a00f1 的 SIM03/04 原 33 项及 12 个 checkpoint。 |
+| `workspace, composition, architecture, handover` | ORIGINAL | [#37 的包、端口及修订](WN-M01-FOUNDATION.md) 和 #38/#39 原交付。沿用原验收，不扩为整个阶段。 |
+| `effect, cancellation` | PASS | [Scope/Layer 与取消](../../tests/foundation/runtime.test.ts) 实际中断 fiber，回收托管资源。 |
+| `acquisitionFailure, releaseAndRestart` | PASS | [生命周期负例](../../tests/integration/foundation-boundaries.test.mjs) 覆盖部分启动回滚、逆序等待、获取时重入、释放失败禁用及重启旧句柄失效。 |
+| `canonicalCodec, codecExamples` | PASS | [Ajv 正反例](../../tests/integration/canonical-rc02.test.mjs) 使用冻结 fixture，拒绝错误 epoch、版本、时间和未知字段。 |
+| `exactRevision, resultFailure, schemaHash` | PASS | [wire 入口](../../tests/foundation/canonical.test.ts) 核对原始数字词法，合法指数整数通过，舍入小数、下溢和非安全整数拒绝。返回 invalid-data 或 forbidden，rc.2 schema Git blob 保持 943f53f97df6ddc1e965c9e77eeba790d4eeab0b。 |
+| `driver, repository, rollback, reopen` | PASS | [实际托管仓储](../../tests/foundation/runtime.test.ts) 经 foundationChecks.record / lookup 测整批提交、部分失败整批回滚、重启持久化及旧句柄拒绝。SQLite 3.54.1 WAL，仅本地诊断记录。 |
+| `accessBoundary, subjectIsolation, unknownCoverage` | PASS | [最小投影](../../tests/integration/view.test.mjs) 合成 A/B 分别只读 R-101/R-102，不存在与无权同形，未取到覆盖保持未知。 |
+| `scopeOwner, proofOwner` | PASS | [Authorization](../../packages/worknerve/src/kernels/authorization/index.ts) 通过 bindRequirementReader → mayRead 逐项确认。可信 bootstrap 的 authorizePeer 提供 channel、subject、scope、destination。请求自报字段无效。未签发生产 proof。 |
+| `fenceOwner, guardOwner` | PASS | [连接复核入口](../../packages/worknerve/src/capabilities/view-sessions.ts) 在读取和返回前核对当前连接、代次和可信授权。已核实 M1 边界。正式 fence / guard 属 DD02，Transaction 在写入时、交付端在消费时复查，见后续任务。 |
+| `unsubscribe, destination, connectionGeneration, boundedQueue` | PASS | [真实包集成](../../tests/integration/foundation-boundaries.test.mjs) 拒绝未知目的地、旧连接及超额读取，按注册独立退订。[压力探针](../../verification/handover/design-audit.mjs) 直连和托管各突发一万次，默认各放行 64，超额在查源前拒绝。 |
+| `license, provenance, integrity, controlledScripts` | PASS | [工作区约束](../../pnpm-workspace.yaml) 与单一 [lock](../../pnpm-lock.yaml) 的许可、来源、哈希及脚本核对详见下文。 |
+| `cleanWindowsBuild, uncachedExecution, tooling` | PASS | [构建入口](../../package.json) Windows 独立检出，冻结安装、Syncpack、类型检查及四目标无缓存构建，架构和集成直接执行。 |
+| `sharedRoots, sealedIsolation, validatorReferral` | PASS | [J04 B.1](../architecture/software/ENGINEERING.md) 公开路径对照见下文。已核明冲突和何时交回原 Validator，未变更或重验封存制品。 |
+| `strictPeerConflict, catalogDrift` | PASS | [受控依赖配置](../../pnpm-workspace.yaml) 离线构造 peer 冲突与同版 literal 漂移，均被拒绝。 |
+| `undeclaredImport` | PASS | [架构检查负例](../../tests/architecture/structure.test.mjs) 未声明导入被拒绝。 |
+| `cacheEquivalence, affectedCoverage` | PASS | [共享输入](../../nx.json) 缓存命中和无缓存产物逐字节核对，补齐公共 fixture 的受影响范围。 |
+| `browserLoading, browserUnavailable, browserCancel, browserUnsubscribe, browserIsolation` | PASS | [浏览器实际断言](../../tests/browser/foundation.spec.ts) 检查等待中、不可用、取消无旧结果、旧 SSE 已关闭及 A/B 切换隔离。 |
+| `hostSingleton` | PASS | [宿主 Hook 探针](../../tests/host/fixtures/dsh-foundation-client.ts) 通过真实宿主 React 挂载和卸载。 |
+| `buildDecision, importGuards` | PASS | [ESM 构建](../../scripts/build.mjs) 分开 Node 和浏览器输出。[架构反例](../../tests/architecture/structure.test.mjs) 校验真实导入、包出口、bundle 及反向越界。 |
+| `browser, diagnostics` | PASS | [Playwright](../../tests/browser/foundation.spec.ts) 运行 React/Vite 夹具、切换主体、取消、关闭旧订阅。结合运行时失败和资源关闭探针。 |
+| `host` | PASS | [Loader](../../tests/host/dsh-foundation.mjs) 与 [DSH Web](../../tests/host/dsh-client-foundation.mjs) 在真实宿主加载、鉴权、释放和卸载，受控测试路由仅绑定合成 A。 |
+| `cacheInvalidation, regression` | PASS | [历史证据与适用回归](PROJECT-DESIGN-AUDIT.md) 核对锁、共享 schema、工作区与 TS 配置的四包 affected 结果。 |
+| `ownership, ownerPorts` | PASS | [装配入口](../../packages/worknerve/src/composition/index.ts) 与下文分工。对未接通的 owner 执行拒绝路径。 |
+| `independentOracle, independentHandover` | PASS | [外部消费者](../../verification/handover/m1-consumer.test.mjs) 按固定预期调用构建产物。独立检出和额外反例见复验记录。 |
+| `omissionControl, originalEvidence, newEvidence, approvedDeferral` | PASS | [删项与证据错接测试](../../scripts/tests/design-coverage.test.mjs) 分开原证据、补证和已批准后置。删行、换 SHA、把当期项转为后置或以旧局部 PR 接受 #50 都阻断核对。 |
+| `desktop` | HANDOFF | [J04 B.0](../architecture/software/ENGINEERING.md) 与下方 12 月 11 日决定。维护者已准本轮用 DSH Web，DSH 集成方在交付 Electron 路径前验证桌面加载、身份传递和卸载。 |
+| `deliveryFence, resume` | HANDOFF | [J04 B.0](../architecture/software/ENGINEERING.md) 由 Authorization、Transaction 与宿主交付端在 #49、H1/H2 验证实际事务、撤权和消费。#49 等独立验收及维护者明确恢复。 |
+| `executorAfterABI, optionalTechnologies` | HANDOFF | [§12](../architecture/software/STRUCTURE.md) 由 Adapter 在 M3/M4 或另获授权时核验 ABI、H4 和隔离。各 DD 负责人在相应 M2/M3 H/DP 实证净收益后决定可选技术。 |
+<!-- /M01 evidence -->
+
+### 复验记录和适用范围
+
+**独立复验环境。** Windows、Node 26.15.0、pnpm 12.27.0、TypeScript 7.0.2、Nx 24.1.1、Effect 4.2.0。DSH 采用 DeepSeek Harness 0.2.2-rc.5，内置 Node 24.21.0、Cordis 4.1.0。复现时仅在当前 PowerShell 进程为宿主命令指定已获准安装目录，测试使用隔离配置及合成数据。
+
+```powershell
+pnpm.cmd install --offline --frozen-lockfile
+pnpm.cmd check:deps
+pnpm.cmd typecheck
+pnpm.cmd build --skip-nx-cache
+pnpm.cmd test
+pnpm.cmd typecheck:browser
+pnpm.cmd test:browser
+pnpm.cmd dev:harness
+$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+pnpm.cmd test:host
+pnpm.cmd test:host:client
+pnpm.cmd project:coverage
+pnpm.cmd test:governance
+```
+
+- 产品复验从独立检出执行。无缓存构建 4/4，架构 25、集成 27、Vitest 18、交接 8、Playwright 1。Loader 依次报告 ACTIVE、RELEASED、UNLOADED。Web 通过宿主 React 与获准 Peer 显示 R-101，匿名 401，试图指定 B 返回 400，卸载后清除路由和挂载点。上述命令退出 0。离线安装复用现有 store。
+- 独立仓储探针还确认子进程提交后未显式关闭，重开仍能读取，重复键或第二项约束错误使本批首条回滚。SQLite source_id 为 `2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76`。未模拟断电。receipt、业务表与 journal 归后续任务。
+- 治理检查 40 项。使用 GitHub 只读事实和候选登记，#37 原范围获验，#50 开放，登记 1/2。分别在内存删去 #50、删阶段前置或改写 #50 的 loading/unavailable，均得到 partial、空百分比和未就绪。#54/#56 的真实合并事实无法接受整个 #50。即使构造全额登记，阶段退出仍为 unverified。交接核对会拒绝历史报告、缺项、错文件和错误 SHA。此机制检查结构与入口，原文语义、测试充分性和批准真实性仍由独立复核承担。
+- 当前 CI 未推送运行。历史 [Windows 运行](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) 仅适用于 main。M1 不验证真实企业、生产 IPC、真实撤权交付、完整 P2、#10 或 M2 业务链。Electron 专项获准后置。
+
+### 依赖与合流
+
+- 本次沿用 esbuild 0.28.2 的独立 ESM 构建，分别选 Node / 浏览器平台，metafile 可回查依赖，现有宿主 loader 和 exports 均已实际加载。浏览器开发路径使用 Vite 8.2.4。当前没有需要另加 tsdown 的交付格式。支持范围限上述实测入口，宿主 ABI、导出布局或 Electron 路径变化时须复验。
+- 依赖清单、lock 与主线一致，新增工作区严格 peer 约束。`pnpm -r licenses list --json` 158 项、9 类许可，`pnpm audit --json` 本次各严重级别均为零。单一 lock 的 5 个 importer、250 个解析均有 SHA-512，无自定义 tarball、Git 或目录来源。来源为 npm 公共 registry，`pnpm store status` 通过。精确允许 esbuild 0.28.2 的安装构建，禁用 Nx 24.1.1 的安装构建。
+- 在 `1e4c686ce85e9dd5504dcbe943558fd00601dc24` 独立导出上，离线安装复用 159 包。将 React 从 catalog 换成相同版本字面量，Syncpack 以 NotUsingCatalog 拒绝。临时注入一个 workspace 包，要求 React 18.0.0，现有为 19.3.1。运行 `pnpm install --offline --no-frozen-lockfile --config.auto-install-peers=false`，实际以 ERR_PNPM_PEER_DEP_ISSUES 退出 1。要求改回 19.3.1 后同命令与冻结安装均退出 0。实验未改项目 lock。
+- 同一临时导出冷热缓存分别命中 0/4、4/4。删去生成图可从缓存恢复，11 个生成文件的 SHA-256 与禁缓存构建相同。分别扰动 schema、lock、workspace、tsconfig、构建脚本，均从 0/4 命中重建。该版共享 fixture 的 affected 结果却为空。最终候选补入该输入，[新增回归](../../tests/architecture/structure.test.mjs) 逐个调用 Nx 核验 fixture、schema、catalog、lock 与 TS 配置均选中四个目标。
+- [#21](https://github.com/LordVenatagon/dsh-worknerve/pull/21) 已关闭且未合并，公开 head 为 `8ed5a04f`。20 个公开路径涉及根 package.json、pnpm-lock.yaml、tsconfig.json 与原 sim03.yml。[#10](https://github.com/LordVenatagon/dsh-worknerve/issues/10) 已关闭。没有读取封存资产。未来若获合流授权，由单一整合人处理根配置及重新解析 lock，凡影响 ABI、运行环境或独立证据的变动交原 Validator 判定是否重验。
+- contracts 管结构、协议和 View DTO，core 依赖 contracts 并通过唯一 composition 装配运行时、授权、Context 及基础设施。未接通的 Data、Transaction、Reactive 留给 K 轨，Integration、Adapter、Evolution、Perception 留给 B 轨，Binding 留给 X 轨，当前探针显式返回不可用。presentation 只消费契约，dsh-plugin 分开 backend 与 client。后续共享目录仍须按实际任务认领并串行整合。发生回退时保留原 #37 验收，撤回受影响的补证并使用前一个固定制品复现，不能继承本次通过结论。
+
+## 修复前的主线记录
+
+**2026-12-13 修复前的主线复核未通过。** [全项目对账与可复现反例](PROJECT-DESIGN-AUDIT.md) 补充主线实跑、关闭与版本号错误、合成连接及仓储缺口。DSH Web 与 Loader 在隔离环境复跑通过。#37 原范围验收保留，#49 仍暂停。
+
+**2026-12-12 复核结论：阶段退出受阻。** #54 和 #56 已合入主线。当前可复跑合成消费、运行时和浏览器验证。项目存储接口仍缺最小事务的接手证据，驱动回滚测试只覆盖驱动。见[本次复跑](#2026-12-12--主线合成接手复跑)和[剩余证据](#阶段决定所需的剩余证据)。M2 保持暂停。
+
+## 2026-12-11 · #56 合入前的历史交接
 
 **本轮 #50 本地验收通过。维护者确认以 DSH Web 的独立复跑作为宿主验收依据，Electron 桌面验证后置。M2 继续暂停。**
 
@@ -57,3 +154,46 @@
 | `git diff --check` | 通过 |
 
 测试结束后 4177 端口无监听，DSH 隔离配置目录无残留。初版和中间验证工作树的清理命令被宿主策略拦截，两处仍保留。
+
+## 2026-12-12 · 主线合成接手复跑
+
+验证者为未参与 M1 实现的 Sol 会话，独立推导预期并执行本地复跑。本节记录接手证据，正式验收与签发另行处理。使用 `git clone --local --no-hardlinks --no-checkout` 创建隔离检出并 detached 到主线 `1630f193e9b77d0bbac872bb9c5297efa9617196`。Windows x64（10.0.26300.0）、PowerShell、Node 26.15.0、pnpm 12.27.0、SQLite 3.54.1、Playwright 1.65.2、Chrome 158.0.8127.38。结束时隔离检出的工作树干净。
+
+从 J04 §6.6.2 的独立预期验证，新消费者通过包的 Node codec、backend 和 client 入口接入。可信调用方为 envelope 提供 namespace、workspace 和 epoch，为 ViewClient 绑定合成主体。A 仅见 R-101，B 仅见 R-102。越权和目标不存在的查询结果一致，候选请求附带的主体不影响身份绑定，UI 退订后仍可读取。反例覆盖旧 epoch、错 workspace、非法 relation、非法 JSON、未证覆盖、未知能力、队列取消、启动失败回收、并发关闭和重启后旧句柄失效。首次手写 envelope 缺少四个必需集合。冻结 schema 正确拒绝，更正探针输入后通过。 [J04/J05](../architecture/software/ENGINEERING.md) · [消费者探针](../../verification/handover/m1-consumer.test.mjs)
+
+在仓库根目录执行。设置 `NX_DAEMON=false`、`NX_NO_CLOUD=true` 后进行构建。表中的 `pnpm` 命令在 PowerShell 使用 `pnpm.cmd`。
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm install --frozen-lockfile` | **PASS**，退出码 0，锁文件未变 |
+| `pnpm check:deps`、`pnpm typecheck`、`pnpm build --skip-nx-cache` | **PASS**，均退出码 0，四包无缓存构建 |
+| `pnpm test` | **PASS**，退出码 0，23 项架构、15 项集成、16 项基础 |
+| `pnpm typecheck:browser`、`pnpm build:browser`、`pnpm test:browser` | **PASS**，均退出码 0，Chrome 1/1 |
+| `node tests/harness/main.mjs` | **PASS**，退出码 0，合成 A/B 展示通过 |
+| `node --test verification/handover/m1-consumer.test.mjs` | **PASS**，退出码 0，独立探针 3/3 |
+| `node --test verification/handover/m1-unsafe-revision.test.mjs` | **PASS**，退出码 0，backend wire 断言通过。结构 codec 的处理结果仅作诊断 |
+
+两份探针以独立命令执行，在锁定检出的 `.git/` 内用归档的相同文件实跑。最初的探索探针退出码为 1。backend wire 断言通过，结构 codec 同样拒绝超限的试验假设失败。最终归档探针仅断言 backend wire 拒绝，结构 codec 的诊断允许未来收紧。探针使用两个不同的 wire revision `9007199254740992` 和 `9007199254740993`，后者在 `JSON.parse` 后舍入到前者。接受已解析对象的 `@worknerve/contracts/protocol` 按冻结 schema 校验整数和可信 scope，两次均返回成功。接收原始 JSON 的 `decodeBackendSnapshot` 经 composition 显式检查 `Number.isSafeInteger`，两次均返回 `invalid-data`。 [超限反例](../../verification/handover/m1-unsafe-revision.test.mjs) · [结构 codec](../../packages/contracts/src/protocol.ts) · [backend 入口](../../packages/dsh-plugin/src/backend/index.ts) · [wire 校验实现](../../packages/worknerve/src/composition/index.ts)
+
+J04 §6.6.2 和 #50 要求复用唯一 rc.2 schema、Ajv codec、适用 Result/Failure 及真实正反例。#54 明确把 Node `contracts/protocol` 的交付承诺限定为结构验证和可信 scope 对照。DD01 的 revision 安全整数与超限负例约束在对外基线及原子提交/兼容设计中适用。实际交付的 backend wire 路径拒绝超限。本反例暴露把结构 codec 成功当成完整 wire 接纳的接手风险。当前证据无法认定任意未来消费者均已实现 revision 门禁，也未找到 #50 或 #54 要求结构 codec 与 wire 入口对超限输入提供相同保证的验收条款。对这次合成接手，已验证的 wire 路径通过，结构层假设失败作为边界证据保留，不据此判定 M1 交付阻塞。 [J04/J05](../architecture/software/ENGINEERING.md) · [DD01](../architecture/software/KERNELS.md) · [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50) · [#54](https://github.com/LordVenatagon/dsh-worknerve/pull/54)
+
+锁定提交 `1630f193e9b77d0bbac872bb9c5297efa9617196` 检出时，中英文根 README 的安装示例仍使用 `--no-frozen-lockfile --ignore-scripts` 并省略构建，文档导航仍描述 lock 未生成，DSH 包 README 仍描述仅有结构探针的阶段。此次采用了锁定提交中的 Windows CI 入口。 [该提交的中文 README](https://github.com/LordVenatagon/dsh-worknerve/blob/1630f193e9b77d0bbac872bb9c5297efa9617196/README.md) · [该提交的文档导航](https://github.com/LordVenatagon/dsh-worknerve/blob/1630f193e9b77d0bbac872bb9c5297efa9617196/docs/README.md) · [Windows CI](../../.github/workflows/foundation.yml)
+
+**NOT RUN** 本次仅复跑合成接手，真实 DSH Web 和 Electron 未复跑。独立许可清单、依赖审计和历史 SIM03/04 固定检出也未复跑。企业、完整 Atlas、M2 及 #10 封存验收不属于本次范围。
+
+### 阶段决定所需的剩余证据
+
+按 J04 B.0/B.1 与 #50 对账，以下证据绑定主线 `1630f193e9b77d0bbac872bb9c5297efa9617196` 或标明历史来源。合成接手通过可用于独立覆盖核对。阶段退出仍要求逐项判定原证据、新证据和经维护者批准的后置，并证明遗漏当期必需项会阻止退出。 [J04/J05](../architecture/software/ENGINEERING.md) · [§12](../architecture/software/STRUCTURE.md#12-综合技术栈收敛sw-02030405-的共同输入proposed2026-12-08) · [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50)
+
+| 领域 | 阶段决定需要核对的证据 |
+| --- | --- |
+| 工具链、供应链与构建替代 | 锁定 Windows 安装、单一 catalog/lock、类型检查和无缓存构建已复跑。许可、peer 与供应链审计沿用上文历史记录。esbuild ESM、metafile 和 Vite/Rolldown 的实际效果已有证据。阶段记录仍需明确接受 esbuild 替代的理由与真实 loader/exports 兼容边界。 [#37 骨架证据](WN-M01-FOUNDATION.md) · [#56](https://github.com/LordVenatagon/dsh-worknerve/pull/56) |
+| 包、owner 与架构门禁 | 四包、六域四内核、实际依赖图和 23 项架构用例已复跑，包含浏览器触及 Node codec 和越界导入。B.1 的交接记录仍需汇总模块 owner、入口、依赖、尚未实现和下一步归属，包声明可用作线索。 [架构回归](../../tests/architecture/structure.test.mjs) · [包入口](../../packages/) |
+| 受信身份与 ViewClient | 合成主体 A/B、最小投影、拒绝与不存在不可区分、取消、退订和重启后旧句柄拒绝已复跑。原 DSH Web 探针验证认证连接映射到合成 A。阶段记录仍需标明现有 scope 校验 owner 和实际入口。完整 proof/fence/guard 检查、事务内授权与撤权交付由暂停的 #49 及原 DD02/H2 门禁承接。 [消费者探针](../../verification/handover/m1-consumer.test.mjs) · [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) |
+| Canonical 协议 | 冻结 rc.2 hash 与 Ajv 结构/scope 正反例已复跑，backend wire 的错误映射和超限拒绝通过。完整 read unit、九集合 Delta 和 DP01 兼容矩阵按原后续门禁。 [#54](https://github.com/LordVenatagon/dsh-worknerve/pull/54) · [基础协议测试](../../tests/foundation/canonical.test.ts) |
+| Effect 资源与故障恢复 | 已运行实际 Scope/Layer、资源取得失败后回收和重试、取消、并发关停与代际失效。运行层采用证据可用，高级 tracing 按需评估。 [运行测试](../../tests/foundation/runtime.test.ts) |
+| SQLite 与窄 repository | **当期缺口。** B.0 将窄 repository 列入当期交付，#50 静态复查明确要求补证。现有生产入口只提供 SQLite WAL/version/source ID 和 `close`，没有窄 typed repository 的持久操作。rollback 和异常退出后的重开由测试直接调用 `node:sqlite`，已证明驱动行为，仍缺通过该 repository 边界的最小持久操作及失败回滚实证，或维护者明确批准后置。完整事实、receipt 和 journal 留在 M2，Effect SQL 仅在收益实证后采用。 [#50 静态复查](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7611955586) · [SQLite owner](../../packages/worknerve/src/infrastructure/sqlite-foundation.ts) · [运行测试](../../tests/foundation/runtime.test.ts) |
+| 前端、测试与诊断 | React/Vite 的 Chrome 合成用例、Node Test/Vitest 与基础关闭和错误结果已复跑。完整 Atlas、虚拟化、主 renderer 和高级诊断由 H5/DD09 等原门禁承接。 [浏览器用例](../../tests/browser/foundation.spec.ts) |
+| DSH 宿主 | #56 和上文保留真实 DSH Web 装载、宿主 React、认证与卸载实证。该次独立 Web 复跑 Session ID 为 Unknown，本次合成复跑没有补做宿主实证。Electron 经维护者批准后置，对当前 Web 范围无阻塞。生产 IPC、真实主体绑定和撤权交付仍按原 H1/H2 验证。 [#56](https://github.com/LordVenatagon/dsh-worknerve/pull/56) |
+| 历史证据、封存边界和后置项 | #37 原六项及 SIM03/04 固定检出证据可追溯，本次未重跑历史检出。B.1 仍需在交付记录核对适用旧回归、公开共享根冲突和 #10 不受影响证据。#10 exact ABI/H4、SDK/executor 和真实平台保持原授权门禁。TanStack DB、XState、React Aria/Radix、OTel 等按原责任和触发条件评估，属于非当期强制项。 [#37 骨架证据](WN-M01-FOUNDATION.md) · [SIM03/04 历史入口](../../verification/legacy/sim03-04/README.md) |
+| 独立验收与责任登记 | #50 仍 OPEN，查询时未登记 assignee。Sol 合成接手提供非实施方证据。正式阶段决定仍缺逐项验收签发、指定共享 integrator、当前未满足项的结论和必需项遗漏会阻断退出的反证记录。#56 合并、历史 Web 实跑与本节复验各有对应证据，M2 恢复仍需维护者明确指令。 [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50) · [#56](https://github.com/LordVenatagon/dsh-worknerve/pull/56) |

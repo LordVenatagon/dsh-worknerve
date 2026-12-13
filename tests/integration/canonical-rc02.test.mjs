@@ -27,6 +27,7 @@ test('rc.2 codec compiles the frozen authority and validates its original fixtur
 test('rc.2 codec rejects revision coercion, unknown keys, invalid timestamps, wrong version and missing epoch', () => {
   for (const input of [
     { ...fixture, revision: String(fixture.revision) },
+    { ...fixture, revision: Number.MAX_SAFE_INTEGER + 1 },
     { ...fixture, unexpected: 'not part of rc.2' },
     { ...fixture, generatedAt: '2026-02-30T01:00:00Z' },
     { ...fixture, protocolVersion: '1.0.0' },

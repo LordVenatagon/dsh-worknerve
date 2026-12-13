@@ -1,18 +1,35 @@
 # Contributing / 贡献指南
 
-The M0/M1 foundation is on main and awaits independent acceptance. M2 has not started. The project-level [Apache License 2.0](LICENSE) applies to original and validly contributed materials the project has the right to license. Public access alone does not grant rights to third-party or unverified historical materials. Submit only material you have the right to share. No CLA or DCO policy is in force by this document.
+Use the [stage owner’s process](docs/DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001) and the applicable work item to locate the authorized task, intended user and evidence. [Issue #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2) tracks the main product requirement. Maintenance, governance and design work use their own applicable issues or authoritative documents. The project-level [Apache License 2.0](LICENSE) applies to original and validly contributed materials the project has the right to license. Public access alone does not grant rights to third-party or unverified historical materials. Submit only material you have the right to share. No CLA or DCO policy is in force by this document.
 
-M0/M1 已交付、待独立验收；尚未启动 M2。请先阅读 [README](README.md)、[产品路线](docs/PRODUCT-ROADMAP.md)、[J06](docs/architecture/software/README.md#j06)、对应 DD、[AGENTS](AGENTS.md) 与 [GOV](docs/DEVELOPMENT-GOVERNANCE.md)。贡献不自动构成任务授权；历史团队治理 PR #27 已关闭，未采纳。获准范围内不重复请示。
+从适用的阶段事项、当前授权与独立证据确认阶段状态。产品主需求见 #2。日常维护、治理和设计工作沿用各自适用的 Issue 或权威文档。请先阅读 [README](README.md)、[产品路线](docs/PRODUCT-ROADMAP.md)、[J06](docs/architecture/software/README.md#j06)、对应 DD、[AGENTS](AGENTS.md) 与 [GOV](docs/DEVELOPMENT-GOVERNANCE.md)。贡献不自动构成任务授权；历史团队治理 PR #27 已关闭，未采纳。获准范围内不重复请示。
 
 ## Workflow / 协作流程
 
 1. Check existing [issues and pull requests](https://github.com/LordVenatagon/dsh-worknerve/issues). Raise substantial architecture, security, protocol or product changes for applicable review before normative implementation; authorized isolated experiments and proposed design diffs are welcome. Link the existing work item; avoid duplicate proposals and overlapping edits.
 2. Use a topic branch and PR for code or authoritative docs. Small doc fixes need no tracking Issue. For assigned engineering, start from the authorized main or integration SHA. Record scope, shared contract ownership, dependencies, independent acceptance criteria and non-goals. For substantial changes follow GOV-001/002/003; local reversible implementation is delegated within the accepted scope.
 3. Follow the actual workspace and scripts, not historical simulation build commands. See [engineering and verification](docs/architecture/software/ENGINEERING.md). Do not claim an unrun check passed. Preserve existing independent fixtures, frozen artifacts and #10/PR #21; no access to sealed inputs, real enterprise systems or external artifacts without explicit authorization.
-4. Use the [PR template](.github/pull_request_template.md). Attach tested SHA, commands, results (including failures/skips), evidence links, limitations, changed contracts and rollback path. Human review, merge, task acceptance and release are separate.
+4. Use the [PR template](.github/pull_request_template.md). Attach the tested SHA, commands, failures/skips, evidence, limits and rollback path. A non-implementer may accept an ordinary task within an explicit delegation. The maintainer decides stage exit on independent handover evidence and decides main integration and release separately.
 5. Keep effective designs in their existing authority per GOV-002 §8.7; decisions with independent history belong in docs/adr. Coordinate shared package manifests, catalog, lockfile and contracts before concurrent changes.
 
 Engineering feedback / 工程反馈：follow [GOV-001 §4.1](docs/DEVELOPMENT-GOVERNANCE.md#41-工程反向反馈与分级设计变更gov-001). L0/L1 local contract-preserving changes may be designed, implemented and tested within the authorized task; L2 shared changes require affected-owner review and existing approval boundaries; L3 major decisions require structural review and owner approval. Any contributor may challenge accepted designs and propose corrections. Record evidence or uncertainty, impact, classification, disposition, responsibility and next check in the existing Issue/PR as applicable. Block only affected unsafe paths; keep unrelated authorized work moving. Update the authoritative design and affected acceptance/baseline references when changes are adopted. No additional meeting, blanket ADR, merge or deployment authority is introduced.
+
+## Working with existing issues / 日常记录与决定请求
+
+| 工作情境 | 记录位置与最少内容 |
+| --- | --- |
+| 首次提出目标或阶段 | 用 [需求模板](.github/ISSUE_TEMPLATE/requirement.md) 写使用方、场景、可验证结果、范围、负责人及决定状态。目标和阶段已有权威入口时，补到原父事项。 |
+| 父事项下需要独立分责或验收 | 按[原设计核对任务](docs/DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)。用 [任务模板](.github/ISSUE_TEMPLATE/task.md) 链接父事项、授权、原场景与验收，指明本项补哪段行为、谁验证组合、什么反例能判错。 |
+| 轻量修正或日常进展 | 在原 Issue/PR 写改动或进展及检查结果。小型文档修正可直接用 PR。 |
+| 观察到缺陷或设计反例 | 在原事项记录基准、预期与观察、证据、影响、负责人和回归。确需独立跟进时用 [反馈模板](.github/ISSUE_TEMPLATE/feedback.md)。 |
+| 交付、受托验收与阶段退出 | 用 [PR 模板](.github/pull_request_template.md) 链接实现及验证证据。在权威任务留交棒及适用的受托验收。阶段退出由维护者在父事项依据全范围覆盖和独立交棒作出决定。 |
+
+只有需要用户参与的范围、权限、重大决策或阶段退出，在原事项按下列格式请求决定。已有依据直接链接；可逆的局部实施和已授权的普通工作按当前范围推进。
+
+- **请决定**。写明需要谁决定什么，并标明适用时限。
+- **依据与选择**。给出观察或证据、可行选项、推荐项及后果。
+- **等待期间**。写明受影响和可继续的工作，以及决定后的负责人和下一步。
+- **决定回填**。写明谁在何时作出什么决定，注明生效范围并链接权威记录。
 
 ## Safety and licensing / 安全与许可
 

@@ -1,0 +1,112 @@
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { repository } from './engineering-snapshot.mjs';
+
+// Keep public issue bodies, diffs and comments out of the coordination report.
+function github(path, fields, pages = false) {
+  const args = ['api', '--method', 'GET', 'repos/' + repository + path];
+  if (pages) args.push('--paginate');
+  args.push('--jq', pages ? '(' + fields + ') | @json' : fields);
+  const data = execFileSync('gh', args, {
+    encoding: 'utf8', timeout: 45000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (!pages) return JSON.parse(data);
+  // gh emits the encoded page arrays as separate lines; even an empty page emits [].
+  const decoded = data.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  if (decoded.some(page => !Array.isArray(page))) {
+    throw new Error('Invalid paginated GitHub response');
+  }
+  return decoded.flat();
+}
+
+const byNumber = (a, b) => a.number - b.number;
+const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+
+function validateItems(items, valid) {
+  if (!Array.isArray(items) || !items.every(valid)) throw new Error('Invalid GitHub list response');
+  return items;
+}
+
+function numbered(items, valid) {
+  validateItems(items, item => Number.isSafeInteger(item?.number) && item.number > 0 && valid(item));
+  if (new Set(items.map(item => item.number)).size !== items.length) throw new Error('Repeated GitHub item');
+  return [...items].sort(byNumber);
+}
+
+function openPulls(read) {
+  return numbered(read('/pulls?state=open&per_page=100',
+    'map({number, draft, base: .base.ref, head: .head.sha})', true),
+  item => typeof item.draft === 'boolean' && typeof item.base === 'string' &&
+    item.base.length > 0 && sha(item.head));
+}
+
+function openIssues(read) {
+  return numbered(read('/issues?state=open&per_page=100',
+    'map(select(.pull_request == null) | {number, assignees: (.assignees | map(.login))})', true),
+  item => Array.isArray(item.assignees) && item.assignees.every(login => typeof login === 'string' && login.length > 0));
+}
+
+export function projectReview(read = github) {
+  const main = () => {
+    const commit = read('/branches/main', '{sha: .commit.sha}')?.sha;
+    if (!sha(commit)) throw new Error('Invalid main commit');
+    return commit;
+  };
+  const commit = main();
+  const issues = openIssues(read);
+  const pulls = openPulls(read);
+  const paths = new Map();
+  const incomplete = [];
+  for (const pull of pulls) {
+    try {
+      const files = validateItems(read('/pulls/' + pull.number + '/files?per_page=100',
+        'map({filename, previous_filename})', true),
+      file => typeof file?.filename === 'string' && file.filename.length > 0 &&
+        (file.previous_filename == null ||
+          (typeof file.previous_filename === 'string' && file.previous_filename.length > 0)));
+      // GitHub caps the file list at 3,000, even with pagination.
+      if (!files.length || files.length >= 3000 ||
+          new Set(files.map(file => file.filename)).size !== files.length) incomplete.push(pull.number);
+      for (const file of files) {
+        for (const path of [file.filename, file.previous_filename].filter(Boolean)) {
+          if (!paths.has(path)) paths.set(path, new Set());
+          paths.get(path).add(pull.number);
+        }
+      }
+    } catch {
+      incomplete.push(pull.number);
+    }
+  }
+  const finalIssues = openIssues(read);
+  const finalPulls = openPulls(read);
+  const finalCommit = main();
+  const changed = JSON.stringify(issues) !== JSON.stringify(finalIssues) ||
+    JSON.stringify(pulls) !== JSON.stringify(finalPulls) || commit !== finalCommit;
+  const overlaps = [...paths].filter(([, owners]) => owners.size > 1)
+    .map(([path, numbers]) => ({ path, pulls: [...numbers] }));
+  return {
+    repository, commit, issues, pulls, overlaps, incomplete,
+    observation: changed ? 'changed_during_read' : incomplete.length ? 'partial' : 'observed',
+    next: [
+      ...(changed || incomplete.length ? ['refresh_evidence'] : []),
+      ...(overlaps.length ? ['coordinate_shared_paths'] : []),
+      'trace_design_to_tasks_and_consumers',
+      ...(pulls.length ? ['check_existing_delivery_and_dependencies'] : []),
+      ...(issues.length ? ['verify_scope_owner_and_current_attempt'] : []),
+      'compare_outcomes_with_independent_evidence',
+    ],
+  };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const report = projectReview();
+    console.log(JSON.stringify(report, null, 2));
+    if (report.observation !== 'observed') process.exitCode = 2;
+  } catch {
+    console.error('Project evidence unavailable. Check GitHub CLI access and retry before relying on this inventory.');
+    process.exitCode = 1;
+  }
+}

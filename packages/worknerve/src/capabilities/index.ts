@@ -9,13 +9,14 @@ export function requestUnavailable(): Readonly<{ status: 'unavailable' }> {
 export function createViewClient(
   generation: RuntimeGeneration | undefined,
   source: RequirementSource | undefined,
-  mayRead: (id: string) => boolean
+  mayRead: (id: string) => boolean,
+  current: () => boolean = () => true
 ): ViewClient {
   return {
     async query(request, signal): Promise<ViewResult> {
       const { capability, requirementId } = request;
       await Promise.resolve();
-      if (!generation?.active()) return requestUnavailable();
+      if (!generation?.active() || !current()) return requestUnavailable();
       if (signal?.aborted) return { status: 'cancelled' };
       if (capability !== 'requirements.read') return { status: 'unsupported' };
       if (!source) return requestUnavailable();

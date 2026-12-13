@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculation, freshness, validate, collect, repository } from '../engineering-snapshot.mjs';
+import { registeredCalculation as calculation, freshness, validate, collect, repository } from '../engineering-snapshot.mjs';
 
 const at = '2026-12-10T14:00:00Z', later = '2026-12-11T14:00:00Z', commit = 'a'.repeat(40), head = 'b'.repeat(40);
 const delivery = 'c'.repeat(40);

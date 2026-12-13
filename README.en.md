@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **Current stage: pre-engineering readiness (pre-M1).** The target source layout is on main and the J06 / DD-01–12 formal design baseline has been approved through F1–F5. Full M1 and remaining T-DoD closure remain open. No installable production release, verified real DSH integration or enterprise production integration exists. See [J06](docs/architecture/software/README.md#j06), [J04/J05](docs/architecture/software/ENGINEERING.md) and authorized issues for gates and progress.
+> **Current stage: M1 foundation engineering.** The J06 / DD-01–12 formal design baseline has been approved through F1–F5. The M1 foundation slice is on main, formal stage exit and the remaining T-DoD are pending, and M2 remains paused. Release and production enterprise integration require their own acceptance. See [J06](docs/architecture/software/README.md#j06), [J04/J05](docs/architecture/software/ENGINEERING.md) and authorized issues for gates and progress.
 
 ## What WorkNerve is
 
@@ -54,7 +54,7 @@ The authoritative runtime diagram, dependency DAG, transaction sequences, interf
 
 ### Technology baseline
 
-TypeScript-first, Node 26 LTS target direction (Node 24 only as a proven compatibility fallback), SQLite / node:sqlite, pnpm workspace + catalog, and lightweight Nx planned for M1. Effect stable-core internal orchestration, separate-process topology, React and the rendering choices remain subject to current candidate decisions and H1–5 evidence. Directions are not claims of installed or verified dependencies.
+The foundation on main uses TypeScript, Node 26, SQLite / node:sqlite, and pnpm workspaces with a catalog. Nx builds the packages and Syncpack checks dependencies. The M1 slice uses Effect to manage runtime resources and React for browser and host rendering validation. Deployment topology and further host commitments remain subject to the current design and H1–5 acceptance gates.
 
 See [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) and [J04](docs/architecture/software/ENGINEERING.md) for versions, decision status and fallback conditions.
 
@@ -75,9 +75,10 @@ Atlas explores the intended business observation experience; it is not a final p
 | Product direction and major software structure | Formal design baseline Accepted |
 | DD-01–12 | Current volumes and direct index available; F1–F5 approved, remaining T-DoD open |
 | Product source layout | Present on main: four private workspace packages, six domains, four kernels |
-| M1 | Incomplete; limited structure probes are not the full executable skeleton |
-| Dependencies, build and CI | Target versions, new lockfile, Nx/Syncpack, full build and dependency enforcement await verification |
-| Real DSH, platform SDK / executor, enterprise integration | Unverified; original authorization and acceptance gates apply |
+| M1 | The #50 foundation slice landed through #56. Formal stage exit is pending |
+| Dependencies, build and CI | Windows CI on main at `1630f19` passed the frozen install, dependency check, type check, build and tests. [Run evidence](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) |
+| DSH host | The #50 evidence covers a standalone browser with synthetic A/B data and assembly, authenticated reads and unload on a real DSH Web host with a synthetic fixture. Electron-specific validation was approved for deferral and has not run. [Verification record](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
+| Platform SDK / executor and enterprise integration | Their existing authorization and acceptance gates apply |
 | Release | Unreleased; #10 remains an independent acceptance track |
 
 Engineering sequence: M0 baseline protection and environment preparation → M1 executable common skeleton → M2 first synthetic vertical business slice → M3 parallel domain implementation and integration → M4 joint acceptance and real pilot. [J04/J05](docs/architecture/software/ENGINEERING.md) and [J06](docs/architecture/software/README.md#j06) own detailed milestones, dependencies and risks; the roadmap does not authorize tasks or implementation.
@@ -122,20 +123,22 @@ git clone https://github.com/LordVenatagon/dsh-worknerve.git
 cd dsh-worknerve
 ```
 
-There is no verified new lockfile or formal installation package. The following commands are for the first authorized M1 toolchain verification, not a verified installation workflow. Target configuration: Node ^26.0.0, pnpm 12.27.0, TypeScript 7.0.2.
+From the repository root, use Node 26.15.0 and pnpm 12.27.0 to reproduce the Windows CI foundation checks. Install from the committed lockfile and build first to generate the package outputs the tests use. [Root toolchain](package.json) · [Lockfile](pnpm-lock.yaml)
 
 ```sh
-pnpm install --no-frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile
+pnpm check:deps
 pnpm typecheck
+pnpm build --skip-nx-cache
 pnpm test
-pnpm architecture-check
+node tests/harness/main.mjs
 ```
 
-Enable frozen installation only after generating and reviewing the actual lockfile. Current structure tests do not establish business implementation or production readiness. Do not access real platforms, execute external artifacts or change the sealed #10 acceptance domain without authorization.
+These checks cover the repository's synthetic foundation scenarios. Real DSH host probes require separate authorization and a suitable environment. Release, production integration and sealed #10 acceptance follow their existing gates. [DSH probe entry points](packages/dsh-plugin/README.md)
 
 **Engineering reading order:** [Product roadmap](docs/PRODUCT-ROADMAP.md) → [J06 current design](docs/architecture/software/README.md#j06) → relevant DD/domain contracts → [J04/J05 engineering and acceptance](docs/architecture/software/ENGINEERING.md) → [AGENTS](AGENTS.md), [GOV](docs/DEVELOPMENT-GOVERNANCE.md) and actual authorized [issues](https://github.com/LordVenatagon/dsh-worknerve/issues). Reading all historical discussions is not required.
 
-ChatGPT and Codex cover design/audit and authorized engineering/evidence respectively, with the user approving major decisions and acceptance. Prefer free, open-source, source-auditable dependencies, reproducible tests and independent expectations. Documents or test counts do not substitute for acceptance.
+The stage owner chooses implementation, a handover experiment or an integration check based on what the intended user still needs. An independent verifier exercises the supported entry against the original objective. The maintainer decides material trade-offs and stage exit. After a frozen install and build, run `pnpm test:handover` to reproduce the synthetic M1 consumer checks. See the [governance rules](docs/DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001) and [handover evidence](docs/reports/WN-M01-FOUNDATION-COVERAGE.md#2026-12-12--主线合成接手复跑).
 
 ## Historical assets and research
 
