@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { collectRows, traceDesign } from '../project-trace.mjs';
 
@@ -38,5 +39,35 @@ test('owner tables, numbered headings and historic acceptance cases are independ
 test('invalid requests fail before reading the repository', () => {
   for (const [revision, ids] of [['main', ['XCON']], ['HEAD', []], ['HEAD', ['*']]]) {
     assert.throws(() => traceDesign(revision, ids), /Usage/);
+  }
+});
+
+test('all T02 index entries have a separate detailed source, never the index itself', () => {
+  const matrix = 'docs/adapter/T02-ACCEPTANCE-MATRIX.md';
+  const text = execFileSync('git', ['show', 'HEAD:' + matrix], { encoding: 'utf8' });
+  const index = text.slice(text.indexOf('## 2.'), text.indexOf('## 3.'));
+  const ids = [...index.matchAll(/^\| ([A-Z][A-Z0-9-]*\d) \|/gm)].map(m => m[1]);
+  assert.equal(new Set(ids).size, 106);
+  const { rows, gaps } = traceDesign('HEAD', ids);
+  assert.deepEqual(gaps, []);
+  for (const id of ids) {
+    assert.equal(rows[id].length, 1, id);
+    const row = rows[id][0];
+    if (row.path === matrix) assert.ok(row.line > text.slice(0, text.indexOf('## 3.')).split('\n').length);
+  }
+  const onlyIndex = 'f'.repeat(40) + ':' + matrix + ':78:| MAP-15 | see §3 |';
+  assert.deepEqual(collectRows(onlyIndex, ['MAP-15']).gaps, ['MAP-15 未找到原文']);
+});
+
+test('the original release, public platform and P2 rows remain accessible', () => {
+  const { rows, gaps } = traceDesign('HEAD', ['FR', 'EP', 'D', 'T', 'N', 'A', 'I', 'P', 'Q']);
+  assert.deepEqual(gaps, []);
+  for (const [family, count, path] of [
+    [/^FR-\d+$/, 13, 'docs/FIRST-RELEASE-GATES.md'],
+    [/^EP-\d+$/, 8, 'docs/PRODUCT-ROADMAP.md'],
+    [/^[DTNAIPQ]-\d+$/, 37, 'docs/FIRST-RELEASE-GATES.md'],
+  ]) {
+    assert.equal(Object.entries(rows).filter(([id, locations]) =>
+      family.test(id) && locations.some(row => row.path === path)).length, count);
   }
 });

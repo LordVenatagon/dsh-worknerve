@@ -18,6 +18,9 @@ on:
       - 'docs/PERCEPTION-ARCHITECTURE.md'
       - 'docs/BUSINESS-CONTEXT.md'
       - 'docs/adapter/ED-*.md'
+      - 'docs/adapter/T02-ACCEPTANCE-MATRIX.md'
+      - 'docs/FIRST-RELEASE-GATES.md'
+      - 'docs/PRODUCT-ROADMAP.md'
       - 'docs/architecture/engineering-control.json'
   issues:
     types: [opened, closed, reopened, edited, milestoned, demilestoned]

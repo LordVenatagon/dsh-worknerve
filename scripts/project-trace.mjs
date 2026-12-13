@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 
 // Read only the pinned design, never the proposed task, diff or implementation.
 const structure = 'docs/architecture/software/STRUCTURE.md';
+const adapterMatrix = 'docs/adapter/T02-ACCEPTANCE-MATRIX.md';
 const sources = [
   'docs/architecture/software/*.md', 'docs/adapter/ED-*.md',
   'docs/PERCEPTION-ARCHITECTURE.md', 'docs/BUSINESS-CONTEXT.md',
+  adapterMatrix, 'docs/FIRST-RELEASE-GATES.md', 'docs/PRODUCT-ROADMAP.md',
 ];
 const git = (...args) => execFileSync('git', args, {
   encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, windowsHide: true,
@@ -26,10 +28,16 @@ export function traceDesign(revision, selectors) {
 export function collectRows(lines, selectors) {
   const rows = new Map();
   const missing = new Set(selectors);
+  let inDetailedCases = false;
   for (const line of lines.split(/\r?\n/)) {
     const match = line.match(/^[a-f0-9]{40}:([^:]+):(\d+):(.+)$/);
     if (!match) continue;
     const [, path, number, text] = match;
+    // T02 §2 is a discovery index. Only §3 specifies the extra case expectations.
+    if (path === adapterMatrix) {
+      if (text.startsWith('## ')) inDetailedCases = text.startsWith('## 3. MAP');
+      if (!inDetailedCases || !/^\| *MAP-\d+ *\|/.test(text)) continue;
+    }
     const id = text.match(/^\| *([A-Z][A-Z0-9-]*\d) *\|/)?.[1] ??
       text.match(/^#{1,6} +(?:[\d.]+ +)?([A-Z][A-Z0-9]*-[A-Z]*\d+)(?: |$)/)?.[1];
     if (!id) continue;

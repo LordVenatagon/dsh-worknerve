@@ -91,7 +91,7 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 **查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
 
-工具只读软件 DD、Adapter ED、PER 和 Business Context 的 Markdown 表格首列及部分编号标题。可按 ID 或同族前缀检索（如 `BC-A`、`PE-A`、`IE-A`、`SKL`）。返回 0 只代表检索成功，1 表示输入或 Git 读取失败，2 表示未找到指定项或 XCON 两表行数、列结构需核对。其他格式、未列明的族成员、不同层级的证据与语义必须回原文独立审查。检索结果不授予权限，不签发验收。
+工具只读软件 DD、Adapter ED、T02 §3、PER、Business Context、首发门槛和产品路线的 Markdown 表格首列及部分编号标题。可按 ID 或同族前缀检索（如 `BC-A`、`PE-A`、`IE-A`、`SKL`）。T02 §2 仅用于枚举，须回 ED 或 §3 读取用例。核对 FR、EP 和 P2 时按原文和原编号区分同前缀的其他条目。返回 0 只代表检索成功，1 表示输入或 Git 读取失败，2 表示未找到指定项或 XCON 两表行数、列结构需核对。其他格式、未列明的族成员、不同层级的证据与语义必须回原文独立审查。检索结果不授予权限，不签发验收。见[项目实测与反例](reports/PROJECT-DESIGN-AUDIT.md)。
 
 协调者在原事项记录有业务意义的变化。Issue 的指派与清单只提供检索线索，实际准入仍需可信授权、依赖及有效认领。上述命令不会认领、写入、派发或通知成员。独立验证可用 `pnpm test:governance` 在本地设计和合成输入上复跑规则回归。
 
