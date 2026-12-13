@@ -6,6 +6,38 @@ export type SQLiteInfo = Readonly<{
   journalMode: 'wal';
 }>;
 
+type Check = Readonly<{ name: string; outcome: 'pass' | 'fail' }>;
+
+// Local foundation diagnostics only. The trusted owner never exposes a SQL handle.
+function openChecks(database: sqlite.DatabaseSync) {
+  database.exec(`CREATE TABLE IF NOT EXISTS foundation_checks (
+    run TEXT NOT NULL CHECK (length(run) > 0),
+    name TEXT NOT NULL CHECK (length(name) > 0),
+    outcome TEXT NOT NULL CHECK (outcome IN ('pass', 'fail')),
+    PRIMARY KEY (run, name)
+  ) STRICT`);
+  const insert = database.prepare('INSERT INTO foundation_checks(run, name, outcome) VALUES (?, ?, ?)');
+  const select = database.prepare('SELECT outcome FROM foundation_checks WHERE run = ? AND name = ?');
+  return {
+    record(run: string, batch: readonly Check[]) {
+      if (!batch.length) throw new Error('An empty diagnostic batch has no result');
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        for (const check of batch) insert.run(run, check.name, check.outcome);
+        database.exec('COMMIT');
+      } catch (error) {
+        if (database.isTransaction) database.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    lookup(run: string, name: string) {
+      const value = select.get(run, name)?.outcome;
+      if (value !== undefined && value !== 'pass' && value !== 'fail') throw new Error('Invalid diagnostic result');
+      return value;
+    }
+  };
+}
+
 export function openFoundationDatabase(path: string) {
   const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
   const Database = native.Database ?? native.DatabaseSync;
@@ -21,7 +53,7 @@ export function openFoundationDatabase(path: string) {
       throw new Error('SQLite foundation requires a WAL-backed database');
     }
     const info: SQLiteInfo = { version: row.version, sourceId: row.sourceId, journalMode: mode };
-    return { info, close: () => database.close() };
+    return { info, checks: openChecks(database), close: () => database.close() };
   } catch (error) {
     database.close();
     throw error;

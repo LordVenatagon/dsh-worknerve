@@ -15,7 +15,9 @@ const validate = ajv.compile<ValidatedEnvelope>(schema);
 
 // Scope comes from the trusted caller, never from the candidate. This codec does not authorize access.
 export function decodeCanonicalSnapshot(value: unknown, expected: EnvelopeScope): DecodeResult {
-  if (!validate(value)) return { ok: false, failure: 'invalid-envelope' };
+  if (!validate(value) || !Number.isSafeInteger((value as { revision?: unknown }).revision)) {
+    return { ok: false, failure: 'invalid-envelope' };
+  }
   if (!expected?.namespaceId || !expected.workspaceId || !expected.accessEpoch ||
       value.namespaceId !== expected.namespaceId || value.workspaceId !== expected.workspaceId ||
       value.accessEpoch !== expected.accessEpoch) {

@@ -12,6 +12,16 @@ const snapshot = {
 const invalid = { ok: false, error: { code: 'invalid-data' } };
 
 describe('canonical snapshot ingress', () => {
+  it('checks the original revision token including escaped keys and decimal exponents', () => {
+    const decode = (value: string) => decodeBackendSnapshot(
+      JSON.stringify(snapshot).replace('"revision":2', '"revi\\u0073ion":' + value), authority);
+    for (const token of ['2.0', '4.2e1', '4200e-2', '9007199254740991']) {
+      expect(decode(token)).toMatchObject({ ok: true, value: { revision: Number(token) } });
+    }
+    for (const token of ['42.00000000000000001', '1e-400', '9007199254740991.1', '4201e-2']) {
+      expect(decode(token)).toEqual(invalid);
+    }
+  });
   it('binds the backend decoder to the frozen canonical revision and bytes', () => {
     const path = new URL('../../reference/S1-RC02-05/schemas/protocol.json', import.meta.url);
     const raw = readFileSync(path, 'utf8').replaceAll('\r\n', '\n');

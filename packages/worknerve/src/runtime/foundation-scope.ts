@@ -1,11 +1,11 @@
 import { Context, Effect, Layer, ManagedRuntime } from 'effect';
 
 /** Own one bootstrap resource and interrupt tasks before disposing its layer. */
-export function createFoundationScope<Resource>(acquire: () => Resource, release: (resource: Resource) => void) {
+export function createFoundationScope<Resource>(acquire: () => Resource, release: (resource: Resource) => void | Promise<void>) {
   const service = Context.Service<Resource>('WorkNerve/FoundationResource');
   const layer = Layer.effect(service, Effect.acquireRelease(
     Effect.try({ try: acquire, catch: () => new Error('Foundation resource unavailable') }),
-    resource => Effect.sync(() => release(resource))
+    resource => Effect.promise(async () => { await release(resource); })
   ));
   const runtime = ManagedRuntime.make(layer);
   const shutdown = new AbortController();
