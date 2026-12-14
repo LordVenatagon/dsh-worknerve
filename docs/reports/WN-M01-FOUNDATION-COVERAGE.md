@@ -56,7 +56,7 @@
 
 ### J05 证据记录
 
-本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `f62a9d2`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
+本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `84f1123`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
 
 <!-- J05 evidence -->
 ```json
@@ -71,7 +71,7 @@
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
   "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
-  "evidenceCommit": "f62a9d269ca4c893b9f78b8171dfc882ca0dd471",
+  "evidenceCommit": "84f11231dc70acafc0943ddf021d652acb8677c2",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
   "fixtureRef": "tests/fixtures/requirements.mjs",
   "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
@@ -248,7 +248,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate f62a9d269ca4c893b9f78b8171dfc882ca0dd471
+Candidate 84f11231dc70acafc0943ddf021d652acb8677c2
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
