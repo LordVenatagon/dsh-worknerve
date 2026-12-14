@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **当前阶段：M1 基础工程。** J06 / DD-01～12 正式设计基线已获 F1–F5 联合批准。M1 基础切片已进入 main，正式阶段退出和剩余 T-DoD 仍待确认，M2 继续暂停。发布与企业生产接入仍需各自验收。进度与门槛见 [J06](docs/architecture/software/README.md#j06)、[J04/J05](docs/architecture/software/ENGINEERING.md) 和实际获准的 Issue。
+> **当前阶段：M2 首条合成业务纵向切片。** J06 / DD-01～12 正式设计基线已获 F1–F5 联合批准。[维护者已验收 M1 并恢复 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711)。剩余 T-DoD 继续跟踪。发布与企业生产接入仍需各自验收。进度与门槛见 [J06](docs/architecture/software/README.md#j06)、[J04/J05](docs/architecture/software/ENGINEERING.md) 和实际获准的 Issue。
 
 ## WorkNerve 是什么
 
@@ -75,7 +75,8 @@ Atlas 用于探索业务观察意图，不是最终产品截图。演示使用�
 | 产品方向及主要软件结构 | 正式设计基线 Accepted |
 | DD-01～12 | 已有现行分卷和直接索引；F1–F5 已批准，剩余 T-DoD 开放 |
 | 正式源码目录 | main 已落位；四个私有 workspace 包、六域四内核 |
-| M1 | #50 基础切片经 #56 合入。正式阶段退出仍待确认 |
+| M1 | [阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，基准 `687653a` |
+| M2 | [#49 已恢复](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，仅限原授权的 R-101 合成路径 |
 | 依赖、构建与 CI | 主线 `1630f19` 的 Windows CI 通过冻结锁安装、依赖检查、类型检查、构建与测试。[运行证据](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) |
 | DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
