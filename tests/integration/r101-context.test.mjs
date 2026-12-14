@@ -209,3 +209,24 @@ test('restart preserves Context and Perception state and authorization', async t
     assert.equal(await third.close(), 'closed');
   }
 });
+
+test('the R-101 view also respects the assembly access ports', async t => {
+  const path = scratch(t);
+  const runtime = createManagedBackendRuntime({
+    r101DatabasePath: path,
+    ports: {
+      access: { mayRead: () => false },
+      source: { listIds: () => ({ ids: [], coverage: 'unknown' }), find: () => undefined }
+    }
+  });
+  assert.equal(await runtime.start(), 'started');
+  try {
+    const view = runtime.r101View('A');
+    assert.ok(view);
+    assert.deepEqual(await view.query(query), { status: 'ok', requirements: [], coverage: 'unknown' });
+    assert.deepEqual(runtime.r101().read({ subject: 'A', requirementId }),
+      { original: '2026-12-18', current: '2026-12-18', occurrences: [], coverage: 'unknown' });
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});

@@ -254,9 +254,12 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       if (!generation || !acquired) return undefined;
       const source = buildR101Source(subject);
       if (!source) return undefined;
-      // The R-101 source enforces the store grant for the bound subject; the
-      // existing view client still checks the runtime generation on every read.
-      return createViewClient(acquired.runtime.generation(), source, () => true, () => owner === generation);
+      // The store grant is enforced in the R-101 source; when the assembly has
+      // app-wide trusted access ports, the same view must also respect them.
+      const mayRead = options.ports
+        ? bindRequirementReader(options.ports.access, subject)
+        : () => true;
+      return createViewClient(acquired.runtime.generation(), source, mayRead, () => owner === generation);
     },
     r101Perception(subject: string) {
       const generation = owner;
