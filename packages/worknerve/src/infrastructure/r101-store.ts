@@ -25,6 +25,28 @@ export type R101RescheduleResult =
 
 export type R101RevokeResult = Readonly<{ status: 'ok' }>;
 
+export type R101Capture = Readonly<{ seq: number; target: string }>;
+
+export type R101CaptureCommand = Readonly<{ subject: string }>;
+
+export type R101CaptureResult =
+  | Readonly<{ status: 'ok'; seq: number; target: string }>
+  | Readonly<{ status: 'empty' | 'unavailable' }>;
+
+// Evaluation values are canonical text; callers serialize their own payload so
+// `1` and `"1"` cannot collapse into the same persisted value.
+export type R101EvaluationValue = string;
+
+export type R101EvaluationCommand = Readonly<{
+  subject: string;
+  capture: R101Capture;
+  value: R101EvaluationValue;
+}>;
+
+export type R101EvaluationResult =
+  | Readonly<{ status: 'ok'; seq: number; target: string; replayed: boolean }>
+  | Readonly<{ status: 'unavailable' | 'stale' | 'conflict' | 'invalid' }>;
+
 export type R101ReadUnitPage = Readonly<{
   page: number;
   totalPages: number;
@@ -83,6 +105,10 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isEpoch(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function normalizeValue(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
 }
 
 type ReadUnitValidation =
@@ -177,6 +203,12 @@ function seed(database: R101Database) {
       seq INTEGER PRIMARY KEY REFERENCES event(seq) ON DELETE RESTRICT,
       dirty TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS capture (
+      seq INTEGER NOT NULL REFERENCES journal(seq) ON DELETE RESTRICT,
+      target TEXT NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (seq, target)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS writer (
       id TEXT PRIMARY KEY,
       epoch INTEGER NOT NULL CHECK (epoch > 0)
@@ -224,6 +256,9 @@ export function createR101Store(database: R101Database) {
   const updateCheckpoint = database.prepare('UPDATE checkpoint SET seq = ?, coverage = ? WHERE id = ?');
   const insertReceipt = database.prepare('INSERT INTO receipt(command, digest, token, seq, date) VALUES (?, ?, ?, ?, ?)');
   const insertJournal = database.prepare('INSERT INTO journal(seq, dirty) VALUES (?, ?)');
+  const selectLatestJournal = database.prepare('SELECT seq, dirty FROM journal ORDER BY seq DESC LIMIT 1');
+  const selectCapture = database.prepare('SELECT value FROM capture WHERE seq = ? AND target = ?');
+  const insertCapture = database.prepare('INSERT INTO capture(seq, target, value) VALUES (?, ?, ?)');
   const deleteGrants = database.prepare('DELETE FROM grant WHERE subject = ?');
 
   function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
@@ -360,6 +395,69 @@ export function createR101Store(database: R101Database) {
         requirementId: command.requirementId,
         date: validated.date
       });
+    },
+
+    capture(request: R101CaptureCommand): R101CaptureResult {
+      if (closed) return { status: 'unavailable' };
+      if (!request || !isNonEmptyString(request.subject)) return { status: 'unavailable' };
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        if (!selectAuthorization.get(request.subject, requirementId)) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        const latest = selectLatestJournal.get() as Row | undefined;
+        database.exec('COMMIT');
+        return latest
+          ? { status: 'ok', seq: Number(latest.seq), target: String(latest.dirty) }
+          : { status: 'empty' };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
+    applyEvaluation(command: R101EvaluationCommand): R101EvaluationResult {
+      if (closed) return { status: 'unavailable' };
+      if (!command || !isNonEmptyString(command.subject)) return { status: 'invalid' };
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        // Authorization is decided before the payload is interpreted.
+        if (!selectAuthorization.get(command.subject, requirementId)) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        const capture = command.capture;
+        if (!capture || typeof capture !== 'object' ||
+            !Number.isSafeInteger(capture.seq) || capture.seq < 1 ||
+            !isNonEmptyString(capture.target)) {
+          database.exec('ROLLBACK');
+          return { status: 'invalid' };
+        }
+        const value = normalizeValue(command.value);
+        if (value === undefined) {
+          database.exec('ROLLBACK');
+          return { status: 'invalid' };
+        }
+        const latest = selectLatestJournal.get() as Row | undefined;
+        if (!latest || Number(latest.seq) !== capture.seq || String(latest.dirty) !== capture.target) {
+          database.exec('ROLLBACK');
+          return { status: 'stale' };
+        }
+        const prior = selectCapture.get(capture.seq, capture.target) as Row | undefined;
+        if (prior) {
+          database.exec('COMMIT');
+          return String(prior.value) === value
+            ? { status: 'ok', seq: capture.seq, target: capture.target, replayed: true }
+            : { status: 'conflict' };
+        }
+        insertCapture.run(capture.seq, capture.target, value);
+        database.exec('COMMIT');
+        return { status: 'ok', seq: capture.seq, target: capture.target, replayed: false };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
     },
 
     revoke(subject: string): R101RevokeResult {

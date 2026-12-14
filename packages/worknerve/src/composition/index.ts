@@ -239,6 +239,14 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           assertActive();
           return activeStore.applyReadUnit(command);
         },
+        capture(request: Parameters<typeof activeStore.capture>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.capture(request);
+        },
+        applyEvaluation(command: Parameters<typeof activeStore.applyEvaluation>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.applyEvaluation(command);
+        },
         revoke(subject: string) {
           assertActive();
           return activeStore.revoke(subject);
