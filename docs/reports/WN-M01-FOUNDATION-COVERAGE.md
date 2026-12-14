@@ -2,7 +2,7 @@
 
 ## 2026-12-14 · #58 合流后复验
 
-**工程复验通过，#50 待独立回执和维护者决定。** `codex/m1-closeout` 从 [main 9475d6170a91735ab83aa2b2b8310d03a93502e4](https://github.com/LordVenatagon/dsh-worknerve/commit/9475d6170a91735ab83aa2b2b8310d03a93502e4) 检出。下表 Candidate 指向本轮复跑的提交 `1825815d7141061eb84486980c837396f4318d82`，后续提交只更新本报告。原独立接手仍对应 [f739a14 及其报告](https://github.com/LordVenatagon/dsh-worknerve/blob/510aea2e6ac259ec978f3525bdcbb0f4c55ec6a6/docs/reports/WN-M01-FOUNDATION-COVERAGE.md)。本轮由修改登记的同一会话复跑，不代签新提交的独立验收。
+**工程复验通过，#50 待独立回执和维护者决定。** `codex/m1-closeout` 从 [main 9475d6170a91735ab83aa2b2b8310d03a93502e4](https://github.com/LordVenatagon/dsh-worknerve/commit/9475d6170a91735ab83aa2b2b8310d03a93502e4) 检出。产品与宿主复跑对应提交 `1825815d7141061eb84486980c837396f4318d82`。下表 Candidate 为追加开发期合并委托后的提交，较上述复跑仅改 AGENTS.md、两份治理指南和本报告。产品与宿主沿用相同输入的复跑结果，治理测试与交接检查在新候选重验。原独立接手仍对应 [f739a14 及其报告](https://github.com/LordVenatagon/dsh-worknerve/blob/510aea2e6ac259ec978f3525bdcbb0f4c55ec6a6/docs/reports/WN-M01-FOUNDATION-COVERAGE.md)。本轮由修改登记的同一会话复跑，不代签新提交的独立验收。
 
 - **差异核对。** 原报告提交至 #58 合流仅新增 `verification/r101/` 四个试验文件。旧交接检查在合流后退出 1。新候选仅更新 J04 状态、登记、覆盖检查、快照和治理测试。与 f739a14 比较，产品、测试夹具、接手探针、依赖和锁无变更。保留全树检查，仅排除本报告。
 - **任务逐项核对。** #50 前八项的覆盖、协议、运行时、存储、前端、宿主、测试构建和依赖证据见下表。许可与供应链审计沿用同锁历史记录。第九项的删项、错误后置、错误交付引用均有反例。独立复核仍须审查本轮登记和设计状态差异。Electron 经批准后置，#49 保持暂停。
@@ -39,7 +39,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate 1825815d7141061eb84486980c837396f4318d82
+Candidate 6fdc11b97f91a60e3161dd96671b284eed4f63b4
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
