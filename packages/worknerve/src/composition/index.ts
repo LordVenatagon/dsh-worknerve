@@ -1,5 +1,5 @@
 import { decodeCanonicalSnapshot as decodeSnapshot } from '@worknerve/contracts/protocol';
-import { openFoundationDatabase } from '../infrastructure/sqlite-foundation.ts';
+import { openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
@@ -84,6 +84,7 @@ export function createWorkNerveRuntime(ports?: RuntimePorts) {
 export interface ManagedRuntimeOptions {
   readonly ports?: RuntimePorts;
   readonly databasePath?: string;
+  readonly r101DatabasePath?: string;
 }
 
 // JSON.parse can round a non-integer onto an integer. Count decimal places in
@@ -124,14 +125,24 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
   function createOwner() {
     return createFoundationScope(() => {
       const runtime = assemble(options.ports);
-      const store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
-      return { runtime, store, started: runtime.start() === 'started' };
-    }, async ({ runtime, store }) => {
+      let store: ReturnType<typeof openFoundationDatabase> | undefined;
+      let r101: ReturnType<typeof openR101Store> | undefined;
+      try {
+        store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
+        r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
+        return { runtime, store, r101, started: runtime.start() === 'started' };
+      } catch (error) {
+        try { r101?.close(); } catch { /* Preserve the acquisition failure. */ }
+        try { store?.close(); } catch { /* Preserve the acquisition failure. */ }
+        throw error;
+      }
+    }, async ({ runtime, store, r101 }) => {
       try {
         runtime.close();
         if (!await runtime.released()) unusable = true;
       } finally {
         try { store?.close(); } catch { unusable = true; }
+        try { r101?.close(); } catch { unusable = true; }
       }
     });
   }
@@ -191,6 +202,28 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         lookup(run: string, name: string) {
           assertActive();
           return checks.lookup(run, name);
+        }
+      };
+    },
+    r101() {
+      const generation = owner;
+      const activeStore = current?.r101;
+      if (!generation || !activeStore) return undefined;
+      const assertActive = () => {
+        if (owner !== generation) throw new Error('R-101 store unavailable');
+      };
+      return {
+        read(request: Parameters<typeof activeStore.read>[0]) {
+          assertActive();
+          return activeStore.read(request);
+        },
+        applyReschedule(command: Parameters<typeof activeStore.applyReschedule>[0]) {
+          assertActive();
+          return activeStore.applyReschedule(command);
+        },
+        revoke(subject: string) {
+          assertActive();
+          return activeStore.revoke(subject);
         }
       };
     },
