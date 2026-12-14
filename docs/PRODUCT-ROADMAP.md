@@ -95,7 +95,7 @@ flowchart TD
 
 ## 当前工程路线
 
-正式源码以 [packages](../packages/) 中的纵向模块化目标结构为中心；早期模拟只保留参考与独立预期。当前 #37 原工程骨架已验收，完整 M1 技术基础由 #50 补齐，M2 #49 暂停；正式工程授权、实施细节及验收以 [J04/J05](architecture/software/ENGINEERING.md) 和实际 Issue 为准。
+正式源码以 [packages](../packages/) 中的纵向模块化目标结构为中心；早期模拟只保留参考与独立预期。在 #37 原工程骨架和 #50 补齐成果的基础上，[维护者于 2026-12-14 验收 M1 并恢复 M2 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711)。正式工程授权、实施细节及验收以 [J04/J05](architecture/software/ENGINEERING.md) 和实际 Issue 为准。
 
 | 阶段 | 交付目的 |
 | --- | --- |

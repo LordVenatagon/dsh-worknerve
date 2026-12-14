@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **Current stage: M1 foundation engineering.** The J06 / DD-01–12 formal design baseline has been approved through F1–F5. The M1 foundation slice is on main, formal stage exit and the remaining T-DoD are pending, and M2 remains paused. Release and production enterprise integration require their own acceptance. See [J06](docs/architecture/software/README.md#j06), [J04/J05](docs/architecture/software/ENGINEERING.md) and authorized issues for gates and progress.
+> **Current stage: M2, the first synthetic vertical slice.** The J06 / DD-01–12 formal design baseline has been approved through F1–F5. [The maintainer accepted M1 and resumed #49](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711). The remaining T-DoD items stay open. Release and production enterprise integration require their own acceptance. See [J06](docs/architecture/software/README.md#j06), [J04/J05](docs/architecture/software/ENGINEERING.md) and authorized issues for gates and progress.
 
 ## What WorkNerve is
 
@@ -75,7 +75,8 @@ Atlas explores the intended business observation experience; it is not a final p
 | Product direction and major software structure | Formal design baseline Accepted |
 | DD-01–12 | Current volumes and direct index available; F1–F5 approved, remaining T-DoD open |
 | Product source layout | Present on main: four private workspace packages, six domains, four kernels |
-| M1 | The #50 foundation slice landed through #56. Formal stage exit is pending |
+| M1 | [Stage accepted](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908) at `687653a` |
+| M2 | [#49 resumed](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785) within the original authorization for the synthetic R-101 path |
 | Dependencies, build and CI | Windows CI on main at `1630f19` passed the frozen install, dependency check, type check, build and tests. [Run evidence](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) |
 | DSH host | The #50 evidence covers a standalone browser with synthetic A/B data and assembly, authenticated reads and unload on a real DSH Web host with a synthetic fixture. Electron-specific validation was approved for deferral and has not run. [Verification record](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | Platform SDK / executor and enterprise integration | Their existing authorization and acceptance gates apply |
