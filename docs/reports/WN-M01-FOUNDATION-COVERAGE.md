@@ -1,5 +1,63 @@
 # WorkNerve #50 · M1 基础交付与接手验证
 
+## 2026-12-14 · 独立复验回执与宿主证据修复
+
+**结论：M1 工程结果在固定基准上复验通过；发现并修复一处使宿主举证无法在现行安装上复现的缺陷；阶段退出仍未签发，且覆盖登记还有未映射的当期义务。**
+
+本轮由未参与 M1 实现的协调会话组织。设计义务由独立上下文的只读 Validator 从 §12、J04/J05、DD01/02/09 重新枚举，不以 #50 清单或 B.0 索引自证完整性；反证由另一独立上下文在自己的隔离工作树执行；运行时矩阵与缺陷修复由协调会话实跑。M1 工程实现非本会话交付，故本回执不代签阶段退出。
+
+- **基准与交付。** 基准 `f431677816aa8952d30b228949fea8196b44ab2f`（main，PR #59 合流）；本轮修复交付 `1e0b23f050e451f0db8b2970305158f5a898dccb`。复验在 `git worktree` 独立检出执行，起始工作树无改动。
+- **环境。** Windows 11 10.0.26300.0、Node 26.15.0、pnpm 12.27.0、TypeScript 7.0.2（`typescript-native`）、Nx 24.1.1、Syncpack 15.5.0、Effect 4.2.0、React 19.3.1、Vite 8.2.4、Vitest 4.1.12、Playwright 1.65.2、esbuild 0.28.2、Ajv 8.18.0、SQLite 3.54.1（Node 内置）。宿主为 DSH **0.3.0-rc.1**（内置 Node 24.22.3、Cordis 4.2.0）；Chrome 158.0.8127.109。
+
+### 发现的缺陷与修复
+
+**宿主举证在现行安装上不可复现（已修复）。** 本节之前的宿主验收绑定 DSH 0.2.2-rc.5 / Cordis 4.1.0。现行安装为 0.3.0-rc.1 / Cordis 4.2.0，`pnpm test:host:client` 在未修改的 `f431677` 上失败：探针页面显示 `unavailable`，路由请求返回 400。
+
+根因经实测确定，不是断言或产品代码问题：Cordis 4.2.0 要求显式注入嵌套服务，`ctx.connection.admit` 内部读取 `connection.authentication`；夹具只声明 `inject = ['connection', 'loader', 'webServer']`，属性访问抛出 `cannot get property "connection.authentication" without inject`，handler 未写出响应，宿主以 400 拒绝。
+
+修复只补声明 `'connection.authentication'` 并注明原因，**未改动任何断言**。修复后原四类断言全部通过：认证读取返回 R-101、匿名请求 401、指定他主体 400、Loader 卸载撤回路由与 React 槽位并释放后端资源。宿主探针不在 CI 内（需要已安装的桌面宿主），因此该升级漂移此前不会被自动发现。
+
+### 实跑矩阵（交付 `1e0b23f`，退出码均为 0）
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm install --frozen-lockfile --ignore-scripts` | PASS，159 包，供应链策略通过 |
+| `pnpm check:deps`、`pnpm typecheck` | PASS |
+| `pnpm build --skip-nx-cache` | PASS，4/4 无缓存构建 |
+| `pnpm test` | PASS，架构 25、集成 27、Vitest 18、交接 8 |
+| `pnpm typecheck:browser`、`pnpm build:browser`、`pnpm test:browser` | PASS，Chrome 1/1 |
+| `pnpm dev:harness` | PASS，A 得 R-101、B 得 R-102 |
+| `pnpm test:host` | PASS，ACTIVE / RELEASED / UNLOADED |
+| `pnpm test:host:client` | 修复前 FAIL（400），修复后 PASS |
+| `pnpm project:coverage --handover` | PASS，`linked`，`formalExit` 仍 `unverified` |
+| `pnpm test:governance` | PASS，41/41 |
+| `pnpm audit` | PASS，各严重级别 0 |
+
+### 反证结果
+
+| 反证 | 结果 |
+| --- | --- |
+| 登记侧删项：删单条、删整族、换成真实无关 id、改形似 id，或把当期项改为后置 | **PASS**，均以 `unassigned` / `wrong, duplicate or unknown mapping` 阻断，退出 1 |
+| 报告侧降级：把当期项由 PASS 改为 HANDOFF，或伪造 `accepted` 事件并给出合成 proofs | **PASS**，`reviewIndex` 变 `blocked`，且 `formalExit` 恒为 `unverified`、`exitBlockers` 恒含 `trusted_stage_decision_missing` |
+| 错误或陈旧候选 SHA | **PASS**，树不同即阻断；树等价祖先被接受，属绑定工作树而非提交身份 |
+| 窄仓储边界：整批提交、第二行约束失败整批回滚、关闭重开持久化、关闭后拒用、空批次拒绝 | **PASS**，独立探针 8/8，覆盖主键与 CHECK 两类约束失败 |
+| 机制侧自削弱：候选在同一提交内同时削弱 checker 清单、治理测试与证据文件 | **FAIL（未强制）**，见下 |
+
+### 残余风险与阻断项
+
+1. **机制侧自削弱无法本地检测。** `scripts/design-coverage.mjs` 的义务清单（`groups`）为硬编码；删除其中一条（同一设计行上的其他义务仍在）不会触发 `unmapped source row`，71 条总数只由同一提交可改的测试断言。证据检查 `hasEvidence` 只验证路径存在于 `git ls-files`，不校验内容摘要，因此删项测试可被改为空断言而套件仍绿；隔离工作树已复现：削弱后纯检查仍 `linked`、`70` 条、`coverageErrors: []`。未提交改动会被 `checkout changed since verification` 拦住，已提交的协同削弱只能靠独立复核对照 main 的 diff 发现。归 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 与 [#44](https://github.com/LordVenatagon/dsh-worknerve/pull/44) 的可信签发与证据摘要绑定范围，不属 #50 工程范围。
+2. **接受事件的 SHA/PR 不被本地门禁校验。** 格式合法的伪造 `accepted` 事件可通过 `validate` 与 `checkCoverage`，真实性只能由 `scripts/engineering-snapshot.mjs` 的 GitHub 采集证明。同上归 #52。
+3. **`--handover` 不在 CI 中执行。** `engineering-control.yml` 只跑映射检查与治理单元测试；报告级篡改不会被 PR CI 拦住。
+4. **覆盖登记仍有未映射的当期义务。** 独立枚举指出以下当期要求没有独立义务 ID；按 J04 B.0「任何未映射的当期必需结果直接阻断阶段退出」，须先登记或由维护者明确批准后置：Atlas 原件与原 P2 覆盖/原 oracle 保持；未实现能力须返回 `unsupported`/`deny`、不得返回假 `empty-complete`；J05 证据字段（`oracleRef@version`、artifact 摘要、prohibited outputs、cleanup/recovery、reviewer）；CI least privilege 与固定 actions/lock。登记属 #52 的覆盖机制范围，本轮未擅自改动其清单与锚点。
+5. **宿主探针依赖已安装的桌面宿主，无法进入 CI**，宿主小版本升级不会自动触发复验。建议由 J04 H1/H2 承接或另行安排定期复验。
+
+### 判定
+
+- **M1 工程结果：通过**（固定基准 + 修复交付，实跑证据如上）。
+- **宿主专项：通过**，证据现绑定 DSH 0.3.0-rc.1；Electron 桌面仍按维护者批准后置。
+- **阶段退出：未签发。** 需维护者阶段决定，并先处置第 4 项未映射义务。`formalExit` 保持 `unverified`；#49 保持暂停。
+- 下方各节为历史记录，保持原样；其“当期缺口”等结论以本节为准。
+
 ## 2026-12-14 · #58 合流后复验
 
 **工程复验通过，#50 待独立回执和维护者决定。** `codex/m1-closeout` 从 [main 9475d6170a91735ab83aa2b2b8310d03a93502e4](https://github.com/LordVenatagon/dsh-worknerve/commit/9475d6170a91735ab83aa2b2b8310d03a93502e4) 检出。产品与宿主复跑对应提交 `1825815d7141061eb84486980c837396f4318d82`。下表 Candidate 为追加开发期合并委托后的提交，较上述复跑仅改 AGENTS.md、两份治理指南和本报告。产品与宿主沿用相同输入的复跑结果，治理测试与交接检查在新候选重验。原独立接手仍对应 [f739a14 及其报告](https://github.com/LordVenatagon/dsh-worknerve/blob/510aea2e6ac259ec978f3525bdcbb0f4c55ec6a6/docs/reports/WN-M01-FOUNDATION-COVERAGE.md)。本轮由修改登记的同一会话复跑，不代签新提交的独立验收。
@@ -39,7 +97,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate 6fdc11b97f91a60e3161dd96671b284eed4f63b4
+Candidate 1e0b23f050e451f0db8b2970305158f5a898dccb
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
@@ -211,7 +269,7 @@ J04 §6.6.2 和 #50 要求复用唯一 rc.2 schema、Ajv codec、适用 Result/F
 | 受信身份与 ViewClient | 合成主体 A/B、最小投影、拒绝与不存在不可区分、取消、退订和重启后旧句柄拒绝已复跑。原 DSH Web 探针验证认证连接映射到合成 A。阶段记录仍需标明现有 scope 校验 owner 和实际入口。完整 proof/fence/guard 检查、事务内授权与撤权交付由暂停的 #49 及原 DD02/H2 门禁承接。 [消费者探针](../../verification/handover/m1-consumer.test.mjs) · [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) |
 | Canonical 协议 | 冻结 rc.2 hash 与 Ajv 结构/scope 正反例已复跑，backend wire 的错误映射和超限拒绝通过。完整 read unit、九集合 Delta 和 DP01 兼容矩阵按原后续门禁。 [#54](https://github.com/LordVenatagon/dsh-worknerve/pull/54) · [基础协议测试](../../tests/foundation/canonical.test.ts) |
 | Effect 资源与故障恢复 | 已运行实际 Scope/Layer、资源取得失败后回收和重试、取消、并发关停与代际失效。运行层采用证据可用，高级 tracing 按需评估。 [运行测试](../../tests/foundation/runtime.test.ts) |
-| SQLite 与窄 repository | **当期缺口。** B.0 将窄 repository 列入当期交付，#50 静态复查明确要求补证。现有生产入口只提供 SQLite WAL/version/source ID 和 `close`，没有窄 typed repository 的持久操作。rollback 和异常退出后的重开由测试直接调用 `node:sqlite`，已证明驱动行为，仍缺通过该 repository 边界的最小持久操作及失败回滚实证，或维护者明确批准后置。完整事实、receipt 和 journal 留在 M2，Effect SQL 仅在收益实证后采用。 [#50 静态复查](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7611955586) · [SQLite owner](../../packages/worknerve/src/infrastructure/sqlite-foundation.ts) · [运行测试](../../tests/foundation/runtime.test.ts) |
+| SQLite 与窄 repository | **当期缺口（已由 #58 补齐，见文首 2026-12-14 复验节）。** B.0 将窄 repository 列入当期交付，#50 静态复查明确要求补证。现有生产入口只提供 SQLite WAL/version/source ID 和 `close`，没有窄 typed repository 的持久操作。rollback 和异常退出后的重开由测试直接调用 `node:sqlite`，已证明驱动行为，仍缺通过该 repository 边界的最小持久操作及失败回滚实证，或维护者明确批准后置。完整事实、receipt 和 journal 留在 M2，Effect SQL 仅在收益实证后采用。 [#50 静态复查](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7611955586) · [SQLite owner](../../packages/worknerve/src/infrastructure/sqlite-foundation.ts) · [运行测试](../../tests/foundation/runtime.test.ts) |
 | 前端、测试与诊断 | React/Vite 的 Chrome 合成用例、Node Test/Vitest 与基础关闭和错误结果已复跑。完整 Atlas、虚拟化、主 renderer 和高级诊断由 H5/DD09 等原门禁承接。 [浏览器用例](../../tests/browser/foundation.spec.ts) |
 | DSH 宿主 | #56 和上文保留真实 DSH Web 装载、宿主 React、认证与卸载实证。该次独立 Web 复跑 Session ID 为 Unknown，本次合成复跑没有补做宿主实证。Electron 经维护者批准后置，对当前 Web 范围无阻塞。生产 IPC、真实主体绑定和撤权交付仍按原 H1/H2 验证。 [#56](https://github.com/LordVenatagon/dsh-worknerve/pull/56) |
 | 历史证据、封存边界和后置项 | #37 原六项及 SIM03/04 固定检出证据可追溯，本次未重跑历史检出。B.1 仍需在交付记录核对适用旧回归、公开共享根冲突和 #10 不受影响证据。#10 exact ABI/H4、SDK/executor 和真实平台保持原授权门禁。TanStack DB、XState、React Aria/Radix、OTel 等按原责任和触发条件评估，属于非当期强制项。 [#37 骨架证据](WN-M01-FOUNDATION.md) · [SIM03/04 历史入口](../../verification/legacy/sim03-04/README.md) |
