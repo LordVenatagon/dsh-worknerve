@@ -93,7 +93,8 @@ function seed(database: R101Database) {
       command TEXT PRIMARY KEY,
       digest TEXT NOT NULL,
       token TEXT NOT NULL UNIQUE,
-      seq INTEGER NOT NULL REFERENCES event(seq) ON DELETE RESTRICT
+      seq INTEGER NOT NULL REFERENCES event(seq) ON DELETE RESTRICT,
+      date TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS journal (
       seq INTEGER PRIMARY KEY REFERENCES event(seq) ON DELETE RESTRICT,
@@ -110,13 +111,20 @@ function seed(database: R101Database) {
     ) STRICT;
   `);
   if (!initialized) {
-    database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
-      .run(requirementId, initialDate, initialDate);
-    database.prepare('INSERT INTO checkpoint(id, seq, coverage) VALUES (?, ?, ?)')
-      .run(writerId, 0, 'unknown');
-    database.prepare('INSERT INTO writer(id, epoch) VALUES (?, ?)').run(writerId, 1);
-    database.prepare('INSERT INTO grant(subject, requirementId) VALUES (?, ?)')
-      .run(initialSubject, requirementId);
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
+        .run(requirementId, initialDate, initialDate);
+      database.prepare('INSERT INTO checkpoint(id, seq, coverage) VALUES (?, ?, ?)')
+        .run(writerId, 0, 'unknown');
+      database.prepare('INSERT INTO writer(id, epoch) VALUES (?, ?)').run(writerId, 1);
+      database.prepare('INSERT INTO grant(subject, requirementId) VALUES (?, ?)')
+        .run(initialSubject, requirementId);
+      database.exec('COMMIT');
+    } catch (error) {
+      rollback(database);
+      throw error;
+    }
   }
 }
 
@@ -129,15 +137,17 @@ export function createR101Store(database: R101Database) {
   );
   const selectFact = database.prepare('SELECT original, current FROM fact WHERE id = ?');
   const selectCheckpoint = database.prepare('SELECT coverage FROM checkpoint WHERE id = ?');
-  const selectOccurrences = database.prepare('SELECT prior, next FROM event ORDER BY seq');
+  const selectOccurrences = database.prepare(
+    'SELECT prior, next FROM event WHERE seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY seq'
+  );
   const selectWriter = database.prepare('SELECT epoch FROM writer WHERE id = ?');
-  const selectReceipt = database.prepare('SELECT digest, token FROM receipt WHERE command = ?');
+  const selectReceipt = database.prepare('SELECT digest, token, date FROM receipt WHERE command = ?');
   const selectNextSequence = database.prepare('SELECT coalesce(max(seq), 0) + 1 AS seq FROM event');
   const updateFact = database.prepare('UPDATE fact SET current = ? WHERE id = ? AND current = ?');
   const insertEvidence = database.prepare('INSERT INTO evidence(seq, item, payload) VALUES (?, ?, ?)');
   const insertEvent = database.prepare('INSERT INTO event(seq, prior, next) VALUES (?, ?, ?)');
   const updateCheckpoint = database.prepare('UPDATE checkpoint SET seq = ?, coverage = ? WHERE id = ?');
-  const insertReceipt = database.prepare('INSERT INTO receipt(command, digest, token, seq) VALUES (?, ?, ?, ?)');
+  const insertReceipt = database.prepare('INSERT INTO receipt(command, digest, token, seq, date) VALUES (?, ?, ?, ?, ?)');
   const insertJournal = database.prepare('INSERT INTO journal(seq, dirty) VALUES (?, ?)');
   const deleteGrants = database.prepare('DELETE FROM grant WHERE subject = ?');
 
@@ -159,7 +169,7 @@ export function createR101Store(database: R101Database) {
         } else {
           const checkpoint = selectCheckpoint.get(writerId) as Row | undefined;
           const coverage = checkpoint?.coverage === 'complete' ? 'complete' : 'unknown';
-          const occurrences = (selectOccurrences.all() as Row[]).map(row => ({
+          const occurrences = (selectOccurrences.all(requirementId) as Row[]).map(row => ({
             prior: String(row.prior),
             next: String(row.next)
           }));
@@ -203,7 +213,7 @@ export function createR101Store(database: R101Database) {
         const prior = selectReceipt.get(command.command) as Row | undefined;
         if (prior) {
           database.exec('COMMIT');
-          return prior.digest === command.digest
+          return prior.digest === command.digest && prior.date === command.date
             ? {
                 status: 'ok',
                 command: command.command,
@@ -235,7 +245,7 @@ export function createR101Store(database: R101Database) {
         insertEvent.run(sequence, current, date);
         updateCheckpoint.run(sequence, 'complete', writerId);
         const token = globalThis.crypto.randomUUID();
-        insertReceipt.run(command.command, command.digest, token, sequence);
+        insertReceipt.run(command.command, command.digest, token, sequence, date);
         insertJournal.run(sequence, requirementId);
         database.exec('COMMIT');
         return {

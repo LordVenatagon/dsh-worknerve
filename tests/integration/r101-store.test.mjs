@@ -97,8 +97,8 @@ test('the first reschedule commits one atomic group and preserves the original d
       [[1, '2026-12-18', '2026-12-20']]);
     assert.deepEqual(rows(database, 'SELECT id, seq, coverage FROM checkpoint'),
       [['r101', 1, 'complete']]);
-    assert.deepEqual(rows(database, 'SELECT command, digest, seq FROM receipt'),
-      [['change-1', 'sample-20', 1]]);
+    assert.deepEqual(rows(database, 'SELECT command, digest, seq, date FROM receipt'),
+      [['change-1', 'sample-20', 1, '2026-12-20']]);
     assert.deepEqual(rows(database, 'SELECT seq, dirty FROM journal'), [[1, 'R-101']]);
   });
 });
@@ -128,8 +128,8 @@ test('the second reschedule keeps the original and adds an independent occurrenc
       [[1, 'R-101'], [2, 'R-101']]);
     assert.deepEqual(rows(database, 'SELECT seq, dirty FROM journal'),
       [[1, 'R-101'], [2, 'R-101']]);
-    assert.deepEqual(rows(database, 'SELECT command, digest, seq FROM receipt'),
-      [['change-1', 'sample-20', 1], ['change-2', 'sample-22', 2]]);
+    assert.deepEqual(rows(database, 'SELECT command, digest, seq, date FROM receipt'),
+      [['change-1', 'sample-20', 1, '2026-12-20'], ['change-2', 'sample-22', 2, '2026-12-22']]);
     assert.deepEqual(rows(database, 'SELECT id, seq, coverage FROM checkpoint'),
       [['r101', 2, 'complete']]);
   });
@@ -163,8 +163,8 @@ test('an exact replay returns the durable receipt and a different digest is reje
   }
 
   inspect(path, database => {
-    assert.deepEqual(rows(database, 'SELECT command, digest, seq FROM receipt'),
-      [['change-1', 'sample-20', 1]]);
+    assert.deepEqual(rows(database, 'SELECT command, digest, seq, date FROM receipt'),
+      [['change-1', 'sample-20', 1, '2026-12-20']]);
     assert.deepEqual(rows(database, 'SELECT seq, prior, next FROM event'),
       [[1, '2026-12-18', '2026-12-20']]);
     assert.deepEqual(rows(database, 'SELECT seq, item FROM evidence'), [[1, 'R-101']]);
@@ -235,7 +235,7 @@ test('a failing write rolls back the whole atomic group', async t => {
     assert.deepEqual(rows(database, 'SELECT seq, prior, next FROM event'), []);
     assert.deepEqual(rows(database, 'SELECT id, seq, coverage FROM checkpoint'),
       [['r101', 0, 'unknown']]);
-    assert.deepEqual(rows(database, 'SELECT command, digest, seq FROM receipt'), []);
+    assert.deepEqual(rows(database, 'SELECT command, digest, seq, date FROM receipt'), []);
     assert.deepEqual(rows(database, 'SELECT seq, dirty FROM journal'), []);
   });
 });
@@ -302,4 +302,94 @@ test('closing and reopening preserves the committed state and the grant', async 
   } finally {
     assert.equal(await third.runtime.close(), 'closed');
   }
+});
+
+test('a replay with the same command and digest but a different date is a conflict', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    assert.equal(store.applyReschedule(changeFirst).status, 'ok');
+    assert.deepEqual(store.applyReschedule({ ...changeFirst, date: '2026-12-21' }), { status: 'conflict' });
+    assert.deepEqual(store.read({ subject: 'A', requirementId }), {
+      original: '2026-12-18',
+      current: '2026-12-20',
+      occurrences: [firstOccurrence],
+      coverage: 'complete'
+    });
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+
+  inspect(path, database => {
+    assert.deepEqual(rows(database, 'SELECT command, digest, seq, date FROM receipt'),
+      [['change-1', 'sample-20', 1, '2026-12-20']]);
+    assert.deepEqual(rows(database, 'SELECT seq, prior, next FROM event'),
+      [[1, '2026-12-18', '2026-12-20']]);
+  });
+});
+
+test('a committed command cannot be replayed after revocation, even across reopen', async t => {
+  const path = scratch(t);
+  const first = await open(path);
+  try {
+    assert.equal(first.store.applyReschedule(changeFirst).status, 'ok');
+    assert.deepEqual(first.store.revoke('A'), { status: 'ok' });
+    assert.deepEqual(first.store.applyReschedule(changeFirst), unavailable);
+  } finally {
+    assert.equal(await first.runtime.close(), 'closed');
+  }
+
+  const second = await open(path);
+  try {
+    assert.deepEqual(second.store.applyReschedule(changeFirst), unavailable);
+    assert.deepEqual(second.store.read({ subject: 'A', requirementId }), unavailable);
+  } finally {
+    assert.equal(await second.runtime.close(), 'closed');
+  }
+});
+
+test('a failing last write rolls back the group and does not burn the sequence', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    const database = new DatabaseSync(path);
+    try {
+      database.exec("CREATE TRIGGER reject_journal BEFORE INSERT ON journal BEGIN SELECT RAISE(ABORT, 'injected-journal'); END");
+    } finally {
+      database.close();
+    }
+    assert.throws(() => store.applyReschedule(changeFirst), /injected-journal/);
+    assert.deepEqual(store.read({ subject: 'A', requirementId }), initial);
+
+    const cleanup = new DatabaseSync(path);
+    try {
+      cleanup.exec('DROP TRIGGER reject_journal');
+    } finally {
+      cleanup.close();
+    }
+    assert.equal(store.applyReschedule(changeFirst).status, 'ok');
+    assert.deepEqual(store.read({ subject: 'A', requirementId }), {
+      original: '2026-12-18',
+      current: '2026-12-20',
+      occurrences: [firstOccurrence],
+      coverage: 'complete'
+    });
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+
+  inspect(path, database => {
+    assert.deepEqual(rows(database, 'SELECT seq, prior, next FROM event'),
+      [[1, '2026-12-18', '2026-12-20']]);
+    assert.deepEqual(rows(database, 'SELECT seq, dirty FROM journal'), [[1, 'R-101']]);
+  });
+});
+
+test('a store handle is fenced after the runtime closes', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  assert.equal(await runtime.close(), 'closed');
+  assert.equal(runtime.r101(), undefined);
+  assert.throws(() => store.read({ subject: 'A', requirementId }), /R-101 store unavailable/);
+  assert.throws(() => store.applyReschedule(changeFirst), /R-101 store unavailable/);
 });
