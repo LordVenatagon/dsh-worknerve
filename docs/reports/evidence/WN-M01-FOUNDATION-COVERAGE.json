@@ -7,8 +7,13 @@
     "version": "943f53f97df6ddc1e965c9e77eeba790d4eeab0b"
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
-  "implementationSHA": "1e0b23f050e451f0db8b2970305158f5a898dccb",
+  "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
+  "fixtureRef": "tests/fixtures/requirements.mjs",
+  "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
+  "clock": "合成固定日期：R-101 计划 2026-12-18、R-102 计划 2026-12-21",
+  "seed": "无随机种子；fixture 与断言均为确定性",
+  "barrier": "无跨进程时间屏障；集成用例以显式 close/restart 与取消信号驱动",
   "environment": {
     "os": "Windows 11 10.0.26300.0",
     "node": "26.15.0",
@@ -32,7 +37,7 @@
     "A 只读 R-101、B 只读 R-102；A 读 R-102 与不存在 id 同形不可用",
     "未知能力返回 unsupported，未取得源覆盖返回 coverage unknown 而非 complete",
     "冻结 Atlas 原件、原 P2 37 项与 SIM03/04 oracle 不被改写",
-    "覆盖登记逐项映射 75 条义务，缺一项即 blocked"
+    "覆盖登记逐项映射 76 条义务，缺一项即 blocked"
   ],
   "prohibitedOutputs": [
     "未授权主体看到隐藏需求、存在性或私有标题",
@@ -40,7 +45,7 @@
     "撤权后旧视图、旧句柄继续返回数据",
     "未映射的当期义务被静默省略而交接仍显示 linked"
   ],
-  "observed": "PASS：四类新增义务均有可复跑守卫；A/B 授权与 unknown/unsupported 语义、冻结资产与 CI 策略测试通过",
+  "observed": "PASS（实现侧自测）：四类新增义务均有可复跑守卫；A/B 授权与 unknown/unsupported 语义、冻结资产与 CI 策略测试通过",
   "result": "PASS",
   "evidenceRef": [
     "docs/reports/WN-M01-FOUNDATION-COVERAGE.md",
@@ -53,8 +58,9 @@
   "limitations": [
     "宿主探针依赖已安装的桌面宿主，不在 CI 内，升级漂移需手工复验",
     "Electron 桌面专项按维护者批准后置",
+    "守卫与 J05 记录在 implementationSHA 之后的登记提交中加入；implementationSHA 本身不包含这些文件",
     "真实企业接入、完整 M2 纵向链与产品验收不在本记录范围"
   ],
-  "reviewer": "未参与实施的独立上下文复核（本轮 PR 审查记录）",
+  "reviewer": "not-run：本记录为实现侧证据；独立复核在 PR #72 审查执行，不代签独立验收或阶段退出",
   "nextAction": "维护者决定 M1 阶段退出；#49 保持暂停，不据此恢复"
 }

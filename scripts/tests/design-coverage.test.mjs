@@ -30,8 +30,8 @@ const evaluate = registry => calculation(registry, {
 test('fixed design maps to the two real tasks without implying implementation or formal exit', () => {
   const current = evaluate(source());
   assert.deepEqual(current.designCoverage.errors, []);
-  assert.equal(current.designCoverage.obligations.length, 75);
-  for (const id of ['atlasP2Oracle', 'unsupportedVsEmpty', 'j05Evidence', 'ciLeastPrivilege']) {
+  assert.equal(current.designCoverage.obligations.length, 76);
+  for (const id of ['legacyOracle', 'atlasP2Original', 'unsupportedVsEmpty', 'j05Evidence', 'ciLeastPrivilege']) {
     assert.ok(current.designCoverage.obligations.some(row => row.id === id), 'missing obligation ' + id);
   }
   assert.equal(current.stages[0].percent, 50);

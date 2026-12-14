@@ -72,7 +72,7 @@ const groups = [
     cacheInvalidation: 'STRUCTURE:205', tooling: 171, ownership: 173, regression: 328,
     independentHandover: 157, omissionControl: 159, ownerPorts: 167, independentOracle: 321,
     originalEvidence: 157, newEvidence: 157, approvedDeferral: 157,
-    atlasP2Oracle: 130, j05Evidence: 305,
+    legacyOracle: 130, atlasP2Original: 298, j05Evidence: 305,
   }],
   [supplement, 50, 'laterConditions', {
     executorAfterABI: 154, optionalTechnologies: 155, desktop: 137, deliveryFence: 147, resume: 159,
@@ -111,7 +111,7 @@ const reviewEntries = new Map([
   ['../architecture/software/ENGINEERING.md', 'desktop'],
   ['../architecture/software/ENGINEERING.md', 'deliveryFence resume'],
   ['../architecture/software/STRUCTURE.md', 'executorAfterABI optionalTechnologies'],
-  ['../../tests/architecture/frozen-assets.test.mjs', 'atlasP2Oracle'],
+  ['../../tests/architecture/frozen-assets.test.mjs', 'legacyOracle atlasP2Original'],
   ['../../tests/architecture/workflow-policy.test.mjs', 'ciLeastPrivilege'],
   ['../../scripts/tests/m1-j05-evidence.test.mjs', 'j05Evidence'],
   ['../../tests/integration/view.test.mjs', 'unsupportedVsEmpty'],
