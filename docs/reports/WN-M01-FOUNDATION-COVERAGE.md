@@ -20,7 +20,7 @@
 
 `docs/architecture/engineering-control.json` 与 `scripts/design-coverage.mjs` 同步登记；`scripts/tests/design-coverage.test.mjs` 显式断言 5 个 ID 存在，删一项即 `unassigned`；新义务锚点还钉定必须出现的原文关键字，锚到无关行会报 `wrong anchor text`。
 
-### 验证（候选 `80d45c3c8ae4864ca66d6f5adc10045b43e4607a`）
+### 验证（候选 `5e44403a0d0c55e1f80f1515720da24e7977a6b6`）
 
 | 命令 | 结果 |
 | --- | --- |
@@ -28,7 +28,7 @@
 | `pnpm test` | PASS：架构 35（含 10 项新守卫）、集成 27、Vitest 18、交接 8 |
 | `pnpm test:governance` | PASS，45/45 |
 | `pnpm project:coverage` | PASS，76 条映射、`errors: []` |
-| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `80d45c3`，`formalExit` 仍 `unverified` |
+| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `5e44403`，`formalExit` 仍 `unverified` |
 
 两轮独立复核给出的可复现绕过已在临时 worktree 逐项复验为阻断：未固定 SHA/多 token 注释或引号/空格变体的 `uses`、注释掉的 `persist-credentials`、flow-style 或 job 级写权限、`SECRETS` 大小写、篡改 PNG 并同步改写 `SHA256SUMS.txt`、改 P2 行文本或行间注入、伪造任意 40 位或任意祖先 `implementationSHA`、evidenceRef 指向目录、把新义务锚到无关行，以及从 `groups` 删除新义务。临时 worktree 已删除，起始/结束 `git status --porcelain` 均为空。
 
@@ -36,7 +36,7 @@
 
 ### J05 证据记录
 
-记录随报告提交，`evidenceCommit` 指向候选 `80d45c3`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
+记录随报告提交，`implementationSHA` 与 `evidenceCommit` 都等于候选 `5e44403`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
 
 <!-- J05 evidence -->
 ```json
@@ -49,8 +49,9 @@
     "version": "943f53f97df6ddc1e965c9e77eeba790d4eeab0b"
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
-  "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
-  "evidenceCommit": "80d45c3c8ae4864ca66d6f5adc10045b43e4607a",
+  "productImplementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
+  "implementationSHA": "5e44403a0d0c55e1f80f1515720da24e7977a6b6",
+  "evidenceCommit": "5e44403a0d0c55e1f80f1515720da24e7977a6b6",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
   "fixtureRef": "tests/fixtures/requirements.mjs",
   "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
@@ -102,7 +103,7 @@
   "limitations": [
     "宿主探针依赖已安装的桌面宿主，不在 CI 内，升级漂移需手工复验",
     "Electron 桌面专项按维护者批准后置",
-    "implementationSHA（M1 main）早于 evidenceCommit；守卫、登记与 J05 记录在 evidenceCommit 加入",
+    "productImplementationSHA（M1 main）早于 implementationSHA；守卫、登记与 J05 记录在 implementationSHA（=evidenceCommit）加入",
     "真实企业接入、完整 M2 纵向链与产品验收不在本记录范围"
   ],
   "reviewer": "not-run：本记录为实现侧证据；独立复核见 PR #72 审查记录，不代签独立验收或阶段退出",
@@ -228,7 +229,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate 80d45c3c8ae4864ca66d6f5adc10045b43e4607a
+Candidate 5e44403a0d0c55e1f80f1515720da24e7977a6b6
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
@@ -262,7 +263,7 @@ Candidate 80d45c3c8ae4864ca66d6f5adc10045b43e4607a
 | `omissionControl, originalEvidence, newEvidence, approvedDeferral` | PASS | [删项与证据错接测试](../../scripts/tests/design-coverage.test.mjs) 分开原证据、补证和已批准后置。删行、换 SHA、把当期项转为后置或以旧局部 PR 接受 #50 都阻断核对。 |
 | `legacyOracle` | PASS | [冻结资产守卫](../../tests/architecture/frozen-assets.test.mjs) SIM03（12 checkpoint）与 SIM04 两份 `oracle.json` 的 LF 规范化摘要与守卫内独立钉定值一致，字段结构同时校验；报告仍引用固定 `e8a00f1` 原检出。 |
 | `atlasP2Original` | PASS | [冻结资产守卫](../../tests/architecture/frozen-assets.test.mjs) Atlas 交接包 10 项摘要同时与硬编码期望值和 `SHA256SUMS.txt` 核对；原 P2 37 项 ID 与整表文本摘要一致，改文本即失败。 |
-| `j05Evidence` | PASS | [J05 字段守卫](../../scripts/tests/m1-j05-evidence.test.mjs) 校验报告内 J05 记录的 `oracleRef@version`、fixture/clock/seed/barrier、prohibited outputs、cleanup/recovery 等字段；`evidenceCommit` 必须等于 `Candidate`，`implementationSHA` 必须是其祖先，全部 evidenceRef 必须在该提交上以 blob 存在。 |
+| `j05Evidence` | PASS | [J05 字段守卫](../../scripts/tests/m1-j05-evidence.test.mjs) 校验报告内 J05 记录的 `oracleRef@version`、fixture/clock/seed/barrier、prohibited outputs、cleanup/recovery 等字段；`implementationSHA` 与 `evidenceCommit` 必须都等于 `Candidate`，`productImplementationSHA` 必须是其祖先，全部 evidenceRef 必须在该提交上以 blob 存在。 |
 | `desktop` | HANDOFF | [J04 B.0](../architecture/software/ENGINEERING.md) 与下方 12 月 11 日决定。维护者已准本轮用 DSH Web，DSH 集成方在交付 Electron 路径前验证桌面加载、身份传递和卸载。 |
 | `deliveryFence, resume` | HANDOFF | [J04 B.0](../architecture/software/ENGINEERING.md) 由 Authorization、Transaction 与宿主交付端在 #49、H1/H2 验证实际事务、撤权和消费。#49 等独立验收及维护者明确恢复。 |
 | `executorAfterABI, optionalTechnologies` | HANDOFF | [§12](../architecture/software/STRUCTURE.md) 由 Adapter 在 M3/M4 或另获授权时核验 ABI、H4 和隔离。各 DD 负责人在相应 M2/M3 H/DP 实证净收益后决定可选技术。 |
