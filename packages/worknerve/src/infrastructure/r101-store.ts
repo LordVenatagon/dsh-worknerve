@@ -381,6 +381,14 @@ export function createR101Store(database: R101Database) {
         return { status: 'invalid' };
       }
 
+      // Reschedules and read units share the same applied revision as deltas.
+      const state = selectDeltaState.get(writerId) as Row | undefined;
+      const revision = state ? Number(state.revision) : Number.NaN;
+      if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) {
+        database.exec('ROLLBACK');
+        return { status: 'conflict' };
+      }
+
       const sequence = Number((selectNextSequence.get() as Row).seq);
       const changed = updateFact.run(date, requirementId, current);
       if (Number(changed.changes) !== 1) {
@@ -393,6 +401,11 @@ export function createR101Store(database: R101Database) {
       const token = globalThis.crypto.randomUUID();
       insertReceipt.run(command.command, command.digest, token, sequence, date);
       insertJournal.run(sequence, requirementId);
+      const advanced = updateDeltaState.run(revision + 1, writerId, revision);
+      if (Number(advanced.changes) !== 1) {
+        database.exec('ROLLBACK');
+        return { status: 'conflict' };
+      }
       database.exec('COMMIT');
       return {
         status: 'ok',
