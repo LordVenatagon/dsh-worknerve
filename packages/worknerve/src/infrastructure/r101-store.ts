@@ -25,6 +25,34 @@ export type R101RescheduleResult =
 
 export type R101RevokeResult = Readonly<{ status: 'ok' }>;
 
+export type R101ReadUnitPage = Readonly<{
+  page: number;
+  totalPages: number;
+  requirementId: string;
+  plannedDate: string;
+  coverage: 'complete' | 'unknown';
+  revision: number;
+  complete: boolean;
+  items: readonly Readonly<{ requirementId: string; plannedDate: string }>[];
+}>;
+
+export type R101ReadUnit =
+  | Readonly<{ status: 'ok'; pages: readonly R101ReadUnitPage[] }>
+  | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
+
+export type R101ReadUnitCommand = Readonly<{
+  command: string;
+  digest: string;
+  expectedEpoch: number;
+  subject: string;
+  requirementId: string;
+  readUnit: R101ReadUnit;
+}>;
+
+export type R101ReadUnitResult =
+  | R101RescheduleResult
+  | Readonly<{ status: 'incomplete' }>;
+
 export interface R101Database {
   exec(sql: string): void;
   prepare(sql: string): {
@@ -55,6 +83,53 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isEpoch(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+type ReadUnitValidation =
+  | Readonly<{ status: 'ok'; date: string }>
+  | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
+
+function validateReadUnit(readUnit: unknown, expectedRequirementId: string): ReadUnitValidation {
+  if (!readUnit || typeof readUnit !== 'object') return { status: 'invalid' };
+  const status = (readUnit as { status?: unknown }).status;
+  if (status === 'incomplete' || status === 'invalid' || status === 'unavailable') {
+    return { status };
+  }
+  if (status !== 'ok') return { status: 'invalid' };
+
+  const pages = (readUnit as { pages?: unknown }).pages;
+  // The fixed synthetic source has exactly two pages. A shorter or longer
+  // response is incomplete even if every returned page claims to be final.
+  if (!Array.isArray(pages) || pages.length !== 2) return { status: 'incomplete' };
+
+  let revision: number | undefined;
+  let date: string | undefined;
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index] as Partial<R101ReadUnitPage> | undefined;
+    if (!page || typeof page !== 'object' || Array.isArray(page)) return { status: 'invalid' };
+    if (typeof page.page !== 'number' || page.page !== index + 1) return { status: 'incomplete' };
+    if (typeof page.totalPages !== 'number' || page.totalPages !== pages.length) return { status: 'incomplete' };
+    if (page.requirementId !== expectedRequirementId) return { status: 'invalid' };
+    if (typeof page.plannedDate !== 'string' || !isDate(page.plannedDate)) return { status: 'invalid' };
+    if (page.coverage !== 'complete') return { status: 'incomplete' };
+    if (page.complete !== true) return { status: 'incomplete' };
+    if (typeof page.revision !== 'number' || !Number.isSafeInteger(page.revision) || page.revision < 0) {
+      return { status: 'invalid' };
+    }
+    if (revision === undefined) revision = page.revision;
+    else if (revision !== page.revision) return { status: 'invalid' };
+    if (date === undefined) date = page.plannedDate;
+    else if (date !== page.plannedDate) return { status: 'invalid' };
+    if (!Array.isArray(page.items) || page.items.length === 0) return { status: 'incomplete' };
+    for (const item of page.items) {
+      if (!item || typeof item !== 'object' ||
+          (item as { requirementId?: unknown }).requirementId !== expectedRequirementId ||
+          (item as { plannedDate?: unknown }).plannedDate !== page.plannedDate) {
+        return { status: 'invalid' };
+      }
+    }
+  }
+  return { status: 'ok', date: date as string };
 }
 
 function rollback(database: R101Database) {
@@ -151,6 +226,79 @@ export function createR101Store(database: R101Database) {
   const insertJournal = database.prepare('INSERT INTO journal(seq, dirty) VALUES (?, ?)');
   const deleteGrants = database.prepare('DELETE FROM grant WHERE subject = ?');
 
+  function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
+    if (command.requirementId !== requirementId) return { status: 'unavailable' };
+    if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
+        !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch)) {
+      return { status: 'invalid' };
+    }
+    const { subject, expectedEpoch, date } = command;
+
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      // Current authorization and fence are checked before any receipt lookup,
+      // so a revoked subject cannot rediscover an old outcome.
+      if (!selectAuthorization.get(subject, requirementId)) {
+        database.exec('ROLLBACK');
+        return { status: 'unavailable' };
+      }
+      const writer = selectWriter.get(writerId) as Row | undefined;
+      if (!writer || Number(writer.epoch) !== expectedEpoch) {
+        database.exec('ROLLBACK');
+        return { status: 'stale-epoch' };
+      }
+
+      const prior = selectReceipt.get(command.command) as Row | undefined;
+      if (prior) {
+        database.exec('COMMIT');
+        return prior.digest === command.digest && prior.date === command.date
+          ? {
+              status: 'ok',
+              command: command.command,
+              digest: command.digest,
+              token: String(prior.token),
+              replayed: true
+            }
+          : { status: 'conflict' };
+      }
+
+      const fact = selectFact.get(requirementId) as Row | undefined;
+      if (!fact) {
+        database.exec('ROLLBACK');
+        return { status: 'unavailable' };
+      }
+      const current = String(fact.current);
+      if (current === date) {
+        database.exec('ROLLBACK');
+        return { status: 'invalid' };
+      }
+
+      const sequence = Number((selectNextSequence.get() as Row).seq);
+      const changed = updateFact.run(date, requirementId, current);
+      if (Number(changed.changes) !== 1) {
+        database.exec('ROLLBACK');
+        return { status: 'conflict' };
+      }
+      insertEvidence.run(sequence, requirementId, new TextEncoder().encode(current + '->' + date));
+      insertEvent.run(sequence, current, date);
+      updateCheckpoint.run(sequence, 'complete', writerId);
+      const token = globalThis.crypto.randomUUID();
+      insertReceipt.run(command.command, command.digest, token, sequence, date);
+      insertJournal.run(sequence, requirementId);
+      database.exec('COMMIT');
+      return {
+        status: 'ok',
+        command: command.command,
+        digest: command.digest,
+        token,
+        replayed: false
+      };
+    } catch (error) {
+      rollback(database);
+      throw error;
+    }
+  }
+
   return {
     read(request: Readonly<{ subject: string; requirementId: string }>): R101ReadResult {
       if (!isNonEmptyString(request.subject) || request.requirementId !== requirementId) {
@@ -188,77 +336,24 @@ export function createR101Store(database: R101Database) {
       }
     },
 
-    applyReschedule(command: R101RescheduleCommand): R101RescheduleResult {
+    applyReschedule: reschedule,
+
+    applyReadUnit(command: R101ReadUnitCommand): R101ReadUnitResult {
       if (command.requirementId !== requirementId) return { status: 'unavailable' };
       if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
-          !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch)) {
+          !isNonEmptyString(command.subject) || !isEpoch(command.expectedEpoch)) {
         return { status: 'invalid' };
       }
-      const { subject, expectedEpoch, date } = command;
-
-      database.exec('BEGIN IMMEDIATE');
-      try {
-        // Current authorization and fence are checked before any receipt lookup,
-        // so a revoked subject cannot rediscover an old outcome.
-        if (!selectAuthorization.get(subject, requirementId)) {
-          database.exec('ROLLBACK');
-          return { status: 'unavailable' };
-        }
-        const writer = selectWriter.get(writerId) as Row | undefined;
-        if (!writer || Number(writer.epoch) !== expectedEpoch) {
-          database.exec('ROLLBACK');
-          return { status: 'stale-epoch' };
-        }
-
-        const prior = selectReceipt.get(command.command) as Row | undefined;
-        if (prior) {
-          database.exec('COMMIT');
-          return prior.digest === command.digest && prior.date === command.date
-            ? {
-                status: 'ok',
-                command: command.command,
-                digest: command.digest,
-                token: String(prior.token),
-                replayed: true
-              }
-            : { status: 'conflict' };
-        }
-
-        const fact = selectFact.get(requirementId) as Row | undefined;
-        if (!fact) {
-          database.exec('ROLLBACK');
-          return { status: 'unavailable' };
-        }
-        const current = String(fact.current);
-        if (current === date) {
-          database.exec('ROLLBACK');
-          return { status: 'invalid' };
-        }
-
-        const sequence = Number((selectNextSequence.get() as Row).seq);
-        const changed = updateFact.run(date, requirementId, current);
-        if (Number(changed.changes) !== 1) {
-          database.exec('ROLLBACK');
-          return { status: 'conflict' };
-        }
-        insertEvidence.run(sequence, requirementId, new TextEncoder().encode(current + '->' + date));
-        insertEvent.run(sequence, current, date);
-        updateCheckpoint.run(sequence, 'complete', writerId);
-        const token = globalThis.crypto.randomUUID();
-        insertReceipt.run(command.command, command.digest, token, sequence, date);
-        insertJournal.run(sequence, requirementId);
-        database.exec('COMMIT');
-        return {
-          status: 'ok',
-          command: command.command,
-          digest: command.digest,
-          token,
-          replayed: false
-        };
-      } catch (error) {
-        rollback(database);
-        throw error;
-      }
+      const validated = validateReadUnit(command.readUnit, requirementId);
+      if (validated.status !== 'ok') return { status: validated.status };
+      return reschedule({
+        command: command.command,
+        digest: command.digest,
+        expectedEpoch: command.expectedEpoch,
+        subject: command.subject,
+        requirementId: command.requirementId,
+        date: validated.date
+      });
     },
 
     revoke(subject: string): R101RevokeResult {

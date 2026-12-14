@@ -221,6 +221,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           assertActive();
           return activeStore.applyReschedule(command);
         },
+        applyReadUnit(command: Parameters<typeof activeStore.applyReadUnit>[0]) {
+          assertActive();
+          return activeStore.applyReadUnit(command);
+        },
         revoke(subject: string) {
           assertActive();
           return activeStore.revoke(subject);
