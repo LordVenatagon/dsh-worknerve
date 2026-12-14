@@ -68,7 +68,9 @@ function seed(database: R101Database) {
   const initialized = database.prepare(
     "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'writer'"
   ).get() !== undefined;
-  database.exec(`
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    database.exec(`
     CREATE TABLE IF NOT EXISTS fact (
       id TEXT PRIMARY KEY,
       original TEXT NOT NULL,
@@ -110,9 +112,7 @@ function seed(database: R101Database) {
       PRIMARY KEY (subject, requirementId)
     ) STRICT;
   `);
-  if (!initialized) {
-    database.exec('BEGIN IMMEDIATE');
-    try {
+    if (!initialized) {
       database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
         .run(requirementId, initialDate, initialDate);
       database.prepare('INSERT INTO checkpoint(id, seq, coverage) VALUES (?, ?, ?)')
@@ -120,11 +120,11 @@ function seed(database: R101Database) {
       database.prepare('INSERT INTO writer(id, epoch) VALUES (?, ?)').run(writerId, 1);
       database.prepare('INSERT INTO grant(subject, requirementId) VALUES (?, ?)')
         .run(initialSubject, requirementId);
-      database.exec('COMMIT');
-    } catch (error) {
-      rollback(database);
-      throw error;
     }
+    database.exec('COMMIT');
+  } catch (error) {
+    rollback(database);
+    throw error;
   }
 }
 
