@@ -7,7 +7,11 @@ const { createManagedBackendRuntime } = await import(pathToFileURL(WORKNERVE_PRO
 const { publicFixture } = await import(pathToFileURL(WORKNERVE_PROBE_FIXTURE).href);
 
 export const name = 'worknerve-foundation-probe';
-export const inject = ['connection', 'loader', 'webServer'];
+// DSH 0.3.0-rc.1 (Cordis 4.2.0) resolves `connection.admit` through the
+// `connection.authentication` service, so it must be injected explicitly.
+// Injecting only `connection` throws "cannot get property
+// connection.authentication without inject" and every probe request is refused.
+export const inject = ['connection', 'connection.authentication', 'loader', 'webServer'];
 
 export async function apply(ctx) {
   const runtime = createManagedBackendRuntime({ ports: publicFixture() });
