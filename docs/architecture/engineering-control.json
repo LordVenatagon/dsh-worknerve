@@ -55,10 +55,10 @@
         "lifecycle": ["effect", "cancellation", "acquisitionFailure", "releaseAndRestart"],
         "protocol": ["canonicalCodec", "exactRevision", "resultFailure", "codecExamples", "schemaHash"],
         "storage": ["driver", "repository", "rollback", "reopen"],
-        "connection": ["accessBoundary", "subjectIsolation", "unknownCoverage", "unsubscribe", "scopeOwner", "proofOwner", "fenceOwner", "guardOwner", "destination", "connectionGeneration", "boundedQueue"],
-        "dependencies": ["license", "provenance", "integrity", "controlledScripts", "cleanWindowsBuild", "uncachedExecution", "sharedRoots", "sealedIsolation", "validatorReferral", "strictPeerConflict", "catalogDrift", "undeclaredImport", "cacheEquivalence", "affectedCoverage"],
+        "connection": ["accessBoundary", "subjectIsolation", "unknownCoverage", "unsubscribe", "scopeOwner", "proofOwner", "fenceOwner", "guardOwner", "destination", "connectionGeneration", "boundedQueue", "unsupportedVsEmpty"],
+        "dependencies": ["license", "provenance", "integrity", "controlledScripts", "cleanWindowsBuild", "uncachedExecution", "sharedRoots", "sealedIsolation", "validatorReferral", "strictPeerConflict", "catalogDrift", "undeclaredImport", "cacheEquivalence", "affectedCoverage", "ciLeastPrivilege"],
         "browserAndHost": ["browserLoading", "browserUnavailable", "browserCancel", "browserUnsubscribe", "browserIsolation", "hostSingleton"],
-        "integration": ["buildDecision", "importGuards", "browser", "host", "diagnostics", "cacheInvalidation", "tooling", "ownership", "regression", "independentHandover", "omissionControl", "ownerPorts", "independentOracle", "originalEvidence", "newEvidence", "approvedDeferral"],
+        "integration": ["buildDecision", "importGuards", "browser", "host", "diagnostics", "cacheInvalidation", "tooling", "ownership", "regression", "independentHandover", "omissionControl", "ownerPorts", "independentOracle", "originalEvidence", "newEvidence", "approvedDeferral", "legacyOracle", "atlasP2Original", "j05Evidence"],
         "laterConditions": ["executorAfterABI", "optionalTechnologies", "desktop", "deliveryFence", "resume"]
       },
       "prs": [

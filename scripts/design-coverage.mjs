@@ -22,6 +22,15 @@ export function matchesSupplement(body) {
 // Existing PRs establish provenance. Neither pre-repair PR delivered the full supplement.
 const partialPRs = [54, 56];
 const requiredPRs = new Map([[foundation, [38, 39]], [supplement, [...partialPRs, 58]]]);
+// Content pins for the obligations added after the first independent review: a
+// non-empty anchor is not enough, the referenced line must state the requirement.
+const anchorText = new Map([
+  ['legacyOracle', '原独立 oracle'],
+  ['atlasP2Original', '冻结 Atlas 原样及原 P2'],
+  ['unsupportedVsEmpty', '未知能力返回 unsupported'],
+  ['j05Evidence', 'oracleRef@version'],
+  ['ciLeastPrivilege', 'least privilege'],
+]);
 // J04 C, lines 190–203. These are the stage edges only. H/ABI and #49 need separate decisions.
 export const stageDependencies = Object.freeze({
   M01: Object.freeze([]), M2: Object.freeze(['M01']), M3: Object.freeze(['M2']), M4: Object.freeze(['M3']),
@@ -53,6 +62,7 @@ const groups = [
     accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
     scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
     destination: 'WORKBENCH:783', connectionGeneration: 'WORKBENCH:783', boundedQueue: 'WORKBENCH:783',
+    unsupportedVsEmpty: 169,
   }],
   [supplement, 50, 'dependencies', {
     license: 'STRUCTURE:190', provenance: 'STRUCTURE:190', integrity: 'STRUCTURE:190',
@@ -60,6 +70,7 @@ const groups = [
     strictPeerConflict: 'STRUCTURE:192', catalogDrift: 'STRUCTURE:192', undeclaredImport: 'STRUCTURE:192',
     cacheEquivalence: 'STRUCTURE:205', affectedCoverage: 'STRUCTURE:203',
     sharedRoots: 165, sealedIsolation: 165, validatorReferral: 165,
+    ciLeastPrivilege: 133,
   }],
   [supplement, 50, 'browserAndHost', {
     browserLoading: 151, browserUnavailable: 151, browserCancel: 151, browserUnsubscribe: 151,
@@ -70,6 +81,7 @@ const groups = [
     cacheInvalidation: 'STRUCTURE:205', tooling: 171, ownership: 173, regression: 328,
     independentHandover: 157, omissionControl: 159, ownerPorts: 167, independentOracle: 321,
     originalEvidence: 157, newEvidence: 157, approvedDeferral: 157,
+    legacyOracle: 130, atlasP2Original: 298, j05Evidence: 305,
   }],
   [supplement, 50, 'laterConditions', {
     executorAfterABI: 154, optionalTechnologies: 155, desktop: 137, deliveryFence: 147, resume: 159,
@@ -108,6 +120,10 @@ const reviewEntries = new Map([
   ['../architecture/software/ENGINEERING.md', 'desktop'],
   ['../architecture/software/ENGINEERING.md', 'deliveryFence resume'],
   ['../architecture/software/STRUCTURE.md', 'executorAfterABI optionalTechnologies'],
+  ['../../tests/architecture/frozen-assets.test.mjs', 'legacyOracle atlasP2Original'],
+  ['../../tests/architecture/workflow-policy.test.mjs', 'ciLeastPrivilege'],
+  ['../../scripts/tests/m1-j05-evidence.test.mjs', 'j05Evidence'],
+  ['../../tests/integration/view.test.mjs', 'unsupportedVsEmpty'],
 ].flatMap(([file, ids]) => ids.split(' ').map(id => [id, file])));
 
 const readDesign = name => readFileSync(new URL('../docs/architecture/software/' + name + '.md', import.meta.url), 'utf8');
@@ -132,6 +148,9 @@ export function checkCoverage(registry, read = readDesign) {
       const source = typeof ref === 'number' ? 'ENGINEERING:' + ref : ref;
       const [name, line] = source.split(':');
       if (!sources[name]?.[Number(line) - 1]?.trim() || pending.has(id)) errors.push('invalid anchor ' + id);
+      if (anchorText.has(id) && !sources[name]?.[Number(line) - 1]?.includes(anchorText.get(id))) {
+        errors.push('wrong anchor text ' + id);
+      }
       const entry = reviewEntries.get(id);
       if (!entry) errors.push('missing review entry ' + id);
       const row = { id, source, capability, issue, task, entry };
@@ -205,7 +224,7 @@ export function checkHandover(coverage, report, candidate, hasEvidence) {
   for (const line of body.split(/\r?\n/).filter(line => line.startsWith('| `'))) {
     const [, ids, status, detail, tail] = line.split('|').map(cell => cell.trim());
     const link = detail?.match(/\[[^\]]+\]\(([^)]+)\)/);
-    if (tail !== '' || !/^`[a-zA-Z]+(?:, [a-zA-Z]+)*`$/.test(ids) || !link ||
+    if (tail !== '' || !/^`[a-zA-Z][a-zA-Z0-9]*(?:, [a-zA-Z][a-zA-Z0-9]*)*`$/.test(ids) || !link ||
         !hasEvidence(link[1])) errors.push('missing evidence ' + ids);
     for (const id of ids.slice(1, -1).split(', ')) {
       const row = pending.get(id);

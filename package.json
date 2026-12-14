@@ -43,6 +43,7 @@
     "typescript": "catalog:",
     "typescript-native": "catalog:",
     "vite": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   }
 }

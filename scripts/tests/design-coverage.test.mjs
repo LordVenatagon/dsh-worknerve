@@ -30,7 +30,10 @@ const evaluate = registry => calculation(registry, {
 test('fixed design maps to the two real tasks without implying implementation or formal exit', () => {
   const current = evaluate(source());
   assert.deepEqual(current.designCoverage.errors, []);
-  assert.equal(current.designCoverage.obligations.length, 71);
+  assert.equal(current.designCoverage.obligations.length, 76);
+  for (const id of ['legacyOracle', 'atlasP2Original', 'unsupportedVsEmpty', 'j05Evidence', 'ciLeastPrivilege']) {
+    assert.ok(current.designCoverage.obligations.some(row => row.id === id), 'missing obligation ' + id);
+  }
   assert.equal(current.stages[0].percent, 50);
   assert.equal(current.stages[0].ready, false);
   assert.equal(current.operationalStatus, 'not_operational');
@@ -147,4 +150,12 @@ test('a changed obligation or additional design row requires renewed reconciliat
   });
   assert.ok(result.errors.includes('design changed, recheck WORKBENCH'));
   assert.ok(result.errors.some(msg => msg.startsWith('unmapped source row')));
+});
+
+test('the newly registered obligations must point at the sentence that states them', () => {
+  const result = checkCoverage(source(), name => {
+    const doc = readFileSync(new URL('../../docs/architecture/software/' + name + '.md', import.meta.url), 'utf8');
+    return name === 'ENGINEERING' ? doc.replace('原独立 oracle', '其他 oracle') : doc;
+  });
+  assert.ok(result.errors.includes('wrong anchor text legacyOracle'));
 });
