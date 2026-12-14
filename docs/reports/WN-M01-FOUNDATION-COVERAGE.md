@@ -17,7 +17,9 @@
 
 修复只补声明 `'connection.authentication'` 并注明原因，**未改动任何断言**。修复后原四类断言全部通过：认证读取返回 R-101、匿名请求 401、指定他主体 400、Loader 卸载撤回路由与 React 槽位并释放后端资源。宿主探针不在 CI 内（需要已安装的桌面宿主），因此该升级漂移此前不会被自动发现。
 
-### 实跑矩阵（交付 `1e0b23f`，退出码均为 0）
+### 实跑矩阵
+
+除 `--handover` 一行外均在本节交付提交 `1e0b23f` 上实跑，退出码为 0。`--handover` 的判定依赖报告自身的 `Candidate` 行，故在报告更新后的 `432982f` 复跑；在 `1e0b23f` 上它按设计报 `blocked` / `checkout changed since verification`。
 
 | 命令 | 结果 |
 | --- | --- |
@@ -29,7 +31,7 @@
 | `pnpm dev:harness` | PASS，A 得 R-101、B 得 R-102 |
 | `pnpm test:host` | PASS，ACTIVE / RELEASED / UNLOADED |
 | `pnpm test:host:client` | 修复前 FAIL（400），修复后 PASS |
-| `pnpm project:coverage --handover` | PASS，`linked`，`formalExit` 仍 `unverified` |
+| `pnpm project:coverage --handover` | 报告更新（`432982f`）后 PASS，`linked`，`formalExit` 仍 `unverified`；交付提交上按设计为 `blocked` |
 | `pnpm test:governance` | PASS，41/41 |
 | `pnpm audit` | PASS，各严重级别 0 |
 
@@ -56,7 +58,7 @@
 - **M1 工程结果：通过**（固定基准 + 修复交付，实跑证据如上）。
 - **宿主专项：通过**，证据现绑定 DSH 0.3.0-rc.1；Electron 桌面仍按维护者批准后置。
 - **阶段退出：未签发。** 需维护者阶段决定，并先处置第 4 项未映射义务。`formalExit` 保持 `unverified`；#49 保持暂停。
-- 下方各节为历史记录，保持原样；其“当期缺口”等结论以本节为准。
+- 下方各节为历史记录，除标注为已被 #58 取代的 SQLite 与窄 repository 行外保持原样；其结论以本节为准。
 
 ## 2026-12-14 · #58 合流后复验
 
