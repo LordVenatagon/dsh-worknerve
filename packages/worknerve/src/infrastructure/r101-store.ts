@@ -344,6 +344,12 @@ export function createR101Store(database: R101Database) {
           !isNonEmptyString(command.subject) || !isEpoch(command.expectedEpoch)) {
         return { status: 'invalid' };
       }
+      // Authorization is decided before the payload is interpreted, so an
+      // unauthorized caller learns nothing about read-unit validity. The
+      // commit path re-checks it inside the write transaction.
+      if (!selectAuthorization.get(command.subject, requirementId)) {
+        return { status: 'unavailable' };
+      }
       const validated = validateReadUnit(command.readUnit, requirementId);
       if (validated.status !== 'ok') return { status: validated.status };
       return reschedule({

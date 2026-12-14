@@ -409,3 +409,21 @@ test('a committed read unit and the grant survive a restart, and revocation pers
     assert.equal(await third.runtime.close(), 'closed');
   }
 });
+
+test('an unauthorized caller cannot distinguish a malformed read unit', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    assert.deepEqual(store.applyReadUnit({
+      ...command({ command: 'read-bad', digest: 'read-bad-digest', subject: 'B' }),
+      readUnit: { status: 'invalid' }
+    }), unavailable);
+    assert.deepEqual(store.applyReadUnit({
+      ...command({ command: 'read-bad-2', digest: 'read-bad-digest-2', subject: 'B' }),
+      readUnit: { status: 'ok', pages: [] }
+    }), unavailable);
+    assert.deepEqual(store.read({ subject: 'A', requirementId }), initial);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
