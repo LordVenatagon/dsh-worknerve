@@ -2,31 +2,35 @@
 
 ## 2026-12-14 · 补齐 4 项当期义务登记（第二轮）
 
-**结论：独立复验指出的 4 项未映射当期义务已逐项登记为独立义务 ID，并各自绑定可复跑守卫；覆盖映射由 71 条增到 75 条。本轮只补 #50 的 M1 义务枚举与证据，不修改 #52 的证明/签发机制，未触碰 #53 的 registry/快照代码，不签发阶段退出、不恢复 #49。**
+**结论：独立复验指出的 4 项未映射当期义务已拆成 5 个精确义务 ID，并各自绑定可复跑守卫；覆盖映射由 71 条增到 76 条。首轮独立复核判 FAIL 的 5 类绕过已整改并用反例复验。本轮只补 #50 的 M1 义务枚举与证据，不修改 #52 的证明/签发机制，未触碰 #53 的 registry/快照代码，不签发阶段退出、不恢复 #49。**
 
 **归属修正。** 上一节把 4 项登记整体归给 #52 的覆盖机制范围。复核后拆分：义务内容与 M1 证据属 #50（J04 B.0 要求“任何未映射的当期必需结果直接阻断阶段退出”，#50 负责登记实际证据）；#52 负责覆盖证明的可信性、证据摘要绑定与协同自削弱防护，本轮未改。故本节补齐内容侧登记；机制侧缺口仍留在 #52。
 
 ### 新增义务与证据
 
+原复合项「Atlas 原件与原 P2 覆盖/原 oracle 保持」跨越两条权威文本，故拆为 `legacyOracle`（M1 continuity 行）与 `atlasP2Original`（FR13/P2 行），避免用一条不覆盖 Atlas/P2 的锚点充数。
+
 | 义务 ID | 设计锚点 | 证据 | 守卫 |
 | --- | --- | --- | --- |
-| `atlasP2Oracle` | J04 B/B.0（M1 continuity） | 冻结 Atlas 交接包 10 项 SHA-256 全量核对；原 P2 37 项 ID 完整；SIM03/04 `oracle.json` 逐字节保留 | `tests/architecture/frozen-assets.test.mjs` |
-| `unsupportedVsEmpty` | J04 B.1 §3 | 未知能力返回 `unsupported`；未取得源覆盖即使结果为空仍为 `coverage: unknown`，不返回假 complete；缺失与无权同形 | `tests/integration/view.test.mjs` |
-| `j05Evidence` | J05 §6.7.4 | 机器校验的 J05 记录：`oracleRef@version` 实际重算 rc.2 Git blob；environment/expected/prohibited outputs/cleanup-recovery/reviewer 齐全 | `scripts/tests/m1-j05-evidence.test.mjs` + `docs/reports/evidence/WN-M01-FOUNDATION-COVERAGE.json` |
-| `ciLeastPrivilege` | J04 B（CI 句） | 三个 workflow 均声明 top-level `permissions`（仅 read）；action 全部 40 位 SHA 固定并带版本注记；checkout 不持久凭据；无 `pull_request_target`/secrets；CI 使用 `--frozen-lockfile` | `tests/architecture/workflow-policy.test.mjs` |
+| `legacyOracle` | J04 B（M1 continuity） | SIM03 `oracle.json`（12 checkpoint）与 SIM04 `oracle.json` 的 LF 规范化摘要与守卫内独立钉定值一致；报告仍引用固定 `e8a00f1`。 | `tests/architecture/frozen-assets.test.mjs` |
+| `atlasP2Original` | J04 J05 §6.7.3（FR13/P2） | 冻结 Atlas 交接包 10 项摘要与可变 `SHA256SUMS.txt` 双重核对（期望值独立硬编码）；原 P2 37 项 ID 与整表文本摘要一致。 | `tests/architecture/frozen-assets.test.mjs` |
+| `unsupportedVsEmpty` | J04 B.1 §3 | 未知能力返回 `unsupported`；未取得源覆盖即使结果为空仍为 `coverage: unknown`，不返回假 complete；缺失与无权同形。 | `tests/integration/view.test.mjs` |
+| `j05Evidence` | J05 §6.7.4 | 机器校验的 J05 记录：`oracleRef@version` 实际重算 rc.2 Git blob；design/implementation SHA 必须是 HEAD 祖先；evidenceRef 必须是 git 跟踪文件；fixture/clock/seed/barrier、prohibited outputs、cleanup/recovery 齐全。 | `scripts/tests/m1-j05-evidence.test.mjs` + `docs/reports/evidence/WN-M01-FOUNDATION-COVERAGE.json` |
+| `ciLeastPrivilege` | J04 B（CI 句） | PR workflow 顶层仅 read；pages 顶层为空、deploy job 仅 `pages: write` + `id-token: write`（全局写权限白名单）；action 全部 40 位 SHA 固定并带版本注记；无法解析的 `uses` 行与注释掉的 `persist-credentials` 直接失败；PR workflow 禁止任何 secrets 引用；CI 使用 `--frozen-lockfile`。 | `tests/architecture/workflow-policy.test.mjs` |
 
-`docs/architecture/engineering-control.json` 与 `scripts/design-coverage.mjs` 同步登记；`scripts/tests/design-coverage.test.mjs` 显式断言 4 个 ID 存在，删一项即 `unassigned`。
+`docs/architecture/engineering-control.json` 与 `scripts/design-coverage.mjs` 同步登记；`scripts/tests/design-coverage.test.mjs` 显式断言 5 个 ID 存在，删一项即 `unassigned`。
 
-### 验证（候选 `b87f01bb57c39dc59f7a0a5380e61f7f74b69799`）
+### 验证（候选 `40c20ca9b92601bce0789b8d8c36333dd7df675e`）
 
 | 命令 | 结果 |
 | --- | --- |
-| `pnpm install --frozen-lockfile --ignore-scripts` | PASS，159 包供应链策略通过 |
-| `pnpm build --skip-nx-cache` | PASS，4/4 |
-| `pnpm test` | PASS：架构 34（含 9 项新守卫）、集成 27、Vitest 18、交接 8 |
-| `pnpm test:governance` | PASS，44/44 |
-| `pnpm project:coverage` | PASS，75 条映射、`errors: []` |
-| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `b87f01b`，`formalExit` 仍 `unverified` |
+| `pnpm install --frozen-lockfile --ignore-scripts`、`pnpm build --skip-nx-cache` | PASS（本轮基线上执行；加固提交只改测试、登记与证据，未改依赖或构建输入） |
+| `pnpm test` | PASS：架构 35（含 10 项新守卫）、集成 27、Vitest 18、交接 8 |
+| `pnpm test:governance` | PASS，45/45 |
+| `pnpm project:coverage` | PASS，76 条映射、`errors: []` |
+| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `40c20ca`，`formalExit` 仍 `unverified` |
+
+首轮独立复核给出的 5 类可复现绕过已在临时 worktree 逐项复验为阻断：未固定 SHA/多 token 注释的 `uses`、注释掉的 `persist-credentials`、篡改 PNG 并同步改写 `SHA256SUMS.txt`、改 P2 行文本保留 ID、伪造任意 40 位 `implementationSHA`，以及从 `groups` 删除新义务。临时 worktree 已删除，起始/结束 `git status --porcelain` 均为空。
 
 ### 状态分层
 
@@ -34,15 +38,15 @@
 | --- | --- |
 | 实施完成 | 是（登记与守卫） |
 | 自测通过 | 是 |
-| CI 通过 | 待 PR CI |
-| 独立复核 | 待本轮独立上下文 |
+| CI 通过 | 见 PR #72 checks（本轮最终提交） |
+| 独立复核 | 首轮 FAIL 已整改；重新独立复核结论见 PR #72 审查记录，不代签阶段退出 |
 | 工程验收 | 未签发 |
 | 阶段退出 | 未签发，待维护者决定 |
 | #49 | 保持暂停 |
 
 ### 剩余缺口
 
-1. 机制侧：证据内容未绑定摘要、协同自削弱、接受事件 SHA 不被本地校验、`--handover` 不在 CI——归 #52/#44，本轮未改。
+1. 机制侧：证据内容未绑定摘要、协同自削弱、接受事件 SHA 不被本地校验、`--handover` 不在 CI——归 #52/#44，本轮未改。本轮的硬编码期望值仍可在同一提交内被协同改写，只降低而不消除该风险。
 2. 宿主探针仍不在 CI，依赖已安装桌面宿主；Electron 后置。
 3. 阶段退出仍须维护者决定；`formalExit` 保持 `unverified`。
 
@@ -145,7 +149,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate b87f01bb57c39dc59f7a0a5380e61f7f74b69799
+Candidate 40c20ca9b92601bce0789b8d8c36333dd7df675e
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
@@ -177,8 +181,9 @@ Candidate b87f01bb57c39dc59f7a0a5380e61f7f74b69799
 | `ownership, ownerPorts` | PASS | [装配入口](../../packages/worknerve/src/composition/index.ts) 与下文分工。对未接通的 owner 执行拒绝路径。 |
 | `independentOracle, independentHandover` | PASS | [外部消费者](../../verification/handover/m1-consumer.test.mjs) 按固定预期调用构建产物。独立检出和额外反例见复验记录。 |
 | `omissionControl, originalEvidence, newEvidence, approvedDeferral` | PASS | [删项与证据错接测试](../../scripts/tests/design-coverage.test.mjs) 分开原证据、补证和已批准后置。删行、换 SHA、把当期项转为后置或以旧局部 PR 接受 #50 都阻断核对。 |
-| `atlasP2Oracle` | PASS | [冻结资产守卫](../../tests/architecture/frozen-assets.test.mjs) 逐项核对 Atlas 交接包 10 项 SHA-256、原 P2 37 个 ID 与 SIM03/04 两份 `oracle.json` 的规范化字节摘要。 |
-| `j05Evidence` | PASS | [J05 字段守卫](../../scripts/tests/m1-j05-evidence.test.mjs) 校验 [证据记录](../../docs/reports/evidence/WN-M01-FOUNDATION-COVERAGE.json) 的 `oracleRef@version`、environment、commands、prohibited outputs、cleanup/recovery、reviewer 等字段，并按实际 schema 重算 rc.2 Git blob。 |
+| `legacyOracle` | PASS | [冻结资产守卫](../../tests/architecture/frozen-assets.test.mjs) SIM03（12 checkpoint）与 SIM04 两份 `oracle.json` 的 LF 规范化摘要与守卫内独立钉定值一致，字段结构同时校验；报告仍引用固定 `e8a00f1` 原检出。 |
+| `atlasP2Original` | PASS | [冻结资产守卫](../../tests/architecture/frozen-assets.test.mjs) Atlas 交接包 10 项摘要同时与硬编码期望值和 `SHA256SUMS.txt` 核对；原 P2 37 项 ID 与整表文本摘要一致，改文本即失败。 |
+| `j05Evidence` | PASS | [J05 字段守卫](../../scripts/tests/m1-j05-evidence.test.mjs) 校验 [证据记录](../../docs/reports/evidence/WN-M01-FOUNDATION-COVERAGE.json) 的 `oracleRef@version`、fixture/clock/seed/barrier、prohibited outputs、cleanup/recovery 等字段；design/implementation SHA 必须是 HEAD 祖先，evidenceRef 必须是跟踪文件。 |
 | `desktop` | HANDOFF | [J04 B.0](../architecture/software/ENGINEERING.md) 与下方 12 月 11 日决定。维护者已准本轮用 DSH Web，DSH 集成方在交付 Electron 路径前验证桌面加载、身份传递和卸载。 |
 | `deliveryFence, resume` | HANDOFF | [J04 B.0](../architecture/software/ENGINEERING.md) 由 Authorization、Transaction 与宿主交付端在 #49、H1/H2 验证实际事务、撤权和消费。#49 等独立验收及维护者明确恢复。 |
 | `executorAfterABI, optionalTechnologies` | HANDOFF | [§12](../architecture/software/STRUCTURE.md) 由 Adapter 在 M3/M4 或另获授权时核验 ABI、H4 和隔离。各 DD 负责人在相应 M2/M3 H/DP 实证净收益后决定可选技术。 |
