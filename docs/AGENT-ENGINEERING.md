@@ -222,7 +222,7 @@ flowchart TD
 | Owner / Executor | Owner 为任务责任人，Executor 为具体人或 Agent 运行身份；一个 Task 同时只有一个有效实施 attempt；可更换执行者，不永久绑定模块 |
 | Verifier | 独立上下文，基于 exact base/head、契约及真实证据审查；不批准自己实施的交付 |
 | Contract/Module Owner | 维护既有权威契约与边界；协调共享影响、兼容方案和迁移，不垄断局部实现 |
-| Integrator | 唯一受信合流入口（或经实证的等效队列），检查授权、实际候选组合、测试和依赖；main 合并及阶段/产品验收权不变 |
+| Integrator | 唯一受信合流入口（或经实证的等效队列），检查授权、实际候选组合、测试和依赖；按 GOV-001 §3.1 执行开发期 main 委托，阶段/产品验收仍归维护者 |
 
 任务在原 Issue 记录稳定 Task ID、父目标/阶段授权修订、可核验的业务目标及去重键、依赖、Owner、Executor/Session、attempt、base SHA、独立分支/工作区引用、主要 Write Scope（模块/路径/共享资产）、消费的契约版本或 SHA、验收条件、当前状态、证据和下一动作。认领记录与业务任务记录可区分：Issue/Project 是业务事实展示，不是互斥权威。初期由唯一可信协调入口串行分配；没有有效认领不得实施写入。会话不可获得时记录 Unknown，不能把聊天昵称或自报身份当作授权。
 
@@ -284,7 +284,7 @@ flowchart LR
     Z --> G["实际集成 SHA / 回归 / 依赖解锁"]
 ```
 
-Integrator 按依赖和授权选择实际合流顺序。每项在当前目标 base 及前序已集成变更上运行适用组合测试，独立审查绑定实际 head/base，head 或影响证据的 base 改变须复核；合流前重新验证 attempt/授权/冲突及检查，防止审查后竞态。失败保留原 PR、返工或移出队列，仅停止受影响下游；合流后记录实际 SHA 和验证结果。优先单 integrator 串行，不依赖未经验证的 GitHub Merge Queue 可用性。阶段分支自动合流须预先委托且门禁实证，main 不自动合并。仓库级 Auto-merge 不能表达阶段授权，现阶段关闭；个人仓库不依赖组织 Merge Queue。若另获委托，优先由单一可信协调入口调用带 head 比对的原生合并 API（如 `gh pr merge --match-head-commit`，不用 `--admin`）：目标必须在可信授权的分支清单，拒绝 main、无授权及陈旧检查/审查；依赖按实际集成结果解锁；重复事件先对账真实 merged/merge SHA。由服务端要求候选基于最新目标分支，协调入口按合流顺序验证组合，不给 PR 工作流写权限。当前无正式阶段自动合流授权。安全清理只针对本 attempt 可证归属资源，先保存必要证据、确认未交付成果及共享引用；旧 attempt 不得清理新 attempt 的资源。普通协调动作继承阶段授权，不引入逐次人工审批。
+Integrator 按依赖和授权选择实际合流顺序。每项在当前目标 base 及前序已集成变更上运行适用组合测试，独立审查绑定实际 head/base，head 或影响证据的 base 改变须复核；合流前重新验证 attempt/授权/冲突及检查，防止审查后竞态。失败保留原 PR、返工或移出队列，仅停止受影响下游；合流后记录实际 SHA 和验证结果。优先单 integrator 串行，不依赖未经验证的 GitHub Merge Queue 可用性。阶段分支自动合流须预先委托且门禁实证，main 由协调者按[开发期委托](DEVELOPMENT-GOVERNANCE.md#dev-main)另派独立 Agent 审查，满足条件后自动合并并跟进主线验证。仓库级 Auto-merge 不能表达阶段授权，现阶段关闭；个人仓库不依赖组织 Merge Queue。若另获委托，优先由单一可信协调入口调用带 head 比对的原生合并 API（如 `gh pr merge --match-head-commit`，不用 `--admin`）：目标必须在可信授权的分支清单，拒绝 main、无授权及陈旧检查/审查；依赖按实际集成结果解锁；重复事件先对账真实 merged/merge SHA。由服务端要求候选基于最新目标分支，协调入口按合流顺序验证组合，不给 PR 工作流写权限。当前无正式阶段自动合流授权。安全清理只针对本 attempt 可证归属资源，先保存必要证据、确认未交付成果及共享引用；旧 attempt 不得清理新 attempt 的资源。普通协调动作继承阶段授权，不引入逐次人工审批。
 
 ##### D. 可执行验证与启用门槛
 
