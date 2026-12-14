@@ -56,7 +56,7 @@
 
 ### J05 证据记录
 
-本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `b603f86`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
+本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `9bf0b72`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
 
 <!-- J05 evidence -->
 ```json
@@ -71,7 +71,7 @@
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
   "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
-  "evidenceCommit": "b603f86577c7a7a81fc8eec1f01eece4386ea7c7",
+  "evidenceCommit": "9bf0b72cee42929f36caba5e54c0ec624842281a",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
   "fixtureRef": "tests/fixtures/requirements.mjs",
   "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
@@ -207,7 +207,7 @@
 - **M1 工程结果：通过**（固定基准 + 修复交付，实跑证据如上）。
 - **宿主专项：通过**，证据现绑定 DSH 0.3.0-rc.1；Electron 桌面仍按维护者批准后置。
 - **阶段退出：未签发。** 需维护者阶段决定；第 4 项未映射义务已在第二轮登记，机制侧与宿主探针缺口见上节。`formalExit` 保持 `unverified`；#49 保持暂停。
-- 下方各节为历史记录，除标注为已被 #58 取代的 SQLite 与窄 repository 行外保持原样；其结论以本节为准。
+- 下方各节为历史记录，除标注为已被 #58 取代的 SQLite 与窄 repository 行外保持原样；其结论以本节为准。阶段与任务状态以本文开头的 2026-12-14 节为准。
 
 ## 2026-12-14 · #58 合流后复验
 
@@ -248,7 +248,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate b603f86577c7a7a81fc8eec1f01eece4386ea7c7
+Candidate 9bf0b72cee42929f36caba5e54c0ec624842281a
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
