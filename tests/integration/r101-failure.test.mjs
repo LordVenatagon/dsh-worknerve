@@ -54,51 +54,55 @@ const fullCommand = {
 test('an external write lock yields SQLITE_BUSY and a clean retry', async t => {
   const path = scratch(t);
   const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
-  assert.equal(await runtime.start(), 'started');
-  const store = runtime.r101();
-  const external = new DatabaseSync(path);
-  let failure;
   try {
-    external.exec('PRAGMA busy_timeout = 0');
-    external.exec('BEGIN IMMEDIATE');
-    assert.equal(external.isTransaction, true);
+    assert.equal(await runtime.start(), 'started');
+    const store = runtime.r101();
+    const external = new DatabaseSync(path);
+    let failure;
+    try {
+      external.exec('PRAGMA busy_timeout = 0');
+      external.exec('BEGIN IMMEDIATE');
+      assert.equal(external.isTransaction, true);
 
-    assert.throws(() => store.applyReschedule(busyCommand), error => {
-      failure = error;
-      return error.code === 'ERR_SQLITE_ERROR' && error.errcode === 5;
-    });
-    assert.equal(failure.code, 'ERR_SQLITE_ERROR');
-    // SQLite's SQLITE_BUSY is error code 5. node:sqlite exposes the numeric
-    // errcode and the native "database is locked" text, not the symbolic name.
-    assert.equal(failure.errcode, 5);
-    assert.match(failure.errstr, /locked/i);
+      assert.throws(() => store.applyReschedule(busyCommand), error => {
+        failure = error;
+        return error.code === 'ERR_SQLITE_ERROR' && error.errcode === 5;
+      });
+      assert.equal(failure.code, 'ERR_SQLITE_ERROR');
+      // SQLite's SQLITE_BUSY is error code 5. node:sqlite exposes the numeric
+      // errcode and the native "database is locked" text, not the symbolic name.
+      assert.equal(failure.errcode, 5);
+      assert.match(failure.errstr, /locked/i);
+    } finally {
+      if (external.isTransaction) external.exec('ROLLBACK');
+      external.close();
+    }
+
+    // The failed attempt must not leave a half group or burn the first sequence.
+    assert.deepEqual(rows(path, 'SELECT id, original, current FROM fact'),
+      [['R-101', '2026-12-18', '2026-12-18']]);
+    assert.deepEqual(rows(path, 'SELECT seq, prior, next FROM event'), []);
+    assert.deepEqual(rows(path, 'SELECT seq, item FROM evidence'), []);
+    assert.deepEqual(rows(path, 'SELECT command, digest, seq FROM receipt'), []);
+    assert.deepEqual(rows(path, 'SELECT seq, dirty FROM journal'), []);
+    assert.deepEqual(rows(path, 'SELECT id, seq, coverage FROM checkpoint'),
+      [['r101', 0, 'unknown']]);
+
+    const retry = store.applyReschedule(busyCommand);
+    assert.equal(retry.status, 'ok');
+    assert.equal(retry.replayed, false);
+    assert.match(retry.token, uuidPattern);
+    assert.deepEqual(rows(path, 'SELECT id, original, current FROM fact'),
+      [['R-101', '2026-12-18', '2026-12-20']]);
+    assert.deepEqual(rows(path, 'SELECT seq, prior, next FROM event'),
+      [[1, '2026-12-18', '2026-12-20']]);
+    assert.deepEqual(rows(path, 'SELECT command, digest, seq FROM receipt'),
+      [['busy-1', 'busy-d1', 1]]);
+    assert.deepEqual(rows(path, 'SELECT seq, dirty FROM journal'), [[1, 'R-101']]);
+    assert.deepEqual(rows(path, 'SELECT seq, item FROM evidence'), [[1, 'R-101']]);
   } finally {
-    if (external.isTransaction) external.exec('ROLLBACK');
-    external.close();
+    assert.equal(await runtime.close(), 'closed');
   }
-
-  // The failed attempt must not leave a half group or burn the first sequence.
-  assert.deepEqual(rows(path, 'SELECT id, original, current FROM fact'),
-    [['R-101', '2026-12-18', '2026-12-18']]);
-  assert.deepEqual(rows(path, 'SELECT seq, prior, next FROM event'), []);
-  assert.deepEqual(rows(path, 'SELECT seq, item FROM evidence'), []);
-  assert.deepEqual(rows(path, 'SELECT command, digest, seq FROM receipt'), []);
-  assert.deepEqual(rows(path, 'SELECT seq, dirty FROM journal'), []);
-
-  const retry = store.applyReschedule(busyCommand);
-  assert.equal(retry.status, 'ok');
-  assert.equal(retry.replayed, false);
-  assert.match(retry.token, uuidPattern);
-  assert.deepEqual(rows(path, 'SELECT id, original, current FROM fact'),
-    [['R-101', '2026-12-18', '2026-12-20']]);
-  assert.deepEqual(rows(path, 'SELECT seq, prior, next FROM event'),
-    [[1, '2026-12-18', '2026-12-20']]);
-  assert.deepEqual(rows(path, 'SELECT command, digest, seq FROM receipt'),
-    [['busy-1', 'busy-d1', 1]]);
-  assert.deepEqual(rows(path, 'SELECT seq, dirty FROM journal'), [[1, 'R-101']]);
-  assert.deepEqual(rows(path, 'SELECT seq, item FROM evidence'), [[1, 'R-101']]);
-
-  assert.equal(await runtime.close(), 'closed');
 });
 
 test('a capacity failure on the store connection rolls back and does not burn the sequence', async t => {
@@ -138,6 +142,8 @@ test('a capacity failure on the store connection rolls back and does not burn th
     assert.deepEqual(rows(path, 'SELECT seq, item FROM evidence'), []);
     assert.deepEqual(rows(path, 'SELECT command, digest, seq FROM receipt'), []);
     assert.deepEqual(rows(path, 'SELECT seq, dirty FROM journal'), []);
+    assert.deepEqual(rows(path, 'SELECT id, seq, coverage FROM checkpoint'),
+      [['r101', 0, 'unknown']]);
   } finally {
     if (store) store.close();
     else database.close();
@@ -156,6 +162,8 @@ test('a capacity failure on the store connection rolls back and does not burn th
     assert.deepEqual(reopened.prepare('SELECT seq, item FROM evidence').all().map(row => Object.values(row)), []);
     assert.deepEqual(reopened.prepare('SELECT command, digest, seq FROM receipt').all().map(row => Object.values(row)), []);
     assert.deepEqual(reopened.prepare('SELECT seq, dirty FROM journal').all().map(row => Object.values(row)), []);
+    assert.deepEqual(reopened.prepare('SELECT id, seq, coverage FROM checkpoint').all().map(row => Object.values(row)),
+      [['r101', 0, 'unknown']]);
 
     reopened.exec('DROP TRIGGER reject_full');
     reopened.exec('DROP TABLE filler');
