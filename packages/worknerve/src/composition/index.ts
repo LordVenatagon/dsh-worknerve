@@ -247,6 +247,14 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           if (owner !== generation) return { status: 'unavailable' } as const;
           return activeStore.applyEvaluation(command);
         },
+        applyDelta(command: Parameters<typeof activeStore.applyDelta>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.applyDelta(command);
+        },
+        deltaState(request: Parameters<typeof activeStore.deltaState>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.deltaState(request);
+        },
         revoke(subject: string) {
           assertActive();
           return activeStore.revoke(subject);
