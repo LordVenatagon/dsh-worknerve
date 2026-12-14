@@ -4,13 +4,15 @@ import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
 import { bindRequirementReader, type RequirementAccess, type ReadContext } from '../kernels/authorization/index.ts';
-import type { RequirementSource } from '../domains/context/index.ts';
+import { createR101RequirementSource, type RequirementSource } from '../domains/context/index.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
 import { checkAvailability as checkIntegration, owner as integration } from '../domains/integration/index.ts';
 import { checkAvailability as checkAdapter, owner as adapter } from '../domains/adapter/index.ts';
 import { owner as context } from '../domains/context/index.ts';
-import { checkAvailability as checkPerception, owner as perception } from '../domains/perception/index.ts';
+import {
+  checkAvailability as checkPerception, deriveR101Perception, owner as perception
+} from '../domains/perception/index.ts';
 import { checkAvailability as checkBinding, owner as binding } from '../domains/binding/index.ts';
 import { checkAvailability as checkEvolution, owner as evolution } from '../domains/evolution/index.ts';
 import { checkAvailability as checkData, owner as data } from '../kernels/data/index.ts';
@@ -67,6 +69,7 @@ function assemble(ports?: RuntimePorts) {
     start: runtime.start,
     close: runtime.close,
     released: runtime.released,
+    generation: runtime.generation,
     openView(verifiedSubject: string, current: () => boolean, context?: ReadContext) {
       const generation = runtime.generation();
       if (!generation) return;
@@ -151,6 +154,17 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
   let current: Awaited<ReturnType<ReturnType<typeof createOwner>['ready']>> | undefined;
   let closing: Promise<'closed' | 'unavailable'> | undefined;
 
+  function buildR101Source(subject: string) {
+    const generation = owner;
+    const activeStore = current?.r101;
+    if (!generation || !activeStore) return undefined;
+    const read = (requestedSubject: string, requirementId: string) => {
+      if (owner !== generation) throw new Error('R-101 source unavailable');
+      return activeStore.read({ subject: requestedSubject, requirementId });
+    };
+    return createR101RequirementSource(subject, read, 'Release preparation');
+  }
+
   function close(): Promise<'closed' | 'unavailable'> {
     if (closing) return closing;
     const previous = owner;
@@ -230,6 +244,25 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           return activeStore.revoke(subject);
         }
       };
+    },
+    r101Source(subject: string) {
+      return buildR101Source(subject);
+    },
+    r101View(subject: string) {
+      const generation = owner;
+      const acquired = current;
+      if (!generation || !acquired) return undefined;
+      const source = buildR101Source(subject);
+      if (!source) return undefined;
+      // The R-101 source enforces the store grant for the bound subject; the
+      // existing view client still checks the runtime generation on every read.
+      return createViewClient(acquired.runtime.generation(), source, () => true, () => owner === generation);
+    },
+    r101Perception(subject: string) {
+      const generation = owner;
+      const activeStore = current?.r101;
+      if (!generation || !activeStore) return undefined;
+      return deriveR101Perception(activeStore.read({ subject, requirementId: 'R-101' }));
     },
     ...createViewSessions(options.ports, (verifiedSubject, connected, context) => {
       const generation = owner;
