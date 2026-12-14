@@ -33,7 +33,9 @@ export type R101CaptureResult =
   | Readonly<{ status: 'ok'; seq: number; target: string }>
   | Readonly<{ status: 'empty' | 'unavailable' }>;
 
-export type R101EvaluationValue = string | number | boolean;
+// Evaluation values are canonical text; callers serialize their own payload so
+// `1` and `"1"` cannot collapse into the same persisted value.
+export type R101EvaluationValue = string;
 
 export type R101EvaluationCommand = Readonly<{
   subject: string;
@@ -106,10 +108,7 @@ function isEpoch(value: unknown): value is number {
 }
 
 function normalizeValue(value: unknown): string | undefined {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-  if (typeof value === 'boolean') return String(value);
-  return undefined;
+  return typeof value === 'string' ? value : undefined;
 }
 
 type ReadUnitValidation =

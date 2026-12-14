@@ -217,3 +217,19 @@ test('capture and evaluation are unavailable after close', async t => {
     subject: 'A', capture: { seq: 1, target: 'R-101' }, value: 'x'
   }), unavailable);
 });
+
+test('evaluation values are canonical text and never coerced', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    assert.equal(store.applyReschedule(changeFirst).status, 'ok');
+    const captured = store.capture({ subject: 'A' });
+    assert.equal(captured.status, 'ok');
+    assert.deepEqual(store.applyEvaluation({ subject: 'A', capture: captured, value: 1 }), { status: 'invalid' });
+    assert.equal(store.applyEvaluation({ subject: 'A', capture: captured, value: '1' }).status, 'ok');
+    assert.equal(store.applyEvaluation({ subject: 'A', capture: captured, value: '1' }).replayed, true);
+    assert.deepEqual(store.applyEvaluation({ subject: 'A', capture: captured, value: 'true' }), { status: 'conflict' });
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
