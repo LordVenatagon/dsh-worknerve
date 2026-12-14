@@ -1,5 +1,11 @@
 # WorkNerve #50 · M1 基础交付与接手验证
 
+## 2026-12-14 · 维护者验收 M1，恢复 M2 #49
+
+[父事项决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 确认 [M1 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，验收基准为 main `687653abf39ba6de85cf71f2294b2b60f384a9da`。依据包括 [独立复验](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7690403907) 和 [#72 第四轮复核与合流回执](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692288641)。[恢复 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785) 是单独决定，仅限原合成范围，仍须独立审查。Electron 专项继续后置，#52 的可信证据机制另行跟踪。机器检查仍返回 `formalExit: unverified`，本次未修改签发机制。
+
+下文的暂停、待决定和复验结果均按当时基准保留。[原交接记录](https://github.com/LordVenatagon/dsh-worknerve/blob/687653abf39ba6de85cf71f2294b2b60f384a9da/docs/reports/WN-M01-FOUNDATION-COVERAGE.md) 绑定 `51c008c`。本次只更新文档和交接引用，未重跑产品矩阵，未更改实现、设计锚点或原验收结果。
+
 ## 2026-12-14 · 补齐 4 项当期义务登记（第二轮）
 
 **结论：独立复验指出的 4 项未映射当期义务已拆成 5 个精确义务 ID，并各自绑定可复跑守卫；覆盖映射由 71 条增到 76 条。维护者批准 A 方案后，第四轮整改把 workflow 守卫改为真实 YAML 结构解析，并把 J05 记录明确为 handover-only。本轮只补 #50 的 M1 义务枚举与证据，不修改 #52 的证明/签发机制，未触碰 #53 的 registry/快照代码，不签发阶段退出、不恢复 #49。**
@@ -50,7 +56,7 @@
 
 ### J05 证据记录
 
-本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于候选 `51c008c`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
+本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `f62a9d2`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
 
 <!-- J05 evidence -->
 ```json
@@ -65,7 +71,7 @@
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
   "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
-  "evidenceCommit": "51c008c799dcba7a798dea1299d1f452a9da756d",
+  "evidenceCommit": "f62a9d269ca4c893b9f78b8171dfc882ca0dd471",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
   "fixtureRef": "tests/fixtures/requirements.mjs",
   "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
@@ -116,11 +122,11 @@
   "limitations": [
     "宿主探针依赖已安装的桌面宿主，不在 CI 内，升级漂移需手工复验",
     "Electron 桌面专项按维护者批准后置",
-    "本记录是 handover-only：随本报告提交，不在 implementationSHA 上复跑；守卫、登记与 CI 策略在 evidenceCommit 加入",
+    "本记录是 handover-only：随本报告提交，不在 implementationSHA 上复跑；evidenceCommit 含原守卫、登记、CI 策略及后续文档更新",
     "真实企业接入、完整 M2 纵向链与产品验收不在本记录范围"
   ],
-  "reviewer": "not-run：本记录为实现侧证据；独立复核见 PR #72 审查记录，不代签独立验收或阶段退出",
-  "nextAction": "维护者决定 M1 阶段退出；#49 保持暂停，不据此恢复"
+  "reviewer": "not-run：本记录为实现侧证据；独立复核结论见 #50 的 #72 交付回执，不代签独立验收或阶段退出",
+  "nextAction": "维护者已另行验收 M1 并恢复 #49，按 #49 原范围接续"
 }
 ```
 <!-- /J05 evidence -->
@@ -242,7 +248,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate 51c008c799dcba7a798dea1299d1f452a9da756d
+Candidate f62a9d269ca4c893b9f78b8171dfc882ca0dd471
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
