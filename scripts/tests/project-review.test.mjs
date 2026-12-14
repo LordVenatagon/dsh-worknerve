@@ -38,6 +38,8 @@ test('partial or erroneous probes cannot silently hide work', () => {
     r => { r.issues.pageInfo.hasNextPage = true; },
     r => { r.pullRequests.totalCount++; },
     r => { r.issues.nodes[0].updatedAt = null; },
+    r => { r.issues.nodes[0].updatedAt = '0'; },
+    r => { r.issues.nodes[0].updatedAt = '2026-02-30T00:00:00Z'; },
     r => { r.pullRequests.nodes[0].headRefOid = 'stale'; },
     r => { r.ref = null; },
   ]) {
@@ -46,6 +48,18 @@ test('partial or erroneous probes cannot silently hide work', () => {
     assert.throws(() => projectBrief(() => ({ data: { repository } })));
   }
   assert.throws(() => projectBrief(() => ({ data: { repository: snapshot() }, errors: [{}] })));
+});
+
+test('the brief accepts a complete page of 100 but refuses a contradictory oversized page', () => {
+  const repository = snapshot();
+  const read = () => ({ data: { repository } });
+  const page = repository.issues;
+  page.totalCount = 100;
+  page.nodes = Array.from({ length: 100 }, (_, i) => ({ ...page.nodes[0], number: i + 20 }));
+  assert.equal(projectBrief(read).issues.length, 100);
+  page.nodes.push({ ...page.nodes[0], number: 120 });
+  page.totalCount++;
+  assert.throws(() => projectBrief(read), /Incomplete/);
 });
 
 function source({ issues = [], pulls = [], files = {}, after = {} } = {}) {

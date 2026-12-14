@@ -64,11 +64,16 @@ export function projectBrief(read = readBrief) {
   if (response?.errors || !sha(commit)) throw new Error('Invalid GitHub snapshot');
   function page(connection, valid) {
     if (connection?.pageInfo?.hasNextPage !== false ||
+        connection.totalCount > 100 ||
         connection.totalCount !== connection.nodes?.length) {
       throw new Error('Incomplete GitHub snapshot');
     }
-    return numbered(connection.nodes, item =>
-      typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt)) && valid(item));
+    return numbered(connection.nodes, item => {
+      const time = item.updatedAt;
+      return typeof time === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(time) &&
+        Number.isFinite(Date.parse(time)) && new Date(time).toISOString().slice(0, 19) === time.slice(0, 19) &&
+        valid(item);
+    });
   }
   const issues = page(repo.issues, () => true).map(({ number, updatedAt }) => ({ number, updatedAt }));
   const pulls = page(repo.pullRequests, item => sha(item.headRefOid) &&
