@@ -1,16 +1,18 @@
 import { decodeCanonicalSnapshot as decodeSnapshot } from '@worknerve/contracts/protocol';
-import { openFoundationDatabase } from '../infrastructure/sqlite-foundation.ts';
+import { openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
 import { bindRequirementReader, type RequirementAccess, type ReadContext } from '../kernels/authorization/index.ts';
-import type { RequirementSource } from '../domains/context/index.ts';
+import { createR101RequirementSource, type RequirementSource } from '../domains/context/index.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
 import { checkAvailability as checkIntegration, owner as integration } from '../domains/integration/index.ts';
 import { checkAvailability as checkAdapter, owner as adapter } from '../domains/adapter/index.ts';
 import { owner as context } from '../domains/context/index.ts';
-import { checkAvailability as checkPerception, owner as perception } from '../domains/perception/index.ts';
+import {
+  checkAvailability as checkPerception, deriveR101Perception, owner as perception
+} from '../domains/perception/index.ts';
 import { checkAvailability as checkBinding, owner as binding } from '../domains/binding/index.ts';
 import { checkAvailability as checkEvolution, owner as evolution } from '../domains/evolution/index.ts';
 import { checkAvailability as checkData, owner as data } from '../kernels/data/index.ts';
@@ -67,6 +69,7 @@ function assemble(ports?: RuntimePorts) {
     start: runtime.start,
     close: runtime.close,
     released: runtime.released,
+    generation: runtime.generation,
     openView(verifiedSubject: string, current: () => boolean, context?: ReadContext) {
       const generation = runtime.generation();
       if (!generation) return;
@@ -84,6 +87,7 @@ export function createWorkNerveRuntime(ports?: RuntimePorts) {
 export interface ManagedRuntimeOptions {
   readonly ports?: RuntimePorts;
   readonly databasePath?: string;
+  readonly r101DatabasePath?: string;
 }
 
 // JSON.parse can round a non-integer onto an integer. Count decimal places in
@@ -124,14 +128,24 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
   function createOwner() {
     return createFoundationScope(() => {
       const runtime = assemble(options.ports);
-      const store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
-      return { runtime, store, started: runtime.start() === 'started' };
-    }, async ({ runtime, store }) => {
+      let store: ReturnType<typeof openFoundationDatabase> | undefined;
+      let r101: ReturnType<typeof openR101Store> | undefined;
+      try {
+        store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
+        r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
+        return { runtime, store, r101, started: runtime.start() === 'started' };
+      } catch (error) {
+        try { r101?.close(); } catch { /* Preserve the acquisition failure. */ }
+        try { store?.close(); } catch { /* Preserve the acquisition failure. */ }
+        throw error;
+      }
+    }, async ({ runtime, store, r101 }) => {
       try {
         runtime.close();
         if (!await runtime.released()) unusable = true;
       } finally {
         try { store?.close(); } catch { unusable = true; }
+        try { r101?.close(); } catch { unusable = true; }
       }
     });
   }
@@ -139,6 +153,17 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
   let owner: ReturnType<typeof createOwner> | undefined;
   let current: Awaited<ReturnType<ReturnType<typeof createOwner>['ready']>> | undefined;
   let closing: Promise<'closed' | 'unavailable'> | undefined;
+
+  function buildR101Source(subject: string) {
+    const generation = owner;
+    const activeStore = current?.r101;
+    if (!generation || !activeStore) return undefined;
+    const read = (requestedSubject: string, requirementId: string) => {
+      if (owner !== generation) throw new Error('R-101 source unavailable');
+      return activeStore.read({ subject: requestedSubject, requirementId });
+    };
+    return createR101RequirementSource(subject, read, 'Release preparation');
+  }
 
   function close(): Promise<'closed' | 'unavailable'> {
     if (closing) return closing;
@@ -193,6 +218,54 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           return checks.lookup(run, name);
         }
       };
+    },
+    r101() {
+      const generation = owner;
+      const activeStore = current?.r101;
+      if (!generation || !activeStore) return undefined;
+      const assertActive = () => {
+        if (owner !== generation) throw new Error('R-101 store unavailable');
+      };
+      return {
+        read(request: Parameters<typeof activeStore.read>[0]) {
+          assertActive();
+          return activeStore.read(request);
+        },
+        applyReschedule(command: Parameters<typeof activeStore.applyReschedule>[0]) {
+          assertActive();
+          return activeStore.applyReschedule(command);
+        },
+        applyReadUnit(command: Parameters<typeof activeStore.applyReadUnit>[0]) {
+          assertActive();
+          return activeStore.applyReadUnit(command);
+        },
+        revoke(subject: string) {
+          assertActive();
+          return activeStore.revoke(subject);
+        }
+      };
+    },
+    r101Source(subject: string) {
+      return buildR101Source(subject);
+    },
+    r101View(subject: string) {
+      const generation = owner;
+      const acquired = current;
+      if (!generation || !acquired) return undefined;
+      const source = buildR101Source(subject);
+      if (!source) return undefined;
+      // The store grant is enforced in the R-101 source; when the assembly has
+      // app-wide trusted access ports, the same view must also respect them.
+      const mayRead = options.ports
+        ? bindRequirementReader(options.ports.access, subject)
+        : () => true;
+      return createViewClient(acquired.runtime.generation(), source, mayRead, () => owner === generation);
+    },
+    r101Perception(subject: string) {
+      const generation = owner;
+      const activeStore = current?.r101;
+      if (!generation || !activeStore) return undefined;
+      return deriveR101Perception(activeStore.read({ subject, requirementId: 'R-101' }));
     },
     ...createViewSessions(options.ports, (verifiedSubject, connected, context) => {
       const generation = owner;

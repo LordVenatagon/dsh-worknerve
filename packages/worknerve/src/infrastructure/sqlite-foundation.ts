@@ -1,4 +1,5 @@
 import * as sqlite from 'node:sqlite';
+import { createR101Store } from './r101-store.ts';
 
 export type SQLiteInfo = Readonly<{
   version: string;
@@ -54,6 +55,38 @@ export function openFoundationDatabase(path: string) {
     }
     const info: SQLiteInfo = { version: row.version, sourceId: row.sourceId, journalMode: mode };
     return { info, checks: openChecks(database), close: () => database.close() };
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+// The R-101 synthetic vertical slice needs its own fixed schema and a writable
+// snapshot store. It follows the same trusted connection policy as the
+// foundation store: one owner, WAL, FULL synchronous writes and enforced FKs.
+export function openR101Store(path: string) {
+  const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
+  const Database = native.Database ?? native.DatabaseSync;
+  const database = new Database(path, {
+    allowExtension: false,
+    enableDoubleQuotedStringLiterals: false,
+    enableForeignKeyConstraints: true
+  });
+  try {
+    database.exec('PRAGMA busy_timeout = 1000');
+    const journalMode = database.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode;
+    database.exec('PRAGMA synchronous=FULL');
+    const checks = {
+      foreignKeys: database.prepare('PRAGMA foreign_keys').get()?.foreign_keys,
+      journalMode,
+      synchronous: database.prepare('PRAGMA synchronous').get()?.synchronous,
+      busyTimeout: database.prepare('PRAGMA busy_timeout').get()?.timeout
+    };
+    if (checks.foreignKeys !== 1 || checks.journalMode !== 'wal' ||
+        checks.synchronous !== 2 || checks.busyTimeout !== 1000) {
+      throw new Error('R-101 store requires WAL, FULL synchronous writes and enforced foreign keys');
+    }
+    return createR101Store(database);
   } catch (error) {
     database.close();
     throw error;
