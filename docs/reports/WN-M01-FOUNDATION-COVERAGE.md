@@ -30,7 +30,16 @@
 | `pnpm project:coverage` | PASS，76 条映射、`errors: []` |
 | `pnpm project:coverage --handover` | PASS，`linked`，Candidate `5e44403`，`formalExit` 仍 `unverified` |
 
-两轮独立复核给出的可复现绕过已在临时 worktree 逐项复验为阻断：未固定 SHA/多 token 注释或引号/空格变体的 `uses`、注释掉的 `persist-credentials`、flow-style 或 job 级写权限、`SECRETS` 大小写、篡改 PNG 并同步改写 `SHA256SUMS.txt`、改 P2 行文本或行间注入、伪造任意 40 位或任意祖先 `implementationSHA`、evidenceRef 指向目录、把新义务锚到无关行，以及从 `groups` 删除新义务。临时 worktree 已删除，起始/结束 `git status --porcelain` 均为空。
+两轮复核列出的具体绕过（`uses` 注释/引号/空格变体、注释掉的 `persist-credentials`、flow-style 或 job 级写权限、`SECRETS` 大小写、篡改 PNG 并同步改写 `SHA256SUMS.txt`、P2 改行文本或行间注入、伪造任意祖先 `implementationSHA`、evidenceRef 指向目录、锚到无关行、删除新义务）已在临时 worktree 逐项复验为阻断。
+
+### 第三轮独立复核：仍阻断（未合流）
+
+第三轮复核在 `565068f` 上确认上述旧攻击集已阻断，但新发现两项 High，因此判 **FAIL**，PR #72 保持 draft、不合流：
+
+1. **workflow 结构绕过。** 整个 `jobs` 写成 flow 映射后，job 级 `permissions: { contents: write }`、未固定 `actions/checkout@v4`、`persist-credentials: true` 同时存在，守卫仍 7/7 通过；`- {uses: ...}`、锚点/显式键写法同理。现守卫按行首键匹配，无法覆盖 flow 结构。
+2. **J05 记录在其声明的提交上不可复跑。** 记录在本报告提交才加入，但字段 `implementationSHA=evidenceCommit=5e44403`；在 5e44403 上 J05 测试 2/4 fail、`--handover` blocked。记录与“在该提交加入/通过”的表述不一致。
+
+这两项未在本轮继续修复：同一守卫根因已进行三次整改并三次复验失败，按第 14 节循环上限停止，检查点见 #50 回合记录。
 
 治理 CI 的 checkout 原为 depth 1，J05 的“SHA 必须是 HEAD 祖先”断言在 CI 上正确失败；修复方式是改为 `fetch-depth: 0` 拉取完整历史，而不是弱化断言。
 
@@ -103,7 +112,7 @@
   "limitations": [
     "宿主探针依赖已安装的桌面宿主，不在 CI 内，升级漂移需手工复验",
     "Electron 桌面专项按维护者批准后置",
-    "productImplementationSHA（M1 main）早于 implementationSHA；守卫、登记与 J05 记录在 implementationSHA（=evidenceCommit）加入",
+    "productImplementationSHA（M1 main）早于 implementationSHA；守卫与登记在 implementationSHA（=evidenceCommit）加入，J05 记录随本报告提交加入",
     "真实企业接入、完整 M2 纵向链与产品验收不在本记录范围"
   ],
   "reviewer": "not-run：本记录为实现侧证据；独立复核见 PR #72 审查记录，不代签独立验收或阶段退出",
@@ -119,7 +128,7 @@
 | 实施完成 | 是（登记与守卫） |
 | 自测通过 | 是 |
 | CI 通过 | 见 PR #72 checks（本轮最终提交） |
-| 独立复核 | 首轮、第二轮均 FAIL，已按第二轮发现整改；最终复核结论见 PR #72 审查记录，不代签阶段退出 |
+| 独立复核 | 第一至第三轮均 FAIL（第三轮 H1/H2 未修复）；PR #72 保持 draft，不合流，不代签阶段退出 |
 | 工程验收 | 未签发 |
 | 阶段退出 | 未签发，待维护者决定 |
 | #49 | 保持暂停 |
