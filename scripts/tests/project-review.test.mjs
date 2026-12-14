@@ -1,11 +1,52 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectReview } from '../project-review.mjs';
+import { projectBrief, projectReview } from '../project-review.mjs';
 
 const main = { sha: 'a'.repeat(40) };
 const issue = { number: 9, assignees: ['person'] };
 const pull = { number: 11, base: 'main', head: 'b'.repeat(40), draft: false };
 const draft = { ...pull, draft: true, number: 12, head: 'c'.repeat(40) };
+
+function snapshot() {
+  const updatedAt = '2026-12-14T12:00:00Z';
+  const page = item => ({ totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [item] });
+  return {
+    ref: { target: { oid: main.sha } },
+    issues: page({ number: 9, updatedAt, body: 'private' }),
+    pullRequests: page({ number: 11, updatedAt, headRefOid: pull.head, baseRefName: 'main', isDraft: true }),
+  };
+}
+
+test('a single brief probe surfaces non-code changes without inferring readiness or publishing bodies', () => {
+  const repository = snapshot();
+  let reads = 0;
+  const read = () => { reads++; return { data: { repository } }; };
+  const before = projectBrief(read);
+  assert.equal(reads, 1);
+  assert.equal(before.observation, 'signals_only');
+  assert.equal(before.pulls[0].head, pull.head);
+  assert.equal(JSON.stringify(before).includes('private'), false);
+  repository.issues.nodes[0].updatedAt = '2026-12-14T12:05:00Z';
+  const after = projectBrief(read);
+  assert.equal(before.commit, after.commit);
+  assert.notDeepEqual(before.issues, after.issues);
+  assert.equal('next' in after, false);
+});
+
+test('partial or erroneous probes cannot silently hide work', () => {
+  for (const corrupt of [
+    r => { r.issues.pageInfo.hasNextPage = true; },
+    r => { r.pullRequests.totalCount++; },
+    r => { r.issues.nodes[0].updatedAt = null; },
+    r => { r.pullRequests.nodes[0].headRefOid = 'stale'; },
+    r => { r.ref = null; },
+  ]) {
+    const repository = snapshot();
+    corrupt(repository);
+    assert.throws(() => projectBrief(() => ({ data: { repository } })));
+  }
+  assert.throws(() => projectBrief(() => ({ data: { repository: snapshot() }, errors: [{}] })));
+});
 
 function source({ issues = [], pulls = [], files = {}, after = {} } = {}) {
   let observations = 0;

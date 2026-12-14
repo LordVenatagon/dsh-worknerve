@@ -35,6 +35,49 @@ function numbered(items, valid) {
   return [...items].sort(byNumber);
 }
 
+// One small read for a returning coordinator. No bodies, file inventories or
+// conclusions about ownership, authorization, CI, acceptance or eligibility.
+function readBrief() {
+  const [owner, name] = repository.split('/');
+  const query = `query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      ref(qualifiedName: "refs/heads/main") { target { oid } }
+      issues(states: OPEN, first: 100) {
+        totalCount pageInfo { hasNextPage } nodes { number updatedAt }
+      }
+      pullRequests(states: OPEN, first: 100) {
+        totalCount pageInfo { hasNextPage }
+        nodes { number updatedAt baseRefName headRefOid isDraft }
+      }
+    }
+  }`;
+  return JSON.parse(execFileSync('gh', ['api', 'graphql', '-f', 'query=' + query,
+    '-f', 'owner=' + owner, '-f', 'name=' + name], {
+    encoding: 'utf8', timeout: 45000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+  }));
+}
+
+export function projectBrief(read = readBrief) {
+  const response = read();
+  const repo = response?.data?.repository;
+  const commit = repo?.ref?.target?.oid;
+  if (response?.errors || !sha(commit)) throw new Error('Invalid GitHub snapshot');
+  function page(connection, valid) {
+    if (connection?.pageInfo?.hasNextPage !== false ||
+        connection.totalCount !== connection.nodes?.length) {
+      throw new Error('Incomplete GitHub snapshot');
+    }
+    return numbered(connection.nodes, item =>
+      typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt)) && valid(item));
+  }
+  const issues = page(repo.issues, () => true).map(({ number, updatedAt }) => ({ number, updatedAt }));
+  const pulls = page(repo.pullRequests, item => sha(item.headRefOid) &&
+    typeof item.baseRefName === 'string' && item.baseRefName.length > 0 && typeof item.isDraft === 'boolean')
+    .map(({ number, updatedAt, baseRefName: base, headRefOid: head, isDraft: draft }) =>
+      ({ number, updatedAt, base, head, draft }));
+  return { repository, commit, observation: 'signals_only', issues, pulls };
+}
+
 function openPulls(read) {
   return numbered(read('/pulls?state=open&per_page=100',
     'map({number, draft, base: .base.ref, head: .head.sha})', true),
@@ -101,11 +144,13 @@ export function projectReview(read = github) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const brief = process.argv.slice(2).includes('--brief');
   try {
-    const report = projectReview();
-    console.log(JSON.stringify(report, null, 2));
-    if (report.observation !== 'observed') process.exitCode = 2;
+    const report = brief ? projectBrief() : projectReview();
+    console.log(JSON.stringify(report, null, brief ? 0 : 2));
+    if (!brief && report.observation !== 'observed') process.exitCode = 2;
   } catch {
+    if (brief) console.error('Brief unavailable or incomplete. Run pnpm project:review and verify outstanding decisions separately.');
     console.error('Project evidence unavailable. Check GitHub CLI access and retry before relying on this inventory.');
     process.exitCode = 1;
   }
