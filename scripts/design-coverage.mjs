@@ -53,6 +53,7 @@ const groups = [
     accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
     scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
     destination: 'WORKBENCH:783', connectionGeneration: 'WORKBENCH:783', boundedQueue: 'WORKBENCH:783',
+    unsupportedVsEmpty: 169,
   }],
   [supplement, 50, 'dependencies', {
     license: 'STRUCTURE:190', provenance: 'STRUCTURE:190', integrity: 'STRUCTURE:190',
@@ -60,6 +61,7 @@ const groups = [
     strictPeerConflict: 'STRUCTURE:192', catalogDrift: 'STRUCTURE:192', undeclaredImport: 'STRUCTURE:192',
     cacheEquivalence: 'STRUCTURE:205', affectedCoverage: 'STRUCTURE:203',
     sharedRoots: 165, sealedIsolation: 165, validatorReferral: 165,
+    ciLeastPrivilege: 133,
   }],
   [supplement, 50, 'browserAndHost', {
     browserLoading: 151, browserUnavailable: 151, browserCancel: 151, browserUnsubscribe: 151,
@@ -70,6 +72,7 @@ const groups = [
     cacheInvalidation: 'STRUCTURE:205', tooling: 171, ownership: 173, regression: 328,
     independentHandover: 157, omissionControl: 159, ownerPorts: 167, independentOracle: 321,
     originalEvidence: 157, newEvidence: 157, approvedDeferral: 157,
+    atlasP2Oracle: 130, j05Evidence: 305,
   }],
   [supplement, 50, 'laterConditions', {
     executorAfterABI: 154, optionalTechnologies: 155, desktop: 137, deliveryFence: 147, resume: 159,
@@ -108,6 +111,10 @@ const reviewEntries = new Map([
   ['../architecture/software/ENGINEERING.md', 'desktop'],
   ['../architecture/software/ENGINEERING.md', 'deliveryFence resume'],
   ['../architecture/software/STRUCTURE.md', 'executorAfterABI optionalTechnologies'],
+  ['../../tests/architecture/frozen-assets.test.mjs', 'atlasP2Oracle'],
+  ['../../tests/architecture/workflow-policy.test.mjs', 'ciLeastPrivilege'],
+  ['../../scripts/tests/m1-j05-evidence.test.mjs', 'j05Evidence'],
+  ['../../tests/integration/view.test.mjs', 'unsupportedVsEmpty'],
 ].flatMap(([file, ids]) => ids.split(' ').map(id => [id, file])));
 
 const readDesign = name => readFileSync(new URL('../docs/architecture/software/' + name + '.md', import.meta.url), 'utf8');
@@ -205,7 +212,7 @@ export function checkHandover(coverage, report, candidate, hasEvidence) {
   for (const line of body.split(/\r?\n/).filter(line => line.startsWith('| `'))) {
     const [, ids, status, detail, tail] = line.split('|').map(cell => cell.trim());
     const link = detail?.match(/\[[^\]]+\]\(([^)]+)\)/);
-    if (tail !== '' || !/^`[a-zA-Z]+(?:, [a-zA-Z]+)*`$/.test(ids) || !link ||
+    if (tail !== '' || !/^`[a-zA-Z][a-zA-Z0-9]*(?:, [a-zA-Z][a-zA-Z0-9]*)*`$/.test(ids) || !link ||
         !hasEvidence(link[1])) errors.push('missing evidence ' + ids);
     for (const id of ids.slice(1, -1).split(', ')) {
       const row = pending.get(id);

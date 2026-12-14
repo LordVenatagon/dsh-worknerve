@@ -9,6 +9,7 @@ on:
       - 'scripts/engineering-snapshot.mjs'
       - 'scripts/design-coverage.mjs'
       - 'scripts/tests/design-coverage.test.mjs'
+      - 'scripts/tests/m1-j05-evidence.test.mjs'
       - 'scripts/engineering-snapshot-summary.mjs'
       - 'scripts/tests/engineering-snapshot.test.mjs'
       - 'scripts/tests/engineering-snapshot-summary.test.mjs'
@@ -24,6 +25,7 @@ on:
       - 'docs/FIRST-RELEASE-GATES.md'
       - 'docs/PRODUCT-ROADMAP.md'
       - 'docs/architecture/engineering-control.json'
+      - 'docs/reports/evidence/*.json'
   issues:
     types: [opened, closed, reopened, edited, milestoned, demilestoned]
   issue_comment:
@@ -56,6 +58,7 @@ jobs:
           package-manager-cache: false
       - run: node --test scripts/tests/engineering-snapshot.test.mjs
       - run: node --test scripts/tests/design-coverage.test.mjs
+      - run: node --test scripts/tests/m1-j05-evidence.test.mjs
       - run: node scripts/design-coverage.mjs
       - run: node --test scripts/tests/engineering-snapshot-summary.test.mjs
       - run: node --test scripts/tests/project-review.test.mjs
