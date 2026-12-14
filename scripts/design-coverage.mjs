@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // Independently reviewed source anchors. Pin Git blobs, not checkout-specific CRLF.
 const blobs = {
   README: '84ba706e0eece4d06cfcb21fa39b906b9efaac02',
-  ENGINEERING: 'd03c7b42451c697c79b0baa1015b73f1ff67dafd',
+  ENGINEERING: '77665d8cbcff3a733f426901768302a51e80c04c',
   KERNELS: '62b209b976d585af0475f9b9df5e453a378ee0a6',
   STRUCTURE: '3d0218edbfdbed2f0fa09d9e9b3536a27f68128e',
   WORKBENCH: '0d7211042f95f60d642b9706ebda9c1393a3d700',
@@ -20,7 +20,8 @@ export function matchesSupplement(body) {
     === 'f77b9a73ecec72606c3b97a2083ff44184f92711e00db3dba1a68b0ae9580070';
 }
 // Existing PRs establish provenance. Neither pre-repair PR delivered the full supplement.
-const historicalPRs = new Map([[foundation, [38, 39]], [supplement, [54, 56]]]);
+const partialPRs = [54, 56];
+const requiredPRs = new Map([[foundation, [38, 39]], [supplement, [...partialPRs, 58]]]);
 // J04 C, lines 190–203. These are the stage edges only. H/ABI and #49 need separate decisions.
 export const stageDependencies = Object.freeze({
   M01: Object.freeze([]), M2: Object.freeze(['M01']), M3: Object.freeze(['M2']), M4: Object.freeze(['M3']),
@@ -169,7 +170,7 @@ export function checkCoverage(registry, read = readDesign) {
     }
     if (!Array.isArray(cap.requires) || (cap.id === foundation ? cap.requires.length !== 0 :
         cap.requires.length !== 1 || cap.requires[0] !== foundation)) errors.push('wrong prerequisites ' + cap.id);
-    if (!Array.isArray(cap.prs) || !historicalPRs.get(cap.id)?.every(pr => cap.prs.includes(pr)) ||
+    if (!Array.isArray(cap.prs) || !requiredPRs.get(cap.id)?.every(pr => cap.prs.includes(pr)) ||
         cap.prs.some(pr => !Number.isSafeInteger(pr) || pr < 1) || new Set(cap.prs).size !== cap.prs.length) {
       errors.push('missing or invalid delivery references ' + cap.id);
     }
@@ -186,7 +187,7 @@ export function checkCoverage(registry, read = readDesign) {
   for (const id of pending) errors.push('unassigned ' + id);
   for (const event of registry.events ?? []) {
     if (event.capability === supplement && event.type === 'accepted' &&
-        historicalPRs.get(supplement).includes(event.pr)) {
+        partialPRs.includes(event.pr)) {
       errors.push('partial delivery cannot establish all of #50: PR ' + event.pr);
     }
   }

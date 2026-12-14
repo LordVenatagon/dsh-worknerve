@@ -134,23 +134,23 @@ src/sim03/ src/sim04/    # legacy reference until replacement proof and approval
 
 **B.0 当前 M1 技术基础覆盖与退出修正（2026-12-11，维护者确认补齐方向）**
 
-**接手证据更新（2026-12-12）。** 下表的初始分工与待验证项按 [#50 实际交付及复验](../../reports/WN-M01-FOUNDATION-COVERAGE.md#阶段决定所需的剩余证据) 逐项对账。主线 `1630f193` 已可复跑锁定构建、协议、Effect、合成消费与浏览器用例。DSH Web 沿用获准历史证据，Electron 桌面专项批准后置。SQLite 已验证驱动和资源管理，尚缺经项目窄 repository 的持久操作及回滚验证。此项阻断当前阶段退出。
+**接手证据更新（2026-12-14）。** [#58](https://github.com/LordVenatagon/dsh-worknerve/pull/58) 已合入主线 `9475d61`，补齐 `1630f193` 缺少的窄 repository 持久操作、批次回滚和重开验证。下表记录 [#50 工程复验](../../reports/WN-M01-FOUNDATION-COVERAGE.md) 的适用范围。DSH Web 已实跑，Electron 桌面专项经批准后置。#50 独立验收回执、维护者决定及阶段退出仍待登记。
 
-#37 原六项独立验收（e46f538）保留。复审发现 J04 对 canonical codec 的明确要求未进入实际验收，其他技术的优先验证/后置也缺少逐项承接。按 GOV-002 §8.4 增量复审，完整 M1 技术基础退出暂未满足。执行入口 [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50)，M2 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 已暂停；恢复需补齐验收及维护者明确恢复。能力基线以新版本 WN-ENGINEERING-02 补登记 WN-M01-FOUNDATION-COVERAGE（不撤销 #37 事件）；旧 F01 1/1 仅适用旧口径，不直接比较不同基线百分点。
+#37 原六项独立验收（e46f538）保留。复审发现 J04 对 canonical codec 的明确要求未进入实际验收，其他技术的优先验证/后置也缺少逐项承接。按 GOV-002 §8.4 增量复审，该缺口已补测，M1 正式退出待决定。执行入口 [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50)，M2 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 已暂停；恢复需补齐验收及维护者明确恢复。能力基线以新版本 WN-ENGINEERING-02 补登记 WN-M01-FOUNDATION-COVERAGE（不撤销 #37 事件）；旧 F01 1/1 仅适用旧口径，不直接比较不同基线百分点。
 
 下表是 §12 到阶段交付/验收的增量映射，非第二选型规范；具体库版本、替代及 H/DP 判据仍以 §12/原领域契约为准。#50 记录执行证据并更新本表状态，其他当期设计要求仍须核对。
 
 | 设计锚点 | 当期交付或后置条件 | 当前状态/责任 |
 | --- | --- | --- |
-| §12 workspace/build、依赖治理；J04 B.1 | 单一 catalog/lock、Nx/Syncpack、TS、真实 import/bundle 门禁；记录 esbuild 对 tsdown/Rolldown 替代理由和兼容边界，不重复引入构建工具 | #37 已验收；#50 核对替代理由及受影响回归 |
-| §12 source gates；J04 开工前边界 / B.2；J05 架构校验 | 逐项复用 #37 的真实 import graph、exports、客户端 bundle 与违规依赖负例；#50 对受影响的入口重跑，证明合法构建仍通过、违规依赖被拒。未找到对应证据的当期必需边界保持开放 | #50 核验 #37/#38/#39 原证据；不增加第二套 lint 或依赖检查工具 |
-| §12 policy；DD02 / C08 / J05 XCON 适用项 | #50 复用授权 ViewClient 的获准、拒绝、取消及资源释放证据，核对 scope/proof/fence/guard 各自 owner 与实际检查入口；不把 UI scope 或取消等同授权。事务内 fence/撤权交付与完整 C08 路径由 #49 及原 H/DP 门禁承接，未实证不得算通过 | #50 检查 M1 实际边界；#49 保持暂停，不启用真实企业或模型交付 |
-| §12 data contract、DD01/DP01、J04 M1 | 唯一 rc.2 schema + Ajv codec、适用 Result/Failure、实际正反例及原 hash；不改冻结资产 | #50 必补；现行结构/view DTO 及 hash 不证明 codec |
-| §12 runtime core、H2/H3、DD03 | Effect 稳定核心优先验证 Scope/Layer、取消、关闭及故障恢复，采用后实际装配；失败以实证和适用决策记录替代，不自研通用机制 | #50 待验证；合成生命周期不证明 Effect 已采用 |
-| §12 database/typed SQL、H3/DP、DD01/02 | node:sqlite 实际 version/source_id、最小事务/rollback、重启和资源关闭；窄 repository；完整事实/receipt/journal 留 M2；Effect SQL 仅净收益实证 | #50 基础待验证；#49 业务数据模型后置 |
-| §12 presentation shell/server-state、DD09 | React/Vite browser harness 经现有 ViewClient 消费 fixture，权限、取消、退订；完整 Atlas/虚拟化、主 renderer 按 H5 | #50 基础待验证；PixiJS/Motion 等候选不预装，DD09/H5/M3 负责后续 |
-| §12 host/composition/IPC、H1/H2 | 有界 DSH/Cordis 真宿主加载、React singleton、卸载；获准环境缺失则明确阻塞或经批准后置，生产 IPC/撤权交付仍按原门禁 | #50 待验证；CLI 非真实宿主 |
-| §12 test/diagnostics、J05 | 保留 Node Test、补实际 Vitest/Playwright 或实证等价方案及浏览器正反例、基本资源/错误诊断；高级 tracing 按需 | #37 Node Test 通过；#50 补基础 |
+| §12 workspace/build、依赖治理；J04 B.1 | 单一 catalog/lock、Nx/Syncpack、TS、真实 import/bundle 门禁；记录 esbuild 对 tsdown/Rolldown 替代理由和兼容边界，不重复引入构建工具 | #37 已验收；#50 已核对构建替代、许可、锁与缓存失效 |
+| §12 source gates；J04 开工前边界 / B.2；J05 架构校验 | 逐项复用 #37 的真实 import graph、exports、客户端 bundle 与违规依赖负例；#50 对受影响的入口重跑，证明合法构建仍通过、违规依赖被拒。未找到对应证据的当期必需边界保持开放 | #38/#39 原证据保留；#50 复跑导入、导出和产物反例通过 |
+| §12 policy；DD02 / C08 / J05 XCON 适用项 | #50 复用授权 ViewClient 的获准、拒绝、取消及资源释放证据，核对 scope/proof/fence/guard 各自 owner 与实际检查入口；不把 UI scope 或取消等同授权。事务内 fence/撤权交付与完整 C08 路径由 #49 及原 H/DP 门禁承接，未实证不得算通过 | 合成 A/B、取消与退订通过；生产撤权交付归 #49，保持暂停 |
+| §12 data contract、DD01/DP01、J04 M1 | 唯一 rc.2 schema + Ajv codec、适用 Result/Failure、实际正反例及原 hash；不改冻结资产 | #54 结构校验与 #58 精确 revision 反例通过；完整语义按 DP01 |
+| §12 runtime core、H2/H3、DD03 | Effect 稳定核心优先验证 Scope/Layer、取消、关闭及故障恢复，采用后实际装配；失败以实证和适用决策记录替代，不自研通用机制 | Effect Scope/Layer、失败恢复、释放和重启通过 |
+| §12 database/typed SQL、H3/DP、DD01/02 | node:sqlite 实际 version/source_id、最小事务/rollback、重启和资源关闭；窄 repository；完整事实/receipt/journal 留 M2；Effect SQL 仅净收益实证 | 窄仓储写入、回滚、重开及关闭通过；#49 业务数据模型后置 |
+| §12 presentation shell/server-state、DD09 | React/Vite browser harness 经现有 ViewClient 消费 fixture，权限、取消、退订；完整 Atlas/虚拟化、主 renderer 按 H5 | Chrome 合成用例通过；PixiJS/Motion 等候选仍按 DD09/H5/M3 评估 |
+| §12 host/composition/IPC、H1/H2 | 有界 DSH/Cordis 真宿主加载、React singleton、卸载；获准环境缺失则明确阻塞或经批准后置，生产 IPC/撤权交付仍按原门禁 | 真实 Loader 和 DSH Web 双端通过；Electron 专项批准后置 |
+| §12 test/diagnostics、J05 | 保留 Node Test、补实际 Vitest/Playwright 或实证等价方案及浏览器正反例、基本资源/错误诊断；高级 tracing 按需 | Node Test、Vitest、Playwright 与基础错误诊断通过 |
 | §12 adapter execution、H4/#10、DD05/08 | SDK/executor/public adapter 仅在真实 ABI、隔离、信任和授权满足后建立；无证 deny | 原明确后置；M3/M4 或独立授权实证，不造竞争 SDK |
 | §12 reactive compute/state machines/UI primitives/advanced diagnostics | TanStack DB、XState、React Aria/Radix、OTel 等按净收益及 H/DP，在对应 M2/M3 验证或明确不采用 | 非当期强制安装，后续 DD owner/任务承接 |
 

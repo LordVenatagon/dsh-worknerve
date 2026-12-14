@@ -115,14 +115,28 @@ test('old partial deliveries cannot accept #50 and a full count cannot sign a st
   const snapshot = () => calculation(registry, facts, '2026-12-13T00:00:00Z');
   assert.equal(snapshot().dataHealth, 'partial');
   assert.equal(snapshot().stages[0].percent, null);
-  followup.pr = 99999;
-  registry.capabilities[1].prs.push(followup.pr);
+  followup.pr = 54;
+  assert.equal(snapshot().dataHealth, 'partial');
+  followup.pr = 58;
   const result = snapshot();
   assert.equal(result.dataHealth, 'current');
   assert.equal(result.stages[0].registeredScopeComplete, true);
+  assert.deepEqual(result.stages[0].exitBlockers, ['trusted_stage_decision_missing']);
   assert.equal(result.stages[0].formalExit, 'unverified');
   assert.equal(result.stages[0].ready, false);
   assert.deepEqual(result.stages[1].waitingFor, ['M01']);
+});
+
+test('repair provenance is mandatory and never grants acceptance by itself', () => {
+  const registry = source();
+  const cap = registry.capabilities.find(c => c.issue === 50);
+  assert.deepEqual(evaluate(registry).stages[0].exitBlockers,
+    ['registration_incomplete', 'trusted_stage_decision_missing']);
+  cap.prs = cap.prs.filter(pr => pr !== 58);
+  const missing = evaluate(registry);
+  assert.equal(missing.designCoverage.mapping, 'blocked');
+  assert.equal(missing.stages[0].percent, null);
+  assert.ok(missing.stages[0].exitBlockers.includes('evidence_incomplete'));
 });
 
 test('a changed obligation or additional design row requires renewed reconciliation', () => {

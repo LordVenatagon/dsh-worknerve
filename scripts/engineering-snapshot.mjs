@@ -67,6 +67,11 @@ export function calculation(registry, observed, generatedAt) {
     stage.registeredScopeComplete = result.dataHealth === 'current' && stage.scope > 0 &&
       stage.confirmedAccepted === stage.scope;
     stage.formalExit = 'unverified';
+    stage.exitBlockers = [
+      ...(result.dataHealth === 'current' ? [] : ['evidence_incomplete']),
+      ...(stage.scope > 0 && stage.confirmedAccepted === stage.scope ? [] : ['registration_incomplete']),
+      'trusted_stage_decision_missing',
+    ];
     stage.ready = false;
     stage.waitingFor = [...new Set([...stage.requires, ...(stageDependencies[stage.id] ?? [])])];
   }
