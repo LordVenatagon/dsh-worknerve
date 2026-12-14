@@ -56,7 +56,7 @@
 
 ### J05 证据记录
 
-本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `84f1123`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
+本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于文档更新后的候选 `b603f86`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
 
 <!-- J05 evidence -->
 ```json
@@ -71,7 +71,7 @@
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
   "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
-  "evidenceCommit": "84f11231dc70acafc0943ddf021d652acb8677c2",
+  "evidenceCommit": "b603f86577c7a7a81fc8eec1f01eece4386ea7c7",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
   "fixtureRef": "tests/fixtures/requirements.mjs",
   "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
