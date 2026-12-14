@@ -75,6 +75,32 @@ export type R101ReadUnitResult =
   | R101RescheduleResult
   | Readonly<{ status: 'incomplete' }>;
 
+export type R101Delta = Readonly<{
+  baseRevision: number;
+  nextRevision: number;
+  requirementId: string;
+  plannedDate: string;
+  coverage: 'complete';
+}>;
+
+export type R101ApplyDeltaCommand = Readonly<{
+  subject: string;
+  command: string;
+  digest: string;
+  expectedEpoch: number;
+  delta: R101Delta;
+}>;
+
+export type R101ApplyDeltaResult =
+  | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean }>
+  | Readonly<{ status: 'unavailable' | 'stale' | 'stale-epoch' | 'conflict' | 'invalid' }>;
+
+export type R101DeltaStateCommand = Readonly<{ subject: string }>;
+
+export type R101DeltaStateResult =
+  | Readonly<{ status: 'ok'; revision: number }>
+  | Readonly<{ status: 'unavailable' }>;
+
 export interface R101Database {
   exec(sql: string): void;
   prepare(sql: string): {
@@ -158,6 +184,42 @@ function validateReadUnit(readUnit: unknown, expectedRequirementId: string): Rea
   return { status: 'ok', date: date as string };
 }
 
+const deltaKeys = new Set(['baseRevision', 'nextRevision', 'requirementId', 'plannedDate', 'coverage']);
+
+type DeltaValidation =
+  | Readonly<{ status: 'ok'; payload: string }>
+  | Readonly<{ status: 'invalid' }>;
+
+function validateDelta(delta: unknown): DeltaValidation {
+  if (!delta || typeof delta !== 'object' || Array.isArray(delta)) return { status: 'invalid' };
+  const keys = Object.keys(delta);
+  if (keys.length !== deltaKeys.size || keys.some(key => !deltaKeys.has(key))) {
+    return { status: 'invalid' };
+  }
+  const value = delta as Partial<R101Delta> & Record<string, unknown>;
+  if (typeof value.baseRevision !== 'number' || !Number.isSafeInteger(value.baseRevision) ||
+      value.baseRevision < 0) {
+    return { status: 'invalid' };
+  }
+  if (typeof value.nextRevision !== 'number' || !Number.isSafeInteger(value.nextRevision) ||
+      value.nextRevision !== value.baseRevision + 1) {
+    return { status: 'invalid' };
+  }
+  if (value.requirementId !== requirementId) return { status: 'invalid' };
+  if (typeof value.plannedDate !== 'string' || !isDate(value.plannedDate)) return { status: 'invalid' };
+  if (value.coverage !== 'complete') return { status: 'invalid' };
+  return {
+    status: 'ok',
+    payload: JSON.stringify([
+      value.baseRevision,
+      value.nextRevision,
+      value.requirementId,
+      value.plannedDate,
+      value.coverage
+    ])
+  };
+}
+
 function rollback(database: R101Database) {
   if (database.isTransaction) database.exec('ROLLBACK');
 }
@@ -209,6 +271,10 @@ function seed(database: R101Database) {
       value TEXT NOT NULL,
       PRIMARY KEY (seq, target)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS delta_state (
+      id TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL CHECK (revision >= 0)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS writer (
       id TEXT PRIMARY KEY,
       epoch INTEGER NOT NULL CHECK (epoch > 0)
@@ -228,6 +294,8 @@ function seed(database: R101Database) {
       database.prepare('INSERT INTO grant(subject, requirementId) VALUES (?, ?)')
         .run(initialSubject, requirementId);
     }
+    database.prepare('INSERT OR IGNORE INTO delta_state(id, revision) VALUES (?, ?)')
+      .run(writerId, 0);
     database.exec('COMMIT');
   } catch (error) {
     rollback(database);
@@ -248,7 +316,7 @@ export function createR101Store(database: R101Database) {
     'SELECT prior, next FROM event WHERE seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY seq'
   );
   const selectWriter = database.prepare('SELECT epoch FROM writer WHERE id = ?');
-  const selectReceipt = database.prepare('SELECT digest, token, date FROM receipt WHERE command = ?');
+  const selectReceipt = database.prepare('SELECT digest, token, date, seq FROM receipt WHERE command = ?');
   const selectNextSequence = database.prepare('SELECT coalesce(max(seq), 0) + 1 AS seq FROM event');
   const updateFact = database.prepare('UPDATE fact SET current = ? WHERE id = ? AND current = ?');
   const insertEvidence = database.prepare('INSERT INTO evidence(seq, item, payload) VALUES (?, ?, ?)');
@@ -259,6 +327,11 @@ export function createR101Store(database: R101Database) {
   const selectLatestJournal = database.prepare('SELECT seq, dirty FROM journal ORDER BY seq DESC LIMIT 1');
   const selectCapture = database.prepare('SELECT value FROM capture WHERE seq = ? AND target = ?');
   const insertCapture = database.prepare('INSERT INTO capture(seq, target, value) VALUES (?, ?, ?)');
+  const selectEvidencePayload = database.prepare('SELECT payload FROM evidence WHERE seq = ?');
+  const selectDeltaState = database.prepare('SELECT revision FROM delta_state WHERE id = ?');
+  const updateDeltaState = database.prepare(
+    'UPDATE delta_state SET revision = ? WHERE id = ? AND revision = ?'
+  );
   const deleteGrants = database.prepare('DELETE FROM grant WHERE subject = ?');
 
   function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
@@ -395,6 +468,125 @@ export function createR101Store(database: R101Database) {
         requirementId: command.requirementId,
         date: validated.date
       });
+    },
+
+    applyDelta(command: R101ApplyDeltaCommand): R101ApplyDeltaResult {
+      if (closed) return { status: 'unavailable' };
+      if (!command || !isNonEmptyString(command.subject)) return { status: 'invalid' };
+      if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
+          !isEpoch(command.expectedEpoch)) {
+        return { status: 'invalid' };
+      }
+      const { subject, expectedEpoch } = command;
+
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        // Authorization is decided before the delta payload is interpreted.
+        if (!selectAuthorization.get(subject, requirementId)) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        const writer = selectWriter.get(writerId) as Row | undefined;
+        if (!writer || Number(writer.epoch) !== expectedEpoch) {
+          database.exec('ROLLBACK');
+          return { status: 'stale-epoch' };
+        }
+
+        const validated = validateDelta(command.delta);
+        if (validated.status !== 'ok') {
+          database.exec('ROLLBACK');
+          return { status: 'invalid' };
+        }
+        const delta = command.delta;
+
+        // Exact replay is decided before the revision check so an already
+        // committed command remains idempotent after later revisions.
+        const prior = selectReceipt.get(command.command) as Row | undefined;
+        if (prior) {
+          const evidence = selectEvidencePayload.get(Number(prior.seq)) as Row | undefined;
+          const priorPayload = evidence?.payload instanceof Uint8Array
+            ? new TextDecoder().decode(evidence.payload)
+            : undefined;
+          database.exec('COMMIT');
+          return prior.digest === command.digest &&
+            prior.date === delta.plannedDate &&
+            priorPayload === validated.payload
+            ? {
+                status: 'ok',
+                command: command.command,
+                digest: command.digest,
+                token: String(prior.token),
+                replayed: true
+              }
+            : { status: 'conflict' };
+        }
+
+        const state = selectDeltaState.get(writerId) as Row | undefined;
+        if (!state || Number(state.revision) !== delta.baseRevision) {
+          database.exec('ROLLBACK');
+          return { status: 'stale' };
+        }
+
+        const fact = selectFact.get(requirementId) as Row | undefined;
+        if (!fact) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        const current = String(fact.current);
+        if (current === delta.plannedDate) {
+          database.exec('ROLLBACK');
+          return { status: 'invalid' };
+        }
+
+        const sequence = Number((selectNextSequence.get() as Row).seq);
+        const changed = updateFact.run(delta.plannedDate, requirementId, current);
+        if (Number(changed.changes) !== 1) {
+          database.exec('ROLLBACK');
+          return { status: 'conflict' };
+        }
+        insertEvidence.run(sequence, requirementId, new TextEncoder().encode(validated.payload));
+        insertEvent.run(sequence, current, delta.plannedDate);
+        updateCheckpoint.run(sequence, 'complete', writerId);
+        const token = globalThis.crypto.randomUUID();
+        insertReceipt.run(command.command, command.digest, token, sequence, delta.plannedDate);
+        insertJournal.run(sequence, requirementId);
+        const advanced = updateDeltaState.run(delta.nextRevision, writerId, delta.baseRevision);
+        if (Number(advanced.changes) !== 1) {
+          database.exec('ROLLBACK');
+          return { status: 'conflict' };
+        }
+        database.exec('COMMIT');
+        return {
+          status: 'ok',
+          command: command.command,
+          digest: command.digest,
+          token,
+          replayed: false
+        };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
+    deltaState(request: R101DeltaStateCommand): R101DeltaStateResult {
+      if (closed) return { status: 'unavailable' };
+      if (!request || !isNonEmptyString(request.subject)) return { status: 'unavailable' };
+      database.exec('BEGIN');
+      try {
+        if (!selectAuthorization.get(request.subject, requirementId)) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        const state = selectDeltaState.get(writerId) as Row | undefined;
+        database.exec('COMMIT');
+        return state
+          ? { status: 'ok', revision: Number(state.revision) }
+          : { status: 'unavailable' };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
     },
 
     capture(request: R101CaptureCommand): R101CaptureResult {
