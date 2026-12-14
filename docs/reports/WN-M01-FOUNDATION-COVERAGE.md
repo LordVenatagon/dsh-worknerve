@@ -20,7 +20,7 @@
 
 `docs/architecture/engineering-control.json` 与 `scripts/design-coverage.mjs` 同步登记；`scripts/tests/design-coverage.test.mjs` 显式断言 5 个 ID 存在，删一项即 `unassigned`。
 
-### 验证（候选 `40c20ca9b92601bce0789b8d8c36333dd7df675e`）
+### 验证（候选 `52aef572dc433b587222bed476ad20708aa48ad8`）
 
 | 命令 | 结果 |
 | --- | --- |
@@ -28,9 +28,11 @@
 | `pnpm test` | PASS：架构 35（含 10 项新守卫）、集成 27、Vitest 18、交接 8 |
 | `pnpm test:governance` | PASS，45/45 |
 | `pnpm project:coverage` | PASS，76 条映射、`errors: []` |
-| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `40c20ca`，`formalExit` 仍 `unverified` |
+| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `52aef57`，`formalExit` 仍 `unverified` |
 
 首轮独立复核给出的 5 类可复现绕过已在临时 worktree 逐项复验为阻断：未固定 SHA/多 token 注释的 `uses`、注释掉的 `persist-credentials`、篡改 PNG 并同步改写 `SHA256SUMS.txt`、改 P2 行文本保留 ID、伪造任意 40 位 `implementationSHA`，以及从 `groups` 删除新义务。临时 worktree 已删除，起始/结束 `git status --porcelain` 均为空。
+
+治理 CI 的 checkout 原为 depth 1，J05 的“SHA 必须是 HEAD 祖先”断言在 CI 上正确失败；修复方式是改为 `fetch-depth: 0` 拉取完整历史，而不是弱化断言。
 
 ### 状态分层
 
@@ -149,7 +151,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate 40c20ca9b92601bce0789b8d8c36333dd7df675e
+Candidate 52aef572dc433b587222bed476ad20708aa48ad8
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
