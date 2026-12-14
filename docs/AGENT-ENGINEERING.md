@@ -144,7 +144,7 @@ flowchart TD
 
 ##### 从设计到实际任务
 
-以暂停的 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 做拆分演练。原任务总引 XCON-01–09。先查 [J03 原输入、预期及接口](architecture/software/STRUCTURE.md) 和 [J04/J05 阶段范围与实证](architecture/software/ENGINEERING.md)，再沿调用关系查到消费方的原文。下表示例可合并分工，[实际核对](reports/PROJECT-DESIGN-AUDIT.md) 还区分了独立采集、提交和消费，未启动 M2。
+以当时暂停的 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 做拆分演练。原任务总引 XCON-01–09。先查 [J03 原输入、预期及接口](architecture/software/STRUCTURE.md) 和 [J04/J05 阶段范围与实证](architecture/software/ENGINEERING.md)，再沿调用关系查到消费方的原文。下表示例可合并分工，[实际核对](reports/PROJECT-DESIGN-AUDIT.md) 还区分了独立采集、提交和消费。演练当时未启动 M2，后续见[维护者恢复决定](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)。
 
 | 可验证的交付 | 实现者沿哪段逻辑走 | 复核时故意找什么错 |
 | --- | --- | --- |

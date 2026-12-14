@@ -4,7 +4,7 @@
 
 ## 1. 全局规范
 
-**当前：M1 基础工程，正式软件设计基线 Accepted。** F1–F5 已批准，M1 基础切片已进入 main。正式阶段退出、剩余 T-DoD 和真实环境验收以 J06/J04 为准。
+**当前：M2 首条合成业务纵向切片。** F1–F5 已批准。2026-12-14 [维护者确认 M1 验收并恢复 M2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711)。J04 B.0 中的等待决定与暂停描述保留为当时的证据快照。当前执行范围以 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785) 和最新维护者决定为准。剩余 T-DoD 和真实环境验收继续按 J06/J04 核对。
 
 **新人及工程 Agent 阅读顺序：** 产品愿景/路线 → 现行软件详细设计 → 任务涉及的 DD 和原领域契约 → J04/J05 实施与验收 → AGENTS 与实际获准 Issue。没有必要读取全部研究、历史轮次或原模拟实现。
 
@@ -68,7 +68,7 @@
 
 **当前工程入口。** main 已建立四个私有 workspace 包、六域四内核与前后端独立源码入口。合并提交 `1630f19` 的 Windows CI 使用 Node 26.15.0 与 pnpm 12.27.0，通过冻结锁安装、Syncpack 依赖检查、类型检查、Nx 构建和测试。干净工作区须先构建，再运行测试。详见[根 README](../README.md)、[固定 CI 运行证据](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228)。
 
-**宿主证据与范围。** #50 记录了独立浏览器合成 A/B 验证，以及真实 DSH Web 加载工作台前后端、认证读取合成数据和卸载的验证。Electron 专项经维护者批准后置，未运行。正式阶段退出仍待确认，M2 继续暂停。平台 SDK／执行器、企业及生产验收继续沿各自门禁。详见 [#50 报告](reports/WN-M01-FOUNDATION-COVERAGE.md) 与 [DSH 包入口](../packages/dsh-plugin/README.md)。
+**宿主证据与范围。** #50 记录了独立浏览器合成 A/B 验证，以及真实 DSH Web 加载工作台前后端、认证读取合成数据和卸载的验证。Electron 专项经维护者批准后置，未运行。[M1 阶段验收](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908) 未扩大宿主验证范围。平台 SDK／执行器、企业及生产验收继续沿各自门禁。详见 [#50 报告](reports/WN-M01-FOUNDATION-COVERAGE.md) 与 [DSH 包入口](../packages/dsh-plugin/README.md)。
 
 **历史复现。** 旧 SIM03/04 原环境通过[固定 checkout](https://github.com/LordVenatagon/dsh-worknerve/tree/e8a00f1a1974cf487de151bd20bf9b2c45d79023)复现。有限结构 smoke 4/4 保留于[主线结构迁移记录](https://github.com/LordVenatagon/dsh-worknerve/blob/806401e6f3f2e77822ce752bfed970e695c59962/docs/README.md#5-仓库资产与证据维护)。#10/PR21 独立。
 

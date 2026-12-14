@@ -52,7 +52,7 @@
 4. 写入、恢复、推送及合流前复核授权修订、停止状态、有效 owner/attempt、实际基准、共享写入范围及依赖。共用契约和根配置交指定整合人协调。仍采用单一可信协调入口和单实施写入节点；失联接手须先证明旧写入停止或已隔离。多人并发条件见 [§8.2.4](docs/AGENT-ENGINEERING.md#824-多人多-agent-并发协作协议)。
 5. [独立审查与门禁](docs/DEVELOPMENT-GOVERNANCE.md#71-github-最小充分门禁g01g30)核验真实环境和身份、预期、证据与候选组合。自报会话、候选自身 CI 和模型意见均不能单独签发验收。自动能力缺证时按获准受控路径处理。
 
-**现有边界。** #4 的 CODEX-TASK-01 是历史规格。#10/PR #21 与 #33 封存，原独立验证、P02 与 T-DoD 义务保留。#37 原六项见 #47。M1 余项归 [#50](https://github.com/LordVenatagon/dsh-worknerve/issues/50)，M2 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 暂停，独立验收、前置复核和明确恢复决定缺一不可。治理反证沿用 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 及已有候选。
+**现有边界。** #4 的 CODEX-TASK-01 是历史规格。#10/PR #21 与 #33 封存，原独立验证、P02 与 T-DoD 义务保留。#37 原六项见 #47。2026-12-14 维护者在[父事项 #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 确认 [M1 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，并在独立复验和前置核对后[恢复 M2 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，取代 12 月 11 日的暂停。仅按 #49 原合成范围、工程授权和独立审查机制接续。每次开工先核实最新决定及停止记录。治理反证沿用 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 及已有候选。
 
 ### 交付与复审
 
@@ -103,4 +103,4 @@
 - 优先免费开源可审计依赖，兼顾 Windows、pnpm、内网 npm。现行方向为 TypeScript-first、Node26 LTS 首选、Node24 实证兼容备选、SQLite/node:sqlite、pnpm workspace + catalog 与 M1 轻量 Nx；Python 保留为独立参考验证。具体版本、Effect 等候选与依赖准入遵 [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) 和 H1–5 实证，不从技术方向推导阶段授权；获准任务内符合技术基线的项目级依赖安装无需逐包申请。依据实际仓库和依赖能力写 ADR。
 - 每次改动提交可复现测试、实际命令和结果、已知缺口；不得用测试数量冒充全面验收，不降低断言迁就实现。不自动发布、不修改真实系统；任务分支推送按既有阶段/任务授权执行，无需重复确认。若工作区已有代码，先审计并保留用户变更。
 
-**main 工程结构（#37 原范围已验收；M1 技术基础补齐待验收）**：用户明确要求正式目录进入主线，旧验证不决定正式工程。产品源码仅 `packages/`，正式新增测试 `tests/`；`verification/legacy/sim03-04/` 只作独立验证及复用参考，排除于根 workspace/typecheck/test，原精确 checkout `e8a00f1a1974cf487de151bd20bf9b2c45d79023`。根包使用 WorkNerve 私有名称，实际锁文件、工具链及运行结果以 #37 / PR #38 与当前 main 为准；旧锁与旧 CI 保存在固定历史版本及原分支。不得生成竞争 SDK、修改 #10 封存域、直接合并 #21 或用新测试替代其独立验收。主线目录/配置整理获用户方向授权；F1–F5 已于 2026-12-10 独立批准，正式设计以 J06/DD-01～12 为准，该设计批准本身不构成实施授权；#37 后续单独获准实施及合并，M2、实际企业业务实现及发布不因此获准。上述 #37 原验收已完成；#50 按 J04 B.0 补齐设计及技术基础覆盖，复用原证据并执行受影响回归；#49 暂停。旧工具链仅按需在历史 checkout 运行。
+**main 工程结构（#37 原范围已验收；M1 技术基础补齐已验收）**：用户明确要求正式目录进入主线，旧验证不决定正式工程。产品源码仅 `packages/`，正式新增测试 `tests/`；`verification/legacy/sim03-04/` 只作独立验证及复用参考，排除于根 workspace/typecheck/test，原精确 checkout `e8a00f1a1974cf487de151bd20bf9b2c45d79023`。根包使用 WorkNerve 私有名称，实际锁文件、工具链及运行结果以 #37 / PR #38 与当前 main 为准；旧锁与旧 CI 保存在固定历史版本及原分支。不得生成竞争 SDK、修改 #10 封存域、直接合并 #21 或用新测试替代其独立验收。主线目录/配置整理获用户方向授权；F1–F5 已于 2026-12-10 独立批准，正式设计以 J06/DD-01～12 为准，该设计批准本身不构成实施授权；#37 后续单独获准实施及合并，M2、实际企业业务实现及发布不因此获准。上述 #37 原验收已完成；#50 按 J04 B.0 补齐设计及技术基础覆盖，复用原证据并执行受影响回归。#49 的恢复依据见上文「现有边界」。旧工具链仅按需在历史 checkout 运行。

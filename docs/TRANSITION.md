@@ -15,7 +15,7 @@
 
 ## 现行工程结构与历史验证隔离（2026-12-09）
 
-用户明确正式工程不以早期验证代码为中心，main 已落实 [packages](../packages/) 与 [tests](../tests/)，详细维护责任、接口和 M1 退出由 [STRUCTURE](architecture/software/STRUCTURE.md) / [J04](architecture/software/ENGINEERING.md) 管理，不另建平行架构。六域、四内核、contracts/presentation/dsh-plugin 的结构已落位，未实现能力 unavailable。SDK/执行器/平台工程待原独立验收及授权，不预建竞争 ABI。正式根只面向新工程，旧 SIM03/04 源码及 oracle 归 [verification](../verification/legacy/sim03-04/README.md)，精确旧环境及初期建议目录见 [历史固定版本](https://github.com/LordVenatagon/dsh-worknerve/blob/e8a00f1a1974cf487de151bd20bf9b2c45d79023/docs/TRANSITION.md)。原 schema、独立预期及已验收事实保留，不要求继续以旧目录、运行依赖或测试默认入口约束新架构；实际复用/迁移能力仍需适用差分证据，不能降低 FR/P2/EP。#10 独立分支不改。根新 lock 及完整 M1 尚待实证；不启动业务实现或真实企业接入。
+用户明确正式工程不以早期验证代码为中心，main 已落实 [packages](../packages/) 与 [tests](../tests/)，详细维护责任、接口和 M1 退出由 [STRUCTURE](architecture/software/STRUCTURE.md) / [J04](architecture/software/ENGINEERING.md) 管理，不另建平行架构。六域、四内核、contracts/presentation/dsh-plugin 的结构已落位，未实现能力 unavailable。SDK/执行器/平台工程待原独立验收及授权，不预建竞争 ABI。正式根只面向新工程，旧 SIM03/04 源码及 oracle 归 [verification](../verification/legacy/sim03-04/README.md)，精确旧环境及初期建议目录见 [历史固定版本](https://github.com/LordVenatagon/dsh-worknerve/blob/e8a00f1a1974cf487de151bd20bf9b2c45d79023/docs/TRANSITION.md)。原 schema、独立预期及已验收事实保留，不要求继续以旧目录、运行依赖或测试默认入口约束新架构；实际复用/迁移能力仍需适用差分证据，不能降低 FR/P2/EP。#10 独立分支不改。本段为 2026-12-09 时点状态：根新 lock 及完整 M1 当时尚待实证，不启动业务实现或真实企业接入。2026-12-14 维护者已确认 M1 阶段验收通过并恢复 M2 #49 的原合成范围，当前状态以 [#2 决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 和 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785) 为准；真实企业接入仍不因此获准。
 
 ## Agent 工程能力与迁移
 
