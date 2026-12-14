@@ -20,15 +20,15 @@
 
 `docs/architecture/engineering-control.json` 与 `scripts/design-coverage.mjs` 同步登记；`scripts/tests/design-coverage.test.mjs` 显式断言 5 个 ID 存在，删一项即 `unassigned`；新义务锚点还钉定必须出现的原文关键字，锚到无关行会报 `wrong anchor text`。
 
-### 验证（候选 `ee83911f7ccdc4bf7df9f7c40bb2beba1713500c`）
+### 验证（候选 `51c008c799dcba7a798dea1299d1f452a9da756d`）
 
 | 命令 | 结果 |
 | --- | --- |
 | `pnpm install --frozen-lockfile --ignore-scripts`、`pnpm build --skip-nx-cache` | PASS（本轮基线上执行；加固提交只改测试、登记与证据，未改依赖或构建输入） |
-| `pnpm test` | PASS：架构 35（含 11 项 workflow 结构断言）、集成 27、Vitest 18、交接 8 |
-| `pnpm test:governance` | PASS，45/45 |
+| `pnpm test` | PASS：架构 36（含 11 项新守卫：3 冻结资产 + 8 workflow 结构）、集成 27、Vitest 18、交接 8 |
+| `pnpm test:governance` | PASS，46/46 |
 | `pnpm project:coverage` | PASS，76 条映射、`errors: []` |
-| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `ee83911`，`formalExit` 仍 `unverified` |
+| `pnpm project:coverage --handover` | PASS，`linked`，Candidate `51c008c`，`formalExit` 仍 `unverified` |
 
 两轮复核列出的具体绕过（`uses` 注释/引号/空格变体、注释掉的 `persist-credentials`、flow-style 或 job 级写权限、`SECRETS` 大小写、篡改 PNG 并同步改写 `SHA256SUMS.txt`、P2 改行文本或行间注入、伪造任意祖先 `implementationSHA`、evidenceRef 指向目录、锚到无关行、删除新义务）已在临时 worktree 逐项复验为阻断。
 
@@ -44,13 +44,13 @@
 1. **workflow 守卫改为结构级。** 新增声明依赖 `yaml@2.9.0`（catalog、ISC），`tests/architecture/workflow-policy.test.mjs` 解析每个 workflow 后检查 `permissions`（顶层与 job 级）、`jobs/steps`、secrets、固定 action、checkout 凭据与 frozen lockfile；flow/引号/显式键/锚点不再能跳过。版本注记仍要求每个固定 action 恰有一条规范 `uses:` 行。
 2. **J05 改为 handover-only。** 记录显式声明 `recordScope: handover-only`；`implementationSHA` 钉定被复核的 M1 实现（`ad61558`），`designBaseSHA` 必须解析到已评审的 `ENGINEERING` blob（`77665d8c…`），`evidenceCommit` 等于 `Candidate`，且 evidenceRef 必须在该提交上以 blob 存在；不再声称记录在 `implementationSHA` 上可复跑。
 
-两项修复后已用反例复验：flow `jobs`、`- {uses: ...}`、锚点/显式键、job 级写权限、大写 `SECRETS`、任意祖先 `implementationSHA`、目录型 evidenceRef 均被阻断。
+两项修复后已用反例复验：flow `jobs`、`- {uses: ...}`、锚点/显式键、job 级写权限、大写 `SECRETS`、YAML merge key、未固定的 reusable workflow、任意祖先 `implementationSHA`、目录型 evidenceRef 均被阻断。
 
 治理 CI 的 checkout 原为 depth 1，J05 的“SHA 必须是 HEAD 祖先”断言在 CI 上正确失败；修复方式是改为 `fetch-depth: 0` 拉取完整历史，而不是弱化断言。
 
 ### J05 证据记录
 
-本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于候选 `ee83911`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
+本记录随报告提交，声明为 handover-only：`implementationSHA` 是被复核的 M1 实现 `ad61558`，`evidenceCommit` 等于候选 `51c008c`，机器校验见 `scripts/tests/m1-j05-evidence.test.mjs`。
 
 <!-- J05 evidence -->
 ```json
@@ -65,7 +65,7 @@
   },
   "designBaseSHA": "f431677816aa8952d30b228949fea8196b44ab2f",
   "implementationSHA": "ad61558ebb217b189b70d30276570aad39b2b426",
-  "evidenceCommit": "ee83911f7ccdc4bf7df9f7c40bb2beba1713500c",
+  "evidenceCommit": "51c008c799dcba7a798dea1299d1f452a9da756d",
   "artifactDigest": "not-applicable：交付为源码与单一锁文件，未发布制品；以 implementationSHA 与 pnpm-lock.yaml 为准",
   "fixtureRef": "tests/fixtures/requirements.mjs",
   "fixtureVersion": "public synthetic A/B fixture（R-101/R-102），随 implementationSHA 固定",
@@ -132,7 +132,7 @@
 | 实施完成 | 是（登记与守卫） |
 | 自测通过 | 是 |
 | CI 通过 | 见 PR #72 checks（本轮最终提交） |
-| 独立复核 | 前三轮 FAIL；第四轮按 A 方案整改后待独立复核，结论见 PR #72 审查记录，不代签阶段退出 |
+| 独立复核 | 前三轮 FAIL；第四轮按 A 方案整改后 PASS，增量复核见 PR #72 审查记录，不代签阶段退出 |
 | 工程验收 | 未签发 |
 | 阶段退出 | 未签发，待维护者决定 |
 | #49 | 保持暂停 |
@@ -242,7 +242,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate ee83911f7ccdc4bf7df9f7c40bb2beba1713500c
+Candidate 51c008c799dcba7a798dea1299d1f452a9da756d
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
