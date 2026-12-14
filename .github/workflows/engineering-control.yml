@@ -25,7 +25,6 @@ on:
       - 'docs/FIRST-RELEASE-GATES.md'
       - 'docs/PRODUCT-ROADMAP.md'
       - 'docs/architecture/engineering-control.json'
-      - 'docs/reports/evidence/*.json'
   issues:
     types: [opened, closed, reopened, edited, milestoned, demilestoned]
   issue_comment:

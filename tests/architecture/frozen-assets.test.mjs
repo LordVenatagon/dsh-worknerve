@@ -44,16 +44,20 @@ test('the frozen Atlas handoff still matches the independently pinned SHA-256 su
 });
 
 test('the original P2 acceptance table keeps all 37 identifiers and their reviewed text', () => {
-  const gates = normalized('docs/FIRST-RELEASE-GATES.md');
-  const rows = gates.split('\n').filter(line => /^\| (?:[DTNAIPQ]-\d{2}) \|/.test(line));
+  const body = normalized('docs/FIRST-RELEASE-GATES.md').split('\n');
+  const start = body.findIndex(line => /^\| D-01 \|/.test(line));
+  const end = body.findIndex((line, index) => index >= start && /^\| Q-05 \|/.test(line));
+  assert.ok(start >= 0 && end > start, 'P2 table bounds not found');
+  const section = body.slice(start, end + 1);
+  const ids = section.map(line => line.match(/^\| ([DTNAIPQ]-\d{2}) \|/)?.[1]).filter(Boolean);
   const expected = [];
   for (const [prefix, count] of [['D', 8], ['T', 4], ['N', 6], ['A', 6], ['I', 4], ['P', 4], ['Q', 5]]) {
     for (let number = 1; number <= count; number++) expected.push(prefix + '-' + String(number).padStart(2, '0'));
   }
-  assert.equal(rows.length, 37);
-  assert.deepEqual(rows.map(row => row.split('|')[1].trim()).sort(), expected.sort());
-  assert.equal(sha256(Buffer.from(rows.join('\n'))), '5eea1bec1190804187085febc748d61f705b6bfaf880ffe12bef883244848e3c',
-    'P2 acceptance text changed');
+  assert.equal(ids.length, 37);
+  assert.deepEqual(ids.sort(), expected.sort());
+  assert.equal(sha256(Buffer.from(section.join('\n'))), '5eea1bec1190804187085febc748d61f705b6bfaf880ffe12bef883244848e3c',
+    'P2 acceptance section changed');
 });
 
 test('the historical SIM03/SIM04 oracles are preserved byte for byte', () => {

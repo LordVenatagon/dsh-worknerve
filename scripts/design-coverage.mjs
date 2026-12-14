@@ -22,6 +22,15 @@ export function matchesSupplement(body) {
 // Existing PRs establish provenance. Neither pre-repair PR delivered the full supplement.
 const partialPRs = [54, 56];
 const requiredPRs = new Map([[foundation, [38, 39]], [supplement, [...partialPRs, 58]]]);
+// Content pins for the obligations added after the first independent review: a
+// non-empty anchor is not enough, the referenced line must state the requirement.
+const anchorText = new Map([
+  ['legacyOracle', '原独立 oracle'],
+  ['atlasP2Original', '冻结 Atlas 原样及原 P2'],
+  ['unsupportedVsEmpty', '未知能力返回 unsupported'],
+  ['j05Evidence', 'oracleRef@version'],
+  ['ciLeastPrivilege', 'least privilege'],
+]);
 // J04 C, lines 190–203. These are the stage edges only. H/ABI and #49 need separate decisions.
 export const stageDependencies = Object.freeze({
   M01: Object.freeze([]), M2: Object.freeze(['M01']), M3: Object.freeze(['M2']), M4: Object.freeze(['M3']),
@@ -139,6 +148,9 @@ export function checkCoverage(registry, read = readDesign) {
       const source = typeof ref === 'number' ? 'ENGINEERING:' + ref : ref;
       const [name, line] = source.split(':');
       if (!sources[name]?.[Number(line) - 1]?.trim() || pending.has(id)) errors.push('invalid anchor ' + id);
+      if (anchorText.has(id) && !sources[name]?.[Number(line) - 1]?.includes(anchorText.get(id))) {
+        errors.push('wrong anchor text ' + id);
+      }
       const entry = reviewEntries.get(id);
       if (!entry) errors.push('missing review entry ' + id);
       const row = { id, source, capability, issue, task, entry };
