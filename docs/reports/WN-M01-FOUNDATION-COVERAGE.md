@@ -1,6 +1,25 @@
 # WorkNerve #50 · M1 基础交付与接手验证
 
-## 2026-12-13 · 本地组合候选独立接手
+## 2026-12-14 · #58 合流后复验
+
+**工程复验通过，#50 待独立回执和维护者决定。** `codex/m1-closeout` 从 [main 9475d6170a91735ab83aa2b2b8310d03a93502e4](https://github.com/LordVenatagon/dsh-worknerve/commit/9475d6170a91735ab83aa2b2b8310d03a93502e4) 检出。下表 Candidate 指向本轮复跑的提交 `1825815d7141061eb84486980c837396f4318d82`，后续提交只更新本报告。原独立接手仍对应 [f739a14 及其报告](https://github.com/LordVenatagon/dsh-worknerve/blob/510aea2e6ac259ec978f3525bdcbb0f4c55ec6a6/docs/reports/WN-M01-FOUNDATION-COVERAGE.md)。本轮由修改登记的同一会话复跑，不代签新提交的独立验收。
+
+- **差异核对。** 原报告提交至 #58 合流仅新增 `verification/r101/` 四个试验文件。旧交接检查在合流后退出 1。新候选仅更新 J04 状态、登记、覆盖检查、快照和治理测试。与 f739a14 比较，产品、测试夹具、接手探针、依赖和锁无变更。保留全树检查，仅排除本报告。
+- **任务逐项核对。** #50 前八项的覆盖、协议、运行时、存储、前端、宿主、测试构建和依赖证据见下表。许可与供应链审计沿用同锁历史记录。第九项的删项、错误后置、错误交付引用均有反例。独立复核仍须审查本轮登记和设计状态差异。Electron 经批准后置，#49 保持暂停。
+- **Windows 隔离检出。** Node 26.15.0、pnpm 12.27.0。以下各项退出 0。设置 `NX_DAEMON=false`、`NX_NO_CLOUD=true`，宿主使用下文相同获准安装与隔离配置。
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm install --frozen-lockfile --ignore-scripts`、`pnpm check:deps`、`pnpm typecheck`、`pnpm build --skip-nx-cache` | PASS，四包构建 |
+| `pnpm test`、`pnpm dev:harness` | PASS，架构 25、集成 27、基础 18、交接 8，合成 A/B |
+| `pnpm typecheck:browser`、`pnpm build:browser`、`pnpm test:browser` | PASS，Chrome 1/1 |
+| `pnpm test:host`、`pnpm test:host:client` | PASS，Loader 与 Web 双端装载、认证和释放 |
+| `pnpm project:coverage`、`pnpm test:governance` | PASS，71 条映射、41 项治理测试 |
+| 报告提交后执行 `pnpm project:coverage --handover` | PASS，linked，阶段仍为 unverified |
+
+**决定边界。** 用本轮 collect/calculation 只读核对 GitHub 主线，数据 current，登记 1/2。#58 的 head 为 `cadeb4e0a3c6545065400860c997952d70f9272f`，合流为 `9475d6170a91735ab83aa2b2b8310d03a93502e4`。#54、#56 只覆盖部分要求。未写入接受事件。独立回执须对应实际交付 head，维护者决定须对应实际合流 SHA，二者分别关联 #50。不得以本地候选替代远端合流。阶段决定仍缺可信输入，#52 保持 Not Operational。若证据失效，撤回对应补证并重验，保留 #37 原范围。
+
+## 2026-12-13 · 本地组合候选独立接手（历史）
 
 **本地工程复验通过，提交维护者判断。** 固定候选 `f739a14` 的 78 项产品回归、40 项治理检查、1 项浏览器测试全部通过，双宿主命令通过。独立复核确认交接索引对应 6 条原证据、60 条当期核对、5 条后续条件。实测逐一替换本表 71 个义务 ID 均被拒绝，换成无关的已跟踪文件也被拒绝。索引不能判断原文是否还有未被枚举的义务。
 
@@ -20,7 +39,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate f739a14e868b293f3d0c3e03f06f4773f98dffac
+Candidate 1825815d7141061eb84486980c837396f4318d82
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
