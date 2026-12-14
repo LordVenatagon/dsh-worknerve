@@ -25,7 +25,20 @@ function load(name) {
     assert.fail(name + ': YAML anchors/aliases are not allowed: ' + error.message);
   }
   assert.ok(data && typeof data === 'object' && !Array.isArray(data), name + ': workflow must be a mapping');
+  assertNoMergeKeys(name, data, '');
   return { text, data };
+}
+
+function assertNoMergeKeys(name, value, path) {
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertNoMergeKeys(name, item, path + '/' + index));
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const [key, item] of Object.entries(value)) {
+    assert.notEqual(key, '<<', name + ': YAML merge keys are not allowed at ' + path);
+    assertNoMergeKeys(name, item, path + '/' + key);
+  }
 }
 
 function triggers(data) {
@@ -118,6 +131,15 @@ test('every action is pinned to a full commit SHA and carries a reviewed version
         assert.equal(typeof target, 'string', where + ': uses must be a string');
         assert.match(target, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/, where + ': unpinned action ' + target);
         seen.set(target, (seen.get(target) ?? 0) + 1);
+      }
+      if (Object.hasOwn(definition, 'uses')) {
+        const remote = definition.uses;
+        const where = name + ':' + job + ': reusable workflow';
+        assert.equal(typeof remote, 'string', where + ' must be a string');
+        if (!remote.startsWith('./')) {
+          assert.match(remote, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@]+)*\.ya?ml@[0-9a-f]{40}$/,
+            where + ' must be pinned to a full commit SHA: ' + remote);
+        }
       }
     }
     for (const [target, count] of seen) {
