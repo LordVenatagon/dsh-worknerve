@@ -28,8 +28,8 @@ function isAncestor(ancestor, descendant) {
 }
 
 test('the M1 handover carries every J05 evidence field', () => {
-  for (const field of ['taskId', 'requirementRef', 'caseId', 'oracleRef', 'designBaseSHA', 'implementationSHA',
-    'evidenceCommit', 'artifactDigest', 'fixtureRef', 'fixtureVersion', 'clock', 'seed', 'barrier', 'environment',
+  for (const field of ['taskId', 'requirementRef', 'caseId', 'oracleRef', 'designBaseSHA', 'productImplementationSHA',
+    'implementationSHA', 'evidenceCommit', 'artifactDigest', 'fixtureRef', 'fixtureVersion', 'clock', 'seed', 'barrier', 'environment',
     'preconditions', 'commands', 'expected', 'prohibitedOutputs', 'observed', 'result', 'evidenceRef',
     'cleanupRecovery', 'limitations', 'reviewer', 'nextAction']) {
     assert.ok(Object.hasOwn(record, field), 'missing J05 field ' + field);
@@ -39,7 +39,7 @@ test('the M1 handover carries every J05 evidence field', () => {
     assert.equal(typeof record[field], 'string', field);
     assert.ok(record[field].trim().length > 0, 'empty J05 field ' + field);
   }
-  for (const field of ['designBaseSHA', 'implementationSHA', 'evidenceCommit']) {
+  for (const field of ['designBaseSHA', 'productImplementationSHA', 'implementationSHA', 'evidenceCommit']) {
     assert.match(record[field], /^[0-9a-f]{40}$/, field);
   }
   assert.deepEqual(Object.keys(record.environment).sort(),
@@ -62,11 +62,13 @@ test('the M1 handover carries every J05 evidence field', () => {
 test('the J05 record is bound to the handover candidate and the delivered tree', () => {
   assert.match(candidate ?? '', /^[0-9a-f]{40}$/, 'missing Candidate line');
   assert.equal(record.evidenceCommit, candidate, 'evidenceCommit must equal the handover Candidate');
-  assert.notEqual(record.implementationSHA, record.evidenceCommit);
-  assert.ok(isAncestor(record.implementationSHA, record.evidenceCommit),
-    'implementationSHA must be an ancestor of evidenceCommit');
-  assert.ok(isAncestor(record.designBaseSHA, record.implementationSHA),
-    'designBaseSHA must be an ancestor of implementationSHA');
+  assert.equal(record.implementationSHA, record.evidenceCommit,
+    'implementationSHA must be the exact evidence-bearing candidate, not any ancestor');
+  assert.notEqual(record.productImplementationSHA, record.implementationSHA);
+  assert.ok(isAncestor(record.productImplementationSHA, record.implementationSHA),
+    'productImplementationSHA must be an ancestor of the evidence candidate');
+  assert.ok(isAncestor(record.designBaseSHA, record.productImplementationSHA),
+    'designBaseSHA must be an ancestor of productImplementationSHA');
   for (const path of record.evidenceRef) {
     assert.equal(git('cat-file', '-t', record.evidenceCommit + ':' + path), 'blob',
       'evidence does not exist as a blob at evidenceCommit: ' + path);
