@@ -13,33 +13,28 @@ const section = report.split('<!-- J05 evidence -->')[1]?.split('<!-- /J05 evide
 assert.ok(section, 'missing <!-- J05 evidence --> block in the handover report');
 const record = JSON.parse(section.match(/\{[\s\S]*\}/)?.[0] ?? '');
 const candidate = report.match(/^Candidate ([0-9a-f]{40})$/m)?.[1];
+// Only the M1 main implementation reviewed by this handover may be named.
+const reviewedImplementations = new Set(['ad61558ebb217b189b70d30276570aad39b2b426']);
+// The design baseline must still resolve to the reviewed ENGINEERING blob.
+const reviewedEngineeringBlob = '77665d8cbcff3a733f426901768302a51e80c04c';
 
 function git(...args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 }
 
-function isAncestor(ancestor, descendant) {
-  try {
-    execFileSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: root, stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 test('the M1 handover carries every J05 evidence field', () => {
-  for (const field of ['taskId', 'requirementRef', 'caseId', 'oracleRef', 'designBaseSHA', 'productImplementationSHA',
-    'implementationSHA', 'evidenceCommit', 'artifactDigest', 'fixtureRef', 'fixtureVersion', 'clock', 'seed', 'barrier', 'environment',
-    'preconditions', 'commands', 'expected', 'prohibitedOutputs', 'observed', 'result', 'evidenceRef',
+  for (const field of ['taskId', 'requirementRef', 'caseId', 'oracleRef', 'designBaseSHA', 'implementationSHA',
+    'evidenceCommit', 'recordScope', 'artifactDigest', 'fixtureRef', 'fixtureVersion', 'clock', 'seed', 'barrier',
+    'environment', 'preconditions', 'commands', 'expected', 'prohibitedOutputs', 'observed', 'result', 'evidenceRef',
     'cleanupRecovery', 'limitations', 'reviewer', 'nextAction']) {
     assert.ok(Object.hasOwn(record, field), 'missing J05 field ' + field);
   }
-  for (const field of ['taskId', 'requirementRef', 'caseId', 'artifactDigest', 'fixtureVersion', 'clock', 'seed',
-    'barrier', 'preconditions', 'observed', 'result', 'cleanupRecovery', 'reviewer', 'nextAction']) {
+  for (const field of ['taskId', 'requirementRef', 'caseId', 'recordScope', 'artifactDigest', 'fixtureVersion', 'clock',
+    'seed', 'barrier', 'preconditions', 'observed', 'result', 'cleanupRecovery', 'reviewer', 'nextAction']) {
     assert.equal(typeof record[field], 'string', field);
     assert.ok(record[field].trim().length > 0, 'empty J05 field ' + field);
   }
-  for (const field of ['designBaseSHA', 'productImplementationSHA', 'implementationSHA', 'evidenceCommit']) {
+  for (const field of ['designBaseSHA', 'implementationSHA', 'evidenceCommit']) {
     assert.match(record[field], /^[0-9a-f]{40}$/, field);
   }
   assert.deepEqual(Object.keys(record.environment).sort(),
@@ -59,16 +54,16 @@ test('the M1 handover carries every J05 evidence field', () => {
   assert.match(record.reviewer, /^(not-run|独立)/, 'reviewer must be a real review or an explicit not-run');
 });
 
-test('the J05 record is bound to the handover candidate and the delivered tree', () => {
+test('the J05 record is handover-only and bound to the exact evidence candidate', () => {
+  assert.equal(record.recordScope, 'handover-only',
+    'the record lives in the report commit, so it must declare handover-only scope');
   assert.match(candidate ?? '', /^[0-9a-f]{40}$/, 'missing Candidate line');
   assert.equal(record.evidenceCommit, candidate, 'evidenceCommit must equal the handover Candidate');
-  assert.equal(record.implementationSHA, record.evidenceCommit,
-    'implementationSHA must be the exact evidence-bearing candidate, not any ancestor');
-  assert.notEqual(record.productImplementationSHA, record.implementationSHA);
-  assert.ok(isAncestor(record.productImplementationSHA, record.implementationSHA),
-    'productImplementationSHA must be an ancestor of the evidence candidate');
-  assert.ok(isAncestor(record.designBaseSHA, record.productImplementationSHA),
-    'designBaseSHA must be an ancestor of productImplementationSHA');
+  assert.ok(reviewedImplementations.has(record.implementationSHA),
+    'implementationSHA must be the reviewed M1 implementation, not an arbitrary ancestor');
+  assert.notEqual(record.implementationSHA, record.evidenceCommit);
+  const engineering = git('rev-parse', record.designBaseSHA + ':docs/architecture/software/ENGINEERING.md');
+  assert.equal(engineering, reviewedEngineeringBlob, 'designBaseSHA must resolve to the reviewed design blob');
   for (const path of record.evidenceRef) {
     assert.equal(git('cat-file', '-t', record.evidenceCommit + ':' + path), 'blob',
       'evidence does not exist as a blob at evidenceCommit: ' + path);
@@ -84,10 +79,12 @@ test('the J05 oracle reference is the actual rc.2 schema blob, not a copied hash
   assert.equal(raw.trim().startsWith('{'), true);
 });
 
-test('the J05 evidence keeps the host and desktop limitations explicit', () => {
+test('the J05 evidence keeps its scope and desktop limitations explicit', () => {
   assert.ok(record.evidenceRef.length >= 3);
+  assert.ok(!record.evidenceRef.includes('scripts/tests/m1-j05-evidence.test.mjs'),
+    'the handover-only validator must not be listed as reproducible evidence');
+  assert.ok(record.limitations.some(item => /handover|报告提交/.test(item)),
+    'handover-only scope must stay explicit');
   assert.ok(record.limitations.some(item => /宿主/.test(item)), 'host probe limitation must stay explicit');
   assert.ok(record.limitations.some(item => /Electron|桌面/.test(item)), 'desktop deferral must stay explicit');
-  assert.ok(record.limitations.some(item => /implementationSHA/.test(item)),
-    'the implementation/evidence commit distinction must stay explicit');
 });

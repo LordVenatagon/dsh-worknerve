@@ -3,121 +3,155 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { parseDocument } from 'yaml';
 
 const directory = fileURLToPath(new URL('../../.github/workflows/', import.meta.url));
 const workflows = readdirSync(directory).filter(name => /\.ya?ml$/.test(name)).sort();
 const read = name => readFileSync(join(directory, name), 'utf8');
-const lines = name => read(name).split(/\r?\n/);
-const stripInline = line => line.replace(/\s+#.*$/, '');
-const indentOf = line => line.search(/\S/);
 
-// The gate accepts only the reviewed canonical workflow form. Any new YAML shape
-// (flow mappings, quoted keys, spacing variants) must update this guard instead of
-// silently slipping past it.
-const usesIntent = /^\s*(?:-\s+)?["']?uses["']?\s*:/;
-const canonicalUses = /^(\s*)(?:-\s+)?uses:\s*(\S+)\s+#\s*(v\d+(?:\.\d+)*)\s*$/;
-const permissionsIntent = /^\s*(?:-\s+)?["']?permissions["']?\s*:\s*(.*)$/;
-const canonicalEntry = /^([a-z][a-z-]*)\s*:\s*(read|none|write|write-all)$/;
+const scopes = new Set(['actions', 'attestations', 'checks', 'contents', 'deployments', 'discussions', 'id-token',
+  'issues', 'models', 'packages', 'pages', 'pull-requests', 'repository-projects', 'security-events', 'statuses']);
+const allowedWrites = new Set(['pages', 'id-token']);
+const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function canonicalUseLines(name) {
-  const found = [];
-  lines(name).forEach((line, index) => {
-    if (/^\s*#/.test(line) || !usesIntent.test(line)) return;
-    const match = line.match(canonicalUses);
-    assert.ok(match, name + ':' + (index + 1) + ': uses must be `uses: owner/action@40hex # vX`: ' + line.trim());
-    found.push({ index, indent: match[1].length, target: match[2] });
-  });
-  return found;
+function load(name) {
+  const text = read(name);
+  const doc = parseDocument(text, { merge: false, uniqueKeys: true });
+  assert.equal(doc.errors.length, 0, name + ': invalid YAML: ' + doc.errors.map(error => error.message).join('; '));
+  let data;
+  try {
+    data = doc.toJS({ maxAliasCount: 0 });
+  } catch (error) {
+    assert.fail(name + ': YAML anchors/aliases are not allowed: ' + error.message);
+  }
+  assert.ok(data && typeof data === 'object' && !Array.isArray(data), name + ': workflow must be a mapping');
+  return { text, data };
+}
+
+function triggers(data) {
+  const on = data.on;
+  if (typeof on === 'string') return [on];
+  if (Array.isArray(on)) return on.map(String);
+  return Object.keys(on ?? {});
+}
+
+function assertPermissions(name, where, permissions, pr) {
+  assert.ok(permissions && typeof permissions === 'object' && !Array.isArray(permissions),
+    name + ': ' + where + ' permissions must be a mapping');
+  for (const [scope, access] of Object.entries(permissions)) {
+    assert.ok(scopes.has(scope), name + ': unknown permission scope ' + scope);
+    assert.ok(['read', 'none', 'write'].includes(access),
+      name + ': invalid access `' + access + '` for ' + scope);
+    if (access !== 'write') continue;
+    assert.ok(allowedWrites.has(scope), name + ': unexpected write scope ' + scope);
+    assert.equal(name, 'pages.yml', name + ': write scopes are only allowed for Pages deployment');
+    assert.ok(!pr, name + ': pull request workflows must hold read-only permissions');
+  }
+}
+
+function walk(value, visit) {
+  if (typeof value === 'string') { visit(value); return; }
+  if (Array.isArray(value)) { for (const item of value) walk(item, visit); return; }
+  if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) { visit(key); walk(item, visit); }
+  }
 }
 
 test('the workflow inventory is explicit', () => {
   assert.deepEqual(workflows, ['engineering-control.yml', 'foundation.yml', 'pages.yml']);
 });
 
-test('every workflow declares permissions and never requests write-all', () => {
+test('every workflow is valid YAML with one top-level permissions mapping', () => {
   for (const name of workflows) {
-    assert.ok(lines(name).some(line => /^\s*(?:-\s+)?permissions:/.test(line)), name + ': missing permissions block');
-    assert.ok(!/write-all/i.test(read(name)), name + ': write-all is forbidden');
-    assert.ok(!/pull_request_target/i.test(read(name)), name + ': pull_request_target is forbidden');
+    const { data } = load(name);
+    assert.ok(Object.hasOwn(data, 'permissions'), name + ': missing top-level permissions');
+    assert.deepEqual(Object.keys(data.jobs ?? {}).length > 0, true, name + ': missing jobs');
+    assert.ok(!triggers(data).includes('pull_request_target'), name + ': pull_request_target is forbidden');
   }
 });
 
-test('permissions stay canonical, block-form and on the read/Pages allow-list', () => {
-  const allowedWrites = new Set(['pages', 'id-token']);
+test('permissions stay on the read/Pages allow-list at top level and per job', () => {
   for (const name of workflows) {
-    const body = lines(name);
-    for (let index = 0; index < body.length; index++) {
-      const line = body[index];
-      if (/^\s*#/.test(line)) continue;
-      const intent = line.match(permissionsIntent);
-      if (!intent) continue;
-      assert.match(line, /^\s*(?:-\s+)?permissions:/, name + ':' + (index + 1) + ': non-canonical permissions key');
-      const value = stripInline(intent[1]).trim();
-      assert.ok(value === '' || value === '{}',
-        name + ':' + (index + 1) + ': permissions must be a block or {}: ' + line.trim());
-      if (value === '{}') continue;
-      const indent = indentOf(line);
-      for (let cursor = index + 1; cursor < body.length; cursor++) {
-        const entryLine = body[cursor];
-        if (entryLine.trim() === '') continue;
-        if (indentOf(entryLine) <= indent) break;
-        const entry = stripInline(entryLine).trim().match(canonicalEntry);
-        assert.ok(entry, name + ':' + (cursor + 1) + ': unparseable permission entry: ' + entryLine.trim());
-        const [, scope, access] = entry;
-        assert.notEqual(access, 'write-all', name + ': write-all is forbidden');
-        if (access !== 'write') continue;
-        assert.ok(allowedWrites.has(scope), name + ': unexpected write scope ' + scope);
-        assert.equal(name, 'pages.yml', name + ': write scopes are only allowed for Pages deployment');
+    const { data } = load(name);
+    const pr = triggers(data).includes('pull_request');
+    assertPermissions(name, 'top-level', data.permissions, pr);
+    for (const [job, definition] of Object.entries(data.jobs ?? {})) {
+      assert.ok(definition && typeof definition === 'object', name + ': job ' + job + ' must be a mapping');
+      if (Object.hasOwn(definition, 'permissions')) assertPermissions(name, job, definition.permissions, pr);
+      if (Object.hasOwn(definition, 'steps')) {
+        assert.ok(Array.isArray(definition.steps), name + ': job ' + job + ' steps must be a sequence');
       }
     }
   }
 });
 
-test('pull request workflows hold only read permissions and reference no secrets', () => {
+test('Pages deployment is the only job allowed to write', () => {
+  const { data } = load('pages.yml');
+  assert.deepEqual(data.permissions, {}, 'pages.yml: top-level permissions must be empty');
+  const writers = Object.entries(data.jobs).filter(([, job]) => job.permissions &&
+    Object.values(job.permissions).includes('write'));
+  assert.deepEqual(writers.map(([job]) => job), ['deploy'], 'pages.yml: only deploy may write');
+  const deploy = writers[0][1].permissions;
+  assert.deepEqual(Object.entries(deploy).sort(), [['id-token', 'write'], ['pages', 'write']],
+    'pages.yml: deploy writes must be exactly pages/id-token');
+});
+
+test('pull request workflows reference no secrets', () => {
   for (const name of workflows.filter(item => item !== 'pages.yml')) {
-    const text = read(name);
-    assert.match(text, /^ {2}pull_request:/m, name + ': expected a pull_request trigger');
-    assert.ok(!/\bsecrets\b/i.test(text), name + ': any secrets reference is forbidden in pull request workflows');
-    const body = lines(name);
-    const start = body.findIndex(line => /^permissions:/.test(line));
-    assert.ok(start >= 0);
-    for (let cursor = start + 1; cursor < body.length && /^\s+\S/.test(body[cursor]); cursor++) {
-      const entry = stripInline(body[cursor]).trim().match(/^([a-z][a-z-]*)\s*:\s*(read|none)$/);
-      assert.ok(entry, name + ': non-read permission ' + body[cursor].trim());
-    }
+    const { data } = load(name);
+    assert.ok(triggers(data).includes('pull_request'), name + ': expected a pull_request trigger');
+    walk(data, value => {
+      assert.ok(!/\bsecrets\b/i.test(value), name + ': any secrets reference is forbidden in pull request workflows');
+    });
   }
 });
 
-test('every action is pinned to a full commit SHA with a reviewed version note', () => {
+test('every action is pinned to a full commit SHA and carries a reviewed version note', () => {
   for (const name of workflows) {
-    for (const use of canonicalUseLines(name)) {
-      assert.match(use.target, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/, name + ': unpinned action ' + use.target);
+    const { text, data } = load(name);
+    const seen = new Map();
+    for (const [job, definition] of Object.entries(data.jobs)) {
+      for (const [index, step] of (definition.steps ?? []).entries()) {
+        if (!Object.hasOwn(step, 'uses')) continue;
+        const target = step.uses;
+        const where = name + ':' + job + '/' + index;
+        assert.equal(typeof target, 'string', where + ': uses must be a string');
+        assert.match(target, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/, where + ': unpinned action ' + target);
+        seen.set(target, (seen.get(target) ?? 0) + 1);
+      }
+    }
+    for (const [target, count] of seen) {
+      const pattern = new RegExp('^\\s*(?:-\\s+)?uses:\\s*' + escape(target) + '\\s+#\\s*(v\\d+(?:\\.\\d+)*)\\s*$', 'gm');
+      const notes = [...text.matchAll(pattern)];
+      assert.equal(notes.length, count, name + ': each pinned action needs one reviewed `uses:` line with a vX note');
     }
   }
 });
 
 test('checkouts never persist credentials into the workspace', () => {
   for (const name of workflows) {
-    const body = lines(name);
-    for (const use of canonicalUseLines(name).filter(item => item.target.startsWith('actions/checkout@'))) {
-      const block = [];
-      for (let cursor = use.index + 1; cursor < body.length; cursor++) {
-        const line = body[cursor];
-        if (line.trim() === '') continue;
-        const level = indentOf(line);
-        if (level < use.indent || (level === use.indent && /^-/.test(line.trim()))) break;
-        block.push(stripInline(line));
+    const { data } = load(name);
+    for (const [job, definition] of Object.entries(data.jobs)) {
+      for (const [index, step] of (definition.steps ?? []).entries()) {
+        if (typeof step.uses !== 'string' || !step.uses.startsWith('actions/checkout@')) continue;
+        const where = name + ':' + job + '/' + index;
+        assert.equal(step.with?.['persist-credentials'], false, where + ': checkout must set persist-credentials: false');
       }
-      const credentials = block.filter(line => /^\s*persist-credentials\s*:/.test(line));
-      assert.equal(credentials.length, 1, name + ': checkout must set persist-credentials exactly once');
-      assert.match(credentials[0], /^\s*persist-credentials: false\s*$/, name + ': checkout must not persist credentials');
     }
   }
 });
 
 test('CI installs from the reviewed lockfile without resolution drift', () => {
-  assert.match(read('foundation.yml'), /pnpm install --frozen-lockfile\b/);
-  for (const name of workflows) {
-    assert.ok(!/--no-frozen-lockfile/.test(read(name)), name + ': unlocked install is forbidden');
+  const { data } = load('foundation.yml');
+  let frozen = false;
+  walk(data, value => {
+    assert.ok(!value.includes('--no-frozen-lockfile'), 'foundation.yml: unlocked install is forbidden');
+    if (/pnpm install --frozen-lockfile\b/.test(value)) frozen = true;
+  });
+  assert.ok(frozen, 'foundation.yml: expected pnpm install --frozen-lockfile');
+  for (const name of workflows.filter(item => item !== 'foundation.yml')) {
+    walk(load(name).data, value => {
+      assert.ok(!value.includes('--no-frozen-lockfile'), name + ': unlocked install is forbidden');
+    });
   }
 });
