@@ -248,7 +248,7 @@
 本表首列与 `pnpm project:coverage` 输出的 id 对应，可查原文件、行号、任务与后续条件。ORIGINAL 仅指 #37 原证据，PASS 限于右列所述 M1 行为，HANDOFF 保留后续义务。用 `pnpm project:coverage --handover` 核对下列提交与当前树，报告本身可单独交接。
 
 <!-- M01 evidence -->
-Candidate 84f11231dc70acafc0943ddf021d652acb8677c2
+Candidate b603f86577c7a7a81fc8eec1f01eece4386ea7c7
 
 | 设计条目 | 结果 | 入口、反例与适用范围 |
 | --- | --- | --- |
