@@ -31,6 +31,8 @@ export const T = Object.freeze({
   t1020Iso: fixedIso('10:20'),
   t1030: fixedAt('10:30'),
   t1030Iso: fixedIso('10:30'),
+  t1032: fixedAt('10:32'),
+  t1032Iso: fixedIso('10:32'),
   t1035: fixedAt('10:35'),
   t1035Iso: fixedIso('10:35'),
   t1040: fixedAt('10:40'),
@@ -39,10 +41,14 @@ export const T = Object.freeze({
   t1041Iso: fixedIso('10:41'),
   t1045: fixedAt('10:45'),
   t1045Iso: fixedIso('10:45'),
+  t1100: fixedAt('11:00'),
+  t1100Iso: fixedIso('11:00'),
   t1110: fixedAt('11:10'),
   t1110Iso: fixedIso('11:10'),
   t1120: fixedAt('11:20'),
-  t1120Iso: fixedIso('11:20')
+  t1120Iso: fixedIso('11:20'),
+  t1130: fixedAt('11:30'),
+  t1130Iso: fixedIso('11:30')
 });
 
 export const RUN = Object.freeze({

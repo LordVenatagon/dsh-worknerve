@@ -1236,3 +1236,534 @@ test('#67 only verified clearance followed by a new failure opens a new episode 
     assert.equal(await runtime.close(), 'closed');
   }
 });
+
+test('#67 RE-01 late first evaluation anchors startedAt/continuity to the first failure of the unresolved cycle, not the latest failed attempt (P1/P2)', async t => {
+  const { runtime, store, risk } = await openWithTester(t);
+  try {
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-2', digest: 'dep-d2', readUnit: fx.retryRunningRead()
+    })).status, 'ok');
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-3', digest: 'dep-d3', readUnit: fx.retryFailedRead()
+    })).status, 'ok');
+    // P1: T was NOT evaluated at 10:00, 10:05 or 10:10. First evaluation is at 10:10.
+    const t1010 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1010 });
+    assert.equal(t1010.status, 'ok');
+    assert.deepEqual(t1010.newCandidates, []);
+    const tRisk = riskItem(t1010.projection, 'DEP-7');
+    assert.equal(tRisk.signal.truth, 'true');
+    assert.equal(tRisk.signal.reasonCode, 'target-failed');
+    assert.deepEqual(tRisk.signal.evidence, [EV_RUNNING_6, EV_FAILED_7, EV_RUNNING_8, EV_FAILED_9]);
+    assert.deepEqual(tRisk.episode, {
+      episodeKey: EPISODE_T, status: 'active',
+      startedAt: fx.T.t1000Iso,
+      continuity: {
+        status: 'verified', verifiedSince: fx.T.t1000Iso,
+        interrupted: false, lastVerifiedAt: fx.T.t1010Iso
+      },
+      endedAt: null, endReason: null, noticeBarred: false
+    });
+    assert.equal(tRisk.attention.eligibility, 'deferred');
+    assert.equal(tRisk.attention.reasonCode, 'awaiting-continuous-window');
+    assert.equal(tRisk.attention.nextDueAt, fx.T.t1030Iso);
+    assert.deepEqual(t1010.projection.basis, {
+      sourceGeneration: 2, accessEpoch: 'req050:deployments:g2', coverage: 'partial', stale: false
+    });
+    assert.deepEqual(t1010.projection.due, [{
+      episodeKey: EPISODE_T, policyId: 'req050-profile-t-tester', trigger: 'sustained',
+      dueAt: fx.T.t1030Iso, state: 'scheduled', cancelReason: null, firedAt: null,
+      createdAt: fx.T.t1010Iso, updatedAt: fx.T.t1010Iso
+    }]);
+    assert.deepEqual(t1010.projection.notificationCandidates, []);
+    await assertQueryMatches(runtime, 'T', t1010.projection);
+    const t1030 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1030 });
+    assert.equal(t1030.status, 'ok');
+    assert.equal(t1030.newCandidates.length, 1);
+    assert.equal(t1030.newCandidates[0].intentKey, INTENT_T);
+    assert.equal(t1030.newCandidates[0].status, 'pending');
+    assert.equal(t1030.newCandidates[0].createdAt, fx.T.t1030Iso);
+    assert.equal(t1030.newCandidates[0].reasonCode, 'sustained-window-matured');
+    const matured = riskItem(t1030.projection, 'DEP-7');
+    assert.equal(matured.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(matured.episode.continuity.verifiedSince, fx.T.t1000Iso);
+    assert.equal(matured.attention.eligibility, 'eligible');
+    assert.equal(matured.attention.nextDueAt, null);
+    assert.deepEqual(t1030.projection.due.map(due => [due.dueAt, due.state, due.firedAt]), [
+      [fx.T.t1030Iso, 'fired', fx.T.t1030Iso]
+    ]);
+    assert.deepEqual(t1030.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T]);
+
+    // P2: A also skips all earlier evaluations and first evaluates at 10:10.
+    const a1010 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1010 });
+    assert.equal(a1010.status, 'ok');
+    assert.equal(a1010.newCandidates.length, 1);
+    assert.equal(a1010.newCandidates[0].intentKey, INTENT_A_7);
+    assert.equal(a1010.newCandidates[0].status, 'pending');
+    assert.equal(a1010.newCandidates[0].createdAt, fx.T.t1010Iso);
+    const aRisk = riskItem(a1010.projection, 'DEP-7');
+    assert.equal(aRisk.signal.truth, 'true');
+    assert.equal(aRisk.signal.reasonCode, 'target-failed');
+    assert.equal(aRisk.episode.episodeKey, EPISODE_A_7);
+    assert.equal(aRisk.episode.status, 'active');
+    assert.equal(aRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(aRisk.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1000Iso,
+      interrupted: false, lastVerifiedAt: fx.T.t1010Iso
+    });
+    assert.equal(aRisk.attention.eligibility, 'eligible');
+    assert.equal(aRisk.attention.trigger, 'immediate');
+    assert.equal(aRisk.attention.intent.status, 'pending');
+    assert.deepEqual(a1010.projection.due, []);
+    assert.deepEqual(a1010.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_A_7]);
+    await assertQueryMatches(runtime, 'A', a1010.projection);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#67 RE-02 first evaluation during disconnect persists uncertain unknown/lastKnown observation; reconnect restarts continuity at reconnect and never fires from pre-outage failure time (P6)', async t => {
+  const { runtime, store, risk, path } = await openWithTester(t);
+  try {
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    const sourceBefore = sourceRows(path);
+    assert.deepEqual(risk.setConnectivity({ connectivity: 'disconnected', at: fx.T.t1005 }), {
+      status: 'ok', connectivity: 'disconnected', changedAt: fx.T.t1005Iso
+    });
+    // Neither subject was evaluated at 10:00; the first evaluation is at 10:10
+    // while the deployment source is disconnected.
+    const t1010 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1010 });
+    assert.equal(t1010.status, 'ok');
+    assert.deepEqual(t1010.newCandidates, []);
+    assert.equal(t1010.projection.risks.length, 1);
+    const tRisk = riskItem(t1010.projection, 'DEP-7');
+    assert.equal(tRisk.signal.truth, 'unknown');
+    assert.equal(tRisk.signal.reasonCode, 'source-disconnected');
+    assert.equal(tRisk.signal.coverage, 'partial');
+    assert.deepEqual(tRisk.signal.limitations, ['source-partial']);
+    assert.deepEqual(tRisk.signal.evidence, [EV_RUNNING_6, EV_FAILED_7]);
+    assert.deepEqual(tRisk.signal.lastKnown, { truth: 'true', evaluatedAt: fx.T.t1000Iso });
+    assert.equal(tRisk.episode.episodeKey, EPISODE_T);
+    assert.equal(tRisk.episode.status, 'uncertain');
+    assert.equal(tRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(tRisk.episode.endedAt, null);
+    assert.equal(tRisk.episode.endReason, null);
+    assert.deepEqual(tRisk.episode.continuity, {
+      status: 'uncertain', verifiedSince: null, interrupted: true, lastVerifiedAt: fx.T.t1000Iso
+    });
+    assert.equal(tRisk.attention.eligibility, 'unknown');
+    assert.equal(tRisk.attention.priority, 'attention');
+    assert.equal(tRisk.attention.reasonCode, 'source-disconnected');
+    assert.equal(tRisk.attention.nextDueAt, null);
+    assert.equal(tRisk.attention.intent, null);
+    assert.equal(Object.prototype.hasOwnProperty.call(tRisk, 'blocked'), false);
+    assert.deepEqual(t1010.projection.due, []);
+    assert.deepEqual(t1010.projection.notificationCandidates, []);
+    assert.deepEqual(risk.due({ subject: 'T' }), { status: 'ok', dues: [] });
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    const tHistory = risk.history({ subject: 'T' });
+    assert.equal(tHistory.episodes.length, 1);
+    assert.equal(tHistory.episodes[0].status, 'uncertain');
+    assert.equal(tHistory.episodes[0].truth, 'unknown');
+    assert.equal(tHistory.dues.length, 0);
+    assert.equal(tHistory.intents.length, 0);
+    await assertQueryMatches(runtime, 'T', t1010.projection);
+
+    const a1010 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1010 });
+    assert.equal(a1010.status, 'ok');
+    assert.deepEqual(a1010.newCandidates, []);
+    const aRisk = riskItem(a1010.projection, 'DEP-7');
+    assert.equal(aRisk.signal.truth, 'unknown');
+    assert.equal(aRisk.signal.reasonCode, 'source-disconnected');
+    assert.deepEqual(aRisk.signal.lastKnown, { truth: 'true', evaluatedAt: fx.T.t1000Iso });
+    assert.deepEqual(aRisk.signal.evidence, [EV_RUNNING_6, EV_FAILED_7]);
+    assert.equal(aRisk.episode.episodeKey, EPISODE_A_7);
+    assert.equal(aRisk.episode.status, 'uncertain');
+    assert.equal(aRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(aRisk.episode.endedAt, null);
+    assert.deepEqual(aRisk.episode.continuity, {
+      status: 'uncertain', verifiedSince: null, interrupted: true, lastVerifiedAt: fx.T.t1000Iso
+    });
+    assert.equal(aRisk.attention.eligibility, 'unknown');
+    assert.equal(aRisk.attention.intent, null);
+    assert.deepEqual(a1010.projection.due, []);
+    assert.deepEqual(a1010.projection.notificationCandidates, []);
+    assert.equal(a1010.projection.risks.length, 1);
+    assert.deepEqual(sourceRows(path), sourceBefore);
+
+    // Reconnect at 10:40: continuity starts at 10:40; T due is 11:10, not 10:30,
+    // and nothing matures/candidates at 10:40.
+    assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
+      status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
+    });
+    const t1040 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1040 });
+    assert.equal(t1040.status, 'ok');
+    assert.deepEqual(t1040.newCandidates, []);
+    const tBack = riskItem(t1040.projection, 'DEP-7');
+    assert.equal(tBack.signal.truth, 'true');
+    assert.equal(tBack.signal.reasonCode, 'target-failed');
+    assert.equal(tBack.signal.lastKnown, null);
+    assert.equal(tBack.episode.episodeKey, EPISODE_T);
+    assert.equal(tBack.episode.status, 'active');
+    assert.equal(tBack.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(tBack.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: true, lastVerifiedAt: fx.T.t1040Iso
+    });
+    assert.equal(tBack.attention.eligibility, 'deferred');
+    assert.equal(tBack.attention.reasonCode, 'awaiting-continuous-window');
+    assert.equal(tBack.attention.nextDueAt, fx.T.t1110Iso);
+    assert.deepEqual(t1040.projection.due.map(due => [due.dueAt, due.state, due.firedAt, due.cancelReason]), [
+      [fx.T.t1110Iso, 'scheduled', null, null]
+    ]);
+    assert.deepEqual(t1040.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    const tDue = risk.due({ subject: 'T' });
+    assert.equal(tDue.dues.length, 1);
+    assert.equal(tDue.dues[0].dueAt, fx.T.t1110Iso);
+    assert.equal(tDue.dues[0].state, 'scheduled');
+    assert.match(tDue.dues[0].dueToken, uuidPattern);
+    const newToken = tDue.dues[0].dueToken;
+    assert.equal(tDue.dues.some(due => due.dueAt === fx.T.t1030Iso), false);
+    // A's immediate policy creates one candidate on first verified evaluation.
+    const a1040 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1040 });
+    assert.equal(a1040.status, 'ok');
+    assert.equal(a1040.newCandidates.length, 1);
+    assert.equal(a1040.newCandidates[0].intentKey, INTENT_A_7);
+    assert.equal(a1040.newCandidates[0].createdAt, fx.T.t1040Iso);
+    const aBack = riskItem(a1040.projection, 'DEP-7');
+    assert.equal(aBack.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(aBack.episode.continuity.verifiedSince, fx.T.t1040Iso);
+    assert.equal(aBack.episode.continuity.interrupted, true);
+    assert.equal(aBack.attention.eligibility, 'eligible');
+
+    const t1110 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1110, dueToken: newToken });
+    assert.equal(t1110.status, 'ok');
+    assert.equal(t1110.newCandidates.length, 1);
+    assert.equal(t1110.newCandidates[0].intentKey, INTENT_T);
+    assert.equal(t1110.newCandidates[0].createdAt, fx.T.t1110Iso);
+    assert.equal(t1110.newCandidates[0].reasonCode, 'sustained-window-matured');
+    const finalRisk = riskItem(t1110.projection, 'DEP-7');
+    assert.equal(finalRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(finalRisk.episode.continuity.verifiedSince, fx.T.t1040Iso);
+    assert.equal(finalRisk.attention.eligibility, 'eligible');
+    assert.deepEqual(t1110.projection.due.map(due => [due.dueAt, due.state, due.firedAt]), [
+      [fx.T.t1110Iso, 'fired', fx.T.t1110Iso]
+    ]);
+    assert.deepEqual(t1110.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T]);
+    await assertQueryMatches(runtime, 'T', t1110.projection);
+    assert.deepEqual(sourceRows(path), sourceBefore);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#67 RE-03 transient disconnect preserves undelivered pending candidates for restore with same intentKey; accepted remains non-repeating (P4/P5)', async t => {
+  // P4: immediate initiator A, pending candidate never claimed/accepted.
+  const first = await openWithTester(t);
+  try {
+    const { runtime, store, risk } = first;
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    const a1000 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1000 });
+    assert.equal(a1000.status, 'ok');
+    assert.equal(a1000.newCandidates.length, 1);
+    assert.equal(a1000.newCandidates[0].status, 'pending');
+    assert.deepEqual(risk.setConnectivity({ connectivity: 'disconnected', at: fx.T.t1010 }), {
+      status: 'ok', connectivity: 'disconnected', changedAt: fx.T.t1010Iso
+    });
+    const a1010 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1010 });
+    assert.equal(a1010.status, 'ok');
+    assert.deepEqual(a1010.newCandidates, []);
+    const paused = riskItem(a1010.projection, 'DEP-7');
+    assert.equal(paused.signal.truth, 'unknown');
+    assert.equal(paused.attention.eligibility, 'unknown');
+    assert.equal(paused.attention.intent.status, 'cancelled');
+    assert.equal(paused.attention.intent.cancelReason, 'continuity-uncertain');
+    assert.equal(paused.attention.intent.cancelledAt, fx.T.t1010Iso);
+    assert.equal(paused.attention.intent.acceptedAt, null);
+    assert.deepEqual(a1010.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+    assert.equal(risk.history({ subject: 'A' }).intents.length, 1);
+
+    assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
+      status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
+    });
+    const a1040 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1040 });
+    assert.equal(a1040.status, 'ok');
+    assert.equal(a1040.newCandidates.length, 1);
+    const restored = a1040.newCandidates[0];
+    assert.deepEqual(restored, {
+      intentKey: INTENT_A_7, targetId: 'DEP-7', episodeKey: EPISODE_A_7,
+      status: 'pending', trigger: 'immediate', priority: 'attention',
+      profileId: 'req050-profile-a-initiator', profileVersion: 1,
+      reasonCode: 'immediate-failure', attemptCount: 0,
+      createdAt: fx.T.t1000Iso, updatedAt: fx.T.t1040Iso,
+      acceptedAt: null, cancelledAt: null, cancelReason: null
+    });
+    const activeA = riskItem(a1040.projection, 'DEP-7');
+    assert.equal(activeA.signal.truth, 'true');
+    assert.equal(activeA.episode.episodeKey, EPISODE_A_7);
+    assert.equal(activeA.episode.status, 'active');
+    assert.equal(activeA.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(activeA.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: true, lastVerifiedAt: fx.T.t1040Iso
+    });
+    assert.equal(activeA.attention.eligibility, 'eligible');
+    assert.equal(activeA.attention.reasonCode, 'immediate-failure-candidate-restored');
+    assert.deepEqual(activeA.attention.intent, restored);
+    assert.deepEqual(a1040.projection.notificationCandidates, [restored]);
+    assert.deepEqual(risk.candidates({ subject: 'A' }), { status: 'ok', candidates: [restored] });
+    await assertQueryMatches(runtime, 'A', a1040.projection);
+
+    const a1100 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1100 });
+    assert.equal(a1100.status, 'ok');
+    assert.deepEqual(a1100.newCandidates, []);
+    const stillPending = riskItem(a1100.projection, 'DEP-7');
+    assert.equal(stillPending.attention.eligibility, 'eligible');
+    assert.equal(stillPending.attention.reasonCode, 'immediate-failure-candidate-pending');
+    assert.equal(stillPending.attention.intent.status, 'pending');
+    assert.equal(stillPending.attention.intent.intentKey, INTENT_A_7);
+    assert.equal(stillPending.attention.intent.createdAt, fx.T.t1000Iso);
+    assert.deepEqual(a1100.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_A_7]);
+    assert.deepEqual(risk.candidates({ subject: 'A' }).candidates.map(candidate => candidate.intentKey), [INTENT_A_7]);
+    const acceptedA = risk.accept({ subject: 'A', intentKey: INTENT_A_7, at: fx.T.t1100 });
+    assert.equal(acceptedA.status, 'ok');
+    assert.equal(acceptedA.intent.status, 'accepted');
+    assert.equal(acceptedA.intent.attemptCount, 1);
+    assert.equal(acceptedA.intent.acceptedAt, fx.T.t1100Iso);
+    assert.deepEqual(risk.candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+    const a1110 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1110 });
+    assert.equal(a1110.status, 'ok');
+    assert.deepEqual(a1110.newCandidates, []);
+    assert.equal(riskItem(a1110.projection, 'DEP-7').attention.intent.status, 'accepted');
+    assert.equal(risk.history({ subject: 'A' }).intents.length, 1);
+  } finally {
+    assert.equal(await first.runtime.close(), 'closed');
+  }
+
+  // P5: sustained tester T already fired at 10:30 and the pending candidate was
+  // not claimed/accepted; disconnect at 10:32, reconnect at 10:40.
+  const second = await openWithTester(t);
+  try {
+    const { runtime, store, risk } = second;
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    assert.equal(risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1000 }).status, 'ok');
+    const dueToken = risk.due({ subject: 'T' }).dues[0].dueToken;
+    const t1030 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1030, dueToken });
+    assert.equal(t1030.status, 'ok');
+    assert.equal(t1030.newCandidates.length, 1);
+    assert.equal(t1030.newCandidates[0].status, 'pending');
+    assert.deepEqual(risk.candidates({ subject: 'T' }).candidates.map(candidate => candidate.intentKey), [INTENT_T]);
+    assert.deepEqual(risk.setConnectivity({ connectivity: 'disconnected', at: fx.T.t1032 }), {
+      status: 'ok', connectivity: 'disconnected', changedAt: fx.T.t1032Iso
+    });
+    const t1032 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1032 });
+    assert.equal(t1032.status, 'ok');
+    assert.deepEqual(t1032.newCandidates, []);
+    const paused = riskItem(t1032.projection, 'DEP-7');
+    assert.equal(paused.signal.truth, 'unknown');
+    assert.deepEqual(paused.signal.lastKnown, { truth: 'true', evaluatedAt: fx.T.t1030Iso });
+    assert.equal(paused.episode.status, 'uncertain');
+    assert.equal(paused.attention.eligibility, 'unknown');
+    assert.equal(paused.attention.intent.status, 'cancelled');
+    assert.equal(paused.attention.intent.cancelReason, 'continuity-uncertain');
+    assert.equal(paused.attention.intent.cancelledAt, fx.T.t1032Iso);
+    assert.equal(paused.attention.intent.acceptedAt, null);
+    assert.deepEqual(t1032.projection.due.map(due => [due.dueAt, due.state, due.firedAt]), [
+      [fx.T.t1030Iso, 'fired', fx.T.t1030Iso]
+    ]);
+    assert.deepEqual(t1032.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+
+    assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
+      status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
+    });
+    const t1040 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1040 });
+    assert.equal(t1040.status, 'ok');
+    assert.equal(t1040.newCandidates.length, 1);
+    const restored = t1040.newCandidates[0];
+    assert.deepEqual(restored, {
+      intentKey: INTENT_T, targetId: 'DEP-7', episodeKey: EPISODE_T,
+      status: 'pending', trigger: 'sustained', priority: 'attention',
+      profileId: 'req050-profile-t-tester', profileVersion: 1,
+      reasonCode: 'sustained-window-matured', attemptCount: 0,
+      createdAt: fx.T.t1030Iso, updatedAt: fx.T.t1040Iso,
+      acceptedAt: null, cancelledAt: null, cancelReason: null
+    });
+    const activeT = riskItem(t1040.projection, 'DEP-7');
+    assert.equal(activeT.signal.truth, 'true');
+    assert.equal(activeT.episode.episodeKey, EPISODE_T);
+    assert.equal(activeT.episode.status, 'active');
+    assert.equal(activeT.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(activeT.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: true, lastVerifiedAt: fx.T.t1040Iso
+    });
+    assert.equal(activeT.attention.eligibility, 'eligible');
+    assert.equal(activeT.attention.reasonCode, 'sustained-window-matured-candidate-restored');
+    assert.equal(activeT.attention.nextDueAt, null);
+    assert.deepEqual(activeT.attention.intent, restored);
+    assert.deepEqual(t1040.projection.due.map(due => [due.dueAt, due.state, due.firedAt]), [
+      [fx.T.t1030Iso, 'fired', fx.T.t1030Iso]
+    ]);
+    assert.deepEqual(t1040.projection.notificationCandidates, [restored]);
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [restored] });
+    assert.equal(risk.history({ subject: 'T' }).dues.length, 1);
+    assert.equal(risk.history({ subject: 'T' }).intents.length, 1);
+    await assertQueryMatches(runtime, 'T', t1040.projection);
+
+    for (const at of [fx.T.t1110, fx.T.t1120]) {
+      const again = risk.evaluate({ subject: 'T', evaluatedAt: at });
+      assert.equal(again.status, 'ok');
+      assert.deepEqual(again.newCandidates, []);
+      const riskAgain = riskItem(again.projection, 'DEP-7');
+      assert.equal(riskAgain.attention.eligibility, 'eligible');
+      assert.equal(riskAgain.attention.reasonCode, 'sustained-window-matured-candidate-pending');
+      assert.equal(riskAgain.attention.intent.status, 'pending');
+      assert.equal(riskAgain.attention.intent.intentKey, INTENT_T);
+      assert.equal(riskAgain.attention.intent.createdAt, fx.T.t1030Iso);
+      assert.deepEqual(again.projection.due.map(due => [due.dueAt, due.state, due.firedAt]), [
+        [fx.T.t1030Iso, 'fired', fx.T.t1030Iso]
+      ]);
+      assert.deepEqual(again.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T]);
+      assert.deepEqual(risk.candidates({ subject: 'T' }).candidates.map(candidate => candidate.intentKey), [INTENT_T]);
+    }
+    const acceptedT = risk.accept({ subject: 'T', intentKey: INTENT_T, at: fx.T.t1120 });
+    assert.equal(acceptedT.status, 'ok');
+    assert.equal(acceptedT.intent.status, 'accepted');
+    assert.equal(acceptedT.intent.acceptedAt, fx.T.t1120Iso);
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    const t1130 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1130 });
+    assert.equal(t1130.status, 'ok');
+    assert.deepEqual(t1130.newCandidates, []);
+    assert.equal(riskItem(t1130.projection, 'DEP-7').attention.intent.status, 'accepted');
+    assert.deepEqual(t1130.projection.notificationCandidates, []);
+    assert.equal(risk.history({ subject: 'T' }).intents.length, 1);
+  } finally {
+    assert.equal(await second.runtime.close(), 'closed');
+  }
+});
+
+test('#67 RE-04 other-subject revocation resets the shared deployment generation; still-authorized A read projection is fenced to unknown/lastKnown until re-evaluation under the new basis (P3)', async t => {
+  const { runtime, store, risk, path } = await openWithTester(t);
+  try {
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    const a1000 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1000 });
+    assert.equal(a1000.status, 'ok');
+    assert.equal(a1000.newCandidates.length, 1);
+    assert.equal(risk.accept({ subject: 'A', intentKey: INTENT_A_7, at: fx.T.t1000 }).status, 'ok');
+    assert.equal(risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1000 }).status, 'ok');
+    assert.equal(risk.due({ subject: 'T' }).dues[0].state, 'scheduled');
+    assert.deepEqual(dbRows(path,
+      "SELECT subject, deployment_generation, deployment_access_epoch, basis_coverage FROM risk_subject_state ORDER BY subject"),
+      [
+        ['A', 2, 'req050:deployments:g2', 'partial'],
+        ['T', 2, 'req050:deployments:g2', 'partial']
+      ]);
+
+    // Another subject's revocation bumps the shared deployment partition to
+    // generation 3 / coverage unknown. A remains authorized but its stored
+    // evaluation is bound to gen2 and must not be served as current.
+    assert.deepEqual(store.revoke({ subject: 'T', source: 'deployments', at: fx.T.t1015 }), { status: 'ok' });
+    const checkpointA = store.checkpoint({ subject: 'A', source: 'deployments' });
+    assert.equal(checkpointA.status, 'ok');
+    assert.equal(checkpointA.generation, 3);
+    assert.equal(checkpointA.coverage, 'unknown');
+    assert.equal(checkpointA.cursor, 'dep-c0:g3');
+    assert.deepEqual(await runtime.openView('T').query(riskQuery), unavailable);
+    // Raw A rows are still the last committed gen2 evaluation; fence metadata
+    // is persisted separately and read-only projection downgrades it.
+    assert.deepEqual(dbRows(path,
+      "SELECT subject, deployment_generation, deployment_access_epoch, basis_coverage FROM risk_subject_state WHERE subject = 'A'"),
+      [['A', 2, 'req050:deployments:g2', 'partial']]);
+    assert.deepEqual(dbRows(path, "SELECT status, truth, coverage FROM risk_episode WHERE subject = 'A'"),
+      [['active', 'true', 'partial']]);
+
+    const fenced = await runtime.openView('A').query(riskQuery);
+    assert.equal(fenced.status, 'ok');
+    assert.deepEqual(fenced.basis, {
+      sourceGeneration: 2, accessEpoch: 'req050:deployments:g2', coverage: 'unknown', stale: true
+    });
+    const fencedRisk = riskItem(fenced, 'DEP-7');
+    assert.equal(fencedRisk.signal.truth, 'unknown');
+    assert.equal(fencedRisk.signal.reasonCode, 'basis-fenced-re-evaluation-required');
+    assert.equal(fencedRisk.signal.coverage, 'unknown');
+    assert.deepEqual(fencedRisk.signal.limitations, ['source-unknown']);
+    assert.equal(fencedRisk.signal.evaluatedAt, fx.T.t1000Iso);
+    assert.deepEqual(fencedRisk.signal.lastKnown, { truth: 'true', evaluatedAt: fx.T.t1000Iso });
+    assert.deepEqual(fencedRisk.signal.evidence, [EV_RUNNING_6, EV_FAILED_7]);
+    assert.equal(fencedRisk.episode.episodeKey, EPISODE_A_7);
+    assert.equal(fencedRisk.episode.status, 'uncertain');
+    assert.equal(fencedRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(fencedRisk.episode.endedAt, null);
+    assert.equal(fencedRisk.episode.endReason, null);
+    assert.deepEqual(fencedRisk.episode.continuity, {
+      status: 'uncertain', verifiedSince: null, interrupted: true, lastVerifiedAt: fx.T.t1000Iso
+    });
+    assert.equal(fencedRisk.attention.eligibility, 'unknown');
+    assert.equal(fencedRisk.attention.priority, 'attention');
+    assert.equal(fencedRisk.attention.reasonCode, 'basis-fenced-re-evaluation-required');
+    assert.equal(fencedRisk.attention.nextDueAt, null);
+    assert.equal(fencedRisk.attention.intent.status, 'accepted');
+    assert.equal(fencedRisk.attention.intent.acceptedAt, fx.T.t1000Iso);
+    assert.deepEqual(fenced.notificationCandidates, []);
+    assert.deepEqual(await runtime.openView('A').query(riskQuery), fenced);
+    assert.deepEqual(risk.projection({ subject: 'A' }), fenced);
+    assert.deepEqual(risk.candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+
+    // 10:20 explicit re-evaluation under gen3 commits unknown/lastKnown; same
+    // episode/evidence/accepted intent preserved, no new candidate, no blocked.
+    const a1020 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1020 });
+    assert.equal(a1020.status, 'ok');
+    assert.equal(a1020.evaluatedAt, fx.T.t1020Iso);
+    assert.deepEqual(a1020.newCandidates, []);
+    assert.deepEqual(a1020.projection.basis, {
+      sourceGeneration: 3, accessEpoch: 'req050:deployments:g3', coverage: 'unknown', stale: false
+    });
+    const after = riskItem(a1020.projection, 'DEP-7');
+    assert.equal(after.signal.truth, 'unknown');
+    assert.equal(after.signal.reasonCode, 'deployment-coverage-unknown');
+    assert.equal(after.signal.coverage, 'unknown');
+    assert.deepEqual(after.signal.limitations, ['source-unknown']);
+    assert.equal(after.signal.evaluatedAt, fx.T.t1020Iso);
+    assert.deepEqual(after.signal.lastKnown, { truth: 'true', evaluatedAt: fx.T.t1000Iso });
+    assert.deepEqual(after.signal.evidence, [EV_RUNNING_6, EV_FAILED_7]);
+    assert.equal(after.episode.episodeKey, EPISODE_A_7);
+    assert.equal(after.episode.status, 'uncertain');
+    assert.equal(after.episode.startedAt, fx.T.t1000Iso);
+    assert.equal(after.episode.endedAt, null);
+    assert.equal(after.episode.endReason, null);
+    assert.deepEqual(after.episode.continuity, {
+      status: 'uncertain', verifiedSince: null, interrupted: true, lastVerifiedAt: fx.T.t1000Iso
+    });
+    assert.equal(after.attention.eligibility, 'unknown');
+    assert.equal(after.attention.priority, 'attention');
+    assert.equal(after.attention.reasonCode, 'deployment-coverage-unknown');
+    assert.equal(after.attention.nextDueAt, null);
+    assert.equal(after.attention.intent.status, 'accepted');
+    assert.equal(after.attention.intent.acceptedAt, fx.T.t1000Iso);
+    assert.equal(after.attention.intent.intentKey, INTENT_A_7);
+    assert.equal(Object.prototype.hasOwnProperty.call(after, 'blocked'), false);
+    assert.deepEqual(a1020.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+    await assertQueryMatches(runtime, 'A', a1020.projection);
+    assert.deepEqual(dbRows(path,
+      "SELECT subject, deployment_generation, deployment_access_epoch, basis_coverage FROM risk_subject_state WHERE subject = 'A'"),
+      [['A', 3, 'req050:deployments:g3', 'unknown']]);
+    assert.deepEqual(dbRows(path, "SELECT status, truth, truth_reason, coverage FROM risk_episode WHERE subject = 'A'"),
+      [['uncertain', 'unknown', 'deployment-coverage-unknown', 'unknown']]);
+    assert.equal(risk.history({ subject: 'A' }).intents.length, 1);
+    assert.equal(risk.history({ subject: 'A' }).intents[0].status, 'accepted');
+    assert.deepEqual(await runtime.openView('T').query(riskQuery), unavailable);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
