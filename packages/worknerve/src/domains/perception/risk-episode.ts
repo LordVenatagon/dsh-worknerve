@@ -513,11 +513,14 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         }));
       };
 
-      // Open a new active episode for an actually open failure cycle. A failed
-      // evaluation anchors verified continuity at the cycle's first failure; a
-      // running retry (not verified recovery, not itself a failure) anchors it
-      // at the first trusted observation now. A cycle that was cleared and
-      // later re-opened never inherits the old episode's continuity.
+      // Open a new active episode for an actually open failure cycle. Both a
+      // failed evaluation and a running retry over an already-open cycle anchor
+      // verified continuity at the cycle's first failure (openCycleStartMs):
+      // running is not verified recovery and a retry never resets the
+      // sustained-impact start. Only an unknown connection/coverage interval
+      // (or re-confirmation after a prior uncertain episode) restarts the
+      // continuity anchor at the re-confirming evaluation time. A cleared
+      // cycle never passes its old continuity to a later episode.
       const pushNewActive = (
         seq: number,
         startedAtMs: number,
@@ -566,7 +569,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         if (proof === 'exception' || ((proof === 'running' || proof === 'unknown') && openCycleStartMs !== null)) {
           const startedAtMs = openCycleStartMs ?? factObservedMs;
           if (proof === 'unknown') pushNewUncertain(1, startedAtMs, proofReason);
-          else if (proof === 'running') pushNewActive(1, startedAtMs, 'retry-not-verified-recovery', nowMs, false);
+          else if (proof === 'running') pushNewActive(1, startedAtMs, 'retry-not-verified-recovery', startedAtMs, false);
           else pushNewActive(1, startedAtMs, 'target-failed', startedAtMs, false);
         } else if (lastClosedCycle) {
           pushClearedHistory(1, lastClosedCycle);
@@ -581,12 +584,14 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       if (prior.status === 'revoked') {
         if ((proof === 'exception' || (proof === 'running' && openCycleStartMs !== null)) &&
             condition.connectivity === 'connected') {
+          const runningAnchored = proof === 'running' && openCycleStartMs !== null;
+          const continuityAnchorMs = runningAnchored ? openCycleStartMs : nowMs;
           const resumed: RiskEpisodeState = Object.freeze({
             ...prior,
             ...policyFields,
             status: 'active',
-            continuitySinceMs: nowMs,
-            continuitySince: nowIso,
+            continuitySinceMs: continuityAnchorMs,
+            continuitySince: isoFromMs(continuityAnchorMs),
             continuityInterrupted: true,
             lastVerifiedAtMs: nowMs,
             lastVerifiedAt: nowIso,
@@ -661,7 +666,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         if (openCycleStartMs !== null && proof !== 'cleared') {
           const seq = prior.episodeSeq + 1;
           if (proof === 'unknown') pushNewUncertain(seq, openCycleStartMs, proofReason);
-          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', nowMs, false);
+          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', openCycleStartMs, false);
           else pushNewActive(seq, openCycleStartMs, 'target-failed', openCycleStartMs, false);
         } else if (proof === 'exception') {
           // Defensive fallback if a failed fact exists without a derived open
@@ -719,7 +724,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         if (openCycleStartMs !== null && openCycleStartMs >= endedMs) {
           const seq = prior.episodeSeq + 1;
           if (proof === 'unknown') pushNewUncertain(seq, openCycleStartMs, proofReason);
-          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', nowMs, false);
+          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', openCycleStartMs, false);
           else if (proof === 'exception') pushNewActive(seq, openCycleStartMs, 'target-failed', openCycleStartMs, false);
         } else if (lastClosedCycle && lastClosedCycle.startMs > closedForPrior.startMs) {
           pushClearedHistory(prior.episodeSeq + 1, lastClosedCycle);
