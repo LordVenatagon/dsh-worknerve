@@ -183,9 +183,26 @@ test('the R-101 reschedule chain reproduces the accepted SIM03 plan-change expec
   }
 
   // The accepted occurrence is not only its sequence number and length: the
-  // evidence payload itself must still describe the same transition.
+  // evidence payload itself must still describe the same transition, and the
+  // rejected attempts must not have left rows in any table of the atomic group.
   const database = new DatabaseSync(path);
   try {
+    for (const table of ['evidence', 'event', 'journal', 'receipt']) {
+      assert.deepEqual(
+        database.prepare('SELECT count(*) AS count FROM ' + table).all().map(row => row.count),
+        [2],
+        'a rejected reschedule must not add a row to ' + table
+      );
+    }
+    assert.deepEqual(
+      database.prepare('SELECT seq, coverage FROM checkpoint').all()
+        .map(row => [row.seq, row.coverage]),
+      [[2, 'complete']]
+    );
+    assert.deepEqual(
+      database.prepare('SELECT count(*) AS count FROM capture').all().map(row => row.count),
+      [0]
+    );
     assert.deepEqual(
       database.prepare('SELECT seq, payload FROM evidence ORDER BY seq').all().map(row => [
         row.seq,
