@@ -15,6 +15,47 @@ also checks the safe integer range. A parsed object cannot recover discarded pre
 The browser/client bundles do not include the codec or its runtime dependencies. Integration tests
 exercise the built entry rather than compiling an independent copy of the codec.
 
+## Delta entry (`@worknerve/contracts/delta`, #60)
+
+The private Node-only `./delta` entry implements the approved C08 §4 / DD01 DP-01 contract for the
+full nine-collection rc.2 Delta. It validates against the same frozen rc.2 schema and extension
+registry assets (both admitted with pinned SHA-256 in `scripts/architecture-inputs.json`) and adds
+no wire fields, protocol version, codec alias or copied schema.
+
+- `encodeLogicalKey` / `logicalKeyOf` / `decodeLogicalKey` own the compact JSON string tuple keys
+  for entities, relations, bindings, evidence, assertions, resolutions, events, capabilities and
+  coverage. Only actual non-empty Unicode scalar strings are accepted, in fixed field order, with
+  no normalization or numeric/null coercion. Historical nested/raw-ID keys fail closed; they cannot
+  mix into the new stream.
+- `decodeDelta` and `decodeAuthorizedSnapshot` parse raw string or UTF-8 bytes strictly: duplicate
+  JSON properties, lone surrogates, invalid UTF-8, unsafe or rounded numbers, unknown fields and
+  schema violations are rejected before any state change. A leading UTF-8 BOM (`EF BB BF`) is
+  rejected as `invalid-json` identically for strings and bytes; it is never silently stripped.
+  `date`/`date-time` formats use a strict RFC 3339 profile: year 0001–9999, valid Gregorian
+  calendar dates/times, `T`/`t`/space separators, arbitrary one-or-more-digit fractional seconds
+  kept without truncation or tail-zero trimming, and only `Z`/`z` or `±HH:MM` timezone offsets
+  (strict `time-numoffset`, offset hours 00–23 and minutes 00–59). ISO-only `±HH`/`±HHMM`, second
+  offsets, missing seconds/timezone, year 0000, leap second 60 and hour 24 fail closed. Instant
+  ordering compares exact UTC seconds (BigInt) plus decimal fractions, never millisecond-rounded
+  `Date.parse`; comparison is linear for long fractions such as thousands of leading zeros.
+  This profile intentionally differs from Python 3.10 `fromisoformat` quirks: it accepts RFC
+  3339-valid arbitrary fractional lengths and lowercase `z`/`t` that Python 3.10 rejects, and
+  rejects permissive or non-RFC3339 forms Python 3.10 may accept (for example `+08:60`, `.Z`,
+  `±HH`/`±HHMM`, second-level offsets, missing seconds or a missing timezone). A full differential
+  against public `validate.py`/jsonschema `FormatChecker`/Python 3.13 is NOT RUN.
+  `stageDeltaSnapshot`, `validateSnapshotSemantics` and
+  `decideDeltaSubmission` provide the shared full-batch staging, reference/authority/event-arrival
+  checks, authorization-first receipt/reset decision and exact byte digest
+  (`worknerve.delta.submission/v1`) with deterministic receipt identity
+  (`worknerve.delta.receipt/v1`). `stageDeltaSnapshot` is a trusted post-decode entry for already
+  validated domain objects; do not pass hand-authored objects to it as a substitute for wire
+  decoding. Untrusted bytes go through `decodeDelta`/`decodeAuthorizedSnapshot`,
+  `decideDeltaSubmission`, or the SQLite owner below, which enforce strict parsing, digest and
+  receipt rules.
+- The entry is consumed by the narrow SQLite owner exposed as `createManagedWorkNerveRuntime({ deltaDatabasePath }).delta()`
+  in `@worknerve/core/structure` / `@worknerve/dsh-plugin/backend`. Existing #61/#62/#64 Snapshot
+  paths remain unchanged and do not depend on Delta; clients never import this Node entry.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.

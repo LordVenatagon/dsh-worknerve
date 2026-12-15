@@ -1,0 +1,264 @@
+{
+  "codec": "c08-json-tuple/v1",
+  "protocolVersion": "1.0.0-rc.2",
+  "digestScheme": "worknerve.delta.submission/v1",
+  "receiptScheme": "worknerve.delta.receipt/v1",
+  "digestFormula": "sha256:<hex(SHA-256(UTF8(scheme + \"\\n\") || exactWireUTF8Bytes))>",
+  "receiptFormula": "dr1:<hex(SHA-256(UTF8(scheme + \"\\n\") || UTF8(JSON.stringify([streamId,viewId,lineageId,namespaceId,workspaceId,accessEpoch,protocolVersion,codec,commitId,digest,baseRevision,revision]))))>",
+  "keyVectors": [
+    {
+      "name": "entity-basic",
+      "collection": "entities",
+      "parts": [
+        "ns",
+        "work.requirement",
+        "R-101"
+      ],
+      "expectedKey": "[\"ns\",\"work.requirement\",\"R-101\"]"
+    },
+    {
+      "name": "relation-basic",
+      "collection": "relations",
+      "parts": [
+        "rel-1"
+      ],
+      "expectedKey": "[\"rel-1\"]"
+    },
+    {
+      "name": "binding-basic",
+      "collection": "bindings",
+      "parts": [
+        "b-1"
+      ],
+      "expectedKey": "[\"b-1\"]"
+    },
+    {
+      "name": "evidence-basic",
+      "collection": "evidence",
+      "parts": [
+        "ev-1"
+      ],
+      "expectedKey": "[\"ev-1\"]"
+    },
+    {
+      "name": "assertion-basic",
+      "collection": "assertions",
+      "parts": [
+        "a-1"
+      ],
+      "expectedKey": "[\"a-1\"]"
+    },
+    {
+      "name": "resolution-basic",
+      "collection": "resolutions",
+      "parts": [
+        "ns",
+        "work.requirement",
+        "R-101",
+        "status"
+      ],
+      "expectedKey": "[\"ns\",\"work.requirement\",\"R-101\",\"status\"]"
+    },
+    {
+      "name": "capability-basic",
+      "collection": "capabilities",
+      "parts": [
+        "cap-1"
+      ],
+      "expectedKey": "[\"cap-1\"]"
+    },
+    {
+      "name": "coverage-basic",
+      "collection": "coverage",
+      "parts": [
+        "source-1",
+        "scope-1"
+      ],
+      "expectedKey": "[\"source-1\",\"scope-1\"]"
+    },
+    {
+      "name": "separator-entity",
+      "collection": "entities",
+      "parts": [
+        "a",
+        "b|c",
+        "d"
+      ],
+      "expectedKey": "[\"a\",\"b|c\",\"d\"]"
+    },
+    {
+      "name": "separator-coverage",
+      "collection": "coverage",
+      "parts": [
+        "a|b",
+        "c"
+      ],
+      "expectedKey": "[\"a|b\",\"c\"]"
+    },
+    {
+      "name": "unicode-precomposed",
+      "collection": "entities",
+      "parts": [
+        "ns",
+        "work.requirement",
+        "需求 é 😀"
+      ],
+      "expectedKey": "[\"ns\",\"work.requirement\",\"需求 é 😀\"]"
+    },
+    {
+      "name": "unicode-decomposed",
+      "collection": "entities",
+      "parts": [
+        "ns",
+        "work.requirement",
+        "é"
+      ],
+      "expectedKey": "[\"ns\",\"work.requirement\",\"é\"]"
+    },
+    {
+      "name": "unicode-astral-capability",
+      "collection": "capabilities",
+      "parts": [
+        "😀能力"
+      ],
+      "expectedKey": "[\"😀能力\"]"
+    },
+    {
+      "name": "escapes",
+      "collection": "entities",
+      "parts": [
+        "ns",
+        "type\"x",
+        "line\n\\tab\tid"
+      ],
+      "expectedKey": "[\"ns\",\"type\\\"x\",\"line\\n\\\\tab\\tid\"]"
+    },
+    {
+      "name": "controls",
+      "collection": "bindings",
+      "parts": [
+        "\u0001\b\f\r"
+      ],
+      "expectedKey": "[\"\\u0001\\b\\f\\r\"]"
+    },
+    {
+      "name": "string-null",
+      "collection": "capabilities",
+      "parts": [
+        "null"
+      ],
+      "expectedKey": "[\"null\"]"
+    },
+    {
+      "name": "line-separator",
+      "collection": "coverage",
+      "parts": [
+        "scope sep",
+        "x"
+      ],
+      "expectedKey": "[\"scope sep\",\"x\"]"
+    },
+    {
+      "name": "resolution-unicode",
+      "collection": "resolutions",
+      "parts": [
+        "ns",
+        "work.requirement",
+        "需求 é 😀",
+        "状态.é"
+      ],
+      "expectedKey": "[\"ns\",\"work.requirement\",\"需求 é 😀\",\"状态.é\"]"
+    }
+  ],
+  "digestVectors": {
+    "fullWire7to10": "sha256:617a1ef9dde54e75e8e50df8503eb3b8fd3b0f1c6ea509e87b1af468021bc6a8",
+    "semanticDuplicateWhitespaceAndKeyOrder": "sha256:fdbc6ea38bf02baaf168807846f2165997afbec9523bf2209f21618350f00d95"
+  },
+  "receiptVector": {
+    "receiptId": "dr1:f41a394da0b5fed326363a7877998b4aada81da6f4db87df9f6e9277504faee2",
+    "streamId": "stream-a",
+    "viewId": "view-requirements-context",
+    "lineageId": "lineage-1",
+    "namespaceId": "ns-a",
+    "workspaceId": "ws-a",
+    "accessEpoch": "epoch-1",
+    "protocolVersion": "1.0.0-rc.2",
+    "codec": "c08-json-tuple/v1",
+    "commitId": "commit-7-10",
+    "digest": "sha256:617a1ef9dde54e75e8e50df8503eb3b8fd3b0f1c6ea509e87b1af468021bc6a8",
+    "baseRevision": 7,
+    "revision": 10
+  },
+  "setDiffVector": {
+    "before": {
+      "coverage": [
+        "[\"src-1\",\"requirements\"]"
+      ],
+      "entities": [
+        "[\"ns-a\",\"work.requirement\",\"R-101\"]",
+        "[\"ns-a\",\"work.requirement\",\"R-102\"]"
+      ],
+      "relations": [
+        "[\"rel-1\"]"
+      ],
+      "bindings": [
+        "[\"b-1\"]"
+      ],
+      "evidence": [
+        "[\"ev-1\"]"
+      ],
+      "assertions": [
+        "[\"a-1\"]"
+      ],
+      "resolutions": [
+        "[\"ns-a\",\"work.requirement\",\"R-101\",\"title\"]"
+      ],
+      "events": [
+        "[\"e-1\"]"
+      ],
+      "capabilities": [
+        "[\"requirements.read\"]"
+      ]
+    },
+    "after": {
+      "coverage": [
+        "[\"src-1\",\"requirements-v2\"]"
+      ],
+      "entities": [
+        "[\"ns-a\",\"work.requirement\",\"R-101\"]",
+        "[\"ns-a\",\"work.requirement\",\"R-103-需求-😀\"]"
+      ],
+      "relations": [
+        "[\"rel-2\"]"
+      ],
+      "bindings": [
+        "[\"b-2\"]"
+      ],
+      "evidence": [
+        "[\"ev-2\"]"
+      ],
+      "assertions": [
+        "[\"a-2\"]"
+      ],
+      "resolutions": [
+        "[\"ns-a\",\"work.requirement\",\"R-103-需求-😀\",\"title\"]"
+      ],
+      "events": [
+        "[\"e-2\"]"
+      ],
+      "capabilities": [
+        "[\"requirements.context.read\"]"
+      ]
+    },
+    "receiptBefore": [],
+    "receiptAfter": [
+      {
+        "receiptId": "dr1:f41a394da0b5fed326363a7877998b4aada81da6f4db87df9f6e9277504faee2",
+        "commitId": "commit-7-10",
+        "digest": "sha256:617a1ef9dde54e75e8e50df8503eb3b8fd3b0f1c6ea509e87b1af468021bc6a8",
+        "baseRevision": 7,
+        "revision": 10
+      }
+    ]
+  }
+}

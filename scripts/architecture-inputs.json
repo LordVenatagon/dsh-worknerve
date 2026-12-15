@@ -13,6 +13,23 @@
       }
     }
   },
+  "contracts/./delta": {
+    "category": "node-runtime",
+    "source": "contracts/src/delta.ts",
+    "runtimeImports": {
+      "ajv/dist/2020.js": "ajv"
+    },
+    "assets": {
+      "../../../reference/S1-RC02-05/schemas/protocol.json": {
+        "category": "shared-contract",
+        "sha256": "711dc82b546c6670696f68164b25fd9487cb3cef07bf2bcdac9769a428c93ea2"
+      },
+      "../../../reference/S1-RC02-05/registry/extension-registry.json": {
+        "category": "shared-contract",
+        "sha256": "d292429374120a02d2413c1559deab474700444ad9e10f69dd978979c675365c"
+      }
+    }
+  },
   "worknerve/./structure": {
     "category": "node-runtime",
     "source": "worknerve/src/index.ts",
