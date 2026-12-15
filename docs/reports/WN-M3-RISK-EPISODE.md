@@ -1,4 +1,4 @@
-# WorkNerve #67 · M3 部署持续异常的个人风险判定与恢复 · 实施与自测报告（第二轮复核整改候选）
+# WorkNerve #67 · M3 部署持续异常的个人风险判定与恢复 · 实施与自测报告（第三轮复核整改候选）
 
 ## 任务、授权、基准与候选状态
 
@@ -15,8 +15,47 @@
   - `716f3cb6032faba69bd49b6673a056b0af56e7a8` `docs(m3): record #67 first-round review RE-01-04 remediation and regressions`：第一轮整改报告提交（第二轮复核绑定 head）。
   - `f23681ca500935b062fb7c350339a1415a17855c` `fix(m3): derive risk cycles from recovery evidence and fence stale due/intents (#67 RE-05-07)`：第二轮独立复核 RE-05–RE-07 生产整改。
   - `96f812b3de50962e8a53e4e93bbb61c4a772fb73` `test(m3): add S9/S11/S12/S3b and composed risk episode regressions (#67)`：新增 S9/S11/S12/S3b、stale scheduled/claimed 与组合回归（risk 测试 12→18）。
-  - 本报告为第二轮整改后的文档提交；功能/测试 head 为 `96f812b`（完整 SHA 见上），候选最终 HEAD 为该报告文档提交，完整 SHA 在最终回报给出。
-- 状态：**第二轮复核整改候选可审 / remediation-2 review-ready**。第二轮独立复核确认 RE-01–RE-04 原始反例已关闭，但发现 RE-05/RE-06 High、RE-07 Medium；本轮逐项根因整改并补回归，仍不签发独立 PASS、阶段验收或产品验收，待 lead 更新评审工作区后独立复核确认。
+  - `6fe19dca3bbb38d0d8f3376c534e50583116617a` `docs(m3): record #67 second-round review RE-05-07 remediation and regressions`：第二轮整改报告提交（第三轮复核绑定 head）。
+  - `f9fb1da78495d2ad1f9b8a6346de6fc005b70102` `fix(m3): anchor running-retry risk cycles at first failure, not evaluation time (#67 RE-08)`：第三轮 RE-08 局部生产修复。
+  - `18b8581a2f95a75b091081f2bff127d00be2c765` `test(m3): cover RE-08 S13/S14 and correct S11 to first-failure anchor (#67)`：新增 S13/S14 回归并更正 S11 期望（risk 测试 18→20）。
+  - 本报告为第三轮整改后的文档提交；功能/测试 head 为 `18b8581`（完整 SHA 见上），候选最终 HEAD 为该报告文档提交，完整 SHA 在最终回报给出。
+- 状态：**第三轮复核整改候选可审 / remediation-3 review-ready**。第三轮独立复核确认 S9、RE-06/S12、RE-07（S3b/S3c/S3d）均已关闭，仅剩 RE-08 High；本轮仅做 RE-08 局部修补并补 S13/S14、更正 S11 与报告口径，仍不签发独立 PASS、阶段验收或产品验收，待 lead 更新评审工作区后独立复核确认。
+
+## 第三轮独立复核与整改（RE-08）
+
+### 复核记录与候选绑定
+
+- 第三轮独立复核绑定 base `9724f84807032ba7049c024e80bc6a2ba9f76450` / 被复核 head `6fe19dca3bbb38d0d8f3376c534e50583116617a`（第二轮整改文档提交），Draft PR [#93](https://github.com/LordVenatagon/dsh-worknerve/pull/93)。
+- 第三轮确认：**S9、RE-06/S12、RE-07（S3b/S3c/S3d）均已关闭**；18/18、369/369 等通过；仅剩 **RE-08 High**（单一领域层锚点规则错误，可局部修补）。结论 NEEDS_REVISION。
+- 本轮仅做 RE-08 局部修补，未改写其它已通过语义；同任务/分支/worktree `D:\itemPerson\dsh-worknerve-wt\m3-risk-episode`，未 push/改 GitHub/动其他工作区。分步提交：
+  - `f9fb1da78495d2ad1f9b8a6346de6fc005b70102` `fix(m3): anchor running-retry risk cycles at first failure, not evaluation time (#67 RE-08)`
+  - `18b8581a2f95a75b091081f2bff127d00be2c765` `test(m3): cover RE-08 S13/S14 and correct S11 to first-failure anchor (#67)`
+  - 本报告为第三轮整改文档提交；功能/测试 head 为 `18b8581`，候选最终 HEAD 为该报告文档提交，完整 SHA 在最终回报给出。
+- 状态：**第三轮复核整改候选可审 / remediation-3 review-ready**；不签发独立 PASS、阶段验收或产品验收，待 lead 更新评审工作区并交独立复核确认。
+
+### RE-08 根因、整改与关闭证据（实施者自测 PASS）
+
+**根因与修复**：第二轮为 S11 把 `openCycleStartMs!==null` 的 running 首次建 active episode 的 `continuitySinceMs` 错传为评估时刻 `nowMs`，导致开放失败周期内首次评估遇到 running 重试时持续起点后移并随首次评估时钟漂移。最终领域规则：failed 已开启开放失败周期（`openCycleStartMs` 来自 canonical evidence）时，running 只是同一未解除异常的重试进行中（非已证恢复），**不重置持续影响起点**；三条建立 active 的路径一律把 `continuitySinceMs` 锚到 `openCycleStartMs`（等于 `startedAtMs`），`lastVerifiedAt` 仍为评估 now：
+- 无 prior：`pushNewActive(1, startedAtMs, 'retry-not-verified-recovery', startedAtMs, false)`；
+- prior cleared 新周期：`pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', openCycleStartMs, false)`；
+- prior open 旧周期已被证据闭合再开新周期（`closedForPrior`）：`pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', openCycleStartMs, false)`；
+- prior revoked running resume：`runningAnchored = proof==='running' && openCycleStartMs!==null` 时锚 `openCycleStartMs`，exception resume 仍 now；该路径 `noticeBarred=true, suppressed, priority none`，不生成 due/候选。
+
+保留其它已通过语义不变：仅连接/覆盖 unknown（prior uncertain 后重连确证）以重连/再确证时刻为 `verifiedSince` 且 `interrupted=true`（S12 仍 `verifiedSince=02:50Z`、`due=03:20Z`；RE-02 P6 仍 `02:40Z/11:10 SGT`）；S9 开放周期为空（`openCycleStartMs===null`）时 running 仍不建 active、仅 cleared history；running 不会关闭或解除风险。
+
+| 反例/回归 | 实际结果（`node --test tests/integration/risk-episode.test.mjs` 20/20 PASS） |
+| --- | --- |
+| **S13**（10:00 failed v7@10:00 → 10:05 running v8，10:00 未评估，首次 10:05 评估） | 提交 `firstFailureRead` 后 `retryRunningRead`（events=2/notifications=0）。T@10:05：`truth='true'`, `reasonCode='retry-not-verified-recovery'`, `lastKnown=null`, 证据末 `run:DEP-7:status:running:v8`；episode `ep1/active/startedAt=02:00:00.000Z`, `continuity={status:'verified',verifiedSince:02:00:00.000Z,interrupted:false,lastVerifiedAt:02:05:00.000Z}`, endedAt/endReason null；`eligibility='deferred'`, `nextDueAt=02:30:00.000Z`；due 1 条 `ep1 scheduled dueAt=02:30:00.000Z`（createdAt02:05Z），候选空、facade candidates 空。A@10:05：newCandidates=1 pending `INTENT_A_7` createdAt02:05Z reason immediate-failure，episode `ep1/active/startedAt=02:00Z`, `verifiedSince=02:00Z`, `lastVerifiedAt=02:05Z`, interrupted false，attention eligible immediate pending。T@10:30 带 due token 评估：newCandidates=1 pending `INTENT_T` createdAt/`reasonCode=sustained-window-matured`，episode `startedAt/verifiedSince=02:00Z`, `lastVerifiedAt=02:30Z`, interrupted false，attention eligible/`sustained-window-matured`/nextDueAt null；due 唯一 `ep1 fired@02:30Z`；候选/投影含 `INTENT_T`。T@10:35 再评估：newCandidates=[]、候选仍 1 条 pending、历史 intents=1、due 仍唯一 fired@02:30Z（10:35 非首次成熟）。 |
+| **S11（更正后）**（10:20 cleared → 10:40 failed v9 → 10:45 running v10，首评 10:45） | T/A@10:45：`truth='true'`, `reasonCode='retry-not-verified-recovery'`，episode `ep2/ep2T active`, `startedAt=02:40:00.000Z`, **`verifiedSince=02:40:00.000Z`**, `interrupted=false`, `lastVerifiedAt=02:45:00.000Z`；证据末 `[failed v9 priorStatus succeeded@10:40, running v10 priorStatus failed@10:45]`。T deferred、`nextDueAt=03:10:00.000Z`、due 1 条 `ep2 scheduled @03:10Z createdAt02:45Z`、newCandidates[]/候选空；A newCandidates=1 pending `INTENT_A2` ep2 createdAt02:45Z，episode verifiedSince=02:40Z。组合：11:00 同周期 failed v11 后 T 仍 `ep2 active startedAt=02:40Z, verifiedSince=02:40Z, interrupted=false, lastVerifiedAt=03:00:00.000Z`（11:00 SGT 规范化），deferred/nextDueAt=03:10Z、due 同 token scheduled@03:10Z、newCandidates[]；A 仍 ep2 pending。**11:10** 带 token2 评估 T：newCandidates=1 pending `INTENT_T2` createdAt=03:10:00.000Z reason sustained-window-matured，episode verifiedSince=02:40Z、lastVerifiedAt=03:10Z，eligible/`sustained-window-matured`，due ep2 `fired@03:10Z`，候选/投影含 `INTENT_T2`。11:15 再评估 T：newCandidates=[]，仍同 pending `INTENT_T2` createdAt=03:10Z，attention eligible/`sustained-window-matured-candidate-pending`，due 仍唯一 fired@03:10Z，历史 intents=1；11:15 只是持续 active/mature。 |
+| **S14**（T/A 10:00 已评估 active ep1；10:20 succeeded v8 未评估；10:40 failed v9；10:45 running v10；10:45 首次再评估） | 10:00 T due D1 scheduled@02:30Z、A pending `INTENT_A_7`。10:20/10:40/10:45 提交后首次 10:45 评估：T ep1 以实际恢复 `cleared endedAt=02:20Z`，旧 due D1 `cancelled/cleared`（firedAt null）；新 ep2 `active startedAt=02:40:00.000Z`, `verifiedSince=02:40:00.000Z`, `interrupted=false`, `lastVerifiedAt=02:45:00.000Z`，truth true/retry-not-verified-recovery，deferred `nextDueAt=03:10:00.000Z`，due 含 `ep2 scheduled @03:10Z createdAt02:45Z`（新 token2≠D1），newCandidates[]/候选空；history T episodes `[ep1 cleared started02:00 ended02:20, ep2 active started02:40 ended null]`、dues 2（D1 canceled/cleared、D2 scheduled@03:10）、intents 0。A@10:45：ep1 cleared ended02:20，旧 pending `INTENT_A_7` canceled/`cleared`；新 ep2 `active startedAt=02:40Z, verifiedSince=02:40Z, interrupted=false, lastVerifiedAt=02:45Z`，newCandidates=1 pending `INTENT_A2` createdAt02:45Z，attention eligible immediate intent pending；history episodes `[ep1 cleared, ep2 active]`、intents `[(ep1,INTENT_A_7,canceled,cleared),(ep2,INTENT_A2,pending,null)]`；候选/投影含 `INTENT_A2`。T@11:10 带 D2 评估：newCandidates=1 pending `INTENT_T2` createdAt03:10Z，episode ep2 verifiedSince=02:40Z、lastVerifiedAt=03:10Z，due `[ep1 canceled@02:30, ep2 fired@03:10Z]`，历史 intents=1 `INTENT_T2`。 |
+
+### 受影响旧表述/期望更正（相对第二轮报告 `6fe19dc`）
+
+- **更正第二轮“running `continuitySince=now`（首次可信观察）”及 S11 `due=03:15Z` 口径**：该表述/期望被第三轮独立复核判定错误。最终规则：开放失败周期内 running 重试不重置起点，`verifiedSince=本周期首次失败`（S13/S11/S14：02:00Z/02:40Z），S11/S14 `due=03:10Z`（SGT 11:10）、S13 `due=02:30Z`（SGT 10:30）。只有连接/覆盖 unknown 造成的不可证间隔（或 prior uncertain 后重连再确证）才把 `verifiedSince` 重置到重连/再确证时刻、`interrupted=true`，例如 S12 `02:50Z/03:20Z`、RE-02 P6 `02:40Z/11:10 SGT` 保持正确。第二轮报告中的历史 S11 03:15Z 记述保留作整改轨迹，但最终行为以本节与测试为准。
+- `tests/integration/risk-episode.test.mjs` 的 S11 期望已同步更正为 `verifiedSince=02:40Z, lastVerifiedAt=02:45Z, interrupted=false, due=03:10Z`；11:10 带 token 首次成熟生成 `INTENT_T2`、11:15 仅为持续 active/mature（无新候选、同 pending、唯一 fired due）。新增 S13、S14 两例（risk 测试 18→**20**）。
+- 变异 R7 反转方向：由“错误地按首次失败锚定”改为保护新语义——变异把 running 重试的连续性锚回 `nowMs`（无 prior、prior cleared、closedForPrior 三路径），实际被 S11、S13、S14 捕获（pass17/fail3）；其余 M1–M8/R1–R6/R8–R13 复跑并更新 20 例下计数，恢复后 20/20 PASS。
+- 命令/计数更新：risk **20/20**、完整 integration **371/371**（>369、>363、>359）；typecheck/build/architecture 36/foundation 18/governance 49/handover 8 仍 PASS；变异共 21 个全部被捕获、恢复后 `restoredPass=20,restoredFail=0,exit=0`。
+- `prior revoked` running resume 已统一锚到 `openCycleStartMs`（exception resume 保持 now）；其 `noticeBarred=true/suppressed/priority none` 行为不变，不生成 due/候选。
 
 ## 第一轮独立复核与整改（RE-01–RE-04）
 
@@ -54,6 +93,8 @@
 
 ## 第二轮独立复核与整改（RE-05–RE-07）
 
+> 历史轨迹说明：第二轮曾将 running 新周期连续性锚到评估 now（S11 当时 due=03:15Z）；第三轮 RE-08 已纠正为锚到本周期首次失败 `openCycleStartMs`，最终 S11/S14 due=`03:10Z`、S13 due=`02:30Z`。以下保留第二轮当时整改记录，最终行为以「第三轮独立复核与整改（RE-08）」及测试为准。
+
 ### 复核记录与候选绑定
 
 - 第二轮独立复核绑定 base `9724f84807032ba7049c024e80bc6a2ba9f76450` / 被复核 head `716f3cb6032faba69bd49b6673a056b0af56e7a8`（第一轮整改文档提交），Draft PR [#93](https://github.com/LordVenatagon/dsh-worknerve/pull/93)。
@@ -74,12 +115,12 @@
 
 ### 受影响的旧表述/API/期望更正（相对第一轮整改报告 `716f3cb`）
 
-- **S11 连续性/到期口径更正**：第二轮复核 RE-05 叙述写 T due `03:10Z`，但 RE-06 Required fix 明确 prior cleared 新失败后 proof running 开 ep2 active 时 `continuitySince=now（首次可信观察）`、`startedAt` 保留首次失败时刻。本轮按 Required fix 统一执行：S11 首次在 10:45 评估 → `startedAt=02:40Z`, `verifiedSince=02:45Z`, `interrupted=false`, due=02:45Z+30m=**03:15Z**（SGT 11:15），不是从 02:40Z 或旧 cleared 周期起算的 03:10Z；后续 11:00 新失败仍同 ep2/同 due token，11:15 才 mature。若独立复核的 S11 断言仅按旧叙述要求 `dueAt=03:10Z`，请与本报告及 RE-06 Required fix 的“continuitySince=now”语义对照；实施者认为 `dueAt=continuitySince+显式窗口` 是不可破坏的一致性不变量（与 RE-01/RE-02/M3 相同）。
+- **S11 连续性/到期口径更正（第二轮历史；已被第三轮 RE-08 更正）**：第二轮曾按“running continuitySince=now”实现 S11 `verifiedSince=02:45Z, due=03:15Z`；第三轮独立复核判定这是错误的锚点规则（running 重试不重置持续影响起点），最终已改为 `verifiedSince=02:40Z, due=03:10Z`，见「第三轮独立复核与整改（RE-08）」。
 - **运行态 running 语义更正**：旧报告/旧实现把“有失败历史 + running”当未解除 active；现仅 canonical 证据存在开放失败周期（最后一次 succeeded 之后已有 failed）时 running 才是 `retry-not-verified-recovery`。恢复 succeeded 后仅有新 running（无新 failed）→ 不建 active/due/候选，仅 cleared history 且 `endedAt` 取 succeeded 的 observedAt（S9）；已清除后新 failed 再 running → 新 ep2 active、`startedAt=首失败`、`verifiedSince=首次可信评估 now`（S11）。prior open 若证据已恢复并已再失败而此前未评估，则旧 episode 以实际恢复 observedAt 落 cleared，新开放周期用新 `episodeSeq+1`，不继承旧连续性/due/intent。
 - **清除后新失败遇断连更正**：旧 prior cleared proof unknown 保留旧 cleared；现 canonical 开放周期存在时持久化新 ep2 uncertain/truth unknown/lastKnown@首失败/continuity null/interrupted true，结束旧 cleared 投影（S12）；重连只从重连评估时刻计连续性（10:50→verifiedSince02:50Z、due03:20Z），10:50 T 无候选；之后再次断连/重连恢复 pending 同 intentKey 不新排 due。
 - **`pending`/`claimed` 断连语义更正**：第一轮报告写“断连仅暂停 pending，claimed 保留在途”；现两者在 `unknown` 转换时均被暂停但 reason 区分：`pending→continuity-uncertain`（重连真值恢复时同 intentKey 自动恢复 pending 并进入 newCandidates/候选），`claimed→continuity-uncertain-claimed`（可能已在途，重连不自动重发；attention `eligibility='suppressed', priority='none', reasonCode='claimed-delivery-uncertain-no-replay'`）。恢复/撤权取消的 pending 不走恢复；accepted 永不重发；新周期用新 episodeKey/intentKey。
 - **stale basis fence API 扩展更正**：旧报告仅说“stale 投影清空 notificationCandidates、无当前候选”；现 `candidates()` 在 stale 时返回空，投影 `attention.intent` 对 pending/claimed 隐去为 null（accepted/cancelled 历史保留），`due()`/投影 due summaries 过滤 scheduled（fired/cancelled 历史保留），`evaluate` 旧 scheduled token 在 stale basis 下返回 `stale-due/basis-changed` 零写入；`history()` 仍 raw 审计。`risk.due` 语义明确为：stale 时仅返回非 scheduled 历史；新 basis 显式 evaluate 后才重新提交/排期/取消/恢复。所有相应旧 API 期望已更新，既有 RE-04 accepted 保留断言继续通过。
-- **旧报告测试/命令/变异计数更新**：risk 测试 12→**18**，完整 integration 363→**369**；变异基线 M1–M8/R1–R4 复跑并新增 R5–R13（共 **21** 个，覆盖 RE-05/06/07 各定向行为）全部被捕获，恢复后 18/18 PASS；其余 typecheck/build/architecture/foundation/governance/handover 最新实跑见下表。旧表 M1–M8/R1–R4 的历史 fail 计数已因 18 例测试更新，下文替换为最新实跑计数。
+- **旧报告测试/命令/变异计数更新（第二轮历史；第三轮最新见 RE-08 节）**：第二轮时 risk 测试 12→18，完整 integration 363→369；变异 M1–M8/R1–R4 复跑并新增 R5–R13 共 21 个全部被捕获，当时恢复后 18/18 PASS。第三轮 RE-08 后最新为 risk **20/20**、integration **371/371**、R7 反向更正且 21 个变异全部被捕获、恢复后 **20/20**；其余 typecheck/build/architecture/foundation/governance/handover 实跑见下表。
 
 ## 原目标与交付摘要
 
@@ -96,7 +137,7 @@
 | 10:15 撤权后旧计时无效 | `store.revoke({subject:'T',source:'deployments',at:T10:15})` 同一 SQLite owner 事务中撤销 grant、递增 generation/epoch、将 T 的 open episode 置 `revoked`、`noticeBarred=1`，取消 T scheduled due 与 pending/claimed intent；之后 T 的风险查询/评估/到期/候选/历史全部 `unavailable`，旧 token 在 10:30 返回 `unavailable`。重授（gen4）后旧 token 返回 `stale-due/revoked`；新基线读取（events=0/notifications=0）后同一 episode 以 `noticeBarred=true` 恢复静态风险，`eligibility='suppressed'`、无新 due/intent/候选，不重播旧提示。 |
 | 重启时不得重复提示 | 10:30 T pending 候选在 close/reopen 前查询与重开后查询 deepEqual；重开后 `candidates` 仍恰为同一 `intentKey`，再次评估 `newCandidates=[]`、历史 intents 仍 1 条、due 仍 fired 1 条。本地 `accept` 后再次重启：A/T 投影 intent 均 `accepted`、候选为空，后续评估不再产生新 intent。 |
 | 固定时钟逐步预期、实际风险投影、到期记录和重启前后对照 | 本报告下列各表；`tests/integration/risk-episode.test.mjs` 断言完整风险对象/证据/到期/历史结构及重启前后 deepEqual；时间由每次调用显式 `evaluatedAt` 固定时钟传入，领域/存储/入口均不读 wall clock、无默认 30min 常量回退。 |
-| 关键断言变异验证并恢复 | 第二轮整改后共 21 个生产代码定向变异（M1–M8 复跑、R1–R4 对应 RE-01–RE-04、R5–R13 对应 RE-05–RE-07；覆盖领域求值/投影/owner/facade fence）逐一 rebuild 后测试均预期 FAIL，逐次恢复原文并 rebuild；恢复后 18/18 PASS、`MUTATION_ALL_CAUGHT=true`。见「变异验证」。 |
+| 关键断言变异验证并恢复 | 第三轮整改后共 21 个生产代码定向变异（M1–M8 复跑、R1–R4 对应 RE-01–RE-04、R5–R6/R8–R13 对应 RE-05–RE-07、R7 已按 RE-08 反向更正为“running 锚回 nowMs”；覆盖领域求值/投影/owner/facade fence）逐一 rebuild 后测试均预期 FAIL，逐次恢复原文并 rebuild；恢复后 20/20 PASS、`MUTATION_ALL_CAUGHT=true`。见「变异验证」。 |
 | 仅合成数据/临时 SQLite/不降断言/不伪造通过 | fixture 仅公开合成 `REQ-050`、`DEP-7/8/9`、账户/策略/时间；临时目录 SQLite；断言为独立预期而非实现输出快照；未修改既有 #66/#65/#60/#49 断言。 |
 
 ## 设计对应
@@ -235,33 +276,33 @@ T 评估 10:40：`newCandidates=[]`，episode `ep2T='…T:DEP-7:ep2'` active sta
 - 同一临时 SQLite 由两个各自 `start()` 的受管 runtime 打开（独立 owner 连接）。10:00 评估 T 创建 scheduled due；10:30 runtime1 带 token 评估 → `newCandidates=1`；runtime2 随后 10:30 评估 → `newCandidates=[]`，投影候选仍恰 1 条同 `INTENT_T`，due 仅 1 条 fired@02:30:00.000Z；runtime2 重放已 fired token → `{status:'stale-due',reason:'already-fired'}`；原始 `risk_intent` T 计数 1、`risk_due` T 计数 1；runtime2 `accept` 后 runtime1 候选空、查询投影 intent accepted。
 - 外部 `DatabaseSync` 连接 `PRAGMA busy_timeout=0; BEGIN IMMEDIATE` 持锁；runtime 在 10:30 带 token 评估抛 `ERR_SQLITE_ERROR`, `errcode=5`, `errstr=/locked/`；`risk_due` 行（state/cancel_reason/fired_at/version）、`risk_intent` 行、`risk_subject_state`（last_evaluated_at/revision）与锁前完全一致；runtime 查询投影仍等于持久化投影；外部 `ROLLBACK` 后重试同 token 评估成功，`newCandidates=1`、due fired 1、历史 intents 1（无半提交/重复）。
 
-## 变异验证（第二轮整改后生产代码实际修改 → rebuild → 测试应 FAIL → 恢复）
+## 变异验证（第三轮整改后生产代码实际修改 → rebuild → 测试应 FAIL → 恢复）
 
-临时变异脚本仅在测试期间替换已提交生产文件，逐次 `node <bundled pnpm> build` 后运行 `node --test tests/integration/risk-episode.test.mjs`（18 例），每次恢复原文并 rebuild；脚本未提交。最终恢复后 `restoredPass=18,restoredFail=0,exit=0`；`MUTATION_ALL_CAUGHT=true`。M1–M8/R1–R4 为前两轮变异在第二轮整改代码上的复跑（失败计数按 18 例更新）；R5–R13 为 RE-05/06/07 定向变异。
+临时变异脚本仅在测试期间替换已提交生产文件，逐次 `node <bundled pnpm> build` 后运行 `node --test tests/integration/risk-episode.test.mjs`（**20** 例），每次恢复原文并 rebuild；脚本未提交。最终恢复后 `restoredPass=20,restoredFail=0,exit=0`；`MUTATION_ALL_CAUGHT=true`。M1–M8/R1–R6/R8–R13 为前两轮变异在第三轮整改代码上的复跑（失败计数按 20 例更新）；**R7 已按第三轮 RE-08 反向更正**：变异把开放失败周期内 running 重试的连续性锚回评估 `nowMs`（无 prior、prior cleared、closedForPrior 三路径），保护新语义。
 
 | 编号 | 变异（生产实现） | 实际结果（exit/失败数） | 被捕获的独立断言/测试（实际失败名摘要） |
 | --- | --- | --- | --- |
-| M1 | 领域：每个新失败都使 `reestablished` 为真，重试/新失败重置连续性锚点 | exit 1，pass 12 / fail 6 | 主样例、断连重连、RE-01、RE-02、RE-05 S11、RE-06 S12。 |
-| M2 | 领域：disconnected 分类为 cleared/target-recovered | exit 1，pass 14 / fail 4 | 断连重连、RE-02、RE-03、RE-06 S12。 |
-| M3 | 领域：持续 due 用 startedAtMs+window 而非 continuitySinceMs+window | exit 1，pass 13 / fail 5 | 断连重连、RE-02、RE-05 S11、RE-06 S12、RE-07 stale scheduled。 |
-| M4 | 领域：scheduled due 边界 `nowMs >= dueAtMs` 改 `>` | exit 1，pass 6 / fail 12 | 主样例、断连、跨目标、并发、新周期、RE-01/02/03、RE-05 S11、RE-06 S12、RE-07 S3b/claimed。 |
-| M5 | 领域：移除恢复分支 pauseOpenAttention(cleared,'cleared')，不取消 due/pending | exit 1，pass 15 / fail 3 | 恢复分支、跨目标、新周期。 |
-| M6 | owner：撤权 SQL 将 due 置回 scheduled 而非 cancelled | exit 1，pass 17 / fail 1 | 撤权分支原始 risk_due/旧 timer/新基线断言。 |
-| M7 | 领域：移除 target 隔离，prior episode 跨所有 target 选择 | exit 1，pass 9 / fail 9 | 主样例、恢复、断连、跨目标、RE-02/03/04、RE-05 S11、RE-06 S12。 |
-| M8 | 领域：移除 intent 去重/稳定身份（忽略已有 stage intent，intentKey 附加时间） | exit 1，pass 4 / fail 14 | 除恢复/撤权/锁/无策略外多数失败（主样例重启不重复、断连、跨目标、RE-01–RE-07、新周期）。 |
-| R1 | RE-01：failure cycle 每个 failed 覆盖 openStart（退化为最后失败） | exit 1，pass 17 / fail 1 | RE-01 P1/P2。 |
-| R2 | RE-02：无 prior disconnected 首次评估跳过 uncertain/lastKnown 持久化 | exit 1，pass 17 / fail 1 | RE-02 P6。 |
-| R3 | RE-03：移除 pending 取消 reason continuity-uncertain 的重激活分支 | exit 1，pass 15 / fail 3 | RE-03 P4/P5、RE-06 S12 组合恢复、RE-07 S3b 恢复。 |
-| R4 | RE-04：只读投影忽略持久化 generation/epoch/coverage fence | exit 1，pass 14 / fail 4 | RE-04 P3、RE-07 S3b、RE-07 stale scheduled、RE-07 stale claimed。 |
-| R5 | **RE-05 S9 定向**：无 prior 时 running 不论 openCycle 是否为 null 都开 active | exit 1，pass 17 / fail 1 | RE-05 S9（恢复后新 running 误报 active 被捕获）。 |
-| R6 | **RE-05/06 定向**：prior cleared 仅 proof==='exception' 才开新周期（running/unknown 沿用旧 cleared） | exit 1，pass 16 / fail 2 | RE-05 S11、RE-06 S12。 |
-| R7 | **RE-05/06 定向**：prior cleared 新 running 周期 continuity 错用 openCycleStartMs 而非 nowMs | exit 1，pass 17 / fail 1 | RE-05 S11（首次可信观察连续性锚点/到期断言）。 |
-| R8 | **RE-06 定向**：清除后新失败断连评估不持久化 ep2 uncertain（`seq===2` 直接 return） | exit 1，pass 17 / fail 1 | RE-06 S12（10:45 ep2 unknown/lastKnown/uncertain 断言）。 |
-| R9 | **RE-07 定向**：受信 `candidates()` 忽略 stale basis fence，返回旧 pending/claimed | exit 1，pass 16 / fail 2 | RE-07 S3b（stale candidates 空）、RE-07 stale claimed。 |
-| R10 | **RE-07 定向**：stale 投影仍原样暴露 pending/claimed `attention.intent` | exit 1，pass 16 / fail 2 | RE-07 S3b、RE-07 stale claimed（attention.intent null 断言）。 |
-| R11 | **RE-07 定向**：受信 `due()` stale 时不过滤 scheduled，旧定时被暴露 | exit 1，pass 17 / fail 1 | RE-07 stale scheduled due（facade due 隐藏 scheduled）。 |
-| R12 | **RE-07 定向**：stale 投影 due summaries 不过滤 scheduled | exit 1，pass 17 / fail 1 | RE-07 stale scheduled due（投影 due[] 断言）。 |
-| R13 | **RE-07 定向**：stale basis 下旧 scheduled token 不返回 basis-changed 而进入执行 | exit 1，pass 17 / fail 1 | RE-07 stale scheduled due（`stale-due/basis-changed` 零写入断言）。 |
+| M1 | 领域：每个新失败都使 reestablished 为真，重试/新失败重置连续性锚点 | exit 1，pass 14 / fail 6 | 主样例、断连重连、RE-01、RE-02、RE-05 S11、RE-06 S12。 |
+| M2 | 领域：disconnected 分类为 cleared/target-recovered | exit 1，pass 16 / fail 4 | 断连重连、RE-02、RE-03、RE-06 S12。 |
+| M3 | 领域：持续 due 用 startedAtMs+window 而非 continuitySinceMs+window | exit 1，pass 16 / fail 4 | 断连重连、RE-02、RE-06 S12、RE-07 stale scheduled；S11/S14 startedAt==continuity 同值不再被该变异区分。 |
+| M4 | 领域：scheduled due 边界 `nowMs >= dueAtMs` 改 `>` | exit 1，pass 6 / fail 14 | 主样例、断连、跨目标、并发、新周期、RE-01/02/03、RE-05 S11、RE-06 S12、RE-07 S3b/claimed、RE-08 S13/S14。 |
+| M5 | 领域：移除恢复分支 pauseOpenAttention(cleared,'cleared')，不取消 due/pending | exit 1，pass 16 / fail 4 | 恢复分支、跨目标、新周期、RE-08 S14。 |
+| M6 | owner：撤权 SQL 将 due 置回 scheduled 而非 cancelled | exit 1，pass 19 / fail 1 | 撤权分支原始 risk_due/旧 timer/新基线断言。 |
+| M7 | 领域：移除 target 隔离，prior episode 跨所有 target 选择 | exit 1，pass 10 / fail 10 | 主样例、恢复、断连、跨目标、RE-02/03/04、RE-05 S11、RE-06 S12、RE-08 S14 等。 |
+| M8 | 领域：移除 intent 去重/稳定身份（忽略已有 stage intent，intentKey 附加时间） | exit 1，pass 4 / fail 16 | 除恢复/撤权/锁/无策略外多数失败（主样例重启不重复、断连、跨目标、RE-01–RE-08、新周期）。 |
+| R1 | RE-01：failure cycle 每个 failed 覆盖 openStart（退化为最后失败） | exit 1，pass 19 / fail 1 | RE-01 P1/P2。 |
+| R2 | RE-02：无 prior disconnected 首次评估跳过 uncertain/lastKnown 持久化 | exit 1，pass 19 / fail 1 | RE-02 P6。 |
+| R3 | RE-03：移除 pending 取消 reason continuity-uncertain 的重激活分支 | exit 1，pass 17 / fail 3 | RE-03 P4/P5、RE-06 S12 组合恢复、RE-07 S3b 恢复。 |
+| R4 | RE-04：只读投影忽略持久化 generation/epoch/coverage fence | exit 1，pass 16 / fail 4 | RE-04 P3、RE-07 S3b、RE-07 stale scheduled、RE-07 stale claimed。 |
+| R5 | RE-05 S9 定向：无 prior 时 running 不论 openCycle 是否为 null 都开 active | exit 1，pass 19 / fail 1 | RE-05 S9（恢复后新 running 误报 active 被捕获）。 |
+| R6 | RE-05/06 定向：prior cleared 仅 proof==='exception' 才开新周期（running/unknown 沿用旧 cleared） | exit 1，pass 18 / fail 2 | RE-05 S11、RE-06 S12。 |
+| **R7** | **RE-08 定向（反转方向）**：把开放失败周期内 running 重试的连续性锚回评估 nowMs（覆盖无 prior、prior cleared、closedForPrior 新周期三路径） | exit 1，pass 17 / fail 3 | RE-05 S11（更正后 due03:10/verifiedSince02:40）、RE-08 S13（10:05 首评 due02:30 不再漂到 02:35）、RE-08 S14（closedForPrior 新周期 due03:10）。 |
+| R8 | RE-06 定向：清除后新失败断连评估不持久化 ep2 uncertain（`seq===2` 直接 return） | exit 1，pass 19 / fail 1 | RE-06 S12（10:45 ep2 unknown/lastKnown/uncertain 断言；重连 02:50/03:20 仍通过）。 |
+| R9 | RE-07 定向：受信 `candidates()` 忽略 stale basis fence，返回旧 pending/claimed | exit 1，pass 18 / fail 2 | RE-07 S3b、RE-07 stale claimed。 |
+| R10 | RE-07 定向：stale 投影仍原样暴露 pending/claimed `attention.intent` | exit 1，pass 18 / fail 2 | RE-07 S3b、RE-07 stale claimed。 |
+| R11 | RE-07 定向：受信 `due()` stale 时不过滤 scheduled | exit 1，pass 19 / fail 1 | RE-07 stale scheduled due（facade due 隐藏 scheduled）。 |
+| R12 | RE-07 定向：stale 投影 due summaries 不过滤 scheduled | exit 1，pass 19 / fail 1 | RE-07 stale scheduled due（投影 due[] 断言）。 |
+| R13 | RE-07 定向：stale basis 下旧 scheduled token 不返回 basis-changed 而进入执行 | exit 1，pass 19 / fail 1 | RE-07 stale scheduled due（`stale-due/basis-changed` 零写入断言）。 |
 
 ## 改动文件（相对 base `9724f84`）
 
@@ -289,16 +330,16 @@ T 评估 10:40：`newCandidates=[]`，episode `ep2T='…T:DEP-7:ep2'` active sta
 
 | 命令（实际执行） | 结果 |
 | --- | --- |
-| `$pnpm typecheck`（第二轮整改后） | **PASS**（exit 0；`tsc -p tsconfig.json` 无错误） |
-| `$pnpm build`（第二轮整改后） | **PASS**（exit 0；Nx 4 projects：contracts/presentation/core/dsh-plugin；最终恢复后重新 build 成功） |
-| `$pnpm architecture-check`（第二轮整改后） | **PASS**（exit 0；source/bundle/package/workflow 等 36/36 tests pass；DI 后确认 infrastructure 不 import domain） |
-| `node --test tests/integration/risk-episode.test.mjs`（第二轮整改后） | **PASS**（exit 0；**18** tests / 18 pass / 0 fail，约 3.7s；含 RE-01–RE-04 与 RE-05–RE-07 新增回归，变异恢复后再跑 18/18） |
-| `node --test tests/integration/source-isolation.test.mjs` | 第一轮直接运行 **PASS**（11/11）；第二轮随完整 `test:integration` 再次执行通过（#66 无回归） |
-| `$pnpm test:integration`（第二轮整改后） | **PASS**（exit 0；**369** tests / 369 pass / 0 fail / 0 skipped，约 27.4s；含 #66 11 例与 #67 18 例，总数 > 第一轮 359/第二轮 363） |
-| `$pnpm test:foundation`（第二轮整改后） | **PASS**（exit 0；vitest 2 files / 18 tests passed） |
-| `$pnpm test:governance`（第二轮整改后） | **PASS**（exit 0；49 tests / 49 pass / 0 fail） |
-| `$pnpm test:handover`（第二轮整改后） | **PASS**（exit 0；8 tests / 8 pass / 0 fail） |
-| 临时变异脚本 `node "$env:TEMP\wn-risk-mutate-r3.mjs"`（M1–M8 + R1–R13，第二轮整改后） | **PASS（预期 FAIL 全部被捕获）**：M1 fail6、M2 fail4、M3 fail5、M4 fail12、M5 fail3、M6 fail1、M7 fail9、M8 fail14；R1/R2 fail1、R3 fail3、R4 fail4、R5 fail1、R6 fail2、R7/R8 fail1、R9/R10 fail2、R11/R12/R13 fail1；`MUTATION_ALL_CAUGHT=true`；恢复后 `restoredPass=18,restoredFail=0,exit=0` |
+| `$pnpm typecheck`（第三轮整改后） | **PASS**（exit 0；`tsc -p tsconfig.json` 无错误） |
+| `$pnpm build`（第三轮整改后） | **PASS**（exit 0；Nx 4 projects：contracts/presentation/core/dsh-plugin；最终恢复后重新 build 成功） |
+| `$pnpm architecture-check`（第三轮整改后） | **PASS**（exit 0；source/bundle/package/workflow 等 36/36 tests pass） |
+| `node --test tests/integration/risk-episode.test.mjs`（第三轮整改后） | **PASS**（exit 0；**20** tests / 20 pass / 0 fail，约 3.6s；含 RE-01–RE-04、RE-05–RE-07、RE-08 S13/S14 与更正后的 S11，变异恢复后再跑 20/20） |
+| `node --test tests/integration/source-isolation.test.mjs` | 第一轮直接运行 **PASS**（11/11）、第二轮整改后直接复跑 **PASS**（11/11）；第三轮随完整 `test:integration` 再次执行通过（#66 无回归） |
+| `$pnpm test:integration`（第三轮整改后） | **PASS**（exit 0；**371** tests / 371 pass / 0 fail / 0 skipped，约 27.5s；含 #66 11 例与 #67 20 例，总数 > 369/363/359） |
+| `$pnpm test:foundation`（第三轮整改后） | **PASS**（exit 0；vitest 2 files / 18 tests passed） |
+| `$pnpm test:governance`（第三轮整改后） | **PASS**（exit 0；49 tests / 49 pass / 0 fail） |
+| `$pnpm test:handover`（第三轮整改后） | **PASS**（exit 0；8 tests / 8 pass / 0 fail） |
+| 临时变异脚本 `node "$env:TEMP\wn-risk-mutate-r4.mjs"`（M1–M8 + R1–R13，第三轮整改后；R7 已反向更正） | **PASS（预期 FAIL 全部被捕获）**：M1 fail6、M2 fail4、M3 fail4、M4 fail14、M5 fail4、M6 fail1、M7 fail10、M8 fail16；R1/R2 fail1、R3 fail3、R4 fail4、R5 fail1、R6 fail2、**R7 fail3（S11/S13/S14）**、R8 fail1、R9/R10 fail2、R11/R12/R13 fail1；`MUTATION_ALL_CAUGHT=true`；恢复后 `restoredPass=20,restoredFail=0,exit=0` |
 | `$pnpm test`（单条整包脚本包装）/ `test:browser` / `test:host` | **NOT RUN**（`test` 的四个组成命令 architecture-check/test:integration/test:foundation/test:handover 已分别实跑 PASS；浏览器/宿主验证未运行，不声称这些门禁结果） |
 
 ## 已知失败、未测与残余限制
@@ -307,7 +348,7 @@ T 评估 10:40：`newCandidates=[]`，episode `ep2T='…T:DEP-7:ep2'` active sta
 - 仅实现 REQ-050 合成样例的策略：A immediate、T sustained 30min；策略为代码内不可变已确认 fixture，无 Profile 预览/确认/编辑/撤销 UI，无其他角色（需求负责人/门槛/交付影响）策略，不实现 deadline/prerequisite/dependency 等其他信号，不建通用规则引擎/DSL。
 - 只做本地 Workbench 候选与本地 `claim/accept` 回执；无真实外部通知渠道、无真实宿主 UI/浏览器渲染/动画/at-most-once 外部投递认证；无 seen/dismiss/查看清除/多端已读同步/冷却/升级策略；已 accepted 的提示不可外部召回，仅本地状态保持历史。
 - 断连是受信合成控制 `setConnectivity`（宿主/源运行状态），未接真实 Adapter 连接探测、超时或真实网络故障；断连期间保留 lastKnown 并在重连后按新评估时刻重新起算持续窗口；真实断连检测延迟/休眠/系统时钟跳变未实测。
-- `risk` 投影依赖 `requirements`+`deployments` 双当前 grant（REQ-050 工作台上下文）。撤权/重授在 #66 共享分区上递增 generation/epoch、重置 coverage；被撤权主体立即 `unavailable`/取消 due 与未交付 pending（accept 保留历史）。**第二轮 RE-07 后最终语义**：同分区其他仍获准主体的只读投影绑定持久化 basis fence；basis stale 时投影动态降级 `basis.stale=true/truth=unknown/reason=basis-fenced-re-evaluation-required/coverage=unknown/lastKnown/episode uncertain/eligibility unknown/nextDueAt null`，`attention.intent` 对 pending/claimed 隐去（accepted/cancelled 历史保留），`notificationCandidates=[]`；受信 `candidates()` stale 时返回空；`due()`/投影 due summaries 过滤 scheduled（fired/cancelled 历史保留）；旧 scheduled token 在 stale basis 下返回 `stale-due/basis-changed` 且零写入。raw `risk_episode/risk_subject_state/risk_intent/risk_due` 保留上次提交供审计，直到该主体下一次显式 `evaluate` 在新 basis 下原子持久化 unknown/lastKnown、取消 pending（`continuity-uncertain`）与 claimed（`continuity-uncertain-claimed`，不自动恢复；重连呈现 suppressed/no-replay）、取消旧 scheduled due 并更新 fence。`history()` 保持 raw 审计；没有后台自动重评/推送所有受影响主体、`pnpm test` 单命令包装未运行；真实外部投递/宿主/性能/断电未测，仍不承诺外部 exactly-once。
+- `risk` 投影依赖 `requirements`+`deployments` 双当前 grant（REQ-050 工作台上下文）。撤权/重授在 #66 共享分区上递增 generation/epoch、重置 coverage；被撤权主体立即 `unavailable`/取消 due 与未交付 pending（accept 保留历史）。**最终（第三轮 RE-08）basis fence 与恢复语义**：同分区其他仍获准主体的只读投影绑定持久化 basis fence；basis stale 时投影动态降级 `basis.stale=true/truth=unknown/reason=basis-fenced-re-evaluation-required/coverage=unknown/lastKnown/episode uncertain/eligibility unknown/nextDueAt null`，`attention.intent` 对 pending/claimed 隐去（accepted/cancelled 历史保留），`notificationCandidates=[]`；受信 `candidates()` stale 时返回空；`due()`/投影 due summaries 过滤 scheduled（fired/cancelled 历史保留）；旧 scheduled token 在 stale basis 下返回 `stale-due/basis-changed` 且零写入。raw `risk_episode/risk_subject_state/risk_intent/risk_due` 保留上次提交供审计，直到该主体下一次显式 `evaluate` 在新 basis 下原子持久化 unknown/lastKnown、取消 pending（`continuity-uncertain`）与 claimed（`continuity-uncertain-claimed`，不自动恢复；重连呈现 suppressed/no-replay）、取消旧 scheduled due 并更新 fence。`history()` 保持 raw 审计。连续性锚点最终规则：开放失败周期内 failed 或 running 首次建 active 均锚到本周期首次失败 `openCycleStartMs`（running 重试不重置起点，RE-08）；只有连接/覆盖 unknown（prior uncertain 后重连确证）才把 `verifiedSince` 重置为重连时刻且 `interrupted=true`。仍未实现后台自动重评/推送所有受影响主体、`pnpm test` 单命令包装未运行；真实外部投递/宿主/性能/断电未测，仍不承诺外部 exactly-once。
 - 投影的 `evaluatedAt`/`startedAt`/`dueAt`/`episode` 时钟统一规范化为 UTC ISO；`signal.evidence[].observedAt` 保留来源原始偏移字符串（如 `+08:00`）；不把 observedAt 当评估时钟。`version/stamp` 是派生内容/评估时钟哈希，不产生业务事件，不是权限票据。
 - `risk_due.due_token` 是应用层随机 UUID 调度器 token，不出现在 Workbench 投影；`risk().due/history` 是受信运行时 facade。没有后台 timer 调度器/优先队列/跨进程 worker；由受信调用方以固定时钟触发 `evaluate`，测试中的“timer”以旧 token 调用来模拟。未测真实定时器抖动、长期运行性能、500 需求负载、断电/进程强杀（仅 close/reopen、双连接竞争、外部 SQLite 锁回滚）。
 - 未改 #49 `r101-store.ts`/R-101 切片；本切片沿用 #66 的同一 SQLite owner 纪律与受管生命周期作为 #49 持久进度基础，不声称新增 #49 内核模块。
@@ -315,13 +356,13 @@ T 评估 10:40：`newCandidates=[]`，episode `ep2T='…T:DEP-7:ep2'` active sta
 
 ## 下一步建议
 
-1. 由 lead 更新任务/评审材料（push 分支、PR #93/评论由协调者执行；本实施者未调用 GitHub 写接口）；绑定 base `9724f848…`、第二轮被复核 head `716f3cb…`、第一轮被复核 head `ad419c7…`、第二轮整改生产提交 `f23681c…`、测试提交 `96f812b…`、最终文档 head（最终回报给出）与测试环境；通知独立复核者从 issue #67 原验收、PER-003–006/PER-004 §4.1/§5/DD-06 §§3–6/H3 原文独立确定预期，实际运行 typecheck/build/architecture/risk 18/integration 369/foundation/governance/handover 与必要变异，重点复核 S9/S11/S12/S3b 及前两轮全部回归是否关闭；不由实施者签 PASS。
-2. 若本轮整改后独立复核仍有阻断，按预算/返工规则停止该项自动重试并保留本分支/worktree 检查点；不自行合流/main/领下一项、不改其他工作区。
+1. 由 lead 更新任务/评审材料（push 分支、PR #93/评论由协调者执行；本实施者未调用 GitHub 写接口）；绑定 base `9724f848…`、第三轮被复核 head `6fe19dc…`、第二轮被复核 head `716f3cb…`、第三轮整改生产提交 `f9fb1da…`、测试提交 `18b8581…`、最终文档 head（最终回报给出）与测试环境；通知独立复核者从 issue #67 原验收、PER-003–006/PER-004 §4.1/§5/DD-06 §§3–6/H3 原文独立确定预期，实际运行 typecheck/build/architecture/risk 20/integration 371/foundation/governance/handover 与必要变异，重点复核 S13/S14、更正后的 S11（due03:10/verifiedSince02:40）及前几轮全部回归是否关闭；不由实施者签 PASS。
+2. 若第三轮整改后独立复核仍有阻断，按预算/返工规则停止该项自动重试并保留本分支/worktree 检查点；不自行合流/main/领下一项、不改其他工作区。
 3. 后续阶段若要接真实宿主/通知渠道/策略 Profile 闭环或更大范围感知规则，需另行授权与设计，不在本切片内扩大。
 
 ## 交棒信息（最终回报同步给出）
 
-- 状态：第二轮复核整改候选可审（remediation-2 review-ready，非 accepted）；branch `codex/m3-risk-episode`；base `9724f84807032ba7049c024e80bc6a2ba9f76450`；第二轮被复核 head `716f3cb6032faba69bd49b6673a056b0af56e7a8`；第二轮整改生产提交 `f23681ca500935b062fb7c350339a1415a17855c`；测试提交 `96f812b3de50962e8a53e4e93bbb61c4a772fb73`；最终 HEAD=本报告文档提交（完整 SHA 见最终回报）；Draft PR #93。
-- 执行窗口：Asia/Singapore 2026-12-15 14:44 开始（首版），第一轮整改约 15:22 开始，第二轮整改约 15:42 开始，结束实际时间见最终回报；全程在 02:00–20:00 允许窗口内；未 spawn 子 Agent、未 GitHub 写、未改 main/其他 worktree。
+- 状态：第三轮复核整改候选可审（remediation-3 review-ready，非 accepted）；branch `codex/m3-risk-episode`；base `9724f84807032ba7049c024e80bc6a2ba9f76450`；第三轮被复核 head `6fe19dca3bbb38d0d8f3376c534e50583116617a`；第三轮整改生产提交 `f9fb1da78495d2ad1f9b8a6346de6fc005b70102`；测试提交 `18b8581a2f95a75b091081f2bff127d00be2c765`；最终 HEAD=本报告文档提交（完整 SHA 见最终回报）；Draft PR #93。
+- 执行窗口：Asia/Singapore 2026-12-15 14:44 开始（首版），第一轮整改约 15:22 开始，第二轮整改约 15:42 开始，第三轮整改约 16:05 开始，结束实际时间见最终回报；全程在 02:00–20:00 允许窗口内；未 spawn 子 Agent、未 GitHub 写、未改 main/其他 worktree。
 - 可得用量：Unknown（本子会话未获得 token/配额计量遥测）。
 - 失败反例/剩余缺口/未测项：见上两节；无已知测试失败，未测项不得推定为通过。
