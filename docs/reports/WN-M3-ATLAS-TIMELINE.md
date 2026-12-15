@@ -2,16 +2,59 @@
 
 ## 任务、授权、基准与候选状态
 
-- 任务：`WN-M3-ATLAS-TIMELINE` / [#68](https://github.com/LordVenatagon/dsh-worknerve/issues/68)，父目标 [#2 需求工作台](https://github.com/LordVenatagon/dsh-worknerve/issues/2)。Intake：[issue #68 comment 7728334648](https://github.com/LordVenatagon/dsh-worknerve/issues/68#issuecomment-7728334648)。
+- 任务：`WN-M3-ATLAS-TIMELINE` / [#68](https://github.com/LordVenatagon/dsh-worknerve/issues/68)，父目标 [#2 需求工作台](https://github.com/LordVenatagon/dsh-worknerve/issues/2)。Intake：[issue #68 comment 7728334648](https://github.com/LordVenatagon/dsh-worknerve/issues/68#issuecomment-7728334648)。草稿 PR：[LordVenatagon/dsh-worknerve#94](https://github.com/LordVenatagon/dsh-worknerve/pull/94)（Draft；本会话未 push/未改 PR）。
 - 授权：[常设阶段接续 WN-STAGE-CONTINUE-20261215-r1](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7719924098) 与连续交付规则 PR #87；`#49`、`#61`（PR #86）、`#62`（PR #88）、`#64`、`#65`、`#66`（PR #92）、`#67`（PR #93）已合入基准。仅公开合成数据、真实本地 runtime/module 与合成浏览器 harness；未接真实企业平台/凭据、真实 DSH 宿主外发、发布部署、#10 封存域或冻结 Atlas 原件。
 - 执行身份：协调者 `lead` 委派的单一实施写入会话 `atlas-timeline-implementer`；attempt `m3-atlas-timeline-01`；分支 `codex/m3-atlas-timeline`；隔离 worktree `D:\itemPerson\dsh-worknerve-wt\m3-atlas-timeline`。未创建子 Agent，未调用 GitHub 写接口。
 - 起始基准：`main` = `20424af5a8b64cf6041f4df049e5bd18d1484d44`（工作区 clean）。
-- 提交记录（分步提交）：
+- 首版提交记录（保留历史，已被第一轮独立复核打回）：
   - `feat(m3): add authorized workbench timeline projection and R-101 occurrence instants (#68)`：公共契约、DD06 纯投影、R-101 发生时刻加法、composition/capability 授权接线、presentation 业务时区格式化与客户端导出。
-  - `test(m3): cover timeline browser replay, authorization, unknown dates and viewport stability (#68)`：合成 fixture、10 个集成用例、5 个新增浏览器用例、浏览器 harness 时间轴 UI/样式/合成桥。
-  - `docs(m3): report timeline projection and browser verification (#68)`：本报告。
+  - `test(m3): cover timeline browser replay, authorization, unknown dates and viewport stability (#68)`：合成 fixture、首版 10 个集成用例、5 个新增浏览器用例、浏览器 harness 时间轴 UI/样式/合成桥。
+  - `docs(m3): report timeline projection and browser verification (#68)`：首版报告（旧候选 head `c4ec02168b9535bee35e3c159a5f266bf9c4c968`）。
+- 第一轮整改提交记录（同一分支/worktree；分步提交）：
+  - `fix(m3): fence managed R-101 timeline with store authority and keep healthy quality (#68 F1-F3)`：修复 F1 受管默认 `mayRead=false` 误 fence、F2 completed 短路绕过授权、F3 requirement 根节点误判非法；`occurredAt` 重放不一致冲突。
+  - `test(m3): cover managed default R-101 same-handle queries, revocation and quality (#68 F1-F3)`：补受管默认路径同句柄/未授权主体/真撤权/健康质量/未知 kind 反例回归，浏览器 app 改用 presentation 导出的业务时区格式化。
+  - `docs(m3): record #68 first-round review remediation and boundary rulings`：本报告更新。
   - 最终候选 head = 包含本报告的 `codex/m3-atlas-timeline` 提交；精确 SHA 以交付回执和 `git rev-parse HEAD` 为准（未合入 main）。
-- 状态：**review-ready / 候选可审**（仅实施方自测与证据交付；**独立复核待未参与实施的新上下文执行；本报告不签发 PASS、M3 阶段验收或产品验收**）。
+- 状态：**review-ready / 第一轮整改候选**（第一轮独立复核 NEEDS_REVISION；本报告仅记录实施方整改与自测证据，**整改后的独立复验待未参与实施的新上下文执行；本报告不签发 PASS、M3 阶段验收或产品验收**）。
+
+## 第一轮独立复核与整改（F1–F3，保留历史）
+
+**第一轮独立复核（非实施者，绑定 base `20424af5a8b64cf6041f4df049e5bd18d1484d44` / 首版 head `c4ec02168b9535bee35e3c159a5f266bf9c4c968`）：NEEDS_REVISION（F1 High/Blocker、F2 High、F3 Medium）。** 复核确认注入 fixture/浏览器 6/6、集成 381/381、真实 Chrome 焦点/视口/撤权/迟到/范围隔离等正向路径通过，但独立探针经真实受管默认 backend `createManagedBackendRuntime({ r101DatabasePath })`（非 fixture ports）发现首版测试与浏览器桥未覆盖的缺陷。以下逐项整改：
+
+| Finding | 首版缺陷/根因 | 本次整改（已实跑） | 回归证据 |
+| --- | --- | --- | --- |
+| **F1 High/Blocker** | `composition.ts` 时间轴 fence 复用本层 `mayRead`；默认受管无 `ports` 时该函数恒为 `() => false`。同一受管 `ViewClient` 句柄首次成功后 `timelineDelivered=['R-101']`，第二查询即被永久 fence：同句柄重复 requirement、active→completed 等返回 `unavailable`；真实 R-101 默认路径刷新/主动查询完成项被破坏。 | 新增受管权威 `managedTimelineAllowed()`：以 `store.contextReadable(subject,'R-101')`（加可选外部 `ports.access.mayRead`）为准；`timelineStillAllowed()` 在受管分支使用它，不再使用默认 false 的旧 `mayRead`。受管分支每次查询（含 completed/空集与投影后交付前）都复验；旧句柄在已交付范围真实失去许可时永久 fenced。注入分支仍按其 `mayRead` 语义。 | 新集成用例 `managed default R-101 same handle...`：同一 `a=runtime.openView('A')` 依次 active→completed→requirement→重复刷新（版本稳定）→真实改期后重取两次→再 active/completed，全部 `ok`；真 `r101().revoke('A')` 后同句柄 active/completed/requirement 与全新句柄全部 `unavailable`。可复现探针实际输出（见下）。 |
+| **F2 High** | 受管 `completed` 分支在 `composition.ts` 中先于任何 subject/grant 检查短路返回 `ok complete` 空集；默认受管 B/Mallory 及撤权后 A 的 completed 均 `ok`，绕过授权、把撤权显示为“完整空集”。 | 受管分支在任何 scope 投影前先执行 `timelineStillAllowed()` + `managedTimelineAllowed()`；completed 不再短路跳过授权，且其质量改从已授权 `reader.query('R-101')` 的 `quality.coverage/limitations` 获取，不再硬编码 `complete`。未授权/未知/撤权主体统一 `unavailable`。 | 新用例断言 B、`Mallory` 的 active/completed/requirement 全部 `unavailable`；`revoke('A')` 后旧句柄与全新句柄 completed 均 `unavailable`；已授权 A 的 completed 仍 `ok` 空集 `complete`（质量来自受管 Context 权威）。探针实际输出见下。 |
+| **F3 Medium** | 受管 `composition.ts` 把 Context 全部节点（含结构化根 `R-101` kind `requirement`）送入投影；`timeline.ts` 把所有非 `phase/milestone` kind 判 `invalid=true`。健康 R-101 初始 item 被误降为 `partial`/`invalid-source-record`（并带 `source-unknown` 来自 checkpoint unknown），改期后仍 `invalid-source-record`/聚合 `source-partial`。 | `timeline.ts` 显式忽略结构化 `kind:'requirement'` 根节点（不是生命周期节点、不判非法），仅将合法 `phase/milestone` 节点投影；未知 kind（如 `task`）、缺失 label、非法日期/时刻仍标 `invalid-source-record` 并降级。初始 checkpoint `unknown` 保留权威 `unknown`/`source-unknown`，不产生虚假 `invalid-source-record`/`source-partial`。 | 受管主用例新增断言：初始 item/aggregate `coverage:unknown, limitations:['source-unknown']`，不含 `invalid-source-record`/`source-partial`；两次真实改期后 item/aggregate `coverage:complete, limitations:[]`。新用例 `lifecycle projection ignores structured requirement root...` 验证 requirement 根被忽略、健康 complete；加入 kind `task` 时仍 `partial`/`invalid-source-record`。 |
+
+**受管默认路径可复现探针实际输出（最终源码重建后实跑；无 fixture ports；`a=runtime.openView('A')` 全程同一句柄）：**
+
+```text
+same-handle active#1   {"status":"ok","scope":"active","coverage":"unknown","limitations":["source-unknown"],"items":[{"id":"R-101","quality":{"coverage":"unknown","limitations":["source-unknown"]},"original":"2026-12-18","current":"2026-12-18","changes":[]}]}
+same-handle completed  {"status":"ok","scope":"completed","coverage":"complete","limitations":[],"items":[]}
+same-handle target     {"status":"ok","scope":"requirement","coverage":"unknown","limitations":["source-unknown"],"items":[{"id":"R-101","quality":{"coverage":"unknown","limitations":["source-unknown"]},"original":"2026-12-18","current":"2026-12-18","changes":[]}]}
+same-handle target refresh "ok"
+B completed            {"status":"unavailable"}
+Mallory completed      {"status":"unavailable"}
+after reschedule#1     {"status":"ok","scope":"requirement","coverage":"complete","limitations":[],"items":[{"id":"R-101","quality":{"coverage":"complete","limitations":[]},"original":"2026-12-18","current":"2026-12-20","changes":[{"prior":"2026-12-18","next":"2026-12-20","occurredAt":"2026-12-15T02:30:00Z"}]}]}
+after reschedule#2     {"status":"ok","scope":"requirement","coverage":"complete","limitations":[],"items":[{"id":"R-101","quality":{"coverage":"complete","limitations":[]},"original":"2026-12-18","current":"2026-12-22","changes":[{"prior":"2026-12-18","next":"2026-12-20","occurredAt":"2026-12-15T02:30:00Z"},{"prior":"2026-12-20","next":"2026-12-22","occurredAt":"2026-12-15T06:45:00Z"}]}]}
+replay same occurredAt {"status":"ok","command":"probe-1","digest":"probe-d1","replayed":true}  # token 省略
+replay different occurredAt {"status":"conflict"}
+revoked old handle completed   {"status":"unavailable"}
+revoked fresh handle completed {"status":"unavailable"}
+```
+
+**低风险观察整改：**
+
+- `app.tsx` 不再复制 `formatInstant`；改为从 `@worknerve/dsh-plugin/client` 导入 presentation 导出的 `formatBusinessZonedTime`（Vite harness `fs.allow` 增加 `packages/dsh-plugin`/`packages/presentation` 只读根）；浏览器 6/6 重跑保持，实际 UI 输出与 presentation 单测一致。
+- `r101-store.ts` 重放同一 `command`/`digest`/`date` 时新增校验已存 `reschedule_time.occurred_at`：`occurredAt` 不同或缺失（原记录有值）返回 `{status:'conflict'}`，不再静默 no-op；相同值仍 `replayed:true`；无发生时刻的旧收据重放保持兼容。
+
+**已披露边界的复核裁定（写入本报告）：**
+
+- **(a) 未接 #64 `observe()` / #65 `observeDelta()`**：可接受为合成切片后置，非独立阻断。本候选**不宣称**真实宿主 push/Delta 连续性；真实受管 R-101 的失效驱动（何时触发时间轴刷新/重取）仍未接线，列为残余；浏览器 harness 仅使用合成 SSE 失效提示→重新授权完整 query。
+- **(b) 未接 #62 续页**：文字委托未完全兑现；在有界合成切片（≤10 条）内 lead 记录为**明确后置项**，本候选**不宣称“已消费 #62 分页”**。触发条件：**>10 行 / 500 行、全量验收或真实接入前必须接入有界 continuation 与 UI 续页**；#62 原 `requirements.read` 分页语义与回归保持通过，时间轴独立能力拒绝混用分页字段。
+- **(c) 浏览器合成桥用 fixture ports**：合成验收可接受；Vite bridge 确实调用真实 `createManagedBackendRuntime({ports: fixture.ports}).openView(...).query`，但只走注入 `ports.timeline` 分支，不覆盖真实受管 store 分支，首版 6/6 掩盖 F1–F3。本次已补**集成层真实默认受管 R-101 路径回归**与可复现探针证据（上）；浏览器 6/6 仍只覆盖合成 fixture，不宣称其覆盖受管 store 分支。
+- **(d) 注入源撤权后从未观察旧句柄即重授权可读新基线**：注入端口残余，可接受；真实接入前须由 store/可信 revision 权威 fence。F1/F2 为独立缺陷，不因此豁免，已分别修复并补回归。
 
 ## 原目标与本次交付
 
@@ -21,11 +64,11 @@
 2. **DD06 纯投影**（新增 `packages/worknerve/src/domains/perception/timeline.ts`）：`projectRequirementTimeline(input, request)` 消费已提交、已授权的 Context 阶段/里程碑/证据与需求排期，输出规范排序、深冻结的时间轴视图与内容版本 `tl1:<16hex>`。不读存储、不读墙钟、不调用模型；不从标题/日期/数组顺序推断。
 3. **R-101 真实 store 与 #49 改期组合**（`packages/worknerve/src/infrastructure/r101-store.ts`）：`R101RescheduleCommand` 增加可选 `occurredAt`（带显式 `Z`/`±HH:MM` offset 的合法 instant）；同事务在新增加法表 `reschedule_time(seq, occurred_at)` 记录发生时刻；新增只读、需当前 grant 的 `readTimelineSchedule`。既有 `read()` 返回形状、事件、收据、读单元、Delta、#61 上下文表与 M2 行为不变；无 `occurredAt` 的改期仍被接受，但时间保持未知。
 4. **受信装配与授权**（`packages/worknerve/src/capabilities/index.ts`、`composition/index.ts`）：
-   - 受管 `r101DatabasePath` 运行时由 R-101 store 的已提交 Context 投影 + `readTimelineSchedule` 生成 `R-101` 时间轴；阶段/边/证据与下一节点来自真实 #61 Context seed（`R-101-P3 Verification` 由显式 `state:'next'` 得出），证据保留 `observedAt`，改期发生时刻来自 #49 真实提交。
+   - 受管 `r101DatabasePath` 运行时由 R-101 store 的已提交 Context 投影 + `readTimelineSchedule` 生成 `R-101` 时间轴；阶段/边/证据与下一节点来自真实 #61 Context seed（`R-101-P3 Verification` 由显式 `state:'next'` 得出），证据保留 `observedAt`，改期发生时刻来自 #49 真实提交。**受管授权/交付 fence 使用 `store.contextReadable`（加可选外部 access）而非默认 false 的旧 `mayRead`；所有 scope（含 completed/空集）先授权后投影；结构化 requirement 根不参与节点投影。**
    - 注入 `RuntimePorts.timeline` 的合成世界（浏览器 harness）由受信 composition 先按当前 `RequirementAccess.mayRead` 粗粒度授权裁剪、再按范围过滤/投影，交付前再次复验每项许可；隐藏记录不进入结果、计数、质量或版本。每个 view 句柄在已交付范围失去许可/观察到撤权后永久 fenced，重授权后旧句柄不复活，仅新句柄读新基线。
    - 新能力拒绝分页/续页字段（`invalid-request`）与非法 `lifecycle`，保持 `requirements.read` 分页令牌与 `requirements.context.read` 目的隔离；无 resolver 时 `unavailable`；未知 capability 仍 `unsupported`。
 5. **业务时区格式化**（`packages/presentation/src/index.ts`，`packages/dsh-plugin/src/client/index.ts` 导出）：`formatBusinessZonedTime(instant, timeZone)` 将权威 instant 在已确认业务时区（合成场景 `Asia/Singapore`）格式化；**date-only 计划日期不经过该函数**，原样展示，不做宿主/浏览器时区换算。
-6. **浏览器 UI**（`tests/harness/browser/app.tsx`、`style.css`、`vite.config.mts`）：在现有 Vite + React + Playwright 合成 harness 中扩展为时间轴；合成桥经真实 `createManagedBackendRuntime({ ports: fixture.ports }).openView(subject).query({capability:'workbench.timeline.read', ...})` 读取，不绕过运行时授权。
+6. **浏览器 UI**（`tests/harness/browser/app.tsx`、`style.css`、`vite.config.mts`）：在现有 Vite + React + Playwright 合成 harness 中扩展为时间轴；合成桥经真实 `createManagedBackendRuntime({ ports: fixture.ports }).openView(subject).query({capability:'workbench.timeline.read', ...})` 读取，不绕过运行时授权；发生时间直接使用 presentation 导出的 `formatBusinessZonedTime`。
 
 ## 时间轴公开结果语义
 
@@ -68,7 +111,7 @@ node ./node_modules/nx/dist/bin/nx.js run-many -t build --exclude dsh-worknerve 
 node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.config.ts
 ```
 
-实际结果：**6 passed（5.3s）**——原 `foundation.spec.ts` 1 例保持通过，新增 `timeline.spec.ts` 5 例全部通过。新增用例即独立可回放的浏览器操作脚本与断言（每例先 `POST /fixture/control reset`，仅合成控制端点可 `reset/update/coverage/revoke/grant`，同源校验）；完整步骤在 [tests/browser/timeline.spec.ts](../../tests/browser/timeline.spec.ts)，fixture 在 [tests/fixtures/timeline.mjs](../../tests/fixtures/timeline.mjs)。
+实际结果：**6 passed（首版 5.3s；整改后使用共享 formatter 重跑 5.2s）**——原 `foundation.spec.ts` 1 例保持通过，新增 `timeline.spec.ts` 5 例全部通过。新增用例即独立可回放的浏览器操作脚本与断言（每例先 `POST /fixture/control reset`，仅合成控制端点可 `reset/update/coverage/revoke/grant`，同源校验）；完整步骤在 [tests/browser/timeline.spec.ts](../../tests/browser/timeline.spec.ts)，fixture 在 [tests/fixtures/timeline.mjs](../../tests/fixtures/timeline.mjs)。
 
 | 浏览器用例 | 操作回放（摘要） | 实际观察 / 断言 |
 | --- | --- | --- |
@@ -94,23 +137,23 @@ node node_modules/@playwright/test/cli.js test --config tests/browser/playwright
 
 ## 实际验证命令与结果
 
-生产源码与构建（最终候选，报告提交只改文档；最后的小幅补丁仅改浏览器 harness/test）：
+第一轮整改后生产源码与构建（最终候选；以下命令均在 F1–F3 修复及低风险整改落地后重建并实跑；报告提交只改文档）：
 
 | 命令 | 结果 |
 | --- | --- |
 | `node ./node_modules/typescript-native/bin/tsc -p tsconfig.json` | PASS，exit 0 |
 | `node ./node_modules/typescript-native/bin/tsc -p tests/harness/browser/tsconfig.json` | PASS，exit 0 |
 | `node ./node_modules/nx/dist/bin/nx.js run-many -t build --exclude dsh-worknerve --skip-nx-cache` | PASS，exit 0，4 项目（contracts/presentation/core/dsh-plugin） |
-| `node --test tests/integration/timeline.test.mjs` | PASS，10/10，exit 0（在最终测试补丁后重跑） |
-| `node --test tests/integration/*.test.mjs` | PASS，381/381，exit 0（含新增 10 例；原 #49/#60/#61/#62/#64/#65/#66/#67 与 delta/R101 全量保持；在最终 app 补丁前同一生产源实跑；随后仅重跑 timeline 10/10） |
+| `node --test tests/integration/timeline.test.mjs` | PASS，**12/12**，exit 0（首版 10 例 + F1/F2/F3 新增 2 例；最终源码重建后实跑） |
+| `node --test tests/integration/*.test.mjs` | PASS，**383/383**，exit 0（原 371 + 首版 10 + 整改新增 2；#49/#60/#61/#62/#64/#65/#66/#67 与 delta/R101 全量保持；最终源码重建后实跑） |
 | `node --test tests/integration/view-snapshot.test.mjs tests/integration/view-delta.test.mjs tests/integration/context-graph.test.mjs tests/integration/context-page.test.mjs tests/integration/r101-context.test.mjs` | PASS，224/224，exit 0 |
-| `node scripts/check-architecture.mjs` | PASS，exit 0；Source graph 42 modules / 105 declared edges；10 个 bundle（contracts 6 + presentation 1 + core 1 + dsh-plugin backend/client 2）边界/输入全部通过 |
+| `node scripts/check-architecture.mjs` | PASS，exit 0；Source graph 42 modules / 105 declared edges；10 个 bundle（contracts 6 + presentation 1 + core 1 + dsh-plugin backend/client 2）边界/输入全部通过（最终源码重建后重跑） |
 | `node --test tests/architecture/*.test.mjs` | PASS，36/36，exit 0 |
 | `node_modules/.bin/vitest.cmd run tests/foundation` | PASS，2 文件 / 18 例，exit 0 |
 | `node --test verification/handover/*.test.mjs verification/handover/design-audit.mjs` | PASS，8/8，exit 0（M1 历史状态未改） |
 | `node --test scripts/tests/*.test.mjs` | PASS，49/49，exit 0 |
 | `node tests/harness/main.mjs` | PASS，exit 0；`A: R-101 Release preparation · 2026-12-18`，`B: R-102 Intake review · 2026-12-21`（旧展示回归） |
-| `node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.config.ts` | PASS，6/6（foundation 1 + timeline 5），exit 0，5.3s；Chrome 158.0.8127.109 / Node 26.15.0 |
+| `node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.config.ts` | PASS，6/6（foundation 1 + timeline 5），exit 0，5.2s（整改后使用共享 presentation formatter 重跑）；Chrome 158.0.8127.109 / Node 26.15.0 |
 | `git diff --check` | PASS，exit 0 |
 
 未将报告/测试数量当作验收；未执行 `pnpm` 包装脚本（本机 pnpm shim 输出为空，沿用既有直接入口；CI 由 lead/整合入口读回）。
@@ -123,7 +166,7 @@ node node_modules/@playwright/test/cli.js test --config tests/browser/playwright
 - `packages/worknerve/src/domains/perception/timeline.ts`（新增）：DD06 纯投影 `projectRequirementTimeline`、zoned instant/date 校验、`RequirementTimelineSource` 端口类型。
 - `packages/worknerve/src/infrastructure/r101-store.ts`：`occurredAt` 校验/可选写入、`reschedule_time` 加法表、`readTimelineSchedule` 授权读；旧 API/表/形状保持。
 - `packages/worknerve/src/capabilities/index.ts`：`ViewClientOptions.timeline` 与 `workbench.timeline.read` 路由、参数/目的校验。
-- `packages/worknerve/src/composition/index.ts`：`RuntimePorts.timeline`/`businessTimeZone`；受管 R-101 时间轴与注入源授权裁剪/最终复验/句柄 fence；注入 `createViewClient`。
+- `packages/worknerve/src/composition/index.ts`：`RuntimePorts.timeline`/`businessTimeZone`；受管 R-101 时间轴（F1/F2/F3 整改：受管权威 `managedTimelineAllowed`、所有 scope 先授权、completed 质量来自受管 Context、显式忽略 requirement 根语义在投影）与注入源授权裁剪/最终复验/句柄 fence；注入 `createViewClient`。
 - `packages/worknerve/src/domains/context/snapshot.ts`：仅让共享 `describeViewSnapshotData` 对时间轴联合保持 total/保守（时间轴不声明 #64 push 生命周期）。
 - `packages/presentation/src/index.ts`：`formatBusinessZonedTime`（业务时区 instant 格式化，date-only 不经过）。
 - `packages/dsh-plugin/src/client/index.ts`：重导出 `formatBusinessZonedTime`。
@@ -131,13 +174,13 @@ node node_modules/@playwright/test/cli.js test --config tests/browser/playwright
 测试/合成数据/harness：
 
 - `tests/fixtures/timeline.mjs`（新增）：A/B 两世界合成记录（R-101 两次改期与带 offset 发生时刻、R-103 partial 无节点、R-104 未知日期下一节点、R-107 无显式 next、R-105/R-106 已完成、R-108/109/110 背景滚动项）；可 `reset/revoke/grant/coverage/update` 的控制与订阅。
-- `tests/integration/timeline.test.mjs`（新增）：10 个集成用例（见下）。
+- `tests/integration/timeline.test.mjs`（新增）：**12 个集成用例**（首版 10 + 整改 2：受管默认同句柄/未授权主体/真撤权/质量，以及 requirement 根忽略/未知 kind 仍降级）。
 - `tests/browser/timeline.spec.ts`（新增）：5 个 Playwright 用例（见上）。
-- `tests/harness/browser/app.tsx`、`style.css`、`vite.config.mts`：真实时间轴 UI/样式/合成桥（授权 query、SSE 合成失效事件、控制端点、reset 在关闭后重建 runtime 以隔离测试）。
+- `tests/harness/browser/app.tsx`、`style.css`、`vite.config.mts`：真实时间轴 UI/样式/合成桥（授权 query、SSE 合成失效事件、控制端点、reset 在关闭后重建 runtime 以隔离测试）；发生时间改用共享 `formatBusinessZonedTime` 导出（Vite `fs.allow` 增加 workspace `packages/dsh-plugin`/`packages/presentation`）。
 
 文档：`docs/reports/WN-M3-ATLAS-TIMELINE.md`（本报告）。
 
-## 关键独立预期与反例覆盖（集成测试 10 例）
+## 关键独立预期与反例覆盖（集成测试 12 例）
 
 1. 默认 active 列表与显式 completed/requirement 查询；A/B 世界隔离；隐藏/不存在目标统一 `unavailable`；旧 `requirements.read` 仍可用。
 2. R-101 原计划 `12-18`、当前 `12-22`、两次变更（含发生 instant）、下一节点 `P3 Verification 2026-12-22`、P4 无日期不猜；R-104 显式无日期、R-107 无 next=`null`；R-103 partial 零节点仍可见且整体 quality partial。
@@ -147,21 +190,24 @@ node node_modules/@playwright/test/cli.js test --config tests/browser/playwright
 6. 撤权后旧/新句柄均不可用；重授权后旧句柄仍不可用、新句柄可读；旧 `requirements.read` 在撤权后返回空授权集合。注入 timeline 的撤权观察与旧句柄 fence。
 7. 目的隔离：timeline 携带 `pageSize/continuation` 或非法 lifecycle → `invalid-request`；无 resolver → `unavailable`；未知写 capability → `unsupported`。
 8. 隐藏/无关变化（B 的 R-102 标题）不改变 A 的时间轴版本；A 可见 R-101 标题变化改变版本。
-9. **真实受管 R-101 store**：初始无改期时展示 Context seed 的 4 节点/下一节点 `Verification 2026-12-20`/证据 V1/V2 与 `observedAt`；经 `runtime.r101().applyReschedule(... occurredAt ...)` 执行两次 #49 真实改期 → 原计划 `12-18` 保持、当前 `12-22`、两次变更带发生时刻并渲染为 `10:30:00`/`14:45:00`；非法发生时刻拒绝且不改变结果；重复命令重放 `replayed:true` 不重复/不改变；旧 `r101View` 仍返回 `plannedDate:2026-12-22`；`requirements.context.read` 图保持 5 节点；B 查询不可用；`r101().revoke('A')` 后旧/新句柄不可用；关闭并在同库重启后 A 仍不可用。
+9. **真实受管 R-101 store**：初始无改期时展示 Context seed 的 4 节点/下一节点 `Verification 2026-12-20`/证据 V1/V2 与 `observedAt`；**健康质量初始 item/aggregate `unknown`/仅 `source-unknown`（无 `invalid-source-record`/`source-partial`），两次真实改期后 item/aggregate `complete`/无限制**；经 `runtime.r101().applyReschedule(... occurredAt ...)` 执行两次 #49 真实改期 → 原计划 `12-18` 保持、当前 `12-22`、两次变更带发生时刻并渲染为 `10:30:00`/`14:45:00`；非法发生时刻拒绝且不改变结果；相同重放 `replayed:true`，同 command/digest 不同/缺失 `occurredAt` 返回 `conflict`；旧 `r101View` 仍返回 `plannedDate:2026-12-22`；`requirements.context.read` 图保持 5 节点；B/未知主体/撤权后 A 的 completed 全部不可用；`r101().revoke('A')` 后旧/新句柄 active/completed/requirement 全部不可用；关闭并在同库重启后 A 仍不可用。
 10. 受管 R-101 改期不带 `occurredAt`：当前日期更新、变更仍记录但 `occurredAt` 字段不存在（未知，不猜）。
+11. **F1/F2 受管默认路径同一句柄**（无 `ports`）：`active→completed→requirement→重复刷新` 全部 `ok` 且版本稳定；两次改期后同句柄重取看到最新当前计划/两次变更与完整质量；B、`Mallory` 的 active/completed/requirement 全部 `unavailable`；真撤权后旧句柄与全新句柄 active/completed/requirement 全部 `unavailable`，`r101Perception('A')` 也不可用。
+12. **F3 根节点/未知 kind**：含结构化 `requirement` 根 + 合法 phase 的记录投影后节点仅 phase、下一节点正确、质量 `complete`/无限制；加入未知 kind `task` 后该节点被排除、质量 `partial`/`invalid-source-record`，证明不是简单放过所有未知 kind。
 
 ## 已知限制、未测项、残余风险与下一步
 
 - **非独立验收**：本报告为实施方自测与候选交付，不签独立 PASS、M3 阶段或产品验收；独立复核需绑定 base `20424af…` 与最终候选 head 重跑并自行构造反例。
 - **未接真实宿主/企业**：未运行 `tests/host/*` 真实 DSH 宿主探针、真实 native slot/IPC/权限或真实企业源/凭据/外网；浏览器 harness 是合成验收入口，不等同宿主验收。未测试真实 Windows 触控板/物理滚轮、真实主题矩阵/动效/500 行/长时间资源。
-- **时间轴能力为独立只读 query，不是 #64 observe 订阅**：`workbench.timeline.read` 复用真实 `ViewClient.query` 授权、受管 store 与 Context 授权 fence，但未接入 #64 `observe()`/#65 `observeDelta()` 的 push/Delta 帧生命周期；浏览器 harness 用合成 SSE `changed/revoked/closed` 触发的失效→重新授权完整 query（后台更新保留数据/焦点/滚动，由 epoch/token 丢弃迟到响应）。因此不宣称 #64 push 实时交付或 Delta 连续性；#64/#65 原回归 224/224 保持。
-- **未接 #62 时间轴续页**：`workbench.timeline.read` 对合成世界返回当前授权范围内的完整有界列表（fixture ≤10 项），拒绝混用分页字段以保持 purpose/token 隔离；`requirements.read` 的 #62 分页原语义与 27 例回归保持。若后续真实 500 行验收要求时间轴自身续页，需要另行接入有界 continuation/总预算并补充 UI 续页（不属本合成首版交付）。
-- **注入 fixture 的撤权语义残余**：受管 R-101 走 store 权威 grant 与持久 context revision；注入 `ports.timeline` 的合成源在“已交付范围失去许可/观察到撤权”后永久 fenced（测试覆盖撤权期间查询及重授权）。若调用方在撤权后从未观察/查询旧句柄、直接重授权，纯注入端口无法从恒定外部策略证明历史撤权，旧句柄可能再次读到新基线；真实接入须以受管 store/可信授权 revision 为准并独立核验。未改 #61 既有全局假设。
-- **R-101 store 加法变更**：新增可选 `occurredAt` 与加法表 `reschedule_time`；旧调用不传时行为不变（仅多一次可能的新表创建 `IF NOT EXISTS`），发生时间未知；`applyReadUnit`/`applyDelta` 产生的 event 在 `readTimelineSchedule` 中作为 occurrence 出现但无 `occurredAt`（未知），不会伪造发生时刻。已在 381 例集成中原 M2/R-101 断言全部保持。
+- **(a) 时间轴能力为独立只读 query，不是 #64 observe 订阅**：`workbench.timeline.read` 复用真实 `ViewClient.query` 授权、受管 store 与 Context 授权 fence，但未接入 #64 `observe()`/#65 `observeDelta()` 的 push/Delta 帧生命周期；浏览器 harness 用合成 SSE `changed/revoked/closed` 触发的失效→重新授权完整 query（后台更新保留数据/焦点/滚动，由 epoch/token 丢弃迟到响应）。**复核裁定：可接受为合成切片后置，非独立阻断；不宣称真实宿主 push/Delta 连续性或实时交付，真实受管 R-101 失效驱动仍未接线列残余。** #64/#65 原回归 224/224 保持。
+- **(b) 未接 #62 时间轴续页**：`workbench.timeline.read` 对合成世界返回当前授权范围内的完整有界列表（fixture ≤10 项），拒绝混用分页字段以保持 purpose/token 隔离；`requirements.read` 的 #62 分页原语义与 27 例回归保持。**复核裁定：文字委托未完全兑现；在本有界合成切片（≤10 条）中 lead 记录为明确后置项，不宣称“已消费 #62 分页”；触发条件：>10 行 / 500 行 / 全量验收或真实接入前必须接入有界 continuation 与 UI 续页。**
+- **(c) 注入 fixture 的撤权语义残余**：受管 R-101 走 store 权威 grant 与持久 context revision；注入 `ports.timeline` 的合成源在“已交付范围失去许可/观察到撤权”后永久 fenced（测试覆盖撤权期间查询及重授权）。若调用方在撤权后从未观察/查询旧句柄、直接重授权，纯注入端口无法从恒定外部策略证明历史撤权，旧句柄可能再次读到新基线；**复核裁定：注入端口残余可接受；真实接入前须以受管 store/可信授权 revision 为权威 fence。未改 #61 既有全局假设。**
+- **(d) 浏览器合成桥覆盖边界**：浏览器 6/6 仅验证注入 `ports.timeline` 的合成 UI/交互，不等于受管 store 分支覆盖；受管默认 R-101 路径由集成 12 例（含用例 9/11/12）与可复现探针证据覆盖，见“第一轮独立复核与整改”。
+- **R-101 store 加法变更**：新增可选 `occurredAt` 与加法表 `reschedule_time`；旧调用不传时行为不变（仅多一次可能的新表创建 `IF NOT EXISTS`），发生时间未知；`applyReadUnit`/`applyDelta` 产生的 event 在 `readTimelineSchedule` 中作为 occurrence 出现但无 `occurredAt`（未知），不会伪造发生时刻。相同 `command`/`digest` 重放校验 `occurredAt` 一致性（不同/缺失返回 conflict）；无发生时刻的旧收据重放兼容。已在 **383 例**集成中原 M2/R-101 断言全部保持。
 - **UI 范围**：合成浏览器界面是列表式原位卡片 + 键盘/焦点/视口验收，不是完整 Atlas 时间轴引擎（无缩放/刻度/虚拟窗口/动画/Inspector/主题/完整 P2）；未改冻结 Atlas HTML/参考资产/权威设计/CI/根配置/锁文件，未新增依赖。
-- **下一步建议**：提交候选供独立复核（含对 R-101 store 加法表/可选命令字段与注入/受管两条路径的反例）；若通过普通任务门禁再由 lead 汇总合流并决定后续真实宿主/Atlas 引擎接入或 #62 续页扩展。
+- **下一步建议**：由 lead 更新评审工作区并通知未参与实施的新上下文对**整改后新候选 head**做独立复验；重点重放受管默认 R-101 同句柄/未授权主体/撤权/健康质量与 `occurredAt` 重放冲突反例；若通过普通任务门禁再由 lead 汇总合流并决定后续真实宿主/Atlas 引擎接入或 #62 续页扩展。本报告不签 PASS。
 
 ## 结束时实际时间与可得用量
 
-- 报告完成与交付时 Asia/Singapore 实际时间以最终回执 `Get-Date` 换算为准（约 2026-12-15 16:46–17:00 SGT，处于每日 02:00–20:00 窗口内，且早于 17:25 目标）。
-- 可得用量：本会话/任务 token 数、费用与宿主并发额度计数 **Unknown**（宿主未向本实施会话暴露用量计量）；未新增外部请求/模型调用/依赖；本地验证实际耗时：完整集成约 27.5s、架构测试约 34.6s、浏览器 6 例约 5.3s。
+- 首版交付约 2026-12-15 16:46 SGT；第一轮整改于 2026-12-15 16:57–17:03 SGT 在每日 02:00–20:00 窗口内完成（早于 17:25 目标），精确交付时间以最终回执 `Get-Date` 换算为准。
+- 可得用量：本会话/任务 token 数、费用与宿主并发额度计数 **Unknown**（宿主未向本实施会话暴露用量计量）；未新增外部请求/模型调用/依赖；整改后本地验证实际耗时：完整集成约 27.4s、架构测试约 35.5s、浏览器 6 例约 5.2s。
