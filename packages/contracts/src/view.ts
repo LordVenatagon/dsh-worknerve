@@ -26,6 +26,7 @@ export type ContextEvidenceField = 'label' | 'observedAt' | 'source' | 'version'
 export type ContextLimitation =
   | 'source-partial'
   | 'source-unknown'
+  | 'invalid-source-record'
   | 'node-budget'
   | 'edge-budget'
   | 'depth-budget'

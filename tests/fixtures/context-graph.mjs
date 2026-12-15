@@ -101,12 +101,13 @@ function r101Graph(world, coverage) {
     const suffix = String(index + 1).padStart(2, '0');
     const label = w1 ? 'Hidden production rehearsal' : world === 'W2' ? 'Hidden alternate rehearsal ' + index : 'Hidden production rehearsal';
     nodes.push({
-      id: 'R-101-HIDDEN-' + suffix, kind: 'phase', label, state: 'later',
-      plannedDate: world === 'W2' ? '2026-12-09' : '2026-12-08', rank: index + 1, internalNote: 'hidden-only field'
+      id: 'R-101-HIDDEN-' + suffix, kind: world === 'W2' && index === 0 ? 'task' : 'phase', label, state: 'later',
+      plannedDate: world === 'W2' ? (index === 0 ? 'not-a-date' : '2026-12-09') : '2026-12-08',
+      rank: index + 1, internalNote: 'hidden-only field'
     });
     edges.push({
       id: 'R-101-HIDDEN-E' + suffix, from: 'R-101', to: 'R-101-HIDDEN-' + suffix,
-      relation: 'has-phase', rank: index + 1
+      relation: world === 'W2' && index === 0 ? 'depends-on' : 'has-phase', rank: index + 1
     });
   }
   const hiddenEvidenceCount = world === 'W2' ? 20 : 1;
@@ -115,7 +116,8 @@ function r101Graph(world, coverage) {
     evidence.push({
       id: 'R-101-HIDDEN-V' + suffix, nodeId: 'R-101-P2',
       label: w1 ? 'Hidden production evidence' : 'Hidden alternate evidence ' + index,
-      observedAt: '2026-12-18T08:00:00+08:00', source: 'synthetic-restricted', version: index + 1, rank: index + 1
+      observedAt: world === 'W2' && index === 0 ? 'not-a-time' : '2026-12-18T08:00:00+08:00',
+      source: 'synthetic-restricted', version: world === 'W2' && index === 0 ? -1 : index + 1, rank: index + 1
     });
   }
   const version = w1 ? 41 : world === 'W2' ? 842 : 103;

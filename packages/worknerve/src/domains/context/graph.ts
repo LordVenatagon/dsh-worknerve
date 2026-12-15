@@ -95,7 +95,8 @@ const nodeKinds: readonly ContextNodeKind[] = ['requirement', 'phase', 'mileston
 const nodeStates: readonly ContextNodeState[] = ['done', 'current', 'next', 'later'];
 const relations: readonly ContextRelation[] = ['has-phase', 'next'];
 const limitationOrder: readonly ContextLimitation[] = [
-  'source-partial', 'source-unknown', 'node-budget', 'edge-budget', 'depth-budget', 'evidence-budget'
+  'source-partial', 'source-unknown', 'invalid-source-record',
+  'node-budget', 'edge-budget', 'depth-budget', 'evidence-budget'
 ];
 const nodeFields: readonly ContextNodeField[] = ['label', 'state', 'plannedDate'];
 const evidenceFields: readonly ContextEvidenceField[] = ['label', 'observedAt', 'source', 'version'];
@@ -166,24 +167,30 @@ function evidenceFieldAllowed(
   return policy.mayReadResource({ kind: 'evidence-field', requirementId, evidenceId, field });
 }
 
+type ProjectionIssues = { invalidRecord: boolean };
+
 function projectNode(
   record: ContextGraphNodeRecord,
   requirementId: string,
-  policy: ContextReadPolicy
+  policy: ContextReadPolicy,
+  issues: ProjectionIssues
 ): ContextNodeView | undefined {
   if (!isNodeKind(record.kind)) return undefined;
   const view: { id: string; kind: ContextNodeKind; label?: string; state?: ContextNodeState; plannedDate?: string } = {
     id: record.id,
     kind: record.kind
   };
-  if (isNonEmptyString(record.label) && nodeFieldAllowed(policy, requirementId, record.id, 'label')) {
-    view.label = record.label;
+  if (nodeFieldAllowed(policy, requirementId, record.id, 'label')) {
+    if (isNonEmptyString(record.label)) view.label = record.label;
+    else if (record.label !== undefined) issues.invalidRecord = true;
   }
-  if (isNodeState(record.state) && nodeFieldAllowed(policy, requirementId, record.id, 'state')) {
-    view.state = record.state;
+  if (nodeFieldAllowed(policy, requirementId, record.id, 'state')) {
+    if (isNodeState(record.state)) view.state = record.state;
+    else if (record.state !== undefined) issues.invalidRecord = true;
   }
-  if (isDate(record.plannedDate) && nodeFieldAllowed(policy, requirementId, record.id, 'plannedDate')) {
-    view.plannedDate = record.plannedDate;
+  if (nodeFieldAllowed(policy, requirementId, record.id, 'plannedDate')) {
+    if (isDate(record.plannedDate)) view.plannedDate = record.plannedDate;
+    else if (record.plannedDate !== undefined) issues.invalidRecord = true;
   }
   return view;
 }
@@ -191,7 +198,8 @@ function projectNode(
 function projectEvidence(
   record: ContextGraphEvidenceRecord,
   requirementId: string,
-  policy: ContextReadPolicy
+  policy: ContextReadPolicy,
+  issues: ProjectionIssues
 ): ContextEvidenceView | undefined {
   if (!isNonEmptyString(record.nodeId)) return undefined;
   const view: {
@@ -202,20 +210,34 @@ function projectEvidence(
     source?: string;
     version?: number;
   } = { id: record.id, nodeId: record.nodeId };
-  if (isNonEmptyString(record.label) && evidenceFieldAllowed(policy, requirementId, record.id, 'label')) {
-    view.label = record.label;
+  if (evidenceFieldAllowed(policy, requirementId, record.id, 'label')) {
+    if (isNonEmptyString(record.label)) view.label = record.label;
+    else if (record.label !== undefined) issues.invalidRecord = true;
   }
-  if (isTimestamp(record.observedAt) && evidenceFieldAllowed(policy, requirementId, record.id, 'observedAt')) {
-    view.observedAt = record.observedAt;
+  if (evidenceFieldAllowed(policy, requirementId, record.id, 'observedAt')) {
+    if (isTimestamp(record.observedAt)) view.observedAt = record.observedAt;
+    else if (record.observedAt !== undefined) issues.invalidRecord = true;
   }
-  if (isNonEmptyString(record.source) && evidenceFieldAllowed(policy, requirementId, record.id, 'source')) {
-    view.source = record.source;
+  if (evidenceFieldAllowed(policy, requirementId, record.id, 'source')) {
+    if (isNonEmptyString(record.source)) view.source = record.source;
+    else if (record.source !== undefined) issues.invalidRecord = true;
   }
-  if (typeof record.version === 'number' && Number.isSafeInteger(record.version) &&
-      record.version >= 0 && evidenceFieldAllowed(policy, requirementId, record.id, 'version')) {
-    view.version = record.version;
+  if (evidenceFieldAllowed(policy, requirementId, record.id, 'version')) {
+    if (typeof record.version === 'number' && Number.isSafeInteger(record.version) && record.version >= 0) {
+      view.version = record.version;
+    } else if (record.version !== undefined) {
+      issues.invalidRecord = true;
+    }
   }
   return view;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
 }
 
 // Non-cryptographic content version of the authorized projection. It is not a
@@ -252,21 +274,30 @@ function projectSnapshot(
   }
   const root = nodesById.get(requirementId);
   if (!root || root.kind !== 'requirement') return { status: 'unavailable' };
+  const issues: ProjectionIssues = { invalidRecord: false };
 
   // Trim authorized nodes and edges before traversal, sorting, budgets and
   // counting. Hidden records never compete for a budget or contribute an ID.
   const authorizedNodes = new Map<string, ContextGraphNodeRecord>();
   for (const record of [...nodesById.values()].sort((left, right) => compareId(left.id, right.id))) {
-    if (!isNodeKind(record.kind)) continue;
     if (!policy.mayReadResource({ kind: 'node', requirementId, nodeId: record.id })) continue;
+    if (!isNodeKind(record.kind)) {
+      issues.invalidRecord = true;
+      continue;
+    }
     authorizedNodes.set(record.id, record);
   }
   if (!authorizedNodes.has(requirementId)) return { status: 'unavailable' };
 
-  const authorizedEdges = [...edgesById.values()]
-    .filter(record => isRelation(record.relation) && isNonEmptyString(record.from) && isNonEmptyString(record.to))
-    .filter(record => policy.mayReadResource({ kind: 'edge', requirementId, edgeId: record.id }))
-    .sort((left, right) => compareId(left.id, right.id));
+  const authorizedEdges: ContextGraphEdgeRecord[] = [];
+  for (const record of [...edgesById.values()].sort((left, right) => compareId(left.id, right.id))) {
+    if (!policy.mayReadResource({ kind: 'edge', requirementId, edgeId: record.id })) continue;
+    if (!isRelation(record.relation) || !isNonEmptyString(record.from) || !isNonEmptyString(record.to)) {
+      issues.invalidRecord = true;
+      continue;
+    }
+    authorizedEdges.push(record);
+  }
   const outgoing = new Map<string, ContextGraphEdgeRecord[]>();
   for (const edge of authorizedEdges) {
     const from = edge.from as string;
@@ -317,7 +348,7 @@ function projectSnapshot(
   const nodes: ContextNodeView[] = [];
   for (const id of [...visited.keys()].sort(compareId)) {
     const record = authorizedNodes.get(id);
-    const view = record && projectNode(record, requirementId, policy);
+    const view = record && projectNode(record, requirementId, policy, issues);
     if (view) nodes.push(view);
   }
   const edges: ContextEdgeView[] = [...includedEdges.values()]
@@ -332,13 +363,17 @@ function projectSnapshot(
   const evidence: ContextEvidenceView[] = [];
   let evidenceBudgetHit = false;
   for (const record of [...evidenceById.values()].sort((left, right) => compareId(left.id, right.id))) {
-    if (!isNonEmptyString(record.nodeId) || !visited.has(record.nodeId)) continue;
     if (!policy.mayReadResource({ kind: 'evidence', requirementId, evidenceId: record.id })) continue;
+    if (!isNonEmptyString(record.nodeId)) {
+      issues.invalidRecord = true;
+      continue;
+    }
+    if (!visited.has(record.nodeId)) continue;
     if (evidence.length >= limits.maxEvidence) {
       evidenceBudgetHit = true;
       continue;
     }
-    const view = projectEvidence(record, requirementId, policy);
+    const view = projectEvidence(record, requirementId, policy, issues);
     if (view) evidence.push(view);
   }
 
@@ -346,6 +381,7 @@ function projectSnapshot(
   const found = new Set<ContextLimitation>();
   if (rawCoverage === 'partial') found.add('source-partial');
   if (rawCoverage === 'unknown' || snapshot.coverage !== rawCoverage) found.add('source-unknown');
+  if (issues.invalidRecord) found.add('invalid-source-record');
   if (nodeBudgetHit) found.add('node-budget');
   if (edgeBudgetHit) found.add('edge-budget');
   if (depthBudgetHit) found.add('depth-budget');
@@ -354,9 +390,9 @@ function projectSnapshot(
   const budgetHit = nodeBudgetHit || edgeBudgetHit || depthBudgetHit || evidenceBudgetHit;
   const coverage: ContextCoverage = rawCoverage === 'unknown'
     ? 'unknown'
-    : rawCoverage === 'partial' || budgetHit ? 'partial' : 'complete';
+    : rawCoverage === 'partial' || budgetHit || issues.invalidRecord ? 'partial' : 'complete';
   const quality = { coverage, limitations };
-  return {
+  return deepFreeze({
     status: 'ok',
     requirementId,
     version: projectVersion(requirementId, quality, nodes, edges, evidence),
@@ -365,26 +401,35 @@ function projectSnapshot(
     nodes,
     edges,
     evidence
-  };
+  });
 }
 
-function canDeliver(result: OkContextResult, requirementId: string, policy: ContextReadPolicy): boolean {
+function deliveryRefs(result: OkContextResult, requirementId: string): ContextResourceRef[] {
+  const refs: ContextResourceRef[] = [];
   for (const node of result.nodes) {
-    if (!policy.mayReadResource({ kind: 'node', requirementId, nodeId: node.id })) return false;
+    refs.push({ kind: 'node', requirementId, nodeId: node.id });
     for (const field of nodeFields) {
-      if (node[field] !== undefined && !nodeFieldAllowed(policy, requirementId, node.id, field)) return false;
+      if (node[field] !== undefined) {
+        refs.push({ kind: 'node-field', requirementId, nodeId: node.id, field });
+      }
     }
   }
   for (const edge of result.edges) {
-    if (!policy.mayReadResource({ kind: 'edge', requirementId, edgeId: edge.id })) return false;
+    refs.push({ kind: 'edge', requirementId, edgeId: edge.id });
   }
   for (const item of result.evidence) {
-    if (!policy.mayReadResource({ kind: 'evidence', requirementId, evidenceId: item.id })) return false;
+    refs.push({ kind: 'evidence', requirementId, evidenceId: item.id });
     for (const field of evidenceFields) {
-      if (item[field] !== undefined && !evidenceFieldAllowed(policy, requirementId, item.id, field)) return false;
+      if (item[field] !== undefined) {
+        refs.push({ kind: 'evidence-field', requirementId, evidenceId: item.id, field });
+      }
     }
   }
-  return true;
+  return refs;
+}
+
+function canDeliver(result: OkContextResult, requirementId: string, policy: ContextReadPolicy): boolean {
+  return deliveryRefs(result, requirementId).every(resource => policy.mayReadResource(resource));
 }
 
 export function createRequirementContextReader(
@@ -394,6 +439,18 @@ export function createRequirementContextReader(
 ): RequirementContextReader {
   const cache = new Map<string, CachedContext>();
   const unavailable = { status: 'unavailable' } as const;
+  // A view handle that has observed a denial or revocation is permanently
+  // fenced; fresh permission requires a fresh openView/connectView handle.
+  let invalidated = false;
+  let hasBoundRevision = false;
+  let boundRevision: string | number | undefined;
+  let lastDelivered: readonly ContextResourceRef[] | undefined;
+
+  function invalidate() {
+    invalidated = true;
+    cache.clear();
+    lastDelivered = undefined;
+  }
 
   function forget(requirementId: string) {
     cache.delete(requirementId);
@@ -409,13 +466,38 @@ export function createRequirementContextReader(
     }
   }
 
+  // Final delivery fence. Coarse/revision checks bracket the resource checks
+  // so a revocation performed inside an access hook is also observed.
+  function fencePasses(
+    requirementId: string,
+    authRevision: string | number | undefined,
+    result?: OkContextResult
+  ) {
+    if (!policy.mayReadRequirement(requirementId)) return false;
+    if (authRevision !== undefined && policy.revision?.() !== authRevision) return false;
+    if (result && !canDeliver(result, requirementId, policy)) return false;
+    if (!policy.mayReadRequirement(requirementId)) return false;
+    if (authRevision !== undefined && policy.revision?.() !== authRevision) return false;
+    return true;
+  }
+
   return {
     query(requirementId) {
+      if (invalidated) return unavailable;
       if (!isNonEmptyString(requirementId)) return unavailable;
       // Current coarse permission is checked before touching any cached or
       // source data, so a revoked subject cannot even rediscover cached facts.
       if (!policy.mayReadRequirement(requirementId)) {
-        forget(requirementId);
+        invalidate();
+        return unavailable;
+      }
+      const authRevision = policy.revision?.();
+      if (hasBoundRevision && authRevision !== boundRevision) {
+        invalidate();
+        return unavailable;
+      }
+      if (lastDelivered && !lastDelivered.every(resource => policy.mayReadResource(resource))) {
+        invalidate();
         return unavailable;
       }
       const current = source.version(requirementId);
@@ -423,25 +505,40 @@ export function createRequirementContextReader(
         forget(requirementId);
         return unavailable;
       }
-      const authRevision = policy.revision?.();
       const cached = cache.get(requirementId);
       // Reusing a result requires a trusted authorization revision. Without
       // one, every query rebuilds from the current policy, so a newly granted
       // or revoked resource can never be stale behind a cache hit.
       if (authRevision !== undefined && cached && cached.sourceVersion === current.version &&
-          cached.authRevision === authRevision && canDeliver(cached.result, requirementId, policy)) {
-        remember(requirementId, cached);
-        return cached.result;
+          cached.authRevision === authRevision) {
+        if (fencePasses(requirementId, authRevision, cached.result)) {
+          remember(requirementId, cached);
+          boundRevision = authRevision;
+          hasBoundRevision = true;
+          return cached.result;
+        }
+        invalidate();
+        return unavailable;
       }
       if (cached) forget(requirementId);
 
       const snapshot = source.snapshot(requirementId);
       if (snapshot.status !== 'ok' || !isVersion(snapshot.version)) return unavailable;
       const projected = projectSnapshot(snapshot, requirementId, policy, limits);
-      if (projected.status !== 'ok') return projected;
+      if (projected.status !== 'ok') {
+        invalidate();
+        return projected;
+      }
+      if (!fencePasses(requirementId, authRevision, projected)) {
+        invalidate();
+        return unavailable;
+      }
       if (authRevision !== undefined) {
+        boundRevision = authRevision;
+        hasBoundRevision = true;
         remember(requirementId, { sourceVersion: snapshot.version, authRevision, result: projected });
       }
+      lastDelivered = deliveryRefs(projected, requirementId);
       return projected;
     }
   };

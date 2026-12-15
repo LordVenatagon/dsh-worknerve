@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createBackendRuntime, createManagedBackendRuntime } from '@worknerve/dsh-plugin/backend';
 import { contextGraphFixture } from '../fixtures/context-graph.mjs';
@@ -64,6 +67,12 @@ async function queryWorld(world, subject, query, options = {}) {
   }
 }
 
+function scratch(t) {
+  const root = mkdtempSync(join(tmpdir(), 'worknerve-context-graph-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  return join(root, 'r101.sqlite');
+}
+
 for (const [name, create] of [
   ['direct', ports => createBackendRuntime(ports)],
   ['managed', ports => createManagedBackendRuntime({ ports })]
@@ -89,15 +98,16 @@ test('B sees only its own R-102 scope; denied, nonexistent and missing targets a
   const runtime = createBackendRuntime(fixture);
   t.after(() => runtime.close());
   assert.equal(runtime.start(), 'started');
-  const a = runtime.openView('A');
-  const b = runtime.openView('B');
-  assert.deepEqual(await a.query(queryR102), unavailable);
-  assert.deepEqual(await a.query({ capability, requirementId: 'R-999' }), unavailable);
-  assert.deepEqual(await b.query(queryR101), unavailable);
-  assert.deepEqual(await b.query({ capability, requirementId: 'R-999' }), unavailable);
+  const aDenied = runtime.openView('A');
+  const bDenied = runtime.openView('B');
+  assert.deepEqual(await aDenied.query(queryR102), unavailable);
+  assert.deepEqual(await aDenied.query({ capability, requirementId: 'R-999' }), unavailable);
+  assert.deepEqual(await bDenied.query(queryR101), unavailable);
+  assert.deepEqual(await bDenied.query({ capability, requirementId: 'R-999' }), unavailable);
   assert.equal(fixture.stats.versionCalls, 0);
   assert.equal(fixture.stats.snapshotCalls, 0);
 
+  const b = runtime.openView('B');
   const own = await b.query(queryR102);
   assert.match(own.version, versionPattern);
   assert.deepEqual(withoutVersion(own), {
@@ -321,7 +331,7 @@ test('cache hits still revalidate current authorization; root revocation blocks 
   assert.equal(fixture.stats.snapshotCalls, 1);
 });
 
-test('partial evidence revocation invalidates the cache through the authorization revision and trims the rebuilt output', async t => {
+test('partial evidence revocation fences the old handle; a fresh handle returns only currently authorized evidence', async t => {
   const fixture = contextGraphFixture();
   const runtime = createBackendRuntime(fixture);
   t.after(runtime.close);
@@ -333,9 +343,13 @@ test('partial evidence revocation invalidates the cache through the authorizatio
   assert.equal(fixture.stats.snapshotCalls, 1);
 
   fixture.revokeEvidence('A', 'R-101-V2');
-  const afterRevoke = await view.query(queryR101);
+  assert.deepEqual(await view.query(queryR101), unavailable);
+  assert.deepEqual(await view.query(queryR101), unavailable);
+  assert.equal(fixture.stats.snapshotCalls, 1, 'the fenced handle must not rebuild or return cached data');
+
+  const afterRevoke = await runtime.openView('A').query(queryR101);
   assert.equal(afterRevoke.status, 'ok');
-  assert.equal(fixture.stats.snapshotCalls, 2, 'revocation must invalidate the cache and rebuild from current permission');
+  assert.equal(fixture.stats.snapshotCalls, 2, 'a fresh handle rebuilds from current permission');
   assert.deepEqual(withoutVersion(afterRevoke), expectedR101({
     counts: { nodes: 5, edges: 4, evidence: 1 },
     evidence: [expectedR101Evidence[0]]
@@ -343,7 +357,7 @@ test('partial evidence revocation invalidates the cache through the authorizatio
   assert.notEqual(afterRevoke.version, first.version);
 });
 
-test('without an authorization revision hook queries are rebuilt and still reflect visible evidence revocation', async t => {
+test('without an authorization revision hook queries are rebuilt and a revoked visible resource still fences the old handle', async t => {
   const fixture = contextGraphFixture({ exposeRevision: false });
   const runtime = createBackendRuntime(fixture);
   t.after(runtime.close);
@@ -355,7 +369,10 @@ test('without an authorization revision hook queries are rebuilt and still refle
   assert.equal(fixture.stats.snapshotCalls, 2, 'a result without an authorization revision must not be reused');
 
   fixture.revokeEvidence('A', 'R-101-V2');
-  const afterRevoke = await view.query(queryR101);
+  assert.deepEqual(await view.query(queryR101), unavailable);
+  assert.equal(fixture.stats.snapshotCalls, 2);
+  assert.deepEqual(await view.query(queryR101), unavailable);
+  const afterRevoke = await runtime.openView('A').query(queryR101);
   assert.equal(afterRevoke.status, 'ok');
   assert.equal(fixture.stats.snapshotCalls, 3);
   assert.deepEqual(withoutVersion(afterRevoke), expectedR101({
@@ -394,4 +411,225 @@ test('connected peer route and destination are bound into the context reader and
   assert.equal(fixture.stats.versionCalls, 1);
   assert.equal(freshRuntime.close(), 'closed');
   assert.deepEqual(await direct.query(queryR101), unavailable);
+});
+
+test('delivered cached results are deeply immutable and cannot pollute later cache hits', async t => {
+  const fixture = contextGraphFixture();
+  const runtime = createBackendRuntime(fixture);
+  t.after(runtime.close);
+  assert.equal(runtime.start(), 'started');
+  const view = runtime.openView('A');
+  const first = await view.query(queryR101);
+  assert.ok(Object.isFrozen(first));
+  assert.ok(Object.isFrozen(first.nodes));
+  assert.ok(Object.isFrozen(first.nodes[0]));
+  assert.ok(Object.isFrozen(first.counts));
+  assert.ok(Object.isFrozen(first.quality.limitations));
+  assert.ok(Object.isFrozen(first.evidence[0]));
+  assert.throws(() => { first.nodes.find(node => node.id === 'R-101-P3').label = 'TAMPERED-BY-CONSUMER'; }, TypeError);
+  assert.throws(() => { first.counts.nodes = 999; }, TypeError);
+  assert.throws(() => { first.nodes.push({ id: 'fake', kind: 'phase' }); }, TypeError);
+  const second = await view.query(queryR101);
+  assert.deepEqual(second, first);
+  assert.equal(fixture.stats.snapshotCalls, 1, 'the immutable result must still be served from cache');
+  assert.equal(second.nodes.find(node => node.id === 'R-101-P3').label, 'Verification');
+  assert.equal(second.counts.nodes, 5);
+});
+
+test('a handle that observed revocation stays fenced after re-grant; fresh handles are required', async () => {
+  for (const [name, create] of [
+    ['direct', ports => createBackendRuntime(ports)],
+    ['managed', ports => createManagedBackendRuntime({ ports })]
+  ]) {
+    const fixture = contextGraphFixture();
+    const runtime = create(fixture);
+    try {
+      assert.equal(await runtime.start(), 'started');
+      const old = runtime.openView('A');
+      assert.deepEqual(withoutVersion(await old.query(queryR101)), expectedR101(), name);
+      fixture.revokeRequirement('A', 'R-101');
+      assert.deepEqual(await old.query(queryR101), unavailable, name + ' revoke');
+      fixture.grantRequirement('A', 'R-101');
+      assert.deepEqual(await old.query(queryR101), unavailable, name + ' old handle must not revive');
+      const fresh = runtime.openView('A');
+      assert.deepEqual(withoutVersion(await fresh.query(queryR101)), expectedR101(), name + ' fresh handle');
+    } finally {
+      assert.equal(await runtime.close(), 'closed');
+    }
+  }
+});
+
+test('a connected peer handle that observed revocation also stays fenced after re-grant', async () => {
+  const fixture = contextGraphFixture();
+  const peer = {};
+  const runtime = createBackendRuntime({
+    ...fixture,
+    authorizePeer(candidate) {
+      return candidate === peer ? { channel: 'ctx-peer', subject: 'A', destination: 'screen', scope: 'demo' } : undefined;
+    }
+  });
+  try {
+    assert.equal(runtime.start(), 'started');
+    const old = runtime.connectView(peer);
+    assert.ok(old);
+    assert.deepEqual(withoutVersion(await old.query(queryR101)), expectedR101());
+    fixture.revokeRequirement('A', 'R-101');
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    fixture.grantRequirement('A', 'R-101');
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    const fresh = runtime.connectView(peer);
+    assert.ok(fresh);
+    assert.deepEqual(withoutVersion(await fresh.query(queryR101)), expectedR101());
+  } finally {
+    assert.equal(runtime.close(), 'closed');
+  }
+});
+
+for (const [name, create] of [
+  ['direct', ports => createBackendRuntime(ports)],
+  ['managed', ports => createManagedBackendRuntime({ ports })]
+]) {
+  test(name + ' mid-query evidence revocation is discarded by the final fence and the old handle stays dead', async t => {
+    const fixture = contextGraphFixture();
+    const original = fixture.access.mayReadContext;
+    let armed = true;
+    fixture.access.mayReadContext = (subject, resource, context) => {
+      if (armed && subject === 'A' && resource.kind === 'evidence' && resource.evidenceId === 'R-101-V2') {
+        armed = false;
+        fixture.revokeEvidence('A', 'R-101-V1');
+      }
+      return original(subject, resource, context);
+    };
+    const runtime = create(fixture);
+    t.after(() => runtime.close());
+    assert.equal(await runtime.start(), 'started');
+    const old = runtime.openView('A');
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    assert.equal(fixture.access.mayRead('A', 'R-101'), true);
+    assert.equal(fixture.access.mayReadContext('A', {
+      kind: 'evidence', requirementId: 'R-101', evidenceId: 'R-101-V1'
+    }), false);
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    const fresh = await runtime.openView('A').query(queryR101);
+    assert.deepEqual(withoutVersion(fresh), expectedR101({
+      counts: { nodes: 5, edges: 4, evidence: 1 },
+      evidence: [expectedR101Evidence[1]]
+    }));
+  });
+
+  test(name + ' mid-query root revocation is discarded by the final fence and never cached', async t => {
+    const fixture = contextGraphFixture();
+    const original = fixture.access.mayReadContext;
+    let armed = true;
+    fixture.access.mayReadContext = (subject, resource, context) => {
+      if (armed && subject === 'A' && resource.kind === 'evidence' && resource.evidenceId === 'R-101-V1') {
+        armed = false;
+        fixture.revokeRequirement('A', 'R-101');
+      }
+      return original(subject, resource, context);
+    };
+    const runtime = create(fixture);
+    t.after(() => runtime.close());
+    assert.equal(await runtime.start(), 'started');
+    const old = runtime.openView('A');
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    assert.equal(fixture.access.mayRead('A', 'R-101'), false);
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    assert.deepEqual(await runtime.openView('A').query(queryR101), unavailable);
+    assert.equal(fixture.stats.snapshotCalls, 1, 'the revoked handle query must not be cached for a retry');
+  });
+}
+
+test('authorized unsupported kinds/relations and invalid fields degrade to partial invalid-source-record', async t => {
+  const source = {
+    version: () => ({ status: 'ok', version: 1 }),
+    snapshot: () => ({
+      status: 'ok',
+      version: 1,
+      coverage: 'complete',
+      nodes: [
+        { id: 'R-101', kind: 'requirement', label: 'Root' },
+        { id: 'R-101-P1', kind: 'phase', label: 'Design', state: 'done', plannedDate: 'not-a-date' },
+        { id: 'R-101-P2', kind: 'phase', label: 'Behind unknown relation', state: 'next', plannedDate: '2026-12-20' },
+        { id: 'R-101-T1', kind: 'task', label: 'Unsupported kind' }
+      ],
+      edges: [
+        { id: 'R-101-E01', from: 'R-101', to: 'R-101-P1', relation: 'has-phase' },
+        { id: 'R-101-E02', from: 'R-101-P1', to: 'R-101-P2', relation: 'depends-on' },
+        { id: 'R-101-E03', from: 'R-101', to: 'R-101-T1', relation: 'has-phase' }
+      ],
+      evidence: [{
+        id: 'R-101-V1', nodeId: 'R-101-P1', label: 'Bad timestamp evidence',
+        observedAt: 'not-a-time', source: 'synthetic', version: 1
+      }]
+    })
+  };
+  const runtime = createBackendRuntime({
+    access: { mayRead: () => true, mayReadContext: () => true },
+    source: { listIds: () => ({ status: 'unavailable' }), find: () => undefined },
+    context: source
+  });
+  t.after(runtime.close);
+  assert.equal(runtime.start(), 'started');
+  const result = await runtime.openView('A').query(queryR101);
+  assert.match(result.version, versionPattern);
+  assert.deepEqual(withoutVersion(result), {
+    status: 'ok',
+    requirementId: 'R-101',
+    quality: { coverage: 'partial', limitations: ['invalid-source-record'] },
+    counts: { nodes: 2, edges: 1, evidence: 1 },
+    nodes: [
+      { id: 'R-101', kind: 'requirement', label: 'Root' },
+      { id: 'R-101-P1', kind: 'phase', label: 'Design', state: 'done' }
+    ],
+    edges: [{ id: 'R-101-E01', from: 'R-101', to: 'R-101-P1', relation: 'has-phase' }],
+    evidence: [{
+      id: 'R-101-V1', nodeId: 'R-101-P1', label: 'Bad timestamp evidence', source: 'synthetic', version: 1
+    }]
+  });
+});
+
+test('managed R-101 store serves context from its authoritative graph and revocation persists across handles and restart', async t => {
+  const path = scratch(t);
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
+  try {
+    assert.equal(await runtime.start(), 'started');
+    const old = runtime.openView('A');
+    const result = await old.query(queryR101);
+    assert.deepEqual(withoutVersion(result), expectedR101());
+    assert.deepEqual(await runtime.openView('B').query(queryR101), unavailable);
+    assert.deepEqual(await runtime.openView('A').query(queryR102), unavailable);
+    assert.deepEqual(runtime.r101().revoke('A'), { status: 'ok' });
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    assert.deepEqual(await runtime.openView('A').query(queryR101), unavailable);
+    assert.equal(await runtime.close(), 'closed');
+
+    const reopened = createManagedBackendRuntime({ r101DatabasePath: path });
+    try {
+      assert.equal(await reopened.start(), 'started');
+      assert.deepEqual(await reopened.openView('A').query(queryR101), unavailable);
+    } finally {
+      assert.equal(await reopened.close(), 'closed');
+    }
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('managed runtime with R-101 store and injected fine-grained fixture still treats the store grant as authoritative', async t => {
+  const path = scratch(t);
+  const fixture = contextGraphFixture();
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path, ports: fixture });
+  try {
+    assert.equal(await runtime.start(), 'started');
+    const old = runtime.openView('A');
+    assert.deepEqual(withoutVersion(await old.query(queryR101)), expectedR101());
+    assert.equal(fixture.access.mayRead('A', 'R-101'), true);
+    assert.deepEqual(runtime.r101().revoke('A'), { status: 'ok' });
+    assert.equal(fixture.access.mayRead('A', 'R-101'), true);
+    assert.deepEqual(await old.query(queryR101), unavailable);
+    assert.deepEqual(await runtime.openView('A').query(queryR101), unavailable);
+  } finally {
+    await runtime.close();
+  }
 });
