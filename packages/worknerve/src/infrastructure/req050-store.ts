@@ -11,6 +11,8 @@ import {
   type SourceRole,
   type SourceUnitIdentity
 } from '@worknerve/contracts/sources';
+import type { RiskDomainPort } from '@worknerve/contracts/risk';
+import { createRiskOwner, revokeRiskSubject, seedRiskSchema } from './req050-risk.ts';
 
 // Narrow SQLite owner for the synthetic REQ-050 dual-source vertical (#66).
 // It follows the M2/#49 owner discipline (one private handle, WAL/FULL, short
@@ -236,6 +238,7 @@ function seed(database: Req050Database) {
       CHECK ((outcome = 'complete' AND coverage = 'complete') OR (outcome = 'partial' AND coverage = 'partial'))
     ) STRICT;
     `);
+    seedRiskSchema(database, deploymentKey);
     if (!initialized) {
       const insertPartition = database.prepare(`
         INSERT INTO source_partition(
@@ -274,9 +277,16 @@ function seed(database: Req050Database) {
   }
 }
 
-export function createReq050Store(database: Req050Database) {
+export function createReq050Store(database: Req050Database, riskDomain: RiskDomainPort) {
   seed(database);
   let closed = false;
+  const risk = createRiskOwner({
+    database,
+    deploymentKey,
+    requirementKey,
+    isClosed: () => closed,
+    domain: riskDomain
+  });
 
   const selectPartitionByKey = database.prepare('SELECT * FROM source_partition WHERE partition_key = ?');
   const selectPartitionByRole = database.prepare('SELECT * FROM source_partition WHERE role = ?');
@@ -376,6 +386,10 @@ export function createReq050Store(database: Req050Database) {
   }
 
   return {
+    // Owned Perception risk episodes/due/intents (#67). Same private handle and
+    // owner transactions as the synthetic sources above.
+    risk,
+
     // Authority-first precheck so the trusted composition never interprets an
     // untrusted read unit for an unauthorized/revoked/wrong-generation caller.
     // The write transaction repeats every check authoritatively.
@@ -780,7 +794,7 @@ export function createReq050Store(database: Req050Database) {
       }
     },
 
-    revoke(request: Readonly<{ subject: string; source: SourceRole }>): Req050GrantResult {
+    revoke(request: Readonly<{ subject: string; source: SourceRole; at?: string }>): Req050GrantResult {
       if (closed) return { status: 'unavailable' };
       if (!request || !isNonEmptyString(request.subject) || !isRole(request.source)) {
         return { status: 'invalid' };
@@ -797,6 +811,9 @@ export function createReq050Store(database: Req050Database) {
           updatePartitionReset.run(
             generation, 'req050:' + request.source + ':g' + String(generation), cursor, partitionKey
           );
+          // Revocation is an immediate personal safety stop for deployment risk:
+          // the same transaction cancels scheduled due and undelivered intents.
+          revokeRiskSubject(database, request.subject, request.at);
         }
         database.exec('COMMIT');
         return { status: 'ok' };

@@ -1,5 +1,6 @@
 import type {
   RequirementSituationResult,
+  RiskQueryResult,
   ViewClient,
   ViewDeltaHandle,
   ViewDeltaObserver,
@@ -56,6 +57,12 @@ export interface ViewClientOptions {
   // authorized projection. Absence keeps the capability unavailable.
   readonly situation?: Readonly<{
     read: (requirementId: string) => RequirementSituationResult;
+  }>;
+  // Additive synthetic REQ-050 personal risk projection (#67). The trusted
+  // composition binds subject authorization and returns only committed
+  // Perception state; it never exposes scheduler tokens or raw facts.
+  readonly risk?: Readonly<{
+    read: (requirementId: string) => RiskQueryResult | Readonly<{ status: 'unavailable' }>;
   }>;
   // Trusted current authorization guard for the whole client handle. It lets
   // the managed Delta assembly deny legacy query/observe/Snapshot fallback
@@ -277,8 +284,21 @@ export function createViewClient(
       if (guard !== 'ok') return requestUnavailable();
       if (signal?.aborted) return { status: 'cancelled' };
       if (capability !== 'requirements.read' && capability !== 'requirements.context.read' &&
-          capability !== 'requirements.situation.read') {
+          capability !== 'requirements.situation.read' && capability !== 'perception.risk.read') {
         return { status: 'unsupported' };
+      }
+      if (capability === 'perception.risk.read') {
+        if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {
+          return { status: 'invalid-request' };
+        }
+        if (!requirementId || !options?.risk) return requestUnavailable();
+        try {
+          const result = options.risk.read(requirementId);
+          if (!generation.active()) return requestUnavailable();
+          return signal?.aborted ? { status: 'cancelled' } : result;
+        } catch {
+          return requestUnavailable();
+        }
       }
       if (capability === 'requirements.situation.read') {
         if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {

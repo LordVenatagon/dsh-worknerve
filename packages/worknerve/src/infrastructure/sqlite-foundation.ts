@@ -2,6 +2,7 @@ import * as sqlite from 'node:sqlite';
 import { createR101Store } from './r101-store.ts';
 import { createDeltaStore } from './delta-store.ts';
 import { createReq050Store } from './req050-store.ts';
+import type { RiskDomainPort } from '@worknerve/contracts/risk';
 
 export type SQLiteInfo = Readonly<{
   version: string;
@@ -98,7 +99,7 @@ export function openR101Store(path: string) {
 // The synthetic REQ-050 dual-source slice (#66) shares the same single-owner
 // connection policy: private handle, WAL, FULL synchronous writes and enforced
 // foreign keys. It is a separate database file from the M2 R-101 slice.
-export function openReq050Store(path: string) {
+export function openReq050Store(path: string, riskDomain: RiskDomainPort) {
   const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
   const Database = native.Database ?? native.DatabaseSync;
   const database = new Database(path, {
@@ -120,7 +121,7 @@ export function openReq050Store(path: string) {
         checks.synchronous !== 2 || checks.busyTimeout !== 1000) {
       throw new Error('REQ-050 source store requires WAL, FULL synchronous writes and enforced foreign keys');
     }
-    return createReq050Store(database);
+    return createReq050Store(database, riskDomain);
   } catch (error) {
     database.close();
     throw error;

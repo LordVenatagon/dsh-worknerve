@@ -160,7 +160,150 @@ export type RequirementSituationResult =
     }>
   | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
 
-export type ViewQueryResult = ViewResult | RequirementContextResult | RequirementSituationResult;
+// Additive synthetic REQ-050 deployment-risk episode contract (#67). This is a
+// derived personal perception projection, not a formal business state/event.
+// Truth, continuity, episode lifecycle and personal attention eligibility are
+// independent dimensions. The projection never carries internal scheduler
+// tokens and cannot write back canonical facts.
+export type RiskTruth = 'true' | 'false' | 'unknown';
+export type RiskContinuityStatus = 'verified' | 'uncertain';
+export type RiskEpisodeStatus = 'active' | 'uncertain' | 'cleared' | 'revoked';
+export type RiskEligibility = 'eligible' | 'deferred' | 'unknown' | 'suppressed' | 'ended';
+export type RiskPriority = 'urgent' | 'attention' | 'informational' | 'none';
+export type RiskTrigger = 'immediate' | 'sustained';
+export type RiskIntentStatus =
+  | 'pending'
+  | 'claimed'
+  | 'accepted'
+  | 'failed'
+  | 'uncertain'
+  | 'cancelled';
+export type RiskDueState = 'scheduled' | 'fired' | 'cancelled';
+export type RiskEndReason = 'cleared' | 'revoked';
+export type RiskPolicyRole = 'initiator' | 'tester';
+
+export type RiskEvidenceView = Readonly<{
+  seq: number;
+  occurrenceKey: string;
+  runId: string;
+  status: 'running' | 'succeeded' | 'failed';
+  priorStatus: 'running' | 'succeeded' | 'failed' | null;
+  observedAt: string;
+  delivery: 'live' | 'backfill';
+}>;
+
+export type RiskIntentView = Readonly<{
+  intentKey: string;
+  targetId: string;
+  episodeKey: string;
+  status: RiskIntentStatus;
+  trigger: RiskTrigger;
+  priority: RiskPriority;
+  profileId: string;
+  profileVersion: number;
+  reasonCode: string;
+  attemptCount: number;
+  createdAt: string;
+  updatedAt: string;
+  acceptedAt: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+}>;
+
+export type RiskAttentionView = Readonly<{
+  eligibility: RiskEligibility;
+  priority: RiskPriority;
+  trigger: RiskTrigger;
+  reasonCode: string;
+  nextDueAt: string | null;
+  policy: Readonly<{
+    profileId: string;
+    profileVersion: number;
+    role: RiskPolicyRole;
+    trigger: RiskTrigger;
+    // Explicit confirmed window in milliseconds; null for immediate policies.
+    sustainedWindowMs: number | null;
+    confirmationRef: string;
+  }>;
+  intent: RiskIntentView | null;
+}>;
+
+export type RiskProjectionItem = Readonly<{
+  observationId: string;
+  ruleKey: 'execution-exception';
+  targetId: string;
+  signal: Readonly<{
+    truth: RiskTruth;
+    provenance: 'derived';
+    coverage: SituationDeploymentCoverage;
+    limitations: readonly SituationLimitation[];
+    ruleVersion: string;
+    evaluatedAt: string;
+    reasonCode: string;
+    basisRefs: readonly string[];
+    lastKnown: Readonly<{ truth: 'true'; evaluatedAt: string }> | null;
+    evidence: readonly RiskEvidenceView[];
+  }>;
+  episode: Readonly<{
+    episodeKey: string;
+    status: RiskEpisodeStatus;
+    startedAt: string;
+    continuity: Readonly<{
+      status: RiskContinuityStatus;
+      verifiedSince: string | null;
+      interrupted: boolean;
+      lastVerifiedAt: string | null;
+    }>;
+    endedAt: string | null;
+    endReason: RiskEndReason | null;
+    noticeBarred: boolean;
+  }>;
+  attention: RiskAttentionView;
+}>;
+
+// Workbench-facing due history summary. Opaque scheduler tokens stay in the
+// trusted runtime facade, not in the consumer projection.
+export type RiskDueSummary = Readonly<{
+  episodeKey: string;
+  policyId: string;
+  trigger: RiskTrigger;
+  dueAt: string;
+  state: RiskDueState;
+  cancelReason: string | null;
+  firedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}>;
+
+export type RiskProjection = Readonly<{
+  status: 'ok';
+  subject: string;
+  requirementId: string;
+  evaluatedAt: string | null;
+  version: string;
+  stamp: Readonly<{ token: string; evaluatedAt: string | null }>;
+  // Deployment source basis fence persisted with the personal evaluation. A
+  // read-only projection whose persisted generation/epoch/coverage no longer
+  // matches the current partition is derived as stale (unknown + lastKnown),
+  // never as the old current truth/coverage.
+  basis: Readonly<{
+    sourceGeneration: number;
+    accessEpoch: string;
+    coverage: SituationDeploymentCoverage;
+    stale: boolean;
+  }>;
+  risks: readonly RiskProjectionItem[];
+  due: readonly RiskDueSummary[];
+  notificationCandidates: readonly RiskIntentView[];
+}>;
+
+export type RiskQueryResult = RiskProjection;
+
+export type ViewQueryResult =
+  | ViewResult
+  | RequirementContextResult
+  | RequirementSituationResult
+  | RiskQueryResult;
 
 // Authorized snapshot lifecycle (M3 #64). A snapshot is a full, unpaginated
 // authorized projection at a verified cut. Delta transport is deliberately not
