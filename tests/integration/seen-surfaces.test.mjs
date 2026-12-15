@@ -38,6 +38,15 @@ function dbRows(path, sql, ...parameters) {
   }
 }
 
+function writeDb(path, sql, ...parameters) {
+  const database = new DatabaseSync(path);
+  try {
+    return database.prepare(sql).run(...parameters);
+  } finally {
+    database.close();
+  }
+}
+
 function seenRows(path) {
   return dbRows(path, 'SELECT subject, auth_generation, observation_id, evidence_version, seen_at, command FROM personal_seen ORDER BY subject, auth_generation, observation_id');
 }
@@ -466,4 +475,314 @@ test('#70 marked-seen commands are bound to trusted subject, current handle/auth
   assert.equal(bAfter.events[0].seen, false);
   assert.equal(bAfter.seenCount, 0);
   assert.deepEqual(seenRows(paths.r101).filter(row => row[0] === 'B'), []);
+});
+
+test('#70 SEEN-R1 S4: after the same event content changes to a new evidence version, the old confirmation is not current seen, the new version requires a new explicit confirmation, and the old version record remains as history', async t => {
+  const paths = scratch(t);
+  const runtime = await open(paths);
+  t.after(() => runtime.close());
+  fx.seedSeenSlice(runtime);
+  const before = await readObservations(runtime, 'A');
+  assert.equal(before.status, 'ok');
+  assert.equal(before.events.length, 1);
+  const eventId = before.events[0].eventId;
+  const versionV1 = before.events[0].evidenceVersion;
+  // The review's independent S4 version for the original E1 content.
+  assert.equal(versionV1, 'ev1:8c49f4cae6541636');
+  assert.equal(before.events[0].occurredAt, '2026-12-15T02:30:00Z');
+
+  const firstCommand = seenCommand(before, before.events[0], {
+    command: 'probe-s4-v1', digest: 'probe-s4-v1-digest', at: '2026-12-15T02:31:00Z'
+  });
+  const first = runtime.r101().markSeen(firstCommand);
+  assert.equal(first.status, 'ok');
+  assert.equal(first.replayed, false);
+  assert.equal(first.receipt.evidenceVersion, versionV1);
+  assert.equal((await readObservations(runtime, 'A')).events[0].seen, true);
+
+  // Synthetic future content correction (no public correction command in this
+  // slice): only the owner's event occurrence instant changes for the same
+  // stable eventId. The content-bound evidence version must change.
+  writeDb(
+    paths.r101,
+    'UPDATE reschedule_time SET occurred_at = ? WHERE seq = (SELECT seq FROM event ORDER BY seq LIMIT 1)',
+    '2026-12-15T02:35:00Z'
+  );
+
+  const afterChange = await readObservations(runtime, 'A');
+  assert.equal(afterChange.status, 'ok');
+  assert.equal(afterChange.events.length, 1);
+  const changed = afterChange.events[0];
+  assert.equal(changed.eventId, eventId);
+  assert.equal(changed.occurredAt, '2026-12-15T02:35:00Z');
+  assert.equal(changed.evidenceVersion, 'ev1:0fa52561296aedad');
+  assert.notEqual(changed.evidenceVersion, versionV1);
+  // The never-confirmed new version is NOT reported as seen by the old record.
+  assert.equal(changed.seen, false);
+  assert.equal('seenAt' in changed, false);
+  assert.equal(afterChange.seenCount, 0);
+  assert.equal(afterChange.unseenCount, 1);
+
+  // Replaying the old command is only an idempotent receipt replay; it does not
+  // confirm the changed version. Old version with a new command is stale;
+  // reusing the old command for the new version/digest is a conflict.
+  const oldReplay = runtime.r101().markSeen(firstCommand);
+  assert.deepEqual(oldReplay, {
+    status: 'ok', command: 'probe-s4-v1', digest: 'probe-s4-v1-digest', replayed: true, receipt: first.receipt
+  });
+  assert.deepEqual(runtime.r101().markSeen(seenCommand(afterChange, changed, {
+    command: 'probe-s4-stale-v1', digest: 'probe-s4-stale-v1-digest', evidenceVersion: versionV1, at: '2026-12-15T02:40:00Z'
+  })), { status: 'stale-version' });
+  assert.deepEqual(runtime.r101().markSeen(seenCommand(afterChange, changed, {
+    command: 'probe-s4-v1', digest: 'probe-s4-v1-digest-v2', at: '2026-12-15T02:40:00Z'
+  })), { status: 'conflict' });
+  assert.equal((await readObservations(runtime, 'A')).events[0].seen, false);
+  assert.equal(seenRows(paths.r101).length, 1);
+  assert.equal(receiptRows(paths.r101).length, 1);
+
+  // The new version needs its own explicit confirmation with the current
+  // handle/version and produces a distinct receipt; the old row is retained.
+  const newCommand = seenCommand(afterChange, changed, {
+    command: 'probe-s4-v2', digest: 'probe-s4-v2-digest', at: '2026-12-15T02:41:00Z'
+  });
+  const confirmed = runtime.r101().markSeen(newCommand);
+  assert.equal(confirmed.status, 'ok');
+  assert.equal(confirmed.replayed, false);
+  assert.equal(confirmed.receipt.evidenceVersion, 'ev1:0fa52561296aedad');
+  assert.notEqual(confirmed.receipt.receiptId, first.receipt.receiptId);
+  assert.equal(confirmed.receipt.seenAt, '2026-12-15T02:41:00.000Z');
+  const finalView = await readObservations(runtime, 'A');
+  assert.equal(finalView.events[0].evidenceVersion, 'ev1:0fa52561296aedad');
+  assert.equal(finalView.events[0].seen, true);
+  assert.equal(finalView.events[0].seenAt, '2026-12-15T02:41:00.000Z');
+  assert.equal(finalView.seenCount, 1);
+  assert.equal(finalView.unseenCount, 0);
+  // Both version records and both receipts remain as durable history.
+  assert.deepEqual(
+    dbRows(paths.r101, 'SELECT observation_id, evidence_version, seen_at, command FROM personal_seen WHERE subject = ? ORDER BY evidence_version', 'A'),
+    [
+      [eventId, 'ev1:0fa52561296aedad', '2026-12-15T02:41:00.000Z', 'probe-s4-v2'],
+      [eventId, 'ev1:8c49f4cae6541636', '2026-12-15T02:31:00.000Z', 'probe-s4-v1']
+    ]
+  );
+  assert.equal(receiptRows(paths.r101).length, 2);
+  assert.equal(runtime.r101().seenReceipt({ subject: 'A', command: 'probe-s4-v1' }).receipt.evidenceVersion, 'ev1:8c49f4cae6541636');
+  assert.equal(runtime.r101().seenReceipt({ subject: 'A', command: 'probe-s4-v2' }).receipt.evidenceVersion, 'ev1:0fa52561296aedad');
+  // The superseded version is no longer current and cannot be re-confirmed.
+  assert.deepEqual(runtime.r101().markSeen(seenCommand(finalView, finalView.events[0], {
+    command: 'probe-s4-old-version-again', digest: 'probe-s4-old-version-again-digest',
+    evidenceVersion: versionV1, at: '2026-12-15T02:42:00Z'
+  })), { status: 'stale-version' });
+});
+
+test('#70 SEEN-R2 S2: an already-seen alias command durably binds its fingerprint, is receipt-queryable, replays idempotently, and cannot later be reused with another digest/payload to confirm a new event', async t => {
+  const paths = scratch(t);
+  const runtime = await open(paths);
+  t.after(() => runtime.close());
+  fx.seedSeenSlice(runtime);
+  fx.applyReschedule(runtime, fx.E2);
+  const view = await readObservations(runtime, 'A');
+  assert.equal(view.status, 'ok');
+  const e1 = view.events[0];
+  const e2 = view.events[1];
+  assert.equal(e1.eventId, 'r101:R-101:reschedule:1');
+  assert.equal(e2.eventId, 'r101:R-101:reschedule:2');
+
+  const originalCommand = seenCommand(view, e1, {
+    command: 'probe-s2-late-e1', digest: 'probe-s2-original-digest', at: '2026-12-15T02:31:00Z'
+  });
+  const original = runtime.r101().markSeen(originalCommand);
+  assert.equal(original.status, 'ok');
+  assert.equal(original.replayed, false);
+
+  const aliasCommand = seenCommand(view, e1, {
+    command: 'probe-s2-alias', digest: 'alias-digest-1', at: '2026-12-15T02:32:00Z'
+  });
+  const alias = runtime.r101().markSeen(aliasCommand);
+  assert.deepEqual(alias, { status: 'already-seen', receipt: original.receipt });
+  // The alias command result is durably recorded and its receipt is queryable
+  // as the original confirmation receipt, not not-found.
+  assert.deepEqual(runtime.r101().seenReceipt({ subject: 'A', command: 'probe-s2-alias' }), {
+    status: 'ok', receipt: original.receipt
+  });
+  assert.equal(seenRows(paths.r101).length, 1);
+  assert.equal(receiptRows(paths.r101).length, 1);
+  assert.equal(aliasRows(paths.r101).length, 1);
+
+  // Same alias command + same fingerprint is idempotent and returns the same
+  // original receipt; no new seen/receipt/alias row.
+  assert.deepEqual(runtime.r101().markSeen(aliasCommand), { status: 'already-seen', receipt: original.receipt });
+  assert.equal(seenRows(paths.r101).length, 1);
+  assert.equal(receiptRows(paths.r101).length, 1);
+  assert.equal(aliasRows(paths.r101).length, 1);
+
+  // The S2 attack: reuse the same alias command with a changed digest and a
+  // different (unseen) E2 target/version and a fresh legal handle. It must be a
+  // conflict with zero writes; E2 stays unseen and no new receipt is created.
+  const freshHandleView = await readObservations(runtime, 'A');
+  const reused = runtime.r101().markSeen(seenCommand(freshHandleView, e2, {
+    command: 'probe-s2-alias', digest: 'alias-digest-CHANGED', at: '2026-12-15T02:33:00Z'
+  }));
+  assert.deepEqual(reused, { status: 'conflict' });
+  // Also changing only time/version/observation under the same alias command conflicts.
+  assert.deepEqual(runtime.r101().markSeen({ ...aliasCommand, at: '2026-12-15T02:34:00Z' }), { status: 'conflict' });
+  assert.deepEqual(runtime.r101().markSeen({ ...aliasCommand, digest: 'alias-digest-CHANGED' }), { status: 'conflict' });
+  assert.equal(seenRows(paths.r101).length, 1);
+  assert.equal(receiptRows(paths.r101).length, 1);
+  assert.equal(aliasRows(paths.r101).length, 1);
+  const afterAttack = await readObservations(runtime, 'A');
+  assert.equal(afterAttack.events.find(event => event.eventId === e2.eventId).seen, false);
+  assert.equal(afterAttack.seenCount, 1);
+  assert.equal(afterAttack.unseenCount, 1);
+  assert.deepEqual(runtime.r101().seenReceipt({ subject: 'A', command: 'probe-s2-alias' }), {
+    status: 'ok', receipt: original.receipt
+  });
+
+  // A genuinely new command can confirm E2 explicitly; the alias command stays
+  // bound to its original E1 processing result and cannot confirm E2 later.
+  const e2Command = seenCommand(freshHandleView, e2, {
+    command: 'probe-s2-e2', digest: 'probe-s2-e2-digest', at: '2026-12-15T02:35:00Z'
+  });
+  const e2Confirmed = runtime.r101().markSeen(e2Command);
+  assert.equal(e2Confirmed.status, 'ok');
+  assert.equal(e2Confirmed.replayed, false);
+  assert.equal(e2Confirmed.receipt.observationId, e2.eventId);
+  assert.notEqual(e2Confirmed.receipt.receiptId, original.receipt.receiptId);
+  assert.equal(seenRows(paths.r101).length, 2);
+  assert.equal(receiptRows(paths.r101).length, 2);
+  assert.equal(aliasRows(paths.r101).length, 1);
+  assert.deepEqual(runtime.r101().markSeen(seenCommand(freshHandleView, e2, {
+    command: 'probe-s2-alias', digest: 'alias-digest-CHANGED', at: '2026-12-15T02:33:00Z'
+  })), { status: 'conflict' });
+  assert.deepEqual(runtime.r101().seenReceipt({ subject: 'A', command: 'probe-s2-alias' }), {
+    status: 'ok', receipt: original.receipt
+  });
+});
+
+function aliasRows(path) {
+  return dbRows(path, 'SELECT subject, command, digest, observation_id, evidence_version, auth_generation, seen_at, original_receipt_id FROM personal_seen_command_alias ORDER BY subject, command');
+}
+
+test('#70 synthetic temp-DB upgrade: a first-candidate personal_seen table (without evidence_version in its key) is migrated in place with history preserved and version-specific behavior applied', async t => {
+  const paths = scratch(t);
+  let runtime = await open(paths);
+  try {
+    fx.seedSeenSlice(runtime);
+    const before = await readObservations(runtime, 'A');
+    const first = runtime.r101().markSeen(seenCommand(before, before.events[0], {
+      command: 'probe-migrate-v1', digest: 'probe-migrate-v1-digest', at: '2026-12-15T02:31:00Z'
+    }));
+    assert.equal(first.status, 'ok');
+    assert.equal(await runtime.close(), 'closed');
+
+    // Recreate the exact first-candidate four-column primary key on this
+    // temporary database, preserving the existing row and receipt.
+    const database = new DatabaseSync(paths.r101);
+    try {
+      database.exec(`
+        ALTER TABLE personal_seen RENAME TO personal_seen_newshape;
+        CREATE TABLE personal_seen (
+          subject TEXT NOT NULL,
+          auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1),
+          requirement_id TEXT NOT NULL,
+          observation_id TEXT NOT NULL,
+          evidence_version TEXT NOT NULL,
+          seen_at TEXT NOT NULL,
+          command TEXT NOT NULL,
+          token TEXT NOT NULL UNIQUE,
+          receipt_digest TEXT NOT NULL,
+          PRIMARY KEY (subject, auth_generation, requirement_id, observation_id)
+        ) STRICT;
+        INSERT INTO personal_seen SELECT * FROM personal_seen_newshape;
+        DROP TABLE personal_seen_newshape;
+      `);
+      const pk = database.prepare('PRAGMA table_info(personal_seen)').all()
+        .filter(row => Number(row.pk) > 0).map(row => String(row.name)).sort();
+      assert.deepEqual(pk, ['auth_generation', 'observation_id', 'requirement_id', 'subject']);
+    } finally {
+      database.close();
+    }
+
+    runtime = await open(paths);
+    const pkAfter = dbRows(paths.r101, 'PRAGMA table_info(personal_seen)')
+      .filter(row => Number(row[5]) > 0).map(row => String(row[1])).sort();
+    assert.deepEqual(pkAfter, ['auth_generation', 'evidence_version', 'observation_id', 'requirement_id', 'subject']);
+    // The migrated v1 row is still valid for the unchanged current version.
+    const reopened = await readObservations(runtime, 'A');
+    assert.equal(reopened.status, 'ok');
+    assert.equal(reopened.events[0].evidenceVersion, 'ev1:8c49f4cae6541636');
+    assert.equal(reopened.events[0].seen, true);
+    assert.equal(reopened.events[0].seenAt, '2026-12-15T02:31:00.000Z');
+    assert.equal(seenRows(paths.r101).length, 1);
+
+    // Once content changes, the migrated old row no longer makes the new
+    // version seen, and a new explicit confirmation adds a second row.
+    writeDb(
+      paths.r101,
+      'UPDATE reschedule_time SET occurred_at = ? WHERE seq = (SELECT seq FROM event ORDER BY seq LIMIT 1)',
+      '2026-12-15T02:35:00Z'
+    );
+    const changed = await readObservations(runtime, 'A');
+    assert.equal(changed.events[0].evidenceVersion, 'ev1:0fa52561296aedad');
+    assert.equal(changed.events[0].seen, false);
+    assert.equal(changed.seenCount, 0);
+    const second = runtime.r101().markSeen(seenCommand(changed, changed.events[0], {
+      command: 'probe-migrate-v2', digest: 'probe-migrate-v2-digest', at: '2026-12-15T02:36:00Z'
+    }));
+    assert.equal(second.status, 'ok');
+    assert.equal(second.replayed, false);
+    assert.equal(seenRows(paths.r101).length, 2);
+    assert.equal((await readObservations(runtime, 'A')).events[0].seen, true);
+  } finally {
+    await runtime.close();
+  }
+});
+
+test('#70 per-view authorization fence: an old personal-observation ViewClient handle is permanently unavailable after revoke and cannot read the regranted generation baseline, while a fresh view reads generation 3', async t => {
+  const paths = scratch(t);
+  const runtime = await open(paths);
+  t.after(() => runtime.close());
+  fx.seedSeenSlice(runtime);
+  const oldHandle = runtime.openView('A');
+  const unusedOldHandle = runtime.openView('A');
+  const before = await oldHandle.query(observations);
+  assert.equal(before.status, 'ok');
+  assert.equal(before.authGeneration, 1);
+  assert.equal(before.events[0].seen, false);
+  // Confirm E1 in generation 1, then revoke and regrant.
+  assert.equal(runtime.r101().markSeen(seenCommand(before, before.events[0], {
+    command: 'probe-view-fence', digest: 'probe-view-fence-digest'
+  })).status, 'ok');
+  runtime.r101().revoke('A');
+  const duringRevoke = await oldHandle.query(observations);
+  assert.deepEqual(duringRevoke, unavailable);
+  const viewOpenedWhileRevoked = runtime.openView('A');
+  assert.equal(runtime.r101().grant('A').authGeneration, 3);
+
+  // Old handles stay fenced forever: the one queried during revoke, the one
+  // that was never queried, and the one opened while revoked.
+  assert.deepEqual(await oldHandle.query(observations), unavailable);
+  assert.deepEqual(await unusedOldHandle.query(observations), unavailable);
+  assert.deepEqual(await viewOpenedWhileRevoked.query(observations), unavailable);
+  assert.deepEqual(await oldHandle.query(observations), unavailable);
+
+  // A fresh view opened after regrant reads the fresh generation-3 baseline:
+  // no old seen replay, and the old token cannot submit.
+  const fresh = runtime.openView('A');
+  const afterRegrant = await fresh.query(observations);
+  assert.equal(afterRegrant.status, 'ok');
+  assert.equal(afterRegrant.authGeneration, 3);
+  assert.equal(afterRegrant.events[0].seen, false);
+  assert.equal(afterRegrant.seenCount, 0);
+  assert.deepEqual(runtime.r101().markSeen(seenCommand(before, before.events[0], {
+    command: 'probe-old-view-token', digest: 'probe-old-view-token-digest'
+  })), { status: 'stale-handle' });
+  // The fresh view can submit, and the old view still cannot observe that state.
+  const marked = runtime.r101().markSeen(seenCommand(afterRegrant, afterRegrant.events[0], {
+    command: 'probe-fresh-view', digest: 'probe-fresh-view-digest', at: '2026-12-15T03:00:00Z'
+  }));
+  assert.equal(marked.status, 'ok');
+  assert.equal((await fresh.query(observations)).events[0].seen, true);
+  assert.deepEqual(await oldHandle.query(observations), unavailable);
+  assert.deepEqual(await unusedOldHandle.query(observations), unavailable);
 });
