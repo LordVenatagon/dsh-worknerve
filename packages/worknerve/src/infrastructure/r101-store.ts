@@ -428,7 +428,7 @@ function seed(database: R101Database) {
       command TEXT NOT NULL,
       token TEXT NOT NULL UNIQUE,
       receipt_digest TEXT NOT NULL,
-      PRIMARY KEY (subject, auth_generation, requirement_id, observation_id)
+      PRIMARY KEY (subject, auth_generation, requirement_id, observation_id, evidence_version)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS personal_seen_receipt (
       subject TEXT NOT NULL,
@@ -442,7 +442,54 @@ function seed(database: R101Database) {
       seen_at TEXT NOT NULL,
       PRIMARY KEY (subject, command)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS personal_seen_command_alias (
+      subject TEXT NOT NULL,
+      command TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      requirement_id TEXT NOT NULL,
+      observation_id TEXT NOT NULL,
+      evidence_version TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1),
+      seen_at TEXT NOT NULL,
+      original_receipt_id TEXT NOT NULL REFERENCES personal_seen_receipt(receipt_id) ON DELETE RESTRICT,
+      PRIMARY KEY (subject, command)
+    ) STRICT;
   `);
+    // Synthetic in-place upgrade for temporary databases created by the first
+    // #70 candidate: seen identity now includes evidence_version. Earlier rows
+    // keep their recorded version and only match a currently shown event when
+    // that exact version is still current. Fresh databases already have the
+    // five-column key and skip this migration.
+    const seenKeyColumns = (database.prepare('PRAGMA table_info(personal_seen)').all() as Row[])
+      .filter(row => Number(row.pk) > 0)
+      .map(row => String(row.name))
+      .sort();
+    const expectedSeenKey = ['auth_generation', 'evidence_version', 'observation_id', 'requirement_id', 'subject'];
+    if (seenKeyColumns.join(',') !== expectedSeenKey.join(',')) {
+      database.exec(`
+        ALTER TABLE personal_seen RENAME TO personal_seen_unversioned;
+        CREATE TABLE personal_seen (
+          subject TEXT NOT NULL,
+          auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1),
+          requirement_id TEXT NOT NULL,
+          observation_id TEXT NOT NULL,
+          evidence_version TEXT NOT NULL,
+          seen_at TEXT NOT NULL,
+          command TEXT NOT NULL,
+          token TEXT NOT NULL UNIQUE,
+          receipt_digest TEXT NOT NULL,
+          PRIMARY KEY (subject, auth_generation, requirement_id, observation_id, evidence_version)
+        ) STRICT;
+        INSERT INTO personal_seen(
+          subject, auth_generation, requirement_id, observation_id,
+          evidence_version, seen_at, command, token, receipt_digest
+        )
+        SELECT subject, auth_generation, requirement_id, observation_id,
+               evidence_version, seen_at, command, token, receipt_digest
+        FROM personal_seen_unversioned;
+        DROP TABLE personal_seen_unversioned;
+      `);
+    }
     if (!initialized) {
       database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
         .run(requirementId, initialDate, initialDate);
@@ -572,7 +619,8 @@ export function createR101Store(database: R101Database) {
     'SELECT subject, requirement_id AS requirementId, observation_id AS observationId, ' +
     'evidence_version AS evidenceVersion, seen_at AS seenAt, command, token AS receiptId, ' +
     'receipt_digest AS digest, auth_generation AS authGeneration ' +
-    'FROM personal_seen WHERE subject = ? AND auth_generation = ? AND requirement_id = ? AND observation_id = ?'
+    'FROM personal_seen WHERE subject = ? AND auth_generation = ? AND requirement_id = ? ' +
+    'AND observation_id = ? AND evidence_version = ?'
   );
   const insertPersonalSeen = database.prepare(
     'INSERT INTO personal_seen(subject, auth_generation, requirement_id, observation_id, ' +
@@ -587,6 +635,22 @@ export function createR101Store(database: R101Database) {
   const insertPersonalReceipt = database.prepare(
     'INSERT INTO personal_seen_receipt(subject, command, digest, receipt_id, requirement_id, ' +
     'observation_id, evidence_version, auth_generation, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  const selectPersonalReceiptById = database.prepare(
+    'SELECT receipt_id AS receiptId, command, digest, subject, requirement_id AS requirementId, ' +
+    'observation_id AS observationId, evidence_version AS evidenceVersion, ' +
+    'auth_generation AS authGeneration, seen_at AS seenAt ' +
+    'FROM personal_seen_receipt WHERE receipt_id = ?'
+  );
+  const selectPersonalAlias = database.prepare(
+    'SELECT subject, command, digest, requirement_id AS requirementId, observation_id AS observationId, ' +
+    'evidence_version AS evidenceVersion, auth_generation AS authGeneration, seen_at AS seenAt, ' +
+    'original_receipt_id AS originalReceiptId ' +
+    'FROM personal_seen_command_alias WHERE subject = ? AND command = ?'
+  );
+  const insertPersonalAlias = database.prepare(
+    'INSERT INTO personal_seen_command_alias(subject, command, digest, requirement_id, observation_id, ' +
+    'evidence_version, auth_generation, seen_at, original_receipt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
 
   function receiptView(row: Row): SeenReceiptView {
@@ -1055,6 +1119,17 @@ export function createR101Store(database: R101Database) {
     // side-effect-free observation of the caller's own personal record: it
     // issues an opaque view token for later explicit commands but never marks
     // an event seen and never touches facts, risk, due work or receipts.
+    personalGeneration(subject: string): number | null {
+      if (closed || !isNonEmptyString(subject)) return null;
+      try {
+        const row = selectPersonalGeneration.get(subject) as Row | undefined;
+        const generation = Number(row?.authGeneration);
+        return Number.isSafeInteger(generation) && generation >= 1 ? generation : null;
+      } catch {
+        return null;
+      }
+    },
+
     readPersonal(request: Readonly<{ subject: string; requirementId: string }>): R101PersonalObservationResult {
       if (closed) return { status: 'unavailable' };
       if (!request || typeof request.subject !== 'string' || request.requirementId !== requirementId) {
@@ -1078,9 +1153,13 @@ export function createR101Store(database: R101Database) {
         const viewToken = globalThis.crypto.randomUUID();
         insertPersonalHandle.run(viewToken, subject, generation);
         const seenRows = selectPersonalSeen.all(subject, generation, requirementId) as Row[];
-        const seenByEvent = new Map(seenRows.map(row => [String(row.observationId), row]));
+        // Seen state is version-specific: a confirmation of an earlier
+        // evidence version never marks a newly shown/changed version as seen.
+        const seenByVersion = new Map(seenRows.map(row => [
+          String(row.observationId) + '\u0000' + String(row.evidenceVersion), row
+        ]));
         const events = observedEvents().map(event => {
-          const seenRow = seenByEvent.get(event.eventId);
+          const seenRow = seenByVersion.get(event.eventId + '\u0000' + event.evidenceVersion);
           return Object.freeze({
             ...event,
             requirementId,
@@ -1162,6 +1241,29 @@ export function createR101Store(database: R101Database) {
             : { status: 'conflict' };
         }
 
+        // A command that previously returned already-seen is also a durable
+        // processing result. Its exact request fingerprint is bound to
+        // (subject, command); replay returns the original confirmation receipt
+        // and any changed digest/payload/time is a conflict, never a new write.
+        const alias = selectPersonalAlias.get(subject, commandId) as Row | undefined;
+        if (alias) {
+          const same = String(alias.digest) === digest &&
+            String(alias.requirementId) === command.requirementId &&
+            String(alias.observationId) === observationId &&
+            String(alias.evidenceVersion) === evidenceVersion &&
+            Number(alias.authGeneration) === generation &&
+            String(alias.seenAt) === at;
+          if (!same) {
+            database.exec('COMMIT');
+            return { status: 'conflict' };
+          }
+          const original = selectPersonalReceiptById.get(String(alias.originalReceiptId)) as Row | undefined;
+          database.exec('COMMIT');
+          return original
+            ? { status: 'already-seen', receipt: receiptView(original) }
+            : { status: 'unavailable' };
+        }
+
         const event = observedEvents().find(item => item.eventId === observationId);
         if (!event) {
           database.exec('ROLLBACK');
@@ -1172,13 +1274,27 @@ export function createR101Store(database: R101Database) {
           return { status: 'stale-version' };
         }
 
-        const existing = selectPersonalSeenOne.get(subject, generation, requirementId, observationId) as Row | undefined;
+        // Only a confirmation of this exact event and this exact evidence
+        // version counts as already-seen. A changed version requires a new
+        // explicit confirmation and keeps the earlier version's record as
+        // history; a stale version was rejected above.
+        const existing = selectPersonalSeenOne.get(
+          subject, generation, requirementId, observationId, evidenceVersion
+        ) as Row | undefined;
         if (existing) {
           // A single-use confirmation is never duplicated: a different command
-          // for an already confirmed exact event returns the original receipt
-          // and writes nothing (no second seen row or receipt).
+          // for an already confirmed exact event/version returns the original
+          // receipt and records only this command's durable alias fingerprint.
+          const original = selectPersonalReceipt.get(subject, String(existing.command)) as Row | undefined;
+          if (!original) {
+            database.exec('ROLLBACK');
+            return { status: 'unavailable' };
+          }
+          insertPersonalAlias.run(
+            subject, commandId, digest, requirementId, observationId, evidenceVersion, generation, at, String(original.receiptId)
+          );
           database.exec('COMMIT');
-          return { status: 'already-seen', receipt: receiptView(existing) };
+          return { status: 'already-seen', receipt: receiptView(original) };
         }
 
         const token = globalThis.crypto.randomUUID();
@@ -1224,8 +1340,15 @@ export function createR101Store(database: R101Database) {
           return { status: 'unavailable' };
         }
         const row = selectPersonalReceipt.get(request.subject, request.command) as Row | undefined;
+        let resolved = row;
+        if (!resolved) {
+          const alias = selectPersonalAlias.get(request.subject, request.command) as Row | undefined;
+          if (alias) {
+            resolved = selectPersonalReceiptById.get(String(alias.originalReceiptId)) as Row | undefined;
+          }
+        }
         database.exec('COMMIT');
-        return row ? { status: 'ok', receipt: receiptView(row) } : { status: 'not-found' };
+        return resolved ? { status: 'ok', receipt: receiptView(resolved) } : { status: 'not-found' };
       } catch (error) {
         rollback(database);
         throw error;

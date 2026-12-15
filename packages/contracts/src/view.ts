@@ -304,7 +304,7 @@ export type RiskQueryResult = RiskProjection;
 
 // Additive personal observation projection (#70). It exposes only stable
 // event identities, their shown evidence version and the caller's own
-// persisted seen state. It never contains other subjects' state, scheduler
+// persisted seen state for that exact version. It never contains other subjects' state, scheduler
 // tokens or raw storage. The opaque view token is bound to the caller's
 // current authorization generation and is required for explicit seen commands.
 export type PersonalObservationEventView = Readonly<{
@@ -363,6 +363,11 @@ export type MarkSeenResult =
       replayed: boolean;
       receipt: SeenReceiptView;
     }>
+  // A command for an already confirmed exact event/version persists its own
+  // alias fingerprint and returns the original confirmation receipt; replaying
+  // that command with the same fingerprint repeats already-seen, while a
+  // different digest/payload is a conflict. seenReceipt resolves the alias to
+  // that original receipt.
   | Readonly<{ status: 'already-seen'; receipt: SeenReceiptView }>
   | Readonly<{
       status: 'unavailable' | 'stale-handle' | 'stale-version' | 'conflict' | 'invalid';

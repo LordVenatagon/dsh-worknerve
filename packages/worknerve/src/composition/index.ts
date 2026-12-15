@@ -395,20 +395,43 @@ function assemble(
         read: (requirementId: string) => PersonalObservationProjection | Readonly<{ status: 'unavailable' | 'invalid' }>;
       }> | undefined;
       if (store) {
+        // Per-view permanent authorization fence (#70 review observation).
+        // The personal observation view is bound to the authorization
+        // generation current when the view was opened. Once the subject is
+        // revoked/regranted (or the view observes any authorization loss), the
+        // old view object is fenced forever and cannot read a later baseline;
+        // consumers must open a fresh view after regrant.
+        const observationsGeneration = typeof store.personalGeneration === 'function'
+          ? store.personalGeneration(verifiedSubject)
+          : null;
+        let observationsFenced = false;
         observationsResolver = {
           read(requirementId) {
             try {
-              if (!generation.active() || requirementId !== 'R-101') return { status: 'unavailable' as const };
-              if (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true) {
+              if (!generation.active() || observationsFenced || requirementId !== 'R-101') {
+                return { status: 'unavailable' as const };
+              }
+              const currentGeneration = store.personalGeneration(verifiedSubject);
+              const allowed = store.contextReadable(verifiedSubject, requirementId) &&
+                (!ports || ports.access.mayRead(verifiedSubject, requirementId, context) === true);
+              if (observationsGeneration === null || currentGeneration === null ||
+                  currentGeneration !== observationsGeneration || !allowed) {
+                observationsFenced = true;
                 return { status: 'unavailable' as const };
               }
               const result = store.readPersonal({ subject: verifiedSubject, requirementId });
-              if (result.status !== 'ok') return result;
-              if (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true) {
+              if (result.status !== 'ok') {
+                if (result.status === 'unavailable' || result.status === 'invalid') observationsFenced = true;
+                return result;
+              }
+              if (result.authGeneration !== observationsGeneration ||
+                  (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true)) {
+                observationsFenced = true;
                 return { status: 'unavailable' as const };
               }
               return result;
             } catch {
+              observationsFenced = true;
               return { status: 'unavailable' as const };
             }
           }
