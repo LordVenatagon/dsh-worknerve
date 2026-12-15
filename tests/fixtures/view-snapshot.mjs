@@ -3,6 +3,8 @@
 // (watch registration, consistent cut, head recheck, authorization recheck).
 // Assertions and expected observations live in tests/integration/view-snapshot.test.mjs.
 
+import { contextGraphFixture } from './context-graph.mjs';
+
 export function manualScheduler(start = 1_000_000) {
   let now = start;
   let nextId = 1;
@@ -300,4 +302,95 @@ export function viewSnapshotFixture(options = {}) {
     listeners: () => listeners.size
   };
   return fixture;
+}
+
+// Public synthetic Context snapshot fixture: authorized Context projection with
+// a mutable phase date/version, durable head, trusted revision and wake hints.
+// Hidden/unrelated changes can bump head/revision for another subject without
+// changing A's authorized projection.
+export function contextSnapshotFixture() {
+  const base = contextGraphFixture();
+  const accessBase = base.access;
+  let revision = 1;
+  let head = 1;
+  let version = 41;
+  let phaseDate = '2026-12-20';
+  const otherRevisions = new Map([['B', 1], ['C', 1]]);
+  const listeners = new Set();
+  const changes = {
+    head() {
+      return { status: 'ok', head };
+    },
+    watch(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }
+  };
+  function notify() {
+    for (const listener of [...listeners]) {
+      try { listener(); } catch { /* One wake listener cannot block others. */ }
+    }
+  }
+  function pushHead(nextHead, wake) {
+    head = nextHead;
+    if (wake) notify();
+  }
+  const context = {
+    version(requirementId) {
+      if (requirementId !== 'R-101') return base.context.version(requirementId);
+      return { status: 'ok', version };
+    },
+    snapshot(requirementId) {
+      if (requirementId !== 'R-101') return base.context.snapshot(requirementId);
+      const raw = base.context.snapshot(requirementId);
+      if (raw.status !== 'ok') return raw;
+      return {
+        ...raw,
+        version,
+        nodes: raw.nodes.map(node =>
+          node.id === 'R-101-P3' ? { ...node, plannedDate: phaseDate } : node)
+      };
+    }
+  };
+  return {
+    source: base.source,
+    grants: base.grants,
+    stats: base.stats,
+    access: {
+      mayRead: (...args) => accessBase.mayRead(...args),
+      mayReadContext: (...args) => accessBase.mayReadContext(...args),
+      contextRevision: subject => subject === 'A' ? revision : (otherRevisions.get(subject) ?? 0)
+    },
+    context,
+    changes,
+    head: () => head,
+    revision: () => revision,
+    listeners: () => listeners.size,
+    // Authorized visible change: phase date and source version advance; a
+    // dropped wake still leaves durable head/version advanced.
+    mutateDate(date, wake = true) {
+      phaseDate = date;
+      version += 1;
+      pushHead(head + 1, wake);
+    },
+    // Revoke/regrant A's delivered requirement. Hidden grants for B/C can be
+    // emitted without touching A's trusted revision.
+    revokeA(wake = true) {
+      base.revokeRequirement('A', 'R-101');
+      revision += 1;
+      pushHead(head + 1, wake);
+    },
+    regrantA(wake = true) {
+      base.grantRequirement('A', 'R-101');
+      revision += 1;
+      pushHead(head + 1, wake);
+    },
+    // Hidden from A: another subject's grant changes only that subject's
+    // trusted revision and the global head hint.
+    grantOther(subject, requirementId, wake = true) {
+      base.grantRequirement(subject, requirementId);
+      otherRevisions.set(subject, (otherRevisions.get(subject) ?? 0) + 1);
+      pushHead(head + 1, wake);
+    }
+  };
 }

@@ -8,7 +8,11 @@ import { createBackendRuntime, createManagedBackendRuntime } from '@worknerve/ds
 import { renderRequirements } from '@worknerve/dsh-plugin/client';
 import { contextGraphFixture } from '../fixtures/context-graph.mjs';
 import { publicFixture } from '../fixtures/requirements.mjs';
-import { manualScheduler, viewSnapshotFixture } from '../fixtures/view-snapshot.mjs';
+import {
+  contextSnapshotFixture,
+  manualScheduler,
+  viewSnapshotFixture
+} from '../fixtures/view-snapshot.mjs';
 
 const read = { capability: 'requirements.read' };
 const unavailable = { status: 'unavailable' };
@@ -1004,7 +1008,9 @@ test('source, authorization, clock, observer and contention failures fail closed
       assert.equal(handle.active(), false);
       assert.deepEqual(rec.events, []);
       assert.equal(rec.closed[0].reason, 'unavailable');
-      assert.equal(fixture.stats.cutCalls, 2);
+      // Three confirmations plus maxCaptureAttempts(2) bounded cut reads; an
+      // authorized projection that changes on every cut is never delivered.
+      assert.equal(fixture.stats.cutCalls, 5);
       assert.equal(fixture.listeners(), 0);
       assert.equal(scheduler.pendingTimers(), 0);
     } finally {
@@ -1448,5 +1454,473 @@ test('Context snapshot reuses authorized Context projection, hides unrelated gra
     freshHandle.cancel();
   } finally {
     runtime.close();
+  }
+});
+
+// F1 regression: the final stillAuthorized, final revision and final head hooks
+// must each be followed by a trusted fence/fresh confirmation. Dropping wake
+// must never turn a commit/revocation inserted in those late hooks into a
+// stale or revoked delivery.
+const finalRequirementWindows = [
+  // Initial clean trace: 52 mayRead / 9 revision / 9 head calls. Calls #48/#49
+  // are the last stillAuthorized(next) checks before final head/fence/cut.
+  { mode: 'initial', kind: 'may', index: 49 },
+  { mode: 'initial', kind: 'rev', index: 9 },
+  { mode: 'initial', kind: 'head', index: 9 },
+  // Refetch clean trace (after initial): 82 mayRead / 9 revision / 9 head calls.
+  { mode: 'refetch', kind: 'may', index: 79 },
+  { mode: 'refetch', kind: 'rev', index: 9 },
+  { mode: 'refetch', kind: 'head', index: 9 }
+];
+
+for (const { mode, kind, index } of finalRequirementWindows) {
+  for (const action of ['commit', 'revoke']) {
+    test(`F1 requirements ${mode} final ${kind} window (${action}) cannot deliver stale/revoked data when wake is dropped`, () => {
+      const fixture = viewSnapshotFixture();
+      const scheduler = manualScheduler();
+      const runtime = openSynthetic(fixture, scheduler);
+      try {
+        const rec = recorder();
+        const view = runtime.openView('A');
+        let handle;
+        const counts = { may: 0, rev: 0, head: 0 };
+        let fired = 0;
+        const wrap = () => {
+          const originalMay = fixture.access.mayRead;
+          fixture.access.mayRead = (...args) => {
+            counts.may += 1;
+            if (kind === 'may' && counts.may === index) {
+              fired += 1;
+              if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
+              else fixture.revoke('A', 'R-101');
+            }
+            return originalMay(...args);
+          };
+          const originalRev = fixture.access.contextRevision;
+          fixture.access.contextRevision = (...args) => {
+            counts.rev += 1;
+            if (kind === 'rev' && counts.rev === index) {
+              fired += 1;
+              if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
+              else fixture.revoke('A', 'R-101');
+            }
+            return originalRev(...args);
+          };
+          const originalHead = fixture.source.head;
+          fixture.source.head = (...args) => {
+            counts.head += 1;
+            if (kind === 'head' && counts.head === index) {
+              fired += 1;
+              if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
+              else fixture.revoke('A', 'R-101');
+            }
+            return originalHead(...args);
+          };
+        };
+        if (mode === 'initial') {
+          fixture.setDropWake(true);
+          wrap();
+          handle = view.observe(read, rec.observer);
+        } else {
+          handle = view.observe(read, rec.observer);
+          assert.equal(rec.events.length, 1);
+          wrap();
+          fixture.setDropWake(true);
+          fixture.setPlannedDate('R-101', '2026-12-20');
+          handle.refresh();
+        }
+        assert.ok(counts[kind] >= index, `hook ${kind}#${index} must fire in the final window`);
+        assert.ok(fired >= 1);
+        if (action === 'commit') {
+          assert.deepEqual(rec.closed, []);
+          assert.equal(handle.active(), true);
+          const snaps = snapshots(rec);
+          assert.equal(snaps.length, mode === 'initial' ? 1 : 2);
+          const final = snaps.at(-1);
+          assert.deepEqual(final.result.requirements, [
+            { id: 'R-101', title: 'Release preparation', plannedDate: '2026-12-31' },
+            { id: 'R-103', title: 'Pilot rollout', plannedDate: '2026-12-24' }
+          ]);
+          if (mode === 'refetch') {
+            assert.equal(rec.events[1].type, 'invalidate');
+            assert.equal(rec.events[2].type, 'snapshot');
+            assert.equal(rec.events[2].sequence, 3);
+          }
+          assert.equal(final.result.requirements.some(r => r.id === 'R-101' && r.plannedDate === '2026-12-18'), false);
+        } else {
+          assert.equal(handle.active(), false);
+          assert.equal(rec.events.length, mode === 'initial' ? 0 : 1);
+          assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }]);
+          assert.equal(scheduler.pendingTimers(), 0);
+          assert.equal(fixture.listeners(), 0);
+        }
+      } finally {
+        runtime.close();
+      }
+    });
+  }
+}
+
+function normalizedEvents(record) {
+  return record.events.map(event => event.type === 'snapshot'
+    ? {
+        type: event.type,
+        sequence: event.sequence,
+        snapshot: {
+          basis: { query: event.snapshot.basis.query, version: event.snapshot.basis.version },
+          quality: event.snapshot.quality,
+          mode: event.snapshot.mode,
+          freshness: event.snapshot.freshness,
+          result: event.snapshot.result
+        }
+      }
+    : {
+        type: event.type,
+        sequence: event.sequence,
+        reason: event.reason,
+        previous: {
+          basis: event.previous.basis.replace(/:\d+$/, ''),
+          version: event.previous.version
+        }
+      });
+}
+
+function worldSnapshot({ hidden, name, mutation, policy = {}, refetch = false }) {
+  const fixture = viewSnapshotFixture();
+  const scheduler = manualScheduler();
+  const runtime = createBackendRuntime({
+    ...fixture.ports({ scheduler, pollIntervalMs: 250, ttlMs: 10_000, ...policy }, scheduler.clock)
+  });
+  assert.equal(runtime.start(), 'started');
+  try {
+    const rec = recorder();
+    const view = runtime.openView('A');
+    let serial = 0;
+    const mutate = () => {
+      serial += 1;
+      if (mutation === 'internalNote') {
+        fixture.touchInternalNote('R-101', 'hidden-' + serial, { wake: false });
+      } else if (mutation === 'unauthorized') {
+        fixture.setPlannedDate('R-102', serial % 2 ? '2026-12-29' : '2026-12-30', { wake: false });
+      } else if (mutation === 'otherGrant') {
+        if (serial % 2) fixture.grant('C', 'R-101', { wake: false });
+        else fixture.revoke('C', 'R-101', { wake: false });
+      }
+    };
+    let handle;
+    if (!refetch) {
+      if (hidden) fixture.barrier(name, mutate);
+      handle = view.observe(read, rec.observer);
+    } else {
+      handle = view.observe(read, rec.observer);
+      if (hidden) fixture.barrier(name, mutate);
+      fixture.setDropWake(true);
+      fixture.setPlannedDate('R-101', '2026-12-20');
+      handle.refresh();
+    }
+    return {
+      events: normalizedEvents(rec),
+      rawEvents: rec.events,
+      closed: [...rec.closed],
+      active: handle.active(),
+      timers: scheduler.pendingTimers(),
+      deferred: scheduler.pendingDeferred(),
+      listeners: fixture.listeners(),
+      stats: {
+        cutCalls: fixture.stats.cutCalls,
+        headCalls: fixture.stats.headCalls,
+        watchRegistrations: fixture.stats.watchRegistrations,
+        mayReadCalls: fixture.stats.mayReadCalls,
+        revisionCalls: fixture.stats.revisionCalls
+      }
+    };
+  } finally {
+    runtime.close();
+  }
+}
+
+test('F2 regression: hidden-only commits in every hook window are observably identical to control worlds', () => {
+  for (const refetch of [false, true]) {
+    const control = worldSnapshot({ hidden: false, refetch });
+    assert.deepEqual(control.closed, []);
+    assert.equal(control.active, true);
+    assert.equal(control.timers, 1);
+    assert.equal(control.deferred, 0);
+    if (refetch) {
+      assert.equal(control.events.length, 3);
+      assert.equal(control.rawEvents[2].snapshot.result.requirements[0].plannedDate, '2026-12-20');
+    } else {
+      assert.equal(control.events.length, 1);
+    }
+    for (const name of ['cut', 'head', 'revision', 'mayRead']) {
+      for (const mutation of ['internalNote', 'unauthorized', 'otherGrant']) {
+        const hidden = worldSnapshot({ hidden: true, name, mutation, refetch });
+        assert.deepEqual(hidden.events, control.events, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} events`);
+        assert.deepEqual(hidden.closed, control.closed, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} closed`);
+        assert.equal(hidden.active, control.active, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} active`);
+        assert.equal(hidden.timers, control.timers, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} timers`);
+        assert.equal(hidden.deferred, control.deferred, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} deferred`);
+        assert.equal(hidden.listeners, control.listeners, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} listeners`);
+        assert.deepEqual(hidden.stats, control.stats, `${refetch ? 'refetch' : 'initial'} ${name}/${mutation} resource stats`);
+        assert.equal(hidden.rawEvents.length, refetch ? 3 : 1);
+        assert.equal(hidden.rawEvents.at(-1).snapshot.result.requirements[0].plannedDate,
+          refetch ? '2026-12-20' : '2026-12-18');
+      }
+    }
+  }
+});
+
+test('F2 regression: hidden churn with maxCaptureAttempts=1 neither blocks initial delivery nor a pending visible change', () => {
+  for (const policy of [{ maxCaptureAttempts: 1 }]) {
+    for (const hidden of [false, true]) {
+      const fixture = viewSnapshotFixture();
+      const scheduler = manualScheduler();
+      if (hidden) {
+        let serial = 0;
+        fixture.barrier('cut', () => {
+          serial += 1;
+          fixture.touchInternalNote('R-101', 'hidden-cut-' + serial, { wake: false });
+        });
+      }
+      const runtime = createBackendRuntime({
+        ...fixture.ports({ scheduler, pollIntervalMs: 250, ttlMs: 10_000, ...policy }, scheduler.clock)
+      });
+      assert.equal(runtime.start(), 'started');
+      try {
+        const rec = recorder();
+        const handle = runtime.openView('A').observe(read, rec.observer);
+        assert.equal(rec.events.length, 1, 'initial delivery must not be blocked by hidden churn');
+        assert.deepEqual(rec.closed, []);
+        assert.equal(handle.active(), true);
+        assert.equal(lastSnapshot(rec).result.requirements[0].plannedDate, '2026-12-18');
+        assert.equal(scheduler.pendingTimers(), 1);
+      } finally {
+        runtime.close();
+      }
+    }
+  }
+  // Reviewer counterexample: healthy observer, maxCaptureAttempts=1, one hidden
+  // internalNote commit in the cut hook during the refresh of a visible change.
+  {
+    const fixture = viewSnapshotFixture();
+    const scheduler = manualScheduler();
+    const runtime = createBackendRuntime({
+      ...fixture.ports({ scheduler, pollIntervalMs: 250, ttlMs: 10_000, maxCaptureAttempts: 1 }, scheduler.clock)
+    });
+    assert.equal(runtime.start(), 'started');
+    try {
+      const rec = recorder();
+      const view = runtime.openView('A');
+      const handle = view.observe(read, rec.observer);
+      assert.equal(rec.events.length, 1);
+      fixture.setPlannedDate('R-101', '2026-12-20');
+      fixture.barrier('cut', () => {
+        fixture.touchInternalNote('R-101', 'hidden-once', { wake: false });
+      }, { once: true });
+      scheduler.flushDeferred();
+      assert.equal(handle.active(), true);
+      assert.deepEqual(rec.closed, []);
+      assert.equal(rec.events.length, 3);
+      assert.equal(rec.events[1].type, 'invalidate');
+      assert.equal(rec.events[2].type, 'snapshot');
+      assert.equal(rec.events[2].snapshot.result.requirements[0].plannedDate, '2026-12-20');
+      assert.equal(scheduler.pendingTimers(), 1);
+      assert.equal(scheduler.pendingDeferred(), 0);
+      assert.equal(fixture.listeners(), 1);
+    } finally {
+      runtime.close();
+    }
+  }
+});
+
+test('F3: malformed hidden cut records never poison authorized snapshots; rejected observers consume no incarnation', () => {
+  {
+    const fixture = viewSnapshotFixture();
+    const scheduler = manualScheduler();
+    const originalCut = fixture.source.cut;
+    fixture.source.cut = () => {
+      const cut = originalCut();
+      return {
+        ...cut,
+        records: [
+          null,
+          { title: 'missing-id-hidden' },
+          { id: 42, title: 'non-string-id-hidden', plannedDate: '2026-12-01' },
+          { id: '', title: 'empty-id-hidden' },
+          { id: 'R-102', title: 7, plannedDate: null },
+          ...cut.records,
+          { id: 'R-999', title: 'unrelated hidden malformed', plannedDate: null }
+        ]
+      };
+    };
+    const runtime = openSynthetic(fixture, scheduler);
+    try {
+      const rec = recorder();
+      const handle = runtime.openView('A').observe(read, rec.observer);
+      assert.equal(handle.active(), true);
+      assert.deepEqual(rec.closed, []);
+      assert.deepEqual(lastSnapshot(rec).result, readA);
+      assert.deepEqual(lastSnapshot(rec).quality, { coverage: 'complete', limitations: [] });
+    } finally {
+      runtime.close();
+    }
+  }
+  {
+    // A malformed record for an authorized id degrades coverage like
+    // readRequirements instead of terminating the subscription.
+    const fixture = viewSnapshotFixture();
+    const scheduler = manualScheduler();
+    const originalCut = fixture.source.cut;
+    fixture.source.cut = () => {
+      const cut = originalCut();
+      return {
+        ...cut,
+        records: cut.records.map(record =>
+          record.id === 'R-101' ? { id: 'R-101', title: 7, plannedDate: null } : record)
+      };
+    };
+    const runtime = openSynthetic(fixture, scheduler);
+    try {
+      const rec = recorder();
+      const handle = runtime.openView('A').observe(read, rec.observer);
+      assert.equal(handle.active(), true);
+      assert.deepEqual(rec.closed, []);
+      assert.deepEqual(lastSnapshot(rec).result, {
+        status: 'ok',
+        coverage: 'unknown',
+        requirements: [{ id: 'R-103', title: 'Pilot rollout', plannedDate: '2026-12-24' }]
+      });
+      assert.deepEqual(lastSnapshot(rec).quality, { coverage: 'unknown', limitations: ['coverage-unknown'] });
+    } finally {
+      runtime.close();
+    }
+  }
+  {
+    // Rejections use incarnation 0 and do not advance the accepted observer counter.
+    const fixture = viewSnapshotFixture();
+    const scheduler = manualScheduler();
+    const runtime = openSynthetic(fixture, scheduler, { maxObservers: 1 });
+    try {
+      const view = runtime.openView('A');
+      const first = view.observe(read, recorder().observer);
+      const capacity = recorder();
+      const rejected = view.observe(read, capacity.observer);
+      assert.equal(rejected.incarnation, 0);
+      assert.equal(capacity.closed[0].reason, 'capacity');
+      first.cancel();
+      const second = view.observe(read, recorder().observer);
+      assert.equal(second.incarnation, first.incarnation + 1, 'rejected observe must not consume an incarnation');
+      second.cancel();
+    } finally {
+      runtime.close();
+    }
+  }
+});
+
+function openContextRuntime() {
+  const ctx = contextSnapshotFixture();
+  const scheduler = manualScheduler();
+  const runtime = createBackendRuntime({
+    access: ctx.access,
+    source: ctx.source,
+    context: ctx.context,
+    changes: ctx.changes,
+    clock: scheduler.clock,
+    snapshot: { scheduler, pollIntervalMs: 500, ttlMs: 10_000 }
+  });
+  assert.equal(runtime.start(), 'started');
+  return { ctx, scheduler, runtime };
+}
+
+function contextDate(rec) {
+  return lastSnapshot(rec)?.result?.nodes?.find(node => node.id === 'R-101-P3')?.plannedDate;
+}
+
+test('F1 Context: final stillAuthorized/permission, revision and head hooks cannot deliver revoked or stale snapshots when wake is dropped', () => {
+  const contextQuery = { capability: 'requirements.context.read', requirementId: 'R-101' };
+  // Initial clean trace: 53 mayRead / 30 contextRevision / 9 head calls (with
+  // quiet final confirmation). Refetch adds a second equivalent tail.
+  const windows = [
+    { mode: 'initial', kind: 'may', index: 52 },
+    { mode: 'initial', kind: 'rev', index: 30 },
+    { mode: 'initial', kind: 'head', index: 9 },
+    // Refetch clean trace after the initial snapshot: 83 mayRead / 30 contextRevision / 9 head.
+    { mode: 'refetch', kind: 'may', index: 83 },
+    { mode: 'refetch', kind: 'rev', index: 30 },
+    { mode: 'refetch', kind: 'head', index: 9 }
+  ];
+  for (const { mode, kind, index } of windows) {
+    for (const action of ['commit', 'revoke']) {
+      test(`F1 Context ${mode} final ${kind} window (${action}) drop wake`, () => {
+        const { ctx, scheduler, runtime } = openContextRuntime();
+        try {
+          const rec = recorder();
+          const view = runtime.openView('A');
+          const counts = { may: 0, rev: 0, head: 0 };
+          let fired = 0;
+          const apply = () => {
+            fired += 1;
+            if (action === 'commit') ctx.mutateDate('2026-12-28', false);
+            else ctx.revokeA(false);
+          };
+          const installHooks = () => {
+            const originalMay = ctx.access.mayRead;
+            ctx.access.mayRead = (...args) => {
+              counts.may += 1;
+              if (kind === 'may' && counts.may === index) apply();
+              return originalMay(...args);
+            };
+            const originalRev = ctx.access.contextRevision;
+            ctx.access.contextRevision = (...args) => {
+              counts.rev += 1;
+              if (kind === 'rev' && counts.rev === index) apply();
+              return originalRev(...args);
+            };
+            const originalHead = ctx.changes.head;
+            ctx.changes.head = (...args) => {
+              counts.head += 1;
+              if (kind === 'head' && counts.head === index) apply();
+              return originalHead(...args);
+            };
+          };
+          let handle;
+          if (mode === 'initial') {
+            installHooks();
+            handle = view.observe(contextQuery, rec.observer);
+          } else {
+            handle = view.observe(contextQuery, rec.observer);
+            assert.equal(rec.events.length, 1);
+            assert.equal(contextDate(rec), '2026-12-20');
+            installHooks();
+            ctx.mutateDate('2026-12-22', false);
+            handle.refresh();
+          }
+          assert.ok(counts[kind] >= index);
+          assert.ok(fired >= 1);
+          if (action === 'commit') {
+            assert.equal(handle.active(), true);
+            assert.deepEqual(rec.closed, []);
+            assert.equal(contextDate(rec), '2026-12-28');
+            assert.equal(snapshots(rec).length, mode === 'initial' ? 1 : 2);
+            if (mode === 'refetch') {
+              assert.equal(rec.events[1].type, 'invalidate');
+              assert.equal(rec.events[1].sequence, 2);
+              assert.equal(rec.events[2].type, 'snapshot');
+              assert.equal(rec.events[2].sequence, 3);
+            }
+            assert.equal(lastSnapshot(rec).result.nodes.some(node => node.id === 'R-101-HIDDEN-01'), false);
+            assert.equal(lastSnapshot(rec).quality.coverage, 'complete');
+          } else {
+            assert.equal(handle.active(), false);
+            assert.equal(rec.events.length, mode === 'initial' ? 0 : 1);
+            assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }]);
+            assert.equal(scheduler.pendingTimers(), 0);
+            assert.equal(ctx.listeners(), 0);
+          }
+        } finally {
+          runtime.close();
+        }
+      });
+    }
   }
 });
