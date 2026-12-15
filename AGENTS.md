@@ -16,7 +16,7 @@
 
 | 角色 | 要交付的结果 |
 | --- | --- |
-| 维护者 | 决定产品承诺、重大取舍和资源边界，决定阶段/产品验收、发布和下一阶段授权，设定或撤回 main 合并委托。 |
+| 维护者 | 决定产品承诺、重大取舍和资源边界，决定阶段/产品验收、发布和阶段接续授权的范围与撤回，设定或撤回 main 合并委托。 |
 | 阶段负责人（协调者） | 对整个阶段持续负责。每轮根据承诺与实际交付之间的差距安排实现、接手实验或集成验证；有新反证时修正已报告的判断。 |
 | 执行者与整合人 | 实施获准切片，交付可供他人使用的入口、组合验证、已知限制和复跑证据。在原任务处理返工和交接。 |
 | 独立验证者 | 从原目标、权威设计和冻结验收条件独立确定预期，使用实际交付验证并主动找反例；明确哪些结论仅适用于合成环境或历史基准。 |
@@ -53,7 +53,7 @@
 4. 写入、恢复、推送及合流前复核授权修订、停止状态、有效 owner/attempt、实际基准、共享写入范围及依赖。共用契约和根配置交指定整合人协调。仍采用单一可信协调入口和单实施写入节点；失联接手须先证明旧写入停止或已隔离。多人并发条件见 [§8.2.4](docs/AGENT-ENGINEERING.md#824-多人多-agent-并发协作协议)。
 5. [独立审查与门禁](docs/DEVELOPMENT-GOVERNANCE.md#71-github-最小充分门禁g01g30)核验真实环境和身份、预期、证据与候选组合。自报会话、候选自身 CI 和模型意见均不能单独签发验收。自动能力缺证时按获准受控路径处理。
 
-**现有边界。** #4 的 CODEX-TASK-01 是历史规格。#10/PR #21 与 #33 封存，原独立验证、P02 与 T-DoD 义务保留。#37 原六项见 #47。2026-12-14 维护者在[父事项 #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 确认 [M1 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，并在独立复验和前置核对后[恢复 M2 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，取代 12 月 11 日的暂停。2026-12-15，[M2 #49 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)，范围限于 R-101 合成单写入者切片。M3/M4、真实接入、发布与部署仍须另行授权。每次开工先核实最新决定及停止记录。治理反证沿用 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 及已有候选。
+**现有边界。** #4 的 CODEX-TASK-01 是历史规格。#10/PR #21 与 #33 封存，原独立验证、P02 与 T-DoD 义务保留。#37 原六项见 #47。2026-12-14 维护者在[父事项 #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 确认 [M1 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，并在独立复验和前置核对后[恢复 M2 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，取代 12 月 11 日的暂停。2026-12-15，[M2 #49 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)，范围限于 R-101 合成单写入者切片。同日维护者签发[阶段接续常设授权](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7719924098)，M3 已启动，首项 [#61](https://github.com/LordVenatagon/dsh-worknerve/issues/61)。此后按 GOV-001 §3.1 在上一阶段正式验收通过后同轮启动下一阶段，无需再请示开工。真实接入、发布及部署仍须另行授权。每次开工先核实最新决定及停止记录。治理反证沿用 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 及已有候选。
 
 ### 交付与复审
 
