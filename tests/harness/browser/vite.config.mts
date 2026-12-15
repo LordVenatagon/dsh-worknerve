@@ -1,8 +1,16 @@
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { createManagedBackendRuntime } from '@worknerve/dsh-plugin/backend';
+import type { MarkSeenCommand } from '@worknerve/contracts/view';
 import { timelineFixture } from '../../fixtures/timeline.mjs';
+import {
+  E2, OBSERVATIONS_CAPABILITY, REQUIREMENT, RISK_CAPABILITY, RISK_REQUIREMENT, TIMELINE_CAPABILITY,
+  applyReschedule, seedSeenSlice
+} from '../../fixtures/seen-surfaces.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const unavailable = { status: 'unavailable' } as const;
@@ -125,9 +133,214 @@ function fixtureBridge(): Plugin {
   };
 }
 
+// #70 synthetic bridge for the personal seen slice. Unlike the timeline
+// harness above (fixture ports), this one runs the real managed runtime with
+// the real #49 R-101 SQLite owner and #66/#67 REQ-050 SQLite owner on temporary
+// synthetic databases. It never touches real enterprise data or credentials.
+function personalBridge(): Plugin {
+  let runtime: ReturnType<typeof createManagedBackendRuntime> | undefined;
+  let tempRoot: string | undefined;
+  let paths: { r101: string; req050: string } | undefined;
+  let secondEventPublished = false;
+  const listeners = new Set<(message: { type: 'changed' | 'revoked'; subject?: 'A' | 'B' }) => void>();
+
+  function emit(message: { type: 'changed' | 'revoked'; subject?: 'A' | 'B' }) {
+    for (const listener of [...listeners]) {
+      try { listener(message); } catch { /* One fixture listener cannot block others. */ }
+    }
+  }
+  async function openRuntime(target: { r101: string; req050: string }) {
+    const next = createManagedBackendRuntime({
+      r101DatabasePath: target.r101,
+      req050DatabasePath: target.req050
+    });
+    if (await next.start() !== 'started') throw new Error('Could not start the personal seen fixture runtime');
+    return next;
+  }
+  async function reset() {
+    if (runtime) {
+      try { await runtime.close(); } catch { /* Recreate the synthetic fixture regardless. */ }
+      runtime = undefined;
+    }
+    if (tempRoot) {
+      try { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Windows handle release */ }
+    }
+    tempRoot = mkdtempSync(join(tmpdir(), 'worknerve-browser-seen-'));
+    paths = { r101: join(tempRoot, 'r101.sqlite'), req050: join(tempRoot, 'req050.sqlite') };
+    runtime = await openRuntime(paths);
+    seedSeenSlice(runtime);
+    secondEventPublished = false;
+  }
+  async function shutdown() {
+    if (runtime) {
+      try { await runtime.close(); } catch { /* Best-effort synthetic fixture cleanup. */ }
+      runtime = undefined;
+    }
+    if (tempRoot) {
+      try { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Windows handle release */ }
+      tempRoot = undefined;
+    }
+  }
+  return {
+    name: 'worknerve-personal-seen-fixture',
+    apply: 'serve',
+    async configureServer(server) {
+      await reset();
+      server.httpServer?.once('close', () => { void shutdown(); });
+      server.middlewares.use((request, response, next) => {
+        const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        if (!url.pathname.startsWith('/fixture/personal/')) return next();
+        response.setHeader('Cache-Control', 'no-store');
+        const send = (data: object, status = 200) => {
+          if (response.destroyed) return;
+          response.writeHead(status, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify(data));
+        };
+        const sameOrigin = request.headers.origin === origin || request.headers.origin === 'http://' + request.headers.host;
+        const subjectOf = () => {
+          const subject = url.searchParams.get('subject');
+          return subject === 'A' || subject === 'B' ? subject : undefined;
+        };
+
+        if (url.pathname === '/fixture/personal/control') {
+          if (request.method !== 'POST' || !sameOrigin) return send(unavailable, 403);
+          void readBody(request).then(async body => {
+            const action = String(body.action ?? '');
+            const payload = (body.payload && typeof body.payload === 'object' ? body.payload : {}) as Record<string, unknown>;
+            try {
+              if (action === 'reset') {
+                await reset();
+                emit({ type: 'changed', subject: 'A' });
+                emit({ type: 'changed', subject: 'B' });
+                return send({ ok: true });
+              }
+              if (!runtime) return send(unavailable, 503);
+              if (action === 'publish-e2') {
+                if (!secondEventPublished) {
+                  const result = applyReschedule(runtime, E2);
+                  if (result.status !== 'ok') return send(unavailable, 500);
+                  secondEventPublished = true;
+                }
+                emit({ type: 'changed', subject: 'A' });
+                emit({ type: 'changed', subject: 'B' });
+                return send({ ok: true });
+              }
+              if (action === 'frame') {
+                // Synthetic invalidation/refresh frame with no new event, risk or
+                // confirmation. Receiving it must not mark anything seen.
+                emit({ type: 'changed', subject: payload.subject === 'B' ? 'B' : 'A' });
+                return send({ ok: true });
+              }
+              if (action === 'revoke' || action === 'grant') {
+                const subject = payload.subject === 'B' ? 'B' : 'A';
+                const result = action === 'revoke'
+                  ? runtime.r101().revoke(subject)
+                  : runtime.r101().grant(subject);
+                if (action === 'revoke') emit({ type: 'revoked', subject });
+                else emit({ type: 'changed', subject });
+                return send({ ok: true, result });
+              }
+              if (action === 'restart') {
+                if (!paths) return send(unavailable, 503);
+                await runtime.close();
+                runtime = await openRuntime(paths);
+                emit({ type: 'changed', subject: 'A' });
+                emit({ type: 'changed', subject: 'B' });
+                return send({ ok: true });
+              }
+              return send({ ok: false });
+            } catch {
+              return send(unavailable, 500);
+            }
+          }, () => send(unavailable, 400));
+          return;
+        }
+
+        if (url.pathname === '/fixture/personal/events') {
+          const subject = subjectOf();
+          if (request.method !== 'GET' || !subject) return send(unavailable, 400);
+          response.writeHead(200, {
+            'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive'
+          });
+          response.write(': connected\n\n');
+          const listener = (message: { type: 'changed' | 'revoked'; subject?: 'A' | 'B' }) => {
+            if (response.destroyed) return;
+            if (message.subject !== undefined && message.subject !== subject) return;
+            response.write('event: ' + message.type + '\ndata: {}\n\n');
+          };
+          listeners.add(listener);
+          request.on('close', () => { listeners.delete(listener); });
+          return;
+        }
+
+        if (url.pathname === '/fixture/personal/query') {
+          const subject = subjectOf();
+          const kind = url.searchParams.get('kind');
+          if (request.method !== 'GET' || !subject || !runtime) return send(unavailable, 400);
+          const view = runtime.openView(subject);
+          if (!view) return send(unavailable);
+          let queryRequest: Parameters<typeof view.query>[0];
+          if (kind === 'timeline-active') {
+            queryRequest = { capability: TIMELINE_CAPABILITY, lifecycle: 'active' };
+          } else if (kind === 'timeline-detail') {
+            queryRequest = { capability: TIMELINE_CAPABILITY, requirementId: REQUIREMENT };
+          } else if (kind === 'observations') {
+            queryRequest = { capability: OBSERVATIONS_CAPABILITY, requirementId: REQUIREMENT };
+          } else if (kind === 'risk') {
+            queryRequest = { capability: RISK_CAPABILITY, requirementId: RISK_REQUIREMENT };
+          } else {
+            return send(unavailable, 404);
+          }
+          const controller = new AbortController();
+          response.once('close', () => controller.abort());
+          void view.query(queryRequest, controller.signal).then(send, () => send(unavailable));
+          return;
+        }
+
+        if (url.pathname === '/fixture/personal/seen') {
+          if (request.method !== 'POST' || !sameOrigin || !runtime) return send(unavailable, 403);
+          void readBody(request).then(body => {
+            try {
+              // The trusted bridge binds the caller to the synthetic UI session;
+              // the store still validates current grant, handle/generation,
+              // event identity, evidence version and receipt idempotency.
+              const command = {
+                subject: body.subject,
+                command: body.command,
+                digest: body.digest,
+                handle: body.handle,
+                requirementId: body.requirementId,
+                observationId: body.observationId,
+                evidenceVersion: body.evidenceVersion,
+                at: body.at
+              };
+              return send(runtime?.r101().markSeen(command as unknown as MarkSeenCommand) ?? unavailable);
+            } catch {
+              return send(unavailable, 500);
+            }
+          }, () => send(unavailable, 400));
+          return;
+        }
+
+        if (url.pathname === '/fixture/personal/receipt') {
+          const subject = subjectOf();
+          const command = url.searchParams.get('command');
+          if (request.method !== 'GET' || !subject || !command || !runtime) return send(unavailable, 400);
+          try {
+            return send(runtime.r101().seenReceipt({ subject, command }));
+          } catch {
+            return send(unavailable, 500);
+          }
+        }
+        return send(unavailable, 404);
+      });
+    }
+  };
+}
+
 export default defineConfig({
   root,
-  plugins: [fixtureBridge()],
+  plugins: [personalBridge(), fixtureBridge()],
   resolve: { dedupe: ['react', 'react-dom'] },
   server: {
     host: '127.0.0.1',
