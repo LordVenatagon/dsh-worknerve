@@ -282,6 +282,16 @@ export type RiskProjection = Readonly<{
   evaluatedAt: string | null;
   version: string;
   stamp: Readonly<{ token: string; evaluatedAt: string | null }>;
+  // Deployment source basis fence persisted with the personal evaluation. A
+  // read-only projection whose persisted generation/epoch/coverage no longer
+  // matches the current partition is derived as stale (unknown + lastKnown),
+  // never as the old current truth/coverage.
+  basis: Readonly<{
+    sourceGeneration: number;
+    accessEpoch: string;
+    coverage: SituationDeploymentCoverage;
+    stale: boolean;
+  }>;
   risks: readonly RiskProjectionItem[];
   due: readonly RiskDueSummary[];
   notificationCandidates: readonly RiskIntentView[];

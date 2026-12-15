@@ -36,6 +36,7 @@ import {
   type RiskEvidenceEvent,
   type RiskIntentRecord,
   type RiskIntentCancellation,
+  type RiskIntentReactivation,
   type RiskNewDuePlan,
   type RiskNewIntentPlan,
   type RiskPriorState,
@@ -59,6 +60,7 @@ export type {
   RiskEvidenceEvent,
   RiskIntentRecord,
   RiskIntentCancellation,
+  RiskIntentReactivation,
   RiskNewDuePlan,
   RiskNewIntentPlan,
   RiskPriorState,
@@ -180,14 +182,30 @@ function intentKeyFor(subject: string, targetId: string, episodeKey: string, pro
   return 'risk-intent:' + subject + ':' + targetId + ':' + episodeKey + ':' + profileId + ':' + trigger + ':' + RISK_CHANNEL;
 }
 
-function latestFailureMs(evidence: readonly RiskEvidenceView[], fallbackMs: number): number {
-  for (let index = evidence.length - 1; index >= 0; index -= 1) {
-    if (evidence[index].status === 'failed') {
-      const parsed = parseTime(evidence[index].observedAt);
-      if (parsed !== null) return parsed;
+// Canonical evidence is ordered by source event sequence. The start of an
+// unresolved anomaly cycle is the FIRST failure after the last verified
+// recovery (succeeded), not the latest failed attempt. Retry failures keep the
+// same cycle start; running before any failure does not start a cycle. When a
+// cleared cycle is observed for the first time, `clearedStartMs` is its first
+// failure.
+function failureCycleStarts(evidence: readonly RiskEvidenceView[], fallbackMs: number): Readonly<{
+  openStartMs: number | null;
+  clearedStartMs: number | null;
+}> {
+  let openStartMs: number | null = null;
+  let clearedStartMs: number | null = null;
+  for (const event of evidence) {
+    const observed = parseTime(event.observedAt);
+    if (event.status === 'failed') {
+      if (openStartMs === null) openStartMs = observed ?? fallbackMs;
+    } else if (event.status === 'succeeded') {
+      if (openStartMs !== null) {
+        clearedStartMs = openStartMs;
+        openStartMs = null;
+      }
     }
   }
-  return fallbackMs;
+  return Object.freeze({ openStartMs, clearedStartMs });
 }
 
 // Deterministic reconciliation. Identity is stable: episodeKey derives from
@@ -209,6 +227,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
   const dueTransitions: RiskDueTransition[] = [];
   const newIntents: RiskNewIntentPlan[] = [];
   const intentCancellations: RiskIntentCancellation[] = [];
+  const intentReactivations: RiskIntentReactivation[] = [];
 
   const pushEpisode = (episode: RiskEpisodeState) => {
     const existing = episodeUpserts.findIndex(item => item.episodeKey === episode.episodeKey && item.targetId === episode.targetId);
@@ -250,6 +269,11 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       createdAt: nowIso
     }));
   };
+  const reactivateIntent = (intentKey: string) => {
+    if (!intentReactivations.some(item => item.intentKey === intentKey)) {
+      intentReactivations.push(Object.freeze({ intentKey }));
+    }
+  };
 
   const activeAttention = (
     policy: ConfirmedRiskPolicy,
@@ -275,6 +299,10 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     if (policy.trigger === 'immediate') {
       if (scheduled) cancelDue(scheduled.dueToken, 'already-notified');
       if (existing) {
+        if (existing.status === 'cancelled' && existing.cancelReason === 'continuity-uncertain') {
+          reactivateIntent(existing.intentKey);
+          return { eligibility: 'eligible', priority: policy.priority, attentionReason: 'immediate-failure-candidate-restored' };
+        }
         const reason = existing.status === 'accepted'
           ? 'immediate-failure-already-notified'
           : existing.status === 'cancelled'
@@ -289,6 +317,10 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     const windowMs = policy.sustainedWindowMs as number;
     if (existing) {
       if (scheduled) cancelDue(scheduled.dueToken, 'already-notified');
+      if (existing.status === 'cancelled' && existing.cancelReason === 'continuity-uncertain') {
+        reactivateIntent(existing.intentKey);
+        return { eligibility: 'eligible', priority: policy.priority, attentionReason: 'sustained-window-matured-candidate-restored' };
+      }
       const reason = existing.status === 'accepted'
         ? 'sustained-window-matured-already-notified'
         : existing.status === 'cancelled'
@@ -332,12 +364,13 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     return { eligibility: 'deferred', priority: policy.priority, attentionReason: 'awaiting-continuous-window' };
   };
 
-  const pauseOpenAttention = (episode: RiskEpisodeState, reason: string) => {
+  const pauseOpenAttention = (episode: RiskEpisodeState, reason: string, cancelClaimed = true) => {
     for (const due of dues) {
       if (due.episodeKey === episode.episodeKey && due.state === 'scheduled') cancelDue(due.dueToken, reason);
     }
     for (const intent of intents) {
-      if (intent.episodeKey === episode.episodeKey && (intent.status === 'pending' || intent.status === 'claimed')) {
+      if (intent.episodeKey === episode.episodeKey &&
+          (intent.status === 'pending' || (cancelClaimed && intent.status === 'claimed'))) {
         cancelIntent(intent.intentKey, reason);
       }
     }
@@ -422,14 +455,10 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       // history when the first evaluation already sees verified recovery.
       if (!prior) {
         if (!facts) continue;
-        if (proof === 'exception' || (proof === 'running' && hasFailureHistory)) {
-          const startedAtMs = latestFailureMs(evidence, parseTime(facts.observedAt) ?? nowMs);
-          const episode = baseEpisode(1, startedAtMs);
-          const attention = activeAttention(policy, episode, targetId);
-          const truthReason = proof === 'exception' ? 'target-failed' : 'retry-not-verified-recovery';
-          pushEpisode(Object.freeze({ ...episode, truthReason, ...attention }));
-        } else if (proof === 'cleared' && hasFailureHistory) {
-          const startedAtMs = latestFailureMs(evidence, nowMs);
+        const factObservedMs = parseTime(facts.observedAt) ?? nowMs;
+        const cycle = failureCycleStarts(evidence, factObservedMs);
+        const cycleStartMs = cycle.openStartMs ?? factObservedMs;
+        const pushClearedHistory = (startedAtMs: number) => {
           pushEpisode(Object.freeze({
             ...baseEpisode(1, startedAtMs),
             status: 'cleared',
@@ -448,6 +477,41 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
             attentionReason: 'verified-recovery',
             evidence
           }));
+        };
+        if (proof === 'exception' || (proof === 'running' && hasFailureHistory) ||
+            (proof === 'unknown' && hasFailureHistory && facts.status !== 'succeeded')) {
+          if (proof === 'unknown') {
+            // First evaluation arrives while the source is disconnected or
+            // coverage is unknown, but committed failure evidence exists. Keep
+            // an explicit uncertain observation with lastKnown=true and the
+            // first failure of the unresolved cycle as start; continuity is
+            // deliberately unproven (null) so reconnect cannot count the gap.
+            pushEpisode(Object.freeze({
+              ...baseEpisode(1, cycleStartMs),
+              status: 'uncertain',
+              continuitySinceMs: null,
+              continuitySince: null,
+              continuityInterrupted: true,
+              lastVerifiedAtMs: cycleStartMs,
+              lastVerifiedAt: isoFromMs(cycleStartMs),
+              truth: 'unknown',
+              truthReason: proofReason,
+              eligibility: 'unknown',
+              priority: policy.priority,
+              attentionReason: proofReason,
+              evidence
+            }));
+          } else {
+            const episode = baseEpisode(1, cycleStartMs);
+            const attention = activeAttention(policy, episode, targetId);
+            const truthReason = proof === 'exception' ? 'target-failed' : 'retry-not-verified-recovery';
+            pushEpisode(Object.freeze({ ...episode, truthReason, ...attention }));
+          }
+        } else if ((proof === 'cleared' || proof === 'unknown') && hasFailureHistory && facts.status === 'succeeded') {
+          // The last committed fact already verified recovery even if the link
+          // is now disconnected: keep a cleared history from the first failure
+          // of that cleared cycle, never a current active risk.
+          pushClearedHistory(cycle.clearedStartMs ?? cycleStartMs);
         }
         continue;
       }
@@ -531,7 +595,8 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       // episode; re-evaluation and retry-running keep the cleared history.
       if (prior.status === 'cleared') {
         if (proof === 'exception') {
-          const startedAtMs = latestFailureMs(evidence, nowMs);
+          const cycle = failureCycleStarts(evidence, parseTime(facts?.observedAt ?? '') ?? nowMs);
+          const startedAtMs = cycle.openStartMs ?? parseTime(facts?.observedAt ?? '') ?? nowMs;
           const episode = baseEpisode(prior.episodeSeq + 1, startedAtMs);
           const attention = activeAttention(policy, episode, targetId);
           pushEpisode(Object.freeze({ ...episode, ...attention }));
@@ -596,7 +661,11 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
           attentionReason: truthReason,
           evidence
         });
-        pauseOpenAttention(uncertain, 'continuity-uncertain');
+        // A pending intent was only generated locally and never handed off:
+        // pause it, but remember the stable intent so a verified reconnect can
+        // restore the same candidate. A claimed intent may already be in flight
+        // (treated like the delivered side for duplicate protection).
+        pauseOpenAttention(uncertain, 'continuity-uncertain', false);
         pushEpisode(uncertain);
         continue;
       }
@@ -630,7 +699,8 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     newDues: Object.freeze(newDues),
     dueTransitions: Object.freeze(dueTransitions),
     newIntents: Object.freeze(newIntents),
-    intentCancellations: Object.freeze(intentCancellations)
+    intentCancellations: Object.freeze(intentCancellations),
+    intentReactivations: Object.freeze(intentReactivations)
   });
 }
 
@@ -668,6 +738,11 @@ export function riskIntentView(intent: RiskIntentRecord): RiskIntentView {
 // Deterministic authorized projection built only from persisted personal state.
 // No scheduler tokens are exposed here. A consumer never receives a fresh
 // random view id; the stamp changes only when the derived content changes.
+// A persisted evaluation is bound to a source basis fence (deployment
+// generation/access epoch/coverage). If the partition moves to another basis,
+// read-only projection never keeps serving the old current truth/coverage: open
+// risk is derived as unknown + lastKnown until an evaluation commits under the
+// new basis.
 export function projectRiskView(input: RiskProjectionInput): RiskProjection {
   const episodes = input.episodes.filter(episode => episode.subject === input.subject);
   const dues = input.dues
@@ -676,6 +751,8 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
   const intents = input.intents
     .filter(intent => intent.subject === input.subject)
     .sort((left, right) => left.createdAtMs - right.createdAtMs || left.intentKey.localeCompare(right.intentKey));
+  const stale = input.basis.stale === true;
+  const fencedReason = 'basis-fenced-re-evaluation-required';
 
   const latestByTarget = new Map<string, RiskEpisodeState>();
   for (const episode of episodes) {
@@ -689,11 +766,70 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
   const risks: RiskProjectionItem[] = [...latestByTarget.values()]
     .sort((left, right) => left.targetId.localeCompare(right.targetId))
     .map(episode => {
-      const limitations: SituationLimitation[] = episode.coverage === 'partial' ? ['source-partial'] : ['source-unknown'];
       const scheduled = dues.find(due => due.episodeKey === episode.episodeKey && due.profileId === episode.profileId &&
         due.triggerKind === episode.trigger && due.state === 'scheduled');
       const intent = intents.find(item => item.episodeKey === episode.episodeKey && item.profileId === episode.profileId &&
         item.triggerKind === episode.trigger && item.channel === RISK_CHANNEL) ?? null;
+      const policy = Object.freeze({
+        profileId: episode.profileId,
+        profileVersion: episode.profileVersion,
+        role: episode.role,
+        trigger: episode.trigger,
+        sustainedWindowMs: episode.sustainedWindowMs,
+        confirmationRef: episode.confirmationRef
+      });
+      const basisRefs = Object.freeze(episode.evidence.map(item =>
+        'req050:deployment-status:' + String(item.seq) + ':' + item.occurrenceKey
+      ));
+      if (stale) {
+        const openEpisode = episode.status === 'active' || episode.status === 'uncertain';
+        const unknownLimitations: readonly SituationLimitation[] = Object.freeze(['source-unknown']);
+        const lastKnown = openEpisode && episode.lastVerifiedAt
+          ? Object.freeze({ truth: 'true' as const, evaluatedAt: episode.lastVerifiedAt })
+          : null;
+        const attention: RiskAttentionView = Object.freeze({
+          eligibility: openEpisode ? 'unknown' : episode.eligibility,
+          priority: episode.priority,
+          trigger: episode.trigger,
+          reasonCode: openEpisode ? fencedReason : episode.attentionReason,
+          nextDueAt: null,
+          policy,
+          intent: intent ? riskIntentView(intent) : null
+        });
+        return Object.freeze({
+          observationId: 'req050-observation:' + input.subject + ':' + RISK_RULE_KEY + ':' + episode.targetId,
+          ruleKey: RISK_RULE_KEY,
+          targetId: episode.targetId,
+          signal: Object.freeze({
+            truth: openEpisode ? 'unknown' as const : episode.truth,
+            provenance: 'derived' as const,
+            coverage: 'unknown' as const,
+            limitations: unknownLimitations,
+            ruleVersion: RISK_RULE_VERSION,
+            evaluatedAt: episode.lastEvaluatedAt,
+            reasonCode: openEpisode ? fencedReason : episode.truthReason,
+            basisRefs,
+            lastKnown,
+            evidence: episode.evidence
+          }),
+          episode: Object.freeze({
+            episodeKey: episode.episodeKey,
+            status: openEpisode ? 'uncertain' as const : episode.status,
+            startedAt: episode.startedAt,
+            continuity: Object.freeze({
+              status: 'uncertain' as const,
+              verifiedSince: null,
+              interrupted: openEpisode ? true : episode.continuityInterrupted,
+              lastVerifiedAt: episode.lastVerifiedAt
+            }),
+            endedAt: openEpisode ? null : episode.endedAt,
+            endReason: openEpisode ? null : episode.endReason,
+            noticeBarred: episode.noticeBarred
+          }),
+          attention
+        });
+      }
+      const limitations: SituationLimitation[] = episode.coverage === 'partial' ? ['source-partial'] : ['source-unknown'];
       const continuityStatus: RiskContinuityStatus = episode.status === 'active' && episode.continuitySinceMs !== null
         ? 'verified'
         : 'uncertain';
@@ -703,14 +839,7 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
         trigger: episode.trigger,
         reasonCode: episode.attentionReason,
         nextDueAt: scheduled ? scheduled.dueAt : null,
-        policy: Object.freeze({
-          profileId: episode.profileId,
-          profileVersion: episode.profileVersion,
-          role: episode.role,
-          trigger: episode.trigger,
-          sustainedWindowMs: episode.sustainedWindowMs,
-          confirmationRef: episode.confirmationRef
-        }),
+        policy,
         intent: intent ? riskIntentView(intent) : null
       });
       return Object.freeze({
@@ -725,7 +854,7 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
           ruleVersion: RISK_RULE_VERSION,
           evaluatedAt: episode.lastEvaluatedAt,
           reasonCode: episode.truthReason,
-          basisRefs: Object.freeze(episode.evidence.map(item => 'req050:deployment-status:' + String(item.seq) + ':' + item.occurrenceKey)),
+          basisRefs,
           lastKnown: episode.truth === 'unknown' && episode.lastVerifiedAt
             ? Object.freeze({ truth: 'true' as const, evaluatedAt: episode.lastVerifiedAt })
             : null,
@@ -759,9 +888,18 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
     createdAt: due.createdAt,
     updatedAt: due.updatedAt
   }));
-  const candidates: RiskIntentView[] = intents
-    .filter(intent => intent.status === 'pending' || intent.status === 'claimed')
-    .map(riskIntentView);
+  // A fenced/stale basis does not expose old pending/claimed prompts as current
+  // deliverable candidates; re-evaluation under the new authorized basis must
+  // commit unknown/lastKnown and any subsequent transitions first.
+  const candidates: RiskIntentView[] = stale
+    ? []
+    : intents.filter(intent => intent.status === 'pending' || intent.status === 'claimed').map(riskIntentView);
+  const basis = Object.freeze({
+    sourceGeneration: input.basis.sourceGeneration,
+    accessEpoch: input.basis.accessEpoch,
+    coverage: stale ? 'unknown' as const : input.basis.coverage,
+    stale
+  });
   const risksFrozen = Object.freeze(risks);
   const dueFrozen = Object.freeze(dueSummaries);
   const candidatesFrozen = Object.freeze(candidates);
@@ -769,6 +907,7 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
     input.subject,
     input.requirementId,
     input.evaluatedAt,
+    basis,
     risksFrozen,
     dueFrozen,
     candidatesFrozen
@@ -781,6 +920,7 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
     evaluatedAt: input.evaluatedAt,
     version,
     stamp: Object.freeze({ token: version, evaluatedAt: input.evaluatedAt }),
+    basis,
     risks: risksFrozen,
     due: dueFrozen,
     notificationCandidates: candidatesFrozen

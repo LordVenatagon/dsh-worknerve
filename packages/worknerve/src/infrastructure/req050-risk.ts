@@ -107,7 +107,10 @@ export function seedRiskSchema(database: RiskDatabase, deploymentKey: string) {
       subject TEXT PRIMARY KEY,
       last_evaluated_at_ms INTEGER NOT NULL,
       last_evaluated_at TEXT NOT NULL,
-      revision INTEGER NOT NULL CHECK (revision >= 1)
+      revision INTEGER NOT NULL CHECK (revision >= 1),
+      deployment_generation INTEGER NOT NULL CHECK (deployment_generation >= 0),
+      deployment_access_epoch TEXT NOT NULL,
+      basis_coverage TEXT NOT NULL CHECK (basis_coverage IN ('partial', 'unknown'))
     ) STRICT;
     CREATE TABLE IF NOT EXISTS risk_episode (
       subject TEXT NOT NULL,
@@ -339,9 +342,14 @@ export type RiskOwnerDependencies = Readonly<{
 export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   const { database, deploymentKey, requirementKey, isClosed, domain } = dependencies;
   const selectGrant = database.prepare('SELECT 1 AS allowed FROM source_grant WHERE subject = ? AND partition_key = ?');
-  const selectPartition = database.prepare('SELECT coverage FROM source_partition WHERE partition_key = ?');
+  const selectPartition = database.prepare(
+    'SELECT coverage, authorization_generation, access_epoch FROM source_partition WHERE partition_key = ?'
+  );
   const selectConnectivity = database.prepare('SELECT connectivity FROM risk_source_state WHERE partition_key = ?');
-  const selectSubjectState = database.prepare('SELECT last_evaluated_at_ms, last_evaluated_at, revision FROM risk_subject_state WHERE subject = ?');
+  const selectSubjectState = database.prepare(
+    'SELECT last_evaluated_at_ms, last_evaluated_at, revision, deployment_generation, deployment_access_epoch, ' +
+    'basis_coverage FROM risk_subject_state WHERE subject = ?'
+  );
   const selectEpisodes = database.prepare('SELECT * FROM risk_episode WHERE subject = ? ORDER BY target_id, episode_seq');
   const selectDues = database.prepare('SELECT * FROM risk_due WHERE subject = ? ORDER BY created_at_ms, due_at_ms, due_token');
   const selectIntents = database.prepare('SELECT * FROM risk_intent WHERE subject = ? ORDER BY created_at_ms, intent_key');
@@ -382,10 +390,18 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
     "UPDATE risk_intent SET status = 'cancelled', cancelled_at = ?, cancel_reason = ?, updated_at_ms = ?, updated_at = ?, " +
     "version = version + 1 WHERE intent_key = ? AND subject = ? AND status IN ('pending', 'claimed')"
   );
+  const reactivateIntent = database.prepare(
+    "UPDATE risk_intent SET status = 'pending', cancelled_at = NULL, cancel_reason = NULL, updated_at_ms = ?, " +
+    "updated_at = ?, version = version + 1 WHERE intent_key = ? AND subject = ? AND status = 'cancelled' " +
+    "AND cancel_reason = 'continuity-uncertain'"
+  );
   const upsertSubjectState = database.prepare(
-    'INSERT INTO risk_subject_state(subject, last_evaluated_at_ms, last_evaluated_at, revision) VALUES (?, ?, ?, 1) ' +
+    'INSERT INTO risk_subject_state(subject, last_evaluated_at_ms, last_evaluated_at, revision, deployment_generation, ' +
+    'deployment_access_epoch, basis_coverage) VALUES (?, ?, ?, 1, ?, ?, ?) ' +
     'ON CONFLICT(subject) DO UPDATE SET last_evaluated_at_ms = excluded.last_evaluated_at_ms, ' +
-    'last_evaluated_at = excluded.last_evaluated_at, revision = risk_subject_state.revision + 1'
+    'last_evaluated_at = excluded.last_evaluated_at, revision = risk_subject_state.revision + 1, ' +
+    'deployment_generation = excluded.deployment_generation, deployment_access_epoch = excluded.deployment_access_epoch, ' +
+    'basis_coverage = excluded.basis_coverage'
   );
   const claimIntent = database.prepare(
     "UPDATE risk_intent SET status = 'claimed', attempt_count = attempt_count + 1, updated_at_ms = ?, updated_at = ?, version = version + 1 WHERE intent_key = ? AND subject = ? AND status = 'pending'"
@@ -414,14 +430,50 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
 
   function projectionFor(subject: string, requirementId: string): RiskProjection {
     const state = selectSubjectState.get(subject) as Row | undefined;
+    const current = loadPartitionBasis();
+    const basis = state
+      ? (() => {
+          const storedGeneration = Number(state.deployment_generation);
+          const storedEpoch = String(state.deployment_access_epoch);
+          const storedCoverage = state.basis_coverage === 'partial' ? 'partial' as const : 'unknown' as const;
+          const stale = storedGeneration !== current.generation ||
+            storedEpoch !== current.accessEpoch ||
+            (storedCoverage === 'partial' && current.coverage !== 'partial');
+          return Object.freeze({
+            sourceGeneration: storedGeneration,
+            accessEpoch: storedEpoch,
+            coverage: storedCoverage,
+            stale
+          });
+        })()
+      : Object.freeze({
+          sourceGeneration: current.generation,
+          accessEpoch: current.accessEpoch,
+          coverage: current.coverage,
+          stale: false
+        });
     return domain.projectRiskView({
       subject,
       requirementId,
       evaluatedAt: state ? String(state.last_evaluated_at) : null,
       revision: state ? Number(state.revision) : 0,
+      basis,
       episodes: loadEpisodes(subject),
       dues: loadDues(subject),
       intents: loadIntents(subject)
+    });
+  }
+
+  function loadPartitionBasis(): Readonly<{
+    generation: number;
+    accessEpoch: string;
+    coverage: 'partial' | 'unknown';
+  }> {
+    const partition = selectPartition.get(deploymentKey) as Row | undefined;
+    return Object.freeze({
+      generation: partition ? Number(partition.authorization_generation) : 0,
+      accessEpoch: partition ? String(partition.access_epoch) : '',
+      coverage: partition && partition.coverage === 'partial' ? 'partial' as const : 'unknown' as const
     });
   }
 
@@ -555,9 +607,18 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
           );
           if (Number(changed.changes) !== 1) throw new Error('risk intent cancel transition conflict');
         }
-        upsertSubjectState.run(subject, fixed.ms, fixed.iso);
+        for (const reactivation of plan.intentReactivations) {
+          const changed = reactivateIntent.run(fixed.ms, fixed.iso, reactivation.intentKey, subject);
+          if (Number(changed.changes) !== 1) throw new Error('risk intent reactivation conflict');
+        }
+        const basis = loadPartitionBasis();
+        upsertSubjectState.run(subject, fixed.ms, fixed.iso, basis.generation, basis.accessEpoch, basis.coverage);
         const projection = projectionFor(subject, 'REQ-050');
-        const newCandidates = plan.newIntents.map(intent => intentViewAfterWrite(intent.intentKey));
+        const candidateKeys = [
+          ...plan.newIntents.map(intent => intent.intentKey),
+          ...plan.intentReactivations.map(intent => intent.intentKey)
+        ].filter((intentKey, index, all) => all.indexOf(intentKey) === index);
+        const newCandidates = candidateKeys.map(intentKey => intentViewAfterWrite(intentKey));
         database.exec('COMMIT');
         return {
           status: 'ok',

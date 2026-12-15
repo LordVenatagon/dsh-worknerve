@@ -211,13 +211,22 @@ export type RiskReconcilePlan = Readonly<{
   dueTransitions: readonly RiskDueTransition[];
   newIntents: readonly RiskNewIntentPlan[];
   intentCancellations: readonly RiskIntentCancellation[];
+  intentReactivations: readonly RiskIntentReactivation[];
 }>;
+
+export type RiskIntentReactivation = Readonly<{ intentKey: string }>;
 
 export type RiskProjectionInput = Readonly<{
   subject: string;
   requirementId: string;
   evaluatedAt: string | null;
   revision: number;
+  basis: Readonly<{
+    sourceGeneration: number;
+    accessEpoch: string;
+    coverage: 'partial' | 'unknown';
+    stale: boolean;
+  }>;
   episodes: readonly RiskEpisodeState[];
   dues: readonly RiskDueRecord[];
   intents: readonly RiskIntentRecord[];
