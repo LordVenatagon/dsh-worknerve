@@ -129,6 +129,9 @@ export function deploymentPage1(options = {}) {
   };
 }
 
+// Deployment pages are ordinary pagination without a consistency token or
+// approved segment cursor. `terminalCursor` is only terminal evidence checked
+// by the validator; it is never promoted to a parent watermark by #66.
 export function deploymentPage2(options = {}) {
   const {
     observedAt = T0_PAGE2,
@@ -154,7 +157,10 @@ export function deploymentPage2(options = {}) {
   };
 }
 
-export function deploymentCompleteReadUnit(options = {}) {
+// status=ok with all ordinary pages present still has no consistency proof:
+// callers must expect only approved positive groups as partial, parent cursor
+// unchanged, coverage partial and lastCompleteAt null.
+export function deploymentOkReadUnit(options = {}) {
   return {
     status: 'ok',
     pages: [deploymentPage1(options.page1), deploymentPage2(options.page2)]

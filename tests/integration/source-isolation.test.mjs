@@ -119,8 +119,8 @@ const rescheduledFailedSituation = {
     original: '2026-12-18', plannedDate: '2026-12-20', rescheduled: true,
     occurrences: [RESCHEDULE], coverage: 'complete'
   },
-  deployment: { outcome: 'failed', coverage: 'complete', limitations: [], runs: [FAILED_7, SUCCEEDED_8] },
-  quality: { coverage: 'complete', limitations: [] }
+  deployment: { outcome: 'failed', coverage: 'partial', limitations: ['source-partial'], runs: [FAILED_7, SUCCEEDED_8] },
+  quality: { coverage: 'partial', limitations: ['source-partial'] }
 };
 
 function perceptionExpectation(situation) {
@@ -283,16 +283,20 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
     assert.equal(partialReceipt.status, 'ok');
     assert.equal(partialReceipt.command, 'dep-1');
     assert.equal(partialReceipt.outcome, 'partial');
+    assert.equal(partialReceipt.coverage, 'partial');
+    assert.equal(partialReceipt.generation, 1);
+    assert.equal(partialReceipt.accessEpoch, 'req050:deployments:g1');
     assert.equal(partialReceipt.committedCursor, 'dep-c0');
     assert.equal(partialReceipt.token, partial.token);
     assert.equal(partialReceipt.seq, 2);
     assert.deepEqual(store.receipt({ subject: 'A', source: 'requirements', commandId: 'req-1' }), {
       status: 'ok', source: 'requirements', command: 'req-1', digest: 'req-d1',
-      outcome: 'complete', committedCursor: 'req-c1', token: requirementResult.token, seq: 1
+      outcome: 'complete', coverage: 'complete', generation: 1, accessEpoch: 'req050:requirements:g1',
+      committedCursor: 'req-c1', token: requirementResult.token, seq: 1
     });
     assert.deepEqual(store.receipt({ subject: 'A', source: 'deployments', commandId: 'missing' }), { status: 'not-found' });
 
-    const recoveryUnit = fx.deploymentCompleteReadUnit({
+    const recoveryUnit = fx.deploymentOkReadUnit({
       page1: { observedAt: fx.T_RECOVERY },
       page2: { observedAt: fx.T_RECOVERY_PAGE2 }
     });
@@ -300,10 +304,10 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
       command: 'dep-2', digest: 'dep-d2', expectedCursor: 'dep-c0', mode: 'live', readUnit: recoveryUnit
     }));
     assert.equal(recovery.status, 'ok');
-    assert.equal(recovery.outcome, 'complete');
+    assert.equal(recovery.outcome, 'partial');
     assert.equal(recovery.replayed, false);
-    assert.equal(recovery.cursor, 'dep-c1');
-    assert.equal(recovery.coverage, 'complete');
+    assert.equal(recovery.cursor, 'dep-c0');
+    assert.equal(recovery.coverage, 'partial');
     assert.equal(recovery.events, 2); // DEP-7 failed once + DEP-8 succeeded; DEP-7 running deduped
     assert.equal(recovery.notifications, 1); // one live failure notification for DEP-7
     assert.match(recovery.token, uuidPattern);
@@ -312,7 +316,7 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
     // Final durable facts/receipts/watermarks and notification ledger.
     const finalState = {
       partitions: [
-        ['deployments', 'acct-dep-3', 1, 'dep-c1', 'complete', 2, fx.T_RECOVERY_PAGE2, fx.T_RECOVERY_PAGE2, fx.T_RECOVERY_PAGE2],
+        ['deployments', 'acct-dep-3', 1, 'dep-c0', 'partial', 2, null, null, fx.T_RECOVERY_PAGE2],
         ['requirements', 'acct-req-7', 1, 'req-c1', 'complete', 1, fx.T0, fx.T0, fx.T0]
       ],
       grants: [['A', 'deployments'], ['A', 'requirements']],
@@ -329,7 +333,7 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
       ],
       receipts: [
         ['dep-1', 'dep-d1', 'partial', 'dep-c0', 2],
-        ['dep-2', 'dep-d2', 'complete', 'dep-c1', 4],
+        ['dep-2', 'dep-d2', 'partial', 'dep-c0', 4],
         ['req-1', 'req-d1', 'complete', 'req-c1', 1]
       ],
       notifications: [[3, 'run:DEP-7:status:failed:v7', 'DEP-7', 'failed', '2026-12-15T10:00:00+08:00']]
@@ -345,15 +349,16 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
     assert.deepEqual(store.notifications({ subject: 'A', source: 'requirements' }), { status: 'ok', notifications: [] });
     assert.deepEqual(store.checkpoint({ subject: 'A', source: 'deployments' }), {
       status: 'ok', source: 'deployments', account: 'acct-dep-3', generation: 1,
-      cursor: 'dep-c1', coverage: 'complete', checkpointVersion: 2, approvedGroups: ['deployment-run-fact'],
-      lastSuccessfulReadAt: fx.T_RECOVERY_PAGE2, lastCompleteAt: fx.T_RECOVERY_PAGE2,
+      cursor: 'dep-c0', coverage: 'partial', checkpointVersion: 2, approvedGroups: ['deployment-run-fact'],
+      lastSuccessfulReadAt: null, lastCompleteAt: null,
       lastObservedAt: fx.T_RECOVERY_PAGE2, lastCommitId: recovery.token
     });
     // DEP-7 failure exists exactly once in events and as a failed current fact.
     assert.equal(finalState.events.filter(row => row[3] === 'DEP-7' && row[5] === 'failed').length, 1);
     assert.equal(finalState.notifications.filter(row => row[2] === 'DEP-7').length, 1);
 
-    // Consumers: outcome now failed with complete coverage; known reschedule kept.
+    // Consumers: outcome now failed from verified facts, but ordinary pagination
+    // coverage is still partial and never complete; known reschedule kept.
     const finalSituation = await situation();
     assert.deepEqual(semantic(finalSituation), rescheduledFailedSituation);
     const v3 = finalSituation.version;
@@ -374,15 +379,15 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
     const replayPartial = store.applyDeploymentReadUnit(fx.deploymentCommand());
     assert.deepEqual(replayPartial, {
       status: 'ok', outcome: 'partial', command: 'dep-1', digest: 'dep-d1',
-      token: partial.token, replayed: true, cursor: 'dep-c0', coverage: 'complete',
+      token: partial.token, replayed: true, cursor: 'dep-c0', coverage: 'partial',
       events: 0, notifications: 0
     });
     const replayRecovery = store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-2', digest: 'dep-d2', expectedCursor: 'dep-c0', mode: 'live', readUnit: recoveryUnit
     }));
     assert.deepEqual(replayRecovery, {
-      status: 'ok', outcome: 'complete', command: 'dep-2', digest: 'dep-d2',
-      token: recovery.token, replayed: true, cursor: 'dep-c1', coverage: 'complete',
+      status: 'ok', outcome: 'partial', command: 'dep-2', digest: 'dep-d2',
+      token: recovery.token, replayed: true, cursor: 'dep-c0', coverage: 'partial',
       events: 0, notifications: 0
     });
     // Same command with a different digest or different plan conflicts.
@@ -391,7 +396,7 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
     })), { status: 'conflict' });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-2', digest: 'dep-d2', expectedCursor: 'dep-c0', mode: 'live',
-      readUnit: fx.deploymentCompleteReadUnit({ page2: { items: [fx.deploymentRun('DEP-8', 'succeeded', 2, '2026-12-15T09:58:00+08:00')] } })
+      readUnit: fx.deploymentOkReadUnit({ page2: { items: [fx.deploymentRun('DEP-8', 'succeeded', 2, '2026-12-15T09:58:00+08:00')] } })
     })), { status: 'conflict' });
     assert.deepEqual(store.applyRequirementReadUnit(fx.requirementCommand({
       command: 'req-1', digest: 'req-d1-tampered'
@@ -409,14 +414,16 @@ test('#66 dual-source timeline: requirement reschedule commits while deployment 
     assert.deepEqual(semantic(reopenedSituation), rescheduledFailedSituation);
     assert.match(reopenedSituation.version, versionPattern);
     assert.equal(second.runtime.req050Perception('A').deployment.known, true);
-    assert.equal(second.store.checkpoint({ subject: 'A', source: 'deployments' }).cursor, 'dep-c1');
+    assert.equal(second.store.checkpoint({ subject: 'A', source: 'deployments' }).cursor, 'dep-c0');
+    assert.equal(second.store.checkpoint({ subject: 'A', source: 'deployments' }).coverage, 'partial');
     const replay = second.store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-2', digest: 'dep-d2', expectedCursor: 'dep-c0', mode: 'live',
-      readUnit: fx.deploymentCompleteReadUnit({ page1: { observedAt: fx.T_RECOVERY }, page2: { observedAt: fx.T_RECOVERY_PAGE2 } })
+      readUnit: fx.deploymentOkReadUnit({ page1: { observedAt: fx.T_RECOVERY }, page2: { observedAt: fx.T_RECOVERY_PAGE2 } })
     }));
     assert.equal(replay.status, 'ok');
     assert.equal(replay.replayed, true);
-    assert.equal(replay.cursor, 'dep-c1');
+    assert.equal(replay.cursor, 'dep-c0');
+    assert.equal(replay.coverage, 'partial');
     assert.equal(snapshot(path).events.length, 4);
     assert.equal(snapshot(path).notifications.length, 1);
   } finally {
@@ -428,7 +435,7 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
   const path = scratch(t);
   const { runtime, store } = await open(path);
   try {
-    const backfillUnit = fx.deploymentCompleteReadUnit({
+    const backfillUnit = fx.deploymentOkReadUnit({
       page1: { observedAt: fx.T_BACKFILL },
       page2: {
         observedAt: fx.T_BACKFILL_PAGE2,
@@ -447,9 +454,9 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
       mode: 'backfill', readUnit: backfillUnit
     }));
     assert.equal(backfill.status, 'ok');
-    assert.equal(backfill.outcome, 'complete');
-    assert.equal(backfill.cursor, 'dep-c1');
-    assert.equal(backfill.coverage, 'complete');
+    assert.equal(backfill.outcome, 'partial');
+    assert.equal(backfill.cursor, 'dep-c0');
+    assert.equal(backfill.coverage, 'partial');
     assert.equal(backfill.notifications, 0);
     assert.deepEqual(store.notifications({ subject: 'A', source: 'deployments' }), { status: 'ok', notifications: [] });
     let state = snapshot(path);
@@ -465,7 +472,8 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
     ]);
     const backfillSituation = await runtime.openView('A').query(situationQuery);
     assert.equal(backfillSituation.deployment.outcome, 'failed');
-    assert.equal(backfillSituation.deployment.coverage, 'complete');
+    assert.equal(backfillSituation.deployment.coverage, 'partial');
+    assert.equal(backfillSituation.quality.coverage, 'partial');
     assert.deepEqual(backfillSituation.deployment.runs, [
       FAILED_7, SUCCEEDED_8,
       { runId: 'DEP-9', status: 'failed', sourceVersion: 1, observedAt: '2026-12-15T10:30:00+08:00' }
@@ -473,8 +481,8 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
 
     // Later live read of the same history does not retroactively notify it.
     const liveSame = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-live-1', digest: 'dep-live-d1', expectedCursor: 'dep-c1', mode: 'live',
-      readUnit: fx.deploymentCompleteReadUnit({
+      command: 'dep-live-1', digest: 'dep-live-d1', expectedCursor: 'dep-c0', mode: 'live',
+      readUnit: fx.deploymentOkReadUnit({
         page1: { observedAt: fx.T_LIVE_NEW, items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')] },
         page2: {
           observedAt: fx.T_LIVE_NEW_PAGE2, terminalCursor: 'dep-c2',
@@ -483,15 +491,17 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
       })
     }));
     assert.equal(liveSame.status, 'ok');
+    assert.equal(liveSame.outcome, 'partial');
     assert.equal(liveSame.events, 0);
     assert.equal(liveSame.notifications, 0);
-    assert.equal(liveSame.cursor, 'dep-c2');
+    assert.equal(liveSame.cursor, 'dep-c0');
+    assert.equal(liveSame.coverage, 'partial');
     assert.deepEqual(store.notifications({ subject: 'A', source: 'deployments' }), { status: 'ok', notifications: [] });
 
     // A genuinely new live-observed failure notifies exactly once.
     const liveNew = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-live-2', digest: 'dep-live-d2', expectedCursor: 'dep-c2', mode: 'live',
-      readUnit: fx.deploymentCompleteReadUnit({
+      command: 'dep-live-2', digest: 'dep-live-d2', expectedCursor: 'dep-c0', mode: 'live',
+      readUnit: fx.deploymentOkReadUnit({
         page1: { observedAt: '2026-12-15T10:50:00+08:00', items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')] },
         page2: {
           observedAt: '2026-12-15T10:50:01+08:00', terminalCursor: 'dep-c3',
@@ -505,9 +515,11 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
       })
     }));
     assert.equal(liveNew.status, 'ok');
+    assert.equal(liveNew.outcome, 'partial');
     assert.equal(liveNew.events, 1);
     assert.equal(liveNew.notifications, 1);
-    assert.equal(liveNew.cursor, 'dep-c3');
+    assert.equal(liveNew.cursor, 'dep-c0');
+    assert.equal(liveNew.coverage, 'partial');
     assert.deepEqual(store.notifications({ subject: 'A', source: 'deployments' }), {
       status: 'ok',
       notifications: [{
@@ -517,8 +529,8 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
     });
     // Exact replay emits nothing extra.
     const replay = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-live-2', digest: 'dep-live-d2', expectedCursor: 'dep-c2', mode: 'live',
-      readUnit: fx.deploymentCompleteReadUnit({
+      command: 'dep-live-2', digest: 'dep-live-d2', expectedCursor: 'dep-c0', mode: 'live',
+      readUnit: fx.deploymentOkReadUnit({
         page1: { observedAt: '2026-12-15T10:50:00+08:00', items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')] },
         page2: {
           observedAt: '2026-12-15T10:50:01+08:00', terminalCursor: 'dep-c3',
@@ -533,13 +545,16 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
     }));
     assert.equal(replay.status, 'ok');
     assert.equal(replay.replayed, true);
+    assert.equal(replay.outcome, 'partial');
+    assert.equal(replay.coverage, 'partial');
+    assert.equal(replay.cursor, 'dep-c0');
     assert.equal(replay.events, 0);
     assert.equal(replay.notifications, 0);
 
     // A later backfill with a new failure records the fact but no live alert.
     const backfillAgain = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-backfill-2', digest: 'dep-backfill-d2', expectedCursor: 'dep-c3',
-      mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit({
+      command: 'dep-backfill-2', digest: 'dep-backfill-d2', expectedCursor: 'dep-c0',
+      mode: 'backfill', readUnit: fx.deploymentOkReadUnit({
         page1: { observedAt: '2026-12-15T11:00:00+08:00', items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')] },
         page2: {
           observedAt: '2026-12-15T11:00:01+08:00', terminalCursor: 'dep-c4',
@@ -551,9 +566,11 @@ test('#66 reconnect backfill never fabricates live notifications; only new live 
       })
     }));
     assert.equal(backfillAgain.status, 'ok');
+    assert.equal(backfillAgain.outcome, 'partial');
     assert.equal(backfillAgain.events, 1);
     assert.equal(backfillAgain.notifications, 0);
-    assert.equal(backfillAgain.cursor, 'dep-c4');
+    assert.equal(backfillAgain.cursor, 'dep-c0');
+    assert.equal(backfillAgain.coverage, 'partial');
     state = snapshot(path);
     assert.equal(state.notifications.length, 1);
     assert.equal(state.notifications[0][2], 'DEP-10');
@@ -636,14 +653,16 @@ test('#66 only approved independent positive groups commit partial; aggregates, 
   const second = await open(path2);
   try {
     const { runtime: rt, store: st } = second;
-    // Complete live baseline: DEP-7 failed v7 + DEP-8 succeeded v2.
-    const baselineUnit = fx.deploymentCompleteReadUnit();
+    // Ordinary live baseline status=ok: DEP-7 failed v7 + DEP-8 succeeded v2
+    // are committed only as approved positive groups, never as complete.
+    const baselineUnit = fx.deploymentOkReadUnit();
     const base = st.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-base', digest: 'dep-base-d', readUnit: baselineUnit
     }));
     assert.equal(base.status, 'ok');
-    assert.equal(base.outcome, 'complete');
-    assert.equal(base.cursor, 'dep-c1');
+    assert.equal(base.outcome, 'partial');
+    assert.equal(base.cursor, 'dep-c0');
+    assert.equal(base.coverage, 'partial');
     const before = snapshot(path2);
     assert.deepEqual(before.deployments, [
       ['DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00', 2],
@@ -657,12 +676,13 @@ test('#66 only approved independent positive groups commit partial; aggregates, 
       }
     });
     const partial = st.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-next-partial', digest: 'dep-next-d', expectedCursor: 'dep-c1',
+      command: 'dep-next-partial', digest: 'dep-next-d', expectedCursor: 'dep-c0',
       readUnit: nextPartial
     }));
     assert.equal(partial.status, 'ok');
     assert.equal(partial.outcome, 'partial');
-    assert.equal(partial.cursor, 'dep-c1');
+    assert.equal(partial.cursor, 'dep-c0');
+    assert.equal(partial.coverage, 'partial');
     assert.equal(partial.events, 1);
     assert.equal(partial.notifications, 0);
     const after = snapshot(path2);
@@ -678,10 +698,11 @@ test('#66 only approved independent positive groups commit partial; aggregates, 
       ['run:DEP-8:status:succeeded:v2', null, 'succeeded'],
       ['run:DEP-9:status:running:v3', null, 'running']
     ]);
-    // Parent cursor and lastCompleteAt stay at baseline; coverage is partial.
+    // Parent cursor stays at the pristine baseline; complete timestamps are
+    // never written because ordinary pagination cannot prove full coverage.
     assert.deepEqual(after.partitions[0], [
-      'deployments', 'acct-dep-3', 1, 'dep-c1', 'partial', 2, '2026-12-15T10:00:01+08:00',
-      '2026-12-15T10:00:01+08:00', '2026-12-15T10:20:00+08:00'
+      'deployments', 'acct-dep-3', 1, 'dep-c0', 'partial', 2, null,
+      null, '2026-12-15T10:20:00+08:00'
     ]);
     const situationResult = await rt.openView('A').query(situationQuery);
     assert.equal(situationResult.deployment.outcome, 'failed'); // verified failed DEP-7 is still known
@@ -725,7 +746,7 @@ test('#66 source account, scope, duplicate tokens, stale cursor/version and conf
     })), { status: 'account-mismatch' });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       account: fx.requirementAccount, command: 'dep-wrong-account-complete', digest: 'w2',
-      readUnit: fx.deploymentCompleteReadUnit()
+      readUnit: fx.deploymentOkReadUnit()
     })), { status: 'account-mismatch' });
     assert.deepEqual(store.applyRequirementReadUnit(fx.requirementCommand({
       account: fx.deploymentAccount, command: 'req-wrong-account', digest: 'w3',
@@ -748,7 +769,7 @@ test('#66 source account, scope, duplicate tokens, stale cursor/version and conf
 
     // 3) Cross-source pages and duplicate/foreign page tokens are invalid.
     const requirementPages = fx.requirementReadUnit().pages;
-    const deploymentComplete = fx.deploymentCompleteReadUnit();
+    const deploymentComplete = fx.deploymentOkReadUnit();
     assert.deepEqual(store.applyRequirementReadUnit(fx.requirementCommand({
       command: 'req-cross-pages', digest: 'w7', readUnit: { status: 'ok', pages: deploymentComplete.pages }
     })), { status: 'invalid' });
@@ -777,18 +798,18 @@ test('#66 source account, scope, duplicate tokens, stale cursor/version and conf
     })), { status: 'invalid' });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-dup-token-complete', digest: 'w12',
-      readUnit: fx.deploymentCompleteReadUnit({
+      readUnit: fx.deploymentOkReadUnit({
         page1: { pageToken: 'dep-t1', nextPageToken: 'dep-t1' },
         page2: { pageToken: 'dep-t1' }
       })
     })), { status: 'invalid' });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-foreign-token', digest: 'w13',
-      readUnit: fx.deploymentCompleteReadUnit({
+      readUnit: fx.deploymentOkReadUnit({
         page1: { pageToken: 'req-t1', nextPageToken: 'dep-t2' }
       })
     })), { status: 'invalid' });
-    const wrongIdentityUnit = fx.deploymentCompleteReadUnit();
+    const wrongIdentityUnit = fx.deploymentOkReadUnit();
     wrongIdentityUnit.pages[1] = { ...wrongIdentityUnit.pages[1], scope: fx.requirementUnit.scope };
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-wrong-identity', digest: 'w14', readUnit: wrongIdentityUnit
@@ -819,16 +840,17 @@ test('#66 source account, scope, duplicate tokens, stale cursor/version and conf
 
     // Now commit a valid deployment baseline; both partitions are healthy.
     const base = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     }));
     assert.equal(base.status, 'ok');
-    assert.equal(base.outcome, 'complete');
-    assert.equal(base.cursor, 'dep-c1');
+    assert.equal(base.outcome, 'partial');
+    assert.equal(base.cursor, 'dep-c0');
+    assert.equal(base.coverage, 'partial');
     const afterBaseline = snapshot(path);
 
     // Old deployment version / same version different status: whole unit rolls
     // back, including a first candidate that would otherwise have been new.
-    const rollbackUnit = fx.deploymentCompleteReadUnit({
+    const rollbackUnit = fx.deploymentOkReadUnit({
       page1: {
         observedAt: '2026-12-15T10:20:00+08:00',
         items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')]
@@ -842,10 +864,10 @@ test('#66 source account, scope, duplicate tokens, stale cursor/version and conf
       }
     });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-rollback-conflict', digest: 'w20', expectedCursor: 'dep-c1', readUnit: rollbackUnit
+      command: 'dep-rollback-conflict', digest: 'w20', expectedCursor: 'dep-c0', readUnit: rollbackUnit
     })), { status: 'conflict' });
     assert.deepEqual(snapshot(path), afterBaseline);
-    const staleRunUnit = fx.deploymentCompleteReadUnit({
+    const staleRunUnit = fx.deploymentOkReadUnit({
       page1: {
         observedAt: '2026-12-15T10:20:00+08:00',
         items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')]
@@ -859,7 +881,7 @@ test('#66 source account, scope, duplicate tokens, stale cursor/version and conf
       }
     });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-rollback-stale', digest: 'w21', expectedCursor: 'dep-c1', readUnit: staleRunUnit
+      command: 'dep-rollback-stale', digest: 'w21', expectedCursor: 'dep-c0', readUnit: staleRunUnit
     })), { status: 'stale-version' });
     assert.deepEqual(snapshot(path), afterBaseline);
 
@@ -897,10 +919,11 @@ test('#66 confirmed revocation immediately blocks only that source; old generati
     const requirement = store.applyRequirementReadUnit(fx.requirementCommand());
     assert.equal(requirement.status, 'ok');
     const deploymentBaseline = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     }));
     assert.equal(deploymentBaseline.status, 'ok');
-    assert.equal(deploymentBaseline.outcome, 'complete');
+    assert.equal(deploymentBaseline.outcome, 'partial');
+    assert.equal(deploymentBaseline.coverage, 'partial');
     const beforeRevoke = snapshot(path);
     assert.deepEqual(store.notifications({ subject: 'A', source: 'deployments' }), { status: 'ok', notifications: [] });
     assert.deepEqual(await runtime.openView('A').query(situationQuery), await runtime.openView('A').query(situationQuery));
@@ -913,11 +936,11 @@ test('#66 confirmed revocation immediately blocks only that source; old generati
     assert.deepEqual(store.notifications({ subject: 'A', source: 'deployments' }), unavailable);
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-after-revoke', digest: 'rev1', unit: fx.deploymentUnit,
-      readUnit: fx.deploymentCompleteReadUnit()
+      readUnit: fx.deploymentOkReadUnit()
     })), unavailable);
     // Exact old replay is also blocked by the grant check before receipts.
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     })), unavailable);
     // Combined Context/Perception fail closed, while the requirement source
     // remains independently authorized and readable.
@@ -969,18 +992,43 @@ test('#66 confirmed revocation immediately blocks only that source; old generati
     assert.equal(checkpoint.lastCompleteAt, null);
     assert.deepEqual(checkpoint.approvedGroups, ['deployment-run-fact']);
     const afterGrant = snapshot(path);
+    assert.deepEqual(store.receipt({ subject: 'A', source: 'deployments', commandId: 'dep-base' }),
+      { status: 'stale-generation' });
+    // Documented post-reauth observation: while no new-generation baseline has
+    // been read yet, retained historical verified facts may still make outcome
+    // "failed"/known=true, but coverage is unknown (never complete) and known
+    // only means the historical failed fact, not current-generation coverage.
+    const retainedAfterGrant = {
+      status: 'ok', requirementId: 'REQ-050',
+      schedule: {
+        original: '2026-12-18', plannedDate: '2026-12-22', rescheduled: true,
+        occurrences: [RESCHEDULE, { prior: '2026-12-20', next: '2026-12-22' }], coverage: 'complete'
+      },
+      deployment: { outcome: 'failed', coverage: 'unknown', limitations: ['source-unknown'], runs: [FAILED_7, SUCCEEDED_8] },
+      quality: { coverage: 'partial', limitations: ['source-unknown'] }
+    };
+    assert.deepEqual(semantic(await runtime.openView('A').query(situationQuery)), retainedAfterGrant);
+    assert.deepEqual(semanticPerception(runtime.req050Perception('A')), perceptionExpectation(retainedAfterGrant));
+    assert.equal(runtime.req050Perception('A').deployment.known, true);
+    assert.equal(runtime.req050Perception('A').deployment.coverage, 'unknown');
 
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     })), { status: 'stale-generation' });
     assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
       command: 'dep-old-result', digest: 'old-gen', expectedCursor: 'dep-c1',
-      readUnit: fx.deploymentCompleteReadUnit({
+      readUnit: fx.deploymentOkReadUnit({
         page2: {
           observedAt: '2026-12-15T10:30:01+08:00', terminalCursor: 'dep-c-old',
           items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00'), fx.deploymentRun('DEP-OLD', 'failed', 1, '2026-12-15T10:30:00+08:00')]
         }
       })
+    })), { status: 'stale-generation' });
+    // F2: after revoke+regrant, retrying the old command id/digest/plan with
+    // the CURRENT generation 3 must not replay the gen1 receipt/cursor.
+    assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-base', digest: 'dep-base-d', generation: 3, expectedCursor: 'dep-c0:g3',
+      mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     })), { status: 'stale-generation' });
     // Requirement partition is still at its own generation 1 and unaffected;
     // an old-generation deployment command cannot touch it or the deployment facts.
@@ -993,7 +1041,7 @@ test('#66 confirmed revocation immediately blocks only that source; old generati
 
     // A fresh baseline at the new generation works; duplicate re-observation
     // of persisted facts does not duplicate events or fabricate notifications.
-    const freshUnit = fx.deploymentCompleteReadUnit({
+    const freshUnit = fx.deploymentOkReadUnit({
       page1: {
         observedAt: '2026-12-15T11:10:00+08:00',
         items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')]
@@ -1008,11 +1056,15 @@ test('#66 confirmed revocation immediately blocks only that source; old generati
       expectedCursor: 'dep-c0:g3', mode: 'backfill', readUnit: freshUnit
     }));
     assert.equal(fresh.status, 'ok');
-    assert.equal(fresh.outcome, 'complete');
-    assert.equal(fresh.cursor, 'dep-c1');
-    assert.equal(fresh.coverage, 'complete');
+    assert.equal(fresh.outcome, 'partial');
+    assert.equal(fresh.cursor, 'dep-c0:g3');
+    assert.equal(fresh.coverage, 'partial');
     assert.equal(fresh.events, 0);
     assert.equal(fresh.notifications, 0);
+    assert.equal(store.checkpoint({ subject: 'A', source: 'deployments' }).coverage, 'partial');
+    assert.equal(store.checkpoint({ subject: 'A', source: 'deployments' }).lastCompleteAt, null);
+    assert.equal(store.receipt({ subject: 'A', source: 'deployments', commandId: 'dep-gen3-baseline' }).generation, 3);
+    assert.equal(store.receipt({ subject: 'A', source: 'deployments', commandId: 'dep-gen3-baseline' }).coverage, 'partial');
     assert.deepEqual(store.notifications({ subject: 'A', source: 'deployments' }), { status: 'ok', notifications: [] });
     const finalSituation = await runtime.openView('A').query(situationQuery);
     assert.equal(finalSituation.status, 'ok');
@@ -1020,8 +1072,11 @@ test('#66 confirmed revocation immediately blocks only that source; old generati
     assert.equal(finalSituation.schedule.rescheduled, true);
     assert.deepEqual(finalSituation.schedule.occurrences, [RESCHEDULE, { prior: '2026-12-20', next: '2026-12-22' }]);
     assert.equal(finalSituation.deployment.outcome, 'failed');
-    assert.equal(finalSituation.deployment.coverage, 'complete');
+    assert.equal(finalSituation.deployment.coverage, 'partial');
+    assert.deepEqual(finalSituation.deployment.limitations, ['source-partial']);
     assert.deepEqual(finalSituation.deployment.runs, [FAILED_7, SUCCEEDED_8]);
+    assert.equal(finalSituation.quality.coverage, 'partial');
+    assert.deepEqual(finalSituation.quality.limitations, ['source-partial']);
     // Old DEP-OLD from the rejected old-generation result never appeared.
     assert.deepEqual(snapshot(path).deployments.map(row => row[0]), ['DEP-7', 'DEP-8']);
   } finally {
@@ -1036,9 +1091,11 @@ test('#66 requirement-source revocation is independent too; regrant creates a fr
     const requirement = store.applyRequirementReadUnit(fx.requirementCommand());
     assert.equal(requirement.status, 'ok');
     const deployment = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-base', digest: 'dep-base-d', mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     }));
     assert.equal(deployment.status, 'ok');
+    assert.equal(deployment.outcome, 'partial');
+    assert.equal(deployment.cursor, 'dep-c0');
     const before = snapshot(path);
     assert.deepEqual(store.revoke({ subject: 'A', source: 'requirements' }), { status: 'ok' });
     assert.deepEqual(store.checkpoint({ subject: 'A', source: 'requirements' }), unavailable);
@@ -1050,10 +1107,10 @@ test('#66 requirement-source revocation is independent too; regrant creates a fr
     assert.deepEqual(await runtime.openView('A').query(situationQuery), unavailable);
     assert.deepEqual(runtime.req050Perception('A'), unavailable);
     // Deployment partition stays authorized and collecting.
-    assert.equal(store.checkpoint({ subject: 'A', source: 'deployments' }).cursor, 'dep-c1');
+    assert.equal(store.checkpoint({ subject: 'A', source: 'deployments' }).cursor, 'dep-c0');
     const deploymentNext = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-after-req-revoke', digest: 'dep-rev-d', expectedCursor: 'dep-c1', mode: 'live',
-      readUnit: fx.deploymentCompleteReadUnit({
+      command: 'dep-after-req-revoke', digest: 'dep-rev-d', expectedCursor: 'dep-c0', mode: 'live',
+      readUnit: fx.deploymentOkReadUnit({
         page1: { observedAt: '2026-12-15T10:30:00+08:00', items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')] },
         page2: {
           observedAt: '2026-12-15T10:30:01+08:00', terminalCursor: 'dep-c2',
@@ -1066,14 +1123,16 @@ test('#66 requirement-source revocation is independent too; regrant creates a fr
       })
     }));
     assert.equal(deploymentNext.status, 'ok');
-    assert.equal(deploymentNext.cursor, 'dep-c2');
+    assert.equal(deploymentNext.outcome, 'partial');
+    assert.equal(deploymentNext.cursor, 'dep-c0');
+    assert.equal(deploymentNext.coverage, 'partial');
     assert.equal(deploymentNext.events, 1);
     assert.equal(deploymentNext.notifications, 1);
     const afterDeployment = snapshot(path);
     assert.deepEqual(afterDeployment.grants, [['A', 'deployments']]);
     assert.deepEqual(afterDeployment.partitions[0], [
-      'deployments', 'acct-dep-3', 1, 'dep-c2', 'complete', 2, '2026-12-15T10:30:01+08:00',
-      '2026-12-15T10:30:01+08:00', '2026-12-15T10:30:01+08:00'
+      'deployments', 'acct-dep-3', 1, 'dep-c0', 'partial', 2, null,
+      null, '2026-12-15T10:30:01+08:00'
     ]);
     assert.deepEqual(afterDeployment.partitions[1], [
       'requirements', 'acct-req-7', 2, 'req-c0:g2', 'unknown', 2, null, null, null
@@ -1089,7 +1148,14 @@ test('#66 requirement-source revocation is independent too; regrant creates a fr
     assert.equal(reqCheckpoint.cursor, 'req-c0:g3');
     assert.equal(reqCheckpoint.coverage, 'unknown');
     const afterGrant = snapshot(path);
+    assert.deepEqual(store.receipt({ subject: 'A', source: 'requirements', commandId: 'req-1' }),
+      { status: 'stale-generation' });
     assert.deepEqual(store.applyRequirementReadUnit(fx.requirementCommand()), { status: 'stale-generation' });
+    // F2: current generation 3 retrying the old command id/digest/plan must
+    // not replay the gen1 requirement receipt/cursor either.
+    assert.deepEqual(store.applyRequirementReadUnit(fx.requirementCommand({
+      command: 'req-1', digest: 'req-d1', generation: 3, expectedCursor: 'req-c0:g3'
+    })), { status: 'stale-generation' });
     assert.deepEqual(store.applyRequirementReadUnit(fx.requirementCommand({
       command: 'req-old-gen-2', digest: 'req-old-d', expectedCursor: 'req-c0:g3',
       readUnit: fx.requirementReadUnit({ plannedDate: '2026-12-22', revision: 9 })
@@ -1118,7 +1184,10 @@ test('#66 requirement-source revocation is independent too; regrant creates a fr
     assert.deepEqual(finalSituation.schedule.occurrences, [RESCHEDULE]);
     assert.equal(finalSituation.schedule.coverage, 'complete');
     assert.equal(finalSituation.deployment.outcome, 'failed');
-    assert.equal(finalSituation.deployment.coverage, 'complete');
+    assert.equal(finalSituation.deployment.coverage, 'partial');
+    assert.deepEqual(finalSituation.deployment.limitations, ['source-partial']);
+    assert.equal(finalSituation.quality.coverage, 'partial');
+    assert.deepEqual(finalSituation.quality.limitations, ['source-partial']);
     assert.deepEqual(finalSituation.deployment.runs, [
       FAILED_7, SUCCEEDED_8,
       { runId: 'DEP-9', status: 'failed', sourceVersion: 1, observedAt: '2026-12-15T10:28:00+08:00' }
@@ -1144,7 +1213,7 @@ test('#66 an external write lock yields SQLITE_BUSY with a clean rollback and re
     external.exec('BEGIN IMMEDIATE');
     let failure;
     assert.throws(() => store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-busy', digest: 'dep-busy-d', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-busy', digest: 'dep-busy-d', readUnit: fx.deploymentOkReadUnit()
     })), error => {
       failure = error;
       return error.code === 'ERR_SQLITE_ERROR' && error.errcode === 5;
@@ -1175,12 +1244,13 @@ test('#66 an external write lock yields SQLITE_BUSY with a clean rollback and re
     assert.equal(requirement.status, 'ok');
     assert.equal(requirement.events, 1);
     const retry = store.applyDeploymentReadUnit(fx.deploymentCommand({
-      command: 'dep-busy', digest: 'dep-busy-d', mode: 'backfill', readUnit: fx.deploymentCompleteReadUnit()
+      command: 'dep-busy', digest: 'dep-busy-d', mode: 'backfill', readUnit: fx.deploymentOkReadUnit()
     }));
     assert.equal(retry.status, 'ok');
     assert.equal(retry.replayed, false);
-    assert.equal(retry.outcome, 'complete');
-    assert.equal(retry.cursor, 'dep-c1');
+    assert.equal(retry.outcome, 'partial');
+    assert.equal(retry.cursor, 'dep-c0');
+    assert.equal(retry.coverage, 'partial');
     assert.equal(retry.events, 3);
     assert.equal(retry.notifications, 0);
     const state = snapshot(path);
@@ -1188,6 +1258,9 @@ test('#66 an external write lock yields SQLITE_BUSY with a clean rollback and re
     assert.equal(state.receipts.length, 2);
     assert.deepEqual(state.deployments.map(row => [row[0], row[1], row[2], row[4]]), [
       ['DEP-7', 'failed', 7, 3], ['DEP-8', 'succeeded', 2, 4]
+    ]);
+    assert.deepEqual(state.partitions[0], [
+      'deployments', 'acct-dep-3', 1, 'dep-c0', 'partial', 1, null, null, fx.T0_PAGE2
     ]);
   } finally {
     assert.equal(await runtime.close(), 'closed');
@@ -1242,6 +1315,267 @@ test('#66 deployment page-2 failure first does not block the requirement source 
     assert.equal(perceptionResult.rescheduled, true);
     assert.equal(perceptionResult.deployment.known, false);
     assert.equal(perceptionResult.deployment.outcome, 'unknown');
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#66 F1 ordinary status=ok full pages still commits only approved positive groups as partial, never complete or a parent watermark', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    const baseline = snapshot(path);
+    // status=ok with both ordinary pages present, but only an unapproved run group.
+    const unapprovedOk = fx.deploymentOkReadUnit({
+      page1: {
+        observedAt: fx.T0,
+        items: [fx.deploymentRun('DEP-UNAPPROVED', 'failed', 1, '2026-12-15T09:59:00+08:00', 'deployment-other')]
+      },
+      page2: {
+        observedAt: fx.T0_PAGE2,
+        items: [fx.deploymentRun('DEP-UNAPPROVED-2', 'failed', 1, '2026-12-15T10:00:00+08:00', 'deployment-other')]
+      }
+    });
+    assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-ok-unapproved', digest: 'f1-u1', readUnit: unapprovedOk
+    })), { status: 'not-approved' });
+    assert.deepEqual(snapshot(path), baseline);
+
+    // status=ok with approved facts plus an unapproved run fact mixed into page 2.
+    const mixedOk = fx.deploymentOkReadUnit({
+      page1: { observedAt: fx.T0 },
+      page2: {
+        observedAt: fx.T0_PAGE2,
+        terminalCursor: 'dep-c1',
+        items: [
+          fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00'),
+          fx.deploymentRun('DEP-8', 'succeeded', 2, '2026-12-15T09:58:00+08:00'),
+          fx.deploymentRun('DEP-UNAPPROVED', 'failed', 1, '2026-12-15T10:00:00+08:00', 'deployment-other')
+        ]
+      }
+    });
+    const okResult = store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-ok-mixed', digest: 'f1-m1', readUnit: mixedOk
+    }));
+    assert.equal(okResult.status, 'ok');
+    assert.equal(okResult.outcome, 'partial');
+    assert.equal(okResult.cursor, 'dep-c0');
+    assert.equal(okResult.coverage, 'partial');
+    assert.equal(okResult.replayed, false);
+    assert.equal(okResult.events, 3);
+    assert.equal(okResult.notifications, 1);
+    assert.match(okResult.token, uuidPattern);
+    const state = snapshot(path);
+    // Only approved run facts/events are stored; the unapproved run is absent.
+    assert.deepEqual(state.deployments.map(row => [row[0], row[1], row[2]]), [
+      ['DEP-7', 'failed', 7], ['DEP-8', 'succeeded', 2]
+    ]);
+    assert.deepEqual(state.events.map(row => row[1]), [
+      'run:DEP-7:status:running:v6',
+      'run:DEP-7:status:failed:v7',
+      'run:DEP-8:status:succeeded:v2'
+    ]);
+    assert.equal(state.events.some(row => row[3] === 'DEP-UNAPPROVED'), false);
+    assert.deepEqual(state.partitions[0], [
+      'deployments', 'acct-dep-3', 1, 'dep-c0', 'partial', 1, null, null, fx.T0_PAGE2
+    ]);
+    assert.deepEqual(state.receipts, [['dep-ok-mixed', 'f1-m1', 'partial', 'dep-c0', 3]]);
+    assert.deepEqual(state.notifications, [[2, 'run:DEP-7:status:failed:v7', 'DEP-7', 'failed', '2026-12-15T10:00:00+08:00']]);
+    assert.deepEqual(dbRows(path,
+      'SELECT command, outcome, coverage, generation, access_epoch, committed_cursor, seq FROM source_receipt ORDER BY command'), [
+      ['dep-ok-mixed', 'partial', 'partial', 1, 'req050:deployments:g1', 'dep-c0', 3]
+    ]);
+    assert.deepEqual(store.checkpoint({ subject: 'A', source: 'deployments' }), {
+      status: 'ok', source: 'deployments', account: 'acct-dep-3', generation: 1,
+      cursor: 'dep-c0', coverage: 'partial', checkpointVersion: 1, approvedGroups: ['deployment-run-fact'],
+      lastSuccessfulReadAt: null, lastCompleteAt: null, lastObservedAt: fx.T0_PAGE2, lastCommitId: okResult.token
+    });
+    // Context/Perception: verified failed fact -> failed/known, but coverage is
+    // partial and overall quality is never complete.
+    const situationResult = await runtime.openView('A').query(situationQuery);
+    assert.equal(situationResult.deployment.outcome, 'failed');
+    assert.equal(situationResult.deployment.coverage, 'partial');
+    assert.deepEqual(situationResult.deployment.limitations, ['source-partial']);
+    assert.deepEqual(situationResult.deployment.runs, [FAILED_7, SUCCEEDED_8]);
+    assert.notEqual(situationResult.quality.coverage, 'complete');
+    assert.equal(situationResult.quality.coverage, 'partial');
+    assert.deepEqual(situationResult.quality.limitations, ['source-unknown', 'source-partial']);
+    assert.equal(situationResult.schedule.coverage, 'unknown');
+    const perceptionResult = runtime.req050Perception('A');
+    assert.equal(perceptionResult.deployment.outcome, 'failed');
+    assert.equal(perceptionResult.deployment.known, true);
+    assert.equal(perceptionResult.deployment.coverage, 'partial');
+    assert.notEqual(perceptionResult.deployment.coverage, 'complete');
+    assert.notEqual(perceptionResult.quality.coverage, 'complete');
+    assert.equal(perceptionResult.quality.coverage, 'partial');
+
+    // Another status=ok read of the same facts (all duplicates) still remains
+    // partial, keeps parent cursor dep-c0, and never notifies again.
+    const again = store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-ok-again', digest: 'f1-a1', expectedCursor: 'dep-c0', mode: 'live',
+      readUnit: fx.deploymentOkReadUnit({
+        page1: { observedAt: '2026-12-15T10:15:00+08:00', items: [fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00')] },
+        page2: {
+          observedAt: '2026-12-15T10:15:01+08:00', terminalCursor: 'dep-c2',
+          items: [
+            fx.deploymentRun('DEP-7', 'failed', 7, '2026-12-15T10:00:00+08:00'),
+            fx.deploymentRun('DEP-8', 'succeeded', 2, '2026-12-15T09:58:00+08:00')
+          ]
+        }
+      })
+    }));
+    assert.equal(again.status, 'ok');
+    assert.equal(again.outcome, 'partial');
+    assert.equal(again.cursor, 'dep-c0');
+    assert.equal(again.coverage, 'partial');
+    assert.equal(again.events, 0);
+    assert.equal(again.notifications, 0);
+    const afterAgain = snapshot(path);
+    assert.deepEqual(afterAgain.partitions[0], [
+      'deployments', 'acct-dep-3', 1, 'dep-c0', 'partial', 2, null, null, '2026-12-15T10:15:01+08:00'
+    ]);
+    assert.deepEqual(afterAgain.notifications, state.notifications);
+    assert.deepEqual(afterAgain.deployments, state.deployments);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#66 F4 higher requirement revision with unchanged plan date preserves updated_seq; F3 replay reports the receipt own outcome/cursor/coverage', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    const first = store.applyRequirementReadUnit(fx.requirementCommand());
+    assert.equal(first.status, 'ok');
+    assert.equal(first.outcome, 'complete');
+    assert.equal(first.cursor, 'req-c1');
+    assert.equal(first.events, 1);
+    let state = snapshot(path);
+    assert.deepEqual(state.requirements, [['REQ-050', '2026-12-18', '2026-12-20', 8, fx.T0, 1]]);
+    assert.deepEqual(state.events.map(row => [row[0], row[1], row[3], row[4], row[5], row[6]]), [
+      [1, 'reschedule:2026-12-18->2026-12-20:v8', 'REQ-050', '2026-12-18', '2026-12-20', fx.T0]
+    ]);
+
+    // Higher revision, same planned date: knowledge refresh with no business
+    // event; updated_seq must remain linked to the previously committed event.
+    const second = store.applyRequirementReadUnit(fx.requirementCommand({
+      command: 'req-2', digest: 'req-d2', expectedCursor: 'req-c1',
+      readUnit: fx.requirementReadUnit({
+        plannedDate: '2026-12-20', revision: 9, observedAt: fx.T_RECOVERY, terminalCursor: 'req-c2'
+      })
+    }));
+    assert.equal(second.status, 'ok');
+    assert.equal(second.outcome, 'complete');
+    assert.equal(second.cursor, 'req-c2');
+    assert.equal(second.coverage, 'complete');
+    assert.equal(second.events, 0);
+    assert.equal(second.notifications, 0);
+    state = snapshot(path);
+    assert.deepEqual(state.requirements, [['REQ-050', '2026-12-18', '2026-12-20', 9, fx.T_RECOVERY, 1]]);
+    assert.deepEqual(state.events.map(row => row[0]), [1]);
+    assert.deepEqual(dbRows(path,
+      'SELECT command, outcome, coverage, generation, access_epoch, committed_cursor, seq FROM source_receipt ORDER BY command'), [
+      ['req-1', 'complete', 'complete', 1, 'req050:requirements:g1', 'req-c1', 1],
+      ['req-2', 'complete', 'complete', 1, 'req050:requirements:g1', 'req-c2', null]
+    ]);
+    assert.deepEqual(store.receipt({ subject: 'A', source: 'requirements', commandId: 'req-2' }), {
+      status: 'ok', source: 'requirements', command: 'req-2', digest: 'req-d2',
+      outcome: 'complete', coverage: 'complete', generation: 1, accessEpoch: 'req050:requirements:g1',
+      committedCursor: 'req-c2', token: second.token, seq: null
+    });
+
+    // A later real reschedule advances the audit link to the new event seq.
+    const third = store.applyRequirementReadUnit(fx.requirementCommand({
+      command: 'req-3', digest: 'req-d3', expectedCursor: 'req-c2',
+      readUnit: fx.requirementReadUnit({
+        plannedDate: '2026-12-22', revision: 10, observedAt: '2026-12-15T10:20:00+08:00', terminalCursor: 'req-c3'
+      })
+    }));
+    assert.equal(third.status, 'ok');
+    assert.equal(third.cursor, 'req-c3');
+    assert.equal(third.events, 1);
+    state = snapshot(path);
+    assert.deepEqual(state.requirements, [['REQ-050', '2026-12-18', '2026-12-22', 10, '2026-12-15T10:20:00+08:00', 2]]);
+    assert.deepEqual(state.events.map(row => [row[0], row[1], row[4], row[5]]), [
+      [1, 'reschedule:2026-12-18->2026-12-20:v8', '2026-12-18', '2026-12-20'],
+      [2, 'reschedule:2026-12-20->2026-12-22:v10', '2026-12-20', '2026-12-22']
+    ]);
+
+    // F3: replaying req-1 after the partition advanced to req-c3 returns the
+    // receipt's own complete/req-c1 outcome, never the current partition row.
+    const replayFirst = store.applyRequirementReadUnit(fx.requirementCommand());
+    assert.deepEqual(replayFirst, {
+      status: 'ok', outcome: 'complete', command: 'req-1', digest: 'req-d1',
+      token: first.token, replayed: true, cursor: 'req-c1', coverage: 'complete',
+      events: 0, notifications: 0
+    });
+    const replaySecond = store.applyRequirementReadUnit(fx.requirementCommand({
+      command: 'req-2', digest: 'req-d2', expectedCursor: 'req-c1',
+      readUnit: fx.requirementReadUnit({
+        plannedDate: '2026-12-20', revision: 9, observedAt: fx.T_RECOVERY, terminalCursor: 'req-c2'
+      })
+    }));
+    assert.deepEqual(replaySecond, {
+      status: 'ok', outcome: 'complete', command: 'req-2', digest: 'req-d2',
+      token: second.token, replayed: true, cursor: 'req-c2', coverage: 'complete',
+      events: 0, notifications: 0
+    });
+    assert.deepEqual(snapshot(path), state);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#66 F5 incomplete and status=ok deployment reads reject any non-final terminalCursor as invalid with zero writes', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    const baseline = snapshot(path);
+    const basePage = fx.deploymentPage1();
+    // Reproduces the review counterexample: totalPages=3, page 1 (non-final)
+    // carries terminalCursor 'dep-c1'; page 2 is valid; failedPage=3.
+    const page1 = {
+      ...basePage, totalPages: 3, pageToken: 'dep-t1', nextPageToken: 'dep-t2', terminalCursor: 'dep-c1'
+    };
+    const page2 = {
+      ...fx.deploymentPage1({
+        items: [fx.deploymentRun('DEP-8', 'running', 1, '2026-12-15T09:58:00+08:00')]
+      }),
+      page: 2, totalPages: 3, pageToken: 'dep-t2', nextPageToken: 'dep-t3', terminalCursor: null
+    };
+    assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-bad-incomplete-terminal', digest: 'f5-1',
+      readUnit: { status: 'incomplete', pages: [page1, page2], failedPage: 3 }
+    })), { status: 'invalid' });
+    assert.deepEqual(snapshot(path), baseline);
+
+    // status=ok non-final page carrying terminal evidence is also invalid.
+    const okPage1 = { ...basePage, totalPages: 2, pageToken: 'dep-t1', nextPageToken: 'dep-t2', terminalCursor: 'dep-c1' };
+    const okPage2 = { ...fx.deploymentPage2({ terminalCursor: 'dep-c2' }) };
+    assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-bad-ok-terminal', digest: 'f5-2',
+      readUnit: { status: 'ok', pages: [okPage1, okPage2] }
+    })), { status: 'invalid' });
+    assert.deepEqual(snapshot(path), baseline);
+
+    // The last provided page of an incomplete read must not claim terminal evidence either.
+    const incompleteLastTerminal = {
+      ...basePage, totalPages: 2, pageToken: 'dep-t1', nextPageToken: 'dep-t2', terminalCursor: 'dep-c1'
+    };
+    assert.deepEqual(store.applyDeploymentReadUnit(fx.deploymentCommand({
+      command: 'dep-bad-incomplete-last-terminal', digest: 'f5-3',
+      readUnit: { status: 'incomplete', pages: [incompleteLastTerminal], failedPage: 2 }
+    })), { status: 'invalid' });
+    assert.deepEqual(snapshot(path), baseline);
+
+    // A well-formed partial read still works after the malformed rejections.
+    const valid = store.applyDeploymentReadUnit(fx.deploymentCommand());
+    assert.equal(valid.status, 'ok');
+    assert.equal(valid.outcome, 'partial');
+    assert.equal(valid.cursor, 'dep-c0');
+    assert.equal(valid.coverage, 'partial');
+    assert.equal(valid.events, 1);
+    assert.deepEqual(snapshot(path).deployments, [['DEP-7', 'running', 6, '2026-12-15T09:55:00+08:00', 1]]);
   } finally {
     assert.equal(await runtime.close(), 'closed');
   }
