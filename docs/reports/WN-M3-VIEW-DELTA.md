@@ -9,6 +9,7 @@
   - `ae712c206face6b317e370390a16ded7ff0689b7`：生产实现、公共契约、合成 fixture/端到端测试、契约说明。
   - `b023e09f811e1b54a59283fdcdcc11f282f44ff2`：增加单需求 `requirementId` 授权投影测试（生产源未变）。
   - 本报告所在提交为分支最终候选 head；精确 SHA 以 `git rev-parse HEAD`、远端分支与草稿 PR 为准。
+- 草稿 PR：[LordVenatagon/dsh-worknerve#91](https://github.com/LordVenatagon/dsh-worknerve/pull/91)（Draft；未合流、未标 ready）。
 - 状态：**review-ready（仅实施方自测/变异/文档）**。未合流、未标 ready、未签发独立 PASS 或阶段验收。最终独立复核由未参与实施的独立上下文另做。
 
 ## 设计选择、生产端与消费端
@@ -207,4 +208,4 @@ M1–M5 均为有效变异（真实测试失败，非仅编译/格式失败）�
 ## 独立复核与下一步
 
 - 独立复核：**NOT RUN（实施方不得自审）**，由协调者 `lead` 另行组织未参与实施的新上下文执行；独立复核链接/PR 评论当前 **Unknown / pending**，本报告不预签 PASS、验收、合流或 ready。
-- 下一步：协调者核对草稿 PR、base/head 与本报告，组织独立复核与可能整改；按有效委托决定合流/阶段交付。最终草稿 PR 链接/实际 final head SHA 见本会话最终交棒与 GitHub PR。
+- 下一步：协调者核对草稿 PR [#91](https://github.com/LordVenatagon/dsh-worknerve/pull/91)、base/head 与本报告，组织独立复核与可能整改；按有效委托决定合流/阶段交付。实际 final head SHA 见本会话最终交棒与 GitHub PR。
