@@ -98,6 +98,11 @@ export type ViewDeltaNotification =
 export interface ViewDeltaSource {
   watch(listener: (notification: ViewDeltaNotification) => void): () => void;
   open(subject: string): ViewDeltaOpenResult;
+  // Optional trusted subject authorization state for the same assembly:
+  // `revoked` means the stream exists but the subject has no active grant
+  // (fail closed for legacy/fallback APIs as well); `ok` includes a genuinely
+  // unavailable/not-yet-initialized Delta stream where fallback is allowed.
+  authorizeSubject?(subject: string): 'ok' | 'revoked' | 'unavailable';
 }
 
 export type ViewDeltaProjectionResult =
@@ -209,8 +214,12 @@ function plannedDateFrom(plan: Record<string, unknown>): string | undefined {
   if (!isPlainObject(data)) return undefined;
   const next = data.next;
   if (!isPlainObject(next) || typeof next.value !== 'string') return undefined;
+  // v1 is deliberately conservative: a plannedDate is only projected from an
+  // explicit calendar date (`kind: 'date'`). Instants are rejected as
+  // unprovable mapping even when they carry a date prefix: the same instant
+  // can serialize with different offsets/Z/case/separator forms whose literal
+  // dates differ, so taking a prefix would invent an unstable calendar date.
   if (next.kind === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(next.value)) return next.value;
-  if (next.kind === 'instant' && /^\d{4}-\d{2}-\d{2}T/.test(next.value)) return next.value.slice(0, 10);
   return undefined;
 }
 
@@ -222,11 +231,12 @@ export interface RequirementsViewProjectionOptions {
 // Pure, deterministic versioned mapping. Only authorized work.requirement
 // entities in the canonical namespace are considered. Each authorized
 // requirement must have a non-empty data.title and exactly one linked
-// schedule.revision entity whose next TimeFact is a date or an explicit
-// RFC3339 literal (whose literal date prefix is the plannedDate). Missing or
-// ambiguous mapping fails closed instead of inventing a field. Coverage is
-// complete only for an unfiltered view whose canonical `requirements` coverage
-// records are all complete; hidden/unmapped records are never used for counts.
+// schedule.revision entity whose next TimeFact is `kind: 'date'` (the
+// plannedDate). Any `instant`/interval/uncertain time, missing or ambiguous
+// mapping fails closed instead of inventing or guessing a calendar date.
+// Coverage is complete only for an unfiltered view whose canonical
+// `requirements` coverage records are all complete; hidden/unmapped records
+// are never used for counts.
 export function projectRequirementsView(
   state: ViewDeltaState,
   options: RequirementsViewProjectionOptions
@@ -354,6 +364,10 @@ type DeltaObserverRecord = {
   lease?: ViewDeltaLease;
   current?: ViewDeltaState;
   delivered?: DeliveredDelta;
+  // Trusted authorization revision at which the current canonical/visible
+  // baseline was confirmed. Frame application requires the same revision
+  // before decode and again before the atomic commit.
+  confirmedRevision?: string | number;
   pending: Array<{ wire: string | Uint8Array }>;
   queueToken: number;
   drainCancel?: () => void;
@@ -620,6 +634,18 @@ export function createViewDeltaHub(options: ViewDeltaHubOptions): ViewDeltaHub {
       handleFailure(record, 'base-mismatch');
       return;
     }
+    // Authorization/revision fence before the wire is decoded or authorized.
+    // A missing/throwing revision or a revision different from the confirmed
+    // baseline must not produce a Delta frame; re-confirm complete state.
+    const revisionBefore = readAuthorityRevision(record.authority);
+    if (revisionBefore.status !== 'ok') {
+      failClosed(record, 'unavailable');
+      return;
+    }
+    if (revisionBefore.value !== record.confirmedRevision) {
+      handleFailure(record, 'refresh');
+      return;
+    }
     let authCheck: ViewDeltaCheck = 'ok';
     let decision;
     try {
@@ -739,6 +765,18 @@ export function createViewDeltaHub(options: ViewDeltaHubOptions): ViewDeltaHub {
     if (!record.active) return;
     if (finalRead.status !== 'ok') {
       handleCheck(record, finalRead.status === 'unauthorized' ? 'revoked' : 'unavailable');
+      return;
+    }
+    // Final revision fence immediately before the atomic commit. Any change,
+    // missing value or thrown hook discards this candidate frame and either
+    // re-confirms a complete fresh baseline or fails closed.
+    const revisionFinal = readAuthorityRevision(record.authority);
+    if (revisionFinal.status !== 'ok') {
+      failClosed(record, 'unavailable');
+      return;
+    }
+    if (revisionFinal.value !== revisionBefore.value) {
+      handleFailure(record, 'refresh');
       return;
     }
     // Atomic commit of the complete post-batch state and receipt.
@@ -898,8 +936,14 @@ export function createViewDeltaHub(options: ViewDeltaHubOptions): ViewDeltaHub {
             verifyRead.state.receipts.length !== state.receipts.length) {
           continue;
         }
+        const revisionFinal = readAuthorityRevision(record.authority);
+        if (revisionFinal.status !== 'ok') {
+          failClosed(record, 'unavailable');
+          return;
+        }
+        if (revisionFinal.value !== revisionBefore.value) continue;
         const described = describeViewSnapshotData(projected.result);
-        confirmed = { state, result: projected.result, described, revisionValue: revisionAfter.value };
+        confirmed = { state, result: projected.result, described, revisionValue: revisionFinal.value };
         break;
       }
       if (!confirmed) {
@@ -910,6 +954,7 @@ export function createViewDeltaHub(options: ViewDeltaHubOptions): ViewDeltaHub {
       if (!record.active) return;
       const finalAuth = safeStill(record, result, state);
       if (!handleCheck(record, finalAuth)) return;
+      record.confirmedRevision = confirmed.revisionValue;
       const oldCurrent = record.current;
       if (oldCurrent && scopeKey(oldCurrent.stream) !== scopeKey(state.stream)) {
         record.retiredEpochs.add(scopeKey(oldCurrent.stream));

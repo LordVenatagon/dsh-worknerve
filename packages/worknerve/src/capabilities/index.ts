@@ -12,10 +12,11 @@ import {
   createRequirementPager, hasForbiddenRequirementSelector, isPaginatedRequirementRequest, type RequirementPager
 } from '../domains/context/continuation.ts';
 import {
-  createViewSnapshotHub, type ViewSnapshotConfig, type ViewSnapshotHub, type ViewSnapshotResolved
+  createViewSnapshotHub, rejectViewSnapshot,
+  type ViewSnapshotConfig, type ViewSnapshotHub, type ViewSnapshotResolved
 } from '../domains/context/snapshot.ts';
 import {
-  createViewDeltaHub,
+  createViewDeltaHub, rejectViewDelta,
   type ViewDeltaConfig,
   type ViewDeltaHub,
   type ViewDeltaResolved
@@ -48,6 +49,14 @@ export interface ViewClientOptions {
     resolve: (request: ViewRequest) => ViewDeltaResolved;
     config?: ViewDeltaConfig;
   }>;
+  // Trusted current authorization guard for the whole client handle. It lets
+  // the managed Delta assembly deny legacy query/observe/Snapshot fallback
+  // once the subject's Delta grant is inactive/revoked, before any lazy hub
+  // can be created or read.
+  readonly authorize?: () => 'ok' | 'revoked' | 'unavailable';
+  // Trusted wake for permanent subject authorization invalidation (revoke or
+  // grant generation replacement), independent of whether a Delta hub exists.
+  readonly watchAuthorization?: (listener: () => void) => (() => void) | undefined;
 }
 
 export function createViewClient(
@@ -61,17 +70,33 @@ export function createViewClient(
   let pager: RequirementPager | undefined;
   let snapshots: ViewSnapshotHub | undefined;
   let deltaViews: ViewDeltaHub | undefined;
-  let snapshotFenced = false;
+  // Client-level permanent fence: once any hub observes a terminal fence,
+  // every API on this ViewClient is denied forever. A sibling hub that was
+  // never created must not be able to resurrect the old handle later.
+  let fenceReason: 'revoked' | 'generation-closed' | 'disconnected' | undefined;
+  let authUnsubscribe: (() => void) | undefined;
   function applyFence(
     reason: 'revoked' | 'generation-closed' | 'disconnected',
-    origin: 'snapshot' | 'delta' | 'generation'
+    origin: 'snapshot' | 'delta' | 'generation' | 'guard'
   ) {
-    if (reason === 'revoked') {
-      snapshotFenced = true;
-      pager?.close();
+    if (!fenceReason) fenceReason = reason;
+    const unsubscribe = authUnsubscribe;
+    authUnsubscribe = undefined;
+    if (unsubscribe) {
+      try { unsubscribe(); } catch { /* Continue fencing/releasing hubs. */ }
     }
+    pager?.close();
     if (origin !== 'snapshot') snapshots?.closeAll(reason);
     if (origin !== 'delta') deltaViews?.closeAll(reason);
+  }
+  function guardStatus(): 'ok' | 'revoked' | 'unavailable' {
+    if (typeof options?.authorize !== 'function') return 'ok';
+    try {
+      const status = options.authorize();
+      return status === 'revoked' ? 'revoked' : status === 'unavailable' ? 'unavailable' : 'ok';
+    } catch {
+      return 'unavailable';
+    }
   }
   function snapshotHub(): ViewSnapshotHub {
     if (!snapshots) {
@@ -87,6 +112,13 @@ export function createViewClient(
       });
     }
     return snapshots;
+  }
+  function ensureAuthWatch() {
+    if (authUnsubscribe || typeof options?.watchAuthorization !== 'function') return;
+    try {
+      const unsubscribe = options.watchAuthorization(() => applyFence('revoked', 'guard'));
+      if (typeof unsubscribe === 'function') authUnsubscribe = unsubscribe;
+    } catch { /* Authorization reads still recheck on every API/frame. */ }
   }
   function deltaHub(): ViewDeltaHub {
     if (!deltaViews) {
@@ -104,6 +136,8 @@ export function createViewClient(
     return deltaViews;
   }
   function observeSnapshotFallback(request: ViewRequest, observer: ViewDeltaObserver): ViewDeltaHandle {
+    if (fenceReason) return rejectViewDelta(observer, fenceReason);
+    ensureAuthWatch();
     const adapted: ViewSnapshotObserver = {
       onEvent(event) {
         if (event.type === 'snapshot') {
@@ -158,10 +192,20 @@ export function createViewClient(
     async query(request, signal): Promise<ViewQueryResult> {
       const { capability, requirementId } = request;
       await Promise.resolve();
-      if (snapshotFenced || !generation?.active() || !current()) {
+      if (fenceReason) {
         pager?.close();
         return requestUnavailable();
       }
+      if (!generation?.active() || !current()) {
+        pager?.close();
+        return requestUnavailable();
+      }
+      const guard = guardStatus();
+      if (guard === 'revoked') {
+        applyFence('revoked', 'guard');
+        return requestUnavailable();
+      }
+      if (guard !== 'ok') return requestUnavailable();
       if (signal?.aborted) return { status: 'cancelled' };
       if (capability !== 'requirements.read' && capability !== 'requirements.context.read') {
         return { status: 'unsupported' };
@@ -188,7 +232,7 @@ export function createViewClient(
         if (!activePager) return requestUnavailable();
         try {
           const result = activePager.query(request, {
-            live: () => generation.active() && current(),
+            live: () => guardStatus() === 'ok' && generation.active() && current(),
             cancelled: () => signal?.aborted === true
           });
           if (!generation.active() || !current()) return requestUnavailable();
@@ -211,12 +255,21 @@ export function createViewClient(
       return generation?.onClose(listener) ?? (() => {});
     },
     observe(request, observer) {
+      if (fenceReason) {
+        if (!observer || typeof observer !== 'object' || typeof observer.onEvent !== 'function') {
+          throw new TypeError('View snapshot observer requires onEvent');
+        }
+        return rejectViewSnapshot(observer, fenceReason);
+      }
+      ensureAuthWatch();
       return snapshotHub().observe(request, observer);
     },
     observeDelta(request, observer) {
       if (!observer || typeof observer !== 'object' || typeof observer.onEvent !== 'function') {
         throw new TypeError('View delta observer requires onEvent');
       }
+      if (fenceReason) return rejectViewDelta(observer, fenceReason);
+      ensureAuthWatch();
       const binding = options?.delta;
       if (!binding) return observeSnapshotFallback(request, observer);
       let accepted = false;
@@ -237,6 +290,9 @@ export function createViewClient(
       };
       const handle = deltaHub().observe(request, proxy);
       if (!accepted && fallbackReason && options?.snapshot) {
+        // A permanent fence observed during the failed initial Delta attempt
+        // must also block the lazy Snapshot fallback hub.
+        if (fenceReason) return rejectViewDelta(observer, fenceReason);
         try { handle.cancel(); } catch { /* The failed delta attempt is already inactive. */ }
         return observeSnapshotFallback(request, observer);
       }

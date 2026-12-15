@@ -112,6 +112,10 @@ function stateFromFrame(frame: ViewDeltaFrame): ViewDeltaClientState {
 export function createViewDeltaStore(view: ViewClient, request: ViewRequest): ViewDeltaClientStore {
   let state: ViewDeltaClientState = Object.freeze({ kind: 'loading' as const });
   let disposed = false;
+  let closed = false;
+  let expectedIncarnation: number | undefined;
+  let lastEventIncarnation: number | undefined;
+  let lastSequence = 0;
   let handle: ViewDeltaHandle | undefined;
   let unsubscribeLegacy: (() => void) | undefined;
   const listeners = new Set<() => void>();
@@ -124,13 +128,26 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
     }
   }
 
-  function onClosed(closed: { reason: string }) {
-    publish(Object.freeze({ kind: 'unavailable' as const, reason: closed.reason }));
+  function onClosed(closedEvent: { reason: string }) {
+    if (disposed || closed) return;
+    closed = true;
+    publish(Object.freeze({ kind: 'unavailable' as const, reason: closedEvent.reason }));
+  }
+
+  function acceptEvent(event: { incarnation: number; sequence: number }) {
+    if (disposed || closed) return false;
+    if (!Number.isSafeInteger(event.sequence) || event.sequence <= lastSequence) return false;
+    if (expectedIncarnation !== undefined && event.incarnation !== expectedIncarnation) return false;
+    if (lastEventIncarnation !== undefined && event.incarnation !== lastEventIncarnation) return false;
+    lastEventIncarnation = event.incarnation;
+    lastSequence = event.sequence;
+    return true;
   }
 
   if (typeof view.observeDelta === 'function') {
     const observer: ViewDeltaObserver = {
       onEvent(event) {
+        if (!acceptEvent(event)) return;
         if (event.type === 'snapshot') {
           publish(stateFromDeltaSnapshot(event.snapshot, event.reason === 'fallback' ? 'fallback' : 'delta'));
         } else if (event.type === 'delta') {
@@ -153,11 +170,21 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
       }
     };
     handle = view.observeDelta(request, observer);
+    if (disposed || closed) {
+      try { handle.cancel(); } catch { /* Already closed. */ }
+    } else if (lastEventIncarnation !== undefined && lastEventIncarnation !== handle.incarnation) {
+      closed = true;
+      try { handle.cancel(); } catch { /* Already closed. */ }
+      publish(Object.freeze({ kind: 'unavailable' as const, reason: 'error' }));
+    } else {
+      expectedIncarnation = handle.incarnation;
+    }
   } else if (typeof view.observe === 'function') {
     // Legacy fake clients without the additive method still work through the
     // existing Snapshot lifecycle (no codec or Node runtime in the browser).
     const stop = view.observe(request, {
       onEvent(event) {
+        if (!acceptEvent(event)) return;
         if (event.type === 'snapshot') {
           publish(stateFromDeltaSnapshot(event.snapshot, 'fallback'));
         } else if (state.kind === 'ready' || state.kind === 'stale') {
@@ -178,6 +205,15 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
       }
     });
     unsubscribeLegacy = () => stop.cancel();
+    if (disposed || closed) {
+      try { stop.cancel(); } catch { /* Already closed. */ }
+    } else if (lastEventIncarnation !== undefined && lastEventIncarnation !== stop.incarnation) {
+      closed = true;
+      try { stop.cancel(); } catch { /* Already closed. */ }
+      publish(Object.freeze({ kind: 'unavailable' as const, reason: 'error' }));
+    } else {
+      expectedIncarnation = stop.incarnation;
+    }
   } else {
     state = Object.freeze({ kind: 'unavailable' as const, reason: 'unsupported' });
   }

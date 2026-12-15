@@ -172,23 +172,56 @@ function assemble(
       const contextReader = contextBinding?.reader;
       const contextChanges = store && storeChanges ? storeChanges : ports?.changes;
       const live = () => generation.active() && current();
+      const deltaSource = managedDeltaSource ?? ports?.deltaView;
+      // Managed Delta store authorization is authoritative for its subject:
+      // when the stream exists but the grant is missing/inactive, all legacy
+      // query/Snapshot paths and Delta fallback must fail closed rather than
+      // serving an older #64 picture. A genuinely absent/uninitialized stream
+      // returns ok here so real Snapshot fallback remains available.
+      const deltaGuard = deltaSource && typeof deltaSource.authorizeSubject === 'function'
+        ? () => {
+            try {
+              const status = deltaSource.authorizeSubject?.(verifiedSubject);
+              return status === 'revoked' ? 'revoked' as const :
+                status === 'unavailable' ? 'unavailable' as const : 'ok' as const;
+            } catch {
+              return 'unavailable' as const;
+            }
+          }
+        : undefined;
       const snapshotResolver = createViewSnapshotResolver({
         requirements: ports?.source ? {
           source: ports.source,
           revision: () => revision?.(),
           mayRead,
           stillReadable: mayRead,
-          live
+          live,
+          authorize: deltaGuard
         } : undefined,
         context: contextBinding && contextChanges ? {
           reader: contextBinding.reader,
           policy: contextBinding.policy,
           source: contextBinding.source,
           changes: contextChanges,
-          live
+          live,
+          authorize: deltaGuard
         } : undefined
       });
-      const deltaSource = managedDeltaSource ?? ports?.deltaView;
+      const authorizationWatch = deltaGuard && deltaSource && typeof deltaSource.watch === 'function'
+        ? (listener: () => void) => {
+            try {
+              const unsubscribe = deltaSource.watch(notification => {
+                if (notification && notification.kind === 'revoked' &&
+                    notification.subject === verifiedSubject) {
+                  listener();
+                }
+              });
+              return typeof unsubscribe === 'function' ? unsubscribe : () => {};
+            } catch {
+              return () => {};
+            }
+          }
+        : undefined;
       const deltaMayRead = ports
         ? bindRequirementReader(ports.access, verifiedSubject, context)
         : () => true;
@@ -213,7 +246,9 @@ function assemble(
           revision,
           now: ports?.clock,
           snapshot: { resolve: snapshotResolver, config: ports?.snapshot },
-          ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {})
+          ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {}),
+          ...(deltaGuard ? { authorize: deltaGuard } : {}),
+          ...(authorizationWatch ? { watchAuthorization: authorizationWatch } : {})
         }),
         active: generation.active
       };
@@ -314,11 +349,29 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         watch(listener) {
           return watchDelta(listener);
         },
+        authorizeSubject(subject) {
+          if (!sourceActive || !delta) return 'ok';
+          try {
+            const state = delta.authorizationState(subject);
+            if (state.status === 'inactive') return 'revoked';
+            return state.status === 'unavailable' ? 'unavailable' : 'ok';
+          } catch {
+            return 'unavailable';
+          }
+        },
         open(subject) {
           if (!sourceActive || !delta) return { status: 'unavailable' as const };
           try {
+            const authorization = delta.authorizationState(subject);
+            if (authorization.status === 'inactive') return { status: 'unauthorized' as const };
+            if (authorization.status !== 'active') return { status: 'unavailable' as const };
             const opened = delta.openHandle(subject);
-            if (opened.status !== 'ok') return { status: 'unavailable' as const };
+            if (opened.status !== 'ok') {
+              const again = delta.authorizationState(subject);
+              return again.status === 'inactive'
+                ? { status: 'unauthorized' as const }
+                : { status: 'unavailable' as const };
+            }
             const handle = opened.handle;
             return {
               status: 'ok' as const,
@@ -347,7 +400,12 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           }
         }
       };
-      const runtime = assemble(options.ports, () => r101, storeChanges, deltaSource);
+      const runtime = assemble(
+        options.ports,
+        () => r101,
+        storeChanges,
+        options.deltaDatabasePath === undefined ? undefined : deltaSource
+      );
       try {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);

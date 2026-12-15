@@ -184,7 +184,7 @@ async function controlledEnv(t, options = {}) {
   const scratch = scratchDir(t);
   const scheduler = options.scheduler ?? manualScheduler();
   const access = options.access ?? f.viewDeltaAccess();
-  const fallback = options.fallback ?? f.fallbackRequirementsSource();
+  const fallback = options.fallback === false ? undefined : (options.fallback ?? f.fallbackRequirementsSource());
   const pollIntervalMs = options.pollIntervalMs ?? 500;
   const ttlMs = options.ttlMs ?? 30_000;
   const producer = createManagedBackendRuntime({ deltaDatabasePath: scratch.path });
@@ -199,7 +199,7 @@ async function controlledEnv(t, options = {}) {
   });
   assert.equal(await producer.start(), 'started');
   const store = producer.delta();
-  assert.equal(store.initialize(f.viewDeltaStream, f.baselineWire()).status, 'ok');
+  assert.equal(store.initialize(f.viewDeltaStream, options.baselineWire ?? f.baselineWire()).status, 'ok');
   assert.deepEqual(store.grant('A'), { status: 'ok', generation: 1 });
   assert.deepEqual(store.grant('B'), { status: 'ok', generation: 1 });
   const handles = {
@@ -210,14 +210,17 @@ async function controlledEnv(t, options = {}) {
     openHandle: subject => store.openHandle(subject),
     read: handle => store.read(handle)
   });
-  consumer = createBackendRuntime({
+  const ports = {
     access: access.access,
-    source: fallback.source,
     clock: scheduler.clock,
-    snapshot: { scheduler, pollIntervalMs, ttlMs },
     deltaView: source,
-    delta: { scheduler, pollIntervalMs, ttlMs, ...(options.delta ?? {}) }
-  });
+    delta: { scheduler, pollIntervalMs, ttlMs, ...(options.delta ?? {}) },
+    ...(fallback ? {
+      source: fallback.source,
+      snapshot: { scheduler, pollIntervalMs, ttlMs }
+    } : {})
+  };
+  consumer = createBackendRuntime(ports);
   assert.equal(consumer.start(), 'started');
   function apply(wire, subject = 'A') {
     return store.apply(handles[subject], wire);
@@ -1381,4 +1384,503 @@ test('observer failure is isolated, cancellation releases callbacks/resources, a
   assert.deepEqual(legacy.events[0].snapshot.result, f.expectedBaselineA());
   legacyHandle.cancel();
   assert.equal(env.source.listenerCount(), 0);
+});
+
+test('F1 P1a/P1d: client-level permanent fence blocks never-created sibling hub and old ViewClient after re-grant', async t => {
+  const env = await managedEnv(t);
+  const oldView = env.runtime.openView('A');
+  const oldRec = recorder();
+  const live = trackedStore(oldView, read);
+  const oldHandle = oldView.observeDelta(read, oldRec.observer);
+  assert.equal(oldHandle.active(), true);
+  assert.deepEqual(live.state().view, f.expectedBaselineA());
+  assert.equal(env.store.revoke('A').status, 'ok');
+  assert.equal(oldHandle.active(), false);
+  assert.deepEqual(oldRec.closed, [{ type: 'closed', incarnation: oldHandle.incarnation, reason: 'revoked' }]);
+  assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' });
+  // P1a: the sibling Snapshot hub was never created. The old ViewClient must
+  // reject observe(read) immediately instead of lazily creating a fresh hub.
+  const sibling = recorder();
+  const siblingHandle = oldView.observe(read, sibling.observer);
+  assert.equal(siblingHandle.active(), false);
+  assert.equal(siblingHandle.incarnation, 0);
+  assert.deepEqual(sibling.events, []);
+  assert.deepEqual(sibling.closed, [{ type: 'closed', incarnation: 0, reason: 'revoked' }]);
+  assert.deepEqual(await oldView.query(read), { status: 'unavailable' });
+  const retryDelta = recorder();
+  const retryDeltaHandle = oldView.observeDelta(read, retryDelta.observer);
+  assert.equal(retryDeltaHandle.active(), false);
+  assert.deepEqual(retryDelta.events, []);
+  assert.equal(retryDelta.closed[0].reason, 'revoked');
+  // P1d: re-authorize before touching the old ViewClient again. The old
+  // ViewClient remains permanently fenced on BOTH APIs and query.
+  const regrant = env.store.grant('A');
+  assert.equal(regrant.status, 'ok');
+  assert.equal(regrant.generation, 3);
+  const afterGrantDelta = recorder();
+  const afterGrantDeltaHandle = oldView.observeDelta(read, afterGrantDelta.observer);
+  assert.equal(afterGrantDeltaHandle.active(), false);
+  assert.deepEqual(afterGrantDelta.events, []);
+  assert.equal(afterGrantDelta.closed[0].reason, 'revoked');
+  const afterGrantSnapshot = recorder();
+  const afterGrantSnapshotHandle = oldView.observe(read, afterGrantSnapshot.observer);
+  assert.equal(afterGrantSnapshotHandle.active(), false);
+  assert.deepEqual(afterGrantSnapshot.events, []);
+  assert.equal(afterGrantSnapshot.closed[0].reason, 'revoked');
+  assert.deepEqual(await oldView.query(read), { status: 'unavailable' });
+  assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' });
+  // Only a brand-new ViewClient/handle/incarnation gets the fresh baseline.
+  const freshView = env.runtime.openView('A');
+  const freshRec = recorder();
+  const freshHandle = freshView.observeDelta(read, freshRec.observer);
+  assert.equal(freshHandle.active(), true);
+  assert.notEqual(freshHandle.incarnation, oldHandle.incarnation);
+  assert.equal(freshRec.events.length, 1);
+  assert.equal(freshRec.events[0].reason, 'baseline');
+  assert.deepEqual(freshRec.events[0].snapshot.result, f.expectedBaselineA());
+  freshHandle.cancel();
+  live.store.dispose();
+});
+
+test('F1 P1c: snapshot-detected policy revocation fences old ViewClient across both hubs; no later delta revives old view', async t => {
+  {
+    const env = await managedEnv(t);
+    const oldView = env.runtime.openView('A');
+    const snapRec = recorder();
+    const snapHandle = oldView.observe(read, snapRec.observer);
+    assert.equal(snapHandle.active(), true);
+    assert.deepEqual(lastVisibleResult(snapRec), f.expectedBaselineA());
+    // Only the Snapshot hub exists so far. Remove R-101 from the policy and
+    // let the bounded Snapshot poll detect revocation.
+    env.access.setGrant('A', ['R-103']);
+    env.scheduler.advance(500);
+    assert.equal(snapHandle.active(), false);
+    assert.deepEqual(snapRec.closed, [{ type: 'closed', incarnation: snapHandle.incarnation, reason: 'revoked' }]);
+    assert.equal(snapRec.events.length, 1);
+    // Old ViewClient must not lazily create the delta hub/serve empty or later
+    // re-granted data.
+    const lateDelta = recorder();
+    const lateDeltaHandle = oldView.observeDelta(read, lateDelta.observer);
+    assert.equal(lateDeltaHandle.active(), false);
+    assert.deepEqual(lateDelta.events, []);
+    assert.equal(lateDelta.closed[0].reason, 'revoked');
+    const lateSnapshot = recorder();
+    assert.equal(oldView.observe(read, lateSnapshot.observer).active(), false);
+    assert.deepEqual(lateSnapshot.events, []);
+    assert.equal(lateSnapshot.closed[0].reason, 'revoked');
+    env.access.setGrant('A', ['R-101', 'R-103']);
+    env.scheduler.advance(500);
+    assert.deepEqual(lateDelta.events, []);
+    assert.deepEqual(lateSnapshot.events, []);
+    assert.deepEqual(await oldView.query(read), { status: 'unavailable' });
+    // A new ViewClient under fresh authorization works with a new incarnation.
+    const freshRec = recorder();
+    const freshHandle = env.runtime.openView('A').observeDelta(read, freshRec.observer);
+    assert.equal(freshHandle.active(), true);
+    assert.notEqual(freshHandle.incarnation, snapHandle.incarnation);
+    assert.deepEqual(lastVisibleResult(freshRec), f.expectedBaselineA());
+    freshHandle.cancel();
+  }
+  {
+    // Both hubs already exist on the same old ViewClient: a terminal fence
+    // from either must close the sibling observer as well.
+    const env = await managedEnv(t);
+    const oldView = env.runtime.openView('A');
+    const snapRec = recorder();
+    const deltaRec = recorder();
+    const snapHandle = oldView.observe(read, snapRec.observer);
+    const deltaHandle = oldView.observeDelta(read, deltaRec.observer);
+    const live = trackedStore(oldView, read);
+    assert.equal(snapHandle.active(), true);
+    assert.equal(deltaHandle.active(), true);
+    env.access.setGrant('A', ['R-103']);
+    env.scheduler.advance(500);
+    assert.equal(snapHandle.active(), false);
+    assert.equal(deltaHandle.active(), false);
+    assert.equal(snapRec.closed[0].reason, 'revoked');
+    assert.equal(deltaRec.closed[0].reason, 'revoked');
+    assert.equal(deltaRec.events.length, 1);
+    assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' });
+    const replay = recorder();
+    assert.equal(oldView.observeDelta(read, replay.observer).active(), false);
+    assert.equal(oldView.observe(read, replay.observer).active(), false);
+    assert.deepEqual(replay.events, []);
+    assert.deepEqual(await oldView.query(read), { status: 'unavailable' });
+    live.store.dispose();
+  }
+});
+
+test('F2 P5: revoked or missing #60 grant blocks new ViewClient observeDelta/Snapshot/query without old fallback picture', async t => {
+  {
+    const env = await managedEnv(t);
+    // A fallback Snapshot source is configured and would return R-101@12-18 if
+    // the revoked delta binding were allowed to degrade into it.
+    const oldView = env.runtime.openView('A');
+    const oldRec = recorder();
+    const oldHandle = oldView.observeDelta(read, oldRec.observer);
+    const snapOnlyView = env.runtime.openView('A');
+    const snapOnlyRec = recorder();
+    const snapOnlyHandle = snapOnlyView.observe(read, snapOnlyRec.observer);
+    assert.equal(oldHandle.active(), true);
+    assert.equal(snapOnlyHandle.active(), true);
+    assert.deepEqual(lastVisibleResult(snapOnlyRec), f.expectedBaselineA());
+    assert.equal(env.store.revoke('A').status, 'ok');
+    assert.equal(oldHandle.active(), false);
+    assert.deepEqual(oldRec.closed, [{ type: 'closed', incarnation: oldHandle.incarnation, reason: 'revoked' }]);
+    // A snapshot-only old ViewClient on the same managed assembly is fenced
+    // immediately by the trusted authorization watch (no poll delay needed).
+    assert.equal(snapOnlyHandle.active(), false);
+    assert.deepEqual(snapOnlyRec.closed, [{ type: 'closed', incarnation: snapOnlyHandle.incarnation, reason: 'revoked' }]);
+    assert.equal(snapOnlyRec.events.length, 1);
+    assert.equal(snapOnlyView.observeDelta(read, recorder().observer).active(), false);
+    const newView = env.runtime.openView('A');
+    const newRec = recorder();
+    const newHandle = newView.observeDelta(read, newRec.observer);
+    assert.equal(newHandle.active(), false);
+    assert.deepEqual(newRec.events, []);
+    assert.equal(newRec.closed.length, 1);
+    assert.equal(newRec.closed[0].reason, 'revoked');
+    // createViewDeltaStore must be cleared unavailable, never ready/complete
+    // or rendering the old fallback picture.
+    const oldFallbackStore = trackedStore(env.runtime.openView('A'), read);
+    assert.deepEqual(oldFallbackStore.state(), { kind: 'unavailable', reason: 'revoked' });
+    assert.equal(renderViewDeltaState(oldFallbackStore.state()), 'revoked');
+    assert.equal(oldFallbackStore.states.length, 0);
+    assert.equal(oldFallbackStore.rendered().includes('R-101 Release preparation'), false);
+    assert.equal(oldFallbackStore.rendered().includes('2026-12-18'), false);
+    oldFallbackStore.store.dispose();
+    // Legacy Snapshot observe and query on brand-new ViewClients also fail
+    // closed under the managed Delta subject guard.
+    const snapView = env.runtime.openView('A');
+    const snapRec = recorder();
+    const snapHandle = snapView.observe(read, snapRec.observer);
+    assert.equal(snapHandle.active(), false);
+    assert.deepEqual(snapRec.events, []);
+    assert.equal(snapRec.closed[0].reason, 'revoked');
+    assert.deepEqual(await env.runtime.openView('A').query(read), { status: 'unavailable' });
+    // Granting A again must not revive the ViewClients already fenced.
+    assert.equal(env.store.grant('A').status, 'ok');
+    const staleDelta = recorder();
+    assert.equal(newView.observeDelta(read, staleDelta.observer).active(), false);
+    assert.equal(staleDelta.closed[0].reason, 'revoked');
+    const staleSnap = recorder();
+    assert.equal(newView.observe(read, staleSnap.observer).active(), false);
+    assert.equal(staleSnap.closed[0].reason, 'revoked');
+    assert.deepEqual(await newView.query(read), { status: 'unavailable' });
+    // A brand-new ViewClient gets the fresh baseline.
+    const fresh = recorder();
+    const freshHandle = env.runtime.openView('A').observeDelta(read, fresh.observer);
+    assert.equal(freshHandle.active(), true);
+    assert.deepEqual(fresh.events[0].snapshot.result, f.expectedBaselineA());
+    assert.equal(fresh.events[0].reason, 'baseline');
+    freshHandle.cancel();
+  }
+  {
+    // Stream initialized but the subject has no grant at all: not a fallback
+    // condition either.
+    const scratch = scratchDir(t);
+    const scheduler = manualScheduler();
+    const access = f.viewDeltaAccess();
+    const fallback = f.fallbackRequirementsSource();
+    const runtime = createManagedBackendRuntime({
+      deltaDatabasePath: scratch.path,
+      ports: {
+        access: access.access,
+        source: fallback.source,
+        clock: scheduler.clock,
+        snapshot: { scheduler, pollIntervalMs: 500, ttlMs: 30_000 },
+        delta: { scheduler, pollIntervalMs: 500, ttlMs: 30_000 }
+      }
+    });
+    t.after(async () => {
+      try { await runtime.close(); } finally { scratch.cleanup(); }
+    });
+    assert.equal(await runtime.start(), 'started');
+    const store = runtime.delta();
+    assert.equal(store.initialize(f.viewDeltaStream, f.baselineWire()).status, 'ok');
+    const deniedView = runtime.openView('A');
+    const deniedRec = recorder();
+    const deniedHandle = deniedView.observeDelta(read, deniedRec.observer);
+    assert.equal(deniedHandle.active(), false);
+    assert.deepEqual(deniedRec.events, []);
+    assert.equal(deniedRec.closed[0].reason, 'revoked');
+    const deniedSnap = recorder();
+    const deniedSnapHandle = runtime.openView('A').observe(read, deniedSnap.observer);
+    assert.equal(deniedSnapHandle.active(), false);
+    assert.deepEqual(deniedSnap.events, []);
+    assert.equal(deniedSnap.closed[0].reason, 'revoked');
+    assert.deepEqual(await runtime.openView('A').query(read), { status: 'unavailable' });
+    assert.deepEqual(store.grant('A'), { status: 'ok', generation: 1 });
+    // Already-fenced old ViewClient stays dead; fresh one gets baseline.
+    const oldRetry = recorder();
+    assert.equal(deniedView.observeDelta(read, oldRetry.observer).active(), false);
+    assert.equal(oldRetry.closed[0].reason, 'revoked');
+    const fresh = recorder();
+    const freshHandle = runtime.openView('A').observeDelta(read, fresh.observer);
+    assert.equal(freshHandle.active(), true);
+    assert.deepEqual(fresh.events[0].snapshot.result, f.expectedBaselineA());
+    freshHandle.cancel();
+  }
+});
+
+test('F3: v1 mapping accepts only kind:date; all equivalent instant forms fail closed consistently without guessing a date', async t => {
+  for (const value of f.instantPlanValues) {
+    const env = await controlledEnv(t, { fallback: false, baselineWire: f.instantBaselineWire(value) });
+    const view = env.consumer.openView('A');
+    const rec = recorder();
+    const live = trackedStore(view, read);
+    const handle = view.observeDelta(read, rec.observer);
+    assert.equal(handle.active(), false, value);
+    assert.deepEqual(rec.events, [], value);
+    assert.equal(rec.closed.length, 1, value);
+    assert.equal(rec.closed[0].reason, 'unavailable', value);
+    assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'unavailable' }, value);
+    assert.equal(live.states.length, 0, value);
+    live.store.dispose();
+    // The canonical Snapshot is genuinely schema/semantics-valid and stored;
+    // only the plannedDate mapping refuses instant guessing.
+    const durable = env.store.read(env.handles.A);
+    assert.equal(durable.status, 'ok', value);
+    assert.equal(durable.snapshot.revision, 7, value);
+    const plan = durable.snapshot.entities.find(entity => entity.ref.id === 'R-101-plan-1');
+    assert.equal(plan.data.next.kind, 'instant', value);
+    assert.equal(plan.data.next.value, value, value);
+  }
+  // Midstream date -> instant change is a valid canonical batch but mapping is
+  // no longer provable: no delta/partial state is published and the old date
+  // is not reused.
+  const env = await controlledEnv(t);
+  const view = env.consumer.openView('A');
+  const rec = recorder();
+  const handle = view.observeDelta(read, rec.observer);
+  assert.equal(handle.active(), true);
+  assert.deepEqual(lastVisibleResult(rec), f.expectedBaselineA());
+  const instantWire = f.instantChangeWire('2026-12-19T00:30:00+08:00');
+  assert.equal(env.applyAndEmit(instantWire).status, 'applied');
+  env.scheduler.flushDeferred();
+  assert.equal(handle.active(), false);
+  assert.equal(deltaFrames(rec).length, 0);
+  assert.deepEqual(rec.events.map(event =>
+    event.type === 'invalidate' ? 'invalidate:' + event.reason : event.type
+  ), ['snapshot', 'invalidate:projection-unavailable']);
+  assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'unavailable' }]);
+  const durable = env.store.read(env.handles.A);
+  assert.equal(durable.status, 'ok');
+  assert.equal(durable.revision, 10);
+  assert.equal(durable.receipts.length, 1);
+});
+
+test('F4: frame path revalidates authorization revision before decode and final commit; change/missing/throw never publishes delta', async t => {
+  // P2: revision bumps after baseline without changing mayRead. The queued
+  // Change1 frame must not be published as delta from the old revision; it is
+  // re-confirmed as a fresh complete Snapshot under the new revision.
+  {
+    const env = await controlledEnv(t);
+    const view = env.consumer.openView('A');
+    const rec = recorder();
+    const live = trackedStore(view, read);
+    const handle = view.observeDelta(read, rec.observer);
+    assert.equal(rec.events.length, 1);
+    assert.equal(env.access.bumpRevision(), 2);
+    assert.equal(env.applyAndEmit(f.change1Wire()).status, 'applied');
+    env.scheduler.flushDeferred();
+    assert.equal(handle.active(), true);
+    assert.equal(deltaFrames(rec).length, 0, 'no delta under stale confirmed revision');
+    assert.deepEqual(rec.events.map(event =>
+      event.type === 'invalidate' ? 'invalidate:' + event.reason : event.type === 'snapshot' ? 'snapshot:' + event.reason : event.type
+    ), ['snapshot:baseline', 'invalidate:refresh', 'snapshot:resnapshot']);
+    assert.equal(rec.events[1].previous.revision, 7);
+    assert.equal(rec.events[2].snapshot.revision, 10);
+    assert.deepEqual(rec.events[2].snapshot.result, f.expectedAfterChange1A());
+    assert.deepEqual(live.state().view, f.expectedAfterChange1A());
+    // The new confirmed revision permits subsequent deltas.
+    assert.equal(env.applyAndEmit(f.change2Wire()).status, 'applied');
+    env.scheduler.flushDeferred();
+    assert.equal(deltaFrames(rec).length, 1);
+    assert.equal(deltaFrames(rec)[0].baseRevision, 10);
+    assert.equal(deltaFrames(rec)[0].revision, 12);
+    assert.deepEqual(deltaFrames(rec)[0].result, f.expectedAfterChange2A());
+    handle.cancel();
+    live.store.dispose();
+  }
+  // Revision hook throws at frame time: fail closed unavailable, no delta.
+  {
+    const env = await controlledEnv(t);
+    const view = env.consumer.openView('A');
+    const rec = recorder();
+    const handle = view.observeDelta(read, rec.observer);
+    env.access.access.contextRevision = () => { throw new Error('synthetic revision failure'); };
+    assert.equal(env.applyAndEmit(f.change1Wire()).status, 'applied');
+    env.scheduler.flushDeferred();
+    assert.equal(handle.active(), false);
+    assert.equal(deltaFrames(rec).length, 0);
+    assert.equal(rec.events.length, 1);
+    assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'unavailable' }]);
+    assert.equal(env.store.read(env.handles.A).receipts.length, 1);
+  }
+  // Revision hook becomes undefined: fail closed unavailable, no delta.
+  {
+    const env = await controlledEnv(t);
+    const view = env.consumer.openView('A');
+    const rec = recorder();
+    const handle = view.observeDelta(read, rec.observer);
+    env.access.access.contextRevision = () => undefined;
+    assert.equal(env.applyAndEmit(f.change1Wire()).status, 'applied');
+    env.scheduler.flushDeferred();
+    assert.equal(handle.active(), false);
+    assert.equal(deltaFrames(rec).length, 0);
+    assert.equal(rec.events.length, 1);
+    assert.equal(rec.closed[0].reason, 'unavailable');
+  }
+  // Revision changes between the pre-decode read and the final commit read:
+  // the candidate frame is not committed; a fresh baseline is re-confirmed.
+  {
+    const env = await controlledEnv(t);
+    const view = env.consumer.openView('A');
+    const rec = recorder();
+    const handle = view.observeDelta(read, rec.observer);
+    let calls = 0;
+    env.access.access.contextRevision = () => {
+      calls += 1;
+      return calls === 1 ? 1 : 2;
+    };
+    assert.equal(env.applyAndEmit(f.change1Wire()).status, 'applied');
+    env.scheduler.flushDeferred();
+    assert.equal(handle.active(), true);
+    assert.equal(calls >= 2, true);
+    assert.equal(deltaFrames(rec).length, 0);
+    assert.deepEqual(rec.events.map(event =>
+      event.type === 'invalidate' ? 'invalidate:' + event.reason : event.type === 'snapshot' ? 'snapshot:' + event.reason : event.type
+    ), ['snapshot:baseline', 'invalidate:refresh', 'snapshot:resnapshot']);
+    assert.deepEqual(rec.events[2].snapshot.result, f.expectedAfterChange1A());
+    // Subsequent frame under stable revision 2 applies normally.
+    env.access.access.contextRevision = () => 2;
+    assert.equal(env.applyAndEmit(f.change2Wire()).status, 'applied');
+    env.scheduler.flushDeferred();
+    assert.equal(deltaFrames(rec).length, 1);
+    assert.equal(deltaFrames(rec)[0].revision, 12);
+    assert.deepEqual(deltaFrames(rec)[0].result, f.expectedAfterChange2A());
+    handle.cancel();
+  }
+});
+
+test('F5: reset notification lost but detected by poll closes old observer fail-closed; fresh observe gets epoch-2 baseline', async t => {
+  const env = await controlledEnv(t);
+  const view = env.consumer.openView('A');
+  const rec = recorder();
+  const live = trackedStore(view, read);
+  const handle = view.observeDelta(read, rec.observer);
+  const oldProducerHandle = env.handles.A;
+  assert.equal(env.applyAndEmit(f.change1Wire()).status, 'applied');
+  env.scheduler.flushDeferred();
+  assert.equal(deltaFrames(rec).length, 1);
+  assert.deepEqual(lastVisibleResult(rec), f.expectedAfterChange1A());
+  const eventsBeforeReset = rec.events.length;
+  assert.equal(env.store.reset(f.epoch2Stream, f.epoch2BaselineWire()).status, 'ok');
+  // Deliberately do not emit the reset notification; only the bounded poll can
+  // discover that the old handle/epoch is gone.
+  env.scheduler.advance(500);
+  assert.equal(handle.active(), false);
+  assert.equal(rec.events.length, eventsBeforeReset, 'no stale frame or snapshot from old epoch');
+  assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }]);
+  assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' });
+  assert.equal(env.store.read(oldProducerHandle).status, 'unauthorized');
+  assert.deepEqual(await view.query(read), { status: 'unavailable' });
+  // The old ViewClient/hub is permanently fenced; a fresh observe obtains a
+  // new handle and the authorized epoch-2 baseline.
+  const oldRetry = recorder();
+  assert.equal(view.observeDelta(read, oldRetry.observer).active(), false);
+  assert.equal(oldRetry.closed[0].reason, 'revoked');
+  const freshRec = recorder();
+  const freshHandle = env.consumer.openView('A').observeDelta(read, freshRec.observer);
+  assert.equal(freshHandle.active(), true);
+  assert.notEqual(freshHandle.incarnation, handle.incarnation);
+  assert.equal(freshRec.events.length, 1);
+  assert.equal(freshRec.events[0].reason, 'baseline');
+  assert.equal(freshRec.events[0].snapshot.revision, 3);
+  assert.deepEqual(freshRec.events[0].snapshot.result, f.expectedEpoch2A());
+  freshHandle.cancel();
+  live.store.dispose();
+});
+
+test('client delta store hardening ignores mismatched incarnation/sequence and late events after close or dispose', async () => {
+  let observer;
+  let active = true;
+  const fakeView = {
+    async query() { return { status: 'unavailable' }; },
+    onClose() { return () => {}; },
+    observeDelta(_request, candidate) {
+      observer = candidate;
+      active = true;
+      const baseline = {
+        status: 'ok',
+        basis: { query: 'requirements.read:*', basis: 'sb1:0000000000000000:7', version: 'vs1:0000000000000000', incarnation: 7 },
+        quality: { coverage: 'complete', limitations: [] },
+        mode: 'delta',
+        projection,
+        freshness: { pollIntervalMs: 500, maxStalenessMs: 500 },
+        revision: 7,
+        result: f.expectedBaselineA()
+      };
+      candidate.onEvent({ type: 'snapshot', sequence: 1, incarnation: 7, reason: 'baseline', snapshot: baseline });
+      return {
+        incarnation: 7,
+        refresh() {},
+        cancel() { active = false; },
+        active: () => active
+      };
+    }
+  };
+  const store = createViewDeltaStore(fakeView, read);
+  assert.equal(store.getSnapshot().kind, 'ready');
+  assert.deepEqual(store.getSnapshot().view, f.expectedBaselineA());
+  let notifications = 0;
+  const unsubscribe = store.subscribe(() => { notifications += 1; });
+  const frame = (revision, baseRevision, version, result, commitId) => ({
+    type: 'delta',
+    sequence: 2,
+    incarnation: 7,
+    frame: {
+      status: 'ok',
+      basis: { query: 'requirements.read:*', basis: 'sb1:0000000000000000:7', version, incarnation: 7 },
+      quality: { coverage: 'complete', limitations: [] },
+      projection,
+      freshness: { pollIntervalMs: 500, maxStalenessMs: 500 },
+      result,
+      baseRevision,
+      revision,
+      commitId,
+      receiptId: 'dr1:test',
+      digest: 'sha256:test'
+    }
+  });
+  // Duplicate sequence and wrong incarnation are rejected before publishing.
+  const duplicateSequence = frame(10, 7, 'vs1:1111111111111111', f.expectedAfterChange1A(), 'dup-seq');
+  duplicateSequence.sequence = 1;
+  observer.onEvent(duplicateSequence);
+  assert.equal(notifications, 0);
+  const wrongIncarnation = frame(10, 7, 'vs1:2222222222222222', f.expectedAfterChange1A(), 'wrong-inc');
+  wrongIncarnation.incarnation = 8;
+  observer.onEvent(wrongIncarnation);
+  assert.equal(notifications, 0);
+  assert.deepEqual(store.getSnapshot().view, f.expectedBaselineA());
+  // A valid increasing frame updates atomically.
+  observer.onEvent(frame(10, 7, 'vs1:c017d0afd065796b', f.expectedAfterChange1A(), 'view-commit-1'));
+  assert.equal(notifications, 1);
+  assert.equal(store.getSnapshot().kind, 'ready');
+  assert.deepEqual(store.getSnapshot().view, f.expectedAfterChange1A());
+  observer.onClosed({ type: 'closed', incarnation: 7, reason: 'revoked' });
+  assert.equal(notifications, 2);
+  assert.deepEqual(store.getSnapshot(), { kind: 'unavailable', reason: 'revoked' });
+  // Late events after close can never republish an old/new frame.
+  const late = frame(12, 10, 'vs1:3333333333333333', f.expectedAfterChange2A(), 'late');
+  late.sequence = 3;
+  observer.onEvent(late);
+  assert.equal(notifications, 2);
+  assert.deepEqual(store.getSnapshot(), { kind: 'unavailable', reason: 'revoked' });
+  unsubscribe();
+  store.dispose();
+  observer.onEvent({ ...late, sequence: 4 });
+  assert.equal(notifications, 2);
+  assert.equal(active, false);
 });

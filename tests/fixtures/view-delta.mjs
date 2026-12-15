@@ -454,6 +454,55 @@ export const expectedCoveragePartialA = () => ({
   ]
 });
 
+// Valid rc.2 Snapshot/Delta variants whose schedule.revision.next is an
+// instant instead of an explicit `kind:'date'`. The same instant can appear
+// with different offsets, Z/z, T/t or space; none of these may be guessed into
+// a plannedDate by the v1 mapping.
+export const instantPlanValues = Object.freeze([
+  '2026-12-19T00:30:00+08:00',
+  '2026-12-18T16:30:00Z',
+  '2026-12-18t16:30:00z',
+  '2026-12-18 16:30:00+00:00',
+  '2026-12-18T23:30:00-05:00'
+]);
+
+export function instantBaselineSnapshot(value) {
+  const snapshot = structuredClone(baselineSnapshot());
+  const plan = snapshot.entities.find(entity => entity.ref.id === 'R-101-plan-1');
+  plan.data = {
+    subject: { ...r101 },
+    previous: dateFact('2026-12-17'),
+    next: { kind: 'instant', value }
+  };
+  return snapshot;
+}
+export const instantBaselineWire = value => JSON.stringify(instantBaselineSnapshot(value));
+
+export const instantChangeEnvelope = value => ({
+  protocolVersion: '1.0.0-rc.2',
+  namespaceId: 'ns-a',
+  workspaceId: 'ws-a',
+  accessEpoch: 'epoch-1',
+  baseRevision: 7,
+  revision: 10,
+  commitId: 'view-commit-instant-plan',
+  cause: 'business',
+  mutations: [
+    {
+      op: 'put', collection: 'entities', key: viewDeltaKeys.entities.r101Plan, reason: 'upsert',
+      value: {
+        ref: { ...r101Plan }, revision: 'r2', sourceRefs: [source('E-101')],
+        data: {
+          subject: { ...r101 },
+          previous: dateFact('2026-12-18'),
+          next: { kind: 'instant', value }
+        }
+      }
+    }
+  ]
+});
+export const instantChangeWire = value => JSON.stringify(instantChangeEnvelope(value));
+
 // Controllable public authorization/grant state for tests. It does not
 // authorize anything by itself: the managed Delta store still owns the handle
 // grant, and the assembly applies this policy as an additional visible-row
