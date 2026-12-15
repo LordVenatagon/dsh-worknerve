@@ -389,6 +389,47 @@ test('unrelated hidden/internal changes do not advance A visible version or emit
   handleB.cancel();
 });
 
+test('single-requirement delta projection stays filtered, reports unknown coverage and denies unauthorized id', async t => {
+  const env = await managedEnv(t);
+  const view = env.runtime.openView('A');
+  const request = { capability: 'requirements.read', requirementId: 'R-101' };
+  const rec = recorder();
+  const handle = view.observeDelta(request, rec.observer);
+  assert.equal(handle.active(), true);
+  assert.equal(rec.events.length, 1);
+  const baseline = rec.events[0].snapshot;
+  assert.equal(baseline.basis.query, 'requirements.read:R-101');
+  assert.deepEqual(baseline.quality, { coverage: 'unknown', limitations: ['coverage-unknown'] });
+  assert.deepEqual(baseline.result, {
+    status: 'ok', coverage: 'unknown',
+    requirements: [{ id: 'R-101', title: 'Release preparation', plannedDate: '2026-12-18' }]
+  });
+  assert.equal(env.store.apply(env.handleA, f.change1Wire()).status, 'applied');
+  env.scheduler.flushDeferred();
+  assert.deepEqual(deltaFrames(rec)[0].result, {
+    status: 'ok', coverage: 'unknown',
+    requirements: [{ id: 'R-101', title: 'Release preparation', plannedDate: '2026-12-20' }]
+  });
+  assert.equal(env.store.apply(env.handleA, f.change2Wire()).status, 'applied');
+  env.scheduler.flushDeferred();
+  // R-103 is authorized for A but excluded by the requested requirementId.
+  assert.deepEqual(deltaFrames(rec)[1].result, {
+    status: 'ok', coverage: 'unknown',
+    requirements: [{ id: 'R-101', title: 'Release ready', plannedDate: '2026-12-22' }]
+  });
+  assert.deepEqual(deltaFrames(rec)[1].quality, { coverage: 'unknown', limitations: ['coverage-unknown'] });
+  // Unauthorized targeted id fails closed (no rows/ids leaked via events).
+  const denied = recorder();
+  const deniedHandle = view.observeDelta(
+    { capability: 'requirements.read', requirementId: 'R-102' },
+    denied.observer
+  );
+  assert.equal(deniedHandle.active(), false);
+  assert.deepEqual(denied.events, []);
+  assert.equal(denied.closed[0].reason, 'unavailable');
+  handle.cancel();
+});
+
 test('exact commit retransmission and stale duplicate frames are idempotent and never replay an event', async t => {
   const env = await controlledEnv(t);
   const view = env.consumer.openView('A');
