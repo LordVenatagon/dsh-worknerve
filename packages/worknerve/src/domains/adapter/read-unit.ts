@@ -174,9 +174,10 @@ export function validateRequirementReadUnit(
 }
 
 // Deployment platform read unit: ordinary pagination without a consistency
-// token. A complete chain may commit all observed run facts. An incomplete
-// chain may only expose positive run-observation groups for trusted approval;
-// derived summaries are quarantined and never committed from missing pages.
+// token or an approved independent segment cursor. Even a status=ok chain with
+// every page only exposes approved positive run-observation groups as partial;
+// it never becomes a complete unit and never yields a parent watermark.
+// Derived summaries are quarantined and never committed from any ordinary read.
 export function validateDeploymentReadUnit(
   unit: SourceUnitIdentity,
   readUnit: unknown
@@ -194,7 +195,6 @@ export function validateDeploymentReadUnit(
   let totalPages: number | undefined;
   let previousNextToken: string | undefined;
   let observedAt: string | undefined;
-  const candidates: DeploymentCandidate[] = [];
   const groups = new Map<string, DeploymentCandidate[]>();
 
   for (let index = 0; index < pages.length; index += 1) {
@@ -235,7 +235,6 @@ export function validateDeploymentReadUnit(
           sourceVersion: item.sourceVersion,
           observedAt: item.observedAt
         });
-        candidates.push(candidate);
         const group = groups.get(item.groupKey);
         if (group) group.push(candidate);
         else groups.set(item.groupKey, [candidate]);
@@ -258,6 +257,13 @@ export function validateDeploymentReadUnit(
   if (totalPages === undefined) return invalid();
   const last = pages[pages.length - 1] as RecordValue;
 
+  // Terminal evidence is validated for every page in both branches: no
+  // non-final page may carry a terminal cursor (F5).
+  for (let index = 0; index < pages.length - 1; index += 1) {
+    const page = pages[index] as RecordValue;
+    if (page.nextPageToken === null || page.terminalCursor !== null) return invalid();
+  }
+
   if (status === 'incomplete') {
     const failedPage = readUnit.failedPage;
     if (typeof failedPage !== 'number' || !Number.isSafeInteger(failedPage)) return invalid();
@@ -268,35 +274,12 @@ export function validateDeploymentReadUnit(
     if (pages.length !== totalPages) return { status: 'incomplete' };
     if (last.nextPageToken !== null) return { status: 'incomplete' };
     if (!isNonEmptyString(last.terminalCursor)) return { status: 'incomplete' };
-    for (let index = 0; index < pages.length - 1; index += 1) {
-      const page = pages[index] as RecordValue;
-      if (page.nextPageToken === null || page.terminalCursor !== null) return invalid();
-    }
   }
 
-  const frozenCandidates = Object.freeze(candidates);
-  if (status === 'ok' && pages.length === totalPages && last.nextPageToken === null &&
-      isNonEmptyString(last.terminalCursor)) {
-    const plan: DeploymentCommitPlan = Object.freeze({
-      kind: 'deployment-complete',
-      candidates: frozenCandidates,
-      observedAt: observedAt as string,
-      terminalCursor: last.terminalCursor,
-      planDigest: JSON.stringify([
-        'deployment-complete',
-        frozenCandidates.map(candidate => [
-          candidate.runId, candidate.status, candidate.sourceVersion, candidate.observedAt
-        ]),
-        observedAt,
-        last.terminalCursor
-      ])
-    });
-    return { status: 'ok', plan };
-  }
-
-  // Incomplete ordinary pagination: only positive run-observation groups are
-  // eligible for the trusted approval check. Empty eligibility means nothing
-  // can be committed from this attempt.
+  // Ordinary pagination (incomplete or all pages present) can only commit
+  // positive run-observation groups selected by the trusted approval check.
+  // Its terminalCursor marker is never promoted to a parent cursor or complete
+  // coverage. Empty eligibility means nothing can be committed.
   if (groups.size === 0) return { status: 'incomplete' };
   const frozenGroups: readonly DeploymentCandidateGroup[] = Object.freeze(
     [...groups.entries()].map(([groupKey, list]) => Object.freeze({

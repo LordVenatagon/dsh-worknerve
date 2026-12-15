@@ -131,6 +131,10 @@ export type RequirementContextResult =
 // "unknown"; failed is used only when a verified failed-run fact is committed.
 // No absence, completion or full coverage is inferred from missing pages.
 export type SituationLimitation = 'source-partial' | 'source-unknown';
+// Ordinary deployment pagination has no consistency proof or approved segment
+// cursor, so its coverage can only be partial (positive observations) or
+// unknown. It is never "complete" and overall quality is never "complete".
+export type SituationDeploymentCoverage = 'partial' | 'unknown';
 export type RequirementSituationResult =
   | Readonly<{
       status: 'ok';
@@ -145,12 +149,12 @@ export type RequirementSituationResult =
       }>;
       deployment: Readonly<{
         outcome: 'unknown' | 'failed';
-        coverage: ContextCoverage;
+        coverage: SituationDeploymentCoverage;
         limitations: readonly SituationLimitation[];
         runs: readonly SituationRun[];
       }>;
       quality: Readonly<{
-        coverage: ContextCoverage;
+        coverage: SituationDeploymentCoverage;
         limitations: readonly SituationLimitation[];
       }>;
     }>

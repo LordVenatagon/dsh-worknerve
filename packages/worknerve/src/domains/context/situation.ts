@@ -1,4 +1,6 @@
-import type { ContextCoverage, RequirementSituationResult, SituationLimitation } from '@worknerve/contracts/view';
+import type {
+  ContextCoverage, RequirementSituationResult, SituationDeploymentCoverage, SituationLimitation
+} from '@worknerve/contracts/view';
 import type { SituationSourceSnapshot } from '@worknerve/contracts/sources';
 
 // Pure Context projection for the synthetic REQ-050 situation (#66). It
@@ -34,7 +36,12 @@ export function projectRequirementSituation(input: SituationProjectionInput): Re
     Object.freeze({ prior: item.prior, next: item.next })
   ));
   const scheduleCoverage = normalizeCoverage(input.schedule.coverage);
-  const deploymentCoverage = normalizeCoverage(input.deployment.coverage);
+  // Deployment source is ordinary pagination without consistency proof or an
+  // approved segment cursor. A snapshot claiming "complete" is never trusted
+  // as full coverage; it fails closed to unknown (known failed facts may still
+  // make outcome "failed" from verified positive evidence only).
+  const rawDeploymentCoverage = normalizeCoverage(input.deployment.coverage);
+  const deploymentCoverage: SituationDeploymentCoverage = rawDeploymentCoverage === 'partial' ? 'partial' : 'unknown';
   const runs = Object.freeze([...input.deployment.runs]
     .sort((left, right) => left.runId < right.runId ? -1 : left.runId > right.runId ? 1 : 0)
     .map(run => Object.freeze({
@@ -54,9 +61,8 @@ export function projectRequirementSituation(input: SituationProjectionInput): Re
   limitations.push(...deploymentLimitations);
   const frozenLimitations = Object.freeze([...new Set(limitations)]);
 
-  let qualityCoverage: ContextCoverage;
-  if (scheduleCoverage === 'complete' && deploymentCoverage === 'complete') qualityCoverage = 'complete';
-  else if (scheduleCoverage === 'unknown' && deploymentCoverage === 'unknown') qualityCoverage = 'unknown';
+  let qualityCoverage: SituationDeploymentCoverage;
+  if (scheduleCoverage === 'unknown' && deploymentCoverage === 'unknown') qualityCoverage = 'unknown';
   else qualityCoverage = 'partial';
 
   const schedule = Object.freeze({

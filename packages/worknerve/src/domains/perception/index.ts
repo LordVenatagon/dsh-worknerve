@@ -1,6 +1,6 @@
 import type { Owner } from '@worknerve/contracts/structure';
 import type {
-  RequirementSituationResult, SituationLimitation, ContextCoverage
+  RequirementSituationResult, SituationDeploymentCoverage, SituationLimitation, ContextCoverage
 } from '@worknerve/contracts/view';
 import type { SituationRun } from '@worknerve/contracts/sources';
 
@@ -64,12 +64,12 @@ export type R050PerceptionResult =
       deployment: Readonly<{
         outcome: 'unknown' | 'failed';
         known: boolean;
-        coverage: ContextCoverage;
+        coverage: SituationDeploymentCoverage;
         limitations: readonly SituationLimitation[];
         runs: readonly SituationRun[];
       }>;
       quality: Readonly<{
-        coverage: ContextCoverage;
+        coverage: SituationDeploymentCoverage;
         limitations: readonly SituationLimitation[];
       }>;
     }>

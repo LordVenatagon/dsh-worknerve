@@ -151,20 +151,16 @@ export type DeploymentCandidateGroup = Readonly<{
   candidates: readonly DeploymentCandidate[];
 }>;
 
-export type DeploymentCommitPlan =
-  | Readonly<{
-      kind: 'deployment-complete';
-      candidates: readonly DeploymentCandidate[];
-      observedAt: string;
-      terminalCursor: string;
-      planDigest: string;
-    }>
-  | Readonly<{
-      kind: 'deployment-partial';
-      groups: readonly DeploymentCandidateGroup[];
-      observedAt: string;
-      planDigest: string;
-    }>;
+// deployment.read is ordinary pagination without a consistency token or an
+// approved segment cursor. There is deliberately no "complete" plan: even a
+// status=ok read with every page must only commit approved independent positive
+// groups as partial and never advance the deployment parent cursor.
+export type DeploymentCommitPlan = Readonly<{
+  kind: 'deployment-partial';
+  groups: readonly DeploymentCandidateGroup[];
+  observedAt: string;
+  planDigest: string;
+}>;
 
 export type ReadUnitPlanResult<T> =
   | Readonly<{ status: 'ok'; plan: T }>
@@ -209,16 +205,21 @@ export type SourceCheckpointView = Readonly<{
   lastCommitId: string | null;
 }>;
 
-export type SourceReceiptView = Readonly<{
-  status: 'ok';
-  source: SourceRole;
-  command: string;
-  digest: string;
-  outcome: 'complete' | 'partial';
-  committedCursor: string;
-  token: string;
-  seq: number | null;
-}>;
+export type SourceReceiptView =
+  | Readonly<{
+      status: 'ok';
+      source: SourceRole;
+      command: string;
+      digest: string;
+      outcome: 'complete' | 'partial';
+      coverage: 'complete' | 'partial';
+      generation: number;
+      accessEpoch: string;
+      committedCursor: string;
+      token: string;
+      seq: number | null;
+    }>
+  | Readonly<{ status: 'not-found' | 'unavailable' | 'stale-generation' }>;
 
 export type SourceNotificationView = Readonly<{
   seq: number;

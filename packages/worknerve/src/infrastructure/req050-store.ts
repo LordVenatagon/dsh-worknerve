@@ -226,10 +226,14 @@ function seed(database: Req050Database) {
       digest TEXT NOT NULL,
       plan_digest TEXT NOT NULL,
       outcome TEXT NOT NULL CHECK (outcome IN ('complete', 'partial')),
+      coverage TEXT NOT NULL CHECK (coverage IN ('complete', 'partial')),
+      generation INTEGER NOT NULL CHECK (generation >= 1),
+      access_epoch TEXT NOT NULL CHECK (length(access_epoch) > 0),
       token TEXT NOT NULL UNIQUE,
       seq INTEGER REFERENCES source_event(seq) ON DELETE RESTRICT,
       committed_cursor TEXT NOT NULL,
-      PRIMARY KEY (partition_key, command)
+      PRIMARY KEY (partition_key, command),
+      CHECK ((outcome = 'complete' AND coverage = 'complete') OR (outcome = 'partial' AND coverage = 'partial'))
     ) STRICT;
     `);
     if (!initialized) {
@@ -278,13 +282,15 @@ export function createReq050Store(database: Req050Database) {
   const selectPartitionByRole = database.prepare('SELECT * FROM source_partition WHERE role = ?');
   const selectGrant = database.prepare('SELECT 1 AS allowed FROM source_grant WHERE subject = ? AND partition_key = ?');
   const selectReceipt = database.prepare(
-    'SELECT digest, plan_digest, outcome, token, seq, committed_cursor FROM source_receipt WHERE partition_key = ? AND command = ?'
+    'SELECT digest, plan_digest, outcome, coverage, generation, access_epoch, token, seq, committed_cursor ' +
+    'FROM source_receipt WHERE partition_key = ? AND command = ?'
   );
   const insertReceipt = database.prepare(
-    'INSERT INTO source_receipt(partition_key, command, digest, plan_digest, outcome, token, seq, committed_cursor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO source_receipt(partition_key, command, digest, plan_digest, outcome, coverage, generation, access_epoch, token, seq, committed_cursor) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
   const selectRequirementFact = database.prepare(
-    'SELECT original, planned_date, source_version FROM requirement_fact WHERE partition_key = ? AND requirement_id = ?'
+    'SELECT original, planned_date, source_version, updated_seq FROM requirement_fact WHERE partition_key = ? AND requirement_id = ?'
   );
   const updateRequirementFact = database.prepare(
     'UPDATE requirement_fact SET planned_date = ?, source_version = ?, observed_at = ?, updated_seq = ? ' +
@@ -346,7 +352,6 @@ export function createReq050Store(database: Req050Database) {
 
   function replayResult(
     prior: Row,
-    partition: Row,
     command: string,
     digest: string,
     planDigest: string
@@ -362,7 +367,9 @@ export function createReq050Store(database: Req050Database) {
       token: String(prior.token),
       replayed: true,
       cursor: String(prior.committed_cursor),
-      coverage: normalizeCoverage(partition.coverage),
+      // A replay reports the receipt's own committed outcome/coverage/cursor,
+      // never the current partition row's later or reset coverage (F3).
+      coverage: prior.coverage === 'partial' ? 'partial' : 'complete',
       events: 0,
       notifications: 0
     };
@@ -431,7 +438,14 @@ export function createReq050Store(database: Req050Database) {
         const prior = selectReceipt.get(input.partitionKey, input.command) as Row | undefined;
         if (prior) {
           database.exec('COMMIT');
-          return replayResult(prior, partition, input.command, input.digest, plan.planDigest);
+          // A receipt only proves a committed outcome under its own
+          // authorization generation/epoch. After revoke+regrant the same
+          // command id/digest cannot replay an old cursor/outcome (F2).
+          if (Number(prior.generation) !== input.generation ||
+              String(prior.access_epoch) !== String(partition.access_epoch)) {
+            return { status: 'stale-generation' };
+          }
+          return replayResult(prior, input.command, input.digest, plan.planDigest);
         }
         if (String(partition.parent_cursor) !== input.expectedCursor) {
           rollback(database);
@@ -449,8 +463,13 @@ export function createReq050Store(database: Req050Database) {
         const token = globalThis.crypto.randomUUID();
         let events = 0;
         let lastSeq: number | null = null;
+        const previousUpdatedSeq = fact.updated_seq === null || fact.updated_seq === undefined
+          ? null : Number(fact.updated_seq);
         if (plan.revision > version) {
-          let updatedSeq: number | null = null;
+          // A higher revision with an unchanged plan date is a knowledge
+          // refresh, not a new business event: keep the audit link to the
+          // previously committed reschedule event (F4).
+          let updatedSeq: number | null = previousUpdatedSeq;
           if (plan.plannedDate !== currentDate) {
             const occurrenceKey = 'reschedule:' + currentDate + '->' + plan.plannedDate + ':v' + String(plan.revision);
             const existingOccurrence = selectOccurrence.get(input.partitionKey, occurrenceKey) as Row | undefined;
@@ -479,7 +498,8 @@ export function createReq050Store(database: Req050Database) {
         if (Number(advanced.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
         insertReceipt.run(
           input.partitionKey, input.command, input.digest, plan.planDigest,
-          'complete', token, lastSeq, plan.terminalCursor
+          'complete', 'complete', input.generation, String(partition.access_epoch),
+          token, lastSeq, plan.terminalCursor
         );
         database.exec('COMMIT');
         return {
@@ -499,14 +519,11 @@ export function createReq050Store(database: Req050Database) {
           !isNonEmptyString(input.account) || !isNonEmptyString(input.command) ||
           !isNonEmptyString(input.digest) || !isNonEmptyString(input.expectedCursor) ||
           !isPositiveInteger(input.generation) || !isMode(input.mode) || !input.plan ||
-          (input.plan.kind !== 'deployment-complete' && input.plan.kind !== 'deployment-partial') ||
+          input.plan.kind !== 'deployment-partial' ||
           !isNonEmptyString(input.plan.observedAt) || !isNonEmptyString(input.plan.planDigest)) {
         return { status: 'invalid' };
       }
       const { plan } = input;
-      if (plan.kind === 'deployment-complete' && !isNonEmptyString(plan.terminalCursor)) {
-        return { status: 'invalid' };
-      }
       database.exec('BEGIN IMMEDIATE');
       try {
         const partition = selectPartitionByKey.get(input.partitionKey) as Row | undefined;
@@ -520,21 +537,25 @@ export function createReq050Store(database: Req050Database) {
         const prior = selectReceipt.get(input.partitionKey, input.command) as Row | undefined;
         if (prior) {
           database.exec('COMMIT');
-          return replayResult(prior, partition, input.command, input.digest, plan.planDigest);
+          if (Number(prior.generation) !== input.generation ||
+              String(prior.access_epoch) !== String(partition.access_epoch)) {
+            return { status: 'stale-generation' };
+          }
+          return replayResult(prior, input.command, input.digest, plan.planDigest);
         }
         if (String(partition.parent_cursor) !== input.expectedCursor) {
           rollback(database);
           return { status: 'stale-cursor' };
         }
         const approved = new Set(parseApprovedGroups(partition.approved_groups));
-        let candidates;
-        if (plan.kind === 'deployment-partial') {
-          const eligible = plan.groups.filter(group => approved.has(group.groupKey));
-          if (eligible.length === 0) { rollback(database); return { status: 'not-approved' }; }
-          candidates = eligible.flatMap(group => [...group.candidates]);
-        } else {
-          candidates = [...plan.candidates];
-        }
+        // deployment.read is ordinary pagination without a consistency proof
+        // or approved segment cursor: every read, including status=ok with all
+        // pages present, commits only approved independent positive groups as
+        // partial. Nothing else is ever persisted and the parent cursor never
+        // advances here (F1).
+        const eligible = plan.groups.filter(group => approved.has(group.groupKey));
+        if (eligible.length === 0) { rollback(database); return { status: 'not-approved' }; }
+        const candidates = eligible.flatMap(group => [...group.candidates]);
         const token = globalThis.crypto.randomUUID();
         let events = 0;
         let notifications = 0;
@@ -589,33 +610,22 @@ export function createReq050Store(database: Req050Database) {
           }
         }
 
-        let outcome: 'complete' | 'partial';
-        let committedCursor: string;
-        if (plan.kind === 'deployment-complete') {
-          const advanced = updatePartitionComplete.run(
-            plan.terminalCursor, plan.observedAt, plan.observedAt, plan.observedAt, token,
-            input.partitionKey, input.expectedCursor
-          );
-          if (Number(advanced.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
-          outcome = 'complete';
-          committedCursor = plan.terminalCursor;
-        } else {
-          const marked = updatePartitionPartial.run(
-            plan.observedAt, token, input.partitionKey, input.expectedCursor
-          );
-          if (Number(marked.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
-          outcome = 'partial';
-          committedCursor = String(partition.parent_cursor);
-        }
+        const marked = updatePartitionPartial.run(
+          plan.observedAt, token, input.partitionKey, input.expectedCursor
+        );
+        if (Number(marked.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
+        const outcome = 'partial' as const;
+        const committedCursor = String(partition.parent_cursor);
         insertReceipt.run(
           input.partitionKey, input.command, input.digest, plan.planDigest,
-          outcome, token, lastSeq, committedCursor
+          outcome, 'partial', input.generation, String(partition.access_epoch),
+          token, lastSeq, committedCursor
         );
         database.exec('COMMIT');
         return {
           status: 'ok', outcome, command: input.command, digest: input.digest,
           token, replayed: false, cursor: committedCursor,
-          coverage: outcome === 'complete' ? 'complete' : 'partial',
+          coverage: 'partial',
           events, notifications
         };
       } catch (error) {
@@ -667,12 +677,22 @@ export function createReq050Store(database: Req050Database) {
         const row = selectReceipt.get(String(partition.partition_key), request.commandId) as Row | undefined;
         database.exec('COMMIT');
         if (!row) return { status: 'not-found' };
+        // A receipt from an older authorization generation/epoch is not proof
+        // under the current basis and its old committed cursor must not be
+        // mistaken for the current watermark (F2).
+        if (Number(row.generation) !== Number(partition.authorization_generation) ||
+            String(row.access_epoch) !== String(partition.access_epoch)) {
+          return { status: 'stale-generation' };
+        }
         return {
           status: 'ok',
           source: request.source,
           command: request.commandId,
           digest: String(row.digest),
           outcome: row.outcome === 'partial' ? 'partial' : 'complete',
+          coverage: row.coverage === 'partial' ? 'partial' : 'complete',
+          generation: Number(row.generation),
+          accessEpoch: String(row.access_epoch),
           committedCursor: String(row.committed_cursor),
           token: String(row.token),
           seq: row.seq === null || row.seq === undefined ? null : Number(row.seq)
