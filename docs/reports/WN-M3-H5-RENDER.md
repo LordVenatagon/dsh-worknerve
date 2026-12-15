@@ -18,7 +18,7 @@
 - `tests/harness/render-lab/app.tsx`、`main.tsx`、`index.html`、`style.css`：React DOM 基线实验页；真实可交互窗口化时间轴、可访问文本/焦点/定位、授权清除、合成改期发布、rAF+lag 布局管线、故意故障探针。
 - `tests/harness/render-lab/probe.js`：通过 Playwright `addInitScript` 在应用代码前安装的浏览器资源探针（监听器、rAF、timer、Observer 计数；内部 longtask/rAF 帧探针使用原生引用，不计入应用账目）。
 - `tests/harness/render-lab/run.mjs`：构建静态产物（已安装 Vite）、Node loopback 静态服务、真实 Chrome（已安装 Playwright channel `chrome`）驱动、oracle 对照、CDP 指标采集、原始 JSON 写出。
-- `docs/reports/evidence/WN-M3-H5-RENDER/raw-measurements.json`：本次最终版本实跑归档的原始数据（265,617 bytes 磁盘；约 138,873 bytes 序列化；`ok=true`，137 checks，0 failures，10 个正常/对比场景 pass，2 个预期失败变异被检出）。报告数字均从该 JSON 读取；未手工改数、未伪造轨迹。
+- `docs/reports/evidence/WN-M3-H5-RENDER/raw-measurements.json`：本次最终版本实跑归档的原始数据（git blob/LF 口径 265,617 bytes；Windows CRLF worktree 约 275,089 bytes；约 138,873 bytes 序列化；`ok=true`，137 checks，0 failures，10 个正常/对比场景 pass，2 个预期失败变异被检出）。报告数字均从该 JSON 读取；未手工改数、未伪造轨迹。
 - `docs/reports/WN-M3-H5-RENDER.md`：本报告。
 
 实际入口：`tests/harness/render-lab/run.mjs` 以 Vite 8.2.4 构建到 `.nx/render-lab-dist`，由 Node HTTP 仅监听 `127.0.0.1` 随机端口提供静态产物；Playwright 打开 `http://127.0.0.1:<port>/`。未改生产 `packages/`、`tests/harness/browser/` 或既有测试。
@@ -123,7 +123,7 @@ node tests/harness/render-lab/run.mjs
 | 4 | 5.3551238436 | 244 | 反向缩小（旧） |
 | 5 | 2.4062122493 | 964 | 最终方向 |
 
-正常实现：最终 committed 变换与独立逐步 `expectedZoom` 一致（`pxPerDay=2.4062122493472895, scrollX=225.0493833641218`，初始 5.5/1300）；`appliedLayouts 1→2`（仅最终布局提交）；`droppedStaleLayouts 0→2`（快照时刻已拒绝的旧 token；更晚到期的旧定时器在额外等待窗口后仍被拒绝）；额外等待 300ms 后 transform/applied/DOM 不变（`stableAfterExtraWindow=true`）；oracle 在期望最终布局下几何 PASS：必需 61 事件，挂载 12 行/96 事件，0 遗漏/0 错位。
+正常实现：最终 committed 变换与独立逐步 `expectedZoom` 一致（`pxPerDay=2.4062122493472895, scrollX=225.0493833641218`，初始 5.5/1300）；`appliedLayouts 1→2`（仅最终布局提交）；`droppedStaleLayouts 0→2`（快照时刻已拒绝的旧 token；更晚到期的旧定时器在额外等待窗口后仍被拒绝，随后几何读取时 final `droppedStaleLayouts=3`，两者时点不同但均拒绝旧布局）；额外等待 300ms 后 transform/applied/DOM 不变（`stableAfterExtraWindow=true`）；oracle 在期望最终布局下几何 PASS：必需 61 事件，挂载 12 行/96 事件，0 遗漏/0 错位。
 
 故障变异 `fault=stale-layout`（禁用 token fence）：`expectedToFail=true`、**`detected=true`**；4 个布局全部提交（`appliedLayouts 1→5`，`droppedStaleAfter=0`）；旧的重请求最后覆盖最终相机，最终 committed 为 `pxPerDay=24, scrollX=7727.90909090909`，而独立期望为 `pxPerDay=2.4062122493472895, scrollX=225.0493833641218`；在期望最终布局下与 DOM 对照 `geometryPass=false`、**30 个错位**；首个反例 `R-002/long`：DOM `x=252.078125,width=3888` vs oracle `x=575.01618954,width=389.80638439`。证明旧布局迟到若没有代次防护会造成可见错位，且本对照能检出。
 
@@ -146,7 +146,7 @@ node tests/harness/render-lab/run.mjs
 | 计数 | 基线 | 最终（20 周期后） | 观察 |
 | --- | --- | --- | --- |
 | 活跃监听器 window / document / other / total | 13 / 1 / 142 / 156 | 13 / 1 / 142 / 156 | delta 全 0；20 个周期每周期快照均为 156（window 13 / other 142）无增长 |
-| rAF requested / fired / pending | 0 / 0 / 0 | 60 / 60 / 0 | 每周期 3 个 rAF 请求，最终无 pending |
+| rAF requested / fired / pending | 0 / 0 / 0 | 60 / 60 / 0（归档次） | rAF 请求含应用/框架/探针调度，不是固定每周期 3 个；独立复跑观察到 requested/fired 35/35、逐周期约 1–4 次，pending 均 0；不变量为回基线/无 pending，不用固定请求数作断言 |
 | timeout scheduled / fired / cleared / pending | 0 / 0 / 0 / 0 | 20 / 0 / 20 / 0 | 每周期 1 个延迟布局定时器被卸载清除；无 pending |
 | interval scheduled / active | 0 / 0 | 0 / 0 | 未使用 |
 | ResizeObserver constructed / active / observe / disconnect | 0 / 0 / 0 / 0 | 20 / 0 / 20 / 20 | 应用自有 observer 全部断开，无活跃 |
@@ -177,7 +177,7 @@ node tests/harness/render-lab/run.mjs
 | warm 2 | 112 / 111 | 2203.0 | 17.9 / 19.7 / 19.7394 / 21.5 / 22.3 | 0 / 0 | true / 0 | PASS（14 / 4 / 必需 2） |
 | warm 3 | 112 / 111 | 2215.1 | 17.6 / 19.8 / 19.8477 / 21.3 / 24.1 | 0 / 0 | true / 0 | PASS（14 / 4 / 必需 2） |
 
-所有 run 最终挂载行 `R-064..R-077`、挂载事件 4、oracle 必需事件 2（`requiredLongCrossingRight=2`），变换 `scale=8.625717020195928, scrollX=329.62106758429786, scrollY=5460`，覆盖 100% 必需事件、0 遗漏/错位。**测量脚本尾部视角较稀疏（仅 4 个挂载事件）**，因此上述帧间隔仅描述该脚本化滚动/缩放负载，不代表稠密视角或产品帧率；稠密正确性证据见 §6.1–6.3。
+所有 run 最终挂载行 `R-064..R-077`、挂载事件 4、oracle 必需事件 2（`requiredLongCrossingRight=2`），变换 `scale=8.625717020195928, scrollX=329.62106758429786, scrollY=5460`，覆盖 100% 必需事件、0 遗漏/错位。**测量脚本尾部视角较稀疏（仅 4 个挂载事件）**，因此上述帧间隔仅描述该脚本化滚动/缩放负载，不代表稠密视角或产品帧率；稠密正确性证据见 §6.1–6.3。**跨复跑方差提示（独立复核观察）**：功能/几何/资源计数稳定，但 headless 调度下帧时序显著波动（独立复跑约 160Hz：帧数 229–238、duration 1426.7–1485.7ms、p50 6.2–6.3ms、p95 6.3–6.4ms、max 6.4–11.972ms；TaskΔ 0.1082–0.1884s；归档约 50Hz：p50 19.5–19.8ms、TaskΔ 0.2312–0.2610s）；上表 committed 数值仅为该次归档，不代表稳定基线；两者均无 >50ms 条目/longtask，不据此宣称无卡顿/满足任何预算。
 
 CDP `Performance.getMetrics` 每个 run 的 before→after 增量（原始数值单位由 CDP 定义；Task/Script/Layout/Recalc 为秒）：
 
@@ -190,13 +190,13 @@ CDP `Performance.getMetrics` 每个 run 的 before→after 增量（原始数值
 | warm 2 | 0.2461 | 0.0709 | 0.0247 | 0.0208 | 42 | 42 | -1,594,764 |
 | warm 3 | 0.2610 | 0.0792 | 0.0266 | 0.0222 | 42 | 42 | +5,252,772 |
 
-- rAF 计数：每个 run 期间探针本身请求 8 帧（warm 累计 8→16→24），pending 始终 0；脚本期间无 setTimeout/setInterval 调度。应用布局的 rAF 请求数不等于挂载行数或 FPS；本报告未用挂载数估算帧率。
+- rAF 计数：`probe.raf.requested` 是应用/框架/探针包装账目的合计（内部帧探针使用捕获的 nativeRAF，不计入该包装账目），不是“探针本身每 run 8 帧”的不变量。归档次六次 run 为 8/8/8/8/16/24（warm 同页累计 8→16→24）；独立复跑为 6/6/6/6/14/20，随运行/调度变化；pending 始终 0。脚本期间无 setTimeout/setInterval 调度。应用布局的 rAF 请求数不等于挂载行数或 FPS；本报告未用挂载数估算帧率。
 - longtask 在 6 个 run 中支持但 0 条（>50ms 条目未出现）；这不等同于无卡顿或满足任何预算。
 - **CPU 使用率 %：NOT MEASURED**（仅 CDP 渲染主线程 Task/Script/Layout/Recalc 时长）；**OS RSS：NOT MEASURED**（仅 JS 堆 gauge）；**GPU/VRAM/GPU 时间：NOT MEASURED**（headless 未录制 GPU trace）；**布局/绘制失效范围：NOT MEASURED**（仅 LayoutCount/RecalcStyleCount 计数，未做 trace/DOM 失效归因）。P50/P95 等均为原始描述性统计，**无自定 SLA/帧率目标/P2 预算阈值，不宣布 renderer 胜出**。
 
 ## 7. 已知失败反例、诚实观察与回退
 
-- 正常实现最终 Render Lab 套件：**0 FAIL**（137 checks 全过；10 正常场景 pass，2 故意变异按预期失败并被检出）。未发现正常路径的窗口化漏项、缩放锚点丢失、改期错位、撤权残留或探针监听器/rAF/timer/ResizeObserver 增长。
+- 正常实现最终 Render Lab 套件：**0 FAIL**（137 checks 全过；10 正常场景 pass，2 故意变异按预期失败并被检出）。未发现正常路径的窗口化漏项、缩放锚点丢失、改期错位、撤权残留或探针活跃监听器/rAF pending/timer/ResizeObserver 增长；这不等于 CDP DOM 节点/事件监听器计数不增长（见下条残余观察）。
 - 故意故障反例（均由 oracle/断言实际检出，见 §6.4–6.5）：`start-clip` 漏 5 个必需事件（4 个长区间）；`stale-layout` 最终相机被旧布局覆盖，错误像素 30 个几何错位。回退：保持全行布局再区间裁剪；保持 token fence/撤权取消；若未来资源预算失败，优先修生命周期/收窄缓存并重测，不降低语义或自行换 renderer。
 - **资源残余观察（未归因，需独立复核）**：同一页面 warm 运行的 CDP `Memory.getDOMCounters` 显示 `nodes` 在 mounted 状态下 cold/warm 每次 after 为 1630（cold1、cold2、cold3、warm1 各自 before 429 / after 1630），warm2 before 2003 / after 3204，warm3 before 3577 / after 4778；`jsEventListeners` after 为 548→925→1302。live DOM（`querySelectorAll('*')`）在 `resourcesMountUnmount` 的 20 次卸载后回到基线 18，探针活跃 window/document/other 监听器也回到基线；因此 CDP 计数增加可能来自 detached DOM 等待 GC 或框架保留，**本切片未根因定位，不能据此宣称长时间运行无内存/DOM 泄漏**。回退/下一步：长时 soak + heap snapshot/CDP detached 归因，或在独立复核要求下先修再扩展测量。
 - 测量脚本尾部视角稀疏（§6.9），不能代表高密度下的帧分布；独立复核可用不同滚动脚本/更稠密视角复跑（`run.mjs` 的脚本为固定版本，原始间隔均已保留）。
