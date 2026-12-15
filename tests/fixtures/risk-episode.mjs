@@ -29,6 +29,8 @@ export const T = Object.freeze({
   t1015Iso: fixedIso('10:15'),
   t1020: fixedAt('10:20'),
   t1020Iso: fixedIso('10:20'),
+  t1025: fixedAt('10:25'),
+  t1025Iso: fixedIso('10:25'),
   t1030: fixedAt('10:30'),
   t1030Iso: fixedIso('10:30'),
   t1032: fixedAt('10:32'),
@@ -41,12 +43,18 @@ export const T = Object.freeze({
   t1041Iso: fixedIso('10:41'),
   t1045: fixedAt('10:45'),
   t1045Iso: fixedIso('10:45'),
+  t1050: fixedAt('10:50'),
+  t1050Iso: fixedIso('10:50'),
   t1100: fixedAt('11:00'),
   t1100Iso: fixedIso('11:00'),
   t1110: fixedAt('11:10'),
   t1110Iso: fixedIso('11:10'),
+  t1115: fixedAt('11:15'),
+  t1115Iso: fixedIso('11:15'),
   t1120: fixedAt('11:20'),
   t1120Iso: fixedIso('11:20'),
+  t1125: fixedAt('11:25'),
+  t1125Iso: fixedIso('11:25'),
   t1130: fixedAt('11:30'),
   t1130Iso: fixedIso('11:30')
 });
@@ -57,6 +65,9 @@ export const RUN = Object.freeze({
   dep7Running8: source.deploymentRun('DEP-7', 'running', 8, '2026-12-15T10:05:00+08:00'),
   dep7Failed9: source.deploymentRun('DEP-7', 'failed', 9, '2026-12-15T10:10:00+08:00'),
   dep7Succeeded8: source.deploymentRun('DEP-7', 'succeeded', 8, '2026-12-15T10:20:00+08:00'),
+  dep7Running10At1025: source.deploymentRun('DEP-7', 'running', 10, '2026-12-15T10:25:00+08:00'),
+  dep7Running10At1045: source.deploymentRun('DEP-7', 'running', 10, '2026-12-15T10:45:00+08:00'),
+  dep7Failed11At1100: source.deploymentRun('DEP-7', 'failed', 11, '2026-12-15T11:00:00+08:00'),
   dep8Failed1: source.deploymentRun('DEP-8', 'failed', 1, '2026-12-15T10:00:00+08:00'),
   dep8Succeeded2: source.deploymentRun('DEP-8', 'succeeded', 2, '2026-12-15T09:58:00+08:00'),
   dep8Recovered2: source.deploymentRun('DEP-8', 'succeeded', 2, '2026-12-15T10:10:00+08:00'),
@@ -111,6 +122,27 @@ export function newFailureAfterRecoveryRead() {
   return twoPageRead({
     page1: { observedAt: T.t1040, items: [source.deploymentRun('DEP-7', 'failed', 9, '2026-12-15T10:40:00+08:00')] },
     page2: { observedAt: T.t1040, items: [RUN.dep9Succeeded1] }
+  });
+}
+
+export function postRecoveryRunningRead() {
+  return twoPageRead({
+    page1: { observedAt: T.t1025, items: [RUN.dep7Running10At1025] },
+    page2: { observedAt: T.t1025, items: [RUN.dep9Succeeded1] }
+  });
+}
+
+export function newFailureRetryRunningRead() {
+  return twoPageRead({
+    page1: { observedAt: T.t1045, items: [RUN.dep7Running10At1045] },
+    page2: { observedAt: T.t1045, items: [RUN.dep9Succeeded1] }
+  });
+}
+
+export function secondFailureInNewCycleRead() {
+  return twoPageRead({
+    page1: { observedAt: T.t1100, items: [RUN.dep7Failed11At1100] },
+    page2: { observedAt: T.t1100, items: [RUN.dep9Succeeded1] }
   });
 }
 
