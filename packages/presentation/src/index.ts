@@ -9,6 +9,7 @@ export function structureLabel(report: StructureReport): string {
 export async function renderRequirementView(view: ViewClient): Promise<string> {
   const result = await view.query({ capability: 'requirements.read' });
   if (result.status !== 'ok') return result.status;
+  if (!('requirements' in result)) return 'unsupported';
 
   const rows = result.requirements.map(({ id, title, plannedDate }) => id + ' ' + title + ' · ' + plannedDate);
   if (result.coverage === 'unknown') rows.push('Coverage unknown');

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ViewClient, ViewResult } from '@worknerve/contracts/view';
+import type { ViewClient, ViewQueryResult } from '@worknerve/contracts/view';
 import './style.css';
 
 type Subject = 'A' | 'B';
-type PageState = ViewResult | { status: 'idle' | 'loading' };
+type PageState = ViewQueryResult | { status: 'idle' | 'loading' };
 
 function createFixtureView(subject: Subject): ViewClient {
   return {
@@ -14,7 +14,7 @@ function createFixtureView(subject: Subject): ViewClient {
       if (request.requirementId) params.set('id', request.requirementId);
       try {
         const response = await fetch('/fixture/query?' + params, { signal });
-        return response.ok ? await response.json() as ViewResult : { status: 'unavailable' };
+        return response.ok ? await response.json() as ViewQueryResult : { status: 'unavailable' };
       } catch {
         return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
       }
@@ -101,7 +101,7 @@ function RequirementQuery({ subject }: { subject: Subject }) {
       </form>
       <div className="results">
         <p role="status">{statusText[state.status]}</p>
-        {state.status === 'ok' && (
+        {state.status === 'ok' && 'requirements' in state && (
           <>
             <p className="coverage">覆盖：{state.coverage === 'complete' ? '完整' : '未知'}</p>
             <ul aria-label="获准需求">

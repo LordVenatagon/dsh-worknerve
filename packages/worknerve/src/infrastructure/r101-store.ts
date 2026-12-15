@@ -116,6 +116,28 @@ const requirementId = 'R-101';
 const writerId = 'r101';
 const initialDate = '2026-12-18';
 const initialSubject = 'A';
+const contextInitialVersion = 7;
+const contextSeedNodes: readonly (readonly [
+  string, 'requirement' | 'phase' | 'milestone', string, string | null, string | null
+])[] = [
+  ['R-101', 'requirement', 'Release preparation', null, '2026-12-18'],
+  ['R-101-P1', 'phase', 'Design', 'done', '2026-12-10'],
+  ['R-101-P2', 'phase', 'Implementation', 'current', '2026-12-18'],
+  ['R-101-P3', 'phase', 'Verification', 'next', '2026-12-20'],
+  ['R-101-P4', 'milestone', 'Release decision', 'later', '2026-12-22']
+];
+const contextSeedEdges: readonly (readonly [string, string, string, 'has-phase' | 'next'])[] = [
+  ['R-101-E01', 'R-101', 'R-101-P1', 'has-phase'],
+  ['R-101-E02', 'R-101-P1', 'R-101-P2', 'next'],
+  ['R-101-E03', 'R-101-P2', 'R-101-P3', 'next'],
+  ['R-101-E04', 'R-101-P3', 'R-101-P4', 'next']
+];
+const contextSeedEvidence: readonly (readonly [
+  string, string, string, string, string, number
+])[] = [
+  ['R-101-V1', 'R-101-P2', 'Implementation checkpoint accepted', '2026-12-18T09:00:00+08:00', 'synthetic-ci', 1],
+  ['R-101-V2', 'R-101-P3', 'Verification readiness evidence', '2026-12-18T09:05:00+08:00', 'synthetic-ci', 1]
+];
 
 type Row = Readonly<Record<string, unknown>>;
 
@@ -284,6 +306,35 @@ function seed(database: R101Database) {
       requirementId TEXT NOT NULL,
       PRIMARY KEY (subject, requirementId)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS context_state (
+      id TEXT PRIMARY KEY,
+      version INTEGER NOT NULL CHECK (version >= 0),
+      revision INTEGER NOT NULL CHECK (revision >= 0)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS context_node (
+      requirement_id TEXT NOT NULL REFERENCES fact(id) ON DELETE RESTRICT,
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      state TEXT,
+      planned_date TEXT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS context_edge (
+      requirement_id TEXT NOT NULL REFERENCES fact(id) ON DELETE RESTRICT,
+      id TEXT PRIMARY KEY,
+      from_id TEXT NOT NULL REFERENCES context_node(id) ON DELETE RESTRICT,
+      to_id TEXT NOT NULL REFERENCES context_node(id) ON DELETE RESTRICT,
+      relation TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS context_evidence (
+      requirement_id TEXT NOT NULL REFERENCES fact(id) ON DELETE RESTRICT,
+      id TEXT PRIMARY KEY,
+      node_id TEXT NOT NULL REFERENCES context_node(id) ON DELETE RESTRICT,
+      label TEXT NOT NULL,
+      observed_at TEXT NOT NULL,
+      source TEXT NOT NULL,
+      version INTEGER NOT NULL CHECK (version >= 0)
+    ) STRICT;
   `);
     if (!initialized) {
       database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
@@ -293,6 +344,26 @@ function seed(database: R101Database) {
       database.prepare('INSERT INTO writer(id, epoch) VALUES (?, ?)').run(writerId, 1);
       database.prepare('INSERT INTO grant(subject, requirementId) VALUES (?, ?)')
         .run(initialSubject, requirementId);
+    }
+    database.prepare('INSERT OR IGNORE INTO context_state(id, version, revision) VALUES (?, ?, ?)')
+      .run(writerId, contextInitialVersion, 1);
+    const insertContextNode = database.prepare(
+      'INSERT OR IGNORE INTO context_node(requirement_id, id, kind, label, state, planned_date) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    for (const [id, kind, label, state, plannedDate] of contextSeedNodes) {
+      insertContextNode.run(requirementId, id, kind, label, state, plannedDate);
+    }
+    const insertContextEdge = database.prepare(
+      'INSERT OR IGNORE INTO context_edge(requirement_id, id, from_id, to_id, relation) VALUES (?, ?, ?, ?, ?)'
+    );
+    for (const [id, from, to, relation] of contextSeedEdges) {
+      insertContextEdge.run(requirementId, id, from, to, relation);
+    }
+    const insertContextEvidence = database.prepare(
+      'INSERT OR IGNORE INTO context_evidence(requirement_id, id, node_id, label, observed_at, source, version) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const [id, nodeId, label, observedAt, source, version] of contextSeedEvidence) {
+      insertContextEvidence.run(requirementId, id, nodeId, label, observedAt, source, version);
     }
     database.prepare('INSERT OR IGNORE INTO delta_state(id, revision) VALUES (?, ?)')
       .run(writerId, 0);
@@ -333,6 +404,20 @@ export function createR101Store(database: R101Database) {
     'UPDATE delta_state SET revision = ? WHERE id = ? AND revision = ?'
   );
   const deleteGrants = database.prepare('DELETE FROM grant WHERE subject = ?');
+  const selectContextState = database.prepare('SELECT version, revision FROM context_state WHERE id = ?');
+  const bumpContextRevision = database.prepare(
+    'UPDATE context_state SET revision = revision + 1 WHERE id = ?'
+  );
+  const selectContextNodes = database.prepare(
+    'SELECT id, kind, label, state, planned_date AS plannedDate FROM context_node WHERE requirement_id = ? ORDER BY id'
+  );
+  const selectContextEdges = database.prepare(
+    'SELECT id, from_id AS fromId, to_id AS toId, relation FROM context_edge WHERE requirement_id = ? ORDER BY id'
+  );
+  const selectContextEvidence = database.prepare(
+    'SELECT id, node_id AS nodeId, label, observed_at AS observedAt, source, version ' +
+    'FROM context_evidence WHERE requirement_id = ? ORDER BY id'
+  );
 
   function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
     if (command.requirementId !== requirementId) return { status: 'unavailable' };
@@ -665,11 +750,64 @@ export function createR101Store(database: R101Database) {
       }
     },
 
+    contextReadable(subject: string, requestedRequirementId: string) {
+      return requestedRequirementId === requirementId && !!selectAuthorization.get(subject, requirementId);
+    },
+
+    contextRevision() {
+      const state = selectContextState.get(writerId) as Row | undefined;
+      const revision = state ? Number(state.revision) : Number.NaN;
+      return Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
+    },
+
+    contextVersion(requestedRequirementId: string) {
+      if (closed || requestedRequirementId !== requirementId) {
+        return { status: 'unavailable' as const };
+      }
+      const state = selectContextState.get(writerId) as Row | undefined;
+      const version = state ? Number(state.version) : Number.NaN;
+      return Number.isSafeInteger(version) && version >= 0
+        ? { status: 'ok' as const, version }
+        : { status: 'unavailable' as const };
+    },
+
+    contextSnapshot(requestedRequirementId: string) {
+      if (closed || requestedRequirementId !== requirementId) {
+        return { status: 'unavailable' as const };
+      }
+      const state = selectContextState.get(writerId) as Row | undefined;
+      const version = state ? Number(state.version) : Number.NaN;
+      if (!Number.isSafeInteger(version) || version < 0) return { status: 'unavailable' as const };
+      const nodes = (selectContextNodes.all(requirementId) as Row[]).map(row => ({
+        id: String(row.id),
+        kind: String(row.kind),
+        label: String(row.label),
+        state: row.state === null || row.state === undefined ? undefined : String(row.state),
+        plannedDate: row.plannedDate === null || row.plannedDate === undefined ? undefined : String(row.plannedDate)
+      }));
+      const edges = (selectContextEdges.all(requirementId) as Row[]).map(row => ({
+        id: String(row.id),
+        from: String(row.fromId),
+        to: String(row.toId),
+        relation: String(row.relation)
+      }));
+      const evidence = (selectContextEvidence.all(requirementId) as Row[]).map(row => ({
+        id: String(row.id),
+        nodeId: String(row.nodeId),
+        label: String(row.label),
+        observedAt: String(row.observedAt),
+        source: String(row.source),
+        version: Number(row.version)
+      }));
+      return { status: 'ok' as const, version, coverage: 'complete' as const, nodes, edges, evidence };
+    },
+
     revoke(subject: string): R101RevokeResult {
       if (!isNonEmptyString(subject)) return { status: 'ok' };
       database.exec('BEGIN IMMEDIATE');
       try {
-        deleteGrants.run(subject);
+        const removed = deleteGrants.run(subject);
+        if (Number(removed.changes) > 0) bumpContextRevision.run(writerId);
         database.exec('COMMIT');
       } catch (error) {
         rollback(database);

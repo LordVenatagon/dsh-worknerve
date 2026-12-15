@@ -3,7 +3,12 @@ import { openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
-import { bindRequirementReader, type RequirementAccess, type ReadContext } from '../kernels/authorization/index.ts';
+import {
+  bindContextReader, bindRequirementReader, type RequirementAccess, type ReadContext
+} from '../kernels/authorization/index.ts';
+import {
+  createRequirementContextReader, type ContextReadPolicy, type RequirementContextReader, type RequirementContextSource
+} from '../domains/context/graph.ts';
 import { createR101RequirementSource, type RequirementSource } from '../domains/context/index.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
@@ -60,10 +65,47 @@ export function createStructureProbe() {
 export interface RuntimePorts extends ViewAdmission {
   readonly access: RequirementAccess;
   readonly source: RequirementSource;
+  readonly context?: RequirementContextSource;
   readonly resources?: readonly AcquireResource[];
 }
 
-function assemble(ports?: RuntimePorts) {
+type R101Store = ReturnType<typeof openR101Store>;
+
+function bindStoreContextReader(
+  store: R101Store,
+  ports: RuntimePorts | undefined,
+  subject: string,
+  context?: ReadContext
+): RequirementContextReader {
+  const source: RequirementContextSource = {
+    version: requirementId => store.contextVersion(requirementId),
+    snapshot: requirementId => store.contextSnapshot(requirementId)
+  };
+  const policy: ContextReadPolicy = {
+    mayReadRequirement(requirementId) {
+      if (!store.contextReadable(subject, requirementId)) return false;
+      return ports ? ports.access.mayRead(subject, requirementId, context) === true : true;
+    },
+    mayReadResource(resource) {
+      if (!store.contextReadable(subject, resource.requirementId)) return false;
+      if (!ports) return true;
+      if (ports.access.mayRead(subject, resource.requirementId, context) !== true) return false;
+      if (typeof ports.access.mayReadContext === 'function') {
+        return ports.access.mayReadContext(subject, resource, context) === true;
+      }
+      return true;
+    },
+    revision() {
+      const stored = store.contextRevision();
+      if (!ports) return stored;
+      const external = ports.access.contextRevision?.(subject, context);
+      return external === undefined ? undefined : stored + ':' + String(external);
+    }
+  };
+  return createRequirementContextReader(source, policy);
+}
+
+function assemble(ports?: RuntimePorts, contextStore?: () => R101Store | undefined) {
   const runtime = createRuntime(ports?.resources ?? []);
   return {
     start: runtime.start,
@@ -74,7 +116,16 @@ function assemble(ports?: RuntimePorts) {
       const generation = runtime.generation();
       if (!generation) return;
       const mayRead = ports ? bindRequirementReader(ports.access, verifiedSubject, context) : () => false;
-      return { ...createViewClient(generation, ports?.source, mayRead, current), active: generation.active };
+      const store = contextStore?.();
+      const contextReader = store
+        ? bindStoreContextReader(store, ports, verifiedSubject, context)
+        : ports?.context
+          ? createRequirementContextReader(ports.context, bindContextReader(ports.access, verifiedSubject, context))
+          : undefined;
+      return {
+        ...createViewClient(generation, ports?.source, mayRead, current, contextReader),
+        active: generation.active
+      };
     }
   };
 }
@@ -127,9 +178,9 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
 
   function createOwner() {
     return createFoundationScope(() => {
-      const runtime = assemble(options.ports);
       let store: ReturnType<typeof openFoundationDatabase> | undefined;
       let r101: ReturnType<typeof openR101Store> | undefined;
+      const runtime = assemble(options.ports, () => r101);
       try {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
