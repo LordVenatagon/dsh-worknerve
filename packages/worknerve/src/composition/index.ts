@@ -628,6 +628,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           if (owner !== generation) return { status: 'unavailable' } as const;
           return activeStore.openHandle(subject);
         },
+        authorizationState(subject: Parameters<typeof activeStore.authorizationState>[0]) {
+          if (owner !== generation) return { status: 'unavailable' as const };
+          return activeStore.authorizationState(subject);
+        },
         apply(handle: Parameters<typeof activeStore.apply>[0], wire: Parameters<typeof activeStore.apply>[1]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
           const result = activeStore.apply(handle, wire);

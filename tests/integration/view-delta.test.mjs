@@ -90,16 +90,24 @@ function controlledSource(backend) {
   let dropNext = 0;
   let tamperReceipts;
   let onWatch;
+  let watchAdded = 0;
+  let watchRemoved = 0;
   return {
     watch(listener) {
       listeners.add(listener);
+      watchAdded += 1;
       if (typeof onWatch === 'function') {
         const hook = onWatch;
         onWatch = undefined;
         hook();
       }
-      return () => listeners.delete(listener);
+      return () => {
+        if (listeners.delete(listener)) watchRemoved += 1;
+      };
     },
+    ...(typeof backend.authorizeSubject === 'function'
+      ? { authorizeSubject: backend.authorizeSubject }
+      : {}),
     open(subject) {
       if (!active) return { status: 'unavailable' };
       let opened;
@@ -140,7 +148,12 @@ function controlledSource(backend) {
     setActive(value) { active = value === true; },
     setTamper(fn) { tamperReceipts = fn; },
     setOnWatch(fn) { onWatch = fn; },
-    listenerCount: () => listeners.size
+    listenerCount: () => listeners.size,
+    watchStats: () => ({
+      added: watchAdded,
+      removed: watchRemoved,
+      current: listeners.size
+    })
   };
 }
 
@@ -206,9 +219,21 @@ async function controlledEnv(t, options = {}) {
     A: store.openHandle('A').handle,
     B: store.openHandle('B').handle
   };
+  const authorizeSubject = options.authorizeSubject === true
+    ? subject => {
+        try {
+          const state = store.authorizationState(subject);
+          return state.status === 'inactive' ? 'revoked' :
+            state.status === 'unavailable' ? 'unavailable' : 'ok';
+        } catch {
+          return 'unavailable';
+        }
+      }
+    : undefined;
   const source = controlledSource({
     openHandle: subject => store.openHandle(subject),
-    read: handle => store.read(handle)
+    read: handle => store.read(handle),
+    ...(authorizeSubject ? { authorizeSubject } : {})
   });
   const ports = {
     access: access.access,
@@ -1883,4 +1908,271 @@ test('client delta store hardening ignores mismatched incarnation/sequence and l
   observer.onEvent({ ...late, sequence: 4 });
   assert.equal(notifications, 2);
   assert.equal(active, false);
+});
+
+function injectFinalMayReadRevocation(env, triggerCall, id = 'R-101') {
+  const access = env.access.access;
+  const original = access.mayRead;
+  let calls = 0;
+  access.mayRead = function (subject, requirementId, context) {
+    const allowed = original(subject, requirementId, context);
+    if (subject === 'A' && requirementId === id) {
+      calls += 1;
+      if (allowed && calls === triggerCall) {
+        // Reproduce the reviewer's P9c hook: compute true, then revoke and
+        // advance the trusted revision before returning the captured true.
+        env.access.removeGrant('A', id);
+      }
+    }
+    return allowed;
+  };
+  return { calls: () => calls };
+}
+
+test('F6 P9c initial finalAuth mayRead revocation+bump never emits old baseline', async t => {
+  const env = await managedEnv(t);
+  // R-101 mayRead calls on initial resnapshot: #1 project, #2 pendingCheck,
+  // #3 finalAuth. Inject revocation+bump inside #3 after it computed true.
+  const hook = injectFinalMayReadRevocation(env, 3);
+  const view = env.runtime.openView('A');
+  const rec = recorder();
+  const live = trackedStore(view, read);
+  // createViewDeltaStore registers its own observer first; both must fail
+  // closed. (The hook revokes on the first observer's finalAuth; the later
+  // observer starts already revoked.)
+  const handle = view.observeDelta(read, rec.observer);
+  assert.equal(hook.calls() >= 3, true);
+  assert.equal(handle.active(), false);
+  assert.deepEqual(rec.events, [], 'no old baseline may be emitted');
+  assert.equal(rec.closed.length, 1);
+  assert.equal(rec.closed[0].reason, 'revoked');
+  assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' });
+  assert.equal(live.states.length, 0);
+  assert.equal(live.rendered(), 'revoked');
+  assert.equal(live.rendered().includes('R-101'), false);
+  assert.equal(env.access.revision(), 2);
+  assert.deepEqual(await view.query(read), { status: 'unavailable' });
+  const sibling = recorder();
+  assert.equal(view.observe(read, sibling.observer).active(), false);
+  assert.deepEqual(sibling.events, []);
+  assert.equal(sibling.closed[0].reason, 'revoked');
+  // Store canonical state is untouched by the failed authorization attempt.
+  const durable = env.store.read(env.handleA);
+  assert.equal(durable.status, 'ok');
+  assert.equal(durable.revision, 7);
+  live.store.dispose();
+});
+
+test('F6 poll/refresh finalAuth mayRead revocation+bump never emits a fresh old baseline and clears store', async t => {
+  for (const mode of ['poll', 'refresh']) {
+    const env = await managedEnv(t);
+    const view = env.runtime.openView('A');
+    const rec = recorder();
+    const live = trackedStore(view, read);
+    const handle = view.observeDelta(read, rec.observer);
+    assert.equal(handle.active(), true, mode);
+    assert.equal(rec.events.length, 1, mode);
+    assert.deepEqual(lastVisibleResult(rec), f.expectedBaselineA(), mode);
+    assert.deepEqual(live.state().view, f.expectedBaselineA(), mode);
+    // Poll/refresh resnapshot with delivered baseline: #1 previousCheck,
+    // #2 project, #3 pendingCheck, #4 finalAuth.
+    const hook = injectFinalMayReadRevocation(env, 4);
+    if (mode === 'poll') env.scheduler.advance(500);
+    else handle.refresh();
+    assert.equal(hook.calls() >= 4, true, mode);
+    assert.equal(handle.active(), false, mode);
+    assert.equal(rec.events.length, 1, mode + ': no new snapshot/old baseline emitted');
+    assert.deepEqual(lastVisibleResult(rec), f.expectedBaselineA(), mode);
+    assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }], mode);
+    assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' }, mode);
+    assert.equal(live.rendered(), 'revoked', mode);
+    assert.equal(env.access.revision(), 2, mode);
+    assert.deepEqual(await view.query(read), { status: 'unavailable' }, mode);
+    // Old ViewClient stays fenced even if policy is restored; a new observer
+    // would be required for a new baseline.
+    env.access.setGrant('A', ['R-101', 'R-103']);
+    const retry = recorder();
+    assert.equal(view.observeDelta(read, retry.observer).active(), false, mode);
+    assert.deepEqual(retry.events, [], mode);
+    assert.equal(retry.closed[0].reason, 'revoked', mode);
+    assert.equal(env.store.read(env.handleA).status, 'ok', mode);
+    live.store.dispose();
+  }
+});
+
+test('F6 frame-triggered refetch finalAuth mayRead revocation+bump emits no replacement baseline and fences', async t => {
+  const env = await controlledEnv(t);
+  const view = env.consumer.openView('A');
+  const rec = recorder();
+  const handle = view.observeDelta(read, rec.observer);
+  assert.equal(handle.active(), true);
+  assert.equal(rec.events.length, 1);
+  // A wrong-epoch frame triggers handleFailure -> resnapshot. R-101 mayRead:
+  // #1 frame authorize safeStill, #2 previousCheck, #3 project, #4 pendingCheck,
+  // #5 finalAuth. Inject revocation+bump inside #5 after true is computed.
+  const hook = injectFinalMayReadRevocation(env, 5);
+  env.emitFrame(JSON.stringify({ ...f.change1Envelope(), accessEpoch: 'epoch-old' }));
+  env.scheduler.flushDeferred();
+  assert.equal(hook.calls() >= 5, true);
+  assert.equal(handle.active(), false);
+  assert.equal(deltaFrames(rec).length, 0);
+  assert.deepEqual(rec.events.map(event =>
+    event.type === 'invalidate' ? 'invalidate:' + event.reason : event.type
+  ), ['snapshot', 'invalidate:epoch-mismatch']);
+  assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }]);
+  assert.equal(env.access.revision(), 2);
+  assert.deepEqual(await view.query(read), { status: 'unavailable' });
+  assert.equal(env.store.read(env.handles.A).status, 'ok');
+});
+
+test('F6 final commit revision read missing/throw after finalAuth fails closed without emit or Snapshot fallback', async t => {
+  for (const mode of ['throw', 'undefined']) {
+    const env = await managedEnv(t);
+    let calls = 0;
+    const originalRevision = env.access.access.contextRevision;
+    env.access.access.contextRevision = function (subject, context) {
+      calls += 1;
+      // Initial resnapshot: #1 revisionBefore, #2 revisionAfter,
+      // #3 revisionFinal, #4 final commit revision read after finalAuth.
+      if (calls === 4) {
+        if (mode === 'throw') throw new Error('synthetic final revision failure');
+        return undefined;
+      }
+      return originalRevision(subject, context);
+    };
+    const view = env.runtime.openView('A');
+    const rec = recorder();
+    const live = trackedStore(view, read);
+    const handle = view.observeDelta(read, rec.observer);
+    assert.equal(calls >= 4, true, mode);
+    assert.equal(handle.active(), false, mode);
+    assert.deepEqual(rec.events, [], mode + ': no delta/snapshot fallback emit');
+    assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }], mode);
+    assert.deepEqual(live.state(), { kind: 'unavailable', reason: 'revoked' }, mode);
+    assert.equal(live.states.length, 0, mode);
+    assert.equal(live.rendered(), 'revoked', mode);
+    assert.equal(live.rendered().includes('R-101'), false, mode);
+    assert.deepEqual(await view.query(read), { status: 'unavailable' }, mode);
+    const sibling = recorder();
+    assert.equal(view.observe(read, sibling.observer).active(), false, mode);
+    assert.deepEqual(sibling.events, [], mode);
+    assert.equal(sibling.closed[0].reason, 'revoked', mode);
+    live.store.dispose();
+  }
+});
+
+test('F7 client authorization watch is reference-counted across Snapshot/Delta/mixed/repeated cancel+dispose', async t => {
+  const env = await controlledEnv(t, { authorizeSubject: true });
+  const stats = () => env.source.watchStats();
+  assert.deepEqual(stats(), { added: 0, removed: 0, current: 0 });
+  // Snapshot-only observe/cancel releases its client auth watch and can be
+  // observed again later (lazy re-registration).
+  const snapView = env.consumer.openView('A');
+  const snapRec = recorder();
+  const snapHandle = snapView.observe(read, snapRec.observer);
+  assert.equal(snapHandle.active(), true);
+  assert.equal(snapRec.events.length, 1);
+  assert.deepEqual(stats(), { added: 1, removed: 0, current: 1 });
+  snapHandle.cancel();
+  assert.deepEqual(stats(), { added: 1, removed: 1, current: 0 });
+  const snapRecTwo = recorder();
+  const snapHandleTwo = snapView.observe(read, snapRecTwo.observer);
+  assert.equal(snapHandleTwo.active(), true);
+  assert.deepEqual(stats(), { added: 2, removed: 1, current: 1 });
+  snapHandleTwo.cancel();
+  assert.deepEqual(stats(), { added: 2, removed: 2, current: 0 });
+  // Delta observer owns one hub watcher + one client auth watch; cancel
+  // releases both.
+  const deltaView = env.consumer.openView('A');
+  const deltaRec = recorder();
+  const deltaHandle = deltaView.observeDelta(read, deltaRec.observer);
+  assert.equal(deltaHandle.active(), true);
+  assert.equal(stats().current, 2);
+  deltaHandle.cancel();
+  assert.equal(stats().current, 0);
+  // createViewDeltaStore dispose releases both watchers.
+  const live = trackedStore(env.consumer.openView('A'), read);
+  assert.equal(live.state().kind, 'ready');
+  assert.equal(stats().current, 2);
+  live.store.dispose();
+  assert.equal(stats().current, 0);
+  // Re-observe after dispose/cancel works and re-registers lazily.
+  const againRec = recorder();
+  const againHandle = env.consumer.openView('A').observeDelta(read, againRec.observer);
+  assert.equal(againHandle.active(), true);
+  assert.equal(stats().current, 2);
+  againHandle.cancel();
+  assert.equal(stats().current, 0);
+  // Mixed on the same ViewClient: one shared auth watch stays while either
+  // hub has an observer, and is released only when both are cancelled.
+  const mixedView = env.consumer.openView('A');
+  const mixedSnap = mixedView.observe(read, recorder().observer);
+  assert.equal(stats().current, 1);
+  const mixedDelta = mixedView.observeDelta(read, recorder().observer);
+  assert.equal(stats().current, 2);
+  mixedSnap.cancel();
+  assert.equal(stats().current, 2, 'auth watch retained for the remaining delta observer');
+  mixedDelta.cancel();
+  assert.equal(stats().current, 0);
+  // Failure/rejection paths (invalid request) must not leak the auth watch.
+  const rejectedDelta = env.consumer.openView('A').observeDelta(
+    { ...read, pageSize: 2 }, recorder().observer
+  );
+  assert.equal(rejectedDelta.active(), false);
+  assert.equal(stats().current, 0);
+  const rejectedSnap = env.consumer.openView('A').observe(
+    { ...read, pageSize: 2 }, recorder().observer
+  );
+  assert.equal(rejectedSnap.active(), false);
+  assert.equal(stats().current, 0);
+  // Repeated openView -> observeDelta -> cancel cycles return to zero watchers.
+  for (let index = 0; index < 25; index += 1) {
+    const rec = recorder();
+    const handle = env.consumer.openView('A').observeDelta(read, rec.observer);
+    assert.equal(handle.active(), true);
+    assert.equal(stats().current, 2);
+    handle.cancel();
+    assert.equal(stats().current, 0);
+  }
+  assert.equal(stats().added, stats().removed);
+  // A final Snapshot/Delta observation after all loops still works and cleans.
+  const finalSnap = env.consumer.openView('A').observe(read, recorder().observer);
+  assert.equal(stats().current, 1);
+  finalSnap.cancel();
+  assert.equal(stats().current, 0);
+  const finalDelta = env.consumer.openView('A').observeDelta(read, recorder().observer);
+  assert.equal(stats().current, 2);
+  finalDelta.cancel();
+  assert.equal(stats().current, 0);
+  assert.equal(stats().added, stats().removed);
+  // Observer failure closes only that observer; its tracking ref is released
+  // while the shared auth watch remains for the healthy observer, then reaches
+  // zero when the healthy observer cancels.
+  const failView = env.consumer.openView('A');
+  const failingRec = recorder({ throwOnEvent: event => event.type === 'delta' });
+  const healthyRec = recorder();
+  const failingHandle = failView.observeDelta(read, failingRec.observer);
+  const healthyHandle = failView.observeDelta(read, healthyRec.observer);
+  assert.equal(stats().current, 3, 'one auth watch + two delta hub watchers');
+  assert.equal(env.applyAndEmit(f.change1Wire()).status, 'applied');
+  env.scheduler.flushDeferred();
+  assert.equal(failingHandle.active(), false);
+  assert.equal(failingRec.closed[0].reason, 'error');
+  assert.equal(healthyHandle.active(), true);
+  assert.equal(healthyRec.events.length, 2);
+  assert.equal(stats().current, 2, 'auth watch retained for healthy observer');
+  healthyHandle.cancel();
+  assert.equal(stats().current, 0);
+  // Permanent revocation fence releases the shared watch and all hub watchers.
+  const fenceView = env.consumer.openView('A');
+  const fenceSnap = fenceView.observe(read, recorder().observer);
+  const fenceDelta = fenceView.observeDelta(read, recorder().observer);
+  assert.equal(fenceSnap.active(), true);
+  assert.equal(fenceDelta.active(), true);
+  assert.equal(stats().current, 2);
+  env.source.emit({ kind: 'revoked', subject: 'A' });
+  assert.equal(fenceSnap.active(), false);
+  assert.equal(fenceDelta.active(), false);
+  assert.equal(stats().current, 0);
+  assert.equal(stats().added, stats().removed);
 });

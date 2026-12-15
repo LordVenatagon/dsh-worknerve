@@ -954,7 +954,26 @@ export function createViewDeltaHub(options: ViewDeltaHubOptions): ViewDeltaHub {
       if (!record.active) return;
       const finalAuth = safeStill(record, result, state);
       if (!handleCheck(record, finalAuth)) return;
-      record.confirmedRevision = confirmed.revisionValue;
+      // The last external authorization check before commit/emit is the
+      // trusted revision read AFTER finalAuth. finalAuth itself calls
+      // live/mayRead hooks; a hook may revoke/advance revision after computing
+      // its boolean return. Never commit or emit in that window.
+      const commitRevision = readAuthorityRevision(record.authority);
+      if (commitRevision.status !== 'ok') {
+        // A missing/throwing final revision read after finalAuth is also a
+        // terminal fence: never fall through to a Snapshot fallback or emit
+        // the captured baseline from this handle.
+        failClosed(record, 'revoked');
+        return;
+      }
+      if (commitRevision.value !== confirmed.revisionValue) {
+        // The authorization revision moved during the final permission hooks.
+        // Fail closed as a revoked handle; no old baseline may be emitted and
+        // a new ViewClient/baseline is required.
+        failClosed(record, 'revoked');
+        return;
+      }
+      record.confirmedRevision = commitRevision.value;
       const oldCurrent = record.current;
       if (oldCurrent && scopeKey(oldCurrent.stream) !== scopeKey(state.stream)) {
         record.retiredEpochs.add(scopeKey(oldCurrent.stream));

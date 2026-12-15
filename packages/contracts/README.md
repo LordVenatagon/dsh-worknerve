@@ -75,7 +75,11 @@ state, and old handles/callbacks never revive. In the managed Delta assembly, an
 whose subject grant is missing/inactive fails closed for new/old ViewClient query and both observe
 paths instead of degrading to an older Snapshot; only a genuinely absent/uninitialized/failed Delta
 binding may fall back. Every Delta frame also revalidates the trusted authorization revision before
-decode and again before atomic commit. The wire codec/strict staging/receipt decision still live only in the
+decode and again before atomic commit; a resnapshot performs its final trusted revision read after
+the final permission (`mayRead`/live) recheck and immediately before commit/emit, failing closed if
+revoked/changed/missing/throwing. Client-level authorization watches are reference-counted across
+Snapshot and Delta observers: registered for the first active observer, released on the last
+cancel/close/failure, and re-registered lazily by a later observe. The wire codec/strict staging/receipt decision still live only in the
 Node-only `./delta` entry and the managed SQLite owner; browser/client bundles only consume the pure
 `ViewClient`/presentation store contract and never include Ajv, the codec or Node APIs.
 
