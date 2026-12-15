@@ -134,6 +134,14 @@ export default defineConfig({
     port: 4177,
     strictPort: true,
     cors: false,
-    fs: { strict: true, allow: [root, resolve(root, '../../../node_modules')] }
+    fs: {
+      strict: true,
+      allow: [
+        root,
+        resolve(root, '../../../node_modules'),
+        resolve(root, '../../../packages/dsh-plugin'),
+        resolve(root, '../../../packages/presentation')
+      ]
+    }
   }
 });

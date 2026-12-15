@@ -10,6 +10,7 @@ import type {
   ViewQueryResult,
   WorkbenchTimelineResult
 } from '@worknerve/contracts/view';
+import { formatBusinessZonedTime } from '@worknerve/dsh-plugin/client';
 import './style.css';
 
 type Subject = 'A' | 'B';
@@ -64,30 +65,6 @@ function createFixtureView(subject: Subject): ViewClient {
 
 function isOkTimeline(result: ViewQueryResult): result is OkTimeline {
   return result.status === 'ok' && 'items' in result && 'businessTimeZone' in result;
-}
-
-// Keep this algorithm aligned with formatBusinessZonedTime in presentation
-// (tested in integration). It formats an authoritative instant in the
-// confirmed business time zone; date-only planned dates never pass here.
-function formatInstant(instant: string | undefined, timeZone: string): string {
-  if (!instant) return '';
-  const match = /^(.*?)(Z|[+-]\d{2}:\d{2})$/.exec(instant);
-  if (!match || !instant.includes('T')) return '';
-  const parsed = Date.parse(instant);
-  if (!Number.isFinite(parsed)) return '';
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
-    }).formatToParts(new Date(parsed));
-    const pick = (type: string) => parts.find(part => part.type === type)?.value ?? '';
-    const values = ['year', 'month', 'day', 'hour', 'minute', 'second'].map(pick);
-    if (!values.every(Boolean)) return '';
-    return `${values[0]}-${values[1]}-${values[2]} ${values[3]}:${values[4]}:${values[5]}`;
-  } catch {
-    return '';
-  }
 }
 
 const stateLabel: Record<string, string> = {
@@ -178,7 +155,7 @@ function RequirementCard({
                 const key = `${item.id}::${index}`;
                 const isOpen = expanded.has(key);
                 const panelId = `${item.id}-basis-${index}`;
-                const occurrence = formatInstant(change.occurredAt, timeZone);
+                const occurrence = change.occurredAt ? formatBusinessZonedTime(change.occurredAt, timeZone) : '';
                 return (
                   <li key={key} className="change-item" data-change={index + 1}>
                     <div className="change-line">
@@ -233,7 +210,7 @@ function RequirementCard({
                         {item.evidence.length > 0 ? (
                           <ul className="evidence" aria-label={`变更 ${index + 1} 获准证据`}>
                             {item.evidence.map(evidence => {
-                              const observed = formatInstant(evidence.observedAt, timeZone);
+                              const observed = evidence.observedAt ? formatBusinessZonedTime(evidence.observedAt, timeZone) : '';
                               return (
                                 <li key={evidence.id} data-evidence={evidence.id}>
                                   <strong>{evidence.label}</strong>

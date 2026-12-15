@@ -275,6 +275,16 @@ test('managed R-101 store feeds real phases, next node, evidence and #49 resched
     ['R-101-V1', 'R-101-P2', 'synthetic-ci', 1, '2026-12-18T09:00:00+08:00'],
     ['R-101-V2', 'R-101-P3', 'synthetic-ci', 1, '2026-12-18T09:05:00+08:00']
   ]);
+  // F3: the healthy managed R-101 timeline must not degrade because Context
+  // includes its structured requirement root or because the initial
+  // checkpoint is still unknown. Only the authoritative source-unknown is allowed.
+  assert.equal(before.quality.coverage, 'unknown');
+  assert.deepEqual(before.quality.limitations, ['source-unknown']);
+  assert.equal(initial.coverage, 'unknown');
+  assert.deepEqual(initial.limitations, ['source-unknown']);
+  assert.ok(!before.quality.limitations.includes('invalid-source-record'));
+  assert.ok(!initial.limitations.includes('invalid-source-record'));
+  assert.ok(!initial.limitations.includes('source-partial'));
   assert.equal(runtime.r101Perception('A').original, '2026-12-18');
 
   const first = runtime.r101().applyReschedule({
@@ -293,6 +303,16 @@ test('managed R-101 store feeds real phases, next node, evidence and #49 resched
   });
   assert.equal(replay.status, 'ok');
   assert.equal(replay.replayed, true);
+  // Reusing the same command/digest/date with a different or missing
+  // occurrence instant is a conflict; it cannot silently rewrite history.
+  assert.deepEqual(runtime.r101().applyReschedule({
+    command: 'timeline-cmd-1', digest: 'timeline-digest-1', expectedEpoch: 1,
+    subject: 'A', requirementId: 'R-101', date: '2026-12-20', occurredAt: '2026-12-15T02:31:00Z'
+  }), { status: 'conflict' });
+  assert.deepEqual(runtime.r101().applyReschedule({
+    command: 'timeline-cmd-1', digest: 'timeline-digest-1', expectedEpoch: 1,
+    subject: 'A', requirementId: 'R-101', date: '2026-12-20'
+  }), { status: 'conflict' });
   // Invalid occurrence instant is rejected without mutating schedule or occurrences.
   const rejected = runtime.r101().applyReschedule({
     command: 'timeline-cmd-bad', digest: 'timeline-digest-bad', expectedEpoch: 1,
@@ -316,6 +336,14 @@ test('managed R-101 store feeds real phases, next node, evidence and #49 resched
   // does not rewrite phase facts or evidence observation times.
   assert.deepEqual(item.nextNode, { id: 'R-101-P3', label: 'Verification', plannedDate: '2026-12-20' });
   assert.deepEqual(item.evidence.map(evidence => evidence.id), ['R-101-V1', 'R-101-V2']);
+  // After committed reschedules the schedule coverage is complete and the
+  // healthy item/aggregate carry no invalid-source-record or source-partial.
+  assert.equal(item.quality.coverage, 'complete');
+  assert.deepEqual(item.quality.limitations, []);
+  assert.equal(after.coverage, 'complete');
+  assert.deepEqual(after.limitations, []);
+  assert.ok(!after.limitations.includes('invalid-source-record'));
+  assert.ok(!after.limitations.includes('source-partial'));
   // Legacy M2 reads and the #61 graph remain unchanged by the additive projection.
   assert.deepEqual(await runtime.r101View('A').query({ capability: 'requirements.read' }), {
     status: 'ok', requirements: [{ id: 'R-101', title: 'Release preparation', plannedDate: '2026-12-22' }], coverage: 'complete'
@@ -356,4 +384,171 @@ test('managed R-101 reschedule without an occurrence instant keeps occurredAt un
   assert.equal(result.items[0].schedule.current, '2026-12-20');
   assert.deepEqual(result.items[0].schedule.changes, [{ prior: '2026-12-18', next: '2026-12-20' }]);
   assert.equal('occurredAt' in result.items[0].schedule.changes[0], false);
+});
+
+test('managed default R-101 same handle: active→completed→requirement→refresh→reschedule stays authorized and healthy; real revocation still fences', async t => {
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: scratch(t) });
+  t.after(() => runtime.close());
+  assert.equal(await runtime.start(), 'started');
+  // Default managed assembly: no fixture/access ports at all. The store grant
+  // is the only authority for both authorization and delivery fencing.
+  const a = runtime.openView('A');
+  assert.ok(a);
+
+  const active1 = await a.query({ capability });
+  assert.equal(active1.status, 'ok');
+  assert.equal(active1.scope, 'active');
+  assert.deepEqual(active1.items.map(item => item.id), ['R-101']);
+  assert.equal(active1.coverage, 'unknown');
+  assert.deepEqual(active1.limitations, ['source-unknown']);
+  assert.equal(active1.items[0].quality.coverage, 'unknown');
+  assert.deepEqual(active1.items[0].quality.limitations, ['source-unknown']);
+
+  // F2: authorized completed scope is an explicit empty complete slice; it
+  // must not be reachable by unauthorized/revoked subjects below.
+  const completed1 = await a.query({ capability, lifecycle: 'completed' });
+  assert.equal(completed1.status, 'ok');
+  assert.equal(completed1.scope, 'completed');
+  assert.deepEqual(completed1.items, []);
+  assert.equal(completed1.coverage, 'complete');
+  assert.deepEqual(completed1.limitations, []);
+
+  const targeted1 = await a.query({ capability, requirementId: 'R-101' });
+  assert.equal(targeted1.status, 'ok');
+  assert.equal(targeted1.scope, 'requirement');
+  assert.deepEqual(targeted1.items.map(item => item.id), ['R-101']);
+  assert.equal(targeted1.items[0].schedule.original, '2026-12-18');
+  assert.equal(targeted1.items[0].schedule.current, '2026-12-18');
+
+  // F1: repeating/refreshing the same handle never falsely fences it.
+  const active2 = await a.query({ capability });
+  assert.equal(active2.status, 'ok');
+  assert.equal(active2.version, active1.version);
+  const completed2 = await a.query({ capability, lifecycle: 'completed' });
+  assert.equal(completed2.status, 'ok');
+  assert.equal(completed2.version, completed1.version);
+  const targeted2 = await a.query({ capability, requirementId: 'R-101' });
+  assert.equal(targeted2.status, 'ok');
+  assert.equal(targeted2.version, targeted1.version);
+  const targeted3 = await a.query({ capability, requirementId: 'R-101' });
+  assert.equal(targeted3.status, 'ok');
+  assert.equal(targeted3.version, targeted1.version);
+
+  // A real #49 reschedule becomes visible on the same handle after refresh.
+  const first = runtime.r101().applyReschedule({
+    command: 'same-handle-1', digest: 'same-handle-digest-1', expectedEpoch: 1,
+    subject: 'A', requirementId: 'R-101', date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z'
+  });
+  assert.equal(first.status, 'ok');
+  const afterFirst = await a.query({ capability, requirementId: 'R-101' });
+  assert.equal(afterFirst.status, 'ok');
+  assert.equal(afterFirst.items[0].schedule.current, '2026-12-20');
+  assert.deepEqual(afterFirst.items[0].schedule.changes, [
+    { prior: '2026-12-18', next: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z' }
+  ]);
+  assert.equal(afterFirst.items[0].quality.coverage, 'complete');
+  assert.deepEqual(afterFirst.items[0].quality.limitations, []);
+  assert.equal(afterFirst.coverage, 'complete');
+  assert.deepEqual(afterFirst.limitations, []);
+  const activeAfterFirst = await a.query({ capability });
+  assert.equal(activeAfterFirst.status, 'ok');
+  assert.equal(activeAfterFirst.items[0].schedule.current, '2026-12-20');
+  assert.notEqual(activeAfterFirst.version, active1.version);
+
+  const second = runtime.r101().applyReschedule({
+    command: 'same-handle-2', digest: 'same-handle-digest-2', expectedEpoch: 1,
+    subject: 'A', requirementId: 'R-101', date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z'
+  });
+  assert.equal(second.status, 'ok');
+  const afterSecond = await a.query({ capability, requirementId: 'R-101' });
+  assert.equal(afterSecond.status, 'ok');
+  assert.equal(afterSecond.items[0].schedule.original, '2026-12-18');
+  assert.equal(afterSecond.items[0].schedule.current, '2026-12-22');
+  assert.deepEqual(afterSecond.items[0].schedule.changes, [
+    { prior: '2026-12-18', next: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z' },
+    { prior: '2026-12-20', next: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z' }
+  ]);
+  assert.equal(afterSecond.items[0].quality.coverage, 'complete');
+  assert.deepEqual(afterSecond.items[0].quality.limitations, []);
+  const completedAfterReschedule = await a.query({ capability, lifecycle: 'completed' });
+  assert.equal(completedAfterReschedule.status, 'ok');
+  assert.deepEqual(completedAfterReschedule.items, []);
+  const activeAfterSecond = await a.query({ capability });
+  assert.equal(activeAfterSecond.status, 'ok');
+  assert.equal(activeAfterSecond.items[0].schedule.current, '2026-12-22');
+
+  // F2: unauthorized subjects and unknown subjects fail closed for EVERY
+  // timeline scope, including the completed/empty branch.
+  const b = runtime.openView('B');
+  const mallory = runtime.openView('Mallory');
+  assert.deepEqual(await b.query({ capability }), unavailable);
+  assert.deepEqual(await b.query({ capability, lifecycle: 'completed' }), unavailable);
+  assert.deepEqual(await b.query({ capability, requirementId: 'R-101' }), unavailable);
+  assert.deepEqual(await mallory.query({ capability }), unavailable);
+  assert.deepEqual(await mallory.query({ capability, lifecycle: 'completed' }), unavailable);
+  assert.deepEqual(await mallory.query({ capability, requirementId: 'R-101' }), unavailable);
+  // Still authorized A can query all scopes on its handle before revocation.
+  assert.equal((await a.query({ capability })).status, 'ok');
+  assert.equal((await a.query({ capability, lifecycle: 'completed' })).status, 'ok');
+
+  // True revocation fences the previously healthy handle (delivered scope
+  // lost) permanently, and fresh handles also fail closed on completed.
+  runtime.r101().revoke('A');
+  assert.deepEqual(await a.query({ capability }), unavailable);
+  assert.deepEqual(await a.query({ capability, lifecycle: 'completed' }), unavailable);
+  assert.deepEqual(await a.query({ capability, requirementId: 'R-101' }), unavailable);
+  const fresh = runtime.openView('A');
+  assert.deepEqual(await fresh.query({ capability }), unavailable);
+  assert.deepEqual(await fresh.query({ capability, lifecycle: 'completed' }), unavailable);
+  assert.deepEqual(await fresh.query({ capability, requirementId: 'R-101' }), unavailable);
+  assert.equal(runtime.r101Perception('A').status, 'unavailable');
+  assert.equal(await runtime.close(), 'closed');
+});
+
+test('lifecycle projection ignores the structured requirement root but still degrades on unknown node kinds', async t => {
+  const base = publicFixture();
+  const makeRuntime = (nodes) => createBackendRuntime({
+    ...base,
+    timeline: {
+      read: () => ({
+        status: 'ok',
+        businessTimeZone: 'Asia/Singapore',
+        coverage: 'complete',
+        records: [{
+          id: 'R-101', title: 'Release preparation', lifecycle: 'active',
+          schedule: { original: '2026-12-18', current: '2026-12-18', coverage: 'complete', changes: [] },
+          nodes, evidence: [], coverage: 'complete'
+        }]
+      })
+    }
+  });
+  const healthy = makeRuntime([
+    { id: 'R-101', kind: 'requirement', label: 'Release preparation' },
+    { id: 'R-101-P1', kind: 'phase', label: 'Implementation', state: 'next', plannedDate: '2026-12-18' }
+  ]);
+  t.after(() => healthy.close());
+  assert.equal(healthy.start(), 'started');
+  const ok = await healthy.openView('A').query({ capability, requirementId: 'R-101' });
+  assert.equal(ok.status, 'ok');
+  assert.deepEqual(ok.items[0].nodes.map(node => node.id), ['R-101-P1']);
+  assert.deepEqual(ok.items[0].nextNode, { id: 'R-101-P1', label: 'Implementation', plannedDate: '2026-12-18' });
+  assert.equal(ok.items[0].quality.coverage, 'complete');
+  assert.deepEqual(ok.items[0].quality.limitations, []);
+  assert.equal(ok.coverage, 'complete');
+  assert.deepEqual(ok.limitations, []);
+
+  const malformed = makeRuntime([
+    { id: 'R-101', kind: 'requirement', label: 'Release preparation' },
+    { id: 'R-101-P1', kind: 'phase', label: 'Implementation', state: 'next', plannedDate: '2026-12-18' },
+    { id: 'R-101-X1', kind: 'task', label: 'Unknown kind', state: 'later' }
+  ]);
+  t.after(() => malformed.close());
+  assert.equal(malformed.start(), 'started');
+  const degraded = await malformed.openView('A').query({ capability, requirementId: 'R-101' });
+  assert.equal(degraded.status, 'ok');
+  assert.deepEqual(degraded.items[0].nodes.map(node => node.id), ['R-101-P1']);
+  assert.equal(degraded.items[0].quality.coverage, 'partial');
+  assert.deepEqual(degraded.items[0].quality.limitations, ['invalid-source-record']);
+  assert.equal(degraded.coverage, 'partial');
+  assert.ok(degraded.limitations.includes('invalid-source-record'));
 });
