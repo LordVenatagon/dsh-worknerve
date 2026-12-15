@@ -44,6 +44,17 @@ function safePermit(check: () => boolean): boolean {
   }
 }
 
+type SnapshotAccessGuard = () => 'ok' | 'revoked' | 'unavailable';
+function snapshotGuard(guard: SnapshotAccessGuard | undefined): 'ok' | 'revoked' | 'unavailable' {
+  if (typeof guard !== 'function') return 'ok';
+  try {
+    const status = guard();
+    return status === 'revoked' ? 'revoked' : status === 'unavailable' ? 'unavailable' : 'ok';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export interface RequirementSnapshotOptions {
   readonly source?: RequirementSource;
   readonly revision: () => string | number | undefined;
@@ -51,6 +62,10 @@ export interface RequirementSnapshotOptions {
   // Current permission for already delivered requirement ids. Defaults to mayRead.
   readonly stillReadable?: (id: string) => boolean;
   readonly live: () => boolean;
+  // Optional trusted client-level authorization guard (for example the
+  // managed Delta store subject grant). Revoked/unavailable fails closed
+  // before reading or delivering a Snapshot fallback.
+  readonly authorize?: SnapshotAccessGuard;
 }
 
 export interface ContextSnapshotOptions {
@@ -59,6 +74,7 @@ export interface ContextSnapshotOptions {
   readonly source?: RequirementContextSource;
   readonly changes?: ViewSnapshotChangeSource;
   readonly live: () => boolean;
+  readonly authorize?: SnapshotAccessGuard;
 }
 
 export interface ViewSnapshotResolverOptions {
@@ -109,6 +125,9 @@ function createRequirementAuthority(
   const stillReadable = options.stillReadable ?? options.mayRead;
 
   function read(): SnapshotProjectionResult {
+    const guard = snapshotGuard(options.authorize);
+    if (guard === 'revoked') return { status: 'revoked' };
+    if (guard === 'unavailable') return { status: 'unavailable' };
     let cut;
     try {
       cut = trustedSource.cut();
@@ -190,6 +209,9 @@ function createRequirementAuthority(
       }
     },
     authorize(): SnapshotAuthResult {
+      const guard = snapshotGuard(options.authorize);
+      if (guard === 'revoked') return { status: 'revoked' };
+      if (guard === 'unavailable') return { status: 'unavailable' };
       if (!safePermit(options.live)) return { status: 'closed', reason: 'generation-closed' };
       const revision = readRevision(options.revision);
       return revision === undefined ? { status: 'unavailable' } : { status: 'ok', revision };
@@ -197,6 +219,7 @@ function createRequirementAuthority(
     read,
     stillAuthorized(result) {
       if (!('requirements' in result)) return false;
+      if (snapshotGuard(options.authorize) !== 'ok') return false;
       if (!safePermit(options.live)) return false;
       for (const row of result.requirements) {
         if (!safePermit(() => stillReadable(row.id))) return false;
@@ -222,6 +245,7 @@ function createContextAuthority(
 
   function stillAuthorized(result: ViewSnapshotData): boolean {
     if (!('requirementId' in result) || result.requirementId !== requirementId) return false;
+    if (snapshotGuard(options.authorize) !== 'ok') return false;
     if (!safePermit(options.live)) return false;
     if (!safePermit(() => trustedPolicy.mayReadRequirement(requirementId))) return false;
     if (!deliveryRefs(result).every(resource => safePermit(() => trustedPolicy.mayReadResource(resource)))) return false;
@@ -251,11 +275,17 @@ function createContextAuthority(
       }
     },
     authorize(): SnapshotAuthResult {
+      const guard = snapshotGuard(options.authorize);
+      if (guard === 'revoked') return { status: 'revoked' };
+      if (guard === 'unavailable') return { status: 'unavailable' };
       if (!safePermit(options.live)) return { status: 'closed', reason: 'generation-closed' };
       const revision = readRevision(() => policy.revision());
       return revision === undefined ? { status: 'unavailable' } : { status: 'ok', revision };
     },
     read(): SnapshotProjectionResult {
+      const guard = snapshotGuard(options.authorize);
+      if (guard === 'revoked') return { status: 'revoked' };
+      if (guard === 'unavailable') return { status: 'unavailable' };
       try {
         const version = source.version(requirementId);
         const versionBefore = version.status === 'ok' ? version.version : undefined;
@@ -271,6 +301,9 @@ function createContextAuthority(
     },
     stillAuthorized,
     confirmTail(expected, expectedRevision) {
+      const guard = snapshotGuard(options.authorize);
+      if (guard === 'revoked') return 'revoked';
+      if (guard === 'unavailable') return 'unavailable';
       if (!safePermit(options.live)) return 'closed';
       if (lastSourceVersion === undefined) return 'unavailable';
       if (!('requirementId' in expected) || expected.requirementId !== requirementId) return 'changed';

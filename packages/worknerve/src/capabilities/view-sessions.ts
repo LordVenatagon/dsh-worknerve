@@ -1,8 +1,11 @@
 import type {
   ViewClient,
+  ViewDeltaHandle,
+  ViewDeltaObserver,
   ViewSnapshotCloseReason,
   ViewSnapshotObserver
 } from '@worknerve/contracts/view';
+import { rejectViewDelta } from '../domains/context/delta-view.ts';
 import { rejectViewSnapshot } from '../domains/context/snapshot.ts';
 import type { ReadContext } from '../kernels/authorization/index.ts';
 import { requestUnavailable } from './index.ts';
@@ -21,6 +24,9 @@ const denied: ViewClient = {
   onClose: () => () => {},
   observe(_request, observer) {
     return rejectViewSnapshot(observer, 'unavailable');
+  },
+  observeDelta(_request, observer) {
+    return rejectViewDelta(observer, 'unavailable');
   }
 };
 
@@ -43,6 +49,13 @@ export function createViewSessions(
       handle?: ReturnType<NonNullable<ViewClient['observe']>>;
     };
     const observed = new Set<TrackedObserver>();
+    type TrackedDeltaObserver = {
+      original: ViewDeltaObserver;
+      active: boolean;
+      incarnation: number;
+      handle?: ViewDeltaHandle;
+    };
+    const observedDelta = new Set<TrackedDeltaObserver>();
     let stopAttached = false;
     function finalize(entry: TrackedObserver, reason: ViewSnapshotCloseReason) {
       if (!entry.active) return;
@@ -63,6 +76,24 @@ export function createViewSessions(
     }
     function finalizeAll(reason: ViewSnapshotCloseReason) {
       for (const entry of [...observed]) finalize(entry, reason);
+      for (const entry of [...observedDelta]) finalizeDelta(entry, reason);
+    }
+    function finalizeDelta(entry: TrackedDeltaObserver, reason: ViewSnapshotCloseReason) {
+      if (!entry.active) return;
+      entry.active = false;
+      observedDelta.delete(entry);
+      const underlying = entry.handle;
+      entry.handle = undefined;
+      if (underlying) {
+        try { underlying.cancel(); } catch { /* Continue releasing the wrapper. */ }
+      }
+      try {
+        entry.original.onClosed?.(Object.freeze({
+          type: 'closed' as const,
+          incarnation: entry.incarnation,
+          reason
+        }));
+      } catch { /* A close listener cannot block other releases. */ }
     }
     function ensureStopListener() {
       if (stopAttached || !stop) return;
@@ -180,6 +211,85 @@ export function createViewSessions(
           },
           active: () => entry.active && underlying.active()
         };
+      },
+      observeDelta(request, observer) {
+        if (!observer || typeof observer !== 'object' || typeof observer.onEvent !== 'function') {
+          throw new TypeError('View delta observer requires onEvent');
+        }
+        if (!view.active() || !current()) {
+          return rejectViewDelta(observer, stop?.aborted ? 'disconnected' : 'unavailable');
+        }
+        ensureStopListener();
+        if (stop?.aborted) return rejectViewDelta(observer, 'disconnected');
+        if (typeof view.observeDelta !== 'function') return rejectViewDelta(observer, 'unsupported');
+        const entry: TrackedDeltaObserver = {
+          original: observer,
+          active: true,
+          incarnation: 0
+        };
+        const proxy: ViewDeltaObserver = {
+          onEvent(event) {
+            if (!entry.active || stop?.aborted || !view.active() || !current()) return;
+            if (entry.incarnation !== 0 && event.incarnation !== entry.incarnation) return;
+            observer.onEvent(event);
+          },
+          onClosed(closed) {
+            if (!entry.active) return;
+            entry.active = false;
+            observedDelta.delete(entry);
+            entry.handle = undefined;
+            const reason: ViewSnapshotCloseReason = stop?.aborted ? 'disconnected' : closed.reason;
+            try {
+              entry.original.onClosed?.(Object.freeze({
+                type: 'closed' as const,
+                incarnation: closed.incarnation,
+                reason
+              }));
+            } catch { /* A close listener cannot block cleanup. */ }
+          }
+        };
+        let underlying: ViewDeltaHandle;
+        try {
+          underlying = view.observeDelta(request, proxy);
+        } catch (error) {
+          entry.active = false;
+          observedDelta.delete(entry);
+          throw error;
+        }
+        entry.incarnation = underlying.incarnation;
+        if (!entry.active || !underlying.active()) {
+          try { underlying.cancel(); } catch { /* Already released. */ }
+          if (!entry.active) return underlying;
+        }
+        if (stop?.aborted) {
+          try { underlying.cancel(); } catch { /* Continue finalizing. */ }
+          finalizeDelta(entry, 'disconnected');
+          return underlying;
+        }
+        entry.handle = underlying;
+        observedDelta.add(entry);
+        return {
+          incarnation: underlying.incarnation,
+          refresh() {
+            if (!entry.active) return;
+            if (stop?.aborted || !view.active() || !current()) {
+              finalizeDelta(entry, stop?.aborted ? 'disconnected' : 'unavailable');
+              return;
+            }
+            underlying.refresh();
+          },
+          cancel() {
+            if (!entry.active) return;
+            entry.active = false;
+            observedDelta.delete(entry);
+            const handle = entry.handle;
+            entry.handle = undefined;
+            if (handle) {
+              try { handle.cancel(); } catch { /* Already released. */ }
+            }
+          },
+          active: () => entry.active && underlying.active()
+        };
       }
     };
   }
@@ -238,6 +348,7 @@ export function createViewSessions(
       return {
         query: boundedView.query,
         observe: boundedView.observe,
+        observeDelta: boundedView.observeDelta,
         disconnect,
         onClose(listener) {
           const subscription = () => listener();

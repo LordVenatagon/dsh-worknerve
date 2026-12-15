@@ -56,6 +56,9 @@ export type DeltaOpenHandleResult =
   | Readonly<{ status: 'ok'; handle: DeltaHandle }>
   | Readonly<{ status: 'unavailable' }>;
 export type DeltaReadResult = Readonly<{ status: 'ok' } & DeltaStoreState> | Readonly<{ status: 'unauthorized' | 'unavailable' }>;
+export type DeltaAuthorizationState =
+  | Readonly<{ status: 'active'; generation: number }>
+  | Readonly<{ status: 'inactive' | 'no-stream' | 'unavailable' }>;
 
 export type DeltaApplyResult =
   | Readonly<{ status: 'applied' | 'replayed'; receipt: DeltaReceipt; currentRevision: number; baselineGeneratedAt: string }>
@@ -414,6 +417,24 @@ export function createDeltaStore(database: DeltaDatabase) {
       } catch (error) {
         rollback(database);
         throw error;
+      }
+    },
+
+    // Narrow read-only authorization state used by the ViewClient assembly
+    // to distinguish a revoked/missing subject grant from a genuinely
+    // unavailable Delta stream (e.g. before initialize). It exposes no
+    // handle, SQL row or snapshot bytes and never grants access by itself.
+    authorizationState(subject: string): DeltaAuthorizationState {
+      if (closed) return { status: 'unavailable' };
+      if (!isNonEmptyString(subject)) return { status: 'inactive' };
+      try {
+        const stream = selectStream.get() as Row | undefined;
+        if (!stream) return { status: 'no-stream' };
+        const grant = selectGrant.get(subject) as Row | undefined;
+        if (!grant || Number(grant.active) !== 1) return { status: 'inactive' };
+        return { status: 'active', generation: Number(grant.generation) };
+      } catch {
+        return { status: 'unavailable' };
       }
     },
 

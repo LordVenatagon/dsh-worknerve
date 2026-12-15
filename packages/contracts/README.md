@@ -56,6 +56,33 @@ no wire fields, protocol version, codec alias or copied schema.
   in `@worknerve/core/structure` / `@worknerve/dsh-plugin/backend`. Existing #61/#62/#64 Snapshot
   paths remain unchanged and do not depend on Delta; clients never import this Node entry.
 
+## Opt-in authorized view Delta lifecycle (#65)
+
+`@worknerve/contracts/view` additively defines `ViewClient.observeDelta?`, `ViewDeltaEvent`,
+`ViewDeltaSnapshot`, `ViewDeltaFrame` and `ViewDeltaHandle`. Calling the optional method opts into
+the authorized Delta lifecycle for the versioned `worknerve.rc02-requirements-view/v1` projection of
+the complete rc.2 nine-collection Snapshot; existing `query` and `observe` keep their Snapshot and
+invalidation/polling behavior and are the fallback when Delta is absent or initially unavailable.
+The v1 projection maps `plannedDate` only from an explicit `schedule.revision.next` with
+`kind: 'date'`; `instant`/interval/uncertain time values are treated as unprovable mapping
+(fail closed/degrade), never guessed from an offset/Z/case/separator-dependent literal prefix.
+A published `delta` frame always carries the complete visible result after one atomically validated
+batch. Hidden/internal-only differences update the applied canonical revision silently and never
+advance the visible `vs1:` version or emit an event. Invalidation/gap/conflict/overflow triggers an
+authorized fresh Snapshot; revoke/generation/disconnect latch a permanent ViewClient-level fence
+(both Delta and Snapshot paths, including lazy hubs and future observe calls) and clear controlled
+state, and old handles/callbacks never revive. In the managed Delta assembly, an existing stream
+whose subject grant is missing/inactive fails closed for new/old ViewClient query and both observe
+paths instead of degrading to an older Snapshot; only a genuinely absent/uninitialized/failed Delta
+binding may fall back. Every Delta frame also revalidates the trusted authorization revision before
+decode and again before atomic commit; a resnapshot performs its final trusted revision read after
+the final permission (`mayRead`/live) recheck and immediately before commit/emit, failing closed if
+revoked/changed/missing/throwing. Client-level authorization watches are reference-counted across
+Snapshot and Delta observers: registered for the first active observer, released on the last
+cancel/close/failure, and re-registered lazily by a later observe. The wire codec/strict staging/receipt decision still live only in the
+Node-only `./delta` entry and the managed SQLite owner; browser/client bundles only consume the pure
+`ViewClient`/presentation store contract and never include Ajv, the codec or Node APIs.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.
