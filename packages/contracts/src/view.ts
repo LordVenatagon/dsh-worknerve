@@ -37,6 +37,9 @@ export type RequirementPage = Readonly<{
 export type ViewRequest = Readonly<{
   capability: string;
   requirementId?: string;
+  // Workbench timeline scope (default active). Ignored by other capabilities
+  // except their existing validation rules.
+  lifecycle?: TimelineLifecycle;
 }> & RequirementPageRequest;
 
 export type ViewResult =
@@ -303,7 +306,75 @@ export type ViewQueryResult =
   | ViewResult
   | RequirementContextResult
   | RequirementSituationResult
-  | RiskQueryResult;
+  | RiskQueryResult
+  | WorkbenchTimelineResult;
+
+// Additive Workbench timeline projection (M3 #68). This is a read-only
+// authorized projection for the requirements timeline: named lifecycle
+// nodes, the explicit next node, original/current schedule and reschedule
+// occurrences. Planned dates stay date-only; occurrence instants keep their
+// offset and are rendered in the confirmed business time zone by consumers.
+// Unknown dates, unknown next nodes and partial coverage are expressed as
+// absence of a value plus quality, never guessed or collapsed to an empty list.
+export type TimelineLifecycle = 'active' | 'completed';
+export type TimelineNodeKind = 'phase' | 'milestone';
+export type TimelineNodeView = Readonly<{
+  id: string;
+  kind: TimelineNodeKind;
+  label: string;
+  state?: ContextNodeState;
+  plannedDate?: string;
+}>;
+export type TimelineEvidenceView = Readonly<{
+  id: string;
+  nodeId: string;
+  label: string;
+  observedAt?: string;
+  source?: string;
+  version?: number;
+}>;
+export type TimelineRescheduleView = Readonly<{
+  prior: string;
+  next: string;
+  // Authoritative occurrence instant when the committed source recorded it.
+  // Absence means unknown: consumers must not substitute observedAt or a date.
+  occurredAt?: string;
+}>;
+export type TimelineNextNodeView = Readonly<{
+  id: string;
+  label: string;
+  plannedDate?: string;
+}>;
+export type TimelineRequirementView = Readonly<{
+  id: string;
+  title: string;
+  lifecycle: TimelineLifecycle;
+  schedule: Readonly<{
+    original: string;
+    current: string;
+    rescheduled: boolean;
+    changes: readonly TimelineRescheduleView[];
+    coverage: ContextCoverage;
+  }>;
+  nodes: readonly TimelineNodeView[];
+  // Projected only from an explicit `state: 'next'` lifecycle node. Never
+  // chosen by date, title or array order. null means the source did not make
+  // the next node explicit (or made several conflicting ones explicit).
+  nextNode: TimelineNextNodeView | null;
+  evidence: readonly TimelineEvidenceView[];
+  quality: Readonly<{ coverage: ContextCoverage; limitations: readonly ContextLimitation[] }>;
+}>;
+export type WorkbenchTimelineResult =
+  | Readonly<{
+      status: 'ok';
+      scope: TimelineLifecycle | 'requirement';
+      businessTimeZone: string;
+      items: readonly TimelineRequirementView[];
+      coverage: ContextCoverage;
+      limitations: readonly ContextLimitation[];
+      version: string;
+    }>
+  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' | 'invalid-request' }>;
 
 // Authorized snapshot lifecycle (M3 #64). A snapshot is a full, unpaginated
 // authorized projection at a verified cut. Delta transport is deliberately not

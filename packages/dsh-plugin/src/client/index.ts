@@ -2,6 +2,7 @@ import type { StructureReport } from '@worknerve/contracts/structure';
 import type { ViewClient } from '@worknerve/contracts/view';
 import {
   createViewDeltaStore,
+  formatBusinessZonedTime,
   renderRequirementView,
   renderViewDeltaState,
   structureLabel
@@ -15,4 +16,4 @@ export function renderRequirements(view: ViewClient): Promise<string> {
   return renderRequirementView(view);
 }
 
-export { createViewDeltaStore, renderViewDeltaState };
+export { createViewDeltaStore, formatBusinessZonedTime, renderViewDeltaState };

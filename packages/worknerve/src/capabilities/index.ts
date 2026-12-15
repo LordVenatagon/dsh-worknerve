@@ -7,7 +7,8 @@ import type {
   ViewQueryResult,
   ViewRequest,
   ViewSnapshotHandle,
-  ViewSnapshotObserver
+  ViewSnapshotObserver,
+  WorkbenchTimelineResult
 } from '@worknerve/contracts/view';
 import type { RequirementContextReader } from '../domains/context/graph.ts';
 import { readRequirements, type RequirementSource } from '../domains/context/index.ts';
@@ -63,6 +64,12 @@ export interface ViewClientOptions {
   // Perception state; it never exposes scheduler tokens or raw facts.
   readonly risk?: Readonly<{
     read: (requirementId: string) => RiskQueryResult | Readonly<{ status: 'unavailable' }>;
+  }>;
+  // Additive authorized Workbench timeline projection (#68). The trusted
+  // composition binds subject authorization and committed inputs; absence
+  // keeps the capability unavailable.
+  readonly timeline?: Readonly<{
+    read: (request: ViewRequest) => WorkbenchTimelineResult;
   }>;
   // Trusted current authorization guard for the whole client handle. It lets
   // the managed Delta assembly deny legacy query/observe/Snapshot fallback
@@ -284,8 +291,26 @@ export function createViewClient(
       if (guard !== 'ok') return requestUnavailable();
       if (signal?.aborted) return { status: 'cancelled' };
       if (capability !== 'requirements.read' && capability !== 'requirements.context.read' &&
-          capability !== 'requirements.situation.read' && capability !== 'perception.risk.read') {
+          capability !== 'requirements.situation.read' && capability !== 'perception.risk.read' &&
+          capability !== 'workbench.timeline.read') {
         return { status: 'unsupported' };
+      }
+      if (capability === 'workbench.timeline.read') {
+        if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {
+          return { status: 'invalid-request' };
+        }
+        const lifecycle = (request as { lifecycle?: unknown }).lifecycle;
+        if (lifecycle !== undefined && lifecycle !== 'active' && lifecycle !== 'completed') {
+          return { status: 'invalid-request' };
+        }
+        if (!options?.timeline) return requestUnavailable();
+        try {
+          const result = options.timeline.read(request);
+          if (!generation.active()) return requestUnavailable();
+          return signal?.aborted ? { status: 'cancelled' } : result;
+        } catch {
+          return requestUnavailable();
+        }
       }
       if (capability === 'perception.risk.read') {
         if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {

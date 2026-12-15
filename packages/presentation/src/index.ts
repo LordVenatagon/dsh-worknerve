@@ -12,6 +12,34 @@ import type {
 } from '@worknerve/contracts/view';
 import type { StructureReport } from '@worknerve/contracts/structure';
 
+// Formats an authoritative zoned instant in the confirmed business time zone.
+// Planned dates (date-only) must NOT pass through this helper: they have no
+// instant and are displayed verbatim without host/browser time-zone shifting.
+export function formatBusinessZonedTime(instant: string, timeZone: string): string {
+  if (typeof instant !== 'string' || typeof timeZone !== 'string') return '';
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(instant) || !instant.includes('T')) return '';
+  const parsed = Date.parse(instant);
+  if (!Number.isFinite(parsed)) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+    }).formatToParts(new Date(parsed));
+    const pick = (type: string) => parts.find(part => part.type === type)?.value ?? '';
+    const year = pick('year');
+    const month = pick('month');
+    const day = pick('day');
+    const hour = pick('hour');
+    const minute = pick('minute');
+    const second = pick('second');
+    if (![year, month, day, hour, minute, second].every(Boolean)) return '';
+    return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  } catch {
+    return '';
+  }
+}
+
 // Developer diagnostic projection only; not Atlas UI or an authorized business view.
 export function structureLabel(report: StructureReport): string {
   return `Structure: ${report.lifecycle}; business: ${report.availability}`;
