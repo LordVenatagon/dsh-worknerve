@@ -29,11 +29,22 @@ no wire fields, protocol version, codec alias or copied schema.
   mix into the new stream.
 - `decodeDelta` and `decodeAuthorizedSnapshot` parse raw string or UTF-8 bytes strictly: duplicate
   JSON properties, lone surrogates, invalid UTF-8, unsafe or rounded numbers, unknown fields and
-  schema violations are rejected before any state change. `stageDeltaSnapshot`,
-  `validateSnapshotSemantics` and `decideDeltaSubmission` provide the shared full-batch staging,
-  reference/authority/event-arrival checks, authorization-first receipt/reset decision and exact
-  byte digest (`worknerve.delta.submission/v1`) with deterministic receipt identity
-  (`worknerve.delta.receipt/v1`).
+  schema violations are rejected before any state change. A leading UTF-8 BOM (`EF BB BF`) is
+  rejected as `invalid-json` identically for strings and bytes; it is never silently stripped.
+  `date`/`date-time` formats use exact calendar- and precision-aware validators aligned with the
+  public `validate.py`/Python `fromisoformat` boundaries: year 0001–9999, valid Gregorian calendar
+  dates/times, exact arbitrary-precision fractional seconds and normalized timezone offsets
+  (`Z/z`, `±HH`, `±HHMM`, `±HH:MM`); year 0000, leap second 60, invalid dates and out-of-range
+  offsets fail closed. Instant ordering compares exact UTC seconds plus decimal fractions, never
+  millisecond-rounded `Date.parse`. `stageDeltaSnapshot`, `validateSnapshotSemantics` and
+  `decideDeltaSubmission` provide the shared full-batch staging, reference/authority/event-arrival
+  checks, authorization-first receipt/reset decision and exact byte digest
+  (`worknerve.delta.submission/v1`) with deterministic receipt identity
+  (`worknerve.delta.receipt/v1`). `stageDeltaSnapshot` is a trusted post-decode entry for already
+  validated domain objects; do not pass hand-authored objects to it as a substitute for wire
+  decoding. Untrusted bytes go through `decodeDelta`/`decodeAuthorizedSnapshot`,
+  `decideDeltaSubmission`, or the SQLite owner below, which enforce strict parsing, digest and
+  receipt rules.
 - The entry is consumed by the narrow SQLite owner exposed as `createManagedWorkNerveRuntime({ deltaDatabasePath }).delta()`
   in `@worknerve/core/structure` / `@worknerve/dsh-plugin/backend`. Existing #61/#62/#64 Snapshot
   paths remain unchanged and do not depend on Delta; clients never import this Node entry.

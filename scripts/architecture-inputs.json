@@ -17,8 +17,7 @@
     "category": "node-runtime",
     "source": "contracts/src/delta.ts",
     "runtimeImports": {
-      "ajv/dist/2020.js": "ajv",
-      "ajv-formats": "ajv-formats"
+      "ajv/dist/2020.js": "ajv"
     },
     "assets": {
       "../../../reference/S1-RC02-05/schemas/protocol.json": {

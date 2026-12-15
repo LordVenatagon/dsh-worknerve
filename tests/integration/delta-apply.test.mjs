@@ -616,3 +616,88 @@ test('receipt identity helper and encoded keys are deterministic for the full ve
   assert.equal(receipt.receiptId, vectors.receiptVector.receiptId);
   assert.equal(encodeLogicalKey('resolutions', ['ns-a', 'work.requirement', 'R-103-需求-😀', 'title']), keys.resolutions.unicodeTitle);
 });
+
+test('sub-millisecond reversals and year-zero times are rejected by staging and decision', () => {
+  const assertPut = (collection, key, value, commitId) => deltaEnvelope({
+    commitId,
+    mutations: [{ op: 'put', collection, key, reason: 'correct', value }]
+  });
+  const reversedAssertion = structuredClone(baseSnapshot().assertions[0]);
+  reversedAssertion.validTime = {
+    kind: 'interval',
+    start: { kind: 'instant', value: '2026-12-15T03:00:00.000900Z' },
+    end: { kind: 'instant', value: '2026-12-15T03:00:00.000100Z' }
+  };
+  const reversedAssertionEnvelope = assertPut('assertions', keys.assertions.a1, reversedAssertion, 'time-assertion-reversed');
+  const decodedAssertion = decodeDelta(JSON.stringify(reversedAssertionEnvelope));
+  assert.equal(decodedAssertion.ok, true);
+  assert.deepEqual(stageDeltaSnapshot(baseSnapshot(), decodedAssertion.value),
+    { ok: false, reason: 'invalid-result', detail: 'reversed temporal bounds' });
+  assert.deepEqual(decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: JSON.stringify(reversedAssertionEnvelope), authorize: () => true
+  }), { status: 'rejected', reason: 'invalid-result' });
+
+  const reversedEvent = structuredClone(baseSnapshot().events[0]);
+  reversedEvent.occurredAt = {
+    kind: 'uncertain',
+    earliest: { kind: 'instant', value: '2026-12-15T03:00:00.000000900Z' },
+    latest: { kind: 'instant', value: '2026-12-15T03:00:00.000000100Z' }
+  };
+  const reversedEventEnvelope = assertPut('events', keys.events.e1, reversedEvent, 'time-event-reversed');
+  const decodedEvent = decodeDelta(JSON.stringify(reversedEventEnvelope));
+  assert.equal(decodedEvent.ok, true);
+  assert.deepEqual(stageDeltaSnapshot(baseSnapshot(), decodedEvent.value),
+    { ok: false, reason: 'invalid-result', detail: 'reversed temporal bounds' });
+  assert.deepEqual(decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: JSON.stringify(reversedEventEnvelope), authorize: () => true
+  }), { status: 'rejected', reason: 'invalid-result' });
+
+  const reversedActivity = {
+    ref: { namespaceId: 'ns-a', type: 'work.activity', id: 'ACT-1' },
+    revision: 'r1',
+    sourceRefs: [{ sourceInstanceId: 'src-1', resourceType: 'activity', externalId: 'ACT-1' }],
+    data: {
+      title: 'Tracked activity',
+      subject: { ...baseSnapshot().entities[0].ref },
+      startedAt: { kind: 'instant', value: '2026-12-15T03:00:00.000900+08:00' },
+      endedAt: { kind: 'instant', value: '2026-12-14T19:00:00.000100Z' }
+    }
+  };
+  const reversedActivityEnvelope = assertPut('entities', '["ns-a","work.activity","ACT-1"]', reversedActivity, 'time-activity-reversed');
+  const decodedActivity = decodeDelta(JSON.stringify(reversedActivityEnvelope));
+  assert.equal(decodedActivity.ok, true);
+  assert.deepEqual(stageDeltaSnapshot(baseSnapshot(), decodedActivity.value),
+    { ok: false, reason: 'invalid-result', detail: 'reversed temporal bounds' });
+  assert.deepEqual(decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: JSON.stringify(reversedActivityEnvelope), authorize: () => true
+  }), { status: 'rejected', reason: 'invalid-result' });
+
+  for (const [commitId, validTime] of [
+    ['time-year-zero-date', { kind: 'date', value: '0000-01-01', calendarRef: 'gregorian' }],
+    ['time-year-zero-instant', { kind: 'instant', value: '0000-12-31T23:59:59Z' }],
+    ['time-leap-second', { kind: 'instant', value: '2026-12-15T23:59:60Z' }],
+    ['time-offset-overflow', { kind: 'instant', value: '2026-12-15T03:00:00+24:00' }]
+  ]) {
+    const invalidAssertion = structuredClone(baseSnapshot().assertions[0]);
+    invalidAssertion.validTime = validTime;
+    const envelope = assertPut('assertions', keys.assertions.a1, invalidAssertion, commitId);
+    assert.deepEqual(decodeDelta(JSON.stringify(envelope)), { ok: false, failure: 'invalid-record' }, commitId);
+    assert.deepEqual(decideDeltaSubmission({
+      stream, current: baseSnapshot(), receipts: [], wire: JSON.stringify(envelope), authorize: () => true
+    }), { status: 'rejected', reason: 'invalid-record' }, commitId);
+  }
+
+  const validAssertion = structuredClone(baseSnapshot().assertions[0]);
+  validAssertion.validTime = {
+    kind: 'interval',
+    start: { kind: 'instant', value: '2026-12-15T03:00:00.000000100+0800' },
+    end: { kind: 'instant', value: '2026-12-14T19:00:00.000000900Z' }
+  };
+  const validEnvelope = assertPut('assertions', keys.assertions.a1, validAssertion, 'time-valid-boundary');
+  const accepted = decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: JSON.stringify(validEnvelope), authorize: () => true
+  });
+  assert.equal(accepted.status, 'accepted');
+  assert.deepEqual(accepted.snapshot.assertions[0].validTime, validAssertion.validTime);
+  assert.equal(accepted.snapshot.generatedAt, baseSnapshot().generatedAt);
+});

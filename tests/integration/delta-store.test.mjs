@@ -461,3 +461,126 @@ test('reopen preserves committed state, receipts, grants and dead handles; mid-t
   assert.equal(second.store.read(handle).snapshot.generatedAt, t0);
   await second.runtime.close();
 });
+
+test('sub-millisecond reversals and year-zero times make zero SQLite updates on apply; valid boundaries persist', async t => {
+  const path = scratch(t);
+  const { store, handle } = await bootstrap(t, path);
+  const rawBefore = rawState(path);
+  const readBefore = store.read(handle);
+  const putAssertion = (commitId, value) => JSON.stringify(deltaEnvelope({
+    commitId,
+    mutations: [{ op: 'put', collection: 'assertions', key: keys.assertions.a1, reason: 'correct', value }]
+  }));
+
+  const reversedMicro = structuredClone(baseSnapshot().assertions[0]);
+  reversedMicro.validTime = {
+    kind: 'interval',
+    start: { kind: 'instant', value: '2026-12-15T03:00:00.000900Z' },
+    end: { kind: 'instant', value: '2026-12-15T03:00:00.000100Z' }
+  };
+  const reversedNano = structuredClone(baseSnapshot().assertions[0]);
+  reversedNano.validTime = {
+    kind: 'uncertain',
+    earliest: { kind: 'instant', value: '2026-12-15T03:00:00.000000900Z' },
+    latest: { kind: 'instant', value: '2026-12-15T03:00:00.000000100Z' }
+  };
+  const failures = [
+    ['store-time-micro-reversed', reversedMicro, { status: 'rejected', reason: 'invalid-result' }],
+    ['store-time-nano-reversed', reversedNano, { status: 'rejected', reason: 'invalid-result' }]
+  ];
+  for (const [label, value] of [
+    ['store-time-year-zero-date', { kind: 'date', value: '0000-01-01', calendarRef: 'gregorian' }],
+    ['store-time-year-zero-instant', { kind: 'instant', value: '0000-01-01T00:00:00Z' }],
+    ['store-time-leap-second', { kind: 'instant', value: '2026-12-15T23:59:60Z' }]
+  ]) {
+    const assertion = structuredClone(baseSnapshot().assertions[0]);
+    assertion.validTime = value;
+    failures.push([label, assertion, { status: 'rejected', reason: 'invalid-record' }]);
+  }
+  for (const [commitId, assertion, expected] of failures) {
+    assert.deepEqual(store.apply(handle, putAssertion(commitId, assertion)), expected, commitId);
+    assert.deepEqual(rawState(path), rawBefore, commitId + ' must not update SQLite');
+    assert.deepEqual(store.read(handle), readBefore, commitId + ' must not change readable state');
+  }
+  assert.equal(rawState(path).receipts.length, 0);
+
+  const validAssertion = structuredClone(baseSnapshot().assertions[0]);
+  validAssertion.validTime = {
+    kind: 'interval',
+    start: { kind: 'instant', value: '2026-12-15T03:00:00.000000100+0800' },
+    end: { kind: 'instant', value: '2026-12-14T19:00:00.000000900Z' }
+  };
+  const applied = store.apply(handle, putAssertion('store-time-valid', validAssertion));
+  assert.equal(applied.status, 'applied');
+  assert.equal(applied.currentRevision, 10);
+  assert.equal(applied.baselineGeneratedAt, t0);
+  const read = store.read(handle);
+  assert.equal(read.status, 'ok');
+  assert.equal(read.revision, 10);
+  assert.equal(read.baselineGeneratedAt, t0);
+  assert.deepEqual(read.snapshot.assertions[0].validTime, validAssertion.validTime);
+  assert.deepEqual(read.snapshot.entities, baseSnapshot().entities);
+  assert.equal(rawState(path).receipts.length, 1);
+  assert.deepEqual(rawState(path).quickCheck, ['ok']);
+});
+
+test('BOM is rejected consistently by store apply/initialize/reset for bytes and strings; no-BOM bytes still work', async t => {
+  const path = scratch(t);
+  const { store, handle } = await bootstrap(t, path);
+  const BOM = '\ufeff';
+  const bomBytes = Buffer.from([0xef, 0xbb, 0xbf]);
+  const rawBefore = rawState(path);
+  const readBefore = store.read(handle);
+  const bomDelta = Buffer.concat([bomBytes, Buffer.from(fullWire, 'utf8')]);
+  assert.deepEqual(store.apply(handle, bomDelta), { status: 'rejected', reason: 'invalid-json' });
+  assert.deepEqual(store.apply(handle, BOM + fullWire), { status: 'rejected', reason: 'invalid-json' });
+  assert.deepEqual(rawState(path), rawBefore);
+  assert.deepEqual(store.read(handle), readBefore);
+
+  // The exact same Delta without BOM is still a valid byte submission.
+  const applied = store.apply(handle, Buffer.from(fullWire, 'utf8'));
+  assert.equal(applied.status, 'applied');
+  assert.deepEqual(applied.receipt, vectors.receiptVector);
+  assert.equal(applied.currentRevision, 10);
+  const rawApplied = rawState(path);
+  assert.equal(rawApplied.receipts.length, 1);
+  assert.equal(rawApplied.receipts[0].digest, vectors.receiptVector.digest);
+  // BOM-prefixed replay/conflict attempts stay rejected and never become a receipt.
+  assert.deepEqual(store.apply(handle, bomDelta), { status: 'rejected', reason: 'invalid-json' });
+  assert.deepEqual(store.apply(handle, BOM + fullWire), { status: 'rejected', reason: 'invalid-json' });
+  assert.deepEqual(rawState(path), rawApplied);
+  // No-BOM exact replay is still the idempotent path.
+  const replay = store.apply(handle, fullWire);
+  assert.equal(replay.status, 'replayed');
+  assert.deepEqual(replay.receipt, vectors.receiptVector);
+  assert.deepEqual(rawState(path), rawApplied);
+
+  const snapshot2 = afterSnapshot();
+  snapshot2.accessEpoch = 'epoch-2';
+  snapshot2.revision = 20;
+  snapshot2.generatedAt = t1;
+  const stream2 = streamWith({ accessEpoch: 'epoch-2', lineageId: 'lineage-2' });
+  const snapshotText = JSON.stringify(snapshot2);
+  assert.deepEqual(store.reset(stream2, Buffer.concat([bomBytes, Buffer.from(snapshotText, 'utf8')])),
+    { status: 'invalid', reason: 'invalid-json' });
+  assert.deepEqual(store.reset(stream2, BOM + snapshotText), { status: 'invalid', reason: 'invalid-json' });
+  assert.deepEqual(rawState(path), rawApplied);
+  const reset = store.reset(stream2, Buffer.from(snapshotText, 'utf8'));
+  assert.deepEqual(reset, { status: 'ok', revision: 20, baselineGeneratedAt: t1 });
+
+  const path2 = scratch(t);
+  const second = await open(t, path2);
+  assert.deepEqual(second.store.initialize(stream, Buffer.concat([bomBytes, Buffer.from(JSON.stringify(baseSnapshot()), 'utf8')])),
+    { status: 'invalid', reason: 'invalid-json' });
+  const rawRejected = rawState(path2);
+  assert.equal(rawRejected.stream, null);
+  assert.equal(rawRejected.receipts.length, 0);
+  assert.equal(rawRejected.seen.length, 0);
+  const yearZero = baseSnapshot();
+  yearZero.generatedAt = '0000-01-01T00:00:00Z';
+  assert.deepEqual(second.store.initialize(stream, JSON.stringify(yearZero)),
+    { status: 'invalid', reason: 'invalid-schema' });
+  assert.equal(rawState(path2).stream, null);
+  assert.deepEqual(second.store.initialize(stream, Buffer.from(JSON.stringify(baseSnapshot()), 'utf8')),
+    { status: 'ok', revision: 7, baselineGeneratedAt: t0 });
+});

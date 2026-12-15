@@ -1,5 +1,4 @@
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import schema from '../../../reference/S1-RC02-05/schemas/protocol.json' with { type: 'json' };
 import extensionRegistry from '../../../reference/S1-RC02-05/registry/extension-registry.json' with { type: 'json' };
 
@@ -52,7 +51,12 @@ const REMOVAL_REASONS = new Set(['retire', 'retract', 'evict']);
 // The same frozen rc.2 schema/registry assets are validated by Ajv without
 // relaxation, coercion or field removal. This entry is Node-only.
 const ajv = new Ajv2020({ strict: true, strictTypes: false, ownProperties: true });
-addFormats.default(ajv);
+// The frozen schema uses only date and date-time formats. Register exact
+// calendar/precision-aware validators instead of ajv-formats' looser regex
+// checks (for example year 0000 or leap-second 60 must fail like Python's
+// fromisoformat used by the public validate.py reference).
+ajv.addFormat('date', (value: string) => isValidProtocolDate(value));
+ajv.addFormat('date-time', (value: string) => parseExactInstant(value) !== undefined);
 const definitions = (schema as { $defs: Record<string, unknown> }).$defs;
 const definitionValidators = new Map<string, ReturnType<typeof ajv.compile>>();
 const fragmentValidators = new WeakMap<object, ReturnType<typeof ajv.compile>>();
@@ -584,7 +588,10 @@ function decodeWireText(wire: string | Uint8Array): { ok: true; text: string; by
   if (!(wire instanceof Uint8Array)) return { ok: false, failure: 'invalid-encoding' };
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(wire);
+    // ignoreBOM: true keeps a leading EF BB BF as U+FEFF in the text instead
+    // of silently stripping it, so bytes follow the same parser path (and
+    // fail with invalid-json) as a string beginning with that character.
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(wire);
   } catch {
     return { ok: false, failure: 'invalid-encoding' };
   }
@@ -935,18 +942,83 @@ function valueAt(data: unknown, property: string): { present: boolean; value: un
   return { present: true, value: current };
 }
 
-type TimeValue = Readonly<{ kind: 'date'; calendarRef: string; value: string }> | Readonly<{ kind: 'instant'; value: number }>;
+type ExactInstant = Readonly<{ kind: 'instant'; seconds: bigint; fraction: string }>;
+type TimeValue = Readonly<{ kind: 'date'; calendarRef: string; value: string }> | ExactInstant;
+
+const DATE_VALUE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const INSTANT_VALUE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})([Tt ])(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}(?::?\d{2})?)$/;
+
+function validCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
+}
+
+function isValidProtocolDate(value: string): boolean {
+  const match = DATE_VALUE_PATTERN.exec(value);
+  return !!match && validCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
+// Exact civil-date-to-days arithmetic (proleptic Gregorian, year >= 1).
+function daysFromCivil(year: number, month: number, day: number): bigint {
+  const adjustedYear = month <= 2 ? year - 1 : year;
+  const era = Math.floor(adjustedYear / 400);
+  const yearOfEra = adjustedYear - era * 400;
+  const dayOfYear = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
+  return BigInt(era * 146097 + dayOfEra - 719468);
+}
+
+// Parses ISO/RFC3339 instants accepted by the frozen date-time format (Z/z,
+// ±HH, ±HHMM or ±HH:MM offsets) without any floating-point or millisecond
+// truncation. Fractional seconds are kept as exact arbitrary-precision decimal
+// digits, so microseconds, nanoseconds and finer reversals are preserved.
+function parseExactInstant(value: string): Readonly<{ seconds: bigint; fraction: string }> | undefined {
+  const match = INSTANT_VALUE_PATTERN.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[5]);
+  const minute = Number(match[6]);
+  const second = Number(match[7]);
+  if (!validCalendarDate(year, month, day) || hour > 23 || minute > 59 || second > 59) return undefined;
+  let offsetSeconds = 0;
+  const zone = match[9];
+  if (zone !== 'Z' && zone !== 'z') {
+    const sign = zone[0] === '-' ? -1 : 1;
+    const digits = zone.slice(1).replace(':', '');
+    const offsetHours = Number(digits.slice(0, 2));
+    const offsetMinutes = digits.length === 4 ? Number(digits.slice(2, 4)) : 0;
+    if (offsetHours > 23 || offsetMinutes > 59) return undefined;
+    offsetSeconds = sign * (offsetHours * 3600 + offsetMinutes * 60);
+  }
+  const fraction = (match[8] ?? '').replace(/0+$/, '');
+  const seconds = daysFromCivil(year, month, day) * 86400n +
+    BigInt(hour * 3600 + minute * 60 + second - offsetSeconds);
+  return { seconds, fraction };
+}
+
+function compareExactInstants(left: ExactInstant, right: ExactInstant): number {
+  if (left.seconds !== right.seconds) return left.seconds < right.seconds ? -1 : 1;
+  const width = Math.max(left.fraction.length, right.fraction.length);
+  const leftFraction = left.fraction.padEnd(width, '0');
+  const rightFraction = right.fraction.padEnd(width, '0');
+  return leftFraction < rightFraction ? -1 : leftFraction > rightFraction ? 1 : 0;
+}
 
 function timeValue(value: Record<string, unknown>): TimeValue {
   if (value.kind === 'date') {
     requireInvariant(typeof value.calendarRef === 'string' && typeof value.value === 'string' && value.value.length > 0,
       'malformed date time bound');
+    requireInvariant(isValidProtocolDate(value.value), 'invalid date time bound');
     return { kind: 'date', calendarRef: value.calendarRef, value: value.value };
   }
   requireInvariant(value.kind === 'instant' && typeof value.value === 'string', 'incomparable temporal bounds');
-  const parsed = Date.parse(value.value);
-  requireInvariant(Number.isFinite(parsed), 'malformed instant time bound');
-  return { kind: 'instant', value: parsed };
+  const parsed = parseExactInstant(value.value);
+  requireInvariant(parsed !== undefined, 'malformed instant time bound');
+  return { kind: 'instant', ...parsed };
 }
 
 function timeOrder(earlier: Record<string, unknown>, later: Record<string, unknown>) {
@@ -957,7 +1029,7 @@ function timeOrder(earlier: Record<string, unknown>, later: Record<string, unkno
     requireInvariant(left.calendarRef === right.calendarRef, 'incomparable temporal bounds');
     requireInvariant(left.value <= right.value, 'reversed temporal bounds');
   } else if (left.kind === 'instant' && right.kind === 'instant') {
-    requireInvariant(left.value <= right.value, 'reversed temporal bounds');
+    requireInvariant(compareExactInstants(left, right) <= 0, 'reversed temporal bounds');
   }
 }
 
@@ -1170,8 +1242,13 @@ function validateSnapshotCore(snapshot: Record<string, unknown>): void {
 
 export type ValidationResult = Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>;
 
+// Mirrors public validate.py validate_snapshot, which starts with the frozen
+// Snapshot schema (including exact date/date-time formats) before contextual
+// invariants. Direct callers therefore get the same fail-closed boundary as
+// decodeAuthorizedSnapshot and staged Delta results.
 export function validateSnapshotSemantics(snapshot: unknown): ValidationResult {
   if (!isPlainObject(snapshot)) return { ok: false, error: 'snapshot must be an object' };
+  if (!validateProtocolDefinition('Snapshot', snapshot)) return { ok: false, error: 'snapshot schema mismatch' };
   try {
     validateSnapshotCore(snapshot);
     return { ok: true };
@@ -1186,6 +1263,14 @@ export function validateSnapshotSemantics(snapshot: unknown): ValidationResult {
 // Atomic staging: compute the complete post-batch Snapshot and validate it.
 // ---------------------------------------------------------------------------
 
+/**
+ * Trusted post-decode staging entry. `current` and `delta` are already
+ * validated domain objects (for example from decodeAuthorizedSnapshot /
+ * decodeDelta or the SQLite owner). Do not treat hand-authored objects passed
+ * here as wire input: untrusted bytes must go through decodeDelta /
+ * decideDeltaSubmission / the store, which enforce strict parsing, schema,
+ * exact digest and receipt rules.
+ */
 export function stageDeltaSnapshot(current: CanonicalSnapshot, delta: DeltaEnvelope): StageDeltaResult {
   if (!current || typeof current !== 'object') return { ok: false, reason: 'invalid-result', detail: 'missing current snapshot' };
   if (delta.protocolVersion !== current.protocolVersion ||

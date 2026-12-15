@@ -13,7 +13,8 @@ import {
   decodeLogicalKey,
   deltaDigest,
   encodeLogicalKey,
-  logicalKeyOf
+  logicalKeyOf,
+  validateSnapshotSemantics
 } from '../../packages/contracts/dist/delta.js';
 import {
   afterSnapshot,
@@ -296,4 +297,149 @@ test('after literal fixture carries the expected Unicode and baseline metadata',
   assert.equal(after.revision, 10);
   assert.equal(after.generatedAt, baseSnapshot().generatedAt);
   assert.equal(encodeLogicalKey('entities', ['ns-a', 'work.requirement', 'R-103-需求-😀']), keys.entities.unicode);
+});
+
+test('exact instant comparison rejects sub-millisecond reversals, invalid calendar years and bad offsets', () => {
+  const instant = value => ({ kind: 'instant', value });
+  const date = value => ({ kind: 'date', value, calendarRef: 'gregorian' });
+  const interval = (start, end) => ({ kind: 'interval', start, end });
+  const uncertain = (earliest, latest) => ({ kind: 'uncertain', earliest, latest });
+  const withValidTime = value => {
+    const snapshot = baseSnapshot();
+    snapshot.assertions[0].validTime = value;
+    return snapshot;
+  };
+  const withActivityTimes = (startedAt, endedAt) => {
+    const snapshot = baseSnapshot();
+    snapshot.entities.push({
+      ref: { namespaceId: 'ns-a', type: 'work.activity', id: 'ACT-1' },
+      revision: 'r1',
+      sourceRefs: [{ sourceInstanceId: 'src-1', resourceType: 'activity', externalId: 'ACT-1' }],
+      data: { title: 'Tracked activity', subject: { ...baseSnapshot().entities[0].ref }, startedAt, endedAt }
+    });
+    return snapshot;
+  };
+
+  // Reviewer counterexample: Date.parse used to collapse both to the same millisecond.
+  const reversedMicro = interval(instant('2026-12-15T03:00:00.000900Z'), instant('2026-12-15T03:00:00.000100Z'));
+  const reversedMicroSnapshot = withValidTime(reversedMicro);
+  assert.deepEqual(validateSnapshotSemantics(reversedMicroSnapshot), { ok: false, error: 'reversed temporal bounds' });
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(reversedMicroSnapshot), stream), { ok: false, failure: 'invalid-snapshot' });
+
+  const reversedNano = interval(instant('2026-12-15T03:00:00.000000900Z'), instant('2026-12-15T03:00:00.000000100Z'));
+  assert.equal(validateSnapshotSemantics(withValidTime(reversedNano)).ok, false);
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(withValidTime(reversedNano)), stream), { ok: false, failure: 'invalid-snapshot' });
+  const reversedPico = interval(instant('2026-12-15T03:00:00.0000000002Z'), instant('2026-12-15T03:00:00.0000000001Z'));
+  assert.equal(validateSnapshotSemantics(withValidTime(reversedPico)).ok, false);
+
+  const reversedUncertain = uncertain(instant('2026-12-15T03:00:00.000900Z'), instant('2026-12-15T03:00:00.000100Z'));
+  assert.deepEqual(validateSnapshotSemantics(withValidTime(reversedUncertain)), { ok: false, error: 'reversed temporal bounds' });
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(withValidTime(reversedUncertain)), stream), { ok: false, failure: 'invalid-snapshot' });
+
+  const reversedActivity = withActivityTimes(instant('2026-12-15T03:00:00.000900Z'), instant('2026-12-15T03:00:00.000100Z'));
+  assert.deepEqual(validateSnapshotSemantics(reversedActivity), { ok: false, error: 'reversed temporal bounds' });
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(reversedActivity), stream), { ok: false, failure: 'invalid-snapshot' });
+  const reversedActivityNano = withActivityTimes(instant('2026-12-15T03:00:00.123456789Z'), instant('2026-12-15T03:00:00.123456788Z'));
+  assert.equal(validateSnapshotSemantics(reversedActivityNano).ok, false);
+
+  // Forward/equal instants and offset normalization remain valid.
+  for (const value of [
+    interval(instant('2026-12-15T03:00:00.000100Z'), instant('2026-12-15T03:00:00.000900Z')),
+    interval(instant('2026-12-15T03:00:00.000000100Z'), instant('2026-12-15T03:00:00.000000900Z')),
+    interval(instant('2026-12-15T03:00:00.000900+08:00'), instant('2026-12-14T19:00:00.000900Z')),
+    interval(instant('2026-12-15T03:00:00.000100+0800'), instant('2026-12-15T03:00:00.000900+0800')),
+    interval(instant('2026-12-15T03:00:00.000100+08'), instant('2026-12-14T19:00:00.000900Z')),
+    interval(instant('2026-12-14T19:00:00.000900Z'), instant('2026-12-15T03:00:00.000900+08:00')),
+    interval(instant('2026-12-15T23:59:59.999999999+23:59'), instant('2026-12-15T23:59:59.999999999+23:59')),
+    uncertain(instant('2026-12-14T19:00:00.000100Z'), instant('2026-12-15T03:00:00.000900+08:00')),
+    interval(instant('0001-01-01T00:00:00.000000000Z'), instant('9999-12-31T23:59:59.999999999Z')),
+    interval(date('0001-01-01'), date('9999-12-31')),
+    interval(date('2024-02-29'), date('2024-02-29')),
+    interval(instant('2026-12-15t03:00:00z'), instant('2026-12-15 03:00:00Z')),
+    interval(instant('2026-12-15T03:00:00+00'), instant('2026-12-15T03:00:00-00:00'))
+  ]) {
+    const snapshot = withValidTime(value);
+    assert.deepEqual(validateSnapshotSemantics(snapshot), { ok: true }, JSON.stringify(value));
+    assert.equal(decodeAuthorizedSnapshot(JSON.stringify(snapshot), stream).ok, true, JSON.stringify(value));
+  }
+  assert.equal(validateSnapshotSemantics(withActivityTimes(
+    instant('2026-12-15T03:00:00.000100+08:00'), instant('2026-12-14T19:00:00.000900Z')
+  )).ok, true);
+
+  // Reversed intervals across timezone offsets (not just unequal strings).
+  for (const value of [
+    interval(instant('2026-12-15T03:00:00.000900+08:00'), instant('2026-12-14T19:00:00.000100Z')),
+    interval(instant('2026-12-15T03:00:00.000900+0800'), instant('2026-12-15T03:00:00.000100+0800')),
+    interval(instant('2026-12-15T03:00:00.000900+08'), instant('2026-12-14T19:00:00.000100Z')),
+    interval(date('2024-03-01'), date('2024-02-29'))
+  ]) {
+    const snapshot = withValidTime(value);
+    assert.equal(validateSnapshotSemantics(snapshot).ok, false, JSON.stringify(value));
+    assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(snapshot), stream), { ok: false, failure: 'invalid-snapshot' }, JSON.stringify(value));
+  }
+
+  // Year zero is rejected by both direct full validation and schema decoding.
+  for (const value of [
+    interval(date('0000-01-01'), date('0001-01-01')),
+    interval(date('0000-12-31'), date('0000-12-31')),
+    interval(instant('0000-01-01T00:00:00Z'), instant('0001-01-01T00:00:00Z')),
+    date('0000-01-01'),
+    instant('0000-12-31T23:59:59Z')
+  ]) {
+    const snapshot = withValidTime(value);
+    assert.equal(validateSnapshotSemantics(snapshot).ok, false, JSON.stringify(value));
+    assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(snapshot), stream), { ok: false, failure: 'invalid-schema' }, JSON.stringify(value));
+  }
+  // Leap second, hour 24, invalid calendar days and out-of-range offsets fail closed.
+  for (const value of [
+    instant('2026-12-15T23:59:60Z'),
+    instant('2026-12-15T24:00:00Z'),
+    instant('2026-12-15T03:00:00+24:00'),
+    instant('2026-12-15T03:00:00+08:60'),
+    date('2026-02-29'),
+    date('1900-02-29')
+  ]) {
+    const snapshot = withValidTime(value);
+    assert.equal(validateSnapshotSemantics(snapshot).ok, false, JSON.stringify(value));
+    assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(snapshot), stream), { ok: false, failure: 'invalid-schema' }, JSON.stringify(value));
+  }
+  // A malformed generatedAt instant is rejected as well.
+  const badGeneratedAt = baseSnapshot();
+  badGeneratedAt.generatedAt = '0000-01-01T00:00:00Z';
+  assert.equal(validateSnapshotSemantics(badGeneratedAt).ok, false);
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(badGeneratedAt), stream), { ok: false, failure: 'invalid-schema' });
+});
+
+test('BOM is rejected identically for string and UTF-8 bytes on Delta and Snapshot; no-BOM bytes stay valid', () => {
+  const BOM = '\ufeff';
+  const bomBytes = Buffer.from([0xef, 0xbb, 0xbf]);
+  const rawDelta = Buffer.from(fullWire, 'utf8');
+  const rawSnapshot = Buffer.from(JSON.stringify(baseSnapshot()), 'utf8');
+  for (const [label, wire] of [
+    ['delta string BOM', BOM + fullWire],
+    ['delta bytes BOM', Buffer.concat([bomBytes, rawDelta])],
+    ['delta TextEncoder BOM', new TextEncoder().encode(BOM + fullWire)],
+    ['delta whitespace then BOM bytes', Buffer.concat([Buffer.from(' \t'), bomBytes, rawDelta])]
+  ]) {
+    assert.deepEqual(decodeDelta(wire), { ok: false, failure: 'invalid-json' }, label);
+  }
+  for (const [label, wire] of [
+    ['snapshot string BOM', BOM + rawSnapshot.toString('utf8')],
+    ['snapshot bytes BOM', Buffer.concat([bomBytes, rawSnapshot])],
+    ['snapshot TextEncoder BOM', new TextEncoder().encode(BOM + rawSnapshot.toString('utf8'))]
+  ]) {
+    assert.deepEqual(decodeAuthorizedSnapshot(wire, stream), { ok: false, failure: 'invalid-json' }, label);
+  }
+  // Exactly the same bytes without the BOM still decode and bind their digest.
+  assert.equal(decodeDelta(rawDelta).ok, true);
+  assert.equal(decodeDelta(rawDelta).digest, vectors.digestVectors.fullWire7to10);
+  assert.equal(decodeAuthorizedSnapshot(rawSnapshot, stream).ok, true);
+  // U+FEFF remains a legal scalar inside a JSON string value, for both entries.
+  const inside = fullWire.replace('"commitId":"commit-7-10"', '"commitId":"\ufeffcommit-7-10"');
+  const insideFromString = decodeDelta(inside);
+  const insideFromBytes = decodeDelta(Buffer.from(inside, 'utf8'));
+  assert.equal(insideFromString.ok, true);
+  assert.equal(insideFromBytes.ok, true);
+  assert.equal(insideFromString.digest, insideFromBytes.digest);
+  assert.equal(insideFromString.value.commitId, '\ufeffcommit-7-10');
 });
