@@ -1,4 +1,5 @@
 import type {
+  PersonalObservationProjection,
   RequirementSituationResult,
   RiskQueryResult,
   ViewClient,
@@ -70,6 +71,12 @@ export interface ViewClientOptions {
   // keeps the capability unavailable.
   readonly timeline?: Readonly<{
     read: (request: ViewRequest) => WorkbenchTimelineResult;
+  }>;
+  // Additive authorized personal observation projection (#70). The trusted
+  // composition binds the caller and reads only that subject's persisted own
+  // seen state; absence keeps the capability unavailable.
+  readonly observations?: Readonly<{
+    read: (requirementId: string) => PersonalObservationProjection | Readonly<{ status: 'unavailable' | 'invalid' }>;
   }>;
   // Trusted current authorization guard for the whole client handle. It lets
   // the managed Delta assembly deny legacy query/observe/Snapshot fallback
@@ -292,8 +299,24 @@ export function createViewClient(
       if (signal?.aborted) return { status: 'cancelled' };
       if (capability !== 'requirements.read' && capability !== 'requirements.context.read' &&
           capability !== 'requirements.situation.read' && capability !== 'perception.risk.read' &&
-          capability !== 'workbench.timeline.read') {
+          capability !== 'workbench.timeline.read' && capability !== 'perception.observations.read') {
         return { status: 'unsupported' };
+      }
+      if (capability === 'perception.observations.read') {
+        if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {
+          return { status: 'invalid-request' };
+        }
+        if (typeof requirementId !== 'string' || requirementId.length === 0 || !options?.observations) {
+          return requestUnavailable();
+        }
+        try {
+          const result = options.observations.read(requirementId);
+          if (!generation.active()) return requestUnavailable();
+          if (result.status !== 'ok') return requestUnavailable();
+          return signal?.aborted ? { status: 'cancelled' } : result;
+        } catch {
+          return requestUnavailable();
+        }
       }
       if (capability === 'workbench.timeline.read') {
         if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {

@@ -87,3 +87,20 @@ li { display: grid; grid-template-columns: minmax(4rem, auto) 1fr auto; gap: .6r
   .requirement-card { padding: .7rem; }
   .actions button { flex: 1 1 auto; }
 }
+
+/* #70 personal seen slice (synthetic harness page) */
+.view-panel { margin-top: 1rem; padding: 0.75rem; border: 1px solid #ccd; border-radius: 6px; }
+.receipt-panel { margin-top: 1rem; padding: 0.75rem; border: 1px solid #99a; border-radius: 6px; background: #f7f8fb; }
+.obs-events { list-style: none; padding: 0; margin: 0.5rem 0; }
+.obs-event { border: 1px solid #dde; border-radius: 5px; padding: 0.5rem; margin-bottom: 0.5rem; }
+.obs-event.unseen { border-left: 4px solid #c65a00; }
+.obs-event.seen { border-left: 4px solid #557; opacity: 0.85; }
+.obs-event-head { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.badge.unread { background: #ffe8d1; color: #7a3300; padding: 0 0.35rem; border-radius: 3px; }
+.badge.seen { background: #e4e7ef; color: #3a4358; padding: 0 0.35rem; border-radius: 3px; }
+.events-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.followups, .risk-panel { margin-top: 0.75rem; padding: 0.5rem; border: 1px dashed #aab; border-radius: 5px; }
+.risk-candidates { margin-top: 0.5rem; }
+.pending-command { border: 1px solid #b58a00; background: #fff8dd; padding: 0.5rem; border-radius: 5px; }
+.receipt-view dt { font-weight: 600; margin-top: 0.35rem; }
+.receipt-view dd { margin-left: 0; word-break: break-all; }

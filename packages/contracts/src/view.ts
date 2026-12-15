@@ -302,12 +302,88 @@ export type RiskProjection = Readonly<{
 
 export type RiskQueryResult = RiskProjection;
 
+// Additive personal observation projection (#70). It exposes only stable
+// event identities, their shown evidence version and the caller's own
+// persisted seen state for that exact version. It never contains other subjects' state, scheduler
+// tokens or raw storage. The opaque view token is bound to the caller's
+// current authorization generation and is required for explicit seen commands.
+export type PersonalObservationEventView = Readonly<{
+  eventId: string;
+  evidenceVersion: string;
+  requirementId: string;
+  prior: string;
+  next: string;
+  occurredAt?: string;
+  seen: boolean;
+  seenAt?: string;
+}>;
+
+export type PersonalObservationProjection = Readonly<{
+  status: 'ok';
+  subject: string;
+  requirementId: string;
+  authGeneration: number;
+  viewToken: string;
+  events: readonly PersonalObservationEventView[];
+  seenCount: number;
+  unseenCount: number;
+}>;
+
+// Durable receipt returned by an explicit mark-seen command. It is a
+// personal-observation receipt, not a business fact receipt or a UI transport
+// acknowledgement, and it never resolves or clears a continuous risk.
+export type SeenReceiptView = Readonly<{
+  receiptId: string;
+  command: string;
+  digest: string;
+  subject: string;
+  requirementId: string;
+  observationId: string;
+  evidenceVersion: string;
+  authGeneration: number;
+  seenAt: string;
+}>;
+
+export type MarkSeenCommand = Readonly<{
+  subject: string;
+  command: string;
+  digest: string;
+  handle: string;
+  requirementId: string;
+  observationId: string;
+  evidenceVersion: string;
+  at: string;
+}>;
+
+export type MarkSeenResult =
+  | Readonly<{
+      status: 'ok';
+      command: string;
+      digest: string;
+      replayed: boolean;
+      receipt: SeenReceiptView;
+    }>
+  // A command for an already confirmed exact event/version persists its own
+  // alias fingerprint and returns the original confirmation receipt; replaying
+  // that command with the same fingerprint repeats already-seen, while a
+  // different digest/payload is a conflict. seenReceipt resolves the alias to
+  // that original receipt.
+  | Readonly<{ status: 'already-seen'; receipt: SeenReceiptView }>
+  | Readonly<{
+      status: 'unavailable' | 'stale-handle' | 'stale-version' | 'conflict' | 'invalid';
+    }>;
+
+export type SeenReceiptLookupResult =
+  | Readonly<{ status: 'ok'; receipt: SeenReceiptView }>
+  | Readonly<{ status: 'not-found' | 'unavailable' }>;
+
 export type ViewQueryResult =
   | ViewResult
   | RequirementContextResult
   | RequirementSituationResult
   | RiskQueryResult
-  | WorkbenchTimelineResult;
+  | WorkbenchTimelineResult
+  | PersonalObservationProjection;
 
 // Additive Workbench timeline projection (M3 #68). This is a read-only
 // authorized projection for the requirements timeline: named lifecycle
