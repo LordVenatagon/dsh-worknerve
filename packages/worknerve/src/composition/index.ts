@@ -3,7 +3,12 @@ import { openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
-import { bindRequirementReader, type RequirementAccess, type ReadContext } from '../kernels/authorization/index.ts';
+import {
+  bindContextReader, bindRequirementReader, type RequirementAccess, type ReadContext
+} from '../kernels/authorization/index.ts';
+import {
+  createRequirementContextReader, type RequirementContextSource
+} from '../domains/context/graph.ts';
 import { createR101RequirementSource, type RequirementSource } from '../domains/context/index.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
@@ -60,6 +65,7 @@ export function createStructureProbe() {
 export interface RuntimePorts extends ViewAdmission {
   readonly access: RequirementAccess;
   readonly source: RequirementSource;
+  readonly context?: RequirementContextSource;
   readonly resources?: readonly AcquireResource[];
 }
 
@@ -74,7 +80,13 @@ function assemble(ports?: RuntimePorts) {
       const generation = runtime.generation();
       if (!generation) return;
       const mayRead = ports ? bindRequirementReader(ports.access, verifiedSubject, context) : () => false;
-      return { ...createViewClient(generation, ports?.source, mayRead, current), active: generation.active };
+      const contextReader = ports?.context
+        ? createRequirementContextReader(ports.context, bindContextReader(ports.access, verifiedSubject, context))
+        : undefined;
+      return {
+        ...createViewClient(generation, ports?.source, mayRead, current, contextReader),
+        active: generation.active
+      };
     }
   };
 }
