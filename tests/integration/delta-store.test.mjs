@@ -507,7 +507,7 @@ test('sub-millisecond reversals and year-zero times make zero SQLite updates on 
   const validAssertion = structuredClone(baseSnapshot().assertions[0]);
   validAssertion.validTime = {
     kind: 'interval',
-    start: { kind: 'instant', value: '2026-12-15T03:00:00.000000100+0800' },
+    start: { kind: 'instant', value: '2026-12-15T03:00:00.000000100+08:00' },
     end: { kind: 'instant', value: '2026-12-14T19:00:00.000000900Z' }
   };
   const applied = store.apply(handle, putAssertion('store-time-valid', validAssertion));
@@ -583,4 +583,67 @@ test('BOM is rejected consistently by store apply/initialize/reset for bytes and
   assert.equal(rawState(path2).stream, null);
   assert.deepEqual(second.store.initialize(stream, Buffer.from(JSON.stringify(baseSnapshot()), 'utf8')),
     { status: 'ok', revision: 7, baselineGeneratedAt: t0 });
+});
+
+test('long fractional seconds apply linearly in SQLite and non-RFC3339 offsets make zero updates', async t => {
+  const path = scratch(t);
+  const { store, handle } = await bootstrap(t, path);
+  const instant = value => ({ kind: 'instant', value });
+  const interval = (start, end) => ({ kind: 'interval', start, end });
+  const prefix = '2026-12-15T03:00:00.';
+  const zeros = '0'.repeat(20000);
+  const putAssertion = (commitId, validTime) => JSON.stringify(deltaEnvelope({
+    commitId,
+    mutations: [{
+      op: 'put', collection: 'assertions', key: keys.assertions.a1, reason: 'correct',
+      value: { ...structuredClone(baseSnapshot().assertions[0]), validTime }
+    }]
+  }));
+  const rawBefore = rawState(path);
+  const readBefore = store.read(handle);
+
+  // Reviewer counterexample at 20k digits is rejected without touching SQLite.
+  let started = performance.now();
+  const reversed = store.apply(handle, putAssertion('store-long-reversed', interval(
+    instant(prefix + zeros + '2Z'), instant(prefix + zeros + '1Z')
+  )));
+  const reversedMs = performance.now() - started;
+  assert.deepEqual(reversed, { status: 'rejected', reason: 'invalid-result' });
+  assert.ok(reversedMs < 1500, `20k-digit reversed store.apply took ${reversedMs.toFixed(1)}ms`);
+  assert.deepEqual(rawState(path), rawBefore);
+  assert.deepEqual(store.read(handle), readBefore);
+
+  for (const [index, value] of [
+    '2026-12-15T03:00:00+0800',
+    '2026-12-15T03:00:00+08',
+    '2026-12-15T03:00:00-0530',
+    '2026-12-15T03:00:00+08:60',
+    '2026-12-15T03:00:00+08:00:00',
+    '2026-12-15T03:00:00.Z',
+    '2026-12-15T03:00:00'
+  ].entries()) {
+    assert.deepEqual(store.apply(handle, putAssertion('store-non-rfc3339-' + index, instant(value))),
+      { status: 'rejected', reason: 'invalid-record' }, value);
+    assert.deepEqual(rawState(path), rawBefore, value);
+    assert.deepEqual(store.read(handle), readBefore, value);
+  }
+  assert.equal(rawState(path).receipts.length, 0);
+
+  // A 60k-digit valid fraction commits inside the short write transaction well under a second.
+  const many = '0'.repeat(60000);
+  const valid = interval(instant(prefix + many + '1Z'), instant(prefix + many + '2Z'));
+  started = performance.now();
+  const applied = store.apply(handle, putAssertion('store-long-valid', valid));
+  const appliedMs = performance.now() - started;
+  assert.equal(applied.status, 'applied');
+  assert.equal(applied.currentRevision, 10);
+  assert.equal(applied.baselineGeneratedAt, t0);
+  assert.ok(appliedMs < 1500, `60k-digit store.apply took ${appliedMs.toFixed(1)}ms`);
+  const read = store.read(handle);
+  assert.equal(read.status, 'ok');
+  assert.equal(read.revision, 10);
+  assert.equal(read.baselineGeneratedAt, t0);
+  assert.deepEqual(read.snapshot.assertions[0].validTime, valid);
+  assert.equal(rawState(path).receipts.length, 1);
+  assert.deepEqual(rawState(path).quickCheck, ['ok']);
 });

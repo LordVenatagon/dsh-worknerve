@@ -347,8 +347,6 @@ test('exact instant comparison rejects sub-millisecond reversals, invalid calend
     interval(instant('2026-12-15T03:00:00.000100Z'), instant('2026-12-15T03:00:00.000900Z')),
     interval(instant('2026-12-15T03:00:00.000000100Z'), instant('2026-12-15T03:00:00.000000900Z')),
     interval(instant('2026-12-15T03:00:00.000900+08:00'), instant('2026-12-14T19:00:00.000900Z')),
-    interval(instant('2026-12-15T03:00:00.000100+0800'), instant('2026-12-15T03:00:00.000900+0800')),
-    interval(instant('2026-12-15T03:00:00.000100+08'), instant('2026-12-14T19:00:00.000900Z')),
     interval(instant('2026-12-14T19:00:00.000900Z'), instant('2026-12-15T03:00:00.000900+08:00')),
     interval(instant('2026-12-15T23:59:59.999999999+23:59'), instant('2026-12-15T23:59:59.999999999+23:59')),
     uncertain(instant('2026-12-14T19:00:00.000100Z'), instant('2026-12-15T03:00:00.000900+08:00')),
@@ -356,7 +354,7 @@ test('exact instant comparison rejects sub-millisecond reversals, invalid calend
     interval(date('0001-01-01'), date('9999-12-31')),
     interval(date('2024-02-29'), date('2024-02-29')),
     interval(instant('2026-12-15t03:00:00z'), instant('2026-12-15 03:00:00Z')),
-    interval(instant('2026-12-15T03:00:00+00'), instant('2026-12-15T03:00:00-00:00'))
+    interval(instant('2026-12-15T03:00:00+00:00'), instant('2026-12-15T03:00:00-00:00'))
   ]) {
     const snapshot = withValidTime(value);
     assert.deepEqual(validateSnapshotSemantics(snapshot), { ok: true }, JSON.stringify(value));
@@ -369,8 +367,6 @@ test('exact instant comparison rejects sub-millisecond reversals, invalid calend
   // Reversed intervals across timezone offsets (not just unequal strings).
   for (const value of [
     interval(instant('2026-12-15T03:00:00.000900+08:00'), instant('2026-12-14T19:00:00.000100Z')),
-    interval(instant('2026-12-15T03:00:00.000900+0800'), instant('2026-12-15T03:00:00.000100+0800')),
-    interval(instant('2026-12-15T03:00:00.000900+08'), instant('2026-12-14T19:00:00.000100Z')),
     interval(date('2024-03-01'), date('2024-02-29'))
   ]) {
     const snapshot = withValidTime(value);
@@ -385,6 +381,30 @@ test('exact instant comparison rejects sub-millisecond reversals, invalid calend
     interval(instant('0000-01-01T00:00:00Z'), instant('0001-01-01T00:00:00Z')),
     date('0000-01-01'),
     instant('0000-12-31T23:59:59Z')
+  ]) {
+    const snapshot = withValidTime(value);
+    assert.equal(validateSnapshotSemantics(snapshot).ok, false, JSON.stringify(value));
+    assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(snapshot), stream), { ok: false, failure: 'invalid-schema' }, JSON.stringify(value));
+  }
+  // Strict RFC 3339 offset profile: only Z/z or ±HH:MM are accepted. ISO-only
+  // ±HH/±HHMM, second offsets and Python 3.10-isms such as "+08:60", ".Z",
+  // naive timestamps and missing seconds fail closed at the schema boundary.
+  for (const value of [
+    instant('2026-12-15T03:00:00+0800'),
+    instant('2026-12-15T03:00:00+08'),
+    instant('2026-12-15T03:00:00-0530'),
+    instant('2026-12-15T03:00:00-05'),
+    instant('2026-12-15T03:00:00+08:00:00'),
+    instant('2026-12-15T03:00:00+080000'),
+    instant('2026-12-15T03:00:00+08:60'),
+    instant('2026-12-15T03:00:00-00:60'),
+    instant('2026-12-15T03:00:00.Z'),
+    instant('2026-12-15T03:00:00.'),
+    instant('2026-12-15T03:00:00'),
+    instant('2026-12-15T03:00Z'),
+    instant('2026-12-15T03:00:00,123Z'),
+    interval(instant('2026-12-15T03:00:00.000900+0800'), instant('2026-12-15T03:00:00.000100+0800')),
+    interval(instant('2026-12-15T03:00:00.000900+08'), instant('2026-12-14T19:00:00.000100Z'))
   ]) {
     const snapshot = withValidTime(value);
     assert.equal(validateSnapshotSemantics(snapshot).ok, false, JSON.stringify(value));
@@ -408,6 +428,50 @@ test('exact instant comparison rejects sub-millisecond reversals, invalid calend
   badGeneratedAt.generatedAt = '0000-01-01T00:00:00Z';
   assert.equal(validateSnapshotSemantics(badGeneratedAt).ok, false);
   assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(badGeneratedAt), stream), { ok: false, failure: 'invalid-schema' });
+});
+
+test('long fractional seconds compare exactly and linearly (no quadratic tail-zero trimming)', () => {
+  const instant = value => ({ kind: 'instant', value });
+  const interval = (start, end) => ({ kind: 'interval', start, end });
+  const withValidTime = value => {
+    const snapshot = baseSnapshot();
+    snapshot.assertions[0].validTime = value;
+    return snapshot;
+  };
+  const zeros = '0'.repeat(20000);
+  const prefix = '2026-12-15T03:00:00.';
+  // Reviewer counterexample: 20k leading zeros followed by non-zero digits.
+  const reversed = withValidTime(interval(instant(prefix + zeros + '2Z'), instant(prefix + zeros + '1Z')));
+  let started = performance.now();
+  const semantic = validateSnapshotSemantics(reversed);
+  const semanticMs = performance.now() - started;
+  assert.deepEqual(semantic, { ok: false, error: 'reversed temporal bounds' });
+  const serialized = JSON.stringify(reversed);
+  started = performance.now();
+  const decoded = decodeAuthorizedSnapshot(serialized, stream);
+  const decodeSnapshotMs = performance.now() - started;
+  assert.deepEqual(decoded, { ok: false, failure: 'invalid-snapshot' });
+  // O(n^2) tail-zero regex work took ~hundreds of ms at n=20k and seconds at
+  // larger n; exact linear handling stays far below this robust threshold.
+  assert.ok(semanticMs < 250, `20k-digit validation took ${semanticMs.toFixed(1)}ms`);
+  assert.ok(decodeSnapshotMs < 500, `20k-digit snapshot decode took ${decodeSnapshotMs.toFixed(1)}ms`);
+
+  // Forward, equal and trailing-zero-equivalent 20k-digit fractions are exact.
+  const forward = withValidTime(interval(instant(prefix + zeros + '1Z'), instant(prefix + zeros + '2Z')));
+  assert.deepEqual(validateSnapshotSemantics(forward), { ok: true });
+  assert.equal(decodeAuthorizedSnapshot(JSON.stringify(forward), stream).ok, true);
+  for (const value of [
+    interval(instant(prefix + '2' + zeros + 'Z'), instant(prefix + '2Z')),
+    interval(instant(prefix + '2Z'), instant(prefix + '2' + zeros + 'Z')),
+    interval(instant(prefix + zeros + '2Z'), instant(prefix + zeros + '2' + zeros + 'Z'))
+  ]) {
+    assert.deepEqual(validateSnapshotSemantics(withValidTime(value)), { ok: true });
+    assert.equal(decodeAuthorizedSnapshot(JSON.stringify(withValidTime(value)), stream).ok, true);
+  }
+  // One more leading zero still reverses the order exactly.
+  const deeper = withValidTime(interval(instant(prefix + zeros + '2Z'), instant(prefix + zeros + '02Z')));
+  assert.deepEqual(validateSnapshotSemantics(deeper), { ok: false, error: 'reversed temporal bounds' });
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(deeper), stream), { ok: false, failure: 'invalid-snapshot' });
 });
 
 test('BOM is rejected identically for string and UTF-8 bytes on Delta and Snapshot; no-BOM bytes stay valid', () => {

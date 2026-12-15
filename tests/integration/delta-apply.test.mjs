@@ -690,7 +690,7 @@ test('sub-millisecond reversals and year-zero times are rejected by staging and 
   const validAssertion = structuredClone(baseSnapshot().assertions[0]);
   validAssertion.validTime = {
     kind: 'interval',
-    start: { kind: 'instant', value: '2026-12-15T03:00:00.000000100+0800' },
+    start: { kind: 'instant', value: '2026-12-15T03:00:00.000000100+08:00' },
     end: { kind: 'instant', value: '2026-12-14T19:00:00.000000900Z' }
   };
   const validEnvelope = assertPut('assertions', keys.assertions.a1, validAssertion, 'time-valid-boundary');
@@ -700,4 +700,98 @@ test('sub-millisecond reversals and year-zero times are rejected by staging and 
   assert.equal(accepted.status, 'accepted');
   assert.deepEqual(accepted.snapshot.assertions[0].validTime, validAssertion.validTime);
   assert.equal(accepted.snapshot.generatedAt, baseSnapshot().generatedAt);
+});
+
+test('long fractional seconds decide linearly and only strict RFC 3339 offsets are accepted', () => {
+  const instant = value => ({ kind: 'instant', value });
+  const interval = (start, end) => ({ kind: 'interval', start, end });
+  const zeros = '0'.repeat(20000);
+  const prefix = '2026-12-15T03:00:00.';
+  const putAssertion = (commitId, validTime) => JSON.stringify(deltaEnvelope({
+    commitId,
+    mutations: [{
+      op: 'put', collection: 'assertions', key: keys.assertions.a1, reason: 'correct',
+      value: { ...structuredClone(baseSnapshot().assertions[0]), validTime }
+    }]
+  }));
+  const validWire = putAssertion('long-fraction-valid', interval(
+    instant(prefix + zeros + '1Z'), instant(prefix + zeros + '2Z')
+  ));
+  let started = performance.now();
+  const decoded = decodeDelta(validWire);
+  const decodeMs = performance.now() - started;
+  assert.equal(decoded.ok, true);
+  started = performance.now();
+  const staged = stageDeltaSnapshot(baseSnapshot(), decoded.value);
+  const stageMs = performance.now() - started;
+  assert.equal(staged.ok, true);
+  started = performance.now();
+  const decided = decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: validWire, authorize: () => true
+  });
+  const decideMs = performance.now() - started;
+  assert.equal(decided.status, 'accepted');
+  assert.ok(decodeMs < 500, `20k-digit decode took ${decodeMs.toFixed(1)}ms`);
+  assert.ok(stageMs < 500, `20k-digit stage took ${stageMs.toFixed(1)}ms`);
+  assert.ok(decideMs < 1500, `20k-digit decide took ${decideMs.toFixed(1)}ms`);
+
+  const reversedWire = putAssertion('long-fraction-reversed', interval(
+    instant(prefix + zeros + '2Z'), instant(prefix + zeros + '1Z')
+  ));
+  started = performance.now();
+  const reversed = decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: reversedWire, authorize: () => true
+  });
+  const reversedMs = performance.now() - started;
+  assert.deepEqual(reversed, { status: 'rejected', reason: 'invalid-result' });
+  assert.ok(reversedMs < 1500, `20k-digit reversed decide took ${reversedMs.toFixed(1)}ms`);
+
+  // A larger 60k-digit valid fraction remains far below a second on the exact path;
+  // restoring the old tail-zero regex would make this grow quadratically (>seconds).
+  const many = '0'.repeat(60000);
+  const largeWire = putAssertion('long-fraction-60k', interval(
+    instant(prefix + many + '1Z'), instant(prefix + many + '2Z')
+  ));
+  started = performance.now();
+  const large = decideDeltaSubmission({
+    stream, current: baseSnapshot(), receipts: [], wire: largeWire, authorize: () => true
+  });
+  const largeMs = performance.now() - started;
+  assert.equal(large.status, 'accepted');
+  assert.ok(largeMs < 1500, `60k-digit decide took ${largeMs.toFixed(1)}ms`);
+
+  for (const [index, value] of [
+    '2026-12-15T03:00:00+0800',
+    '2026-12-15T03:00:00+08',
+    '2026-12-15T03:00:00-0530',
+    '2026-12-15T03:00:00-05',
+    '2026-12-15T03:00:00+08:60',
+    '2026-12-15T03:00:00+08:00:00',
+    '2026-12-15T03:00:00.Z',
+    '2026-12-15T03:00:00',
+    '2026-12-15T03:00Z'
+  ].entries()) {
+    const wire = putAssertion('non-rfc3339-offset-' + index, instant(value));
+    assert.deepEqual(decodeDelta(wire), { ok: false, failure: 'invalid-record' }, value);
+    assert.deepEqual(decideDeltaSubmission({
+      stream, current: baseSnapshot(), receipts: [], wire, authorize: () => true
+    }), { status: 'rejected', reason: 'invalid-record' }, value);
+  }
+  for (const value of [
+    '2026-12-15T03:00:00Z',
+    '2026-12-15T03:00:00z',
+    '2026-12-15t03:00:00Z',
+    '2026-12-15 03:00:00+08:00',
+    '2026-12-15T03:00:00.1Z',
+    '2026-12-15T03:00:00.12Z',
+    '2026-12-15T03:00:00.000000001+08:00',
+    '2026-12-15T03:00:00-23:59',
+    '2026-12-15T03:00:00+23:59'
+  ]) {
+    const wire = putAssertion('rfc3339-valid-' + value, instant(value));
+    assert.equal(decodeDelta(wire).ok, true, value);
+    assert.equal(decideDeltaSubmission({
+      stream, current: baseSnapshot(), receipts: [], wire, authorize: () => true
+    }).status, 'accepted', value);
+  }
 });

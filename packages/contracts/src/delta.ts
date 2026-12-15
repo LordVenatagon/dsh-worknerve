@@ -946,7 +946,10 @@ type ExactInstant = Readonly<{ kind: 'instant'; seconds: bigint; fraction: strin
 type TimeValue = Readonly<{ kind: 'date'; calendarRef: string; value: string }> | ExactInstant;
 
 const DATE_VALUE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const INSTANT_VALUE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})([Tt ])(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}(?::?\d{2})?)$/;
+// Strict RFC 3339 offset profile: only Z/z or ±HH:MM are accepted. ISO-only
+// ±HH/±HHMM and second-level offsets are rejected, as are year 0000 and
+// second 60 (aligned with the reference datetime parser's bounds).
+const INSTANT_VALUE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})([Tt ])(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$/;
 
 function validCalendarDate(year: number, month: number, day: number): boolean {
   if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
@@ -970,10 +973,13 @@ function daysFromCivil(year: number, month: number, day: number): bigint {
   return BigInt(era * 146097 + dayOfEra - 719468);
 }
 
-// Parses ISO/RFC3339 instants accepted by the frozen date-time format (Z/z,
-// ±HH, ±HHMM or ±HH:MM offsets) without any floating-point or millisecond
-// truncation. Fractional seconds are kept as exact arbitrary-precision decimal
-// digits, so microseconds, nanoseconds and finer reversals are preserved.
+// Parses the strict RFC 3339 profile used by this entry (Z/z or ±HH:MM offsets,
+// T/t/space separator, year 0001-9999, any 1+ fractional digits) without any
+// floating-point or millisecond truncation. Fractional seconds are kept as
+// exact arbitrary-precision decimal digits, so microseconds, nanoseconds and
+// finer reversals are preserved. Trailing zeros are intentionally NOT trimmed:
+// compareExactInstants pads equal-width strings, so keeping the raw digits is
+// linear even for inputs such as "000...0002".
 function parseExactInstant(value: string): Readonly<{ seconds: bigint; fraction: string }> | undefined {
   const match = INSTANT_VALUE_PATTERN.exec(value);
   if (!match) return undefined;
@@ -988,13 +994,12 @@ function parseExactInstant(value: string): Readonly<{ seconds: bigint; fraction:
   const zone = match[9];
   if (zone !== 'Z' && zone !== 'z') {
     const sign = zone[0] === '-' ? -1 : 1;
-    const digits = zone.slice(1).replace(':', '');
-    const offsetHours = Number(digits.slice(0, 2));
-    const offsetMinutes = digits.length === 4 ? Number(digits.slice(2, 4)) : 0;
+    const offsetHours = Number(zone.slice(1, 3));
+    const offsetMinutes = Number(zone.slice(4, 6));
     if (offsetHours > 23 || offsetMinutes > 59) return undefined;
     offsetSeconds = sign * (offsetHours * 3600 + offsetMinutes * 60);
   }
-  const fraction = (match[8] ?? '').replace(/0+$/, '');
+  const fraction = match[8] ?? '';
   const seconds = daysFromCivil(year, month, day) * 86400n +
     BigInt(hour * 3600 + minute * 60 + second - offsetSeconds);
   return { seconds, fraction };

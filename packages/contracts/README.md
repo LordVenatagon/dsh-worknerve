@@ -31,12 +31,19 @@ no wire fields, protocol version, codec alias or copied schema.
   JSON properties, lone surrogates, invalid UTF-8, unsafe or rounded numbers, unknown fields and
   schema violations are rejected before any state change. A leading UTF-8 BOM (`EF BB BF`) is
   rejected as `invalid-json` identically for strings and bytes; it is never silently stripped.
-  `date`/`date-time` formats use exact calendar- and precision-aware validators aligned with the
-  public `validate.py`/Python `fromisoformat` boundaries: year 0001–9999, valid Gregorian calendar
-  dates/times, exact arbitrary-precision fractional seconds and normalized timezone offsets
-  (`Z/z`, `±HH`, `±HHMM`, `±HH:MM`); year 0000, leap second 60, invalid dates and out-of-range
-  offsets fail closed. Instant ordering compares exact UTC seconds plus decimal fractions, never
-  millisecond-rounded `Date.parse`. `stageDeltaSnapshot`, `validateSnapshotSemantics` and
+  `date`/`date-time` formats use a strict RFC 3339 profile: year 0001–9999, valid Gregorian
+  calendar dates/times, `T`/`t`/space separators, arbitrary one-or-more-digit fractional seconds
+  kept without truncation or tail-zero trimming, and only `Z`/`z` or `±HH:MM` timezone offsets
+  (strict `time-numoffset`, offset hours 00–23 and minutes 00–59). ISO-only `±HH`/`±HHMM`, second
+  offsets, missing seconds/timezone, year 0000, leap second 60 and hour 24 fail closed. Instant
+  ordering compares exact UTC seconds (BigInt) plus decimal fractions, never millisecond-rounded
+  `Date.parse`; comparison is linear for long fractions such as thousands of leading zeros.
+  This profile intentionally differs from Python 3.10 `fromisoformat` quirks: it accepts RFC
+  3339-valid arbitrary fractional lengths and lowercase `z`/`t` that Python 3.10 rejects, and
+  rejects permissive or non-RFC3339 forms Python 3.10 may accept (for example `+08:60`, `.Z`,
+  `±HH`/`±HHMM`, second-level offsets, missing seconds or a missing timezone). A full differential
+  against public `validate.py`/jsonschema `FormatChecker`/Python 3.13 is NOT RUN.
+  `stageDeltaSnapshot`, `validateSnapshotSemantics` and
   `decideDeltaSubmission` provide the shared full-batch staging, reference/authority/event-arrival
   checks, authorization-first receipt/reset decision and exact byte digest
   (`worknerve.delta.submission/v1`) with deterministic receipt identity
