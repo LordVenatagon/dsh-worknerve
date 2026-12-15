@@ -1,4 +1,5 @@
 import type {
+  RequirementSituationResult,
   ViewClient,
   ViewDeltaHandle,
   ViewDeltaObserver,
@@ -49,6 +50,12 @@ export interface ViewClientOptions {
   readonly delta?: Readonly<{
     resolve: (request: ViewRequest) => ViewDeltaResolved;
     config?: ViewDeltaConfig;
+  }>;
+  // Additive synthetic REQ-050 situation resolver (#66). The trusted
+  // composition binds subject authorization and returns only a committed
+  // authorized projection. Absence keeps the capability unavailable.
+  readonly situation?: Readonly<{
+    read: (requirementId: string) => RequirementSituationResult;
   }>;
   // Trusted current authorization guard for the whole client handle. It lets
   // the managed Delta assembly deny legacy query/observe/Snapshot fallback
@@ -269,8 +276,22 @@ export function createViewClient(
       }
       if (guard !== 'ok') return requestUnavailable();
       if (signal?.aborted) return { status: 'cancelled' };
-      if (capability !== 'requirements.read' && capability !== 'requirements.context.read') {
+      if (capability !== 'requirements.read' && capability !== 'requirements.context.read' &&
+          capability !== 'requirements.situation.read') {
         return { status: 'unsupported' };
+      }
+      if (capability === 'requirements.situation.read') {
+        if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {
+          return { status: 'invalid-request' };
+        }
+        if (!requirementId || !options?.situation) return requestUnavailable();
+        try {
+          const result = options.situation.read(requirementId);
+          if (!generation.active()) return requestUnavailable();
+          return signal?.aborted ? { status: 'cancelled' } : result;
+        } catch {
+          return requestUnavailable();
+        }
       }
       if (capability === 'requirements.context.read') {
         // Paged selectors and continuations belong only to requirements.read;

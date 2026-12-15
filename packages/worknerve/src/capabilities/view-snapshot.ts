@@ -88,6 +88,9 @@ const evidenceFields = ['label', 'observedAt', 'source', 'version'] as const;
 function deliveryRefs(result: Extract<ViewSnapshotData, { requirementId: string }>): ContextResourceRef[] {
   const refs: ContextResourceRef[] = [];
   const requirementId = result.requirementId;
+  // The additive REQ-050 situation result shares the `status: 'ok'` +
+  // requirementId shape but is not a graph snapshot projection.
+  if (!('nodes' in result)) return refs;
   for (const node of result.nodes) {
     refs.push({ kind: 'node', requirementId, nodeId: node.id });
     for (const field of nodeFields) {

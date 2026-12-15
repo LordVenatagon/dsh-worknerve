@@ -1,5 +1,11 @@
 import { decodeCanonicalSnapshot as decodeSnapshot } from '@worknerve/contracts/protocol';
-import { openDeltaStore, openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-foundation.ts';
+import type {
+  DeploymentReadUnitCommand,
+  RequirementReadUnitCommand,
+  SourceRole
+} from '@worknerve/contracts/sources';
+import type { RequirementSituationResult } from '@worknerve/contracts/view';
+import { openDeltaStore, openFoundationDatabase, openR101Store, openReq050Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
@@ -10,6 +16,12 @@ import {
   createRequirementContextReader, type ContextReadPolicy, type RequirementContextReader, type RequirementContextSource
 } from '../domains/context/graph.ts';
 import { createR101RequirementSource, type RequirementSource } from '../domains/context/index.ts';
+import { projectRequirementSituation } from '../domains/context/situation.ts';
+import { resolveReadUnitKey } from '../domains/adapter/read-unit-key.ts';
+import {
+  validateDeploymentReadUnit,
+  validateRequirementReadUnit
+} from '../domains/adapter/read-unit.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
 import { createViewSnapshotResolver } from '../capabilities/view-snapshot.ts';
@@ -29,7 +41,7 @@ import { checkAvailability as checkIntegration, owner as integration } from '../
 import { checkAvailability as checkAdapter, owner as adapter } from '../domains/adapter/index.ts';
 import { owner as context } from '../domains/context/index.ts';
 import {
-  checkAvailability as checkPerception, deriveR101Perception, owner as perception
+  checkAvailability as checkPerception, deriveR101Perception, deriveReq050Perception, owner as perception
 } from '../domains/perception/index.ts';
 import { checkAvailability as checkBinding, owner as binding } from '../domains/binding/index.ts';
 import { checkAvailability as checkEvolution, owner as evolution } from '../domains/evolution/index.ts';
@@ -95,6 +107,7 @@ export interface RuntimePorts extends ViewAdmission {
 }
 
 type R101Store = ReturnType<typeof openR101Store>;
+type Req050Store = ReturnType<typeof openReq050Store>;
 
 function createStoreContextPolicy(
   store: R101Store,
@@ -129,7 +142,8 @@ function assemble(
   ports?: RuntimePorts,
   contextStore?: () => R101Store | undefined,
   storeChanges?: ViewSnapshotChangeSource,
-  managedDeltaSource?: ViewDeltaSource
+  managedDeltaSource?: ViewDeltaSource,
+  sourceStore?: () => Req050Store | undefined
 ) {
   const runtime = createRuntime(ports?.resources ?? []);
   return {
@@ -170,6 +184,25 @@ function assemble(
         };
       }
       const contextReader = contextBinding?.reader;
+      const req050Store = sourceStore?.();
+      let situationResolver: Readonly<{ read: (requirementId: string) => RequirementSituationResult }> | undefined;
+      if (req050Store) {
+        situationResolver = {
+          read(requirementId) {
+            try {
+              if (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true) {
+                return { status: 'unavailable' as const };
+              }
+              const raw = req050Store.readSituationSnapshot({ subject: verifiedSubject, requirementId });
+              return raw.status === 'ok'
+                ? projectRequirementSituation(raw)
+                : { status: 'unavailable' as const };
+            } catch {
+              return { status: 'unavailable' as const };
+            }
+          }
+        };
+      }
       const contextChanges = store && storeChanges ? storeChanges : ports?.changes;
       const live = () => generation.active() && current();
       const deltaSource = managedDeltaSource ?? ports?.deltaView;
@@ -245,6 +278,7 @@ function assemble(
           readContext: context,
           revision,
           now: ports?.clock,
+          ...(situationResolver ? { situation: situationResolver } : {}),
           snapshot: { resolve: snapshotResolver, config: ports?.snapshot },
           ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {}),
           ...(deltaGuard ? { authorize: deltaGuard } : {}),
@@ -268,6 +302,9 @@ export interface ManagedRuntimeOptions {
   // Additive narrow owner for the rc.2/C08 nine-collection Delta stream (#60).
   // Absence keeps the existing snapshot/invalidation-only runtime unchanged.
   readonly deltaDatabasePath?: string;
+  // Additive synthetic REQ-050 dual-source store (#66). Its absence keeps all
+  // existing R-101/Context/Perception behavior unchanged.
+  readonly req050DatabasePath?: string;
 }
 
 // JSON.parse can round a non-integer onto an integer. Count decimal places in
@@ -338,6 +375,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       let store: ReturnType<typeof openFoundationDatabase> | undefined;
       let r101: ReturnType<typeof openR101Store> | undefined;
       let delta: ReturnType<typeof openDeltaStore> | undefined;
+      let req050: ReturnType<typeof openReq050Store> | undefined;
       let sourceActive = false;
       const storeChanges: ViewSnapshotChangeSource = {
         head: () => r101 ? r101.snapshotHead() : { status: 'unavailable' as const },
@@ -404,24 +442,27 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         options.ports,
         () => r101,
         storeChanges,
-        options.deltaDatabasePath === undefined ? undefined : deltaSource
+        options.deltaDatabasePath === undefined ? undefined : deltaSource,
+        () => req050
       );
       try {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
         delta = options.deltaDatabasePath === undefined ? undefined : openDeltaStore(options.deltaDatabasePath);
+        req050 = options.req050DatabasePath === undefined ? undefined : openReq050Store(options.req050DatabasePath);
         sourceActive = true;
-        const acquired = { runtime, store, r101, delta, started: runtime.start() === 'started' };
+        const acquired = { runtime, store, r101, delta, req050, started: runtime.start() === 'started' };
         if (!acquired.started) sourceActive = false;
         return { ...acquired, deactivate: () => { sourceActive = false; } };
       } catch (error) {
         sourceActive = false;
+        try { req050?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { delta?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { r101?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { store?.close(); } catch { /* Preserve the acquisition failure. */ }
         throw error;
       }
-    }, async ({ runtime, store, r101, delta, deactivate }) => {
+    }, async ({ runtime, store, r101, delta, req050, deactivate }) => {
       deactivate();
       try {
         runtime.close();
@@ -430,6 +471,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         try { store?.close(); } catch { unusable = true; }
         try { r101?.close(); } catch { unusable = true; }
         try { delta?.close(); } catch { unusable = true; }
+        try { req050?.close(); } catch { unusable = true; }
       }
     });
   }
@@ -694,6 +736,130 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       const activeStore = current?.r101;
       if (!generation || !activeStore) return undefined;
       return deriveR101Perception(activeStore.read({ subject, requirementId: 'R-101' }));
+    },
+    // Synthetic REQ-050 dual-source collection facade (#66). Source observations
+    // are validated by the pure Adapter domain first; the narrow store owner
+    // then rechecks current authorization, account binding, generation, CAS,
+    // approval and receipts inside one short write transaction.
+    req050() {
+      const generation = owner;
+      const activeStore = current?.req050;
+      if (!generation || !activeStore) return undefined;
+      const unavailable = { status: 'unavailable' as const };
+      return {
+        applyRequirementReadUnit(command: RequirementReadUnitCommand) {
+          if (owner !== generation) return unavailable;
+          const resolved = resolveReadUnitKey(command?.unit);
+          if (resolved.status !== 'ok') return { status: 'invalid' as const };
+          const gate = activeStore.gate({
+            role: 'requirements',
+            partitionKey: resolved.key,
+            subject: command.subject,
+            account: command.account,
+            generation: command.generation
+          });
+          if (gate.status !== 'ok') return gate;
+          const validation = validateRequirementReadUnit(resolved.unit, command.readUnit);
+          if (validation.status !== 'ok') return { status: validation.status };
+          const result = activeStore.commitRequirement({
+            partitionKey: resolved.key,
+            subject: command.subject,
+            account: command.account,
+            generation: command.generation,
+            mode: command.mode,
+            command: command.command,
+            digest: command.digest,
+            expectedCursor: command.expectedCursor,
+            plan: validation.plan
+          });
+          if (result.status === 'ok') notifyViewChange();
+          return result;
+        },
+        applyDeploymentReadUnit(command: DeploymentReadUnitCommand) {
+          if (owner !== generation) return unavailable;
+          const resolved = resolveReadUnitKey(command?.unit);
+          if (resolved.status !== 'ok') return { status: 'invalid' as const };
+          const gate = activeStore.gate({
+            role: 'deployments',
+            partitionKey: resolved.key,
+            subject: command.subject,
+            account: command.account,
+            generation: command.generation
+          });
+          if (gate.status !== 'ok') return gate;
+          const validation = validateDeploymentReadUnit(resolved.unit, command.readUnit);
+          if (validation.status !== 'ok') return { status: validation.status };
+          const result = activeStore.commitDeployment({
+            partitionKey: resolved.key,
+            subject: command.subject,
+            account: command.account,
+            generation: command.generation,
+            mode: command.mode,
+            command: command.command,
+            digest: command.digest,
+            expectedCursor: command.expectedCursor,
+            plan: validation.plan
+          });
+          if (result.status === 'ok') notifyViewChange();
+          return result;
+        },
+        checkpoint(request: Readonly<{ subject: string; source: SourceRole }>) {
+          if (owner !== generation) return unavailable;
+          try {
+            return activeStore.checkpoint(request);
+          } catch {
+            return unavailable;
+          }
+        },
+        receipt(request: Readonly<{ subject: string; source: SourceRole; commandId: string }>) {
+          if (owner !== generation) return { status: 'unavailable' as const };
+          try {
+            return activeStore.receipt(request);
+          } catch {
+            return { status: 'unavailable' as const };
+          }
+        },
+        notifications(request: Readonly<{ subject: string; source: SourceRole }>) {
+          if (owner !== generation) return { status: 'unavailable' as const };
+          try {
+            return activeStore.notifications(request);
+          } catch {
+            return { status: 'unavailable' as const };
+          }
+        },
+        revoke(request: Readonly<{ subject: string; source: SourceRole }>) {
+          if (owner !== generation) return { status: 'unavailable' as const };
+          const result = activeStore.revoke(request);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
+        },
+        grant(request: Readonly<{ subject: string; source: SourceRole }>) {
+          if (owner !== generation) return { status: 'unavailable' as const };
+          const result = activeStore.grant(request);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
+        }
+      };
+    },
+    // Perception consumes only Context's committed authorized projection. It
+    // never reads storage, models or an external clock.
+    req050Perception(subject: string) {
+      const generation = owner;
+      const activeStore = current?.req050;
+      if (!generation || !activeStore) return undefined;
+      try {
+        const ports = options.ports;
+        if (ports && (typeof subject !== 'string' || ports.access.mayRead(subject, 'REQ-050') !== true)) {
+          return deriveReq050Perception({ status: 'unavailable' });
+        }
+        const raw = activeStore.readSituationSnapshot({ subject, requirementId: 'REQ-050' });
+        const contextResult = raw.status === 'ok'
+          ? projectRequirementSituation(raw)
+          : { status: 'unavailable' as const };
+        return deriveReq050Perception(contextResult);
+      } catch {
+        return deriveReq050Perception({ status: 'unavailable' });
+      }
     },
     ...createViewSessions(options.ports, (verifiedSubject, connected, context) => {
       const generation = owner;
