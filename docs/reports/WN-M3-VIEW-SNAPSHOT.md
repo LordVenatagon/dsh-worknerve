@@ -5,9 +5,10 @@
 - 任务：`WN-M3-VIEW-SNAPSHOT` / [#64](https://github.com/LordVenatagon/dsh-worknerve/issues/64)，父目标 [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2)；已登记 intake：[issue #64 comment 7721274742](https://github.com/LordVenatagon/dsh-worknerve/issues/64#issuecomment-7721274742)。
 - 授权：[常设授权 WN-STAGE-CONTINUE-20261215-r1](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7719924098) 已启动 M3，按 GOV-001 §3.1 / PR #87 连续交付规则与 AGENT-ENGINEERING §8.2 接续；M2 #49 阶段验收通过为前置。真实企业/凭据、封存 #10/PR21、真实宿主外发、发布/部署、完整 Delta、阶段/产品验收不在范围。
 - 执行身份：DSH 工程入口协调者 `lead` 委派的独立实施会话 `view-snapshot-implementer`；尝试 `m3-view-snapshot-01`；单一实施写入线；分支 `codex/m3-view-snapshot`；工作区 `D:\itemPerson\dsh-worknerve`。
-- 起始基准：`main` = `fa47b389a16b724c8354d3b4765b01071db5eecc`（#61 PR #86、#62 PR #88 合流后，工作区 clean）；开工与实际验证时 SGT 2026-12-15 10:34–10:46 均在 02:00–20:00 执行窗口内。
-- 候选提交：实现 `1b2e69637a0c025db73253fc776624884f602b61`；测试/fixture `6d60be3014104db7ae0fee7e4c0509e3ef46a845`；本交付报告提交位于其后。**最终候选 head = 包含本报告的 `codex/m3-view-snapshot` 提交**，精确 SHA 以交付回执与草稿 PR head 为准（未合入 main）。
-- 状态：`review-ready`（仅实施方自测与证据交付；**独立复核待未参与实施的新上下文执行，本报告不签发 PASS、M3 阶段验收或产品验收**）。
+- 起始基准：`main` = `fa47b389a16b724c8354d3b4765b01071db5eecc`（#61 PR #86、#62 PR #88 合流后，工作区 clean）；开工、首版验证与本次整改验证时 SGT 2026-12-15 10:34 起至交付时均在 02:00–20:00 执行窗口内。
+- 首版候选（已被独立复核打回）：实现 `1b2e69637a0c025db73253fc776624884f602b61`；测试/fixture `6d60be3014104db7ae0fee7e4c0509e3ef46a845`；报告 `1ed9da3caed80ae666afc83a9c0bb20d25ded0db`。独立复核者绑定 base `fa47b38` / head `1ed9da3` 判 **NEEDS_REVISION**（F1 High 最终授权窗口缺后置 fence；F2 High 隐藏高频提交可观察 `closed{unavailable}`；F3 low 静态畸形隐藏记录与 FNV/incarnation）。
+- 本次整改候选（同一分支/PR #89）：修复实现 `f60c5bc65dcdcf31f7919f6ae23ddaf9cbf32396`；新增回归/fixture `76ceccfdda08f193ee28a4ab8ca5de4989fc9eb4`；本报告提交位于其后。**最终候选 head = 包含本报告的 `codex/m3-view-snapshot` 提交**，精确 SHA 以交付回执与草稿 PR head 为准（未合入 main）。
+- 状态：`review-ready`（仅实施方自测与整改交付；首轮独立复核为 NEEDS_REVISION，**独立复验仍待未参与实施的新上下文执行**；本报告不签发 PASS、M3 阶段验收或产品验收）。
 
 ## 原目标与本次交付
 
@@ -16,22 +17,32 @@
 `authorize → register wake (or polling) → consistent cut read → recheck head/fence → deliver authorized snapshot → invalidate + fresh authorized snapshot (or terminal closed) → cancel/disconnect/revoke/expire releases only that subscription`
 
 - 默认**不启用 Delta**：只交付 `invalidation` 或显式 `polling` 下的完整授权快照；不发送 raw journal、部分 mutation 或伪造的宿主 EventSource。没有证明可靠跨进程 push 前，即使存在进程内 wake，也始终保留有界轮询作为丢唤醒安全网，并在 `freshness` 中明示 `pollIntervalMs/maxStalenessMs`。
-- 每个快照带不可变 `basis`（`query`、`basis`、`version`、`incarnation`）、`quality{coverage,limitations}`、`mode`、`freshness` 和**完整**授权 `result`（未分页的 `requirements.read` 或 `requirements.context.read`）。公开 `version/basis` 只由授权投影与质量内容决定，隐藏或未授权变化不会改变版本、序号、计数或轮询节奏。
+- 每个快照带不可变 `basis`（`query`、`basis`、`version`、`incarnation`）、`quality{coverage,limitations}`、`mode`、`freshness` 和**完整**授权 `result`（未分页的 `requirements.read` 或 `requirements.context.read`）。公开 `version/basis` 只由授权投影与质量内容决定，隐藏或未授权变化不会改变版本、序号、计数、资源或终止状态。
 - 取消/断线/撤权/过期/容量/异常均 fail closed，并释放该观察者的 wake 监听、延时刷新任务、轮询 timer 和观察者槽位；R-101 持久表在 UI 取消后保持完整，未新增表、未改旧写路径。
+- **整改后的捕获/校验协议（替代首版“固定三轮尝试 + 全局 head 稳定”实现）**：
+  1. **授权投影确认切点**：每次捕获读取至多 `CUT_CONFIRMATIONS(3) + maxCaptureAttempts` 个一致切点，只有连续 3 个切点的 `canonical(result+quality)` 完全相等才接受最新切点为 pending，并读取其后 durable head 作为基线。隐藏记录、未授权记录、已授权非投影字段（如 `internalNote`）或其他主体授权变化可推进 head/wake，但不改变规范授权投影；它们不再消耗/耗尽 capture attempts。若此前已读 pending 的授权范围在重读时丢失（`stillAuthorized` 为假）或切点返回 revoked，句柄立即永久 `revoked`，不会静默缩成新快照后再复活。只有**授权投影在每次 cut 都变化**导致读预算耗尽才 `closed{unavailable}`。
+  2. **校验轮次（最多 4 轮）**：每轮顺序执行 `stillAuthorized(已交付范围) → stillAuthorized(pending) → authorize(live/revision) → 再次权限复核 → head → 新的一致切点确认 → 切点后权限复核 → authorize(live/revision) → 权限复核 → head`。任何切点与 pending 的 canonical 不一致都不得交付旧 pending，必须 `restart` 重新确认切点；若 pending 已失去权限则立即 `revoked`。head/wake 变化被记录为不稳定：若只是投影中性竞争则累计 `neutral`，连续 2 轮稳定则累计 `clean`；两类都需达到 2 轮才进入终尾。连续权限/数据变化耗尽校验读预算时保持观察者 active、不产生 `closed`，由既有轮询 timer 在 TTL 内静默重试，不把隐藏竞争或暂时竞争变成可观察错误。
+  3. **终尾与最终确认**：终尾最多 4 轮，每轮 `权限复核 → authorize(live/revision) → 权限复核 → headBefore → 新一致切点 → authorize(live/revision) → 权限复核 → headAfter`。每次仍先重验 pending canonical 与权限；`headAfter` 不匹配仅作为不稳定指标（hidden neutral 仍可在 2 轮后继续）。达到 `clean>=2 || neutral>=2` 后不再直接返回：Requirements 路径追加一次**最终 fresh cut**，其 canonical 必须与 pending 相同，否则 `restartOrRevoked`；Context 路径调用 `confirmTail`（只读取源 Context `version` 与 `policy` 当前粗/细粒度权限、不调用 `policy.revision`/`contextRevision` 钩子）做两轮版本+权限复核，源 version 改变或权限丢失即重启/撤权。因此 Requirements 与 Context 的最终 `stillAuthorized`/`revision`/`head` 钩子后均有后续 fence/确认读取。Context `read()` 仍记录 `lastSourceVersion`；确认时源版本变化一律不交付旧结果。最终确认 cut 自身的投影回调若在同步返回后才提交且丢 wake，属于单线程无锁模型下的最后调用边界，由下一次轮询追平（见残余限制；不在已声明的最终 `stillAuthorized`/`revision`/`head` 窗口内）。
+
+### 对首版报告陈述的撤回与更正
+
+- **撤回**：“校验循环在 cut 前后、授权钩子和已交付范围复核之后继续读取 head 与 revision……最多尝试仍竞态则 fail closed”以及“授权钩子内触发的撤权会被最终 fence 丢弃”的普适表述。独立复核证明首版在最终 pass 的最后 `stillAuthorized`/最后 `revision`/最后 `head` 钩子后缺少后置 fence，丢 wake 时可交付已撤权/旧快照；该结论已被 F1 推翻。整改后仅对下述新协议与新回归测试覆盖的窗口声明保证。
+- **撤回**：“隐藏变化不会改变任何可观察生命周期”的首版证据不足表述。首版以全局 head/wake 判不稳定，隐藏高频提交会耗尽 `maxCaptureAttempts` 并产生 `closed{unavailable}`（F2）。整改后以授权 canonical 投影稳定性为准，新增完整对照（events/closed/active/timer/deferred/listeners/cut/head/mayRead/revision 资源计数）证明隐藏-only 提交在初始与重取均与控制世界一致。
+- **更正 F3**：① `capabilities/view-snapshot.ts` 不再在权限过滤前拒绝缺失/畸形 id 的隐藏记录；隐藏畸形记录被忽略，授权 id 对应记录缺失/字段畸形按 `readRequirements` 语义降为 `coverage:'unknown'`，不终止订阅；仅 `cut.ids/records` 非数组等结构损坏才 fail closed。② `rejectViewSnapshot` 使用 `incarnation: 0` 且不推进计数器，被拒绝/容量满/无效请求不再消耗代次；**仍保留**：被接受的观察者（含其他主体）共享进程全局单调计数，所以新观察者 `incarnation` 仍可能间接反映同进程内其他**已接受**观察者的总数；`version/basis` 仍使用非密码学 FNV-1a 64 位内容哈希（只用于内容版本/展示与静默比较，变化判断用完整 canonical 字符串，不作授权/防伪令牌或缓存键）。这是低风险已披露残余限制，后续可改 per-reader 随机不透明代次。
 
 ## 设计对应（DD04 §5 / J03 / XCON-27 / XCON-29 / J04 M3）
 
 | 原文要求 | 本次实现与证据 |
 | --- | --- |
-| DD04 §5、STRUCTURE J03、XCON-27：先注册 wake 再读一致切点，复核 durable head/fence，注册窗口提交不丢 | 观察者先登记到 hub、再注册 wake（`watch`/进程内 store wake，或在无 wake 时明确 polling），然后按 `authStart → headStart → cut read → 校验循环` 读取。校验循环在 cut 前后、授权钩子和已交付范围复核之后继续读取 head 与可信授权 revision；任何 head 变化、wake 计数变化或 revision 变化都判定该次尝试不稳定并重新读取；最多 `maxCaptureAttempts` 次仍有竞态则 fail closed `unavailable`。`tests/integration/view-snapshot.test.mjs` 对初始快照在 **watch 注册、一致 cut、head 复核、授权 revision 复核、授权 mayRead 复核** 五个窗口分别插入提交，且分别在有 wake 与丢 wake 两种模式下断言初始快照包含更新；对后续重取在 cut/head/revision/mayRead 窗口插入提交亦断言追平。 |
+| DD04 §5、STRUCTURE J03、XCON-27：先注册 wake 再读一致切点，复核 durable head/fence，注册窗口提交不丢 | 观察者先登记到 hub、再注册 wake（`watch`/进程内 store wake，或无 wake 时明确 polling）；随后按上述“授权投影确认切点 → 校验轮次 → 终尾与最终确认”协议读取。授权数据变化（cut hook、head hook、revision hook、权限 hook、最终确认 cut）一律使旧 pending 失效并重新确认；权限丢失立即 revoked。`tests/integration/view-snapshot.test.mjs` 的原有 5 个初始窗口 × {wake, 丢 wake}、4 个重取窗口仍有覆盖，并新增 F1：Requirements 初始/重取分别对最终 `stillAuthorized`（mayRead #49 / refetch #79）、最终 revision（#9 / #9）、最终 head（#9 / #9）钩子分别插入提交/撤权且 `dropWake=true`，共 12 例；Context 初始/重取分别对最终权限（mayRead #52/#83）、最终 contextRevision（#30/#30）、最终 head（#9/#9）钩子分别提交/撤权且丢 wake，共 12 例。所有提交例最终快照包含新状态且不交付旧 pending；所有撤权例 `events` 不含撤权后快照、`closed=[revoked]`、`active=false`、timer/listener 归零。 |
 | DD04 §5：丢唤醒后能追平；无可靠 push 时明确采用轮询，不虚称实时 | `wake` 仅作提示：每个观察者最多一个合并的 deferred 刷新任务 + 一个轮询 timer；唤醒风暴合并。即使 wake 存在也运行轮询安全网。若 source 无 `watch` 或 `watch` 抛错/不返回函数，`mode='polling'`，`freshness.pollIntervalMs` 明示；提交后未到 poll tick 不产生事件。丢失下一次 wake 或持续丢 wake 时，`handle.refresh()` 或下一次有界轮询追平并发出 `invalidate→snapshot`。R-101 进程内 wake 也是提示，仍保留轮询。 |
-| DD04 §5、XCON-27：隐藏/未授权变化不得产生可观察通知、计数、版本或时序差异 | 授权投影经规范化（排序键）后计算 `vs1:<fnv64>` 内容版本；只有 `canonical(result+quality)` 变化才推进快照。隐藏记录（如 A 看不到的 R-102）、已授权记录的非投影字段（`internalNote`）、其他主体授权变化即便推进 durable head、触发 wake 与内部刷新，也不发事件、不递增 `sequence`、不改 `version/basis`、不改变轮询 timer 数。测试含单观察者静默断言，以及“控制世界 vs 隐藏提交交错世界”完整客户端事件序列逐项相等断言。 |
+| DD04 §5、XCON-27：隐藏/未授权变化不得产生可观察通知、计数、版本、时序或错误/资源差异 | 授权投影经规范化（排序键）后计算 `vs1:<fnv64>` 内容版本；只有 `canonical(result+quality)` 变化才推进快照。隐藏记录（A 看不到的 R-102）、已授权非投影字段（`internalNote`）、其他主体授权变化可推进 durable head、触发 wake、内部 head 变化计数，但不改变 canonical；引擎不再以全局 head/wake 稳定性作为终止条件，而以连续授权投影一致性确认切点并允许 projection-neutral `neutral` 轮次，所以隐藏-only 提交不会导致 `unavailable`、额外事件、closed 或 timer/deferred 差异。新增 F2 回归：初始与重取分别对 `cut|head|revision|mayRead` × `internalNote|unauthorized R-102|other-subject grant C` 共 24 个隐藏世界，与控制世界比较规范化 events、closed、active、timers、deferred、listeners 及 cut/head/mayRead/revision 资源统计全部相等；另有 `maxCaptureAttempts=1` 隐藏高频/一次隐藏提交回归（见观察序列）。 |
 | DD04 §5、J03：授权相关变化可触发失效与新快照；完整授权快照含 basis/版本/quality/coverage | 可见变化产生恰一对 `invalidate`（含前一 `basis/version`）与新的 `snapshot`，两者同步连续交付、序列单调；同一批多次提交合并成一次失效与最终一致快照。`quality.coverage` 对 `requirements.read` 为 `complete/unknown`，`unknown` 附 `coverage-unknown`；对 Context 复用授权投影的 `quality/coverage/limitations`、counts 与已授权 version。成功事件与快照深冻结。 |
-| DD04 §5、J03、XCON-29：每帧/重取/交付前重验 subject/scope/destination/route、授权 revision/fence、当前许可/generation；撤权立即停止展示 | 快照 authority 绑定既有可信 `RequirementAccess`/`ContextReadPolicy`、subject 与 peer `ReadContext{scope,destination}`；每次读取、校验和交付前重验：generation active、`current()`（peer 绑定/生命周期）、可信 revision 非空有效、已交付行仍 `mayRead`（R-101 还要求 store grant 仍存在）；Context 对已交付的每个 node/field/edge/evidence/evidence-field 重新 `policy.mayReadResource`。已知撤权/丢失已交付范围立即 `closeAll('revoked')`，hub 永久 fence 该句柄（同时置 `snapshotFenced`，旧句柄后续 `query` 也 `unavailable`），关闭全部旧观察者，不交付撤权后的新快照；授权钩子内（cut 读/head/授权复核/stillAuthorized 期间）触发的撤权会被最终 fence 丢弃。 |
+| DD04 §5、J03、XCON-29：每帧/重取/交付前重验 subject/scope/destination/route、授权 revision/fence、当前许可/generation；撤权立即停止展示 | 快照 authority 绑定既有可信 `RequirementAccess`/`ContextReadPolicy`、subject 与 peer `ReadContext{scope,destination}`；每次读取、校验、终尾与最终确认都重验：generation active、`current()`（peer 绑定/生命周期）、可信 revision 非空有效、已交付行与 pending 行仍 `mayRead`（R-101 还要求 store grant 仍存在）；Context 对已交付/待交付结果的每个 node/field/edge/evidence/evidence-field 重新 `policy.mayReadResource`。已知撤权/丢失已交付或 pending 范围立即 `closeAll('revoked')`，hub 永久 fence 该句柄（同时置 `snapshotFenced`，旧句柄后续 `query` 也 `unavailable`），关闭全部旧观察者，不交付撤权后的新快照。`restartOrRevoked` 在 revision/fence 变化重取前复核旧 pending 权限；`readPending` 在读取失败时同时复核 delivered 与 pending，避免把撤销掩盖成 unavailable。F1 回归覆盖最终权限/revision/head 钩子撤权（丢 wake）Requirements/Context 初始与重取。 |
 | DD04 §5、XCON-29：重授权不复活旧句柄/旧观察者/旧回调；新基线需新开 | 一旦观察到已交付范围撤权，句柄永久 fenced：旧 `observe`/`refresh` no-op 或同步 `closed{reason:'revoked'}`，旧观察者只收到一次终止且不再有任何事件，旧 `query` 也拒绝；测试覆盖合成 direct/connect、受管 `openView`/`r101View`、Context 路径，在重新授权后旧句柄仍拒绝、只有新 handle/新 incarnation 读到当前授权数据。R-101 外部 `ports.access` 撤权/重授权用显式 `refresh()` 与轮询验证。 |
 | DD04 §5、J03：断线/重连/慢消费者/不匹配 → invalidate + fresh authorized snapshot；旧回调/旧代次不覆盖新基线 | `connectView` 包装层为每个连接追踪快照观察者；`disconnect()`/同 channel 新连接替换旧连接时立即取消底层订阅并 `closed{reason:'disconnected'}`，清空其 deferred、timer、wake 监听；旧 deferred 任务即便残留也被取消/代次检查丢弃。新连接 `observe` 从当前 durable 切点取得新基线和新全局单调 `incarnation`；旧观察者无事件，旧 `refresh()`/`cancel()` 不触碰新基线。测试覆盖先排队旧 wake deferred 再 disconnect/同 channel 重连，flush 后旧回调仍为空、新基线保持不变。 |
 | DD04 §5、J03：取消一个观察者只释放该订阅，其他消费者与持久义务继续 | 取消为观察者局部操作：仅移除自身槽位、取消自身 deferred/poll、退订自身 wake；不设 hub fence、不影响同句柄其他观察者、其他主体观察者、旧 `query` 或 runtime。R-101 测试两观察者同 view：取消其一后另一继续收到两次真实改期快照；取消不删除 `event/journal/receipt/capture`（测试实查 SQLite 计数 2/2/2/1，`fact.current=2026-12-22`），`capture/applyEvaluation` 继续可用，`r101Perception` 的 occurrences 与持久日志保留。 |
-| DD04 §5、J03：有界观察者、队列、轮询与有效期；过期/容量/异常 fail closed | `maxObservers` 默认 8（1..64），容量检查发生在解析源/读取之前，超限同步 `closed{reason:'capacity'}` 不新增唤醒或读源；取消/过期释放槽位。每观察者绝对 TTL 默认 300,000 ms（10..3,600,000），到期 tick/刷新立即 `closed{reason:'expired'}` 并释放；时钟非有限/抛错/回退按 `unavailable` fail closed。非法配置（轮询/TTL/观察者/尝试次数越界或 scheduler 形状错误）抛 `RangeError/TypeError`；源 `cut/head` 抛错、缺可信 revision、授权钩子抛错、观察者回调抛错、持续 head 竞争耗尽尝试次数均失败关闭且不交付未授权/不一致数据。 |
+| DD04 §5、J03：有界观察者、队列、轮询与有效期；过期/容量/异常 fail closed | `maxObservers` 默认 8（1..64），容量检查发生在解析源/读取之前，超限同步 `closed{reason:'capacity'}` 不新增唤醒或读源；取消/过期释放槽位。每观察者绝对 TTL 默认 300,000 ms（10..3,600,000），到期 tick/刷新立即 `closed{reason:'expired'}` 并释放；时钟非有限/抛错/回退按 `unavailable` fail closed。非法配置（轮询/TTL/观察者/尝试次数越界或 scheduler 形状错误）抛 `RangeError/TypeError`；源 `cut/head` 抛错、缺可信 revision、授权钩子抛错、观察者回调抛错均失败关闭且不交付未授权/不一致数据。**重试/竞争策略**：授权投影在每次 cut 都变化导致确认读预算（`3+maxCaptureAttempts` 次 cut）耗尽 → `closed{unavailable}`（持续授权竞争 fail closed）；校验/终尾读预算（每次 capture 最多 8 个确认 cut）耗尽或 restart 预算耗尽 → **保持 active、不产生 closed/events，按轮询 timer 在 TTL 内静默重试**；隐藏-only 竞争由 neutral 路径在正常同步捕获内完成，不耗尽、不终止。 |
 | DD04 §3/§5、XCON-26 协调：与分页共享契约，不破坏旧查询/令牌 | 快照请求复用 `ViewRequest` 与既有授权/revision/绑定语义，但**只接受未分页完整视图**：携带 `pageSize/maxItems/filter/sort/continuation` 或位置/预算类保留字段返回 `closed{reason:'invalid-request'}`，不读源，不分页拼接、不触碰分页 token registry。旧 `query`、分页、`onClose`、`openView/connectView`、#61/#62/#49 断言全部保留；旧无快照端口视图调用 `observe` 同步 `closed{reason:'unsupported'}`，旧查询照常工作。 |
 | DD04 §5：持久进度/恢复；不长期占用 DB 读事务 | 没有新增持久 consumer progress 表，也没有删除/改写旧 M2 表。订阅进度（incarnation、sequence、已交付 canonical/basis/version、deferred/poll/lease）是进程内受信内存状态；重启/断线后旧句柄失效，新 `observe` 从 durable head/当前授权重新取得 fresh snapshot。R-101 store 仅新增**加法只读** `snapshotHead()`：在一个短 `BEGIN/COMMIT` 读事务中读取既有 `delta_state.revision`、`context_state.revision`、`event max(seq)`，返回不透明 `r101:<deltaRev>:<contextRev>:<eventSeq>`；不建表、不改 grant/context/journal 写路径、不长期持有事务。已如实披露：消费进度不跨进程持久化，重连不做增量续传，只做授权 fresh resnapshot。 |
 | DD04 §4、J03：workbench/浏览器既有行为回归；不接真实宿主外发 | 浏览器 harness 的 fixture fake ViewClient 仍类型兼容（`observe` 为可选方法），`renderRequirements` 旧路径未改；公共 harness 输出保持 A/B 两行。未新增依赖、未改协议 rc.2/设计/CI/根配置/锁/冻结资产；未接入网络/宿主 transport，未实现完整 Delta。 |
@@ -92,7 +103,7 @@ type ViewSnapshot = {
 
 ### 状态与顺序语义
 
-- `sequence` 按观察者从 1 递增，`invalidate` 与新 `snapshot` 各占一个序号；隐藏刷新不占序号。`incarnation` 进程内单调全局分配，每次 `observe`（包括被拒绝/新连接/新句柄）全新；旧代次不会与任何新句柄同号。`basis` 形如 `sb1:<hash(query|version)>:<incarnation>`，`version` 形如 `vs1:<fnv64(canonical)>`，均为不透明内容标识而非 bearer 凭据；非密码学哈希只用于版本展示/比较，变化判断使用完整规范化字符串相等，避免碰撞导致漏更新。
+- `sequence` 按观察者从 1 递增，`invalidate` 与新 `snapshot` 各占一个序号；隐藏刷新不占序号。`incarnation`：被拒绝的 `observe`（容量/无效/拒绝）固定 `0` 且不推进计数器；被接受的观察者由进程全局单调计数器分配正数，因此不同句柄/新连接/新观察者代次不同，但同进程其他主体已接受观察会推进该数（见 F3 残余限制）。`basis` 形如 `sb1:<hash(query|version)>:<incarnation>`，`version` 形如 `vs1:<fnv64(canonical)>`，均为不透明内容标识而非 bearer 凭据；非密码学哈希只用于版本展示/比较，变化判断使用完整规范化字符串相等，避免碰撞导致漏更新。
 - 初始快照在 `observe` 调用内同步完成注册→屏障→交付（成功时返回前已交付 `sequence:1`）；wake 刷新通过 `scheduler.defer` 合并异步执行；轮询 timer 由注入 scheduler 驱动；`handle.refresh()` 同步执行一次同一屏障。`observe` 参数非法、容量满、被拒绝或初始失败时同步通过 `onClosed` 告知，返回 inactive handle。
 - 轮询 timer 固定从初次成功交付起按 `min(pollIntervalMs, 剩余TTL)` 重排，不因 wake/hidden 刷新改变节奏；每次成功校验即使数据不变也不发事件但会延续到租约绝对到期。到期只在观察者自身关闭，不影响同句柄其他观察者。
 - `mode` 在注册时由 `authority.watch` 是否返回函数决定；`watch` 缺失/抛错/返回非函数即 `polling`。`invalidation` 模式同样有轮询 timer（丢唤醒兜底）。
@@ -102,7 +113,7 @@ type ViewSnapshot = {
 
 可重复交付物：
 
-- `tests/fixtures/view-snapshot.mjs`：`viewSnapshotFixture()` 提供 A（R-101,R-103）/B（R-102）/C 授权、隐藏字段与隐藏记录、可推进 durable `head`、可开关/计数 wake、`barrier(name, fn, {once})`（`name ∈ watch|cut|head|revision|mayRead`；钩子在底层值已读取/切点已捕获后执行，精确模拟竞态窗口）、`dropWake`/`dropNextWakes`、`listeners()`/`stats` 资源计数；`manualScheduler()` 提供确定性 `defer/timer/flushDeferred/advance/pendingTimers/pendingDeferred/clock`。
+- `tests/fixtures/view-snapshot.mjs`：`viewSnapshotFixture()` 提供 A（R-101,R-103）/B（R-102）/C 授权、隐藏字段与隐藏记录、可推进 durable `head`、可开关/计数 wake、`barrier(name, fn, {once})`（`name ∈ watch|cut|head|revision|mayRead`；钩子在底层值已读取/切点已捕获后执行，精确模拟竞态窗口）、`dropWake`/`dropNextWakes`、`listeners()`/`stats` 资源计数；`contextSnapshotFixture()` 提供授权 Context 投影、可变 `R-101-P3` 日期/源 version/head/revision/wake 与 revoke/regrant/其他主体 grant；`manualScheduler()` 提供确定性 `defer/timer/flushDeferred/advance/pendingTimers/pendingDeferred/clock`。
 - `tests/integration/view-snapshot.test.mjs` 的 `recorder()` 捕获每个观察者的 `events[]` 与 `closed[]` 及 `handle.active()`/scheduler/fixture 计数，作为客户端观察序列与资源释放记录；失败时可直接重跑单用例定位增量回退。
 
 实际预期/观察序列（全部由测试断言）：
@@ -118,12 +129,16 @@ type ViewSnapshot = {
 9. 关闭/重启：runtime.close 后所有观察者各一次 `closed(generation-closed)`，`pendingTimers=0,pendingDeferred=0,listeners=0`，旧 handle inactive；重启后旧 view 仍拒绝，新 view/新 handle 得到新快照。受管 R-101 关闭时旧观察者 `closed(generation-closed)`，新 runtime/新 r101View 用同一 durable head `r101:1:1:1` 和持久 `12-20` 重建快照。
 10. 容量/过期/异常：第三观察者 `closed(capacity)` 且未新增读源/wake；取消释放槽位后可重新观察；先加入的两个观察者在虚拟时钟 `1,000,000` 起分别于 `+1000` 和 `+1400` 得到 `closed(expired)` 且 timer 归零；源/cut/head/clock/授权异常、持续 head 竞争（2 次尝试后）均无快照、`closed(unavailable)`、监听与 timer 归零；观察者回调抛错只关闭该观察者（`closed(error)`），健康观察者仍收到新快照且 `pendingTimers=1,listeners=1`。
 11. 受管 R-101 真实 store：初始 `head=r101:0:1:0`、结果 `12-18 coverage unknown quality{unknown,['coverage-unknown']}`；第一次 `applyReschedule` 后 `head=r101:1:1:1`，两个观察者均 `[snapshot(s1), invalidate(s2), snapshot(s3,12-20, complete)]`；取消一个后另一观察者继续 `[invalidate(s4), snapshot(s5,12-22)]`；store `capture`/`applyEvaluation` 可用，持久表计数 `event=2,journal=2,receipt=2,capture=1`、`fact.current=2026-12-22`、occurrences 两条完整保留；Context 快照初始 `result.version=v1:...` 与 `query` 相等，`revoke('A')` 后 `head=r101:0:2:0`，requirements 与 Context 观察者均 `closed(revoked)`、旧句柄拒绝、新句柄 `closed(unavailable)`。
+12. **F1 最终窗口（Requirements 新增 12 例）**：丢 wake 下，在最终 `stillAuthorized`/最终 revision/最终 head 钩子提交 `R-101→2026-12-31` → `closed=[]`、active、最终快照 `R-101=2026-12-31`（初始事件仍 1 条；重取 `snapshot(s1)→invalidate(s2)→snapshot(s3)` 且最终无旧 12-18 pending）；在相同三窗口撤 `R-101` → 初始 `events=[], closed=[revoked], active=false`；重取仅保留初始快照、`closed=[revoked]`、无撤权后新快照。干净跟踪计数：初始 8 cut / 9 head / 52 mayRead / 9 revision；重取增量 8 cut / 9 head / 82 mayRead / 9 revision（合计 16/18/134/18），测试实际断言命中最终窗口索引。
+13. **F1 Context 最终窗口（新增 12 例）**：`contextSnapshotFixture` 初始干净跟踪 53 mayRead / 30 contextRevision / 9 head；重取增量 83 / 30 / 9（合计 136 / 60 / 18）。在最终权限（mayRead #52/#83）、最终 revision（#30/#30）、最终 head（#9/#9）钩子提交 `R-101-P3→2026-12-28`（丢 wake）→ 初始/重取最终结果均为 `12-28`、无旧 pending；撤权 → Requirements 同样不交付撤权后快照、`closed=[revoked]`、active=false、timers/listeners=0。`confirmTail` 还复核源 `version`：最终 head 钩子改源数据后 `version` 变化被确认，重取重新确认并交付新版本。
+14. **F2 隐藏对照（初始/重取各 12 隐藏世界 + 控制）**：`cut|head|revision|mayRead` × `internalNote|R-102 unauthorized|grant/revoke C` 的隐藏世界与控制世界在初始与显式 refresh 重取中，规范化 events（含 sequence/version/quality/mode/freshness/result）、closed、active、pendingTimers、pendingDeferred、listeners 以及 cut/head/mayRead/revision 资源统计全部逐项相等；初始/重取最终公开内容分别为 `12-18`/`12-20`。独立反例：健康观察者 `maxCaptureAttempts=1`，refresh 时 cut 钩子提交一次隐藏 `internalNote` → 仍得到 `[snapshot(12-18), invalidate, snapshot(12-20)]`、active、closed=[]、pendingTimers=1、pendingDeferred=0、listeners=1、无 unavailable；初始终止性隐藏高频提交同样不被阻断。
+15. **F3**：`cut.records` 混入 `null`、缺失 id、非字符串 id、空 id、隐藏 R-102 畸形字段、隐藏 R-999 畸形记录时，A 仍得到完整 `readA`/quality complete；授权 id `R-101` 记录字段畸形时得到 `R-103` 行 + `coverage:'unknown'`/`limitations:['coverage-unknown']`，不 unavailable、不终止订阅；被拒绝的容量观察者 `incarnation=0`，随后接受的新观察者 `incarnation=first+1`（拒绝不消耗代次）。
 
 资源释放实现要点：`closeRecord` 幂等清除 deferredCancel/pollCancel/watchUnsubscribe 并触发 scheduler/fixture 对应取消；`closeAll` 对撤销/断线/generation 关闭设置永久 fence 并逐个通知；`view-sessions.bounded` 追踪连接内观察者，abort 时取消底层 handle 并通知 disconnected；R-101 store `snapshotHead()` 只用短读事务。测试结束后所有 scheduler pending timer/deferred 均为 0、fixture active listeners 为 0（runtime 尚未关闭的中途断言除外）。
 
 ## 实际验证命令与结果
 
-环境：Windows 11 专业版 10.0.26300 / AMD64；Node `v26.15.0`；`pnpm --version` 仍为空输出（exit 0），因此全部用直接 node/vitest/tsc/nx 入口；依赖/锁/CI/根配置未改。最终代码候选 `1b2e696` + `6d60be3` 及恢复后的工作区实跑（报告提交仅改文档）：
+环境：Windows 11 专业版 10.0.26300 / AMD64；Node `v26.15.0`；`pnpm --version` 仍为空输出（exit 0），因此全部用直接 node/vitest/tsc/nx 入口；依赖/锁/CI/根配置未改。最终代码候选 `f60c5bc`（修复实现）+ `76ceccf`（新回归/fixture）及恢复后的工作区实跑（报告提交仅改文档）；以下为整改后实跑结果：
 
 | 命令 | 退出码 | 结果 |
 | --- | --- | --- |
@@ -132,8 +147,8 @@ type ViewSnapshot = {
 | `node node_modules/nx/dist/bin/nx.js run-many -t build --exclude dsh-worknerve --skip-nx-cache` | 0 | PASS，4 项目 contracts/presentation/core/dsh-plugin |
 | `node scripts/check-architecture.mjs` | 0 | PASS；`Source graph: 29 modules, 64 declared edges`；四个包/客户端 bundle 边界通过 |
 | `node --test tests/architecture/*.test.mjs` | 0 | PASS 36/36 |
-| `node --test tests/integration/view-snapshot.test.mjs` | 0 | PASS 33/33（新增） |
-| `node --test tests/integration/*.test.mjs` | 0 | PASS 170/170（原 137 全保持 + 新 33；含 #61/#62/#49/#37 view/R-101/context） |
+| `node --test tests/integration/view-snapshot.test.mjs` | 0 | PASS 61/61（原 33 + F1/F2/F3 新增 28：F1 Requirements 12、F1 Context 12、F2 3 组、F3 1） |
+| `node --test tests/integration/*.test.mjs` | 0 | PASS 198/198（原 137 全保持 + 新 61；含 #61/#62/#49/#37 view/R-101/context） |
 | `node_modules/.bin/vitest.cmd run tests/foundation` | 0 | PASS，2 文件 / 18 例 |
 | `node --test verification/handover/*.test.mjs verification/handover/design-audit.mjs` | 0 | PASS 8/8 |
 | `node --test scripts/tests/*.test.mjs` | 0 | PASS 49/49 |
@@ -149,7 +164,7 @@ type ViewSnapshot = {
 
 ## 变异敏感性（最终源码已恢复并重跑）
 
-每项临时修改生产源，经 Nx 重建后仅运行 `node --test tests/integration/view-snapshot.test.mjs`；在 `finally` 中原样恢复文件并重建；恢复后每次新测试 33/33 PASS、`git diff --check` exit 0，未提交任何变异。
+每项临时修改生产源，经 Nx 重建后仅运行 `node --test tests/integration/view-snapshot.test.mjs`；在 `finally` 中原样恢复文件并重建；恢复后每次新测试 61/61 PASS、`git diff --check` exit 0，未提交任何变异。前 5 项为首版候选 `1ed9da3` 上针对原始安全断言的变异记录（保留历史）；N1–N4 为本次整改最终源码上的实跑。
 
 | 变异 | 位置/改动 | 结果 |
 | --- | --- | --- |
@@ -158,6 +173,10 @@ type ViewSnapshot = {
 | M3 跳过已交付范围授权复核 | `capabilities/view-snapshot.ts`：requirements `stillAuthorized` 直接返回真 | FAIL：exit 1，pass 29 / fail 4（合成/Connect/R-101 撤权/重授权） |
 | M4 取消永久 fenced | `snapshot.ts`：`closeAll` 不再为 `revoked` 设置 fence/onFence | FAIL：exit 1，pass 28 / fail 5（旧句柄/观察者/Context 重授权复活） |
 | M5 相同授权内容仍发事件 | `snapshot.ts`：去掉 `previous.canonical === described.canonical` 静默短路 | FAIL：exit 1，pass 24 / fail 9（隐藏变化可观察、轮询/取消/容量序列） |
+| N1 去掉终尾最终确认 fence | `snapshot.ts`：跳过 Context `confirmTail` 且将最终 Fresh cut 确认替换为直接返回 pending | FAIL：exit 1，pass 56 / fail 5（Context 最终权限/最终确认窗口撤权与提交回归；恢复后 61/61） |
+| N2 将隐藏中性不稳定当作致命错误 | `snapshot.ts`：`validatePending`/`finishTail` 的 `unstable` 分支改为 `failClosed('unavailable')` | FAIL：exit 1，pass 42 / fail 19（F2 隐藏对照/`maxCaptureAttempts=1` 与最终窗口回归；恢复后 61/61） |
+| N3 恢复畸形隐藏记录投毒 | `capabilities/view-snapshot.ts`：缺少/非字符串/非对象 record 立即返回 unavailable | FAIL：exit 1，pass 60 / fail 1（F3 隐藏畸形 cut 记录回归；恢复后 61/61） |
+| N4 被拒绝 observer 重新消耗 incarnation | `snapshot.ts`：`rejectViewSnapshot` 用 `allocateIncarnation()` 替代固定 0 | FAIL：exit 1，pass 60 / fail 1（F3 拒绝不推进代次回归；恢复后 61/61） |
 
 ## 残余限制、设计取舍与回退入口
 
@@ -165,12 +184,15 @@ type ViewSnapshot = {
 - **进程内进度而非持久 consumer progress**：订阅序号/已交付版本/租约不持久化；不实现 CTX Change Index 新表/持久 receipt/断线增量续传；重启/重连新开句柄从 durable head/当前授权 fresh resnapshot，旧句柄因 generation/撤权 fence 拒绝。R-101 durable 日志/义务不受 UI 取消影响。
 - **快照只覆盖完整未分页视图**：分页查询仍走旧 `query` 令牌契约，不能把分页请求传给 `observe`（`invalid-request`）；不声称完整 Delta、字段级局部更新或跨页快照拼接。
 - **快照端口要求**：通用 `requirements.read` 快照要求可信 `source.cut/head` 与 `access.contextRevision`（或 R-101 受管 store 内部提供）；通用 Context 快照还要求 `RuntimePorts.changes`。缺失时 fail closed（`unsupported`/`unavailable`），旧查询路径不受影响。`publicFixture()` 本身无快照端口，调用 `observe` 会关闭 `unsupported`；新 `viewSnapshotFixture()`/R-101 store 是公开合成入口。
-- **有界与合成规模限制**：`maxObservers=8`、`maxCaptureAttempts=8`、默认 `pollIntervalMs=1000`、`ttlMs=300000` 为合成安全边界，不是性能 SLA；持续高竞争会导致 fail closed `unavailable` 而非交付不一致快照。默认 scheduler 使用 unref 的 Node timer；测试用确定性手动 scheduler。回调在 `observe` 初始阶段同步执行；不承诺跨进程/多实例共享观察者。
-- **设计偏差/反例**：未发现必须回退到产品/设计讨论的 L2/L3 偏差；新增 `RequirementSource` 可加快照方法和 `RuntimePorts.snapshot/changes` 为加法可信端口，未改设计文档/协议 rc.2；R-101 store 仅增加只读 `snapshotHead`，未改 M2 表语义/旧写路径。`snapshotFenced` 在观察到已交付范围撤权后也拒绝旧句柄普通 `query`，是比旧非分页 requirements 查询更严格的句柄级 fail closed，仅影响启用了快照观察的句柄；旧未观察句柄行为保持。Context/合成路径已覆盖，真实企业字段级权限/宿主交付仍待后续任务独立验证。
-- **回退入口**：若增量失败，回退本分支提交（实现 `1b2e696`、测试 `6d60be3`、报告提交）即可恢复到 `fa47b38` 基线；没有 schema 迁移、锁/依赖/根配置/设计资产变化需要撤销，没有持久订阅进度需要清理。回退后旧 query/分页/浏览器 harness 仍使用原路径；快照消费者只需不调用可选 `observe` 即回到旧 `query` 轮询/手动刷新。竞态/释放证据由 `tests/integration/view-snapshot.test.mjs` 与 `tests/fixtures/view-snapshot.mjs` 保留，可按上表逐项复跑定位。
+- **有界与合成规模限制**：`maxObservers=8`、`maxCaptureAttempts=8`、默认 `pollIntervalMs=1000`、`ttlMs=300000` 为合成安全边界，不是性能 SLA；每次捕获的确认读预算为 `CUT_CONFIRMATIONS(3) + maxCaptureAttempts` 个 cut，校验/终尾每次 capture 总确认读预算为 `MAX_VALIDATION_ROUNDS(4)+MAX_TAIL_ROUNDS(4)=8` 个 cut；授权投影在每次 cut 都变化会耗尽确认预算并 fail closed `unavailable`（不交付未确认快照）；校验/终尾预算或 restart 预算耗尽则保持 active、静默交由轮询重试，不产生伪错误终止。隐藏-only 重复提交不消耗确认计数、不推进可观察状态。默认 scheduler 使用 unref 的 Node timer；测试用确定性手动 scheduler。回调在 `observe` 初始阶段同步执行；不承诺跨进程/多实例共享观察者。
+- **设计偏差/反例**：未发现必须回退到产品/设计讨论的 L2/L3 偏差；新增 `RequirementSource` 可加快照方法和 `RuntimePorts.snapshot/changes` 为加法可信端口，未改设计文档/协议 rc.2；R-101 store 仅增加只读 `snapshotHead`，未改 M2 表语义/旧写路径。`snapshotFenced` 在观察到已交付/pending 范围撤权后也拒绝旧句柄普通 `query`，是比旧非分页 requirements 查询更严格的句柄级 fail closed，仅影响启用了快照观察的句柄；旧未观察句柄行为保持。
+- **F1 精确边界（如实披露）**：最终 `stillAuthorized`、最终 revision、最终 head 钩子之后都有后续 head/revision/权限或 fresh-cut 确认，且回归覆盖初始/重取、Requirements/Context、提交/撤权、丢 wake。但单线程 callback authority 无法消除“在最后一条确认读取的投影/回调返回之后才发生的提交，同时 wake 又被丢弃”的末条指令竞争：Requirements 最终确认 cut 的投影 `mayRead` 回调不是 `stillAuthorized`，若恶意测试恰在最终确认 cut 的 `mayRead` 钩子返回值之后提交/撤权并丢 wake，当次同步交付可能沿用该 cut 的旧结果，直到下一次轮询/refresh 追平；Context `confirmTail` 已通过源 version/权限复核覆盖其最终确认窗口。该边界不影响上面列出的最终 stillAuthorized/revision/head 回归，也不影响真实受信 source/store（其读取本身不是回调式竞态注入点）；若未来宿主 authority 的回调可在投影读取返回值后并发提交，需要以事务快照/原子 fence 进一步消除。
+- **F2/F3 残余**：Context 侧隐藏源 version 变化（若未来 Context 源允许隐藏字段更新推 version）会在 `confirmTail` 被视为 changed 并重新确认，最坏多一次内部确认/轮询，不改变公开 canonical/version/events；requirements 侧完整对照已覆盖所有钩子类型与初始/重取。Context 畸形隐藏图记录仍依赖既有 #61 `RequirementGraph` 投影的受信结构契约（本次未改 graph.ts）；F3 修复范围是 requirements `read()` 与拒绝代次。incarnation 全局已接受计数、FNV64 非密码学哈希残留如上。
+- **回退入口**：若增量失败，可回退到首轮候选 `1ed9da3`（其仍含已复核 F1/F2，不建议作为验收基线）或直接回退本分支提交（`1b2e696`、`6d60be3`、`1ed9da3`、`f60c5bc`、`76ceccf`、报告提交）恢复到 `fa47b38` 基线；没有 schema 迁移、锁/依赖/根配置/设计资产变化需要撤销，没有持久订阅进度需要清理。回退后旧 query/分页/浏览器 harness 仍使用原路径；快照消费者只需不调用可选 `observe` 即回到旧 `query` 轮询/手动刷新。整改回归与竞态/释放证据由 `tests/integration/view-snapshot.test.mjs` 与 `tests/fixtures/view-snapshot.mjs` 保留，可按上表逐项复跑定位。
 
 ## 独立复核与下一步
 
-- 独立复核人/上下文：待协调者 `lead` 另行组织**未参与本实施**的新上下文；链接待其登记，当前 **Unknown / pending**。本报告不预签 PASS、审阅结论、合并批准或验收。
-- 下一动作：协调者核对本报告与候选 PR head、组织独立反证/复核；如发现竞态或泄漏反例，按原任务回退/修复后再复核；合流与 main 由协调者按有效委托执行。
+- 首轮独立复核（独立上下文，非实施者）：绑定 base `fa47b38` / head `1ed9da3`，判 **NEEDS_REVISION**（正向：旧 query/分页/Context/R101 回归、类型/架构/取消隔离/重连/撤权重授旧句柄、普通单次隐藏变化静默均通过；CI windows 已 SUCCESS；F1/F2/F3 如上）。该结论保留，不改为 PASS。
+- 本轮整改独立复验：待协调者 `lead` 另行组织**未参与本实施**的新上下文；链接待其登记，当前 **Unknown / pending**。本报告不预签 PASS、审阅结论、合并批准或验收；PR #89 保持 Draft，不合流、不标 ready。
+- 下一动作：协调者核对本报告与整改候选 PR head、组织独立反证/复验；如发现竞态或泄漏反例，按原任务回退/修复后再复核；合流与 main 由协调者按有效委托执行。
 - 私有计量/宿主会话标识/企业环境：**Unknown**（本次仅公开合成环境，不使用任何企业私有数据/凭据）。
