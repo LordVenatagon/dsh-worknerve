@@ -29,6 +29,15 @@ export const VIEW_SNAPSHOT_LIMITS = Object.freeze({
   maxCaptureAttemptsLimit: 32
 });
 
+// A cut is accepted only after repeated consistent authorized projections.
+// Hidden-only commits may advance the durable head between these cuts but
+// cannot change the authorized canonical projection, so they never turn into
+// observable errors or lost snapshots.
+const CUT_CONFIRMATIONS = 3;
+const MAX_VALIDATION_ROUNDS = 4;
+const MAX_TAIL_ROUNDS = 4;
+const VALIDATION_READ_BUDGET = MAX_VALIDATION_ROUNDS + MAX_TAIL_ROUNDS;
+
 export interface ViewSnapshotConfig {
   readonly pollIntervalMs?: number;
   readonly ttlMs?: number;
@@ -75,6 +84,9 @@ export interface ViewSnapshotAuthority {
   authorize(): SnapshotAuthResult;
   read(): SnapshotProjectionResult;
   stillAuthorized(result: ViewSnapshotData): boolean;
+  // Optional quiet confirmation used as the very last fence for authorities
+  // whose projection itself calls hookable revision readers.
+  confirmTail?(expected: ViewSnapshotData): 'same' | 'changed' | 'revoked' | 'unavailable' | 'closed';
 }
 
 export type ViewSnapshotResolved =
@@ -226,7 +238,9 @@ export function rejectViewSnapshot(
   observer: ViewSnapshotObserver,
   reason: ViewSnapshotCloseReason
 ): ViewSnapshotHandle {
-  const incarnation = allocateIncarnation();
+  // Rejections never consume an incarnation, so observing another subject's
+  // refusal cannot influence a later accepted observer's generation number.
+  const incarnation = 0;
   const closed: ViewSnapshotClosed = Object.freeze({ type: 'closed', incarnation, reason });
   try {
     observer.onClosed?.(closed);
@@ -519,6 +533,265 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
     emit(record, event);
   }
 
+  type PendingProjection = Readonly<{
+    result: ViewSnapshotData;
+    described: Readonly<{ quality: ViewSnapshotQuality; canonical: string; version: string }>;
+  }>;
+
+  // Reads one consistent authorized cut and turns any failure into a terminal
+  // fail-closed/handled outcome. Revocation of already delivered or pending
+  // authorized rows is always classified as revoked, never as a normal diff.
+  function readPending(
+    record: ObserverRecord,
+    pending?: PendingProjection
+  ): Readonly<{ status: 'ok'; pending: PendingProjection }> | Readonly<{ status: 'stop' }> {
+    const read = safeRead(record.authority);
+    if (!record.active) return { status: 'stop' };
+    if (read.status === 'revoked') {
+      failClosed(record, 'revoked');
+      return { status: 'stop' };
+    }
+    if (read.status !== 'ok') {
+      const authAfter = safeAuthorize(record.authority);
+      if (!handleAuth(record, authAfter)) return { status: 'stop' };
+      if (record.delivered && !safeStill(record.authority, record.delivered.result)) {
+        failClosed(record, 'revoked');
+        return { status: 'stop' };
+      }
+      if (pending && !safeStill(record.authority, pending.result)) {
+        failClosed(record, 'revoked');
+        return { status: 'stop' };
+      }
+      failClosed(record, 'unavailable');
+      return { status: 'stop' };
+    }
+    return {
+      status: 'ok',
+      pending: Object.freeze({ result: read.result, described: describe(read.result) })
+    };
+  }
+
+  // Permission checks are deliberately separate from the fence reads so every
+  // permission hook has a later revision/head/fresh-cut check and every fence
+  // hook has a later permission or fresh-cut check.
+  function checkPermissions(record: ObserverRecord, pending: PendingProjection): boolean {
+    if (!record.active) return false;
+    if (record.delivered && !safeStill(record.authority, record.delivered.result)) {
+      failClosed(record, 'revoked');
+      return false;
+    }
+    if (!safeStill(record.authority, pending.result)) {
+      failClosed(record, 'revoked');
+      return false;
+    }
+    return record.active;
+  }
+
+  // Called whenever a fence/revision change forces a fresh capture. If the
+  // permission loss is visible on data already read into pending/delivered,
+  // the handle is permanently fenced as revoked instead of silently reviving
+  // that scope after a later re-authorization.
+  function restartOrRevoked(record: ObserverRecord, pending: PendingProjection): Readonly<{ status: 'restart' | 'stop' }> {
+    if (!safeStill(record.authority, pending.result)) {
+      failClosed(record, 'revoked');
+      return { status: 'stop' };
+    }
+    return { status: 'restart' };
+  }
+
+  function acquireConfirmedCut(record: ObserverRecord): Readonly<{
+    status: 'ok';
+    pending: PendingProjection;
+    head: string | number;
+    wakeMark: number;
+  }> | Readonly<{ status: 'stop' | 'restart' }> {
+    const budget = CUT_CONFIRMATIONS + config.maxCaptureAttempts;
+    let previous: PendingProjection | undefined;
+    let canonical = '';
+    let count = 0;
+    let pending: PendingProjection | undefined;
+    for (let index = 0; index < budget; index += 1) {
+      if (!record.active) return { status: 'stop' };
+      const cut = readPending(record, previous);
+      if (cut.status !== 'ok') return { status: 'stop' };
+      if (previous && previous.described.canonical !== cut.pending.described.canonical) {
+        // A previously authorized projection lost rows/fields. Treat it as an
+        // observed revocation even before the first delivery.
+        if (!safeStill(record.authority, previous.result)) {
+          failClosed(record, 'revoked');
+          return { status: 'stop' };
+        }
+      }
+      previous = cut.pending;
+      if (cut.pending.described.canonical === canonical) {
+        count += 1;
+      } else {
+        canonical = cut.pending.described.canonical;
+        count = 1;
+      }
+      pending = cut.pending;
+      if (count >= CUT_CONFIRMATIONS) {
+        const head = safeHead(record.authority);
+        if (head === undefined) {
+          failClosed(record, 'unavailable');
+          return { status: 'stop' };
+        }
+        return { status: 'ok', pending, head, wakeMark: record.wakeCounter };
+      }
+    }
+    // No confirmed authorized projection within the bounded read budget:
+    // authorized content is changing on every cut, so fail closed rather than
+    // delivering an unconfirmed pending snapshot.
+    failClosed(record, 'unavailable');
+    return { status: 'stop' };
+  }
+
+  function finishTail(
+    record: ObserverRecord,
+    initial: PendingProjection,
+    revision: string | number,
+    budget: { remaining: number }
+  ): Readonly<{ status: 'ok'; pending: PendingProjection }> | Readonly<{ status: 'stop' | 'restart' | 'exhausted' }> {
+    let pending = initial;
+    let clean = 0;
+    let neutral = 0;
+    for (let round = 0; round < MAX_TAIL_ROUNDS; round += 1) {
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const authBefore = safeAuthorize(record.authority);
+      if (!handleAuth(record, authBefore)) return { status: 'stop' };
+      if (authBefore.status !== 'ok') return { status: 'stop' };
+      if (authBefore.revision !== revision) return restartOrRevoked(record, pending);
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const headBefore = safeHead(record.authority);
+      if (headBefore === undefined) {
+        failClosed(record, 'unavailable');
+        return { status: 'stop' };
+      }
+      const wakeStart = record.wakeCounter;
+      if (budget.remaining <= 0) return { status: 'exhausted' };
+      budget.remaining -= 1;
+      const cut = readPending(record, pending);
+      if (cut.status !== 'ok') return { status: 'stop' };
+      if (cut.pending.described.canonical !== pending.described.canonical) {
+        return restartOrRevoked(record, pending);
+      }
+      pending = cut.pending;
+      const authAfter = safeAuthorize(record.authority);
+      if (!handleAuth(record, authAfter)) return { status: 'stop' };
+      if (authAfter.status !== 'ok') return { status: 'stop' };
+      if (authAfter.revision !== revision) return restartOrRevoked(record, pending);
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const headAfter = safeHead(record.authority);
+      if (headAfter === undefined) {
+        failClosed(record, 'unavailable');
+        return { status: 'stop' };
+      }
+      const unstable = headAfter !== headBefore || record.wakeCounter !== wakeStart;
+      if (unstable) {
+        neutral += 1;
+        clean = 0;
+      } else {
+        clean += 1;
+        neutral = 0;
+      }
+      if (clean >= 2 || neutral >= 2) {
+        // The final head read is followed by one more fresh authorized cut.
+        // A commit inserted inside the last head hook changes this cut's
+        // canonical projection and forces a fresh acquisition; hidden-only
+        // mutations leave the canonical projection identical.
+        if (record.authority.confirmTail) {
+          const confirmation = record.authority.confirmTail(pending.result);
+          if (confirmation === 'same') return { status: 'ok', pending };
+          if (confirmation === 'revoked') {
+            failClosed(record, 'revoked');
+            return { status: 'stop' };
+          }
+          if (confirmation === 'changed') return restartOrRevoked(record, pending);
+          if (confirmation === 'closed') {
+            failClosed(record, 'generation-closed');
+            return { status: 'stop' };
+          }
+          failClosed(record, 'unavailable');
+          return { status: 'stop' };
+        }
+        if (budget.remaining <= 0) return { status: 'exhausted' };
+        budget.remaining -= 1;
+        const confirm = readPending(record, pending);
+        if (confirm.status !== 'ok') return { status: 'stop' };
+        if (confirm.pending.described.canonical !== pending.described.canonical) {
+          return restartOrRevoked(record, pending);
+        }
+        return { status: 'ok', pending: confirm.pending };
+      }
+    }
+    return { status: 'ok', pending };
+  }
+
+  function validatePending(
+    record: ObserverRecord,
+    initial: PendingProjection,
+    baselineHead: string | number,
+    revision: string | number,
+    initialWakeMark: number,
+    budget: { remaining: number }
+  ): Readonly<{ status: 'ok'; pending: PendingProjection }> | Readonly<{ status: 'stop' | 'restart' | 'exhausted' }> {
+    let pending = initial;
+    let expectedHead = baselineHead;
+    let wakeExpected = initialWakeMark;
+    let clean = 0;
+    let neutral = 0;
+    for (let round = 0; round < MAX_VALIDATION_ROUNDS; round += 1) {
+      if (!record.active) return { status: 'stop' };
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const authA = safeAuthorize(record.authority);
+      if (!handleAuth(record, authA)) return { status: 'stop' };
+      if (authA.status !== 'ok') return { status: 'stop' };
+      if (authA.revision !== revision) return restartOrRevoked(record, pending);
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const headA = safeHead(record.authority);
+      if (headA === undefined) {
+        failClosed(record, 'unavailable');
+        return { status: 'stop' };
+      }
+      let unstable = headA !== expectedHead || record.wakeCounter !== wakeExpected;
+      if (budget.remaining <= 0) return { status: 'exhausted' };
+      budget.remaining -= 1;
+      const cut = readPending(record, pending);
+      if (cut.status !== 'ok') return { status: 'stop' };
+      if (cut.pending.described.canonical !== pending.described.canonical) {
+        // An authorized change occurred inside a permission/fence hook. Never
+        // deliver the old pending snapshot; re-acquire from fresh cuts.
+        return restartOrRevoked(record, pending);
+      }
+      pending = cut.pending;
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const authB = safeAuthorize(record.authority);
+      if (!handleAuth(record, authB)) return { status: 'stop' };
+      if (authB.status !== 'ok') return { status: 'stop' };
+      if (authB.revision !== revision) return restartOrRevoked(record, pending);
+      if (!checkPermissions(record, pending)) return { status: 'stop' };
+      const headB = safeHead(record.authority);
+      if (headB === undefined) {
+        failClosed(record, 'unavailable');
+        return { status: 'stop' };
+      }
+      if (headB !== headA || headB !== expectedHead || record.wakeCounter !== wakeExpected) unstable = true;
+      if (unstable) {
+        neutral += 1;
+        clean = 0;
+      } else {
+        clean += 1;
+        neutral = 0;
+      }
+      expectedHead = headB;
+      wakeExpected = record.wakeCounter;
+      if (clean >= 2 || neutral >= 2) {
+        return finishTail(record, pending, revision, budget);
+      }
+    }
+    return { status: 'exhausted' };
+  }
+
   function refreshRecord(record: ObserverRecord) {
     if (!record.active) return;
     if (record.refreshing) {
@@ -539,7 +812,6 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
       }
       for (let attempt = 0; attempt < config.maxCaptureAttempts; attempt += 1) {
         if (!record.active) return;
-        const wakeMark = record.wakeCounter;
         const authStart = safeAuthorize(record.authority);
         if (!handleAuth(record, authStart)) return;
         if (authStart.status !== 'ok') return;
@@ -548,91 +820,23 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
           failClosed(record, 'revoked');
           return;
         }
-        const headStart = safeHead(record.authority);
-        if (headStart === undefined) {
-          failClosed(record, 'unavailable');
+        const acquired = acquireConfirmedCut(record);
+        if (acquired.status !== 'ok') return;
+        const budget = { remaining: VALIDATION_READ_BUDGET };
+        const outcome = validatePending(
+          record,
+          acquired.pending,
+          acquired.head,
+          revision,
+          acquired.wakeMark,
+          budget
+        );
+        if (outcome.status !== 'ok') {
+          // Persistent authorized churn is retried silently under the existing
+          // poll lease/TTL; never turn hidden competition into an error.
+          if (outcome.status === 'restart') continue;
           return;
         }
-        const read = safeRead(record.authority);
-        if (!record.active) return;
-        if (read.status === 'revoked') {
-          failClosed(record, 'revoked');
-          return;
-        }
-        if (read.status !== 'ok') {
-          const authAfter = safeAuthorize(record.authority);
-          if (!handleAuth(record, authAfter)) return;
-          if (record.delivered && !safeStill(record.authority, record.delivered.result)) {
-            failClosed(record, 'revoked');
-            return;
-          }
-          failClosed(record, 'unavailable');
-          return;
-        }
-        if (!record.active) return;
-        const next = read.result;
-
-        // Validation repeats the trusted head/fence checks around the read and
-        // around previously delivered data. Any observed mutation makes the
-        // attempt unstable and forces a fresh consistent cut.
-        let retry = false;
-        let failed = false;
-        for (let pass = 0; pass < 3; pass += 1) {
-          if (!record.active) return;
-          const headA = safeHead(record.authority);
-          if (headA === undefined) { failClosed(record, 'unavailable'); failed = true; break; }
-          if (headA !== headStart) { retry = true; break; }
-          const authA = safeAuthorize(record.authority);
-          if (!handleAuth(record, authA)) { failed = true; break; }
-          if (authA.status !== 'ok') { failed = true; break; }
-          if (authA.revision !== revision) { retry = true; break; }
-          if (record.delivered && !safeStill(record.authority, record.delivered.result)) {
-            failClosed(record, 'revoked');
-            failed = true;
-            break;
-          }
-          if (!safeStill(record.authority, next)) {
-            retry = true;
-            break;
-          }
-          const authB = safeAuthorize(record.authority);
-          if (!handleAuth(record, authB)) { failed = true; break; }
-          if (authB.status !== 'ok') { failed = true; break; }
-          if (authB.revision !== revision) { retry = true; break; }
-          const headB = safeHead(record.authority);
-          if (headB === undefined) { failClosed(record, 'unavailable'); failed = true; break; }
-          if (headB !== headStart || record.wakeCounter !== wakeMark) { retry = true; break; }
-          const authC = safeAuthorize(record.authority);
-          if (!handleAuth(record, authC)) { failed = true; break; }
-          if (authC.status !== 'ok') { failed = true; break; }
-          if (authC.revision !== revision) { retry = true; break; }
-          if (record.delivered && !safeStill(record.authority, record.delivered.result)) {
-            failClosed(record, 'revoked');
-            failed = true;
-            break;
-          }
-          if (!safeStill(record.authority, next)) { retry = true; break; }
-          // A final head/fence pass after the permission checks catches commits
-          // or revocations inserted inside those authorization hooks even when
-          // the wake hint is dropped.
-          const headC = safeHead(record.authority);
-          if (headC === undefined) { failClosed(record, 'unavailable'); failed = true; break; }
-          if (headC !== headStart || record.wakeCounter !== wakeMark) { retry = true; break; }
-          const authD = safeAuthorize(record.authority);
-          if (!handleAuth(record, authD)) { failed = true; break; }
-          if (authD.status !== 'ok') { failed = true; break; }
-          if (authD.revision !== revision) { retry = true; break; }
-          if (record.delivered && !safeStill(record.authority, record.delivered.result)) {
-            failClosed(record, 'revoked');
-            failed = true;
-            break;
-          }
-          if (!safeStill(record.authority, next)) { retry = true; break; }
-          if (record.wakeCounter !== wakeMark) { retry = true; break; }
-        }
-        if (failed || !record.active) return;
-        if (retry) continue;
-
         const now = readNow();
         if (now === undefined || now < record.startedAt || now < record.lastNow) {
           if (record.active) failClosed(record, 'unavailable');
@@ -643,11 +847,12 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
           closeRecord(record, 'expired', true);
           return;
         }
-        const described = describe(next);
-        deliver(record, next, described);
+        deliver(record, outcome.pending.result, outcome.pending.described);
         return;
       }
-      if (record.active) failClosed(record, 'unavailable');
+      // Bounded restart budget was exhausted by repeated authorized changes
+      // inside hooks. Keep the observer and its existing baseline; the bounded
+      // poll/timer can retry silently without an observable error transition.
     } catch {
       if (record.active) failClosed(record, 'error');
     } finally {
@@ -701,7 +906,7 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
       record.watchUnsubscribe = unsubscribe;
       record.mode = unsubscribe ? 'invalidation' : 'polling';
       refreshRecord(record);
-      if (record.active && record.delivered && !record.pollStarted) schedulePoll(record);
+      if (record.active && !record.pollStarted) schedulePoll(record);
       const incarnation = record.incarnation;
       return Object.freeze({
         incarnation,

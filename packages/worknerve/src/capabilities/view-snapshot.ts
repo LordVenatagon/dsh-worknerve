@@ -11,7 +11,8 @@ import {
 } from '../domains/context/continuation.ts';
 import type {
   ContextReadPolicy,
-  RequirementContextReader
+  RequirementContextReader,
+  RequirementContextSource
 } from '../domains/context/graph.ts';
 import type {
   SnapshotAuthResult,
@@ -55,6 +56,7 @@ export interface RequirementSnapshotOptions {
 export interface ContextSnapshotOptions {
   readonly reader?: RequirementContextReader;
   readonly policy?: ContextReadPolicy;
+  readonly source?: RequirementContextSource;
   readonly changes?: ViewSnapshotChangeSource;
   readonly live: () => boolean;
 }
@@ -117,10 +119,14 @@ function createRequirementAuthority(
     if (!Array.isArray(cut.ids) || !Array.isArray(cut.records)) return { status: 'unavailable' };
     const byId = new Map<string, RequirementView>();
     for (const record of cut.records) {
-      if (!record || typeof record !== 'object' || typeof record.id !== 'string' || record.id.length === 0) {
-        return { status: 'unavailable' };
-      }
-      if (!byId.has(record.id)) byId.set(record.id, record);
+      // Ignore records without a usable public id. A malformed hidden or
+      // unauthorized record must never make an authorized observer fail; an
+      // authorized id whose record is missing/invalid is handled below like
+      // readRequirements (coverage becomes unknown).
+      if (!record || typeof record !== 'object') continue;
+      const recordId = (record as { id?: unknown }).id;
+      if (typeof recordId !== 'string' || recordId.length === 0) continue;
+      if (!byId.has(recordId)) byId.set(recordId, record);
     }
     const selection = requirementId === undefined
       ? { ids: cut.ids, coverage: cut.coverage === 'complete' ? 'complete' as const : 'unknown' as const }
@@ -206,11 +212,13 @@ function createContextAuthority(
 ): ViewSnapshotAuthority | undefined {
   const reader = options.reader;
   const policy = options.policy;
+  const source = options.source;
   const changes = options.changes;
-  if (!reader || !policy || !changes || typeof changes.head !== 'function') return undefined;
+  if (!reader || !policy || !source || !changes || typeof changes.head !== 'function') return undefined;
   const trustedPolicy: ContextReadPolicy = policy;
   const requirementId = request.requirementId;
   const query = 'requirements.context.read:' + requirementId;
+  let lastSourceVersion: string | number | undefined;
 
   function stillAuthorized(result: ViewSnapshotData): boolean {
     if (!('requirementId' in result) || result.requirementId !== requirementId) return false;
@@ -249,14 +257,58 @@ function createContextAuthority(
     },
     read(): SnapshotProjectionResult {
       try {
+        const version = source.version(requirementId);
+        const versionBefore = version.status === 'ok' ? version.version : undefined;
         const result = reader.query(requirementId);
-        if (result.status === 'ok') return { status: 'ok', result };
+        if (result.status === 'ok') {
+          lastSourceVersion = versionBefore;
+          return { status: 'ok', result };
+        }
         return { status: 'unavailable' };
       } catch {
         return { status: 'unavailable' };
       }
     },
-    stillAuthorized
+    stillAuthorized,
+    confirmTail(expected) {
+      if (!safePermit(options.live)) return 'closed';
+      if (lastSourceVersion === undefined) return 'unavailable';
+      if (!('requirementId' in expected) || expected.requirementId !== requirementId) return 'changed';
+      const refs = deliveryRefs(expected);
+      for (let round = 0; round < 2; round += 1) {
+        let version: string | number;
+        try {
+          const current = source.version(requirementId);
+          if (current.status !== 'ok') return 'unavailable';
+          version = current.version;
+        } catch {
+          return 'unavailable';
+        }
+        if (version !== lastSourceVersion) return 'changed';
+        if (!safePermit(() => trustedPolicy.mayReadRequirement(requirementId))) return 'revoked';
+        if (!refs.every(resource => safePermit(() => trustedPolicy.mayReadResource(resource)))) return 'revoked';
+        let after: string | number;
+        try {
+          const current = source.version(requirementId);
+          if (current.status !== 'ok') return 'unavailable';
+          after = current.version;
+        } catch {
+          return 'unavailable';
+        }
+        if (after !== lastSourceVersion) return 'changed';
+        if (!safePermit(() => trustedPolicy.mayReadRequirement(requirementId))) return 'revoked';
+        let finalVersion: string | number;
+        try {
+          const current = source.version(requirementId);
+          if (current.status !== 'ok') return 'unavailable';
+          finalVersion = current.version;
+        } catch {
+          return 'unavailable';
+        }
+        if (finalVersion !== lastSourceVersion) return 'changed';
+      }
+      return 'same';
+    }
   };
 }
 

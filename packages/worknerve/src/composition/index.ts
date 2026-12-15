@@ -136,6 +136,7 @@ function assemble(
       let contextBinding: Readonly<{
         reader: RequirementContextReader;
         policy: ContextReadPolicy;
+        source: RequirementContextSource;
       }> | undefined;
       if (store) {
         const policy = createStoreContextPolicy(store, ports, verifiedSubject, context);
@@ -145,13 +146,15 @@ function assemble(
         };
         contextBinding = {
           reader: createRequirementContextReader(source, policy),
-          policy
+          policy,
+          source
         };
       } else if (ports?.context) {
         const policy = bindContextReader(ports.access, verifiedSubject, context);
         contextBinding = {
           reader: createRequirementContextReader(ports.context, policy),
-          policy
+          policy,
+          source: ports.context
         };
       }
       const contextReader = contextBinding?.reader;
@@ -168,6 +171,7 @@ function assemble(
         context: contextBinding && contextChanges ? {
           reader: contextBinding.reader,
           policy: contextBinding.policy,
+          source: contextBinding.source,
           changes: contextChanges,
           live
         } : undefined
