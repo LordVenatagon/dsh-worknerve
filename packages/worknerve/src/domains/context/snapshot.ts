@@ -86,7 +86,10 @@ export interface ViewSnapshotAuthority {
   stillAuthorized(result: ViewSnapshotData): boolean;
   // Optional quiet confirmation used as the very last fence for authorities
   // whose projection itself calls hookable revision readers.
-  confirmTail?(expected: ViewSnapshotData): 'same' | 'changed' | 'revoked' | 'unavailable' | 'closed';
+  confirmTail?(
+    expected: ViewSnapshotData,
+    expectedRevision: string | number
+  ): 'same' | 'changed' | 'revoked' | 'unavailable' | 'closed';
 }
 
 export type ViewSnapshotResolved =
@@ -650,11 +653,12 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
     record: ObserverRecord,
     initial: PendingProjection,
     revision: string | number,
-    budget: { remaining: number }
+    budget: { remaining: number },
+    strictInitial: boolean
   ): Readonly<{ status: 'ok'; pending: PendingProjection }> | Readonly<{ status: 'stop' | 'restart' | 'exhausted' }> {
     let pending = initial;
-    let clean = 0;
-    let neutral = 0;
+    let confirmations = 0;
+    let sawInstability = !strictInitial;
     for (let round = 0; round < MAX_TAIL_ROUNDS; round += 1) {
       if (!checkPermissions(record, pending)) return { status: 'stop' };
       const authBefore = safeAuthorize(record.authority);
@@ -687,44 +691,72 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
         return { status: 'stop' };
       }
       const unstable = headAfter !== headBefore || record.wakeCounter !== wakeStart;
-      if (unstable) {
-        neutral += 1;
-        clean = 0;
-      } else {
-        clean += 1;
-        neutral = 0;
-      }
-      if (clean >= 2 || neutral >= 2) {
-        // The final head read is followed by one more fresh authorized cut.
-        // A commit inserted inside the last head hook changes this cut's
-        // canonical projection and forces a fresh acquisition; hidden-only
-        // mutations leave the canonical projection identical.
+      if (unstable) sawInstability = true;
+      confirmations += 1;
+      if (confirmations >= 2) {
         if (record.authority.confirmTail) {
-          const confirmation = record.authority.confirmTail(pending.result);
-          if (confirmation === 'same') return { status: 'ok', pending };
-          if (confirmation === 'revoked') {
+          const result = record.authority.confirmTail(pending.result, revision);
+          if (result === 'same') return { status: 'ok', pending };
+          if (result === 'revoked') {
             failClosed(record, 'revoked');
             return { status: 'stop' };
           }
-          if (confirmation === 'changed') return restartOrRevoked(record, pending);
-          if (confirmation === 'closed') {
+          if (result === 'changed') return restartOrRevoked(record, pending);
+          if (result === 'closed') {
             failClosed(record, 'generation-closed');
             return { status: 'stop' };
           }
           failClosed(record, 'unavailable');
           return { status: 'stop' };
         }
-        if (budget.remaining <= 0) return { status: 'exhausted' };
-        budget.remaining -= 1;
-        const confirm = readPending(record, pending);
-        if (confirm.status !== 'ok') return { status: 'stop' };
-        if (confirm.pending.described.canonical !== pending.described.canonical) {
-          return restartOrRevoked(record, pending);
+        // Final closed confirmation stage. Two consecutive fresh reads must
+        // preserve the authorized canonical projection. Every fresh read is
+        // followed by permission checks, a trusted head re-read and (in the
+        // strict clean path) head/wake stability enforcement. The very last
+        // external call is the trusted authorization revision read; only equal
+        // revision and live/authorization status may return ok.
+        const strict = !sawInstability;
+        let confirmation = pending;
+        for (let confirmRound = 0; confirmRound < 2; confirmRound += 1) {
+          if (!record.active) return { status: 'stop' };
+          if (!checkPermissions(record, confirmation)) return { status: 'stop' };
+          const confirmHeadBefore = safeHead(record.authority);
+          if (confirmHeadBefore === undefined) {
+            failClosed(record, 'unavailable');
+            return { status: 'stop' };
+          }
+          const confirmWakeBefore = record.wakeCounter;
+          if (budget.remaining <= 0) return { status: 'exhausted' };
+          budget.remaining -= 1;
+          const cut = readPending(record, confirmation);
+          if (cut.status !== 'ok') return { status: 'stop' };
+          if (cut.pending.described.canonical !== confirmation.described.canonical) {
+            return restartOrRevoked(record, confirmation);
+          }
+          confirmation = cut.pending;
+          if (!checkPermissions(record, confirmation)) return { status: 'stop' };
+          const confirmHeadAfter = safeHead(record.authority);
+          if (confirmHeadAfter === undefined) {
+            failClosed(record, 'unavailable');
+            return { status: 'stop' };
+          }
+          const confirmUnstable =
+            confirmHeadAfter !== confirmHeadBefore || record.wakeCounter !== confirmWakeBefore;
+          if (confirmUnstable) {
+            sawInstability = true;
+            if (strict) return restartOrRevoked(record, confirmation);
+          }
         }
-        return { status: 'ok', pending: confirm.pending };
+        if (strict && sawInstability) return restartOrRevoked(record, confirmation);
+        const finalAuth = safeAuthorize(record.authority);
+        if (!handleAuth(record, finalAuth)) return { status: 'stop' };
+        if (finalAuth.status !== 'ok') return { status: 'stop' };
+        if (finalAuth.revision !== revision) return restartOrRevoked(record, confirmation);
+        return { status: 'ok', pending: confirmation };
       }
     }
-    return { status: 'ok', pending };
+    // Never return unconfirmed ok when clean/neutral never converged.
+    return { status: 'exhausted' };
   }
 
   function validatePending(
@@ -738,8 +770,8 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
     let pending = initial;
     let expectedHead = baselineHead;
     let wakeExpected = initialWakeMark;
-    let clean = 0;
-    let neutral = 0;
+    let confirmations = 0;
+    let sawInstability = false;
     for (let round = 0; round < MAX_VALIDATION_ROUNDS; round += 1) {
       if (!record.active) return { status: 'stop' };
       if (!checkPermissions(record, pending)) return { status: 'stop' };
@@ -776,17 +808,12 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
         return { status: 'stop' };
       }
       if (headB !== headA || headB !== expectedHead || record.wakeCounter !== wakeExpected) unstable = true;
-      if (unstable) {
-        neutral += 1;
-        clean = 0;
-      } else {
-        clean += 1;
-        neutral = 0;
-      }
+      if (unstable) sawInstability = true;
+      confirmations += 1;
       expectedHead = headB;
       wakeExpected = record.wakeCounter;
-      if (clean >= 2 || neutral >= 2) {
-        return finishTail(record, pending, revision, budget);
+      if (confirmations >= 2) {
+        return finishTail(record, pending, revision, budget, !sawInstability);
       }
     }
     return { status: 'exhausted' };

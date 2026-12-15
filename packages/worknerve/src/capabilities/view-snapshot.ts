@@ -270,7 +270,7 @@ function createContextAuthority(
       }
     },
     stillAuthorized,
-    confirmTail(expected) {
+    confirmTail(expected, expectedRevision) {
       if (!safePermit(options.live)) return 'closed';
       if (lastSourceVersion === undefined) return 'unavailable';
       if (!('requirementId' in expected) || expected.requirementId !== requirementId) return 'changed';
@@ -297,16 +297,15 @@ function createContextAuthority(
         }
         if (after !== lastSourceVersion) return 'changed';
         if (!safePermit(() => trustedPolicy.mayReadRequirement(requirementId))) return 'revoked';
-        let finalVersion: string | number;
-        try {
-          const current = source.version(requirementId);
-          if (current.status !== 'ok') return 'unavailable';
-          finalVersion = current.version;
-        } catch {
-          return 'unavailable';
-        }
-        if (finalVersion !== lastSourceVersion) return 'changed';
+        if (!refs.every(resource => safePermit(() => trustedPolicy.mayReadResource(resource)))) return 'revoked';
       }
+      if (!safePermit(options.live)) return 'closed';
+      // The final external call is the trusted authorization revision read.
+      // A revocation or authorized commit in any preceding permission/version
+      // hook must have advanced the trusted revision; equality is required.
+      const currentRevision = readRevision(() => trustedPolicy.revision());
+      if (currentRevision === undefined) return 'unavailable';
+      if (currentRevision !== expectedRevision) return 'changed';
       return 'same';
     }
   };
