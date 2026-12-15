@@ -23,6 +23,11 @@
       "types": "./src/delta.ts",
       "worknerve-source": "./src/delta.ts",
       "default": "./dist/delta.js"
+    },
+    "./sources": {
+      "types": "./src/sources.ts",
+      "worknerve-source": "./src/sources.ts",
+      "default": "./dist/sources.js"
     }
   },
   "scripts": {

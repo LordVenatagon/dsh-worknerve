@@ -1,3 +1,5 @@
+import type { SituationRun } from './sources.ts';
+
 export type RequirementView = Readonly<{
   id: string;
   title: string;
@@ -123,7 +125,42 @@ export type RequirementContextResult =
     }>
   | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
 
-export type ViewQueryResult = ViewResult | RequirementContextResult;
+// Additive synthetic REQ-050 situation capability (#66). Context keeps the
+// known requirement schedule separate from the deployment facet's coverage and
+// verified run facts. An unobserved or incomplete deployment keeps outcome
+// "unknown"; failed is used only when a verified failed-run fact is committed.
+// No absence, completion or full coverage is inferred from missing pages.
+export type SituationLimitation = 'source-partial' | 'source-unknown';
+// Ordinary deployment pagination has no consistency proof or approved segment
+// cursor, so its coverage can only be partial (positive observations) or
+// unknown. It is never "complete" and overall quality is never "complete".
+export type SituationDeploymentCoverage = 'partial' | 'unknown';
+export type RequirementSituationResult =
+  | Readonly<{
+      status: 'ok';
+      requirementId: string;
+      version: string;
+      schedule: Readonly<{
+        original: string;
+        plannedDate: string;
+        rescheduled: boolean;
+        occurrences: readonly Readonly<{ prior: string; next: string }>[];
+        coverage: ContextCoverage;
+      }>;
+      deployment: Readonly<{
+        outcome: 'unknown' | 'failed';
+        coverage: SituationDeploymentCoverage;
+        limitations: readonly SituationLimitation[];
+        runs: readonly SituationRun[];
+      }>;
+      quality: Readonly<{
+        coverage: SituationDeploymentCoverage;
+        limitations: readonly SituationLimitation[];
+      }>;
+    }>
+  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
+
+export type ViewQueryResult = ViewResult | RequirementContextResult | RequirementSituationResult;
 
 // Authorized snapshot lifecycle (M3 #64). A snapshot is a full, unpaginated
 // authorized projection at a verified cut. Delta transport is deliberately not
