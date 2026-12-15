@@ -389,6 +389,7 @@ export function createR101Store(database: R101Database) {
   const selectWriter = database.prepare('SELECT epoch FROM writer WHERE id = ?');
   const selectReceipt = database.prepare('SELECT digest, token, date, seq FROM receipt WHERE command = ?');
   const selectNextSequence = database.prepare('SELECT coalesce(max(seq), 0) + 1 AS seq FROM event');
+  const selectLatestEventSequence = database.prepare('SELECT coalesce(max(seq), 0) AS seq FROM event');
   const updateFact = database.prepare('UPDATE fact SET current = ? WHERE id = ? AND current = ?');
   const insertEvidence = database.prepare('INSERT INTO evidence(seq, item, payload) VALUES (?, ?, ?)');
   const insertEvent = database.prepare('INSERT INTO event(seq, prior, next) VALUES (?, ?, ?)');
@@ -752,6 +753,39 @@ export function createR101Store(database: R101Database) {
 
     contextReadable(subject: string, requestedRequirementId: string) {
       return requestedRequirementId === requirementId && !!selectAuthorization.get(subject, requirementId);
+    },
+
+    // Additive read-only durable head for snapshot catch-up. It reads only
+    // existing M2 tables inside one short read transaction and never mutates
+    // tables, grants, revisions, or journal rows.
+    snapshotHead(): Readonly<{ status: 'ok'; head: string }> | Readonly<{ status: 'unavailable' }> {
+      if (closed) return { status: 'unavailable' };
+      try {
+        database.exec('BEGIN');
+        try {
+          const delta = selectDeltaState.get(writerId) as Row | undefined;
+          const context = selectContextState.get(writerId) as Row | undefined;
+          const latest = selectLatestEventSequence.get() as Row | undefined;
+          database.exec('COMMIT');
+          const revision = delta ? Number(delta.revision) : Number.NaN;
+          const contextRevision = context ? Number(context.revision) : Number.NaN;
+          const sequence = latest ? Number(latest.seq) : Number.NaN;
+          if (!Number.isSafeInteger(revision) || revision < 0 ||
+              !Number.isSafeInteger(contextRevision) || contextRevision < 0 ||
+              !Number.isSafeInteger(sequence) || sequence < 0) {
+            return { status: 'unavailable' };
+          }
+          return {
+            status: 'ok',
+            head: 'r101:' + String(revision) + ':' + String(contextRevision) + ':' + String(sequence)
+          };
+        } catch (error) {
+          rollback(database);
+          throw error;
+        }
+      } catch {
+        return { status: 'unavailable' };
+      }
     },
 
     contextRevision() {

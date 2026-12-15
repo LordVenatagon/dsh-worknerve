@@ -1,9 +1,12 @@
-import type { ViewClient, ViewQueryResult } from '@worknerve/contracts/view';
+import type { ViewClient, ViewQueryResult, ViewRequest } from '@worknerve/contracts/view';
 import type { RequirementContextReader } from '../domains/context/graph.ts';
 import { readRequirements, type RequirementSource } from '../domains/context/index.ts';
 import {
   createRequirementPager, hasForbiddenRequirementSelector, isPaginatedRequirementRequest, type RequirementPager
 } from '../domains/context/continuation.ts';
+import {
+  createViewSnapshotHub, type ViewSnapshotConfig, type ViewSnapshotHub, type ViewSnapshotResolved
+} from '../domains/context/snapshot.ts';
 import type { ReadContext } from '../kernels/authorization/index.ts';
 import type { RuntimeGeneration } from '../runtime/index.ts';
 
@@ -19,6 +22,12 @@ export interface ViewClientOptions {
   readonly revision?: () => string | number | undefined;
   // Trusted clock used for continuation expiry; defaults to Date.now().
   readonly now?: () => number;
+  // Trusted additive snapshot lifecycle. Legacy callers and query behavior are
+  // unchanged when this is absent (observe then closes unsupported).
+  readonly snapshot?: Readonly<{
+    resolve: (request: ViewRequest) => ViewSnapshotResolved;
+    config?: ViewSnapshotConfig;
+  }>;
 }
 
 export function createViewClient(
@@ -30,6 +39,26 @@ export function createViewClient(
   options?: ViewClientOptions
 ): ViewClient {
   let pager: RequirementPager | undefined;
+  let snapshots: ViewSnapshotHub | undefined;
+  let snapshotFenced = false;
+  function snapshotHub(): ViewSnapshotHub {
+    if (!snapshots) {
+      const binding = options?.snapshot;
+      snapshots = createViewSnapshotHub({
+        resolve: binding?.resolve ?? (() => ({ status: 'rejected', reason: 'unsupported' })),
+        config: binding?.config,
+        now: options?.now ?? (() => Date.now()),
+        onFence: reason => {
+          if (reason === 'revoked') {
+            snapshotFenced = true;
+            pager?.close();
+          }
+        }
+      });
+      generation?.onClose(() => snapshots?.closeAll('generation-closed'));
+    }
+    return snapshots;
+  }
   function requirementPager(): RequirementPager | undefined {
     if (!source) return undefined;
     if (!pager) {
@@ -58,7 +87,7 @@ export function createViewClient(
     async query(request, signal): Promise<ViewQueryResult> {
       const { capability, requirementId } = request;
       await Promise.resolve();
-      if (!generation?.active() || !current()) {
+      if (snapshotFenced || !generation?.active() || !current()) {
         pager?.close();
         return requestUnavailable();
       }
@@ -109,6 +138,9 @@ export function createViewClient(
     },
     onClose(listener) {
       return generation?.onClose(listener) ?? (() => {});
+    },
+    observe(request, observer) {
+      return snapshotHub().observe(request, observer);
     }
   };
 }
