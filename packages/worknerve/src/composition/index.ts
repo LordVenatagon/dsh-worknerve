@@ -1,5 +1,5 @@
 import { decodeCanonicalSnapshot as decodeSnapshot } from '@worknerve/contracts/protocol';
-import { openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-foundation.ts';
+import { openDeltaStore, openFoundationDatabase, openR101Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
 import { createRuntime, type AcquireResource } from '../runtime/index.ts';
@@ -199,6 +199,9 @@ export interface ManagedRuntimeOptions {
   readonly ports?: RuntimePorts;
   readonly databasePath?: string;
   readonly r101DatabasePath?: string;
+  // Additive narrow owner for the rc.2/C08 nine-collection Delta stream (#60).
+  // Absence keeps the existing snapshot/invalidation-only runtime unchanged.
+  readonly deltaDatabasePath?: string;
 }
 
 // JSON.parse can round a non-integer onto an integer. Count decimal places in
@@ -254,6 +257,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     return createFoundationScope(() => {
       let store: ReturnType<typeof openFoundationDatabase> | undefined;
       let r101: ReturnType<typeof openR101Store> | undefined;
+      let delta: ReturnType<typeof openDeltaStore> | undefined;
       const storeChanges: ViewSnapshotChangeSource = {
         head: () => r101 ? r101.snapshotHead() : { status: 'unavailable' as const },
         watch: listener => watchViewChange(listener)
@@ -262,19 +266,22 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       try {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
-        return { runtime, store, r101, started: runtime.start() === 'started' };
+        delta = options.deltaDatabasePath === undefined ? undefined : openDeltaStore(options.deltaDatabasePath);
+        return { runtime, store, r101, delta, started: runtime.start() === 'started' };
       } catch (error) {
+        try { delta?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { r101?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { store?.close(); } catch { /* Preserve the acquisition failure. */ }
         throw error;
       }
-    }, async ({ runtime, store, r101 }) => {
+    }, async ({ runtime, store, r101, delta }) => {
       try {
         runtime.close();
         if (!await runtime.released()) unusable = true;
       } finally {
         try { store?.close(); } catch { unusable = true; }
         try { r101?.close(); } catch { unusable = true; }
+        try { delta?.close(); } catch { unusable = true; }
       }
     });
   }
@@ -438,6 +445,43 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     },
     r101Source(subject: string) {
       return buildR101Source(subject);
+    },
+    delta() {
+      const generation = owner;
+      const activeStore = current?.delta;
+      if (!generation || !activeStore) return undefined;
+      return {
+        initialize(stream: Parameters<typeof activeStore.initialize>[0], wire: Parameters<typeof activeStore.initialize>[1]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.initialize(stream, wire);
+        },
+        reset(stream: Parameters<typeof activeStore.reset>[0], wire: Parameters<typeof activeStore.reset>[1]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.reset(stream, wire);
+        },
+        grant(subject: Parameters<typeof activeStore.grant>[0]) {
+          if (owner !== generation) return { status: 'invalid' } as const;
+          return activeStore.grant(subject);
+        },
+        revoke(subject: Parameters<typeof activeStore.revoke>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.revoke(subject);
+        },
+        openHandle(subject: Parameters<typeof activeStore.openHandle>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.openHandle(subject);
+        },
+        apply(handle: Parameters<typeof activeStore.apply>[0], wire: Parameters<typeof activeStore.apply>[1]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          const result = activeStore.apply(handle, wire);
+          if (result.status === 'applied') notifyViewChange();
+          return result;
+        },
+        read(handle: Parameters<typeof activeStore.read>[0]) {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.read(handle);
+        }
+      };
     },
     r101View(subject: string) {
       const generation = owner;

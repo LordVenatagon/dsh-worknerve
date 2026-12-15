@@ -15,6 +15,29 @@ also checks the safe integer range. A parsed object cannot recover discarded pre
 The browser/client bundles do not include the codec or its runtime dependencies. Integration tests
 exercise the built entry rather than compiling an independent copy of the codec.
 
+## Delta entry (`@worknerve/contracts/delta`, #60)
+
+The private Node-only `./delta` entry implements the approved C08 §4 / DD01 DP-01 contract for the
+full nine-collection rc.2 Delta. It validates against the same frozen rc.2 schema and extension
+registry assets (both admitted with pinned SHA-256 in `scripts/architecture-inputs.json`) and adds
+no wire fields, protocol version, codec alias or copied schema.
+
+- `encodeLogicalKey` / `logicalKeyOf` / `decodeLogicalKey` own the compact JSON string tuple keys
+  for entities, relations, bindings, evidence, assertions, resolutions, events, capabilities and
+  coverage. Only actual non-empty Unicode scalar strings are accepted, in fixed field order, with
+  no normalization or numeric/null coercion. Historical nested/raw-ID keys fail closed; they cannot
+  mix into the new stream.
+- `decodeDelta` and `decodeAuthorizedSnapshot` parse raw string or UTF-8 bytes strictly: duplicate
+  JSON properties, lone surrogates, invalid UTF-8, unsafe or rounded numbers, unknown fields and
+  schema violations are rejected before any state change. `stageDeltaSnapshot`,
+  `validateSnapshotSemantics` and `decideDeltaSubmission` provide the shared full-batch staging,
+  reference/authority/event-arrival checks, authorization-first receipt/reset decision and exact
+  byte digest (`worknerve.delta.submission/v1`) with deterministic receipt identity
+  (`worknerve.delta.receipt/v1`).
+- The entry is consumed by the narrow SQLite owner exposed as `createManagedWorkNerveRuntime({ deltaDatabasePath }).delta()`
+  in `@worknerve/core/structure` / `@worknerve/dsh-plugin/backend`. Existing #61/#62/#64 Snapshot
+  paths remain unchanged and do not depend on Delta; clients never import this Node entry.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.

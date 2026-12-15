@@ -18,6 +18,11 @@
       "types": "./src/protocol.ts",
       "worknerve-source": "./src/protocol.ts",
       "default": "./dist/protocol.js"
+    },
+    "./delta": {
+      "types": "./src/delta.ts",
+      "worknerve-source": "./src/delta.ts",
+      "default": "./dist/delta.js"
     }
   },
   "scripts": {

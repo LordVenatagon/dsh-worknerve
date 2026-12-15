@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import {
+  DELTA_CODEC,
+  DELTA_DIGEST_SCHEME,
+  DELTA_RECEIPT_SCHEME,
+  RC02_EXTENSION_REGISTRY,
+  buildDeltaReceipt,
+  decodeAuthorizedSnapshot,
+  decodeDelta,
+  decodeLogicalKey,
+  deltaDigest,
+  encodeLogicalKey,
+  logicalKeyOf
+} from '../../packages/contracts/dist/delta.js';
+import {
+  afterSnapshot,
+  baseSnapshot,
+  deltaEnvelope,
+  deltaWire,
+  fullWire,
+  keys,
+  stream
+} from '../fixtures/delta.mjs';
+
+const vectors = JSON.parse(readFileSync(new URL('../fixtures/delta-vectors.json', import.meta.url), 'utf8'));
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const independentDigest = wire => 'sha256:' + sha256(Buffer.concat([
+  Buffer.from(DELTA_DIGEST_SCHEME + '\n', 'utf8'), Buffer.from(wire, 'utf8')
+]));
+const independentReceiptId = (identity) => 'dr1:' + sha256(Buffer.concat([
+  Buffer.from(DELTA_RECEIPT_SCHEME + '\n', 'utf8'), Buffer.from(JSON.stringify([
+    identity.streamId, identity.viewId, identity.lineageId,
+    identity.namespaceId, identity.workspaceId, identity.accessEpoch,
+    identity.protocolVersion, identity.codec,
+    identity.commitId, identity.digest, identity.baseRevision, identity.revision
+  ]), 'utf8')
+]));
+const withoutKey = (collection, key) => {
+  const snapshot = baseSnapshot();
+  snapshot[collection] = snapshot[collection].filter(record => logicalKeyOf(collection, record) !== key);
+  return snapshot;
+};
+
+test('cross-implementation logical key vectors match literal expected values and round-trip', () => {
+  assert.equal(vectors.codec, DELTA_CODEC);
+  assert.equal(vectors.protocolVersion, '1.0.0-rc.2');
+  assert.equal(vectors.keyVectors.length, 18);
+  for (const vector of vectors.keyVectors) {
+    assert.equal(encodeLogicalKey(vector.collection, vector.parts), vector.expectedKey, vector.name);
+    const decoded = decodeLogicalKey(vector.collection, vector.expectedKey);
+    assert.equal(decoded.ok, true, vector.name);
+    assert.deepEqual(decoded.parts, vector.parts, vector.name);
+    assert.equal(decoded.collection, vector.collection, vector.name);
+  }
+  const byName = Object.fromEntries(vectors.keyVectors.map(vector => [vector.name, vector.expectedKey]));
+  assert.notEqual(byName['unicode-precomposed'], byName['unicode-decomposed']);
+  assert.match(byName['unicode-precomposed'], /é/);
+  assert.match(byName['unicode-decomposed'], /e\u0301/);
+  assert.equal(byName['string-null'], '["null"]');
+  assert.equal(byName.escapes, '["ns","type\\"x","line\\n\\\\tab\\tid"]');
+});
+
+test('record logical keys are extracted from the C08 fields for all nine collections', () => {
+  const snapshot = baseSnapshot();
+  assert.deepEqual(snapshot.entities.map(record => logicalKeyOf('entities', record)),
+    [keys.entities.r101, keys.entities.r102]);
+  assert.deepEqual(snapshot.relations.map(record => logicalKeyOf('relations', record)), [keys.relations.rel1]);
+  assert.deepEqual(snapshot.bindings.map(record => logicalKeyOf('bindings', record)), [keys.bindings.b1]);
+  assert.deepEqual(snapshot.evidence.map(record => logicalKeyOf('evidence', record)), [keys.evidence.ev1]);
+  assert.deepEqual(snapshot.assertions.map(record => logicalKeyOf('assertions', record)), [keys.assertions.a1]);
+  assert.deepEqual(snapshot.resolutions.map(record => logicalKeyOf('resolutions', record)), [keys.resolutions.r101Title]);
+  assert.deepEqual(snapshot.events.map(record => logicalKeyOf('events', record)), [keys.events.e1]);
+  assert.deepEqual(snapshot.capabilities.map(record => logicalKeyOf('capabilities', record)), [keys.capabilities.cap1]);
+  assert.deepEqual(snapshot.coverage.map(record => logicalKeyOf('coverage', record)), [keys.coverage.cov1]);
+  for (const collection of ['relations', 'bindings', 'evidence', 'assertions', 'events', 'capabilities', 'coverage']) {
+    assert.throws(() => encodeLogicalKey(collection, ['a', 'b', 'c']), /arity/);
+  }
+  assert.throws(() => encodeLogicalKey('entities', ['ns', 'type', '']), /Unicode scalar/);
+  assert.throws(() => encodeLogicalKey('entities', ['ns', 'type', 7]), /Unicode scalar/);
+  assert.throws(() => logicalKeyOf('entities', { ref: { namespaceId: 'ns', type: 't', id: null } }), /Unicode scalar/);
+});
+
+test('only the compact canonical tuple codec is accepted; legacy, coerced and non-canonical keys fail closed', () => {
+  const invalid = [
+    ['resolutions', '[[\"ns\",\"work.requirement\",\"R-101\"],\"status\"]', 'wrong-arity'],
+    ['relations', '"rel-1"', 'invalid-key'],
+    ['capabilities', '"cap-1"', 'invalid-key'],
+    ['coverage', '"src-1"', 'invalid-key'],
+    ['events', '["e-1"]', 'ok'],
+    ['entities', '["ns", "work.requirement", "R-101"]', 'non-canonical'],
+    ['entities', '["ns","work.requirement","\\u0052-101"]', 'non-canonical'],
+    ['entities', '["ns","work.requirement","R-101","extra"]', 'wrong-arity'],
+    ['entities', '["ns","work.requirement",null]', 'invalid-key'],
+    ['entities', '["ns","work.requirement",123]', 'invalid-key'],
+    ['entities', '["ns","work.requirement",""]', 'invalid-key'],
+    ['entities', '["ns","work.requirement","\\ud800"]', 'invalid-unicode'],
+    ['entities', 'not-json', 'invalid-key'],
+    ['unknown' , '["x"]', 'unknown-collection']
+  ];
+  for (const [collection, key, reason] of invalid) {
+    const result = decodeLogicalKey(collection, key);
+    if (reason === 'ok') assert.equal(result.ok, true, key);
+    else {
+      assert.equal(result.ok, false, key);
+      assert.equal(result.reason, reason, key);
+    }
+  }
+  // String "null" is a legal ID; actual null is rejected above.
+  const ok = decodeLogicalKey('entities', '["ns","type","null"]');
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.parts, ['ns', 'type', 'null']);
+});
+
+test('digest binds the exact wire bytes and domain scheme, matching an independent node:crypto oracle', () => {
+  assert.equal(vectors.digestScheme, DELTA_DIGEST_SCHEME);
+  const expected = vectors.digestVectors.fullWire7to10;
+  assert.equal(expected, 'sha256:617a1ef9dde54e75e8e50df8503eb3b8fd3b0f1c6ea509e87b1af468021bc6a8');
+  assert.equal(deltaDigest(fullWire), expected);
+  assert.equal(independentDigest(fullWire), expected);
+  const bytes = new TextEncoder().encode(fullWire);
+  assert.equal(deltaDigest(bytes), expected);
+  // Same semantics with different whitespace/key order is NOT the same submission.
+  const parsed = JSON.parse(fullWire);
+  const pretty = JSON.stringify({
+    ...parsed,
+    mutations: parsed.mutations.map(mutation => mutation.op === 'put'
+      ? { value: mutation.value, reason: mutation.reason, key: mutation.key, collection: mutation.collection, op: mutation.op }
+      : mutation)
+  }, null, 2);
+  assert.notEqual(pretty, fullWire);
+  assert.equal(deltaDigest(pretty), vectors.digestVectors.semanticDuplicateWhitespaceAndKeyOrder);
+  assert.equal(deltaDigest(pretty), independentDigest(pretty));
+  assert.notEqual(deltaDigest(pretty), expected);
+  assert.throws(() => deltaDigest('{"x":"\ud800"}'), /Unicode scalar/);
+});
+
+test('deterministic receipt identity matches literal vector, independent crypto and stream/revision inputs', () => {
+  assert.equal(vectors.receiptScheme, DELTA_RECEIPT_SCHEME);
+  const decoded = decodeDelta(fullWire);
+  assert.equal(decoded.ok, true);
+  const receipt = buildDeltaReceipt(stream, decoded.value, decoded.digest);
+  assert.deepEqual(receipt, vectors.receiptVector);
+  assert.equal(receipt.receiptId, 'dr1:f41a394da0b5fed326363a7877998b4aada81da6f4db87df9f6e9277504faee2');
+  assert.equal(independentReceiptId(receipt), receipt.receiptId);
+  assert.equal(receipt.digest, vectors.digestVectors.fullWire7to10);
+  // A different stream, commit id or revision yields a different receipt identity.
+  const otherCommit = buildDeltaReceipt(stream, { ...decoded.value, commitId: 'commit-other' }, decoded.digest);
+  assert.notEqual(otherCommit.receiptId, receipt.receiptId);
+  const otherStream = buildDeltaReceipt({ ...stream, lineageId: 'lineage-2' }, decoded.value, decoded.digest);
+  assert.notEqual(otherStream.receiptId, receipt.receiptId);
+  const otherRevision = buildDeltaReceipt(stream, { ...decoded.value, revision: 11 }, decoded.digest);
+  assert.notEqual(otherRevision.receiptId, receipt.receiptId);
+});
+
+test('valid full Delta decodes from string or UTF-8 bytes and preserves exact value and digest', () => {
+  const fromString = decodeDelta(fullWire);
+  assert.equal(fromString.ok, true);
+  assert.deepEqual(fromString.value, deltaEnvelope());
+  assert.equal(fromString.digest, vectors.digestVectors.fullWire7to10);
+  assert.deepEqual([...fromString.bytes], [...Buffer.from(fullWire, 'utf8')]);
+  const fromBytes = decodeDelta(Buffer.from(fullWire, 'utf8'));
+  assert.equal(fromBytes.ok, true);
+  assert.deepEqual(fromBytes.value, deltaEnvelope());
+  assert.equal(fromBytes.digest, fromString.digest);
+  // JSON Schema integer-equivalent tokens are accepted only when exact and safe.
+  const decimalBase = fullWire.replace('"baseRevision":7', '"baseRevision":7.0');
+  const decodedDecimal = decodeDelta(decimalBase);
+  assert.equal(decodedDecimal.ok, true);
+  assert.equal(decodedDecimal.value.baseRevision, 7);
+  assert.notEqual(decodedDecimal.digest, fromString.digest);
+});
+
+test('strict decoder rejects duplicate properties, lone surrogates, invalid UTF-8 and unsafe numbers', () => {
+  const cases = [
+    ['duplicate top-level property', fullWire.replace('"commitId":"commit-7-10"', '"commitId":"commit-7-10","commitId":"commit-x"'), 'duplicate-property'],
+    ['duplicate nested record property', fullWire.replace('"data":{"title":"需求 é 😀"}', '"data":{"title":"x","title":"需求 é 😀"}'), 'duplicate-property'],
+    ['duplicate escaped key property', fullWire.replace('"commitId":"commit-7-10"', '"commitId":"commit-7-10","commit\\u0049d":"commit-x"'), 'duplicate-property'],
+    ['raw lone surrogate', fullWire.replace('"commit-7-10"', '"commit-\ud800"'), 'invalid-unicode'],
+    ['escaped lone surrogate', fullWire.replace('"commitId":"commit-7-10"', '"commitId":"commit-\\ud800"'), 'invalid-unicode'],
+    ['escaped lone low surrogate', fullWire.replace('"commitId":"commit-7-10"', '"commitId":"commit-\\udc00"'), 'invalid-unicode'],
+    ['over safe integer revision', fullWire.replace('"revision":10', '"revision":9007199254740992'), 'invalid-number'],
+    ['unsafe odd integer revision', fullWire.replace('"revision":10', '"revision":9007199254740993'), 'invalid-number'],
+    ['rounded fraction revision', fullWire.replace('"revision":10', '"revision":9007199254740991.1'), 'invalid-number'],
+    ['underflow fraction', fullWire.replace('"revision":10', '"revision":1e-400'), 'invalid-number'],
+    ['huge exponent base', fullWire.replace('"baseRevision":7', '"baseRevision":1e400'), 'invalid-number'],
+    ['fractional revision', fullWire.replace('"revision":10', '"revision":10.5'), 'invalid-schema'],
+    ['non-increasing revision', deltaWire({ baseRevision: 10, revision: 10 }), 'invalid-revision'],
+    ['decreasing revision', deltaWire({ baseRevision: 10, revision: 9 }), 'invalid-revision'],
+    ['negative revision', deltaWire({ baseRevision: -1, revision: 10 }), 'invalid-schema'],
+    ['wrong protocol', deltaWire({ protocolVersion: '1.0.0-rc.1' }), 'invalid-schema'],
+    ['extra envelope field', JSON.stringify({ ...deltaEnvelope(), generatedAt: '2026-12-15T02:00:00Z' }), 'invalid-schema'],
+    ['unknown collection', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'diagnostics', key: '["x"]', reason: 'retire' }] })), 'invalid-schema'],
+    ['unknown mutation field', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'events', key: '["e-1"]', reason: 'retire', extra: 1 }] })), 'invalid-schema'],
+    ['put missing value', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'put', collection: 'events', key: '["e-1"]', reason: 'upsert' }] })), 'invalid-mutation'],
+    ['remove carries value', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'events', key: '["e-1"]', reason: 'retire', value: null }] })), 'invalid-mutation'],
+    ['remove reason upsert', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'events', key: '["e-1"]', reason: 'upsert' }] })), 'invalid-mutation'],
+    ['put invalid record schema', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'put', collection: 'relations', key: '["rel-x"]', reason: 'upsert', value: { id: 'rel-x' } }] })), 'invalid-record'],
+    ['record with numeric id', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'put', collection: 'events', key: '["e-9"]', reason: 'upsert', value: { ...JSON.parse(JSON.stringify(deltaEnvelope())).mutations[6].value, id: 9 } }] })), 'invalid-record'],
+    ['key does not match record', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'put', collection: 'events', key: '["e-9"]', reason: 'upsert', value: JSON.parse(fullWire).mutations.find(m => m.collection === 'events' && m.op === 'put').value }] })), 'key-record-mismatch'],
+    ['legacy nested resolution key', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'resolutions', key: '[[\"ns-a\",\"work.requirement\",\"R-101\"],\"title\"]', reason: 'evict' }] })), 'invalid-key'],
+    ['raw event id key', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'events', key: 'e-1', reason: 'retract' }] })), 'invalid-key'],
+    ['non-canonical spaced key', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'events', key: '["e-1", "x"]', reason: 'retract' }] })), 'invalid-key'],
+    ['null tuple component key', JSON.stringify(deltaEnvelope({ mutations: [{ op: 'remove', collection: 'relations', key: '["rel-1",null]', reason: 'retract' }] })), 'invalid-key'],
+    ['trailing garbage', fullWire + '{}', 'invalid-json'],
+    ['truncated JSON', fullWire.slice(0, -1), 'invalid-json'],
+    ['BOM prefix', '\ufeff' + fullWire, 'invalid-json']
+  ];
+  for (const [name, wire, failure] of cases) {
+    assert.deepEqual(decodeDelta(wire), { ok: false, failure }, name);
+  }
+  assert.deepEqual(decodeDelta(new Uint8Array([0x7b, 0xff, 0x7d])), { ok: false, failure: 'invalid-encoding' });
+  assert.deepEqual(decodeDelta(new Uint8Array([0x7b, 0x7d, 0x00])), { ok: false, failure: 'invalid-json' });
+});
+
+test('authorized Snapshot decoder enforces strict bytes, rc.2 schema, scope and full semantic closure', () => {
+  const raw = JSON.stringify(baseSnapshot());
+  const ok = decodeAuthorizedSnapshot(raw, stream);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.value, baseSnapshot());
+  assert.equal(decodeAuthorizedSnapshot(Buffer.from(raw, 'utf8'), stream).ok, true);
+  for (const scope of [
+    { ...stream, namespaceId: 'ns-b' }, { ...stream, workspaceId: 'ws-b' }, { ...stream, accessEpoch: 'epoch-2' }
+  ]) {
+    assert.deepEqual(decodeAuthorizedSnapshot(raw, scope), { ok: false, failure: 'scope-mismatch' });
+  }
+  assert.deepEqual(decodeAuthorizedSnapshot(raw.replace('"revision":7', '"revision":7,"revision":7'), stream),
+    { ok: false, failure: 'duplicate-property' });
+  assert.deepEqual(decodeAuthorizedSnapshot(raw.replace('"revision":7', '"revision":9007199254740992'), stream),
+    { ok: false, failure: 'invalid-number' });
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify({ ...baseSnapshot(), protocolVersion: '1.0.0-rc.1' }), stream),
+    { ok: false, failure: 'invalid-schema' });
+  // Residual dangling reference after removing the referenced entity.
+  const dangling = withoutKey('entities', keys.entities.r102);
+  assert.equal(dangling.relations.length, 1);
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(dangling), stream), { ok: false, failure: 'invalid-snapshot' });
+  // Evidence closure: a relation still naming removed evidence must fail.
+  const missingEvidence = baseSnapshot();
+  missingEvidence.evidence = [];
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(missingEvidence), stream), { ok: false, failure: 'invalid-snapshot' });
+  // Duplicate entity key in Snapshot.
+  const duplicate = baseSnapshot();
+  duplicate.entities = [...duplicate.entities, { ...duplicate.entities[0] }];
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(duplicate), stream), { ok: false, failure: 'invalid-snapshot' });
+  // Active binding with duplicate external identity.
+  const duplicateBinding = baseSnapshot();
+  duplicateBinding.bindings = [...duplicateBinding.bindings, { ...duplicateBinding.bindings[0], id: 'b-dup' }];
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(duplicateBinding), stream), { ok: false, failure: 'invalid-snapshot' });
+  // Event arrival rule from public validate.py.
+  const missingArrival = baseSnapshot();
+  delete missingArrival.events[0].arrival;
+  assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(missingArrival), stream), { ok: false, failure: 'invalid-snapshot' });
+});
+
+test('extension registry mirror equals the frozen public registry and registered core rules are enforced', () => {
+  const frozen = JSON.parse(readFileSync(new URL('../../reference/S1-RC02-05/registry/extension-registry.json', import.meta.url), 'utf8'));
+  assert.deepEqual(JSON.parse(JSON.stringify(RC02_EXTENSION_REGISTRY)), frozen);
+  const extension = {
+    ref: { namespaceId: 'ns-a', type: 'enterprise.example.sql-review', id: 'sql-1' },
+    revision: 'r1',
+    sourceRefs: [{ sourceInstanceId: 'src-1', resourceType: 'review', externalId: 'SQL-1' }],
+    baseType: 'work.activity',
+    extensionVersion: '1.0.0',
+    data: { title: 'Script review', subject: { namespaceId: 'ns-a', type: 'work.requirement', id: 'R-101' }, scriptVersion: '2026.12' }
+  };
+  const withExtension = snapshot => ({ ...snapshot, entities: [...snapshot.entities, extension] });
+  assert.equal(decodeAuthorizedSnapshot(JSON.stringify(withExtension(baseSnapshot())), stream).ok, true);
+  for (const [name, patch] of [
+    ['unregistered type', { ref: { namespaceId: 'ns-a', type: 'enterprise.unknown', id: 'x' } }],
+    ['missing baseType', { baseType: 'work.defect' }],
+    ['wrong extension version', { extensionVersion: '2.0.0' }],
+    ['missing extension required data', { data: { title: 'Script review', subject: { namespaceId: 'ns-a', type: 'work.requirement', id: 'R-101' } } }],
+    ['extra extension data', { data: { ...extension.data, unknown: true } }]
+  ]) {
+    const snapshot = withExtension(baseSnapshot());
+    snapshot.entities = snapshot.entities.map(entity => entity.ref.type === extension.ref.type ? { ...entity, ...patch } : entity);
+    assert.deepEqual(decodeAuthorizedSnapshot(JSON.stringify(snapshot), stream), { ok: false, failure: 'invalid-snapshot' }, name);
+  }
+});
+
+test('public rc.2 default fixture satisfies the ported validate.py invariants', () => {
+  const raw = readFileSync(new URL('../../reference/S1-RC02-05/fixtures/default.json', import.meta.url), 'utf8');
+  const fixture = JSON.parse(raw);
+  const expected = { namespaceId: fixture.namespaceId, workspaceId: fixture.workspaceId, accessEpoch: 'fixture-only' };
+  const decoded = decodeAuthorizedSnapshot(raw, expected);
+  assert.equal(decoded.ok, true, decoded.ok ? '' : decoded.failure);
+  assert.equal(decoded.value.entities.length, 403);
+  assert.equal(decoded.value.generatedAt, fixture.generatedAt);
+  assert.equal(decoded.value.revision, fixture.revision);
+});
+
+test('after literal fixture carries the expected Unicode and baseline metadata', () => {
+  const after = afterSnapshot();
+  assert.equal(after.revision, 10);
+  assert.equal(after.generatedAt, baseSnapshot().generatedAt);
+  assert.equal(encodeLogicalKey('entities', ['ns-a', 'work.requirement', 'R-103-需求-😀']), keys.entities.unicode);
+});
