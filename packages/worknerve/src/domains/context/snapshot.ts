@@ -228,6 +228,10 @@ export function describeViewSnapshotData(result: ViewSnapshotData): Readonly<{
       coverage: result.coverage,
       limitations: Object.freeze([...result.limitations] as ViewSnapshotLimitation[])
     });
+  } else if ('viewToken' in result && 'events' in result) {
+    // Additive personal observation projection (#70). It is an explicit
+    // authorized query result; snapshots stay total without inventing gaps.
+    quality = Object.freeze({ coverage: 'complete', limitations: Object.freeze([]) });
   } else {
     const limitations = Object.freeze([...result.quality.limitations] as ViewSnapshotLimitation[]);
     quality = Object.freeze({ coverage: result.quality.coverage, limitations });

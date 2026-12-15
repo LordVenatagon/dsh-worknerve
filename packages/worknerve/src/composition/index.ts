@@ -5,7 +5,8 @@ import type {
   SourceRole
 } from '@worknerve/contracts/sources';
 import type {
-  RequirementSituationResult, RiskQueryResult, TimelineLifecycle, ViewRequest, WorkbenchTimelineResult
+  PersonalObservationProjection, RequirementSituationResult, RiskQueryResult, TimelineLifecycle, ViewRequest,
+  WorkbenchTimelineResult
 } from '@worknerve/contracts/view';
 import { openDeltaStore, openFoundationDatabase, openR101Store, openReq050Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
@@ -390,6 +391,29 @@ function assemble(
         };
       }
       const req050Store = sourceStore?.();
+      let observationsResolver: Readonly<{
+        read: (requirementId: string) => PersonalObservationProjection | Readonly<{ status: 'unavailable' | 'invalid' }>;
+      }> | undefined;
+      if (store) {
+        observationsResolver = {
+          read(requirementId) {
+            try {
+              if (!generation.active() || requirementId !== 'R-101') return { status: 'unavailable' as const };
+              if (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true) {
+                return { status: 'unavailable' as const };
+              }
+              const result = store.readPersonal({ subject: verifiedSubject, requirementId });
+              if (result.status !== 'ok') return result;
+              if (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true) {
+                return { status: 'unavailable' as const };
+              }
+              return result;
+            } catch {
+              return { status: 'unavailable' as const };
+            }
+          }
+        };
+      }
       let situationResolver: Readonly<{ read: (requirementId: string) => RequirementSituationResult }> | undefined;
       let riskResolver: Readonly<{
         read: (requirementId: string) => RiskQueryResult | Readonly<{ status: 'unavailable' }>;
@@ -501,6 +525,7 @@ function assemble(
           ...(situationResolver ? { situation: situationResolver } : {}),
           ...(riskResolver ? { risk: riskResolver } : {}),
           ...(timelineResolver ? { timeline: timelineResolver } : {}),
+          ...(observationsResolver ? { observations: observationsResolver } : {}),
           snapshot: { resolve: snapshotResolver, config: ports?.snapshot },
           ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {}),
           ...(deltaGuard ? { authorize: deltaGuard } : {}),
@@ -848,6 +873,22 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           const result = activeStore.revoke(subject);
           notifyViewChange();
           return result;
+        },
+        grant(subject: string) {
+          assertActive();
+          const result = activeStore.grant(subject);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
+        },
+        markSeen(command: Parameters<typeof activeStore.markSeen>[0]) {
+          assertActive();
+          const result = activeStore.markSeen(command);
+          if (result.status === 'ok' || result.status === 'already-seen') notifyViewChange();
+          return result;
+        },
+        seenReceipt(request: Parameters<typeof activeStore.seenReceipt>[0]) {
+          assertActive();
+          return activeStore.seenReceipt(request);
         },
         snapshotHead() {
           if (owner !== generation) return { status: 'unavailable' } as const;

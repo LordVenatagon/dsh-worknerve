@@ -1,6 +1,14 @@
 // R-101 synthetic vertical store. The trusted owner keeps the only SQL handle;
 // this module receives that handle and never imports a driver itself.
 
+import type {
+  MarkSeenCommand,
+  MarkSeenResult,
+  PersonalObservationProjection,
+  SeenReceiptLookupResult,
+  SeenReceiptView
+} from '@worknerve/contracts/view';
+
 export type R101Occurrence = Readonly<{ prior: string; next: string }>;
 
 export type R101ReadResult = Readonly<{
@@ -36,6 +44,14 @@ export type R101RescheduleResult =
   | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'conflict' | 'invalid' }>;
 
 export type R101RevokeResult = Readonly<{ status: 'ok' }>;
+
+export type R101GrantResult =
+  | Readonly<{ status: 'ok'; authGeneration: number }>
+  | Readonly<{ status: 'invalid' | 'unavailable' }>;
+
+export type R101PersonalObservationResult =
+  | PersonalObservationProjection
+  | Readonly<{ status: 'unavailable' | 'invalid' }>;
 
 export type R101Capture = Readonly<{ seq: number; target: string }>;
 
@@ -174,6 +190,34 @@ function isOccurrenceInstant(value: unknown): value is string {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+// Personal observation content version. It binds the exact shown event
+// identity and evidence content and never includes UI location, auth epoch or
+// timestamps, so a later unrelated event cannot change it.
+function hashText(text: string): string {
+  let first = 0x811c9dc5 >>> 0;
+  let second = 0x9e3779b9 >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ code, 0x85ebca6b) >>> 0;
+  }
+  return first.toString(16).padStart(8, '0') + second.toString(16).padStart(8, '0');
+}
+
+function rescheduleEventId(seq: number): string {
+  return 'r101:R-101:reschedule:' + String(seq);
+}
+
+function rescheduleEvidenceVersion(eventId: string, prior: string, next: string, occurredAt: string | undefined): string {
+  return 'ev1:' + hashText(JSON.stringify(['r101-evidence/v1', eventId, prior, next, occurredAt ?? null]));
+}
+
+function normalizeSeenInstant(value: unknown): string | undefined {
+  if (!isOccurrenceInstant(value)) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
 }
 
 function isEpoch(value: unknown): value is number {
@@ -364,6 +408,40 @@ function seed(database: R101Database) {
       seq INTEGER PRIMARY KEY REFERENCES event(seq) ON DELETE RESTRICT,
       occurred_at TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS personal_subject (
+      subject TEXT PRIMARY KEY,
+      auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS personal_view_handle (
+      handle_id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1),
+      revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS personal_seen (
+      subject TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1),
+      requirement_id TEXT NOT NULL,
+      observation_id TEXT NOT NULL,
+      evidence_version TEXT NOT NULL,
+      seen_at TEXT NOT NULL,
+      command TEXT NOT NULL,
+      token TEXT NOT NULL UNIQUE,
+      receipt_digest TEXT NOT NULL,
+      PRIMARY KEY (subject, auth_generation, requirement_id, observation_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS personal_seen_receipt (
+      subject TEXT NOT NULL,
+      command TEXT NOT NULL,
+      digest TEXT NOT NULL,
+      receipt_id TEXT NOT NULL UNIQUE,
+      requirement_id TEXT NOT NULL,
+      observation_id TEXT NOT NULL,
+      evidence_version TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1),
+      seen_at TEXT NOT NULL,
+      PRIMARY KEY (subject, command)
+    ) STRICT;
   `);
     if (!initialized) {
       database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
@@ -396,6 +474,10 @@ function seed(database: R101Database) {
     }
     database.prepare('INSERT OR IGNORE INTO delta_state(id, revision) VALUES (?, ?)')
       .run(writerId, 0);
+    // Existing or freshly seeded grants start at authorization generation 1.
+    // Later revoke/regrant cycles advance this generation without touching
+    // the canonical fact/event tables.
+    database.prepare('INSERT OR IGNORE INTO personal_subject(subject, auth_generation) SELECT subject, 1 FROM grant').run();
     database.exec('COMMIT');
   } catch (error) {
     rollback(database);
@@ -454,6 +536,97 @@ export function createR101Store(database: R101Database) {
     'SELECT id, node_id AS nodeId, label, observed_at AS observedAt, source, version ' +
     'FROM context_evidence WHERE requirement_id = ? ORDER BY id'
   );
+  const selectPersonalGeneration = database.prepare(
+    'SELECT auth_generation AS authGeneration FROM personal_subject WHERE subject = ?'
+  );
+  const insertPersonalSubject = database.prepare(
+    'INSERT OR IGNORE INTO personal_subject(subject, auth_generation) VALUES (?, 1)'
+  );
+  const bumpPersonalGeneration = database.prepare(
+    'UPDATE personal_subject SET auth_generation = auth_generation + 1 WHERE subject = ?'
+  );
+  const insertPersonalHandle = database.prepare(
+    'INSERT INTO personal_view_handle(handle_id, subject, auth_generation) VALUES (?, ?, ?)'
+  );
+  const selectPersonalHandle = database.prepare(
+    'SELECT subject, auth_generation AS authGeneration, revoked FROM personal_view_handle WHERE handle_id = ?'
+  );
+  const revokePersonalHandles = database.prepare(
+    'UPDATE personal_view_handle SET revoked = 1 WHERE subject = ? AND revoked = 0'
+  );
+  const insertGrantRow = database.prepare(
+    'INSERT OR IGNORE INTO grant(subject, requirementId) VALUES (?, ?)'
+  );
+  const selectPersonalEvents = database.prepare(
+    'SELECT e.seq AS seq, e.prior AS prior, e.next AS next, t.occurred_at AS occurredAt ' +
+    'FROM event e LEFT JOIN reschedule_time t ON t.seq = e.seq ' +
+    'WHERE e.seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY e.seq'
+  );
+  const selectPersonalSeen = database.prepare(
+    'SELECT subject, requirement_id AS requirementId, observation_id AS observationId, ' +
+    'evidence_version AS evidenceVersion, seen_at AS seenAt, command, token AS receiptId, ' +
+    'receipt_digest AS digest, auth_generation AS authGeneration ' +
+    'FROM personal_seen WHERE subject = ? AND auth_generation = ? AND requirement_id = ?'
+  );
+  const selectPersonalSeenOne = database.prepare(
+    'SELECT subject, requirement_id AS requirementId, observation_id AS observationId, ' +
+    'evidence_version AS evidenceVersion, seen_at AS seenAt, command, token AS receiptId, ' +
+    'receipt_digest AS digest, auth_generation AS authGeneration ' +
+    'FROM personal_seen WHERE subject = ? AND auth_generation = ? AND requirement_id = ? AND observation_id = ?'
+  );
+  const insertPersonalSeen = database.prepare(
+    'INSERT INTO personal_seen(subject, auth_generation, requirement_id, observation_id, ' +
+    'evidence_version, seen_at, command, token, receipt_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  const selectPersonalReceipt = database.prepare(
+    'SELECT receipt_id AS receiptId, command, digest, subject, requirement_id AS requirementId, ' +
+    'observation_id AS observationId, evidence_version AS evidenceVersion, ' +
+    'auth_generation AS authGeneration, seen_at AS seenAt ' +
+    'FROM personal_seen_receipt WHERE subject = ? AND command = ?'
+  );
+  const insertPersonalReceipt = database.prepare(
+    'INSERT INTO personal_seen_receipt(subject, command, digest, receipt_id, requirement_id, ' +
+    'observation_id, evidence_version, auth_generation, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+
+  function receiptView(row: Row): SeenReceiptView {
+    return Object.freeze({
+      receiptId: String(row.receiptId),
+      command: String(row.command),
+      digest: String(row.digest),
+      subject: String(row.subject),
+      requirementId: String(row.requirementId),
+      observationId: String(row.observationId),
+      evidenceVersion: String(row.evidenceVersion),
+      authGeneration: Number(row.authGeneration),
+      seenAt: String(row.seenAt)
+    });
+  }
+
+  type ObservedEvent = Readonly<{
+    eventId: string;
+    evidenceVersion: string;
+    prior: string;
+    next: string;
+    occurredAt?: string;
+  }>;
+
+  function observedEvents(): ObservedEvent[] {
+    return (selectPersonalEvents.all(requirementId) as Row[]).map(row => {
+      const eventId = rescheduleEventId(Number(row.seq));
+      const prior = String(row.prior);
+      const next = String(row.next);
+      const occurredAt = row.occurredAt === null || row.occurredAt === undefined
+        ? undefined : String(row.occurredAt);
+      return {
+        eventId,
+        evidenceVersion: rescheduleEvidenceVersion(eventId, prior, next, occurredAt),
+        prior,
+        next,
+        ...(occurredAt === undefined ? {} : { occurredAt })
+      };
+    });
+  }
 
   function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
     if (command.requirementId !== requirementId) return { status: 'unavailable' };
@@ -878,6 +1051,215 @@ export function createR101Store(database: R101Database) {
       return Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
     },
 
+    // Additive personal observation projection (#70). Reading is an authorized,
+    // side-effect-free observation of the caller's own personal record: it
+    // issues an opaque view token for later explicit commands but never marks
+    // an event seen and never touches facts, risk, due work or receipts.
+    readPersonal(request: Readonly<{ subject: string; requirementId: string }>): R101PersonalObservationResult {
+      if (closed) return { status: 'unavailable' };
+      if (!request || typeof request.subject !== 'string' || request.requirementId !== requirementId) {
+        return { status: 'invalid' };
+      }
+      const { subject } = request;
+      if (!isNonEmptyString(subject)) return { status: 'invalid' };
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        if (!selectAuthorization.get(subject, requirementId)) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        insertPersonalSubject.run(subject);
+        const generationRow = selectPersonalGeneration.get(subject) as Row | undefined;
+        const generation = Number(generationRow?.authGeneration);
+        if (!Number.isSafeInteger(generation) || generation < 1) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        const viewToken = globalThis.crypto.randomUUID();
+        insertPersonalHandle.run(viewToken, subject, generation);
+        const seenRows = selectPersonalSeen.all(subject, generation, requirementId) as Row[];
+        const seenByEvent = new Map(seenRows.map(row => [String(row.observationId), row]));
+        const events = observedEvents().map(event => {
+          const seenRow = seenByEvent.get(event.eventId);
+          return Object.freeze({
+            ...event,
+            requirementId,
+            seen: seenRow !== undefined,
+            ...(seenRow === undefined ? {} : { seenAt: String(seenRow.seenAt) })
+          });
+        });
+        database.exec('COMMIT');
+        const seenCount = events.filter(event => event.seen).length;
+        return Object.freeze({
+          status: 'ok' as const,
+          subject,
+          requirementId,
+          authGeneration: generation,
+          viewToken,
+          events: Object.freeze(events),
+          seenCount,
+          unseenCount: events.length - seenCount
+        });
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
+    // Explicit user action only: confirms exactly one already-shown event at
+    // its current evidence version for the caller's current authorization
+    // generation. Same command+digest replays the durable receipt; mismatching
+    // reuse is rejected; a late confirmation never consumes other events,
+    // risk, due work or another subject's state.
+    markSeen(command: MarkSeenCommand): MarkSeenResult {
+      if (closed) return { status: 'unavailable' };
+      if (!command || typeof command !== 'object') return { status: 'invalid' };
+      const at = normalizeSeenInstant(command.at);
+      if (!isNonEmptyString(command.subject) || !isNonEmptyString(command.command) ||
+          !isNonEmptyString(command.digest) || !isNonEmptyString(command.handle) ||
+          !isNonEmptyString(command.observationId) || !isNonEmptyString(command.evidenceVersion) ||
+          typeof command.requirementId !== 'string' || at === undefined) {
+        return { status: 'invalid' };
+      }
+      if (command.requirementId !== requirementId) return { status: 'unavailable' };
+      const { subject, command: commandId, digest, handle, observationId, evidenceVersion } = command;
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        // Current authorization is checked before receipt/handle lookup, so a
+        // revoked subject cannot rediscover an old outcome or confirmation.
+        if (!selectAuthorization.get(subject, requirementId)) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        insertPersonalSubject.run(subject);
+        const generationRow = selectPersonalGeneration.get(subject) as Row | undefined;
+        const generation = Number(generationRow?.authGeneration);
+        const handleRow = selectPersonalHandle.get(handle) as Row | undefined;
+        if (!Number.isSafeInteger(generation) || generation < 1 || !handleRow ||
+            String(handleRow.subject) !== subject || Number(handleRow.revoked) !== 0 ||
+            Number(handleRow.authGeneration) !== generation) {
+          database.exec('ROLLBACK');
+          return { status: 'stale-handle' };
+        }
+
+        const prior = selectPersonalReceipt.get(subject, commandId) as Row | undefined;
+        if (prior) {
+          const same = String(prior.digest) === digest &&
+            String(prior.requirementId) === command.requirementId &&
+            String(prior.observationId) === observationId &&
+            String(prior.evidenceVersion) === evidenceVersion &&
+            Number(prior.authGeneration) === generation &&
+            String(prior.seenAt) === at;
+          database.exec('COMMIT');
+          return same
+            ? {
+                status: 'ok',
+                command: commandId,
+                digest,
+                replayed: true,
+                receipt: receiptView(prior)
+              }
+            : { status: 'conflict' };
+        }
+
+        const event = observedEvents().find(item => item.eventId === observationId);
+        if (!event) {
+          database.exec('ROLLBACK');
+          return { status: 'unavailable' };
+        }
+        if (event.evidenceVersion !== evidenceVersion) {
+          database.exec('ROLLBACK');
+          return { status: 'stale-version' };
+        }
+
+        const existing = selectPersonalSeenOne.get(subject, generation, requirementId, observationId) as Row | undefined;
+        if (existing) {
+          // A single-use confirmation is never duplicated: a different command
+          // for an already confirmed exact event returns the original receipt
+          // and writes nothing (no second seen row or receipt).
+          database.exec('COMMIT');
+          return { status: 'already-seen', receipt: receiptView(existing) };
+        }
+
+        const token = globalThis.crypto.randomUUID();
+        insertPersonalSeen.run(
+          subject, generation, requirementId, observationId, evidenceVersion, at, commandId, token, digest
+        );
+        insertPersonalReceipt.run(
+          subject, commandId, digest, token, requirementId, observationId, evidenceVersion, generation, at
+        );
+        database.exec('COMMIT');
+        return {
+          status: 'ok',
+          command: commandId,
+          digest,
+          replayed: false,
+          receipt: {
+            receiptId: token,
+            command: commandId,
+            digest,
+            subject,
+            requirementId,
+            observationId,
+            evidenceVersion,
+            authGeneration: generation,
+            seenAt: at
+          }
+        };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
+    seenReceipt(request: Readonly<{ subject: string; command: string }>): SeenReceiptLookupResult {
+      if (closed) return { status: 'unavailable' };
+      if (!request || !isNonEmptyString(request.subject) || !isNonEmptyString(request.command)) {
+        return { status: 'unavailable' };
+      }
+      database.exec('BEGIN');
+      try {
+        if (!selectAuthorization.get(request.subject, requirementId)) {
+          database.exec('COMMIT');
+          return { status: 'unavailable' };
+        }
+        const row = selectPersonalReceipt.get(request.subject, request.command) as Row | undefined;
+        database.exec('COMMIT');
+        return row ? { status: 'ok', receipt: receiptView(row) } : { status: 'not-found' };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
+    grant(subject: string): R101GrantResult {
+      if (closed) return { status: 'unavailable' };
+      if (!isNonEmptyString(subject)) return { status: 'invalid' };
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        const existing = selectAuthorization.get(subject, requirementId);
+        const subjectRow = selectPersonalGeneration.get(subject) as Row | undefined;
+        if (!subjectRow) {
+          insertPersonalSubject.run(subject);
+        } else if (!existing) {
+          // A re-grant starts a fresh authorization generation: handles and
+          // seen confirmations from the revoked generation never revive.
+          bumpPersonalGeneration.run(subject);
+        }
+        if (!existing) {
+          insertGrantRow.run(subject, requirementId);
+          bumpContextRevision.run(writerId);
+        }
+        const generationRow = selectPersonalGeneration.get(subject) as Row | undefined;
+        const authGeneration = Number(generationRow?.authGeneration);
+        database.exec('COMMIT');
+        return { status: 'ok', authGeneration };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
     contextVersion(requestedRequirementId: string) {
       if (closed || requestedRequirementId !== requirementId) {
         return { status: 'unavailable' as const };
@@ -925,7 +1307,15 @@ export function createR101Store(database: R101Database) {
       database.exec('BEGIN IMMEDIATE');
       try {
         const removed = deleteGrants.run(subject);
-        if (Number(removed.changes) > 0) bumpContextRevision.run(writerId);
+        if (Number(removed.changes) > 0) {
+          bumpContextRevision.run(writerId);
+          // Known revocation is an immediate personal stop: all issued view
+          // tokens for the subject are permanently revoked and the
+          // authorization generation advances in the same transaction.
+          insertPersonalSubject.run(subject);
+          bumpPersonalGeneration.run(subject);
+          revokePersonalHandles.run(subject);
+        }
         database.exec('COMMIT');
       } catch (error) {
         rollback(database);
