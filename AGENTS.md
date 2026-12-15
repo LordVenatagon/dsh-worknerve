@@ -53,7 +53,7 @@
 4. 写入、恢复、推送及合流前复核授权修订、停止状态、有效 owner/attempt、实际基准、共享写入范围及依赖。共用契约和根配置交指定整合人协调。仍采用单一可信协调入口和单实施写入节点；失联接手须先证明旧写入停止或已隔离。多人并发条件见 [§8.2.4](docs/AGENT-ENGINEERING.md#824-多人多-agent-并发协作协议)。
 5. [独立审查与门禁](docs/DEVELOPMENT-GOVERNANCE.md#71-github-最小充分门禁g01g30)核验真实环境和身份、预期、证据与候选组合。自报会话、候选自身 CI 和模型意见均不能单独签发验收。自动能力缺证时按获准受控路径处理。
 
-**现有边界。** #4 的 CODEX-TASK-01 是历史规格。#10/PR #21 与 #33 封存，原独立验证、P02 与 T-DoD 义务保留。#37 原六项见 #47。2026-12-14 维护者在[父事项 #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 确认 [M1 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，并在独立复验和前置核对后[恢复 M2 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，取代 12 月 11 日的暂停。仅按 #49 原合成范围、工程授权和独立审查机制接续。每次开工先核实最新决定及停止记录。治理反证沿用 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 及已有候选。
+**现有边界。** #4 的 CODEX-TASK-01 是历史规格。#10/PR #21 与 #33 封存，原独立验证、P02 与 T-DoD 义务保留。#37 原六项见 #47。2026-12-14 维护者在[父事项 #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711) 确认 [M1 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，并在独立复验和前置核对后[恢复 M2 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，取代 12 月 11 日的暂停。2026-12-15，[M2 #49 阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)，范围限于 R-101 合成单写入者切片。M3/M4、真实接入、发布与部署仍须另行授权。每次开工先核实最新决定及停止记录。治理反证沿用 [#52](https://github.com/LordVenatagon/dsh-worknerve/issues/52) 及已有候选。
 
 ### 交付与复审
 
