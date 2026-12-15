@@ -182,30 +182,51 @@ function intentKeyFor(subject: string, targetId: string, episodeKey: string, pro
   return 'risk-intent:' + subject + ':' + targetId + ':' + episodeKey + ':' + profileId + ':' + trigger + ':' + RISK_CHANNEL;
 }
 
-// Canonical evidence is ordered by source event sequence. The start of an
-// unresolved anomaly cycle is the FIRST failure after the last verified
-// recovery (succeeded), not the latest failed attempt. Retry failures keep the
-// same cycle start; running before any failure does not start a cycle. When a
-// cleared cycle is observed for the first time, `clearedStartMs` is its first
-// failure.
-function failureCycleStarts(evidence: readonly RiskEvidenceView[], fallbackMs: number): Readonly<{
-  openStartMs: number | null;
-  clearedStartMs: number | null;
+export type FailureCycle = Readonly<{ startMs: number; endMs: number | null }>;
+
+// Canonical evidence is ordered by source event sequence. Cycles partition the
+// target history: a failed event opens a cycle at its observedAt (the FIRST
+// failure after the previous verified recovery), further failed/running events
+// do not move its start, and a succeeded event closes the open cycle at its
+// observedAt (verified recovery). Running before any failure opens nothing.
+// `openCycle` is non-null only when the canonical history currently has an
+// unresolved failure cycle; after a succeeded recovery a later running attempt
+// is NOT an exception until it actually fails again.
+function failureCycles(evidence: readonly RiskEvidenceView[], fallbackMs: number): Readonly<{
+  cycles: readonly FailureCycle[];
+  openCycle: FailureCycle | null;
+  lastClosedCycle: FailureCycle | null;
 }> {
+  const cycles: FailureCycle[] = [];
   let openStartMs: number | null = null;
-  let clearedStartMs: number | null = null;
   for (const event of evidence) {
-    const observed = parseTime(event.observedAt);
+    const observed = parseTime(event.observedAt) ?? fallbackMs;
     if (event.status === 'failed') {
-      if (openStartMs === null) openStartMs = observed ?? fallbackMs;
+      if (openStartMs === null) openStartMs = observed;
     } else if (event.status === 'succeeded') {
       if (openStartMs !== null) {
-        clearedStartMs = openStartMs;
+        cycles.push(Object.freeze({ startMs: openStartMs, endMs: observed }));
         openStartMs = null;
       }
     }
   }
-  return Object.freeze({ openStartMs, clearedStartMs });
+  let openCycle: FailureCycle | null = null;
+  if (openStartMs !== null) {
+    openCycle = Object.freeze({ startMs: openStartMs, endMs: null });
+    cycles.push(openCycle);
+  }
+  let lastClosedCycle: FailureCycle | null = null;
+  for (let index = cycles.length - 1; index >= 0; index -= 1) {
+    if (cycles[index].endMs !== null) {
+      lastClosedCycle = cycles[index];
+      break;
+    }
+  }
+  return Object.freeze({
+    cycles: Object.freeze(cycles),
+    openCycle,
+    lastClosedCycle
+  });
 }
 
 // Deterministic reconciliation. Identity is stable: episodeKey derives from
@@ -303,6 +324,9 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
           reactivateIntent(existing.intentKey);
           return { eligibility: 'eligible', priority: policy.priority, attentionReason: 'immediate-failure-candidate-restored' };
         }
+        if (existing.status === 'cancelled' && existing.cancelReason === 'continuity-uncertain-claimed') {
+          return { eligibility: 'suppressed', priority: 'none', attentionReason: 'claimed-delivery-uncertain-no-replay' };
+        }
         const reason = existing.status === 'accepted'
           ? 'immediate-failure-already-notified'
           : existing.status === 'cancelled'
@@ -320,6 +344,9 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       if (existing.status === 'cancelled' && existing.cancelReason === 'continuity-uncertain') {
         reactivateIntent(existing.intentKey);
         return { eligibility: 'eligible', priority: policy.priority, attentionReason: 'sustained-window-matured-candidate-restored' };
+      }
+      if (existing.status === 'cancelled' && existing.cancelReason === 'continuity-uncertain-claimed') {
+        return { eligibility: 'suppressed', priority: 'none', attentionReason: 'claimed-delivery-uncertain-no-replay' };
       }
       const reason = existing.status === 'accepted'
         ? 'sustained-window-matured-already-notified'
@@ -364,14 +391,19 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     return { eligibility: 'deferred', priority: policy.priority, attentionReason: 'awaiting-continuous-window' };
   };
 
-  const pauseOpenAttention = (episode: RiskEpisodeState, reason: string, cancelClaimed = true) => {
+  const pauseOpenAttention = (episode: RiskEpisodeState, reason: string) => {
     for (const due of dues) {
       if (due.episodeKey === episode.episodeKey && due.state === 'scheduled') cancelDue(due.dueToken, reason);
     }
     for (const intent of intents) {
-      if (intent.episodeKey === episode.episodeKey &&
-          (intent.status === 'pending' || (cancelClaimed && intent.status === 'claimed'))) {
+      if (intent.episodeKey !== episode.episodeKey) continue;
+      if (intent.status === 'pending') {
         cancelIntent(intent.intentKey, reason);
+      } else if (intent.status === 'claimed') {
+        // A claimed intent may already be in flight (treated like the delivered
+        // side for duplicate protection). It is paused with a distinct reason
+        // and never auto-restored as a new prompt.
+        cancelIntent(intent.intentKey, reason === 'continuity-uncertain' ? 'continuity-uncertain-claimed' : reason);
       }
     }
   };
@@ -386,7 +418,6 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       const prior = priorEpisodes.sort((left, right) => left.episodeSeq - right.episodeSeq)[priorEpisodes.length - 1];
       if (!facts && !prior) continue;
       const evidence = facts ? evidenceView(facts.events) : prior?.evidence ?? Object.freeze([]);
-      const hasFailureHistory = evidence.some(item => item.status === 'failed');
       const policyFields = {
         profileId: policy.profileId,
         profileVersion: policy.profileVersion,
@@ -427,8 +458,10 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         evidence
       });
 
-      // proof classification from the last authorized committed facts and the
-      // host-reported source connectivity. Disconnect never clears.
+      // Proof classification from the last authorized committed fact and the
+      // host-reported source connectivity. Whether a failure cycle is actually
+      // open is decided below from ordered canonical evidence, not from the
+      // mere presence of historical failures or a running retry.
       let proof: 'exception' | 'running' | 'cleared' | 'unknown';
       let proofReason: string;
       if (condition.connectivity === 'disconnected') {
@@ -451,67 +484,92 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         proofReason = 'retry-not-verified-recovery';
       }
 
-      // 1. No prior episode: establish a current episode or an audited cleared
-      // history when the first evaluation already sees verified recovery.
+      const factObservedMs = facts ? parseTime(facts.observedAt) ?? nowMs : nowMs;
+      const cycleHistory = failureCycles(evidence, factObservedMs);
+      const openCycle = cycleHistory.openCycle;
+      const openCycleStartMs = openCycle ? openCycle.startMs : null;
+      const lastClosedCycle = cycleHistory.lastClosedCycle;
+
+      const pushClearedHistory = (seq: number, cycle: FailureCycle) => {
+        const endedMs = cycle.endMs ?? nowMs;
+        const endedIso = isoFromMs(endedMs);
+        pushEpisode(Object.freeze({
+          ...baseEpisode(seq, cycle.startMs),
+          status: 'cleared',
+          continuitySinceMs: null,
+          continuitySince: null,
+          truth: 'false',
+          truthReason: 'target-recovered',
+          lastVerifiedAtMs: nowMs,
+          lastVerifiedAt: nowIso,
+          endedAtMs: endedMs,
+          endedAt: endedIso,
+          endReason: 'cleared',
+          clearedAt: endedIso,
+          eligibility: 'ended',
+          priority: 'none',
+          attentionReason: 'verified-recovery',
+          evidence
+        }));
+      };
+
+      // Open a new active episode for an actually open failure cycle. A failed
+      // evaluation anchors verified continuity at the cycle's first failure; a
+      // running retry (not verified recovery, not itself a failure) anchors it
+      // at the first trusted observation now. A cycle that was cleared and
+      // later re-opened never inherits the old episode's continuity.
+      const pushNewActive = (
+        seq: number,
+        startedAtMs: number,
+        truthReason: string,
+        continuitySinceMs: number,
+        interrupted: boolean
+      ) => {
+        const episode: RiskEpisodeState = Object.freeze({
+          ...baseEpisode(seq, startedAtMs),
+          continuitySinceMs,
+          continuitySince: isoFromMs(continuitySinceMs),
+          continuityInterrupted: interrupted,
+          truthReason
+        });
+        const attention = activeAttention(policy, episode, targetId);
+        pushEpisode(Object.freeze({ ...episode, ...attention }));
+      };
+
+      // New failure cycle first observed while connection/coverage is unknown:
+      // persist unknown + lastKnown from the new cycle's first failure; do not
+      // inherit the old cleared projection and do not count the unknown gap.
+      const pushNewUncertain = (seq: number, startedAtMs: number, reason: string) => {
+        pushEpisode(Object.freeze({
+          ...baseEpisode(seq, startedAtMs),
+          status: 'uncertain',
+          continuitySinceMs: null,
+          continuitySince: null,
+          continuityInterrupted: true,
+          lastVerifiedAtMs: startedAtMs,
+          lastVerifiedAt: isoFromMs(startedAtMs),
+          truth: 'unknown',
+          truthReason: reason,
+          eligibility: 'unknown',
+          priority: policy.priority,
+          attentionReason: reason,
+          evidence
+        }));
+      };
+
+      // 1. No prior episode: derive current state from evidence cycles. A
+      // running retry after a verified succeeded recovery has openCycle=null
+      // and is only cleared history (S9); running after an actually open
+      // failure cycle (or a failed fact) is the current unresolved anomaly.
       if (!prior) {
         if (!facts) continue;
-        const factObservedMs = parseTime(facts.observedAt) ?? nowMs;
-        const cycle = failureCycleStarts(evidence, factObservedMs);
-        const cycleStartMs = cycle.openStartMs ?? factObservedMs;
-        const pushClearedHistory = (startedAtMs: number) => {
-          pushEpisode(Object.freeze({
-            ...baseEpisode(1, startedAtMs),
-            status: 'cleared',
-            continuitySinceMs: null,
-            continuitySince: null,
-            truth: 'false',
-            truthReason: 'target-recovered',
-            lastVerifiedAtMs: nowMs,
-            lastVerifiedAt: nowIso,
-            endedAtMs: nowMs,
-            endedAt: nowIso,
-            endReason: 'cleared',
-            clearedAt: nowIso,
-            eligibility: 'ended',
-            priority: 'none',
-            attentionReason: 'verified-recovery',
-            evidence
-          }));
-        };
-        if (proof === 'exception' || (proof === 'running' && hasFailureHistory) ||
-            (proof === 'unknown' && hasFailureHistory && facts.status !== 'succeeded')) {
-          if (proof === 'unknown') {
-            // First evaluation arrives while the source is disconnected or
-            // coverage is unknown, but committed failure evidence exists. Keep
-            // an explicit uncertain observation with lastKnown=true and the
-            // first failure of the unresolved cycle as start; continuity is
-            // deliberately unproven (null) so reconnect cannot count the gap.
-            pushEpisode(Object.freeze({
-              ...baseEpisode(1, cycleStartMs),
-              status: 'uncertain',
-              continuitySinceMs: null,
-              continuitySince: null,
-              continuityInterrupted: true,
-              lastVerifiedAtMs: cycleStartMs,
-              lastVerifiedAt: isoFromMs(cycleStartMs),
-              truth: 'unknown',
-              truthReason: proofReason,
-              eligibility: 'unknown',
-              priority: policy.priority,
-              attentionReason: proofReason,
-              evidence
-            }));
-          } else {
-            const episode = baseEpisode(1, cycleStartMs);
-            const attention = activeAttention(policy, episode, targetId);
-            const truthReason = proof === 'exception' ? 'target-failed' : 'retry-not-verified-recovery';
-            pushEpisode(Object.freeze({ ...episode, truthReason, ...attention }));
-          }
-        } else if ((proof === 'cleared' || proof === 'unknown') && hasFailureHistory && facts.status === 'succeeded') {
-          // The last committed fact already verified recovery even if the link
-          // is now disconnected: keep a cleared history from the first failure
-          // of that cleared cycle, never a current active risk.
-          pushClearedHistory(cycle.clearedStartMs ?? cycleStartMs);
+        if (proof === 'exception' || ((proof === 'running' || proof === 'unknown') && openCycleStartMs !== null)) {
+          const startedAtMs = openCycleStartMs ?? factObservedMs;
+          if (proof === 'unknown') pushNewUncertain(1, startedAtMs, proofReason);
+          else if (proof === 'running') pushNewActive(1, startedAtMs, 'retry-not-verified-recovery', nowMs, false);
+          else pushNewActive(1, startedAtMs, 'target-failed', startedAtMs, false);
+        } else if (lastClosedCycle) {
+          pushClearedHistory(1, lastClosedCycle);
         }
         continue;
       }
@@ -519,9 +577,10 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       // 2. Prior revoked episode (authorization was withdrawn). It is never
       // treated as cleared; reauthorization resumes the same episode identity
       // with noticeBarred so baseline re-observation cannot replay a first
-      // prompt.
+      // prompt. Running only resumes when an actual failure cycle is open.
       if (prior.status === 'revoked') {
-        if ((proof === 'exception' || (proof === 'running' && hasFailureHistory)) && condition.connectivity === 'connected') {
+        if ((proof === 'exception' || (proof === 'running' && openCycleStartMs !== null)) &&
+            condition.connectivity === 'connected') {
           const resumed: RiskEpisodeState = Object.freeze({
             ...prior,
             ...policyFields,
@@ -591,15 +650,23 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         continue;
       }
 
-      // 3. Prior cleared episode: only a newly verified failure creates a new
-      // episode; re-evaluation and retry-running keep the cleared history.
+      // 3. Prior cleared episode: a cleared cycle is closed. Only a NEW failure
+      // cycle opened by evidence after that clearance (openCycleStartMs non-null)
+      // creates episodeSeq+1. While its proof is unknown it is persisted as a
+      // new uncertain cycle (S12); while its proof is running it is an active
+      // retry-not-verified-recovery episode whose continuity starts at the
+      // first trusted observation now (S11). A running attempt with no new
+      // failure (openCycle null) never reopens the cleared cycle.
       if (prior.status === 'cleared') {
-        if (proof === 'exception') {
-          const cycle = failureCycleStarts(evidence, parseTime(facts?.observedAt ?? '') ?? nowMs);
-          const startedAtMs = cycle.openStartMs ?? parseTime(facts?.observedAt ?? '') ?? nowMs;
-          const episode = baseEpisode(prior.episodeSeq + 1, startedAtMs);
-          const attention = activeAttention(policy, episode, targetId);
-          pushEpisode(Object.freeze({ ...episode, ...attention }));
+        if (openCycleStartMs !== null && proof !== 'cleared') {
+          const seq = prior.episodeSeq + 1;
+          if (proof === 'unknown') pushNewUncertain(seq, openCycleStartMs, proofReason);
+          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', nowMs, false);
+          else pushNewActive(seq, openCycleStartMs, 'target-failed', openCycleStartMs, false);
+        } else if (proof === 'exception') {
+          // Defensive fallback if a failed fact exists without a derived open
+          // cycle start; never keep reporting the old cleared cycle.
+          pushNewActive(prior.episodeSeq + 1, factObservedMs, 'target-failed', factObservedMs, false);
         } else {
           const history: RiskEpisodeState = Object.freeze({
             ...prior,
@@ -615,6 +682,51 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       }
 
       // 4. Prior open episode (active or uncertain).
+      // Detect canonical closure of THIS prior cycle (a succeeded event after
+      // its first failure) even when no evaluation happened at recovery time.
+      // The old episode is finalized at the actual recovery observedAt; any
+      // later open failure cycle gets a fresh episode identity (no inheritance
+      // of old continuity/due/intent).
+      const closedForPrior = cycleHistory.cycles.find(cycle =>
+        cycle.endMs !== null && cycle.startMs === prior.startedAtMs
+      ) ?? null;
+      if (closedForPrior !== null) {
+        const endedMs = closedForPrior.endMs as number;
+        const endedIso = isoFromMs(endedMs);
+        const cleared: RiskEpisodeState = Object.freeze({
+          ...prior,
+          ...policyFields,
+          status: 'cleared',
+          continuitySinceMs: null,
+          continuitySince: null,
+          continuityInterrupted: prior.continuityInterrupted,
+          truth: 'false',
+          truthReason: 'target-recovered',
+          coverage: condition.coverage,
+          lastEvaluatedAtMs: nowMs,
+          lastEvaluatedAt: nowIso,
+          endedAtMs: endedMs,
+          endedAt: endedIso,
+          endReason: 'cleared',
+          clearedAt: endedIso,
+          eligibility: 'ended',
+          priority: 'none',
+          attentionReason: 'verified-recovery',
+          evidence
+        });
+        pauseOpenAttention(cleared, 'cleared');
+        pushEpisode(cleared);
+        if (openCycleStartMs !== null && openCycleStartMs >= endedMs) {
+          const seq = prior.episodeSeq + 1;
+          if (proof === 'unknown') pushNewUncertain(seq, openCycleStartMs, proofReason);
+          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', nowMs, false);
+          else if (proof === 'exception') pushNewActive(seq, openCycleStartMs, 'target-failed', openCycleStartMs, false);
+        } else if (lastClosedCycle && lastClosedCycle.startMs > closedForPrior.startMs) {
+          pushClearedHistory(prior.episodeSeq + 1, lastClosedCycle);
+        }
+        continue;
+      }
+
       if (proof === 'cleared') {
         const cleared: RiskEpisodeState = Object.freeze({
           ...prior,
@@ -662,15 +774,16 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
           evidence
         });
         // A pending intent was only generated locally and never handed off:
-        // pause it, but remember the stable intent so a verified reconnect can
-        // restore the same candidate. A claimed intent may already be in flight
-        // (treated like the delivered side for duplicate protection).
-        pauseOpenAttention(uncertain, 'continuity-uncertain', false);
+        // pause it with cancelReason continuity-uncertain so a verified
+        // reconnect can restore the same candidate. A claimed intent may
+        // already be in flight: pause it with a distinct reason and never
+        // auto-restore it as a new first prompt.
+        pauseOpenAttention(uncertain, 'continuity-uncertain');
         pushEpisode(uncertain);
         continue;
       }
 
-      // Current proof still supports the unresolved target anomaly.
+      // Current proof still supports the same unresolved target anomaly cycle.
       const reestablished = proof === 'exception' && (prior.status === 'uncertain' || prior.continuitySinceMs === null);
       const truthReason = proof === 'running' ? 'retry-not-verified-recovery' : 'target-failed';
       const active: RiskEpisodeState = Object.freeze({
@@ -787,6 +900,9 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
         const lastKnown = openEpisode && episode.lastVerifiedAt
           ? Object.freeze({ truth: 'true' as const, evaluatedAt: episode.lastVerifiedAt })
           : null;
+        // A stale pending/claimed intent is not a current deliverable or a
+        // current claim target; accepted/cancelled history remains visible.
+        const fencedIntent = intent && (intent.status === 'pending' || intent.status === 'claimed') ? null : intent;
         const attention: RiskAttentionView = Object.freeze({
           eligibility: openEpisode ? 'unknown' : episode.eligibility,
           priority: episode.priority,
@@ -794,7 +910,7 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
           reasonCode: openEpisode ? fencedReason : episode.attentionReason,
           nextDueAt: null,
           policy,
-          intent: intent ? riskIntentView(intent) : null
+          intent: fencedIntent ? riskIntentView(fencedIntent) : null
         });
         return Object.freeze({
           observationId: 'req050-observation:' + input.subject + ':' + RISK_RULE_KEY + ':' + episode.targetId,
@@ -877,7 +993,11 @@ export function projectRiskView(input: RiskProjectionInput): RiskProjection {
         attention
       });
     });
-  const dueSummaries: RiskDueSummary[] = dues.map(due => Object.freeze({
+  // Stale basis: a scheduled due from the old basis is not a current
+  // executable timer; fired/cancelled due history stays visible.
+  const dueSummaries: RiskDueSummary[] = dues
+    .filter(due => !stale || due.state !== 'scheduled')
+    .map(due => Object.freeze({
     episodeKey: due.episodeKey,
     policyId: due.profileId,
     trigger: due.triggerKind,

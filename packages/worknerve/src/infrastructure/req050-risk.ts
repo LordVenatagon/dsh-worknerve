@@ -477,6 +477,21 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
     });
   }
 
+  // Same persisted-basis fence used by the consumer projection, applied to the
+  // trusted candidate/due facades so a stale basis never exposes an old
+  // pending/claimed intent or scheduled timer as currently executable.
+  function isBasisStale(subject: string): boolean {
+    const state = selectSubjectState.get(subject) as Row | undefined;
+    if (!state) return false;
+    const current = loadPartitionBasis();
+    const storedGeneration = Number(state.deployment_generation);
+    const storedEpoch = String(state.deployment_access_epoch);
+    const storedCoverage = state.basis_coverage === 'partial' ? 'partial' : 'unknown';
+    return storedGeneration !== current.generation ||
+      storedEpoch !== current.accessEpoch ||
+      (storedCoverage === 'partial' && current.coverage !== 'partial');
+  }
+
   function loadCondition(): RiskSourceCondition {
     const partition = selectPartition.get(deploymentKey) as Row | undefined;
     const connection = selectConnectivity.get(deploymentKey) as Row | undefined;
@@ -553,6 +568,10 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
               status: 'stale-due',
               reason: state === 'fired' ? 'already-fired' : String(due.cancel_reason ?? 'cancelled')
             };
+          }
+          if (isBasisStale(request.subject)) {
+            rollback(database);
+            return { status: 'stale-due', reason: 'basis-changed' };
           }
         }
         const subject = request.subject;
@@ -662,7 +681,9 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
           database.exec('COMMIT');
           return { status: 'unavailable' };
         }
-        const dues = Object.freeze(loadDues(request.subject));
+        const stale = isBasisStale(request.subject);
+        const dues = Object.freeze(loadDues(request.subject)
+          .filter(due => !stale || due.state !== 'scheduled'));
         database.exec('COMMIT');
         return { status: 'ok', dues };
       } catch (error) {
@@ -679,6 +700,10 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
         if (!authorized(request.subject)) {
           database.exec('COMMIT');
           return { status: 'unavailable' };
+        }
+        if (isBasisStale(request.subject)) {
+          database.exec('COMMIT');
+          return { status: 'ok', candidates: [] };
         }
         const candidates = Object.freeze(loadIntents(request.subject)
           .filter(intent => intent.status === 'pending' || intent.status === 'claimed')
