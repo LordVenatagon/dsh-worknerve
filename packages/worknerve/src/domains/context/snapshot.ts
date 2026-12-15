@@ -206,6 +206,20 @@ export function describeViewSnapshotData(result: ViewSnapshotData): Readonly<{
     const coverage: ViewSnapshotQuality['coverage'] = result.coverage === 'complete' ? 'complete' : 'unknown';
     const limitations: readonly ViewSnapshotLimitation[] = coverage === 'unknown' ? Object.freeze(['coverage-unknown']) : Object.freeze([]);
     quality = Object.freeze({ coverage, limitations });
+  } else if ('risks' in result) {
+    // Additive REQ-050 risk projection (#67): snapshot lifecycle is not a
+    // delivery transport for this capability, but keep the shared helper total
+    // and conservative if it is ever described.
+    const merged: ViewSnapshotLimitation[] = [];
+    let partial = false;
+    for (const item of result.risks) {
+      if (item.signal.coverage === 'partial') partial = true;
+      for (const limitation of item.signal.limitations) merged.push(limitation);
+    }
+    quality = Object.freeze({
+      coverage: partial ? 'partial' : 'unknown',
+      limitations: Object.freeze([...new Set(merged)])
+    });
   } else {
     const limitations = Object.freeze([...result.quality.limitations] as ViewSnapshotLimitation[]);
     quality = Object.freeze({ coverage: result.quality.coverage, limitations });

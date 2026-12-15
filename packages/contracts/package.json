@@ -28,6 +28,11 @@
       "types": "./src/sources.ts",
       "worknerve-source": "./src/sources.ts",
       "default": "./dist/sources.js"
+    },
+    "./risk": {
+      "types": "./src/risk.ts",
+      "worknerve-source": "./src/risk.ts",
+      "default": "./dist/risk.js"
     }
   },
   "scripts": {

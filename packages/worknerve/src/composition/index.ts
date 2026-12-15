@@ -4,7 +4,7 @@ import type {
   RequirementReadUnitCommand,
   SourceRole
 } from '@worknerve/contracts/sources';
-import type { RequirementSituationResult } from '@worknerve/contracts/view';
+import type { RequirementSituationResult, RiskQueryResult } from '@worknerve/contracts/view';
 import { openDeltaStore, openFoundationDatabase, openR101Store, openReq050Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
@@ -43,6 +43,9 @@ import { owner as context } from '../domains/context/index.ts';
 import {
   checkAvailability as checkPerception, deriveR101Perception, deriveReq050Perception, owner as perception
 } from '../domains/perception/index.ts';
+import {
+  evaluateRiskEpisode, projectRiskView, riskIntentView, riskPoliciesForSubject
+} from '../domains/perception/risk-episode.ts';
 import { checkAvailability as checkBinding, owner as binding } from '../domains/binding/index.ts';
 import { checkAvailability as checkEvolution, owner as evolution } from '../domains/evolution/index.ts';
 import { checkAvailability as checkData, owner as data } from '../kernels/data/index.ts';
@@ -50,6 +53,15 @@ import { checkAvailability as checkTransaction, owner as transaction } from '../
 import { owner as authorization } from '../kernels/authorization/index.ts';
 import { checkAvailability as checkReactive, owner as reactive } from '../kernels/reactive/index.ts';
 import { owner as infrastructure } from '../infrastructure/index.ts';
+
+// Dependency inversion: the pure Perception risk evaluator/projector is wired
+// here into the narrow SQLite owner; infrastructure never imports domain code.
+const req050RiskDomain = Object.freeze({
+  riskPoliciesForSubject,
+  evaluateRiskEpisode,
+  projectRiskView,
+  riskIntentView
+});
 
 const owners: readonly Owner[] = [
   integration, adapter, context, perception, binding, evolution, data, transaction, authorization, reactive, infrastructure
@@ -186,6 +198,9 @@ function assemble(
       const contextReader = contextBinding?.reader;
       const req050Store = sourceStore?.();
       let situationResolver: Readonly<{ read: (requirementId: string) => RequirementSituationResult }> | undefined;
+      let riskResolver: Readonly<{
+        read: (requirementId: string) => RiskQueryResult | Readonly<{ status: 'unavailable' }>;
+      }> | undefined;
       if (req050Store) {
         situationResolver = {
           read(requirementId) {
@@ -197,6 +212,18 @@ function assemble(
               return raw.status === 'ok'
                 ? projectRequirementSituation(raw)
                 : { status: 'unavailable' as const };
+            } catch {
+              return { status: 'unavailable' as const };
+            }
+          }
+        };
+        riskResolver = {
+          read(requirementId) {
+            try {
+              if (ports && ports.access.mayRead(verifiedSubject, requirementId, context) !== true) {
+                return { status: 'unavailable' as const };
+              }
+              return req050Store.risk.readProjection({ subject: verifiedSubject, requirementId });
             } catch {
               return { status: 'unavailable' as const };
             }
@@ -279,6 +306,7 @@ function assemble(
           revision,
           now: ports?.clock,
           ...(situationResolver ? { situation: situationResolver } : {}),
+          ...(riskResolver ? { risk: riskResolver } : {}),
           snapshot: { resolve: snapshotResolver, config: ports?.snapshot },
           ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {}),
           ...(deltaGuard ? { authorize: deltaGuard } : {}),
@@ -449,7 +477,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
         delta = options.deltaDatabasePath === undefined ? undefined : openDeltaStore(options.deltaDatabasePath);
-        req050 = options.req050DatabasePath === undefined ? undefined : openReq050Store(options.req050DatabasePath);
+        req050 = options.req050DatabasePath === undefined ? undefined : openReq050Store(options.req050DatabasePath, req050RiskDomain);
         sourceActive = true;
         const acquired = { runtime, store, r101, delta, req050, started: runtime.start() === 'started' };
         if (!acquired.started) sourceActive = false;
@@ -827,7 +855,66 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             return { status: 'unavailable' as const };
           }
         },
-        revoke(request: Readonly<{ subject: string; source: SourceRole }>) {
+        // Trusted Perception risk commands (#67): fixed evaluation clock is
+        // supplied by the host/scheduler per call; no wall clock or default
+        // threshold exists here. Query/projection goes through openView's
+        // additive `perception.risk.read` capability.
+        risk() {
+          if (owner !== generation) return undefined;
+          const riskOwner = activeStore.risk;
+          const unavailable = { status: 'unavailable' as const };
+          return {
+            evaluate(request: Readonly<{ subject: string; evaluatedAt: string; dueToken?: string }>) {
+              if (owner !== generation) return unavailable;
+              return riskOwner.evaluate(request);
+            },
+            projection(request: Readonly<{ subject: string }>) {
+              if (owner !== generation) return unavailable;
+              try {
+                return riskOwner.readProjection({ subject: request?.subject, requirementId: 'REQ-050' });
+              } catch {
+                return unavailable;
+              }
+            },
+            due(request: Readonly<{ subject: string }>) {
+              if (owner !== generation) return unavailable;
+              try {
+                return riskOwner.due(request);
+              } catch {
+                return unavailable;
+              }
+            },
+            candidates(request: Readonly<{ subject: string }>) {
+              if (owner !== generation) return unavailable;
+              try {
+                return riskOwner.candidates(request);
+              } catch {
+                return unavailable;
+              }
+            },
+            history(request: Readonly<{ subject: string }>) {
+              if (owner !== generation) return unavailable;
+              try {
+                return riskOwner.history(request);
+              } catch {
+                return unavailable;
+              }
+            },
+            claim(request: Readonly<{ subject: string; intentKey: string; at: string }>) {
+              if (owner !== generation) return unavailable;
+              return riskOwner.claim(request);
+            },
+            accept(request: Readonly<{ subject: string; intentKey: string; at: string }>) {
+              if (owner !== generation) return unavailable;
+              return riskOwner.accept(request);
+            },
+            setConnectivity(request: Readonly<{ connectivity: 'connected' | 'disconnected'; at: string }>) {
+              if (owner !== generation) return unavailable;
+              return riskOwner.setConnectivity(request);
+            }
+          };
+        },
+        revoke(request: Readonly<{ subject: string; source: SourceRole; at?: string }>) {
           if (owner !== generation) return { status: 'unavailable' as const };
           const result = activeStore.revoke(request);
           if (result.status === 'ok') notifyViewChange();
