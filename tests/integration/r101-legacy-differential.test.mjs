@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createManagedBackendRuntime } from '@worknerve/dsh-plugin/backend';
 
@@ -71,6 +72,15 @@ test('the R-101 reschedule chain reproduces the accepted SIM03 plan-change expec
   assert.ok(steps.every((step, index) => index === 0 ||
     step.revisions - steps[index - 1].revisions === (step.plan === steps[index - 1].plan ? 0 : 1)),
   'every legacy revision bump coincides with exactly one plan change');
+  // The same series also repeats an unchanged plan without moving revisions, so
+  // the R-101 chain must reject a reschedule to the current date just as surely
+  // as it commits a real change.
+  const repeats = steps.filter((step, index) => index > 0 && step.plan === steps[index - 1].plan);
+  assert.ok(repeats.length > 0);
+  for (const step of repeats) {
+    const index = steps.indexOf(step);
+    assert.equal(step.revisions, steps[index - 1].revisions);
+  }
 
   // R-101 owns a fixed synthetic baseline, so the legacy plan values cannot be
   // replayed literally without inventing an extra change the oracle never
@@ -82,7 +92,8 @@ test('the R-101 reschedule chain reproduces the accepted SIM03 plan-change expec
   }
   assert.deepEqual(r101Dates, ['2026-12-18', '2026-12-20', '2026-12-22']);
 
-  const runtime = createManagedBackendRuntime({ r101DatabasePath: scratch(t) });
+  const path = scratch(t);
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
   assert.equal(await runtime.start(), 'started');
   try {
     const store = runtime.r101();
@@ -120,6 +131,30 @@ test('the R-101 reschedule chain reproduces the accepted SIM03 plan-change expec
         status: 'ok',
         revision: transitions[index].revisionsAfter
       });
+
+      if (index === 0) {
+        // Repeated plan values exist in the legacy series and never advance the
+        // revision counter; the equivalent R-101 input must be a zero-write
+        // rejection rather than a self-referencing occurrence.
+        assert.deepEqual(store.applyReschedule({
+          subject: 'A',
+          command: 'legacy-unchanged',
+          digest: 'legacy-unchanged',
+          expectedEpoch: writerEpoch,
+          requirementId,
+          date: r101Dates[1]
+        }), { status: 'invalid' });
+        assert.deepEqual(store.read({ subject: 'A', requirementId }), {
+          original: baseline,
+          current: r101Dates[1],
+          occurrences: [{ prior: r101Dates[0], next: r101Dates[1] }],
+          coverage: 'complete'
+        });
+        assert.deepEqual(store.deltaState({ subject: 'A' }), {
+          status: 'ok',
+          revision: transitions[0].revisionsAfter
+        });
+      }
     }
 
     // The legacy series never advances its revision counter without an accepted
@@ -145,5 +180,31 @@ test('the R-101 reschedule chain reproduces the accepted SIM03 plan-change expec
     });
   } finally {
     assert.equal(await runtime.close(), 'closed');
+  }
+
+  // The accepted occurrence is not only its sequence number and length: the
+  // evidence payload itself must still describe the same transition.
+  const database = new DatabaseSync(path);
+  try {
+    assert.deepEqual(
+      database.prepare('SELECT seq, payload FROM evidence ORDER BY seq').all().map(row => [
+        row.seq,
+        new TextDecoder().decode(row.payload)
+      ]),
+      [
+        [1, r101Dates[0] + '->' + r101Dates[1]],
+        [2, r101Dates[1] + '->' + r101Dates[2]]
+      ]
+    );
+    assert.deepEqual(
+      database.prepare('SELECT command, date FROM receipt ORDER BY seq').all()
+        .map(row => [row.command, row.date]),
+      [
+        ['legacy-1', r101Dates[1]],
+        ['legacy-2', r101Dates[2]]
+      ]
+    );
+  } finally {
+    database.close();
   }
 });
