@@ -220,6 +220,14 @@ export function describeViewSnapshotData(result: ViewSnapshotData): Readonly<{
       coverage: partial ? 'partial' : 'unknown',
       limitations: Object.freeze([...new Set(merged)])
     });
+  } else if ('items' in result && 'businessTimeZone' in result) {
+    // Additive Workbench timeline projection (#68): keep this shared snapshot
+    // describer total/conservative. Timeline delivery uses its own authorized
+    // query and does not claim the #64 push lifecycle.
+    quality = Object.freeze({
+      coverage: result.coverage,
+      limitations: Object.freeze([...result.limitations] as ViewSnapshotLimitation[])
+    });
   } else {
     const limitations = Object.freeze([...result.quality.limitations] as ViewSnapshotLimitation[]);
     quality = Object.freeze({ coverage: result.quality.coverage, limitations });

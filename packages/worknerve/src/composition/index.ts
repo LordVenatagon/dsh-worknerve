@@ -4,7 +4,9 @@ import type {
   RequirementReadUnitCommand,
   SourceRole
 } from '@worknerve/contracts/sources';
-import type { RequirementSituationResult, RiskQueryResult } from '@worknerve/contracts/view';
+import type {
+  RequirementSituationResult, RiskQueryResult, TimelineLifecycle, ViewRequest, WorkbenchTimelineResult
+} from '@worknerve/contracts/view';
 import { openDeltaStore, openFoundationDatabase, openR101Store, openReq050Store } from '../infrastructure/sqlite-foundation.ts';
 import { createFoundationScope } from '../runtime/foundation-scope.ts';
 import type { Owner, StructureReport } from '@worknerve/contracts/structure';
@@ -46,6 +48,9 @@ import {
 import {
   evaluateRiskEpisode, projectRiskView, riskIntentView, riskPoliciesForSubject
 } from '../domains/perception/risk-episode.ts';
+import {
+  projectRequirementTimeline, type RequirementTimelineSource, type TimelineSourceRecord
+} from '../domains/perception/timeline.ts';
 import { checkAvailability as checkBinding, owner as binding } from '../domains/binding/index.ts';
 import { checkAvailability as checkEvolution, owner as evolution } from '../domains/evolution/index.ts';
 import { checkAvailability as checkData, owner as data } from '../kernels/data/index.ts';
@@ -103,6 +108,11 @@ export interface RuntimePorts extends ViewAdmission {
   readonly access: RequirementAccess;
   readonly source: RequirementSource;
   readonly context?: RequirementContextSource;
+  // Additive authorized committed source for the Workbench timeline (#68).
+  // Managed R-101 assemblies use the store instead when no source is needed.
+  readonly timeline?: RequirementTimelineSource;
+  // Confirmed business time zone for occurrence rendering; synthetic default.
+  readonly businessTimeZone?: string;
   readonly resources?: readonly AcquireResource[];
   // Trusted clock for bounded requirements.read continuation expiry. Tests can
   // inject a deterministic clock here; production defaults to Date.now().
@@ -196,6 +206,160 @@ function assemble(
         };
       }
       const contextReader = contextBinding?.reader;
+      let timelineResolver: Readonly<{ read: (request: ViewRequest) => WorkbenchTimelineResult }> | undefined;
+      // Per-handle delivery fence for the timeline projection. Once a
+      // previously delivered requirement is no longer readable the old
+      // handle is permanently fenced and cannot resurrect after re-grant;
+      // a fresh handle reads the new authorized baseline.
+      let timelineFenced = false;
+      let timelineDelivered: string[] = [];
+      const timelineStillAllowed = () => {
+        for (const id of timelineDelivered) {
+          try {
+            if (mayRead(id) !== true) return false;
+          } catch {
+            return false;
+          }
+        }
+        return true;
+      };
+      const businessTimeZone = ports?.businessTimeZone ?? 'Asia/Singapore';
+      const timelineRequest = (request: ViewRequest) => {
+        const raw = request as ViewRequest & { lifecycle?: unknown };
+        const lifecycle: TimelineLifecycle | undefined =
+          raw.lifecycle === 'completed' ? 'completed' : raw.lifecycle === 'active' ? 'active' : undefined;
+        const requirementId = typeof request.requirementId === 'string' ? request.requirementId : undefined;
+        return { requirementId, lifecycle };
+      };
+      if (store && contextBinding) {
+        const reader = contextBinding.reader;
+        timelineResolver = {
+          read(request) {
+            try {
+              const selector = timelineRequest(request);
+              if (!generation.active() || timelineFenced) return { status: 'unavailable' as const };
+              if (!timelineStillAllowed()) {
+                timelineFenced = true;
+                return { status: 'unavailable' as const };
+              }
+              if (selector.requirementId !== undefined && selector.requirementId !== 'R-101') {
+                return { status: 'unavailable' as const };
+              }
+              if (selector.requirementId === undefined && selector.lifecycle === 'completed') {
+                return projectRequirementTimeline({
+                  status: 'ok', businessTimeZone, coverage: 'complete', records: []
+                }, { lifecycle: 'completed' });
+              }
+              const contextResult = reader.query('R-101');
+              if (!contextResult || contextResult.status !== 'ok') return { status: 'unavailable' as const };
+              const schedule = store.readTimelineSchedule({ subject: verifiedSubject, requirementId: 'R-101' });
+              if (schedule.status !== 'ok') return { status: 'unavailable' as const };
+              if (ports && ports.access.mayRead(verifiedSubject, 'R-101', context) !== true) {
+                return { status: 'unavailable' as const };
+              }
+              const rootNode = contextResult.nodes.find(node => node.id === 'R-101' && node.kind === 'requirement');
+              const record: TimelineSourceRecord = {
+                id: 'R-101',
+                title: rootNode?.label && rootNode.label.length > 0 ? rootNode.label : 'Release preparation',
+                lifecycle: 'active',
+                schedule: {
+                  original: schedule.original,
+                  current: schedule.current,
+                  coverage: schedule.coverage,
+                  changes: schedule.changes
+                },
+                nodes: contextResult.nodes.map(node => ({
+                  id: node.id, kind: node.kind, label: node.label,
+                  state: node.state, plannedDate: node.plannedDate
+                })),
+                edges: contextResult.edges.map(edge => ({
+                  id: edge.id, from: edge.from, to: edge.to, relation: edge.relation
+                })),
+                evidence: contextResult.evidence.map(item => ({
+                  id: item.id, nodeId: item.nodeId, label: item.label,
+                  observedAt: item.observedAt, source: item.source, version: item.version
+                })),
+                coverage: contextResult.quality.coverage,
+                limitations: contextResult.quality.limitations
+              };
+              const managedProjected = projectRequirementTimeline({
+                status: 'ok',
+                businessTimeZone,
+                coverage: contextResult.quality.coverage,
+                limitations: contextResult.quality.limitations,
+                records: [record]
+              }, selector);
+              if (managedProjected.status === 'ok') {
+                timelineDelivered = managedProjected.items.map(item => item.id);
+              }
+              return managedProjected;
+            } catch {
+              return { status: 'unavailable' as const };
+            }
+          }
+        };
+      } else if (ports?.timeline) {
+        const source = ports.timeline;
+        timelineResolver = {
+          read(request) {
+            try {
+              const selector = timelineRequest(request);
+              if (!generation.active() || timelineFenced) return { status: 'unavailable' as const };
+              if (!timelineStillAllowed()) {
+                timelineFenced = true;
+                return { status: 'unavailable' as const };
+              }
+              const raw = source.read(verifiedSubject, selector);
+              if (!raw || raw.status !== 'ok') {
+                if (!timelineStillAllowed()) timelineFenced = true;
+                return raw && (raw.status === 'cancelled' || raw.status === 'unsupported')
+                  ? { status: raw.status }
+                  : { status: 'unavailable' as const };
+              }
+              // Trusted authorization is applied before lifecycle filtering and
+              // projection. Hidden records never take part in the result,
+              // counts, quality or version.
+              const records: TimelineSourceRecord[] = [];
+              for (const record of raw.records) {
+                if (selector.requirementId !== undefined) {
+                  if (record?.id !== selector.requirementId) continue;
+                } else if (record?.lifecycle !== (selector.lifecycle ?? 'active')) {
+                  continue;
+                }
+                let allowed = false;
+                try { allowed = mayRead(record.id) === true; } catch { allowed = false; }
+                if (!allowed) continue;
+                records.push(record);
+              }
+              if (selector.requirementId !== undefined && records.length === 0) {
+                if (!timelineStillAllowed()) timelineFenced = true;
+                return { status: 'unavailable' as const };
+              }
+              const projected = projectRequirementTimeline({
+                status: 'ok',
+                businessTimeZone: raw.businessTimeZone ?? businessTimeZone,
+                coverage: raw.coverage ?? 'complete',
+                limitations: raw.limitations ?? [],
+                records
+              }, selector);
+              if (projected.status !== 'ok') return projected;
+              // Final coarse permission recheck before delivery.
+              for (const item of projected.items) {
+                let allowed = false;
+                try { allowed = mayRead(item.id) === true; } catch { allowed = false; }
+                if (!allowed) {
+                  timelineFenced = true;
+                  return { status: 'unavailable' as const };
+                }
+              }
+              timelineDelivered = projected.items.map(item => item.id);
+              return projected;
+            } catch {
+              return { status: 'unavailable' as const };
+            }
+          }
+        };
+      }
       const req050Store = sourceStore?.();
       let situationResolver: Readonly<{ read: (requirementId: string) => RequirementSituationResult }> | undefined;
       let riskResolver: Readonly<{
@@ -307,6 +471,7 @@ function assemble(
           now: ports?.clock,
           ...(situationResolver ? { situation: situationResolver } : {}),
           ...(riskResolver ? { risk: riskResolver } : {}),
+          ...(timelineResolver ? { timeline: timelineResolver } : {}),
           snapshot: { resolve: snapshotResolver, config: ports?.snapshot },
           ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {}),
           ...(deltaGuard ? { authorize: deltaGuard } : {}),

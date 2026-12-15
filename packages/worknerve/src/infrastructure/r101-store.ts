@@ -17,7 +17,19 @@ export type R101RescheduleCommand = Readonly<{
   subject: string;
   requirementId: string;
   date: string;
+  // Additive optional occurrence instant for the timeline projection (#68).
+  // When absent the occurrence time stays unknown; it is never guessed from
+  // the date, receipt, or observation time.
+  occurredAt?: string;
 }>;
+
+export type R101TimelineSchedule = Readonly<{
+  status: 'ok';
+  original: string;
+  current: string;
+  coverage: 'complete' | 'unknown';
+  changes: readonly Readonly<{ prior: string; next: string; occurredAt?: string }>[];
+}> | Readonly<{ status: 'unavailable' }>;
 
 export type R101RescheduleResult =
   | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean }>
@@ -145,6 +157,19 @@ function isDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(value + 'T00:00:00.000Z');
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function isOccurrenceInstant(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return false;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || Number(match[4]) > 23 || Number(match[5]) > 59 || Number(match[6]) > 59) return false;
+  const base = new Date(Date.UTC(Number(match[1]), month - 1, day));
+  if (base.getUTCFullYear() !== Number(match[1]) || base.getUTCMonth() !== month - 1 || base.getUTCDate() !== day) return false;
+  if (match[8] !== 'Z' && (Number(match[8].slice(1, 3)) > 23 || Number(match[8].slice(4, 6)) > 59)) return false;
+  return Number.isFinite(Date.parse(value));
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -335,6 +360,10 @@ function seed(database: R101Database) {
       source TEXT NOT NULL,
       version INTEGER NOT NULL CHECK (version >= 0)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS reschedule_time (
+      seq INTEGER PRIMARY KEY REFERENCES event(seq) ON DELETE RESTRICT,
+      occurred_at TEXT NOT NULL
+    ) STRICT;
   `);
     if (!initialized) {
       database.prepare('INSERT INTO fact(id, original, current) VALUES (?, ?, ?)')
@@ -393,6 +422,11 @@ export function createR101Store(database: R101Database) {
   const updateFact = database.prepare('UPDATE fact SET current = ? WHERE id = ? AND current = ?');
   const insertEvidence = database.prepare('INSERT INTO evidence(seq, item, payload) VALUES (?, ?, ?)');
   const insertEvent = database.prepare('INSERT INTO event(seq, prior, next) VALUES (?, ?, ?)');
+  const insertRescheduleTime = database.prepare('INSERT INTO reschedule_time(seq, occurred_at) VALUES (?, ?)');
+  const selectTimelineChanges = database.prepare(
+    'SELECT e.prior AS prior, e.next AS next, t.occurred_at AS occurredAt FROM event e ' +
+    'LEFT JOIN reschedule_time t ON t.seq = e.seq WHERE e.seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY e.seq'
+  );
   const updateCheckpoint = database.prepare('UPDATE checkpoint SET seq = ?, coverage = ? WHERE id = ?');
   const insertReceipt = database.prepare('INSERT INTO receipt(command, digest, token, seq, date) VALUES (?, ?, ?, ?, ?)');
   const insertJournal = database.prepare('INSERT INTO journal(seq, dirty) VALUES (?, ?)');
@@ -423,7 +457,8 @@ export function createR101Store(database: R101Database) {
   function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
     if (command.requirementId !== requirementId) return { status: 'unavailable' };
     if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
-        !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch)) {
+        !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch) ||
+        (command.occurredAt !== undefined && !isOccurrenceInstant(command.occurredAt))) {
       return { status: 'invalid' };
     }
     const { subject, expectedEpoch, date } = command;
@@ -483,6 +518,9 @@ export function createR101Store(database: R101Database) {
       }
       insertEvidence.run(sequence, requirementId, new TextEncoder().encode(current + '->' + date));
       insertEvent.run(sequence, current, date);
+      if (command.occurredAt !== undefined) {
+        insertRescheduleTime.run(sequence, command.occurredAt);
+      }
       updateCheckpoint.run(sequence, 'complete', writerId);
       const token = globalThis.crypto.randomUUID();
       insertReceipt.run(command.command, command.digest, token, sequence, date);
@@ -544,6 +582,46 @@ export function createR101Store(database: R101Database) {
     },
 
     applyReschedule: reschedule,
+
+    // Additive authorized read for the Workbench timeline projection (#68).
+    // Only committed reschedule occurrences are returned; applied read-units
+    // and deltas are separate M3 paths and do not invent occurrence times.
+    readTimelineSchedule(request: Readonly<{ subject: string; requirementId: string }>): R101TimelineSchedule {
+      if (closed || !isNonEmptyString(request?.subject) || request.requirementId !== requirementId) {
+        return { status: 'unavailable' };
+      }
+      database.exec('BEGIN');
+      try {
+        const allowed = selectAuthorization.get(request.subject, requirementId);
+        const fact = selectFact.get(requirementId) as Row | undefined;
+        let result: R101TimelineSchedule;
+        if (!allowed || !fact) {
+          result = { status: 'unavailable' };
+        } else {
+          const checkpoint = selectCheckpoint.get(writerId) as Row | undefined;
+          const coverage = checkpoint?.coverage === 'complete' ? 'complete' : 'unknown';
+          const changes = (selectTimelineChanges.all(requirementId) as Row[]).map(row => ({
+            prior: String(row.prior),
+            next: String(row.next),
+            ...(row.occurredAt === null || row.occurredAt === undefined
+              ? {}
+              : { occurredAt: String(row.occurredAt) })
+          }));
+          result = {
+            status: 'ok',
+            original: String(fact.original),
+            current: String(fact.current),
+            coverage,
+            changes
+          };
+        }
+        database.exec('COMMIT');
+        return result;
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
 
     applyReadUnit(command: R101ReadUnitCommand): R101ReadUnitResult {
       if (command.requirementId !== requirementId) return { status: 'unavailable' };

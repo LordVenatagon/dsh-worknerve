@@ -83,6 +83,21 @@ cancel/close/failure, and re-registered lazily by a later observe. The wire code
 Node-only `./delta` entry and the managed SQLite owner; browser/client bundles only consume the pure
 `ViewClient`/presentation store contract and never include Ajv, the codec or Node APIs.
 
+## Workbench timeline projection (#68)
+
+`ViewQueryResult` additively includes `WorkbenchTimelineResult` for the read-only
+`workbench.timeline.read` capability. The trusted composition authorizes before projecting:
+`ViewRequest.lifecycle` selects active (default) or completed requirements, while an explicit
+`requirementId` may address a single authorized requirement including a completed one. Items
+carry original/current date-only plans, committed reschedule occurrences with an optional zoned
+`occurredAt` instant, named lifecycle nodes, authorized evidence and the explicit `nextNode`
+(unique `state:'next'` node; otherwise `null`, never chosen by date). Missing dates/instants stay
+absent and reduce quality (`partial`/`unknown` plus limitation codes); partial coverage is never
+reported as a complete empty list. Timeline results are content-versioned (`tl1:`) and frozen;
+hidden or unauthorized records/fields do not affect items, quality or version. Presentation
+exports `formatBusinessZonedTime(instant, timeZone)` for business-zone rendering of instants;
+planned dates are date-only and must not pass through a timezone conversion.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.
