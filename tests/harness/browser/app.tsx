@@ -42,6 +42,8 @@ const statusText: Record<PageState['status'], string> = {
   cancelled: '查询已取消',
   unavailable: '需求不可用',
   unsupported: '该查询不受支持',
+  'cursor-invalid': '续页已失效，请重新读取',
+  'invalid-request': '查询参数无效',
   ok: '读取完成'
 };
 
