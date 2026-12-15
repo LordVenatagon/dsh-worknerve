@@ -1,0 +1,82 @@
+/* WN-M3-H5-RENDER — Render Lab synthetic baseline styling. No production import. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; padding: 0; }
+body {
+  background: #0b1220;
+  color: #e2e8f0;
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.lab-app { width: 100vw; min-height: 100vh; padding: 8px 12px 10px; }
+.lab-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-bottom: 4px; }
+.lab-header h1 { font-size: 16px; margin: 0; color: #f8fafc; font-weight: 600; }
+.lab-scope { margin: 0; font-size: 11px; color: #94a3b8; flex: 1 1 520px; }
+.lab-controls { display: flex; align-items: center; gap: 8px; }
+.config-note { font-size: 11px; color: #64748b; font-family: Consolas, monospace; }
+button {
+  font: inherit; font-size: 12px; color: #e2e8f0; background: #1e293b;
+  border: 1px solid #475569; border-radius: 4px; padding: 3px 9px; cursor: pointer;
+}
+button:hover:not(:disabled) { background: #334155; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.lab-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
+.lab-hint { font-size: 11px; color: #8193aa; margin-left: 6px; }
+.lab-status { font-size: 11px; color: #93c5fd; min-height: 16px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lab-empty { border: 1px dashed #334155; border-radius: 8px; padding: 28px; color: #94a3b8; text-align: center; margin-top: 8px; }
+.lab-frame {
+  display: flex; width: 100%; height: 640px; overflow: hidden;
+  border: 1px solid #334155; border-radius: 6px; background: #111827;
+}
+.rail { flex: 0 0 200px; width: 200px; overflow: hidden; background: #0d1526; border-right: 1px solid #334155; }
+.rail-header {
+  display: flex; align-items: center; padding: 0 10px; font-size: 11px; font-weight: 600;
+  color: #cbd5e1; background: #0b1220; border-bottom: 1px solid #334155;
+}
+.rail-body { position: relative; overflow: hidden; }
+.rail-row {
+  display: flex; align-items: center; gap: 8px; padding: 0 10px; overflow: hidden; white-space: nowrap;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.55); color: #cbd5e1; font-size: 12px;
+}
+.rail-index { color: #64748b; font-family: Consolas, monospace; font-size: 10px; width: 28px; flex: 0 0 28px; text-align: right; }
+.rail-title { overflow: hidden; text-overflow: ellipsis; }
+.plot-column { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ruler { position: relative; flex: 0 0 34px; height: 34px; overflow: hidden; background: #0b1220; border-bottom: 1px solid #334155; }
+.tick { background: rgba(148, 163, 184, 0.4); pointer-events: none; }
+.tick-label { position: absolute; left: 4px; top: 9px; font-size: 10px; color: #94a3b8; white-space: nowrap; font-family: Consolas, monospace; }
+.plot {
+  position: relative; flex: 0 0 606px; width: 100%; height: 606px; overflow: hidden;
+  background: #111827; touch-action: none; user-select: none; cursor: grab; outline: none;
+}
+.render-row { pointer-events: none; }
+.event {
+  position: absolute; display: block; margin: 0; padding: 0;
+  border: 1px solid transparent; border-radius: 4px; overflow: hidden; white-space: nowrap;
+  appearance: none; -webkit-appearance: none; cursor: pointer; pointer-events: auto;
+  color: #0b1220; font-size: 11px; font-weight: 600; line-height: 1; text-align: left;
+  min-width: 0;
+}
+.event-label {
+  position: absolute; left: 5px; right: 3px; top: 50%; transform: translateY(-50%);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
+}
+.event-phase { background: #60a5fa; border-color: #3b82f6; }
+.event-window { background: #a78bfa; border-color: #8b5cf6; color: #1e1b4b; }
+.event-milestone { background: #fbbf24; border-color: #f59e0b; color: #422006; border-radius: 7px; }
+.event-milestone .event-label { display: none; }
+.event-important.event-milestone { background: #f97316; border-color: #fb923c; }
+.event-actual { background: #34d399; border-color: #10b981; color: #052e1b; }
+.event-deliverable { background: #f472b6; border-color: #ec4899; color: #3b0724; }
+.event-important.event-phase, .event-important.event-window { border-color: #fde68a; }
+.event:focus-visible { outline: 2px solid #ffffff; outline-offset: 1px; z-index: 3; }
+.event { transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease; }
+.event.event-arrival { animation: lab-arrival 360ms ease-out 1; }
+@keyframes lab-arrival {
+  0% { box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.95), 0 0 0 4px rgba(250, 204, 21, 0.35); }
+  100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0); }
+}
+[data-motion="reduced"] .event,
+[data-motion="reduced"] .event.event-arrival { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .event, .event.event-arrival { transition: none !important; animation: none !important; }
+}
