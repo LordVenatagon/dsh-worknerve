@@ -70,5 +70,7 @@ jobs:
         if: steps.validation.outputs.mode == 'full'
       - run: pnpm test
         if: steps.validation.outputs.mode == 'full'
+      - run: node --test scripts/tests/independent-review.test.mjs scripts/tests/execution-guard.test.mjs
+        if: steps.validation.outputs.mode == 'full'
       - run: node tests/harness/main.mjs
         if: steps.validation.outputs.mode == 'full'

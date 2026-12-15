@@ -175,6 +175,8 @@ flowchart TD
 
 **历史回归实测，2026-12-13。** 在 [SIM04 历史工作树](../verification/legacy/sim03-04/README.md) `e8a00f1a1974cf487de151bd20bf9b2c45d79023` 用 Node 26.15.0 运行 `node --test tests/sim04/runtime.test.ts`，16 项通过。对照[原映射](reports/WB-TASK-004.md)，只在 Node 加载时把 `src/sim04/rules.ts` 中 Orchid 的 Resolved 从 `not-complete` 改为 `complete`，保持原预期不动，执行同一测试文件。状态映射和下游回填各一次失败，后者误发 `reopened` 而非 `state-changed`。这说明核对状态时还要追到事件消费。仅验证历史合成用例的判错能力。
 
+**独立审查候选接续：** #44 专用 App 的检查仅是 PR 独立审查信号，不是 Task Accepted、阶段退出或合流授权。协调入口在 checkout 外管理已准入任务的真实授权 revision/attempt、写入范围、目标 base 与可定位验收上下文；按 `PR + head SHA + check run ID` 去重，可信当前失败反馈回同一任务与实施会话。基础设施失败、过期/暂停或重复失败不启动新任务；执行/合流前重新核对真实授权与组合证据。App 无认领、Issue 写入、合流或发布权限。部署、真实 check 来源、自动返工与停止仍待独立实证，现行受控流程不变。候选使用说明见 [SELF-HOSTING §7.1](SELF-HOSTING.md#71-independent-review-check--独立审查检查)。
+
 #### 8.2.2 退出、停止与人工接入
 
 **交付会话与资源生命周期（2026-12-15 修订）：** 协调入口负责调度而非持有全部工程上下文。每项独立交付启动专属实施会话与隔离工作区（优先宿主原生 worktree）；返工可恢复原实施会话，独立验证以新上下文读取任务、权威设计、精确 base/head、实际 diff 与可复现验收，不继承实施对话或将实施者自述作为通过依据。验证角色不得自审；同任务复审可复用独立验证角色的上下文但重新核对 head。简单测试无需独立会话。阶段协调入口自动触发下一任务，不要求用户手工新建会话；实际会话启动能力须验证，缺失时报告阻塞并保留队列。
