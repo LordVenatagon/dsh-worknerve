@@ -2,7 +2,7 @@
 
 ## 任务、授权、基准与候选状态
 
-- 任务：`WN-M3-VIEW-DELTA` / [#65](https://github.com/LordVenatagon/dsh-worknerve/issues/65)，父目标 [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2)。Intake：[issue #65 comment 7723693815](https://github.com/LordVenatagon/dsh-worknerve/issues/65#issuecomment-7723693815)。执行身份：协调者 `lead` 委派的独立实施会话 `view-delta-implementer`，attempt `m3-view-delta-01`，单一实施写入线；首版实施/自测/变异/报告于 Asia/Singapore 2026-12-15 12:38–13:00 前后完成；第一轮独立复核后的整改、重建、实跑、变异与报告更新于同日 13:09–13:20 前后完成（窗口 02:00–20:00 内）。
+- 任务：`WN-M3-VIEW-DELTA` / [#65](https://github.com/LordVenatagon/dsh-worknerve/issues/65)，父目标 [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2)。Intake：[issue #65 comment 7723693815](https://github.com/LordVenatagon/dsh-worknerve/issues/65#issuecomment-7723693815)。执行身份：协调者 `lead` 委派的独立实施会话 `view-delta-implementer`，attempt `m3-view-delta-01`，单一实施写入线；首版实施/自测/变异/报告于 Asia/Singapore 2026-12-15 12:38–13:00 前后完成；第一轮独立复核后的整改、重建、实跑、变异与报告更新于同日 13:09–13:20 前后完成；第二轮独立复核后的整改、重建、实跑、变异与报告更新于同日 13:31–13:40 前后完成（窗口 02:00–20:00 内）。
 - 授权：[常设阶段接续 WN-STAGE-CONTINUE-20261215-r1](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7719924098) 与连续交付规则 PR #87；仅公开合成数据、实际 ViewClient/客户端代码与本地 SQLite。真实企业数据/凭据、#10 封存域/PR #21、真实宿主外发、发布部署、完整生产 SDK、阶段/产品验收不在范围。
 - 起始基准：`main` = `c11dbcad01987b039828a394e80dfc3292c0a969`（clean；#60 PR #90 已合流，#61/#62/#64 已交付）。任务分支 `codex/m3-view-delta`，工作区 `D:\itemPerson\dsh-worknerve`。
 - 提交记录（分步提交）：
@@ -10,9 +10,11 @@
   - `b023e09f811e1b54a59283fdcdcc11f282f44ff2`：首版增加单需求 `requirementId` 授权投影测试（生产源未变）。
   - `7c25c63fcb6a362c4488a39e466aa1eb18b07d1a`、`0f3b66efa5bf6613cfaf262aa7bdc33b45ce2d2f`：首版报告及草稿 PR 链接；其候选 head `0f3b66e` 被独立复核判 NEEDS_REVISION（见下节，保留记录）。
   - `e3fea17574907a6e562fc1ff6a8001f3984ff9ae`：第一轮复核整改 F1–F4（生产实现、fixture、回归测试、契约说明）；F5 报告随本报告提交。
+  - `b5f0cbda15da87b6a02f5daf3e255263e8b6f9ef`：第一轮整改报告（F5）；该 head 被第二轮独立复核确认 F1–F4 原始反例关闭，并新增 F6/F7。
+  - `08e81d8e1c3df61301bdd77e4e43898d19f3d466`：第二轮复核整改 F6/F7（生产实现、回归测试、契约说明）；报告随后更新。
   - 本报告所在提交为分支最终候选 head；精确 SHA 以 `git rev-parse HEAD`、远端分支与草稿 PR 为准。
 - 草稿 PR：[LordVenatagon/dsh-worknerve#91](https://github.com/LordVenatagon/dsh-worknerve/pull/91)（Draft；未合流、未标 ready）。
-- 状态：**review-ready（第一轮独立复核整改完成，仅实施方自测/变异/文档；等待独立复验）**。未合流、未标 ready、未签发独立 PASS 或阶段验收；本报告不预签 PASS。
+- 状态：**review-ready（第一/第二轮独立复核整改完成，仅实施方自测/变异/文档；等待第三轮独立复验）**。未合流、未标 ready、未签发独立 PASS 或阶段验收；本报告不预签 PASS。
 
 ## 第一轮独立复核记录与整改（F1–F5，保留历史）
 
@@ -29,6 +31,15 @@
   - **F4 已整改**：record 保存 `confirmedRevision`（resnapshot 成功时由 revisionBefore/project后 revisionAfter/verifyRead 后 revisionFinal 复核并确认）；`processFrame` 在解码/授权前读取 `authority.revision()`：缺失/抛错→fail closed unavailable，与 `confirmedRevision` 不同→不解读/不应用，发 `invalidate reason:'refresh'` 并受权重取 fresh Snapshot 确认新 revision；在最终 lease 读取后、原子提交前再次读取 revision：缺失/抛错→关闭 unavailable，前后变化→不提交该帧，发 invalidate refresh + resnapshot 重确认。resnapshot 重取也在 verifyRead 后再次校验 revision。新增回归：`F4:...` 覆盖基线后仅 bumpRevision 不改 mayRead 的 P2（Change1 不交付 delta，改为 refresh+resnapshot rev10 后后续 Change2 delta 正常）、revision hook 抛错、返回 undefined、以及首读与末读之间 1→2 变化四种情况；缺失/抛错/变化均无 delta 发布/无半帧。
   - **F5 已整改**：新增 `F5: reset notification lost...` 回归：epoch-1 已交付后执行 store.reset 至 epoch-2 但不发 reset 通知，仅 bounded poll 触发时旧 lease 已 unauthorized → 旧 observer `closed revoked`、清屏 unavailable、无旧帧/旧快照，旧 ViewClient 永久 fence；新观察者通过新 handle 得到 epoch-2 baseline rev3。此路径不会透明恢复旧 observer，而是 fail-closed 关闭，需新订阅获取新 epoch 基线（报告明确残余/取舍）。另加固 `createViewDeltaStore`：校验同步/后续事件 incarnation 与 handle 一致、sequence 严格递增，closed/disposed 后忽略迟到事件，新增 `client delta store hardening...` 回归。首版报告相应表述已在本报告纠正。
 
+## 第二轮独立复核记录与整改（F6–F7，保留历史）
+
+- **第二轮独立复核（非实施者）**：绑定 head `b5f0cbda15da87b6a02f5daf3e255263e8b6f9ef`，确认首轮 F1/F2/F3 与 F4 原始反例全部关闭，正向轨迹/取消隔离/撤权/降级/revision 重试通过；新增阻断项：
+  - **F6 high（resnapshot 最后权限钩子在最后 revision 读之后，钩子内撤权仍交付旧基线）**：`finalAuth = safeStill(result,state)` 仍调用可信 `mayRead`/live，旧顺序 verifyRead→revisionFinal→finalAuth→confirmedRevision→commit/emit，在 finalAuth 的 mayRead 返回前撤权+bump 后无 revision/lease 复检，仍提交旧基线。P9c（真实受管 store+ViewClient+createViewDeltaStore）：mayRead#4 计算 allowed=true 后在返回前移除 R-101 并 revision++，初始 observe 仍交付 store ready 旧 R-101@12-18 complete 并渲染旧画面，下一次 poll 才 revoked；在 pendingCheck 注入的对照可被后续 revision 捕获。要求把最后一次可信 `authority.revision()` 读取移到 finalAuth 之后作为提交/emit 前最后外部校验（有效且严格等于确认值），finalAuth 内撤权/变化/缺失/抛错不得 emit；补初始及 poll/refresh/frame 重取路径精确回归。
+  - **F7 medium（客户端级授权 watch 在 observer cancel/dispose 后不释放）**：`ensureAuthWatch` 注册到 deltaSource.watch 的客户端级 listener 仅在 applyFence 时退订；普通 handle.cancel/store.dispose 只退订 hub watcher，不释放 auth watch。P8：Snapshot observe+cancel watchers 1→1（added1/removed0）；observeDelta+cancel 后 2→1；连续 25 次 openView→observeDelta→cancel watchers 1→26（added52/removed26），只有手工 revoked fence 才 0。要求按两 hub 活跃 observer 引用计数管理授权 watch（首个观察者注册、最后取消/关闭/失败退订；后续观察可惰性重注册），补 Snapshot-only/Delta/同 view 混合/重复循环 cancel/dispose watcher 归零与可再次观察回归；纠正“cancel 释放资源”声明。
+- **第二轮整改结果（已实跑）**：
+  - **F6 已整改**：`domains/context/delta-view.ts` resnapshot 保留 finalAuth 的权限/live 复核，但其后**再次**执行 `commitRevision = readAuthorityRevision(record.authority)` 作为提交/emit 前最后外部调用：`status !== 'ok'`（缺失/抛错）或 `value !== confirmed.revisionValue`（finalAuth 内被撤权/推进 revision）均 `failClosed(record,'revoked')`，不写入 delivered/current、不 emit、不落入 Snapshot fallback，旧 ViewClient 永久 fence；只有通过严格相等的最终 revision 才设置 `confirmedRevision` 并提交/emit。verifyRead 后与 finalAuth 前仍保留 revisionFinal 复核。新增/扩展回归 `F6 P9c initial finalAuth...`（真实 managed store+ViewClient+createViewDeltaStore initial，mayRead#3 finalAuth 内撤权+bump：无事件、closed revoked、store unavailable revoked 非 ready 旧画面、旧 view 后续 observe/query 均拒）、`F6 poll/refresh...`（两种重取 finalAuth mayRead#4 注入：已交付 observer 无新 snapshot/旧基线事件，清屏 unavailable revoked、重授后旧 ViewClient 仍拒，仅新观察者可取新基线）、`F6 frame-triggered...`（wrong epoch frame 触发 resnapshot finalAuth mayRead#5：只保留基线+invalidate epoch-mismatch，无替换 snapshot/delta，closed revoked）、`F6 final commit revision read missing/throw...`（初始 resnapshot commitRevision 读抛错/undefined：无 emit、无 Snapshot fallback、closed revoked、store unavailable revoked）。保留首轮 F1–F5 全回归与 reset-poll/store 加固。
+  - **F7 已整改**：`capabilities/index.ts` 重构客户端授权 watch 生命周期：以 `activeObservers` 引用计数管理跨 Snapshot/Delta 两 hub 的观察者；`startObserverTracking` 在首个活跃观察者时注册 `watchAuthorization`，返回的 `release` 在最后一个观察者取消/关闭/失败时 `releaseAuthWatch()` 退订并清空计数，后续 observe 可惰性重注册；`applyFence`/generation close 仍立即清零并退订。`trackedSnapshotObserve` 与 `observeDelta` 的代理 `onClosed`、包装 handle 的 `cancel`/`active()` 均在关闭/取消/失败时释放一次且幂等；Delta 初始失败回退 Snapshot 时先释放 Delta 尝试的引用再以 Snapshot 观察者重新注册；观察者回调抛错/撤权 fence 同样释放。新增回归 `F7 client authorization watch is reference-counted...`：验证 Snapshot-only observe/cancel 后 watcher 1→0 并可重新观察；Delta observe/cancel 后 2→0；`createViewDeltaStore.dispose` 后 2→0；失败回退不泄漏；同 view 混合 Snapshot+Delta 共享 auth watch、取消其一保留、两者皆取消归零；invalid-request 拒绝路径不泄漏；连续 25 次 openView→observeDelta→cancel 后 added==removed、current==0 且仍可重新观察；一观察者抛错仅释放自身引用、另一观察者仍活跃，最后取消失零；手工 revoked fence 释放共享 watch 与 hub watcher。`composition/index.ts` 的 managed `delta()` 增加只读 `authorizationState` 委托以便通用受信源/测试通过公开 owner 读取相同 grant 状态；不影响 #60 写/回执/表语义。
+
 ## 设计选择、生产端与消费端
 
 ### 实际纵向路径
@@ -37,12 +48,12 @@
 2. **受信 feed / handle 租约**：`composition/index.ts` 将内部 delta store 包装为 `ViewDeltaSource`（`open(subject)` 调真实 `openHandle`，`lease.read()` 调真实 `read(handle)`，先验证 handle/grant/streamGeneration 再返回完整 canonical state 与 receipts）。通用 `RuntimePorts.deltaView` 也可注入同形状的可控受信源，用于断流/错流/慢消费者注入；消费端仍走真实 `ViewClient`、真实 #60 `decodeDelta/decideDeltaSubmission` 与真实投影代码。不存在绕过 handle/grant 的读取路径。
 3. **真实 ViewClient 消费端**：`ViewClient.observeDelta?(request, observer)` 是 `contracts/view` 的加法可选入口。`domains/context/delta-view.ts` 实现 hub：
    - 先注册 feed watcher，再打开/读取 baseline，避免注册窗口丢唤醒；窗口内到达的 frame 入有界队列，baseline 已含该提交时按精准回执判为 `replayed` 忽略。
-   - 消费候选原始 wire 前先读取可信 `authority.revision()` 并与已确认基线 `confirmedRevision` 比较；缺失/抛错/不一致不得发布 delta，而是 fail closed/受权 refresh 重取完整状态。随后调用共享 `decideDeltaSubmission`，授权回调在解码前检查当前 lease/权限；通过后对 staging 后的完整 canonical Snapshot 做版本化投影、权限/可见范围复核、lease 再次读取确认，并在原子提交前再次读取 `authority.revision()`（缺失/抛错/前后变化同样不提交）；全部通过后才**原子替换**本地 canonical state、receipts 与可见结果；随后才同步发布一个含完整可见状态的 `delta` 事件。
+   - 消费候选原始 wire 前先读取可信 `authority.revision()` 并与已确认基线 `confirmedRevision` 比较；缺失/抛错/不一致不得发布 delta，而是 fail closed/受权 refresh 重取完整状态。随后调用共享 `decideDeltaSubmission`，授权回调在解码前检查当前 lease/权限；通过后对 staging 后的完整 canonical Snapshot 做版本化投影、权限/可见范围复核、lease 再次读取确认，并在原子提交前再次读取 `authority.revision()`（缺失/抛错/前后变化同样不提交）；全部通过后才**原子替换**本地 canonical state、receipts 与可见结果；随后才同步发布一个含完整可见状态的 `delta` 事件。Snapshot/重取路径在 verifyRead 后再校验 revision，并在最终 `finalAuth`（live/mayRead 复核）之后执行最后一次 `commitRevision = authority.revision()`：必须有效且严格等于 confirmed revision，缺失/抛错/被 finalAuth 钩子撤权或推进 revision 均 fail closed `revoked`，绝不提交/emit 旧基线或落入 Snapshot fallback。
    - 可见内容用与 #64 相同的 `describeViewSnapshotData` 生成 `vs1:` 规范版本与 `sb1:` basis；canonical 内部/隐藏变化只推进本地已应用 revision/receipts，不改变可见版本、不发事件。
    - 错流、旧 epoch、缺依赖帧（`baseRevision` 不等于本地 revision）、旧编码、畸形 wire、同 commit 异摘要/回执冲突、慢消费者有界队列溢出均清空旧队列、发布 `invalidate`（含原因与 previous basis/version/revision）并执行受权完整重取 fresh Snapshot；重取后恢复为 `snapshot`（mode `delta`，reason `resnapshot`），不拼接半帧。
    - 慢消费者：frame 到达入队，下一轮由注入 scheduler 的 `defer` 串行应用；队列达到 `maxQueue` 即丢弃全部待处理旧帧并授权重取；取消令牌/队列 token 拒绝迟到 deferred 回调。
    - 丢 wake：有界 `pollIntervalMs` 定时器每次受权重读完整 store 状态并重投影；发现落后时按可见差分决定 silent 同步（隐藏变化）或 `invalidate reason:'changed'` + 新完整 Snapshot（可见变化）；无变化不产生伪事件。权限 revision 改变时重投影/复核。
-   - 撤权：feed 的 subject `revoked` 通知、managed 授权 watch、每帧/refresh/poll 的 lease/当前 `mayRead`/guard 复核任一发现终端撤权都会 latch **ViewClient 级永久 fence**：关闭已存在的 Snapshot 与 Delta hub、清理授权 watch，并在任何后续 `query`/`observe`/`observeDelta` 及惰性 hub 创建前拒绝。仅关闭当前 observer 不足以描述该保证：旧 ViewClient 的全部 API 均永久拒绝，即使随后重新 grant 也不复活；重新授权需要新 ViewClient/新 handle/新 generation/新基线。仅 Snapshot observer 的旧视图在 managed Delta 授权 watch 下收到 revoke/grant 通知也立即 fence（无需等 poll）。
+   - 撤权：feed 的 subject `revoked` 通知、managed 授权 watch、每帧/refresh/poll 的 lease/当前 `mayRead`/guard 复核任一发现终端撤权都会 latch **ViewClient 级永久 fence**：关闭已存在的 Snapshot 与 Delta hub、清理授权 watch，并在任何后续 `query`/`observe`/`observeDelta` 及惰性 hub 创建前拒绝。仅关闭当前 observer 不足以描述该保证：旧 ViewClient 的全部 API 均永久拒绝，即使随后重新 grant 也不复活；重新授权需要新 ViewClient/新 handle/新 generation/新基线。仅 Snapshot observer 的旧视图在 managed Delta 授权 watch 下收到 revoke/grant 通知也立即 fence（无需等 poll）。客户端级授权 watch 按 Snapshot/Delta 两 hub 活跃 observer 引用计数管理：首个观察者注册，观察者 cancel/close/error/dispose 时释放其引用，最后引用归零（或永久 fence）立即退订 source.watch；后续 observe 可惰性重注册；普通 cancel/dispose 不残留 auth watcher。
    - reset：旧 epoch/stream 加入 retired 集合，hub 丢弃旧 lease 并通过受权 `openHandle` 取得**新 handle** 读取 fresh 新 epoch 基线，发布 `invalidate reason:'reset'` + 新 epoch `snapshot`；旧句柄仍由 #60 store 保持撤销；迟到旧 epoch frame 在授权后分类为 retired 并静默拒绝，不扰动新基线。
    - generation close / connectView disconnect：`createViewClient` generation close 与 `createViewSessions.bounded` stop 信号关闭 hub 记录，分别发布 `generation-closed`/`disconnected`；generation close 同样设置客户端级永久 fence。连接 wrapper 在 disconnect 后永久拒绝旧连接的 observe/observeDelta；旧 handle.refresh/cancel 为 no-op，旧回调不再交付。
 4. **用户可见消费端**：`packages/presentation/src/index.ts` 新增纯浏览器安全、`useSyncExternalStore` 兼容的 `createViewDeltaStore(view, request)` 与 `renderViewDeltaState(state)`，经 `@worknerve/dsh-plugin/client` 导出。它不导入 codec/Node；由真实 `view.observeDelta` 驱动，只在事件中接收完整状态：`snapshot`/`delta` 原子替换 `kind:'ready'` 完整可见结果；`invalidate` 转为 `stale` 并保留上一完整状态等待重取；任意 `closed`（尤其 `revoked`）清空为 `kind:'unavailable'` 不保留旧画面。该 store 与 `renderRequirements(view)` 旧 query 路径并存，旧路径未改。
@@ -67,7 +78,7 @@
 | 角色 | 实际位置/版本 | 说明 |
 | --- | --- | --- |
 | 生产协议/codec | rc.2 `1.0.0-rc.2`，`c08-json-tuple/v1` | #60 `@worknerve/contracts/delta` + `delta-store.ts`；流 `stream-view-delta-65` / `view-delta-requirements-65` / `lineage-view-delta-65`，epoch-1 rev7 baseline，epoch-2 reset rev3；baseline generatedAt `2026-12-15T02:00:00Z` 保持至 epoch-2 reset 才变 `2026-12-15T05:00:00Z` |
-| 生产写入版本 | 基线 `main c11dbca` + 本分支 `ae712c2`（首版）+ `e3fea17`（第一轮复核整改 F1–F4；`b023e09` 仅测试） | `@worknerve/dsh-plugin/backend` → `@worknerve/core/structure` → composition/delta-store（私有包版本 0.0.0 workspace，无发布 semver） |
+| 生产写入版本 | 基线 `main c11dbca` + 本分支 `ae712c2`（首版）+ `e3fea17`（第一轮整改 F1–F4）+ `08e81d8`（第二轮整改 F6–F7；`b023e09` 仅测试） | `@worknerve/dsh-plugin/backend` → `@worknerve/core/structure` → composition/delta-store（私有包版本 0.0.0 workspace，无发布 semver） |
 | 映射 | `worknerve.rc02-requirements-view/v1` | 版本化纯函数投影；仅 requirements.read 非分页；plannedDate 仅接受 `kind:'date'`，instant/interval/uncertain fail closed |
 | 消费端契约 | `@worknerve/contracts/view` 加法类型 `ViewDelta*` + `ViewClient.observeDelta?` | 旧 `ViewClient`/fake 无需实现可选方法；客户端 bundle 仍 2 source inputs，不含 Ajv/codec/Node |
 | 可见版本/basis | `vs1:<fnv16>` / `sb1:<fnv16>:<incarnation>` | 与 #64 `describeViewSnapshotData` 同公式（FNV64 非密码学、仅内容版本标识；完整性由 #60 SHA-256 摘要/回执负责）；同一内容 delta 与 snapshot fallback 生成相同 `vs1` 版本 |
@@ -90,17 +101,17 @@
 | --- | --- |
 | `packages/contracts/src/view.ts` | 加法定义 `ViewDeltaInvalidationReason`、`ViewDeltaSnapshot`、`ViewDeltaFrame`、`ViewDeltaEvent`、`ViewDeltaObserver`、`ViewDeltaHandle`、`ViewClient.observeDelta?`；原 `query`/`observe`/`ViewSnapshot*` 保持兼容。 |
 | `packages/contracts/README.md` | 新增 #65 opt-in Delta 生命周期与边界说明。 |
-| `packages/worknerve/src/domains/context/delta-view.ts` | 新增版本化投影（仅 `kind:'date'`）、`ViewDeltaSource/Lease/Authority` 受信端口（含可选 `authorizeSubject`）、有界 hub（队列/调度/重取/撤权/reset/poll/fence）；帧前/最终提交前 revision 复核与 `confirmedRevision`、resnapshot 最终 revision 校验。 |
+| `packages/worknerve/src/domains/context/delta-view.ts` | 新增版本化投影（仅 `kind:'date'`）、`ViewDeltaSource/Lease/Authority` 受信端口（含可选 `authorizeSubject`）、有界 hub（队列/调度/重取/撤权/reset/poll/fence）；帧前/最终提交前 revision 复核与 `confirmedRevision`；resnapshot 在 verifyRead 后及 `finalAuth` 之后（作为提交/emit 前最后外部校验）再次读取 revision，finalAuth 内撤权/变化/缺失/抛错均 fail closed revoked 不 emit。 |
 | `packages/worknerve/src/domains/context/snapshot.ts` | 仅导出既有 `deepFreeze`/`contentHash`/`describe` 的命名版本 `deepFreezeViewValue`/`viewContentHash`/`describeViewSnapshotData` 供 Delta hub 共用同一版本公式；行为/断言未改。 |
 | `packages/worknerve/src/capabilities/view-delta.ts` | 新增 `createViewDeltaResolver`，严格请求校验，仅映射 `requirements.read`，受信 mayRead/live/revision 复核。 |
-| `packages/worknerve/src/capabilities/index.ts` | `ViewClientOptions.delta?/authorize?/watchAuthorization?`；客户端级永久 `fenceReason` 在任何惰性 hub/查询前拒绝两侧 API；`observeDelta` 初始失败自动回退真实 Snapshot，但永久 fence/授权拒绝不 fallback；撤权时同 ViewClient 全部 API 永久拒。 |
+| `packages/worknerve/src/capabilities/index.ts` | `ViewClientOptions.delta?/authorize?/watchAuthorization?`；客户端级永久 `fenceReason` 在任何惰性 hub/查询前拒绝两侧 API；`observeDelta` 初始失败自动回退真实 Snapshot，但永久 fence/授权拒绝不 fallback；撤权时同 ViewClient 全部 API 永久拒；**第二轮 F7** 以 `activeObservers` 引用计数管理客户端授权 watch，代理 onClosed/包装 handle cancel/active/失败/回退/永久 fence 时退订，后续观察惰性重注册；观察者取消不再残留 auth watcher。 |
 | `packages/worknerve/src/capabilities/view-snapshot.ts` | Snapshot/context authority 接受可选受信 `authorize` guard（revoked/unavailable 在读取/交付前后 fail closed），managed Delta 授权失效时旧/新 ViewClient 的旧 Snapshot fallback 不显示旧画面。 |
 | `packages/worknerve/src/capabilities/view-sessions.ts` | 包装/转发 `observeDelta` 的 incarnation/stop/disconnect/取消/资源释放与 denied fail closed。 |
-| `packages/worknerve/src/composition/index.ts` | `RuntimePorts.deltaView/delta`、`assemble` 注入 delta resolver、受信 `authorizeSubject` guard 与授权 watch；managed runtime 仅在配置 `deltaDatabasePath` 时启用 managed Delta source；真实 #60 source/lease 区分 no-stream/unavailable 与 inactive(unauthorized)，apply/reset/grant/revoke 通知；managed wrapper `observeDelta`。 |
+| `packages/worknerve/src/composition/index.ts` | `RuntimePorts.deltaView/delta`、`assemble` 注入 delta resolver、受信 `authorizeSubject` guard 与授权 watch；managed runtime 仅在配置 `deltaDatabasePath` 时启用 managed Delta source；真实 #60 source/lease 区分 no-stream/unavailable 与 inactive(unauthorized)，apply/reset/grant/revoke 通知；managed wrapper `observeDelta`；`delta()` 增加只读 `authorizationState` 委托供受信 guard/watch 使用。 |
 | `packages/worknerve/src/infrastructure/delta-store.ts` | 加法只读 `authorizationState(subject)`（active/inactive/no-stream/unavailable），区分 grant 缺失/停用与无流；不暴露 handle/SQL/快照字节，不单独授予访问。未改 #60 既有表/写/回执/授权语义。 |
 | `packages/presentation/src/index.ts`、`packages/dsh-plugin/src/client/index.ts` | 新增浏览器安全 `createViewDeltaStore`/`renderViewDeltaState` 并导出；旧 `renderRequirementView` 未改；新增 incarnation/sequence/closed/disposed 迟到事件加固，仍无 Node/codec。 |
 | `tests/fixtures/view-delta.mjs` | 公开合成 rc.2 完整九集合 baseline/change1/change2/hidden/reset/coverage-partial/unmappable wire、五种合法 instant schedule 变体、独立字面预期、access 与 #64 fallback source。 |
-| `tests/integration/view-delta.test.mjs` | 26 个端到端/故障/降级/竞态/复核整改回归测试（含 P1a/P1c/P1d、P5、instant 五形式、P2/revision throw/undefined/中间变化、reset 通知丢失仅 poll、store 加固）；保留全部旧测试。 |
+| `tests/integration/view-delta.test.mjs` | 31 个端到端/故障/降级/竞态/两轮复核整改回归测试（含 F1 P1a/P1c/P1d、F2 P5、F3 instant 五形式、F4 P2/revision throw/undefined/中间变化、F5 reset 丢失 poll/store 加固；F6 initial/poll/refresh/frame finalAuth mayRead 注入撤权+bump 与 commitRevision 缺失/抛错；F7 watcher 引用计数/混合/失败/fence/25 次循环）；保留全部旧测试。 |
 | `docs/reports/WN-M3-VIEW-DELTA.md` | 本报告。 |
 
 未改冻结协议/参考/Atlas/设计资产/CI/根配置/锁/依赖；未新增依赖；architecture inputs 与 client bundle 输入未变。
@@ -172,15 +183,15 @@
 | `node node_modules/vite/bin/vite.js build --config tests/harness/browser/vite.config.mts` | 0 | 15 modules；`index.html 0.41 kB`，CSS `1.65 kB`，JS `222.94 kB`（gzip 70.03 kB）构建成功 |
 | `node scripts/check-architecture.mjs` | 0 | Source graph 33 modules / 78 edges；contracts/delta 91 inputs；core/structure 124、dsh-plugin/backend 125；**client 2 source inputs**；全部 pass |
 | `node --test tests/architecture/*.test.mjs` | 0 | 36/36 pass（frozen assets/Atlas、bundle/runtime/边界/workflow 策略） |
-| `node --test tests/integration/view-delta.test.mjs` | 0 | tests 26 / pass 26 / fail 0 / skipped 0（第一轮整改后最终） |
-| `node --test tests/integration/*.test.mjs` | 0 | **tests 335 / pass 335 / fail 0 / skipped 0**（原 309 + 新 26；第一轮整改后最终测试集） |
+| `node --test tests/integration/view-delta.test.mjs` | 0 | tests 31 / pass 31 / fail 0 / skipped 0（第二轮整改后最终） |
+| `node --test tests/integration/*.test.mjs` | 0 | **tests 340 / pass 340 / fail 0 / skipped 0**（原 309 + 新 31；第二轮整改后最终测试集） |
 | `node node_modules/vitest/vitest.mjs run tests/foundation` | 0 | 2 files / 18 tests passed |
 | `node --test verification/handover/*.test.mjs verification/handover/design-audit.mjs` | 0 | 8/8 pass |
 | `node --test scripts/tests/*.test.mjs` | 0 | 49/49 pass |
 | `node tests/harness/main.mjs` | 0 | `A: R-101 Release preparation · 2026-12-18`；`B: R-102 Intake review · 2026-12-21` |
 | `git diff --check` | 0 | 无空白错误；最终工作树 clean（报告提交后） |
 
-说明：第一轮整改后最终完整集成 335/335 在 `e3fea17`（整改源码/测试）上实跑；四包构建/根与 browser typecheck/browser vite build/架构检查/架构测试（36/36）/foundation/handover/governance/harness 均在 `e3fea17` 恢复变异后的最终源码与构建产物上实跑通过。`git diff --check` 在报告提交前工作树 clean；报告提交后工作树 clean。未运行 `pnpm test` 聚合命令；上表为直接可复跑入口。未新增/修改依赖、锁、冻结资产、根配置或 CI。
+说明：第二轮整改后最终完整集成 340/340 在 `08e81d8`（整改源码/测试）上实跑；四包构建/根与 browser typecheck/browser vite build/架构检查/架构测试（36/36）/foundation/handover/governance/harness 均在 `08e81d8` 恢复变异后的最终源码与构建产物上实跑通过。`git diff --check` 在报告提交前工作树 clean；报告提交后工作树 clean。未运行 `pnpm test` 聚合命令；上表为直接可复跑入口。未新增/修改依赖、锁、冻结资产、根配置或 CI。
 
 ## 关键断言变异测试（临时修改真实生产源，经重建后实跑，最终已恢复）
 
@@ -204,7 +215,14 @@
 | M9 已确认基线 revision 复核失效 | `domains/context/delta-view.ts` 的 `if (revisionBefore.value !== record.confirmedRevision)` 改为 `false && ...` | 仅跑 `--test-name-pattern="F4:"`：tests 1 / pass 0 / fail 1 — bumpRevision 后 Change1 仍以 delta 发布，F4 回归失败 | 恢复 `delta-view.ts` SHA 匹配；重建后全 26/26 pass |
 | M10 最终提交前 revision fence 失效 | `domains/context/delta-view.ts` 的 `processFrame` 最终 `if (revisionFinal.value !== revisionBefore.value)` 改为 `false && ...` | 仅跑 `--test-name-pattern="F4:"`：tests 1 / pass 0 / fail 1 — 首读/末读之间 revision 变化仍提交 delta，F4 回归失败 | 恢复 `delta-view.ts` SHA 匹配；重建后全 26/26 pass |
 
-M6–M10 均为有效变异（真实测试失败，非仅编译/格式失败）。最终恢复后重新构建并跑 view-delta 26/26、全集成 335/335。
+M6–M10 均为有效变异（真实测试失败，非仅编译/格式失败）。第二轮整改新增 M11–M12：
+
+| 变异 | 位置/临时改动 | 真实失败（退出码 1） | 恢复 |
+| --- | --- | --- | --- |
+| M11 取消 finalAuth 后最终 revision 外部读 | `domains/context/delta-view.ts` 的 `const commitRevision = readAuthorityRevision(record.authority);` 替换为使用 `confirmed.revisionValue` 的本地常量（不执行最后可信 revision 读取） | 仅跑 `--test-name-pattern="F6"`：tests 4 / pass 0 / fail 4 — initial P9c、poll/refresh、frame 重取 finalAuth 注入均重新交付旧基线/替代基线或未 fence，commitRevision 缺失/抛错也失败 | 恢复 `delta-view.ts`（SHA-256 `3019B09AD7D27F6D131B6FEF114E85100CF1B3729B33843F4F0076C48B9D1D85`）；重建后 view-delta 31/31 pass |
+| M12 最后观察者取消不释放授权 watch | `capabilities/index.ts` 的 observer `release` 函数移除 `if (activeObservers === 0) releaseAuthWatch();`（保留计数递减，模拟普通 cancel 不清理 auth watcher） | 仅跑 `--test-name-pattern="F7 client"`：tests 1 / pass 0 / fail 1 — Snapshot/Delta cancel 后 watcher 未归零，F7 回归失败 | 恢复 `capabilities/index.ts`（SHA-256 `C6C5CE94EC329FEA5B36164451E22931E87A15E1553ADF793D1E2FFCF6C4B843`）；重建后 view-delta 31/31 pass |
+
+M6–M12 均为有效变异（真实测试失败，非仅编译/格式失败）。最终恢复后重新构建并跑 view-delta 31/31、全集成 340/340。
 
 ## 实现期失败、更正与观察
 
@@ -214,7 +232,7 @@ M6–M10 均为有效变异（真实测试失败，非仅编译/格式失败）�
 - **第一轮独立复核反例更正（F1–F5）**：首版提交 `0f3b66e` 的 P1a/P1c/P1d、P5、instant 日期前缀、帧路径 contextRevision 反例均被独立复核复现，首版对应报告/实现声明不准确；本报告已按 `e3fea17` 整改源码和 26 例回归重写相关陈述，并保留首轮记录。整改后第一轮新增测试 26/26、全集成 335/335。
 - 整改中新增“仅 Snapshot observer 的 managed 旧 view 在 store.revoke 时立即 fence”与“stream 已初始化但无 grant”断言；客户端 store 增加 closed/disposed 后迟到事件、错 incarnation、重复/倒退 sequence 拒绝并新增回归，均通过。
 - 变异失败均为预期有效失败，已恢复/重建/复测，无未恢复失败。
-- 观察：第一轮整改后最终新测试 26/26，全集成 335/335（原 309 全保留通过），架构检查通过、架构测试 36/36、foundation 18/18、handover 8/8、governance 49/49、harness 通过、根/browser tsc 与四包构建通过、browser vite build 15 modules 且 client bundle 仍 2 输入。
+- **第二轮独立复核反例更正（F6/F7）**：首轮整改 head `b5f0cbd` 的 P9c finalAuth 后撤权仍交付旧基线、P8 客户端授权 watch 在普通 cancel/dispose 后残留反例被独立复核复现，首轮报告“cancel 释放资源”等声明不完整；本报告已按 `08e81d8` 整改源码和 31 例回归重写相关陈述，并保留两轮复核记录。第二轮整改后最终新测试 31/31，全集成 340/340（原 309 全保留通过），架构检查通过、架构测试 36/36、foundation 18/18、handover 8/8、governance 49/49、harness 通过、根/browser tsc 与四包构建通过、browser vite build 15 modules 且 client bundle 仍 2 输入。
 
 ## 未测项、残余限制与回退
 
@@ -222,7 +240,7 @@ M6–M10 均为有效变异（真实测试失败，非仅编译/格式失败）�
 
 - 真实 DSH 宿主、真实跨进程 IPC/EventSource/网络 push、真实断网/重连传输、真实浏览器中的事件驱动 Delta UI 集成：**NOT RUN**；本交付为合成数据 + 实际服务端 `ViewClient`/客户端 store 代码，进程内受控 feed 不冒充真实宿主传输可靠性。浏览器 harness 仍沿用旧 `query` 路径，仅通过 browser tsc + vite build + 旧 harness 回归。
 - 真实企业数据/凭据/适配器/权限、#10 封存域/PR #21、真实业务写入、发布部署、完整生产 SDK、M3 阶段/产品验收：**NOT RUN / 不在范围**。
-- 首轮独立复核已确认 NEEDS_REVISION（见上节记录）；本轮整改后的独立复验、合流评审、PR ready/merge：**待协调者组织，当前 Unknown/pending**；本报告与测试通过不等同独立 PASS 或验收。
+- 首轮独立复核（head `0f3b66e`）与第二轮独立复核（head `b5f0cbd`）均确认 **NEEDS_REVISION**（见上两节记录）；第二轮整改后的第三轮独立复验、合流评审、PR ready/merge：**待协调者组织，当前 Unknown/pending**；本报告与测试通过不等同独立 PASS 或验收。
 - Playwright 交互浏览器套件、长时间/高吞吐性能压力、跨进程多写者并发基准、完整公开 validate.py/Python 差分：**NOT RUN**（本任务未改 #60 校验语义；新投影/路径为合成规模验证）。
 
 **残余限制/设计取舍**
@@ -233,13 +251,16 @@ M6–M10 均为有效变异（真实测试失败，非仅编译/格式失败）�
 - Delta 中途失败关闭当前观察者；自动 Snapshot 回退只发生在首次 Delta 接受前（`unsupported`/`unavailable`/`error` 且尚未发 delta 事件）。中途失败后的降级需要调用方重新 `observe`/新 `observeDelta`（若仍初始不可用会自动回退）；不会在同一观察者内混用 delta 与 snapshot 事件。回退真实依赖 #64 的 `source.cut/head` 与授权端口。
 - 受管 Delta stream 已存在而 subject grant 缺失/停用时，新旧 ViewClient 的 `query`、`observe(read)`、`observeDelta`（含 fallback 配置存在）都 fail closed/`revoked`，不会退回旧 Snapshot；仅真正 no-stream/未初始化/不支持/首次故障才允许 fallback。仅 Snapshot observer 的旧 view 在 managed Delta runtime 中通过授权 watch 在 revoke/grant generation 替换时立即 fence；若仅在普通通用源上使用 `observe(read)`（无 Delta binding），行为仍为原 #64 Snapshot/invalidation/polling 语义，不新增 Delta gate。
 - 帧路径每帧在解码/授权前与最终提交前读取 `authority.revision()` 并对比 `confirmedRevision`/前读；缺失/抛错/变化不得发布 delta，改为 fail closed 或受权 refresh 重确认完整基线（新增 `invalidate reason:'refresh'` 事件类别）。`vs1` 仍是 FNV64 内容标识，revision 变化但内容相同的新快照保持相同 `vs1` 版本；客户端需以事件/basis 序列处理重确认而非把 `vs1` 当作授权代际。
+- **F6 残余/可信只读前提**：resnapshot 的最终顺序是 `finalAuth`（live/mayRead 复核）→ 最后一次可信 `authority.revision()` 读取（提交/emit 前最后外部调用）→ 严格相等后原子提交/发布；因此 finalAuth 的 mayRead 钩子内撤权、丢 revision、抛错或推进 revision 都不会交付旧/新替代基线，而是 fail closed revoked/fenced（无 Snapshot fallback）。该保证依赖受信 authority/live/mayRead/revision 为同步只读栅栏：若恶意钩子在返回后才异步/在另一线程修改权限且不反映到 revision、或最终 revision 返回后并发写入，则单线程软件无法在无事务/无锁边界内再捕获；真实宿主/多线程数据库一致授权需事务快照/可信 fence（不在合成范围，未实现）。`vs1` 内容相同而 revision 变化时仍由事件/重确认区分。
+- **F7 残余/生命周期**：客户端级授权 watch 按活跃 observer 引用计数注册/退订，cancel/close/error/dispose/回退均释放，后续观察可重新注册；watcher 计数不包含 Snapshot hub 自有的 fallback source watcher（那是 #64 既有机制，也在 handle.cancel 时由 hub 退订）。若调用方永远不 cancel/dispose/关闭观察者且 view 一直存活，则其 observer 仍属活跃，auth watch 按设计保留；永久 fence 或 runtime close 会清理全部。该引用计数是 ViewClient 进程内生命周期，不持久化；不存在后台订阅义务被 cancel 影响（#60 store receipts/提交独立）。
 - `vs1:` 为与 #64 一致的 FNV64 非密码学内容标识，`sb1:` 绑定 query/version/incarnation；完整性/幂等由 #60 SHA-256 摘要与 receipt 负责。receipt/回执只保留在 #60 store；UI hub 不持久化消费 cursor/watermark，重启/重连从当前授权 durable state fresh baseline。UI cancel 不撤销 store grant，但也不丢 store receipts/后台提交；受管 store handle 只在 grant/revoke/reset 撤销，长期多次打开会累积 handle 行（继承 #60 owner 设计，未改表结构）。
 - 浏览器 store 是纯数据/状态消费层，已加固 incarnation/sequence/closed/disposed 迟到事件拒绝；未接真实 DOM/React Delta 渲染或真实宿主 bridge，未修改浏览器 harness 旧查询界面。未新增依赖、表、schema 迁移、根/CI/冻结资产修改；`delta-store.ts` 仅新增只读 `authorizationState`，#60 既有写/回执/表结构语义保持不变。
 
-**回退入口**：本分支为纯加法（新可选 `observeDelta`、新文件/端口/类型、presentation 新函数导出、受信内部 guard/watch 与只读 `authorizationState`；无持久迁移/依赖/冻结资产变化）。如需回退，可反向撤销本分支提交（`ae712c2`、`b023e09`、`7c25c63`、`0f3b66e`、`e3fea17` 及本报告提交）恢复 `c11dbca`；调用方停止调用 `observeDelta` 即回到原 `query`/`observe` Snapshot 路径，既有 #60/#64/M2 行为与数据无需迁移或清理。
+**回退入口**：本分支为纯加法（新可选 `observeDelta`、新文件/端口/类型、presentation 新函数导出、受信内部 guard/watch 与只读 `authorizationState`；无持久迁移/依赖/冻结资产变化）。如需回退，可反向撤销本分支提交（`ae712c2`、`b023e09`、`7c25c63`、`0f3b66e`、`e3fea17`、`b5f0cbd`、`08e81d8` 及本报告提交）恢复 `c11dbca`；调用方停止调用 `observeDelta` 即回到原 `query`/`observe` Snapshot 路径，既有 #60/#64/M2 行为与数据无需迁移或清理。
 
 ## 独立复核与下一步
 
-- 首轮独立复核：绑定 head `0f3b66e` 判 **NEEDS_REVISION**（保留记录见上）；本轮不自我签发复核通过。
-- 独立复验：**待协调者 `lead` 组织未参与实施的新上下文执行，当前 Unknown / pending**；独立复核链接/PR 评论待其登记。本报告不预签 PASS、验收、合流或 ready。
+- 首轮独立复核（非实施者）：绑定 head `0f3b66e` 判 **NEEDS_REVISION**（F1–F5，保留记录见上）。
+- 第二轮独立复核（非实施者）：绑定 head `b5f0cbd`，确认首轮 F1/F2/F3 及 F4 原始反例全部关闭、正向行为通过；新增 F6/F7 判 **NEEDS_REVISION**（保留记录见上）。
+- 第三轮独立复验：**待协调者 `lead` 组织未参与实施的新上下文执行，当前 Unknown / pending**；独立复核链接/PR 评论待其登记。本报告不预签 PASS、验收、合流或 ready。
 - 下一步：协调者核对草稿 PR [#91](https://github.com/LordVenatagon/dsh-worknerve/pull/91)、base/新 head 与本报告，组织独立复验与可能整改；按有效委托决定合流/阶段交付。实际 final head SHA 见本会话最终交棒与 GitHub PR。
