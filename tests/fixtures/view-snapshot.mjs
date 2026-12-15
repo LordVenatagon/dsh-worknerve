@@ -158,6 +158,12 @@ export function viewSnapshotFixture(options = {}) {
     revisions.set(subject, (revisions.get(subject) ?? 0) + 1);
   }
 
+  function bumpAuthorizedRevisions(requirementId) {
+    for (const [subject, set] of grants) {
+      if (set.has(requirementId)) bumpRevision(subject);
+    }
+  }
+
   const access = {
     mayRead(subject, requirementId, context) {
       stats.mayReadCalls += 1;
@@ -259,6 +265,9 @@ export function viewSnapshotFixture(options = {}) {
         const record = records.get(id);
         if (!record) throw new Error('Unknown requirement');
         record.plannedDate = plannedDate;
+        // Trusted authorization/view revision advances for subjects whose
+        // authorized projection changed; hidden subjects keep their revision.
+        bumpAuthorizedRevisions(id);
       }, commitOptions);
     },
     setTitle(id, title, commitOptions) {
@@ -266,6 +275,7 @@ export function viewSnapshotFixture(options = {}) {
         const record = records.get(id);
         if (!record) throw new Error('Unknown requirement');
         record.title = title;
+        bumpAuthorizedRevisions(id);
       }, commitOptions);
     },
     // Non-projected field on an authorized record: head advances, view does not.
@@ -366,11 +376,13 @@ export function contextSnapshotFixture() {
     head: () => head,
     revision: () => revision,
     listeners: () => listeners.size,
-    // Authorized visible change: phase date and source version advance; a
-    // dropped wake still leaves durable head/version advanced.
+    // Authorized visible change: phase date, source version and trusted
+    // authorization/context revision advance together; a dropped wake still
+    // leaves durable head/version/revision advanced.
     mutateDate(date, wake = true) {
       phaseDate = date;
       version += 1;
+      revision += 1;
       pushHead(head + 1, wake);
     },
     // Revoke/regrant A's delivered requirement. Hidden grants for B/C can be

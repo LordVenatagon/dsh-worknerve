@@ -1488,33 +1488,36 @@ for (const { mode, kind, index } of finalRequirementWindows) {
         const wrap = () => {
           const originalMay = fixture.access.mayRead;
           fixture.access.mayRead = (...args) => {
+            const result = originalMay(...args);
             counts.may += 1;
             if (kind === 'may' && counts.may === index) {
               fired += 1;
               if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
               else fixture.revoke('A', 'R-101');
             }
-            return originalMay(...args);
+            return result;
           };
           const originalRev = fixture.access.contextRevision;
           fixture.access.contextRevision = (...args) => {
+            const result = originalRev(...args);
             counts.rev += 1;
             if (kind === 'rev' && counts.rev === index) {
               fired += 1;
               if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
               else fixture.revoke('A', 'R-101');
             }
-            return originalRev(...args);
+            return result;
           };
           const originalHead = fixture.source.head;
           fixture.source.head = (...args) => {
+            const result = originalHead(...args);
             counts.head += 1;
             if (kind === 'head' && counts.head === index) {
               fired += 1;
               if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
               else fixture.revoke('A', 'R-101');
             }
-            return originalHead(...args);
+            return result;
           };
         };
         if (mode === 'initial') {
@@ -1866,21 +1869,24 @@ test('F1 Context: final stillAuthorized/permission, revision and head hooks cann
           const installHooks = () => {
             const originalMay = ctx.access.mayRead;
             ctx.access.mayRead = (...args) => {
+              const result = originalMay(...args);
               counts.may += 1;
               if (kind === 'may' && counts.may === index) apply();
-              return originalMay(...args);
+              return result;
             };
             const originalRev = ctx.access.contextRevision;
             ctx.access.contextRevision = (...args) => {
+              const result = originalRev(...args);
               counts.rev += 1;
               if (kind === 'rev' && counts.rev === index) apply();
-              return originalRev(...args);
+              return result;
             };
             const originalHead = ctx.changes.head;
             ctx.changes.head = (...args) => {
+              const result = originalHead(...args);
               counts.head += 1;
               if (kind === 'head' && counts.head === index) apply();
-              return originalHead(...args);
+              return result;
             };
           };
           let handle;
@@ -1922,5 +1928,244 @@ test('F1 Context: final stillAuthorized/permission, revision and head hooks cann
         }
       });
     }
+  }
+});
+
+// Second-round F1-a/F1-b/F1-c exact confirm-window regressions.
+const requirementConfirmWindows = [
+  // Initial clean trace: 9 cuts / 63 mayRead / 10 revision / 13 head.
+  // Confirm stage: cut#8 (first confirmation), cut#9 (final confirmation),
+  // may#54 (last projection hook of cut#8), may#61 (last projection hook of
+  // cut#9), may#63 (last post-cut permission hook), head#13 (final head hook
+  // before the last trusted revision read).
+  { mode: 'initial', kind: 'cut', index: 8 },
+  { mode: 'initial', kind: 'cut', index: 9 },
+  { mode: 'initial', kind: 'may', index: 54 },
+  { mode: 'initial', kind: 'may', index: 61 },
+  { mode: 'initial', kind: 'may', index: 63 },
+  { mode: 'initial', kind: 'head', index: 13 },
+  // Refetch-only clean trace: 9 cuts / 101 mayRead / 10 revision / 13 head.
+  { mode: 'refetch', kind: 'cut', index: 8 },
+  { mode: 'refetch', kind: 'cut', index: 9 },
+  { mode: 'refetch', kind: 'may', index: 86 },
+  { mode: 'refetch', kind: 'may', index: 97 },
+  { mode: 'refetch', kind: 'may', index: 101 },
+  { mode: 'refetch', kind: 'head', index: 13 }
+];
+
+for (const { mode, kind, index } of requirementConfirmWindows) {
+  for (const action of ['commit', 'revoke']) {
+    for (const dropWake of [true, false]) {
+      test(`F1-a requirements ${mode} confirm ${kind}#${index} ${action} ${dropWake ? 'dropWake' : 'wake-normal'}`, () => {
+        const fixture = viewSnapshotFixture();
+        const scheduler = manualScheduler();
+        const runtime = openSynthetic(fixture, scheduler);
+        try {
+          const rec = recorder();
+          const view = runtime.openView('A');
+          const counts = { cut: 0, may: 0, head: 0 };
+          let fired = 0;
+          const apply = () => {
+            fired += 1;
+            if (action === 'commit') fixture.setPlannedDate('R-101', '2026-12-31');
+            else fixture.revoke('A', 'R-101');
+          };
+          const install = () => {
+            const originalCut = fixture.source.cut;
+            fixture.source.cut = (...args) => {
+              const result = originalCut(...args);
+              counts.cut += 1;
+              if (kind === 'cut' && counts.cut === index) apply();
+              return result;
+            };
+            const originalMay = fixture.access.mayRead;
+            fixture.access.mayRead = (...args) => {
+              const result = originalMay(...args);
+              counts.may += 1;
+              if (kind === 'may' && counts.may === index) apply();
+              return result;
+            };
+            const originalHead = fixture.source.head;
+            fixture.source.head = (...args) => {
+              const result = originalHead(...args);
+              counts.head += 1;
+              if (kind === 'head' && counts.head === index) apply();
+              return result;
+            };
+          };
+          let handle;
+          if (mode === 'initial') {
+            fixture.setDropWake(dropWake);
+            install();
+            handle = view.observe(read, rec.observer);
+          } else {
+            handle = view.observe(read, rec.observer);
+            assert.equal(rec.events.length, 1);
+            fixture.setDropWake(dropWake);
+            install();
+            // Visible base change without wake; explicit refresh drives the
+            // deterministic refetch, then the hook action uses the selected
+            // wake mode.
+            fixture.setPlannedDate('R-101', '2026-12-20', { wake: false });
+            handle.refresh();
+          }
+          assert.ok(counts[kind] >= index, `hook ${kind}#${index} must fire (${counts[kind]})`);
+          assert.ok(fired >= 1);
+          if (action === 'commit') {
+            scheduler.flushDeferred();
+            assert.equal(handle.active(), true);
+            assert.deepEqual(rec.closed, []);
+            const snaps = snapshots(rec);
+            assert.equal(snaps.length, mode === 'initial' ? 1 : 2);
+            const final = snaps.at(-1);
+            assert.deepEqual(final.result.requirements, [
+              { id: 'R-101', title: 'Release preparation', plannedDate: '2026-12-31' },
+              { id: 'R-103', title: 'Pilot rollout', plannedDate: '2026-12-24' }
+            ]);
+            assert.equal(final.result.requirements.some(row => row.plannedDate === '2026-12-18' || row.plannedDate === '2026-12-20'), false);
+            if (mode === 'refetch') {
+              assert.equal(rec.events.at(-1).type, 'snapshot');
+              assert.equal(rec.events.at(-2).type, 'invalidate');
+            }
+          } else {
+            assert.equal(handle.active(), false);
+            assert.equal(rec.events.length, mode === 'initial' ? 0 : 1, 'no revoked snapshot may be emitted first');
+            assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }]);
+            assert.equal(scheduler.pendingTimers(), 0);
+            assert.equal(scheduler.pendingDeferred(), 0);
+            assert.equal(fixture.listeners(), 0);
+          }
+        } finally {
+          runtime.close();
+        }
+      });
+    }
+  }
+}
+
+const contextConfirmWindows = [
+  // Initial clean trace: 53 mayRead / 31 revision / 18 source version / 9 head.
+  // confirmTail final mayReadRequirement is #53; final version read is #18;
+  // #30 is the trusted revision read immediately before the final tail fence.
+  { mode: 'initial', kind: 'may', index: 53 },
+  { mode: 'initial', kind: 'ver', index: 18 },
+  { mode: 'initial', kind: 'rev', index: 30 },
+  // Refetch-only clean trace: 83 mayRead / 31 revision / 18 source version / 9 head.
+  { mode: 'refetch', kind: 'may', index: 83 },
+  { mode: 'refetch', kind: 'ver', index: 18 },
+  { mode: 'refetch', kind: 'rev', index: 30 }
+];
+
+for (const { mode, kind, index } of contextConfirmWindows) {
+  for (const action of ['commit', 'revoke']) {
+    for (const dropWake of [true, false]) {
+      test(`F1-b Context ${mode} confirm ${kind}#${index} ${action} ${dropWake ? 'dropWake' : 'wake-normal'}`, () => {
+        const { ctx, scheduler, runtime } = openContextRuntime();
+        const contextQuery = { capability: 'requirements.context.read', requirementId: 'R-101' };
+        try {
+          const rec = recorder();
+          const view = runtime.openView('A');
+          const counts = { may: 0, ver: 0, rev: 0 };
+          let fired = 0;
+          const apply = () => {
+            fired += 1;
+            if (action === 'commit') ctx.mutateDate('2026-12-31', !dropWake);
+            else ctx.revokeA(!dropWake);
+          };
+          const install = () => {
+            const originalMay = ctx.access.mayRead;
+            ctx.access.mayRead = (...args) => {
+              const result = originalMay(...args);
+              counts.may += 1;
+              if (kind === 'may' && counts.may === index) apply();
+              return result;
+            };
+            const originalVersion = ctx.context.version;
+            ctx.context.version = (...args) => {
+              const result = originalVersion(...args);
+              counts.ver += 1;
+              if (kind === 'ver' && counts.ver === index) apply();
+              return result;
+            };
+            const originalRev = ctx.access.contextRevision;
+            ctx.access.contextRevision = (...args) => {
+              const result = originalRev(...args);
+              counts.rev += 1;
+              if (kind === 'rev' && counts.rev === index) apply();
+              return result;
+            };
+          };
+          let handle;
+          if (mode === 'initial') {
+            install();
+            handle = view.observe(contextQuery, rec.observer);
+          } else {
+            handle = view.observe(contextQuery, rec.observer);
+            assert.equal(rec.events.length, 1);
+            assert.equal(contextDate(rec), '2026-12-20');
+            install();
+            ctx.mutateDate('2026-12-22', false);
+            handle.refresh();
+          }
+          assert.ok(counts[kind] >= index, `hook ${kind}#${index} must fire (${counts[kind]})`);
+          assert.ok(fired >= 1);
+          if (action === 'commit') {
+            scheduler.flushDeferred();
+            assert.equal(handle.active(), true);
+            assert.deepEqual(rec.closed, []);
+            assert.equal(contextDate(rec), '2026-12-31');
+            const snaps = snapshots(rec);
+            assert.equal(snaps.length, mode === 'initial' ? 1 : 2);
+            assert.equal(lastSnapshot(rec).result.nodes.find(node => node.id === 'R-101-P3').plannedDate, '2026-12-31');
+            if (mode === 'refetch') assert.equal(rec.events.at(-1).type, 'snapshot');
+          } else {
+            assert.equal(handle.active(), false);
+            assert.equal(rec.events.length, mode === 'initial' ? 0 : 1, 'no revoked Context snapshot may be emitted first');
+            assert.deepEqual(rec.closed, [{ type: 'closed', incarnation: handle.incarnation, reason: 'revoked' }]);
+            assert.equal(scheduler.pendingTimers(), 0);
+            assert.equal(scheduler.pendingDeferred(), 0);
+            assert.equal(ctx.listeners(), 0);
+          }
+        } finally {
+          runtime.close();
+        }
+      });
+    }
+  }
+}
+
+test('F1-c alternating hidden/visible instability never reaches confirmation and never returns unconfirmed ok or closes', () => {
+  const fixture = viewSnapshotFixture();
+  const scheduler = manualScheduler();
+  let calls = 0;
+  fixture.barrier('head', () => {
+    calls += 1;
+    if (calls % 2 === 1) {
+      fixture.touchInternalNote('R-101', 'hidden-alternating-' + calls, { wake: false });
+    } else {
+      fixture.setPlannedDate('R-101', calls % 4 === 0 ? '2026-12-30' : '2026-12-31', { wake: false });
+    }
+  });
+  const runtime = createBackendRuntime({
+    ...fixture.ports({ scheduler, pollIntervalMs: 250, ttlMs: 10_000, maxCaptureAttempts: 4 }, scheduler.clock)
+  });
+  assert.equal(runtime.start(), 'started');
+  try {
+    const rec = recorder();
+    const handle = runtime.openView('A').observe(read, rec.observer);
+    assert.equal(handle.active(), true);
+    assert.deepEqual(rec.events, [], 'unconfirmed pending must never be delivered');
+    assert.deepEqual(rec.closed, [], 'authorized instability exhaustion is silent, not closed');
+    assert.equal(scheduler.pendingTimers(), 1);
+    assert.equal(scheduler.pendingDeferred(), 0);
+    // A bounded poll retry runs the same alternating instability without
+    // delivering or closing.
+    scheduler.advance(250);
+    assert.deepEqual(rec.events, []);
+    assert.deepEqual(rec.closed, []);
+    assert.equal(handle.active(), true);
+    assert.equal(scheduler.pendingTimers(), 1);
+  } finally {
+    runtime.close();
   }
 });
