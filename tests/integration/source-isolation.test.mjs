@@ -1193,3 +1193,56 @@ test('#66 an external write lock yields SQLITE_BUSY with a clean rollback and re
     assert.equal(await runtime.close(), 'closed');
   }
 });
+
+test('#66 deployment page-2 failure first does not block the requirement source from committing its reschedule', async t => {
+  const path = scratch(t);
+  const { runtime, store } = await open(path);
+  try {
+    // Deployment page 2 fails before the requirement source is read.
+    const partial = store.applyDeploymentReadUnit(fx.deploymentCommand());
+    assert.equal(partial.status, 'ok');
+    assert.equal(partial.outcome, 'partial');
+    assert.equal(partial.cursor, 'dep-c0');
+    // Requirement source still commits its complete two-page read and reschedule.
+    const requirement = store.applyRequirementReadUnit(fx.requirementCommand());
+    assert.equal(requirement.status, 'ok');
+    assert.equal(requirement.outcome, 'complete');
+    assert.equal(requirement.cursor, 'req-c1');
+    assert.equal(requirement.coverage, 'complete');
+    assert.equal(requirement.events, 1);
+    assert.deepEqual(store.checkpoint({ subject: 'A', source: 'requirements' }), {
+      status: 'ok', source: 'requirements', account: 'acct-req-7', generation: 1,
+      cursor: 'req-c1', coverage: 'complete', checkpointVersion: 1, approvedGroups: [],
+      lastSuccessfulReadAt: fx.T0, lastCompleteAt: fx.T0, lastObservedAt: fx.T0,
+      lastCommitId: requirement.token
+    });
+    assert.deepEqual(store.checkpoint({ subject: 'A', source: 'deployments' }), {
+      status: 'ok', source: 'deployments', account: 'acct-dep-3', generation: 1,
+      cursor: 'dep-c0', coverage: 'partial', checkpointVersion: 1, approvedGroups: ['deployment-run-fact'],
+      lastSuccessfulReadAt: null, lastCompleteAt: null, lastObservedAt: fx.T0,
+      lastCommitId: partial.token
+    });
+    const state = snapshot(path);
+    assert.deepEqual(state.events, [
+      [1, 'run:DEP-7:status:running:v6', 'deployment-status', 'DEP-7', null, 'running', '2026-12-15T09:55:00+08:00', 'live', 'business'],
+      [2, 'reschedule:2026-12-18->2026-12-20:v8', 'reschedule', 'REQ-050', '2026-12-18', '2026-12-20', fx.T0, 'live', 'business']
+    ]);
+    assert.deepEqual(state.receipts, [
+      ['dep-1', 'dep-d1', 'partial', 'dep-c0', 1],
+      ['req-1', 'req-d1', 'complete', 'req-c1', 2]
+    ]);
+    assert.deepEqual(state.requirements, [['REQ-050', '2026-12-18', '2026-12-20', 8, fx.T0, 2]]);
+    assert.deepEqual(state.deployments, [['DEP-7', 'running', 6, '2026-12-15T09:55:00+08:00', 1]]);
+    assert.deepEqual(state.notifications, []);
+    // Context/Perception: known reschedule, deployment outcome still unknown.
+    const situationResult = await runtime.openView('A').query(situationQuery);
+    assert.deepEqual(semantic(situationResult), rescheduledPartialSituation);
+    const perceptionResult = runtime.req050Perception('A');
+    assert.deepEqual(semanticPerception(perceptionResult), perceptionExpectation(rescheduledPartialSituation));
+    assert.equal(perceptionResult.rescheduled, true);
+    assert.equal(perceptionResult.deployment.known, false);
+    assert.equal(perceptionResult.deployment.outcome, 'unknown');
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
