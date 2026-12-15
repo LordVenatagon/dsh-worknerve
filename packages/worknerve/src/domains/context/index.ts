@@ -3,11 +3,31 @@ import type { RequirementView, ViewResult } from '@worknerve/contracts/view';
 
 export const owner = { id: 'context', kind: 'domain', design: 'DD04' } as const satisfies Owner;
 
+export type RequirementSourceHead =
+  | Readonly<{ status: 'ok'; head: string | number }>
+  | Readonly<{ status: 'unavailable' }>;
+
+// One consistent raw cut for snapshot projection. Authorization is applied by
+// the trusted assembly while projecting; hidden records never reach the output.
+export type RequirementSourceCut =
+  | Readonly<{
+      status: 'ok';
+      ids: readonly string[];
+      coverage: 'complete' | 'unknown';
+      records: readonly RequirementView[];
+    }>
+  | Readonly<{ status: 'unavailable' }>;
+
 export interface RequirementSource {
   listIds():
     | Readonly<{ ids: readonly string[]; coverage: 'complete' | 'unknown' }>
     | Readonly<{ status: 'unavailable' }>;
   find(id: string): RequirementView | undefined;
+  // Additive trusted snapshot/change ports. Legacy listIds/find callers keep
+  // their previous behavior when these are absent.
+  cut?(): RequirementSourceCut;
+  head?(): RequirementSourceHead;
+  watch?(listener: () => void): (() => void) | undefined;
 }
 
 const r101Id = 'R-101';

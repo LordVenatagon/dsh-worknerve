@@ -1,4 +1,9 @@
-import type { ViewClient } from '@worknerve/contracts/view';
+import type {
+  ViewClient,
+  ViewSnapshotCloseReason,
+  ViewSnapshotObserver
+} from '@worknerve/contracts/view';
+import { rejectViewSnapshot } from '../domains/context/snapshot.ts';
 import type { ReadContext } from '../kernels/authorization/index.ts';
 import { requestUnavailable } from './index.ts';
 
@@ -11,7 +16,13 @@ export interface ViewAdmission {
 
 type ConnectedView = ViewClient & { disconnect(): void };
 type ActiveView = ViewClient & { active: () => boolean };
-const denied: ViewClient = { query: async () => requestUnavailable(), onClose: () => () => {} };
+const denied: ViewClient = {
+  query: async () => requestUnavailable(),
+  onClose: () => () => {},
+  observe(_request, observer) {
+    return rejectViewSnapshot(observer, 'unavailable');
+  }
+};
 
 export function createViewSessions(
   admission: ViewAdmission | undefined,
@@ -25,6 +36,43 @@ export function createViewSessions(
   let pending = 0;
 
   function bounded(view: ActiveView, current: () => boolean, stop?: AbortSignal): ViewClient {
+    type TrackedObserver = {
+      original: ViewSnapshotObserver;
+      active: boolean;
+      incarnation: number;
+      handle?: ReturnType<NonNullable<ViewClient['observe']>>;
+    };
+    const observed = new Set<TrackedObserver>();
+    let stopAttached = false;
+    function finalize(entry: TrackedObserver, reason: ViewSnapshotCloseReason) {
+      if (!entry.active) return;
+      entry.active = false;
+      observed.delete(entry);
+      const underlying = entry.handle;
+      entry.handle = undefined;
+      if (underlying) {
+        try { underlying.cancel(); } catch { /* Continue releasing the wrapper. */ }
+      }
+      try {
+        entry.original.onClosed?.(Object.freeze({
+          type: 'closed' as const,
+          incarnation: entry.incarnation,
+          reason
+        }));
+      } catch { /* A close listener cannot block other releases. */ }
+    }
+    function finalizeAll(reason: ViewSnapshotCloseReason) {
+      for (const entry of [...observed]) finalize(entry, reason);
+    }
+    function ensureStopListener() {
+      if (stopAttached || !stop) return;
+      stopAttached = true;
+      if (stop.aborted) {
+        finalizeAll('disconnected');
+        return;
+      }
+      stop.addEventListener('abort', () => finalizeAll('disconnected'), { once: true });
+    }
     return {
       async query(request, signal) {
         if (!view.active() || !current()) return requestUnavailable();
@@ -53,7 +101,86 @@ export function createViewSessions(
           release();
         }
       },
-      onClose: view.onClose
+      onClose: view.onClose,
+      observe(request, observer) {
+        if (!observer || typeof observer !== 'object' || typeof observer.onEvent !== 'function') {
+          throw new TypeError('View snapshot observer requires onEvent');
+        }
+        if (!view.active() || !current()) {
+          return rejectViewSnapshot(observer, stop?.aborted ? 'disconnected' : 'unavailable');
+        }
+        ensureStopListener();
+        if (stop?.aborted) return rejectViewSnapshot(observer, 'disconnected');
+        if (typeof view.observe !== 'function') return rejectViewSnapshot(observer, 'unsupported');
+        const entry: TrackedObserver = {
+          original: observer,
+          active: true,
+          incarnation: 0
+        };
+        const proxy: ViewSnapshotObserver = {
+          onEvent(event) {
+            if (!entry.active || stop?.aborted || !view.active() || !current()) return;
+            if (entry.incarnation !== 0 && event.incarnation !== entry.incarnation) return;
+            observer.onEvent(event);
+          },
+          onClosed(closed) {
+            if (!entry.active) return;
+            entry.active = false;
+            observed.delete(entry);
+            entry.handle = undefined;
+            const reason: ViewSnapshotCloseReason = stop?.aborted ? 'disconnected' : closed.reason;
+            try {
+              entry.original.onClosed?.(Object.freeze({
+                type: 'closed' as const,
+                incarnation: closed.incarnation,
+                reason
+              }));
+            } catch { /* A close listener cannot block cleanup. */ }
+          }
+        };
+        let underlying;
+        try {
+          underlying = view.observe(request, proxy);
+        } catch (error) {
+          entry.active = false;
+          observed.delete(entry);
+          throw error;
+        }
+        entry.incarnation = underlying.incarnation;
+        if (!entry.active || !underlying.active()) {
+          try { underlying.cancel(); } catch { /* Already released. */ }
+          if (!entry.active) return underlying;
+        }
+        if (stop?.aborted) {
+          try { underlying.cancel(); } catch { /* Continue finalizing. */ }
+          finalize(entry, 'disconnected');
+          return underlying;
+        }
+        entry.handle = underlying;
+        observed.add(entry);
+        return {
+          incarnation: underlying.incarnation,
+          refresh() {
+            if (!entry.active) return;
+            if (stop?.aborted || !view.active() || !current()) {
+              finalize(entry, stop?.aborted ? 'disconnected' : 'unavailable');
+              return;
+            }
+            underlying.refresh();
+          },
+          cancel() {
+            if (!entry.active) return;
+            entry.active = false;
+            observed.delete(entry);
+            const handle = entry.handle;
+            entry.handle = undefined;
+            if (handle) {
+              try { handle.cancel(); } catch { /* Already released. */ }
+            }
+          },
+          active: () => entry.active && underlying.active()
+        };
+      }
     };
   }
 
@@ -107,8 +234,10 @@ export function createViewSessions(
       unsubscribe = view.onClose(disconnect);
       channels.set(channel, disconnect);
       previous?.();
+      const boundedView = bounded(view, current, controller.signal);
       return {
-        query: bounded(view, current, controller.signal).query,
+        query: boundedView.query,
+        observe: boundedView.observe,
         disconnect,
         onClose(listener) {
           const subscription = () => listener();

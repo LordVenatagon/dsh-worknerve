@@ -12,6 +12,12 @@ import {
 import { createR101RequirementSource, type RequirementSource } from '../domains/context/index.ts';
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
+import { createViewSnapshotResolver } from '../capabilities/view-snapshot.ts';
+import {
+  rejectViewSnapshot,
+  type ViewSnapshotChangeSource,
+  type ViewSnapshotConfig
+} from '../domains/context/snapshot.ts';
 import { checkAvailability as checkIntegration, owner as integration } from '../domains/integration/index.ts';
 import { checkAvailability as checkAdapter, owner as adapter } from '../domains/adapter/index.ts';
 import { owner as context } from '../domains/context/index.ts';
@@ -70,21 +76,22 @@ export interface RuntimePorts extends ViewAdmission {
   // Trusted clock for bounded requirements.read continuation expiry. Tests can
   // inject a deterministic clock here; production defaults to Date.now().
   readonly clock?: () => number;
+  // Additive bounded policy/scheduler for snapshot subscriptions.
+  readonly snapshot?: ViewSnapshotConfig;
+  // Additive trusted change/head port for Context snapshots when no managed
+  // store already supplies one. Absence selects explicit bounded polling.
+  readonly changes?: ViewSnapshotChangeSource;
 }
 
 type R101Store = ReturnType<typeof openR101Store>;
 
-function bindStoreContextReader(
+function createStoreContextPolicy(
   store: R101Store,
   ports: RuntimePorts | undefined,
   subject: string,
   context?: ReadContext
-): RequirementContextReader {
-  const source: RequirementContextSource = {
-    version: requirementId => store.contextVersion(requirementId),
-    snapshot: requirementId => store.contextSnapshot(requirementId)
-  };
-  const policy: ContextReadPolicy = {
+): ContextReadPolicy {
+  return {
     mayReadRequirement(requirementId) {
       if (!store.contextReadable(subject, requirementId)) return false;
       return ports ? ports.access.mayRead(subject, requirementId, context) === true : true;
@@ -105,10 +112,13 @@ function bindStoreContextReader(
       return external === undefined ? undefined : stored + ':' + String(external);
     }
   };
-  return createRequirementContextReader(source, policy);
 }
 
-function assemble(ports?: RuntimePorts, contextStore?: () => R101Store | undefined) {
+function assemble(
+  ports?: RuntimePorts,
+  contextStore?: () => R101Store | undefined,
+  storeChanges?: ViewSnapshotChangeSource
+) {
   const runtime = createRuntime(ports?.resources ?? []);
   return {
     start: runtime.start,
@@ -123,17 +133,52 @@ function assemble(ports?: RuntimePorts, contextStore?: () => R101Store | undefin
         ? () => ports.access.contextRevision?.(verifiedSubject, context)
         : undefined;
       const store = contextStore?.();
-      const contextReader = store
-        ? bindStoreContextReader(store, ports, verifiedSubject, context)
-        : ports?.context
-          ? createRequirementContextReader(ports.context, bindContextReader(ports.access, verifiedSubject, context))
-          : undefined;
+      let contextBinding: Readonly<{
+        reader: RequirementContextReader;
+        policy: ContextReadPolicy;
+      }> | undefined;
+      if (store) {
+        const policy = createStoreContextPolicy(store, ports, verifiedSubject, context);
+        const source: RequirementContextSource = {
+          version: requirementId => store.contextVersion(requirementId),
+          snapshot: requirementId => store.contextSnapshot(requirementId)
+        };
+        contextBinding = {
+          reader: createRequirementContextReader(source, policy),
+          policy
+        };
+      } else if (ports?.context) {
+        const policy = bindContextReader(ports.access, verifiedSubject, context);
+        contextBinding = {
+          reader: createRequirementContextReader(ports.context, policy),
+          policy
+        };
+      }
+      const contextReader = contextBinding?.reader;
+      const contextChanges = store && storeChanges ? storeChanges : ports?.changes;
+      const live = () => generation.active() && current();
+      const snapshotResolver = createViewSnapshotResolver({
+        requirements: ports?.source ? {
+          source: ports.source,
+          revision: () => revision?.(),
+          mayRead,
+          stillReadable: mayRead,
+          live
+        } : undefined,
+        context: contextBinding && contextChanges ? {
+          reader: contextBinding.reader,
+          policy: contextBinding.policy,
+          changes: contextChanges,
+          live
+        } : undefined
+      });
       return {
         ...createViewClient(generation, ports?.source, mayRead, current, contextReader, {
           subject: verifiedSubject,
           readContext: context,
           revision,
-          now: ports?.clock
+          now: ports?.clock,
+          snapshot: { resolve: snapshotResolver, config: ports?.snapshot }
         }),
         active: generation.active
       };
@@ -186,12 +231,30 @@ export function decodeCanonicalSnapshot(wire: string, expected: Parameters<typeo
 
 export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {}) {
   let unusable = false;
+  const changeListeners = new Set<() => void>();
+
+  function watchViewChange(listener: () => void) {
+    changeListeners.add(listener);
+    return () => {
+      changeListeners.delete(listener);
+    };
+  }
+
+  function notifyViewChange() {
+    for (const listener of [...changeListeners]) {
+      try { listener(); } catch { /* One wake listener cannot block others. */ }
+    }
+  }
 
   function createOwner() {
     return createFoundationScope(() => {
       let store: ReturnType<typeof openFoundationDatabase> | undefined;
       let r101: ReturnType<typeof openR101Store> | undefined;
-      const runtime = assemble(options.ports, () => r101);
+      const storeChanges: ViewSnapshotChangeSource = {
+        head: () => r101 ? r101.snapshotHead() : { status: 'unavailable' as const },
+        watch: listener => watchViewChange(listener)
+      };
+      const runtime = assemble(options.ports, () => r101, storeChanges);
       try {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
@@ -224,7 +287,37 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       if (owner !== generation) throw new Error('R-101 source unavailable');
       return activeStore.read({ subject: requestedSubject, requirementId });
     };
-    return createR101RequirementSource(subject, read, 'Release preparation');
+    const legacy = createR101RequirementSource(subject, read, 'Release preparation');
+    return {
+      ...legacy,
+      cut() {
+        if (owner !== generation) return { status: 'unavailable' as const };
+        try {
+          const snapshot = activeStore.read({ subject, requirementId: 'R-101' });
+          if ('status' in snapshot) return { status: 'unavailable' as const };
+          return {
+            status: 'ok' as const,
+            ids: ['R-101'],
+            coverage: snapshot.coverage,
+            records: [{ id: 'R-101', title: 'Release preparation', plannedDate: snapshot.current }]
+          };
+        } catch {
+          return { status: 'unavailable' as const };
+        }
+      },
+      head() {
+        if (owner !== generation) return { status: 'unavailable' as const };
+        try {
+          return activeStore.snapshotHead();
+        } catch {
+          return { status: 'unavailable' as const };
+        }
+      },
+      watch(listener: () => void) {
+        if (owner !== generation) return () => {};
+        return watchViewChange(listener);
+      }
+    };
   }
 
   function close(): Promise<'closed' | 'unavailable'> {
@@ -295,23 +388,33 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         },
         applyReschedule(command: Parameters<typeof activeStore.applyReschedule>[0]) {
           assertActive();
-          return activeStore.applyReschedule(command);
+          const result = activeStore.applyReschedule(command);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
         },
         applyReadUnit(command: Parameters<typeof activeStore.applyReadUnit>[0]) {
           assertActive();
-          return activeStore.applyReadUnit(command);
+          const result = activeStore.applyReadUnit(command);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
         },
         capture(request: Parameters<typeof activeStore.capture>[0]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
-          return activeStore.capture(request);
+          const result = activeStore.capture(request);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
         },
         applyEvaluation(command: Parameters<typeof activeStore.applyEvaluation>[0]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
-          return activeStore.applyEvaluation(command);
+          const result = activeStore.applyEvaluation(command);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
         },
         applyDelta(command: Parameters<typeof activeStore.applyDelta>[0]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
-          return activeStore.applyDelta(command);
+          const result = activeStore.applyDelta(command);
+          if (result.status === 'ok') notifyViewChange();
+          return result;
         },
         deltaState(request: Parameters<typeof activeStore.deltaState>[0]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
@@ -319,7 +422,13 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         },
         revoke(subject: string) {
           assertActive();
-          return activeStore.revoke(subject);
+          const result = activeStore.revoke(subject);
+          notifyViewChange();
+          return result;
+        },
+        snapshotHead() {
+          if (owner !== generation) return { status: 'unavailable' } as const;
+          return activeStore.snapshotHead();
         }
       };
     },
@@ -347,10 +456,25 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             return external === undefined ? undefined : stored + ':' + String(external);
           }
         : () => activeStore.contextRevision();
-      return createViewClient(acquired.runtime.generation(), source, mayRead, () => owner === generation, undefined, {
+      const runtimeGeneration = acquired.runtime.generation();
+      const live = () => owner === generation && runtimeGeneration?.active() === true;
+      const stillReadable = (id: string) => {
+        if (!live()) return false;
+        try {
+          if (!activeStore.contextReadable(subject, id)) return false;
+          return mayRead(id) === true;
+        } catch {
+          return false;
+        }
+      };
+      const snapshotResolver = createViewSnapshotResolver({
+        requirements: { source, revision, mayRead, stillReadable, live }
+      });
+      return createViewClient(runtimeGeneration, source, mayRead, () => owner === generation, undefined, {
         subject,
         revision,
-        now: options.ports?.clock ?? (() => Date.now())
+        now: options.ports?.clock ?? (() => Date.now()),
+        snapshot: { resolve: snapshotResolver, config: options.ports?.snapshot }
       });
     },
     r101Perception(subject: string) {
@@ -377,7 +501,11 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             return owner === generation && signal?.aborted ? { status: 'cancelled' } : requestUnavailable();
           }
         },
-        onClose: listener => view.onClose(listener)
+        onClose: listener => view.onClose(listener),
+        observe(request, observer) {
+          if (typeof view.observe !== 'function') return rejectViewSnapshot(observer, 'unsupported');
+          return view.observe(request, observer);
+        }
       };
     })
   };

@@ -125,7 +125,97 @@ export type RequirementContextResult =
 
 export type ViewQueryResult = ViewResult | RequirementContextResult;
 
+// Authorized snapshot lifecycle (M3 #64). A snapshot is a full, unpaginated
+// authorized projection at a verified cut. Delta transport is deliberately not
+// required: this first contract delivers invalidation + fresh snapshots and
+// falls back to explicitly bounded polling when no wake transport exists.
+export type ViewSnapshotMode = 'invalidation' | 'polling';
+export type ViewSnapshotLimitation =
+  | 'coverage-unknown'
+  | 'source-partial'
+  | 'source-unknown'
+  | 'invalid-source-record'
+  | 'node-budget'
+  | 'edge-budget'
+  | 'depth-budget'
+  | 'evidence-budget';
+export type ViewSnapshotQuality = Readonly<{
+  coverage: ContextCoverage;
+  limitations: readonly ViewSnapshotLimitation[];
+}>;
+export type ViewSnapshotBasis = Readonly<{
+  // Canonical query identity, e.g. requirements.read:* or requirements.context.read:R-101.
+  query: string;
+  // Opaque immutable snapshot identity derived from query + authorized version + subscription incarnation.
+  basis: string;
+  // Opaque authorized projection version; changes only when the authorized view/quality changes.
+  version: string;
+  // Process-scoped subscription generation; a new observe() always gets a new incarnation.
+  incarnation: number;
+}>;
+export type ViewSnapshotData = Extract<ViewQueryResult, { status: 'ok' }>;
+export type ViewSnapshot = Readonly<{
+  status: 'ok';
+  basis: ViewSnapshotBasis;
+  quality: ViewSnapshotQuality;
+  mode: ViewSnapshotMode;
+  // Explicit freshness contract. Even invalidation mode keeps a bounded poll as
+  // a safety net because no reliable cross-process push is proven yet.
+  freshness: Readonly<{ pollIntervalMs: number; maxStalenessMs: number }>;
+  result: ViewSnapshotData;
+}>;
+export type ViewSnapshotEvent =
+  | Readonly<{
+      type: 'snapshot';
+      sequence: number;
+      incarnation: number;
+      snapshot: ViewSnapshot;
+    }>
+  | Readonly<{
+      type: 'invalidate';
+      sequence: number;
+      incarnation: number;
+      reason: 'changed';
+      previous: Readonly<{ basis: string; version: string }>;
+    }>;
+export type ViewSnapshotCloseReason =
+  | 'disconnected'
+  | 'revoked'
+  | 'expired'
+  | 'capacity'
+  | 'generation-closed'
+  | 'unavailable'
+  | 'unsupported'
+  | 'invalid-request'
+  | 'error';
+export type ViewSnapshotClosed = Readonly<{
+  type: 'closed';
+  incarnation: number;
+  reason: ViewSnapshotCloseReason;
+}>;
+export interface ViewSnapshotObserver {
+  onEvent(event: ViewSnapshotEvent): void;
+  onClosed?(closed: ViewSnapshotClosed): void;
+}
+export interface ViewSnapshotHandle {
+  readonly incarnation: number;
+  // Explicit bounded-refetch trigger (for example after UI resume). Refetch is
+  // coalesced/serialized; it cannot bypass authorization or overwrite a newer incarnation.
+  refresh(): void;
+  // Releases only this subscription. No further callbacks are delivered.
+  cancel(): void;
+  active(): boolean;
+}
+export interface ViewSnapshotScheduler {
+  // Coalesced next-turn scheduling for wake hints (default: queueMicrotask).
+  defer(task: () => void): () => void;
+  // One-shot bounded timer (default: unref'ed setTimeout).
+  timer(delayMs: number, task: () => void): () => void;
+}
+
 export interface ViewClient {
   query(request: ViewRequest, signal?: AbortSignal): Promise<ViewQueryResult>;
   onClose(listener: () => void): () => void;
+  // Optional additive snapshot lifecycle. Legacy/fake ViewClients remain valid.
+  observe?(request: ViewRequest, observer: ViewSnapshotObserver): ViewSnapshotHandle;
 }
