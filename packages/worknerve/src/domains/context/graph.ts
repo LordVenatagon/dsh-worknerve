@@ -63,7 +63,9 @@ export interface RequirementContextSource {
 export interface ContextReadPolicy {
   mayReadRequirement(id: string): boolean;
   mayReadResource(resource: ContextResourceRef): boolean;
-  revision?(): string | number | undefined;
+  // Trusted authorization fence. It must be present for Context delivery and
+  // must change whenever any permission relevant to this reader changes.
+  revision(): string | number | undefined;
 }
 
 export interface RequirementContextReader {
@@ -89,7 +91,7 @@ export const CONTEXT_QUERY_LIMITS: ContextQueryLimits = Object.freeze({
 });
 
 type OkContextResult = Extract<RequirementContextResult, { status: 'ok' }>;
-type CachedContext = Readonly<{ sourceVersion: number; authRevision: string | number | undefined; result: OkContextResult }>;
+type CachedContext = Readonly<{ sourceVersion: number; authRevision: string | number; result: OkContextResult }>;
 
 const nodeKinds: readonly ContextNodeKind[] = ['requirement', 'phase', 'milestone'];
 const nodeStates: readonly ContextNodeState[] = ['done', 'current', 'next', 'later'];
@@ -111,6 +113,11 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isVersion(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isAuthRevision(value: unknown): value is string | number {
+  return (typeof value === 'string' && value.length > 0) ||
+    (typeof value === 'number' && Number.isFinite(value));
 }
 
 function isNodeKind(value: unknown): value is ContextNodeKind {
@@ -438,18 +445,17 @@ export function createRequirementContextReader(
   limits: ContextQueryLimits = CONTEXT_QUERY_LIMITS
 ): RequirementContextReader {
   const cache = new Map<string, CachedContext>();
+  const delivered = new Map<string, readonly ContextResourceRef[]>();
   const unavailable = { status: 'unavailable' } as const;
-  // A view handle that has observed a denial or revocation is permanently
-  // fenced; fresh permission requires a fresh openView/connectView handle.
+  // A view handle that has observed revocation of a delivered scope is
+  // permanently fenced; fresh permission requires a fresh handle. Target-level
+  // denial before any delivery never poisons unrelated authorized scopes.
   let invalidated = false;
-  let hasBoundRevision = false;
-  let boundRevision: string | number | undefined;
-  let lastDelivered: readonly ContextResourceRef[] | undefined;
 
   function invalidate() {
     invalidated = true;
     cache.clear();
-    lastDelivered = undefined;
+    delivered.clear();
   }
 
   function forget(requirementId: string) {
@@ -470,14 +476,14 @@ export function createRequirementContextReader(
   // so a revocation performed inside an access hook is also observed.
   function fencePasses(
     requirementId: string,
-    authRevision: string | number | undefined,
+    authRevision: string | number,
     result?: OkContextResult
   ) {
     if (!policy.mayReadRequirement(requirementId)) return false;
-    if (authRevision !== undefined && policy.revision?.() !== authRevision) return false;
+    if (policy.revision() !== authRevision) return false;
     if (result && !canDeliver(result, requirementId, policy)) return false;
     if (!policy.mayReadRequirement(requirementId)) return false;
-    if (authRevision !== undefined && policy.revision?.() !== authRevision) return false;
+    if (policy.revision() !== authRevision) return false;
     return true;
   }
 
@@ -485,20 +491,29 @@ export function createRequirementContextReader(
     query(requirementId) {
       if (invalidated) return unavailable;
       if (!isNonEmptyString(requirementId)) return unavailable;
-      // Current coarse permission is checked before touching any cached or
-      // source data, so a revoked subject cannot even rediscover cached facts.
+      // Current coarse permission is checked before any cached or source data.
+      // Denying a never-delivered target is not revocation of this handle;
+      // denying a scope this handle already delivered permanently fences it.
       if (!policy.mayReadRequirement(requirementId)) {
+        if (delivered.has(requirementId)) invalidate();
+        return unavailable;
+      }
+      const authRevision = policy.revision();
+      // Context delivery requires a trusted authorization fence. Without one
+      // there is no sound way to order concurrent revocation against handoff,
+      // so this query fails closed before reading or returning any data.
+      if (!isAuthRevision(authRevision)) return unavailable;
+      if (!delivered.has(requirementId) && delivered.size >= limits.maxCachedQueries) {
         invalidate();
         return unavailable;
       }
-      const authRevision = policy.revision?.();
-      if (hasBoundRevision && authRevision !== boundRevision) {
-        invalidate();
-        return unavailable;
-      }
-      if (lastDelivered && !lastDelivered.every(resource => policy.mayReadResource(resource))) {
-        invalidate();
-        return unavailable;
+      // Recheck every scope this handle ever delivered, not only the latest
+      // query or the requested requirement.
+      for (const refs of delivered.values()) {
+        if (!refs.every(resource => policy.mayReadResource(resource))) {
+          invalidate();
+          return unavailable;
+        }
       }
       const current = source.version(requirementId);
       if (current.status !== 'ok' || !isVersion(current.version)) {
@@ -506,15 +521,12 @@ export function createRequirementContextReader(
         return unavailable;
       }
       const cached = cache.get(requirementId);
-      // Reusing a result requires a trusted authorization revision. Without
-      // one, every query rebuilds from the current policy, so a newly granted
-      // or revoked resource can never be stale behind a cache hit.
-      if (authRevision !== undefined && cached && cached.sourceVersion === current.version &&
-          cached.authRevision === authRevision) {
+      // Reusing a result requires matching source and trusted authorization
+      // revisions plus the complete final delivery fence below.
+      if (cached && cached.sourceVersion === current.version && cached.authRevision === authRevision) {
         if (fencePasses(requirementId, authRevision, cached.result)) {
           remember(requirementId, cached);
-          boundRevision = authRevision;
-          hasBoundRevision = true;
+          delivered.set(requirementId, deliveryRefs(cached.result, requirementId));
           return cached.result;
         }
         invalidate();
@@ -526,19 +538,19 @@ export function createRequirementContextReader(
       if (snapshot.status !== 'ok' || !isVersion(snapshot.version)) return unavailable;
       const projected = projectSnapshot(snapshot, requirementId, policy, limits);
       if (projected.status !== 'ok') {
-        invalidate();
-        return projected;
+        // Authorization changing during projection is a revocation event and
+        // fences the handle. A malformed/transient snapshot with stable
+        // authorization only fails this target/query and does not poison it.
+        if (!policy.mayReadRequirement(requirementId) || policy.revision() !== authRevision) invalidate();
+        else forget(requirementId);
+        return unavailable;
       }
       if (!fencePasses(requirementId, authRevision, projected)) {
         invalidate();
         return unavailable;
       }
-      if (authRevision !== undefined) {
-        boundRevision = authRevision;
-        hasBoundRevision = true;
-        remember(requirementId, { sourceVersion: snapshot.version, authRevision, result: projected });
-      }
-      lastDelivered = deliveryRefs(projected, requirementId);
+      remember(requirementId, { sourceVersion: snapshot.version, authRevision, result: projected });
+      delivered.set(requirementId, deliveryRefs(projected, requirementId));
       return projected;
     }
   };

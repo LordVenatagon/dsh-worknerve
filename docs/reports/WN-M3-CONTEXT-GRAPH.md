@@ -20,7 +20,7 @@
 | --- | --- |
 | DD04 §2：可信 caller/当前授权；Context 是可重取授权投影，不建第二事实库 | 视图由可信 facade 按实际 subject/peer 绑定；新增纯域投影，图事实仅由注入源或 R-101 store 提供，不写图、不建第二事实权威。 |
 | DD04 §2/§3、XCON-25：先授权子图、字段，再筛选/排序/计数；隐藏属性/路径不得成为 oracle | 先做需求级当前许可，再逐节点/边授权裁剪；仅从授权根沿授权边遍历。字段逐个授权后才进入输出和版本摘要；节点/边/证据计数只对裁剪后可见集合计数。排序只用公开稳定键 `id`，忽略源的 `rank/internalNote` 等隐藏字段。 |
-| DD04 §3、XCON-29：缓存命中仍重验当前权限；准备结果与撤权并发；重授权不复活旧句柄 | 查询入口、投影后、缓存命中/写入前均有当前授权栅栏；最终栅栏在粗粒度/授权修订检查之间复验全部已交付资源与字段。旧句柄一旦观察到拒绝、撤权或已交付资源不再允许即永久失效，重授权必须重新 `openView/connectView`。缓存只在源原始版本与授权修订匹配且最终栅栏通过时复用；无授权修订钩子时不跨查询复用。 |
+| DD04 §3、XCON-29：缓存命中仍重验当前权限；准备结果与撤权并发；重授权不复活旧句柄 | Context 交付要求可信授权 fence（`contextRevision` 必须存在并随任何相关授权变化而改变）；缺失/非有效值即 fail closed。查询入口、投影后、缓存命中/写入前均有最终栅栏，复验粗粒度许可、修订、全部已交付资源/字段，再复核粗粒度许可与修订。缓存只在源原始版本与授权修订匹配且最终栅栏通过时复用。失效闩锁按句柄已交付 requirement 的作用域生效：已交付资源失去许可、已交付 requirement 粗粒度拒绝或真实撤权/栅栏失败会永久废掉句柄，重授权需新句柄；未交付目标级拒绝、无关新授权或畸形/暂时源失败不毒化其它已授权范围。 |
 | DD04 §3：来源部分/未知不等于空完整；有界查询 | 质量返回 `complete/partial/unknown` 与安全限制码；已授权但无法映射的未知 kind/关系或无效字段标记 `invalid-source-record` 并使覆盖为 `partial`，隐藏的无效记录不影响输出/质量。固定上限 32 节点、64 边、深度 4、16 证据、8 条视图内缓存。预算在授权裁剪后适用。 |
 | DD04 §4：为分页和时间轴提供同一授权查询入口 | facade 输出深冻结的稳定排序 `nodes/edges/evidence`、`counts`、`quality` 与内容 `version`；两世界公开 fixture 与独立期望随测试提供，供 #62/#64/#68 同契约联验。本项不实现续页或订阅。 |
 | #61「接 #49 已验证授权切点与事实读取」 | 受管运行时从 R-101 store 读取 `context_node/context_edge/context_evidence` 合成事实并沿用 `grant/revoke`；`r101().revoke('A')` 在同一事务递增授权修订，旧/新句柄与重启后的新能力均不可读；注入测试夹具时 store 仍是权威。 |
@@ -28,8 +28,8 @@
 新增/修改位置：
 
 - `packages/contracts/src/view.ts`：新增 `RequirementContextResult`、节点/边/证据/质量/限制 DTO（含 `invalid-source-record`）、内部授权资源 `ContextResourceRef` 与 `ViewQueryResult`；既有 `ViewResult` 与 `requirements.read` 保持。
-- `packages/worknerve/src/kernels/authorization/index.ts`：`RequirementAccess` 增加可选 `mayReadContext(subject, resource, context)` 与 `contextRevision(subject, context)`；`bindContextReader` 绑定主体/用途上下文；对注入源缺少细粒度钩子时 fail closed，不把粗粒度需求许可当全图/全字段许可。
-- `packages/worknerve/src/domains/context/graph.ts`：纯域授权裁剪、显式关系遍历、字段/证据投影、授权无效记录降级、有界预算、最终交付栅栏、旧句柄失效闩锁、内容版本、深冻结结果与有界缓存；无 IO/DB/宿主 import。
+- `packages/worknerve/src/kernels/authorization/index.ts`：`RequirementAccess` 增加可选 `mayReadContext(subject, resource, context)` 与 `contextRevision(subject, context)`；`bindContextReader` 绑定主体/用途上下文；对注入源缺少细粒度钩子或 `contextRevision` 未提供可验证值时，Context 能力 fail closed，不把粗粒度需求许可当全图/全字段许可。既有 `requirements.read` 行为不变。
+- `packages/worknerve/src/domains/context/graph.ts`：纯域授权裁剪、显式关系遍历、字段/证据投影、授权无效记录降级、有界预算、要求可信 revision 的最终交付栅栏、按已交付 requirement 追踪的句柄失效闩锁（最多 8 个已交付 scope）、内容版本、深冻结结果与有界缓存；无 IO/DB/宿主 import。
 - `packages/worknerve/src/infrastructure/r101-store.ts`：新增 `context_state/context_node/context_edge/context_evidence` 合成表（独立于 M2 的 fact/evidence/journal 等）；`grant/revoke` 为权威，`revoke` 对实际删除 grant 的操作递增持久 `context_state.revision`；提供只读 `contextReadable/contextRevision/contextVersion/contextSnapshot` 窄方法。
 - `packages/worknerve/src/capabilities/index.ts`、`packages/worknerve/src/composition/index.ts`：把新能力接到真实 `ViewClient`/ViewSessions；受管运行时若有 R-101 store 则由 store 构造 context source 与授权策略，否则使用显式注入的 `ports.context`；未提供源或异常时 fail closed；旧 R-101 专用入口行为不变。
 - `packages/presentation/src/index.ts`、`tests/harness/browser/app.tsx`：因 `ViewClient.query` 返回联合结果，仅收紧既有 requirements 展示的类型守卫；未改 UI 行为。
@@ -51,8 +51,8 @@ evidence[]: { id, nodeId, label?, observedAt?, source?, version? }
 
 - 节点/边/证据按公开 `id` 的稳定字符串序输出。`version` 不从原始源版本、隐藏节点/证据/字段或内部 `rank` 派生；源原始版本仅作内部缓存准入。`unavailable` 对未授权、无 grant、不存在目标、缺失上下文与最终栅栏失败统一；`unsupported` 仅用于未知能力；`cancelled/unavailable` 亦覆盖取消、关闭和失效 generation。
 - **不可变交付**：成功结果在缓存/返回前递归 `Object.freeze`，调用方不能篡改缓存或后续命中；尝试修改节点标签、计数或数组会抛 `TypeError`，再次查询仍返回原值且 `snapshot` 仍为 1 次。
-- **最终授权栅栏**：投影后和缓存命中路径均执行「当前粗粒度许可 → 授权 revision → 全量可见资源/字段复验 → 再次粗粒度/revision」；任一撤权/未知/修订变化即清缓存并返回 `unavailable`。查询钩子内触发撤权的直接/受管反例均不再交付旧数据。
-- **旧句柄闩锁**：成功句柄绑定当时的授权修订与已交付资源集合。之后观察到粗粒度拒绝、修订变化或任一已交付资源不再允许，即永久失效并清缓存；即使重新授权，旧 `openView/connectView` 句柄仍为 `unavailable`，必须新开句柄。无 revision 钩子的访问策略不跨查询复用缓存，并以已交付资源复验触发旧句柄失效。
+- **可信授权 fence 前提与最终栅栏**：`policy.revision()` 必须返回非空字符串或有限数值，且由可信 Authorization 实现在任何相关授权变化时更新；缺失/undefined/非法值在读取源之前返回 `unavailable`（不再提供无 revision 的交付模式）。在满足该契约时，投影后和缓存命中路径均执行「当前粗粒度许可 → revision → 全量可见资源/字段复验 → 再次粗粒度许可/revision」；栅栏失败即清缓存并返回 `unavailable`。查询钩子内触发撤权的直接/受管反例不再交付旧数据。**残余假设**：若访问策略违反契约提供恒定/欺骗性 revision 且恰在资源复验钩子内部改变许可，同步纯域无法从任意自定义策略获得原子性；该策略不属于可信 fence，未获独立安全保证，也不得据此声称覆盖任意撤权并发。受管 R-101 store 的 revision 由持久状态与事务更新，属于可信路径。
+- **旧句柄失效（按已交付 scope）**：reader 保存本句柄每个已交付 requirement 的全部资源/字段引用（受 8 个已交付 scope 上限约束）。之后每次查询先复验所有已交付 scope 的当前资源许可；任一不再允许即永久失效并清缓存。对已交付 requirement 的粗粒度拒绝、或查询中栅栏失败，同样永久失效；即使重新授权，旧 `openView/connectView` 句柄仍为 `unavailable`，必须新开句柄。**未交付目标**的拒绝/不存在、仅增加无关 requirement 许可造成 revision 变化、或授权稳定时的暂时畸形快照，只影响该次目标查询/相应缓存，不清除其它已交付范围的可用性。
 - **无效/未知授权记录**：已授权节点 kind 不在 `requirement/phase/milestone`、边 relation 不在 `has-phase/next`、已授权可选字段值无效（如非法日期/时间/版本）时，不把该记录当不存在并宣称完整：输出可投影部分并返回 `quality={coverage:"partial",limitations:["invalid-source-record"]}`；不暴露无效记录 ID 或计数。隐藏的无效记录在授权裁剪前被忽略，不影响输出、质量、预算或版本。
 
 ## 受管 R-101 store 权威接入
@@ -79,8 +79,9 @@ evidence[]: { id, nodeId, label?, observedAt?, source?, version? }
 ## 缓存、撤权与句柄轨迹
 
 - **命中与根撤权**：首次 A 查询源 `version` 1 次、`snapshot` 1 次；第二次相同查询 `version` 2 次、`snapshot` 仍 1 次（命中视图内有界缓存）且输出相同。撤销 A 对 `R-101` 的需求许可后旧句柄查询在源读取前返回 `unavailable`，`snapshot` 仍 1 次；即使重新授予旧句柄仍永久 `unavailable`，新句柄读取当前授权结果。
-- **细粒度证据撤权**：保留根许可但撤销 A 对可见证据 `V2`：旧句柄因已交付资源不再允许而永久失效（不重建、不返回旧缓存）；新开句柄返回仅 `V1`、counts `{5,4,1}`、版本改变。无 `contextRevision` 钩子时旧句柄同样失效，新句柄重建并裁掉 `V2`。
-- **查询中撤权**：在投影期间由授权钩子触发证据或根撤权，直接与受管 facade 首次查询均被最终栅栏丢弃并返回 `unavailable`，不写缓存、不交付旧节点/证据；旧句柄保持失效。独立复核首轮的反例已纳入回归。
+- **细粒度证据撤权**：保留根许可但撤销 A 对可见证据 `V2`：旧句柄因已交付资源不再允许而永久失效（不重建、不返回旧缓存）；新开句柄返回仅 `V1`、counts `{5,4,1}`、版本改变。无有效 `contextRevision` 的访问策略直接 fail closed，不读取/交付数据，不再存在“无 revision 重建模式”。
+- **查询中撤权**：在投影期间由授权钩子触发证据或根撤权，直接与受管 facade 首次查询均被最终栅栏丢弃并返回 `unavailable`，不写缓存、不交付旧节点/证据；旧句柄保持失效。独立复核首轮反例纳入回归；第二轮 R1 指出的无 revision/欺骗性恒定 revision 窗口由上述可信 fence 前提与 fail-closed 契约处置，并明确披露残余假设。
+- **多需求已交付历史与不毒化**：同一测试句柄（revision 保持常量以单独检验历史复验）依次交付 `R-1`、`R-2` 后撤销 `R-1` 的证据，再次查 `R-1` 或 `R-2` 均永久 `unavailable`，新句柄读取无该证据的当前结果。对未交付 `R-102`/不存在 ID 的拒绝不使之后同句柄读取自身 `R-101`/`R-102` 失败；无关新增授权导致 revision 变化时旧句柄仍可重建读取未受影响的已交付范围；稳定授权下的暂时畸形快照只使当次查询 `unavailable`，源恢复后同句柄可读。
 - **不可变缓存**：深冻结结果不能由调用方修改；尝试改标签/计数/数组抛 `TypeError`，随后缓存命中仍返回原始内容且 `snapshot` 计数不增。
 - **路径/生命周期**：通过 `connectView(peer)` 绑定的 `destination/scope` 传入授权读取；直接 `openView` 在配置 peer-only 后拒绝，未知 peer 不连接；撤销/重授后旧 peer 句柄不复活，新 `connectView` 才可读；运行时关闭后旧视图返回 `unavailable`，排队前取消返回 `cancelled` 且不读源。
 
@@ -91,8 +92,8 @@ evidence[]: { id, nodeId, label?, observedAt?, source?, version? }
 | 命令 | 结果 |
 | --- | --- |
 | `node node_modules/nx/dist/bin/nx.js run-many -t build --exclude dsh-worknerve --skip-nx-cache` | PASS，4 项目 |
-| `node --test tests/integration/context-graph.test.mjs` | PASS，24/24（facade、store 权威/撤权、A/B/C/D、两世界、无效授权源、预算、查询中撤权、缓存不可变、句柄闩锁、peer/关闭） |
-| `node --test tests/integration/*.test.mjs` | PASS，107/107（原 83 + 新 24；M2 全部保持） |
+| `node --test tests/integration/context-graph.test.mjs` | PASS，27/27（facade、store 权威/撤权、A/B/C/D、两世界、无效授权源、预算、查询中撤权、缓存不可变、句柄闩锁/非毒化/多需求已交付历史、peer/关闭） |
+| `node --test tests/integration/*.test.mjs` | PASS，110/110（原 83 + 新 27；M2 全部保持） |
 | `node scripts/check-architecture.mjs`；`node --test tests/architecture/*.test.mjs` | PASS，源码/产物边界退出 0；架构 36/36 |
 | `node node_modules/typescript-native/bin/tsc -p tsconfig.json`；`... -p tests/harness/browser/tsconfig.json` | PASS，退出 0 |
 | `node_modules/.bin/vitest.cmd run tests/foundation` | PASS，2 文件 / 18 例 |
@@ -129,13 +130,20 @@ evidence[]: { id, nodeId, label?, observedAt?, source?, version? }
   - F4 medium：授权可见的未知 kind/关系/无效字段被静默丢弃仍报 complete。
   - F5 high：新能力未接 R-101 store 的权威 grant/revoke 与事实读取；`r101().revoke('A')` 后新入口仍可读。
   - F6 low：报告对 XCON-29 并发/重授权与 #49 接线的表述不足。
-- **整改（本报告提交所在候选）**：F1 增加投影后/缓存命中/缓存写入前最终栅栏及直接/受管查询中撤权回归；F2 在 reader 增加永久失效闩锁（授权修订、已交付资源复验），旧句柄不复活、需新句柄；F3 对成功结果递归 `Object.freeze` 并加篡改反例；F4 新增 `invalid-source-record` 限制并让授权无效记录降级为 partial，隐藏无效记录仍无影响；F5 在 R-101 store 新增合成 Context 表与持久 context revision，由受管运行时从 store 构造 source/授权策略，store grant 为权威且 revoke 阻断旧/新句柄与重启，M2 回归全部保持；F6 已更新本报告并保留真实 Not Run。
-- **增量复核**：整改后新 head 的独立复核结果与合流回执将记录在 PR #86 与 #61；在此之前不宣称整改已获独立 PASS，亦不签发 #61 工程/阶段/产品验收。
+- **第一轮整改（head `cecf53a`）**：F1 增加投影后/缓存命中/缓存写入前最终栅栏及直接/受管查询中撤权回归；F2 在 reader 增加永久失效闩锁（授权修订、已交付资源复验），旧句柄不复活、需新句柄；F3 对成功结果递归 `Object.freeze` 并加篡改反例；F4 新增 `invalid-source-record` 限制并让授权无效记录降级为 partial，隐藏无效记录仍无影响；F5 在 R-101 store 新增合成 Context 表与持久 context revision，由受管运行时从 store 构造 source/授权策略，store grant 为权威且 revoke 阻断旧/新句柄与重启，M2 回归全部保持；F6 更新报告。
+- **第二轮独立复核（同一新上下文复核者重新绑定 head `cecf53a`，实跑 24/24、集成 107/107 与新建反例）：NEEDS_REVISION。** F3/F4/F5 确认关闭；F1/F2 有残余、另发现过度失效回归与新报告/边界项：
+  - R1 high：无 `contextRevision` 或 revision 恒定的自定义策略，在最终 `canDeliver` 钩子内撤权仍可首次交付旧证据；要求可信 revision fence 或 fail closed并披露，不得绝对宣称任意策略并发安全。
+  - R2 medium：无 revision 变化的多需求句柄只保留最后一次 `lastDelivered`，先前已交付 requirement 的资源撤权未被闩锁；须按 requirement 保存/累计全部已交付引用。
+  - R3 medium：将未交付目标级拒绝、无关新增授权 revision 变化、暂时畸形快照都当成整句柄失效，破坏“拒绝探针后同句柄读自有范围”的契约；须限定失效为已交付/已绑定范围真实撤权。
+  - R4 low：报告绝对表述被 R1/R2 反证，且需披露 store 内授权是 requirement 级、细粒度裁剪依赖外部 `mayReadContext`，`context_state.version` 为固定种子版本、未来图写入 API 必须同步递增。
+- **第二轮整改（本报告提交所在候选）**：Context 交付改为强制要求可信 `contextRevision`（缺失/非法在读取源前 `unavailable`），不再支持无 revision 交付模式；最终栅栏保留并在报告明确残余假设——恒定/欺骗性 revision 属违反契约，不宣称任意自定义策略的并发原子性。reader 改为 `delivered: Map<requirementId, refs[]>`（最多 8 个已交付 scope），每查询复验全部已交付引用；未交付目标拒绝/无关 revision/暂时源畸形不毒化句柄，真实已交付资源损失、已交付 requirement 撤权或栅栏失败才永久失效。新增/替换无 revision fail-closed、多需求已交付历史、无关授权/拒绝非毒化、暂时畸形恢复等回归（现 27 例）。报告同步 R4/store 粒度说明。
+- **增量复核**：第二轮整改后的最终 head 独立复核结果与合流回执将记录在 PR #86 与 #61；在此之前不宣称整改已获独立 PASS，亦不签发 #61 工程/阶段/产品验收。
 
 ## 已知边界、Not Run 与后续承接
 
 - 本项只覆盖有界 Context 图查询、视图内缓存与句柄失效/失效栅栏；分页/continuation/token、增量 Delta、快照订阅/重连、跨视图已读、个人持续风险分别由 #62/#60/#64/#65/#70 等后续任务承接，均未在本 PR 实现或宣称通过。
-- 受管 store 的图事实为 `R-101` 合成种子，证据来源为 `synthetic-ci`；未接真实企业平台、真实 Adapter、外部授权存储、真实宿主或持久图查询数据库。真实身份/目的地/撤权同步仍依赖后续宿主与治理实证。
+- 受管 store 的图事实为 `R-101` 合成种子，证据来源为 `synthetic-ci`；未接真实企业平台、真实 Adapter、外部授权存储、真实宿主或持久图查询数据库。真实身份/目的地/撤权同步仍依赖后续宿主与治理实证。store 自身授权粒度为 requirement 级（`grant/revoke`）；节点/边/证据/字段级更细裁剪仅在调用方提供 `ports.access.mayReadContext` 时进一步收窄，仅 store 的合成切片不宣称细粒度 ACL。`context_state.version` 是当前不可变种子的固定版本；未来若增加图写入 API 必须与图变更同事务递增版本。
+- **可信 revision 契约残余**：Context 交付在缺少有效授权 revision 时 fail closed；若未来接入的 `RequirementAccess` 实现提供恒定或欺骗性的 `contextRevision`（违反接口契约）且在访问钩子内并发改变许可，本纯域同步栅栏不提供对该恶意/错误策略的原子性保证。真实授权存储接入前须独立核验 revision 的事务/线性化性质；本报告不将默认/受管 fixture 的通过扩展为任意策略的并发安全证明。
 - 预算上限为合成查询保护值，不是性能 SLA；未测大图延迟/内存/并发吞吐，未做真实多进程或跨节点一致性。
 - 未改 rc.2 冻结 schema、协议/设计基准、CI、根配置/锁文件、M1/M2 记录或治理脚本；无新增依赖。
 - 回退：revert 本 PR 即恢复旧 `requirements.read`/R-101 行为与旧 store schema（新增表为加法且无迁移依赖）；无外部持久迁移。M3 阶段验收、真实企业、发布/部署均未签发；下一步为整改候选独立复核、适用 CI 与 DEV-MAIN-1 合流，再由维护者/阶段流程决定后续。

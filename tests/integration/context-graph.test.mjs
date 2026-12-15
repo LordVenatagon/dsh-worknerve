@@ -93,21 +93,20 @@ for (const [name, create] of [
   });
 }
 
-test('B sees only its own R-102 scope; denied, nonexistent and missing targets are indistinguishable and never read', async t => {
+test('target-level denial or unknown id before delivery does not poison a handle; each subject still reads its own scope', async t => {
   const fixture = contextGraphFixture();
   const runtime = createBackendRuntime(fixture);
   t.after(() => runtime.close());
   assert.equal(runtime.start(), 'started');
-  const aDenied = runtime.openView('A');
-  const bDenied = runtime.openView('B');
-  assert.deepEqual(await aDenied.query(queryR102), unavailable);
-  assert.deepEqual(await aDenied.query({ capability, requirementId: 'R-999' }), unavailable);
-  assert.deepEqual(await bDenied.query(queryR101), unavailable);
-  assert.deepEqual(await bDenied.query({ capability, requirementId: 'R-999' }), unavailable);
+  const a = runtime.openView('A');
+  const b = runtime.openView('B');
+  assert.deepEqual(await a.query(queryR102), unavailable);
+  assert.deepEqual(await a.query({ capability, requirementId: 'R-999' }), unavailable);
+  assert.deepEqual(await b.query(queryR101), unavailable);
+  assert.deepEqual(await b.query({ capability, requirementId: 'R-999' }), unavailable);
   assert.equal(fixture.stats.versionCalls, 0);
   assert.equal(fixture.stats.snapshotCalls, 0);
 
-  const b = runtime.openView('B');
   const own = await b.query(queryR102);
   assert.match(own.version, versionPattern);
   assert.deepEqual(withoutVersion(own), {
@@ -127,6 +126,9 @@ test('B sees only its own R-102 scope; denied, nonexistent and missing targets a
   });
   assert.equal(fixture.stats.versionCalls, 1);
   assert.equal(fixture.stats.snapshotCalls, 1);
+  assert.deepEqual(withoutVersion(await a.query(queryR101)), expectedR101());
+  assert.equal(fixture.stats.versionCalls, 2);
+  assert.equal(fixture.stats.snapshotCalls, 2);
   assert.deepEqual(await runtime.openView('A').query({ capability: 'requirements.read' }), unavailable);
 });
 
@@ -248,7 +250,8 @@ test('a bounded query applies node and evidence budgets only after authorization
   const runtime = createBackendRuntime({
     access: {
       mayRead: (subject, requirementId) => subject === 'A' && requirementId === 'R-101',
-      mayReadContext: (subject, resource) => subject === 'A' && resource.requirementId === 'R-101'
+      mayReadContext: (subject, resource) => subject === 'A' && resource.requirementId === 'R-101',
+      contextRevision: () => 1
     },
     source: { listIds: () => ({ status: 'unavailable' }), find: () => undefined },
     context: source
@@ -290,7 +293,8 @@ test('depth budget reports partial with a limitation rather than silently omitti
   const runtime = createBackendRuntime({
     access: {
       mayRead: (subject, requirementId) => subject === 'A' && requirementId === 'R-101',
-      mayReadContext: (subject, resource) => subject === 'A' && resource.requirementId === 'R-101'
+      mayReadContext: (subject, resource) => subject === 'A' && resource.requirementId === 'R-101',
+      contextRevision: () => 1
     },
     source: { listIds: () => ({ status: 'unavailable' }), find: () => undefined },
     context: {
@@ -357,29 +361,18 @@ test('partial evidence revocation fences the old handle; a fresh handle returns 
   assert.notEqual(afterRevoke.version, first.version);
 });
 
-test('without an authorization revision hook queries are rebuilt and a revoked visible resource still fences the old handle', async t => {
+test('context delivery fails closed without a trusted authorization revision and never reads the source', async t => {
   const fixture = contextGraphFixture({ exposeRevision: false });
   const runtime = createBackendRuntime(fixture);
   t.after(runtime.close);
   assert.equal(runtime.start(), 'started');
   const view = runtime.openView('A');
-  const first = await view.query(queryR101);
-  assert.deepEqual(withoutVersion(first), expectedR101());
-  assert.deepEqual(await view.query(queryR101), first);
-  assert.equal(fixture.stats.snapshotCalls, 2, 'a result without an authorization revision must not be reused');
-
-  fixture.revokeEvidence('A', 'R-101-V2');
   assert.deepEqual(await view.query(queryR101), unavailable);
-  assert.equal(fixture.stats.snapshotCalls, 2);
-  assert.deepEqual(await view.query(queryR101), unavailable);
-  const afterRevoke = await runtime.openView('A').query(queryR101);
-  assert.equal(afterRevoke.status, 'ok');
-  assert.equal(fixture.stats.snapshotCalls, 3);
-  assert.deepEqual(withoutVersion(afterRevoke), expectedR101({
-    counts: { nodes: 5, edges: 4, evidence: 1 },
-    evidence: [expectedR101Evidence[0]]
-  }));
-  assert.notEqual(afterRevoke.version, first.version);
+  assert.equal(fixture.access.mayRead('A', 'R-101'), true);
+  assert.equal(fixture.stats.versionCalls, 0);
+  assert.equal(fixture.stats.snapshotCalls, 0);
+  assert.deepEqual(await runtime.openView('A').query(queryR101), unavailable);
+  assert.equal(fixture.stats.versionCalls, 0);
 });
 
 test('connected peer route and destination are bound into the context reader and old handles fence on close', async t => {
@@ -565,7 +558,7 @@ test('authorized unsupported kinds/relations and invalid fields degrade to parti
     })
   };
   const runtime = createBackendRuntime({
-    access: { mayRead: () => true, mayReadContext: () => true },
+    access: { mayRead: () => true, mayReadContext: () => true, contextRevision: () => 1 },
     source: { listIds: () => ({ status: 'unavailable' }), find: () => undefined },
     context: source
   });
@@ -632,4 +625,121 @@ test('managed runtime with R-101 store and injected fine-grained fixture still t
   } finally {
     await runtime.close();
   }
+});
+
+test('a handle revalidates every requirement it delivered, not only its most recent query', async t => {
+  const allowedEvidence = new Set(['R-1-V1', 'R-2-V1']);
+  const source = {
+    version: requirementId => ['R-1', 'R-2'].includes(requirementId)
+      ? { status: 'ok', version: 1 }
+      : { status: 'unavailable' },
+    snapshot: requirementId => {
+      if (!['R-1', 'R-2'].includes(requirementId)) return { status: 'unavailable' };
+      return {
+        status: 'ok',
+        version: 1,
+        coverage: 'complete',
+        nodes: [
+          { id: requirementId, kind: 'requirement', label: 'Requirement ' + requirementId },
+          { id: requirementId + '-P1', kind: 'phase', label: 'Phase', state: 'current' }
+        ],
+        edges: [{ id: requirementId + '-E01', from: requirementId, to: requirementId + '-P1', relation: 'has-phase' }],
+        evidence: [{
+          id: requirementId + '-V1', nodeId: requirementId + '-P1', label: 'Evidence',
+          observedAt: '2026-12-18T09:00:00+08:00', source: 'synthetic', version: 1
+        }]
+      };
+    }
+  };
+  const runtime = createBackendRuntime({
+    access: {
+      mayRead: (subject, requirementId) => subject === 'A' && ['R-1', 'R-2'].includes(requirementId),
+      mayReadContext: (subject, resource) => {
+        if (subject !== 'A') return false;
+        if (resource.kind === 'evidence' || resource.kind === 'evidence-field') {
+          return allowedEvidence.has(resource.evidenceId);
+        }
+        return ['R-1', 'R-2'].includes(resource.requirementId);
+      },
+      // Deliberately constant to prove the delivered-resource history check
+      // independently catches a between-query revocation on an earlier scope.
+      contextRevision: () => 1
+    },
+    source: { listIds: () => ({ status: 'unavailable' }), find: () => undefined },
+    context: source
+  });
+  t.after(runtime.close);
+  assert.equal(runtime.start(), 'started');
+  const view = runtime.openView('A');
+  const q1 = { capability, requirementId: 'R-1' };
+  const q2 = { capability, requirementId: 'R-2' };
+  const first = await view.query(q1);
+  assert.equal(first.status, 'ok');
+  assert.deepEqual(first.evidence.map(item => item.id), ['R-1-V1']);
+  const second = await view.query(q2);
+  assert.equal(second.status, 'ok');
+  assert.deepEqual(second.evidence.map(item => item.id), ['R-2-V1']);
+
+  allowedEvidence.delete('R-1-V1');
+  assert.deepEqual(await view.query(q1), unavailable);
+  assert.deepEqual(await view.query(q2), unavailable, 'losing an earlier delivered scope fences the whole handle');
+  const fresh = await runtime.openView('A').query(q1);
+  assert.equal(fresh.status, 'ok');
+  assert.deepEqual(fresh.evidence, []);
+  assert.deepEqual(fresh.counts, { nodes: 2, edges: 1, evidence: 0 });
+});
+
+test('an unrelated grant or revision change does not poison an already delivered requirement on the same handle', async t => {
+  const fixture = contextGraphFixture();
+  const runtime = createBackendRuntime(fixture);
+  t.after(runtime.close);
+  assert.equal(runtime.start(), 'started');
+  const view = runtime.openView('A');
+  const first = await view.query(queryR101);
+  assert.deepEqual(withoutVersion(first), expectedR101());
+  fixture.grantRequirement('A', 'R-102');
+  const afterRevision = await view.query(queryR101);
+  assert.deepEqual(afterRevision, first);
+  assert.equal(fixture.stats.snapshotCalls, 2, 'a changed authorization revision rebuilds the cache instead of poisoning the handle');
+  assert.deepEqual(await view.query(queryR102), unavailable, 'an unrelated target denial must not kill the handle');
+  const snapshotsAfterUnrelatedTarget = fixture.stats.snapshotCalls;
+  const afterDenial = await view.query(queryR101);
+  assert.deepEqual(afterDenial, first);
+  assert.equal(fixture.stats.snapshotCalls, snapshotsAfterUnrelatedTarget,
+    'the surviving requirement still hits its rebuilt cache entry');
+});
+
+test('a transient malformed snapshot with stable authorization fails only that query, not the handle', async t => {
+  let malformed = true;
+  const runtime = createBackendRuntime({
+    access: {
+      mayRead: () => true,
+      mayReadContext: () => true,
+      contextRevision: () => 1
+    },
+    source: { listIds: () => ({ status: 'unavailable' }), find: () => undefined },
+    context: {
+      version: () => ({ status: 'ok', version: 1 }),
+      snapshot: () => malformed
+        ? {
+            status: 'ok', version: 1, coverage: 'complete',
+            nodes: [{ id: 'R-101', kind: 'requirement', label: 'Root' }, { id: 'R-101', kind: 'phase', label: 'Duplicate' }],
+            edges: [], evidence: []
+          }
+        : {
+            status: 'ok', version: 1, coverage: 'complete',
+            nodes: [{ id: 'R-101', kind: 'requirement', label: 'Root' }],
+            edges: [], evidence: []
+          }
+    }
+  });
+  t.after(runtime.close);
+  assert.equal(runtime.start(), 'started');
+  const view = runtime.openView('A');
+  assert.deepEqual(await view.query(queryR101), unavailable);
+  malformed = false;
+  const recovered = await view.query(queryR101);
+  assert.equal(recovered.status, 'ok');
+  assert.deepEqual(recovered.nodes, [{ id: 'R-101', kind: 'requirement', label: 'Root' }]);
+  assert.deepEqual(recovered.counts, { nodes: 1, edges: 0, evidence: 0 });
 });
