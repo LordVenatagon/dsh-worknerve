@@ -213,7 +213,23 @@ function assemble(
       // a fresh handle reads the new authorized baseline.
       let timelineFenced = false;
       let timelineDelivered: string[] = [];
+      // Managed R-101 assemblies may have no external `ports` at all. Their
+      // authoritative permission is the store grant (plus the optional
+      // external access port), never the legacy `mayRead` above which
+      // defaults to false without ports. Reusing that default here fenced a
+      // healthy R-101 handle after its first successful query (#68 F1).
+      const managedTimelineAllowed = () => {
+        if (!store) return false;
+        try {
+          if (!store.contextReadable(verifiedSubject, 'R-101')) return false;
+          if (ports && ports.access.mayRead(verifiedSubject, 'R-101', context) !== true) return false;
+          return true;
+        } catch {
+          return false;
+        }
+      };
       const timelineStillAllowed = () => {
+        if (store) return managedTimelineAllowed();
         for (const id of timelineDelivered) {
           try {
             if (mayRead(id) !== true) return false;
@@ -242,12 +258,24 @@ function assemble(
                 timelineFenced = true;
                 return { status: 'unavailable' as const };
               }
+              // Every managed timeline request, including the completed and
+              // empty-set branches, must pass the store's current grant (and
+              // optional external access port) before any projection (#68 F2).
+              if (!managedTimelineAllowed()) return { status: 'unavailable' as const };
               if (selector.requirementId !== undefined && selector.requirementId !== 'R-101') {
                 return { status: 'unavailable' as const };
               }
               if (selector.requirementId === undefined && selector.lifecycle === 'completed') {
+                // Quality comes from the authorized Context projection, never a
+                // hardcoded "complete" for unauthorized or revoked subjects.
+                const contextResult = reader.query('R-101');
+                if (!contextResult || contextResult.status !== 'ok') return { status: 'unavailable' as const };
                 return projectRequirementTimeline({
-                  status: 'ok', businessTimeZone, coverage: 'complete', records: []
+                  status: 'ok',
+                  businessTimeZone,
+                  coverage: contextResult.quality.coverage,
+                  limitations: contextResult.quality.limitations,
+                  records: []
                 }, { lifecycle: 'completed' });
               }
               const contextResult = reader.query('R-101');
@@ -290,6 +318,7 @@ function assemble(
                 records: [record]
               }, selector);
               if (managedProjected.status === 'ok') {
+                if (!managedTimelineAllowed()) return { status: 'unavailable' as const };
                 timelineDelivered = managedProjected.items.map(item => item.id);
               }
               return managedProjected;

@@ -183,8 +183,15 @@ function projectRecord(record: TimelineSourceRecord): TimelineRequirementView | 
   const nodes: TimelineNodeView[] = [];
   const rawNodes = Array.isArray(record.nodes) ? record.nodes : [];
   for (const node of rawNodes) {
-    if (!isRecord(node) || !isNonEmptyString(node.id) || !isNonEmptyString(node.label) ||
-        typeof node.kind !== 'string' || !(nodeKinds as readonly string[]).includes(node.kind)) {
+    if (!isRecord(node) || !isNonEmptyString(node.id) || typeof node.kind !== 'string') {
+      invalid = true;
+      continue;
+    }
+    // Context graphs include the structured requirement root alongside
+    // lifecycle nodes. It is neither a phase/milestone nor an invalid record;
+    // ignore it explicitly instead of degrading a healthy timeline (#68 F3).
+    if (node.kind === 'requirement') continue;
+    if (!isNonEmptyString(node.label) || !(nodeKinds as readonly string[]).includes(node.kind)) {
       invalid = true;
       continue;
     }

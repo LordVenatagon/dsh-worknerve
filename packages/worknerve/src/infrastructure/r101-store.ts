@@ -423,6 +423,7 @@ export function createR101Store(database: R101Database) {
   const insertEvidence = database.prepare('INSERT INTO evidence(seq, item, payload) VALUES (?, ?, ?)');
   const insertEvent = database.prepare('INSERT INTO event(seq, prior, next) VALUES (?, ?, ?)');
   const insertRescheduleTime = database.prepare('INSERT INTO reschedule_time(seq, occurred_at) VALUES (?, ?)');
+  const selectRescheduleTime = database.prepare('SELECT occurred_at AS occurredAt FROM reschedule_time WHERE seq = ?');
   const selectTimelineChanges = database.prepare(
     'SELECT e.prior AS prior, e.next AS next, t.occurred_at AS occurredAt FROM event e ' +
     'LEFT JOIN reschedule_time t ON t.seq = e.seq WHERE e.seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY e.seq'
@@ -479,8 +480,13 @@ export function createR101Store(database: R101Database) {
 
       const prior = selectReceipt.get(command.command) as Row | undefined;
       if (prior) {
+        const storedTime = selectRescheduleTime.get(Number(prior.seq)) as Row | undefined;
+        const storedOccurredAt = storedTime ? String(storedTime.occurredAt) : undefined;
         database.exec('COMMIT');
-        return prior.digest === command.digest && prior.date === command.date
+        // Replaying the same command/digest with a different occurrence
+        // instant is a conflict, not a silent no-op that hides the mismatch.
+        return prior.digest === command.digest && prior.date === command.date &&
+          storedOccurredAt === command.occurredAt
           ? {
               status: 'ok',
               command: command.command,
