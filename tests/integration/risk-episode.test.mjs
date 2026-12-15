@@ -1873,7 +1873,7 @@ test('#67 RE-05 S9: a running retry after verified recovery with no prior evalua
   }
 });
 
-test('#67 RE-05 S11: after cleared, new failed cycle then running opens ep2 active retry with first-observation continuity; later failed extends ep2 to due maturity', async t => {
+test('#67 RE-05 S11: after cleared, new failed cycle then running opens ep2 active retry anchored at first failure 10:40; maturity is 11:10, later failure extends same episode', async t => {
   const { runtime, store, risk } = await openWithTester(t);
   try {
     assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
@@ -1920,26 +1920,26 @@ test('#67 RE-05 S11: after cleared, new failed cycle then running opens ep2 acti
     assert.equal(tRisk.episode.status, 'active');
     assert.equal(tRisk.episode.startedAt, fx.T.t1040Iso);
     assert.deepEqual(tRisk.episode.continuity, {
-      status: 'verified', verifiedSince: fx.T.t1045Iso, interrupted: false, lastVerifiedAt: fx.T.t1045Iso
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1045Iso
     });
     assert.equal(tRisk.episode.endedAt, null);
     assert.equal(tRisk.episode.endReason, null);
     assert.equal(tRisk.episode.noticeBarred, false);
     assert.equal(tRisk.attention.eligibility, 'deferred');
-    // continuity is anchored at first trusted observation 10:45 (not at the
-    // prior cleared cycle, and not blindly at the unobserved failure time):
-    // 10:45 + 30m = 11:15 SGT.
-    assert.equal(tRisk.attention.nextDueAt, fx.T.t1115Iso);
+    // Continuity is anchored at the new cycle's first failure 10:40 (failed v9
+    // opened the cycle; running v10 is a retry that does not reset the start):
+    // 10:40 + 30m = 11:10 SGT.
+    assert.equal(tRisk.attention.nextDueAt, fx.T.t1110Iso);
     assert.equal(tRisk.attention.reasonCode, 'awaiting-continuous-window');
     assert.deepEqual(t1045.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.firedAt]), [
-      [EPISODE_T2, fx.T.t1115Iso, 'scheduled', null]
+      [EPISODE_T2, fx.T.t1110Iso, 'scheduled', null]
     ]);
     assert.deepEqual(t1045.projection.notificationCandidates, []);
     assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
     const dueAfterOpen = risk.due({ subject: 'T' });
     assert.equal(dueAfterOpen.dues.length, 1);
     assert.equal(dueAfterOpen.dues[0].episodeKey, EPISODE_T2);
-    assert.equal(dueAfterOpen.dues[0].dueAt, fx.T.t1115Iso);
+    assert.equal(dueAfterOpen.dues[0].dueAt, fx.T.t1110Iso);
     assert.equal(dueAfterOpen.dues[0].state, 'scheduled');
     const dueToken2 = dueAfterOpen.dues[0].dueToken;
     assert.match(dueToken2, uuidPattern);
@@ -1965,7 +1965,7 @@ test('#67 RE-05 S11: after cleared, new failed cycle then running opens ep2 acti
     assert.equal(aRisk.episode.status, 'active');
     assert.equal(aRisk.episode.startedAt, fx.T.t1040Iso);
     assert.deepEqual(aRisk.episode.continuity, {
-      status: 'verified', verifiedSince: fx.T.t1045Iso, interrupted: false, lastVerifiedAt: fx.T.t1045Iso
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1045Iso
     });
     assert.equal(aRisk.attention.eligibility, 'eligible');
     assert.equal(aRisk.attention.trigger, 'immediate');
@@ -2000,12 +2000,12 @@ test('#67 RE-05 S11: after cleared, new failed cycle then running opens ep2 acti
     assert.equal(t1100Risk.episode.episodeKey, EPISODE_T2);
     assert.equal(t1100Risk.episode.startedAt, fx.T.t1040Iso);
     assert.deepEqual(t1100Risk.episode.continuity, {
-      status: 'verified', verifiedSince: fx.T.t1045Iso, interrupted: false, lastVerifiedAt: fx.T.t1100Iso
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1100Iso
     });
     assert.equal(t1100Risk.attention.eligibility, 'deferred');
-    assert.equal(t1100Risk.attention.nextDueAt, fx.T.t1115Iso);
+    assert.equal(t1100Risk.attention.nextDueAt, fx.T.t1110Iso);
     assert.deepEqual(t1100.projection.due.map(due => [due.episodeKey, due.dueAt, due.state]), [
-      [EPISODE_T2, fx.T.t1115Iso, 'scheduled']
+      [EPISODE_T2, fx.T.t1110Iso, 'scheduled']
     ]);
     assert.equal(risk.due({ subject: 'T' }).dues[0].dueToken, dueToken2);
     const a1100 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1100 });
@@ -2014,24 +2014,49 @@ test('#67 RE-05 S11: after cleared, new failed cycle then running opens ep2 acti
     assert.equal(riskItem(a1100.projection, 'DEP-7').episode.episodeKey, EPISODE_A2);
     assert.equal(riskItem(a1100.projection, 'DEP-7').attention.intent.status, 'pending');
 
-    const t1115 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1115, dueToken: dueToken2 });
-    assert.equal(t1115.status, 'ok');
-    assert.equal(t1115.newCandidates.length, 1);
-    assert.equal(t1115.newCandidates[0].intentKey, INTENT_T2);
-    assert.equal(t1115.newCandidates[0].createdAt, fx.T.t1115Iso);
-    assert.equal(t1115.newCandidates[0].reasonCode, 'sustained-window-matured');
-    const tFinal = riskItem(t1115.projection, 'DEP-7');
+    // 11:10 exact maturity: the still-open cycle's sustained window fires.
+    const t1110 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1110, dueToken: dueToken2 });
+    assert.equal(t1110.status, 'ok');
+    assert.equal(t1110.newCandidates.length, 1);
+    assert.equal(t1110.newCandidates[0].intentKey, INTENT_T2);
+    assert.equal(t1110.newCandidates[0].status, 'pending');
+    assert.equal(t1110.newCandidates[0].createdAt, fx.T.t1110Iso);
+    assert.equal(t1110.newCandidates[0].reasonCode, 'sustained-window-matured');
+    const tFinal = riskItem(t1110.projection, 'DEP-7');
     assert.equal(tFinal.episode.episodeKey, EPISODE_T2);
     assert.equal(tFinal.episode.startedAt, fx.T.t1040Iso);
-    assert.equal(tFinal.episode.continuity.verifiedSince, fx.T.t1045Iso);
+    assert.deepEqual(tFinal.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1110Iso
+    });
     assert.equal(tFinal.attention.eligibility, 'eligible');
+    assert.equal(tFinal.attention.reasonCode, 'sustained-window-matured');
+    assert.deepEqual(t1110.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.firedAt]), [
+      [EPISODE_T2, fx.T.t1110Iso, 'fired', fx.T.t1110Iso]
+    ]);
+    assert.deepEqual(t1110.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T2]);
+    await assertQueryMatches(runtime, 'T', t1110.projection);
+    // 11:15 is merely continued active/mature, never a first maturity: no new
+    // candidate, the same pending INTENT_T2, and the unique due stays fired@11:10.
+    const t1115 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1115 });
+    assert.equal(t1115.status, 'ok');
+    assert.deepEqual(t1115.newCandidates, []);
+    const tMature = riskItem(t1115.projection, 'DEP-7');
+    assert.equal(tMature.episode.episodeKey, EPISODE_T2);
+    assert.equal(tMature.episode.startedAt, fx.T.t1040Iso);
+    assert.equal(tMature.episode.continuity.verifiedSince, fx.T.t1040Iso);
+    assert.equal(tMature.attention.eligibility, 'eligible');
+    assert.equal(tMature.attention.reasonCode, 'sustained-window-matured-candidate-pending');
+    assert.equal(tMature.attention.intent.status, 'pending');
+    assert.equal(tMature.attention.intent.intentKey, INTENT_T2);
+    assert.equal(tMature.attention.intent.createdAt, fx.T.t1110Iso);
     assert.deepEqual(t1115.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.firedAt]), [
-      [EPISODE_T2, fx.T.t1115Iso, 'fired', fx.T.t1115Iso]
+      [EPISODE_T2, fx.T.t1110Iso, 'fired', fx.T.t1110Iso]
     ]);
     assert.deepEqual(t1115.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T2]);
-    await assertQueryMatches(runtime, 'T', t1115.projection);
+    assert.deepEqual(risk.candidates({ subject: 'T' }).candidates.map(candidate => candidate.intentKey), [INTENT_T2]);
     assert.equal(risk.history({ subject: 'T' }).intents.length, 1);
     assert.equal(risk.history({ subject: 'T' }).intents[0].intentKey, INTENT_T2);
+    await assertQueryMatches(runtime, 'T', t1115.projection);
   } finally {
     assert.equal(await runtime.close(), 'closed');
   }
@@ -2618,6 +2643,245 @@ test('#67 RE-07 stale claimed intent is hidden from stale projection/facade, can
     assert.equal(risk.history({ subject: 'T' }).intents.length, 1);
     assert.equal(risk.history({ subject: 'T' }).intents[0].status, 'cancelled');
     assert.equal(risk.history({ subject: 'T' }).intents[0].cancelReason, 'continuity-uncertain-claimed');
+    await assertQueryMatches(runtime, 'T', t1110.projection);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#67 RE-08 S13: first evaluation at 10:05 running retry over the 10:00 failed cycle anchors continuity at first failure 10:00; T due matures at 10:30, not 10:35', async t => {
+  const { runtime, store, risk } = await openWithTester(t);
+  try {
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    const retryRunning = store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-2', digest: 'dep-d2', readUnit: fx.retryRunningRead()
+    }));
+    assert.equal(retryRunning.status, 'ok');
+    assert.equal(retryRunning.events, 2);
+    assert.equal(retryRunning.notifications, 0);
+    // 10:00 was NOT evaluated. First evaluation is at 10:05: failed v7@10:00
+    // already opened the cycle; running v8@10:05 is a retry in the same cycle.
+    const t1005 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1005 });
+    assert.equal(t1005.status, 'ok');
+    assert.deepEqual(t1005.newCandidates, []);
+    const tRisk = riskItem(t1005.projection, 'DEP-7');
+    assert.equal(tRisk.signal.truth, 'true');
+    assert.equal(tRisk.signal.reasonCode, 'retry-not-verified-recovery');
+    assert.equal(tRisk.signal.lastKnown, null);
+    assert.deepEqual(tRisk.signal.evidence.slice(-1), [EV_RUNNING_8]);
+    assert.equal(tRisk.episode.episodeKey, EPISODE_T);
+    assert.equal(tRisk.episode.status, 'active');
+    assert.equal(tRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(tRisk.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1000Iso, interrupted: false, lastVerifiedAt: fx.T.t1005Iso
+    });
+    assert.equal(tRisk.episode.endedAt, null);
+    assert.equal(tRisk.episode.endReason, null);
+    assert.equal(tRisk.attention.eligibility, 'deferred');
+    assert.equal(tRisk.attention.reasonCode, 'awaiting-continuous-window');
+    assert.equal(tRisk.attention.nextDueAt, fx.T.t1030Iso);
+    assert.deepEqual(t1005.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.createdAt]), [
+      [EPISODE_T, fx.T.t1030Iso, 'scheduled', fx.T.t1005Iso]
+    ]);
+    assert.deepEqual(t1005.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    const dueT = risk.due({ subject: 'T' });
+    assert.equal(dueT.dues.length, 1);
+    assert.equal(dueT.dues[0].dueAt, fx.T.t1030Iso);
+    assert.equal(dueT.dues[0].state, 'scheduled');
+    const dueToken = dueT.dues[0].dueToken;
+    assert.match(dueToken, uuidPattern);
+    await assertQueryMatches(runtime, 'T', t1005.projection);
+
+    const a1005 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1005 });
+    assert.equal(a1005.status, 'ok');
+    assert.equal(a1005.newCandidates.length, 1);
+    assert.equal(a1005.newCandidates[0].intentKey, INTENT_A_7);
+    assert.equal(a1005.newCandidates[0].status, 'pending');
+    assert.equal(a1005.newCandidates[0].createdAt, fx.T.t1005Iso);
+    assert.equal(a1005.newCandidates[0].reasonCode, 'immediate-failure');
+    const aRisk = riskItem(a1005.projection, 'DEP-7');
+    assert.equal(aRisk.signal.truth, 'true');
+    assert.equal(aRisk.signal.reasonCode, 'retry-not-verified-recovery');
+    assert.equal(aRisk.episode.episodeKey, EPISODE_A_7);
+    assert.equal(aRisk.episode.status, 'active');
+    assert.equal(aRisk.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(aRisk.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1000Iso, interrupted: false, lastVerifiedAt: fx.T.t1005Iso
+    });
+    assert.equal(aRisk.attention.eligibility, 'eligible');
+    assert.equal(aRisk.attention.trigger, 'immediate');
+    assert.equal(aRisk.attention.nextDueAt, null);
+    assert.equal(aRisk.attention.intent.status, 'pending');
+    assert.deepEqual(a1005.projection.due, []);
+    assert.deepEqual(a1005.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_A_7]);
+    await assertQueryMatches(runtime, 'A', a1005.projection);
+
+    // 10:30 must mature at the original 10:00-anchored window, not drift to 10:35.
+    const t1030 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1030, dueToken });
+    assert.equal(t1030.status, 'ok');
+    assert.equal(t1030.newCandidates.length, 1);
+    assert.equal(t1030.newCandidates[0].intentKey, INTENT_T);
+    assert.equal(t1030.newCandidates[0].status, 'pending');
+    assert.equal(t1030.newCandidates[0].createdAt, fx.T.t1030Iso);
+    assert.equal(t1030.newCandidates[0].reasonCode, 'sustained-window-matured');
+    const tMature = riskItem(t1030.projection, 'DEP-7');
+    assert.equal(tMature.episode.episodeKey, EPISODE_T);
+    assert.equal(tMature.episode.startedAt, fx.T.t1000Iso);
+    assert.deepEqual(tMature.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1000Iso, interrupted: false, lastVerifiedAt: fx.T.t1030Iso
+    });
+    assert.equal(tMature.attention.eligibility, 'eligible');
+    assert.equal(tMature.attention.reasonCode, 'sustained-window-matured');
+    assert.equal(tMature.attention.nextDueAt, null);
+    assert.deepEqual(t1030.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.firedAt]), [
+      [EPISODE_T, fx.T.t1030Iso, 'fired', fx.T.t1030Iso]
+    ]);
+    assert.deepEqual(t1030.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T]);
+    assert.deepEqual(risk.candidates({ subject: 'T' }).candidates.map(candidate => candidate.intentKey), [INTENT_T]);
+    await assertQueryMatches(runtime, 'T', t1030.projection);
+    // 10:35 is not the first maturity: still one pending candidate, no new one.
+    const t1035 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1035 });
+    assert.equal(t1035.status, 'ok');
+    assert.deepEqual(t1035.newCandidates, []);
+    assert.equal(risk.candidates({ subject: 'T' }).candidates.length, 1);
+    assert.equal(risk.history({ subject: 'T' }).intents.length, 1);
+    assert.deepEqual(t1035.projection.due.map(due => [due.dueAt, due.state, due.firedAt]), [
+      [fx.T.t1030Iso, 'fired', fx.T.t1030Iso]
+    ]);
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('#67 RE-08 S14: prior active cycle cleared without evaluation then new failed+running anchors ep2 at 10:40; old due cancelled, new due matures at 11:10', async t => {
+  const { runtime, store, risk } = await openWithTester(t);
+  try {
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-1', digest: 'dep-d1', readUnit: fx.firstFailureRead()
+    })).status, 'ok');
+    // 10:00 evaluated for both: T active ep1 with due, A ep1 pending candidate.
+    const t1000 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1000 });
+    const a1000 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1000 });
+    assert.equal(t1000.status, 'ok');
+    assert.equal(a1000.status, 'ok');
+    assert.equal(t1000.newCandidates.length, 0);
+    assert.equal(a1000.newCandidates.length, 1);
+    assert.equal(a1000.newCandidates[0].intentKey, INTENT_A_7);
+    const dueToken1 = risk.due({ subject: 'T' }).dues[0].dueToken;
+    assert.equal(risk.due({ subject: 'T' }).dues[0].state, 'scheduled');
+    // 10:20 recovery is NOT evaluated; 10:40 new failed v9 and 10:45 running v10
+    // are committed before the next evaluation at 10:45.
+    assert.equal(store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-2', digest: 'dep-d2', readUnit: fx.recoveryRead()
+    })).events, 2);
+    const newFailed = store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-3', digest: 'dep-d3', readUnit: fx.newFailureAfterRecoveryRead()
+    }));
+    assert.equal(newFailed.status, 'ok');
+    assert.equal(newFailed.events, 1);
+    assert.equal(newFailed.notifications, 1);
+    const newRunning = store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+      command: 'dep-4', digest: 'dep-d4', readUnit: fx.newFailureRetryRunningRead()
+    }));
+    assert.equal(newRunning.status, 'ok');
+    assert.equal(newRunning.events, 1);
+    assert.equal(newRunning.notifications, 0);
+
+    const t1045 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1045 });
+    assert.equal(t1045.status, 'ok');
+    assert.deepEqual(t1045.newCandidates, []);
+    const tRisk = riskItem(t1045.projection, 'DEP-7');
+    assert.equal(tRisk.signal.truth, 'true');
+    assert.equal(tRisk.signal.reasonCode, 'retry-not-verified-recovery');
+    assert.deepEqual(tRisk.signal.evidence.slice(-2), [EV_FAILED_9_RECOVERY, EV_RUNNING_10_RETRY]);
+    assert.equal(tRisk.episode.episodeKey, EPISODE_T2);
+    assert.equal(tRisk.episode.status, 'active');
+    assert.equal(tRisk.episode.startedAt, fx.T.t1040Iso);
+    assert.deepEqual(tRisk.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1045Iso
+    });
+    assert.equal(tRisk.attention.eligibility, 'deferred');
+    assert.equal(tRisk.attention.reasonCode, 'awaiting-continuous-window');
+    assert.equal(tRisk.attention.nextDueAt, fx.T.t1110Iso);
+    assert.deepEqual(t1045.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.cancelReason, due.firedAt]), [
+      [EPISODE_T, fx.T.t1030Iso, 'cancelled', 'cleared', null],
+      [EPISODE_T2, fx.T.t1110Iso, 'scheduled', null, null]
+    ]);
+    assert.deepEqual(t1045.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    const tHistory = risk.history({ subject: 'T' });
+    assert.deepEqual(tHistory.episodes.map(episode => [episode.episodeKey, episode.status, episode.startedAt, episode.endedAt]), [
+      [EPISODE_T, 'cleared', fx.T.t1000Iso, fx.T.t1020Iso],
+      [EPISODE_T2, 'active', fx.T.t1040Iso, null]
+    ]);
+    assert.equal(tHistory.dues.length, 2);
+    assert.equal(tHistory.dues[0].dueToken, dueToken1);
+    assert.equal(tHistory.dues[0].state, 'cancelled');
+    assert.equal(tHistory.dues[0].cancelReason, 'cleared');
+    const scheduled2 = tHistory.dues.find(due => due.state === 'scheduled');
+    assert.ok(scheduled2);
+    assert.notEqual(scheduled2.dueToken, dueToken1);
+    assert.equal(scheduled2.dueAt, fx.T.t1110Iso);
+    const dueToken2 = scheduled2.dueToken;
+    assert.equal(tHistory.intents.length, 0);
+    await assertQueryMatches(runtime, 'T', t1045.projection);
+
+    const a1045 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1045 });
+    assert.equal(a1045.status, 'ok');
+    assert.equal(a1045.newCandidates.length, 1);
+    assert.equal(a1045.newCandidates[0].intentKey, INTENT_A2);
+    assert.equal(a1045.newCandidates[0].status, 'pending');
+    assert.equal(a1045.newCandidates[0].createdAt, fx.T.t1045Iso);
+    assert.equal(a1045.newCandidates[0].reasonCode, 'immediate-failure');
+    const aRisk = riskItem(a1045.projection, 'DEP-7');
+    assert.equal(aRisk.signal.truth, 'true');
+    assert.equal(aRisk.signal.reasonCode, 'retry-not-verified-recovery');
+    assert.equal(aRisk.episode.episodeKey, EPISODE_A2);
+    assert.equal(aRisk.episode.status, 'active');
+    assert.equal(aRisk.episode.startedAt, fx.T.t1040Iso);
+    assert.deepEqual(aRisk.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1045Iso
+    });
+    assert.equal(aRisk.attention.eligibility, 'eligible');
+    assert.equal(aRisk.attention.trigger, 'immediate');
+    assert.equal(aRisk.attention.intent.intentKey, INTENT_A2);
+    assert.equal(aRisk.attention.intent.status, 'pending');
+    assert.deepEqual(a1045.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_A2]);
+    const aHistory = risk.history({ subject: 'A' });
+    assert.deepEqual(aHistory.episodes.map(episode => [episode.episodeKey, episode.status, episode.startedAt, episode.endedAt]), [
+      [EPISODE_A_7, 'cleared', fx.T.t1000Iso, fx.T.t1020Iso],
+      [EPISODE_A2, 'active', fx.T.t1040Iso, null]
+    ]);
+    assert.deepEqual(aHistory.intents.map(intent => [intent.episodeKey, intent.intentKey, intent.status, intent.cancelReason]), [
+      [EPISODE_A_7, INTENT_A_7, 'cancelled', 'cleared'],
+      [EPISODE_A2, INTENT_A2, 'pending', null]
+    ]);
+    await assertQueryMatches(runtime, 'A', a1045.projection);
+
+    // 11:10 new-cycle due matures exactly (10:40 + 30m), not 11:15.
+    const t1110 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1110, dueToken: dueToken2 });
+    assert.equal(t1110.status, 'ok');
+    assert.equal(t1110.newCandidates.length, 1);
+    assert.equal(t1110.newCandidates[0].intentKey, INTENT_T2);
+    assert.equal(t1110.newCandidates[0].createdAt, fx.T.t1110Iso);
+    assert.equal(t1110.newCandidates[0].reasonCode, 'sustained-window-matured');
+    const tFinal = riskItem(t1110.projection, 'DEP-7');
+    assert.equal(tFinal.episode.episodeKey, EPISODE_T2);
+    assert.equal(tFinal.episode.startedAt, fx.T.t1040Iso);
+    assert.deepEqual(tFinal.episode.continuity, {
+      status: 'verified', verifiedSince: fx.T.t1040Iso, interrupted: false, lastVerifiedAt: fx.T.t1110Iso
+    });
+    assert.equal(tFinal.attention.eligibility, 'eligible');
+    assert.deepEqual(t1110.projection.due.map(due => [due.episodeKey, due.dueAt, due.state, due.firedAt]), [
+      [EPISODE_T, fx.T.t1030Iso, 'cancelled', null],
+      [EPISODE_T2, fx.T.t1110Iso, 'fired', fx.T.t1110Iso]
+    ]);
+    assert.deepEqual(t1110.projection.notificationCandidates.map(candidate => candidate.intentKey), [INTENT_T2]);
+    assert.equal(risk.history({ subject: 'T' }).intents.length, 1);
+    assert.equal(risk.history({ subject: 'T' }).intents[0].intentKey, INTENT_T2);
     await assertQueryMatches(runtime, 'T', t1110.projection);
   } finally {
     assert.equal(await runtime.close(), 'closed');
