@@ -67,6 +67,9 @@ export interface RuntimePorts extends ViewAdmission {
   readonly source: RequirementSource;
   readonly context?: RequirementContextSource;
   readonly resources?: readonly AcquireResource[];
+  // Trusted clock for bounded requirements.read continuation expiry. Tests can
+  // inject a deterministic clock here; production defaults to Date.now().
+  readonly clock?: () => number;
 }
 
 type R101Store = ReturnType<typeof openR101Store>;
@@ -116,6 +119,9 @@ function assemble(ports?: RuntimePorts, contextStore?: () => R101Store | undefin
       const generation = runtime.generation();
       if (!generation) return;
       const mayRead = ports ? bindRequirementReader(ports.access, verifiedSubject, context) : () => false;
+      const revision = ports
+        ? () => ports.access.contextRevision?.(verifiedSubject, context)
+        : undefined;
       const store = contextStore?.();
       const contextReader = store
         ? bindStoreContextReader(store, ports, verifiedSubject, context)
@@ -123,7 +129,12 @@ function assemble(ports?: RuntimePorts, contextStore?: () => R101Store | undefin
           ? createRequirementContextReader(ports.context, bindContextReader(ports.access, verifiedSubject, context))
           : undefined;
       return {
-        ...createViewClient(generation, ports?.source, mayRead, current, contextReader),
+        ...createViewClient(generation, ports?.source, mayRead, current, contextReader, {
+          subject: verifiedSubject,
+          readContext: context,
+          revision,
+          now: ports?.clock
+        }),
         active: generation.active
       };
     }
@@ -326,7 +337,21 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       const mayRead = options.ports
         ? bindRequirementReader(options.ports.access, subject)
         : () => true;
-      return createViewClient(acquired.runtime.generation(), source, mayRead, () => owner === generation);
+      const activeStore = acquired.r101;
+      if (!activeStore) return undefined;
+      const ports = options.ports;
+      const revision = ports
+        ? () => {
+            const stored = activeStore.contextRevision();
+            const external = ports.access.contextRevision?.(subject);
+            return external === undefined ? undefined : stored + ':' + String(external);
+          }
+        : () => activeStore.contextRevision();
+      return createViewClient(acquired.runtime.generation(), source, mayRead, () => owner === generation, undefined, {
+        subject,
+        revision,
+        now: options.ports?.clock ?? (() => Date.now())
+      });
     },
     r101Perception(subject: string) {
       const generation = owner;

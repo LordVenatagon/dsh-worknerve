@@ -4,18 +4,54 @@ export type RequirementView = Readonly<{
   plannedDate: string;
 }>;
 
+// Bounded requirements.read selectors. Only public projected fields are
+// accepted; any additional field is rejected when pagination is requested.
+export type RequirementSortField = 'id' | 'title' | 'plannedDate';
+export type RequirementSortDirection = 'asc' | 'desc';
+export type RequirementSort = Readonly<{
+  field: RequirementSortField;
+  direction?: RequirementSortDirection;
+}>;
+export type RequirementFilter = Readonly<{
+  plannedDateFrom?: string;
+  plannedDateTo?: string;
+  titleContains?: string;
+}>;
+export type RequirementPageRequest = Readonly<{
+  pageSize?: number;
+  maxItems?: number;
+  filter?: RequirementFilter;
+  sort?: RequirementSort;
+  continuation?: string;
+}>;
+export type RequirementPageLimitation = 'budget-exhausted';
+export type RequirementPage = Readonly<{
+  hasMore: boolean;
+  remainingBudget: number;
+  continuation?: string;
+  limitations: readonly RequirementPageLimitation[];
+}>;
+
 export type ViewRequest = Readonly<{
   capability: string;
   requirementId?: string;
-}>;
+}> & RequirementPageRequest;
 
 export type ViewResult =
   | Readonly<{
       status: 'ok';
       requirements: readonly RequirementView[];
       coverage: 'complete' | 'unknown';
+      page?: RequirementPage;
     }>
-  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
+  | Readonly<{
+      status:
+        | 'unavailable'
+        | 'unsupported'
+        | 'cancelled'
+        | 'cursor-invalid'
+        | 'invalid-request';
+    }>;
 
 export type ContextCoverage = 'complete' | 'partial' | 'unknown';
 export type ContextNodeKind = 'requirement' | 'phase' | 'milestone';
