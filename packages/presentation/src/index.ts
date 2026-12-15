@@ -1,4 +1,15 @@
-import type { ViewClient } from '@worknerve/contracts/view';
+import type {
+  ViewClient,
+  ViewDeltaFrame,
+  ViewDeltaHandle,
+  ViewDeltaObserver,
+  ViewDeltaSnapshot,
+  ViewRequest,
+  ViewSnapshot,
+  ViewSnapshotBasis,
+  ViewSnapshotData,
+  ViewSnapshotQuality
+} from '@worknerve/contracts/view';
 import type { StructureReport } from '@worknerve/contracts/structure';
 
 // Developer diagnostic projection only; not Atlas UI or an authorized business view.
@@ -14,4 +25,185 @@ export async function renderRequirementView(view: ViewClient): Promise<string> {
   const rows = result.requirements.map(({ id, title, plannedDate }) => id + ' ' + title + ' · ' + plannedDate);
   if (result.coverage === 'unknown') rows.push('Coverage unknown');
   return rows.length ? rows.join('\n') : 'No visible requirements';
+}
+
+function renderSnapshotData(result: ViewSnapshotData): string {
+  if (!('requirements' in result)) return 'unsupported';
+  const rows = result.requirements.map(({ id, title, plannedDate }) => id + ' ' + title + ' · ' + plannedDate);
+  if (result.coverage === 'unknown') rows.push('Coverage unknown');
+  return rows.length ? rows.join('\n') : 'No visible requirements';
+}
+
+// Pure client-side view store state (DD09 §2). All validation/application is
+// done by the actual ViewClient; this store only atomically swaps the complete
+// published visible state and clears controlled data on revocation/close.
+export type ViewDeltaClientState =
+  | Readonly<{ kind: 'loading' }>
+  | Readonly<{
+      kind: 'ready';
+      view: ViewSnapshotData;
+      basis: ViewSnapshotBasis;
+      quality: ViewSnapshotQuality;
+      mode: 'delta' | 'invalidation' | 'polling';
+      source: 'delta' | 'fallback';
+      revision?: number;
+    }>
+  | Readonly<{
+      kind: 'stale';
+      view: ViewSnapshotData;
+      basis: ViewSnapshotBasis;
+      quality: ViewSnapshotQuality;
+      mode: 'delta' | 'invalidation' | 'polling';
+      source: 'delta' | 'fallback';
+      revision?: number;
+      reason: string;
+    }>
+  | Readonly<{ kind: 'unavailable'; reason: string }>;
+
+export interface ViewDeltaClientStore {
+  getSnapshot(): ViewDeltaClientState;
+  subscribe(listener: () => void): () => void;
+  dispose(): void;
+}
+
+function stateFromDeltaSnapshot(
+  snapshot: ViewDeltaSnapshot | ViewSnapshot,
+  source: 'delta' | 'fallback'
+): ViewDeltaClientState {
+  if (snapshot.mode === 'delta') {
+    return Object.freeze({
+      kind: 'ready' as const,
+      view: snapshot.result,
+      basis: snapshot.basis,
+      quality: snapshot.quality,
+      mode: 'delta' as const,
+      source: 'delta' as const,
+      revision: (snapshot as ViewDeltaSnapshot).revision
+    });
+  }
+  return Object.freeze({
+    kind: 'ready' as const,
+    view: snapshot.result,
+    basis: snapshot.basis,
+    quality: snapshot.quality,
+    mode: snapshot.mode,
+    source: 'fallback' as const
+  });
+}
+
+function stateFromFrame(frame: ViewDeltaFrame): ViewDeltaClientState {
+  return Object.freeze({
+    kind: 'ready' as const,
+    view: frame.result,
+    basis: frame.basis,
+    quality: frame.quality,
+    mode: 'delta' as const,
+    source: 'delta' as const,
+    revision: frame.revision
+  });
+}
+
+// Creates a useSyncExternalStore-compatible view store bound to the real
+// ViewClient opt-in Delta lifecycle. It never receives partial collection
+// state: each update replaces the complete visible result atomically. An
+// invalidate event marks the previous complete view stale while the authorized
+// refetch is in flight; any terminal close clears the view entirely so a
+// revoked/old handle cannot keep displaying or resurrect old controlled data.
+export function createViewDeltaStore(view: ViewClient, request: ViewRequest): ViewDeltaClientStore {
+  let state: ViewDeltaClientState = Object.freeze({ kind: 'loading' as const });
+  let disposed = false;
+  let handle: ViewDeltaHandle | undefined;
+  let unsubscribeLegacy: (() => void) | undefined;
+  const listeners = new Set<() => void>();
+
+  function publish(next: ViewDeltaClientState) {
+    if (disposed) return;
+    state = next;
+    for (const listener of [...listeners]) {
+      try { listener(); } catch { /* One render listener cannot block others. */ }
+    }
+  }
+
+  function onClosed(closed: { reason: string }) {
+    publish(Object.freeze({ kind: 'unavailable' as const, reason: closed.reason }));
+  }
+
+  if (typeof view.observeDelta === 'function') {
+    const observer: ViewDeltaObserver = {
+      onEvent(event) {
+        if (event.type === 'snapshot') {
+          publish(stateFromDeltaSnapshot(event.snapshot, event.reason === 'fallback' ? 'fallback' : 'delta'));
+        } else if (event.type === 'delta') {
+          publish(stateFromFrame(event.frame));
+        } else if (state.kind === 'ready' || state.kind === 'stale') {
+          publish(Object.freeze({
+            kind: 'stale' as const,
+            view: state.view,
+            basis: state.basis,
+            quality: state.quality,
+            mode: state.mode,
+            source: state.source,
+            ...(state.revision === undefined ? {} : { revision: state.revision }),
+            reason: event.reason
+          }));
+        }
+      },
+      onClosed(closed) {
+        onClosed(closed);
+      }
+    };
+    handle = view.observeDelta(request, observer);
+  } else if (typeof view.observe === 'function') {
+    // Legacy fake clients without the additive method still work through the
+    // existing Snapshot lifecycle (no codec or Node runtime in the browser).
+    const stop = view.observe(request, {
+      onEvent(event) {
+        if (event.type === 'snapshot') {
+          publish(stateFromDeltaSnapshot(event.snapshot, 'fallback'));
+        } else if (state.kind === 'ready' || state.kind === 'stale') {
+          publish(Object.freeze({
+            kind: 'stale' as const,
+            view: state.view,
+            basis: state.basis,
+            quality: state.quality,
+            mode: state.mode,
+            source: state.source,
+            ...(state.revision === undefined ? {} : { revision: state.revision }),
+            reason: event.reason
+          }));
+        }
+      },
+      onClosed(closed) {
+        onClosed(closed);
+      }
+    });
+    unsubscribeLegacy = () => stop.cancel();
+  } else {
+    state = Object.freeze({ kind: 'unavailable' as const, reason: 'unsupported' });
+  }
+
+  return {
+    getSnapshot: () => state,
+    subscribe(listener) {
+      if (disposed || typeof listener !== 'function') return () => {};
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try { handle?.cancel(); } catch { /* Release the listener. */ }
+      try { unsubscribeLegacy?.(); } catch { /* Release the listener. */ }
+      handle = undefined;
+      unsubscribeLegacy = undefined;
+      listeners.clear();
+    }
+  };
+}
+
+export function renderViewDeltaState(state: ViewDeltaClientState): string {
+  if (state.kind === 'loading') return 'loading';
+  if (state.kind === 'unavailable') return state.reason;
+  const rendered = renderSnapshotData(state.view);
+  return state.kind === 'stale' ? 'stale\n' + rendered : rendered;
 }

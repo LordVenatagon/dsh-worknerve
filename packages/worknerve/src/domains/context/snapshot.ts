@@ -171,10 +171,10 @@ export function normalizeViewSnapshotConfig(
   });
 }
 
-function deepFreeze<T>(value: T): T {
+export function deepFreezeViewValue<T>(value: T): T {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
-    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreezeViewValue(child);
   }
   return value;
 }
@@ -187,7 +187,7 @@ function canonical(value: unknown): string {
     JSON.stringify(key) + ':' + canonical(record[key])).join(',') + '}';
 }
 
-function contentHash(text: string): string {
+export function viewContentHash(text: string): string {
   let hash = 0xcbf29ce484222325n;
   for (let index = 0; index < text.length; index += 1) {
     hash ^= BigInt(text.charCodeAt(index));
@@ -196,7 +196,7 @@ function contentHash(text: string): string {
   return hash.toString(16).padStart(16, '0');
 }
 
-function describe(result: ViewSnapshotData): Readonly<{
+export function describeViewSnapshotData(result: ViewSnapshotData): Readonly<{
   quality: ViewSnapshotQuality;
   canonical: string;
   version: string;
@@ -211,7 +211,7 @@ function describe(result: ViewSnapshotData): Readonly<{
     quality = Object.freeze({ coverage: result.quality.coverage, limitations });
   }
   const normalized = canonical({ result, quality });
-  return Object.freeze({ quality, canonical: normalized, version: 'vs1:' + contentHash(normalized) });
+  return Object.freeze({ quality, canonical: normalized, version: 'vs1:' + viewContentHash(normalized) });
 }
 
 function isValidRevision(value: unknown): value is string | number {
@@ -492,7 +492,7 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
     const version = described.version;
     const basis: ViewSnapshotBasis = Object.freeze({
       query: record.query,
-      basis: 'sb1:' + contentHash(record.query + '|' + version) + ':' + String(record.incarnation),
+      basis: 'sb1:' + viewContentHash(record.query + '|' + version) + ':' + String(record.incarnation),
       version,
       incarnation: record.incarnation
     });
@@ -500,7 +500,7 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
       pollIntervalMs: config.pollIntervalMs,
       maxStalenessMs: config.pollIntervalMs
     });
-    const snapshot: ViewSnapshot = deepFreeze({
+    const snapshot: ViewSnapshot = deepFreezeViewValue({
       status: 'ok' as const,
       basis,
       quality: described.quality,
@@ -516,7 +516,7 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
     });
     if (previous) {
       record.sequence += 1;
-      const invalidation: ViewSnapshotEvent = deepFreeze({
+      const invalidation: ViewSnapshotEvent = deepFreezeViewValue({
         type: 'invalidate' as const,
         sequence: record.sequence,
         incarnation: record.incarnation,
@@ -527,7 +527,7 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
       if (!record.active) return;
     }
     record.sequence += 1;
-    const event: ViewSnapshotEvent = deepFreeze({
+    const event: ViewSnapshotEvent = deepFreezeViewValue({
       type: 'snapshot' as const,
       sequence: record.sequence,
       incarnation: record.incarnation,
@@ -570,7 +570,7 @@ export function createViewSnapshotHub(options: ViewSnapshotHubOptions): ViewSnap
     }
     return {
       status: 'ok',
-      pending: Object.freeze({ result: read.result, described: describe(read.result) })
+      pending: Object.freeze({ result: read.result, described: describeViewSnapshotData(read.result) })
     };
   }
 

@@ -13,11 +13,18 @@ import { createR101RequirementSource, type RequirementSource } from '../domains/
 import { createViewClient, requestUnavailable } from '../capabilities/index.ts';
 import { createViewSessions, type ViewAdmission } from '../capabilities/view-sessions.ts';
 import { createViewSnapshotResolver } from '../capabilities/view-snapshot.ts';
+import { createViewDeltaResolver } from '../capabilities/view-delta.ts';
+import { rejectViewDelta } from '../domains/context/delta-view.ts';
 import {
   rejectViewSnapshot,
   type ViewSnapshotChangeSource,
   type ViewSnapshotConfig
 } from '../domains/context/snapshot.ts';
+import type {
+  ViewDeltaConfig,
+  ViewDeltaNotification,
+  ViewDeltaSource
+} from '../domains/context/delta-view.ts';
 import { checkAvailability as checkIntegration, owner as integration } from '../domains/integration/index.ts';
 import { checkAvailability as checkAdapter, owner as adapter } from '../domains/adapter/index.ts';
 import { owner as context } from '../domains/context/index.ts';
@@ -81,6 +88,10 @@ export interface RuntimePorts extends ViewAdmission {
   // Additive trusted change/head port for Context snapshots when no managed
   // store already supplies one. Absence selects explicit bounded polling.
   readonly changes?: ViewSnapshotChangeSource;
+  // Additive trusted Delta-view source/hub config (#65). Absence keeps the
+  // legacy snapshot-only default; observeDelta falls back to real snapshots.
+  readonly deltaView?: ViewDeltaSource;
+  readonly delta?: ViewDeltaConfig;
 }
 
 type R101Store = ReturnType<typeof openR101Store>;
@@ -117,7 +128,8 @@ function createStoreContextPolicy(
 function assemble(
   ports?: RuntimePorts,
   contextStore?: () => R101Store | undefined,
-  storeChanges?: ViewSnapshotChangeSource
+  storeChanges?: ViewSnapshotChangeSource,
+  managedDeltaSource?: ViewDeltaSource
 ) {
   const runtime = createRuntime(ports?.resources ?? []);
   return {
@@ -176,13 +188,32 @@ function assemble(
           live
         } : undefined
       });
+      const deltaSource = managedDeltaSource ?? ports?.deltaView;
+      const deltaMayRead = ports
+        ? bindRequirementReader(ports.access, verifiedSubject, context)
+        : () => true;
+      const deltaRevision = ports && typeof ports.access.contextRevision === 'function'
+        ? () => ports.access.contextRevision?.(verifiedSubject, context)
+        : undefined;
+      const deltaResolver = deltaSource
+        ? createViewDeltaResolver({
+            requirements: {
+              source: deltaSource,
+              subject: verifiedSubject,
+              mayRead: deltaMayRead,
+              live,
+              revision: deltaRevision
+            }
+          })
+        : undefined;
       return {
         ...createViewClient(generation, ports?.source, mayRead, current, contextReader, {
           subject: verifiedSubject,
           readContext: context,
           revision,
           now: ports?.clock,
-          snapshot: { resolve: snapshotResolver, config: ports?.snapshot }
+          snapshot: { resolve: snapshotResolver, config: ports?.snapshot },
+          ...(deltaResolver ? { delta: { resolve: deltaResolver, config: ports?.delta } } : {})
         }),
         active: generation.active
       };
@@ -239,6 +270,7 @@ export function decodeCanonicalSnapshot(wire: string, expected: Parameters<typeo
 export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {}) {
   let unusable = false;
   const changeListeners = new Set<() => void>();
+  const deltaListeners = new Set<(notification: ViewDeltaNotification) => void>();
 
   function watchViewChange(listener: () => void) {
     changeListeners.add(listener);
@@ -253,28 +285,86 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     }
   }
 
+  function watchDelta(listener: (notification: ViewDeltaNotification) => void) {
+    deltaListeners.add(listener);
+    return () => {
+      deltaListeners.delete(listener);
+    };
+  }
+
+  function notifyDelta(notification: ViewDeltaNotification) {
+    for (const listener of [...deltaListeners]) {
+      try { listener(notification); } catch { /* One delta observer cannot block others. */ }
+    }
+  }
+
   function createOwner() {
     return createFoundationScope(() => {
       let store: ReturnType<typeof openFoundationDatabase> | undefined;
       let r101: ReturnType<typeof openR101Store> | undefined;
       let delta: ReturnType<typeof openDeltaStore> | undefined;
+      let sourceActive = false;
       const storeChanges: ViewSnapshotChangeSource = {
         head: () => r101 ? r101.snapshotHead() : { status: 'unavailable' as const },
         watch: listener => watchViewChange(listener)
       };
-      const runtime = assemble(options.ports, () => r101, storeChanges);
+      // Trusted managed Delta source: handle/grant checks live in the #60
+      // store; only post-commit raw wire frames are published to observers.
+      const deltaSource: ViewDeltaSource = {
+        watch(listener) {
+          return watchDelta(listener);
+        },
+        open(subject) {
+          if (!sourceActive || !delta) return { status: 'unavailable' as const };
+          try {
+            const opened = delta.openHandle(subject);
+            if (opened.status !== 'ok') return { status: 'unavailable' as const };
+            const handle = opened.handle;
+            return {
+              status: 'ok' as const,
+              lease: {
+                read() {
+                  if (!sourceActive || !delta) return { status: 'unavailable' as const };
+                  try {
+                    const read = delta.read(handle);
+                    if (read.status === 'ok') {
+                      return {
+                        status: 'ok' as const,
+                        state: { stream: read.stream, snapshot: read.snapshot, receipts: read.receipts }
+                      };
+                    }
+                    return read.status === 'unauthorized'
+                      ? { status: 'unauthorized' as const }
+                      : { status: 'unavailable' as const };
+                  } catch {
+                    return { status: 'unavailable' as const };
+                  }
+                }
+              }
+            };
+          } catch {
+            return { status: 'unavailable' as const };
+          }
+        }
+      };
+      const runtime = assemble(options.ports, () => r101, storeChanges, deltaSource);
       try {
         store = options.databasePath === undefined ? undefined : openFoundationDatabase(options.databasePath);
         r101 = options.r101DatabasePath === undefined ? undefined : openR101Store(options.r101DatabasePath);
         delta = options.deltaDatabasePath === undefined ? undefined : openDeltaStore(options.deltaDatabasePath);
-        return { runtime, store, r101, delta, started: runtime.start() === 'started' };
+        sourceActive = true;
+        const acquired = { runtime, store, r101, delta, started: runtime.start() === 'started' };
+        if (!acquired.started) sourceActive = false;
+        return { ...acquired, deactivate: () => { sourceActive = false; } };
       } catch (error) {
+        sourceActive = false;
         try { delta?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { r101?.close(); } catch { /* Preserve the acquisition failure. */ }
         try { store?.close(); } catch { /* Preserve the acquisition failure. */ }
         throw error;
       }
-    }, async ({ runtime, store, r101, delta }) => {
+    }, async ({ runtime, store, r101, delta, deactivate }) => {
+      deactivate();
       try {
         runtime.close();
         if (!await runtime.released()) unusable = true;
@@ -457,15 +547,24 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         },
         reset(stream: Parameters<typeof activeStore.reset>[0], wire: Parameters<typeof activeStore.reset>[1]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
-          return activeStore.reset(stream, wire);
+          const result = activeStore.reset(stream, wire);
+          if (result.status === 'ok') notifyDelta({ kind: 'reset' });
+          return result;
         },
         grant(subject: Parameters<typeof activeStore.grant>[0]) {
           if (owner !== generation) return { status: 'invalid' } as const;
-          return activeStore.grant(subject);
+          const result = activeStore.grant(subject);
+          // A new grant increments the authorization generation and revokes
+          // prior handles: old observers are fenced; new observe gets a new
+          // handle/generation and fresh baseline.
+          if (result.status === 'ok') notifyDelta({ kind: 'revoked', subject });
+          return result;
         },
         revoke(subject: Parameters<typeof activeStore.revoke>[0]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
-          return activeStore.revoke(subject);
+          const result = activeStore.revoke(subject);
+          if (result.status === 'ok') notifyDelta({ kind: 'revoked', subject });
+          return result;
         },
         openHandle(subject: Parameters<typeof activeStore.openHandle>[0]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
@@ -474,7 +573,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         apply(handle: Parameters<typeof activeStore.apply>[0], wire: Parameters<typeof activeStore.apply>[1]) {
           if (owner !== generation) return { status: 'unavailable' } as const;
           const result = activeStore.apply(handle, wire);
-          if (result.status === 'applied') notifyViewChange();
+          if (result.status === 'applied') {
+            notifyViewChange();
+            notifyDelta({ kind: 'frame', wire });
+          }
           return result;
         },
         read(handle: Parameters<typeof activeStore.read>[0]) {
@@ -553,6 +655,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         observe(request, observer) {
           if (typeof view.observe !== 'function') return rejectViewSnapshot(observer, 'unsupported');
           return view.observe(request, observer);
+        },
+        observeDelta(request, observer) {
+          if (typeof view.observeDelta !== 'function') return rejectViewDelta(observer, 'unsupported');
+          return view.observeDelta(request, observer);
         }
       };
     })

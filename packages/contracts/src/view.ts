@@ -218,4 +218,84 @@ export interface ViewClient {
   onClose(listener: () => void): () => void;
   // Optional additive snapshot lifecycle. Legacy/fake ViewClients remain valid.
   observe?(request: ViewRequest, observer: ViewSnapshotObserver): ViewSnapshotHandle;
+  // Optional additive, opt-in Delta lifecycle (#65). It shares the existing
+  // authorized view result shape and never changes the legacy query/observe
+  // Snapshot default. Consumers that do not call it keep Snapshot/invalidation.
+  observeDelta?(request: ViewRequest, observer: ViewDeltaObserver): ViewDeltaHandle;
 }
+
+// Additive opt-in authorized Delta lifecycle (M3 #65). A Delta frame carries
+// the complete authorized visible state after one atomic canonical batch; a
+// consumer never receives collection-by-collection partial state. The
+// versioned projection name is part of the client contract so a host/consumer
+// can prove which mapping produced the visible result. The canonical rc.2
+// Snapshot/Delta wire remains owned by @worknerve/contracts/delta.
+export type ViewDeltaInvalidationReason =
+  | 'base-mismatch'
+  | 'stream-mismatch'
+  | 'epoch-mismatch'
+  | 'protocol-mismatch'
+  | 'codec-mismatch'
+  | 'digest-conflict'
+  | 'receipt-conflict'
+  | 'malformed'
+  | 'slow-consumer'
+  | 'reset'
+  | 'changed'
+  | 'refresh'
+  | 'projection-unavailable'
+  | 'rejected';
+
+export type ViewDeltaSnapshot = Readonly<{
+  status: 'ok';
+  basis: ViewSnapshotBasis;
+  quality: ViewSnapshotQuality;
+  mode: 'delta';
+  projection: string;
+  freshness: Readonly<{ pollIntervalMs: number; maxStalenessMs: number }>;
+  revision: number;
+  result: ViewSnapshotData;
+}>;
+
+export type ViewDeltaFrame = Readonly<{
+  status: 'ok';
+  basis: ViewSnapshotBasis;
+  quality: ViewSnapshotQuality;
+  projection: string;
+  freshness: Readonly<{ pollIntervalMs: number; maxStalenessMs: number }>;
+  result: ViewSnapshotData;
+  baseRevision: number;
+  revision: number;
+  commitId: string;
+  receiptId: string;
+  digest: string;
+}>;
+
+export type ViewDeltaEvent =
+  | Readonly<{
+      type: 'snapshot';
+      sequence: number;
+      incarnation: number;
+      reason: 'baseline' | 'resnapshot' | 'fallback';
+      snapshot: ViewDeltaSnapshot | ViewSnapshot;
+    }>
+  | Readonly<{
+      type: 'delta';
+      sequence: number;
+      incarnation: number;
+      frame: ViewDeltaFrame;
+    }>
+  | Readonly<{
+      type: 'invalidate';
+      sequence: number;
+      incarnation: number;
+      reason: ViewDeltaInvalidationReason;
+      previous: Readonly<{ basis: string; version: string; revision?: number }>;
+    }>;
+
+export interface ViewDeltaObserver {
+  onEvent(event: ViewDeltaEvent): void;
+  onClosed?(closed: ViewSnapshotClosed): void;
+}
+
+export interface ViewDeltaHandle extends ViewSnapshotHandle {}

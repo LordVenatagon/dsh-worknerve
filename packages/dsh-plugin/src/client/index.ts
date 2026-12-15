@@ -1,6 +1,11 @@
 import type { StructureReport } from '@worknerve/contracts/structure';
 import type { ViewClient } from '@worknerve/contracts/view';
-import { renderRequirementView, structureLabel } from '@worknerve/presentation/structure';
+import {
+  createViewDeltaStore,
+  renderRequirementView,
+  renderViewDeltaState,
+  structureLabel
+} from '@worknerve/presentation/structure';
 
 export function clientStructureLabel(report: StructureReport): string {
   return structureLabel(report);
@@ -9,3 +14,5 @@ export function clientStructureLabel(report: StructureReport): string {
 export function renderRequirements(view: ViewClient): Promise<string> {
   return renderRequirementView(view);
 }
+
+export { createViewDeltaStore, renderViewDeltaState };

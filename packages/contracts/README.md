@@ -56,6 +56,21 @@ no wire fields, protocol version, codec alias or copied schema.
   in `@worknerve/core/structure` / `@worknerve/dsh-plugin/backend`. Existing #61/#62/#64 Snapshot
   paths remain unchanged and do not depend on Delta; clients never import this Node entry.
 
+## Opt-in authorized view Delta lifecycle (#65)
+
+`@worknerve/contracts/view` additively defines `ViewClient.observeDelta?`, `ViewDeltaEvent`,
+`ViewDeltaSnapshot`, `ViewDeltaFrame` and `ViewDeltaHandle`. Calling the optional method opts into
+the authorized Delta lifecycle for the versioned `worknerve.rc02-requirements-view/v1` projection of
+the complete rc.2 nine-collection Snapshot; existing `query` and `observe` keep their Snapshot and
+invalidation/polling behavior and are the fallback when Delta is absent or initially unavailable.
+A published `delta` frame always carries the complete visible result after one atomically validated
+batch. Hidden/internal-only differences update the applied canonical revision silently and never
+advance the visible `vs1:` version or emit an event. Invalidation/gap/conflict/overflow triggers an
+authorized fresh Snapshot; revoke/generation/disconnect close and clear controlled state, and old
+handles/callbacks never revive. The wire codec/strict staging/receipt decision still live only in the
+Node-only `./delta` entry and the managed SQLite owner; browser/client bundles only consume the pure
+`ViewClient`/presentation store contract and never include Ajv, the codec or Node APIs.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.
