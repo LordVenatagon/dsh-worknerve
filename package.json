@@ -28,7 +28,9 @@
     "test:host": "node tests/host/dsh-foundation.mjs",
     "test:host:client": "node tests/host/dsh-client-foundation.mjs",
     "test:host:workbench": "node tests/host/dsh-workbench.mjs",
-    "test:host:source-sync": "node tests/host/dsh-source-sync.mjs"
+    "test:host:source-sync": "node tests/host/dsh-source-sync.mjs",
+    "trial:dsh-workbench": "node scripts/trial-dsh-workbench.mjs",
+    "test:host:workbench-builtin": "node tests/host/dsh-workbench-builtin.mjs"
   },
   "devDependencies": {
     "@playwright/test": "catalog:",

@@ -45,7 +45,10 @@ function isDateText(value: unknown): value is string {
 
 function fallbackObservedAt(hint: SyntheticUpdateHint): string {
   if (typeof hint.basis?.observedAt === 'string') return hint.basis.observedAt;
-  if (typeof hint.occurredAt === 'string') return hint.occurredAt;
+  if (typeof hint.occurredAt === 'string') {
+    const instant = Date.parse(hint.occurredAt);
+    if (Number.isFinite(instant)) return new Date(instant + 5000).toISOString().replace('.000Z', 'Z');
+  }
   return '2026-12-15T00:00:00Z';
 }
 
@@ -63,7 +66,7 @@ export function createBuiltinSyntheticRequirementsSource(hint: SyntheticUpdateHi
     label: '合成需求源改期到 ' + plannedDate,
     observedAt: fallbackObservedAt(hint),
     source: 'worknerve-synthetic-requirements',
-    version: 1
+    version: revision
   };
   const body = (page: number) => ({
     page,
