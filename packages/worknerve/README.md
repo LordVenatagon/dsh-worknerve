@@ -43,8 +43,15 @@ runtime.recovery().state();            // { enabled, status, recoveryIncarnation
 runtime.recovery().admit(input);       // evaluateRecoveryGate(input) + persist fence/incarnation + owner fencing
 ```
 
-Without `recovery`, legacy calls behave as before. With `recovery: { mode: 'fail-closed' }`
-both database paths are required. **Every recovery-aware `start()` / restart** persists
+Without `recovery`, an ordinary never-recovery-marked legacy database behaves as before.
+However, if either database carries any durable recovery marker (`R-101 recovery_state`
+row, `REQ-050 recovery_fence` / `recovery_fenced_intent` row, or a `recovery-*`
+cancelled reminder/due reason), the legacy runtime refuses to start (`start()` returns
+`unavailable`, no R-101/REQ-050/view facade is exposed) and does not clear the marker;
+opening those databases again requires recovery-aware mode plus a fresh explicit
+`admit`. A legacy backup that was never recovery-marked has no marker to detect and is
+still governed only by the legacy opt-out residual (no trusted anchor). With
+`recovery: { mode: 'fail-closed' }` both database paths are required. **Every recovery-aware `start()` / restart** persists
 `blocked` under a new recovery incarnation and does not reconstruct previous fresh
 reconfirmations or grants; the host must call `admit` again with valid current trusted
 inputs. Backup-resident integrity/marker/grant/approval evidence is never trusted.
@@ -64,7 +71,11 @@ immediately denies the subject/scope and withdraws it from persisted recovery
 reconfirmations; direct `r101().grant`/`req050().grant` are disabled in recovery-aware
 mode so a revoke cannot be undone without a new explicit `admit(input)` whose current
 reconfirmation includes that subject+scope. Restart still returns blocked with no old
-grants or reconfirmations restored.
+grants or reconfirmations restored. When the last reconfirmation is withdrawn, the
+runtime and both SQLite owners (`recovery_state` and `recovery_fence`) are downgraded to
+persisted `blocked`/`closed` with a new incarnation; no `fresh-baseline-only` plus empty
+reconfirmation window survives, and all subject/global operations (including
+`snapshotHead` and `setConnectivity`) are unavailable until a new explicit `admit`.
 Old pending/claimed reminders are durably cancelled with `recovery-*` reasons, old
 scheduled dues with `recovery-delivery-closed`, old accepted reminders stay accepted as
 history-only and are refused by `claim`/`accept`; projections hide fenced old intents,
@@ -72,5 +83,9 @@ history-only and are refused by `claim`/`accept`; projections hide fenced old in
 basis can create new reminders normally. The pure policy lives in
 `src/kernels/data/recovery-gate.ts` and is re-exported by `@worknerve/core/structure` and
 `@worknerve/dsh-plugin/backend`. It does not authenticate current trusted inputs, does
-not prove rollback resistance and is not a production recovery plan; callers that omit
-the option remain on the legacy path.
+not prove rollback resistance and is not a production recovery plan. The R-101 write
+lock is preflighted before either owner is touched, so a held `BEGIN IMMEDIATE` lock
+yields closed/unavailable without partial owner state; a second recovery-aware start
+supersedes the first instance's fresh state in SQLite and fences its long-lived facades.
+Single-writer, in-process assumptions remain; cross-process full concurrency, disk-full,
+true power loss, hardware faults and Windows ACL are not validated by this slice.

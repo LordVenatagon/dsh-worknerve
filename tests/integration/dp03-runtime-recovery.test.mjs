@@ -7,11 +7,15 @@
 // production recovery plan, not real hosts/enterprises/external delivery.
 
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   admitAtGate, createManagedBackendRuntime, evaluateRecoveryGate, RECOVERY_GATE_VERSION
 } from '@worknerve/dsh-plugin/backend';
@@ -25,6 +29,7 @@ const E1_ID = 'r101:R-101:reschedule:1';
 const E2_ID = 'r101:R-101:reschedule:2';
 const unavailable = { status: 'unavailable' };
 const RECOVERY = { mode: 'fail-closed' };
+const TEST_WORKSPACE = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 function scratch(t, prefix = 'worknerve-dp03-runtime-') {
   const root = mkdtempSync(join(tmpdir(), prefix));
@@ -89,6 +94,102 @@ function dbRows(path, sql, ...parameters) {
   } finally {
     database.close();
   }
+}
+
+function dbExec(path, sql, ...parameters) {
+  const database = new DatabaseSync(path);
+  try {
+    if (parameters.length === 0) database.exec(sql);
+    else database.prepare(sql).run(...parameters);
+  } finally {
+    database.close();
+  }
+}
+
+function legacyRuntime(paths) {
+  return createManagedBackendRuntime({ r101DatabasePath: paths.r101, req050DatabasePath: paths.req050 });
+}
+
+function recoveryRuntime(paths, withDelta = true) {
+  return createManagedBackendRuntime({
+    r101DatabasePath: paths.r101, req050DatabasePath: paths.req050,
+    ...(withDelta ? { deltaDatabasePath: join(dirname(paths.r101), 'delta.sqlite') } : {}),
+    recovery: RECOVERY
+  });
+}
+
+async function assertLegacyRefusesMarked(paths, label) {
+  const legacy = legacyRuntime(paths);
+  let started;
+  try {
+    started = await legacy.start();
+    assert.equal(started, 'unavailable', label + ': legacy start must refuse marked DB');
+    assert.equal(legacy.r101(), undefined, label);
+    assert.equal(legacy.req050(), undefined, label);
+    assert.equal(legacy.r101Source('A'), undefined, label);
+    assert.deepEqual(await legacy.openView('A').query(observations), unavailable, label);
+    assert.deepEqual(await legacy.openView('T').query(riskQuery), unavailable, label);
+    const second = await legacy.start();
+    assert.equal(second, 'unavailable', label + ': repeated legacy start still refuses');
+  } finally {
+    try { await legacy.close(); } catch { /* cleanup */ }
+  }
+}
+
+// Recovery-aware start on damaged/corrupted state must either fail to start
+// unavailable (zero facades) or start strictly blocked/closed with no grants.
+async function assertRecoveryFailClosed(paths, label, { expectStarted = undefined } = {}) {
+  const runtime = recoveryRuntime(paths, false);
+  let started;
+  let threw = false;
+  let outcome;
+  try {
+    started = await runtime.start();
+  } catch {
+    threw = true;
+  }
+  if (!threw && started === 'started') {
+    if (expectStarted === false) assert.fail(label + ': expected fail-closed unavailable start');
+    const state = runtime.recovery().state();
+    assert.equal(state.enabled, true, label);
+    assert.equal(state.status, 'blocked', label + ' started must be blocked, not fresh');
+    assert.equal(state.admission, 'closed', label);
+    assert.equal(state.delivery, 'closed', label);
+    assert.equal(state.realtime, false, label);
+    assert.deepEqual(state.reconfirmations, [], label);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable, label);
+    assert.deepEqual(await readRisk(runtime, 'A'), unavailable, label);
+    assert.deepEqual(runtime.r101().snapshotHead(), unavailable, label);
+    assert.deepEqual(runtime.req050().risk().setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable, label);
+    // Raw DB must carry the blocked fence and no grants, and old reminders stay canceled/fenced.
+    assert.deepEqual(dbRows(paths.r101, 'SELECT status FROM recovery_state'), [['blocked']], label);
+    assert.deepEqual(dbRows(paths.r101, 'SELECT subject FROM grant'), [], label);
+    assert.deepEqual(dbRows(paths.req050, 'SELECT subject FROM source_grant'), [], label);
+    assert.deepEqual(dbRows(paths.req050, 'SELECT status FROM recovery_fence'), [['blocked']], label);
+    const intents = dbRows(paths.req050, 'SELECT status, cancel_reason FROM risk_intent ORDER BY intent_key');
+    assert.ok(intents.every(row => row[0] === 'cancelled' || (row[0] === 'accepted' && row[1] === null) || row[0] === 'cancelled'),
+      label + ' reminders must not be deliverable: ' + JSON.stringify(intents));
+    assert.ok(intents.every(row => row[0] !== 'pending' && row[0] !== 'claimed'), label);
+    outcome = {
+      label, outcome: 'started-blocked', status: state.status, continuity: state.continuity,
+      grants: 0, deliverableCandidates: 0
+    };
+  } else {
+    if (expectStarted === true) assert.fail(label + ': expected started blocked');
+    assert.equal(threw, false, label + ' start should resolve unavailable');
+    assert.equal(started, 'unavailable', label);
+    const state = runtime.recovery().state();
+    assert.notEqual(state.status, 'fresh-baseline-only', label);
+    assert.equal(state.admission, 'closed', label);
+    assert.equal(state.delivery, 'closed', label);
+    assert.equal(runtime.r101(), undefined, label);
+    assert.equal(runtime.req050(), undefined, label);
+    assert.deepEqual(await runtime.openView('A').query(observations), unavailable, label);
+    assert.deepEqual(runtime.recovery().admit({}), { status: 'unavailable', reason: 'runtime-unavailable' }, label);
+    outcome = { label, outcome: threw ? 'threw-fail-closed' : 'start-unavailable', status: state.status };
+  }
+  try { await runtime.close(); } catch { /* cleanup */ }
+  return outcome;
 }
 
 function fileState(directory) {
@@ -948,5 +1049,709 @@ test('DP-03 F2 regression: facades captured while fresh are fenced after a block
     assert.deepEqual(await runtime.close(), 'closed');
   } finally {
     try { await runtime.close(); } catch { /* cleanup */ }
+  }
+});
+
+test('DP-03 O1 regression: withdrawing the last reconfirmation persists blocked in both owners, fences every subject/global op and old facades, survives restart blocked, and only a new explicit admit reopens', async t => {
+  const archive = await prepareArchive(t);
+  const restored = restoreCopy(archive.root, archive.backupDirs.claimed, 'restored-o1-last-withdraw');
+  let runtime = await openRecovery(restored.paths);
+  try {
+    assert.equal(runtime.recovery().state().status, 'blocked');
+    const admitted = runtime.recovery().admit(gateInput(archive));
+    assert.equal(admitted.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 2);
+    const oldR101 = runtime.r101();
+    const oldRisk = runtime.req050().risk();
+    assert.equal((await readObservations(runtime, 'A')).status, 'ok');
+    assert.equal((await readRisk(runtime, 'A')).status, 'ok');
+    assert.equal(oldR101.snapshotHead().status, 'ok');
+
+    // Three reconfirmations exist: A/R-101, A/REQ-050, T/REQ-050.
+    assert.deepEqual(runtime.r101().revoke('A'), { status: 'ok' });
+    let state = runtime.recovery().state();
+    assert.equal(state.status, 'fresh-baseline-only');
+    assert.equal(state.recoveryIncarnation, 2);
+    assert.deepEqual(state.reconfirmations.map(entry => [entry.subject, entry.scope]), [['A', 'REQ-050'], ['T', 'REQ-050']]);
+    assert.deepEqual(runtime.req050().revoke({ subject: 'A', source: 'requirements' }), { status: 'ok' });
+    state = runtime.recovery().state();
+    assert.equal(state.status, 'fresh-baseline-only');
+    assert.deepEqual(state.reconfirmations.map(entry => [entry.subject, entry.scope]), [['T', 'REQ-050']]);
+
+    // Last reconfirmation withdrawn: O1 requires persisted blocked/closed, not fresh+[].
+    assert.deepEqual(runtime.req050().revoke({ subject: 'T', source: 'deployments' }), { status: 'ok' });
+    state = runtime.recovery().state();
+    assert.equal(state.status, 'blocked');
+    assert.equal(state.admission, 'closed');
+    assert.equal(state.delivery, 'closed');
+    assert.equal(state.realtime, false);
+    assert.equal(state.recoveryClaim, 'unverified');
+    assert.equal(state.continuity, 'unknown');
+    assert.equal(state.recoveryIncarnation, 3);
+    assert.deepEqual(state.reconfirmations, []);
+
+    // Both SQLite owners carry the same blocked/closed fence; no grants remain.
+    assert.deepEqual(
+      dbRows(restored.paths.r101, 'SELECT status, incarnation, continuity, delivery, reconfirmations_json FROM recovery_state'),
+      [['blocked', 3, 'unknown', 'closed', '[]']]
+    );
+    assert.deepEqual(
+      dbRows(restored.paths.req050, 'SELECT status, recovery_incarnation, continuity, delivery FROM recovery_fence'),
+      [['blocked', 3, 'unknown', 'closed']]
+    );
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT subject FROM grant'), []);
+    assert.deepEqual(dbRows(restored.paths.req050, 'SELECT subject FROM source_grant'), []);
+
+    // Every subject and global operation is unavailable on new facades and previously captured facades.
+    for (const subject of ['A', 'B', 'T']) {
+      assert.deepEqual(await readObservations(runtime, subject), unavailable, subject);
+      assert.deepEqual(await readRisk(runtime, subject), unavailable, subject);
+      assert.deepEqual(runtime.r101().read({ subject, requirementId: 'R-101' }), unavailable, subject);
+    }
+    assert.deepEqual(runtime.r101().snapshotHead(), unavailable);
+    assert.deepEqual(runtime.r101().grant('A'), unavailable);
+    assert.deepEqual(runtime.r101().markSeen(archive.originalE1Command), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'A', source: 'deployments' }), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(runtime.req050().risk().setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable);
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'A' }), unavailable);
+    assert.deepEqual(runtime.req050().risk().history({ subject: 'T' }), unavailable);
+    assert.deepEqual(oldR101.snapshotHead(), unavailable);
+    assert.deepEqual(oldR101.revoke('A'), unavailable);
+    assert.deepEqual(oldRisk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable);
+    assert.deepEqual(oldRisk.candidates({ subject: 'A' }), unavailable);
+    assert.equal(dbRows(restored.paths.req050, 'SELECT connectivity FROM risk_source_state')[0][0], 'connected');
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['blocked', 3]]);
+    assert.deepEqual(dbRows(restored.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 3]]);
+
+    // close/reopen remains blocked (new incarnation), global ops still unavailable.
+    assert.equal(await runtime.close(), 'closed');
+    runtime = await openRecovery(restored.paths);
+    state = runtime.recovery().state();
+    assert.equal(state.status, 'blocked');
+    assert.equal(state.recoveryIncarnation, 4);
+    assert.deepEqual(state.reconfirmations, []);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.r101().snapshotHead(), unavailable);
+    assert.deepEqual(runtime.req050().risk().setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable);
+    assert.deepEqual(
+      dbRows(restored.paths.r101, 'SELECT status, incarnation, reconfirmations_json FROM recovery_state'),
+      [['blocked', 4, '[]']]
+    );
+    assert.deepEqual(
+      dbRows(restored.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'),
+      [['blocked', 4]]
+    );
+    assert.equal(dbRows(restored.paths.req050, 'SELECT connectivity FROM risk_source_state')[0][0], 'connected');
+
+    // Only a new explicit valid admit reopens fresh; old reminders remain canceled.
+    const reopened = runtime.recovery().admit(gateInput(archive));
+    assert.equal(reopened.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().status, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 5);
+    const baseline = await readObservations(runtime, 'A');
+    assert.equal(baseline.status, 'ok');
+    assert.equal(baseline.events[0].seen, false);
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    assert.equal(await runtime.close(), 'closed');
+    runtime = undefined;
+  } finally {
+    if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
+  }
+});
+
+test('DP-03 anti-bypass: recovery-marked blocked and fresh databases refuse legacy runtime access without clearing markers; recovery-aware reopen stays blocked until a new explicit admit; ordinary unmarked legacy stays compatible', async t => {
+  const archive = await prepareArchive(t);
+
+  // ---- blocked marked DB ----
+  const blockedCopy = restoreCopy(archive.root, archive.backupDirs.claimed, 'marked-blocked');
+  let rec = await openRecovery(blockedCopy.paths);
+  assert.equal(rec.recovery().state().status, 'blocked');
+  assert.equal(await rec.close(), 'closed');
+  await assertLegacyRefusesMarked(blockedCopy.paths, 'blocked-marked');
+  // Markers and owner state were not cleared by legacy attempts; old grants/reminders are not exposed or recreated.
+  assert.deepEqual(dbRows(blockedCopy.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['blocked', 1]]);
+  assert.deepEqual(dbRows(blockedCopy.paths.req050, 'SELECT status, recovery_incarnation, delivery FROM recovery_fence'), [['blocked', 1, 'closed']]);
+  assert.deepEqual(dbRows(blockedCopy.paths.r101, 'SELECT subject FROM grant'), []);
+  assert.deepEqual(dbRows(blockedCopy.paths.req050, 'SELECT subject FROM source_grant'), []);
+  assert.deepEqual(
+    dbRows(blockedCopy.paths.req050, 'SELECT subject, status, cancel_reason FROM risk_intent ORDER BY subject'),
+    [['A', 'cancelled', 'recovery-pending-no-auto-resend'], ['T', 'cancelled', 'recovery-claimed-uncertain-no-replay']]
+  );
+  rec = await openRecovery(blockedCopy.paths);
+  assert.equal(rec.recovery().state().status, 'blocked');
+  assert.equal(rec.recovery().state().recoveryIncarnation, 2);
+  assert.deepEqual(await readObservations(rec, 'A'), unavailable);
+  assert.deepEqual(rec.req050().risk().candidates({ subject: 'A' }), unavailable);
+  assert.equal(await rec.close(), 'closed');
+
+  // ---- fresh marked DB (contains fresh grants, fresh seen row, old reminders fenced) ----
+  const freshCopy = restoreCopy(archive.root, archive.backupDirs.claimed, 'marked-fresh');
+  rec = await openRecovery(freshCopy.paths);
+  assert.equal(rec.recovery().state().status, 'blocked');
+  assert.equal(rec.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+  assert.equal(rec.recovery().state().status, 'fresh-baseline-only');
+  assert.equal(rec.recovery().state().recoveryIncarnation, 2);
+  const freshBaseline = await readObservations(rec, 'A');
+  assert.equal(freshBaseline.status, 'ok');
+  assert.equal(freshBaseline.events[0].seen, false);
+  const freshSeen = rec.r101().markSeen(seenCommand(freshBaseline, freshBaseline.events[0], {
+    command: 'seen-in-fresh-before-legacy-probe', digest: 'seen-in-fresh-before-legacy-probe-digest',
+    at: '2026-12-16T02:00:00Z'
+  }));
+  assert.equal(freshSeen.status, 'ok');
+  assert.equal((await readObservations(rec, 'A')).events[0].seen, true);
+  assert.equal(await rec.close(), 'closed');
+  const freshGrantsBefore = dbRows(freshCopy.paths.r101, 'SELECT subject, requirementId FROM grant ORDER BY subject');
+  const freshSourceGrantsBefore = dbRows(freshCopy.paths.req050, 'SELECT subject, partition_key FROM source_grant ORDER BY subject, partition_key');
+  const freshSeenBefore = dbRows(freshCopy.paths.r101, 'SELECT subject, auth_generation, observation_id, command FROM personal_seen ORDER BY subject, auth_generation, command');
+  assert.deepEqual(freshGrantsBefore, [['A', 'R-101']]);
+  assert.equal(freshSourceGrantsBefore.length, 4);
+  assert.ok(freshSeenBefore.some(row => row[3] === 'seen-in-fresh-before-legacy-probe'));
+
+  // Legacy runtime must refuse and expose nothing, leaving markers/grants/reminders untouched.
+  await assertLegacyRefusesMarked(freshCopy.paths, 'fresh-marked');
+  assert.deepEqual(dbRows(freshCopy.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['fresh-baseline-only', 2]]);
+  assert.deepEqual(dbRows(freshCopy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['fresh-baseline-only', 2]]);
+  assert.deepEqual(dbRows(freshCopy.paths.r101, 'SELECT subject, requirementId FROM grant ORDER BY subject'), freshGrantsBefore);
+  assert.deepEqual(dbRows(freshCopy.paths.req050, 'SELECT subject, partition_key FROM source_grant ORDER BY subject, partition_key'), freshSourceGrantsBefore);
+  assert.deepEqual(dbRows(freshCopy.paths.r101, 'SELECT subject, auth_generation, observation_id, command FROM personal_seen ORDER BY subject, auth_generation, command'), freshSeenBefore);
+
+  // Recovery-aware reopen under option A is blocked (new incarnation), clears old grants, and never inherits the old fresh seen.
+  rec = await openRecovery(freshCopy.paths);
+  assert.equal(rec.recovery().state().status, 'blocked');
+  assert.equal(rec.recovery().state().recoveryIncarnation, 3);
+  assert.deepEqual(rec.recovery().state().reconfirmations, []);
+  assert.deepEqual(await readObservations(rec, 'A'), unavailable);
+  assert.deepEqual(dbRows(freshCopy.paths.r101, 'SELECT status, incarnation, reconfirmations_json FROM recovery_state'), [['blocked', 3, '[]']]);
+  assert.deepEqual(dbRows(freshCopy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 3]]);
+  assert.deepEqual(dbRows(freshCopy.paths.r101, 'SELECT subject FROM grant'), []);
+  assert.deepEqual(dbRows(freshCopy.paths.req050, 'SELECT subject FROM source_grant'), []);
+  const readmitted = rec.recovery().admit(gateInput(archive));
+  assert.equal(readmitted.decision, 'fresh-baseline-only');
+  assert.equal(rec.recovery().state().recoveryIncarnation, 4);
+  const reopenBaseline = await readObservations(rec, 'A');
+  assert.equal(reopenBaseline.status, 'ok');
+  assert.equal(reopenBaseline.events[0].seen, false, 'seen recorded before legacy probe/restart is history only');
+  assert.ok(reopenBaseline.authGeneration > freshSeen.receipt.authGeneration);
+  assert.deepEqual(rec.r101().markSeen(seenCommand(freshBaseline, freshBaseline.events[0], {
+    command: 'seen-in-fresh-before-legacy-probe', digest: 'seen-in-fresh-before-legacy-probe-digest',
+    at: '2026-12-16T02:00:00Z'
+  })), { status: 'stale-handle' });
+  assert.deepEqual(rec.req050().risk().candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+  assert.deepEqual(rec.req050().risk().candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+  assert.equal(rec.req050().risk().history({ subject: 'A' }).intents[0].cancelReason, 'recovery-pending-no-auto-resend');
+  assert.equal(await rec.close(), 'closed');
+
+  // ---- ordinary never-recovery-marked legacy DB still works exactly as legacy ----
+  const plainDir = join(archive.root, 'plain-legacy-new');
+  mkdirSync(plainDir, { recursive: true });
+  const plain = await openLegacy(pathsIn(plainDir));
+  try {
+    fx.seedSeenSlice(plain);
+    const legacyView = await readObservations(plain, 'A');
+    assert.equal(legacyView.status, 'ok');
+    assert.equal(plain.recovery().enabled, false);
+    assert.equal(plain.recovery().state().status, 'legacy');
+    const legacyRiskA = plain.req050().risk().candidates({ subject: 'A' });
+    assert.equal(legacyRiskA.status, 'ok');
+    assert.equal(legacyRiskA.candidates.length, 1);
+    assert.equal(legacyRiskA.candidates[0].status, 'pending');
+    assert.deepEqual(dbRows(pathsIn(plainDir).r101, 'SELECT count(*) FROM recovery_state'), [[0]]);
+    assert.deepEqual(dbRows(pathsIn(plainDir).req050, 'SELECT count(*) FROM recovery_fence'), [[0]]);
+  } finally {
+    assert.equal(await plain.close(), 'closed');
+  }
+  // An older unmarked temp backup (made before any recovery use) still opens in legacy mode.
+  const unmarkedOld = restoreCopy(archive.root, archive.backupDirs.pending, 'unmarked-old-legacy');
+  const oldLegacy = await openLegacy(unmarkedOld.paths);
+  try {
+    const oldView = await readObservations(oldLegacy, 'A');
+    assert.equal(oldView.status, 'ok');
+    assert.equal(oldView.events[0].seen, true);
+    const oldCandidates = oldLegacy.req050().risk().candidates({ subject: 'A' });
+    assert.equal(oldCandidates.status, 'ok');
+    assert.equal(oldCandidates.candidates.length, 1);
+    assert.equal(oldCandidates.candidates[0].status, 'pending');
+  } finally {
+    assert.equal(await oldLegacy.close(), 'closed');
+  }
+});
+
+test('DP-03 anti-bypass markers: any durable recovery marker independently blocks legacy opt-out; recovery-aware start on a marked old DB still begins blocked and clears grants', async t => {
+  const archive = await prepareArchive(t);
+  const cases = [];
+
+  // 1. R-101 recovery_state row only.
+  const r101Only = restoreCopy(archive.root, archive.backupDirs.claimed, 'marker-r101-only');
+  dbExec(r101Only.paths.r101,
+    "INSERT INTO recovery_state(id, status, incarnation, continuity, delivery, reconfirmations_json, gate_json, updated_at) VALUES (1, 'blocked', 1, 'unknown', 'closed', '[]', '{}', '2026-12-16T00:00:00.000Z')");
+  cases.push(['r101-recovery-state-only', r101Only.paths, 2]);
+
+  // 2. REQ-050 recovery_fence row only.
+  const fenceOnly = restoreCopy(archive.root, archive.backupDirs.claimed, 'marker-req-fence-only');
+  dbExec(fenceOnly.paths.req050,
+    "INSERT INTO recovery_fence(id, status, recovery_incarnation, continuity, delivery, gate_json, updated_at) VALUES (1, 'blocked', 1, 'unknown', 'closed', '{}', '2026-12-16T00:00:00.000Z')");
+  cases.push(['req050-recovery-fence-only', fenceOnly.paths, 1]);
+
+  // 3. REQ-050 recovery_fenced_intent row only.
+  const fencedOnly = restoreCopy(archive.root, archive.backupDirs.claimed, 'marker-fenced-intent-only');
+  dbExec(fencedOnly.paths.req050,
+    "INSERT INTO recovery_fenced_intent(intent_key, subject, prior_status, disposition, cancel_reason, fenced_at) VALUES ('synthetic-old-intent', 'A', 'pending', 'held-unknown-no-auto-resend', 'recovery-pending-no-auto-resend', '2026-12-16T00:00:00.000Z')");
+  cases.push(['req050-fenced-intent-only', fencedOnly.paths, 1]);
+
+  // 4. Recovery-* cancel_reason residue only (no fence/recovery_state rows).
+  const reasonOnly = restoreCopy(archive.root, archive.backupDirs.claimed, 'marker-recovery-reason-only');
+  dbExec(reasonOnly.paths.req050,
+    "UPDATE risk_intent SET status = 'cancelled', cancel_reason = 'recovery-pending-no-auto-resend' WHERE subject = 'A' AND status = 'pending'");
+  cases.push(['req050-recovery-reason-only', reasonOnly.paths, 1]);
+
+  for (const [label, paths, expectedIncarnation] of cases) {
+    const legacy = legacyRuntime(paths);
+    try {
+      assert.equal(await legacy.start(), 'unavailable', label);
+      assert.equal(legacy.r101(), undefined, label);
+      assert.equal(legacy.req050(), undefined, label);
+      assert.deepEqual(await legacy.openView('A').query(observations), unavailable, label);
+    } finally {
+      try { await legacy.close(); } catch { /* cleanup */ }
+    }
+    // Recovery-aware start must not trust/inherit the leftover marker: option A persists blocked and fences owners.
+    let runtime = await openRecovery(paths);
+    try {
+      const state = runtime.recovery().state();
+      assert.equal(state.status, 'blocked', label);
+      assert.equal(state.recoveryIncarnation, expectedIncarnation, label);
+      assert.equal(state.admission, 'closed', label);
+      assert.deepEqual(state.reconfirmations, [], label);
+      assert.deepEqual(await readObservations(runtime, 'A'), unavailable, label);
+      assert.deepEqual(await readRisk(runtime, 'A'), unavailable, label);
+      assert.equal(runtime.recovery().admit({}).decision, 'blocked', label);
+      assert.deepEqual(dbRows(paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['blocked', expectedIncarnation + 1]], label);
+      assert.deepEqual(dbRows(paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', expectedIncarnation + 1]], label);
+      assert.deepEqual(dbRows(paths.r101, 'SELECT subject FROM grant'), [], label);
+      assert.deepEqual(dbRows(paths.req050, 'SELECT subject FROM source_grant'), [], label);
+      assert.ok(dbRows(paths.req050, 'SELECT status FROM risk_intent').every(row => row[0] === 'cancelled' || row[0] === 'accepted'), label);
+      assert.equal(await runtime.close(), 'closed');
+      runtime = undefined;
+    } finally {
+      if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
+    }
+  }
+});
+
+test('DP-03 state corruption/migration matrix: invalid recovery JSON, unknown status/continuity, malformed/missing recovery tables and malformed fence never open fresh or legacy; recovery-aware is blocked/unavailable with zero authorization', async t => {
+  const archive = await prepareArchive(t);
+  // Build a fresh marked recovery DB once, then mutate throwaway copies for each corruption case.
+  const baseDir = join(archive.root, 'corrupt-fresh-base');
+  mkdirSync(baseDir, { recursive: true });
+  const basePaths = pathsIn(baseDir);
+  for (const entry of ['r101.sqlite', 'req050.sqlite']) {
+    copyFileSync(join(archive.backupDirs.claimed, entry), join(baseDir, entry));
+  }
+  let runtime = await openRecovery(basePaths);
+  try {
+    assert.equal(runtime.recovery().state().status, 'blocked');
+    assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    const baseView = await readObservations(runtime, 'A');
+    assert.equal(runtime.r101().markSeen(seenCommand(baseView, baseView.events[0], {
+      command: 'seen-corrupt-base', digest: 'seen-corrupt-base-digest', at: '2026-12-16T02:10:00Z'
+    })).status, 'ok');
+    assert.equal(await runtime.close(), 'closed');
+    runtime = undefined;
+  } finally {
+    if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
+  }
+
+  const variants = [
+    {
+      name: 'invalid-reconfirmations-json',
+      db: 'r101',
+      sql: "UPDATE recovery_state SET reconfirmations_json = '{not-json', status = 'fresh-baseline-only', incarnation = 9 WHERE id = 1"
+    },
+    {
+      name: 'fresh-with-empty-reconfirmations-and-invalid-gate',
+      db: 'r101',
+      sql: "UPDATE recovery_state SET gate_json = 'not-json', reconfirmations_json = '[]', status = 'fresh-baseline-only', incarnation = 9 WHERE id = 1"
+    },
+    {
+      name: 'unknown-recovery-status',
+      db: 'r101',
+      sql: "PRAGMA ignore_check_constraints=ON; UPDATE recovery_state SET status = 'bogus', incarnation = 9 WHERE id = 1"
+    },
+    {
+      name: 'unknown-continuity',
+      db: 'r101',
+      sql: "PRAGMA ignore_check_constraints=ON; UPDATE recovery_state SET continuity = 'mystery', incarnation = 9 WHERE id = 1"
+    },
+    {
+      name: 'malformed-recovery-state-schema',
+      db: 'r101',
+      sql: "DROP TABLE recovery_state; CREATE TABLE recovery_state (id INTEGER PRIMARY KEY, status TEXT);"
+    },
+    {
+      name: 'missing-recovery-state-table-req-still-marked',
+      db: 'r101',
+      sql: "DROP TABLE recovery_state;"
+    },
+    {
+      name: 'malformed-recovery-fence-row',
+      db: 'req050',
+      sql: "PRAGMA ignore_check_constraints=ON; UPDATE recovery_fence SET status = 'bogus', recovery_incarnation = 9, gate_json = 'not-json'"
+    }
+  ];
+  const matrix = [];
+  for (const variant of variants) {
+    const copy = restoreCopy(archive.root, baseDir, 'corrupt-' + variant.name);
+    dbExec(copy.paths[variant.db], variant.sql);
+    // A marked database is never handed back to legacy, even when its state is corrupt.
+    await assertLegacyRefusesMarked(copy.paths, variant.name);
+    const firstOutcome = await assertRecoveryFailClosed(copy.paths, variant.name);
+    // Second recovery-aware attempt still fails closed (unusable runtime or blocked persisted; never fresh).
+    const secondOutcome = await assertRecoveryFailClosed(copy.paths, variant.name + '-retry');
+    matrix.push({ variant: variant.name, legacy: 'unavailable', first: firstOutcome.outcome, second: secondOutcome.outcome });
+  }
+  t.diagnostic('DP03_CORRUPT_STATE_MATRIX ' + JSON.stringify(matrix));
+});
+
+test('DP-03 WAL/SHM/recovery-copy fault matrix: incomplete or corrupted active SQLite/WAL/SHM copies either fail start unavailable or start strictly blocked with zero old authorization/deliverable reminders', async t => {
+  const archive = await prepareArchive(t);
+  const liveDir = join(archive.root, 'wal-live');
+  mkdirSync(liveDir, { recursive: true });
+  const livePaths = pathsIn(liveDir);
+  for (const entry of ['r101.sqlite', 'req050.sqlite']) {
+    copyFileSync(join(archive.backupDirs.claimed, entry), join(liveDir, entry));
+  }
+  const legacy = await openLegacy(livePaths);
+  const snapshotNames = [
+    'r101.sqlite', 'r101.sqlite-wal', 'r101.sqlite-shm',
+    'req050.sqlite', 'req050.sqlite-wal', 'req050.sqlite-shm'
+  ];
+  let sizes;
+  try {
+    assert.equal(legacy.recovery().enabled, false);
+    const legacyView = await readObservations(legacy, 'A');
+    assert.equal(legacyView.status, 'ok');
+    assert.equal(legacyView.events[0].seen, true);
+    assert.equal(legacy.req050().risk().setConnectivity({ connectivity: 'connected', at: riskFx.T.t1010 }).status, 'ok');
+    sizes = Object.fromEntries(snapshotNames.map(name => [name, statSync(join(liveDir, name)).size]));
+    assert.ok(sizes['r101.sqlite-wal'] > 0 && sizes['req050.sqlite-wal'] > 0, JSON.stringify(sizes));
+    // Copy the active database plus WAL/SHM into isolated fault directories while the legacy writer is still open.
+    for (const variant of ['wal-garbage', 'wal-truncated', 'missing-wal-stale-shm', 'missing-shm-wal-present', 'shm-garbage', 'db-only-no-wal-shm', 'db-header-garbage']) {
+      const dir = join(archive.root, variant);
+      mkdirSync(dir, { recursive: true });
+      const names = variant === 'db-only-no-wal-shm' || variant === 'db-header-garbage'
+        ? ['r101.sqlite', 'req050.sqlite']
+        : snapshotNames;
+      for (const name of names) copyFileSync(join(liveDir, name), join(dir, name));
+    }
+  } finally {
+    assert.equal(await legacy.close(), 'closed');
+  }
+  const pathsOf = variant => pathsIn(join(archive.root, variant));
+  const r101Wal = join(archive.root, 'wal-garbage', 'r101.sqlite-wal');
+  const reqWal = join(archive.root, 'wal-garbage', 'req050.sqlite-wal');
+  writeFileSync(r101Wal, Buffer.alloc(64, 0xff));
+  writeFileSync(reqWal, Buffer.alloc(64, 0xff));
+
+  for (const name of ['r101.sqlite-wal', 'req050.sqlite-wal']) {
+    truncateSync(join(archive.root, 'wal-truncated', name), 100);
+  }
+
+  rmSync(join(archive.root, 'missing-wal-stale-shm', 'r101.sqlite-wal'));
+  rmSync(join(archive.root, 'missing-wal-stale-shm', 'req050.sqlite-wal'));
+  rmSync(join(archive.root, 'missing-shm-wal-present', 'r101.sqlite-shm'));
+  rmSync(join(archive.root, 'missing-shm-wal-present', 'req050.sqlite-shm'));
+  writeFileSync(join(archive.root, 'shm-garbage', 'r101.sqlite-shm'), Buffer.alloc(64, 0xaa));
+  writeFileSync(join(archive.root, 'shm-garbage', 'req050.sqlite-shm'), Buffer.alloc(64, 0xaa));
+  writeFileSync(join(archive.root, 'db-header-garbage', 'r101.sqlite'), Buffer.alloc(128, 0xaa));
+  writeFileSync(join(archive.root, 'db-header-garbage', 'req050.sqlite'), Buffer.alloc(128, 0xaa));
+
+  const matrix = [];
+  for (const variant of ['wal-garbage', 'wal-truncated', 'missing-wal-stale-shm', 'missing-shm-wal-present', 'shm-garbage', 'db-only-no-wal-shm', 'db-header-garbage']) {
+    const outcome = await assertRecoveryFailClosed(pathsOf(variant), variant);
+    matrix.push({ variant, outcome: outcome.outcome, status: outcome.status });
+  }
+  t.diagnostic('DP03_WAL_STATE_MATRIX ' + JSON.stringify(matrix));
+});
+
+test('DP-03 BUSY/single-writer matrix: external BEGIN IMMEDIATE locks make recovery-aware start/admit fail closed without partial owner state, release+retry converges consistently', async t => {
+  const archive = await prepareArchive(t);
+  const snapshot = paths => ({
+    r101Marker: dbRows(paths.r101, 'SELECT count(*) FROM recovery_state')[0][0],
+    reqMarker: dbRows(paths.req050, 'SELECT count(*) FROM recovery_fence')[0][0],
+    reqFenced: dbRows(paths.req050, 'SELECT count(*) FROM recovery_fenced_intent')[0][0],
+    recoveryStateRow: dbRows(paths.r101, 'SELECT status, incarnation, continuity, delivery, reconfirmations_json, gate_json, updated_at FROM recovery_state').map(row => [row[0], row[1], row[2], row[3], row[4], row[5], row[6]]),
+    recoveryFenceRow: dbRows(paths.req050, 'SELECT status, recovery_incarnation, continuity, delivery, gate_json, updated_at FROM recovery_fence').map(row => [row[0], row[1], row[2], row[3], row[4], row[5]]),
+    fencedIntents: dbRows(paths.req050, 'SELECT intent_key, subject, prior_status, disposition, cancel_reason, fenced_at FROM recovery_fenced_intent ORDER BY intent_key'),
+    r101Grants: dbRows(paths.r101, 'SELECT subject, requirementId FROM grant ORDER BY subject'),
+    reqGrants: dbRows(paths.req050, 'SELECT subject, partition_key FROM source_grant ORDER BY subject, partition_key'),
+    riskIntents: dbRows(paths.req050, 'SELECT intent_key, subject, status, attempt_count, cancel_reason FROM risk_intent ORDER BY intent_key'),
+    riskDue: dbRows(paths.req050, 'SELECT due_token, subject, state, cancel_reason FROM risk_due ORDER BY due_token'),
+    sourceState: dbRows(paths.req050, 'SELECT partition_key, connectivity, changed_at_ms, changed_at FROM risk_source_state ORDER BY partition_key')
+  });
+
+  // Start locked on R-101: preflight write probe fails before either owner is touched.
+  const startLockR101 = restoreCopy(archive.root, archive.backupDirs.claimed, 'busy-start-lock-r101');
+  const beforeStartR101 = snapshot(startLockR101.paths);
+  let locker = new DatabaseSync(startLockR101.paths.r101);
+  locker.exec('PRAGMA busy_timeout=0');
+  locker.exec('BEGIN IMMEDIATE');
+  let runtime = recoveryRuntime(startLockR101.paths, false);
+  let started = await runtime.start();
+  assert.equal(started, 'unavailable');
+  let state = runtime.recovery().state();
+  assert.equal(state.status, 'unavailable');
+  assert.equal(state.admission, 'closed');
+  assert.equal(state.delivery, 'closed');
+  assert.equal(runtime.r101(), undefined);
+  assert.equal(runtime.req050(), undefined);
+  assert.deepEqual(await runtime.openView('A').query(observations), unavailable);
+  assert.deepEqual({ ...runtime.recovery().admit({}) }, { status: 'unavailable', reason: 'runtime-unavailable' });
+  assert.deepEqual(snapshot(startLockR101.paths), beforeStartR101, 'R-101 lock failure must not partially fence either owner');
+  locker.exec('ROLLBACK');
+  locker.close();
+  runtime = await openRecovery(startLockR101.paths);
+  assert.equal(runtime.recovery().state().status, 'blocked');
+  assert.equal(runtime.recovery().state().recoveryIncarnation, 1);
+  assert.deepEqual(dbRows(startLockR101.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['blocked', 1]]);
+  assert.deepEqual(dbRows(startLockR101.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 1]]);
+  assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+  assert.equal(runtime.recovery().state().recoveryIncarnation, 2);
+  assert.equal(await runtime.close(), 'closed');
+
+  // Start locked on REQ-050: R-101 probe is read/rollback only; risk fence transaction fails and rolls back.
+  const startLockReq = restoreCopy(archive.root, archive.backupDirs.claimed, 'busy-start-lock-req050');
+  const beforeStartReq = snapshot(startLockReq.paths);
+  locker = new DatabaseSync(startLockReq.paths.req050);
+  locker.exec('PRAGMA busy_timeout=0');
+  locker.exec('BEGIN IMMEDIATE');
+  runtime = recoveryRuntime(startLockReq.paths, false);
+  started = await runtime.start();
+  assert.equal(started, 'unavailable');
+  state = runtime.recovery().state();
+  assert.equal(state.status, 'unavailable');
+  assert.equal(state.admission, 'closed');
+  assert.equal(state.delivery, 'closed');
+  assert.equal(runtime.r101(), undefined);
+  assert.equal(runtime.req050(), undefined);
+  assert.deepEqual(snapshot(startLockReq.paths), beforeStartReq, 'REQ-050 lock failure must not partially fence either owner');
+  locker.exec('ROLLBACK');
+  locker.close();
+  runtime = await openRecovery(startLockReq.paths);
+  assert.equal(runtime.recovery().state().status, 'blocked');
+  assert.equal(runtime.recovery().state().recoveryIncarnation, 1);
+  assert.deepEqual(dbRows(startLockReq.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['blocked', 1]]);
+  assert.deepEqual(dbRows(startLockReq.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 1]]);
+  assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+  assert.equal(await runtime.close(), 'closed');
+
+  // Admit locked on each owner while already fresh: failed admit leaves both SQLite files unchanged,
+  // fences the old runtime/facades, leaks no SQLite details, and requires a new runtime after release.
+  for (const ownerDb of ['r101', 'req050']) {
+    const copy = restoreCopy(archive.root, archive.backupDirs.claimed, 'busy-admit-lock-' + ownerDb);
+    runtime = await openRecovery(copy.paths);
+    assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 2);
+    const oldR101 = runtime.r101();
+    const oldRisk = runtime.req050().risk();
+    assert.equal(oldR101.snapshotHead().status, 'ok');
+    const beforeAdmitLock = snapshot(copy.paths);
+    locker = new DatabaseSync(copy.paths[ownerDb]);
+    locker.exec('PRAGMA busy_timeout=0');
+    locker.exec('BEGIN IMMEDIATE');
+    const failedAdmit = runtime.recovery().admit(gateInput(archive));
+    assert.deepEqual({ ...failedAdmit }, { status: 'unavailable', reason: 'recovery-fence-failed' }, ownerDb);
+    assert.equal(/SQLITE|busy|locked|error/i.test(JSON.stringify(failedAdmit)), false, 'error details must not leak');
+    state = runtime.recovery().state();
+    assert.equal(state.status, 'unavailable');
+    assert.equal(state.admission, 'closed');
+    assert.equal(state.delivery, 'closed');
+    assert.deepEqual(oldR101.snapshotHead(), unavailable);
+    assert.deepEqual(oldRisk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1020 }), unavailable);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(snapshot(copy.paths), beforeAdmitLock, ownerDb + ' lock failure must not partially change either owner');
+    locker.exec('ROLLBACK');
+    locker.close();
+    await runtime.close();
+    // New recovery-aware runtime after release: option A blocked, then explicit admit converges consistently.
+    runtime = await openRecovery(copy.paths);
+    assert.equal(runtime.recovery().state().status, 'blocked');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 3);
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['blocked', 3]]);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 3]]);
+    assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 4);
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['fresh-baseline-only', 4]]);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['fresh-baseline-only', 4]]);
+    assert.equal((await readObservations(runtime, 'A')).status, 'ok');
+    assert.equal(await runtime.close(), 'closed');
+    runtime = undefined;
+  }
+});
+
+test('DP-03 two recovery-aware instances: a second start supersedes the first fresh instance in SQLite; old facades and admits are fenced, no double-fresh authorization, only one explicit fresh incarnation remains', async t => {
+  const archive = await prepareArchive(t);
+  const copy = restoreCopy(archive.root, archive.backupDirs.claimed, 'two-recovery-instances');
+  const first = await openRecovery(copy.paths);
+  let second;
+  try {
+    assert.equal(first.recovery().state().status, 'blocked');
+    assert.equal(first.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(first.recovery().state().status, 'fresh-baseline-only');
+    assert.equal(first.recovery().state().recoveryIncarnation, 2);
+    const oldR101 = first.r101();
+    const oldRisk = first.req050().risk();
+    const oldView = first.openView('A');
+    assert.equal(oldR101.snapshotHead().status, 'ok');
+    assert.equal((await oldView.query(observations)).status, 'ok');
+    assert.equal(first.recovery().state().reconfirmations.length, 3);
+
+    second = await openRecovery(copy.paths);
+    assert.equal(second.recovery().state().status, 'blocked');
+    assert.equal(second.recovery().state().recoveryIncarnation, 3);
+    assert.deepEqual(second.recovery().state().reconfirmations, []);
+    // Persisted state is blocked; first instance's fresh state is superseded and all old capabilities are fenced.
+    assert.equal(first.recovery().state().status, 'unavailable');
+    assert.equal(first.recovery().state().reason, 'recovery-state-superseded');
+    assert.equal(first.recovery().state().admission, 'closed');
+    assert.equal(first.recovery().state().delivery, 'closed');
+    assert.deepEqual(await oldView.query(observations), unavailable);
+    assert.deepEqual(oldR101.snapshotHead(), unavailable);
+    assert.deepEqual(oldR101.revoke('A'), unavailable);
+    assert.deepEqual(oldRisk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1020 }), unavailable);
+    assert.deepEqual(await readObservations(first, 'A'), unavailable);
+    assert.deepEqual(first.r101().snapshotHead(), unavailable);
+    assert.deepEqual(first.req050().risk().candidates({ subject: 'A' }), unavailable);
+    const staleAdmit = first.recovery().admit(gateInput(archive));
+    assert.deepEqual({ ...staleAdmit }, { status: 'unavailable', reason: 'runtime-unavailable' });
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT status, incarnation, reconfirmations_json FROM recovery_state'), [['blocked', 3, '[]']]);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 3]]);
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT subject FROM grant'), []);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT subject FROM source_grant'), []);
+    assert.deepEqual(await readObservations(second, 'A'), unavailable);
+
+    // Only the second instance, with a new explicit admit, opens a fresh baseline.
+    assert.equal(second.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(second.recovery().state().status, 'fresh-baseline-only');
+    assert.equal(second.recovery().state().recoveryIncarnation, 4);
+    const secondBaseline = await readObservations(second, 'A');
+    assert.equal(secondBaseline.status, 'ok');
+    assert.equal(secondBaseline.events[0].seen, false);
+    assert.equal(second.r101().snapshotHead().status, 'ok');
+    // First instance remains superseded/unusable even after second becomes fresh.
+    assert.equal(first.recovery().state().status, 'unavailable');
+    assert.deepEqual(oldR101.snapshotHead(), unavailable);
+    assert.deepEqual(oldRisk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1030 }), unavailable);
+    const stillStaleAdmit = first.recovery().admit(gateInput(archive));
+    assert.deepEqual({ ...stillStaleAdmit }, { status: 'unavailable', reason: 'runtime-unavailable' });
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT status, incarnation FROM recovery_state'), [['fresh-baseline-only', 4]]);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['fresh-baseline-only', 4]]);
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT subject, requirementId FROM grant ORDER BY subject'), [['A', 'R-101']]);
+    assert.equal(await second.close(), 'closed');
+    second = undefined;
+    await first.close();
+  } finally {
+    if (second) { try { await second.close(); } catch { /* cleanup */ } }
+    try { await first.close(); } catch { /* cleanup */ }
+  }
+});
+
+test('DP-03 abrupt child process termination (SIGKILL, not hardware power loss): recovery-aware DB with fresh WAL state reopens blocked with a new incarnation, no old grants/handles/reminders revive and SQLite remains usable', async t => {
+  const archive = await prepareArchive(t);
+  const copy = restoreCopy(archive.root, archive.backupDirs.claimed, 'killed-child');
+  const infoPath = join(archive.root, 'killed-child-info.json');
+  const backendUrl = pathToFileURL(join(TEST_WORKSPACE, 'packages', 'dsh-plugin', 'dist', 'backend.js')).href;
+  const childCode = [
+    "import { writeFileSync } from 'node:fs';",
+    "import { createManagedBackendRuntime } from '" + backendUrl + "';",
+    "const rt = createManagedBackendRuntime({ r101DatabasePath: process.env.CHILD_R101, req050DatabasePath: process.env.CHILD_REQ050, recovery: { mode: 'fail-closed' } });",
+    "const started = await rt.start();",
+    "const admitted = rt.recovery().admit(JSON.parse(process.env.CHILD_GATE));",
+    "const view = await rt.openView('A').query({ capability: process.env.CHILD_OBS_CAP, requirementId: 'R-101' });",
+    "let seen = null;",
+    "let cmd = null;",
+    "if (view.status === 'ok' && view.events.length > 0) {",
+    "  const event = view.events[0];",
+    "  cmd = { subject: 'A', command: 'seen-child-before-kill', digest: 'seen-child-before-kill-digest', handle: view.viewToken, requirementId: 'R-101', observationId: event.eventId, evidenceVersion: event.evidenceVersion, at: '2026-12-16T02:30:00Z' };",
+    "  seen = rt.r101().markSeen(cmd);",
+    "}",
+    "writeFileSync(process.env.CHILD_INFO, JSON.stringify({ pid: process.pid, started, decision: admitted.decision, status: rt.recovery().state().status, incarnation: rt.recovery().state().recoveryIncarnation, handle: view.viewToken, seenStatus: seen && seen.status, receipt: seen && seen.receipt, cmd }));",
+    "process.kill(process.pid, 'SIGKILL');"
+  ].join('\n');
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', childCode], {
+    cwd: TEST_WORKSPACE,
+    encoding: 'utf8',
+    timeout: 30000,
+    env: {
+      ...process.env,
+      CHILD_R101: copy.paths.r101,
+      CHILD_REQ050: copy.paths.req050,
+      CHILD_INFO: infoPath,
+      CHILD_GATE: JSON.stringify(gateInput(archive)),
+      CHILD_OBS_CAP: fx.OBSERVATIONS_CAPABILITY
+    }
+  });
+  assert.equal(existsSync(infoPath), true, 'child info missing; status=' + String(child.status) + ' signal=' + String(child.signal) + ' stderr=' + String(child.stderr));
+  assert.ok(child.status !== 0 || child.signal !== null, 'child must terminate abruptly, got status=' + String(child.status));
+  const info = JSON.parse(readFileSync(infoPath, 'utf8'));
+  assert.equal(info.started, 'started');
+  assert.equal(info.decision, 'fresh-baseline-only');
+  assert.equal(info.status, 'fresh-baseline-only');
+  assert.equal(info.incarnation, 2);
+  assert.equal(info.handle.length > 0, true);
+  assert.equal(info.seenStatus, 'ok');
+  t.diagnostic('DP03_CHILD_KILL ' + JSON.stringify({
+    childStatus: child.status, childSignal: child.signal,
+    started: info.started, decision: info.decision, incarnation: info.incarnation, seenStatus: info.seenStatus
+  }));
+  // No runtime.close(): fresh state + grants + seen rows were left in SQLite/WAL by the killed child.
+  const rawAfterKill = dbRows(copy.paths.r101, 'SELECT subject FROM grant');
+  assert.deepEqual(rawAfterKill, [['A']]);
+  const rawSeenAfterKill = dbRows(copy.paths.r101, "SELECT command, auth_generation FROM personal_seen WHERE command = 'seen-child-before-kill'");
+  assert.equal(rawSeenAfterKill.length, 1);
+
+  // Parent recovery-aware reopen: option A always blocked/new incarnation, no old grants or reminder revived.
+  let runtime = await openRecovery(copy.paths);
+  try {
+    const state = runtime.recovery().state();
+    assert.equal(state.status, 'blocked');
+    assert.equal(state.continuity, 'unknown');
+    assert.equal(state.recoveryIncarnation, 3);
+    assert.deepEqual(state.reconfirmations, []);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.r101().markSeen(info.cmd), unavailable);
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT status, incarnation, reconfirmations_json FROM recovery_state'), [['blocked', 3, '[]']]);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT status, recovery_incarnation FROM recovery_fence'), [['blocked', 3]]);
+    assert.deepEqual(dbRows(copy.paths.r101, 'SELECT subject FROM grant'), []);
+    assert.deepEqual(dbRows(copy.paths.req050, 'SELECT subject FROM source_grant'), []);
+    assert.deepEqual(
+      dbRows(copy.paths.req050, 'SELECT subject, status, cancel_reason FROM risk_intent ORDER BY subject'),
+      [['A', 'cancelled', 'recovery-pending-no-auto-resend'], ['T', 'cancelled', 'recovery-claimed-uncertain-no-replay']]
+    );
+    assert.deepEqual(dbRows(copy.paths.r101, 'PRAGMA integrity_check'), [['ok']]);
+    assert.deepEqual(dbRows(copy.paths.req050, 'PRAGMA integrity_check'), [['ok']]);
+
+    // New explicit admit opens fresh gen newer than child's; old child handle/receipt are stale/history only.
+    assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 4);
+    const reopenBaseline = await readObservations(runtime, 'A');
+    assert.equal(reopenBaseline.status, 'ok');
+    assert.equal(reopenBaseline.events[0].seen, false);
+    assert.ok(reopenBaseline.authGeneration > info.receipt.authGeneration);
+    assert.deepEqual(runtime.r101().markSeen(info.cmd), { status: 'stale-handle' });
+    const oldCmdNewHandle = runtime.r101().markSeen(seenCommand(reopenBaseline, reopenBaseline.events[0], {
+      command: 'seen-child-before-kill', digest: 'seen-child-before-kill-digest', at: '2026-12-16T02:30:00Z'
+    }));
+    assert.equal(oldCmdNewHandle.status, 'conflict');
+    assert.equal(runtime.r101().seenReceipt({ subject: 'A', command: 'seen-child-before-kill' }).receipt.authGeneration, info.receipt.authGeneration);
+    assert.equal((await readObservations(runtime, 'A')).events[0].seen, false);
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'T' }), { status: 'ok', candidates: [] });
+    assert.equal(await runtime.close(), 'closed');
+    runtime = undefined;
+  } finally {
+    if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
   }
 });

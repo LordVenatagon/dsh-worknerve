@@ -291,6 +291,14 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
   const selectPartitionByKey = database.prepare('SELECT * FROM source_partition WHERE partition_key = ?');
   const selectPartitionByRole = database.prepare('SELECT * FROM source_partition WHERE role = ?');
   const selectGrant = database.prepare('SELECT 1 AS allowed FROM source_grant WHERE subject = ? AND partition_key = ?');
+  const selectRecoveryFenceMarker = database.prepare('SELECT 1 AS present FROM recovery_fence LIMIT 1');
+  const selectRecoveryFencedIntentMarker = database.prepare('SELECT 1 AS present FROM recovery_fenced_intent LIMIT 1');
+  const selectRecoveryIntentReasonMarker = database.prepare(
+    "SELECT 1 AS present FROM risk_intent WHERE cancel_reason LIKE 'recovery-%' LIMIT 1"
+  );
+  const selectRecoveryDueReasonMarker = database.prepare(
+    "SELECT 1 AS present FROM risk_due WHERE cancel_reason LIKE 'recovery-%' LIMIT 1"
+  );
   const selectReceipt = database.prepare(
     'SELECT digest, plan_digest, outcome, coverage, generation, access_epoch, token, seq, committed_cursor ' +
     'FROM source_receipt WHERE partition_key = ? AND command = ?'
@@ -919,6 +927,21 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
       } catch (error) {
         rollback(database);
         throw error;
+      }
+    },
+
+    // Legacy runtime anti-bypass marker (#71 hardening): any durable recovery
+    // fence/cancellation residue marks this REQ-050 database as recovery-managed.
+    // A malformed/unreadable marker fails closed (returns true).
+    hasRecoveryMarker(): boolean {
+      if (closed) return true;
+      try {
+        return selectRecoveryFenceMarker.get() !== undefined ||
+          selectRecoveryFencedIntentMarker.get() !== undefined ||
+          selectRecoveryIntentReasonMarker.get() !== undefined ||
+          selectRecoveryDueReasonMarker.get() !== undefined;
+      } catch {
+        return true;
       }
     },
 
