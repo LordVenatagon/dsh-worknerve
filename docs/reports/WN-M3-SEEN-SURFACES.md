@@ -38,7 +38,7 @@
 
 - **旧 ViewClient observations 句柄永久 fence（已低成本整改）**：首版 `observations` 解析器在撤权后旧 view 查询 `unavailable`，但重授权 gen3 后同一旧 view 对象可读到新基线。现 `685f0f2` 在 `openView` 创建时记录 `store.personalGeneration(subject)`，每次 observations 读取复验当前 generation/grant/可选外部 access；一旦观察撤权、未授权、generation 不一致或异常，旧 view 永久 fence，之后即使重授权也永远 `unavailable`；重授权后必须 `openView` 新 view 读取新代次基线（旧 seen/token 不继承）。新增集成用例验证：撤权期间查过的旧 handle、撤权前打开但从未查询的旧 handle、撤权期间打开的 handle，在 gen3 重授权后均 `unavailable`；新 view 读 gen3 `seen:false`，旧 view 的 token 提交 `stale-handle`，新 view 显式确认成功而旧 view 仍不可见。浏览器 UI 原有 revoked 清屏/禁用与 reload 新基线行为保持；既有 #68 时间轴行为未改。
 - **evidenceVersion 非加密散列**：`ev1` 为自写 64 位 FNV 风格非加密内容哈希，合成切片可用于绑定展示/检测版本变化；**不构成对抗性完整性边界**，未来若防恶意碰撞/真实接入需换抗碰撞摘要（如 SHA-256）并评估长度/版本契约。
-- **披露残余**：handle 无 TTL/GC、SSE 合成失效帧、重授权不继承旧代次 seen、旧代次回执历史语义、新待办为派生表达等由复核裁定可接受为合成切片边界，本报告继续保留其触发条件与未测范围。
+- **披露残余（后续更新）**：handle 生命周期已由 [#70 残余：WN-M3-SEEN-LIFECYCLE](WN-M3-SEEN-LIFECYCLE.md) 在同一 owner 内完成有界硬化（`PERSONAL_VIEW_HANDLE_LIMIT=64` 每主体当前代次活跃上限、revoked/旧代/未授权行及时清理、失败回滚；内部资源防护界，非 SLA/非时间 TTL）。仍保留的残余：alias/回执行随新命令增长且无 TTL/清理策略（未设计故不动）、SSE 合成失效帧、重授权不继承旧代次 seen、旧代次回执历史语义、新待办为派生表达等由复核裁定可接受为合成切片边界，本报告继续保留其触发条件与未测范围。
 
 ## 现有 #49/#67/#68 复用、实际缺口与设计选择
 
@@ -131,7 +131,7 @@
 - **风险范围**：消费 #67 既有投影与候选，不修改风险策略/恢复/到期语义；“候选 pending”只代表本地工作台候选，不是已送达或外部提醒；`seen` 不清候选/风险。未新增独立 todo owner（“新待办”是本切片对未读新事件 E2 跟进项 + #67 pending 候选的合成表达）。
 - **证据版本变化路径**：当前切片仍无公共内容更正写入命令；S4 通过测试用独立 SQLite 连接直接修改临时 owner 库 `reschedule_time.occurred_at` 模拟未来更正，已验证旧 seen 不作当前已读、新版本重新确认、旧版本记录保留；未验证真实来源更正链路、迁移/回滚或跨版本并发。`ev1` 为自写 64 位 FNV 风格非加密哈希，仅合成绑定；未来对抗性完整性边界须换抗碰撞摘要并另行评审。旧临时库升级仅覆盖本切片第一版四列主键 `personal_seen` 的合成临时库（seed 内原地升级、无降级、无真实部署迁移声明）；旧候选从未持久化别名命令，别名表为新增，无需回填。
 - **授权代次策略**：选择同一主体重授权时新代次基线不继承旧代次 seen 为当前已读（旧记录留历史）；若未来产品决定同主体重授权应保留旧已读，需要单独设计/授权变更。旧代次主回执/别名历史查询对当前授权主体仍返回历史记录（带旧 authGeneration/原 receiptId），但不能重放为当前代次确认；当前代次的 `already-seen` 别名命令也可经 `seenReceipt` 查到原确认回执，且其处理指纹永久绑定。
-- **句柄生命周期与旧 view**：每次 `readPersonal` 签发 handle 并持久化，当前切片未设置 TTL/垃圾回收/容量上限（合成有界测试规模）；受管 observations `openView` 绑定打开时代次，撤权/重授权后旧 ViewClient 永久 `unavailable`，需打开新 view。多进程/多连接并发、崩溃/断电、SQLite BUSY/IO/磁盘满故障注入、真实 IPC 取消/重连未验证；单写入者 `BEGIN IMMEDIATE` 同步事务内完成授权/版本/回执检查与写入。
+- **句柄生命周期与旧 view（后续更新）**：后续 [WN-M3-SEEN-LIFECYCLE](WN-M3-SEEN-LIFECYCLE.md) 已在同一 R-101 owner 内增加 `PERSONAL_VIEW_HANDLE_LIMIT=64` 每主体当前代次活跃句柄上限与 GC（读/命令/撤权/重授权/恢复 fence/重启自然事务中清理 revoked、旧代次、未授权行并按 rowid 淘汰最旧活跃句柄；缺失行仍 `stale-handle`；不删 seen/receipt/alias/canonical 历史；失败整体回滚），仍无时间 TTL、alias 行无清理/上限、未设跨主体共享全局上限。受管 observations `openView` 绑定打开时代次，撤权/重授权后旧 ViewClient 永久 `unavailable`，需打开新 view。多进程/多连接并发、崩溃/断电、SQLite BUSY/IO/磁盘满故障注入、真实 IPC 取消/重连未验证；单写入者 `BEGIN IMMEDIATE` 同步事务内完成授权/版本/回执检查与写入。
 - **浏览器通道**：新页面使用合成 SSE 失效帧触发重新授权读取，不是 #64/#65/#68 真实后端 push/Delta 接线；`page.reload` 与 runtime `restart` 证明持久化恢复，不等同真实宿主/设备重启或断电。新页面为 dev-server harness 页面；`build:browser` 既有配置是否纳入多入口页面未改/未验证。
 - **性能/规模**：仅合成 REQ-050 R-101 单需求与少量事件/风险样例；未验证 500 行/分页续页/大量句柄/长会话资源与动效；不改变既有 P2 门槛或签发阶段验收。
 

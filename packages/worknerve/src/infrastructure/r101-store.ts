@@ -167,6 +167,12 @@ const requirementId = 'R-101';
 const writerId = 'r101';
 const initialDate = '2026-12-18';
 const initialSubject = 'A';
+// Internal resource-protection bound, not a product SLA: per subject, only
+// current-authorization-generation active personal observation handles are
+// retained, up to this many. Older active handles are evicted in creation
+// (rowid) order when a new handle is issued; revoked/old-generation handles
+// are reclaimed in natural owner transactions and remain stale when missing.
+export const PERSONAL_VIEW_HANDLE_LIMIT = 64;
 const contextInitialVersion = 7;
 const contextSeedNodes: readonly (readonly [
   string, 'requirement' | 'phase' | 'milestone', string, string | null, string | null
@@ -558,6 +564,40 @@ function seed(database: R101Database) {
     // Later revoke/regrant cycles advance this generation without touching
     // the canonical fact/event tables.
     database.prepare('INSERT OR IGNORE INTO personal_subject(subject, auth_generation) SELECT subject, 1 FROM grant').run();
+    // Restart/reopen is also a natural cleanup point for handle rows that can
+    // no longer be accepted; personal seen/receipt/alias history is untouched.
+    database.prepare('DELETE FROM personal_view_handle WHERE revoked = 1').run();
+    database.prepare(
+      'DELETE FROM personal_view_handle WHERE NOT EXISTS (' +
+      'SELECT 1 FROM personal_subject ps WHERE ps.subject = personal_view_handle.subject ' +
+      'AND ps.auth_generation = personal_view_handle.auth_generation)'
+    ).run();
+    database.prepare(
+      'DELETE FROM personal_view_handle WHERE NOT EXISTS (' +
+      'SELECT 1 FROM grant g WHERE g.subject = personal_view_handle.subject AND g.requirementId = ?)'
+    ).run(requirementId);
+    // Bound any over-cap active rows left by an older database/slice on open:
+    // keep the newest handles (highest rowids) per subject.
+    const activeHandleOwners = database.prepare(
+      'SELECT DISTINCT subject, auth_generation AS generation FROM personal_view_handle WHERE revoked = 0'
+    ).all() as Row[];
+    const countActiveAtOpen = database.prepare(
+      'SELECT count(*) AS active FROM personal_view_handle ' +
+      'WHERE subject = ? AND auth_generation = ? AND revoked = 0'
+    );
+    const deleteOldestAtOpen = database.prepare(
+      'DELETE FROM personal_view_handle WHERE rowid IN (' +
+      'SELECT rowid FROM personal_view_handle WHERE subject = ? AND auth_generation = ? AND revoked = 0 ' +
+      'ORDER BY rowid ASC LIMIT ?)'
+    );
+    for (const owner of activeHandleOwners) {
+      const subject = String(owner.subject);
+      const generation = Number(owner.generation);
+      const active = Number((countActiveAtOpen.get(subject, generation) as Row | undefined)?.active ?? 0);
+      if (Number.isSafeInteger(active) && active > PERSONAL_VIEW_HANDLE_LIMIT) {
+        deleteOldestAtOpen.run(subject, generation, active - PERSONAL_VIEW_HANDLE_LIMIT);
+      }
+    }
     database.exec('COMMIT');
   } catch (error) {
     rollback(database);
@@ -634,6 +674,27 @@ export function createR101Store(database: R101Database) {
   const revokePersonalHandles = database.prepare(
     'UPDATE personal_view_handle SET revoked = 1 WHERE subject = ? AND revoked = 0'
   );
+  const purgeRevokedPersonalHandles = database.prepare(
+    'DELETE FROM personal_view_handle WHERE revoked = 1'
+  );
+  const purgeOldGenerationPersonalHandles = database.prepare(
+    'DELETE FROM personal_view_handle WHERE NOT EXISTS (' +
+    'SELECT 1 FROM personal_subject ps WHERE ps.subject = personal_view_handle.subject ' +
+    'AND ps.auth_generation = personal_view_handle.auth_generation)'
+  );
+  const purgeUngrantedPersonalHandles = database.prepare(
+    'DELETE FROM personal_view_handle WHERE NOT EXISTS (' +
+    'SELECT 1 FROM grant g WHERE g.subject = personal_view_handle.subject AND g.requirementId = ?)'
+  );
+  const countActivePersonalHandles = database.prepare(
+    'SELECT count(*) AS active FROM personal_view_handle ' +
+    'WHERE subject = ? AND auth_generation = ? AND revoked = 0'
+  );
+  const evictOldestActivePersonalHandles = database.prepare(
+    'DELETE FROM personal_view_handle WHERE rowid IN (' +
+    'SELECT rowid FROM personal_view_handle WHERE subject = ? AND auth_generation = ? AND revoked = 0 ' +
+    'ORDER BY rowid ASC LIMIT ?)'
+  );
   const insertGrantRow = database.prepare(
     'INSERT OR IGNORE INTO grant(subject, requirementId) VALUES (?, ?)'
   );
@@ -701,6 +762,28 @@ export function createR101Store(database: R101Database) {
   const selectRecoveryMarker = database.prepare('SELECT 1 AS present FROM recovery_state LIMIT 1');
   const selectExistingGrantSubjects = database.prepare('SELECT subject FROM grant WHERE requirementId = ? ORDER BY subject');
   const revokeAllPersonalHandles = database.prepare('UPDATE personal_view_handle SET revoked = 1 WHERE revoked = 0');
+
+  // Reclaim only personal view-handle rows that can never be accepted again:
+  // revoked handles, handles from a superseded authorization generation, and
+  // handles of subjects with no current R-101 grant. Personal seen/receipt/
+  // alias history and canonical facts/events/grants are never touched here.
+  function purgePersonalHandles(): void {
+    purgeRevokedPersonalHandles.run();
+    purgeOldGenerationPersonalHandles.run();
+    purgeUngrantedPersonalHandles.run(requirementId);
+  }
+
+  // Keep at most `keepAtMost` active handles for this subject/generation by
+  // evicting the oldest rowids. Called inside the readPersonal write
+  // transaction before inserting the new handle.
+  function trimActivePersonalHandles(subject: string, generation: number, keepAtMost: number): void {
+    const row = countActivePersonalHandles.get(subject, generation) as Row | undefined;
+    const active = Number(row?.active ?? 0);
+    if (!Number.isSafeInteger(active) || active < 0) throw new Error('Invalid personal handle count');
+    if (active > keepAtMost) {
+      evictOldestActivePersonalHandles.run(subject, generation, active - keepAtMost);
+    }
+  }
 
   function isRecoveryStatus(value: unknown): value is R101RecoveryStatus {
     return value === 'blocked' || value === 'fresh-baseline-only';
@@ -806,6 +889,7 @@ export function createR101Store(database: R101Database) {
       // Every pre-recovery personal handle is revoked; fresh handles are only
       // issued by readPersonal after this transaction commits.
       revokeAllPersonalHandles.run();
+      purgePersonalHandles();
       const wanted = canonical.filter(entry => entry.scope === requirementId).map(entry => entry.subject);
       for (const subject of wanted) {
         if (selectAuthorization.get(subject, requirementId)) continue;
@@ -1406,6 +1490,11 @@ export function createR101Store(database: R101Database) {
           database.exec('ROLLBACK');
           return { status: 'unavailable' };
         }
+        // Natural cleanup transaction: remove handles that can no longer be
+        // accepted, then keep room for exactly one new handle under the
+        // per-subject active bound. Insert failure rolls the eviction back.
+        purgePersonalHandles();
+        trimActivePersonalHandles(subject, generation, PERSONAL_VIEW_HANDLE_LIMIT - 1);
         const viewToken = globalThis.crypto.randomUUID();
         insertPersonalHandle.run(viewToken, subject, generation);
         const seenRows = selectPersonalSeen.all(subject, generation, requirementId) as Row[];
@@ -1467,6 +1556,7 @@ export function createR101Store(database: R101Database) {
           return { status: 'unavailable' };
         }
         insertPersonalSubject.run(subject);
+        purgePersonalHandles();
         const generationRow = selectPersonalGeneration.get(subject) as Row | undefined;
         const generation = Number(generationRow?.authGeneration);
         const handleRow = selectPersonalHandle.get(handle) as Row | undefined;
@@ -1631,6 +1721,7 @@ export function createR101Store(database: R101Database) {
         }
         const generationRow = selectPersonalGeneration.get(subject) as Row | undefined;
         const authGeneration = Number(generationRow?.authGeneration);
+        purgePersonalHandles();
         database.exec('COMMIT');
         return { status: 'ok', authGeneration };
       } catch (error) {
@@ -1695,6 +1786,7 @@ export function createR101Store(database: R101Database) {
           bumpPersonalGeneration.run(subject);
           revokePersonalHandles.run(subject);
         }
+        purgePersonalHandles();
         database.exec('COMMIT');
       } catch (error) {
         rollback(database);
