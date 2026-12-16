@@ -1,6 +1,6 @@
 import { createAtlasWorkbench, type WorkbenchReact } from './atlas/WorkbenchApp.ts';
 import { atlasIcon } from './atlas/icons.ts';
-import { createCurrentApp } from './workspace/CurrentApp.ts';
+import { createMapApp } from './workspace/MapApp.ts';
 
 // Formal DSH Web client entry for the WorkNerve Atlas workbench. The DSH module
 // wrapper supplies the host's React singleton; this source has no React import.
@@ -38,7 +38,7 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
       const AtlasWorkbench = createAtlasWorkbench(React, themeBridge);
       // Realistic NextGen-first WorkNerve Workspace; legacy R101 Host (no nextgen
       // route) falls back to the existing Atlas v1 workbench unchanged.
-      const WorkspaceSurface = createCurrentApp(React, AtlasWorkbench);
+      const WorkspaceSurface = createMapApp(React, AtlasWorkbench);
       // Global main panel keyed by 'worknerve'. Native sidebar row selects this
       // panel through ctx.layout.selectPanel('worknerve'); switching back to a
       // conversation/session leaves this panel without touching its local state.
