@@ -1,0 +1,322 @@
+import { createManagedBackendRuntime } from './index.ts';
+import type { ViewSnapshotHandle } from '@worknerve/contracts/view';
+import {
+  createBuiltinSyntheticRequirementsSource,
+  createHttpSyntheticRequirementsSource,
+  readRequirementReadUnit
+} from './synthetic-source.ts';
+
+// Formal DSH Host entry for the WorkNerve synthetic requirements workbench.
+// The installed DSH Web Host loads this module through the Loader; every HTTP
+// route is admitted by Connection (authenticated Web peer) and reads the real
+// managed R-101 runtime with a persistent synthetic SQLite/WAL database.
+// No client-asserted subject, fixture port or unauthenticated local route exists.
+
+export const name = 'worknerve-workbench';
+// DSH 0.3.0-rc.2 (Cordis 4.2.0) resolves connection.admit through the
+// authentication service, so it must be injected explicitly.
+export const inject = ['connection', 'connection.authentication', 'loader', 'webServer'];
+
+type JsonObject = Record<string, unknown>;
+type ManagedRuntime = ReturnType<typeof createManagedBackendRuntime>;
+type View = ReturnType<ManagedRuntime['openView']>;
+
+const capability = 'workbench.timeline.read';
+const basePath = '/__worknerve_workbench';
+const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
+
+function digestText(text: string): string {
+  let first = 0x811c9dc5 >>> 0;
+  let second = 0x9e3779b9 >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ code, 0x85ebca6b) >>> 0;
+  }
+  return first.toString(16).padStart(8, '0') + second.toString(16).padStart(8, '0');
+}
+
+function databasePath(): string {
+  const configured = process.env.WORKNERVE_DSH_WORKBENCH_DB;
+  if (typeof configured === 'string' && configured.length > 0) return configured;
+  // DSH_HOME always exists for an installed Host; the R-101 owner creates the
+  // SQLite file itself. This is synthetic local data, never an enterprise DB.
+  const home = process.env.DSH_HOME || process.env.TEMP || process.cwd();
+  return home.replace(/[\\/]+$/, '') + '/worknerve-workbench-r101.sqlite';
+}
+
+async function readJson(request: any): Promise<JsonObject> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as JsonObject : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function apply(ctx: any) {
+  const dbPath = databasePath();
+  let runtime: ManagedRuntime | undefined;
+  let views = new Map<string, View>();
+  let sourceCommandSequence = 0;
+
+  function currentRuntime(): ManagedRuntime | undefined {
+    return runtime;
+  }
+
+  function getView(subject: string): View | undefined {
+    const existing = views.get(subject);
+    if (existing) return existing;
+    const active = currentRuntime();
+    if (!active) return undefined;
+    const created = active.openView(subject);
+    if (created) views.set(subject, created);
+    return created;
+  }
+
+  function retireViews() {
+    views = new Map();
+  }
+
+  const streams = new Set<() => void>();
+
+  async function openRuntime(): Promise<ManagedRuntime> {
+    const next = createManagedBackendRuntime({ r101DatabasePath: dbPath });
+    const started = await next.start();
+    if (started !== 'started') {
+      try { await next.close(); } catch { /* preserve startup failure */ }
+      throw new Error('WorkNerve managed R-101 runtime did not start');
+    }
+    return next;
+  }
+
+  runtime = await openRuntime();
+
+  ctx.effect(() => async () => {
+    for (const close of [...streams]) {
+      try { close(); } catch { /* release observers */ }
+    }
+    streams.clear();
+    retireViews();
+    const active = runtime;
+    runtime = undefined;
+    if (active) {
+      try { await active.close(); } catch { /* best-effort synthetic cleanup */ }
+    }
+    console.log('WORKNERVE_DSH_WORKBENCH_RELEASED');
+  });
+
+  const register = (path: string, handler: (request: any, response: any) => Promise<void> | void) => {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path,
+      handler: async (request: any, response: any) => {
+        try { await handler(request, response); } catch {
+          if (!response.destroyed) response.writeHead(503).end();
+        }
+      }
+    }));
+  };
+
+  function admit(request: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> {
+    try {
+      const admission = ctx.connection.admit(request);
+      if ('rejection' in admission || !admission.peer) {
+        return { ok: false, status: typeof admission.rejection === 'number' ? admission.rejection : 403 };
+      }
+      // Authenticated DSH Web owner is the only synthetic WorkNerve subject.
+      // Any other/unknown principal is not mapped to a readable requirement.
+      const principal = admission.peer.principal;
+      if (!principal || principal.kind !== 'owner') return { ok: false, status: 403 };
+      return { ok: true };
+    } catch {
+      return { ok: false, status: 401 };
+    }
+  }
+
+  function sameOrigin(request: any): boolean {
+    const originHeader = request.headers?.origin;
+    if (typeof originHeader !== 'string' || originHeader.length === 0) return false;
+    const host = request.headers?.host;
+    return originHeader === 'http://' + host || originHeader === 'https://' + host;
+  }
+
+  function send(response: any, data: object, status = 200) {
+    if (response.destroyed) return;
+    response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify(data));
+  }
+
+  const unavailable = Object.freeze({ status: 'unavailable' as const });
+
+  register(basePath + '/timeline', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, unavailable, allowed.status);
+    if (request.method !== 'GET') return send(response, unavailable, 405);
+    const active = currentRuntime();
+    if (!active) return send(response, unavailable, 503);
+    const view = getView('A');
+    if (!view) return send(response, unavailable);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const requirementId = url.searchParams.get('id') || undefined;
+    const continuation = url.searchParams.get('continuation') || undefined;
+    const scope = url.searchParams.get('scope') === 'completed' ? 'completed' : 'active';
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    const queryRequest = requirementId !== undefined
+      ? { capability, requirementId }
+      : {
+          capability,
+          ...(scope === 'completed' ? { lifecycle: 'completed' as const } : {}),
+          pageSize: 50,
+          maxItems: 500,
+          ...(continuation === undefined ? {} : { continuation })
+        };
+    const result = await view.query(queryRequest as Parameters<typeof view.query>[0], controller.signal);
+    return send(response, result as object);
+  });
+
+  register(basePath + '/events', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, unavailable, allowed.status);
+    if (request.method !== 'GET') return send(response, unavailable, 405);
+    const active = currentRuntime();
+    const view = getView('A');
+    if (!active || !view) return send(response, unavailable, 503);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const scope = url.searchParams.get('scope') === 'completed' ? 'completed' : 'active';
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive'
+    });
+    response.write(': connected\n\n');
+    let ended = false;
+    let handle: ViewSnapshotHandle | undefined;
+    const end = (event: string, data: object) => {
+      if (ended || response.destroyed) return;
+      ended = true;
+      response.end('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+    };
+    const close = () => {
+      ended = true;
+      try { handle?.cancel(); } catch { /* already closed */ }
+      if (!response.destroyed) response.end();
+    };
+    streams.add(close);
+    try {
+      if (typeof view.observe !== 'function') {
+        end('closed', { type: 'closed', incarnation: 0, reason: 'unsupported' });
+        return;
+      }
+      handle = view.observe({
+        capability,
+        ...(scope === 'completed' ? { lifecycle: 'completed' as const } : {})
+      }, {
+        onEvent(event) {
+          if (ended || response.destroyed) return;
+          if (event.type === 'snapshot') {
+            if (trace) console.log('WORKNERVE_DSH_SNAPSHOT ' + event.snapshot.basis.version);
+            response.write('event: snapshot\ndata: ' + JSON.stringify(event) + '\n\n');
+          } else if (event.type === 'invalidate') {
+            if (trace) console.log('WORKNERVE_DSH_INVALIDATE ' + event.reason);
+            response.write('event: invalidate\ndata: ' + JSON.stringify(event) + '\n\n');
+          }
+        },
+        onClosed(closed) {
+          if (trace) console.log('WORKNERVE_DSH_OBSERVER_CLOSED ' + closed.reason);
+          end('closed', closed);
+        }
+      });
+    } catch {
+      end('closed', { type: 'closed', incarnation: 0, reason: 'error' });
+    }
+    response.once('close', () => {
+      ended = true;
+      streams.delete(close);
+      try { handle?.cancel(); } catch { /* already closed */ }
+    });
+  });
+
+  register(basePath + '/control', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, unavailable, allowed.status);
+    if (request.method !== 'POST' || !sameOrigin(request)) return send(response, unavailable, 403);
+    const active = currentRuntime();
+    if (!active) return send(response, unavailable, 503);
+    const store = active.r101();
+    if (!store) return send(response, unavailable, 503);
+    const body = await readJson(request);
+    const action = String(body.action ?? '');
+    const payload = (body.payload && typeof body.payload === 'object' ? body.payload : {}) as JsonObject;
+    try {
+      if (action === 'reschedule') {
+        // Formal synthetic source path: external provider pages -> product
+        // adapter/client mapping -> trusted read-unit -> R-101 owner validation
+        // and atomic commit. The browser only requests the next synthetic source
+        // observation; trusted command/digest/epoch are generated by the Host.
+        let reader;
+        if (typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0) {
+          reader = createHttpSyntheticRequirementsSource(syntheticSourceUrl);
+        } else {
+          // Built-in synthetic provider: the Host alone chooses the next
+          // synthetic source observation from the current committed schedule;
+          // the browser supplies no date, read-unit, SQL or command material.
+          const current = store.read({ subject: 'A', requirementId: 'R-101' });
+          if ('status' in current) return send(response, unavailable, 503);
+          const next = current.current === '2026-12-18'
+            ? { date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z' }
+            : current.current === '2026-12-20'
+              ? { date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z' }
+              : undefined;
+          if (!next) return send(response, { ok: false, result: { status: 'invalid' } });
+          reader = createBuiltinSyntheticRequirementsSource(next);
+        }
+        const mapped = await readRequirementReadUnit(reader);
+        if (mapped.status !== 'ok') {
+          if (trace) console.log('WORKNERVE_DSH_SOURCE_READUNIT ' + reader.name + ' ' + mapped.status);
+          return send(response, { ok: false, result: { status: mapped.status }, source: reader.name });
+        }
+        const firstPage = mapped.pages[0] as Record<string, any>;
+        const occurrence = firstPage?.occurrence ?? {};
+        const command = 'dsh-workbench-source-' + String(++sourceCommandSequence);
+        const digest = 'dsh-workbench-readunit:' + digestText(JSON.stringify(mapped.pages));
+        const result = store.applyReadUnit({
+          command, digest, expectedEpoch: 1, subject: 'A', requirementId: 'R-101',
+          readUnit: mapped as any
+        });
+        if (trace) {
+          console.log([
+            'WORKNERVE_DSH_SOURCE_READUNIT', reader.name,
+            String(firstPage?.plannedDate ?? 'unknown'),
+            String(occurrence.occurredAt ?? 'unknown'),
+            String(occurrence.basis?.id ?? 'none'),
+            result.status
+          ].join(' '));
+        }
+        return send(response, {
+          ok: result.status === 'ok', result,
+          source: { name: reader.name, pages: mapped.pages.length }
+        });
+      }
+      if (action === 'revoke') {
+        const result = store.revoke('A');
+        if (trace) console.log('WORKNERVE_DSH_SYNTHETIC_REVOKE ' + result.status);
+        retireViews();
+        return send(response, { ok: result.status === 'ok', result });
+      }
+      if (action === 'grant') {
+        const result = store.grant('A');
+        if (trace) console.log('WORKNERVE_DSH_SYNTHETIC_GRANT ' + result.status);
+        retireViews();
+        return send(response, { ok: result.status === 'ok', result });
+      }
+      return send(response, { ok: false, result: { status: 'invalid' } });
+    } catch {
+      return send(response, unavailable, 500);
+    }
+  });
+
+  console.log('WORKNERVE_DSH_WORKBENCH_READY');
+}

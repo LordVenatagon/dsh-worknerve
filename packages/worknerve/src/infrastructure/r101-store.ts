@@ -11,6 +11,14 @@ import type {
 
 export type R101Occurrence = Readonly<{ prior: string; next: string }>;
 
+export type R101OccurrenceBasis = Readonly<{
+  id: string;
+  label: string;
+  observedAt?: string;
+  source?: string;
+  version?: number;
+}>;
+
 export type R101ReadResult = Readonly<{
   original: string;
   current: string;
@@ -29,6 +37,8 @@ export type R101RescheduleCommand = Readonly<{
   // When absent the occurrence time stays unknown; it is never guessed from
   // the date, receipt, or observation time.
   occurredAt?: string;
+  // Additive optional source basis carried by a verified read-unit occurrence.
+  basis?: R101OccurrenceBasis;
 }>;
 
 export type R101TimelineSchedule = Readonly<{
@@ -36,7 +46,9 @@ export type R101TimelineSchedule = Readonly<{
   original: string;
   current: string;
   coverage: 'complete' | 'unknown';
-  changes: readonly Readonly<{ prior: string; next: string; occurredAt?: string }>[];
+  changes: readonly Readonly<{
+    prior: string; next: string; occurredAt?: string; basis?: R101OccurrenceBasis;
+  }>[];
 }> | Readonly<{ status: 'unavailable' }>;
 
 export type R101RescheduleResult =
@@ -84,6 +96,9 @@ export type R101ReadUnitPage = Readonly<{
   revision: number;
   complete: boolean;
   items: readonly Readonly<{ requirementId: string; plannedDate: string }>[];
+  // Additive optional occurrence metadata from the verified source read unit.
+  // Legacy pages without this field stay valid and commit date-only changes.
+  occurrence?: Readonly<{ occurredAt?: string; basis?: R101OccurrenceBasis }>;
 }>;
 
 export type R101ReadUnit =
@@ -217,6 +232,40 @@ function isOccurrenceInstant(value: unknown): value is string {
   return Number.isFinite(Date.parse(value));
 }
 
+type BasisValidation =
+  | Readonly<{ status: 'ok'; basis?: R101OccurrenceBasis }>
+  | Readonly<{ status: 'invalid' }>;
+
+function validateOccurrenceBasis(value: unknown): BasisValidation {
+  if (value === undefined) return { status: 'ok' };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { status: 'invalid' };
+  const raw = value as Record<string, unknown>;
+  const allowed = new Set(['id', 'label', 'observedAt', 'source', 'version']);
+  if (Object.keys(raw).some(key => !allowed.has(key))) return { status: 'invalid' };
+  if (!isNonEmptyString(raw.id) || !isNonEmptyString(raw.label)) return { status: 'invalid' };
+  if (raw.observedAt !== undefined && !isOccurrenceInstant(raw.observedAt)) return { status: 'invalid' };
+  if (raw.source !== undefined && !isNonEmptyString(raw.source)) return { status: 'invalid' };
+  if (raw.version !== undefined && (typeof raw.version !== 'number' || !Number.isSafeInteger(raw.version) || raw.version < 0)) {
+    return { status: 'invalid' };
+  }
+  return {
+    status: 'ok',
+    basis: Object.freeze({
+      id: raw.id,
+      label: raw.label,
+      ...(raw.observedAt === undefined ? {} : { observedAt: raw.observedAt }),
+      ...(raw.source === undefined ? {} : { source: raw.source }),
+      ...(raw.version === undefined ? {} : { version: raw.version })
+    })
+  };
+}
+
+function basisText(basis: R101OccurrenceBasis | undefined): string {
+  return basis === undefined ? 'none' : JSON.stringify([
+    basis.id, basis.label, basis.observedAt ?? null, basis.source ?? null, basis.version ?? null
+  ]);
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
@@ -258,7 +307,7 @@ function normalizeValue(value: unknown): string | undefined {
 }
 
 type ReadUnitValidation =
-  | Readonly<{ status: 'ok'; date: string }>
+  | Readonly<{ status: 'ok'; date: string; occurredAt?: string; basis?: R101OccurrenceBasis }>
   | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
 
 function validateReadUnit(readUnit: unknown, expectedRequirementId: string): ReadUnitValidation {
@@ -276,6 +325,8 @@ function validateReadUnit(readUnit: unknown, expectedRequirementId: string): Rea
 
   let revision: number | undefined;
   let date: string | undefined;
+  let occurrenceCanonical: string | undefined;
+  let occurrenceValue: Readonly<{ occurredAt?: string; basis?: R101OccurrenceBasis }> | undefined;
   for (let index = 0; index < pages.length; index += 1) {
     const page = pages[index] as Partial<R101ReadUnitPage> | undefined;
     if (!page || typeof page !== 'object' || Array.isArray(page)) return { status: 'invalid' };
@@ -300,8 +351,42 @@ function validateReadUnit(readUnit: unknown, expectedRequirementId: string): Rea
         return { status: 'invalid' };
       }
     }
+    let pageOccurrenceCanonical = 'none';
+    const rawOccurrence = (page as { occurrence?: unknown }).occurrence;
+    if (rawOccurrence !== undefined) {
+      if (!rawOccurrence || typeof rawOccurrence !== 'object' || Array.isArray(rawOccurrence)) {
+        return { status: 'invalid' };
+      }
+      const occurrence = rawOccurrence as Record<string, unknown>;
+      const allowed = new Set(['occurredAt', 'basis']);
+      if (Object.keys(occurrence).some(key => !allowed.has(key))) return { status: 'invalid' };
+      let occurredAt: string | undefined;
+      if (occurrence.occurredAt !== undefined) {
+        if (!isOccurrenceInstant(occurrence.occurredAt)) return { status: 'invalid' };
+        occurredAt = occurrence.occurredAt;
+      }
+      let basis: R101OccurrenceBasis | undefined;
+      if (occurrence.basis !== undefined) {
+        const validatedBasis = validateOccurrenceBasis(occurrence.basis);
+        if (validatedBasis.status !== 'ok' || validatedBasis.basis === undefined) return { status: 'invalid' };
+        basis = validatedBasis.basis;
+      }
+      if (occurredAt === undefined && basis === undefined) return { status: 'invalid' };
+      occurrenceValue = Object.freeze({
+        ...(occurredAt === undefined ? {} : { occurredAt }),
+        ...(basis === undefined ? {} : { basis })
+      });
+      pageOccurrenceCanonical = JSON.stringify([occurredAt ?? null, basisText(basis)]);
+    }
+    if (occurrenceCanonical === undefined) occurrenceCanonical = pageOccurrenceCanonical;
+    else if (occurrenceCanonical !== pageOccurrenceCanonical) return { status: 'invalid' };
   }
-  return { status: 'ok', date: date as string };
+  return {
+    status: 'ok',
+    date: date as string,
+    ...(occurrenceValue?.occurredAt === undefined ? {} : { occurredAt: occurrenceValue.occurredAt }),
+    ...(occurrenceValue?.basis === undefined ? {} : { basis: occurrenceValue.basis })
+  };
 }
 
 const deltaKeys = new Set(['baseRevision', 'nextRevision', 'requirementId', 'plannedDate', 'coverage']);
@@ -436,6 +521,14 @@ function seed(database: R101Database) {
     CREATE TABLE IF NOT EXISTS reschedule_time (
       seq INTEGER PRIMARY KEY REFERENCES event(seq) ON DELETE RESTRICT,
       occurred_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS reschedule_basis (
+      seq INTEGER PRIMARY KEY REFERENCES event(seq) ON DELETE RESTRICT,
+      id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      observed_at TEXT,
+      source TEXT,
+      version INTEGER CHECK (version IS NULL OR version >= 0)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS personal_subject (
       subject TEXT PRIMARY KEY,
@@ -625,10 +718,18 @@ export function createR101Store(database: R101Database) {
   const insertEvidence = database.prepare('INSERT INTO evidence(seq, item, payload) VALUES (?, ?, ?)');
   const insertEvent = database.prepare('INSERT INTO event(seq, prior, next) VALUES (?, ?, ?)');
   const insertRescheduleTime = database.prepare('INSERT INTO reschedule_time(seq, occurred_at) VALUES (?, ?)');
+  const insertRescheduleBasis = database.prepare(
+    'INSERT INTO reschedule_basis(seq, id, label, observed_at, source, version) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const selectRescheduleBasis = database.prepare(
+    'SELECT id, label, observed_at AS observedAt, source, version FROM reschedule_basis WHERE seq = ?'
+  );
   const selectRescheduleTime = database.prepare('SELECT occurred_at AS occurredAt FROM reschedule_time WHERE seq = ?');
   const selectTimelineChanges = database.prepare(
-    'SELECT e.prior AS prior, e.next AS next, t.occurred_at AS occurredAt FROM event e ' +
-    'LEFT JOIN reschedule_time t ON t.seq = e.seq WHERE e.seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY e.seq'
+    'SELECT e.prior AS prior, e.next AS next, t.occurred_at AS occurredAt, ' +
+    'b.id AS basisId, b.label AS basisLabel, b.observed_at AS basisObservedAt, b.source AS basisSource, b.version AS basisVersion ' +
+    'FROM event e LEFT JOIN reschedule_time t ON t.seq = e.seq LEFT JOIN reschedule_basis b ON b.seq = e.seq ' +
+    'WHERE e.seq IN (SELECT seq FROM evidence WHERE item = ?) ORDER BY e.seq'
   );
   const updateCheckpoint = database.prepare('UPDATE checkpoint SET seq = ?, coverage = ? WHERE id = ?');
   const insertReceipt = database.prepare('INSERT INTO receipt(command, digest, token, seq, date) VALUES (?, ?, ?, ?, ?)');
@@ -1034,6 +1135,9 @@ export function createR101Store(database: R101Database) {
 
   function reschedule(command: R101RescheduleCommand): R101RescheduleResult {
     if (command.requirementId !== requirementId) return { status: 'unavailable' };
+    const basisCheck = validateOccurrenceBasis(command.basis);
+    if (basisCheck.status !== 'ok') return { status: 'invalid' };
+    const basis = basisCheck.basis;
     if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
         !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch) ||
         (command.occurredAt !== undefined && !isOccurrenceInstant(command.occurredAt))) {
@@ -1059,11 +1163,24 @@ export function createR101Store(database: R101Database) {
       if (prior) {
         const storedTime = selectRescheduleTime.get(Number(prior.seq)) as Row | undefined;
         const storedOccurredAt = storedTime ? String(storedTime.occurredAt) : undefined;
+        const storedBasisRow = selectRescheduleBasis.get(Number(prior.seq)) as Row | undefined;
+        const storedBasis: R101OccurrenceBasis | undefined = storedBasisRow
+          ? {
+              id: String(storedBasisRow.id),
+              label: String(storedBasisRow.label),
+              ...(storedBasisRow.observedAt === null || storedBasisRow.observedAt === undefined
+                ? {} : { observedAt: String(storedBasisRow.observedAt) }),
+              ...(storedBasisRow.source === null || storedBasisRow.source === undefined
+                ? {} : { source: String(storedBasisRow.source) }),
+              ...(storedBasisRow.version === null || storedBasisRow.version === undefined
+                ? {} : { version: Number(storedBasisRow.version) })
+            }
+          : undefined;
         database.exec('COMMIT');
         // Replaying the same command/digest with a different occurrence
         // instant is a conflict, not a silent no-op that hides the mismatch.
         return prior.digest === command.digest && prior.date === command.date &&
-          storedOccurredAt === command.occurredAt
+          storedOccurredAt === command.occurredAt && basisText(storedBasis) === basisText(basis)
           ? {
               status: 'ok',
               command: command.command,
@@ -1103,6 +1220,12 @@ export function createR101Store(database: R101Database) {
       insertEvent.run(sequence, current, date);
       if (command.occurredAt !== undefined) {
         insertRescheduleTime.run(sequence, command.occurredAt);
+      }
+      if (basis !== undefined) {
+        insertRescheduleBasis.run(
+          sequence, basis.id, basis.label,
+          basis.observedAt ?? null, basis.source ?? null, basis.version ?? null
+        );
       }
       updateCheckpoint.run(sequence, 'complete', writerId);
       const token = globalThis.crypto.randomUUID();
@@ -1188,7 +1311,21 @@ export function createR101Store(database: R101Database) {
             next: String(row.next),
             ...(row.occurredAt === null || row.occurredAt === undefined
               ? {}
-              : { occurredAt: String(row.occurredAt) })
+              : { occurredAt: String(row.occurredAt) }),
+            ...(row.basisId === null || row.basisId === undefined
+              ? {}
+              : {
+                  basis: {
+                    id: String(row.basisId),
+                    label: String(row.basisLabel),
+                    ...(row.basisObservedAt === null || row.basisObservedAt === undefined
+                      ? {} : { observedAt: String(row.basisObservedAt) }),
+                    ...(row.basisSource === null || row.basisSource === undefined
+                      ? {} : { source: String(row.basisSource) }),
+                    ...(row.basisVersion === null || row.basisVersion === undefined
+                      ? {} : { version: Number(row.basisVersion) })
+                  }
+                })
           }));
           result = {
             status: 'ok',
@@ -1226,7 +1363,9 @@ export function createR101Store(database: R101Database) {
         expectedEpoch: command.expectedEpoch,
         subject: command.subject,
         requirementId: command.requirementId,
-        date: validated.date
+        date: validated.date,
+        ...(validated.occurredAt === undefined ? {} : { occurredAt: validated.occurredAt }),
+        ...(validated.basis === undefined ? {} : { basis: validated.basis })
       });
     },
 
