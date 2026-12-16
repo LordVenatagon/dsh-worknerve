@@ -28,3 +28,49 @@ receives the scope and destination. Replace a channel on reconnect and call
 and 64 active peer channels, configurable with `maxPending`. Overflow returns
 `unavailable` for a query and no handle for a new channel. This is a local bound,
 not a production transport SLA.
+
+## Recovery-aware restore admission (#71 follow-up)
+
+Recovery enforcement is an explicit, additive opt-in for the managed runtime:
+
+```ts
+const runtime = createManagedBackendRuntime({
+  r101DatabasePath, req050DatabasePath,
+  recovery: { mode: 'fail-closed' }
+});
+await runtime.start();                 // starts persisted blocked/closed
+runtime.recovery().state();            // { enabled, status, recoveryIncarnation, continuity, recoveryClaim, delivery, ... }
+runtime.recovery().admit(input);       // evaluateRecoveryGate(input) + persist fence/incarnation + owner fencing
+```
+
+Without `recovery`, legacy calls behave as before. With `recovery: { mode: 'fail-closed' }`
+both database paths are required. **Every recovery-aware `start()` / restart** persists
+`blocked` under a new recovery incarnation and does not reconstruct previous fresh
+reconfirmations or grants; the host must call `admit` again with valid current trusted
+inputs. Backup-resident integrity/marker/grant/approval evidence is never trusted.
+Continuity `unknown` plus valid reconfirmations opens only
+`fresh-baseline-only` (`recoveryClaim: 'unverified'`, `delivery: 'closed'`,
+`realtime: false`) for the reconfirmed subject+scope pairs. Broken/conflicting evidence,
+forged/non-fresh/empty-scope reconfirmations and missing reconfirmations stay blocked.
+
+While blocked, views/query/observe/observeDelta/Snapshot/Delta, R-101 reads/writes and
+REQ-050/risk reads and commands fail closed; existing views, sources, and all long-lived
+`r101()`/`req050()`/`risk()` facades captured under a previous incarnation are
+immediately fenced (including `snapshotHead`, `revoke`, `grant`, `setConnectivity`).
+Admission rotates R-101 authorization generations/revokes old handles and resets
+REQ-050 source grants and partition generations to the reconfirmed `REQ-050` scope only.
+Inside fresh-baseline-only, explicit `r101().revoke(subject)` or `req050().revoke(...)`
+immediately denies the subject/scope and withdraws it from persisted recovery
+reconfirmations; direct `r101().grant`/`req050().grant` are disabled in recovery-aware
+mode so a revoke cannot be undone without a new explicit `admit(input)` whose current
+reconfirmation includes that subject+scope. Restart still returns blocked with no old
+grants or reconfirmations restored.
+Old pending/claimed reminders are durably cancelled with `recovery-*` reasons, old
+scheduled dues with `recovery-delivery-closed`, old accepted reminders stay accepted as
+history-only and are refused by `claim`/`accept`; projections hide fenced old intents,
+`history()` remains readable, and new explicit business events/evaluations under the new
+basis can create new reminders normally. The pure policy lives in
+`src/kernels/data/recovery-gate.ts` and is re-exported by `@worknerve/core/structure` and
+`@worknerve/dsh-plugin/backend`. It does not authenticate current trusted inputs, does
+not prove rollback resistance and is not a production recovery plan; callers that omit
+the option remain on the legacy path.
