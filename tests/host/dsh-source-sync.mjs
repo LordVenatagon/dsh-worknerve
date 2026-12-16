@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
+import { openAtlas, openRequirementInspector, selectChange } from './atlas-ui-helpers.mjs';
 import {
   createBuiltinSyntheticRequirementsSource,
   createManagedBackendRuntime,
@@ -238,85 +239,70 @@ try {
   }
 
   browser = await chromium.launch({ channel: 'chrome' });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const boot = await page.goto(launch.href, { timeout: 20000 }).catch(() => undefined);
-  assert.ok(boot?.ok(), 'DSH Web launcher did not authenticate the source-sync browser');
-  await dismissPreview(page);
-  const launcher = page.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(launcher).toBeVisible({ timeout: 20000 });
-  await launcher.click();
-  const panel = page.locator('[data-worknerve-panel]');
-  await expect(panel).toBeVisible();
-  await expect(panel.locator('[data-worknerve-mode]')).toContainText('DSH Web · 真实受管 R-101');
-  await expect(panel.locator('[data-worknerve-calendar]')).toContainText('共享日历');
-
-  // First observation already arrived via background poll without any button
-  // click. Open R-101 detail in place and watch subsequent updates arrive live.
-  await expect(panel.locator('[data-worknerve-day="2026-12-20"]')).toContainText('R-101 当前计划', { timeout: 15000 });
-  await panel.locator('[data-worknerve-requirement="R-101"]').click();
-  const detail = panel.locator('[data-worknerve-detail="R-101"]');
-  await expect(detail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-20');
-  await expect(detail).toContainText('改期历史（1 次）');
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const firstUi = await openAtlas(page, launch.href);
+  const app = firstUi.app;
+  // First observation already arrived via background poll without any button click.
+  const detail = await openRequirementInspector(app);
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-20', { timeout: 15000 });
+  await expect(detail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(1);
   assert.ok(sourceRequests >= 2, 'poller must have read both source pages');
 
-  // Publish revision 8: the visible UI must update by real observe without a click.
+  // Publish revision 8: visible Atlas Inspector updates through real observe without any click.
   published = updates[1];
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-22', { timeout: 15000 });
-  await expect(panel.locator('[data-worknerve-day="2026-12-22"]')).toContainText('R-101 当前计划');
-  await expect(detail).toContainText('改期历史（2 次）');
-  await detail.locator('[data-worknerve-basis-toggle="2"]').click();
-  const basis2 = detail.locator('[data-worknerve-basis-panel="2"]');
-  await expect(basis2).toContainText('2026-12-15 14:45:00');
-  await expect(basis2).toContainText('2026-12-18 09:00:00');
-  await expect(basis2.locator('[data-worknerve-source-basis="AUTO-2"]')).toContainText('2026-12-15 14:45:05');
-  console.log('DSH Web auto-synced 12-20 -> 12-22 via background poll + real observe without any source button click.');
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-22', { timeout: 15000 });
+  await expect(detail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(2);
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-15 14:45:00');
+  const basis2 = detail.locator('[data-atlas-focus-basis][data-atlas-source-basis="AUTO-2"]');
+  await expect(basis2).toContainText('Auto loopback source update AUTO-2');
+  await expect(basis2).toContainText('synthetic-auto-requirements');
+  await expect(basis2).toContainText('2026-12-15 14:45:05');
+  await expect(app.locator('[data-atlas-summary]')).toContainText('1 项已改期');
+  await expect(app.locator('[data-atlas-summary]')).toContainText('2 次计划变更');
+  console.log('DSH Web Atlas Inspector auto-synced 12-20 -> 12-22 via background poll + real observe without any source button click.');
 
   // Repeated polls of the same published revision are exact replays (no extra events).
   const idleCounts = counts(traceNow());
   await delay(450);
   assert.deepEqual(counts(traceNow()), idleCounts, 'replayed polls must not emit snapshot/invalidate events');
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-22');
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-22');
 
   // Regression source: different older-revision observation must be stale with zero UI/fact mutation.
   published = staleOldRevision;
   await waitFor(() => traceNow().includes('AUTO-OLD-7 stale'));
   await delay(280);
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-22');
-  await expect(detail).toContainText('改期历史（2 次）');
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-22');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(2);
   await expect(detail).not.toContainText('AUTO-OLD-7');
-  await expect(panel).not.toContainText('2026-12-31');
+  await expect(app).not.toContainText('2026-12-31');
   assert.deepEqual(counts(traceNow()), idleCounts, 'stale old revision must not notify or emit snapshots');
 
   // Higher revision recovers after bounded backoff, still without user clicks.
   published = updates[2];
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-24', { timeout: 15000 });
-  await expect(detail).toContainText('改期历史（3 次）');
-  await detail.locator('[data-worknerve-basis-toggle="3"]').click();
-  const basis3 = detail.locator('[data-worknerve-basis-panel="3"]');
-  await expect(basis3).toContainText('2026-12-16 10:30:00');
-  await expect(basis3.locator('[data-worknerve-source-basis="AUTO-3"]')).toContainText('2026-12-16 10:30:05');
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-24', { timeout: 15000 });
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(3);
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-16 10:30:00');
+  const basis3 = detail.locator('[data-atlas-focus-basis][data-atlas-source-basis="AUTO-3"]');
+  await expect(basis3).toContainText('2026-12-16 10:30:05');
 
   // HTTP outage: no commit/no UI change, bounded retry; recovery with rev10 commits.
   sourceFail = true;
   await waitFor(() => traceNow().includes('loopback-http-synthetic-requirements unavailable'));
   await delay(260);
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-24');
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-24');
   await expect(detail).not.toContainText('2026-12-26');
   sourceFail = false;
   published = updates[3];
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-26', { timeout: 15000 });
-  await expect(detail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detail).toContainText('改期历史（4 次）');
-  await expect(panel.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划');
-  await detail.locator('[data-worknerve-basis-toggle="4"]').click();
-  const basis4 = detail.locator('[data-worknerve-basis-panel="4"]');
-  await expect(basis4).toContainText('2026-12-16 14:45:00');
-  await expect(basis4.locator('[data-worknerve-source-basis="AUTO-4"]')).toContainText('2026-12-16 14:45:05');
-  await expect(detail.locator('[data-worknerve-change]')).toHaveCount(4);
-  await expect(detail.locator('[data-worknerve-change="1"]')).toContainText('2026-12-18');
-  await expect(detail.locator('[data-worknerve-change="4"]')).toContainText('2026-12-26');
-  await page.screenshot({ path: join(scratchRoot, 'worknerve-dsh-source-sync.png') }).catch(() => {});
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-26', { timeout: 15000 });
+  await expect(detail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(4);
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-16 14:45:00');
+  const basis4 = detail.locator('[data-atlas-focus-basis][data-atlas-source-basis="AUTO-4"]');
+  await expect(basis4).toContainText('2026-12-16 14:45:05');
+  await expect(app.locator('[data-atlas-summary]')).toContainText('4 次计划变更');
+  await page.screenshot({ path: join(scratchRoot, 'worknerve-dsh-source-sync-atlas.png') }).catch(() => {});
 
   // Stop Host: no further source requests from the dead timers/in-flight work.
   await stopHost();
@@ -324,51 +310,33 @@ try {
   await delay(500);
   assert.equal(sourceRequests, afterStopRequests, 'stopped Host must leave no polling timers behind');
 
-  // Restart on the same SQLite: watermark/receipts persist; same latest rev10 is
-  // exact replay, then newly published rev11 (12-28) arrives automatically.
+  // Restart on same SQLite: watermark/receipts persist; rev10 replays, then rev11 (12-28) arrives automatically.
   const relaunch = new URL(await startHost());
-  const reopened = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const reboot = await reopened.goto(relaunch.href, { timeout: 20000 }).catch(() => undefined);
-  assert.ok(reboot?.ok(), 'DSH Web relaunch did not authenticate after Host restart');
-  await dismissPreview(reopened);
-  const relauncher = reopened.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(relauncher).toBeVisible({ timeout: 20000 });
-  await relauncher.click();
-  const repanel = reopened.locator('[data-worknerve-panel]');
-  await expect(repanel.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划', { timeout: 15000 });
+  const reopened = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const reopenedUi = await openAtlas(reopened, relaunch.href);
+  const app2 = reopenedUi.app;
+  const redetail = await openRequirementInspector(app2);
+  await expect(redetail.locator('[data-atlas-current]')).toContainText('2026-12-26', { timeout: 15000 });
+  await expect(redetail.locator('[data-atlas-inspector-change]')).toHaveCount(4);
   await delay(350);
   published = updates[4];
-  await expect(repanel.locator('[data-worknerve-day="2026-12-28"]')).toContainText('R-101 当前计划', { timeout: 15000 });
-  await repanel.locator('[data-worknerve-requirement="R-101"]').click();
-  const redetail = repanel.locator('[data-worknerve-detail="R-101"]');
-  await expect(redetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(redetail.locator('[data-worknerve-current]')).toContainText('2026-12-28');
-  await expect(redetail).toContainText('改期历史（5 次）');
-  await redetail.locator('[data-worknerve-basis-toggle="5"]').click();
-  const basis5 = redetail.locator('[data-worknerve-basis-panel="5"]');
-  await expect(basis5).toContainText('2026-12-17 10:30:00');
-  await expect(basis5.locator('[data-worknerve-source-basis="AUTO-5"]')).toContainText('2026-12-17 10:30:05');
-  await expect(redetail.locator('[data-worknerve-change]')).toHaveCount(5);
-  console.log('DSH Web continued automatic source sync after real Host restart (12-26 persisted -> 12-28 auto).');
+  await expect(redetail.locator('[data-atlas-current]')).toContainText('2026-12-28', { timeout: 15000 });
+  await expect(redetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(redetail.locator('[data-atlas-inspector-change]')).toHaveCount(5);
+  await expect(redetail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-17 10:30:00');
+  const basis5 = redetail.locator('[data-atlas-focus-basis][data-atlas-source-basis="AUTO-5"]');
+  await expect(basis5).toContainText('2026-12-17 10:30:05');
+  console.log('DSH Web Atlas Inspector continued automatic source sync after real Host restart (12-26 persisted -> 12-28 auto).');
   await stopHost();
 
-  // Concurrent triggers (single-flight) on a manual-mode Host (POLL_MS=0) so
-  // no timer can race the gate: two admitted reschedule calls arrive while the
-  // source's second page is held. Both join one in-flight two-page read/commit:
-  // only two HTTP page requests, one token/result, one new event/history entry.
+  // Concurrent triggers (single-flight) on a manual-mode Host (POLL_MS=0).
   const concurrentLaunch = new URL(await startHost('0'));
-  const concurrentPage = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const concurrentBoot = await concurrentPage.goto(concurrentLaunch.href, { timeout: 20000 }).catch(() => undefined);
-  assert.ok(concurrentBoot?.ok(), 'DSH Web launcher did not authenticate the concurrency page');
-  await dismissPreview(concurrentPage);
-  const concurrentLauncher = concurrentPage.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(concurrentLauncher).toBeVisible({ timeout: 20000 });
-  await concurrentLauncher.click();
-  const concurrentPanel = concurrentPage.locator('[data-worknerve-panel]');
-  await expect(concurrentPanel.locator('[data-worknerve-day="2026-12-28"]')).toContainText('R-101 当前计划', { timeout: 15000 });
-  await concurrentPanel.locator('[data-worknerve-requirement="R-101"]').click();
-  const concurrentDetail = concurrentPanel.locator('[data-worknerve-detail="R-101"]');
-  await expect(concurrentDetail.locator('[data-worknerve-current]')).toContainText('2026-12-28');
+  const concurrentPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const concurrentUi = await openAtlas(concurrentPage, concurrentLaunch.href);
+  const concurrentApp = concurrentUi.app;
+  const concurrentDetail = await openRequirementInspector(concurrentApp);
+  await expect(concurrentDetail.locator('[data-atlas-current]')).toContainText('2026-12-28');
+  await expect(concurrentDetail.locator('[data-atlas-inspector-change]')).toHaveCount(5);
   page2Entered = new Promise(resolve => { page2EnteredResolve = resolve; });
   holdNextPage2 = true;
   const requestsBeforeConcurrent = sourceRequests;
@@ -393,24 +361,17 @@ try {
   assert.equal(concurrentBodies[0].result.replayed, false);
   assert.equal(concurrentBodies[1].result.replayed, false);
   assert.equal(concurrentBodies[0].result.token, concurrentBodies[1].result.token);
-  assert.equal(sourceRequests - requestsBeforeConcurrent, 2,
-    'concurrent triggers must share one two-page source read');
-  await expect(concurrentDetail.locator('[data-worknerve-current]')).toContainText('2026-12-30', { timeout: 15000 });
-  await expect(concurrentDetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(concurrentDetail).toContainText('改期历史（6 次）');
-  await expect(concurrentDetail.locator('[data-worknerve-change]')).toHaveCount(6);
-  await concurrentDetail.locator('[data-worknerve-basis-toggle="6"]').click();
-  const basis6 = concurrentDetail.locator('[data-worknerve-basis-panel="6"]');
-  await expect(basis6).toContainText('2026-12-17 14:45:00');
-  await expect(basis6.locator('[data-worknerve-source-basis="AUTO-6"]')).toContainText('2026-12-17 14:45:05');
-  console.log('Concurrent admitted triggers shared one two-page source read/commit: one token, no duplicate event.');
-
+  assert.equal(sourceRequests - requestsBeforeConcurrent, 2, 'concurrent triggers must share one two-page source read');
+  await expect(concurrentDetail.locator('[data-atlas-current]')).toContainText('2026-12-30', { timeout: 15000 });
+  await expect(concurrentDetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(concurrentDetail.locator('[data-atlas-inspector-change]')).toHaveCount(6);
+  await expect(concurrentDetail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-17 14:45:00');
+  const basis6 = concurrentDetail.locator('[data-atlas-focus-basis][data-atlas-source-basis="AUTO-6"]');
+  await expect(basis6).toContainText('2026-12-17 14:45:05');
+  console.log('Concurrent admitted triggers shared one two-page source read/commit: one token, no duplicate event in Atlas Inspector.');
   await stopHost();
 
-  // F-110-01 Host upgrade scenario: an upgraded pre-watermark database with
-  // sourced history must persist baseline-required. The real background poller
-  // and an admitted manual trigger both receive baseline-required, with no
-  // commit, no watermark fabrication, no UI rollback and no observe churn.
+  // F-110-01 Host upgrade scenario: upgraded pre-watermark SQLite with sourced history remains baseline-required.
   const oldDbPath = join(home, 'legacy-upgraded-r101.sqlite');
   await seedLegacyHistoryDatabase(oldDbPath);
   published = {
@@ -424,29 +385,21 @@ try {
     }
   };
   const upgradeLaunch = new URL(await startHost('120', oldDbPath));
-  const upgradePage = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const upgradeBoot = await upgradePage.goto(upgradeLaunch.href, { timeout: 20000 }).catch(() => undefined);
-  assert.ok(upgradeBoot?.ok(), 'DSH Web launcher did not authenticate the legacy-upgrade page');
-  await dismissPreview(upgradePage);
-  const upgradeLauncher = upgradePage.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(upgradeLauncher).toBeVisible({ timeout: 20000 });
-  await upgradeLauncher.click();
-  const upgradePanel = upgradePage.locator('[data-worknerve-panel]');
-  await expect(upgradePanel.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划', { timeout: 15000 });
-  await upgradePanel.locator('[data-worknerve-requirement="R-101"]').click();
-  const upgradeDetail = upgradePanel.locator('[data-worknerve-detail="R-101"]');
-  await expect(upgradeDetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(upgradeDetail.locator('[data-worknerve-current]')).toContainText('2026-12-26');
-  await expect(upgradeDetail).toContainText('改期历史（3 次）');
+  const upgradePage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const upgradeUi = await openAtlas(upgradePage, upgradeLaunch.href);
+  const upgradeApp = upgradeUi.app;
+  const upgradeDetail = await openRequirementInspector(upgradeApp);
+  await expect(upgradeDetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(upgradeDetail.locator('[data-atlas-current]')).toContainText('2026-12-26', { timeout: 15000 });
+  await expect(upgradeDetail.locator('[data-atlas-inspector-change]')).toHaveCount(3);
   await waitFor(() => traceNow().includes('UPGRADE-HIGHER-13 baseline-required'));
   const upgradeCounts = counts(traceNow());
   await delay(350);
   assert.deepEqual(counts(traceNow()), upgradeCounts, 'baseline-required poll must not emit snapshot/invalidate');
-  await expect(upgradeDetail.locator('[data-worknerve-current]')).toContainText('2026-12-26');
-  await expect(upgradeDetail).toContainText('改期历史（3 次）');
-  await expect(upgradeDetail.locator('[data-worknerve-change]')).toHaveCount(3);
-  await expect(upgradePanel).not.toContainText('UPGRADE-HIGHER-13');
-  await expect(upgradePanel).not.toContainText('2026-12-31');
+  await expect(upgradeDetail.locator('[data-atlas-current]')).toContainText('2026-12-26');
+  await expect(upgradeDetail.locator('[data-atlas-inspector-change]')).toHaveCount(3);
+  await expect(upgradeApp).not.toContainText('UPGRADE-HIGHER-13');
+  await expect(upgradeApp).not.toContainText('2026-12-31');
   const upgradeManual = await upgradePage.request.post(upgradeLaunch.origin + '/__worknerve_workbench/control', {
     headers: { Origin: upgradeLaunch.origin, 'Content-Type': 'application/json' }, data: { action: 'reschedule' }
   });
@@ -456,7 +409,8 @@ try {
   assert.equal(upgradeManualBody.result.status, 'baseline-required');
   await delay(180);
   assert.deepEqual(counts(traceNow()), upgradeCounts, 'manual baseline-required must not emit snapshot/invalidate');
-  await expect(upgradeDetail.locator('[data-worknerve-current]')).toContainText('2026-12-26');
+  await expect(upgradeDetail.locator('[data-atlas-current]')).toContainText('2026-12-26');
+  await expect(upgradeDetail.locator('[data-atlas-inspector-change]')).toHaveCount(3);
   {
     const database = new DatabaseSync(oldDbPath);
     try {
@@ -474,7 +428,7 @@ try {
     }
   }
   await stopHost();
-  console.log('Host on upgraded pre-watermark SQLite with reschedule history persisted baseline-required: auto poll + manual trigger rejected with zero writes/events; legacy UI unchanged.');
+  console.log('Host on upgraded pre-watermark SQLite persisted baseline-required: Atlas Inspector auto poll + manual trigger rejected with zero writes/events; legacy UI unchanged.');
 
   const completeTrace = allHostOutput + hostOutput;
   for (const marker of [
@@ -493,7 +447,7 @@ try {
     'WORKNERVE_DSH_SOURCE_POLL retry status=baseline-required'
   ]) assert.ok(completeTrace.includes(marker), 'host trace missing ' + marker);
   assert.equal(completeTrace.includes('conflict'), false);
-  console.log('DSH Web background source poll, stale/outage fencing, recovery and restart persistence passed without clicking source controls.');
+  console.log('DSH Web Atlas background source poll, stale/outage fencing, recovery, concurrency and restart persistence passed without clicking source controls or source buttons.');
   console.log('Source HTTP page requests: ' + sourceRequests + '; source poll trace mode external-poll; no user reschedule click in this scenario.');
 } catch (error) {
   const safe = hostErrors.trim().split(/\r?\n/).slice(-8).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]');
