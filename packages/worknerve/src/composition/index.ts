@@ -52,6 +52,12 @@ import {
 import {
   projectRequirementTimeline, type RequirementTimelineSource, type TimelineSourceRecord
 } from '../domains/perception/timeline.ts';
+import {
+  createTimelinePager,
+  type TimelinePager,
+  type TimelinePagingControl,
+  type TimelinePagingPolicy
+} from '../domains/perception/timeline-paging.ts';
 import { checkAvailability as checkBinding, owner as binding } from '../domains/binding/index.ts';
 import { checkAvailability as checkEvolution, owner as evolution } from '../domains/evolution/index.ts';
 import { checkAvailability as checkData, owner as data } from '../kernels/data/index.ts';
@@ -208,13 +214,17 @@ function assemble(
         };
       }
       const contextReader = contextBinding?.reader;
-      let timelineResolver: Readonly<{ read: (request: ViewRequest) => WorkbenchTimelineResult }> | undefined;
+      let timelineResolver: Readonly<{
+        read: (request: ViewRequest) => WorkbenchTimelineResult;
+        paged?: (request: ViewRequest, control: TimelinePagingControl) => WorkbenchTimelineResult;
+      }> | undefined;
       // Per-handle delivery fence for the timeline projection. Once a
       // previously delivered requirement is no longer readable the old
       // handle is permanently fenced and cannot resurrect after re-grant;
       // a fresh handle reads the new authorized baseline.
       let timelineFenced = false;
       let timelineDelivered: string[] = [];
+      let timelinePager: TimelinePager | undefined;
       // Managed R-101 assemblies may have no external `ports` at all. Their
       // authoritative permission is the store grant (plus the optional
       // external access port), never the legacy `mayRead` above which
@@ -258,6 +268,7 @@ function assemble(
               if (!generation.active() || timelineFenced) return { status: 'unavailable' as const };
               if (!timelineStillAllowed()) {
                 timelineFenced = true;
+                timelinePager?.close();
                 return { status: 'unavailable' as const };
               }
               // Every managed timeline request, including the completed and
@@ -321,7 +332,7 @@ function assemble(
               }, selector);
               if (managedProjected.status === 'ok') {
                 if (!managedTimelineAllowed()) return { status: 'unavailable' as const };
-                timelineDelivered = managedProjected.items.map(item => item.id);
+                timelineDelivered = [...new Set([...timelineDelivered, ...managedProjected.items.map(item => item.id)])];
               }
               return managedProjected;
             } catch {
@@ -338,11 +349,12 @@ function assemble(
               if (!generation.active() || timelineFenced) return { status: 'unavailable' as const };
               if (!timelineStillAllowed()) {
                 timelineFenced = true;
+                timelinePager?.close();
                 return { status: 'unavailable' as const };
               }
               const raw = source.read(verifiedSubject, selector);
               if (!raw || raw.status !== 'ok') {
-                if (!timelineStillAllowed()) timelineFenced = true;
+                if (!timelineStillAllowed()) { timelineFenced = true; timelinePager?.close(); }
                 return raw && (raw.status === 'cancelled' || raw.status === 'unsupported')
                   ? { status: raw.status }
                   : { status: 'unavailable' as const };
@@ -363,7 +375,7 @@ function assemble(
                 records.push(record);
               }
               if (selector.requirementId !== undefined && records.length === 0) {
-                if (!timelineStillAllowed()) timelineFenced = true;
+                if (!timelineStillAllowed()) { timelineFenced = true; timelinePager?.close(); }
                 return { status: 'unavailable' as const };
               }
               const projected = projectRequirementTimeline({
@@ -380,14 +392,101 @@ function assemble(
                 try { allowed = mayRead(item.id) === true; } catch { allowed = false; }
                 if (!allowed) {
                   timelineFenced = true;
+                  timelinePager?.close();
                   return { status: 'unavailable' as const };
                 }
               }
-              timelineDelivered = projected.items.map(item => item.id);
+              timelineDelivered = [...new Set([...timelineDelivered, ...projected.items.map(item => item.id)])];
               return projected;
             } catch {
               return { status: 'unavailable' as const };
             }
+          }
+        };
+      }
+      if (timelineResolver) {
+        const unpagedRead = timelineResolver.read.bind(timelineResolver);
+        const pagingPolicy: TimelinePagingPolicy = store && contextBinding
+          ? {
+              authorize: () => {
+                try { return generation.active() && current() && managedTimelineAllowed(); } catch { return false; }
+              },
+              mayRead: id => {
+                if (id !== 'R-101') return false;
+                try { return managedTimelineAllowed(); } catch { return false; }
+              },
+              revision: () => {
+                try {
+                  const stored = store.contextRevision();
+                  if (ports) {
+                    const external = ports.access.contextRevision?.(verifiedSubject, context);
+                    return external === undefined ? undefined : String(stored) + ':' + String(external);
+                  }
+                  return stored;
+                } catch {
+                  return undefined;
+                }
+              }
+            }
+          : {
+              authorize: () => {
+                try {
+                  const source = ports?.timeline;
+                  return typeof source?.authorize === 'function'
+                    ? source.authorize(verifiedSubject) === true
+                    : true;
+                } catch {
+                  return false;
+                }
+              },
+              mayRead: id => {
+                try { return mayRead(id) === true; } catch { return false; }
+              },
+              revision: () => {
+                try { return ports?.access.contextRevision?.(verifiedSubject, context); } catch { return undefined; }
+              }
+            };
+        const pagingBinding = Object.freeze({
+          subject: verifiedSubject,
+          scope: context?.scope ?? null,
+          destination: context?.destination ?? null,
+          purpose: 'workbench.timeline.read' as const
+        });
+        const timelineNow = ports?.clock ?? (() => Date.now());
+        generation.onClose(() => { timelinePager?.close(); });
+        timelineResolver = {
+          read: unpagedRead,
+          paged(request, control) {
+            if (!timelinePager) {
+              timelinePager = createTimelinePager(
+                lifecycle => {
+                  const raw = unpagedRead({
+                    capability: 'workbench.timeline.read',
+                    lifecycle
+                  } as ViewRequest);
+                  if (raw.status !== 'ok') {
+                    return {
+                      status: raw.status === 'cancelled' || raw.status === 'unsupported'
+                        ? raw.status
+                        : 'unavailable' as const
+                    };
+                  }
+                  return {
+                    status: 'ok' as const,
+                    scope: raw.scope === 'completed' ? 'completed' as const : 'active' as const,
+                    businessTimeZone: raw.businessTimeZone,
+                    items: raw.items,
+                    coverage: raw.coverage,
+                    limitations: raw.limitations,
+                    version: raw.version
+                  };
+                },
+                pagingPolicy,
+                pagingBinding,
+                { now: timelineNow }
+              );
+            }
+            return timelinePager.query(request, control);
           }
         };
       }

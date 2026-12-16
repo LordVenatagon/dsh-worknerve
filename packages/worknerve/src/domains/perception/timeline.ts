@@ -77,6 +77,9 @@ export type RequirementTimelineInput =
   | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' }>;
 
 export interface RequirementTimelineSource {
+  // Optional coarse subject authorization. When present, paged continuation
+  // also fails closed for empty/completed scopes after revocation.
+  authorize?(subject: string): boolean;
   read(
     subject: string,
     request: Readonly<{ requirementId?: string; lifecycle?: TimelineLifecycle }>

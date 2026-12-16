@@ -98,6 +98,21 @@ hidden or unauthorized records/fields do not affect items, quality or version. P
 exports `formatBusinessZonedTime(instant, timeZone)` for business-zone rendering of instants;
 planned dates are date-only and must not pass through a timezone conversion.
 
+Lifecycle lists (`lifecycle` active/completed, no `requirementId`) accept an independent bounded
+continuation contract (#68b): optional `pageSize`/`maxItems`/`continuation` select paged mode and
+return additive `page: { hasMore, remainingBudget, continuation?, limitations }`. Timeline tokens
+use their own `tlp1.` prefix and per-view registry (separate from #62 `rq1.` tokens); the purpose
+binding is `workbench.timeline.read`. The token binds subject/scope/destination, normalized
+lifecycle/pageSize/maxItems fingerprint, the full authorized timeline baseline (all ordered
+items, version, coverage, limitations, authorization revision), TTL and remaining total budget.
+Local safety bounds (not product SLAs) are default/max page size 50/100, default/max total items
+500/1000, TTL 60s and 64 tokens per handle. Replaying a consumed token returns the identical
+frozen page/successor without spending budget again; `maxItems` exhaustion returns
+`limitations:['budget-exhausted']` without continuation. `filter`/`sort` and paging fields combined
+with `requirementId` detail are `invalid-request`; unknown/tampered/cross-scope/expired/stale
+tokens are `cursor-invalid`; observed authorization loss fails closed as `unavailable`. Unpaged
+timeline list/detail calls keep their previous shape without `page`.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.

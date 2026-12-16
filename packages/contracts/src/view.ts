@@ -421,6 +421,16 @@ export type TimelineNextNodeView = Readonly<{
   label: string;
   plannedDate?: string;
 }>;
+// Additive bounded timeline list continuation metadata (#68b). Present only
+// when the caller explicitly requests a paged lifecycle list (pageSize,
+// maxItems or continuation). Legacy unpaged list/detail calls omit `page`.
+export type TimelinePageLimitation = 'budget-exhausted';
+export type TimelinePage = Readonly<{
+  hasMore: boolean;
+  remainingBudget: number;
+  continuation?: string;
+  limitations: readonly TimelinePageLimitation[];
+}>;
 export type TimelineRequirementView = Readonly<{
   id: string;
   title: string;
@@ -449,8 +459,12 @@ export type WorkbenchTimelineResult =
       coverage: ContextCoverage;
       limitations: readonly ContextLimitation[];
       version: string;
+      // Present only for paged lifecycle list requests; `items` is then one
+      // authorized page while `version`/`coverage`/`limitations` describe the
+      // complete authorized baseline that the continuation token binds.
+      page?: TimelinePage;
     }>
-  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' | 'invalid-request' }>;
+  | Readonly<{ status: 'unavailable' | 'unsupported' | 'cancelled' | 'invalid-request' | 'cursor-invalid' }>;
 
 // Authorized snapshot lifecycle (M3 #64). A snapshot is a full, unpaginated
 // authorized projection at a verified cut. Delta transport is deliberately not
