@@ -39,6 +39,10 @@ export type R101RescheduleCommand = Readonly<{
   occurredAt?: string;
   // Additive optional source basis carried by a verified read-unit occurrence.
   basis?: R101OccurrenceBasis;
+  // Additive sourced read-unit observation revision. Present only for sourced
+  // read-units carrying occurrence/provenance; enforced against the durable
+  // per-requirement source high-water mark inside the commit transaction.
+  sourceRevision?: number;
 }>;
 
 export type R101TimelineSchedule = Readonly<{
@@ -53,7 +57,7 @@ export type R101TimelineSchedule = Readonly<{
 
 export type R101RescheduleResult =
   | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean }>
-  | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'conflict' | 'invalid' }>;
+  | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'stale' | 'conflict' | 'invalid' }>;
 
 export type R101RevokeResult = Readonly<{ status: 'ok' }>;
 
@@ -307,7 +311,7 @@ function normalizeValue(value: unknown): string | undefined {
 }
 
 type ReadUnitValidation =
-  | Readonly<{ status: 'ok'; date: string; occurredAt?: string; basis?: R101OccurrenceBasis }>
+  | Readonly<{ status: 'ok'; date: string; occurredAt?: string; basis?: R101OccurrenceBasis; sourceRevision?: number }>
   | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
 
 function validateReadUnit(readUnit: unknown, expectedRequirementId: string): ReadUnitValidation {
@@ -385,7 +389,11 @@ function validateReadUnit(readUnit: unknown, expectedRequirementId: string): Rea
     status: 'ok',
     date: date as string,
     ...(occurrenceValue?.occurredAt === undefined ? {} : { occurredAt: occurrenceValue.occurredAt }),
-    ...(occurrenceValue?.basis === undefined ? {} : { basis: occurrenceValue.basis })
+    ...(occurrenceValue?.basis === undefined ? {} : { basis: occurrenceValue.basis }),
+    // Sourced provenance pages carry occurrence; only this path advances or is
+    // fenced by the durable source revision watermark. Legacy minimal pages
+    // remain date-only compatible and do not participate in the watermark.
+    ...(occurrenceValue === undefined ? {} : { sourceRevision: revision as number })
   };
 }
 
@@ -529,6 +537,11 @@ function seed(database: R101Database) {
       observed_at TEXT,
       source TEXT,
       version INTEGER CHECK (version IS NULL OR version >= 0)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS source_watermark (
+      requirement_id TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL CHECK (revision >= 0),
+      seq INTEGER NOT NULL REFERENCES event(seq) ON DELETE RESTRICT
     ) STRICT;
     CREATE TABLE IF NOT EXISTS personal_subject (
       subject TEXT PRIMARY KEY,
@@ -723,6 +736,13 @@ export function createR101Store(database: R101Database) {
   );
   const selectRescheduleBasis = database.prepare(
     'SELECT id, label, observed_at AS observedAt, source, version FROM reschedule_basis WHERE seq = ?'
+  );
+  const selectSourceWatermark = database.prepare(
+    'SELECT revision FROM source_watermark WHERE requirement_id = ?'
+  );
+  const upsertSourceWatermark = database.prepare(
+    'INSERT INTO source_watermark(requirement_id, revision, seq) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(requirement_id) DO UPDATE SET revision = excluded.revision, seq = excluded.seq'
   );
   const selectRescheduleTime = database.prepare('SELECT occurred_at AS occurredAt FROM reschedule_time WHERE seq = ?');
   const selectTimelineChanges = database.prepare(
@@ -1140,7 +1160,10 @@ export function createR101Store(database: R101Database) {
     const basis = basisCheck.basis;
     if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
         !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch) ||
-        (command.occurredAt !== undefined && !isOccurrenceInstant(command.occurredAt))) {
+        (command.occurredAt !== undefined && !isOccurrenceInstant(command.occurredAt)) ||
+        (command.sourceRevision !== undefined && (
+          typeof command.sourceRevision !== 'number' || !Number.isSafeInteger(command.sourceRevision) ||
+          command.sourceRevision < 0))) {
       return { status: 'invalid' };
     }
     const { subject, expectedEpoch, date } = command;
@@ -1196,6 +1219,17 @@ export function createR101Store(database: R101Database) {
         database.exec('ROLLBACK');
         return { status: 'unavailable' };
       }
+      // Sourced provenance fence: an already committed observation is handled
+      // above as an exact receipt replay even when newer revisions exist. Any
+      // other sourced observation must be strictly newer than the durable high
+      // water mark; equal/older revisions fail closed with zero side effects.
+      if (command.sourceRevision !== undefined) {
+        const high = selectSourceWatermark.get(requirementId) as Row | undefined;
+        if (high !== undefined && command.sourceRevision <= Number(high.revision)) {
+          database.exec('ROLLBACK');
+          return { status: 'stale' };
+        }
+      }
       const current = String(fact.current);
       if (current === date) {
         database.exec('ROLLBACK');
@@ -1226,6 +1260,9 @@ export function createR101Store(database: R101Database) {
           sequence, basis.id, basis.label,
           basis.observedAt ?? null, basis.source ?? null, basis.version ?? null
         );
+      }
+      if (command.sourceRevision !== undefined) {
+        upsertSourceWatermark.run(requirementId, command.sourceRevision, sequence);
       }
       updateCheckpoint.run(sequence, 'complete', writerId);
       const token = globalThis.crypto.randomUUID();
@@ -1365,7 +1402,8 @@ export function createR101Store(database: R101Database) {
         requirementId: command.requirementId,
         date: validated.date,
         ...(validated.occurredAt === undefined ? {} : { occurredAt: validated.occurredAt }),
-        ...(validated.basis === undefined ? {} : { basis: validated.basis })
+        ...(validated.basis === undefined ? {} : { basis: validated.basis }),
+        ...(validated.sourceRevision === undefined ? {} : { sourceRevision: validated.sourceRevision })
       });
     },
 

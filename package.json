@@ -27,7 +27,8 @@
     "typecheck:browser": "node ./node_modules/typescript-native/bin/tsc -p tests/harness/browser/tsconfig.json",
     "test:host": "node tests/host/dsh-foundation.mjs",
     "test:host:client": "node tests/host/dsh-client-foundation.mjs",
-    "test:host:workbench": "node tests/host/dsh-workbench.mjs"
+    "test:host:workbench": "node tests/host/dsh-workbench.mjs",
+    "test:host:source-sync": "node tests/host/dsh-source-sync.mjs"
   },
   "devDependencies": {
     "@playwright/test": "catalog:",

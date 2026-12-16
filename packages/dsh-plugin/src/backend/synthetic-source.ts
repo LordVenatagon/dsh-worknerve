@@ -16,6 +16,8 @@ export type SyntheticUpdateHint = Readonly<{
   date?: string;
   occurredAt?: string;
   basis?: SyntheticOccurrenceBasis;
+  // Additive monotonic source revision for built-in multi-step observations.
+  revision?: number;
 }>;
 
 export type SyntheticPageRead =
@@ -54,6 +56,8 @@ function fallbackObservedAt(hint: SyntheticUpdateHint): string {
 export function createBuiltinSyntheticRequirementsSource(hint: SyntheticUpdateHint = {}): SyntheticRequirementsReader {
   const plannedDate = isDateText(hint.date) ? hint.date : '2026-12-20';
   const occurredAt = typeof hint.occurredAt === 'string' ? hint.occurredAt : undefined;
+  const revision = typeof hint.revision === 'number' && Number.isSafeInteger(hint.revision) && hint.revision >= 0
+    ? hint.revision : 7;
   const basis: SyntheticOccurrenceBasis | undefined = hint.basis ?? {
     id: 'SYN-R101-' + plannedDate,
     label: '合成需求源改期到 ' + plannedDate,
@@ -67,7 +71,7 @@ export function createBuiltinSyntheticRequirementsSource(hint: SyntheticUpdateHi
     requirementId: 'R-101',
     plannedDate,
     coverage: 'complete',
-    revision: 7,
+    revision,
     complete: true,
     items: [{ requirementId: 'R-101', plannedDate }],
     occurrence: {
@@ -93,7 +97,7 @@ export function createHttpSyntheticRequirementsSource(baseUrl: string): Syntheti
       try {
         const separator = baseUrl.includes('?') ? '&' : '?';
         const response = await fetch(baseUrl + separator + 'page=' + String(page), {
-          method: 'GET', headers: { accept: 'application/json' }
+          method: 'GET', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000)
         });
         if (response.status !== 200) return { status: 'unavailable' };
         let body: unknown;

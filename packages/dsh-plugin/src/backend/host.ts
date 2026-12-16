@@ -26,6 +26,18 @@ const capability = 'workbench.timeline.read';
 const basePath = '/__worknerve_workbench';
 const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
 const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
+const externalSourceConfigured = typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0;
+const syntheticPollMs = (() => {
+  // Background polling applies ONLY to an independent external synthetic
+  // source. Without an external URL the built-in provider stays manual-demo
+  // only and is never polled. 0 explicitly keeps external sources manual too.
+  if (!externalSourceConfigured) return 0;
+  const raw = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS;
+  if (raw === undefined || raw.trim() === '') return 1500;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return 1500;
+  return Math.floor(parsed);
+})();
 
 function databasePath(): string {
   const configured = process.env.WORKNERVE_DSH_WORKBENCH_DB;
@@ -51,6 +63,112 @@ export async function apply(ctx: any) {
   const dbPath = databasePath();
   let runtime: ManagedRuntime | undefined;
   let views = new Map<string, View>();
+  let sourceSyncInFlight: Promise<SourceSyncOutcome> | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollStopping = false;
+  let pollFailures = 0;
+  const sourceStatus = {
+    mode: externalSourceConfigured ? (syntheticPollMs > 0 ? 'external-poll' : 'external-manual') : 'builtin-manual',
+    pollMs: syntheticPollMs,
+    lastTrigger: 'none',
+    lastStatus: 'idle',
+    consecutiveFailures: 0
+  };
+
+  type SourceSyncOutcome =
+    | Readonly<{ ok: true; result: any; source: Readonly<{ name: string; pages: number }> }>
+    | Readonly<{ ok: false; result: any; source?: Readonly<{ name: string; pages?: number }> }>;
+
+  async function runSourceSync(trigger: 'manual' | 'poll'): Promise<SourceSyncOutcome> {
+    const active = currentRuntime();
+    if (!active) return { ok: false, result: { status: 'unavailable' } };
+    const store = active.r101();
+    if (!store) return { ok: false, result: { status: 'unavailable' } };
+    let reader;
+    if (trigger === 'poll' || externalSourceConfigured) {
+      if (!externalSourceConfigured) return { ok: false, result: { status: 'unavailable' } };
+      reader = createHttpSyntheticRequirementsSource(syntheticSourceUrl as string);
+    } else {
+      // Built-in synthetic provider: manual demo only. The Host alone chooses
+      // the next observation from the current committed schedule; the browser
+      // supplies no date, read-unit, SQL or command material.
+      const current = store.read({ subject: 'A', requirementId: 'R-101' });
+      if ('status' in current) return { ok: false, result: { status: 'unavailable' } };
+      const next = current.current === '2026-12-18'
+        ? { date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z', revision: 7 }
+        : current.current === '2026-12-20'
+          ? { date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z', revision: 8 }
+          : current.current === '2026-12-22'
+            ? { date: '2026-12-24', occurredAt: '2026-12-16T02:30:00Z', revision: 9 }
+            : current.current === '2026-12-24'
+              ? { date: '2026-12-26', occurredAt: '2026-12-16T06:45:00Z', revision: 10 }
+              : undefined;
+      if (!next) return { ok: false, result: { status: 'invalid' } };
+      reader = createBuiltinSyntheticRequirementsSource(next);
+    }
+    const mapped = await readRequirementReadUnit(reader);
+    if (mapped.status !== 'ok') {
+      if (trace) console.log('WORKNERVE_DSH_SOURCE_READUNIT ' + reader.name + ' ' + mapped.status);
+      return { ok: false, result: { status: mapped.status }, source: { name: reader.name } };
+    }
+    const firstPage = mapped.pages[0] as Record<string, any>;
+    const occurrence = firstPage?.occurrence ?? {};
+    // Content-addressed trusted identity over canonical read-unit pages:
+    // survives restarts and makes retries/reordered resends exact replays.
+    const { command, digest } = await sourceCommandIdentity(mapped.pages);
+    const result = store.applyReadUnit({
+      command, digest, expectedEpoch: 1, subject: 'A', requirementId: 'R-101',
+      readUnit: mapped as any
+    });
+    if (trace) {
+      console.log([
+        'WORKNERVE_DSH_SOURCE_READUNIT', reader.name,
+        String(firstPage?.plannedDate ?? 'unknown'),
+        String(occurrence.occurredAt ?? 'unknown'),
+        String(occurrence.basis?.id ?? 'none'),
+        result.status
+      ].join(' '));
+    }
+    return {
+      ok: result.status === 'ok', result,
+      source: { name: reader.name, pages: mapped.pages.length }
+    };
+  }
+
+  // Single-flight shared by background polling and manual control: concurrent
+  // triggers await the same one source read/commit instead of overlapping.
+  function requestSourceSync(trigger: 'manual' | 'poll'): Promise<SourceSyncOutcome> {
+    if (sourceSyncInFlight) return sourceSyncInFlight;
+    const inFlight = runSourceSync(trigger)
+      .catch((): SourceSyncOutcome => ({ ok: false, result: { status: 'unavailable' } }))
+      .finally(() => {
+        if (sourceSyncInFlight === inFlight) sourceSyncInFlight = undefined;
+      });
+    sourceSyncInFlight = inFlight;
+    sourceStatus.lastTrigger = trigger;
+    return inFlight;
+  }
+
+  async function schedulePollCycle(): Promise<void> {
+    if (pollStopping || syntheticPollMs <= 0 || !externalSourceConfigured) return;
+    const outcome = await requestSourceSync('poll');
+    if (pollStopping) return;
+    sourceStatus.lastStatus = outcome.result?.status ?? (outcome.ok ? 'ok' : 'unavailable');
+    pollFailures = outcome.ok ? 0 : Math.min(pollFailures + 1, 8);
+    sourceStatus.consecutiveFailures = pollFailures;
+    const maxDelay = Math.max(syntheticPollMs * 8, 1000);
+    const delay = outcome.ok
+      ? syntheticPollMs
+      : Math.min(syntheticPollMs * Math.pow(2, pollFailures), maxDelay);
+    if (trace) {
+      console.log('WORKNERVE_DSH_SOURCE_POLL ' + (outcome.ok ? 'ok' : 'retry') +
+        ' status=' + String(sourceStatus.lastStatus) + ' failures=' + pollFailures + ' delayMs=' + delay);
+    }
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (!pollStopping) void schedulePollCycle();
+    }, delay);
+  }
 
   function currentRuntime(): ManagedRuntime | undefined {
     return runtime;
@@ -85,6 +203,16 @@ export async function apply(ctx: any) {
   runtime = await openRuntime();
 
   ctx.effect(() => async () => {
+    pollStopping = true;
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+    // Wait for a bounded in-flight source read/commit (HTTP reader has a 5s
+    // timeout) before closing runtime, so no timer/fetch outlives the plugin.
+    if (sourceSyncInFlight) {
+      try { await sourceSyncInFlight; } catch { /* in-flight already bounded */ }
+    }
     for (const close of [...streams]) {
       try { close(); } catch { /* release observers */ }
     }
@@ -241,59 +369,11 @@ export async function apply(ctx: any) {
     const payload = (body.payload && typeof body.payload === 'object' ? body.payload : {}) as JsonObject;
     try {
       if (action === 'reschedule') {
-        // Formal synthetic source path: external provider pages -> product
-        // adapter/client mapping -> trusted read-unit -> R-101 owner validation
-        // and atomic commit. The browser only requests the next synthetic source
-        // observation; trusted command/digest/epoch are generated by the Host.
-        let reader;
-        if (typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0) {
-          reader = createHttpSyntheticRequirementsSource(syntheticSourceUrl);
-        } else {
-          // Built-in synthetic provider: the Host alone chooses the next
-          // synthetic source observation from the current committed schedule;
-          // the browser supplies no date, read-unit, SQL or command material.
-          const current = store.read({ subject: 'A', requirementId: 'R-101' });
-          if ('status' in current) return send(response, unavailable, 503);
-          const next = current.current === '2026-12-18'
-            ? { date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z' }
-            : current.current === '2026-12-20'
-              ? { date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z' }
-              : current.current === '2026-12-22'
-                ? { date: '2026-12-24', occurredAt: '2026-12-16T02:30:00Z' }
-                : current.current === '2026-12-24'
-                  ? { date: '2026-12-26', occurredAt: '2026-12-16T06:45:00Z' }
-                  : undefined;
-          if (!next) return send(response, { ok: false, result: { status: 'invalid' } });
-          reader = createBuiltinSyntheticRequirementsSource(next);
-        }
-        const mapped = await readRequirementReadUnit(reader);
-        if (mapped.status !== 'ok') {
-          if (trace) console.log('WORKNERVE_DSH_SOURCE_READUNIT ' + reader.name + ' ' + mapped.status);
-          return send(response, { ok: false, result: { status: mapped.status }, source: reader.name });
-        }
-        const firstPage = mapped.pages[0] as Record<string, any>;
-        const occurrence = firstPage?.occurrence ?? {};
-        // Content-addressed trusted identity: survives Host restarts and makes
-        // retries of the same verified source observation exact receipt replays
-        // instead of command collisions or duplicate commits (F-109-01).
-        const { command, digest } = await sourceCommandIdentity(mapped.pages);
-        const result = store.applyReadUnit({
-          command, digest, expectedEpoch: 1, subject: 'A', requirementId: 'R-101',
-          readUnit: mapped as any
-        });
-        if (trace) {
-          console.log([
-            'WORKNERVE_DSH_SOURCE_READUNIT', reader.name,
-            String(firstPage?.plannedDate ?? 'unknown'),
-            String(occurrence.occurredAt ?? 'unknown'),
-            String(occurrence.basis?.id ?? 'none'),
-            result.status
-          ].join(' '));
-        }
-        return send(response, {
-          ok: result.status === 'ok', result,
-          source: { name: reader.name, pages: mapped.pages.length }
-        });
+        // Shared single-flight with background polling: a manual trigger while
+        // a poll is in flight joins that one source read/commit instead of
+        // reading or committing twice. The Host alone chooses the source.
+        const outcome = await requestSourceSync('manual');
+        return send(response, outcome);
       }
       if (action === 'revoke') {
         const result = store.revoke('A');
@@ -314,4 +394,13 @@ export async function apply(ctx: any) {
   });
 
   console.log('WORKNERVE_DSH_WORKBENCH_READY');
+  if (trace) {
+    console.log('WORKNERVE_DSH_SOURCE_POLL_CONFIG mode=' + sourceStatus.mode + ' pollMs=' + syntheticPollMs);
+  }
+  if (externalSourceConfigured && syntheticPollMs > 0 && !pollStopping) {
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (!pollStopping) void schedulePollCycle();
+    }, syntheticPollMs);
+  }
 }

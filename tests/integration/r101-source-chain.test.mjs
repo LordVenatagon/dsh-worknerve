@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import {
   canonicalReadUnitText,
@@ -274,7 +275,7 @@ test('F-109-01: content-addressed trusted source command survives Host restart; 
     ['2026-12-26', '2026-12-16T06:45:00Z', 'PROBE-4', '2026-12-16T06:45:05Z', 4]
   ]) {
     const unit = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
-      date, occurredAt,
+      date, occurredAt, revision: version + 6,
       basis: { id, label: 'Synthetic source update ' + id, observedAt, source: 'synthetic-restart-source', version }
     }));
     assert.equal(unit.status, 'ok');
@@ -377,7 +378,7 @@ test('F-109-02: canonical identity ignores nested object key order/JSON whitespa
     ['2026-12-26', '2026-12-16T06:45:00Z', 'CANON-4', 4]
   ]) {
     const mapped = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
-      date, occurredAt,
+      date, occurredAt, revision: version + 6,
       basis: { id, label: 'Canonical source update ' + id, observedAt: occurredAt, source: 'synthetic-canonical-source', version }
     }));
     assert.equal(mapped.status, 'ok');
@@ -458,5 +459,172 @@ test('F-109-02: canonical identity ignores nested object key order/JSON whitespa
     handle.cancel();
   } finally {
     assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('durable R-101 sourced-revision watermark: stricter source observations advance atomically and persist; equal/lower new observations are stale with zero side effects; exact old replays remain idempotent; legacy minimal units stay compatible', async t => {
+  const path = scratch(t);
+  const makeUnit = async (date, occurredAt, id, revision) => {
+    const mapped = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
+      date, occurredAt, revision,
+      basis: { id, label: 'Watermark source ' + id, observedAt: occurredAt, source: 'synthetic-watermark-source', version: revision }
+    }));
+    assert.equal(mapped.status, 'ok');
+    assert.equal(mapped.pages[0].revision, revision);
+    assert.equal(mapped.pages[1].revision, revision);
+    return mapped;
+  };
+  // Built-in provider revisions are monotonic across the built-in update sequence.
+  const builtinSequence = [];
+  for (const [date, occurredAt, version] of [
+    ['2026-12-20', '2026-12-15T02:30:00Z', 7],
+    ['2026-12-22', '2026-12-15T06:45:00Z', 8],
+    ['2026-12-24', '2026-12-16T02:30:00Z', 9],
+    ['2026-12-26', '2026-12-16T06:45:00Z', 10]
+  ]) {
+    const mapped = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
+      date, occurredAt, revision: version
+    }));
+    assert.equal(mapped.status, 'ok');
+    builtinSequence.push(mapped.pages[0].revision);
+  }
+  assert.deepEqual(builtinSequence, [7, 8, 9, 10]);
+
+  const first = await makeUnit('2026-12-20', '2026-12-15T02:30:00Z', 'W-1', 7);
+  const staleSame = await makeUnit('2026-12-21', '2026-12-15T03:00:00Z', 'W-STALE-7', 7);
+  const staleLower = await makeUnit('2026-12-22', '2026-12-15T03:10:00Z', 'W-STALE-6', 6);
+  const higher = await makeUnit('2026-12-22', '2026-12-15T06:45:00Z', 'W-2', 8);
+  const invalidHigher = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
+    date: '2026-12-24', occurredAt: '2026-12-16T02:30:00Z', revision: 9,
+    basis: { id: 'W-BAD', label: 'Bad', observedAt: '2026-12-16T02:30:05Z', source: 'synthetic-watermark-source', version: 9, extra: 'unknown' }
+  }));
+  const validNine = await makeUnit('2026-12-24', '2026-12-16T02:30:00Z', 'W-3', 9);
+  const invalidSameDate = await makeUnit('2026-12-24', '2026-12-16T03:00:00Z', 'W-SAME-DATE', 10);
+  const validTen = await makeUnit('2026-12-26', '2026-12-16T06:45:00Z', 'W-4', 10);
+
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
+  assert.equal(await runtime.start(), 'started');
+  try {
+    const store = runtime.r101();
+    const view = runtime.openView('A');
+    const events = [];
+    const handle = view.observe({ capability, lifecycle: 'active' }, { onEvent: event => events.push(event) });
+    const apply = async mapped => {
+      const identity = await sourceCommandIdentity(mapped.pages);
+      return store.applyReadUnit({
+        command: identity.command, digest: identity.digest, expectedEpoch: 1,
+        subject: 'A', requirementId, readUnit: mapped
+      });
+    };
+    const firstResult = await apply(first);
+    assert.equal(firstResult.status, 'ok');
+    assert.equal(firstResult.replayed, false);
+    await waitFor(() => events.filter(event => event.type === 'snapshot').length === 2);
+    const snapshotAfterFirst = events.filter(event => event.type === 'snapshot').length;
+    const versionAfterFirst = (await view.query({ capability, requirementId })).version;
+    const inspectDb = () => {
+      const database = new DatabaseSync(path);
+      try {
+        return {
+          events: database.prepare('SELECT COUNT(*) AS n FROM event').get().n,
+          receipts: database.prepare('SELECT COUNT(*) AS n FROM receipt').get().n,
+          basis: database.prepare('SELECT COUNT(*) AS n FROM reschedule_basis').get().n,
+          watermark: database.prepare('SELECT requirement_id, revision, seq FROM source_watermark').all().map(row => [row.requirement_id, row.revision, row.seq])
+        };
+      } finally { database.close(); }
+    };
+    assert.deepEqual(inspectDb().watermark, [['R-101', 7, 1]]);
+
+    // Different observations at equal or lower revision fail stale with zero writes/notifications.
+    assert.deepEqual(await apply(staleSame), { status: 'stale' });
+    assert.deepEqual(await apply(staleLower), { status: 'stale' });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(events.filter(event => event.type === 'snapshot').length, snapshotAfterFirst);
+    assert.equal((await view.query({ capability, requirementId })).version, versionAfterFirst);
+    assert.deepEqual((await view.query({ capability, requirementId })).items[0].schedule.changes.length, 1);
+    assert.deepEqual(inspectDb(), {
+      events: 1, receipts: 1, basis: 1, watermark: [['R-101', 7, 1]]
+    });
+
+    // Higher revision commits atomically and advances the watermark.
+    const higherResult = await apply(higher);
+    assert.equal(higherResult.status, 'ok');
+    assert.equal(higherResult.replayed, false);
+    await waitFor(() => events.filter(event => event.type === 'snapshot').length === 3);
+    assert.deepEqual(inspectDb().watermark, [['R-101', 8, 2]]);
+
+    // Exact old observation replay is still idempotent after newer revision, while
+    // a different old observation is stale and cannot roll current back.
+    assert.equal((await apply(first)).replayed, true);
+    assert.deepEqual(await apply(staleSame), { status: 'stale' });
+    const afterOld = await view.query({ capability, requirementId });
+    assert.equal(afterOld.items[0].schedule.current, '2026-12-22');
+    assert.equal(afterOld.items[0].schedule.changes.length, 2);
+    assert.deepEqual(inspectDb(), {
+      events: 2, receipts: 2, basis: 2, watermark: [['R-101', 8, 2]]
+    });
+
+    // Malformed higher revision does not advance the watermark or write anything.
+    assert.deepEqual(await apply(invalidHigher), { status: 'invalid' });
+    assert.deepEqual(inspectDb().watermark, [['R-101', 8, 2]]);
+    assert.equal((await apply(validNine)).status, 'ok');
+    assert.deepEqual(inspectDb().watermark, [['R-101', 9, 3]]);
+    // Failure on same current date (higher revision) is invalid and zero-advance.
+    assert.deepEqual(await apply(invalidSameDate), { status: 'invalid' });
+    assert.deepEqual(inspectDb().watermark, [['R-101', 9, 3]]);
+    assert.equal((await apply(validTen)).status, 'ok');
+    await waitFor(() => events.filter(event => event.type === 'snapshot').length === 5);
+    assert.deepEqual(inspectDb().watermark, [['R-101', 10, 4]]);
+    const final = await view.query({ capability, requirementId });
+    assert.equal(final.items[0].schedule.current, '2026-12-26');
+    assert.deepEqual(final.items[0].schedule.changes.map(change => change.basis.id), ['W-1', 'W-2', 'W-3', 'W-4']);
+    handle.cancel();
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+
+  // Reopen same SQLite: the high-water mark persists and fences a different
+  // equal-revision observation; strictly higher revisions continue in order.
+  const reopened = createManagedBackendRuntime({ r101DatabasePath: path });
+  assert.equal(await reopened.start(), 'started');
+  try {
+    const store = reopened.r101();
+    const apply = async mapped => {
+      const identity = await sourceCommandIdentity(mapped.pages);
+      return store.applyReadUnit({
+        command: identity.command, digest: identity.digest, expectedEpoch: 1,
+        subject: 'A', requirementId, readUnit: mapped
+      });
+    };
+    const staleAfterRestart = await makeUnit('2026-12-28', '2026-12-17T02:30:00Z', 'W-OLD-10', 10);
+    assert.deepEqual(await apply(staleAfterRestart), { status: 'stale' });
+    assert.equal((await reopened.openView('A').query({ capability, requirementId })).items[0].schedule.current, '2026-12-26');
+    const eleven = await makeUnit('2026-12-28', '2026-12-17T02:30:00Z', 'W-5', 11);
+    assert.equal((await apply(eleven)).status, 'ok');
+    assert.equal((await reopened.openView('A').query({ capability, requirementId })).items[0].schedule.current, '2026-12-28');
+    // Legacy minimal read-unit (no occurrence) remains accepted, does not advance
+    // the source watermark, and keeps date-only behavior.
+    const legacy = {
+      status: 'ok',
+      pages: [1, 2].map(page => ({
+        page, totalPages: 2, requirementId, plannedDate: '2026-12-30', coverage: 'complete',
+        revision: 99, complete: true, items: [{ requirementId, plannedDate: '2026-12-30' }]
+      }))
+    };
+    assert.equal(store.applyReadUnit({
+      command: 'legacy-after-watermark', digest: 'legacy-after-watermark-d', expectedEpoch: 1,
+      subject: 'A', requirementId, readUnit: legacy
+    }).status, 'ok');
+    const database = new DatabaseSync(path);
+    try {
+      assert.deepEqual(database.prepare('SELECT requirement_id, revision, seq FROM source_watermark').all().map(row => [row.requirement_id, row.revision, row.seq]), [['R-101', 11, 5]]);
+      assert.equal(database.prepare('SELECT COUNT(*) AS n FROM event').get().n, 6);
+    } finally { database.close(); }
+    const legacyTimeline = await reopened.openView('A').query({ capability, requirementId });
+    assert.equal(legacyTimeline.items[0].schedule.current, '2026-12-30');
+    assert.equal(legacyTimeline.items[0].schedule.changes.at(-1).prior, '2026-12-28');
+    assert.equal('basis' in legacyTimeline.items[0].schedule.changes.at(-1), false);
+  } finally {
+    assert.equal(await reopened.close(), 'closed');
   }
 });
