@@ -215,7 +215,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
     const [retryTick, setRetryTick] = React.useState(0);
     const [panning, setPanning] = React.useState(false);
     const rootRef = React.useRef(null); const surfaceRef = React.useRef(null); const timelineRef = React.useRef(null); const searchInputRef = React.useRef(null);
-    const keyRef = React.useRef(null);
+    const keyRef = React.useRef(null); const wheelRef = React.useRef(null);
     const navRef = React.useRef(null); const viewRef = React.useRef(null); const esRef = React.useRef(null); const aliveRef = React.useRef(true); const noticeTimerRef = React.useRef(null); const gestureRef = React.useRef({ dragging: false, moved: false, lastX: 0, lastY: 0, lastT: 0, vx: 0, vy: 0, raf: 0, wheelTimer: 0, pointerId: null as any });
     const phaseRef = React.useRef('probing'); phaseRef.current = phase;
     function flash(message: string) { setNotice(message); try { clearTimeout(noticeTimerRef.current); noticeTimerRef.current = setTimeout(() => { if (aliveRef.current) setNotice(''); }, 4200); } catch { /* ignore */ } }
@@ -260,15 +260,18 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
     React.useEffect(() => {
       if (phase !== 'ready' || !snapshot || !rootRef.current) return; aliveRef.current = true;
       const built = buildWorkspace(snapshot); const vp = timelineViewport(); const nav = new WorkspaceNavigation(built, vp); navRef.current = nav; viewRef.current = built; setView(built); setState(cloneState(nav.state));
+      try { (rootRef.current as any).__wnw = { navigation: nav, getState: () => cloneState(nav.state), getView: () => viewRef.current }; } catch { /* debug hook optional */ }
       const unsub = nav.subscribe(s => { if (aliveRef.current) setState(s); });
       const updateDims = () => { const d = readDims(); setDims(d); }; updateDims();
       let ro: any; try { ro = new ResizeObserver(updateDims); ro.observe(rootRef.current); } catch { /* ignore */ }
       const onResize = () => updateDims(); window.addEventListener('resize', onResize);
       const onGlobalKey = (event: any) => { const root = rootRef.current; if (!root) return; const ae = document.activeElement; if (!(root.contains(ae) || ae === document.body || ae === document.documentElement)) return; try { keyRef.current?.(event); } catch { /* handler errors must not break the workspace */ } };
       window.addEventListener('keydown', onGlobalKey);
+      const onNativeWheel = (event: any) => { const target = event.target as HTMLElement; if (target.closest && target.closest('.wnw-overlay,.wnw-inspector,.wnw-gutter')) return; try { wheelRef.current?.(event); } catch { /* keep UI stable */ } };
+      try { rootRef.current.addEventListener('wheel', onNativeWheel, { passive: false }); } catch { /* ignore */ }
       openStream();
       try { rootRef.current.focus({ preventScroll: true }); } catch { /* ignore */ }
-      return () => { unsub(); try { ro?.disconnect(); } catch { /* ignore */ } window.removeEventListener('resize', onResize); window.removeEventListener('keydown', onGlobalKey); closeStream(); try { cancelAnimationFrame(gestureRef.current.raf); clearTimeout(gestureRef.current.wheelTimer); } catch { /* ignore */ } };
+      return () => { unsub(); try { delete (rootRef.current as any).__wnw; } catch { /* ignore */ } try { ro?.disconnect(); } catch { /* ignore */ } window.removeEventListener('resize', onResize); window.removeEventListener('keydown', onGlobalKey); try { rootRef.current?.removeEventListener('wheel', onNativeWheel); } catch { /* ignore */ } closeStream(); try { clearTimeout(gestureRef.current.raf); clearTimeout(gestureRef.current.wheelTimer); } catch { /* ignore */ } };
     }, [phase]);
     React.useEffect(() => () => { aliveRef.current = false; closeStream(); }, []);
     React.useEffect(() => { if (searchOpen && searchInputRef.current) { try { searchInputRef.current.focus(); searchInputRef.current.select(); } catch { /* ignore */ } } }, [searchOpen]);
@@ -280,12 +283,19 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
 
     function navigate(action: string, arg?: any) {
       const n = navRef.current; if (!n) return; const vp = timelineViewport();
+      try { (rootRef.current as any).__wnwDragDebug = { vx: g.vx, vy: g.vy }; } catch { /* debug */ }
       if (action === 'requirement') { n.focusRequirement(arg, vp); setSelection(null); }
       else if (action === 'phase') { n.focusPhase(arg, vp); setSelection(null); }
       else if (action === 'task') { n.focusTask(arg, vp); setSelection(null); }
       else if (action === 'migrate') { n.migrateToRequirement(arg, vp); setSelection(null); }
       else if (action === 'portfolio') { n.returnToPortfolio(vp); setSelection(null); }
-      else if (action === 'depth') { n.goToDepthLevel(arg); }
+      else if (action === 'depth') {
+        const targetLevel = clamp(Math.round(arg), 0, 3); const v = viewRef.current; if (targetLevel === 0) { n.returnToPortfolio(vp); }
+        else if (targetLevel === 1) { const reqId = n.state.focus.requirementId || v.requirements[0]?.id; if (reqId) n.focusRequirement(reqId, vp); }
+        else if (targetLevel === 2) { let phaseId = n.state.focus.phaseId; if (!phaseId) { const req = v.byId.requirement.get(n.state.focus.requirementId) || v.requirements[0]; phaseId = req?.phases.find((p: any) => p.state === 'current')?.id ?? req?.phases[0]?.id; } if (phaseId) n.focusPhase(phaseId, vp); }
+        else { let taskId = n.state.focus.taskId; if (!taskId) { const phase = n.state.focus.phaseId ? v.byId.phase.get(n.state.focus.phaseId) : null; taskId = phase?.taskIds[0] ?? v.tasks[0]?.id; } if (taskId) n.focusTask(taskId, vp); }
+        setSelection(null);
+      }
       else if (action === 'back') { const r = n.back(); if (!r.restored) flash('已经是最初视图'); }
       else if (action === 'forward') { n.forward(); }
       setState(cloneState(n.state));
@@ -318,9 +328,9 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
       setState(cloneState(n.state));
     }
     function endDrag(event?: any) {
-      const g = gestureRef.current; if (!g.dragging) return; g.dragging = false; setPanning(false); try { cancelAnimationFrame(g.raf); } catch { /* ignore */ }
+      const g = gestureRef.current; if (!g.dragging) return; g.dragging = false; setPanning(false); try { clearTimeout(g.raf); } catch { /* ignore */ }
       const n = navRef.current; if (!n) return; const vp = timelineViewport();
-      const stepInertia = () => { if (!n || Math.abs(g.vx) < 0.02) { try { n.endGesture(); } catch { /* ignore */ } setState(cloneState(n.state)); return; } const dt = 1 / 60; n.panByPixels(g.vx * 16, vp); g.vx *= 0.9; setState(cloneState(n.state)); g.raf = requestAnimationFrame(stepInertia); }; g.raf = requestAnimationFrame(stepInertia);
+      const stepInertia = () => { if (!n || Math.abs(g.vx) < 0.04) { try { n.endGesture(); } catch { /* ignore */ } setState(cloneState(n.state)); return; } n.panByPixels(g.vx, vp); g.vx *= 0.86; setState(cloneState(n.state)); g.raf = setTimeout(stepInertia, 16) as any; }; stepInertia();
       try { gestureRef.current.pointerId = null; } catch { /* ignore */ }
     }
     function onPointerDown(event: any) {
@@ -344,8 +354,8 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
       if (key === 'Backspace' || (event.altKey && key === 'ArrowLeft')) { event.preventDefault(); navigate('back'); return; }
       if (event.altKey && key === 'ArrowRight') { event.preventDefault(); navigate('forward'); return; }
       if (key === 'Home' || key === '0') { event.preventDefault(); navigate('portfolio'); return; }
-      if (key === ']') { event.preventDefault(); n.goToDepthLevel(Math.min(3, Math.round(n.state.camera.depth) + 1)); setSelection(null); return; }
-      if (key === '[') { event.preventDefault(); n.goToDepthLevel(Math.max(0, Math.round(n.state.camera.depth) - 1)); setSelection(null); return; }
+      if (key === ']') { event.preventDefault(); navigate('depth', Math.min(3, Math.round(n.state.camera.depth) + 1)); return; }
+      if (key === '[') { event.preventDefault(); navigate('depth', Math.max(0, Math.round(n.state.camera.depth) - 1)); return; }
       if (key === '+' || key === '=') { event.preventDefault(); n.beginGesture('时间精度调整'); n.zoomTimeAt(vp.width / 2, 1.28, vp); setState(cloneState(n.state)); return; }
       if (key === '-' || key === '_') { event.preventDefault(); n.beginGesture('时间精度调整'); n.zoomTimeAt(vp.width / 2, 1 / 1.28, vp); setState(cloneState(n.state)); return; }
       if (key === 'ArrowLeft') { event.preventDefault(); n.beginGesture('平移视图'); n.panByPixels(vp.width * 0.1, vp); setState(cloneState(n.state)); return; }
@@ -354,6 +364,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
     }
     function activeSafe() { return Math.max(0, Math.min(searchResults.length - 1, searchActive)); }
     keyRef.current = onKeyDown;
+    wheelRef.current = onWheel;
     async function reconnect() { setPhase('loading'); setDetail('正在通过新的授权代次读取完整基线…'); const probe = await readWorkspace(); if (probe.route && probe.status === 200 && probe.body?.status === 'ok' && probe.body?.snapshot) { setSnapshot(probe.body.snapshot); setPhase('ready'); } else if (probe.route && (probe.status === 403 || probe.body?.reason === 'revoked' || probe.body?.reason === 'grant-required')) { setPhase('revoked'); setDetail('授权不可用或已撤销；未读取到新基线。'); } else { setPhase('error'); setDetail('重新连接失败：HTTP ' + probe.status + ' ' + (probe.body?.reason || '')); } }
 
     if (phase === 'r101') return h(AtlasFallback, {});
@@ -424,7 +435,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
         }
         gutters.push(h('div', { key: 'g-' + lane.sys.id, className: 'wnw-sys', style: { position: 'absolute', left: '20px', right: '14px', top: (laneTop + 6) + 'px', height: '46px' } }, h('span', { className: 'swatch', style: { background: lane.sys.color, marginTop: '5px' } }), h('div', { style: { minWidth: 0 } }, h('div', { className: 'nm', title: lane.sys.name }, lane.sys.name), h('div', { className: 'meta' }, lane.sys.id + ' · ' + lane.items.length + ' 条需求 · ' + lane.items.reduce((n: number, it: any) => n + it.req.tasksCount, 0) + ' 任务'))));
       }
-      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onWheel, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
+      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
         h('div', { className: 'wnw-gutter' }, h('div', { className: 'wnw-gutter-title' }, '承接系统 · 真实分组'), h('div', { style: { position: 'relative', height: '100%' } }, gutters)),
         h('div', { className: 'wnw-timeline' + (panning ? ' is-panning' : ''), ref: timelineRef, style: { width: domainW + 'px', pointerEvents: 'auto' } },
           h('svg', { width: domainW, height: surfaceH, viewBox: `0 0 ${domainW} ${surfaceH}`, 'aria-hidden': 'true' },
@@ -468,7 +479,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
       );
       const phaseMap = h('div', { className: 'wnw-phase-map' },
         h('div', { style: { position: 'absolute', left: 0, right: 0, top: 0, height: axisH + 'px', borderBottom: '1px solid #dedbd2', background: '#f7f5ef', zIndex: 2 } }, h('div', { style: { position: 'absolute', left: '12px', top: '10px', font: '650 10.5px inherit', letterSpacing: '.08em', color: '#6e7d7c' } }, '阶段时间线 · 单击阶段进入任务')),
-        h('div', { className: 'wnw-phase-canvas' + (panning ? ' is-panning' : ''), onWheel, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
+        h('div', { className: 'wnw-phase-canvas' + (panning ? ' is-panning' : ''), onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
           h('svg', { width: timelineVp.width, height: Math.max(canvasH, 520), viewBox: `0 0 ${timelineVp.width} ${Math.max(canvasH, 520)}`, 'aria-hidden': 'true' }, ...ticks.map((tick: any) => h('line', { key: 'pg-' + tick.t, x1: tick.x, y1: 0, x2: tick.x, y2: '100%', stroke: '#e5e2da', strokeWidth: 1 })), ...lanes.map((l: any) => h('line', { key: 'pl-' + l.top, x1: 0, y1: l.top + l.h + 6, x2: timelineVp.width, y2: l.top + l.h + 6, stroke: '#ebe8e0', strokeWidth: 1 }))),
           ...ticks.slice(0, 24).map((tick: any, i: number) => h('div', { key: 'plab-' + tick.t, className: 'wnw-axis-label', style: { left: (tick.x + 2) + 'px', top: '11px', fontSize: '10px' } }, tick.label)),
           ...phaseRows.map((row: any, i: number) => { const top = 8 + (i % 4) * 122; return h('div', { key: row.p.id, className: 'wnw-phase-block' + (row.p.state === 'current' ? ' is-current' : ''), role: 'button', tabIndex: 0, 'data-wn-phase': row.p.id, title: '单击进入阶段 ' + row.p.title, style: { left: clamp(row.x, 8, timelineVp.width - row.w - 8) + 'px', top: top + 'px', width: row.w + 'px', minHeight: '100px', borderTop: '2px solid ' + row.p.color }, onClick: (event: any) => { event.stopPropagation(); navigate('phase', row.p.id); }, onKeyDown: (event: any) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigate('phase', row.p.id); } } },
@@ -480,7 +491,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
           h('div', { style: { position: 'absolute', left: '16px', bottom: '14px', fontSize: '11px', color: '#7c8784' } }, '同一时间轴：滚轮改变时间精度并锚定指针；Ctrl + 滚轮调整业务层次；拖拽平移，Backspace 返回上一视图。')
         )
       );
-      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onWheel, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
+      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
         h('div', { className: 'wnw-depth-panel' },
           h('div', { className: 'wnw-crumbrow' }, h('button', { type: 'button', className: 'wnw-back', onClick: () => navigate('portfolio') }, svgIcon(React, 'back'), '组合视图'), h('div', { className: 'wnw-object-head' }, h('span', { className: 'oid' }, req.id), h('h1', null, req.title)), h('div', { style: { flex: 1 } }), h('span', { className: 'wnw-muted' }, '需求层次 · 阶段时间线')),
           h('div', { className: 'wnw-req-grid' }, summary, phaseMap)
@@ -513,7 +524,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
         ),
         h('div', { style: { fontSize: '11.5px', color: '#778381', padding: '0 2px' } }, '单击任务进入任务与证据工作区；按 Backspace 精确返回上一相机位置。')
       );
-      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onWheel, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
+      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp },
         h('div', { className: 'wnw-depth-panel' },
           h('div', { className: 'wnw-crumbrow' }, h('button', { type: 'button', className: 'wnw-back', onClick: () => navigate('requirement', req.id) }, svgIcon(React, 'back'), req.id + ' 需求'), h('div', { className: 'wnw-object-head' }, h('span', { className: 'oid' }, phase.id), h('h1', null, phase.title)), h('div', { style: { flex: 1 } }), h('span', { className: 'wnw-muted' }, '阶段层次 · 任务列表')),
           h('div', { className: 'wnw-req-grid' }, summary, rows)
@@ -547,7 +558,7 @@ export function createWorkspaceApp(React: any, AtlasFallback: any) {
         h('div', { className: 'wnw-facts' }, h('div', { className: 'wnw-fact' }, h('div', { className: 'k' }, '证据'), h('div', { className: 'v' }, evidence.length + ' 条')), h('div', { className: 'wnw-fact' }, h('div', { className: 'k' }, '文档'), h('div', { className: 'v' }, docs.length + ' 份')), h('div', { className: 'wnw-fact' }, h('div', { className: 'k' }, 'Agent 活动'), h('div', { className: 'v' }, acts.length + ' 条')), h('div', { className: 'wnw-fact' }, h('div', { className: 'k' }, '证据字段齐备'), h('div', { className: 'v' }, evidence.filter((e: any) => e.provenance === 'documented').length + ' / ' + evidence.length))),
         h('div', { className: 'wnw-sec-title' }, '继续关系迁移', h('span', null, '真实 neighbors')), h('div', { className: 'wnw-list' }, ...req.neighbors.slice(0, 4).map((nb: any) => h('button', { type: 'button', key: nb.requirementId, className: 'wnw-neighbor', onClick: () => navigate('migrate', nb.requirementId) }, h('span', { className: 'nid' }, nb.requirementId), h('span', null, h('div', { style: { fontWeight: 600 } }, nb.title), h('div', { className: 'note' }, nb.links[0]?.label ?? '真实关系')))))
       );
-      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' }, onWheel },
+      return h('div', { className: 'wnw-surface', ref: surfaceRef, style: { position: 'absolute' } },
         h('div', { className: 'wnw-depth-panel' },
           h('div', { className: 'wnw-crumbrow' }, h('button', { type: 'button', className: 'wnw-back', onClick: () => navigate('phase', phase.id) }, svgIcon(React, 'back'), phase.title + ' 阶段'), h('div', { className: 'wnw-object-head' }, h('span', { className: 'oid' }, task.id), h('h1', null, task.title)), h('div', { style: { flex: 1 } }), h('span', { className: 'wnw-muted' }, '任务与证据工作区')),
           h('div', { className: 'wnw-deep-grid' }, left, middle, right)
