@@ -4,6 +4,8 @@
 
 **复核后非阻断硬化（分支 `fix/m3-dp03-restore-hardening`，基准 `1a4d16352f4214bb8c6858d1c02125b41ef7923c`）：** 初轮候选经独立复核 PASS 后，仅做测试/报告硬化：补 M8（`scope` 非空及纯空白校验）与 M10（仅 `evidenceSource='conflicting'` 分支）回归断言；`gatedRestore.oldHandleOldCommand` 改为取自真实 `markSeen(originalE1Command)` 返回值；按复核 findings 限定报告措辞（哈希不变只说明测试未打开/未触碰，不是“强制不打开”的独立编排证据；自证/缺失来源仅在无合法当前可信重确认时 blocked）。**未改生产逻辑，未改门禁判据模块 `recovery-gate.mjs`。**
 
+> **后续运行时集成**：选项 A 门禁已推进到生产策略模块与显式 recovery-aware 受管运行时（含 R-101/REQ-050 owner 持久 fence 与旧 pending/claimed/scheduled 提醒禁用），见独立报告 [WN-M3-DP03-RUNTIME.md](WN-M3-DP03-RUNTIME.md)。本报告保留为选项 A 初轮与复核后硬化的合成验证切片记录；抗回滚/生产恢复方案/DP-03 完成仍未宣称。
+
 ## 任务、授权、基准与候选状态
 
 - 任务：`WN-M3-DP03-RESTORE` / [#71](https://github.com/LordVenatagon/dsh-worknerve/issues/71)，验证“旧备份恢复不会复活权限或重发历史提醒”。父目标 [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2)。
