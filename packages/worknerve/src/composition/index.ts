@@ -1720,3 +1720,5 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     })
   };
 }
+
+export { createNextGenWorkspaceRuntime } from './nextgen.ts';

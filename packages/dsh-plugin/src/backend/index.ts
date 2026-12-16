@@ -37,3 +37,7 @@ export {
 export {
   admitAtGate, evaluateRecoveryGate, RECOVERY_GATE_VERSION
 } from '@worknerve/core/structure';
+
+// Additive NextGen Workspace synthetic provider (raw source observations only).
+export { buildBuiltinNextGenRevision } from './nextgen-synthetic.ts';
+export { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';

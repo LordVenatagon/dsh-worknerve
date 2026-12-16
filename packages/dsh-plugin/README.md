@@ -54,3 +54,22 @@ pnpm trial:dsh-workbench                      # 或直接 node scripts/trial-dsh
 - **退出与清理**：在该终端输入 `q` 后回车（`quit`/`exit` 也可）或 Ctrl+C；脚本只停止自己启动的 DSH Host。默认自动临时状态目录会删除；显式 `--state` 目录保留，续试用复用同一路径，清理时仅删除你指定的该试用目录。`--help` 查看参数。外部自动同步如需启用，另按上文设置 `WORKNERVE_DSH_SYNTHETIC_SOURCE_URL` 与 `WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS`（trial 脚本本身只启动默认内建手动来源，显式不继承这两个变量）；旧合成库升级提示见 `baseline-required` 策略（已有改期历史请换全新 `--state` 路径）。
 - **实测证据**：`node tests/host/dsh-workbench-builtin.mjs`（`test:host:workbench-builtin`）实际驱动本 trial 启动器与安装的 DSH Web + Chrome：从原生侧栏“需求动态”进入，验证 Atlas 布局高度/索引宽/行高、Inspector 四类对象（需求/节点/改期/证据）、搜索、缩放/今天/适配、密度、主题、生命周期历史、Esc 焦点与相机恢复、原生 panel 切换；显式 `--state` 走通 `12-18 → 12-20 → 12-22` → `q` 退出保留 → 同目录重启 → `12-24 → 12-26`，核对业务时区时间/证据/来源 basis 版本 7..10、数据库水位 revision 7..10；等待 2.2s（>默认 1500ms 外部轮询间隔）确认内建 provider 未自动轮询（trace 仅 `mode=builtin-manual pollMs=0`、无 `SOURCE_READUNIT`/无事件、current 仍 `12-18`、events=0）；对 1440×900、1920×1080、dark、窄屏 1100×800（Inspector 覆盖式）做几何防裁切/防重叠断言并输出真实截图到 `.nx/atlas/`；另启动无 `--state` 默认自动临时试用确认打印 URL 可加载、`q` 退出清理自有临时目录且 Host 停止。
 - **限制**：这是**临时 profile 的合成数据手动试用**，不是日常安装、真实企业/凭据/外网/真实身份绑定 IPC 或发布；没有实际第二用户试用反馈/满意度结论；仅一条合成 R-101（不造假其他需求/人员/进度），完整 P2 手势（触控板深入/反向镜头/惯性等）与跨层空间、多需求/多用户、真实 Adapter、Electron 独立形态等仍未做。自动同步与水位证据见上文及 `docs/reports/WN-M3-ATLAS-TIMELINE.md`。
+
+## NextGen Workspace 合成组合数据基础（additive，默认关闭）
+
+下一代业务空间探索的正式数据层，与旧 R-101/Atlas 默认模式、旧数据库、旧 `/__worknerve_workbench/*` 路由完全分开。默认不设置模式时不注册 NextGen 路由、不创建 NextGen SQLite。
+
+- **启用**：`WORKNERVE_DSH_WORKBENCH_MODE=nextgen`。可选 `WORKNERVE_DSH_NEXTGEN_DB=<sqlite路径>`；默认 `DSH_HOME/worknerve-nextgen-workspace.sqlite`。trial 启动器会转发这两个可选变量（默认不设，旧试用行为不变）。
+- **契约/来源**：`@worknerve/contracts/nextgen` 定义稳定 ID 的 Workspace 快照/来源/查询/观察类型；内建合成 provider `packages/dsh-plugin/src/backend/nextgen-synthetic.ts` 仅输出原始结构化观察（22需求=16 active+6 completed；约98阶段/142任务/8人员/30文档/5系统/22事件/27证据/22 Agent活动/659真实语义边；含R-101四次改期、长中英标题、逾期/今天/稍后/未知、partial/unknown、缺失日期/负责人/occurredAt/basis/observedAt/agent at）。来源 revision 2 推进真实 R-103 改期与 R-101 任务完成/证据/Agent活动/事件。
+- **适配与持久化**：`worknerve/src/domains/adapter/nextgen.ts` 纯校验/映射（严格 schema/类型/引用/重复 ID/自依赖/日期时刻/未知限制）；`worknerve/src/composition/nextgen.ts` 生成 SHA-256 内容寻址 command/digest，`worknerve/src/infrastructure/nextgen-store.ts` 在私有 SQLite（WAL、FULL、FK、busy_timeout、STRICT 表）单事务写归一化对象、关系边、改期历史、证据、Agent 活动、receipt/watermark 与版本快照。相同观察重放幂等；旧 revision/stale epoch/同 revision 冲突/畸形引用/源失败零副作用；重启同一 SQLite 保留全部对象/关系/版本。查询使用归一化表：全量、按 requirementId、按 objectId depth1–2 关系邻域、按历史 version。
+- **Host API（均经 `ctx.connection.admit` owner→A；未授权 B/Mallory 无读取；control 同源 POST）**：
+  - `GET /__worknerve_next/workspace`、`?requirementId=R-101`、`?objectId=T-101-2-1&depth=1`、`?version=1`
+  - `GET /__worknerve_next/events`：真实 observe SSE；初始 `snapshot`；来源更新 `invalidate`→fresh `snapshot`；撤权 `closed` reason=revoked 并断开；旧 handle 不因 grant 复活，重授后新请求/新 SSE 获取新基线。
+  - `POST /__worknerve_next/control` with same-origin + JSON `{action:'next'|'revoke'|'grant'}`：`next` 触发 provider 下一 revision 入湖；`revoke` 立即拒绝并关闭观察者；`grant` 递增 authGeneration。
+- **运行**：`pnpm build` 后，例如 PowerShell：
+  ```powershell
+  $env:WORKNERVE_DSH_DESKTOP_ROOT = "D:\tools\dsh"
+  $env:WORKNERVE_DSH_WORKBENCH_MODE = "nextgen"
+  node scripts/trial-dsh-workbench.mjs --state .\.nx\nextgen-trial
+  ```
+  用打印的带凭据 URL 在浏览器登录后即可访问 `/__worknerve_next/*`；未登录/非 owner 返回 401/403。`tests/host/dsh-nextgen-host.mjs` 为真实 DSH Web 临时 profile 冒烟；`tests/integration/nextgen-workspace.test.mjs` 为核心适配/持久化/授权/观察/重放/反例测试。本轮只建设数据/Host 基础，不改 UI 客户端或旧 R101 live；设计选型后的下一代前端接入留待后续。

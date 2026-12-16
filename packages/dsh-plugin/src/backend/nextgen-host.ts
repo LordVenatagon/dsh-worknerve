@@ -1,0 +1,189 @@
+// Additive NextGen Host API, enabled only with WORKNERVE_DSH_WORKBENCH_MODE=nextgen.
+// The legacy R-101 workbench routes/mode stay untouched; authentication uses the
+// same Connection.admit owner->synthetic subject A mapping and same-origin control.
+import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
+import { buildBuiltinNextGenRevision } from './nextgen-synthetic.ts';
+
+type JsonObject = Record<string, unknown>;
+const base = '/__worknerve_next';
+
+function readJson(request: any): Promise<JsonObject> {
+  return new Promise(async resolve => {
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as JsonObject : {});
+    } catch { resolve({}); }
+  });
+}
+
+export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): void {
+  const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen';
+  if (!mode) return;
+  const trace = options.trace;
+  const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
+    ? process.env.WORKNERVE_DSH_NEXTGEN_DB
+    : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + '/worknerve-nextgen-workspace.sqlite';
+  let runtime: any;
+  let opening: Promise<any> | undefined;
+  const streams = new Set<() => void>();
+
+  async function ensureRuntime(): Promise<any> {
+    if (runtime) return runtime;
+    if (!opening) {
+      opening = (async () => {
+        const created = createNextGenWorkspaceRuntime({ databasePath });
+        if (created.meta().version === 0) {
+          const initial = await created.ingest(buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
+          if (initial.status !== 'ok') { created.close(); throw new Error('NextGen initial observation failed: ' + initial.status); }
+        }
+        runtime = created;
+        if (trace) console.log('WORKNERVE_NEXTGEN_READY version=' + String(created.meta().version) + ' sourceRevision=' + String(created.meta().sourceRevision));
+        return created;
+      })().finally(() => { opening = undefined; });
+    }
+    return opening;
+  }
+
+  ctx.effect(() => async () => {
+    for (const close of [...streams]) { try { close(); } catch { /* release observers */ } }
+    streams.clear();
+    if (opening) { try { await opening; } catch { /* startup failure already reported */ } }
+    const active = runtime; runtime = undefined;
+    if (active) { try { active.close(); } catch { /* best-effort close */ } }
+    if (trace) console.log('WORKNERVE_NEXTGEN_RELEASED');
+  });
+
+  const register = (path: string, handler: (request: any, response: any) => Promise<void> | void) => {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path,
+      handler: async (request: any, response: any) => {
+        try { await handler(request, response); } catch {
+          if (!response.destroyed) response.writeHead(503).end();
+        }
+      }
+    }));
+  };
+  function admit(request: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> {
+    try {
+      const admission = ctx.connection.admit(request);
+      if ('rejection' in admission || !admission.peer) {
+        return { ok: false, status: typeof admission.rejection === 'number' ? admission.rejection : 403 };
+      }
+      const principal = admission.peer.principal;
+      if (!principal || principal.kind !== 'owner') return { ok: false, status: 403 };
+      return { ok: true };
+    } catch { return { ok: false, status: 401 }; }
+  }
+  function sameOrigin(request: any): boolean {
+    const originHeader = request.headers?.origin;
+    if (typeof originHeader !== 'string' || originHeader.length === 0) return false;
+    const host = request.headers?.host;
+    return originHeader === 'http://' + host || originHeader === 'https://' + host;
+  }
+  function send(response: any, data: object, status = 200) {
+    if (response.destroyed) return;
+    response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify(data));
+  }
+  function selectorFromUrl(url: URL): any {
+    const requirementId = url.searchParams.get('requirementId');
+    if (requirementId !== null) return { kind: 'requirement', requirementId };
+    const objectId = url.searchParams.get('objectId');
+    if (objectId !== null) {
+      const rawDepth = url.searchParams.get('depth');
+      return { kind: 'neighborhood', objectId, depth: rawDepth === null ? 1 : Number(rawDepth) };
+    }
+    const version = url.searchParams.get('version');
+    if (version !== null) return { kind: 'workspace', version: Number(version) };
+    return { kind: 'workspace' };
+  }
+  const statusFor = (reason: string) => reason === 'not-found' ? 404 : reason === 'invalid-query' ? 400 : 403;
+
+  register(base + '/workspace', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const active = await ensureRuntime();
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const result = active.query('A', selectorFromUrl(url));
+    if (result.status === 'unavailable') return send(response, result, statusFor(result.reason));
+    return send(response, result);
+  });
+
+  register(base + '/events', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const active = await ensureRuntime();
+    const view = active.openView('A');
+    if (!view) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const selector = selectorFromUrl(url);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    response.write(': connected\n\n');
+    let ended = false;
+    let handle: { cancel(): void } | undefined;
+    const write = (event: string, data: object) => { if (!ended && !response.destroyed) response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
+    const closeStream = () => {
+      if (ended) return;
+      ended = true; streams.delete(closeStream);
+      try { handle?.cancel(); } catch { /* already closed */ }
+      if (!response.destroyed) response.end();
+    };
+    streams.add(closeStream);
+    handle = view.observe(selector, {
+      onEvent(event: any) {
+        if (ended || response.destroyed) return;
+        if (event.type === 'snapshot') {
+          if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
+          write('snapshot', event as object);
+        } else if (event.type === 'invalidate') {
+          if (trace) console.log('WORKNERVE_NEXTGEN_INVALIDATE version=' + String(event.version));
+          write('invalidate', event as object);
+        } else if (event.type === 'closed') {
+          if (trace) console.log('WORKNERVE_NEXTGEN_OBSERVER_CLOSED reason=' + event.reason);
+          if (!ended) {
+            write('closed', event as object);
+            ended = true; streams.delete(closeStream);
+            if (!response.destroyed) response.end();
+          }
+        }
+      }
+    });
+    response.once('close', () => { if (!ended) { ended = true; streams.delete(closeStream); try { handle?.cancel(); } catch { /* closed */ } } });
+  });
+
+  register(base + '/control', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { ok: false, result: { status: 'forbidden' } }, 403);
+    const active = await ensureRuntime();
+    const body = await readJson(request);
+    const action = String(body.action ?? '');
+    try {
+      if (action === 'next') {
+        const current = active.meta().sourceRevision;
+        const target = Math.max(1, current) + 1;
+        if (target > 2) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
+        const result = await active.ingest(buildBuiltinNextGenRevision(target as 1 | 2), { expectedEpoch: active.meta().epoch });
+        if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
+        return send(response, { ok: result.status === 'ok', result });
+      }
+      if (action === 'revoke') {
+        const result = active.revoke('A');
+        if (trace) console.log('WORKNERVE_NEXTGEN_REVOKE ' + result.status);
+        return send(response, { ok: result.status === 'ok', result });
+      }
+      if (action === 'grant') {
+        const result = active.grant('A');
+        if (trace) console.log('WORKNERVE_NEXTGEN_GRANT ' + result.status);
+        return send(response, { ok: result.status === 'ok', result });
+      }
+      return send(response, { ok: false, result: { status: 'invalid' } });
+    } catch { return send(response, { ok: false, result: { status: 'unavailable' } }, 500); }
+  });
+
+  console.log('WORKNERVE_NEXTGEN_HOST_MODE nextgen');
+}

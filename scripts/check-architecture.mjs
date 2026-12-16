@@ -13,7 +13,7 @@ const productPackages = ['contracts', 'presentation', 'worknerve', 'dsh-plugin']
 const coreEntry = 'worknerve/src/index.ts';
 const coreRuntimeExports = new Set([
   'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
-  'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION'
+  'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime'
 ]);
 const coreTypeExports = new Set(['ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts']);
 const sourcePattern = /\.[cm]?[jt]sx?$/;

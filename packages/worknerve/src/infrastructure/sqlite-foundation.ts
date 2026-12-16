@@ -2,6 +2,7 @@ import * as sqlite from 'node:sqlite';
 import { createR101Store } from './r101-store.ts';
 import { createDeltaStore } from './delta-store.ts';
 import { createReq050Store } from './req050-store.ts';
+import { createNextGenStore } from './nextgen-store.ts';
 import type { RiskDomainPort } from '@worknerve/contracts/risk';
 
 export type SQLiteInfo = Readonly<{
@@ -154,6 +155,37 @@ export function openDeltaStore(path: string) {
       throw new Error('Delta store requires WAL, FULL synchronous writes and enforced foreign keys');
     }
     return createDeltaStore(database);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+// Additive NextGen Workspace store: separate SQLite file, same single-owner
+// connection policy (WAL, FULL synchronous writes, enforced FKs, busy wait).
+export function openNextGenStore(path: string) {
+  const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
+  const Database = native.Database ?? native.DatabaseSync;
+  const database = new Database(path, {
+    allowExtension: false,
+    enableDoubleQuotedStringLiterals: false,
+    enableForeignKeyConstraints: true
+  });
+  try {
+    database.exec('PRAGMA busy_timeout = 1000');
+    const journalMode = database.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode;
+    database.exec('PRAGMA synchronous=FULL');
+    const checks = {
+      foreignKeys: database.prepare('PRAGMA foreign_keys').get()?.foreign_keys,
+      journalMode,
+      synchronous: database.prepare('PRAGMA synchronous').get()?.synchronous,
+      busyTimeout: database.prepare('PRAGMA busy_timeout').get()?.timeout
+    };
+    if (checks.foreignKeys !== 1 || checks.journalMode !== 'wal' ||
+        checks.synchronous !== 2 || checks.busyTimeout !== 1000) {
+      throw new Error('NextGen store requires WAL, FULL synchronous writes, enforced foreign keys and busy timeout');
+    }
+    return createNextGenStore(database);
   } catch (error) {
     database.close();
     throw error;

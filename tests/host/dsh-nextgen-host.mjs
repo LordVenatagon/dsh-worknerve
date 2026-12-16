@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect } from '@playwright/test';
+
+// Additive NextGen Host API smoke through the real installed DSH Web Host and
+// trial launcher (WORKNERVE_DSH_WORKBENCH_MODE=nextgen). No R-101 UI or legacy
+// workbench route is invoked here; the trial launcher provides authenticated
+// owner access exactly like the existing workbench E2E.
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const desktopRoot = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
+if (!desktopRoot || process.platform !== 'win32') throw Error('Set WORKNERVE_DSH_DESKTOP_ROOT to an approved Windows DSH installation');
+await assert.ok(existsSync(join(desktopRoot, 'DeepSeek Harness.exe')));
+const scratch = join(root, '.nx');
+await mkdir(scratch, { recursive: true });
+const scratchRoot = await realpath(scratch);
+const runRoot = await mkdtemp(join(scratchRoot, 'dsh-nextgen-host-'));
+const state = join(runRoot, 'nextgen-state');
+let browser;
+let child;
+let output = '';
+let exited;
+function start() {
+  const env = {
+    ...process.env, WORKNERVE_DSH_DESKTOP_ROOT: desktopRoot, WORKNERVE_DSH_WORKBENCH_TRACE: '1',
+    WORKNERVE_DSH_WORKBENCH_MODE: 'nextgen', WORKNERVE_DSH_NEXTGEN_DB: join(state, 'nextgen-workspace.sqlite')
+  };
+  delete env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL; delete env.WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS; delete env.WORKNERVE_DSH_WORKBENCH_DB;
+  output = '';
+  child = spawn(process.execPath, [join(root, 'scripts/trial-dsh-workbench.mjs'), '--state', state], { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env });
+  let stderr = '';
+  exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('trial readiness timeout: ' + stderr.slice(-300))), 35000);
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      output += chunk;
+      const match = output.match(/^WorkNerve 试用 URL:\s*(http:\/\/127\.0\.0\.1:\d+\S*)/m);
+      if (match) { clearTimeout(timer); resolve(match[1]); }
+    });
+    child.once('exit', code => {
+      if (!output.includes('WorkNerve 试用 URL:')) { clearTimeout(timer); reject(Error('trial exited ' + code + ': ' + stderr.slice(-300))); }
+    });
+  });
+}
+async function stop() {
+  if (!child) return;
+  if (child.exitCode === null && child.signalCode === null) child.stdin.write('q\n');
+  const result = await Promise.race([exited, delay(12000, null, { ref: false })]);
+  if (!result) { child.kill(); throw Error('trial did not stop after q'); }
+  assert.equal(result.code, 0);
+  child = undefined;
+}
+async function startPage(url) {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  const boot = await page.goto(url, { timeout: 20000 });
+  assert.ok(boot?.ok());
+  await delay(1600);
+  const preview = page.getByRole('button', { name: '继续' });
+  if (await preview.isVisible().catch(() => false)) await preview.click();
+  await delay(300);
+  return page;
+}
+const headers = origin => ({ Origin: origin, 'Content-Type': 'application/json' });
+
+try {
+  let url = await start();
+  const origin = new URL(url).origin;
+  expect(output).toContain('WORKNERVE_NEXTGEN_HOST_MODE nextgen');
+  browser = await chromium.launch({ channel: 'chrome' });
+  // Anonymous peer must be rejected before touching the NextGen runtime.
+  for (const path of ['/__worknerve_next/workspace', '/__worknerve_next/events']) {
+    const response = await fetch(origin + path);
+    assert.ok([401, 403].includes(response.status), path + ' anonymous access should be rejected, got ' + response.status);
+  }
+  const page = await startPage(url);
+  const api = page.request;
+  let response = await api.get(origin + '/__worknerve_next/workspace');
+  assert.equal(response.status(), 200);
+  const initial = await response.json();
+  assert.equal(initial.status, 'ok');
+  assert.equal(initial.snapshot.version, 1);
+  assert.equal(initial.snapshot.stats.requirements, 22);
+  assert.equal(initial.snapshot.stats.activeRequirements, 16);
+  assert.equal(initial.snapshot.stats.completedRequirements, 6);
+  const req101 = initial.snapshot.requirements.find(r => r.id === 'R-101');
+  assert.equal(req101.currentPlan, '2026-12-26');
+  assert.equal(req101.changes.length, 4);
+  assert.ok(initial.snapshot.edges.length > 200);
+  console.log('NextGen Host API authenticated full workspace: ' + JSON.stringify(initial.snapshot.stats));
+  // Scoped / neighborhood / version reads.
+  response = await api.get(origin + '/__worknerve_next/workspace?requirementId=R-101');
+  const scoped = await response.json();
+  assert.equal(scoped.status, 'ok'); assert.equal(scoped.requirement.id, 'R-101');
+  assert.ok(scoped.related.evidence.every(e => e.requirementId === 'R-101'));
+  response = await api.get(origin + '/__worknerve_next/workspace?objectId=T-101-2-1&depth=1');
+  const neighborhood = await response.json();
+  assert.equal(neighborhood.status, 'ok'); assert.equal(neighborhood.root, 'T-101-2-1');
+  assert.ok(neighborhood.objects.some(o => o.id === 'T-101-2-1'));
+  assert.ok(neighborhood.edges.length > 0);
+  response = await api.get(origin + '/__worknerve_next/workspace?version=1');
+  assert.equal((await response.json()).snapshot.version, 1);
+  response = await api.get(origin + '/__worknerve_next/workspace?objectId=NOPE');
+  assert.equal(response.status(), 404);
+
+  // Real observe stream: baseline -> control next -> invalidate -> fresh v2 snapshot.
+  await page.evaluate(() => {
+    window.__nextEvents = [];
+    const es = new EventSource('/__worknerve_next/events');
+    window.__nextStream = es;
+    for (const type of ['snapshot', 'invalidate', 'closed']) {
+      es.addEventListener(type, event => {
+        window.__nextEvents.push({ type, data: JSON.parse(event.data) });
+        if (type === 'closed') es.close();
+      });
+    }
+  });
+  await expect.poll(() => page.evaluate(() => window.__nextEvents.map(e => e.type).join(','))).toBe('snapshot');
+  response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'next' } });
+  const advanced = await response.json();
+  assert.equal(advanced.ok, true); assert.equal(advanced.result.status, 'ok'); assert.equal(advanced.result.version, 2);
+  await expect.poll(() => page.evaluate(() => window.__nextEvents.map(e => e.type).join(','))).toBe('snapshot,invalidate,snapshot');
+  const streamState = await page.evaluate(() => window.__nextEvents);
+  assert.equal(streamState[0].data.snapshot.version, 1);
+  assert.equal(streamState[1].data.version, 2);
+  assert.equal(streamState[2].data.snapshot.version, 2);
+  assert.equal(streamState[2].data.snapshot.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
+  assert.equal(streamState[2].data.snapshot.requirements.find(r => r.id === 'R-101').phases[1].tasks[0].state, 'done');
+  assert.ok(streamState[2].data.snapshot.agentActivities.some(a => a.id === 'ACT-REV2-R101-1'));
+  // Re-sending next at revision 2 is a no-op (no source advance beyond synthetic provider horizon).
+  response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'next' } });
+  const exhausted = await response.json();
+  assert.equal(exhausted.ok, false); assert.equal(exhausted.result.status, 'up-to-date');
+  // Invalid/unknown control does not mutate state.
+  response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'malformed-provider-input' } });
+  assert.equal((await response.json()).result.status, 'invalid');
+  // Revoke closes the observer and denies further reads; grant needs a fresh handle/baseline.
+  response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'revoke' } });
+  assert.equal((await response.json()).ok, true);
+  await expect.poll(() => page.evaluate(() => window.__nextEvents.at(-1)?.type + ':' + window.__nextEvents.at(-1)?.data.reason)).toBe('closed:revoked');
+  response = await api.get(origin + '/__worknerve_next/workspace');
+  assert.equal(response.status(), 403);
+  assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'revoked' });
+  response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'grant' } });
+  const granted = await response.json();
+  assert.equal(granted.ok, true); assert.equal(granted.result.authGeneration, 3);
+  response = await api.get(origin + '/__worknerve_next/workspace');
+  assert.equal(response.status(), 200);
+  const freshBaseline = await response.json();
+  assert.equal(freshBaseline.snapshot.version, 2);
+  const oldClosedCount = await page.evaluate(() => window.__nextEvents.filter(e => e.type === 'closed').length);
+  assert.equal(oldClosedCount, 1);
+  await page.close();
+
+  // Restart Host with same NextGen SQLite path: all objects/relations/history persist; provider reports up-to-date.
+  await stop();
+  assert.ok(existsSync(join(state, 'nextgen-workspace.sqlite')));
+  url = await start();
+  const page2 = await startPage(url);
+  const origin2 = new URL(url).origin;
+  response = await page2.request.get(origin2 + '/__worknerve_next/workspace');
+  assert.equal(response.status(), 200);
+  const restarted = await response.json();
+  assert.equal(restarted.snapshot.version, 2);
+  assert.deepEqual(restarted.snapshot.stats, streamState[2].data.snapshot.stats);
+  assert.deepEqual(restarted.snapshot.edges, streamState[2].data.snapshot.edges);
+  assert.equal(restarted.snapshot.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
+  response = await page2.request.get(origin2 + '/__worknerve_next/workspace?version=1');
+  assert.equal((await response.json()).snapshot.version, 1);
+  response = await page2.request.post(origin2 + '/__worknerve_next/control', { headers: headers(origin2), data: { action: 'next' } });
+  const afterRestartNext = await response.json();
+  assert.equal(afterRestartNext.ok, false); assert.equal(afterRestartNext.result.status, 'up-to-date');
+  await page2.close();
+  console.log('NextGen Host API real DSH Web smoke passed: auth filter, full/scoped/neighborhood/version queries, SSE snapshot/invalidate/snapshot, revoke closed+denied, grant fresh baseline, restart persistence.');
+} catch (error) {
+  if (output) console.error('trial output tail:', output.split(/\r?\n/).slice(-12).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]'));
+  throw error;
+} finally {
+  try { await browser?.close(); } catch { /* cleanup */ }
+  try { await stop(); } catch { try { child?.kill(); } catch { /* own child */ } }
+  await rm(runRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+}
