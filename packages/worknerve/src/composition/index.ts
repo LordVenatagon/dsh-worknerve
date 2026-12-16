@@ -1021,6 +1021,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             return 'unavailable';
           }
         }
+        // O3: a successful start (including a retry after a transient legacy
+        // acquisition failure on the same runtime) clears any stale refusal
+        // marker so recovery().state() reports the live legacy path again.
+        legacyUnavailableReason = undefined;
         current = acquired;
         return 'started';
       } catch {

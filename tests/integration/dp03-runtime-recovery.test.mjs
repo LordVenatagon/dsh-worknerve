@@ -1885,3 +1885,58 @@ test('DP-03 F3 regression: a superseded recovery-aware instance cannot read the 
     if (first) { try { await first.close(); } catch { /* cleanup */ } }
   }
 });
+
+test('DP-03 O3 regression: a transient legacy acquisition failure reports unavailable/refused, and a successful retry on the same runtime clears the stale refusal back to legacy/realtime true', async t => {
+  const root = scratch(t, 'worknerve-dp03-o3-');
+  const dir = join(root, 'transient-legacy');
+  mkdirSync(dir, { recursive: true });
+  const paths = pathsIn(dir);
+  // External writer lock makes the first legacy open/seed attempt fail transiently.
+  let locker = new DatabaseSync(paths.r101);
+  locker.exec('PRAGMA busy_timeout=0');
+  locker.exec('BEGIN IMMEDIATE');
+  const runtime = legacyRuntime(paths);
+  try {
+    const first = await runtime.start();
+    assert.equal(first, 'unavailable');
+    assert.deepEqual({ ...runtime.recovery().state() }, {
+      enabled: false, status: 'unavailable', admission: 'closed', delivery: 'closed', realtime: false,
+      recoveryClaim: 'unverified', reason: 'legacy-runtime-unavailable'
+    });
+    assert.equal(runtime.r101(), undefined);
+    assert.equal(runtime.req050(), undefined);
+    assert.deepEqual(await runtime.openView('A').query(observations), unavailable);
+    assert.deepEqual({ ...runtime.recovery().admit({}) }, { status: 'unavailable', reason: 'recovery-not-enabled' });
+
+    // Remove the transient condition and retry the SAME runtime instance.
+    locker.exec('ROLLBACK');
+    locker.close();
+    locker = undefined;
+    const second = await runtime.start();
+    assert.equal(second, 'started');
+    assert.deepEqual({ ...runtime.recovery().state() }, {
+      enabled: false, status: 'legacy', delivery: 'legacy', realtime: true
+    });
+    // Working legacy behavior is fully available again, not just the state label.
+    fx.seedSeenSlice(runtime);
+    const view = await readObservations(runtime, 'A');
+    assert.equal(view.status, 'ok');
+    assert.equal(view.events[0].eventId, E1_ID);
+    assert.equal(runtime.r101().snapshotHead().status, 'ok');
+    const risk = await readRisk(runtime, 'A');
+    assert.equal(risk.status, 'ok');
+    assert.equal(risk.notificationCandidates.length, 1);
+    assert.equal(risk.notificationCandidates[0].status, 'pending');
+    assert.deepEqual({ ...runtime.recovery().state() }, {
+      enabled: false, status: 'legacy', delivery: 'legacy', realtime: true
+    });
+    // A marked database still refuses on the same/any legacy runtime.
+    assert.equal(await runtime.close(), 'closed');
+  } finally {
+    if (locker) {
+      try { locker.exec('ROLLBACK'); } catch { /* cleanup */ }
+      try { locker.close(); } catch { /* cleanup */ }
+    }
+    try { await runtime.close(); } catch { /* cleanup */ }
+  }
+});

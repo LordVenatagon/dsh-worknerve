@@ -52,6 +52,9 @@ while refused its `recovery().state()` reports `{enabled:false, status:'unavaila
 admission:'closed', delivery:'closed', realtime:false, recoveryClaim:'unverified',
 reason:'recovery-marked-requires-recovery-mode'}` rather than claiming a live legacy
 path (a generic legacy acquisition failure reports `reason:'legacy-runtime-unavailable'`);
+the refusal marker is cleared when a later start on the same runtime succeeds (for
+example after a transient external lock is released), so `state()` returns to
+`{status:'legacy', delivery:'legacy', realtime:true}` for the now-working legacy path;
 opening those databases again requires recovery-aware mode plus a fresh explicit
 `admit`. A legacy backup that was never recovery-marked has no marker to detect and is
 still governed only by the legacy opt-out residual (no trusted anchor). With
