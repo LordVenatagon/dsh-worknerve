@@ -98,3 +98,11 @@ test('R-101 links business inputs, the actual DD-09 example and Atlas in the sam
     assert.ok(missing.some(gap => gap.includes(marker)));
   }
 });
+
+test('trace distinguishes design pointers from verdicts across backend and product work', () => {
+  const output = execFileSync(process.execPath, ['scripts/project-trace.mjs', 'HEAD', 'XCON-04', 'R-101'],
+    { encoding: 'utf8' });
+  assert.match(output, /未执行验收.*现行契约.*可替换的做法/);
+  assert.match(output, /XCON-04.*原空查询失效/);
+  assert.match(output, /DSH-Atlas456-Baseline.png .*只读原型/);
+});
