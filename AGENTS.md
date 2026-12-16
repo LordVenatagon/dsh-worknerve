@@ -29,7 +29,7 @@
 - 一项可独立使用的结果沿用原事项、专属实施会话、工作区、分支和 PR。实现、相关异常与恢复、组合测试和返工一起交付。遵循[执行协议](docs/AGENT-ENGINEERING.md#delivery-loop)，协调者在授权和预算内接续，外部等待留恢复条件。无人值守启动、阶段分支合流须另核授权。
 - 写入、恢复、推送及合流前复核授权修订、停止状态、有效 owner/attempt、实际基准、共享写入范围及依赖。共用契约和根配置交指定整合人协调。仍采用单一可信协调入口和单实施写入节点；失联接手须先证明旧写入停止或已隔离。多人并发条件见 [§8.2.4](docs/AGENT-ENGINEERING.md#824-多人多-agent-并发协作协议)。
 - 按可信 main 的 [DEV-MAIN-1](docs/DEVELOPMENT-GOVERNANCE.md#dev-main) 核实委托。适用时主动推送、开 PR、安排独立 Agent 审查、返工复审、检查 CI、受保护合并及主线复验。无法推送则保留本地提交并说明。禁止强推覆盖、绕过门禁或由实施者自签验收。
-- 独立验证者用独立上下文从原目标和设计确定预期，实跑交付并找能推翻结论的反例。核对身份、环境与实际 head/base。区分合成与真实、单组件与组合、通过与未测。CI 或模型意见不能单独签发验收。按 [GOV-001 §3.1](docs/DEVELOPMENT-GOVERNANCE.md#dev-main) 复核实际授权与停止记录。普通事项按委托由非实施方验收，阶段、产品验收及发布由维护者决定。
+- 按 [PR 审查范围](docs/DEVELOPMENT-GOVERNANCE.md#pr-review) 在稳定候选上集中审一次，返工复核变化及影响，短评引用已有证据。独立验证者用独立上下文从原目标和设计确定预期，实跑交付并找能推翻结论的反例。核对身份、环境与实际 head/base。区分合成与真实、单组件与组合、通过与未测。CI 或模型意见不能单独签发验收。按 [GOV-001 §3.1](docs/DEVELOPMENT-GOVERNANCE.md#dev-main) 复核实际授权与停止记录。普通事项按委托由非实施方验收，阶段、产品验收及发布由维护者决定。
 - PR 使用 `Refs #N`，写清谁能做什么、如何复跑、结果和影响使用的剩余限制。原事项链接 PR，有业务价值的活动保留 Task ID、Actor、Activity Type、Observed At、Session Reference、Evidence Reference、Result、Next Action 及责任人，缺失会话信息填 Unknown。敏感信息不得进入公开记录。已有证据直接引用。仅在无法使用 PR/Issue 或原验收明确要求时另存报告。
 
 ## 3.1 双轨研发与重要决策归档
