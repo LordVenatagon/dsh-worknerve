@@ -26,6 +26,7 @@ export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRu
 export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
   const store = openNextGenStore(options.databasePath);
   let closed = false;
+  const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
 
   async function ingest(raw: unknown, opts: { expectedEpoch?: number } = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
@@ -106,12 +107,14 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         const finish = (reason: 'revoked' | 'cancelled' | 'closed') => {
           if (cancelled) return;
           cancelled = true; unsubscribe?.(); unsubscribe = undefined;
+          observerClosers.delete(finish);
           const event: Extract<NextGenObserveEvent, { type: 'closed' }> = { type: 'closed', reason };
           try { callbacks.onEvent(event); } catch { /* observer isolated */ }
           try { callbacks.onClosed?.(event); } catch { /* observer isolated */ }
         };
         if (closed || !authorized()) { finish('revoked'); return { cancel: () => {} }; }
         emitSnapshot();
+        observerClosers.add(finish);
         unsubscribe = store.subscribe(change => {
           if (cancelled) return;
           if (change.type === 'commit') {
@@ -139,6 +142,14 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     revoke(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : store.revoke(subject); },
     grant(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : store.grant(subject); },
     meta: () => store.meta(),
-    close(): void { if (closed) return; closed = true; store.close(); }
+    close(): void {
+      if (closed) return;
+      for (const finish of [...observerClosers]) {
+        try { finish('closed'); } catch { /* observer isolated */ }
+      }
+      observerClosers.clear();
+      closed = true;
+      store.close();
+    }
   };
 }

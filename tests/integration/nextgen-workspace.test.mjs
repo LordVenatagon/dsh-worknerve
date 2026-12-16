@@ -244,3 +244,230 @@ test('NextGen adapter rejects malformed raw observations without touching storag
   assert.deepEqual(runtime.query('A', { kind: 'workspace' }), { status: 'unavailable', reason: 'not-found' });
   runtime.close();
 });
+
+// ---- PR #115 F-115-01 / F-115-02 targeted invalid-zero-side-effect regressions ----
+function dbFingerprint(path) {
+  const db = new DatabaseSync(path);
+  try {
+    const meta = Object.fromEntries(db.prepare('SELECT key, value FROM nextgen_meta ORDER BY key').all().map(row => [row.key, row.value]));
+    const tables = ['nextgen_receipt', 'nextgen_snapshot_version', 'nextgen_requirement', 'nextgen_change', 'nextgen_phase', 'nextgen_task', 'nextgen_person', 'nextgen_document', 'nextgen_system', 'nextgen_event', 'nextgen_evidence', 'nextgen_agent_activity', 'nextgen_edge'];
+    const counts = Object.fromEntries(tables.map(table => [table, db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n]));
+    return { meta, counts };
+  } finally { db.close(); }
+}
+async function expectInvalidNoSideEffects(runtime, path, raw, expectedErrors, label, events) {
+  const before = JSON.stringify(runtime.meta());
+  const dbBefore = JSON.stringify(dbFingerprint(path));
+  const eventsBefore = events ? events.length : 0;
+  const result = await runtime.ingest(raw, { expectedEpoch: 1 });
+  assert.equal(result.status, 'invalid', label + ' must be rejected: ' + JSON.stringify(result));
+  assert.ok(Array.isArray(result.errors) && result.errors.length > 0, label + ' must explain validation errors');
+  for (const pattern of expectedErrors) assert.ok(result.errors.some(reason => pattern.test(reason)), label + ' expected error ' + pattern + ', got ' + JSON.stringify(result.errors));
+  assert.equal(JSON.stringify(runtime.meta()), before, label + ': meta/version/digest must be unchanged');
+  assert.equal(JSON.stringify(dbFingerprint(path)), dbBefore, label + ': rows/receipts/versions must be unchanged');
+  if (events) assert.equal(events.length, eventsBefore, label + ': observers must not be notified');
+}
+
+test('F-115-01: real calendar/instant/timezone/version/string-array validation rejects malformed facts with zero side effects', async t => {
+  const path = scratch(t);
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: path });
+  const raw1 = buildBuiltinNextGenRevision(1);
+  const first = await runtime.ingest(raw1, { expectedEpoch: 1 });
+  assert.equal(first.status, 'ok'); assert.equal(first.version, 1);
+  const view = runtime.openView('A'); assert.ok(view);
+  const events = [];
+  view.observe({ kind: 'workspace' }, { onEvent: event => events.push(event) });
+  assert.equal(events.length, 1);
+  const candidate = () => { const raw = clone(raw1); raw.sourceRevision = 2; raw.observedAt = '2026-12-16T08:10:00Z'; return raw; };
+  const req101 = raw => raw.requirements.find(r => r.id === 'R-101');
+  const req102 = raw => raw.requirements.find(r => r.id === 'R-102');
+  const cases = [
+    ['explicit invalid originalPlan 2026-02-31', raw => { req101(raw).originalPlan = '2026-02-31'; }, [/originalPlan/]],
+    ['explicit invalid occurredAt 2026-13-40T99:99:99Z', raw => { req102(raw).changes[0].occurredAt = '2026-13-40T99:99:99Z'; }, [/occurredAt/]],
+    ['explicit invalid plannedDate 2026-04-31', raw => { req102(raw).phases[0].plannedDate = '2026-04-31'; }, [/plannedDate/]],
+    ['explicit invalid IANA timezone Not/AZone', raw => { raw.businessTimeZone = 'Not/AZone'; }, [/businessTimeZone/]],
+    ['explicit negative basis version -3', raw => { req101(raw).changes[0].basis.version = -3; }, [/basis\.version/]],
+    ['explicit object in limitations array', raw => { raw.requirements.find(r => r.coverage !== 'complete').limitations = [{ hack: true }]; }, [/limitations/]],
+    ['non-leap year Feb 29 occurredAt', raw => { req101(raw).changes[0].occurredAt = '2025-02-29T10:00:00Z'; }, [/occurredAt/]],
+    ['invalid month April 31 task plannedDate', raw => { req101(raw).phases[1].tasks[0].plannedDate = '2026-04-31'; }, [/plannedDate/]],
+    ['invalid 24:00:00 hour instant', raw => { req101(raw).changes[0].occurredAt = '2026-12-16T24:00:00Z'; }, [/occurredAt/]],
+    ['invalid minute 60 instant', raw => { raw.observedAt = '2026-12-16T08:60:00Z'; }, [/observedAt/]],
+    ['invalid second 60 leap-second-like instant', raw => { req101(raw).changes[0].basis.observedAt = '2026-12-15T06:45:60Z'; }, [/basis\.observedAt/]],
+    ['invalid offset +15:00', raw => { raw.observedAt = '2026-12-16T08:15:00+15:00'; }, [/observedAt/]],
+    ['invalid offset +08:60', raw => { raw.observedAt = '2026-12-16T08:15:00+08:60'; }, [/observedAt/]],
+    ['invalid offset +24:00', raw => { raw.observedAt = '2026-12-16T08:15:00+24:00'; }, [/observedAt/]],
+    ['invalid offset without colon', raw => { raw.observedAt = '2026-12-16T08:15:00+0800'; }, [/observedAt/]],
+    ['year out of accepted range', raw => { req101(raw).originalPlan = '1969-12-31'; }, [/originalPlan/]],
+    ['fractional sourceRevision', raw => { raw.sourceRevision = 2.5; }, [/sourceRevision/]],
+    ['zero sourceRevision', raw => { raw.sourceRevision = 0; }, [/sourceRevision/]],
+    ['evidence negative version', raw => { raw.evidence[0].version = -1; }, [/version/]],
+    ['evidence fractional version', raw => { raw.evidence[0].version = 1.5; }, [/version/]],
+    ['basis fractional version', raw => { req101(raw).changes[0].basis.version = 1.5; }, [/basis\.version/]],
+    ['limitations empty string item', raw => { raw.requirements.find(r => r.coverage !== 'complete').limitations = ['']; }, [/limitations/]],
+    ['limitations number item', raw => { raw.requirements.find(r => r.coverage !== 'complete').limitations = [123]; }, [/limitations/]],
+    ['limitations null item', raw => { raw.requirements.find(r => r.coverage !== 'complete').limitations = [null]; }, [/limitations/]],
+    ['task ownerIds object item', raw => { req101(raw).phases[1].tasks[0].ownerIds = [{ id: 'P-LIN' }]; }, [/ownerIds/]],
+    ['task dependsOn empty string', raw => { req101(raw).phases[1].tasks[0].dependsOn = ['']; }, [/dependsOn/]],
+    ['task evidenceIds number item', raw => { req101(raw).phases[1].tasks[0].evidenceIds = [123]; }, [/evidenceIds/]],
+    ['document links object item', raw => { raw.documents[0].links = [{ id: 'R-101' }]; }, [/links/]],
+    ['document updatedAt invalid calendar', raw => { raw.documents[0].updatedAt = '2026-02-30T08:00:00Z'; }, [/updatedAt/]],
+    ['event at invalid offset', raw => { raw.events[0].at = '2026-12-16T08:00:00+19:00'; }, [/\.at/]],
+    ['evidence observedAt invalid date', raw => { raw.evidence[0].observedAt = '2026-06-31T05:00:00Z'; }, [/observedAt/]],
+    ['agent activity at invalid time', raw => { raw.agentActivities[0].at = '2026-12-16T08:15:61Z'; }, [/\.at/]],
+    ['nextNode plannedDate invalid', raw => { req101(raw).nextNode.plannedDate = '2026-12-32'; }, [/nextNode\.plannedDate/]],
+    ['businessTimeZone non-string object', raw => { raw.businessTimeZone = { zone: 'Asia/Singapore' }; }, [/businessTimeZone/]],
+    ['requirement title object not coerced', raw => { req101(raw).title = { text: 'x' }; }, [/title/]],
+    ['task title number not coerced', raw => { req101(raw).phases[1].tasks[0].title = 42; }, [/title/]],
+    ['observedAt date-only not instant', raw => { raw.observedAt = '2026-12-16'; }, [/observedAt/]],
+    ['occurredAt invalid calendar in another requirement', raw => { req102(raw).phases[1].tasks[0].actualDate = '2026-11-31'; }, [/actualDate/]]
+  ];
+  const seen = new Set();
+  for (const [index, [label, mutate, expected]] of cases.entries()) {
+    const raw = candidate(); mutate(raw);
+    await expectInvalidNoSideEffects(runtime, path, raw, expected, label, events);
+    seen.add(label);
+  }
+  assert.equal(seen.size, cases.length);
+  assert.equal(runtime.meta().version, 1); assert.equal(runtime.meta().sourceRevision, 1);
+  runtime.close();
+});
+
+test('F-115-01 canonical normalization: valid leap day, valid offsets normalize to UTC deterministically and replay idempotently', async t => {
+  const path = scratch(t);
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: path });
+  const raw = clone(buildBuiltinNextGenRevision(1));
+  raw.observedAt = '2026-12-16T15:00:00+08:00';
+  raw.requirements.find(r => r.id === 'R-101').phases[0].plannedDate = '2024-02-29';
+  raw.requirements.find(r => r.id === 'R-102').changes[0].occurredAt = '2026-12-16T02:30:00.123+08:00';
+  raw.businessTimeZone = 'Asia/Singapore';
+  const first = await runtime.ingest(raw, { expectedEpoch: 1 });
+  assert.equal(first.status, 'ok', JSON.stringify(first));
+  assert.equal(first.version, 1);
+  const view = runtime.openView('A');
+  const snapshot = view.query({ kind: 'workspace' }).snapshot;
+  assert.equal(snapshot.committedAt, '2026-12-16T07:00:00Z');
+  assert.equal(snapshot.observedAt, '2026-12-16T07:00:00Z');
+  assert.equal(snapshot.businessTimeZone, 'Asia/Singapore');
+  assert.equal(snapshot.requirements.find(r => r.id === 'R-101').phases[0].plannedDate, '2024-02-29');
+  assert.equal(snapshot.requirements.find(r => r.id === 'R-102').changes[0].occurredAt, '2026-12-15T18:30:00.123Z');
+  // Same semantic observation with equivalent +00:00 / Z representation is canonicalized to the same command/digest.
+  const equivalent = clone(raw); equivalent.observedAt = '2026-12-16T07:00:00Z';
+  equivalent.requirements.find(r => r.id === 'R-102').changes[0].occurredAt = '2026-12-15T18:30:00.123Z';
+  const replay = await runtime.ingest(equivalent, { expectedEpoch: 1 });
+  assert.equal(replay.status, 'ok'); assert.equal(replay.version, 1); assert.equal(replay.replayed, true);
+  runtime.close();
+});
+
+test('F-115-02: global identity collisions and dangling/misowned references are rejected with zero side effects', async t => {
+  const path = scratch(t);
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: path });
+  const raw1 = buildBuiltinNextGenRevision(1);
+  const first = await runtime.ingest(raw1, { expectedEpoch: 1 });
+  assert.equal(first.status, 'ok');
+  const view = runtime.openView('A'); assert.ok(view);
+  const events = [];
+  view.observe({ kind: 'workspace' }, { onEvent: event => events.push(event) });
+  const candidate = () => { const raw = clone(raw1); raw.sourceRevision = 2; raw.observedAt = '2026-12-16T08:30:00Z'; return raw; };
+  const req101 = raw => raw.requirements.find(r => r.id === 'R-101');
+  const req102 = raw => raw.requirements.find(r => r.id === 'R-102');
+  const cases = [];
+
+  // 1) Cross-type duplicate ID: phase takes person P-LIN identity and all direct references/edges follow.
+  cases.push(['cross-type duplicate ID phase/person', raw => {
+    const phase = req102(raw).phases[0]; const oldId = phase.id; phase.id = 'P-LIN';
+    for (const edge of raw.edges) { if (edge.from === oldId) edge.from = 'P-LIN'; if (edge.to === oldId) edge.to = 'P-LIN'; }
+    if (req102(raw).nextNode && req102(raw).nextNode.id === oldId) req102(raw).nextNode.id = 'P-LIN';
+    for (const event of raw.events) if (event.objectId === oldId) event.objectId = 'P-LIN';
+    for (const ev of raw.evidence) if (ev.nodeId === oldId) ev.nodeId = 'P-LIN';
+    for (const act of raw.agentActivities) if (act.objectId === oldId) act.objectId = 'P-LIN';
+  }, [/duplicate global object id P-LIN/]]);
+  // 2) Dangling task.agentActivityIds.
+  cases.push(['dangling task activity reference', raw => { req102(raw).phases[0].tasks[0].agentActivityIds.push('ACT-DOES-NOT-EXIST'); }, [/unknown agent activity ACT-DOES-NOT-EXIST/]]);
+  // 3) Dangling nextNode.
+  cases.push(['dangling nextNode ghost', raw => { req102(raw).nextNode = { id: 'NO-SUCH-NODE', title: 'Ghost', plannedDate: '2026-12-30', state: 'next' }; }, [/nextNode.*unknown phase NO-SUCH-NODE/]]);
+  // 4) Evidence cross-requirement ownership, with taskId present (old bug skipped nodeId ownership).
+  cases.push(['evidence taskId belongs to another requirement', raw => {
+    const ev = raw.evidence.find(e => e.id === 'EVD-101-1');
+    ev.taskId = req102(raw).phases[1].tasks[0].id;
+    // keep requirementId R-101 and nodeId T-101-1-1 unchanged
+  }, [/taskId.*task belongs to another requirement/]]);
+  cases.push(['evidence nodeId belongs to another requirement while taskId matches', raw => {
+    const ev = raw.evidence.find(e => e.id === 'EVD-101-1');
+    ev.nodeId = req102(raw).phases[1].tasks[0].id;
+    // keep taskId T-101-1-1 / requirementId R-101
+  }, [/nodeId.*task belongs to another requirement/, /nodeId\/taskId disagree/]]);
+  cases.push(['evidence nodeId phase does not contain evidence task', raw => {
+    const ev = raw.evidence.find(e => e.id === 'EVD-101-1');
+    const otherPhase = req101(raw).phases.find(p => p.id !== req101(raw).phases[0].id && !p.tasks.some(t => t.id === ev.taskId));
+    ev.nodeId = otherPhase.id;
+  }, [/nodeId.*phase does not contain evidence task/]]);
+  cases.push(['evidence taskId mismatched without reciprocal task.evidenceIds', raw => {
+    const ev = raw.evidence.find(e => e.id === 'EVD-101-1');
+    const otherTask = req101(raw).phases[1].tasks[0];
+    ev.taskId = otherTask.id; ev.nodeId = otherTask.id;
+  }, [/does not include it/]]);
+  // 5) Dangling document link.
+  cases.push(['dangling document.links target', raw => { raw.documents[0].links.push('NO-SUCH-LINK-TARGET'); }, [/unknown object reference NO-SUCH-LINK-TARGET/]]);
+  // Additional identity/ownership checks.
+  cases.push(['task references activity of another requirement', raw => {
+    const foreign = raw.agentActivities.find(a => a.requirementId === 'R-102');
+    req101(raw).phases[1].tasks[0].agentActivityIds.push(foreign.id);
+  }, [/belongs to another requirement/, /does not reference this task/]]);
+  cases.push(['activity referenced by task points at a phase instead of the task', raw => {
+    const activity = raw.agentActivities.find(a => a.id === 'ACT-102-1');
+    activity.objectId = req102(raw).phases[0].id;
+  }, [/does not reference this task/]]);
+  cases.push(['task evidenceIds includes evidence of another requirement', raw => {
+    const foreignEvidence = raw.evidence.find(e => e.requirementId === 'R-102');
+    req101(raw).phases[1].tasks[0].evidenceIds.push(foreignEvidence.id);
+  }, [/belongs to another requirement/]]);
+  cases.push(['task evidenceIds includes unknown evidence', raw => { req101(raw).phases[1].tasks[0].evidenceIds.push('EVD-NOT-THERE'); }, [/unknown evidence EVD-NOT-THERE/]]);
+  cases.push(['task agentActivityIds includes unknown activity', raw => { req101(raw).phases[1].tasks[0].agentActivityIds.push('ACT-NOT-THERE'); }, [/unknown agent activity ACT-NOT-THERE/]]);
+  cases.push(['nextNode title does not match referenced phase', raw => { req101(raw).nextNode.title = 'Fake Verification'; }, [/nextNode.*title does not match/]]);
+  cases.push(['nextNode plannedDate does not match referenced phase', raw => { req101(raw).nextNode.plannedDate = '2026-12-21'; }, [/nextNode.*plannedDate does not match/]]);
+  cases.push(['nextNode state does not match referenced phase', raw => { req101(raw).nextNode.state = 'done'; }, [/nextNode.*state does not match/]]);
+  cases.push(['nextNode references phase of another requirement', raw => { req102(raw).nextNode = { ...req102(raw).nextNode, id: 'PH-101-3', title: 'Verification', plannedDate: '2026-12-20', state: 'next' }; }, [/nextNode.*belongs to another requirement/]]);
+  cases.push(['event objectId dangling', raw => { raw.events[0].objectId = 'NO-SUCH-EVENT-OBJECT'; }, [/objectId.*unknown object/]]);
+  cases.push(['agent activity objectId dangling', raw => { raw.agentActivities[0].objectId = 'NO-SUCH-ACTIVITY-OBJECT'; }, [/objectId.*unknown object/]]);
+  cases.push(['edge endpoint dangling', raw => { raw.edges.push({ id: 'E-BAD-EDGE', from: 'R-101', to: 'NO-SUCH-EDGE-TARGET', kind: 'relatedTo' }); }, [/endpoint not found/]]);
+  cases.push(['duplicate evidence id colliding with task id', raw => { raw.evidence[0].id = req101(raw).phases[0].tasks[0].id; }, [/duplicate global object id/]]);
+  cases.push(['agent activity requirementId/objectId cross-requirement', raw => { const a = raw.agentActivities.find(x => x.id === 'ACT-102-1'); a.objectId = req101(raw).phases[1].tasks[0].id; }, [/requirementId\/objectId belong to different requirements/]]);
+
+  for (const [label, mutate, expected] of cases) {
+    const raw = candidate(); mutate(raw);
+    await expectInvalidNoSideEffects(runtime, path, raw, expected, label, events);
+  }
+  assert.equal(runtime.meta().version, 1); assert.equal(runtime.meta().sourceRevision, 1);
+  // After all rejected mutants, a valid revision-2 commit still works and identities resolve deterministically.
+  const valid2 = buildBuiltinNextGenRevision(2);
+  const committed = await runtime.ingest(valid2, { expectedEpoch: 1 });
+  assert.equal(committed.status, 'ok'); assert.equal(committed.version, 2);
+  const personNode = view.query({ kind: 'neighborhood', objectId: 'P-LIN', depth: 1 });
+  assert.equal(personNode.status, 'ok');
+  assert.equal(personNode.objects.find(o => o.id === 'P-LIN').objectType, 'person', 'P-LIN must resolve to the person, never a phase');
+  assert.ok(personNode.objects.every(o => !(o.objectType === 'phase' && o.id === 'P-LIN')));
+  const r102Scoped = view.query({ kind: 'requirement', requirementId: 'R-102' });
+  assert.equal(r102Scoped.status, 'ok');
+  assert.equal(r102Scoped.requirement.phases[0].id, 'PH-102-1');
+  assert.ok(r102Scoped.requirement.phases.every(p => p.id !== 'P-LIN'));
+  runtime.close();
+});
+
+test('runtime.close notifies active observers with closed reason closed and is idempotent', async t => {
+  const path = scratch(t);
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: path });
+  const first = await runtime.ingest(buildBuiltinNextGenRevision(1), { expectedEpoch: 1 });
+  assert.equal(first.status, 'ok');
+  const view = runtime.openView('A');
+  const events = [];
+  const closedCallbacks = [];
+  view.observe({ kind: 'workspace' }, { onEvent: event => events.push(event), onClosed: event => closedCallbacks.push(event) });
+  assert.deepEqual(events.map(e => e.type), ['snapshot']);
+  runtime.close();
+  assert.deepEqual(events.map(e => e.type), ['snapshot', 'closed']);
+  assert.equal(events[1].reason, 'closed');
+  assert.equal(closedCallbacks.length, 1); assert.equal(closedCallbacks[0].reason, 'closed');
+  runtime.close(); // idempotent, no duplicate notification
+  assert.equal(events.length, 2);
+  assert.deepEqual(view.query({ kind: 'workspace' }), { status: 'unavailable', reason: 'grant-required' });
+});
