@@ -30,7 +30,7 @@ function usage() {
     'WorkNerve 临时 DSH Web 手动试用启动器',
     '',
     '用法:',
-    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state]',
+    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -52,10 +52,12 @@ function parseArgs(argv) {
   let explicitState;
   let keepState = false;
   let help = false;
+  let legacy = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
+    else if (arg === '--r101') legacy = true;
     else if (arg === '--state') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) throw Error('--state 需要一个目录参数');
@@ -65,7 +67,7 @@ function parseArgs(argv) {
       throw Error('未知参数: ' + arg);
     }
   }
-  return { explicitState, keepState, help };
+  return { explicitState, keepState, help, legacy };
 }
 
 let options;
@@ -226,9 +228,11 @@ function startHost({ executable, cli, temp, dbPath }) {
     WORKNERVE_DSH_WORKBENCH_DB: dbPath
   };
   if (trace) env.WORKNERVE_DSH_WORKBENCH_TRACE = '1';
-  // Optional additive NextGen Workspace Host API (default unset keeps legacy UI/routes only).
-  if (process.env.WORKNERVE_DSH_WORKBENCH_MODE) env.WORKNERVE_DSH_WORKBENCH_MODE = process.env.WORKNERVE_DSH_WORKBENCH_MODE;
-  if (process.env.WORKNERVE_DSH_NEXTGEN_DB) env.WORKNERVE_DSH_NEXTGEN_DB = process.env.WORKNERVE_DSH_NEXTGEN_DB;
+  // Trial defaults to the NextGen Chronoscape product. Use --r101 (or
+  // WORKNERVE_DSH_WORKBENCH_MODE=r101) for the legacy Atlas v1 R-101 experience.
+  // The two modes are isolated by separate SQLite files under this trial state.
+  env.WORKNERVE_DSH_WORKBENCH_MODE = options.legacy ? 'r101' : 'nextgen';
+  if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = join(stateDir, 'worknerve-nextgen-workspace.sqlite');
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
     '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'

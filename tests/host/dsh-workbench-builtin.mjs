@@ -240,7 +240,7 @@ function lum(css) {
 
 try {
   // Part 1: explicit --state trial, native main panel, accessibility, honest planned semantics, built-in updates.
-  const first = startTrial(['--state', explicitState]);
+  const first = startTrial(['--r101', '--state', explicitState]);
   await first.ready;
   assert.equal(resolve(first.reportedState), resolve(explicitState));
   await expect.poll(() => first.output.includes('来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。')).toBe(true);
@@ -557,7 +557,7 @@ try {
   console.log('Atlas F-01 camera/index, F-03 one-change flag fit, F-04 planned/hollow, F-06 host theme, F-07 focus/ARIA, F-08/09/11 + built-in 12-20 -> 12-22 passed.');
 
   // Part 2: restart same --state, updates 12-24/12-26, four-change responsive/overlay/flag/typography checks.
-  const second = startTrial(['--state', explicitState]);
+  const second = startTrial(['--r101', '--state', explicitState]);
   await second.ready;
   const page2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const secondOpened = await openAtlas(page2, second.url);
@@ -750,7 +750,7 @@ try {
   console.log('Atlas four-change F-01 wide->narrow Esc, F-02 1366/1280/1100 overlay with measured widths, inline only when enough canvas, F-03 40/49/60 flag packing, F-05/F-10 readable labels/fonts passed.');
 
   // Part 3: default auto-temp trial, initial 1920 screenshot, static/reduced emphasis, cleanup.
-  const ephemeral = startTrial([]);
+  const ephemeral = startTrial(['--r101']);
   await ephemeral.ready;
   const ephemeralState = ephemeral.reportedState;
   assert.ok(existsSync(ephemeralState));

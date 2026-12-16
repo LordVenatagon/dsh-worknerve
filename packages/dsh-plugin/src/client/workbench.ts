@@ -1,5 +1,6 @@
 import { createAtlasWorkbench, type WorkbenchReact } from './atlas/WorkbenchApp.ts';
 import { atlasIcon } from './atlas/icons.ts';
+import { createChronoscapeWorkbench } from './chronoscape/ChronoscapeApp.ts';
 
 // Formal DSH Web client entry for the WorkNerve Atlas workbench. The DSH module
 // wrapper supplies the host's React singleton; this source has no React import.
@@ -35,12 +36,15 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
       };
       ctx.on('theme/change', () => { for (const listener of [...themeListeners]) listener(); });
       const AtlasWorkbench = createAtlasWorkbench(React, themeBridge);
+      // NextGen-first product surface; legacy R101 Host (no nextgen route) falls
+      // back to the existing Atlas v1 workbench without changing old behavior.
+      const ChronoscapeWorkbench = createChronoscapeWorkbench(React, AtlasWorkbench);
       // Global main panel keyed by 'worknerve'. Native sidebar row selects this
       // panel through ctx.layout.selectPanel('worknerve'); switching back to a
       // conversation/session leaves this panel without touching its local state.
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main', key: WORKNERVE_PANEL_ID
-      }, AtlasWorkbench));
+      }, ChronoscapeWorkbench));
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist', id: WORKNERVE_PANEL_ID, order: 20, label: () => '需求动态'
       }, WorkbenchIcon));
