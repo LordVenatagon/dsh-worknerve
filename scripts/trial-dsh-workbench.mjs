@@ -190,12 +190,12 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
   console.log('进入: 在 Chrome/Edge 打开上面的 URL（含临时访问凭据，请勿分享）；');
-  console.log('      首次启动如出现 DSH“预览版说明”，点击“继续”，再点击页面上的“WorkNerve 需求工作台”。');
-  console.log('试用: 初始 R-101 原/当前计划 2026-12-18、下一节点 Verification 2026-12-20（覆盖 1 年合成上下文）。');
-  console.log('      在面板“合成来源（演示数据）”按顺序点击：');
+  console.log('      首次启动如出现 DSH“预览版说明”，点击“继续”；在 DSH 原生左侧栏点击“需求动态”，进入占满中央主区域的 Atlas 工作台。');
+  console.log('试用: 初始 R-101 原/当前计划 2026-12-18、下一节点 Verification 2026-12-20；点击左侧 Release preparation 行或轨迹节点打开右侧 Inspector。');
+  console.log('      点击顶栏“合成数据”打开演示控制 popover，按顺序点击：');
   console.log('        模拟来源改期到 2026-12-20 → 2026-12-22 → 2026-12-24 → 2026-12-26');
-  console.log('      每次均由真实受管 R-101 读单元提交 + store observe Snapshot 刷新；可展开“依据”查看发生时间（Asia/Singapore）/证据/来源 basis。');
-  console.log('      关闭面板再打开可核对保留；合成撤权立即清屏、恢复授权后点“重新连接并读取”读取新基线。');
+  console.log('      每次均由真实受管 R-101 读单元提交 + store observe Snapshot 刷新；在 Inspector 的“本次变化”查看发生时间（Asia/Singapore）/来源依据，或点击“获准证据”。');
+  console.log('      关闭 Inspector（Esc/X）可回到完整轨迹；切换 DSH 左侧“自动化任务”再回“需求动态”或重开可核对保留；合成撤权立即清屏、恢复授权后点“重新连接并读取”读取新基线。');
   console.log('重启继续: 停止后以同一隔离状态目录重新启动本脚本即可继续下一条内建序列（12-24、12-26）。');
   console.log('退出: 在本终端输入 q 后回车，或按 Ctrl+C。' +
     (ephemeral && !options.keepState

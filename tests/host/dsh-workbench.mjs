@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
+import { closeDemo, leaveAtlas, openAtlas, openDemo, openRequirementInspector, reopenAtlas, rescheduleViaUi, selectChange } from './atlas-ui-helpers.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const location = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
@@ -212,8 +213,7 @@ try {
   assert.equal(launch.hostname, '127.0.0.1');
   const origin = launch.origin;
 
-  // Real authenticated peer routes: anonymous requests are rejected and
-  // cannot mutate the synthetic source.
+  // Real authenticated peer routes reject anonymous access.
   for (const [path, init] of [
     ['/__worknerve_workbench/timeline', undefined],
     ['/__worknerve_workbench/events', undefined],
@@ -225,107 +225,66 @@ try {
   console.log('DSH WorkNerve Host routes reject anonymous timeline/events/control requests.');
 
   browser = await chromium.launch({ channel: 'chrome' });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const boot = await page.goto(launch.href, { timeout: 20000 }).catch(() => undefined);
-  assert.ok(boot?.ok(), 'DSH Web launcher did not authenticate the WorkNerve browser');
-  // First launch of this temporary DSH Web profile shows the standard preview
-  // notice; dismiss it as a user would before opening the workbench entry.
-  await page.waitForTimeout(1200);
-  const previewContinue = page.getByRole('button', { name: '继续' });
-  if (await previewContinue.isVisible().catch(() => false)) {
-    await previewContinue.click();
-    await expect(previewContinue).toHaveCount(0, { timeout: 10000 });
-  }
-  const launcher = page.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(launcher).toBeVisible({ timeout: 20000 });
-  console.log('Real DSH Web booted and shows the WorkNerve workbench entry via the shell.overlay slot.');
-  await launcher.click();
-  const panel = page.locator('[data-worknerve-panel]');
-  await expect(panel).toBeVisible();
-  await expect(panel.locator('[data-worknerve-mode]')).toContainText('DSH Web · 真实受管 R-101');
-  await expect(panel.getByRole('button', { name: '关闭 WorkNerve 工作台' })).toBeFocused();
-  await expect(panel.locator('[data-worknerve-calendar]')).toContainText('共享日历');
-  await expect(panel.locator('[data-worknerve-day="2026-12-18"]')).toContainText('R-101 原计划');
-  await expect(panel.locator('[data-worknerve-requirement="R-101"]')).toContainText('Release preparation');
-  const nextNode = panel.locator('[data-worknerve-requirement-row="R-101"] [data-worknerve-next-node]');
-  await expect(nextNode).toContainText('Verification');
-  await expect(nextNode).toContainText('2026-12-20');
-  await expect(panel.locator('[data-worknerve-day="2026-12-20"]')).toContainText('下一节点 Verification');
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const opened = await openAtlas(page, launch.href);
+  const app = opened.app;
+  const initialDetail = await openRequirementInspector(app);
+  await expect(initialDetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(initialDetail.locator('[data-atlas-current]')).toContainText('2026-12-18');
+  await expect(initialDetail.locator('[data-atlas-inspector-next]')).toContainText(/剩 \d+ 天/);
+  await expect(initialDetail).toContainText('2026-12-20');
+  await expect(initialDetail.locator('[data-atlas-evidence="R-101-V1"]')).toContainText('Implementation checkpoint accepted');
+  await expect(initialDetail.locator('[data-atlas-evidence="R-101-V1"]')).toContainText('2026-12-18 09:00:00');
+  await expect(initialDetail.locator('[data-atlas-evidence="R-101-V2"]')).toContainText('Verification readiness evidence');
+  await expect(initialDetail.locator('[data-atlas-evidence="R-101-V2"]')).toContainText('2026-12-18 09:05:00');
+  console.log('Real DSH Web native main panel opened via sidebar entry; Inspector shows initial R-101 facts/evidence.');
 
-  // Locate R-101 on the shared calendar and open its detail in place.
-  await panel.locator('[data-worknerve-day="2026-12-18"]').click();
-  const detail = panel.locator('[data-worknerve-detail="R-101"]');
-  await expect(detail).toBeVisible();
-  await expect(detail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-18');
-  await expect(detail.locator('[data-worknerve-evidence="R-101-V1"]')).toContainText('Implementation checkpoint accepted');
-  await expect(detail.locator('[data-worknerve-evidence="R-101-V2"]')).toContainText('Verification readiness evidence');
-  // Return to calendar keeps the original requirement focus/position.
-  await detail.getByRole('button', { name: '返回日历' }).click();
-  await expect(detail).toHaveCount(0);
-  await expect(panel.locator('[data-worknerve-requirement="R-101"]')).toBeFocused();
-  await panel.locator('[data-worknerve-day="2026-12-18"]').click();
-  await expect(detail).toBeVisible();
-
-  // Synthetic source update #1: real store applyReschedule -> real observe invalidation.
-  await panel.getByRole('button', { name: '模拟来源改期到 2026-12-20' }).click();
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-20', { timeout: 10000 });
+  // Synthetic external loopback source update #1: 12-20, revision 7.
+  const detail = initialDetail;
+  const popover1 = await openDemo(app);
+  await popover1.locator('[data-atlas-synthetic-reschedule="2026-12-20"]').click();
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-20', { timeout: 10000 });
   expect(sourceRequests).toBe(2);
-  await expect(detail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detail).toContainText('改期历史（1 次）');
-  await expect(panel.locator('[data-worknerve-day="2026-12-20"]')).toContainText('R-101 改期 1 后计划');
-  await expect(panel.locator('[data-worknerve-day="2026-12-22"]')).not.toContainText('R-101 当前计划');
-  await detail.locator('[data-worknerve-basis-toggle="1"]').click();
-  const basis1 = detail.locator('[data-worknerve-basis-panel="1"]');
-  await expect(basis1).toContainText('发生时间（业务时区 Asia/Singapore）');
-  await expect(basis1).toContainText('2026-12-15 10:30:00');
-  await expect(basis1.getByText('Implementation checkpoint accepted')).toBeVisible();
-  await expect(basis1.getByText('Verification readiness evidence')).toBeVisible();
-  await expect(basis1).toContainText('2026-12-18 09:00:00');
-  await expect(basis1).toContainText('2026-12-18 09:05:00');
-  const basis1Source = basis1.locator('[data-worknerve-source-basis="SYN-REQ-101-01"]');
-  await expect(basis1Source).toContainText('来源依据（经正式来源读单元提交）');
-  await expect(basis1Source).toContainText('Synthetic loopback requirements source reschedule 1');
-  await expect(basis1Source).toContainText('synthetic-loopback-requirements');
-  await expect(basis1Source).toContainText('2026-12-15 10:30:05');
+  await expect(detail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(1);
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-15 10:30:00');
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('2026-12-18 → 2026-12-20');
+  const basis1 = detail.locator('[data-atlas-focus-basis][data-atlas-source-basis="SYN-REQ-101-01"]');
+  await expect(basis1).toContainText('Synthetic loopback requirements source reschedule 1');
+  await expect(basis1).toContainText('synthetic-loopback-requirements');
+  await expect(basis1).toContainText('2026-12-15 10:30:05');
+  await expect(detail.locator('[data-atlas-evidence="R-101-V1"]')).toContainText('Implementation checkpoint accepted');
+  await expect(detail.locator('[data-atlas-evidence="R-101-V2"]')).toContainText('Verification readiness evidence');
 
-  // Synthetic source update #2: in-place observe update keeps original plan and open basis.
-  await panel.getByRole('button', { name: '模拟来源改期到 2026-12-22' }).click();
-  await expect(detail.locator('[data-worknerve-current]')).toContainText('2026-12-22', { timeout: 10000 });
+  // Update #2: 12-22, revision 8, in-place observe refresh keeps Inspector focus on latest change.
+  const popover2 = await openDemo(app);
+  await popover2.locator('[data-atlas-synthetic-reschedule="2026-12-22"]').click();
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-22', { timeout: 10000 });
   expect(sourceRequests).toBe(4);
-  await expect(detail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detail).toContainText('改期历史（2 次）');
-  await expect(panel.locator('[data-worknerve-day="2026-12-22"]')).toContainText('R-101 当前计划');
-  await expect(basis1).toBeVisible();
-  await expect(basis1).toContainText('2026-12-15 10:30:00');
-  await detail.locator('[data-worknerve-basis-toggle="2"]').click();
-  const basis2 = detail.locator('[data-worknerve-basis-panel="2"]');
-  await expect(basis2).toContainText('2026-12-15 14:45:00');
-  await expect(basis2).toContainText('2026-12-22');
-  await expect(basis2.getByText('Verification readiness evidence')).toBeVisible();
-  await expect(basis2).toContainText('2026-12-18 09:05:00');
-  const basis2Source = basis2.locator('[data-worknerve-source-basis="SYN-REQ-101-02"]');
-  await expect(basis2Source).toContainText('Synthetic loopback requirements source reschedule 2');
-  await expect(basis2Source).toContainText('2026-12-15 14:45:05');
-  await page.screenshot({ path: join(scratchRoot, 'worknerve-dsh-workbench.png') }).catch(() => {});
+  await expect(detail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(2);
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-15 14:45:00');
+  await expect(detail.locator('[data-atlas-inspector-focus]')).toContainText('2026-12-20 → 2026-12-22');
+  const basis2 = detail.locator('[data-atlas-focus-basis][data-atlas-source-basis="SYN-REQ-101-02"]');
+  await expect(basis2).toContainText('Synthetic loopback requirements source reschedule 2');
+  await expect(basis2).toContainText('2026-12-15 14:45:05');
+  await closeDemo(app, page);
 
-  // Close and reopen: the entry remains discoverable and reads the current persisted baseline.
-  await panel.getByRole('button', { name: '关闭 WorkNerve 工作台' }).click();
-  await expect(panel).toHaveCount(0);
-  await expect(launcher).toBeVisible();
-  await expect(launcher).toBeFocused();
-  await launcher.click();
-  await expect(panel).toBeVisible();
-  await expect(panel.locator('[data-worknerve-day="2026-12-22"]')).toContainText('R-101 当前计划', { timeout: 10000 });
-  await panel.locator('[data-worknerve-requirement="R-101"]').click();
-  const reopenedDetail = panel.locator('[data-worknerve-detail="R-101"]');
-  await expect(reopenedDetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(reopenedDetail.locator('[data-worknerve-current]')).toContainText('2026-12-22');
-  await expect(reopenedDetail).toContainText('改期历史（2 次）');
+  // Close Inspector and switch to another native DSH panel and back; persisted state is read again.
+  await app.locator('[data-atlas-close-inspector]').click();
+  await expect(app.locator('[data-atlas-inspector]')).toHaveCount(0);
+  await leaveAtlas(page, '自动化任务');
+  await reopenAtlas(page, launch.href);
+  await expect(app.locator('[data-atlas-change-event]')).toHaveCount(2);
+  await expect(app.locator('[data-atlas-change-event="1"]')).toContainText('改期 1 12-18→12-20');
+  await expect(app.locator('[data-atlas-change-event="2"]')).toContainText('改期 2 12-20→12-22');
+  await openRequirementInspector(app);
+  await expect(detail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(detail.locator('[data-atlas-current]')).toContainText('2026-12-22');
+  await expect(detail.locator('[data-atlas-inspector-change]')).toHaveCount(2);
+  await app.locator('[data-atlas-close-inspector]').click();
 
-  // Revoke the real store grant while an old authorized timeline response is
-  // delayed in flight: observe closes revoked immediately, and the late old
-  // response must not resurrect restricted content in DSH Web.
+  // Revoke the real store grant while an old authorized timeline response is delayed in flight.
   let releaseOld;
   let oldFetched;
   const oldGate = new Promise(resolve => { releaseOld = resolve; });
@@ -337,122 +296,92 @@ try {
     await route.fulfill({ response }).catch(() => {});
   });
   try {
-    await panel.getByRole('button', { name: '关闭 WorkNerve 工作台' }).click();
-    await expect(panel).toHaveCount(0);
-    await launcher.click();
-    await expect(panel).toBeVisible();
+    await leaveAtlas(page, '自动化任务');
+    await opened.entry.click();
+    await expect(app).toBeVisible({ timeout: 15000 });
     await oldReached;
-    // Authenticated peer route (same browser cookies + Origin) triggers the
-    // real store revoke while the old query response is still held.
     const revokeResponse = await page.request.post(origin + '/__worknerve_workbench/control', {
-      headers: { Origin: origin, 'Content-Type': 'application/json' },
-      data: { action: 'revoke' }
+      headers: { Origin: origin, 'Content-Type': 'application/json' }, data: { action: 'revoke' }
     });
     expect(revokeResponse.ok()).toBeTruthy();
-    await expect(panel.locator('[data-worknerve-revoked]')).toBeVisible({ timeout: 10000 });
-    await expect(panel).not.toContainText('Release preparation');
-    await expect(panel.locator('[data-worknerve-detail]')).toHaveCount(0);
+    await expect(app.locator('[data-atlas-revoked]')).toBeVisible({ timeout: 10000 });
+    await expect(app).not.toContainText('Release preparation');
+    await expect(app).not.toContainText('Verification readiness evidence');
+    await expect(app.locator('[data-atlas-inspector]')).toHaveCount(0);
+    await expect(app.locator('[data-atlas-row]')).toHaveCount(0);
     releaseOld();
     await page.waitForTimeout(300);
-    await expect(panel.locator('[data-worknerve-revoked]')).toBeVisible();
-    await expect(panel).not.toContainText('Release preparation');
-    await expect(panel).not.toContainText('Verification readiness evidence');
-    await expect(panel.locator('[data-worknerve-detail]')).toHaveCount(0);
+    await expect(app.locator('[data-atlas-revoked]')).toBeVisible();
+    await expect(app).not.toContainText('Release preparation');
+    await expect(app).not.toContainText('Verification readiness evidence');
+    await expect(app.locator('[data-atlas-inspector]')).toHaveCount(0);
   } finally {
     releaseOld();
     await page.unrouteAll({ behavior: 'wait' }).catch(() => {});
   }
-  await expect(panel.getByRole('button', { name: '模拟恢复授权' })).toBeVisible();
   await waitFor(() => hostOutput.includes('WORKNERVE_DSH_OBSERVER_CLOSED revoked'));
-  console.log('Real store revoke closed the real observe Snapshot as revoked and cleared the DSH UI.');
+  const revokedPopover = await openDemo(app);
+  await expect(revokedPopover.locator('[data-atlas-synthetic-grant]')).toBeVisible();
+  console.log('Real store revoke closed the observe Snapshot as revoked; native Atlas panel cleared restricted content and late old response was discarded.');
 
-  // Re-grant + reconnect: a fresh authorized handle receives the new baseline.
-  await panel.getByRole('button', { name: '模拟恢复授权' }).click();
-  await expect(panel.locator('[data-worknerve-notice]')).toContainText('已恢复授权');
-  await panel.getByRole('button', { name: '重新连接并读取' }).click();
-  await expect(panel.locator('[data-worknerve-status]')).toContainText('读取完成', { timeout: 10000 });
-  await expect(panel.locator('[data-worknerve-day="2026-12-22"]')).toContainText('R-101 当前计划');
-  await expect(panel).toContainText('Release preparation');
+  // Re-grant + reconnect obtains a fresh authorized baseline.
+  await revokedPopover.locator('[data-atlas-synthetic-grant]').click();
+  await expect(revokedPopover.locator('[data-atlas-demo-notice]')).toContainText('已恢复授权');
+  await revokedPopover.locator('[data-atlas-retry]').click();
+  await expect(app.locator('[data-atlas-index-row="R-101"]')).toBeVisible({ timeout: 10000 });
+  await expect(app.locator('.atlas-empty-canvas')).toHaveCount(0);
+  const afterGrant = await openRequirementInspector(app);
+  await expect(afterGrant.locator('[data-atlas-current]')).toContainText('2026-12-22');
+  await expect(afterGrant.locator('[data-atlas-inspector-change]')).toHaveCount(2);
+  await closeDemo(app, page);
+  await app.locator('[data-atlas-close-inspector]').click();
 
   // Real Host process restart on the same DSH_HOME / synthetic SQLite database.
   await stopHost();
   const relaunched = new URL(await startHost());
-  const reopened = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const reboot = await reopened.goto(relaunched.href, { timeout: 20000 }).catch(() => undefined);
-  assert.ok(reboot?.ok(), 'DSH Web relaunch did not authenticate after Host restart');
-  await reopened.waitForTimeout(1200);
-  const previewAgain = reopened.getByRole('button', { name: '继续' });
-  if (await previewAgain.isVisible().catch(() => false)) {
-    await previewAgain.click();
-    await expect(previewAgain).toHaveCount(0, { timeout: 10000 });
-  }
-  const relauncher = reopened.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(relauncher).toBeVisible({ timeout: 20000 });
-  await relauncher.click();
-  const repanel = reopened.locator('[data-worknerve-panel]');
-  await expect(repanel.locator('[data-worknerve-day="2026-12-22"]')).toContainText('R-101 当前计划', { timeout: 10000 });
-  await repanel.locator('[data-worknerve-requirement="R-101"]').click();
-  const redetail = repanel.locator('[data-worknerve-detail="R-101"]');
-  await expect(redetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(redetail.locator('[data-worknerve-current]')).toContainText('2026-12-22');
-  await expect(redetail).toContainText('改期历史（2 次）');
-  await redetail.locator('[data-worknerve-basis-toggle="2"]').click();
-  await expect(redetail.locator('[data-worknerve-basis-panel="2"]')).toContainText('2026-12-15 14:45:00');
-  await expect(redetail.locator('[data-worknerve-basis-panel="2"]').getByText('Verification readiness evidence')).toBeVisible();
-  await expect(redetail.locator('[data-worknerve-basis-panel="2"] [data-worknerve-source-basis="SYN-REQ-101-02"]'))
-    .toContainText('Synthetic loopback requirements source reschedule 2');
+  const reopened = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const reopenedUi = await openAtlas(reopened, relaunched.href);
+  const app2 = reopenedUi.app;
+  const redetail = await openRequirementInspector(app2);
+  await expect(redetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(redetail.locator('[data-atlas-current]')).toContainText('2026-12-22');
+  await expect(redetail.locator('[data-atlas-inspector-change]')).toHaveCount(2);
+  await expect(redetail.locator('[data-atlas-focus-basis][data-atlas-source-basis="SYN-REQ-101-02"]')).toContainText('Synthetic loopback requirements source reschedule 2');
 
-  // F-109-01: after a real Host process restart with the same SQLite receipts,
-  // the next two source observations (12-24, 12-26) must commit on their first
-  // request without command conflict and without skipping an intermediate update.
-  await repanel.getByRole('button', { name: '模拟来源改期到 2026-12-24' }).click();
-  await expect(redetail.locator('[data-worknerve-current]')).toContainText('2026-12-24', { timeout: 10000 });
+  // F-109-01: after real Host restart with same SQLite receipts, 12-24 and 12-26 commit first-try in order.
+  await rescheduleViaUi(app2, reopened, '2026-12-24');
+  await expect(redetail.locator('[data-atlas-current]')).toContainText('2026-12-24', { timeout: 10000 });
   expect(sourceRequests).toBe(6);
-  await expect(redetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(redetail).toContainText('改期历史（3 次）');
-  await expect(repanel.locator('[data-worknerve-day="2026-12-24"]')).toContainText('R-101 当前计划');
-  await redetail.locator('[data-worknerve-basis-toggle="3"]').click();
-  const basis3 = redetail.locator('[data-worknerve-basis-panel="3"]');
-  await expect(basis3).toContainText('2026-12-16 10:30:00');
-  await expect(basis3.locator('[data-worknerve-source-basis="SYN-REQ-101-03"]'))
-    .toContainText('Synthetic loopback requirements source reschedule 3');
-  await expect(basis3.locator('[data-worknerve-source-basis="SYN-REQ-101-03"]')).toContainText('2026-12-16 10:30:05');
+  await expect(redetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(redetail.locator('[data-atlas-inspector-change]')).toHaveCount(3);
+  await expect(redetail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-16 10:30:00');
+  const basis3 = redetail.locator('[data-atlas-focus-basis][data-atlas-source-basis="SYN-REQ-101-03"]');
+  await expect(basis3).toContainText('Synthetic loopback requirements source reschedule 3');
+  await expect(basis3).toContainText('2026-12-16 10:30:05');
 
-  await repanel.getByRole('button', { name: '模拟来源改期到 2026-12-26' }).click();
-  await expect(redetail.locator('[data-worknerve-current]')).toContainText('2026-12-26', { timeout: 10000 });
+  const popover3 = await openDemo(app2);
+  await popover3.locator('[data-atlas-synthetic-reschedule="2026-12-26"]').click();
+  await expect(redetail.locator('[data-atlas-current]')).toContainText('2026-12-26', { timeout: 10000 });
   expect(sourceRequests).toBe(8);
-  await expect(redetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(redetail).toContainText('改期历史（4 次）');
-  await expect(repanel.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划');
-  await expect(basis3).toBeVisible();
-  await redetail.locator('[data-worknerve-basis-toggle="4"]').click();
-  const basis4 = redetail.locator('[data-worknerve-basis-panel="4"]');
-  await expect(basis4).toContainText('2026-12-16 14:45:00');
-  await expect(basis4.locator('[data-worknerve-source-basis="SYN-REQ-101-04"]'))
-    .toContainText('Synthetic loopback requirements source reschedule 4');
-  await expect(basis4.locator('[data-worknerve-source-basis="SYN-REQ-101-04"]')).toContainText('2026-12-16 14:45:05');
-  // Reopen page to confirm all four ordered updates persist in the same SQLite.
-  await reopened.reload({ timeout: 20000 });
-  await reopened.waitForTimeout(1200);
-  const previewAfter = reopened.getByRole('button', { name: '继续' });
-  if (await previewAfter.isVisible().catch(() => false)) await previewAfter.click();
-  const launcherAfter = reopened.getByRole('button', { name: 'WorkNerve 需求工作台' });
-  await expect(launcherAfter).toBeVisible({ timeout: 20000 });
-  await launcherAfter.click();
-  const panelAfter = reopened.locator('[data-worknerve-panel]');
-  await expect(panelAfter.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划', { timeout: 10000 });
-  await panelAfter.locator('[data-worknerve-requirement="R-101"]').click();
-  const detailAfter = panelAfter.locator('[data-worknerve-detail="R-101"]');
-  await expect(detailAfter.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detailAfter.locator('[data-worknerve-current]')).toContainText('2026-12-26');
-  await expect(detailAfter).toContainText('改期历史（4 次）');
-  await detailAfter.locator('[data-worknerve-basis-toggle="4"]').click();
-  await expect(detailAfter.locator('[data-worknerve-basis-panel="4"] [data-worknerve-source-basis="SYN-REQ-101-04"]'))
-    .toContainText('Synthetic loopback requirements source reschedule 4');
+  await expect(redetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(redetail.locator('[data-atlas-inspector-change]')).toHaveCount(4);
+  await expect(redetail.locator('[data-atlas-inspector-focus]')).toContainText('发生时间（Asia/Singapore）2026-12-16 14:45:00');
+  const basis4 = redetail.locator('[data-atlas-focus-basis][data-atlas-source-basis="SYN-REQ-101-04"]');
+  await expect(basis4).toContainText('Synthetic loopback requirements source reschedule 4');
+  await expect(basis4).toContainText('2026-12-16 14:45:05');
+  await closeDemo(app2, reopened);
 
-  // F-109-02: after 4 newer commits, resend the old 12-20 observation with only
-  // JSON key order reversed (and pretty-print whitespace). Identity is canonical:
-  // exact receipt replay, no new command/event, no reverted current plan, no observe churn.
+  // Reopen page: all four ordered updates persist in the same SQLite.
+  await reopened.reload({ timeout: 20000 });
+  const reloadedUi = await openAtlas(reopened, relaunched.href);
+  const redetailAfter = await openRequirementInspector(reloadedUi.app);
+  await expect(redetailAfter.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(redetailAfter.locator('[data-atlas-current]')).toContainText('2026-12-26');
+  await expect(redetailAfter.locator('[data-atlas-inspector-change]')).toHaveCount(4);
+  await expect(redetailAfter.locator('[data-atlas-inspector-change="4"]')).toContainText('2026-12-16 14:45:00');
+  await expect(redetailAfter.locator('[data-atlas-inspector-change="4"]')).toContainText('Synthetic loopback requirements source reschedule 4');
+
+  // F-109-02: after four newer commits, resend old 12-20 observation with reversed JSON key order/whitespace.
   const traceBeforeReplay = allHostOutput + hostOutput;
   const snapshotCount = text => (text.match(/WORKNERVE_DSH_SNAPSHOT /g) ?? []).length;
   const invalidateCount = text => (text.match(/WORKNERVE_DSH_INVALIDATE /g) ?? []).length;
@@ -463,8 +392,7 @@ try {
     reorderedOldUpdate(sourceUpdates[0], 2)
   ];
   const replayResponse = await reopened.request.post(relaunched.origin + '/__worknerve_workbench/control', {
-    headers: { Origin: relaunched.origin, 'Content-Type': 'application/json' },
-    data: { action: 'reschedule' }
+    headers: { Origin: relaunched.origin, 'Content-Type': 'application/json' }, data: { action: 'reschedule' }
   });
   expect(replayResponse.ok()).toBeTruthy();
   const replayBody = await replayResponse.json();
@@ -477,10 +405,13 @@ try {
   assert.equal(snapshotCount(traceAfterReplay), snapshotsBefore, 'reordered old observation replay must not emit a snapshot');
   assert.equal(invalidateCount(traceAfterReplay), invalidatesBefore, 'reordered old observation replay must not invalidate observe');
   assert.equal(traceAfterReplay.includes('conflict'), false);
-  await expect(detailAfter.locator('[data-worknerve-current]')).toContainText('2026-12-26');
-  await expect(detailAfter.locator('[data-worknerve-original]')).toContainText('2026-12-18');
-  await expect(detailAfter).toContainText('改期历史（4 次）');
-  await expect(detailAfter.locator('[data-worknerve-change]')).toHaveCount(4);
+  await expect(redetailAfter.locator('[data-atlas-current]')).toContainText('2026-12-26');
+  await expect(redetailAfter.locator('[data-atlas-original]')).toContainText('2026-12-18');
+  await expect(redetailAfter.locator('[data-atlas-inspector-change]')).toHaveCount(4);
+  // Inspector remains open and unchanged; old key-order resend did not revert current plan or add history.
+  await expect(reloadedUi.app.locator('[data-atlas-inspector="requirement"]')).toBeVisible();
+  await redetailAfter.locator('[data-atlas-close-inspector]').click();
+  await expect(reloadedUi.app.locator('[data-atlas-change-cluster]')).toHaveCount(2);
 
   const completeTrace = allHostOutput + hostOutput;
   await writeFile(tracePath, completeTrace).catch(() => {});
@@ -497,21 +428,18 @@ try {
   ];
   for (const marker of evidenceMarkers) assert.ok(completeTrace.includes(marker), 'host trace missing ' + marker);
   assert.equal(completeTrace.includes('conflict'), false, 'post-restart source updates must not hit command conflict');
-  console.log('DSH Web + WorkNerve real managed R-101 journey passed (reschedule x2, basis, close/reopen, revoke, regrant, Host restart).');
+  console.log('DSH Web Atlas native main-panel manual external-source journey passed (reschedule x2, basis, Inspector, native switch, revoke late response, regrant, Host restart, 12-24/26, key-order replay).');
   console.log('DSH Host trace markers: ' + evidenceMarkers.join(' | '));
 } catch (error) {
   const safe = hostErrors.trim().split(/\r?\n/).slice(-8).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]');
   if (safe) console.error(safe);
   throw error;
 } finally {
-  try {
-    await browser?.close();
-  } finally {
-    try { await stopHost(); } catch { /* preserve cleanup failure below */ }
-    if (source) await new Promise(resolve => source.close(() => resolve()));
-    assert.equal(dirname(await realpath(home)), scratchRoot);
-    await rm(home, { recursive: true, force: true });
-  }
+  try { await browser?.close(); } catch { /* cleanup */ }
+  try { await stopHost(); } catch { /* preserve cleanup */ }
+  if (source) await new Promise(resolve => source.close(() => resolve()));
+  assert.equal(dirname(await realpath(home)), scratchRoot);
+  await rm(home, { recursive: true, force: true });
 }
 
 async function waitFor(observe, failure) {
