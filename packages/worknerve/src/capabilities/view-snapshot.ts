@@ -2,7 +2,8 @@ import type {
   ContextResourceRef,
   RequirementView,
   ViewRequest,
-  ViewSnapshotData
+  ViewSnapshotData,
+  WorkbenchTimelineResult
 } from '@worknerve/contracts/view';
 import type { RequirementSource } from '../domains/context/index.ts';
 import {
@@ -80,6 +81,22 @@ export interface ContextSnapshotOptions {
 export interface ViewSnapshotResolverOptions {
   readonly requirements?: RequirementSnapshotOptions;
   readonly context?: ContextSnapshotOptions;
+  // Additive authorized timeline snapshot lifecycle (#68 real managed entry).
+  // `read` is the same authorized projection used by timeline query.
+  readonly timeline?: TimelineSnapshotOptions;
+}
+
+export interface TimelineSnapshotOptions {
+  readonly read: (request: ViewRequest) => WorkbenchTimelineResult;
+  readonly revision: () => string | number | undefined;
+  readonly live: () => boolean;
+  readonly authorize?: SnapshotAccessGuard;
+  // True once the owning ViewClient observed authorization loss; closes the
+  // snapshot permanently as revoked.
+  readonly revoked?: () => boolean;
+  readonly stillAllowed?: () => boolean;
+  readonly mayRead?: (id: string) => boolean;
+  readonly changes?: ViewSnapshotChangeSource;
 }
 
 const nodeFields = ['label', 'state', 'plannedDate'] as const;
@@ -347,6 +364,110 @@ function createContextAuthority(
   };
 }
 
+function createTimelineAuthority(
+  request: ViewRequest,
+  options: TimelineSnapshotOptions
+): ViewSnapshotAuthority | undefined {
+  if (typeof options.read !== 'function' || typeof options.revision !== 'function' ||
+      typeof options.live !== 'function') return undefined;
+  const requirementId = typeof request.requirementId === 'string' && request.requirementId.length > 0
+    ? request.requirementId
+    : undefined;
+  if (request.requirementId !== undefined && requirementId === undefined) return undefined;
+  const lifecycle = request.lifecycle === 'completed' ? 'completed' : 'active';
+  const expectedScope = requirementId === undefined ? lifecycle : 'requirement';
+  const query = 'workbench.timeline.read:' + (requirementId ?? ('lifecycle:' + lifecycle));
+  const isTimelineOk = (result: unknown): result is Extract<ViewSnapshotData, { status: 'ok'; items: unknown }> =>
+    !!result && typeof result === 'object' && (result as { status?: unknown }).status === 'ok' &&
+    'items' in result && 'businessTimeZone' in result && 'version' in result;
+  const matches = (result: ViewSnapshotData): boolean => {
+    if (!isTimelineOk(result)) return false;
+    if (result.scope !== expectedScope) return false;
+    if (requirementId !== undefined) {
+      return result.items.length === 1 && result.items[0]?.id === requirementId;
+    }
+    return result.items.every(item => item.lifecycle === lifecycle);
+  };
+
+  function revoked(): boolean {
+    try {
+      if (typeof options.revoked === 'function' && options.revoked() === true) return true;
+      if (typeof options.stillAllowed === 'function' && options.stillAllowed() !== true) return true;
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
+  function stillAuthorized(result: ViewSnapshotData): boolean {
+    if (snapshotGuard(options.authorize) !== 'ok') return false;
+    if (!safePermit(options.live)) return false;
+    if (revoked()) return false;
+    if (!matches(result)) return false;
+    if (!isTimelineOk(result)) return false;
+    if (typeof options.mayRead === 'function') {
+      return result.items.every(item => safePermit(() => options.mayRead?.(item.id) === true));
+    }
+    return true;
+  }
+
+  return {
+    query,
+    watch(listener) {
+      if (!options.changes || typeof options.changes.watch !== 'function') return undefined;
+      try {
+        const unsubscribe = options.changes.watch(listener);
+        return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    head() {
+      try {
+        if (options.changes && typeof options.changes.head === 'function') {
+          const result = options.changes.head();
+          if (!result || result.status !== 'ok') return undefined;
+          const head = result.head;
+          if ((typeof head === 'string' && head.length > 0) ||
+              (typeof head === 'number' && Number.isFinite(head))) return head;
+          return undefined;
+        }
+        // No trusted change head was supplied (for example an injected
+        // polling-only source): the authorization revision is the stable head;
+        // canonical confirmations still detect visible projection changes.
+        return readRevision(() => options.revision());
+      } catch {
+        return undefined;
+      }
+    },
+    authorize(): SnapshotAuthResult {
+      const guard = snapshotGuard(options.authorize);
+      if (guard === 'revoked') return { status: 'revoked' };
+      if (guard === 'unavailable') return { status: 'unavailable' };
+      if (!safePermit(options.live)) return { status: 'closed', reason: 'generation-closed' };
+      if (revoked()) return { status: 'revoked' };
+      const revision = readRevision(() => options.revision());
+      return revision === undefined ? { status: 'unavailable' } : { status: 'ok', revision };
+    },
+    read(): SnapshotProjectionResult {
+      const guard = snapshotGuard(options.authorize);
+      if (guard === 'revoked') return { status: 'revoked' };
+      if (guard === 'unavailable') return { status: 'unavailable' };
+      if (revoked()) return { status: 'revoked' };
+      try {
+        const result = options.read(request);
+        if (result && result.status === 'ok' && matches(result)) {
+          return { status: 'ok', result };
+        }
+        return revoked() ? { status: 'revoked' } : { status: 'unavailable' };
+      } catch {
+        return revoked() ? { status: 'revoked' } : { status: 'unavailable' };
+      }
+    },
+    stillAuthorized
+  };
+}
+
 export function createViewSnapshotResolver(
   options: ViewSnapshotResolverOptions
 ): (request: ViewRequest) => ViewSnapshotResolved {
@@ -355,6 +476,19 @@ export function createViewSnapshotResolver(
       return { status: 'rejected', reason: 'invalid-request' };
     }
     const capability = request.capability;
+    if (capability === 'workbench.timeline.read') {
+      if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {
+        return { status: 'rejected', reason: 'invalid-request' };
+      }
+      const lifecycle = (request as { lifecycle?: unknown }).lifecycle;
+      if (lifecycle !== undefined && lifecycle !== 'active' && lifecycle !== 'completed') {
+        return { status: 'rejected', reason: 'invalid-request' };
+      }
+      const timelineOptions = options.timeline;
+      if (!timelineOptions) return { status: 'rejected', reason: 'unavailable' };
+      const authority = createTimelineAuthority(request, timelineOptions);
+      return authority ? { status: 'ok', authority } : { status: 'rejected', reason: 'unsupported' };
+    }
     if (capability !== 'requirements.read' && capability !== 'requirements.context.read') {
       return { status: 'rejected', reason: 'unsupported' };
     }

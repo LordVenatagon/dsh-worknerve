@@ -89,6 +89,34 @@ function createFixtureView(subject: Subject): ViewClient {
   };
 }
 
+// Real managed R-101 browser transport: every request goes to the Vite
+// timelineManagedBridge, which owns a real createManagedBackendRuntime with a
+// temporary synthetic SQLite/WAL database (no fixture ports for the store).
+function createManagedFixtureView(subject: Subject): ViewClient {
+  return {
+    async query(request, signal): Promise<ViewQueryResult> {
+      if (request.capability !== 'workbench.timeline.read') return { status: 'unsupported' };
+      const params = new URLSearchParams({ subject });
+      if (request.requirementId) params.set('id', request.requirementId);
+      else {
+        const lifecycle = (request as { lifecycle?: unknown }).lifecycle;
+        if (lifecycle === 'completed') params.set('scope', 'completed');
+        const continuation = (request as { continuation?: unknown }).continuation;
+        if (typeof continuation === 'string' && continuation.length > 0) params.set('continuation', continuation);
+      }
+      try {
+        const response = await fetch('/fixture/managed/timeline/query?' + params, { signal });
+        return response.ok ? await response.json() as ViewQueryResult : { status: 'unavailable' };
+      } catch {
+        return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
+      }
+    },
+    onClose() {
+      return () => {};
+    }
+  };
+}
+
 function isOkTimeline(result: ViewQueryResult): result is OkTimeline {
   return result.status === 'ok' && 'items' in result && 'businessTimeZone' in result;
 }
@@ -320,11 +348,15 @@ function RequirementCard({
   );
 }
 
-function RequirementTimeline({ subject }: { subject: Subject }) {
-  const view = useMemo(() => createFixtureView(subject), [subject]);
+function RequirementTimeline({ subject, managed }: { subject: Subject; managed: boolean }) {
+  const view = useMemo(
+    () => managed ? createManagedFixtureView(subject) : createFixtureView(subject),
+    [managed, subject]
+  );
   const [state, setState] = useState<PageState>({ kind: 'idle' });
   const [closedReason, setClosedReason] = useState<'closed' | 'revoked' | null>(null);
   const [scope, setScope] = useState<TimelineLifecycle>('active');
+  const [observeLifecycle, setObserveLifecycle] = useState<TimelineLifecycle>('active');
   const [requirementInput, setRequirementInput] = useState('');
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
@@ -432,43 +464,87 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     window.scrollTo(saved.x, saved.y);
   }, [state]);
 
+  function forceClosed(reason: 'revoked' | 'closed') {
+    if (closedRef.current) return;
+    closedRef.current = reason;
+    epochRef.current += 1;
+    tokenRef.current += 1;
+    loadMoreSeqRef.current += 1;
+    pendingRefreshRef.current = false;
+    foregroundRef.current = false;
+    loadMoreInFlightRef.current = false;
+    foregroundControllerRef.current?.abort();
+    backgroundControllerRef.current?.abort();
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = undefined;
+    setClosedReason(reason);
+    setExpanded(new Set());
+    setState({ kind: 'unavailable' });
+  }
+
   useEffect(() => {
+    if (managed) {
+      // Real managed R-101 mode: the Vite bridge forwards the real #64
+      // ViewClient.observe() Snapshot events over SSE. Invalidation is a wake
+      // hint; a fresh snapshot carries the authorized projection/version.
+      const source = new EventSource(
+        '/fixture/managed/timeline/events?subject=' + subject + '&scope=' + observeLifecycle
+      );
+      const onSnapshot = (event: MessageEvent) => {
+        try {
+          const payload = JSON.parse(String(event.data)) as {
+            snapshot?: { result?: ViewQueryResult };
+          };
+          const result = payload.snapshot?.result;
+          if (!result || !isOkTimeline(result) || result.scope === 'requirement' || result.scope !== observeLifecycle) return;
+          if (closedRef.current) return;
+          const current = stateRef.current;
+          if (current.kind !== 'ready' || current.data.scope !== result.scope) return;
+          // Hidden/unrelated changes never produce a new authorized version.
+          if (current.data.version === result.version) return;
+          preserveScrollRef.current = { x: window.scrollX, y: window.scrollY };
+          setState(previous => previous.kind === 'ready' && previous.data.scope === result.scope
+            ? {
+                kind: 'ready',
+                data: { ...result, ...(previous.data.page ? { page: previous.data.page } : {}) },
+                items: result.items,
+                loadingMore: false
+              }
+            : previous);
+        } catch { /* Malformed event never replaces an authorized view. */ }
+      };
+      const onInvalidate = () => {
+        // Keep the current complete authorized view until the fresh snapshot
+        // arrives; never expose partial mutation state.
+      };
+      const onClosed = (event: MessageEvent) => {
+        let reason = 'closed';
+        try {
+          const payload = JSON.parse(String(event.data)) as { reason?: unknown };
+          if (payload.reason === 'revoked') reason = 'revoked';
+        } catch { /* default closed */ }
+        forceClosed(reason === 'revoked' ? 'revoked' : 'closed');
+      };
+      const onError = () => { forceClosed('closed'); };
+      source.addEventListener('snapshot', onSnapshot as EventListener);
+      source.addEventListener('invalidate', onInvalidate);
+      source.addEventListener('closed', onClosed as EventListener);
+      source.addEventListener('error', onError);
+      return () => {
+        source.removeEventListener('snapshot', onSnapshot as EventListener);
+        source.removeEventListener('invalidate', onInvalidate);
+        source.removeEventListener('closed', onClosed as EventListener);
+        source.removeEventListener('error', onError);
+        source.close();
+        foregroundControllerRef.current?.abort();
+        backgroundControllerRef.current?.abort();
+        loadMoreControllerRef.current?.abort();
+      };
+    }
     const source = new EventSource('/fixture/events?subject=' + subject);
     const onChanged = () => { void refreshRef.current(); };
-    const onRevoked = () => {
-      if (closedRef.current) return;
-      closedRef.current = 'revoked';
-      epochRef.current += 1;
-      tokenRef.current += 1;
-      loadMoreSeqRef.current += 1;
-      pendingRefreshRef.current = false;
-      foregroundRef.current = false;
-      loadMoreInFlightRef.current = false;
-      foregroundControllerRef.current?.abort();
-      backgroundControllerRef.current?.abort();
-      loadMoreControllerRef.current?.abort();
-      loadMoreControllerRef.current = undefined;
-      setClosedReason('revoked');
-      setExpanded(new Set());
-      setState({ kind: 'unavailable' });
-    };
-    const onClosed = () => {
-      if (closedRef.current) return;
-      closedRef.current = 'closed';
-      epochRef.current += 1;
-      tokenRef.current += 1;
-      loadMoreSeqRef.current += 1;
-      pendingRefreshRef.current = false;
-      foregroundRef.current = false;
-      loadMoreInFlightRef.current = false;
-      foregroundControllerRef.current?.abort();
-      backgroundControllerRef.current?.abort();
-      loadMoreControllerRef.current?.abort();
-      loadMoreControllerRef.current = undefined;
-      setClosedReason('closed');
-      setExpanded(new Set());
-      setState({ kind: 'unavailable' });
-    };
+    const onRevoked = () => forceClosed('revoked');
+    const onClosed = () => forceClosed('closed');
     source.addEventListener('changed', onChanged);
     source.addEventListener('revoked', onRevoked);
     source.addEventListener('closed', onClosed);
@@ -483,7 +559,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       backgroundControllerRef.current?.abort();
       loadMoreControllerRef.current?.abort();
     };
-  }, [subject]);
+  }, [subject, managed, observeLifecycle]);
 
   async function read(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -503,6 +579,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     foregroundControllerRef.current = controller;
     foregroundRef.current = true;
     lastQueryRef.current = query;
+    if (managed && requirementId === undefined) setObserveLifecycle(scope);
     // Starting a new authorized scope/query immediately drops the previous
     // scope's visible rows and expansions; no stale rows mix into loading.
     setExpanded(new Set());
@@ -749,13 +826,21 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
 
 function App() {
   const [subject, setSubject] = useState<Subject>('A');
+  const managed = new URLSearchParams(window.location.search).get('mode') === 'managed';
   return (
     <main>
       <header>
         <h1>WorkNerve 浏览器验收</h1>
-        <p>需求时间轴：按需求查看生命周期节点、下一节点、改期与获准依据（合成数据）。</p>
+        <p>
+          需求时间轴：按需求查看生命周期节点、下一节点、改期与获准依据（合成数据）。
+          <span className="mode-note" data-mode={managed ? 'managed' : 'fixture'}>
+            {managed
+              ? ' 当前入口：真实受管 R-101 运行时（临时 SQLite/WAL，真实 observe Snapshot 失效刷新）'
+              : ' 当前入口：合成 fixture bridge'}
+          </span>
+        </p>
       </header>
-      <section aria-label="合成需求时间轴">
+      <section aria-label="合成需求时间轴" data-mode={managed ? 'managed' : 'fixture'}>
         <label className="field">
           <span>合成身份</span>
           <select value={subject} onChange={event => setSubject(event.target.value === 'B' ? 'B' : 'A')}>
@@ -763,11 +848,13 @@ function App() {
             <option value="B">用户 B</option>
           </select>
         </label>
-        <RequirementTimeline key={subject} subject={subject} />
+        <RequirementTimeline key={subject} subject={subject} managed={managed} />
       </section>
-      <button className="close" type="button" onClick={() => { void fetch('/fixture/close', { method: 'POST' }); }}>
-        关闭合成数据源
-      </button>
+      {!managed && (
+        <button className="close" type="button" onClick={() => { void fetch('/fixture/close', { method: 'POST' }); }}>
+          关闭合成数据源
+        </button>
+      )}
     </main>
   );
 }

@@ -211,3 +211,14 @@ node node_modules/@playwright/test/cli.js test --config tests/browser/playwright
 
 - 首版交付约 2026-12-15 16:46 SGT；第一轮整改于 2026-12-15 16:57–17:03 SGT 在每日 02:00–20:00 窗口内完成（早于 17:25 目标），精确交付时间以最终回执 `Get-Date` 换算为准。
 - 可得用量：本会话/任务 token 数、费用与宿主并发额度计数 **Unknown**（宿主未向本实施会话暴露用量计量）；未新增外部请求/模型调用/依赖；整改后本地验证实际耗时：完整集成约 27.4s、架构测试约 35.5s、浏览器 6 例约 5.2s。
+
+## 后续更新（2026-12-16）：真实受管 R-101 时间轴入口与 observe Snapshot 失效刷新
+
+- 分支 `codex/m3-timeline-managed`，base `a3d020a9948fdc62abd185560315b37c31e7744d`（含 #68b 续页、#103/#105）；本轮只做 #68(c) 真实受管浏览器证据与 #68(a) 真实失效驱动，不混入 Delta/真实宿主/企业。
+- `workbench.timeline.read` 已接入既有 #64 Snapshot 生命周期：`openView(subject).observe({capability:'workbench.timeline.read', lifecycle? / requirementId?}, observer)` 对真实受管默认 R-101 runtime 与注入源均可用；authority 使用与 query 同一授权投影/version，绑定受信 revision、store head/watch（受管）或注入 changes，撤权/重授权关闭 revoked 并需新 handle；分页字段/filter/sort/lifecycle 非法在 observe 拒绝 `invalid-request`。Delta 未接线，不宣称真实 Delta 连续性。
+- 合成浏览器 harness 新增 `?mode=managed` 真实受管入口：Vite `timelineManagedBridge` 启动真实 `createManagedBackendRuntime({ r101DatabasePath })` 临时合成 SQLite/WAL，真实 `view.query`/pager 与真实 `view.observe()` Snapshot 事件经 SSE 转发（`snapshot`/`invalidate`/`closed`）；`reschedule/revoke/grant/restart` 控制直接调用真实 store 的 `r101().applyReschedule/revoke/grant`，不使用 fixture ports 替代 store。fixture 页面 `/` 保持不变并明确标注模式。
+- 实际证据（Windows 11 10.0.26300、Node v26.15.0、Chrome 158.0.8127.109、Playwright 1.65.2、Vite 8.2.4）：
+  - `node --test tests/integration/timeline-observe.test.mjs`：PASS 2/2（真实受管初始 snapshot/basis/version/quality 与 query 同源；两次真实改期各产生 invalidate→fresh snapshot 更新当前计划/两次变更/完整质量；B 未授权改期不提交不通知；revoke 关闭 revoked 且此后无 snapshot/旧 handle query/observe 均拒；grant 后新 handle 新 incarnation 读取持久基线；注入源隐藏变化不产生事件/版本不变、可见变化产生 invalidate+新快照、非法分页/选择器 observe 拒绝、revoke 后定时器/监听释放）。
+  - `node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.config.ts`：PASS **21/21**（旧 20 + 新增 `timeline-managed.spec.ts` 1 例，真实 Chrome）：`/?mode=managed` 标记真实受管 R-101；默认 active 显示 R-101、原计划/当前计划 2026-12-18、下一节点 Verification 2026-12-20；经真实 bridge 两次 `applyReschedule`（occurredAt 02:30Z/06:45Z）后**无需整页刷新**（window marker 保留）当前计划 2026-12-22、已改期 2 次，展开依据 1/2 可见获准证据与业务时区发生时间 10:30:00/14:45:00、观察时间 09:00:00/09:05:00，展开面板与焦点保持；真实 revoke 后 alert/清屏/disabled，挂起的迟到旧响应放行后不重显；grant 后新页面（新 handle）读回持久两次改期基线；真实 runtime restart 重建后重新打开仍读回 `2026-12-22`/2 次改期。
+  - 回归：root/browser tsc exit0；Nx build 4 projects exit0；`tests/integration/*.test.mjs` **427/427**；架构 44 modules/112 edges + 架构测试 36/36；foundation 18/18；handover 8/8；governance 49/49；harness PASS；`git diff --check` PASS。
+- 限制/残余：真实 managed 证据为本地临时 SQLite/WAL 合成环境，不是真实 DSH 宿主/企业/发布；Delta/observeDelta 帧未接线；#68(d) 注入源从未观察即重授权的历史 revision 残余、真实物理设备/P2/FR13 完整验收等仍保留；不签 PASS/#68 完整/阶段验收。
