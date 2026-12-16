@@ -24,6 +24,7 @@ export function decodeBackendSnapshot(wire: string, authority: Parameters<typeof
 // narrow R-101 product adapter/client for a public synthetic loopback provider,
 // not a new SDK or a resurrection of the sealed adapter packages.
 export {
+  canonicalReadUnitText,
   createBuiltinSyntheticRequirementsSource,
   createHttpSyntheticRequirementsSource,
   readRequirementReadUnit,

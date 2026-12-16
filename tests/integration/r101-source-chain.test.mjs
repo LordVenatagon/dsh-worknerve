@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  canonicalReadUnitText,
   createBuiltinSyntheticRequirementsSource,
   createHttpSyntheticRequirementsSource,
   createManagedBackendRuntime,
@@ -363,5 +364,99 @@ test('F-109-01: content-addressed trusted source command survives Host restart; 
     handle.cancel();
   } finally {
     assert.equal(await second.close(), 'closed');
+  }
+});
+
+test('F-109-02: canonical identity ignores nested object key order/JSON whitespace, preserves array order and unknown fields; reordered retry of an old committed observation is idempotent and never reverts current plan', async t => {
+  const path = scratch(t);
+  const updates = [];
+  for (const [date, occurredAt, id, version] of [
+    ['2026-12-20', '2026-12-15T02:30:00Z', 'CANON-1', 1],
+    ['2026-12-22', '2026-12-15T06:45:00Z', 'CANON-2', 2],
+    ['2026-12-24', '2026-12-16T02:30:00Z', 'CANON-3', 3],
+    ['2026-12-26', '2026-12-16T06:45:00Z', 'CANON-4', 4]
+  ]) {
+    const mapped = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
+      date, occurredAt,
+      basis: { id, label: 'Canonical source update ' + id, observedAt: occurredAt, source: 'synthetic-canonical-source', version }
+    }));
+    assert.equal(mapped.status, 'ok');
+    updates.push(mapped);
+  }
+  const reverseKeys = value => {
+    if (Array.isArray(value)) return value.map(reverseKeys);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.keys(value).reverse().map(key => [key, reverseKeys(value[key])]));
+  };
+  const originalIdentity = await sourceCommandIdentity(updates[0].pages);
+  // Semantically identical pages: every object key order reversed recursively
+  // (including occurrence: basis before occurredAt; basis fields reversed).
+  const reorderedOne = reverseKeys(updates[0].pages);
+  const reorderedIdentity = await sourceCommandIdentity(reorderedOne);
+  assert.deepEqual(reorderedIdentity, originalIdentity);
+  assert.equal(canonicalReadUnitText(reorderedOne), canonicalReadUnitText(updates[0].pages));
+  assert.equal(reorderedIdentity.command, originalIdentity.command);
+  assert.equal(reorderedIdentity.digest, originalIdentity.digest);
+  // JSON whitespace is gone after HTTP JSON parsing; canonical output is also stable from raw roundtrip.
+  const whitespaceRoundtrip = JSON.parse(JSON.stringify(updates[0].pages, null, 2));
+  assert.deepEqual(await sourceCommandIdentity(whitespaceRoundtrip), originalIdentity);
+  // Arrays remain ordered: reversing the page array or item array changes identity.
+  assert.notEqual((await sourceCommandIdentity([...updates[0].pages].reverse())).command, originalIdentity.command);
+  // Unknown fields are preserved in canonical input (not dropped to bypass strict store validation).
+  const withUnknown = structuredClone(updates[0].pages);
+  withUnknown[0].occurrence.basis.unknownVendorField = 'keep-me';
+  withUnknown[1].occurrence.basis.unknownVendorField = 'keep-me';
+  const unknownText = canonicalReadUnitText(withUnknown);
+  assert.ok(unknownText.includes('"unknownVendorField":"keep-me"'));
+  assert.notEqual((await sourceCommandIdentity(withUnknown)).command, originalIdentity.command);
+
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
+  assert.equal(await runtime.start(), 'started');
+  try {
+    const store = runtime.r101();
+    for (const mapped of updates) {
+      const identity = await sourceCommandIdentity(mapped.pages);
+      const applied = store.applyReadUnit({
+        command: identity.command, digest: identity.digest, expectedEpoch: 1,
+        subject: 'A', requirementId, readUnit: mapped
+      });
+      assert.equal(applied.status, 'ok');
+      assert.equal(applied.replayed, false);
+    }
+    // Unknown-field variant is still rejected by the trusted store (identity preserves it, validation rejects it).
+    assert.deepEqual(store.applyReadUnit({
+      command: (await sourceCommandIdentity(withUnknown)).command,
+      digest: (await sourceCommandIdentity(withUnknown)).digest,
+      expectedEpoch: 1, subject: 'A', requirementId, readUnit: { status: 'ok', pages: withUnknown }
+    }), { status: 'invalid' });
+    const view = runtime.openView('A');
+    const before = await view.query({ capability, requirementId });
+    assert.equal(before.items[0].schedule.current, '2026-12-26');
+    assert.equal(before.items[0].schedule.changes.length, 4);
+    const events = [];
+    const handle = view.observe({ capability, lifecycle: 'active' }, { onEvent: event => events.push(event) });
+    assert.equal(events.length, 1);
+    const beforeVersion = events[0].snapshot.basis.version;
+    const result = store.applyReadUnit({
+      command: reorderedIdentity.command, digest: reorderedIdentity.digest, expectedEpoch: 1,
+      subject: 'A', requirementId, readUnit: { status: 'ok', pages: reorderedOne }
+    });
+    assert.equal(result.status, 'ok');
+    assert.equal(result.replayed, true);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    // No new event, no version change, no reverted current plan, no duplicate history.
+    assert.equal(events.length, 1);
+    assert.equal(handle.active(), true);
+    const after = await view.query({ capability, requirementId });
+    assert.equal(after.version, before.version);
+    assert.equal(after.items[0].schedule.current, '2026-12-26');
+    assert.equal(after.items[0].schedule.changes.length, 4);
+    assert.deepEqual(after.items[0].schedule.changes.map(change => change.next),
+      ['2026-12-20', '2026-12-22', '2026-12-24', '2026-12-26']);
+    assert.deepEqual(after.items[0].schedule.changes.map(change => change.basis.id),
+      ['CANON-1', 'CANON-2', 'CANON-3', 'CANON-4']);
+    handle.cancel();
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
   }
 });

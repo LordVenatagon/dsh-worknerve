@@ -81,8 +81,34 @@ const sourceUpdates = [
 let sourceRequests = 0;
 let sourceUpdateIndex = 0;
 let activeUpdate = sourceUpdates[0];
+let forcedPages = null;
 let source;
 let sourceUrl;
+
+function reorderedOldUpdate(update, page) {
+  // Same semantic observation as update 1, but JSON object keys are reversed
+  // throughout occurrence/basis and emitted with pretty-print whitespace.
+  return {
+    occurrence: {
+      basis: {
+        version: update.occurrence.basis.version,
+        source: update.occurrence.basis.source,
+        observedAt: update.occurrence.basis.observedAt,
+        label: update.occurrence.basis.label,
+        id: update.occurrence.basis.id
+      },
+      occurredAt: update.occurrence.occurredAt
+    },
+    items: [{ plannedDate: update.plannedDate, requirementId: 'R-101' }],
+    complete: true,
+    coverage: 'complete',
+    revision: update.revision,
+    plannedDate: update.plannedDate,
+    requirementId: 'R-101',
+    totalPages: 2,
+    page
+  };
+}
 
 async function startSource() {
   source = createServer((incoming, response) => {
@@ -94,6 +120,13 @@ async function startSource() {
     }
     sourceRequests += 1;
     const page = Number(url.searchParams.get('page'));
+    if (forcedPages) {
+      const forced = forcedPages[page - 1];
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(forced, null, 2));
+      if (page === 2) forcedPages = null;
+      return;
+    }
     if (page === 1) activeUpdate = sourceUpdates[Math.min(sourceUpdateIndex, sourceUpdates.length - 1)];
     response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     response.end(JSON.stringify({
@@ -414,6 +447,38 @@ try {
   await detailAfter.locator('[data-worknerve-basis-toggle="4"]').click();
   await expect(detailAfter.locator('[data-worknerve-basis-panel="4"] [data-worknerve-source-basis="SYN-REQ-101-04"]'))
     .toContainText('Synthetic loopback requirements source reschedule 4');
+
+  // F-109-02: after 4 newer commits, resend the old 12-20 observation with only
+  // JSON key order reversed (and pretty-print whitespace). Identity is canonical:
+  // exact receipt replay, no new command/event, no reverted current plan, no observe churn.
+  const traceBeforeReplay = allHostOutput + hostOutput;
+  const snapshotCount = text => (text.match(/WORKNERVE_DSH_SNAPSHOT /g) ?? []).length;
+  const invalidateCount = text => (text.match(/WORKNERVE_DSH_INVALIDATE /g) ?? []).length;
+  const snapshotsBefore = snapshotCount(traceBeforeReplay);
+  const invalidatesBefore = invalidateCount(traceBeforeReplay);
+  forcedPages = [
+    reorderedOldUpdate(sourceUpdates[0], 1),
+    reorderedOldUpdate(sourceUpdates[0], 2)
+  ];
+  const replayResponse = await reopened.request.post(relaunched.origin + '/__worknerve_workbench/control', {
+    headers: { Origin: relaunched.origin, 'Content-Type': 'application/json' },
+    data: { action: 'reschedule' }
+  });
+  expect(replayResponse.ok()).toBeTruthy();
+  const replayBody = await replayResponse.json();
+  assert.equal(replayBody.ok, true);
+  assert.equal(replayBody.result.status, 'ok');
+  assert.equal(replayBody.result.replayed, true);
+  expect(sourceRequests).toBe(10);
+  await reopened.waitForTimeout(300);
+  const traceAfterReplay = allHostOutput + hostOutput;
+  assert.equal(snapshotCount(traceAfterReplay), snapshotsBefore, 'reordered old observation replay must not emit a snapshot');
+  assert.equal(invalidateCount(traceAfterReplay), invalidatesBefore, 'reordered old observation replay must not invalidate observe');
+  assert.equal(traceAfterReplay.includes('conflict'), false);
+  await expect(detailAfter.locator('[data-worknerve-current]')).toContainText('2026-12-26');
+  await expect(detailAfter.locator('[data-worknerve-original]')).toContainText('2026-12-18');
+  await expect(detailAfter).toContainText('改期历史（4 次）');
+  await expect(detailAfter.locator('[data-worknerve-change]')).toHaveCount(4);
 
   const completeTrace = allHostOutput + hostOutput;
   await writeFile(tracePath, completeTrace).catch(() => {});

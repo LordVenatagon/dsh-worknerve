@@ -146,16 +146,45 @@ export async function readRequirementReadUnit(
   return { status: 'ok', pages: Object.freeze(pages) };
 }
 
+// Deterministic canonical JSON for identity: recursively sort object keys
+// (lexicographic UTF-16 code-unit order, independent of external serializer
+// key order), preserve array order, and retain every property including
+// unknown fields so the trusted store still strictly validates/rejects them.
+// JSON serializers are free to emit occurrence/basis keys in any order; the
+// identity must not change for a semantically identical retried observation.
+export function canonicalReadUnitText(pages: readonly Readonly<Record<string, unknown>>[]): string {
+  const canonical = (value: unknown): string => {
+    if (value === null) return 'null';
+    if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+    if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+    if (Array.isArray(value)) {
+      return '[' + value.map(item => canonical(item === undefined ? null : item)).join(',') + ']';
+    }
+    if (typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return '{' + Object.keys(record)
+        .filter(key => record[key] !== undefined && typeof record[key] !== 'function' && typeof record[key] !== 'symbol')
+        .sort()
+        .map(key => JSON.stringify(key) + ':' + canonical(record[key]))
+        .join(',') + '}';
+    }
+    return 'null';
+  };
+  return canonical(pages);
+}
+
 // Trusted Host command/digest identity for one verified source observation.
-// It is content-addressed from the mapped read-unit pages, so it survives Host
-// restarts and is identical when the same source observation is retried: the
-// R-101 owner then returns the exact persisted receipt replay (no second event,
-// no command collision with a later observation). Distinct observations get
-// distinct commands because their date/occurrence/basis/pages differ.
+// It is content-addressed from the canonically serialized mapped read-unit
+// pages, so it survives Host restarts, ignores external object key order or
+// JSON whitespace, and is identical when the same source observation is
+// retried: the R-101 owner then returns the exact persisted receipt replay (no
+// second event, no command collision with a later observation). Distinct
+// observations get distinct commands because their date/occurrence/basis/pages
+// or ordered items differ.
 export async function sourceCommandIdentity(
   pages: readonly Readonly<Record<string, unknown>>[]
 ): Promise<Readonly<{ command: string; digest: string }>> {
-  const bytes = new TextEncoder().encode(JSON.stringify(pages));
+  const bytes = new TextEncoder().encode(canonicalReadUnitText(pages));
   const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   const hex = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   return Object.freeze({
