@@ -64,7 +64,7 @@ See [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) and [J04](docs/arc
 
 ![Atlas 4.5.6 interaction prototype with synthetic data](baseline/DSH-Handoff-4.5.6/references/DSH-Atlas456-Baseline.png)
 
-Atlas explores the intended business observation experience; it is not a final product screenshot. The demo uses synthetic data and enables sustained attention by default. The production product may redesign visuals, layouts, gestures, motion and rendering, while retaining the map-like observation space, time dimension, business levels, in-place change perception and spatial continuity. No reduction in capability or experience is allowed.
+Atlas is a prototype. The next iteration aims to make changes easier to spot, their impact easier to judge and supporting evidence easier to find. The demo uses synthetic data and enables sustained attention by default. The production product may redesign visuals, layouts, gestures, motion and rendering, while retaining the map-like observation space, time dimension, business levels, in-place change perception and spatial continuity. No reduction in capability or experience is allowed.
 
 [Current experience replacement principles](docs/PRODUCT-ROADMAP.md#atlas-产品体验基线的替代原则accepted2026-12-09) · [DD-09](docs/architecture/software/WORKBENCH.md#dd-09) · [Original P2 acceptance](docs/FIRST-RELEASE-GATES.md). The frozen original remains read-only.
 
@@ -145,7 +145,7 @@ The stage owner chooses implementation, a handover experiment or an integration 
 
 ## Historical assets and research
 
-Atlas, SIM03/04, reference implementations and original oracles retain independent value but do not determine the formal product structure or prove the new architecture. Canonical Protocol 1.0.0-rc.2 remains the sole current candidate protocol, not formally frozen; do not create a competing schema.
+[Preserve commitments and improve the design](docs/DEVELOPMENT-GOVERNANCE.md#design-intent). Compare outcomes in actual use. Atlas, SIM03/04 and reference implementations provide comparisons. Original oracles remain independent checks on behavior. The new architecture still needs its own validation. Canonical Protocol 1.0.0-rc.2 remains the sole current candidate protocol, not formally frozen; do not create a competing schema.
 
 [Candidate protocol](reference/S1-RC02-05/) · [Historical SIM03/04](verification/legacy/sim03-04/README.md) · [Pinned reproduction checkout](https://github.com/LordVenatagon/dsh-worknerve/tree/e8a00f1a1974cf487de151bd20bf9b2c45d79023) · [Prior full introduction and reference regression instructions](https://github.com/LordVenatagon/dsh-worknerve/blob/1a7702656b3b3419ecaa377347fb95896bd50783/README.en.md) · [Market and technology research](docs/research/market/README.md)
 

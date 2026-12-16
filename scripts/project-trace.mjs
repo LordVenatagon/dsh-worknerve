@@ -61,7 +61,7 @@ export function traceReschedule(lines, files) {
     rows.push(...matches);
   }
   for (const path of atlasFiles) {
-    if (files.includes(path)) rows.push({ path, text: 'Atlas 4.5.6 只读参考' });
+    if (files.includes(path)) rows.push({ path, text: 'Atlas 4.5.6 只读原型，供能力与体验对照' });
     else gaps.push('R-101 未找到 ' + path);
   }
   return { rows, gaps };
@@ -117,7 +117,7 @@ export function collectRows(lines, selectors) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const result = traceDesign(process.argv[2], process.argv.slice(3));
-    console.log('设计原文定位，需复核上下文、阶段及实际行为。未执行验收。', result.commit);
+    console.log('设计原文定位，未执行验收。核对适用阶段与现行契约，区分必须保障的结果和可替换的做法。', result.commit);
     for (const entries of Object.values(result.rows)) {
       for (const row of entries) console.log(row.line ? row.path + ':' + row.line : row.path, row.text);
     }
