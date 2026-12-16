@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **首个产品目标是直接在 DSH 内使用需求工作台。** 从共享日历找到需求，查看下一节点、改期记录和依据，再回到原来的日期。[使用场景与验收边界](docs/PRODUCT-ROADMAP.md#dsh-first)
+> **首个目标是让一次需求改期从业务来源完整传到 DSH。** 正式内核处理并保存计划与历史，获准用户能在共享日历和详情中核对变化与依据。按业务依赖开发，可以先做后端。[使用场景与验收边界](docs/PRODUCT-ROADMAP.md#dsh-first)
 
 ## WorkNerve 是什么
 
@@ -82,7 +82,7 @@ Atlas 用于探索业务观察意图，不是最终产品截图。演示使用�
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
 | 发布 | 尚未发布；#10 独立验收轨继续保持 |
 
-[J04/J05](docs/architecture/software/ENGINEERING.md) 和 [J06](docs/architecture/software/README.md#j06) 定义工程依赖和原验收。按实际使用中的阻塞安排开发，M4、真实接入和发布各依原授权。
+[J04/J05](docs/architecture/software/ENGINEERING.md) 和 [J06](docs/architecture/software/README.md#j06) 定义工程依赖和原验收。按完整场景的业务依赖安排开发，M4、真实接入和发布各依原授权。
 
 ## 仓库结构
 
