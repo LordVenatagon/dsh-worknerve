@@ -4,7 +4,7 @@ import { projectBrief, projectReview } from '../project-review.mjs';
 
 const main = { sha: 'a'.repeat(40) };
 const issue = { number: 9, assignees: ['person'] };
-const pull = { number: 11, base: 'main', head: 'b'.repeat(40), draft: false };
+const pull = { number: 11, base: 'main', baseSha: main.sha, head: 'b'.repeat(40), draft: false };
 const draft = { ...pull, draft: true, number: 12, head: 'c'.repeat(40) };
 
 function snapshot() {
@@ -13,7 +13,7 @@ function snapshot() {
   return {
     ref: { target: { oid: main.sha } },
     issues: page({ number: 9, updatedAt, body: 'private' }),
-    pullRequests: page({ number: 11, updatedAt, headRefOid: pull.head, baseRefName: 'main', isDraft: true }),
+    pullRequests: page({ number: 11, updatedAt, headRefOid: pull.head, baseRefName: 'main', baseRefOid: pull.baseSha, isDraft: true }),
   };
 }
 
@@ -25,6 +25,7 @@ test('a single brief probe surfaces non-code changes without inferring readiness
   assert.equal(reads, 1);
   assert.equal(before.observation, 'signals_only');
   assert.equal(before.pulls[0].head, pull.head);
+  assert.equal(before.pulls[0].baseSha, main.sha);
   assert.equal(JSON.stringify(before).includes('private'), false);
   repository.issues.nodes[0].updatedAt = '2026-12-14T12:05:00Z';
   const after = projectBrief(read);
@@ -41,6 +42,7 @@ test('partial or erroneous probes cannot silently hide work', () => {
     r => { r.issues.nodes[0].updatedAt = '0'; },
     r => { r.issues.nodes[0].updatedAt = '2026-02-30T00:00:00Z'; },
     r => { r.pullRequests.nodes[0].headRefOid = 'stale'; },
+    r => { delete r.pullRequests.nodes[0].baseRefOid; },
     r => { r.ref = null; },
   ]) {
     const repository = snapshot();
@@ -78,6 +80,7 @@ test('an empty queue sends the coordinator back to the original outcomes', () =>
   const report = projectReview(source());
   assert.equal(report.observation, 'observed');
   assert.deepEqual(report.next, [
+    'identify_first_blocked_dsh_user_action',
     'trace_design_to_tasks_and_consumers',
     'compare_outcomes_with_independent_evidence',
   ]);
@@ -88,6 +91,7 @@ test('an assignee and an open PR call for ownership and delivery checks', () => 
     issues: [issue], pulls: [pull], files: { 11: [{ filename: 'src/feature.ts' }] },
   }));
   assert.deepEqual(report.next, [
+    'identify_first_blocked_dsh_user_action',
     'trace_design_to_tasks_and_consumers',
     'check_existing_delivery_and_dependencies',
     'verify_scope_owner_and_current_attempt',
@@ -125,6 +129,7 @@ test('recheck after integration, reassignment, a new head or a closed PR', () =>
     { main: { sha: 'd'.repeat(40) } },
     { issues: [{ ...issue, assignees: ['other'] }] },
     { pulls: [{ ...pull, head: 'e'.repeat(40) }] },
+    { pulls: [{ ...pull, baseSha: 'e'.repeat(40) }] },
     { pulls: [] },
   ]) {
     const report = projectReview(source({
@@ -133,6 +138,18 @@ test('recheck after integration, reassignment, a new head or a closed PR', () =>
     assert.equal(report.observation, 'changed_during_read');
     assert.equal(report.next[0], 'refresh_evidence');
   }
+});
+
+test('a stale main base needs a recheck even when the PR head is unchanged', () => {
+  const inspect = (base, baseSha) => projectReview(source({
+    pulls: [{ ...pull, base, baseSha }], files: { 11: [{ filename: 'README.md' }] },
+  }));
+  const stale = 'd'.repeat(40);
+  const cue = 'recheck_pr_base_against_main';
+  assert.equal(inspect('main', stale).next[0], cue);
+  assert.equal(inspect('main', main.sha).next.includes(cue), false);
+  assert.equal(inspect('integration', stale).next.includes(cue), false);
+  assert.throws(() => inspect('main', undefined), /Invalid/);
 });
 
 test('malformed lists or failed reads cannot look like an empty work queue', () => {

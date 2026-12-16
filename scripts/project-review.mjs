@@ -47,7 +47,7 @@ function readBrief() {
       }
       pullRequests(states: OPEN, first: 100) {
         totalCount pageInfo { hasNextPage }
-        nodes { number updatedAt baseRefName headRefOid isDraft }
+        nodes { number updatedAt baseRefName baseRefOid headRefOid isDraft }
       }
     }
   }`;
@@ -76,18 +76,18 @@ export function projectBrief(read = readBrief) {
     });
   }
   const issues = page(repo.issues, () => true).map(({ number, updatedAt }) => ({ number, updatedAt }));
-  const pulls = page(repo.pullRequests, item => sha(item.headRefOid) &&
+  const pulls = page(repo.pullRequests, item => sha(item.headRefOid) && sha(item.baseRefOid) &&
     typeof item.baseRefName === 'string' && item.baseRefName.length > 0 && typeof item.isDraft === 'boolean')
-    .map(({ number, updatedAt, baseRefName: base, headRefOid: head, isDraft: draft }) =>
-      ({ number, updatedAt, base, head, draft }));
+    .map(({ number, updatedAt, baseRefName: base, baseRefOid: baseSha, headRefOid: head, isDraft: draft }) =>
+      ({ number, updatedAt, base, baseSha, head, draft }));
   return { repository, commit, observation: 'signals_only', issues, pulls };
 }
 
 function openPulls(read) {
   return numbered(read('/pulls?state=open&per_page=100',
-    'map({number, draft, base: .base.ref, head: .head.sha})', true),
+    'map({number, draft, base: .base.ref, baseSha: .base.sha, head: .head.sha})', true),
   item => typeof item.draft === 'boolean' && typeof item.base === 'string' &&
-    item.base.length > 0 && sha(item.head));
+    item.base.length > 0 && sha(item.baseSha) && sha(item.head));
 }
 
 function openIssues(read) {
@@ -140,6 +140,9 @@ export function projectReview(read = github) {
     next: [
       ...(changed || incomplete.length ? ['refresh_evidence'] : []),
       ...(overlaps.length ? ['coordinate_shared_paths'] : []),
+      ...(pulls.some(pull => pull.base === 'main' && pull.baseSha !== commit)
+        ? ['recheck_pr_base_against_main'] : []),
+      'identify_first_blocked_dsh_user_action',
       'trace_design_to_tasks_and_consumers',
       ...(pulls.length ? ['check_existing_delivery_and_dependencies'] : []),
       ...(issues.length ? ['verify_scope_owner_and_current_attempt'] : []),

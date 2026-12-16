@@ -83,15 +83,17 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 <a id="review-signals"></a>
 
-**定时复查。** 已有可靠检查点可先运行 `pnpm project:review --brief`。一次 GitHub GraphQL 查询返回 main SHA、开放事项和 PR 的编号与更新时间、PR 的目标分支、head 和草稿状态。与上次检查点比对新增、消失、变化项。输出 `signals_only` 仅帮助定位。未覆盖已关闭事项的变更、授权与停止、并行文件、CI、讨论及未投递的通知。另查有效决定和未完条件，不能据摘要推断无工作、独占或准入。任一列表超过 100 项、读取失败或缺页时退出非零，回到完整交接并核对遗漏。新接手及写入前仍须完整检查。
+**定时复查。** 已有可靠检查点可先运行 `pnpm project:review --brief`。一次 GitHub GraphQL 查询返回 main SHA、开放事项和 PR 的编号与更新时间、PR 的目标分支、baseSha、head 和草稿状态。与上次检查点比对新增、消失、变化项。输出 `signals_only` 仅帮助定位。未覆盖已关闭事项的变更、授权与停止、并行文件、CI、讨论及未投递的通知。另查有效决定和未完条件，不能据摘要推断无工作、独占或准入。任一列表超过 100 项、读取失败或缺页时退出非零，回到完整交接并核对遗漏。新接手及写入前仍须完整检查。
 
 **当班交接。** 先看[项目运行规则](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转)。在仓库根目录运行 `pnpm project:review`（Node 26、pnpm 12.27、可读取本仓库的 GitHub CLI）。它只读开放事项、PR 的基准和提交、文件列表及重命名前路径。人工与各宿主 Agent 复用同一输出。多人共改同一文件时由整合人协调。同一任务占用、不同目录影响同一契约、未推送的工作及暂停仍须查原始记录。
 
 | 读回 | 如何处理 |
 | --- | --- |
-| `observed`（退出码 0） | 按 `next` 从原设计查到任务及实际消费方，再核对交付、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
+| `observed`（退出码 0） | 按 `next` 核实共享路径和基准。产品工作先找 DSH 里第一个受阻操作，再追溯设计、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
 | `partial` 或 `changed_during_read`（退出码 2） | 定位 `incomplete` 涉及的 PR 或重新读取已漂移的基准；已发现的交叠仍值得核实。 |
 | 读取失败（退出码 1） | 记录证据不可用，核实现有 GitHub 读取通道。缺失信息不解释为零工作。 |
+
+**先核实实际入口。** `identify_first_blocked_dsh_user_action` 提醒协调者沿[首个产品场景](PRODUCT-ROADMAP.md#dsh-first)核对已能使用的部分。观察结果不授权进入宿主。维护和独立研究沿用原目标。`recheck_pr_base_against_main` 表示指向 main 的 PR 返回的 `baseSha` 与本次读取的主线 `commit` 不同。只复核本次要送审或合入的组合及对应检查，不因无关旧 PR 触发同步或阻塞当前工作。相同也不能证明分支包含主线或 CI 已通过，仍需在合流前核实。
 
 **查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
 

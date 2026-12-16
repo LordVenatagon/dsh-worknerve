@@ -68,9 +68,11 @@ DD09 的 Render Lab 仅用于架构选型，不替代原 P2、FR-01/13 或 H5 �
 
 ## 证据及状态管理
 
+按[首个 DSH 使用场景](PRODUCT-ROADMAP.md#dsh-first)区分本次能试用的范围与正式发布。普通产品交付只核对本次行为影响的原判据，正式发布仍核对全部适用门槛。合成数据进入实际 DSH 后可证明该版本上的交互，不能证明真实来源、其他宿主形态、企业试接入或发布通过。不得把发布矩阵当作每个功能开工前必须做完的清单。
+
 每个工程任务将具体测试/命令、实际结果、环境、commit SHA、证据路径、风险和待决事项映射到 FR ID 及原 G/P2 项。状态区分未实施、参考验证、工程验证、真实验证、阻塞及用户验收；不得用测试数量或模拟证据声称正式通过。保留原始 [S1 OPEN-GATES](../reference/S1-RC02-05/OPEN-GATES.md)、[SIM-02 边界](../reference/S2-SIM02/README.md)、[前端 P2](../baseline/DSH-Handoff-4.5.6/02-Phase-2-Engineering-Handoff.md) 和 [历史回归](https://github.com/LordVenatagon/dsh-worknerve/tree/fcc13a8facabf9447ad536cff9c5aebf092cdf8b/evidence)；本表不是替代文档。
 
-当前 CODEX-TASK-01 的退出只覆盖 FR-03/FR-08/FR-09 等相关最小切片及参考回归，不要求完成全部 FR 项。由 ChatGPT 独立审计交付，用户确认正式验收。发布门槛不可由 Codex 自行降低。
+历史 CODEX-TASK-01 的退出只覆盖 FR-03/FR-08/FR-09 等相关最小切片及参考回归，不要求完成全部 FR 项。由 ChatGPT 独立审计交付，用户确认正式验收。发布门槛不可由 Codex 自行降低。
 
 
 ## Connected Perception · 组合逻辑审查（Accepted logic，2026-12-08）
