@@ -366,6 +366,19 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
     for (const code of ['backup-grant-not-reconfirmed', 'no-current-trusted-reconfirmation']) {
       assert.ok(gateBackupSelf.reasons.some(reason => reason.code === code), code);
     }
+    // Self-asserted backup evidence never proves continuity; with a currently
+    // trusted reconfirmation the gate may only open a fresh baseline for that
+    // subject/scope and stays unverified/closed for delivery.
+    const gateIntegrityWithReconfirmation = evaluateRecoveryGate({
+      backup: backupForGate,
+      current: { evidenceSource: 'integrity-check', continuity: 'verified', currentTrustedReconfirmations: [reconfirmA], knownNewerEvidence }
+    });
+    assert.equal(gateIntegrityWithReconfirmation.decision, 'fresh-baseline-only');
+    assert.equal(gateIntegrityWithReconfirmation.continuity, 'unknown');
+    assert.equal(gateIntegrityWithReconfirmation.recoveryClaim, 'unverified');
+    assert.equal(gateIntegrityWithReconfirmation.admission, 'fresh-baseline-only');
+    assert.equal(gateIntegrityWithReconfirmation.delivery, 'closed');
+    assert.ok(gateIntegrityWithReconfirmation.reasons.some(reason => reason.code === 'untrusted-continuity-evidence'));
 
     const gateMissing = evaluateRecoveryGate({ backup: backupForGate, current: { evidenceSource: 'missing', continuity: 'unknown', currentTrustedReconfirmations: [] } });
     assert.equal(gateMissing.decision, 'blocked');
@@ -387,6 +400,17 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
     assert.equal(gateConflict.decision, 'blocked');
     assert.equal(gateConflict.continuity, 'broken');
     assert.equal(gateConflict.admission, 'closed');
+    // M10 regression: evidenceSource==='conflicting' alone must yield blocked/broken even with a valid current reconfirmation and no contradictions field.
+    const gateConflictingSource = evaluateRecoveryGate({
+      backup: backupForGate,
+      current: { evidenceSource: 'conflicting', continuity: 'verified', currentTrustedReconfirmations: [reconfirmA], knownNewerEvidence }
+    });
+    assert.equal(gateConflictingSource.decision, 'blocked');
+    assert.equal(gateConflictingSource.continuity, 'broken');
+    assert.equal(gateConflictingSource.admission, 'closed');
+    assert.equal(gateConflictingSource.delivery, 'closed');
+    assert.deepEqual(gateConflictingSource.reconfirmedBaselines, []);
+    assert.ok(gateConflictingSource.reasons.some(reason => reason.code === 'conflicting-current-evidence'));
 
     const gateForgedReconfirmation = evaluateRecoveryGate({
       backup: backupForGate,
@@ -397,7 +421,9 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
           { ...reconfirmA, source: 'backup-db' },
           { ...reconfirmA, authority: 'old-backup-guard' },
           { ...reconfirmA, fresh: false },
-          { ...reconfirmA, subject: '' }
+          { ...reconfirmA, subject: '' },
+          { ...reconfirmA, scope: '' },
+          { ...reconfirmA, scope: '   ' }
         ],
         knownNewerEvidence
       }
@@ -405,6 +431,28 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
     assert.equal(gateForgedReconfirmation.decision, 'blocked');
     assert.equal(gateForgedReconfirmation.admission, 'closed');
     assert.deepEqual(gateForgedReconfirmation.reconfirmedBaselines, []);
+    // M8 regression: deleting the non-empty scope check must not let an empty or whitespace-only scope be reconfirmed.
+    for (const [label, override] of [
+      ['empty-subject', { subject: '' }],
+      ['empty-scope', { scope: '' }],
+      ['whitespace-scope', { scope: '   ' }],
+      ['tab-scope', { scope: '\t\n' }]
+    ]) {
+      const gateSingleForged = evaluateRecoveryGate({
+        backup: backupForGate,
+        current: {
+          evidenceSource: 'current-trusted-host', continuity: 'unknown',
+          currentTrustedReconfirmations: [{ ...reconfirmA, ...override }],
+          knownNewerEvidence
+        }
+      });
+      assert.equal(gateSingleForged.decision, 'blocked', label);
+      assert.equal(gateSingleForged.continuity, 'unknown', label);
+      assert.equal(gateSingleForged.admission, 'closed', label);
+      assert.equal(gateSingleForged.delivery, 'closed', label);
+      assert.deepEqual(gateSingleForged.reconfirmedBaselines, [], label);
+      assert.ok(gateSingleForged.ignoredSelfEvidence.includes('untrusted-or-stale-reconfirmation-ignored'), label);
+    }
 
     const gateFresh = evaluateRecoveryGate({
       backup: backupForGate,
@@ -473,7 +521,7 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
     const gated = restoreCopy(root, backupDir, 'restored-gated');
     const gatedPreOpen = fileState(gated.directory);
     const gatedPreHashes = Object.fromEntries(Object.keys(gatedPreOpen).map(name => [name, sha256(join(gated.directory, name))]));
-    for (const blockedGate of [gateSelfIntegrity, gateMarker, gateBackupSelf, gateMissing, gateUnknownNoReconfirm, gateBroken, gateConflict, gateForgedReconfirmation]) {
+    for (const blockedGate of [gateSelfIntegrity, gateMarker, gateBackupSelf, gateMissing, gateUnknownNoReconfirm, gateBroken, gateConflict, gateConflictingSource, gateForgedReconfirmation]) {
       assert.equal(blockedGate.decision, 'blocked');
       assert.equal(blockedGate.admission, 'closed');
       assert.equal(blockedGate.delivery, 'closed');
@@ -497,7 +545,8 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
     assert.deepEqual(await readObservations(gatedRuntime, 'B'), unavailable);
 
     // Old view handle tokens from the backup are rejected even though A is authorized again.
-    assert.deepEqual(gatedRuntime.r101().markSeen(originalE1Command), { status: 'stale-handle' });
+    const oldHandleOldCommand = gatedRuntime.r101().markSeen(originalE1Command);
+    assert.deepEqual(oldHandleOldCommand, { status: 'stale-handle' });
     assert.deepEqual(gatedRuntime.r101().markSeen(seenCommand(list, e1, { command: 'seen-e1-old-handle-new-command', digest: 'old-handle-new-digest' })), { status: 'stale-handle' });
     assert.deepEqual(gatedRuntime.r101().markSeen(seenCommand(detail, e1, { command: 'seen-e1-old-detail-handle', digest: 'old-detail-digest' })), { status: 'stale-handle' });
 
@@ -617,8 +666,10 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
         backupSelf: [gateBackupSelf.decision, gateBackupSelf.continuity],
         missing: [gateMissing.decision, gateMissing.continuity],
         unknownNoReconfirm: [gateUnknownNoReconfirm.decision, gateUnknownNoReconfirm.continuity],
+        integrityWithReconfirmation: [gateIntegrityWithReconfirmation.decision, gateIntegrityWithReconfirmation.continuity, gateIntegrityWithReconfirmation.recoveryClaim, gateIntegrityWithReconfirmation.admission, gateIntegrityWithReconfirmation.delivery],
         brokenWithReconfirmation: [gateBroken.decision, gateBroken.continuity, gateBroken.admission],
         conflicting: [gateConflict.decision, gateConflict.continuity],
+        conflictingSourceAlone: [gateConflictingSource.decision, gateConflictingSource.continuity, gateConflictingSource.admission, gateConflictingSource.delivery],
         forgedReconfirmation: [gateForgedReconfirmation.decision, gateForgedReconfirmation.admission],
         freshBaseline: [gateFresh.decision, gateFresh.continuity, gateFresh.recoveryClaim, gateFresh.admission, gateFresh.delivery, gateFresh.realtime],
         ignoredSelfEvidence: gateFresh.ignoredSelfEvidence,
@@ -627,7 +678,7 @@ test('DP-03 RESTORE: restoring an old synthetic SQLite backup resurrects revoked
       },
       gatedRestore: {
         blockedGateMutatedFiles: !Object.values(gatedBlockedNoOpen).every(Boolean),
-        oldHandleOldCommand: 'stale-handle',
+        oldHandleOldCommand: oldHandleOldCommand.status,
         freshBaseline: {
           status: freshBaseline.status, authGeneration: freshBaseline.authGeneration,
           events: freshBaseline.events.map(event => [event.eventId, event.seen, event.seenAt ?? null]),
