@@ -12,9 +12,10 @@ const canonicalPath = realpathSync.native;
 const productPackages = ['contracts', 'presentation', 'worknerve', 'dsh-plugin'];
 const coreEntry = 'worknerve/src/index.ts';
 const coreRuntimeExports = new Set([
-  'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot'
+  'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
+  'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION'
 ]);
-const coreTypeExports = new Set(['ManagedRuntimeOptions', 'RuntimePorts']);
+const coreTypeExports = new Set(['ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts']);
 const sourcePattern = /\.[cm]?[jt]sx?$/;
 const dynamicLoaders = new Set(['require', 'createRequire', 'eval', 'Function']);
 const projectEdges = {

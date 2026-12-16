@@ -129,6 +129,29 @@ export type R101DeltaStateResult =
   | Readonly<{ status: 'ok'; revision: number }>
   | Readonly<{ status: 'unavailable' }>;
 
+export type R101RecoveryStatus = 'blocked' | 'fresh-baseline-only';
+export type R101RecoveryContinuity = 'verified' | 'unknown' | 'broken';
+export type R101RecoveryReconfirmation = Readonly<{ subject: string; scope: string }>;
+export type R101RecoveryState = Readonly<{
+  status: R101RecoveryStatus;
+  incarnation: number;
+  continuity: R101RecoveryContinuity;
+  delivery: 'closed';
+  reconfirmations: readonly R101RecoveryReconfirmation[];
+  gateJson: string;
+  updatedAt: string;
+}>;
+export type R101RecoveryDecision = Readonly<{
+  status: R101RecoveryStatus;
+  continuity: R101RecoveryContinuity;
+  reconfirmations: readonly R101RecoveryReconfirmation[];
+  gateJson: string;
+  updatedAt: string;
+}>;
+export type R101RecoveryDecisionResult =
+  | Readonly<{ status: 'ok'; state: R101RecoveryState }>
+  | Readonly<{ status: 'invalid' | 'unavailable' }>;
+
 export interface R101Database {
   exec(sql: string): void;
   prepare(sql: string): {
@@ -454,6 +477,16 @@ function seed(database: R101Database) {
       original_receipt_id TEXT NOT NULL REFERENCES personal_seen_receipt(receipt_id) ON DELETE RESTRICT,
       PRIMARY KEY (subject, command)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS recovery_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      status TEXT NOT NULL CHECK (status IN ('blocked', 'fresh-baseline-only')),
+      incarnation INTEGER NOT NULL CHECK (incarnation >= 1),
+      continuity TEXT NOT NULL CHECK (continuity IN ('verified', 'unknown', 'broken')),
+      delivery TEXT NOT NULL CHECK (delivery = 'closed'),
+      reconfirmations_json TEXT NOT NULL,
+      gate_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    ) STRICT;
   `);
     // Synthetic in-place upgrade for temporary databases created by the first
     // #70 candidate: seen identity now includes evidence_version. Earlier rows
@@ -652,6 +685,130 @@ export function createR101Store(database: R101Database) {
     'INSERT INTO personal_seen_command_alias(subject, command, digest, requirement_id, observation_id, ' +
     'evidence_version, auth_generation, seen_at, original_receipt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
+  const selectRecoveryRow = database.prepare('SELECT * FROM recovery_state WHERE id = 1');
+  const upsertRecoveryRow = database.prepare(
+    'INSERT INTO recovery_state(id, status, incarnation, continuity, delivery, reconfirmations_json, gate_json, updated_at) ' +
+    "VALUES (1, ?, ?, ?, 'closed', ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, " +
+    'incarnation = excluded.incarnation, continuity = excluded.continuity, delivery = excluded.delivery, ' +
+    'reconfirmations_json = excluded.reconfirmations_json, gate_json = excluded.gate_json, updated_at = excluded.updated_at'
+  );
+  const selectExistingGrantSubjects = database.prepare('SELECT subject FROM grant WHERE requirementId = ? ORDER BY subject');
+  const revokeAllPersonalHandles = database.prepare('UPDATE personal_view_handle SET revoked = 1 WHERE revoked = 0');
+
+  function isRecoveryStatus(value: unknown): value is R101RecoveryStatus {
+    return value === 'blocked' || value === 'fresh-baseline-only';
+  }
+  function isRecoveryContinuity(value: unknown): value is R101RecoveryContinuity {
+    return value === 'verified' || value === 'unknown' || value === 'broken';
+  }
+  function parseRecoveryRow(row: Row): R101RecoveryState | null {
+    try {
+      if (!isRecoveryStatus(row.status) || !isRecoveryContinuity(row.continuity) ||
+          row.delivery !== 'closed' || !Number.isSafeInteger(Number(row.incarnation)) ||
+          Number(row.incarnation) < 1 || typeof row.gate_json !== 'string' ||
+          typeof row.updated_at !== 'string' || row.updated_at.length === 0) return null;
+      const raw = JSON.parse(String(row.reconfirmations_json));
+      if (!Array.isArray(raw)) return null;
+      const reconfirmations: R101RecoveryReconfirmation[] = [];
+      for (const entry of raw) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+        const subject = (entry as { subject?: unknown }).subject;
+        const scope = (entry as { scope?: unknown }).scope;
+        if (typeof subject !== 'string' || subject.trim().length === 0 ||
+            typeof scope !== 'string' || scope.trim().length === 0) return null;
+        reconfirmations.push(Object.freeze({ subject, scope }));
+      }
+      if (!isRecoveryStatus(row.status)) return null;
+      return Object.freeze({
+        status: row.status,
+        incarnation: Number(row.incarnation),
+        continuity: row.continuity as R101RecoveryContinuity,
+        delivery: 'closed' as const,
+        reconfirmations: Object.freeze(reconfirmations),
+        gateJson: row.gate_json,
+        updatedAt: row.updated_at
+      });
+    } catch {
+      return null;
+    }
+  }
+  function recoveryState(): R101RecoveryState | null {
+    if (closed) return null;
+    const row = selectRecoveryRow.get() as Row | undefined;
+    return row ? parseRecoveryRow(row) : null;
+  }
+
+  // Recovery-aware admission (#71 follow-up): persist the gate decision and rotate
+  // authorization generations/revoke every old personal handle in one SQLite
+  // transaction. Only currently reconfirmed subject/scope entries get an R-101
+  // grant; backup-resident grants are never inherited.
+  function commitRecoveryDecision(decision: R101RecoveryDecision): R101RecoveryDecisionResult {
+    if (closed) return { status: 'unavailable' };
+    if (!decision || typeof decision !== 'object' || !isRecoveryStatus(decision.status) ||
+        !isRecoveryContinuity(decision.continuity) || typeof decision.gateJson !== 'string' ||
+        typeof decision.updatedAt !== 'string' || decision.updatedAt.trim().length === 0 ||
+        !Array.isArray(decision.reconfirmations)) return { status: 'invalid' };
+    const canonical: R101RecoveryReconfirmation[] = [];
+    const seen = new Set<string>();
+    for (const entry of decision.reconfirmations) {
+      if (!entry || typeof entry !== 'object' || !isNonEmptyString(entry.subject) || !isNonEmptyString(entry.scope)) {
+        return { status: 'invalid' };
+      }
+      const subject = entry.subject;
+      const scope = entry.scope;
+      const key = subject + '\u0000' + scope;
+      if (!seen.has(key)) {
+        seen.add(key);
+        canonical.push(Object.freeze({ subject, scope }));
+      }
+    }
+    canonical.sort((left, right) => left.subject.localeCompare(right.subject) || left.scope.localeCompare(right.scope));
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = selectRecoveryRow.get() as Row | undefined;
+      const nextIncarnation = (previous ? Number(previous.incarnation) : 0) + 1;
+      const existingGrants = (selectExistingGrantSubjects.all(requirementId) as Row[]).map(row => String(row.subject));
+      for (const subject of existingGrants) {
+        const removed = deleteGrants.run(subject);
+        if (Number(removed.changes) > 0) {
+          bumpContextRevision.run(writerId);
+          insertPersonalSubject.run(subject);
+          bumpPersonalGeneration.run(subject);
+          revokePersonalHandles.run(subject);
+        }
+      }
+      // Every pre-recovery personal handle is revoked; fresh handles are only
+      // issued by readPersonal after this transaction commits.
+      revokeAllPersonalHandles.run();
+      const wanted = canonical.filter(entry => entry.scope === requirementId).map(entry => entry.subject);
+      for (const subject of wanted) {
+        if (selectAuthorization.get(subject, requirementId)) continue;
+        const subjectRow = selectPersonalGeneration.get(subject) as Row | undefined;
+        if (!subjectRow) insertPersonalSubject.run(subject);
+        else bumpPersonalGeneration.run(subject);
+        insertGrantRow.run(subject, requirementId);
+        bumpContextRevision.run(writerId);
+      }
+      const state: R101RecoveryState = Object.freeze({
+        status: decision.status,
+        incarnation: Number.isSafeInteger(nextIncarnation) && nextIncarnation >= 1 ? nextIncarnation : 1,
+        continuity: decision.continuity,
+        delivery: 'closed' as const,
+        reconfirmations: Object.freeze(canonical),
+        gateJson: decision.gateJson,
+        updatedAt: decision.updatedAt
+      });
+      upsertRecoveryRow.run(
+        state.status, state.incarnation, state.continuity,
+        JSON.stringify(state.reconfirmations), state.gateJson, state.updatedAt
+      );
+      database.exec('COMMIT');
+      return { status: 'ok' as const, state };
+    } catch (error) {
+      rollback(database);
+      throw error;
+    }
+  }
 
   function receiptView(row: Row): SeenReceiptView {
     return Object.freeze({
@@ -1446,6 +1603,9 @@ export function createR101Store(database: R101Database) {
       }
       return { status: 'ok' };
     },
+
+    recoveryState,
+    commitRecoveryDecision,
 
     close() {
       if (closed) return;

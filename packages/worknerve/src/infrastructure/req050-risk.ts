@@ -201,6 +201,25 @@ export function seedRiskSchema(database: RiskDatabase, deploymentKey: string) {
       changed_at_ms INTEGER,
       changed_at TEXT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS recovery_fence (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      status TEXT NOT NULL CHECK (status IN ('blocked', 'fresh-baseline-only')),
+      recovery_incarnation INTEGER NOT NULL CHECK (recovery_incarnation >= 1),
+      continuity TEXT NOT NULL CHECK (continuity IN ('verified', 'unknown', 'broken')),
+      delivery TEXT NOT NULL CHECK (delivery = 'closed'),
+      gate_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS recovery_fenced_intent (
+      intent_key TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      prior_status TEXT NOT NULL CHECK (prior_status IN ('pending', 'claimed', 'accepted')),
+      disposition TEXT NOT NULL CHECK (
+        disposition IN ('held-unknown-no-auto-resend', 'uncertain-no-replay', 'history-only')
+      ),
+      cancel_reason TEXT,
+      fenced_at TEXT NOT NULL
+    ) STRICT;
   `);
   database.prepare(
     "INSERT OR IGNORE INTO risk_source_state(partition_key, connectivity, changed_at_ms, changed_at) VALUES (?, 'connected', NULL, NULL)"
@@ -355,6 +374,10 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   const selectIntents = database.prepare('SELECT * FROM risk_intent WHERE subject = ? ORDER BY created_at_ms, intent_key');
   const selectDueByToken = database.prepare('SELECT * FROM risk_due WHERE due_token = ?');
   const selectIntentByKey = database.prepare('SELECT * FROM risk_intent WHERE intent_key = ?');
+  const selectFencedIntents = database.prepare('SELECT intent_key FROM recovery_fenced_intent');
+  const selectFencedIntent = database.prepare(
+    'SELECT disposition, prior_status, cancel_reason FROM recovery_fenced_intent WHERE intent_key = ?'
+  );
   const selectDeploymentRuns = database.prepare(
     'SELECT run_id, status, source_version, observed_at FROM deployment_run_fact WHERE partition_key = ? ORDER BY run_id'
   );
@@ -431,6 +454,11 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   function projectionFor(subject: string, requirementId: string): RiskProjection {
     const state = selectSubjectState.get(subject) as Row | undefined;
     const current = loadPartitionBasis();
+    // Recovery-fenced reminders (old pending/claimed/accepted) are history-only
+    // and never presented as current attention/candidates; `history()` still
+    // returns the raw rows. New intents created under the new basis are not in
+    // this table and project normally.
+    const fencedKeys = new Set((selectFencedIntents.all() as Row[]).map(row => String(row.intent_key)));
     const basis = state
       ? (() => {
           const storedGeneration = Number(state.deployment_generation);
@@ -460,7 +488,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
       basis,
       episodes: loadEpisodes(subject),
       dues: loadDues(subject),
-      intents: loadIntents(subject)
+      intents: loadIntents(subject).filter(intent => !fencedKeys.has(intent.intentKey))
     });
   }
 
@@ -757,6 +785,11 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
           rollback(database);
           return { status: 'not-found' };
         }
+        const fenced = selectFencedIntent.get(request.intentKey) as Row | undefined;
+        if (fenced) {
+          rollback(database);
+          return { status: 'conflict', state: 'recovery-' + String(fenced.disposition) };
+        }
         if (String(row.status) !== 'pending') {
           const state = String(row.status);
           rollback(database);
@@ -790,6 +823,11 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
         if (!row || String(row.subject) !== request.subject) {
           rollback(database);
           return { status: 'not-found' };
+        }
+        const fenced = selectFencedIntent.get(request.intentKey) as Row | undefined;
+        if (fenced) {
+          rollback(database);
+          return { status: 'conflict', state: 'recovery-' + String(fenced.disposition) };
         }
         const status = String(row.status);
         if (status === 'accepted') {
@@ -873,4 +911,38 @@ export function revokeRiskSubject(database: RiskDatabase, subject: string, at?: 
     "updated_at_ms = COALESCE(?, updated_at_ms), updated_at = COALESCE(?, updated_at), version = version + 1 " +
     "WHERE subject = ? AND status IN ('pending', 'claimed')"
   ).run(atIso, atMs, atIso, subject);
+}
+
+// Recovery-aware admission fence (#71 follow-up). Unlike continuity-uncertain
+// (which is a recoverable pause) this is a durable no-replay disposition:
+// - old pending intents become cancelled with 'recovery-pending-no-auto-resend';
+// - old claimed intents become cancelled with 'recovery-claimed-uncertain-no-replay';
+// - old scheduled dues become cancelled with 'recovery-delivery-closed';
+// - old accepted intents stay accepted but are recorded history-only;
+// - every fenced intent is recorded so claim/accept refuse it, projection does
+//   not present it as current attention, and history() remains readable.
+// The evaluator only reactivates cancel_reason='continuity-uncertain', so a
+// later reconnect/evaluation cannot revive these rows. A new failure episode
+// under the new basis gets a new intent key and behaves normally.
+export function fenceRiskForRecovery(database: RiskDatabase, atIso: string) {
+  database.prepare(
+    "INSERT OR IGNORE INTO recovery_fenced_intent(intent_key, subject, prior_status, disposition, cancel_reason, fenced_at) " +
+    "SELECT intent_key, subject, status, CASE status " +
+    "WHEN 'pending' THEN 'held-unknown-no-auto-resend' " +
+    "WHEN 'claimed' THEN 'uncertain-no-replay' " +
+    "ELSE 'history-only' END, " +
+    "CASE status WHEN 'pending' THEN 'recovery-pending-no-auto-resend' " +
+    "WHEN 'claimed' THEN 'recovery-claimed-uncertain-no-replay' ELSE cancel_reason END, ? " +
+    "FROM risk_intent WHERE status IN ('pending', 'claimed', 'accepted')"
+  ).run(atIso);
+  database.prepare(
+    "UPDATE risk_intent SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, updated_at), " +
+    "cancel_reason = CASE status WHEN 'claimed' THEN 'recovery-claimed-uncertain-no-replay' " +
+    "ELSE 'recovery-pending-no-auto-resend' END, updated_at_ms = COALESCE(updated_at_ms, 0), " +
+    'updated_at = updated_at, version = version + 1 WHERE status IN (\'pending\', \'claimed\')'
+  ).run();
+  database.prepare(
+    "UPDATE risk_due SET state = 'cancelled', cancel_reason = 'recovery-delivery-closed', " +
+    'updated_at = updated_at, version = version + 1 WHERE state = \'scheduled\''
+  ).run();
 }

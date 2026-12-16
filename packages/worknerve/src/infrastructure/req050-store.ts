@@ -12,7 +12,7 @@ import {
   type SourceUnitIdentity
 } from '@worknerve/contracts/sources';
 import type { RiskDomainPort } from '@worknerve/contracts/risk';
-import { createRiskOwner, revokeRiskSubject, seedRiskSchema } from './req050-risk.ts';
+import { createRiskOwner, fenceRiskForRecovery, revokeRiskSubject, seedRiskSchema } from './req050-risk.ts';
 
 // Narrow SQLite owner for the synthetic REQ-050 dual-source vertical (#66).
 // It follows the M2/#49 owner discipline (one private handle, WAL/FULL, short
@@ -845,6 +845,77 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
         );
         database.exec('COMMIT');
         return { status: 'ok' };
+      } catch (error) {
+        rollback(database);
+        throw error;
+      }
+    },
+
+    // Recovery-aware admission fence (#71 follow-up): durable no-replay
+    // disposition for old reminders plus fresh source authorization generations.
+    // Only subjects reconfirmed for scope 'REQ-050' receive new source grants;
+    // all previous grants are removed and both partitions move to a new
+    // generation/basis so later explicit business events can be re-read live.
+    applyRecoveryFence(request: Readonly<{
+      status: 'blocked' | 'fresh-baseline-only';
+      recoveryIncarnation: number;
+      continuity: 'verified' | 'unknown' | 'broken';
+      reconfirmations: readonly Readonly<{ subject: string; scope: string }>[];
+      gateJson: string;
+      updatedAt: string;
+    }>): Readonly<{ status: 'ok'; grantedSubjects: readonly string[] }> | Readonly<{ status: 'invalid' | 'unavailable' }> {
+      if (closed) return { status: 'unavailable' };
+      if (!request || typeof request !== 'object' ||
+          (request.status !== 'blocked' && request.status !== 'fresh-baseline-only') ||
+          !Number.isSafeInteger(request.recoveryIncarnation) || request.recoveryIncarnation < 1 ||
+          (request.continuity !== 'verified' && request.continuity !== 'unknown' && request.continuity !== 'broken') ||
+          typeof request.gateJson !== 'string' || !isNonEmptyString(request.updatedAt) ||
+          !Array.isArray(request.reconfirmations)) return { status: 'invalid' };
+      const canonical: { subject: string; scope: string }[] = [];
+      const seen = new Set<string>();
+      for (const entry of request.reconfirmations) {
+        if (!entry || typeof entry !== 'object' || !isNonEmptyString(entry.subject) || !isNonEmptyString(entry.scope)) {
+          return { status: 'invalid' };
+        }
+        const key = entry.subject + '\u0000' + entry.scope;
+        if (!seen.has(key)) {
+          seen.add(key);
+          canonical.push({ subject: entry.subject, scope: entry.scope });
+        }
+      }
+      canonical.sort((left, right) => left.subject.localeCompare(right.subject) || left.scope.localeCompare(right.scope));
+      const grantedSubjects = [...new Set(
+        canonical.filter(entry => entry.scope === 'REQ-050').map(entry => entry.subject)
+      )].sort();
+      database.exec('BEGIN IMMEDIATE');
+      try {
+        fenceRiskForRecovery(database, request.updatedAt);
+        database.prepare(
+          'INSERT INTO recovery_fence(id, status, recovery_incarnation, continuity, delivery, gate_json, updated_at) ' +
+          "VALUES (1, ?, ?, ?, 'closed', ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, " +
+          'recovery_incarnation = excluded.recovery_incarnation, continuity = excluded.continuity, ' +
+          'delivery = excluded.delivery, gate_json = excluded.gate_json, updated_at = excluded.updated_at'
+        ).run(
+          request.status, request.recoveryIncarnation, request.continuity,
+          request.gateJson, request.updatedAt
+        );
+        for (const role of ['requirements', 'deployments'] as const) {
+          const partition = selectPartitionByRole.get(role) as Row | undefined;
+          if (!partition) { rollback(database); return { status: 'unavailable' }; }
+          const partitionKey = String(partition.partition_key);
+          const generation = Number(partition.authorization_generation) + 1;
+          const cursor = String(partition.baseline_cursor) + ':g' + String(generation);
+          updatePartitionReset.run(
+            generation, 'req050:' + role + ':g' + String(generation), cursor, partitionKey
+          );
+        }
+        database.prepare('DELETE FROM source_grant').run();
+        for (const subject of grantedSubjects) {
+          insertGrant.run(subject, requirementKey);
+          insertGrant.run(subject, deploymentKey);
+        }
+        database.exec('COMMIT');
+        return { status: 'ok' as const, grantedSubjects: Object.freeze(grantedSubjects) };
       } catch (error) {
         rollback(database);
         throw error;
