@@ -20,6 +20,17 @@ export function decodeBackendSnapshot(wire: string, authority: Parameters<typeof
   return decodeCanonicalSnapshot(wire, authority);
 }
 
+// Formal synthetic requirements source + read-unit mapping (#106). This is a
+// narrow R-101 product adapter/client for a public synthetic loopback provider,
+// not a new SDK or a resurrection of the sealed adapter packages.
+export {
+  canonicalReadUnitText,
+  createBuiltinSyntheticRequirementsSource,
+  createHttpSyntheticRequirementsSource,
+  readRequirementReadUnit,
+  sourceCommandIdentity
+} from './synthetic-source.ts';
+
 // Additive production recovery gate policy and pure admission helper (#71
 // follow-up). Runtime enforcement is enabled explicitly via
 // createManagedBackendRuntime({ recovery: { mode: 'fail-closed' }, ... }).

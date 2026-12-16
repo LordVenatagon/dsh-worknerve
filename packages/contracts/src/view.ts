@@ -409,12 +409,24 @@ export type TimelineEvidenceView = Readonly<{
   source?: string;
   version?: number;
 }>;
+// Additive authorized reschedule source basis persisted with a committed
+// read-unit occurrence (for example a synthetic loopback requirements source).
+export type TimelineOccurrenceBasisView = Readonly<{
+  id: string;
+  label: string;
+  observedAt?: string;
+  source?: string;
+  version?: number;
+}>;
 export type TimelineRescheduleView = Readonly<{
   prior: string;
   next: string;
   // Authoritative occurrence instant when the committed source recorded it.
   // Absence means unknown: consumers must not substitute observedAt or a date.
   occurredAt?: string;
+  // Optional authorized source metadata that accompanied the committed
+  // read-unit occurrence; absent for legacy read-unit/direct commits.
+  basis?: TimelineOccurrenceBasisView;
 }>;
 export type TimelineNextNodeView = Readonly<{
   id: string;

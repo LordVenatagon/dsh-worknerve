@@ -7,6 +7,7 @@ import type {
   TimelineNextNodeView,
   TimelineNodeKind,
   TimelineNodeView,
+  TimelineOccurrenceBasisView,
   TimelineRequirementView,
   TimelineRescheduleView,
   WorkbenchTimelineResult
@@ -23,6 +24,7 @@ export type TimelineSourceChange = Readonly<{
   prior: string;
   next: string;
   occurredAt?: string;
+  basis?: TimelineOccurrenceBasisView;
 }>;
 
 export type TimelineSourceNode = Readonly<{
@@ -171,16 +173,46 @@ function projectRecord(record: TimelineSourceRecord): TimelineRequirementView | 
   const changes: TimelineRescheduleView[] = [];
   for (const change of rawChanges) {
     if (!isRecord(change) || !isDate(change.prior) || !isDate(change.next)) { invalid = true; continue; }
+    let occurredAt: string | undefined;
     if (change.occurredAt === undefined) {
-      changes.push(Object.freeze({ prior: change.prior, next: change.next }));
+      occurredAt = undefined;
     } else if (isZonedInstant(change.occurredAt)) {
-      changes.push(Object.freeze({ prior: change.prior, next: change.next, occurredAt: change.occurredAt }));
+      occurredAt = change.occurredAt;
     } else {
       // A malformed occurrence instant is omitted (unknown) and degrades
       // quality; it is never replaced with a date or the observation time.
       invalid = true;
-      changes.push(Object.freeze({ prior: change.prior, next: change.next }));
+      occurredAt = undefined;
     }
+    let basis: TimelineOccurrenceBasisView | undefined;
+    if (change.basis !== undefined) {
+      const rawBasis = change.basis as unknown;
+      if (!isRecord(rawBasis) || !isNonEmptyString(rawBasis.id) || !isNonEmptyString(rawBasis.label)) {
+        invalid = true;
+      } else {
+        let basisInvalid = false;
+        if (rawBasis.observedAt !== undefined && !isZonedInstant(rawBasis.observedAt)) basisInvalid = true;
+        if (rawBasis.source !== undefined && !isNonEmptyString(rawBasis.source)) basisInvalid = true;
+        if (rawBasis.version !== undefined && !(typeof rawBasis.version === 'number' &&
+            Number.isSafeInteger(rawBasis.version) && rawBasis.version >= 0)) basisInvalid = true;
+        if (basisInvalid) invalid = true;
+        else {
+          basis = Object.freeze({
+            id: rawBasis.id as string,
+            label: rawBasis.label as string,
+            ...(rawBasis.observedAt === undefined ? {} : { observedAt: rawBasis.observedAt as string }),
+            ...(rawBasis.source === undefined ? {} : { source: rawBasis.source as string }),
+            ...(rawBasis.version === undefined ? {} : { version: rawBasis.version as number })
+          });
+        }
+      }
+    }
+    changes.push(Object.freeze({
+      prior: change.prior,
+      next: change.next,
+      ...(occurredAt === undefined ? {} : { occurredAt }),
+      ...(basis === undefined ? {} : { basis })
+    }));
   }
 
   const nodes: TimelineNodeView[] = [];
@@ -334,7 +366,11 @@ export function projectRequirementTimeline(
     'timeline/v1', scope, input.businessTimeZone, coverage, frozenLimitations,
     items.map(item => [
       item.id, item.title, item.lifecycle, item.schedule.original, item.schedule.current,
-      item.schedule.coverage, item.schedule.changes.map(change => [change.prior, change.next, change.occurredAt ?? null]),
+      item.schedule.coverage, item.schedule.changes.map(change => [
+        change.prior, change.next, change.occurredAt ?? null,
+        change.basis ? [change.basis.id, change.basis.label, change.basis.observedAt ?? null,
+          change.basis.source ?? null, change.basis.version ?? null] : null
+      ]),
       item.nodes.map(node => [node.id, node.kind, node.label, node.state ?? null, node.plannedDate ?? null]),
       item.nextNode ? [item.nextNode.id, item.nextNode.label, item.nextNode.plannedDate ?? null] : null,
       item.evidence.map(evidence => [

@@ -1,0 +1,74 @@
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+
+// Build the formal DSH-loadable package for the WorkNerve requirements
+// workbench (#106). The existing @worknerve/dsh-plugin/backend and /client
+// exports stay unchanged; this adds dist/dsh as a self-contained DSH Loader
+// package containing the product Host entry (real managed R-101 runtime +
+// authenticated routes) and the browser client module (shell.overlay slot).
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const plugin = resolve(root, 'packages/dsh-plugin');
+const out = resolve(plugin, 'dist/dsh');
+
+await rm(out, { recursive: true, force: true });
+await mkdir(out, { recursive: true });
+
+const host = await build({
+  absWorkingDir: plugin,
+  entryPoints: ['src/backend/host.ts'],
+  outfile: resolve(out, 'host.js'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'es2022',
+  conditions: ['worknerve-source'],
+  // node:* builtins stay external; workspace code and effect are bundled so
+  // the profile package has no dependency on the worktree node_modules.
+  external: ['node:*'],
+  metafile: true,
+  write: true
+});
+
+const client = await build({
+  absWorkingDir: plugin,
+  entryPoints: ['src/client/workbench.ts'],
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  target: 'es2022',
+  conditions: ['worknerve-source'],
+  external: [],
+  write: false,
+  metafile: true
+});
+
+const start = 'window.__ModuleLoader__.load({ id: "@worknerve/dsh-plugin", factory(require) {\n' +
+  'const React = require("react");\n' +
+  'const module = { exports: {} };\n';
+const end = '\nconst plugin = module.exports.createWorkbenchPlugin(React);\n' +
+  'module.exports = plugin;\n' +
+  'return module.exports;\n}});\n';
+await writeFile(resolve(out, 'client.js'), start + client.outputFiles[0].text + end);
+
+await writeFile(resolve(out, 'package.json'), JSON.stringify({
+  name: '@worknerve/dsh-plugin',
+  version: '0.0.0',
+  private: true,
+  type: 'module',
+  exports: {
+    '.': './host.js',
+    './client': './client.js',
+    './package.json': './package.json'
+  },
+  dsh: { client: { platform: 'web', inject: [] } }
+}, null, 2) + '\n');
+
+await writeFile(resolve(out, 'graph.json'), JSON.stringify({
+  host: Object.keys(host.metafile.inputs).length,
+  client: Object.keys(client.metafile.inputs).length
+}, null, 2) + '\n');
+
+console.log('Built DSH workbench package at ' + out);

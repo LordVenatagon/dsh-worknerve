@@ -26,7 +26,8 @@
     "dev:browser": "pnpm build && vite --config tests/harness/browser/vite.config.mts",
     "typecheck:browser": "node ./node_modules/typescript-native/bin/tsc -p tests/harness/browser/tsconfig.json",
     "test:host": "node tests/host/dsh-foundation.mjs",
-    "test:host:client": "node tests/host/dsh-client-foundation.mjs"
+    "test:host:client": "node tests/host/dsh-client-foundation.mjs",
+    "test:host:workbench": "node tests/host/dsh-workbench.mjs"
   },
   "devDependencies": {
     "@playwright/test": "catalog:",
