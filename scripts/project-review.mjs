@@ -137,6 +137,8 @@ export function projectReview(read = github) {
   return {
     repository, commit, issues, pulls, overlaps, incomplete,
     observation: changed ? 'changed_during_read' : incomplete.length ? 'partial' : 'observed',
+    // A shortcut for product work, never a task assignment or a verdict.
+    firstScenario: 'pnpm project:trace ' + commit + ' R-101',
     next: [
       ...(changed || incomplete.length ? ['refresh_evidence'] : []),
       ...(overlaps.length ? ['coordinate_shared_paths'] : []),

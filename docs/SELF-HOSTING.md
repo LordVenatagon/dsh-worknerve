@@ -95,7 +95,9 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 **核实完整业务。** `trace_business_flow_to_dsh` 提醒协调者沿[首个产品场景](PRODUCT-ROADMAP.md#dsh-first)核对来源、正式业务处理、持久化、授权及 DSH 消费。它替代原先从界面第一个受阻操作选工作的提示。观察结果不授权进入宿主。维护和独立研究沿用原目标。`recheck_pr_base_against_main` 表示指向 main 的 PR 返回的 `baseSha` 与本次读取的主线 `commit` 不同。只复核本次要送审或合入的组合及对应检查，不因无关旧 PR 触发同步或阻塞当前工作。相同也不能证明分支包含主线或 CI 已通过，仍需在合流前核实。
 
-**查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
+**查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。首个场景可直接运行完整读回中的 `firstScenario` 命令（`pnpm project:trace <main完整SHA> R-101`）。本地需有该提交。按同一版本读取路线、J06、J03、工程用例、DD-09 正文、相关 P2 条目和 Atlas 原件。引用原件时核对版本。缺失或重复时查回原文。此入口只定位资料，不判断实现合格，也不把完整 P2 提前到单项交付。
+
+协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
 
 工具只读软件 DD、Adapter ED、T02 §3、PER、Business Context、首发门槛和产品路线的 Markdown 表格首列及部分编号标题。可按 ID 或同族前缀检索（如 `BC-A`、`PE-A`、`IE-A`、`SKL`）。T02 §2 仅用于枚举，须回 ED 或 §3 读取用例。核对 FR、EP 和 P2 时按原文和原编号区分同前缀的其他条目。返回 0 只代表检索成功，1 表示输入或 Git 读取失败，2 表示未找到指定项或 XCON 两表行数、列结构需核对。其他格式、未列明的族成员、不同层级的证据与语义必须回原文独立审查。检索结果不授予权限，不签发验收。见[项目实测与反例](reports/PROJECT-DESIGN-AUDIT.md)。
 
