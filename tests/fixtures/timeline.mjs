@@ -112,16 +112,99 @@ function initialRecords() {
   ];
 }
 
+// Frozen large synthetic world for #68b timeline paging: 498 active + 500
+// completed authorized records for A, plus 3 records hidden from A (LH-*)
+// authorized only for B. The default small world stays unchanged.
+function initialLargeRecords() {
+  const records = [];
+  for (let index = 1; index <= 498; index += 1) {
+    const suffix = String(index).padStart(4, '0');
+    const id = 'LA-' + suffix;
+    const partial = index === 498;
+    const rescheduled = index % 100 === 0 || index === 1;
+    const changes = rescheduled
+      ? [{ prior: '2027-01-05', next: '2027-01-07', occurredAt: INSTANT_3 }]
+      : [];
+    const nodes = partial ? [] : index === 1
+      ? [
+          { id: id + '-P1', kind: 'phase', label: 'Design', state: 'done', plannedDate: '2027-01-01' },
+          { id: id + '-P2', kind: 'phase', label: 'Implementation', state: 'next', plannedDate: '2027-01-05' }
+        ]
+      : [{ id: id + '-P1', kind: 'phase', label: 'Phase ' + suffix, state: 'later', plannedDate: '2027-01-05' }];
+    records.push({
+      id,
+      title: 'Active synthetic record ' + suffix,
+      lifecycle: 'active',
+      schedule: {
+        original: '2027-01-05',
+        current: rescheduled ? '2027-01-07' : '2027-01-05',
+        coverage: partial ? 'partial' : 'complete',
+        changes
+      },
+      nodes,
+      evidence: index === 1
+        ? [{ id: id + '-V1', nodeId: id + '-P1', label: 'Synthetic large-world checkpoint', observedAt: INSTANT_1, source: 'synthetic-large', version: 1 }]
+        : [],
+      coverage: partial ? 'partial' : 'complete',
+      ...(partial ? { limitations: ['source-partial'] } : {})
+    });
+  }
+  for (let index = 1; index <= 500; index += 1) {
+    const suffix = String(index).padStart(4, '0');
+    const id = 'LC-' + suffix;
+    const rescheduled = index % 100 === 0;
+    records.push({
+      id,
+      title: 'Completed synthetic record ' + suffix,
+      lifecycle: 'completed',
+      schedule: {
+        original: '2026-12-20',
+        current: rescheduled ? '2026-12-22' : '2026-12-20',
+        coverage: 'complete',
+        changes: rescheduled
+          ? [{ prior: '2026-12-20', next: '2026-12-22', occurredAt: INSTANT_2 }]
+          : []
+      },
+      nodes: [{ id: id + '-P1', kind: 'phase', label: 'Delivered ' + suffix, state: 'done', plannedDate: '2026-12-20' }],
+      evidence: [],
+      coverage: 'complete'
+    });
+  }
+  for (let index = 1; index <= 3; index += 1) {
+    const suffix = String(index).padStart(3, '0');
+    const id = 'LH-' + suffix;
+    records.push({
+      id,
+      title: 'Hidden synthetic record ' + suffix,
+      lifecycle: 'active',
+      schedule: { original: '2027-02-01', current: '2027-02-01', coverage: 'complete', changes: [] },
+      nodes: [{ id: id + '-P1', kind: 'phase', label: 'Hidden phase ' + suffix, state: 'next', plannedDate: '2027-02-01' }],
+      evidence: [],
+      coverage: 'complete'
+    });
+  }
+  return records;
+}
+
 const initialGrants = () => ({
   A: new Set(['R-101', 'R-103', 'R-104', 'R-105', 'R-107', 'R-108', 'R-109', 'R-110']),
   B: new Set(['R-102', 'R-106'])
 });
+
+function largeGrants(records) {
+  return {
+    A: new Set(records.filter(record => record.id.startsWith('LA-') || record.id.startsWith('LC-')).map(record => record.id)),
+    B: new Set(records.filter(record => record.id.startsWith('LH-')).map(record => record.id))
+  };
+}
 
 export function timelineFixture() {
   let records = initialRecords();
   let grants = initialGrants();
   let coverage = 'complete';
   let revision = 1;
+  let clockOffset = 0;
+  let world = 'small';
   const listeners = new Set();
   const stats = { reads: 0, queryReads: 0, controlCalls: 0 };
 
@@ -130,7 +213,10 @@ export function timelineFixture() {
       try { listener(event); } catch { /* One fixture listener cannot block others. */ }
     }
   }
-  function bump() { revision += 1; }
+  // Only authorization generation changes bump this fence. Content updates
+  // (visible or hidden) are detected by the pager's full authorized baseline
+  // comparison, not by the authorization revision.
+  function bumpAuth() { revision += 1; }
 
   function readTimeline(subject, request = {}) {
     stats.reads += 1;
@@ -200,6 +286,9 @@ export function timelineFixture() {
       }
     },
     timeline: {
+      authorize(subject) {
+        return (grants[subject]?.size ?? 0) > 0;
+      },
       read(subject, request) {
         // Trusted composition filters by mayRead; the source returns the
         // committed snapshot of the fixture world. Revoked subjects receive
@@ -208,6 +297,7 @@ export function timelineFixture() {
         return readTimeline(subject, request);
       }
     },
+    clock: () => Date.now() + clockOffset,
     businessTimeZone: 'Asia/Singapore'
   };
 
@@ -225,29 +315,52 @@ export function timelineFixture() {
         records = initialRecords();
         grants = initialGrants();
         coverage = 'complete';
-        bump();
+        clockOffset = 0;
+        world = 'small';
+        bumpAuth();
         emit({ type: 'changed', subject: 'A' });
         emit({ type: 'changed', subject: 'B' });
         return { ok: true };
       }
+      if (action === 'world') {
+        if (payload.name === 'large') {
+          records = initialLargeRecords();
+          grants = largeGrants(records);
+          world = 'large';
+        } else {
+          records = initialRecords();
+          grants = initialGrants();
+          world = 'small';
+        }
+        coverage = 'complete';
+        clockOffset = 0;
+        bumpAuth();
+        emit({ type: 'changed', subject: 'A' });
+        emit({ type: 'changed', subject: 'B' });
+        return { ok: true, world: payload.name === 'large' ? 'large' : 'small' };
+      }
+      if (action === 'advanceClock') {
+        const ms = typeof payload.ms === 'number' && Number.isFinite(payload.ms) ? payload.ms : 0;
+        clockOffset += ms;
+        return { ok: true, offsetMs: clockOffset };
+      }
       if (action === 'revoke') {
         const subject = payload.subject === 'B' ? 'B' : 'A';
         if (grants[subject]) grants[subject] = new Set();
-        bump();
+        bumpAuth();
         emit({ type: 'revoked', subject });
         return { ok: true };
       }
       if (action === 'grant') {
         const subject = payload.subject === 'B' ? 'B' : 'A';
-        const all = initialGrants();
+        const all = world === 'large' ? largeGrants(records) : initialGrants();
         grants[subject] = new Set(all[subject]);
-        bump();
+        bumpAuth();
         emit({ type: 'changed', subject });
         return { ok: true };
       }
       if (action === 'coverage') {
         coverage = payload.value === 'partial' || payload.value === 'unknown' ? payload.value : 'complete';
-        bump();
         emit({ type: 'changed', subject: payload.subject === 'B' ? 'B' : 'A' });
         return { ok: true, coverage };
       }
@@ -261,9 +374,10 @@ export function timelineFixture() {
           record.schedule.current = payload.current;
           record.schedule.changes = [...record.schedule.changes, { prior, next: payload.current, occurredAt: INSTANT_3 }];
         }
-        bump();
-        emit({ type: 'changed', subject: 'A' });
-        emit({ type: 'changed', subject: 'B' });
+        if (payload.silent !== true) {
+          emit({ type: 'changed', subject: 'A' });
+          emit({ type: 'changed', subject: 'B' });
+        }
         return { ok: true };
       }
       return { ok: false };

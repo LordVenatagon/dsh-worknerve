@@ -222,11 +222,20 @@ test('revocation fences old and new handles; re-grant only allows a fresh handle
   assert.equal(fresh.items[0].schedule.original, '2026-12-18');
 });
 
-test('purpose isolation: timeline rejects pagination fields and invalid lifecycle; absent resolver is unavailable', async t => {
+test('purpose isolation: timeline paged list accepts only lifecycle paging fields; detail/filter/sort/invalid lifecycle rejected; absent resolver unavailable', async t => {
   const { runtime } = runtimeWithFixture(t);
   const a = runtime.openView('A');
-  assert.deepEqual(await a.query({ capability, pageSize: 2 }), { status: 'invalid-request' });
-  assert.deepEqual(await a.query({ capability, continuation: 'opaque' }), { status: 'invalid-request' });
+  // Since #68(b), lifecycle list paging is the explicit supported timeline
+  // contract (purpose-bound tlp1 tokens), replacing the old rejection of
+  // pageSize/opaque continuation here. Detail/filter/sort remain rejected.
+  const paged = await a.query({ capability, pageSize: 2, maxItems: 5 });
+  assert.equal(paged.status, 'ok');
+  assert.ok(paged.page && typeof paged.page.continuation === 'string');
+  assert.ok(paged.page.continuation.startsWith('tlp1.'));
+  assert.deepEqual(await a.query({ capability, continuation: 'opaque' }), { status: 'cursor-invalid' });
+  assert.deepEqual(await a.query({ capability, filter: { titleContains: 'review' } }), { status: 'invalid-request' });
+  assert.deepEqual(await a.query({ capability, sort: { field: 'id' } }), { status: 'invalid-request' });
+  assert.deepEqual(await a.query({ capability, requirementId: 'R-101', pageSize: 2 }), { status: 'invalid-request' });
   assert.deepEqual(await a.query({ capability, lifecycle: 'later' }), { status: 'invalid-request' });
   const plain = createBackendRuntime(publicFixture());
   t.after(() => plain.close());

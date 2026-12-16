@@ -16,6 +16,7 @@ import { readRequirements, type RequirementSource } from '../domains/context/ind
 import {
   createRequirementPager, hasForbiddenRequirementSelector, isPaginatedRequirementRequest, type RequirementPager
 } from '../domains/context/continuation.ts';
+import { isTimelinePagedRequest, type TimelinePagingControl } from '../domains/perception/timeline-paging.ts';
 import {
   createViewSnapshotHub, rejectViewSnapshot,
   type ViewSnapshotConfig, type ViewSnapshotHub, type ViewSnapshotResolved
@@ -71,6 +72,9 @@ export interface ViewClientOptions {
   // keeps the capability unavailable.
   readonly timeline?: Readonly<{
     read: (request: ViewRequest) => WorkbenchTimelineResult;
+    // Additive bounded lifecycle-list continuation (#68b). Absence keeps
+    // paged timeline requests unavailable while legacy unpaged reads work.
+    paged?: (request: ViewRequest, control: TimelinePagingControl) => WorkbenchTimelineResult;
   }>;
   // Additive authorized personal observation projection (#70). The trusted
   // composition binds the caller and reads only that subject's persisted own
@@ -319,7 +323,7 @@ export function createViewClient(
         }
       }
       if (capability === 'workbench.timeline.read') {
-        if (isPaginatedRequirementRequest(request) || hasForbiddenRequirementSelector(request)) {
+        if (hasForbiddenRequirementSelector(request)) {
           return { status: 'invalid-request' };
         }
         const lifecycle = (request as { lifecycle?: unknown }).lifecycle;
@@ -327,6 +331,25 @@ export function createViewClient(
           return { status: 'invalid-request' };
         }
         if (!options?.timeline) return requestUnavailable();
+        const raw = request as ViewRequest & { filter?: unknown; sort?: unknown };
+        if (isTimelinePagedRequest(request)) {
+          // Only lifecycle lists are paged. Single-requirement detail stays
+          // unpaged; filter/sort are not part of the timeline paging contract.
+          if (requirementId !== undefined || raw.filter !== undefined || raw.sort !== undefined) {
+            return { status: 'invalid-request' };
+          }
+          if (typeof options.timeline.paged !== 'function') return requestUnavailable();
+          try {
+            const result = options.timeline.paged(request, {
+              live: () => guardStatus() === 'ok' && generation.active() && current(),
+              cancelled: () => signal?.aborted === true
+            });
+            if (!generation.active() || !current()) return requestUnavailable();
+            return signal?.aborted ? { status: 'cancelled' } : result;
+          } catch {
+            return requestUnavailable();
+          }
+        }
         try {
           const result = options.timeline.read(request);
           if (!generation.active()) return requestUnavailable();

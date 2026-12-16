@@ -79,6 +79,10 @@ li { display: grid; grid-template-columns: minmax(4rem, auto) 1fr auto; gap: .6r
 .coverage-banner { color: #7a4a00; background: #fff8e8; border-left: 3px solid #b7791f; padding: .45rem .55rem; }
 .empty { color: var(--muted); }
 .revoked-note { color: #8a1c1c; background: #fff0f0; border-left: 3px solid #b42318; padding: .45rem .55rem; }
+.paging-actions { margin-top: .75rem; display: grid; gap: .45rem; justify-items: start; }
+.paging-status { color: var(--muted); font-size: .9rem; margin: 0; }
+.load-more { min-width: 8rem; }
+.load-more[aria-busy="true"] { opacity: .7; }
 @media (max-width: 38rem) {
   main { padding-top: 1.8rem; }
   li { grid-template-columns: minmax(4rem, auto) 1fr; }

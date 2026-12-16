@@ -18,18 +18,31 @@ type OkTimeline = Extract<WorkbenchTimelineResult, { status: 'ok' }>;
 type PageState =
   | { kind: 'idle' }
   | { kind: 'loading' }
-  | { kind: 'ready'; data: OkTimeline }
+  | {
+      kind: 'ready';
+      data: OkTimeline;
+      items: readonly TimelineRequirementView[];
+      loadingMore: boolean;
+    }
   | { kind: 'cancelled' }
+  | { kind: 'cursor-invalid' }
   | { kind: 'unsupported' }
   | { kind: 'invalid-request' }
   | { kind: 'unavailable' };
 
 type QueryKey = Readonly<{ scope: TimelineLifecycle; requirementId?: string }>;
 
+// Mirrors the bounded defaults used by the synthetic fixture bridge. The real
+// ViewClient contract accepts pageSize/maxItems/continuation on lifecycle list
+// requests; the browser harness transports them over its fixture URL.
+const PAGE_SIZE = 50;
+const MAX_ITEMS = 500;
+
 const statusText: Record<PageState['kind'], string> = {
   idle: '等待查询',
   loading: '正在读取需求',
   cancelled: '查询已取消',
+  'cursor-invalid': '续页已失效，请重新读取',
   unavailable: '需求不可用',
   unsupported: '该查询不受支持',
   'invalid-request': '查询参数无效',
@@ -47,8 +60,21 @@ function createFixtureView(subject: Subject): ViewClient {
       if (request.requirementId) params.set('id', request.requirementId);
       const lifecycle = (request as { lifecycle?: unknown }).lifecycle;
       if (!request.requirementId && lifecycle === 'completed') params.set('scope', 'completed');
+      const rawRequest = request as { continuation?: unknown };
+      const continuation = rawRequest.continuation;
+      if (!request.requirementId && typeof continuation === 'string' && continuation.length > 0) {
+        params.set('continuation', continuation);
+      }
+      // Background version probes use the legacy unpaged read (no pager token
+      // minting). Keep the URL shape stable for existing route-based tests and
+      // signal this harness transport choice with a header.
+      const headers: Record<string, string> = {};
+      if (!request.requirementId && request.pageSize === undefined && request.maxItems === undefined &&
+          continuation === undefined) {
+        headers['X-Worknerve-Timeline-Unpaged'] = '1';
+      }
       try {
-        const response = await fetch('/fixture/query?' + params, { signal });
+        const response = await fetch('/fixture/query?' + params, { signal, headers });
         return response.ok ? await response.json() as ViewQueryResult : { status: 'unavailable' };
       } catch {
         return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
@@ -311,6 +337,13 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
   const foregroundRef = useRef(false);
   const foregroundControllerRef = useRef<AbortController | undefined>(undefined);
   const backgroundControllerRef = useRef<AbortController | undefined>(undefined);
+  const loadMoreControllerRef = useRef<AbortController | undefined>(undefined);
+  const loadMoreSeqRef = useRef(0);
+  const loadMoreInFlightRef = useRef(false);
+  // A change hint received while a continuation is in flight is queued, not
+  // dropped: after the old page settles, the UI probes the fresh authorized
+  // baseline and resets instead of appending stale content (#104 F2).
+  const pendingRefreshRef = useRef(false);
   const lastQueryRef = useRef<QueryKey | undefined>(undefined);
   // Background refresh replaces authorized data in place. Capture the
   // viewport right before the state swap and restore it before paint so a
@@ -320,9 +353,12 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
   const originalRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   function applyResult(result: ViewQueryResult): PageState {
-    if (isOkTimeline(result)) return { kind: 'ready', data: result };
+    if (isOkTimeline(result)) {
+      return { kind: 'ready', data: result, items: result.items, loadingMore: false };
+    }
     switch (result.status) {
       case 'cancelled': return { kind: 'cancelled' };
+      case 'cursor-invalid': return { kind: 'cursor-invalid' };
       case 'unsupported': return { kind: 'unsupported' };
       case 'invalid-request': return { kind: 'invalid-request' };
       default: return { kind: 'unavailable' };
@@ -331,6 +367,10 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
 
   async function runBackgroundRefresh() {
     if (closedRef.current || foregroundRef.current) return;
+    if (loadMoreInFlightRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
     const query = lastQueryRef.current;
     if (!query || stateRef.current.kind !== 'ready') return;
     const token = ++tokenRef.current;
@@ -338,6 +378,9 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     backgroundControllerRef.current?.abort();
     const controller = new AbortController();
     backgroundControllerRef.current = controller;
+    // Unpaged baseline probe: it does not touch the continuation token
+    // registry, so repeated hidden-only SSE changes cannot mint/evict the
+    // user's current continuation token (#104 F3).
     const result = await view.query({
       capability: 'workbench.timeline.read',
       lifecycle: query.scope,
@@ -348,9 +391,35 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     if (token !== tokenRef.current || epoch !== epochRef.current || closedRef.current) return;
     if (controller.signal.aborted) return;
     if (isOkTimeline(result)) {
-      // Keep expansion/focus/scroll untouched: only authorized data is updated.
+      const current = stateRef.current;
+      if (current.kind !== 'ready') return;
+      // Hidden/unauthorized changes keep the same authorized version: do not
+      // re-render, so already loaded pages, focus and scroll are untouched.
+      if (current.data.version === result.version && current.data.scope === result.scope) return;
+      // A visible baseline change invalidates old continuation tokens. Fetch
+      // the fresh first page of the new paged baseline (one new chain only on
+      // real visible change) and reset, keeping focus/scroll stable.
+      let fresh: OkTimeline = result;
+      if (query.requirementId === undefined) {
+        const paged = await view.query({
+          capability: 'workbench.timeline.read',
+          lifecycle: query.scope,
+          pageSize: PAGE_SIZE,
+          maxItems: MAX_ITEMS
+        }, controller.signal);
+        if (token !== tokenRef.current || epoch !== epochRef.current || closedRef.current) return;
+        if (controller.signal.aborted) return;
+        if (isOkTimeline(paged) && paged.page !== undefined && paged.version === result.version) {
+          fresh = paged;
+        }
+      }
       preserveScrollRef.current = { x: window.scrollX, y: window.scrollY };
-      setState({ kind: 'ready', data: result });
+      setState({
+        kind: 'ready',
+        data: fresh,
+        items: fresh.items,
+        loadingMore: false
+      });
     }
   }
   const refreshRef = useRef(runBackgroundRefresh);
@@ -371,9 +440,14 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       closedRef.current = 'revoked';
       epochRef.current += 1;
       tokenRef.current += 1;
+      loadMoreSeqRef.current += 1;
+      pendingRefreshRef.current = false;
       foregroundRef.current = false;
+      loadMoreInFlightRef.current = false;
       foregroundControllerRef.current?.abort();
       backgroundControllerRef.current?.abort();
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = undefined;
       setClosedReason('revoked');
       setExpanded(new Set());
       setState({ kind: 'unavailable' });
@@ -383,9 +457,14 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       closedRef.current = 'closed';
       epochRef.current += 1;
       tokenRef.current += 1;
+      loadMoreSeqRef.current += 1;
+      pendingRefreshRef.current = false;
       foregroundRef.current = false;
+      loadMoreInFlightRef.current = false;
       foregroundControllerRef.current?.abort();
       backgroundControllerRef.current?.abort();
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = undefined;
       setClosedReason('closed');
       setExpanded(new Set());
       setState({ kind: 'unavailable' });
@@ -402,6 +481,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       source.close();
       foregroundControllerRef.current?.abort();
       backgroundControllerRef.current?.abort();
+      loadMoreControllerRef.current?.abort();
     };
   }, [subject]);
 
@@ -412,8 +492,13 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     const query: QueryKey = requirementId === undefined ? { scope } : { scope, requirementId };
     const epoch = ++epochRef.current;
     const token = ++tokenRef.current;
+    loadMoreSeqRef.current += 1;
+    loadMoreInFlightRef.current = false;
+    pendingRefreshRef.current = false;
     foregroundControllerRef.current?.abort();
     backgroundControllerRef.current?.abort();
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = undefined;
     const controller = new AbortController();
     foregroundControllerRef.current = controller;
     foregroundRef.current = true;
@@ -425,7 +510,9 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     const result = await view.query({
       capability: 'workbench.timeline.read',
       lifecycle: query.scope,
-      ...(query.requirementId === undefined ? {} : { requirementId: query.requirementId })
+      ...(query.requirementId === undefined
+        ? { pageSize: PAGE_SIZE, maxItems: MAX_ITEMS }
+        : { requirementId: query.requirementId })
     }, controller.signal);
     if (token !== tokenRef.current || epoch !== epochRef.current || closedRef.current) return;
     if (foregroundControllerRef.current === controller) {
@@ -436,12 +523,95 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     setState(applyResult(result));
   }
 
+  async function loadMore() {
+    if (closedRef.current || loadMoreInFlightRef.current) return;
+    const current = stateRef.current;
+    if (current.kind !== 'ready' || current.loadingMore) return;
+    const page = current.data.page;
+    const continuation = page?.continuation;
+    if (!page?.hasMore || typeof continuation !== 'string' || continuation.length === 0) return;
+    const query = lastQueryRef.current;
+    // Single-requirement detail is not paged; only lifecycle lists have a
+    // continuation from the server.
+    if (!query || query.requirementId !== undefined) return;
+    const epoch = epochRef.current;
+    const token = ++tokenRef.current;
+    const seq = ++loadMoreSeqRef.current;
+    loadMoreInFlightRef.current = true;
+    loadMoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+    setState(previous => previous.kind === 'ready' ? { ...previous, loadingMore: true } : previous);
+    const result = await view.query({
+      capability: 'workbench.timeline.read',
+      lifecycle: query.scope,
+      pageSize: PAGE_SIZE,
+      maxItems: MAX_ITEMS,
+      continuation
+    }, controller.signal);
+    // A late old page (scope/subject/epoch/revocation/foreground change) must
+    // never append to or replace the current list.
+    if (token !== tokenRef.current || epoch !== epochRef.current || seq !== loadMoreSeqRef.current ||
+        closedRef.current) return;
+    loadMoreInFlightRef.current = false;
+    if (loadMoreControllerRef.current === controller) loadMoreControllerRef.current = undefined;
+    if (controller.signal.aborted) return;
+    if (pendingRefreshRef.current) {
+      // The old page belongs to a possibly changed baseline: discard it and
+      // probe/reset from the fresh authorized baseline instead of appending.
+      pendingRefreshRef.current = false;
+      setState(previous => previous.kind === 'ready' ? { ...previous, loadingMore: false } : previous);
+      preserveScrollRef.current = { x: window.scrollX, y: window.scrollY };
+      void refreshRef.current();
+      return;
+    }
+    if (result.status === 'ok' && isOkTimeline(result)) {
+      const latest = stateRef.current;
+      if (latest.kind !== 'ready') return;
+      if (result.scope !== latest.data.scope || result.version !== latest.data.version ||
+          result.businessTimeZone !== latest.data.businessTimeZone) {
+        // Defensive: a page from a different baseline is never mixed in.
+        setExpanded(new Set());
+        setState({ kind: 'cursor-invalid' });
+        return;
+      }
+      const existing = new Set(latest.items.map(item => item.id));
+      const appended = result.items.filter(item => !existing.has(item.id));
+      // Preserve the user's current scroll position and focus on the trigger
+      // button while atomically appending the next authorized page.
+      preserveScrollRef.current = { x: window.scrollX, y: window.scrollY };
+      setState({
+        kind: 'ready',
+        data: result,
+        items: [...latest.items, ...appended],
+        loadingMore: false
+      });
+      return;
+    }
+    // Any failure resets the loaded pages and drops the continuation token.
+    setExpanded(new Set());
+    if (result.status === 'cursor-invalid') {
+      setState({ kind: 'cursor-invalid' });
+    } else if (result.status === 'cancelled') {
+      setState({ kind: 'cancelled' });
+    } else if (result.status === 'invalid-request') {
+      setState({ kind: 'invalid-request' });
+    } else {
+      setState({ kind: 'unavailable' });
+    }
+  }
+
   function cancel() {
     epochRef.current += 1;
     tokenRef.current += 1;
+    loadMoreSeqRef.current += 1;
+    loadMoreInFlightRef.current = false;
+    pendingRefreshRef.current = false;
     foregroundControllerRef.current?.abort();
     foregroundControllerRef.current = undefined;
     backgroundControllerRef.current?.abort();
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = undefined;
     foregroundRef.current = false;
     setExpanded(new Set());
     setState({ kind: 'cancelled' });
@@ -458,6 +628,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
 
   const closed = closedReason !== null;
   const data = state.kind === 'ready' ? state.data : undefined;
+  const items = state.kind === 'ready' ? state.items : [];
   const coverageText = data?.coverage === 'partial' ? '部分覆盖' : data?.coverage === 'unknown' ? '覆盖未知' : '完整';
 
   return (
@@ -507,6 +678,9 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
         {closedReason === 'revoked' && (
           <p role="alert" className="revoked-note">访问已撤销，已立即清除受限内容（含已展开的改期依据）。</p>
         )}
+        {state.kind === 'cursor-invalid' && (
+          <p className="partial-note" role="note">续页令牌已失效（过期、内容或授权基线变化）。旧页与旧令牌已清除，请重新读取。</p>
+        )}
         {state.kind === 'ready' && data && (
           <>
             {data.coverage === 'complete' ? (
@@ -518,9 +692,9 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
                 不代表其余事项不存在，也不能据此认定某个范围为空。
               </p>
             )}
-            {data.items.length > 0 ? (
+            {items.length > 0 ? (
               <ul aria-label="获准需求" className="timeline-list">
-                {data.items.map(item => (
+                {items.map(item => (
                   <RequirementCard
                     key={item.id}
                     item={item}
@@ -541,6 +715,30 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
                 覆盖不完整（{coverageText}）：无法断定没有
                 {data.scope === 'completed' ? '已完成' : data.scope === 'requirement' ? '指定' : '进行中'}需求，未显示结果不代表空集。
               </p>
+            )}
+            {data.page && (
+              <div className="paging-actions">
+                <p className="paging-status" aria-live="polite">
+                  已显示 {items.length} 条获准需求 · 本次剩余预算 {data.page.remainingBudget}
+                  {data.page.hasMore ? ' · 仍有更多' : ' · 已到可见末尾'}
+                </p>
+                {data.page.hasMore && data.page.continuation && (
+                  <button
+                    type="button"
+                    className="load-more"
+                    aria-busy={state.loadingMore}
+                    aria-disabled={state.loadingMore}
+                    onClick={() => { if (!state.loadingMore) void loadMore(); }}
+                  >
+                    {state.loadingMore ? '正在加载更多…' : '继续加载'}
+                  </button>
+                )}
+                {data.page.hasMore && !data.page.continuation && data.page.limitations.includes('budget-exhausted') && (
+                  <p className="partial-note" role="note">
+                    已达到本次续页总预算上限，仍有未显示的获准需求；请重新读取后继续，不宣称已显示全部。
+                  </p>
+                )}
+              </div>
             )}
           </>
         )}
