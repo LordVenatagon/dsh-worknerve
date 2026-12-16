@@ -89,11 +89,11 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 | 读回 | 如何处理 |
 | --- | --- |
-| `observed`（退出码 0） | 按 `next` 核实共享路径和基准。产品工作先找 DSH 里第一个受阻操作，再追溯设计、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
+| `observed`（退出码 0） | 按 `next` 核实共享路径和基准。产品工作查完整业务路径缺口，再核实设计、依赖和负责人。即使没有开放事项，也回到父目标与独立证据。 |
 | `partial` 或 `changed_during_read`（退出码 2） | 定位 `incomplete` 涉及的 PR 或重新读取已漂移的基准；已发现的交叠仍值得核实。 |
 | 读取失败（退出码 1） | 记录证据不可用，核实现有 GitHub 读取通道。缺失信息不解释为零工作。 |
 
-**先核实实际入口。** `identify_first_blocked_dsh_user_action` 提醒协调者沿[首个产品场景](PRODUCT-ROADMAP.md#dsh-first)核对已能使用的部分。观察结果不授权进入宿主。维护和独立研究沿用原目标。`recheck_pr_base_against_main` 表示指向 main 的 PR 返回的 `baseSha` 与本次读取的主线 `commit` 不同。只复核本次要送审或合入的组合及对应检查，不因无关旧 PR 触发同步或阻塞当前工作。相同也不能证明分支包含主线或 CI 已通过，仍需在合流前核实。
+**核实完整业务。** `trace_business_flow_to_dsh` 提醒协调者沿[首个产品场景](PRODUCT-ROADMAP.md#dsh-first)核对来源、正式业务处理、持久化、授权及 DSH 消费。它替代原先从界面第一个受阻操作选工作的提示。观察结果不授权进入宿主。维护和独立研究沿用原目标。`recheck_pr_base_against_main` 表示指向 main 的 PR 返回的 `baseSha` 与本次读取的主线 `commit` 不同。只复核本次要送审或合入的组合及对应检查，不因无关旧 PR 触发同步或阻塞当前工作。相同也不能证明分支包含主线或 CI 已通过，仍需在合流前核实。
 
 **查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
 

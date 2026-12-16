@@ -142,7 +142,7 @@ export function projectReview(read = github) {
       ...(overlaps.length ? ['coordinate_shared_paths'] : []),
       ...(pulls.some(pull => pull.base === 'main' && pull.baseSha !== commit)
         ? ['recheck_pr_base_against_main'] : []),
-      'identify_first_blocked_dsh_user_action',
+      'trace_business_flow_to_dsh',
       'trace_design_to_tasks_and_consumers',
       ...(pulls.length ? ['check_existing_delivery_and_dependencies'] : []),
       ...(issues.length ? ['verify_scope_owner_and_current_attempt'] : []),

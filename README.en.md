@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **Our first product goal is a requirements workbench inside DSH.** Open a requirement from the shared calendar, check the next milestone and the evidence behind a schedule change, then return to the same date. [User journey and limits](docs/PRODUCT-ROADMAP.md#dsh-first)
+> **Our first goal is to carry a schedule change from its source through to DSH.** The core processes and persists the plan and its history. Authorized users can check the change and its evidence in the shared calendar and requirement details. Backend work can come first. [User journey and limits](docs/PRODUCT-ROADMAP.md#dsh-first)
 
 ## What WorkNerve is
 
@@ -82,7 +82,7 @@ Atlas explores the intended business observation experience; it is not a final p
 | Platform SDK / executor and enterprise integration | Their existing authorization and acceptance gates apply |
 | Release | Unreleased; #10 remains an independent acceptance track |
 
-[J04/J05](docs/architecture/software/ENGINEERING.md) and [J06](docs/architecture/software/README.md#j06) define dependencies and acceptance criteria. Prioritize the first blocked user action. M4, live connections and release retain their own authorization requirements.
+[J04/J05](docs/architecture/software/ENGINEERING.md) and [J06](docs/architecture/software/README.md#j06) define dependencies and acceptance criteria. Order work by the dependencies of the complete business flow. M4, live connections and release retain their own authorization requirements.
 
 ## Repository layout
 
