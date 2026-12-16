@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { collectRows, traceDesign } from '../project-trace.mjs';
+import { collectRows, traceDesign, traceReschedule } from '../project-trace.mjs';
 
 test('J06 scope finds both design tables, including the return trip and empty dependency', () => {
   const { commit, rows, gaps } = traceDesign('HEAD', ['XCON']);
@@ -70,4 +70,39 @@ test('the original release, public platform and P2 rows remain accessible', () =
     assert.equal(Object.entries(rows).filter(([id, locations]) =>
       family.test(id) && locations.some(row => row.path === path)).length, count);
   }
+});
+
+test('R-101 links business inputs, the actual DD-09 example and Atlas in the same revision', () => {
+  const { commit, rows, gaps } = traceDesign('HEAD', ['R-101', 'XCON-04']);
+  assert.deepEqual(gaps, []);
+  assert.equal(rows['XCON-04'].length, 2);
+  const scenario = rows['R-101'];
+  assert.deepEqual(traceDesign(commit, ['R-101']).rows['R-101'], scenario);
+  const body = scenario.find(row => row.path.endsWith('/WORKBENCH.md'));
+  assert.match(body.text, /保持选中.*真实改期发生时间.*新计划日期/);
+  assert.ok(scenario.some(row => row.path.endsWith('/STRUCTURE.md')));
+  assert.ok(scenario.some(row => row.text.includes('首屏今日')));
+  assert.ok(scenario.some(row => row.text.includes('关闭恢复焦点')));
+  assert.ok(scenario.some(row => row.path.endsWith('.html')));
+  assert.ok(scenario.some(row => row.path.endsWith('.png')));
+
+  // The same text in a summary, a duplicated gate or an absent image is not evidence.
+  const lines = scenario.filter(row => row.line).map(row =>
+    commit + ':' + row.path + ':' + row.line + ':' + row.text);
+  const copy = lines.find(line => line.includes('| T-04 |'));
+  const broken = [...lines, copy].join('\n').replace(body.path, 'docs/PRODUCT-ROADMAP.md');
+  const files = scenario.filter(row => row.path.endsWith('.html')).map(row => row.path);
+  const missing = traceReschedule(broken, files).gaps;
+  assert.equal(missing.length, 3);
+  for (const marker of ['WORKBENCH.md', 'T-04', 'Baseline.png']) {
+    assert.ok(missing.some(gap => gap.includes(marker)));
+  }
+});
+
+test('trace distinguishes design pointers from verdicts across backend and product work', () => {
+  const output = execFileSync(process.execPath, ['scripts/project-trace.mjs', 'HEAD', 'XCON-04', 'R-101'],
+    { encoding: 'utf8' });
+  assert.match(output, /未执行验收.*现行契约.*可替换的做法/);
+  assert.match(output, /XCON-04.*原空查询失效/);
+  assert.match(output, /DSH-Atlas456-Baseline.png .*只读原型/);
 });

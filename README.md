@@ -64,7 +64,7 @@ Connect. Understand. Perceive. Collaborate.
 
 ![Atlas 4.5.6 合成数据交互原型](baseline/DSH-Handoff-4.5.6/references/DSH-Atlas456-Baseline.png)
 
-Atlas 用于探索业务观察意图，不是最终产品截图。演示使用合成数据，默认开启持续提醒；正式产品允许重做视觉、布局、手势、动效及渲染技术，但须保留地图式观察空间、时间维度、业务层级、原位变化感知及空间连续性，不能缩减能力或降低体验。
+Atlas 是探索业务观察方式的原型。下一版要让人更容易识别变化、判断影响和找到依据。演示使用合成数据，默认开启持续提醒；正式产品允许重做视觉、布局、手势、动效及渲染技术，但须保留地图式观察空间、时间维度、业务层级、原位变化感知及空间连续性，不能缩减能力或降低体验。
 
 [现行体验替代原则](docs/PRODUCT-ROADMAP.md#atlas-产品体验基线的替代原则accepted2026-12-09) · [DD-09](docs/architecture/software/WORKBENCH.md#dd-09) · [原 P2 验收](docs/FIRST-RELEASE-GATES.md)。冻结原件保持只读。
 
@@ -77,7 +77,7 @@ Atlas 用于探索业务观察意图，不是最终产品截图。演示使用�
 | 正式源码目录 | main 已落位；四个私有 workspace 包、六域四内核 |
 | M1 | [阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，基准 `687653a` |
 | M2 / M3 | [M2 的 R-101 合成切片](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)与 [M3 有界合成范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129)获验收，原后置项保留 |
-| 可用性 | 独立浏览器时间轴和临时 DSH Web 探针分别有证据。在 DSH 内完成上述操作仍待验证。[宿主入口与边界](packages/dsh-plugin/README.md) |
+| 可用性 | [#111](https://github.com/LordVenatagon/dsh-worknerve/pull/111) 已提供临时 DSH Web 合成试用。侧栏月历能查看改期，仍未满足[共享时间轴的操作要求](docs/PRODUCT-ROADMAP.md#dsh-first)。[试用说明](packages/dsh-plugin/README.md) |
 | DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
 | 发布 | 尚未发布；#10 独立验收轨继续保持 |
@@ -145,7 +145,7 @@ node tests/harness/main.mjs
 
 ## 历史资产与研究
 
-旧 Atlas、SIM03/04、参考实现与原始 oracle 保留独立价值，但不决定正式工程结构，也不证明新架构通过验收。Canonical Protocol 1.0.0-rc.2 仍是现行唯一协议候选，尚未正式冻结；不可另建竞争 Schema。
+[保留承诺，改进方案](docs/DEVELOPMENT-GOVERNANCE.md#design-intent)。以真实使用结果检验改进。Atlas、SIM03/04 和参考实现用于对照，原始 oracle 继续独立验证行为。这些资料无法单独证明新架构通过验收。Canonical Protocol 1.0.0-rc.2 仍是现行唯一协议候选，尚未正式冻结；不可另建竞争 Schema。
 
 [协议候选](reference/S1-RC02-05/) · [历史 SIM03/04](verification/legacy/sim03-04/README.md) · [固定复现 checkout](https://github.com/LordVenatagon/dsh-worknerve/tree/e8a00f1a1974cf487de151bd20bf9b2c45d79023) · [原完整介绍与参考回归步骤](https://github.com/LordVenatagon/dsh-worknerve/blob/1a7702656b3b3419ecaa377347fb95896bd50783/README.md) · [市场与技术研究](docs/research/market/README.md)
 
