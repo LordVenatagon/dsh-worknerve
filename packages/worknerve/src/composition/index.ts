@@ -643,6 +643,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     (options.recovery?.mode === 'fail-closed' &&
       options.r101DatabasePath !== undefined && options.req050DatabasePath !== undefined);
   let recoveryState: RuntimeRecoveryState | undefined;
+  let legacyUnavailableReason: 'recovery-marked-requires-recovery-mode' | 'legacy-runtime-unavailable' | undefined;
   const changeListeners = new Set<() => void>();
   const deltaListeners = new Set<(notification: ViewDeltaNotification) => void>();
 
@@ -672,29 +673,67 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     }
   }
 
+  function persistedRecovery(): RuntimeRecoveryState | null | undefined {
+    if (!recoveryRequested || !current?.r101) return undefined;
+    try {
+      return current.r101.recoveryState();
+    } catch {
+      return undefined;
+    }
+  }
+  function recoverySuperseded() {
+    if (!recoveryRequested || !current?.r101) return false;
+    const persisted = persistedRecovery();
+    if (!persisted || !recoveryState) return persisted !== recoveryState;
+    return persisted.status !== recoveryState.status ||
+      persisted.incarnation !== recoveryState.incarnation ||
+      persisted.reconfirmations.length !== recoveryState.reconfirmations.length;
+  }
   function recoveryFresh() {
-    return !recoveryRequested || recoveryState?.status === 'fresh-baseline-only';
+    if (!recoveryRequested) return true;
+    const memory = recoveryState;
+    if (!memory || memory.status !== 'fresh-baseline-only' || memory.reconfirmations.length === 0) return false;
+    const persisted = persistedRecovery();
+    return persisted?.status === 'fresh-baseline-only' &&
+      persisted.incarnation === memory.incarnation &&
+      persisted.reconfirmations.length > 0;
   }
   // Long-lived facades (r101(), req050(), risk(), r101Source/r101View) capture
   // the recovery incarnation they were issued under. Any new admission
   // (including a blocked one) advances the incarnation and fences them all.
   function recoveryFacadeAlive(expectedIncarnation: number | undefined) {
     if (!recoveryRequested) return true;
-    return recoveryState?.status === 'fresh-baseline-only' &&
-      recoveryState.incarnation === expectedIncarnation;
+    const memory = recoveryState;
+    if (!memory || memory.status !== 'fresh-baseline-only' || memory.reconfirmations.length === 0 ||
+        memory.incarnation !== expectedIncarnation) return false;
+    const persisted = persistedRecovery();
+    return persisted?.status === 'fresh-baseline-only' &&
+      persisted.incarnation === expectedIncarnation &&
+      persisted.reconfirmations.length > 0;
   }
   function recoverySubjectAllowed(subject: string) {
     if (!recoveryRequested) return true;
+    // F3: subject/scope predicates are also admission predicates; never rely on
+    // stale in-memory reconfirmations after another instance superseded us.
+    if (!recoveryFresh()) return false;
     return Boolean(subject) && recoveryState?.status === 'fresh-baseline-only' &&
       recoveryState.reconfirmations.some(entry => entry.subject === subject);
   }
   function recoveryScopeAllowed(subject: string, scope: string) {
     if (!recoveryRequested) return true;
+    if (!recoveryFresh()) return false;
     return Boolean(subject) && Boolean(scope) && recoveryState?.status === 'fresh-baseline-only' &&
       recoveryState.reconfirmations.some(entry => entry.subject === subject && entry.scope === scope);
   }
   function recoverySummary() {
     if (!recoveryRequested) {
+      if (legacyUnavailableReason) {
+        return Object.freeze({
+          enabled: false, status: 'unavailable' as const, admission: 'closed' as const,
+          delivery: 'closed' as const, realtime: false, recoveryClaim: 'unverified' as const,
+          reason: legacyUnavailableReason
+        });
+      }
       return Object.freeze({
         enabled: false, status: 'legacy' as const, delivery: 'legacy' as const, realtime: true
       });
@@ -703,6 +742,13 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       return Object.freeze({
         enabled: true, status: 'unavailable' as const, recoveryClaim: 'unverified' as const,
         admission: 'closed' as const, delivery: 'closed' as const, realtime: false
+      });
+    }
+    if (recoverySuperseded()) {
+      return Object.freeze({
+        enabled: true, status: 'unavailable' as const, reason: 'recovery-state-superseded' as const,
+        recoveryClaim: 'unverified' as const, admission: 'closed' as const,
+        delivery: 'closed' as const, realtime: false
       });
     }
     const state = recoveryState;
@@ -736,6 +782,9 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     const updatedAt = new Date().toISOString();
     const nextIncarnation = previousIncarnation + 1;
     if (!acquired.r101 || !acquired.req050) throw new Error('Recovery-aware runtime requires R-101 and REQ-050 stores');
+    // Preflight the R-101 write lock before touching either owner: a BUSY lock
+    // on R-101 then leaves both SQLite files unchanged (no partial fence).
+    if (!acquired.r101.probeRecoveryWriteLock()) throw new Error('Recovery R-101 write lock unavailable');
     const riskResult = acquired.req050.applyRecoveryFence({
       status, recoveryIncarnation: nextIncarnation, continuity, reconfirmations, gateJson, updatedAt
     });
@@ -959,11 +1008,28 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           commitRecovery(
             acquired, 'blocked', 'unknown', Object.freeze([]), gateJson, existing?.incarnation ?? 0
           );
+        } else {
+          // Legacy opt-out is refused for any database carrying a durable
+          // recovery marker (R-101 recovery_state row, REQ-050 recovery_fence/
+          // fenced-intent row, or recovery-* canceled reminder/due residue).
+          // A never-recovery-marked ordinary legacy database is unaffected.
+          const r101Marked = acquired.r101?.hasRecoveryMarker() ?? false;
+          const req050Marked = acquired.req050?.hasRecoveryMarker() ?? false;
+          if (r101Marked || req050Marked) {
+            legacyUnavailableReason = 'recovery-marked-requires-recovery-mode';
+            await close();
+            return 'unavailable';
+          }
         }
+        // O3: a successful start (including a retry after a transient legacy
+        // acquisition failure on the same runtime) clears any stale refusal
+        // marker so recovery().state() reports the live legacy path again.
+        legacyUnavailableReason = undefined;
         current = acquired;
         return 'started';
       } catch {
         if (recoveryRequested) unusable = true;
+        else legacyUnavailableReason ??= 'legacy-runtime-unavailable';
         if (owner === generation) await close();
         return 'unavailable';
       }
@@ -977,7 +1043,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           if (!recoveryRequested) {
             return Object.freeze({ status: 'unavailable' as const, reason: 'recovery-not-enabled' });
           }
-          if (!recoveryConfigValid || !current || !recoveryState || unusable) {
+          if (!recoveryConfigValid || !current || !recoveryState || unusable || recoverySuperseded()) {
             return Object.freeze({ status: 'unavailable' as const, reason: 'runtime-unavailable' });
           }
           try {
@@ -1090,7 +1156,16 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           const result = activeStore.revoke(subject);
           if (recoveryRequested && recoveryFresh()) {
             const updated = activeStore.withdrawRecoveryScope(subject, 'R-101');
-            if (updated) recoveryState = updated;
+            if (updated) {
+              recoveryState = updated;
+              if (updated.status === 'blocked' || updated.reconfirmations.length === 0) {
+                // O1: last reconfirmation withdrawn -> persist blocked in both
+                // owners and advance incarnation; no fresh+[] window survives.
+                if (current) {
+                  commitRecovery(current, 'blocked', 'unknown', Object.freeze([]), updated.gateJson, updated.incarnation);
+                }
+              }
+            }
           }
           notifyViewChange();
           return result;
@@ -1237,7 +1312,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       const generation = owner;
       const activeStore = current?.r101;
       if (!generation || !activeStore) return undefined;
-      if (recoveryRequested && !recoveryScopeAllowed(subject, 'R-101')) {
+      if (recoveryRequested && (!recoveryFresh() || !recoveryScopeAllowed(subject, 'R-101'))) {
         return deriveR101Perception({ status: 'unavailable' });
       }
       return deriveR101Perception(activeStore.read({ subject, requirementId: 'R-101' }));
@@ -1417,7 +1492,14 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           const result = activeStore.revoke(request);
           if (result.status === 'ok' && recoveryRequested && recoveryFresh() && typeof request?.subject === 'string') {
             const updated = current?.r101?.withdrawRecoveryScope(request.subject, 'REQ-050');
-            if (updated) recoveryState = updated;
+            if (updated) {
+              recoveryState = updated;
+              if (updated.status === 'blocked' || updated.reconfirmations.length === 0) {
+                if (current) {
+                  commitRecovery(current, 'blocked', 'unknown', Object.freeze([]), updated.gateJson, updated.incarnation);
+                }
+              }
+            }
           }
           if (result.status === 'ok') notifyViewChange();
           return result;
@@ -1437,7 +1519,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
       const activeStore = current?.req050;
       if (!generation || !activeStore) return undefined;
       try {
-        if (recoveryRequested && !recoveryScopeAllowed(subject, 'REQ-050')) {
+        if (recoveryRequested && (!recoveryFresh() || !recoveryScopeAllowed(subject, 'REQ-050'))) {
           return deriveReq050Perception({ status: 'unavailable' });
         }
         const ports = options.ports;

@@ -695,6 +695,10 @@ export function createR101Store(database: R101Database) {
   const updateRecoveryAuthorizationRow = database.prepare(
     'UPDATE recovery_state SET reconfirmations_json = ?, gate_json = ? WHERE id = 1'
   );
+  const downgradeRecoveryRow = database.prepare(
+    "UPDATE recovery_state SET status = 'blocked', continuity = 'unknown', reconfirmations_json = '[]', gate_json = ? WHERE id = 1"
+  );
+  const selectRecoveryMarker = database.prepare('SELECT 1 AS present FROM recovery_state LIMIT 1');
   const selectExistingGrantSubjects = database.prepare('SELECT subject FROM grant WHERE requirementId = ? ORDER BY subject');
   const revokeAllPersonalHandles = database.prepare('UPDATE personal_view_handle SET revoked = 1 WHERE revoked = 0');
 
@@ -739,6 +743,25 @@ export function createR101Store(database: R101Database) {
     if (closed) return null;
     const row = selectRecoveryRow.get() as Row | undefined;
     return row ? parseRecoveryRow(row) : null;
+  }
+  function hasRecoveryMarker(): boolean {
+    if (closed) return true;
+    try {
+      return selectRecoveryMarker.get() !== undefined;
+    } catch {
+      return true;
+    }
+  }
+  function probeRecoveryWriteLock(): boolean {
+    if (closed) return false;
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      database.exec('ROLLBACK');
+      return true;
+    } catch {
+      try { if (database.isTransaction) database.exec('ROLLBACK'); } catch { /* preserve probe failure */ }
+      return false;
+    }
   }
 
   // Recovery-aware admission (#71 follow-up): persist the gate decision and rotate
@@ -842,6 +865,37 @@ export function createR101Store(database: R101Database) {
           gateJson = JSON.stringify(gate);
         }
       } catch { /* Keep the original audit gate JSON if it is not parseable. */ }
+      if (remaining.length === 0) {
+        // O1: never persist fresh-baseline-only with zero reconfirmations.
+        let downgradedGate = gateJson;
+        try {
+          const gate = JSON.parse(gateJson) as Record<string, unknown>;
+          if (gate && typeof gate === 'object') {
+            gate.decision = 'blocked';
+            gate.recoveryClaim = 'unverified';
+            gate.continuity = 'unknown';
+            gate.admission = 'closed';
+            gate.delivery = 'closed';
+            gate.realtime = false;
+            gate.reconfirmedBaselines = [];
+            gate.reasons = [{
+              code: 'all-reconfirmations-withdrawn',
+              detail: 'explicit revocation removed every reconfirmed subject/scope; admission downgraded to blocked'
+            }];
+            downgradedGate = JSON.stringify(gate);
+          }
+        } catch { /* fall back to the already narrowed audit JSON */ }
+        downgradeRecoveryRow.run(downgradedGate);
+        database.exec('COMMIT');
+        return Object.freeze({
+          ...currentState,
+          status: 'blocked' as const,
+          continuity: 'unknown' as const,
+          delivery: 'closed' as const,
+          reconfirmations: Object.freeze([]),
+          gateJson: downgradedGate
+        });
+      }
       updateRecoveryAuthorizationRow.run(JSON.stringify(remaining), gateJson);
       database.exec('COMMIT');
       return Object.freeze({
@@ -1650,6 +1704,8 @@ export function createR101Store(database: R101Database) {
     },
 
     recoveryState,
+    hasRecoveryMarker,
+    probeRecoveryWriteLock,
     commitRecoveryDecision,
     withdrawRecoveryScope,
 

@@ -2,6 +2,8 @@
 
 > 结论先行：本切片把选项 A 的合成恢复门禁从 tests harness 推进到**生产策略模块 + 显式启用的 recovery-aware 受管运行时 + R-101/REQ-050 owner 持久恢复 fence**。实测关闭了上一轮最大残余“门禁仅 harness，原始 owner 在恢复副本仍可投递旧 pending/claimed”：在 recovery-aware 模式下，blocked/fresh-baseline-only 都由 SQLite 持久化，旧 pending/claimed/scheduled 提醒与旧确认持久取消/隔离并拒绝 claim/accept/投影为当前候选，**旧提醒行与旧确认不因重启复活**；旧 accepted 仅 history-only；新显式业务事件在新 basis 可正常产生并接受新提醒。**第一轮独立复核整改后采用更保守方案 A：每次 recovery-aware 重启一律持久 blocked，旧 fresh 重确认/授权不自动重建，必须宿主再次显式合法 `admit` 才能进入 fresh-baseline-only；fresh 中的显式撤权立即生效并持久撤回重确认，直接 `grant` 被禁用，旧长寿命 facade 以 incarnation epoch 立即 fence。** 这不是抗回滚证明、不是真正生产恢复方案、不认证当前可信输入、不接真实宿主/企业/外发；DP-03 Architecture Risk 保留，不宣称 #71 全量或 DP-03 完成，不签独立 PASS。
 
+> **后续硬化（PR #100 之后）**：O1 撤空降级、recovery-marked 库拒绝 legacy opt-out 绕过、最小合成故障矩阵见 [WN-M3-DP03-HARDENING.md](WN-M3-DP03-HARDENING.md)。本报告保留为运行时集成与 F1/F2 整改记录。
+
 ## 任务、授权、基准与状态
 
 - 任务：`WN-M3-DP03-RESTORE` / [#71](https://github.com/LordVenatagon/dsh-worknerve/issues/71)；维护者 D1=选项 A（#2 comment `7733292129`）：保守 fail-closed 合成恢复门禁；不先建独立可信锚点/中心服务/不改信任架构；不证明抗回滚、不提供真正生产恢复方案；DP-03 Architecture Risk 保留。维护者 2026-12-15“没有完成的点正常推进 彻底完成并验证完了就合并到 main”要求继续推进此残余。

@@ -43,8 +43,22 @@ runtime.recovery().state();            // { enabled, status, recoveryIncarnation
 runtime.recovery().admit(input);       // evaluateRecoveryGate(input) + persist fence/incarnation + owner fencing
 ```
 
-Without `recovery`, legacy calls behave as before. With `recovery: { mode: 'fail-closed' }`
-both database paths are required. **Every recovery-aware `start()` / restart** persists
+Without `recovery`, an ordinary never-recovery-marked legacy database behaves as before.
+However, if either database carries any durable recovery marker (`R-101 recovery_state`
+row, `REQ-050 recovery_fence` / `recovery_fenced_intent` row, or a `recovery-*`
+cancelled reminder/due reason), the legacy runtime refuses to start (`start()` returns
+`unavailable`, no R-101/REQ-050/view facade is exposed) and does not clear the marker;
+while refused its `recovery().state()` reports `{enabled:false, status:'unavailable',
+admission:'closed', delivery:'closed', realtime:false, recoveryClaim:'unverified',
+reason:'recovery-marked-requires-recovery-mode'}` rather than claiming a live legacy
+path (a generic legacy acquisition failure reports `reason:'legacy-runtime-unavailable'`);
+the refusal marker is cleared when a later start on the same runtime succeeds (for
+example after a transient external lock is released), so `state()` returns to
+`{status:'legacy', delivery:'legacy', realtime:true}` for the now-working legacy path;
+opening those databases again requires recovery-aware mode plus a fresh explicit
+`admit`. A legacy backup that was never recovery-marked has no marker to detect and is
+still governed only by the legacy opt-out residual (no trusted anchor). With
+`recovery: { mode: 'fail-closed' }` both database paths are required. **Every recovery-aware `start()` / restart** persists
 `blocked` under a new recovery incarnation and does not reconstruct previous fresh
 reconfirmations or grants; the host must call `admit` again with valid current trusted
 inputs. Backup-resident integrity/marker/grant/approval evidence is never trusted.
@@ -57,6 +71,9 @@ While blocked, views/query/observe/observeDelta/Snapshot/Delta, R-101 reads/writ
 REQ-050/risk reads and commands fail closed; existing views, sources, and all long-lived
 `r101()`/`req050()`/`risk()` facades captured under a previous incarnation are
 immediately fenced (including `snapshotHead`, `revoke`, `grant`, `setConnectivity`).
+`r101Perception()` and `req050Perception()` are also admission-checked on every call
+through the DB-backed fresh/scope predicates, so a superseded instance cannot read a
+newer fresh generation's perception projections; they return only `{status:'unavailable'}`.
 Admission rotates R-101 authorization generations/revokes old handles and resets
 REQ-050 source grants and partition generations to the reconfirmed `REQ-050` scope only.
 Inside fresh-baseline-only, explicit `r101().revoke(subject)` or `req050().revoke(...)`
@@ -64,7 +81,11 @@ immediately denies the subject/scope and withdraws it from persisted recovery
 reconfirmations; direct `r101().grant`/`req050().grant` are disabled in recovery-aware
 mode so a revoke cannot be undone without a new explicit `admit(input)` whose current
 reconfirmation includes that subject+scope. Restart still returns blocked with no old
-grants or reconfirmations restored.
+grants or reconfirmations restored. When the last reconfirmation is withdrawn, the
+runtime and both SQLite owners (`recovery_state` and `recovery_fence`) are downgraded to
+persisted `blocked`/`closed` with a new incarnation; no `fresh-baseline-only` plus empty
+reconfirmation window survives, and all subject/global operations (including
+`snapshotHead` and `setConnectivity`) are unavailable until a new explicit `admit`.
 Old pending/claimed reminders are durably cancelled with `recovery-*` reasons, old
 scheduled dues with `recovery-delivery-closed`, old accepted reminders stay accepted as
 history-only and are refused by `claim`/`accept`; projections hide fenced old intents,
@@ -72,5 +93,10 @@ history-only and are refused by `claim`/`accept`; projections hide fenced old in
 basis can create new reminders normally. The pure policy lives in
 `src/kernels/data/recovery-gate.ts` and is re-exported by `@worknerve/core/structure` and
 `@worknerve/dsh-plugin/backend`. It does not authenticate current trusted inputs, does
-not prove rollback resistance and is not a production recovery plan; callers that omit
-the option remain on the legacy path.
+not prove rollback resistance and is not a production recovery plan. The R-101 write
+lock is preflighted before either owner is touched, so a held `BEGIN IMMEDIATE` lock
+yields closed/unavailable without partial owner state; a second recovery-aware start
+supersedes the first instance's fresh state in SQLite and fences its long-lived facades
+and both perception entry points.
+Single-writer, in-process assumptions remain; cross-process full concurrency, disk-full,
+true power loss, hardware faults and Windows ACL are not validated by this slice.
