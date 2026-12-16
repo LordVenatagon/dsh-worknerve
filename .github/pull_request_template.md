@@ -6,4 +6,4 @@ Refs #
 
 <!-- 无关联事项的轻量修正删去首行。授权、原验收和设计沿用原事项，变更范围时链接决定。 -->
 <!-- 仅在适用时补充共享契约、组合验证、关键反例、回滚、阻塞及负责人。阶段退出引用父事项。 -->
-<!-- 独立审查者按 docs/DEVELOPMENT-GOVERNANCE.md#pr-review 在本 PR 留短评，作者无需代填。 -->
+<!-- 纯说明、低风险局部修复免独立 Agent。功能、高风险或影响不明按可信 main 的 docs/DEVELOPMENT-GOVERNANCE.md#pr-review 独立审查。 -->
