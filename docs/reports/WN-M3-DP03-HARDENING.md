@@ -9,9 +9,10 @@
 - 隔离工作区：`D:\itemPerson\dsh-worknerve-wt\m3-dp03-hardening2`；分支 `codex/m3-dp03-hardening2`；base `main = 82fbc3b85bee3e6244c4a033d8ce55d366005f9f`（PR #100 已合入，工作区 clean）。
 - 分步提交：
   - `8ffa618cdab68896cc1ca524705fa2622cb8ac07` — `fix(m3): harden recovery downgrade, marked-legacy bypass and fault fence (#71)`：O1 降级、legacy 标记检测、owner 标记/锁预检、runtime DB-backed epoch/superseded 检查、14 例集成测试、README。
-  - 第一轮独立复核整改提交（`fix(m3): fence superseded perception reads and refused legacy state (#71 F3/O2)`）：F3/O2 实现、第 15 例回归、README 与本报告更新；最终 HEAD 见交付回执。
+  - `20c439e` — `fix(m3): fence superseded perception reads and refused legacy state (#71 F3/O2)`：F3/O2 整改实现、第 15 例回归。
+  - 第二轮复核 PASS 后非阻断静态观察 O3 收尾提交（`fix(m3): clear stale legacy refusal on successful retry (#71 O3)`）：成功 legacy start 清理 `legacyUnavailableReason`、第 16 例 O3 回归、README/报告更新；最终 HEAD 见交付回执。
   - 本报告文档提交（最终 HEAD 见交付回执）。
-- 状态：**第一轮复核 NEEDS_REVISION（F3 High + O2 Low）整改候选，review-ready，等待 lead 更新评审工作区并交独立复核**。实施者不自审、不签发 PASS。
+- 状态：第二轮独立复核 **PASS**（仅本硬化/故障矩阵切片，由复核者/lead 记录；实施者不签发 PASS）；非阻断静态观察 O3 已顺手收尾，候选等待 lead 确认。仍不宣称 #71 全量或 DP-03 完成。
 
 ## 第一轮独立复核整改（F3 High + O2 Low）
 
@@ -24,7 +25,12 @@
   - 整改：新增 `legacyUnavailableReason`；legacy start 因持久 recovery 标记拒绝设 `'recovery-marked-requires-recovery-mode'`；legacy 获取阶段其他失败设 `'legacy-runtime-unavailable'`。refused 时 `recovery().state()` 返回冻结 `{enabled:false, status:'unavailable', admission:'closed', delivery:'closed', realtime:false, recoveryClaim:'unverified', reason:<上述>}`；正常未标记 legacy start 仍返回 `{enabled:false,status:'legacy',delivery:'legacy',realtime:true}`。
   - 回归：`assertLegacyRefusesMarked` 对 blocked/fresh marked、单标记变体、损坏状态矩阵等每次被拒 legacy 断言 refused state 形状与 reason；malformed-recovery-state-schema 因 owner 打开失败断言 reason `legacy-runtime-unavailable`；普通 legacy 测试继续断言 `status:'legacy'/realtime:true`。
   - 变异：`M-O2-REFUSED-LEGACY-STATE-NOT-RECORDED`（不记录 refused reason）→ 新集成测试 **exit 1**（`blocked-marked: refused legacy state must not claim live legacy delivery`）。
-- **文档/计数**：本硬化 slice 实际共 **7 文件** = 5 生产/测试/README（`composition/index.ts`, `r101-store.ts`, `req050-store.ts`, `worknerve/README.md`, `dp03-runtime-recovery.test.mjs`）+ 2 报告（本报告新增、`WN-M3-DP03-RUNTIME.md` 顶部链接）；F3/O2 整改修改 `composition/index.ts`、测试、README 与本报告。README/报告 supersede 段现明确包含 `r101Perception`/`req050Perception` 两入口，不再 overclaim。
+- **O3 [Low，非阻断静态观察，已整改] 同一 legacy runtime 瞬态失败后重试成功仍残留 refused state**：
+  - 根因：`legacyUnavailableReason` 只在拒绝/失败时设置，成功 `start()` 未清理；若一次 legacy 获取因瞬态原因失败（state 报 `legacy-runtime-unavailable`/closed），随后同 runtime 重试成功实际已进入工作 legacy，state 仍报 unavailable/closed/refused。
+  - 整改（`composition/index.ts`）：成功 start 设置 `current=acquired` 前清空 `legacyUnavailableReason = undefined`。普通首次成功 legacy 仍 `legacy/realtime true`；marked 拒绝态与重复拒绝不变；recovery-aware 成功清理无副作用（该字段仅 legacy 使用）。
+  - 回归（新增第 16 例 `DP-03 O3 regression`，真实临时 SQLite/WAL 无测试钩子）：外部连接 `BEGIN IMMEDIATE` 锁住 R-101 临时普通 legacy 库使同一 runtime 首次 `start()` 因 `SQLITE_BUSY` 瞬态失败 → 返回 `unavailable`，`recovery().state()` 为 `{enabled:false,status:'unavailable',admission:'closed',delivery:'closed',realtime:false,recoveryClaim:'unverified',reason:'legacy-runtime-unavailable'}`，`r101()/req050()===undefined`、openView unavailable、`admit({})` 为 recovery-not-enabled；释放外部锁后**同一 runtime** `start()` 成功 → `recovery().state()` 精确回到 `{enabled:false,status:'legacy',delivery:'legacy',realtime:true}`；随后 `fx.seedSeenSlice`、A observations `ok`、`r101().snapshotHead() ok`、A risk candidates 1 条 `pending` 均正常，state 保持 legacy/realtime true；marked 拒绝与普通首次成功行为由旧例继续覆盖。
+  - 变异：`M-O3-STALE-REFUSAL-NOT-CLEARED`（删去成功 start 的 `legacyUnavailableReason = undefined`）→ 新集成测试 **exit 1**，O3 回归在第 1917 行 `deepEqual` 捕获（重试成功后 state 仍 unavailable）；未缓存直建并恢复原文重建。
+- **文档/计数**：本硬化 slice 实际共 **7 文件** = 5 生产/测试/README（`composition/index.ts`, `r101-store.ts`, `req050-store.ts`, `worknerve/README.md`, `dp03-runtime-recovery.test.mjs`）+ 2 报告（本报告新增、`WN-M3-DP03-RUNTIME.md` 顶部链接）；F3/O2/O3 整改修改 `composition/index.ts`、测试、README 与本报告。README/报告 supersede 段现明确包含 `r101Perception`/`req050Perception` 两入口与 legacy retry 清理语义，不再 overclaim。
 
 ## 变更文件（本轮共 7 文件：5 生产/测试/README + 2 报告）
 
@@ -43,8 +49,8 @@
    - **O1 降级执行**：fresh 中 `r101().revoke` / `req050().revoke` 调 `withdrawRecoveryScope` 后，若返回 `status==='blocked'` 或 `reconfirmations.length===0`，调用 `commitRecovery(current,'blocked','unknown',[], updated.gateJson, updated.incarnation)`，把 REQ-050 `recovery_fence` 同步写为 blocked/closed/新 incarnation、清空 source grants/取消旧提醒、R-101 `recovery_state` 也以新 incarnation blocked/closed/`[]` 持久化，更新闭包 state 使所有旧 view/source/facade/global 操作立即 fence。
 3. `packages/worknerve/src/infrastructure/req050-store.ts`：新增 `hasRecoveryMarker()`：只要 `recovery_fence` 有行、`recovery_fenced_intent` 有行、`risk_intent.cancel_reason LIKE 'recovery-%'` 或 `risk_due.cancel_reason LIKE 'recovery-%'` 任一成立即标记；关闭/查询异常 fail closed true。
 4. `packages/worknerve/README.md`：重述 opt-in legacy 边界（普通无标记 legacy 兼容；有任一持久 recovery 标记的库 legacy `start()` 返回 unavailable、不暴露 facade、不清标记，必须 recovery-aware + 新显式 admit）；补充 O1 撤空降级、锁预检、双实例 supersede 与单写者/未测边界。
-5. `tests/integration/dp03-runtime-recovery.test.mjs`：原 6 例保留并按新实现微调，新增 9 例（共 **15 个 `node:test` 用例**：O1、anti-bypass×2、状态损坏矩阵、WAL/SHM 故障矩阵、BUSY、双实例、SIGKILL、F3 superseded perception）及辅助诊断输出，见下。
-6. `docs/reports/WN-M3-DP03-HARDENING.md`（本报告，新增，含 F3/O2 整改）；`docs/reports/WN-M3-DP03-RUNTIME.md` 顶部增加本硬化切片链接（不改写上一轮已交付报告内容）。
+5. `tests/integration/dp03-runtime-recovery.test.mjs`：原 6 例保留并按新实现微调，新增 10 例（共 **16 个 `node:test` 用例**：O1、anti-bypass×2、状态损坏矩阵、WAL/SHM 故障矩阵、BUSY、双实例、SIGKILL、F3 superseded perception、O3 transient legacy retry）及辅助诊断输出，见下。
+6. `docs/reports/WN-M3-DP03-HARDENING.md`（本报告，新增，含 F3/O2/O3 整改）；`docs/reports/WN-M3-DP03-RUNTIME.md` 顶部增加本硬化切片链接（不改写上一轮已交付报告内容）。
 
 ## 1. O1 关闭证据
 
@@ -121,14 +127,14 @@
 | `pnpm typecheck` | 0 | `tsc -p tsconfig.json` 无错误 |
 | `pnpm build`（最终源码） | 0 | 4 项目成功；另以 `node ../../scripts/build.mjs` 分别直建 packages/worknerve 与 packages/dsh-plugin 确认未缓存的当前 dist |
 | `pnpm architecture-check` | 0 | `Source graph: 43 modules, 109 declared edges`；36 pass / 0 fail |
-| `pnpm test:integration`（F3/O2 整改后最终） | 0 | **`tests 407 / pass 407 / fail 0 / skipped 0`**，约 27.2 s（既有 392 + 本文件 15） |
-| `node --test tests/integration/dp03-runtime-recovery.test.mjs`（F3/O2 整改后最终） | 0 | **15 pass / 0 fail**，约 12.3 s；输出 `DP03_CORRUPT_STATE_MATRIX` / `DP03_WAL_STATE_MATRIX` / `DP03_CHILD_KILL` 诊断 JSON（本报告矩阵数值来源） |
+| `pnpm test:integration`（O3 收尾后最终） | 0 | **`tests 408 / pass 408 / fail 0 / skipped 0`**，约 27.2 s（既有 392 + 本文件 16） |
+| `node --test tests/integration/dp03-runtime-recovery.test.mjs`（O3 收尾后最终） | 0 | **16 pass / 0 fail**；输出 `DP03_CORRUPT_STATE_MATRIX` / `DP03_WAL_STATE_MATRIX` / `DP03_CHILD_KILL` 诊断 JSON（本报告矩阵数值来源） |
 | `pnpm test:foundation` | 0 | 2 files / 18 tests passed |
 | `pnpm test:handover` | 0 | 8 pass / 0 fail |
 | `pnpm test:governance` | 0 | 49 pass / 0 fail |
 | `git diff --check` | 0 | 无输出；提交后 status clean |
 
-新增 `node:test` 用例（本文件 6→15）：
+新增 `node:test` 用例（本文件 6→16）：
 1. O1 撤空降级回归；
 2. anti-bypass blocked/fresh marked DB legacy 拒绝 + recovery-aware 重开 blocked/新 admit + 普通 legacy 兼容；
 3. anti-bypass 五种单一持久标记变体；
@@ -138,9 +144,10 @@
 7. 两 recovery-aware 实例先后 supersede；
 8. 子进程 SIGKILL 强杀重开。
 9. F3 superseded 实例 perception 隔离回归（含 blocked/fresh/legacy 正常路径校验）。
-前 6 例（含原 DP-03 RESTORE harness 1 例）继续全通过；旧 `dp03-restore.test.mjs` 1 pass 包含在 407 中。
+10. O3 同一 legacy runtime 瞬态获取失败→重试成功清理 stale refusal 回归。
+前 6 例（含原 DP-03 RESTORE harness 1 例）继续全通过；旧 `dp03-restore.test.mjs` 1 pass 包含在 408 中。
 
-关键变异（直接以未缓存 package build 重编译后运行本文件；`try/finally` 恢复原文并重建，`RESTORED_OK=True rebuilt=True`，恢复后复跑 15/15 + 完整集成 407/407）：
+关键变异（直接以未缓存 package build 重编译后运行本文件；`try/finally` 恢复原文并重建，`RESTORED_OK=True rebuilt=True`，恢复后复跑 16/16 + 完整集成 408/408）：
 | 变异 | 退出码 | 捕获测试/断言 |
 | --- | --- | --- |
 | `M-O1-NO-DOWNGRADE`：`withdrawRecoveryScope` 空 remaining 不降级（`if (false)`）且 runtime 仅在 `updated.status==='blocked'` 时降级（回到旧 fresh+[] 窗口） | 1（预期） | O1 回归失败 |
@@ -149,8 +156,9 @@
 | `M-NO-LOCK-PREFLIGHT-SPLIT-FENCE`：删除 `commitRecovery` 的 R-101 写锁 probe（R-101 锁时先写 REQ-050 fence 再失败留下半套状态） | 1（预期） | BUSY 矩阵失败（`r101 lock failure must not partially change either owner`，加强后的完整 recovery_state/fence 行快照捕获） |
 | `M-F3-SCOPE-AND-PERCEPTION-MEMORY-ONLY`：去掉 `recoverySubjectAllowed/recoveryScopeAllowed` 的 DB-backed `recoveryFresh()` 守卫，并去掉 r101Perception/req050Perception 的显式 `!recoveryFresh()` 守卫（回到旧内存-only 路径） | 1（预期） | 新 `DP-03 F3 regression` 失败（实例1 superseded 后 perception 又读出数据，`deepEqual {status:'unavailable'}` 捕获） |
 | `M-O2-REFUSED-LEGACY-STATE-NOT-RECORDED`：legacy 标记拒绝时不记录 refused reason | 1（预期） | anti-bypass 回归失败（`blocked-marked: refused legacy state must not claim live legacy delivery`） |
+| `M-O3-STALE-REFUSAL-NOT-CLEARED`：删除成功 start 的 `legacyUnavailableReason = undefined` | 1（预期） | 新 `DP-03 O3 regression` 失败（第 1917 行重试成功后 state 仍 unavailable 的 `deepEqual` 捕获） |
 
-- 说明：变异验证过程中发现 `pnpm build` 的 NX 本地缓存可能命中旧 dist，因此所有变异均改用 `packages/worknerve` 与 `packages/dsh-plugin` 的 `node ../../scripts/build.mjs` 直建并核对 dist；恢复原文后再次直建；最终 `pnpm typecheck`、`pnpm build`、architecture-check 36/36（43 modules/109 edges）、完整集成 407、foundation 18、handover 8、governance 49 全通过。未提交任何变异版本。
+- 说明：变异验证过程中发现 `pnpm build` 的 NX 本地缓存可能命中旧 dist，因此所有变异均改用 `packages/worknerve` 与 `packages/dsh-plugin` 的 `node ../../scripts/build.mjs` 直建并核对 dist；恢复原文后再次直建；最终 `pnpm typecheck`、architecture-check 36/36（43 modules/109 edges）、完整集成 408、foundation 18、handover 8、governance 49 全通过。未提交任何变异版本。
 
 ## 5. 残余、诚实边界与未证（重要）
 
