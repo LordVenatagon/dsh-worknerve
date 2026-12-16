@@ -485,9 +485,22 @@ test('DP-03 recovery-aware runtime starts persisted blocked, fails closed on eve
     );
     assert.equal(await runtime.close(), 'closed');
     runtime = await openRecovery(restored.paths);
-    assert.equal(runtime.recovery().state().status, 'fresh-baseline-only');
+    // Option A: every recovery-aware restart persists blocked with a new incarnation.
+    // Old fresh reconfirmations are never reconstructed automatically.
+    assert.equal(runtime.recovery().state().status, 'blocked');
+    assert.equal(runtime.recovery().state().continuity, 'unknown');
     assert.equal(runtime.recovery().state().recoveryIncarnation, 7);
-    // A new recovery incarnation revokes previous generation handles again.
+    assert.deepEqual(runtime.recovery().state().reconfirmations, []);
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT status, incarnation, reconfirmations_json FROM recovery_state'), [['blocked', 7, '[]']]);
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT subject FROM grant'), []);
+    assert.deepEqual(dbRows(restored.paths.req050, 'SELECT subject FROM source_grant'), []);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'A' }), unavailable);
+    // A fresh explicit admit opens a new fresh incarnation; old fresh handles/receipts still fail.
+    const readmitted = runtime.recovery().admit(gateInput(archive));
+    assert.equal(readmitted.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().status, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 8);
     assert.deepEqual(runtime.r101().markSeen(seenCommand(freshBaseline, freshE1, {
       command: 'seen-e1-fresh-incarnation', digest: 'seen-e1-fresh-digest', at: '2026-12-16T01:10:00Z'
     })), { status: 'stale-handle' });
@@ -518,7 +531,9 @@ test('DP-03 recovery-aware runtime starts persisted blocked, fails closed on eve
     assert.equal(await runtime.close(), 'closed');
     runtime = await openRecovery(restored.paths);
     assert.equal(runtime.recovery().state().status, 'blocked');
-    assert.equal(runtime.recovery().state().continuity, 'broken');
+    assert.equal(runtime.recovery().state().continuity, 'unknown');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 10);
+    assert.deepEqual(runtime.recovery().state().reconfirmations, []);
     assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
     assert.deepEqual(dbRows(restored.paths.r101, 'SELECT subject FROM grant'), []);
     assert.deepEqual(dbRows(restored.paths.req050, 'SELECT subject FROM source_grant'), []);
@@ -705,5 +720,233 @@ test('DP-03 new explicit business event/evaluation under the new basis can creat
     runtime = undefined;
   } finally {
     if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
+  }
+});
+
+test('DP-03 F1 regression: explicit revocations inside a fresh incarnation persist, cannot be undone by direct grant, restart returns blocked and old fresh handles/reconfirmations do not auto-reopen', async t => {
+  const archive = await prepareArchive(t);
+  const restored = restoreCopy(archive.root, archive.backupDirs.claimed, 'restored-revocation-persist');
+  let runtime = await openRecovery(restored.paths);
+  try {
+    assert.equal(runtime.recovery().state().status, 'blocked');
+    const admitted = runtime.recovery().admit(gateInput(archive));
+    assert.equal(admitted.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 2);
+    const initialView = await readObservations(runtime, 'A');
+    assert.equal(initialView.status, 'ok');
+    const oldFreshCommand = seenCommand(initialView, initialView.events[0], {
+      command: 'seen-before-revoke', digest: 'seen-before-revoke-digest', at: '2026-12-16T01:30:00Z'
+    });
+    const initialSeen = runtime.r101().markSeen(oldFreshCommand);
+    assert.equal(initialSeen.status, 'ok');
+    const tCheckpointBefore = runtime.req050().checkpoint({ subject: 'T', source: 'deployments' });
+    assert.equal(tCheckpointBefore.status, 'ok');
+    const aGenerationBefore = initialSeen.receipt.authGeneration;
+
+    // Explicit revocations inside the same fresh incarnation.
+    assert.deepEqual(runtime.r101().revoke('A'), { status: 'ok' });
+    assert.deepEqual(runtime.req050().revoke({ subject: 'T', source: 'deployments' }), { status: 'ok' });
+
+    // Immediate denial; direct grant is disabled in recovery-aware mode and cannot undo revocation.
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.r101().read({ subject: 'A', requirementId: 'R-101' }), unavailable);
+    assert.deepEqual(runtime.r101().markSeen(oldFreshCommand), unavailable);
+    assert.deepEqual(runtime.r101().markSeen(seenCommand(initialView, initialView.events[0], {
+      command: 'seen-after-revoke', digest: 'seen-after-revoke-digest'
+    })), unavailable);
+    assert.deepEqual(runtime.r101().grant('A'), unavailable);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.req050().grant({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'requirements' }), unavailable);
+    assert.deepEqual(await readRisk(runtime, 'T'), unavailable);
+    assert.deepEqual(runtime.req050().risk().history({ subject: 'T' }), unavailable);
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'T' }), unavailable);
+
+    // Persisted recovery_state reflects the withdrawal; only A/REQ-050 remains reconfirmed.
+    const stateAfterRevoke = runtime.recovery().state();
+    assert.equal(stateAfterRevoke.status, 'fresh-baseline-only');
+    assert.equal(stateAfterRevoke.recoveryIncarnation, 2);
+    assert.deepEqual(stateAfterRevoke.reconfirmations.map(entry => [entry.subject, entry.scope]), [['A', 'REQ-050']]);
+    assert.deepEqual(
+      dbRows(restored.paths.r101, 'SELECT status, reconfirmations_json FROM recovery_state'),
+      [['fresh-baseline-only', JSON.stringify([{ subject: 'A', scope: 'REQ-050' }])]]
+    );
+    // A's still-reconfirmed REQ-050 scope can read only history (old pending remains canceled).
+    const aRiskHistory = runtime.req050().risk().history({ subject: 'A' });
+    assert.equal(aRiskHistory.status, 'ok');
+    assert.deepEqual(aRiskHistory.intents.map(intent => [intent.intentKey, intent.status, intent.cancelReason]), [
+      [archive.intentPendingA, 'cancelled', 'recovery-pending-no-auto-resend']
+    ]);
+    assert.deepEqual(runtime.req050().risk().candidates({ subject: 'A' }), { status: 'ok', candidates: [] });
+    // R-101 grants are gone; T's revoked deployments source is gone (remaining raw requirement grant does not authorize scope).
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT subject, requirementId FROM grant'), []);
+    assert.deepEqual(
+      dbRows(restored.paths.req050, 'SELECT g.subject, p.role FROM source_grant g JOIN source_partition p ON p.partition_key = g.partition_key ORDER BY g.subject, p.role'),
+      [['A', 'deployments'], ['A', 'requirements'], ['T', 'requirements']]
+    );
+
+    // Option A: close/reopen always persists blocked with a new incarnation, no old reconfirmations/grants reconstructed.
+    assert.equal(await runtime.close(), 'closed');
+    runtime = await openRecovery(restored.paths);
+    let reopenState = runtime.recovery().state();
+    assert.equal(reopenState.status, 'blocked');
+    assert.equal(reopenState.continuity, 'unknown');
+    assert.equal(reopenState.recoveryIncarnation, 3);
+    assert.equal(reopenState.admission, 'closed');
+    assert.deepEqual(reopenState.reconfirmations, []);
+    assert.deepEqual(
+      dbRows(restored.paths.r101, 'SELECT status, incarnation, reconfirmations_json FROM recovery_state'),
+      [['blocked', 3, '[]']]
+    );
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT subject FROM grant'), []);
+    assert.deepEqual(dbRows(restored.paths.req050, 'SELECT subject FROM source_grant'), []);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.r101().read({ subject: 'A', requirementId: 'R-101' }), unavailable);
+    assert.deepEqual(runtime.r101().markSeen(oldFreshCommand), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(await readRisk(runtime, 'A'), unavailable);
+    assert.deepEqual(await readRisk(runtime, 'T'), unavailable);
+
+    // A new explicit admit with only A/REQ-050 reopens only that scope; revoked A/R-101 and T/REQ-050 stay closed.
+    const narrow = runtime.recovery().admit(gateInput(archive, {
+      currentTrustedReconfirmations: [reconfirm('A', 'REQ-050')]
+    }));
+    assert.equal(narrow.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 4);
+    assert.deepEqual(runtime.recovery().state().reconfirmations.map(entry => [entry.subject, entry.scope]), [['A', 'REQ-050']]);
+    assert.deepEqual(await readObservations(runtime, 'A'), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'requirements' }), unavailable);
+    assert.deepEqual(runtime.req050().risk().history({ subject: 'T' }), unavailable);
+    assert.equal(runtime.req050().risk().history({ subject: 'A' }).status, 'ok');
+
+    // Another explicit admit that includes A/R-101 reopens R-101 only for that new incarnation;
+    // old fresh handle/receipt stay stale/history and the pre-revocation confirmation is not inherited.
+    const reopened = runtime.recovery().admit(gateInput(archive, {
+      currentTrustedReconfirmations: [reconfirm('A', 'R-101')]
+    }));
+    assert.equal(reopened.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 5);
+    assert.deepEqual(runtime.recovery().state().reconfirmations.map(entry => [entry.subject, entry.scope]), [['A', 'R-101']]);
+    const newBaseline = await readObservations(runtime, 'A');
+    assert.equal(newBaseline.status, 'ok');
+    assert.ok(newBaseline.authGeneration > aGenerationBefore);
+    assert.equal(newBaseline.events[0].seen, false, 'pre-revocation confirmation is history only');
+    assert.equal(newBaseline.seenCount, 0);
+    assert.deepEqual(runtime.r101().markSeen(oldFreshCommand), { status: 'stale-handle' });
+    const oldCommandNewHandle = runtime.r101().markSeen(seenCommand(newBaseline, newBaseline.events[0], {
+      command: 'seen-before-revoke', digest: 'seen-before-revoke-digest', at: '2026-12-16T01:30:00Z'
+    }));
+    assert.equal(oldCommandNewHandle.status, 'conflict');
+    const historical = runtime.r101().seenReceipt({ subject: 'A', command: 'seen-before-revoke' });
+    assert.equal(historical.status, 'ok');
+    assert.equal(historical.receipt.authGeneration, aGenerationBefore);
+    assert.equal((await readObservations(runtime, 'A')).events[0].seen, false);
+    // T (not included) remains denied and old pending/claimed rows stay persistently disabled.
+    assert.deepEqual(runtime.req050().checkpoint({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(runtime.req050().risk().history({ subject: 'T' }), unavailable);
+    assert.deepEqual(
+      dbRows(restored.paths.req050, 'SELECT subject, status, attempt_count, cancel_reason FROM risk_intent ORDER BY subject'),
+      [['A', 'cancelled', 0, 'recovery-pending-no-auto-resend'], ['T', 'cancelled', 1, 'recovery-claimed-uncertain-no-replay']]
+    );
+    assert.equal(await runtime.close(), 'closed');
+    runtime = undefined;
+  } finally {
+    if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
+  }
+});
+
+test('DP-03 F2 regression: facades captured while fresh are fenced after a blocking admission and cannot read or write', async t => {
+  const archive = await prepareArchive(t);
+  const restored = restoreCopy(archive.root, archive.backupDirs.claimed, 'restored-facade-epoch');
+  const runtime = await openRecovery(restored.paths);
+  try {
+    const admitted = runtime.recovery().admit(gateInput(archive));
+    assert.equal(admitted.decision, 'fresh-baseline-only');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 2);
+    const oldR101 = runtime.r101();
+    const oldReq = runtime.req050();
+    const oldRisk = oldReq.risk();
+    const oldSource = runtime.r101Source('A');
+    const oldView = runtime.openView('A');
+    const beforeBlock = await oldView.query(observations);
+    assert.equal(beforeBlock.status, 'ok');
+    assert.equal(oldSource.cut().status, 'ok');
+    assert.equal(oldSource.head().status, 'ok');
+    assert.equal(oldR101.snapshotHead().status, 'ok');
+
+    const blocked = runtime.recovery().admit(gateInput(archive, {
+      evidenceSource: 'conflicting', continuity: 'verified'
+    }));
+    assert.equal(blocked.decision, 'blocked');
+    assert.equal(blocked.continuity, 'broken');
+    assert.equal(runtime.recovery().state().status, 'blocked');
+    assert.equal(runtime.recovery().state().recoveryIncarnation, 3);
+    assert.deepEqual(runtime.recovery().state().reconfirmations, []);
+    assert.deepEqual(dbRows(restored.paths.r101, 'SELECT subject FROM grant'), []);
+    assert.deepEqual(dbRows(restored.paths.req050, 'SELECT subject FROM source_grant'), []);
+
+    // Snapshot DB state after the blocking admission; old-facade calls below must not change any of it.
+    const snapshot = () => ({
+      grants: dbRows(restored.paths.r101, 'SELECT subject, requirementId FROM grant ORDER BY subject'),
+      sourceGrants: dbRows(restored.paths.req050, 'SELECT subject, partition_key FROM source_grant ORDER BY subject, partition_key'),
+      riskSourceState: dbRows(restored.paths.req050, 'SELECT partition_key, connectivity, changed_at_ms, changed_at FROM risk_source_state ORDER BY partition_key'),
+      riskIntents: dbRows(restored.paths.req050, 'SELECT intent_key, status, attempt_count, cancel_reason FROM risk_intent ORDER BY intent_key'),
+      recoveryState: dbRows(restored.paths.r101, 'SELECT status, incarnation, continuity FROM recovery_state'),
+      recoveryFence: dbRows(restored.paths.req050, 'SELECT status, recovery_incarnation, delivery FROM recovery_fence')
+    });
+    const beforeOldFacadeCalls = snapshot();
+    assert.deepEqual(beforeOldFacadeCalls.recoveryState, [['blocked', 3, 'broken']]);
+    assert.equal(beforeOldFacadeCalls.riskSourceState.length, 1);
+    assert.deepEqual(beforeOldFacadeCalls.riskSourceState.map(row => row.slice(1)), [['connected', null, null]]);
+
+    // Old view/source closures from the fresh incarnation are fenced.
+    assert.deepEqual(await oldView.query(observations), unavailable);
+    assert.deepEqual(oldSource.cut(), { status: 'unavailable' });
+    assert.deepEqual(oldSource.head(), { status: 'unavailable' });
+
+    // Old R-101 facade closure: no snapshot head, revoke, grant, read or write succeeds.
+    assert.deepEqual(oldR101.snapshotHead(), unavailable);
+    assert.deepEqual(oldR101.revoke('A'), unavailable);
+    assert.deepEqual(oldR101.grant('A'), unavailable);
+    assert.deepEqual(oldR101.read({ subject: 'A', requirementId: 'R-101' }), unavailable);
+    assert.deepEqual(oldR101.markSeen(archive.originalE1Command), unavailable);
+    assert.deepEqual(oldR101.seenReceipt({ subject: 'A', command: 'seen-e1-list' }), unavailable);
+    assert.deepEqual(oldR101.applyReschedule({}), unavailable);
+    assert.deepEqual(oldR101.capture({ subject: 'A' }), unavailable);
+    assert.deepEqual(oldR101.deltaState({ subject: 'A' }), unavailable);
+
+    // Old REQ-050 facade closure: no checkpoint/receipt/notification/revoke/grant/commit succeeds.
+    assert.deepEqual(oldReq.checkpoint({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(oldReq.checkpoint({ subject: 'A', source: 'requirements' }), unavailable);
+    assert.deepEqual(oldReq.receipt({ subject: 'A', source: 'deployments', commandId: 'x' }), unavailable);
+    assert.deepEqual(oldReq.notifications({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(oldReq.revoke({ subject: 'T', source: 'requirements' }), unavailable);
+    assert.deepEqual(oldReq.grant({ subject: 'T', source: 'deployments' }), unavailable);
+    assert.deepEqual(oldReq.applyDeploymentReadUnit({}), unavailable);
+    assert.deepEqual(oldReq.applyRequirementReadUnit({}), unavailable);
+
+    // Old risk facet closure: every method unavailable, especially setConnectivity cannot write.
+    assert.deepEqual(oldRisk.evaluate({ subject: 'A', evaluatedAt: riskFx.T.t1000 }), unavailable);
+    assert.deepEqual(oldRisk.projection({ subject: 'A' }), unavailable);
+    assert.deepEqual(oldRisk.due({ subject: 'T' }), unavailable);
+    assert.deepEqual(oldRisk.candidates({ subject: 'A' }), unavailable);
+    assert.deepEqual(oldRisk.history({ subject: 'A' }), unavailable);
+    assert.deepEqual(oldRisk.claim({ subject: 'A', intentKey: archive.intentPendingA, at: riskFx.T.t1000 }), unavailable);
+    assert.deepEqual(oldRisk.accept({ subject: 'A', intentKey: archive.intentPendingA, at: riskFx.T.t1000 }), unavailable);
+    assert.deepEqual(oldRisk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable);
+    assert.deepEqual(oldRisk.setConnectivity({ connectivity: 'connected', at: riskFx.T.t1020 }), unavailable);
+    assert.deepEqual(oldReq.risk().setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable);
+
+    // New facade lookups after blocking are also closed.
+    assert.deepEqual(runtime.r101().snapshotHead(), unavailable);
+    assert.deepEqual(runtime.req050().risk().setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 }), unavailable);
+
+    // No old-facade call changed any persisted state.
+    assert.deepEqual(snapshot(), beforeOldFacadeCalls);
+    assert.deepEqual(await runtime.close(), 'closed');
+  } finally {
+    try { await runtime.close(); } catch { /* cleanup */ }
   }
 });

@@ -44,18 +44,27 @@ runtime.recovery().admit(input);       // evaluateRecoveryGate(input) + persist 
 ```
 
 Without `recovery`, legacy calls behave as before. With `recovery: { mode: 'fail-closed' }`
-both database paths are required. A fresh/reopened runtime starts with a new recovery
-incarnation and remains persisted `blocked` until `admit` receives valid current
-trusted reconfirmations; backup-resident integrity/marker/grant/approval evidence is
-never trusted. Continuity `unknown` plus valid reconfirmations opens only
+both database paths are required. **Every recovery-aware `start()` / restart** persists
+`blocked` under a new recovery incarnation and does not reconstruct previous fresh
+reconfirmations or grants; the host must call `admit` again with valid current trusted
+inputs. Backup-resident integrity/marker/grant/approval evidence is never trusted.
+Continuity `unknown` plus valid reconfirmations opens only
 `fresh-baseline-only` (`recoveryClaim: 'unverified'`, `delivery: 'closed'`,
 `realtime: false`) for the reconfirmed subject+scope pairs. Broken/conflicting evidence,
 forged/non-fresh/empty-scope reconfirmations and missing reconfirmations stay blocked.
 
 While blocked, views/query/observe/observeDelta/Snapshot/Delta, R-101 reads/writes and
-REQ-050/risk reads and commands fail closed; existing handles are immediately fenced.
+REQ-050/risk reads and commands fail closed; existing views, sources, and all long-lived
+`r101()`/`req050()`/`risk()` facades captured under a previous incarnation are
+immediately fenced (including `snapshotHead`, `revoke`, `grant`, `setConnectivity`).
 Admission rotates R-101 authorization generations/revokes old handles and resets
 REQ-050 source grants and partition generations to the reconfirmed `REQ-050` scope only.
+Inside fresh-baseline-only, explicit `r101().revoke(subject)` or `req050().revoke(...)`
+immediately denies the subject/scope and withdraws it from persisted recovery
+reconfirmations; direct `r101().grant`/`req050().grant` are disabled in recovery-aware
+mode so a revoke cannot be undone without a new explicit `admit(input)` whose current
+reconfirmation includes that subject+scope. Restart still returns blocked with no old
+grants or reconfirmations restored.
 Old pending/claimed reminders are durably cancelled with `recovery-*` reasons, old
 scheduled dues with `recovery-delivery-closed`, old accepted reminders stay accepted as
 history-only and are refused by `claim`/`accept`; projections hide fenced old intents,

@@ -692,6 +692,9 @@ export function createR101Store(database: R101Database) {
     'incarnation = excluded.incarnation, continuity = excluded.continuity, delivery = excluded.delivery, ' +
     'reconfirmations_json = excluded.reconfirmations_json, gate_json = excluded.gate_json, updated_at = excluded.updated_at'
   );
+  const updateRecoveryAuthorizationRow = database.prepare(
+    'UPDATE recovery_state SET reconfirmations_json = ?, gate_json = ? WHERE id = 1'
+  );
   const selectExistingGrantSubjects = database.prepare('SELECT subject FROM grant WHERE requirementId = ? ORDER BY subject');
   const revokeAllPersonalHandles = database.prepare('UPDATE personal_view_handle SET revoked = 1 WHERE revoked = 0');
 
@@ -804,6 +807,48 @@ export function createR101Store(database: R101Database) {
       );
       database.exec('COMMIT');
       return { status: 'ok' as const, state };
+    } catch (error) {
+      rollback(database);
+      throw error;
+    }
+  }
+
+  // Explicit revocation inside a fresh recovery incarnation withdraws the
+  // subject/scope from persisted reconfirmations so state()/restart cannot
+  // present it as currently authorized; a later explicit admit(input) is
+  // required to open it again. gate_json keeps the admission-time decision
+  // with reconfirmedBaselines narrowed for audit consistency.
+  function withdrawRecoveryScope(subject: string, scope: string): R101RecoveryState | null {
+    if (closed || !isNonEmptyString(subject) || !isNonEmptyString(scope)) return null;
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const row = selectRecoveryRow.get() as Row | undefined;
+      const currentState = row ? parseRecoveryRow(row) : null;
+      if (!currentState || currentState.status !== 'fresh-baseline-only') {
+        database.exec('COMMIT');
+        return null;
+      }
+      const remaining = currentState.reconfirmations.filter(entry =>
+        !(entry.subject === subject && entry.scope === scope));
+      let gateJson = currentState.gateJson;
+      try {
+        const gate = JSON.parse(gateJson) as { reconfirmedBaselines?: unknown };
+        if (gate && typeof gate === 'object' && Array.isArray(gate.reconfirmedBaselines)) {
+          gate.reconfirmedBaselines = gate.reconfirmedBaselines.filter((entry: unknown) => {
+            if (!entry || typeof entry !== 'object') return true;
+            const candidate = entry as { subject?: unknown; scope?: unknown };
+            return !(candidate.subject === subject && candidate.scope === scope);
+          });
+          gateJson = JSON.stringify(gate);
+        }
+      } catch { /* Keep the original audit gate JSON if it is not parseable. */ }
+      updateRecoveryAuthorizationRow.run(JSON.stringify(remaining), gateJson);
+      database.exec('COMMIT');
+      return Object.freeze({
+        ...currentState,
+        reconfirmations: Object.freeze(remaining),
+        gateJson
+      });
     } catch (error) {
       rollback(database);
       throw error;
@@ -1606,6 +1651,7 @@ export function createR101Store(database: R101Database) {
 
     recoveryState,
     commitRecoveryDecision,
+    withdrawRecoveryScope,
 
     close() {
       if (closed) return;
