@@ -37,6 +37,19 @@ function fixtureBridge(): Plugin {
       let runtime = createManagedBackendRuntime({ ports: fixture.ports, businessTimeZone: 'Asia/Singapore' });
       if (await runtime.start() !== 'started') throw new Error('Could not start the public browser fixture');
       let available = true;
+      // A browser session keeps one authorized ViewClient handle per subject
+      // so timeline continuation tokens live in that handle's bounded pager.
+      // Reset/world/revoke/grant/close retire the old handles (a real consumer
+      // needs a fresh handle after revocation or re-grant).
+      let views = new Map<string, ReturnType<typeof runtime.openView>>();
+      const getView = (subject: string) => {
+        const existing = views.get(subject);
+        if (existing) return existing;
+        const created = runtime.openView(subject);
+        if (created) views.set(subject, created);
+        return created;
+      };
+      const retireViews = () => { views = new Map(); };
       closeFixture = () => runtime.close();
 
       server.middlewares.use((request, response, next) => {
@@ -62,6 +75,9 @@ function fixtureBridge(): Plugin {
               if (await runtime.start() !== 'started') return send(unavailable, 503);
               available = true;
             }
+            if (action === 'reset' || action === 'world' || action === 'revoke' || action === 'grant') {
+              retireViews();
+            }
             const result = fixture.control(action, body.payload ?? {});
             send(result);
           }, () => send(unavailable, 400));
@@ -73,6 +89,7 @@ function fixtureBridge(): Plugin {
             return send(unavailable, 403);
           }
           available = false;
+          retireViews();
           void runtime.close().then(() => send(unavailable));
           return;
         }
@@ -81,7 +98,7 @@ function fixtureBridge(): Plugin {
         if (request.method !== 'GET' || (subject !== 'A' && subject !== 'B')) {
           return send(unavailable, 400);
         }
-        const view = runtime.openView(subject);
+        const view = getView(subject);
         if (!view) return send(unavailable);
 
         if (url.pathname === '/fixture/events') {
@@ -115,15 +132,31 @@ function fixtureBridge(): Plugin {
         response.once('close', () => controller.abort());
         const requirementId = url.searchParams.get('id') || undefined;
         const capability = url.searchParams.get('capability');
-        const query = capability === 'requirements.read'
-          ? view.query({ capability: 'requirements.read', requirementId }, controller.signal)
-          : view.query({
-              capability: 'workbench.timeline.read',
-              ...(requirementId === undefined ? {} : { requirementId }),
-              ...(requirementId === undefined && url.searchParams.get('scope') === 'completed'
-                ? { lifecycle: 'completed' as const }
-                : {})
-            } as Parameters<typeof view.query>[0], controller.signal);
+        let query;
+        if (capability === 'requirements.read') {
+          query = view.query({ capability: 'requirements.read', requirementId }, controller.signal);
+        } else if (requirementId !== undefined) {
+          // Single-requirement timeline detail stays unpaged.
+          query = view.query({
+            capability: 'workbench.timeline.read', requirementId
+          } as Parameters<typeof view.query>[0], controller.signal);
+        } else {
+          // Browser timeline list always uses the bounded continuation
+          // contract. Defaults mirror the UI/harness page size and total budget;
+          // continuation is the opaque token previously returned by the server.
+          const rawPageSize = Number(url.searchParams.get('pageSize'));
+          const rawMaxItems = Number(url.searchParams.get('maxItems'));
+          const pageSize = Number.isSafeInteger(rawPageSize) && rawPageSize >= 1 ? rawPageSize : 50;
+          const maxItems = Number.isSafeInteger(rawMaxItems) && rawMaxItems >= 1 ? rawMaxItems : 500;
+          const continuation = url.searchParams.get('continuation') || undefined;
+          query = view.query({
+            capability: 'workbench.timeline.read',
+            ...(url.searchParams.get('scope') === 'completed' ? { lifecycle: 'completed' as const } : {}),
+            pageSize,
+            maxItems,
+            ...(continuation === undefined ? {} : { continuation })
+          } as Parameters<typeof view.query>[0], controller.signal);
+        }
         void query.then(send, () => send(unavailable));
       });
     },
