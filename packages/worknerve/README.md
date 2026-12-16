@@ -48,6 +48,10 @@ However, if either database carries any durable recovery marker (`R-101 recovery
 row, `REQ-050 recovery_fence` / `recovery_fenced_intent` row, or a `recovery-*`
 cancelled reminder/due reason), the legacy runtime refuses to start (`start()` returns
 `unavailable`, no R-101/REQ-050/view facade is exposed) and does not clear the marker;
+while refused its `recovery().state()` reports `{enabled:false, status:'unavailable',
+admission:'closed', delivery:'closed', realtime:false, recoveryClaim:'unverified',
+reason:'recovery-marked-requires-recovery-mode'}` rather than claiming a live legacy
+path (a generic legacy acquisition failure reports `reason:'legacy-runtime-unavailable'`);
 opening those databases again requires recovery-aware mode plus a fresh explicit
 `admit`. A legacy backup that was never recovery-marked has no marker to detect and is
 still governed only by the legacy opt-out residual (no trusted anchor). With
@@ -64,6 +68,9 @@ While blocked, views/query/observe/observeDelta/Snapshot/Delta, R-101 reads/writ
 REQ-050/risk reads and commands fail closed; existing views, sources, and all long-lived
 `r101()`/`req050()`/`risk()` facades captured under a previous incarnation are
 immediately fenced (including `snapshotHead`, `revoke`, `grant`, `setConnectivity`).
+`r101Perception()` and `req050Perception()` are also admission-checked on every call
+through the DB-backed fresh/scope predicates, so a superseded instance cannot read a
+newer fresh generation's perception projections; they return only `{status:'unavailable'}`.
 Admission rotates R-101 authorization generations/revokes old handles and resets
 REQ-050 source grants and partition generations to the reconfirmed `REQ-050` scope only.
 Inside fresh-baseline-only, explicit `r101().revoke(subject)` or `req050().revoke(...)`
@@ -86,6 +93,7 @@ basis can create new reminders normally. The pure policy lives in
 not prove rollback resistance and is not a production recovery plan. The R-101 write
 lock is preflighted before either owner is touched, so a held `BEGIN IMMEDIATE` lock
 yields closed/unavailable without partial owner state; a second recovery-aware start
-supersedes the first instance's fresh state in SQLite and fences its long-lived facades.
+supersedes the first instance's fresh state in SQLite and fences its long-lived facades
+and both perception entry points.
 Single-writer, in-process assumptions remain; cross-process full concurrency, disk-full,
 true power loss, hardware faults and Windows ACL are not validated by this slice.

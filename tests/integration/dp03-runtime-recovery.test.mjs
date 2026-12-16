@@ -118,12 +118,16 @@ function recoveryRuntime(paths, withDelta = true) {
   });
 }
 
-async function assertLegacyRefusesMarked(paths, label) {
+async function assertLegacyRefusesMarked(paths, label, expectedReason = 'recovery-marked-requires-recovery-mode') {
   const legacy = legacyRuntime(paths);
   let started;
   try {
     started = await legacy.start();
     assert.equal(started, 'unavailable', label + ': legacy start must refuse marked DB');
+    assert.deepEqual({ ...legacy.recovery().state() }, {
+      enabled: false, status: 'unavailable', admission: 'closed', delivery: 'closed', realtime: false,
+      recoveryClaim: 'unverified', reason: expectedReason
+    }, label + ': refused legacy state must not claim live legacy delivery');
     assert.equal(legacy.r101(), undefined, label);
     assert.equal(legacy.req050(), undefined, label);
     assert.equal(legacy.r101Source('A'), undefined, label);
@@ -131,6 +135,8 @@ async function assertLegacyRefusesMarked(paths, label) {
     assert.deepEqual(await legacy.openView('T').query(riskQuery), unavailable, label);
     const second = await legacy.start();
     assert.equal(second, 'unavailable', label + ': repeated legacy start still refuses');
+    assert.equal(legacy.recovery().state().status, 'unavailable', label);
+    assert.equal(legacy.recovery().state().reason, expectedReason, label);
   } finally {
     try { await legacy.close(); } catch { /* cleanup */ }
   }
@@ -1406,7 +1412,10 @@ test('DP-03 state corruption/migration matrix: invalid recovery JSON, unknown st
     const copy = restoreCopy(archive.root, baseDir, 'corrupt-' + variant.name);
     dbExec(copy.paths[variant.db], variant.sql);
     // A marked database is never handed back to legacy, even when its state is corrupt.
-    await assertLegacyRefusesMarked(copy.paths, variant.name);
+    await assertLegacyRefusesMarked(
+      copy.paths, variant.name,
+      variant.name === 'malformed-recovery-state-schema' ? 'legacy-runtime-unavailable' : 'recovery-marked-requires-recovery-mode'
+    );
     const firstOutcome = await assertRecoveryFailClosed(copy.paths, variant.name);
     // Second recovery-aware attempt still fails closed (unusable runtime or blocked persisted; never fresh).
     const secondOutcome = await assertRecoveryFailClosed(copy.paths, variant.name + '-retry');
@@ -1753,5 +1762,126 @@ test('DP-03 abrupt child process termination (SIGKILL, not hardware power loss):
     runtime = undefined;
   } finally {
     if (runtime) { try { await runtime.close(); } catch { /* cleanup */ } }
+  }
+});
+
+test('DP-03 F3 regression: a superseded recovery-aware instance cannot read the new fresh generation through r101Perception/req050Perception, while fresh, blocked and ordinary legacy perception paths remain correct', async t => {
+  const archive = await prepareArchive(t);
+  const copy = restoreCopy(archive.root, archive.backupDirs.claimed, 'f3-perception-supersede');
+  let first = await openRecovery(copy.paths);
+  let second;
+  let third;
+  try {
+    assert.equal(first.recovery().state().status, 'blocked');
+    assert.equal(first.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(first.recovery().state().recoveryIncarnation, 2);
+    // Normal fresh perceptions for the first instance.
+    const firstR101 = first.r101Perception('A');
+    assert.equal(firstR101.status, undefined);
+    assert.equal(firstR101.original, '2026-12-18');
+    assert.equal(firstR101.next, '2026-12-20');
+    assert.equal(firstR101.changed, true);
+    assert.equal(firstR101.coverage, 'complete');
+    const firstReqA = first.req050Perception('A');
+    assert.equal(firstReqA.requirementId, 'REQ-050');
+    assert.equal(typeof firstReqA.plannedDate, 'string');
+    assert.equal(typeof firstReqA.version, 'string');
+    assert.equal(firstReqA.deployment.outcome, 'failed');
+    const firstReqT = first.req050Perception('T');
+    assert.equal(firstReqT.requirementId, 'REQ-050');
+    assert.equal(typeof firstReqT.plannedDate, 'string');
+
+    // Second instance starts blocked inc3: first perceptions must become unavailable immediately.
+    second = await openRecovery(copy.paths);
+    assert.equal(second.recovery().state().status, 'blocked');
+    assert.equal(second.recovery().state().recoveryIncarnation, 3);
+    assert.equal(first.recovery().state().status, 'unavailable');
+    assert.equal(first.recovery().state().reason, 'recovery-state-superseded');
+    assert.deepEqual(first.r101Perception('A'), { status: 'unavailable' });
+    assert.deepEqual(first.req050Perception('A'), { status: 'unavailable' });
+    assert.deepEqual(first.req050Perception('T'), { status: 'unavailable' });
+
+    // Second instance opens fresh inc4 with new generations and new protected data.
+    assert.equal(second.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    assert.equal(second.recovery().state().recoveryIncarnation, 4);
+    assert.equal(first.recovery().state().status, 'unavailable');
+    assert.equal(first.recovery().state().reason, 'recovery-state-superseded');
+    const leakedR101 = first.r101Perception('A');
+    assert.deepEqual(leakedR101, { status: 'unavailable' });
+    for (const key of ['original', 'next', 'changed', 'occurrences', 'coverage']) {
+      assert.equal(Object.hasOwn(leakedR101, key), false, 'superseded r101Perception must not expose ' + key);
+    }
+    const leakedReqA = first.req050Perception('A');
+    assert.deepEqual(leakedReqA, { status: 'unavailable' });
+    for (const key of ['requirementId', 'plannedDate', 'version', 'deployment', 'quality', 'rescheduled', 'original', 'occurrences']) {
+      assert.equal(Object.hasOwn(leakedReqA, key), false, 'superseded req050Perception(A) must not expose ' + key);
+    }
+    const leakedReqT = first.req050Perception('T');
+    assert.deepEqual(leakedReqT, { status: 'unavailable' });
+    for (const key of ['requirementId', 'plannedDate', 'version', 'deployment', 'quality', 'rescheduled', 'original', 'occurrences']) {
+      assert.equal(Object.hasOwn(leakedReqT, key), false, 'superseded req050Perception(T) must not expose ' + key);
+    }
+    // Other first-instance surfaces stay unavailable too.
+    assert.deepEqual(first.r101().snapshotHead(), unavailable);
+    assert.deepEqual(first.r101().read({ subject: 'A', requirementId: 'R-101' }), unavailable);
+    assert.deepEqual(first.req050().checkpoint({ subject: 'A', source: 'deployments' }), unavailable);
+    assert.deepEqual(await first.openView('A').query(observations), unavailable);
+    assert.equal(first.r101Source('A'), undefined);
+    assert.equal(first.r101View('A'), undefined);
+    assert.deepEqual({ ...first.recovery().admit(gateInput(archive)) }, { status: 'unavailable', reason: 'runtime-unavailable' });
+
+    // Only the second (current) instance can read new fresh perception data.
+    const secondR101 = second.r101Perception('A');
+    assert.equal(secondR101.status, undefined);
+    assert.equal(secondR101.original, '2026-12-18');
+    assert.equal(secondR101.next, '2026-12-20');
+    assert.equal(secondR101.changed, true);
+    assert.deepEqual(secondR101.occurrences, firstR101.occurrences);
+    const secondReqA = second.req050Perception('A');
+    assert.equal(secondReqA.requirementId, 'REQ-050');
+    assert.equal(typeof secondReqA.plannedDate, 'string');
+    assert.equal(typeof secondReqA.version, 'string');
+    assert.equal(secondReqA.deployment.outcome, 'failed');
+    const secondReqT = second.req050Perception('T');
+    assert.equal(secondReqT.requirementId, 'REQ-050');
+    assert.equal(typeof secondReqT.plannedDate, 'string');
+    // Fresh second instance scopes are intact: B was never reconfirmed.
+    assert.deepEqual(second.req050Perception('B'), { status: 'unavailable' });
+    assert.deepEqual(second.r101Perception('B'), { status: 'unavailable' });
+
+    // Blocked recovery-aware runtime: perception unavailable shapes on a new fresh open.
+    assert.equal(await second.close(), 'closed');
+    second = undefined;
+    third = await openRecovery(copy.paths);
+    assert.equal(third.recovery().state().status, 'blocked');
+    assert.deepEqual(third.r101Perception('A'), { status: 'unavailable' });
+    assert.deepEqual(third.req050Perception('A'), { status: 'unavailable' });
+    assert.deepEqual(third.req050Perception('T'), { status: 'unavailable' });
+    assert.equal(await third.close(), 'closed');
+    third = undefined;
+
+    // Ordinary never-recovery-marked legacy DB: perception behavior unchanged.
+    const legacyDir = join(archive.root, 'f3-plain-legacy');
+    mkdirSync(legacyDir, { recursive: true });
+    const legacy = await openLegacy(pathsIn(legacyDir));
+    try {
+      fx.seedSeenSlice(legacy);
+      const legacyR101 = legacy.r101Perception('A');
+      assert.equal(legacyR101.next, '2026-12-20');
+      assert.equal(legacyR101.original, '2026-12-18');
+      const legacyReq = legacy.req050Perception('A');
+      assert.equal(legacyReq.requirementId, 'REQ-050');
+      assert.equal(typeof legacyReq.plannedDate, 'string');
+      assert.equal(legacy.recovery().state().status, 'legacy');
+      assert.equal(legacy.recovery().state().realtime, true);
+    } finally {
+      assert.equal(await legacy.close(), 'closed');
+    }
+    assert.equal(await first.close(), 'closed');
+    first = undefined;
+  } finally {
+    if (third) { try { await third.close(); } catch { /* cleanup */ } }
+    if (second) { try { await second.close(); } catch { /* cleanup */ } }
+    if (first) { try { await first.close(); } catch { /* cleanup */ } }
   }
 });
