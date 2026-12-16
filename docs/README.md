@@ -4,7 +4,7 @@
 
 ## 1. 全局规范
 
-**当前：M2 首条合成业务纵向切片。** F1–F5 已批准。2026-12-14 [维护者确认 M1 验收并恢复 M2](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711)。J04 B.0 中的等待决定与暂停描述保留为当时的证据快照。当前执行范围以 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785) 和最新维护者决定为准。剩余 T-DoD 和真实环境验收继续按 J06/J04 核对。
+**先看人在 DSH 里能完成什么。** 从[需求工作台的首个使用场景](PRODUCT-ROADMAP.md#dsh-first)进入，按[项目运行规则](DEVELOPMENT-GOVERNANCE.md#function-first)选择工作。现有[宿主探针](../packages/dsh-plugin/README.md)只证明部分接入。F1–F5 已批准，历史 M1/M2 等待说明只作追溯。按 [#2 最新决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2)核实授权与后置项，保留 J06/J04 义务。
 
 **新人及工程 Agent 阅读顺序：** 产品愿景/路线 → 现行软件详细设计 → 任务涉及的 DD 和原领域契约 → J04/J05 实施与验收 → AGENTS 与实际获准 Issue。没有必要读取全部研究、历史轮次或原模拟实现。
 

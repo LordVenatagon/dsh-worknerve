@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **当前阶段：M2 首条合成业务纵向切片。** J06 / DD-01～12 正式设计基线已获 F1–F5 联合批准。[维护者已验收 M1 并恢复 #49](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711)。剩余 T-DoD 继续跟踪。发布与企业生产接入仍需各自验收。进度与门槛见 [J06](docs/architecture/software/README.md#j06)、[J04/J05](docs/architecture/software/ENGINEERING.md) 和实际获准的 Issue。
+> **首个产品目标是直接在 DSH 内使用需求工作台。** 从共享日历找到需求，查看下一节点、改期记录和依据，再回到原来的日期。[使用场景与验收边界](docs/PRODUCT-ROADMAP.md#dsh-first)
 
 ## WorkNerve 是什么
 
@@ -76,13 +76,13 @@ Atlas 用于探索业务观察意图，不是最终产品截图。演示使用�
 | DD-01～12 | 已有现行分卷和直接索引；F1–F5 已批准，剩余 T-DoD 开放 |
 | 正式源码目录 | main 已落位；四个私有 workspace 包、六域四内核 |
 | M1 | [阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，基准 `687653a` |
-| M2 | [#49 已恢复](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)，仅限原授权的 R-101 合成路径 |
-| 依赖、构建与 CI | 主线 `1630f19` 的 Windows CI 通过冻结锁安装、依赖检查、类型检查、构建与测试。[运行证据](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) |
+| M2 / M3 | [M2 的 R-101 合成切片](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)与 [M3 有界合成范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129)获验收，原后置项保留 |
+| 可用性 | 独立浏览器时间轴和临时 DSH Web 探针分别有证据。在 DSH 内完成上述操作仍待验证。[宿主入口与边界](packages/dsh-plugin/README.md) |
 | DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
 | 发布 | 尚未发布；#10 独立验收轨继续保持 |
 
-工程路线：M0 基准保护与环境准备 → M1 统一可执行骨架 → M2 首条合成业务纵向切片 → M3 领域并行填充及合流 → M4 联合验收与真实试接入。详细定义、依赖和开放风险仅由 [J04/J05](docs/architecture/software/ENGINEERING.md) 及 [J06](docs/architecture/software/README.md#j06) 维护；此路线不授予开工或创建任务权限。
+[J04/J05](docs/architecture/software/ENGINEERING.md) 和 [J06](docs/architecture/software/README.md#j06) 定义工程依赖和原验收。按实际使用中的阻塞安排开发，M4、真实接入和发布各依原授权。
 
 ## 仓库结构
 
@@ -134,6 +134,8 @@ pnpm build --skip-nx-cache
 pnpm test
 node tests/harness/main.mjs
 ```
+
+构建后可运行 `pnpm dev:browser`，打开 `http://127.0.0.1:4177/`，选择“读取需求”，在 R-101 查看两次改期并展开依据。这只验证独立合成页面。
 
 上述检查覆盖仓库内合成基础场景。真实 DSH 宿主探针按单独授权与环境条件运行。正式发布、生产接入与 #10 封存验收各依原有门禁。[DSH 探针入口](packages/dsh-plugin/README.md)
 
