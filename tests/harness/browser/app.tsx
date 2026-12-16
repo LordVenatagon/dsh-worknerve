@@ -60,12 +60,21 @@ function createFixtureView(subject: Subject): ViewClient {
       if (request.requirementId) params.set('id', request.requirementId);
       const lifecycle = (request as { lifecycle?: unknown }).lifecycle;
       if (!request.requirementId && lifecycle === 'completed') params.set('scope', 'completed');
-      const continuation = (request as { continuation?: unknown }).continuation;
+      const rawRequest = request as { continuation?: unknown };
+      const continuation = rawRequest.continuation;
       if (!request.requirementId && typeof continuation === 'string' && continuation.length > 0) {
         params.set('continuation', continuation);
       }
+      // Background version probes use the legacy unpaged read (no pager token
+      // minting). Keep the URL shape stable for existing route-based tests and
+      // signal this harness transport choice with a header.
+      const headers: Record<string, string> = {};
+      if (!request.requirementId && request.pageSize === undefined && request.maxItems === undefined &&
+          continuation === undefined) {
+        headers['X-Worknerve-Timeline-Unpaged'] = '1';
+      }
       try {
-        const response = await fetch('/fixture/query?' + params, { signal });
+        const response = await fetch('/fixture/query?' + params, { signal, headers });
         return response.ok ? await response.json() as ViewQueryResult : { status: 'unavailable' };
       } catch {
         return { status: signal?.aborted ? 'cancelled' : 'unavailable' };
@@ -331,6 +340,10 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
   const loadMoreControllerRef = useRef<AbortController | undefined>(undefined);
   const loadMoreSeqRef = useRef(0);
   const loadMoreInFlightRef = useRef(false);
+  // A change hint received while a continuation is in flight is queued, not
+  // dropped: after the old page settles, the UI probes the fresh authorized
+  // baseline and resets instead of appending stale content (#104 F2).
+  const pendingRefreshRef = useRef(false);
   const lastQueryRef = useRef<QueryKey | undefined>(undefined);
   // Background refresh replaces authorized data in place. Capture the
   // viewport right before the state swap and restore it before paint so a
@@ -353,7 +366,11 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
   }
 
   async function runBackgroundRefresh() {
-    if (closedRef.current || foregroundRef.current || loadMoreInFlightRef.current) return;
+    if (closedRef.current || foregroundRef.current) return;
+    if (loadMoreInFlightRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
     const query = lastQueryRef.current;
     if (!query || stateRef.current.kind !== 'ready') return;
     const token = ++tokenRef.current;
@@ -361,12 +378,13 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     backgroundControllerRef.current?.abort();
     const controller = new AbortController();
     backgroundControllerRef.current = controller;
+    // Unpaged baseline probe: it does not touch the continuation token
+    // registry, so repeated hidden-only SSE changes cannot mint/evict the
+    // user's current continuation token (#104 F3).
     const result = await view.query({
       capability: 'workbench.timeline.read',
       lifecycle: query.scope,
-      ...(query.requirementId === undefined
-        ? { pageSize: PAGE_SIZE, maxItems: MAX_ITEMS }
-        : { requirementId: query.requirementId })
+      ...(query.requirementId === undefined ? {} : { requirementId: query.requirementId })
     }, controller.signal);
     // A late background response must not overwrite a newer scope, a newer
     // request, or a revoked/closed view.
@@ -378,13 +396,28 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       // Hidden/unauthorized changes keep the same authorized version: do not
       // re-render, so already loaded pages, focus and scroll are untouched.
       if (current.data.version === result.version && current.data.scope === result.scope) return;
-      // A visible baseline change invalidates old continuation tokens. Reset to
-      // the fresh first page of the new baseline, keeping focus/scroll stable.
+      // A visible baseline change invalidates old continuation tokens. Fetch
+      // the fresh first page of the new paged baseline (one new chain only on
+      // real visible change) and reset, keeping focus/scroll stable.
+      let fresh: OkTimeline = result;
+      if (query.requirementId === undefined) {
+        const paged = await view.query({
+          capability: 'workbench.timeline.read',
+          lifecycle: query.scope,
+          pageSize: PAGE_SIZE,
+          maxItems: MAX_ITEMS
+        }, controller.signal);
+        if (token !== tokenRef.current || epoch !== epochRef.current || closedRef.current) return;
+        if (controller.signal.aborted) return;
+        if (isOkTimeline(paged) && paged.page !== undefined && paged.version === result.version) {
+          fresh = paged;
+        }
+      }
       preserveScrollRef.current = { x: window.scrollX, y: window.scrollY };
       setState({
         kind: 'ready',
-        data: result,
-        items: result.items,
+        data: fresh,
+        items: fresh.items,
         loadingMore: false
       });
     }
@@ -408,6 +441,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       epochRef.current += 1;
       tokenRef.current += 1;
       loadMoreSeqRef.current += 1;
+      pendingRefreshRef.current = false;
       foregroundRef.current = false;
       loadMoreInFlightRef.current = false;
       foregroundControllerRef.current?.abort();
@@ -424,6 +458,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
       epochRef.current += 1;
       tokenRef.current += 1;
       loadMoreSeqRef.current += 1;
+      pendingRefreshRef.current = false;
       foregroundRef.current = false;
       loadMoreInFlightRef.current = false;
       foregroundControllerRef.current?.abort();
@@ -459,6 +494,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     const token = ++tokenRef.current;
     loadMoreSeqRef.current += 1;
     loadMoreInFlightRef.current = false;
+    pendingRefreshRef.current = false;
     foregroundControllerRef.current?.abort();
     backgroundControllerRef.current?.abort();
     loadMoreControllerRef.current?.abort();
@@ -520,6 +556,15 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     loadMoreInFlightRef.current = false;
     if (loadMoreControllerRef.current === controller) loadMoreControllerRef.current = undefined;
     if (controller.signal.aborted) return;
+    if (pendingRefreshRef.current) {
+      // The old page belongs to a possibly changed baseline: discard it and
+      // probe/reset from the fresh authorized baseline instead of appending.
+      pendingRefreshRef.current = false;
+      setState(previous => previous.kind === 'ready' ? { ...previous, loadingMore: false } : previous);
+      preserveScrollRef.current = { x: window.scrollX, y: window.scrollY };
+      void refreshRef.current();
+      return;
+    }
     if (result.status === 'ok' && isOkTimeline(result)) {
       const latest = stateRef.current;
       if (latest.kind !== 'ready') return;
@@ -561,6 +606,7 @@ function RequirementTimeline({ subject }: { subject: Subject }) {
     tokenRef.current += 1;
     loadMoreSeqRef.current += 1;
     loadMoreInFlightRef.current = false;
+    pendingRefreshRef.current = false;
     foregroundControllerRef.current?.abort();
     foregroundControllerRef.current = undefined;
     backgroundControllerRef.current?.abort();

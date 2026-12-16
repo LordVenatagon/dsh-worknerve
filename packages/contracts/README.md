@@ -110,7 +110,11 @@ Local safety bounds (not product SLAs) are default/max page size 50/100, default
 frozen page/successor without spending budget again; `maxItems` exhaustion returns
 `limitations:['budget-exhausted']` without continuation. `filter`/`sort` and paging fields combined
 with `requirementId` detail are `invalid-request`; unknown/tampered/cross-scope/expired/stale
-tokens are `cursor-invalid`; observed authorization loss fails closed as `unavailable`. Unpaged
+tokens are `cursor-invalid`; a request with a mismatched pageSize/maxItems/lifecycle fingerprint is
+rejected with `cursor-invalid` without consuming or revoking the original valid token/chain (the
+original token remains usable); observed authorization loss fails closed as `unavailable` and
+fences the whole timeline handle (paged and legacy list/detail alike; a fresh handle is required
+after re-grant). Unpaged
 timeline list/detail calls keep their previous shape without `page`.
 
 ## Dependency and build boundaries

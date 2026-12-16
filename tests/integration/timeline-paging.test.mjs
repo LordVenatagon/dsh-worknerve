@@ -194,6 +194,18 @@ test('token binding: cross-purpose rq1/tlp1, tamper, handle, lifecycle, page siz
   assert.deepEqual(await a.query({ capability, requirementId: 'R-101', pageSize: 1 }), invalid);
   assert.deepEqual(await a.query({ capability, requirementId: 'R-101', maxItems: 5 }), invalid);
   assert.deepEqual(await a.query({ capability, requirementId: 'R-101', continuation: tlp2 }), invalid);
+
+  // F4: a mismatched fingerprint request is rejected without consuming or
+  // revoking the original valid token/chain. The original continuation stays usable.
+  const owned = await a.query({ capability, pageSize: 1, maxItems: 5 });
+  const ownedToken = owned.page.continuation;
+  assert.deepEqual(await a.query({ capability, pageSize: 2, maxItems: 5, continuation: ownedToken }), cursorInvalid);
+  assert.deepEqual(await a.query({ capability, pageSize: 1, maxItems: 6, continuation: ownedToken }), cursorInvalid);
+  assert.deepEqual(await a.query({ capability, lifecycle: 'completed', pageSize: 1, maxItems: 5, continuation: ownedToken }), cursorInvalid);
+  const stillOwned = await a.query({ capability, pageSize: 1, maxItems: 5, continuation: ownedToken });
+  assert.equal(stillOwned.status, 'ok');
+  assert.deepEqual(stillOwned.items.map(item => item.id), ['R-103']);
+  assert.equal(stillOwned.page.remainingBudget, 3);
 });
 
 test('bounded limits, pageSize/maxItems validation and unsupported filter/sort are enforced without reading hidden rows', async t => {
@@ -432,7 +444,8 @@ test('TTL expiry, clock rollback/invalid clock and missing trusted revision fail
   assert.deepEqual(await c.query({ capability, pageSize: 1, maxItems: 5, continuation: token }), cursorInvalid);
 
   // Missing trusted authorization revision: paged requests fail closed before
-  // reading the source; legacy unpaged reads keep their previous behavior.
+  // reading the source and latch the whole handle (legacy list/detail on the
+  // same handle is unavailable too; a fresh authorized handle is needed).
   const fixtureNoRevision = timelineFixture();
   const noRevisionRuntime = createBackendRuntime({
     ...fixtureNoRevision.ports,
@@ -443,7 +456,9 @@ test('TTL expiry, clock rollback/invalid clock and missing trusted revision fail
   const noRevView = noRevisionRuntime.openView('A');
   assert.deepEqual(await noRevView.query({ capability, pageSize: 2, maxItems: 5 }), unavailable);
   assert.equal(fixtureNoRevision.stats.reads, 0);
-  assert.equal((await noRevView.query({ capability })).status, 'ok');
+  assert.deepEqual(await noRevView.query({ capability }), unavailable);
+  const noRevFresh = noRevisionRuntime.openView('A');
+  assert.equal((await noRevFresh.query({ capability })).status, 'ok');
 });
 
 test('partial coverage, empty completed slices, unknown dates and ambiguous next nodes keep their semantics across pages', async t => {
@@ -570,6 +585,22 @@ test('real managed R-101 default runtime supports paged lifecycle queries on one
   assert.deepEqual(after.items[0].quality.limitations, []);
   assert.equal(after.coverage, 'complete');
   assert.deepEqual(after.page, { hasMore: false, remainingBudget: 499, limitations: [] });
+  // A second real #49 reschedule is also visible on the same handle's next paged query.
+  const secondReschedule = runtime.r101().applyReschedule({
+    command: 'paged-managed-2', digest: 'paged-managed-d2', expectedEpoch: 1,
+    subject: 'A', requirementId: 'R-101', date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z'
+  });
+  assert.equal(secondReschedule.status, 'ok');
+  const afterSecond = await a.query({ capability, pageSize: 1, maxItems: 500 });
+  assert.equal(afterSecond.status, 'ok');
+  assert.notEqual(afterSecond.version, after.version);
+  assert.equal(afterSecond.items[0].schedule.original, '2026-12-18');
+  assert.equal(afterSecond.items[0].schedule.current, '2026-12-22');
+  assert.equal(afterSecond.items[0].schedule.changes.length, 2);
+  assert.equal(afterSecond.items[0].quality.coverage, 'complete');
+  assert.deepEqual(afterSecond.items[0].quality.limitations, []);
+  assert.equal(afterSecond.coverage, 'complete');
+  assert.deepEqual(afterSecond.page, { hasMore: false, remainingBudget: 499, limitations: [] });
   const completedAfter = await a.query({ capability, lifecycle: 'completed', pageSize: 1, maxItems: 500 });
   assert.equal(completedAfter.status, 'ok');
   assert.deepEqual(completedAfter.items, []);
@@ -581,4 +612,139 @@ test('real managed R-101 default runtime supports paged lifecycle queries on one
   assert.deepEqual(await runtime.openView('A').query({ capability, pageSize: 1, maxItems: 500 }), unavailable);
   assert.deepEqual(await runtime.openView('A').query({ capability, lifecycle: 'completed', pageSize: 1, maxItems: 500 }), unavailable);
   assert.equal(await runtime.close(), 'closed');
+});
+
+test('F1 injected: paged path observing revocation fences the whole old handle for legacy list/detail/paged after re-grant; fresh handle works; reverse unpaged-observed order also fences', async t => {
+  const { fixture, runtime } = runtimeWithFixture(t);
+  // Large world A: paged first page ok -> revoke -> paged unavailable -> grant ->
+  // the SAME old handle must stay unavailable on legacy list, detail and paged.
+  fixture.control('world', { name: 'large' });
+  const a = runtime.openView('A');
+  const paged = await a.query({ capability, pageSize: 50, maxItems: 500 });
+  assert.equal(paged.status, 'ok');
+  assert.equal(paged.items.length, 50);
+  const token = paged.page.continuation;
+  fixture.control('revoke', { subject: 'A' });
+  assert.deepEqual(await a.query({ capability, pageSize: 50, maxItems: 500, continuation: token }), unavailable);
+  fixture.control('grant', { subject: 'A' });
+  assert.deepEqual(await a.query({ capability }), unavailable, 'legacy list on old handle after paged-observed revoke');
+  assert.deepEqual(await a.query({ capability, requirementId: 'LA-0001' }), unavailable, 'detail on old handle after paged-observed revoke');
+  assert.deepEqual(await a.query({ capability, pageSize: 50, maxItems: 500 }), unavailable, 'paged on old handle after re-grant');
+  assert.deepEqual(await a.query({ capability, pageSize: 50, maxItems: 500, continuation: token }), unavailable);
+  const freshA = runtime.openView('A');
+  const freshList = await freshA.query({ capability, pageSize: 50, maxItems: 500 });
+  assert.equal(freshList.status, 'ok');
+  assert.equal(freshList.items.length, 50);
+  assert.equal((await freshA.query({ capability })).status, 'ok');
+  assert.equal((await freshA.query({ capability, requirementId: 'LA-0001' })).status, 'ok');
+
+  // Large world B (3 hidden LH-* records): active/completed paged path observes
+  // revocation; re-grant must not revive the same old handle's legacy paths.
+  const b = runtime.openView('B');
+  const bActive = await b.query({ capability, pageSize: 1, maxItems: 5 });
+  assert.equal(bActive.status, 'ok');
+  assert.deepEqual(bActive.items.map(item => item.id), ['LH-001']);
+  fixture.control('revoke', { subject: 'B' });
+  assert.deepEqual(await b.query({ capability, lifecycle: 'completed', pageSize: 1, maxItems: 5 }), unavailable);
+  fixture.control('grant', { subject: 'B' });
+  assert.deepEqual(await b.query({ capability }), unavailable, 'B legacy list after paged-observed revoke');
+  assert.deepEqual(await b.query({ capability, requirementId: 'LH-001' }), unavailable, 'B detail after paged-observed revoke');
+  assert.deepEqual(await b.query({ capability, pageSize: 1, maxItems: 5 }), unavailable, 'B paged after re-grant');
+  const freshB = runtime.openView('B');
+  assert.equal((await freshB.query({ capability, pageSize: 1, maxItems: 5 })).items[0].id, 'LH-001');
+  assert.equal((await freshB.query({ capability, requirementId: 'LH-001' })).status, 'ok');
+
+  // Reverse order: legacy unpaged read observes revocation, then re-grant;
+  // old handle must reject paged as well as legacy list/detail.
+  const c = runtime.openView('A');
+  assert.equal((await c.query({ capability })).status, 'ok');
+  fixture.control('revoke', { subject: 'A' });
+  assert.deepEqual(await c.query({ capability }), unavailable);
+  fixture.control('grant', { subject: 'A' });
+  assert.deepEqual(await c.query({ capability, pageSize: 50, maxItems: 500 }), unavailable);
+  assert.deepEqual(await c.query({ capability }), unavailable);
+  assert.deepEqual(await c.query({ capability, requirementId: 'LA-0001' }), unavailable);
+  const freshC = runtime.openView('A');
+  assert.equal((await freshC.query({ capability, pageSize: 50, maxItems: 500 })).status, 'ok');
+});
+
+test('F1 real managed SQLite/WAL: paged-observed revocation fences the old handle even after r101().grant; fresh handle reads new baseline; unpaged-observed revocation also fences paged', async t => {
+  const path = scratch(t, 'worknerve-timeline-paging-f1-managed-');
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
+  t.after(() => runtime.close());
+  assert.equal(await runtime.start(), 'started');
+  const a = runtime.openView('A');
+  const paged = await a.query({ capability, pageSize: 1, maxItems: 500 });
+  assert.equal(paged.status, 'ok');
+  assert.deepEqual(paged.items.map(item => item.id), ['R-101']);
+  const rescheduled = runtime.r101().applyReschedule({
+    command: 'f1-managed-1', digest: 'f1-managed-d1', expectedEpoch: 1,
+    subject: 'A', requirementId: 'R-101', date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z'
+  });
+  assert.equal(rescheduled.status, 'ok');
+  assert.equal((await a.query({ capability, pageSize: 1, maxItems: 500 })).status, 'ok');
+  runtime.r101().revoke('A');
+  assert.deepEqual(await a.query({ capability, pageSize: 1, maxItems: 500 }), unavailable);
+  // Re-grant the real R-101 owner grant.
+  assert.equal(runtime.r101().grant('A').status, 'ok');
+  // Old handle observed revocation on the paged path: every timeline path stays fenced.
+  assert.deepEqual(await a.query({ capability }), unavailable, 'managed old handle legacy list after paged-observed revoke');
+  assert.deepEqual(await a.query({ capability, requirementId: 'R-101' }), unavailable, 'managed old handle detail after paged-observed revoke');
+  assert.deepEqual(await a.query({ capability, pageSize: 1, maxItems: 500 }), unavailable, 'managed old handle paged after re-grant');
+  assert.deepEqual(await a.query({ capability, lifecycle: 'completed', pageSize: 1, maxItems: 500 }), unavailable);
+  // Fresh handle reads the re-granted current baseline.
+  const fresh = runtime.openView('A');
+  const freshPaged = await fresh.query({ capability, pageSize: 1, maxItems: 500 });
+  assert.equal(freshPaged.status, 'ok');
+  assert.deepEqual(freshPaged.items.map(item => item.id), ['R-101']);
+  assert.equal(freshPaged.items[0].schedule.current, '2026-12-20');
+  assert.equal((await fresh.query({ capability })).status, 'ok');
+  assert.equal((await fresh.query({ capability, requirementId: 'R-101' })).status, 'ok');
+  // Fresh handle's legacy unpaged observation of revocation fences its paged path too.
+  runtime.r101().revoke('A');
+  assert.deepEqual(await fresh.query({ capability }), unavailable);
+  assert.equal(runtime.r101().grant('A').status, 'ok');
+  assert.deepEqual(await fresh.query({ capability, pageSize: 1, maxItems: 500 }), unavailable);
+  assert.deepEqual(await fresh.query({ capability }), unavailable);
+  assert.deepEqual(await fresh.query({ capability, requirementId: 'R-101' }), unavailable);
+  const newest = runtime.openView('A');
+  assert.equal((await newest.query({ capability, pageSize: 1, maxItems: 500 })).status, 'ok');
+  assert.equal(await runtime.close(), 'closed');
+});
+
+test('F3 backend: repeated unpaged background baseline probes (including hidden-only changes) never mint or evict the user continuation token', async t => {
+  const { fixture, runtime } = runtimeWithFixture(t);
+  fixture.control('world', { name: 'large' });
+  const a = runtime.openView('A');
+  const first = await a.query({ capability, pageSize: 50, maxItems: 500 });
+  assert.equal(first.status, 'ok');
+  assert.equal(first.items.length, 50);
+  const token = first.page.continuation;
+  // 80 unpaged probes far exceed maxTokens (64). They must not touch the pager
+  // registry; hidden/unauthorized updates also keep the visible baseline.
+  for (let index = 0; index < 80; index += 1) {
+    fixture.control('update', { id: 'LH-001', title: 'Hidden probe ' + index });
+    const probe = await a.query({ capability });
+    assert.equal(probe.status, 'ok');
+    assert.equal('page' in probe, false);
+    assert.equal(probe.version, first.version);
+    assert.equal(probe.items.length, 498);
+  }
+  // The user's original continuation is still valid and unspent.
+  const second = await a.query({ capability, pageSize: 50, maxItems: 500, continuation: token });
+  assert.equal(second.status, 'ok');
+  assert.equal(second.items[0].id, 'LA-0051');
+  assert.equal(second.items[49].id, 'LA-0100');
+  assert.equal(second.version, first.version);
+  assert.equal(second.page.remainingBudget, 400);
+  assert.equal(second.page.hasMore, true);
+  // Visible change still invalidates the old chain and resets to a new baseline.
+  fixture.control('update', { id: 'LA-0001', title: 'Visible after hidden probe storm' });
+  const oldToken = second.page.continuation;
+  assert.deepEqual(await a.query({ capability, pageSize: 50, maxItems: 500, continuation: oldToken }), cursorInvalid);
+  const fresh = await a.query({ capability, pageSize: 50, maxItems: 500 });
+  assert.equal(fresh.status, 'ok');
+  assert.notEqual(fresh.version, first.version);
+  assert.equal(fresh.items[0].title, 'Visible after hidden probe storm');
+  assert.equal(fresh.page.remainingBudget, 450);
 });

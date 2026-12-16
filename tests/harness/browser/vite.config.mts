@@ -140,6 +140,13 @@ function fixtureBridge(): Plugin {
           query = view.query({
             capability: 'workbench.timeline.read', requirementId
           } as Parameters<typeof view.query>[0], controller.signal);
+        } else if (request.headers['x-worknerve-timeline-unpaged'] === '1') {
+          // Background authorized-baseline probe: legacy unpaged read so it
+          // never mints/evicts a continuation token in the session pager.
+          query = view.query({
+            capability: 'workbench.timeline.read',
+            ...(url.searchParams.get('scope') === 'completed' ? { lifecycle: 'completed' as const } : {})
+          } as Parameters<typeof view.query>[0], controller.signal);
         } else {
           // Browser timeline list always uses the bounded continuation
           // contract. Defaults mirror the UI/harness page size and total budget;

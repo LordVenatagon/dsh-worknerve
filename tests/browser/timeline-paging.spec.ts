@@ -259,3 +259,142 @@ test('revoking A while multiple pages are loaded clears every page, continuation
   await expect(rows(page).first()).toHaveAttribute('data-requirement', 'LA-0001');
   await expect(page.getByRole('button', { name: '继续加载' })).toBeVisible();
 });
+
+test('F2 visible SSE arriving while a continuation is in flight probes the fresh baseline and resets to first page instead of appending the old page', async ({ page }) => {
+  await open(page);
+  await control(page, 'world', { name: 'large' });
+  await read(page);
+  await expectUniqueCount(page, 50);
+  let release!: () => void;
+  let fetched!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const oldFetched = new Promise<void>(resolve => { fetched = resolve; });
+  await page.route('**/fixture/query?subject=A&continuation=*', async route => {
+    // Capture the old-baseline page from the real server, but hold its delivery
+    // while a visible update arrives over SSE.
+    const response = await route.fetch();
+    fetched();
+    await gate;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  try {
+    await page.getByRole('button', { name: '继续加载' }).click();
+    await oldFetched;
+    await control(page, 'update', { id: 'LA-0001', title: 'Visible update arriving during in-flight continuation' });
+    // Give the SSE hint time to reach the UI while the old page is still held.
+    await page.waitForTimeout(250);
+    release();
+    // The stale page must not be appended as 100 old-baseline rows. The queued
+    // refresh resets to the fresh baseline first page (50 rows, new title).
+    await expect(page.locator('[data-requirement="LA-0001"]')).toContainText('Visible update arriving during in-flight continuation');
+    await expectUniqueCount(page, 50);
+    await expect(page.locator('[data-requirement="LA-0051"]')).toHaveCount(0);
+    await expect(page.locator('[data-requirement="LA-0001"]')).toContainText('Visible update arriving during in-flight continuation');
+    await expect(page.locator('.load-more')).toHaveAttribute('aria-busy', 'false');
+    await expect(page.locator('.paging-status')).toContainText('已显示 50 条获准需求 · 本次剩余预算 450 · 仍有更多');
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' }).catch(() => {});
+  }
+  // The reset chain continues normally on the new baseline.
+  await page.getByRole('button', { name: '继续加载' }).click();
+  await expectUniqueCount(page, 100);
+  await expect(rows(page).nth(99)).toHaveAttribute('data-requirement', 'LA-0100');
+});
+
+test('F2 revoke race during in-flight continuation clears all pages immediately and late delivery cannot resurrect content', async ({ page }) => {
+  await open(page);
+  await control(page, 'world', { name: 'large' });
+  await read(page);
+  await expectUniqueCount(page, 50);
+  let release!: () => void;
+  let seen!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reached = new Promise<void>(resolve => { seen = resolve; });
+  await page.route('**/fixture/query?subject=A&continuation=*', async route => {
+    seen();
+    await gate;
+    await route.continue().catch(() => {});
+  });
+  try {
+    await page.getByRole('button', { name: '继续加载' }).click();
+    await reached;
+    await control(page, 'revoke', { subject: 'A' });
+    await expect(page.getByRole('status')).toHaveText('需求不可用');
+    await expect(page.getByRole('alert')).toContainText('访问已撤销，已立即清除受限内容');
+    await expect(rows(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '读取需求' })).toBeDisabled();
+    release();
+    await page.waitForTimeout(300);
+    await expect(rows(page)).toHaveCount(0);
+    await expect(page.locator('.load-more')).toHaveCount(0);
+    await expect(page.getByRole('status')).toHaveText('需求不可用');
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' }).catch(() => {});
+  }
+});
+
+test('F2 expired continuation race clears pages and shows cursor-invalid when late request reaches the server', async ({ page }) => {
+  await open(page);
+  await control(page, 'world', { name: 'large' });
+  await read(page);
+  await expectUniqueCount(page, 50);
+  let release!: () => void;
+  let seen!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reached = new Promise<void>(resolve => { seen = resolve; });
+  await page.route('**/fixture/query?subject=A&continuation=*', async route => {
+    seen();
+    await gate;
+    await route.continue().catch(() => {});
+  });
+  try {
+    await page.getByRole('button', { name: '继续加载' }).click();
+    await reached;
+    await control(page, 'advanceClock', { ms: 60_001 });
+    release();
+    await expect(page.getByRole('status')).toHaveText('续页已失效，请重新读取');
+    await expect(rows(page)).toHaveCount(0);
+    await expect(page.locator('.partial-note')).toContainText('续页令牌已失效');
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' }).catch(() => {});
+  }
+});
+
+test('F3 64 hidden-only background updates neither mint nor evict the current continuation token; visible update still resets', async ({ page }) => {
+  await open(page);
+  await control(page, 'world', { name: 'large' });
+  await read(page);
+  await expectUniqueCount(page, 50);
+  let probeResponses = 0;
+  const onResponse = (response: import('@playwright/test').Response) => {
+    const url = new URL(response.url());
+    if (url.pathname === '/fixture/query' && url.search === '?subject=A' && response.status() === 200) {
+      probeResponses += 1;
+    }
+  };
+  page.on('response', onResponse);
+  const baselineProbes = probeResponses;
+  try {
+    for (let index = 0; index < 64; index += 1) {
+      await control(page, 'update', { id: 'LH-001', title: 'Hidden background update ' + index });
+      await expect.poll(() => probeResponses - baselineProbes, { timeout: 5000 }).toBeGreaterThanOrEqual(index + 1);
+    }
+    expect(probeResponses - baselineProbes).toBeGreaterThanOrEqual(64);
+    // The user's current continuation token was not evicted by 64 hidden probes.
+    await expectUniqueCount(page, 50);
+    await page.getByRole('button', { name: '继续加载' }).click();
+    await expectUniqueCount(page, 100);
+    await expect(rows(page).nth(99)).toHaveAttribute('data-requirement', 'LA-0100');
+    await expect(page.getByRole('status')).toHaveText('读取完成');
+  } finally {
+    page.off('response', onResponse);
+  }
+  // Visible change still resets to fresh first page with new title.
+  await control(page, 'update', { id: 'LA-0001', title: 'LA-0001 visible after hidden storm' });
+  await expect(page.locator('[data-requirement="LA-0001"]')).toContainText('LA-0001 visible after hidden storm');
+  await expectUniqueCount(page, 50);
+  await expect(page.locator('.paging-status')).toContainText('已显示 50 条获准需求 · 本次剩余预算 450');
+});
