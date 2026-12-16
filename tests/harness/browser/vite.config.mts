@@ -378,9 +378,190 @@ function personalBridge(): Plugin {
   };
 }
 
+// Real managed R-101 timeline browser entry (#68c/#68a). Unlike fixtureBridge
+// (injected ports), this bridge starts the real managed runtime with a real
+// temporary synthetic SQLite/WAL R-101 store and exposes its real query/pager
+// plus real ViewClient.observe() Snapshot lifecycle (invalidations carry no
+// fixture data). All data and timestamps are synthetic.
+function timelineManagedBridge(): Plugin {
+  type ManagedRuntime = ReturnType<typeof createManagedBackendRuntime>;
+  let runtime: ManagedRuntime | undefined;
+  let tempRoot: string | undefined;
+  let dbPath: string | undefined;
+  let views = new Map<string, ReturnType<ManagedRuntime['openView']>>();
+
+  async function closeRuntime() {
+    views = new Map();
+    if (runtime) {
+      try { await runtime.close(); } catch { /* best-effort synthetic cleanup */ }
+      runtime = undefined;
+    }
+  }
+  async function reset() {
+    await closeRuntime();
+    if (tempRoot) {
+      try { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Windows handle release */ }
+    }
+    tempRoot = mkdtempSync(join(tmpdir(), 'worknerve-browser-timeline-managed-'));
+    dbPath = join(tempRoot, 'r101.sqlite');
+    runtime = createManagedBackendRuntime({ r101DatabasePath: dbPath });
+    if (await runtime.start() !== 'started') throw new Error('Could not start managed R-101 timeline fixture');
+  }
+  async function shutdown() {
+    await closeRuntime();
+    if (tempRoot) {
+      try { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Windows handle release */ }
+      tempRoot = undefined;
+    }
+  }
+  function getView(subject: string) {
+    const existing = views.get(subject);
+    if (existing) return existing;
+    if (!runtime) return undefined;
+    const created = runtime.openView(subject);
+    if (created) views.set(subject, created);
+    return created;
+  }
+
+  return {
+    name: 'worknerve-managed-timeline-r101',
+    apply: 'serve',
+    async configureServer(server) {
+      await reset();
+      server.httpServer?.once('close', () => { void shutdown(); });
+      server.middlewares.use((request, response, next) => {
+        const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        if (!url.pathname.startsWith('/fixture/managed/timeline/')) return next();
+        response.setHeader('Cache-Control', 'no-store');
+        const send = (data: object, status = 200) => {
+          if (response.destroyed) return;
+          response.writeHead(status, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify(data));
+        };
+        const sameOrigin = request.headers.origin === origin || request.headers.origin === 'http://' + request.headers.host;
+
+        if (url.pathname === '/fixture/managed/timeline/control') {
+          if (request.method !== 'POST' || !sameOrigin) return send(unavailable, 403);
+          void readBody(request).then(async body => {
+            const action = String(body.action ?? '');
+            const payload = (body.payload && typeof body.payload === 'object' ? body.payload : {}) as Record<string, unknown>;
+            try {
+              if (action === 'reset') {
+                await reset();
+                return send({ ok: true });
+              }
+              if (!runtime) return send(unavailable, 503);
+              if (action === 'reschedule') {
+                const result = runtime.r101().applyReschedule({
+                  command: String(payload.command ?? 'managed-cmd-1'),
+                  digest: String(payload.digest ?? 'managed-digest-1'),
+                  expectedEpoch: 1,
+                  subject: 'A',
+                  requirementId: 'R-101',
+                  date: String(payload.date ?? ''),
+                  ...(typeof payload.occurredAt === 'string' ? { occurredAt: payload.occurredAt } : {})
+                });
+                return send({ ok: result.status === 'ok', result });
+              }
+              if (action === 'revoke' || action === 'grant') {
+                const subject = payload.subject === 'B' ? 'B' : 'A';
+                const result = action === 'revoke' ? runtime.r101().revoke(subject) : runtime.r101().grant(subject);
+                // The real store bumps authorization generation/revision and
+                // notifies the real Snapshot hub; the old view stays fenced.
+                views = new Map();
+                return send({ ok: result.status === 'ok', result });
+              }
+              if (action === 'restart') {
+                if (!dbPath) return send(unavailable, 503);
+                await closeRuntime();
+                runtime = createManagedBackendRuntime({ r101DatabasePath: dbPath });
+                if (await runtime.start() !== 'started') return send(unavailable, 503);
+                return send({ ok: true });
+              }
+              return send({ ok: false });
+            } catch {
+              return send(unavailable, 500);
+            }
+          }, () => send(unavailable, 400));
+          return;
+        }
+
+        const subject = url.searchParams.get('subject');
+        if (request.method !== 'GET' || (subject !== 'A' && subject !== 'B')) return send(unavailable, 400);
+        const scope = url.searchParams.get('scope') === 'completed' ? 'completed' : 'active';
+        if (url.pathname === '/fixture/managed/timeline/events') {
+          if (!runtime) return send(unavailable, 400);
+          const view = getView(subject);
+          if (!view) return send(unavailable);
+          response.writeHead(200, {
+            'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive'
+          });
+          response.write(': connected\n\n');
+          let ended = false;
+          const end = (event: string, data: object) => {
+            if (ended || response.destroyed) return;
+            ended = true;
+            response.end('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+          };
+          let handle: ReturnType<typeof view.observe> | undefined;
+          try {
+            handle = view.observe({
+              capability: 'workbench.timeline.read',
+              ...(scope === 'completed' ? { lifecycle: 'completed' as const } : {})
+            }, {
+              onEvent(event) {
+                if (ended || response.destroyed) return;
+                if (event.type === 'snapshot') {
+                  response.write('event: snapshot\ndata: ' + JSON.stringify(event) + '\n\n');
+                } else if (event.type === 'invalidate') {
+                  response.write('event: invalidate\ndata: ' + JSON.stringify(event) + '\n\n');
+                }
+              },
+              onClosed(closed) {
+                end('closed', closed);
+              }
+            });
+          } catch {
+            end('closed', { type: 'closed', incarnation: 0, reason: 'error' });
+          }
+          response.once('close', () => {
+            ended = true;
+            try { handle?.cancel(); } catch { /* already closed */ }
+          });
+          return;
+        }
+
+        if (url.pathname === '/fixture/managed/timeline/query') {
+          if (!runtime) return send(unavailable);
+          const view = getView(subject);
+          if (!view) return send(unavailable);
+          const controller = new AbortController();
+          response.once('close', () => controller.abort());
+          const requirementId = url.searchParams.get('id') || undefined;
+          const continuation = url.searchParams.get('continuation') || undefined;
+          const queryRequest = requirementId !== undefined
+            ? { capability: 'workbench.timeline.read', requirementId }
+            : {
+                capability: 'workbench.timeline.read',
+                ...(scope === 'completed' ? { lifecycle: 'completed' as const } : {}),
+                pageSize: 50,
+                maxItems: 500,
+                ...(continuation === undefined ? {} : { continuation })
+              };
+          void view.query(queryRequest as Parameters<typeof view.query>[0], controller.signal)
+            .then(send, () => send(unavailable));
+          return;
+        }
+
+        return send(unavailable, 404);
+      });
+    }
+  };
+}
+
 export default defineConfig({
   root,
-  plugins: [personalBridge(), fixtureBridge()],
+  plugins: [timelineManagedBridge(), personalBridge(), fixtureBridge()],
   resolve: { dedupe: ['react', 'react-dom'] },
   server: {
     host: '127.0.0.1',
