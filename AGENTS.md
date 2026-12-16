@@ -2,9 +2,9 @@
 
 ## 1. 项目管理与接手
 
-**功能先行。** 在已授权的合成环境里，先让使用方从实际入口完成一次核心操作，看到正确结果。按[项目运行规则](docs/DEVELOPMENT-GOVERNANCE.md#function-first)区分当前必须满足的行为和以后才需要的加固。普通功能不以前置建设生产级权限体系、恢复框架或治理工具为条件。
+**先让人能在 DSH 里用 WorkNerve。** 当前[第一项产品结果](docs/PRODUCT-ROADMAP.md#dsh-first)是用户从 DSH 打开共享日历，找到需求、看下一节点和改期依据，更新后仍看到正确计划。先用合成数据。接手时从用户实际能走到哪一步开始，优先修复第一个走不通的地方。能跑测试、能加载插件或单独网页能演示时，按已证范围报告，不能宣称 DSH 工作台可用。
 
-**当前交付方式。** 按 [GOV-001 的维护者决定](docs/DEVELOPMENT-GOVERNANCE.md#dsh-delivery)，只有 DSH 负责持续推进。用一个实际可用的结果组织实施、恢复、组合测试和交付。预算内做完就接下一项，不等定时唤醒，不按每轮任务数收工。Codex 三项定时任务暂停，按需交互不得抢占在途工作。
+**当前交付方式。** 按 [GOV-001 的维护者决定](docs/DEVELOPMENT-GOVERNANCE.md#dsh-delivery)，只有 DSH 负责持续推进。按[产品交付顺序](docs/DEVELOPMENT-GOVERNANCE.md#function-first)组织实施、恢复和验证。预算内做完就接下一项，不等定时唤醒，不按每轮任务数收工。Codex 三项定时任务暂停，按需交互不得抢占在途工作。
 
 - 从 [GitHub 原事项](https://github.com/LordVenatagon/dsh-worknerve/issues)及最新维护者决定核实范围、停止记录、负责人、依赖和实际分支 SHA。产品父事项为 [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2)。历史状态、路线、标签和候选不授权开工。治理反证沿用 #52，Symphony 与 #33 调度保持暂停。
 - 新接手或准备写入时运行 `pnpm project:review`，查并行 PR、共享文件、运行环境和本地修改，保护未提交工作。同一负责人有可靠检查点时可用 `--brief` 定位变化，不能据此认领。硬停止和人工等待跨会话有效。
@@ -26,12 +26,12 @@
 
 ## 3. GitHub 协作与交接
 
-- 一项可独立使用的结果沿用原事项、专属实施会话、工作区、分支和 PR。实现、相关异常与恢复、组合测试和返工一起交付。遵循[执行协议](docs/AGENT-ENGINEERING.md#delivery-loop)，协调者在授权和预算内接续，外部等待留恢复条件。无人值守启动、阶段分支合流须另核授权。
+- 从用户操作跨模块拆解，一项可独立使用的结果沿用原事项、专属实施会话、工作区、分支和 PR。实现、相关异常与恢复、组合测试和返工一起交付。遵循[执行协议](docs/AGENT-ENGINEERING.md#delivery-loop)，协调者在授权和预算内接续，外部等待留恢复条件。无人值守启动、阶段分支合流须另核授权。
 - 写入、恢复、推送及合流前复核授权修订、停止状态、有效 owner/attempt、实际基准、共享写入范围及依赖。共用契约和根配置交指定整合人协调。仍采用单一可信协调入口和单实施写入节点；失联接手须先证明旧写入停止或已隔离。多人并发条件见 [§8.2.4](docs/AGENT-ENGINEERING.md#824-多人多-agent-并发协作协议)。
 - 按可信 main 的 [DEV-MAIN-1](docs/DEVELOPMENT-GOVERNANCE.md#dev-main) 核实委托。适用时主动推送、开 PR、按实际影响审查、检查 CI、受保护合并及主线复验。无法推送则保留本地提交并说明。禁止强推覆盖、绕过门禁或由实施者自签验收。
 - 按可信 main 的 [PR 审查范围](docs/DEVELOPMENT-GOVERNANCE.md#pr-review)执行。纯说明和低风险局部修复自检、必要回归、PR 与 CI 即可，免独立 Agent。新功能、跨模块、高风险、约定或验收变更、影响不明及原要求指定时必须独立审查。以 GitHub 当前 base/head 为准，变化后按影响重验。正式验收不因免审而省略。
 - DSH 派单给出目标、依据、范围和必要约束。实施者验证改动，CI 执行标准回归，独立审查者在独立上下文从原目标实跑关键反例。已有有效结果直接引用，避免三方重复全量测试。阶段、产品验收和发布由维护者决定。
-- PR 使用 `Refs #N`，写清谁能做什么、如何复跑、结果和影响使用的剩余限制。原事项链接 PR，有业务价值的活动保留 Task ID、Actor、Activity Type、Observed At、Session Reference、Evidence Reference、Result、Next Action 及责任人，缺失会话信息填 Unknown。敏感信息不得进入公开记录。已有证据直接引用。普通交付不新增专项报告，不抄录临时工作区、分步提交或无关免责项。仅原验收要求、确需长期复用的研究或无法使用 PR/Issue 时另存必要证据。
+- PR 使用 `Refs #N`，写清谁能做什么、如何复跑、结果和影响使用的剩余限制。原事项链接 PR，有业务价值的活动保留 Task ID、Actor、Activity Type、Observed At、Session Reference、Evidence Reference、Result、Next Action 及责任人，缺失会话信息填 Unknown。敏感信息不得进入公开记录。宿主与 GitHub 已有字段直接引用。产品交付给出实际 DSH 形态、入口、操作、可见结果和剩余断点。普通交付不新增专项报告，不抄录临时工作区、分步提交或无关免责项。仅原验收要求、确需长期复用的研究或无法使用 PR/Issue 时另存必要证据。
 
 ## 3.1 双轨研发与重要决策归档
 

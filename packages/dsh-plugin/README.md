@@ -1,5 +1,7 @@
 # DSH integration
 
+The [first usable workbench](../../docs/PRODUCT-ROADMAP.md#dsh-first) must let a user open the shared calendar inside DSH, inspect a requirement and understand a reschedule. The [temporary Web probe](../../tests/host/fixtures/dsh-foundation-client.ts) only reads a fixture. A passing probe and a separate browser test do not establish that a user can complete that workflow inside DSH.
+
 The private workspace package `@worknerve/dsh-plugin` has separate ESM entry points. `@worknerve/dsh-plugin/backend` assembles the local runtime and exposes the structure probe, snapshot decoder, and the additive recovery gate policy (`evaluateRecoveryGate`, `admitAtGate`, `RECOVERY_GATE_VERSION`) through the public core entry point. Pass `recovery: { mode: 'fail-closed' }` to `createManagedBackendRuntime` for persisted fail-closed restore admission; omitting it keeps legacy behavior. `@worknerve/dsh-plugin/client` uses contracts and presentation to render requirement views. Run the [root workspace checks](../../README.en.md) to install from the committed lockfile and build the package outputs before testing.
 
 The host probes live in [`tests/host`](../../tests/host/). From the workspace root, run them after building and set `WORKNERVE_DSH_DESKTOP_ROOT` to a separately authorized Windows DSH installation. `pnpm test:host` exercises backend loading and cleanup. `pnpm test:host:client` assembles a temporary test plugin for DSH Web and drives the Web UI in Chrome. Both probes use synthetic fixtures.

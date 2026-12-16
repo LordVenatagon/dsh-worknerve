@@ -12,7 +12,7 @@ Connect. Understand. Perceive. Collaborate.
 
 </div>
 
-> **Current stage: M2, the first synthetic vertical slice.** The J06 / DD-01–12 formal design baseline has been approved through F1–F5. [The maintainer accepted M1 and resumed #49](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7692749711). The remaining T-DoD items stay open. Release and production enterprise integration require their own acceptance. See [J06](docs/architecture/software/README.md#j06), [J04/J05](docs/architecture/software/ENGINEERING.md) and authorized issues for gates and progress.
+> **Our first product goal is a requirements workbench inside DSH.** Open a requirement from the shared calendar, check the next milestone and the evidence behind a schedule change, then return to the same date. [User journey and limits](docs/PRODUCT-ROADMAP.md#dsh-first)
 
 ## What WorkNerve is
 
@@ -76,13 +76,13 @@ Atlas explores the intended business observation experience; it is not a final p
 | DD-01–12 | Current volumes and direct index available; F1–F5 approved, remaining T-DoD open |
 | Product source layout | Present on main: four private workspace packages, six domains, four kernels |
 | M1 | [Stage accepted](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908) at `687653a` |
-| M2 | [#49 resumed](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785) within the original authorization for the synthetic R-101 path |
-| Dependencies, build and CI | Windows CI on main at `1630f19` passed the frozen install, dependency check, type check, build and tests. [Run evidence](https://github.com/LordVenatagon/dsh-worknerve/actions/runs/48739473228) |
+| M2 / M3 | The maintainer accepted the [synthetic R-101 slice](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586) and the [bounded synthetic M3 scope](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129). Deferrals remain in effect. |
+| Usability | The standalone timeline and temporary DSH Web probe have separate evidence. The full journey inside DSH is still unverified. [Host integration](packages/dsh-plugin/README.md) |
 | DSH host | The #50 evidence covers a standalone browser with synthetic A/B data and assembly, authenticated reads and unload on a real DSH Web host with a synthetic fixture. Electron-specific validation was approved for deferral and has not run. [Verification record](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | Platform SDK / executor and enterprise integration | Their existing authorization and acceptance gates apply |
 | Release | Unreleased; #10 remains an independent acceptance track |
 
-Engineering sequence: M0 baseline protection and environment preparation → M1 executable common skeleton → M2 first synthetic vertical business slice → M3 parallel domain implementation and integration → M4 joint acceptance and real pilot. [J04/J05](docs/architecture/software/ENGINEERING.md) and [J06](docs/architecture/software/README.md#j06) own detailed milestones, dependencies and risks; the roadmap does not authorize tasks or implementation.
+[J04/J05](docs/architecture/software/ENGINEERING.md) and [J06](docs/architecture/software/README.md#j06) define dependencies and acceptance criteria. Prioritize the first blocked user action. M4, live connections and release retain their own authorization requirements.
 
 ## Repository layout
 
@@ -134,6 +134,8 @@ pnpm build --skip-nx-cache
 pnpm test
 node tests/harness/main.mjs
 ```
+
+After building, run `pnpm dev:browser`, open `http://127.0.0.1:4177/`, select “读取需求” and expand the evidence for R-101’s two schedule changes. This exercises only the standalone synthetic page.
 
 These checks cover the repository's synthetic foundation scenarios. Real DSH host probes require separate authorization and a suitable environment. Release, production integration and sealed #10 acceptance follow their existing gates. [DSH probe entry points](packages/dsh-plugin/README.md)
 
