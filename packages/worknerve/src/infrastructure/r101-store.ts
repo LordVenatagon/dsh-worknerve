@@ -57,7 +57,7 @@ export type R101TimelineSchedule = Readonly<{
 
 export type R101RescheduleResult =
   | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean }>
-  | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'stale' | 'conflict' | 'invalid' }>;
+  | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'stale' | 'baseline-required' | 'conflict' | 'invalid' }>;
 
 export type R101RevokeResult = Readonly<{ status: 'ok' }>;
 
@@ -446,6 +446,21 @@ function seed(database: R101Database) {
   ).get() !== undefined;
   database.exec('BEGIN IMMEDIATE');
   try {
+    // F-110-01 upgrade baseline detection. A pre-watermark (#109 or earlier)
+    // database can carry sourced reschedule history whose source revision was
+    // never persisted, so an empty new watermark table must not be read as
+    // "no sourced observation was ever committed". source_schema_meta marks
+    // that the watermark-aware schema/bootstrap has run; if it is absent on an
+    // existing database with any event history, persist a fail-closed marker.
+    const hadSchemaMeta = database.prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'source_schema_meta'"
+    ).get() !== undefined;
+    const schemaTracked = initialized && hadSchemaMeta && database.prepare(
+      "SELECT 1 AS present FROM source_schema_meta WHERE key = 'source_watermark'"
+    ).get() !== undefined;
+    const hadEventHistory = initialized && database.prepare(
+      'SELECT 1 AS present FROM event LIMIT 1'
+    ).get() !== undefined;
     database.exec(`
     CREATE TABLE IF NOT EXISTS fact (
       id TEXT PRIMARY KEY,
@@ -543,6 +558,14 @@ function seed(database: R101Database) {
       revision INTEGER NOT NULL CHECK (revision >= 0),
       seq INTEGER NOT NULL REFERENCES event(seq) ON DELETE RESTRICT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS source_baseline_required (
+      requirement_id TEXT PRIMARY KEY,
+      reason TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS source_schema_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS personal_subject (
       subject TEXT PRIMARY KEY,
       auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1)
@@ -599,7 +622,17 @@ function seed(database: R101Database) {
       gate_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     ) STRICT;
-  `);
+    `);
+    if (!schemaTracked) {
+      if (hadEventHistory) {
+        database.prepare(
+          'INSERT OR IGNORE INTO source_baseline_required(requirement_id, reason) VALUES (?, ?)'
+        ).run(requirementId, 'legacy-reschedule-history-without-source-watermark');
+      }
+      database.prepare(
+        "INSERT OR IGNORE INTO source_schema_meta(key, value) VALUES ('source_watermark', '1')"
+      ).run();
+    }
     // Synthetic in-place upgrade for temporary databases created by the first
     // #70 candidate: seen identity now includes evidence_version. Earlier rows
     // keep their recorded version and only match a currently shown event when
@@ -739,6 +772,9 @@ export function createR101Store(database: R101Database) {
   );
   const selectSourceWatermark = database.prepare(
     'SELECT revision FROM source_watermark WHERE requirement_id = ?'
+  );
+  const selectSourceBaselineRequired = database.prepare(
+    'SELECT reason FROM source_baseline_required WHERE requirement_id = ?'
   );
   const upsertSourceWatermark = database.prepare(
     'INSERT INTO source_watermark(requirement_id, revision, seq) VALUES (?, ?, ?) ' +
@@ -1212,6 +1248,19 @@ export function createR101Store(database: R101Database) {
               replayed: true
             }
           : { status: 'conflict' };
+      }
+
+      // Upgraded pre-watermark databases with reschedule history must establish
+      // a trusted fresh baseline; no non-replay sourced observation (not even a
+      // higher revision) may write or resolve the marker. Receipt replay above
+      // remains exact/idempotent, and legacy/direct unsourced paths below are
+      // intentionally unaffected.
+      if (command.sourceRevision !== undefined) {
+        const baseline = selectSourceBaselineRequired.get(requirementId) as Row | undefined;
+        if (baseline !== undefined) {
+          database.exec('ROLLBACK');
+          return { status: 'baseline-required' };
+        }
       }
 
       const fact = selectFact.get(requirementId) as Row | undefined;

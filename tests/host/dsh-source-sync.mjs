@@ -3,9 +3,16 @@ import { spawn } from 'node:child_process';
 import { access, cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
+import {
+  createBuiltinSyntheticRequirementsSource,
+  createManagedBackendRuntime,
+  readRequirementReadUnit,
+  sourceCommandIdentity
+} from '../../packages/dsh-plugin/dist/backend.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const location = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
@@ -127,7 +134,7 @@ async function prepare() {
   ].join('\n') + '\n');
 }
 
-async function startHost(pollMode = '120') {
+async function startHost(pollMode = '120', targetDb = dbPath) {
   allHostOutput += hostOutput;
   hostOutput = '';
   hostErrors = '';
@@ -138,7 +145,7 @@ async function startHost(pollMode = '120') {
     env: {
       SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: temp, TMP: temp,
       DSH_HOME: home, ELECTRON_RUN_AS_NODE: '1',
-      WORKNERVE_DSH_WORKBENCH_DB: dbPath,
+      WORKNERVE_DSH_WORKBENCH_DB: targetDb,
       WORKNERVE_DSH_WORKBENCH_TRACE: '1',
       WORKNERVE_DSH_SYNTHETIC_SOURCE_URL: sourceUrl,
       WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS: pollMode
@@ -169,6 +176,41 @@ const counts = text => ({
   invalidates: (text.match(/WORKNERVE_DSH_INVALIDATE /g) ?? []).length
 });
 const traceNow = () => allHostOutput + hostOutput;
+
+// F-110-01 Host upgrade scenario fixture: a current schema database with
+// sourced history, downgraded to base #109 schema by removing only the new
+// watermark/baseline/schema-meta tables (fact/event/receipt/basis/time kept).
+async function seedLegacyHistoryDatabase(path) {
+  const runtime = createManagedBackendRuntime({ r101DatabasePath: path });
+  assert.equal(await runtime.start(), 'started');
+  try {
+    const store = runtime.r101();
+    for (const [date, occurredAt, id, revision] of [
+      ['2026-12-20', '2026-12-15T02:30:00Z', 'OLD-1', 7],
+      ['2026-12-22', '2026-12-15T06:45:00Z', 'OLD-2', 8],
+      ['2026-12-26', '2026-12-16T06:45:00Z', 'OLD-4', 10]
+    ]) {
+      const mapped = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
+        date, occurredAt, revision,
+        basis: { id, label: 'Legacy seeded source ' + id, observedAt: occurredAt, source: 'synthetic-legacy-upgrade', version: revision }
+      }));
+      assert.equal(mapped.status, 'ok');
+      const identity = await sourceCommandIdentity(mapped.pages);
+      assert.equal(store.applyReadUnit({
+        command: identity.command, digest: identity.digest, expectedEpoch: 1,
+        subject: 'A', requirementId: 'R-101', readUnit: mapped
+      }).status, 'ok');
+    }
+  } finally {
+    assert.equal(await runtime.close(), 'closed');
+  }
+  const database = new DatabaseSync(path);
+  try {
+    database.exec('DROP TABLE source_watermark; DROP TABLE source_baseline_required; DROP TABLE source_schema_meta;');
+  } finally {
+    database.close();
+  }
+}
 
 async function dismissPreview(page) {
   await page.waitForTimeout(1200);
@@ -364,6 +406,76 @@ try {
   console.log('Concurrent admitted triggers shared one two-page source read/commit: one token, no duplicate event.');
 
   await stopHost();
+
+  // F-110-01 Host upgrade scenario: an upgraded pre-watermark database with
+  // sourced history must persist baseline-required. The real background poller
+  // and an admitted manual trigger both receive baseline-required, with no
+  // commit, no watermark fabrication, no UI rollback and no observe churn.
+  const oldDbPath = join(home, 'legacy-upgraded-r101.sqlite');
+  await seedLegacyHistoryDatabase(oldDbPath);
+  published = {
+    plannedDate: '2026-12-31', revision: 13,
+    occurrence: {
+      occurredAt: '2026-12-17T06:45:00Z',
+      basis: {
+        id: 'UPGRADE-HIGHER-13', label: 'Higher source observation on legacy database',
+        observedAt: '2026-12-17T06:45:05Z', source: 'synthetic-legacy-upgrade', version: 13
+      }
+    }
+  };
+  const upgradeLaunch = new URL(await startHost('120', oldDbPath));
+  const upgradePage = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const upgradeBoot = await upgradePage.goto(upgradeLaunch.href, { timeout: 20000 }).catch(() => undefined);
+  assert.ok(upgradeBoot?.ok(), 'DSH Web launcher did not authenticate the legacy-upgrade page');
+  await dismissPreview(upgradePage);
+  const upgradeLauncher = upgradePage.getByRole('button', { name: 'WorkNerve 需求工作台' });
+  await expect(upgradeLauncher).toBeVisible({ timeout: 20000 });
+  await upgradeLauncher.click();
+  const upgradePanel = upgradePage.locator('[data-worknerve-panel]');
+  await expect(upgradePanel.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划', { timeout: 15000 });
+  await upgradePanel.locator('[data-worknerve-requirement="R-101"]').click();
+  const upgradeDetail = upgradePanel.locator('[data-worknerve-detail="R-101"]');
+  await expect(upgradeDetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
+  await expect(upgradeDetail.locator('[data-worknerve-current]')).toContainText('2026-12-26');
+  await expect(upgradeDetail).toContainText('改期历史（3 次）');
+  await waitFor(() => traceNow().includes('UPGRADE-HIGHER-13 baseline-required'));
+  const upgradeCounts = counts(traceNow());
+  await delay(350);
+  assert.deepEqual(counts(traceNow()), upgradeCounts, 'baseline-required poll must not emit snapshot/invalidate');
+  await expect(upgradeDetail.locator('[data-worknerve-current]')).toContainText('2026-12-26');
+  await expect(upgradeDetail).toContainText('改期历史（3 次）');
+  await expect(upgradeDetail.locator('[data-worknerve-change]')).toHaveCount(3);
+  await expect(upgradePanel).not.toContainText('UPGRADE-HIGHER-13');
+  await expect(upgradePanel).not.toContainText('2026-12-31');
+  const upgradeManual = await upgradePage.request.post(upgradeLaunch.origin + '/__worknerve_workbench/control', {
+    headers: { Origin: upgradeLaunch.origin, 'Content-Type': 'application/json' }, data: { action: 'reschedule' }
+  });
+  assert.equal(upgradeManual.ok(), true);
+  const upgradeManualBody = await upgradeManual.json();
+  assert.equal(upgradeManualBody.ok, false);
+  assert.equal(upgradeManualBody.result.status, 'baseline-required');
+  await delay(180);
+  assert.deepEqual(counts(traceNow()), upgradeCounts, 'manual baseline-required must not emit snapshot/invalidate');
+  await expect(upgradeDetail.locator('[data-worknerve-current]')).toContainText('2026-12-26');
+  {
+    const database = new DatabaseSync(oldDbPath);
+    try {
+      assert.deepEqual(database.prepare('SELECT id, original, current FROM fact').all().map(row => [row.id, row.original, row.current]),
+        [['R-101', '2026-12-18', '2026-12-26']]);
+      assert.equal(database.prepare('SELECT COUNT(*) AS n FROM event').get().n, 3);
+      assert.equal(database.prepare('SELECT COUNT(*) AS n FROM receipt').get().n, 3);
+      assert.equal(database.prepare('SELECT COUNT(*) AS n FROM reschedule_basis').get().n, 3);
+      assert.equal(database.prepare('SELECT COUNT(*) AS n FROM reschedule_time').get().n, 3);
+      assert.deepEqual(database.prepare('SELECT requirement_id, revision, seq FROM source_watermark').all(), []);
+      assert.deepEqual(database.prepare('SELECT requirement_id, reason FROM source_baseline_required').all().map(row => [row.requirement_id, row.reason]),
+        [['R-101', 'legacy-reschedule-history-without-source-watermark']]);
+    } finally {
+      database.close();
+    }
+  }
+  await stopHost();
+  console.log('Host on upgraded pre-watermark SQLite with reschedule history persisted baseline-required: auto poll + manual trigger rejected with zero writes/events; legacy UI unchanged.');
+
   const completeTrace = allHostOutput + hostOutput;
   for (const marker of [
     'WORKNERVE_DSH_SOURCE_POLL_CONFIG mode=external-poll pollMs=120',
@@ -376,7 +488,9 @@ try {
     'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements 2026-12-31 2026-12-15T02:30:00Z AUTO-OLD-7 stale',
     'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements unavailable',
     'WORKNERVE_DSH_SOURCE_POLL retry status=stale',
-    'WORKNERVE_DSH_SOURCE_POLL retry status=unavailable'
+    'WORKNERVE_DSH_SOURCE_POLL retry status=unavailable',
+    'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements 2026-12-31 2026-12-17T06:45:00Z UPGRADE-HIGHER-13 baseline-required',
+    'WORKNERVE_DSH_SOURCE_POLL retry status=baseline-required'
   ]) assert.ok(completeTrace.includes(marker), 'host trace missing ' + marker);
   assert.equal(completeTrace.includes('conflict'), false);
   console.log('DSH Web background source poll, stale/outage fencing, recovery and restart persistence passed without clicking source controls.');
