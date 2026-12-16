@@ -3,7 +3,8 @@ import type { ViewSnapshotHandle } from '@worknerve/contracts/view';
 import {
   createBuiltinSyntheticRequirementsSource,
   createHttpSyntheticRequirementsSource,
-  readRequirementReadUnit
+  readRequirementReadUnit,
+  sourceCommandIdentity
 } from './synthetic-source.ts';
 
 // Formal DSH Host entry for the WorkNerve synthetic requirements workbench.
@@ -25,17 +26,6 @@ const capability = 'workbench.timeline.read';
 const basePath = '/__worknerve_workbench';
 const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
 const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
-
-function digestText(text: string): string {
-  let first = 0x811c9dc5 >>> 0;
-  let second = 0x9e3779b9 >>> 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    first = Math.imul(first ^ code, 0x01000193) >>> 0;
-    second = Math.imul(second ^ code, 0x85ebca6b) >>> 0;
-  }
-  return first.toString(16).padStart(8, '0') + second.toString(16).padStart(8, '0');
-}
 
 function databasePath(): string {
   const configured = process.env.WORKNERVE_DSH_WORKBENCH_DB;
@@ -61,7 +51,6 @@ export async function apply(ctx: any) {
   const dbPath = databasePath();
   let runtime: ManagedRuntime | undefined;
   let views = new Map<string, View>();
-  let sourceCommandSequence = 0;
 
   function currentRuntime(): ManagedRuntime | undefined {
     return runtime;
@@ -269,7 +258,11 @@ export async function apply(ctx: any) {
             ? { date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z' }
             : current.current === '2026-12-20'
               ? { date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z' }
-              : undefined;
+              : current.current === '2026-12-22'
+                ? { date: '2026-12-24', occurredAt: '2026-12-16T02:30:00Z' }
+                : current.current === '2026-12-24'
+                  ? { date: '2026-12-26', occurredAt: '2026-12-16T06:45:00Z' }
+                  : undefined;
           if (!next) return send(response, { ok: false, result: { status: 'invalid' } });
           reader = createBuiltinSyntheticRequirementsSource(next);
         }
@@ -280,8 +273,10 @@ export async function apply(ctx: any) {
         }
         const firstPage = mapped.pages[0] as Record<string, any>;
         const occurrence = firstPage?.occurrence ?? {};
-        const command = 'dsh-workbench-source-' + String(++sourceCommandSequence);
-        const digest = 'dsh-workbench-readunit:' + digestText(JSON.stringify(mapped.pages));
+        // Content-addressed trusted identity: survives Host restarts and makes
+        // retries of the same verified source observation exact receipt replays
+        // instead of command collisions or duplicate commits (F-109-01).
+        const { command, digest } = await sourceCommandIdentity(mapped.pages);
         const result = store.applyReadUnit({
           command, digest, expectedEpoch: 1, subject: 'A', requirementId: 'R-101',
           readUnit: mapped as any

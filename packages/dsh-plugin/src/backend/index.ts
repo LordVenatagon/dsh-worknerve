@@ -26,7 +26,8 @@ export function decodeBackendSnapshot(wire: string, authority: Parameters<typeof
 export {
   createBuiltinSyntheticRequirementsSource,
   createHttpSyntheticRequirementsSource,
-  readRequirementReadUnit
+  readRequirementReadUnit,
+  sourceCommandIdentity
 } from './synthetic-source.ts';
 
 // Additive production recovery gate policy and pure admission helper (#71

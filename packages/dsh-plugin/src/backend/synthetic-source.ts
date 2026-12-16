@@ -145,3 +145,21 @@ export async function readRequirementReadUnit(
   }
   return { status: 'ok', pages: Object.freeze(pages) };
 }
+
+// Trusted Host command/digest identity for one verified source observation.
+// It is content-addressed from the mapped read-unit pages, so it survives Host
+// restarts and is identical when the same source observation is retried: the
+// R-101 owner then returns the exact persisted receipt replay (no second event,
+// no command collision with a later observation). Distinct observations get
+// distinct commands because their date/occurrence/basis/pages differ.
+export async function sourceCommandIdentity(
+  pages: readonly Readonly<Record<string, unknown>>[]
+): Promise<Readonly<{ command: string; digest: string }>> {
+  const bytes = new TextEncoder().encode(JSON.stringify(pages));
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const hex = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return Object.freeze({
+    command: 'dsh-workbench-source:' + hex,
+    digest: 'dsh-workbench-readunit:' + hex
+  });
+}

@@ -56,6 +56,26 @@ const sourceUpdates = [
         observedAt: '2026-12-15T06:45:05Z', source: 'synthetic-loopback-requirements', version: 2
       }
     }
+  },
+  {
+    plannedDate: '2026-12-24', revision: 9,
+    occurrence: {
+      occurredAt: '2026-12-16T02:30:00Z',
+      basis: {
+        id: 'SYN-REQ-101-03', label: 'Synthetic loopback requirements source reschedule 3',
+        observedAt: '2026-12-16T02:30:05Z', source: 'synthetic-loopback-requirements', version: 3
+      }
+    }
+  },
+  {
+    plannedDate: '2026-12-26', revision: 10,
+    occurrence: {
+      occurredAt: '2026-12-16T06:45:00Z',
+      basis: {
+        id: 'SYN-REQ-101-04', label: 'Synthetic loopback requirements source reschedule 4',
+        observedAt: '2026-12-16T06:45:05Z', source: 'synthetic-loopback-requirements', version: 4
+      }
+    }
   }
 ];
 let sourceRequests = 0;
@@ -347,6 +367,54 @@ try {
   await expect(redetail.locator('[data-worknerve-basis-panel="2"] [data-worknerve-source-basis="SYN-REQ-101-02"]'))
     .toContainText('Synthetic loopback requirements source reschedule 2');
 
+  // F-109-01: after a real Host process restart with the same SQLite receipts,
+  // the next two source observations (12-24, 12-26) must commit on their first
+  // request without command conflict and without skipping an intermediate update.
+  await repanel.getByRole('button', { name: '模拟来源改期到 2026-12-24' }).click();
+  await expect(redetail.locator('[data-worknerve-current]')).toContainText('2026-12-24', { timeout: 10000 });
+  expect(sourceRequests).toBe(6);
+  await expect(redetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
+  await expect(redetail).toContainText('改期历史（3 次）');
+  await expect(repanel.locator('[data-worknerve-day="2026-12-24"]')).toContainText('R-101 当前计划');
+  await redetail.locator('[data-worknerve-basis-toggle="3"]').click();
+  const basis3 = redetail.locator('[data-worknerve-basis-panel="3"]');
+  await expect(basis3).toContainText('2026-12-16 10:30:00');
+  await expect(basis3.locator('[data-worknerve-source-basis="SYN-REQ-101-03"]'))
+    .toContainText('Synthetic loopback requirements source reschedule 3');
+  await expect(basis3.locator('[data-worknerve-source-basis="SYN-REQ-101-03"]')).toContainText('2026-12-16 10:30:05');
+
+  await repanel.getByRole('button', { name: '模拟来源改期到 2026-12-26' }).click();
+  await expect(redetail.locator('[data-worknerve-current]')).toContainText('2026-12-26', { timeout: 10000 });
+  expect(sourceRequests).toBe(8);
+  await expect(redetail.locator('[data-worknerve-original]')).toContainText('2026-12-18');
+  await expect(redetail).toContainText('改期历史（4 次）');
+  await expect(repanel.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划');
+  await expect(basis3).toBeVisible();
+  await redetail.locator('[data-worknerve-basis-toggle="4"]').click();
+  const basis4 = redetail.locator('[data-worknerve-basis-panel="4"]');
+  await expect(basis4).toContainText('2026-12-16 14:45:00');
+  await expect(basis4.locator('[data-worknerve-source-basis="SYN-REQ-101-04"]'))
+    .toContainText('Synthetic loopback requirements source reschedule 4');
+  await expect(basis4.locator('[data-worknerve-source-basis="SYN-REQ-101-04"]')).toContainText('2026-12-16 14:45:05');
+  // Reopen page to confirm all four ordered updates persist in the same SQLite.
+  await reopened.reload({ timeout: 20000 });
+  await reopened.waitForTimeout(1200);
+  const previewAfter = reopened.getByRole('button', { name: '继续' });
+  if (await previewAfter.isVisible().catch(() => false)) await previewAfter.click();
+  const launcherAfter = reopened.getByRole('button', { name: 'WorkNerve 需求工作台' });
+  await expect(launcherAfter).toBeVisible({ timeout: 20000 });
+  await launcherAfter.click();
+  const panelAfter = reopened.locator('[data-worknerve-panel]');
+  await expect(panelAfter.locator('[data-worknerve-day="2026-12-26"]')).toContainText('R-101 当前计划', { timeout: 10000 });
+  await panelAfter.locator('[data-worknerve-requirement="R-101"]').click();
+  const detailAfter = panelAfter.locator('[data-worknerve-detail="R-101"]');
+  await expect(detailAfter.locator('[data-worknerve-original]')).toContainText('2026-12-18');
+  await expect(detailAfter.locator('[data-worknerve-current]')).toContainText('2026-12-26');
+  await expect(detailAfter).toContainText('改期历史（4 次）');
+  await detailAfter.locator('[data-worknerve-basis-toggle="4"]').click();
+  await expect(detailAfter.locator('[data-worknerve-basis-panel="4"] [data-worknerve-source-basis="SYN-REQ-101-04"]'))
+    .toContainText('Synthetic loopback requirements source reschedule 4');
+
   const completeTrace = allHostOutput + hostOutput;
   await writeFile(tracePath, completeTrace).catch(() => {});
   const evidenceMarkers = [
@@ -355,10 +423,13 @@ try {
     'WORKNERVE_DSH_INVALIDATE',
     'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements 2026-12-20 2026-12-15T02:30:00Z SYN-REQ-101-01 ok',
     'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements 2026-12-22 2026-12-15T06:45:00Z SYN-REQ-101-02 ok',
+    'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements 2026-12-24 2026-12-16T02:30:00Z SYN-REQ-101-03 ok',
+    'WORKNERVE_DSH_SOURCE_READUNIT loopback-http-synthetic-requirements 2026-12-26 2026-12-16T06:45:00Z SYN-REQ-101-04 ok',
     'WORKNERVE_DSH_OBSERVER_CLOSED revoked',
     'WORKNERVE_DSH_SYNTHETIC_GRANT ok'
   ];
   for (const marker of evidenceMarkers) assert.ok(completeTrace.includes(marker), 'host trace missing ' + marker);
+  assert.equal(completeTrace.includes('conflict'), false, 'post-restart source updates must not hit command conflict');
   console.log('DSH Web + WorkNerve real managed R-101 journey passed (reschedule x2, basis, close/reopen, revoke, regrant, Host restart).');
   console.log('DSH Host trace markers: ' + evidenceMarkers.join(' | '));
 } catch (error) {

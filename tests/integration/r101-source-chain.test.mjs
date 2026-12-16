@@ -8,7 +8,8 @@ import {
   createBuiltinSyntheticRequirementsSource,
   createHttpSyntheticRequirementsSource,
   createManagedBackendRuntime,
-  readRequirementReadUnit
+  readRequirementReadUnit,
+  sourceCommandIdentity
 } from '@worknerve/dsh-plugin/backend';
 
 const capability = 'workbench.timeline.read';
@@ -259,5 +260,108 @@ test('formal read-unit validation keeps legacy minimal pages compatible and fail
     assert.equal('basis' in legacyTimeline.items[0].schedule.changes[0], false);
   } finally {
     assert.equal(await runtime.close(), 'closed');
+  }
+});
+
+test('F-109-01: content-addressed trusted source command survives Host restart; first post-restart updates commit in order without conflict and same-observation retry is exact replay without duplicate event', async t => {
+  const path = scratch(t);
+  const mapped = [];
+  for (const [date, occurredAt, id, observedAt, version] of [
+    ['2026-12-20', '2026-12-15T02:30:00Z', 'PROBE-1', '2026-12-15T02:30:05Z', 1],
+    ['2026-12-22', '2026-12-15T06:45:00Z', 'PROBE-2', '2026-12-15T06:45:05Z', 2],
+    ['2026-12-24', '2026-12-16T02:30:00Z', 'PROBE-3', '2026-12-16T02:30:05Z', 3],
+    ['2026-12-26', '2026-12-16T06:45:00Z', 'PROBE-4', '2026-12-16T06:45:05Z', 4]
+  ]) {
+    const unit = await readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({
+      date, occurredAt,
+      basis: { id, label: 'Synthetic source update ' + id, observedAt, source: 'synthetic-restart-source', version }
+    }));
+    assert.equal(unit.status, 'ok');
+    mapped.push(unit);
+  }
+  const identities = await Promise.all(mapped.map(unit => sourceCommandIdentity(unit.pages)));
+  // Deterministic across calls, distinct for each source observation/version.
+  assert.deepEqual(await sourceCommandIdentity(mapped[2].pages), identities[2]);
+  assert.equal(new Set(identities.map(identity => identity.command)).size, 4);
+  assert.match(identities[0].command, /^dsh-workbench-source:[0-9a-f]{64}$/);
+
+  const first = createManagedBackendRuntime({ r101DatabasePath: path });
+  assert.equal(await first.start(), 'started');
+  try {
+    const store = first.r101();
+    for (const index of [0, 1]) {
+      const applied = store.applyReadUnit({
+        command: identities[index].command, digest: identities[index].digest,
+        expectedEpoch: 1, subject: 'A', requirementId, readUnit: mapped[index]
+      });
+      assert.equal(applied.status, 'ok');
+      assert.equal(applied.replayed, false);
+    }
+    const beforeRestart = await first.openView('A').query({ capability, requirementId });
+    assert.equal(beforeRestart.items[0].schedule.current, '2026-12-22');
+    assert.deepEqual(beforeRestart.items[0].schedule.changes.map(change => change.basis.id), ['PROBE-1', 'PROBE-2']);
+  } finally {
+    assert.equal(await first.close(), 'closed');
+  }
+
+  // Real restart: same SQLite/WAL receipts persist; new runtime has no local
+  // source command counter. Same-observation retry is an exact idempotent replay.
+  const second = createManagedBackendRuntime({ r101DatabasePath: path });
+  assert.equal(await second.start(), 'started');
+  try {
+    const store = second.r101();
+    const view = second.openView('A');
+    const events = [];
+    const handle = view.observe({ capability, lifecycle: 'active' }, { onEvent: event => events.push(event) });
+    assert.equal(handle.active(), true);
+    assert.equal(events.length, 1);
+    const retry = store.applyReadUnit({
+      command: identities[1].command, digest: identities[1].digest,
+      expectedEpoch: 1, subject: 'A', requirementId, readUnit: mapped[1]
+    });
+    assert.equal(retry.status, 'ok');
+    assert.equal(retry.replayed, true);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(events.length, 1, 'exact replay of committed source observation must not emit another event');
+    const afterRetry = await view.query({ capability, requirementId });
+    assert.equal(afterRetry.items[0].schedule.changes.length, 2);
+    assert.deepEqual(afterRetry.items[0].schedule.changes.map(change => change.basis.id), ['PROBE-1', 'PROBE-2']);
+
+    // First post-restart source observations commit on their first request, in
+    // order, with no conflict and no skipped intermediate update.
+    const appliedThree = store.applyReadUnit({
+      command: identities[2].command, digest: identities[2].digest,
+      expectedEpoch: 1, subject: 'A', requirementId, readUnit: mapped[2]
+    });
+    assert.equal(appliedThree.status, 'ok');
+    assert.equal(appliedThree.replayed, false);
+    await waitFor(() => events.filter(event => event.type === 'snapshot').length === 2);
+    const appliedFour = store.applyReadUnit({
+      command: identities[3].command, digest: identities[3].digest,
+      expectedEpoch: 1, subject: 'A', requirementId, readUnit: mapped[3]
+    });
+    assert.equal(appliedFour.status, 'ok');
+    assert.equal(appliedFour.replayed, false);
+    await waitFor(() => events.filter(event => event.type === 'snapshot').length === 3);
+    const final = await view.query({ capability, requirementId });
+    assert.equal(final.items[0].schedule.original, '2026-12-18');
+    assert.equal(final.items[0].schedule.current, '2026-12-26');
+    assert.deepEqual(final.items[0].schedule.changes, [
+      { prior: '2026-12-18', next: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z', basis: { id: 'PROBE-1', label: 'Synthetic source update PROBE-1', observedAt: '2026-12-15T02:30:05Z', source: 'synthetic-restart-source', version: 1 } },
+      { prior: '2026-12-20', next: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z', basis: { id: 'PROBE-2', label: 'Synthetic source update PROBE-2', observedAt: '2026-12-15T06:45:05Z', source: 'synthetic-restart-source', version: 2 } },
+      { prior: '2026-12-22', next: '2026-12-24', occurredAt: '2026-12-16T02:30:00Z', basis: { id: 'PROBE-3', label: 'Synthetic source update PROBE-3', observedAt: '2026-12-16T02:30:05Z', source: 'synthetic-restart-source', version: 3 } },
+      { prior: '2026-12-24', next: '2026-12-26', occurredAt: '2026-12-16T06:45:00Z', basis: { id: 'PROBE-4', label: 'Synthetic source update PROBE-4', observedAt: '2026-12-16T06:45:05Z', source: 'synthetic-restart-source', version: 4 } }
+    ]);
+    // Same observation retry after later commits still replays the original receipt.
+    const retryAfter = store.applyReadUnit({
+      command: identities[2].command, digest: identities[2].digest,
+      expectedEpoch: 1, subject: 'A', requirementId, readUnit: mapped[2]
+    });
+    assert.equal(retryAfter.status, 'ok');
+    assert.equal(retryAfter.replayed, true);
+    assert.equal((await view.query({ capability, requirementId })).items[0].schedule.changes.length, 4);
+    handle.cancel();
+  } finally {
+    assert.equal(await second.close(), 'closed');
   }
 });

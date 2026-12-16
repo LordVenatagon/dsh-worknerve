@@ -109,7 +109,9 @@ function markersFor(items: readonly TimelineRequirementView[]): Map<string, Mark
 
 const syntheticSchedule: Readonly<Record<string, Readonly<{ date: string; occurredAt: string }>>> = Object.freeze({
   '2026-12-18': Object.freeze({ date: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z' }),
-  '2026-12-20': Object.freeze({ date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z' })
+  '2026-12-20': Object.freeze({ date: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z' }),
+  '2026-12-22': Object.freeze({ date: '2026-12-24', occurredAt: '2026-12-16T02:30:00Z' }),
+  '2026-12-24': Object.freeze({ date: '2026-12-26', occurredAt: '2026-12-16T06:45:00Z' })
 });
 
 const WORKBENCH_CSS = `
