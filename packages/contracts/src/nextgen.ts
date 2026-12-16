@@ -1,0 +1,162 @@
+// Additive NextGen Workspace contracts. This is a separate synthetic portfolio
+// domain used for spatial business exploration; it does not change the legacy
+// R-101 timeline DTO, capability, routes or database.
+
+export type NextGenCoverage = 'complete' | 'partial' | 'unknown';
+export type NextGenLifecycle = 'active' | 'completed';
+export type NextGenPhaseState = 'done' | 'current' | 'next' | 'later' | 'planned' | 'unknown';
+export type NextGenTaskState = 'planned' | 'ready' | 'active' | 'blocked' | 'done' | 'cancelled' | 'unknown';
+export type NextGenAgentStatus = 'completed' | 'active' | 'queued' | 'failed' | 'unknown';
+
+export type NextGenBasis = Readonly<{
+  id: string;
+  label: string;
+  observedAt?: string;
+  source?: string;
+  version?: number;
+}>;
+
+export type NextGenChange = Readonly<{
+  prior: string;
+  next: string;
+  occurredAt?: string;
+  basis?: NextGenBasis;
+}>;
+
+export type NextGenNextNode = Readonly<{
+  id: string;
+  title: string;
+  plannedDate?: string;
+  state?: string;
+}>;
+
+export type NextGenTask = Readonly<{
+  id: string;
+  phaseId: string;
+  requirementId: string;
+  title: string;
+  state: NextGenTaskState;
+  plannedDate?: string;
+  actualDate?: string;
+  ownerIds: readonly string[];
+  dependsOn: readonly string[];
+  relatedDocumentIds: readonly string[];
+  evidenceIds: readonly string[];
+  agentActivityIds: readonly string[];
+}>;
+
+export type NextGenPhase = Readonly<{
+  id: string;
+  requirementId: string;
+  title: string;
+  kind: string;
+  state: NextGenPhaseState;
+  plannedDate?: string;
+  actualDate?: string;
+  tasks: readonly NextGenTask[];
+}>;
+
+export type NextGenRequirement = Readonly<{
+  id: string;
+  title: string;
+  lifecycle: NextGenLifecycle;
+  coverage: NextGenCoverage;
+  limitations: readonly string[];
+  originalPlan: string;
+  currentPlan: string;
+  scheduleCoverage: NextGenCoverage;
+  changes: readonly NextGenChange[];
+  nextNode: NextGenNextNode | null;
+  phases: readonly NextGenPhase[];
+}>;
+
+export type NextGenPerson = Readonly<{
+  id: string; name: string; role: string; title: string; team?: string;
+}>;
+
+export type NextGenDocument = Readonly<{
+  id: string; title: string; kind: string; version: string; updatedAt?: string;
+  links: readonly string[];
+}>;
+
+export type NextGenSystem = Readonly<{ id: string; name: string; kind: string }>;
+
+export type NextGenEvent = Readonly<{
+  id: string; type: string; at?: string; label: string;
+  requirementId?: string; objectId?: string; source?: string;
+}>;
+
+export type NextGenEvidence = Readonly<{
+  id: string; requirementId: string; nodeId?: string; taskId?: string; label: string;
+  observedAt?: string; source?: string; version?: number;
+}>;
+
+export type NextGenAgentActivity = Readonly<{
+  id: string; agentId: string; agentName: string; activity: string; at?: string;
+  requirementId?: string; objectId?: string; status: NextGenAgentStatus; summary: string;
+}>;
+
+export type NextGenEdge = Readonly<{
+  id: string; from: string; to: string; kind: string; label?: string;
+}>;
+
+/** Raw provider observation: nested requirements + shared collections. No version/digest. */
+export type NextGenSourceSnapshot = Readonly<{
+  schema: 'worknerve.nextgen.source.v1';
+  sourceRevision: number;
+  observedAt: string;
+  businessTimeZone: string;
+  requirements: readonly NextGenRequirement[];
+  people: readonly NextGenPerson[];
+  documents: readonly NextGenDocument[];
+  systems: readonly NextGenSystem[];
+  events: readonly NextGenEvent[];
+  evidence: readonly NextGenEvidence[];
+  agentActivities: readonly NextGenAgentActivity[];
+  edges: readonly NextGenEdge[];
+}>;
+
+export type NextGenWorkspaceStats = Readonly<{
+  requirements: number; activeRequirements: number; completedRequirements: number;
+  phases: number; tasks: number; people: number; documents: number; systems: number;
+  events: number; evidence: number; agentActivities: number; edges: number;
+}>;
+
+/** Canonical validated observation (before trusted version/digest envelope). */
+export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, 'schema'> & {
+  schema: 'worknerve.nextgen.observation.v1';
+}>;
+
+export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation, 'schema'> & {
+  schema: 'worknerve.nextgen.workspace.v1';
+  version: number;
+  digest: string;
+  command: string;
+  committedAt: string;
+  stats: NextGenWorkspaceStats;
+}>;
+
+export type NextGenQuery =
+  | Readonly<{ kind: 'workspace'; version?: number }>
+  | Readonly<{ kind: 'requirement'; requirementId: string }>
+  | Readonly<{ kind: 'neighborhood'; objectId: string; depth?: number }>;
+
+export type NextGenQueryResult =
+  | Readonly<{ status: 'ok'; snapshot: NextGenWorkspaceSnapshot }>
+  | Readonly<{ status: 'ok'; requirement: NextGenRequirement; related: Readonly<Record<string, readonly unknown[]>>; edges: readonly NextGenEdge[]; version: number; digest: string }>
+  | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
+  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' }>;
+
+export type NextGenApplyResult =
+  | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }>
+  | Readonly<{ status: 'invalid'; errors?: readonly string[] }>
+  | Readonly<{ status: 'stale-epoch' | 'stale' | 'conflict' | 'unavailable' }>;
+
+export type NextGenGrantResult =
+  | Readonly<{ status: 'ok'; authGeneration: number }>
+  | Readonly<{ status: 'invalid' | 'unavailable' }>;
+
+export type NextGenObserveEvent =
+  | Readonly<{ type: 'snapshot'; snapshot: NextGenWorkspaceSnapshot; basis: Readonly<{ version: number; digest: string; sourceRevision: number; query: NextGenQuery }> }>
+  | Readonly<{ type: 'invalidate'; reason: 'source-updated'; version: number }>
+  | Readonly<{ type: 'closed'; reason: 'revoked' | 'cancelled' | 'closed' }>;

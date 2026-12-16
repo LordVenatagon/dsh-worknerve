@@ -33,6 +33,11 @@
       "types": "./src/risk.ts",
       "worknerve-source": "./src/risk.ts",
       "default": "./dist/risk.js"
+    },
+    "./nextgen": {
+      "types": "./src/nextgen.ts",
+      "worknerve-source": "./src/nextgen.ts",
+      "default": "./dist/nextgen.js"
     }
   },
   "scripts": {

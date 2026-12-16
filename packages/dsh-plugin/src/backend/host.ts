@@ -6,6 +6,7 @@ import {
   readRequirementReadUnit,
   sourceCommandIdentity
 } from './synthetic-source.ts';
+import { registerNextGenRoutes } from './nextgen-host.ts';
 
 // Formal DSH Host entry for the WorkNerve synthetic requirements workbench.
 // The installed DSH Web Host loads this module through the Loader; every HTTP
@@ -394,6 +395,9 @@ export async function apply(ctx: any) {
   });
 
   console.log('WORKNERVE_DSH_WORKBENCH_READY');
+  // Additive NextGen Workspace Host API; registered only in nextgen mode so the
+  // default R-101 workbench routes/state/DB remain byte-for-byte untouched.
+  registerNextGenRoutes(ctx, { trace });
   if (trace) {
     console.log('WORKNERVE_DSH_SOURCE_POLL_CONFIG mode=' + sourceStatus.mode + ' pollMs=' + syntheticPollMs);
   }

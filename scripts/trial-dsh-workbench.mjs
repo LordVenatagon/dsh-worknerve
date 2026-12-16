@@ -119,7 +119,7 @@ const ready = new Promise((resolvePromise, rejectPromise) => {
 });
 
 function emitTrace(line) {
-  if (trace && /^WORKNERVE_DSH_[A-Z_]+(?:\s|$)/.test(line)) process.stdout.write(line + '\n');
+  if (trace && /^(?:WORKNERVE_DSH_|WORKNERVE_NEXTGEN_)[A-Z_]+(?:\s|$)/.test(line)) process.stdout.write(line + '\n');
 }
 
 function handleHostLine(line) {
@@ -226,6 +226,9 @@ function startHost({ executable, cli, temp, dbPath }) {
     WORKNERVE_DSH_WORKBENCH_DB: dbPath
   };
   if (trace) env.WORKNERVE_DSH_WORKBENCH_TRACE = '1';
+  // Optional additive NextGen Workspace Host API (default unset keeps legacy UI/routes only).
+  if (process.env.WORKNERVE_DSH_WORKBENCH_MODE) env.WORKNERVE_DSH_WORKBENCH_MODE = process.env.WORKNERVE_DSH_WORKBENCH_MODE;
+  if (process.env.WORKNERVE_DSH_NEXTGEN_DB) env.WORKNERVE_DSH_NEXTGEN_DB = process.env.WORKNERVE_DSH_NEXTGEN_DB;
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
     '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'

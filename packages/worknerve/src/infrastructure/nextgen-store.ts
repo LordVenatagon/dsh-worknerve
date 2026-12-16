@@ -1,0 +1,300 @@
+// Trusted NextGen Workspace SQLite owner. One private handle is supplied by
+// sqlite-foundation; every commit replaces the normalized object/relation/history
+// projection atomically, records a content-addressed receipt/watermark and keeps
+// versioned snapshots for historical queries. Reads use normalized SQL tables
+// for requirement scope and bounded edge-neighborhood queries (never a single
+// JSON blob as the only store).
+import type {
+  NextGenAgentActivity, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
+  NextGenGrantResult, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
+  NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
+} from '@worknerve/contracts/nextgen';
+
+type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
+type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
+type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
+export type NextGenStoreChange =
+  | Readonly<{ type: 'commit'; version: number; digest: string; sourceRevision: number }>
+  | Readonly<{ type: 'revoke'; subject: string; generation: number }>
+  | Readonly<{ type: 'grant'; subject: string; generation: number }>;
+
+const INITIAL_AT = '2026-12-16T07:00:00Z';
+
+function statsOf(observation: NextGenWorkspaceObservation): NextGenWorkspaceStats {
+  let phases = 0; let tasks = 0;
+  for (const r of observation.requirements) { phases += r.phases.length; for (const p of r.phases) tasks += p.tasks.length; }
+  return Object.freeze({
+    requirements: observation.requirements.length,
+    activeRequirements: observation.requirements.filter(r => r.lifecycle === 'active').length,
+    completedRequirements: observation.requirements.filter(r => r.lifecycle === 'completed').length,
+    phases, tasks, people: observation.people.length, documents: observation.documents.length, systems: observation.systems.length,
+    events: observation.events.length, evidence: observation.evidence.length, agentActivities: observation.agentActivities.length, edges: observation.edges.length
+  });
+}
+const optional = (value: string | undefined) => value === undefined ? null : value;
+const json = (value: unknown) => JSON.stringify(value);
+const parse = <T>(value: string | null, fallback: T): T => value === null || value === undefined ? fallback : JSON.parse(value) as T;
+
+export function createNextGenStore(database: Database) {
+  const listeners = new Set<(change: NextGenStoreChange) => void>();
+  const one = (sql: string, ...params: any[]) => database.prepare(sql).get(...params);
+  const all = (sql: string, ...params: any[]) => database.prepare(sql).all(...params) as any[];
+  const run = (sql: string, ...params: any[]) => database.prepare(sql).run(...params);
+
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS nextgen_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_grant (
+      subject TEXT PRIMARY KEY CHECK(length(subject) > 0), active INTEGER NOT NULL CHECK(active IN (0,1)),
+      generation INTEGER NOT NULL CHECK(generation >= 1), updated_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_receipt (
+      command TEXT PRIMARY KEY, digest TEXT NOT NULL, source_revision INTEGER NOT NULL, version INTEGER NOT NULL,
+      token TEXT NOT NULL, committed_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_snapshot_version (
+      version INTEGER PRIMARY KEY CHECK(version >= 1), digest TEXT NOT NULL, source_revision INTEGER NOT NULL,
+      snapshot_json TEXT NOT NULL, created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_requirement (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, lifecycle TEXT NOT NULL CHECK(lifecycle IN ('active','completed')),
+      coverage TEXT NOT NULL CHECK(coverage IN ('complete','partial','unknown')), limitations_json TEXT NOT NULL,
+      original_plan TEXT NOT NULL, current_plan TEXT NOT NULL, schedule_coverage TEXT NOT NULL CHECK(schedule_coverage IN ('complete','partial','unknown')),
+      next_node_json TEXT, version INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_change (
+      requirement_id TEXT NOT NULL REFERENCES nextgen_requirement(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+      prior TEXT NOT NULL, next TEXT NOT NULL, occurred_at TEXT, basis_json TEXT, PRIMARY KEY(requirement_id, seq)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_phase (
+      id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL REFERENCES nextgen_requirement(id) ON DELETE CASCADE,
+      ord INTEGER NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+      planned_date TEXT, actual_date TEXT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_task (
+      id TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES nextgen_phase(id) ON DELETE CASCADE,
+      requirement_id TEXT NOT NULL REFERENCES nextgen_requirement(id) ON DELETE CASCADE, ord INTEGER NOT NULL,
+      title TEXT NOT NULL, state TEXT NOT NULL, planned_date TEXT, actual_date TEXT,
+      owner_ids_json TEXT NOT NULL, depends_on_json TEXT NOT NULL, related_document_ids_json TEXT NOT NULL,
+      evidence_ids_json TEXT NOT NULL, agent_activity_ids_json TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_person (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL, team TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_document (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, updated_at TEXT, links_json TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_system (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_evidence (
+      id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL REFERENCES nextgen_requirement(id) ON DELETE CASCADE, node_id TEXT, task_id TEXT,
+      label TEXT NOT NULL, observed_at TEXT, source TEXT, version INTEGER
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_agent_activity (
+      id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, agent_name TEXT NOT NULL, activity TEXT NOT NULL, at TEXT,
+      requirement_id TEXT REFERENCES nextgen_requirement(id) ON DELETE CASCADE, object_id TEXT, status TEXT NOT NULL, summary TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_edge (id TEXT PRIMARY KEY, from_id TEXT NOT NULL, to_id TEXT NOT NULL, kind TEXT NOT NULL, label TEXT) STRICT;
+    CREATE INDEX IF NOT EXISTS nextgen_edge_from ON nextgen_edge(from_id);
+    CREATE INDEX IF NOT EXISTS nextgen_edge_to ON nextgen_edge(to_id);
+    CREATE INDEX IF NOT EXISTS nextgen_edge_kind ON nextgen_edge(kind);
+    CREATE INDEX IF NOT EXISTS nextgen_phase_req ON nextgen_phase(requirement_id);
+    CREATE INDEX IF NOT EXISTS nextgen_task_phase ON nextgen_task(phase_id);
+    CREATE INDEX IF NOT EXISTS nextgen_task_req ON nextgen_task(requirement_id);
+    CREATE INDEX IF NOT EXISTS nextgen_evidence_req ON nextgen_evidence(requirement_id);
+    CREATE INDEX IF NOT EXISTS nextgen_event_req ON nextgen_event(requirement_id);
+    CREATE INDEX IF NOT EXISTS nextgen_agent_req ON nextgen_agent_activity(requirement_id);
+  `);
+
+  const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
+  if (getMetaValue('initialized') !== '1') {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [key, value] of Object.entries({ initialized: '1', version: '0', epoch: '1', sourceRevision: '0', digest: '', command: '', committedAt: INITIAL_AT })) {
+        run('INSERT OR IGNORE INTO nextgen_meta(key, value) VALUES(?, ?)', key, value);
+      }
+      run('INSERT OR IGNORE INTO nextgen_grant(subject, active, generation, updated_at) VALUES(?, 1, 1, ?)', 'A', INITIAL_AT);
+      database.exec('COMMIT');
+    } catch (error) { if (database.isTransaction !== false) try { database.exec('ROLLBACK'); } catch { /* ignore */ } throw error; }
+  }
+
+  const meta = (): Meta => ({
+    version: Number(getMetaValue('version') ?? 0), epoch: Number(getMetaValue('epoch') ?? 1),
+    sourceRevision: Number(getMetaValue('sourceRevision') ?? 0), digest: getMetaValue('digest') ?? '',
+    command: getMetaValue('command') ?? '', committedAt: getMetaValue('committedAt') ?? INITIAL_AT
+  });
+  const getGrant = (subject: string): Grant | undefined => {
+    const row = one('SELECT subject, active, generation FROM nextgen_grant WHERE subject = ?', subject);
+    return row ? Object.freeze({ subject: row.subject, active: row.active === 1, generation: row.generation }) : undefined;
+  };
+  const readVersion = (version: number): NextGenWorkspaceSnapshot | undefined => {
+    const row = one('SELECT snapshot_json FROM nextgen_snapshot_version WHERE version = ?', version);
+    return row ? JSON.parse(row.snapshot_json) as NextGenWorkspaceSnapshot : undefined;
+  };
+  const readCurrentSnapshot = (): NextGenWorkspaceSnapshot | undefined => {
+    const m = meta(); return m.version > 0 ? readVersion(m.version) : undefined;
+  };
+
+  function applyObservation(input: Readonly<{
+    observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
+    committedAt: string; sourceRevision: number;
+  }>): Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }> | Readonly<{ status: 'stale-epoch' | 'stale' | 'conflict' | 'invalid' | 'unavailable' }> {
+    const { observation, command, digest, expectedEpoch, committedAt, sourceRevision } = input;
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      const m = meta();
+      if (!Number.isInteger(expectedEpoch) || expectedEpoch !== m.epoch) { database.exec('ROLLBACK'); return { status: 'stale-epoch' }; }
+      const prior = one('SELECT command, digest, version, token, source_revision FROM nextgen_receipt WHERE command = ?', command);
+      if (prior) {
+        database.exec('COMMIT');
+        if (prior.digest !== digest) return { status: 'conflict' };
+        return { status: 'ok', command, digest, token: prior.token, replayed: true, version: prior.version, sourceRevision: prior.source_revision };
+      }
+      if (sourceRevision < m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'stale' }; }
+      if (sourceRevision === m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'conflict' }; }
+      const version = m.version + 1;
+      const token = 'nextgen:' + digest + ':' + String(version);
+      const snapshot: NextGenWorkspaceSnapshot = Object.freeze({
+        ...observation, schema: 'worknerve.nextgen.workspace.v1', version, digest, command, committedAt, stats: statsOf(observation)
+      });
+      // Replace normalized current projection atomically (children first).
+      for (const table of ['nextgen_edge', 'nextgen_agent_activity', 'nextgen_evidence', 'nextgen_event', 'nextgen_task', 'nextgen_phase', 'nextgen_change', 'nextgen_requirement', 'nextgen_person', 'nextgen_document', 'nextgen_system']) {
+        run('DELETE FROM ' + table);
+      }
+      for (const p of observation.people) run('INSERT INTO nextgen_person(id,name,role,title,team) VALUES(?,?,?,?,?)', p.id, p.name, p.role, p.title, optional(p.team));
+      for (const d of observation.documents) run('INSERT INTO nextgen_document(id,title,kind,version,updated_at,links_json) VALUES(?,?,?,?,?,?)', d.id, d.title, d.kind, d.version, optional(d.updatedAt), json(d.links));
+      for (const s of observation.systems) run('INSERT INTO nextgen_system(id,name,kind) VALUES(?,?,?)', s.id, s.name, s.kind);
+      for (const r of observation.requirements) {
+        run('INSERT INTO nextgen_requirement(id,title,lifecycle,coverage,limitations_json,original_plan,current_plan,schedule_coverage,next_node_json,version) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          r.id, r.title, r.lifecycle, r.coverage, json(r.limitations), r.originalPlan, r.currentPlan, r.scheduleCoverage, r.nextNode === null ? null : json(r.nextNode), version);
+        r.changes.forEach((c, index) => run('INSERT INTO nextgen_change(requirement_id,seq,prior,next,occurred_at,basis_json) VALUES(?,?,?,?,?,?)',
+          r.id, index, c.prior, c.next, optional(c.occurredAt), c.basis === undefined ? null : json(c.basis)));
+        r.phases.forEach((phase, phaseOrd) => {
+          run('INSERT INTO nextgen_phase(id,requirement_id,ord,title,kind,state,planned_date,actual_date) VALUES(?,?,?,?,?,?,?,?)',
+            phase.id, r.id, phaseOrd, phase.title, phase.kind, phase.state, optional(phase.plannedDate), optional(phase.actualDate));
+          phase.tasks.forEach((task, taskOrd) => run('INSERT INTO nextgen_task(id,phase_id,requirement_id,ord,title,state,planned_date,actual_date,owner_ids_json,depends_on_json,related_document_ids_json,evidence_ids_json,agent_activity_ids_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds)));
+        });
+      }
+      for (const e of observation.events) run('INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source) VALUES(?,?,?,?,?,?,?)', e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source));
+      for (const e of observation.evidence) run('INSERT INTO nextgen_evidence(id,requirement_id,node_id,task_id,label,observed_at,source,version) VALUES(?,?,?,?,?,?,?,?)', e.id, e.requirementId, optional(e.nodeId), optional(e.taskId), e.label, optional(e.observedAt), optional(e.source), e.version === undefined ? null : e.version);
+      for (const a of observation.agentActivities) run('INSERT INTO nextgen_agent_activity(id,agent_id,agent_name,activity,at,requirement_id,object_id,status,summary) VALUES(?,?,?,?,?,?,?,?,?)', a.id, a.agentId, a.agentName, a.activity, optional(a.at), optional(a.requirementId), optional(a.objectId), a.status, a.summary);
+      for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
+      run('INSERT INTO nextgen_receipt(command,digest,source_revision,version,token,committed_at) VALUES(?,?,?,?,?,?)', command, digest, sourceRevision, version, token, committedAt);
+      run('INSERT INTO nextgen_snapshot_version(version,digest,source_revision,snapshot_json,created_at) VALUES(?,?,?,?,?)', version, digest, sourceRevision, json(snapshot), committedAt);
+      for (const [key, value] of Object.entries({ version: String(version), sourceRevision: String(sourceRevision), digest, command, committedAt })) {
+        run('UPDATE nextgen_meta SET value = ? WHERE key = ?', value, key);
+      }
+      database.exec('COMMIT');
+      const change: NextGenStoreChange = { type: 'commit', version, digest, sourceRevision };
+      for (const listener of [...listeners]) { try { listener(change); } catch { /* observers are isolated */ } }
+      return { status: 'ok', command, digest, token, replayed: false, version, sourceRevision };
+    } catch {
+      try { if (database.isTransaction !== false) database.exec('ROLLBACK'); } catch { /* already rolled back */ }
+      return { status: 'unavailable' };
+    }
+  }
+
+  function revoke(subject: string): NextGenGrantResult {
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
+      if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
+      const generation = current.generation + 1;
+      run('UPDATE nextgen_grant SET active = 0, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
+      database.exec('COMMIT');
+      for (const listener of [...listeners]) { try { listener({ type: 'revoke', subject, generation }); } catch { /* isolated */ } }
+      return { status: 'ok', authGeneration: generation };
+    } catch { try { if (database.isTransaction !== false) database.exec('ROLLBACK'); } catch { /* ignore */ } return { status: 'unavailable' }; }
+  }
+  function grant(subject: string): NextGenGrantResult {
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
+      if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
+      const generation = current.generation + 1;
+      run('UPDATE nextgen_grant SET active = 1, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
+      database.exec('COMMIT');
+      for (const listener of [...listeners]) { try { listener({ type: 'grant', subject, generation }); } catch { /* isolated */ } }
+      return { status: 'ok', authGeneration: generation };
+    } catch { try { if (database.isTransaction !== false) database.exec('ROLLBACK'); } catch { /* ignore */ } return { status: 'unavailable' }; }
+  }
+
+  function readRequirementScoped(requirementId: string): { requirement: NextGenRequirement; related: Record<string, readonly unknown[]>; edges: readonly NextGenEdge[] } | undefined {
+    const r = one('SELECT * FROM nextgen_requirement WHERE id = ?', requirementId);
+    if (!r) return undefined;
+    const changes: NextGenChange[] = all('SELECT prior, next, occurred_at, basis_json FROM nextgen_change WHERE requirement_id = ? ORDER BY seq', requirementId).map(row => Object.freeze({
+      prior: row.prior, next: row.next, ...(row.occurred_at !== null ? { occurredAt: row.occurred_at } : {}), ...(row.basis_json !== null ? { basis: parse<any>(row.basis_json, undefined) } : {})
+    }));
+    const tasksByPhase = new Map<string, NextGenTask[]>();
+    for (const row of all('SELECT * FROM nextgen_task WHERE requirement_id = ? ORDER BY phase_id, ord', requirementId)) {
+      const task: NextGenTask = Object.freeze({
+        id: row.id, phaseId: row.phase_id, requirementId: row.requirement_id, title: row.title, state: row.state,
+        ...(row.planned_date !== null ? { plannedDate: row.planned_date } : {}), ...(row.actual_date !== null ? { actualDate: row.actual_date } : {}),
+        ownerIds: parse(row.owner_ids_json, []), dependsOn: parse(row.depends_on_json, []), relatedDocumentIds: parse(row.related_document_ids_json, []),
+        evidenceIds: parse(row.evidence_ids_json, []), agentActivityIds: parse(row.agent_activity_ids_json, [])
+      });
+      const list = tasksByPhase.get(row.phase_id) ?? []; list.push(task); tasksByPhase.set(row.phase_id, list);
+    }
+    const phases: NextGenPhase[] = all('SELECT * FROM nextgen_phase WHERE requirement_id = ? ORDER BY ord', requirementId).map(row => Object.freeze({
+      id: row.id, requirementId: row.requirement_id, title: row.title, kind: row.kind, state: row.state,
+      ...(row.planned_date !== null ? { plannedDate: row.planned_date } : {}), ...(row.actual_date !== null ? { actualDate: row.actual_date } : {}),
+      tasks: Object.freeze(tasksByPhase.get(row.id) ?? [])
+    }));
+    const requirement: NextGenRequirement = Object.freeze({
+      id: r.id, title: r.title, lifecycle: r.lifecycle, coverage: r.coverage, limitations: parse(r.limitations_json, []),
+      originalPlan: r.original_plan, currentPlan: r.current_plan, scheduleCoverage: r.schedule_coverage,
+      changes: Object.freeze(changes), nextNode: r.next_node_json === null ? null : parse<any>(r.next_node_json, null), phases: Object.freeze(phases)
+    });
+    const phaseIds = phases.map(p => p.id); const taskIds = phases.flatMap(p => p.tasks.map(t => t.id));
+    const ids = new Set<string>([requirementId, ...phaseIds, ...taskIds]);
+    for (const phase of phases) for (const task of phase.tasks) { task.ownerIds.forEach(id => ids.add(id)); task.relatedDocumentIds.forEach(id => ids.add(id)); task.evidenceIds.forEach(id => ids.add(id)); task.agentActivityIds.forEach(id => ids.add(id)); }
+    const edgeRows = all('SELECT * FROM nextgen_edge').filter(row => ids.has(row.from_id) || ids.has(row.to_id));
+    for (const row of edgeRows) { ids.add(row.from_id); ids.add(row.to_id); }
+    const people = observationLike('SELECT * FROM nextgen_person').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, role: row.role, title: row.title, ...(row.team !== null ? { team: row.team } : {}) }));
+    const documents = observationLike('SELECT * FROM nextgen_document').filter(row => ids.has(row.id)).map(row => ({ id: row.id, title: row.title, kind: row.kind, version: row.version, ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}), links: parse(row.links_json, []) }));
+    const systems = observationLike('SELECT * FROM nextgen_system').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, kind: row.kind }));
+    const events = all('SELECT * FROM nextgen_event WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
+      .map(row => ({ id: row.id, type: row.type, ...(row.at !== null ? { at: row.at } : {}), label: row.label, ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), ...(row.source !== null ? { source: row.source } : {}) }));
+    const evidence = all('SELECT * FROM nextgen_evidence WHERE requirement_id = ?', requirementId).map(row => ({ id: row.id, requirementId: row.requirement_id, ...(row.node_id !== null ? { nodeId: row.node_id } : {}), ...(row.task_id !== null ? { taskId: row.task_id } : {}), label: row.label, ...(row.observed_at !== null ? { observedAt: row.observed_at } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.version !== null ? { version: row.version } : {}) }));
+    const agentActivities = all('SELECT * FROM nextgen_agent_activity WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
+      .map(row => ({ id: row.id, agentId: row.agent_id, agentName: row.agent_name, activity: row.activity, ...(row.at !== null ? { at: row.at } : {}), ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), status: row.status, summary: row.summary }));
+    const edges: NextGenEdge[] = edgeRows.map(row => ({ id: row.id, from: row.from_id, to: row.to_id, kind: row.kind, ...(row.label !== null ? { label: row.label } : {}) }));
+    return { requirement, related: { people, documents, systems, events, evidence, agentActivities, edges }, edges };
+  }
+  const observationLike = (sql: string) => all(sql);
+  function loadObject(id: string): any | undefined {
+    const req = one('SELECT id FROM nextgen_requirement WHERE id = ?', id);
+    if (req) return readRequirementScoped(id)?.requirement;
+    const phase = one('SELECT * FROM nextgen_phase WHERE id = ?', id);
+    if (phase) return { objectType: 'phase', id: phase.id, requirementId: phase.requirement_id, title: phase.title, kind: phase.kind, state: phase.state, ...(phase.planned_date !== null ? { plannedDate: phase.planned_date } : {}), ...(phase.actual_date !== null ? { actualDate: phase.actual_date } : {}) };
+    const task = one('SELECT * FROM nextgen_task WHERE id = ?', id);
+    if (task) return { objectType: 'task', id: task.id, phaseId: task.phase_id, requirementId: task.requirement_id, title: task.title, state: task.state, ...(task.planned_date !== null ? { plannedDate: task.planned_date } : {}), ...(task.actual_date !== null ? { actualDate: task.actual_date } : {}), ownerIds: parse(task.owner_ids_json, []), dependsOn: parse(task.depends_on_json, []), relatedDocumentIds: parse(task.related_document_ids_json, []), evidenceIds: parse(task.evidence_ids_json, []), agentActivityIds: parse(task.agent_activity_ids_json, []) };
+    const person = one('SELECT * FROM nextgen_person WHERE id = ?', id); if (person) return { objectType: 'person', id: person.id, name: person.name, role: person.role, title: person.title, ...(person.team !== null ? { team: person.team } : {}) };
+    const doc = one('SELECT * FROM nextgen_document WHERE id = ?', id); if (doc) return { objectType: 'document', id: doc.id, title: doc.title, kind: doc.kind, version: doc.version, ...(doc.updated_at !== null ? { updatedAt: doc.updated_at } : {}), links: parse(doc.links_json, []) };
+    const sys = one('SELECT * FROM nextgen_system WHERE id = ?', id); if (sys) return { objectType: 'system', id: sys.id, name: sys.name, kind: sys.kind };
+    const event = one('SELECT * FROM nextgen_event WHERE id = ?', id); if (event) return { objectType: 'event', id: event.id, type: event.type, ...(event.at !== null ? { at: event.at } : {}), label: event.label, ...(event.requirement_id !== null ? { requirementId: event.requirement_id } : {}), ...(event.object_id !== null ? { objectId: event.object_id } : {}), ...(event.source !== null ? { source: event.source } : {}) };
+    const evid = one('SELECT * FROM nextgen_evidence WHERE id = ?', id); if (evid) return { objectType: 'evidence', id: evid.id, requirementId: evid.requirement_id, ...(evid.node_id !== null ? { nodeId: evid.node_id } : {}), ...(evid.task_id !== null ? { taskId: evid.task_id } : {}), label: evid.label, ...(evid.observed_at !== null ? { observedAt: evid.observed_at } : {}), ...(evid.source !== null ? { source: evid.source } : {}), ...(evid.version !== null ? { version: evid.version } : {}) };
+    const agent = one('SELECT * FROM nextgen_agent_activity WHERE id = ?', id); if (agent) return { objectType: 'agentActivity', id: agent.id, agentId: agent.agent_id, agentName: agent.agent_name, activity: agent.activity, ...(agent.at !== null ? { at: agent.at } : {}), ...(agent.requirement_id !== null ? { requirementId: agent.requirement_id } : {}), ...(agent.object_id !== null ? { objectId: agent.object_id } : {}), status: agent.status, summary: agent.summary };
+    return undefined;
+  }
+  function readNeighborhood(rootId: string, depth: number): { root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[] } | undefined {
+    if (!loadObject(rootId)) return undefined;
+    const seenNodes = new Set<string>([rootId]); const seenEdges = new Set<string>();
+    let frontier = [rootId];
+    for (let step = 0; step < depth; step += 1) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        for (const row of all('SELECT * FROM nextgen_edge WHERE from_id = ? OR to_id = ?', id, id)) {
+          if (!seenEdges.has(row.id)) seenEdges.add(row.id);
+          for (const other of [row.from_id, row.to_id]) if (!seenNodes.has(other)) { seenNodes.add(other); next.push(other); }
+        }
+      }
+      frontier = next;
+    }
+    const objects: unknown[] = []; for (const id of seenNodes) { const obj = loadObject(id); if (obj) objects.push(obj); }
+    const edges = all('SELECT * FROM nextgen_edge').filter(row => seenEdges.has(row.id)).map(row => ({ id: row.id, from: row.from_id, to: row.to_id, kind: row.kind, ...(row.label !== null ? { label: row.label } : {}) }));
+    return { root: rootId, depth, objects, edges };
+  }
+
+  function subscribe(listener: (change: NextGenStoreChange) => void): () => void {
+    listeners.add(listener); return () => { listeners.delete(listener); };
+  }
+  return { meta, getGrant, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
+}
+export type NextGenStore = ReturnType<typeof createNextGenStore>;

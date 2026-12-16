@@ -1,0 +1,144 @@
+// Trusted assembly for the additive NextGen Workspace domain. Raw synthetic
+// provider observations pass through the pure adapter validation/canonical map;
+// this runtime generates the content-addressed digest/command and commits through
+// the private SQLite owner. Views are bound to a grant generation; revoke closes
+// observers immediately and grant requires a fresh handle/baseline.
+import type {
+  NextGenApplyResult, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
+  NextGenSourceSnapshot, NextGenWorkspaceSnapshot
+} from '@worknerve/contracts/nextgen';
+import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
+import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
+
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export interface NextGenWorkspaceRuntimeOptions { readonly databasePath: string }
+export interface NextGenObserveCallbacks {
+  onEvent(event: NextGenObserveEvent): void;
+  onClosed?(closed: Extract<NextGenObserveEvent, { type: 'closed' }>): void;
+}
+export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRuntime>;
+
+export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
+  const store = openNextGenStore(options.databasePath);
+  let closed = false;
+
+  async function ingest(raw: unknown, opts: { expectedEpoch?: number } = {}): Promise<NextGenApplyResult> {
+    if (closed) return { status: 'unavailable' };
+    const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
+    if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
+    const observation = mapped.observation;
+    const canonical = canonicalJsonText(observation);
+    const hex = await sha256Hex(canonical);
+    return store.applyObservation({
+      observation, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
+      expectedEpoch: opts.expectedEpoch ?? store.meta().epoch,
+      committedAt: observation.observedAt, sourceRevision: observation.sourceRevision
+    });
+  }
+
+  function runQuery(selector: NextGenQuery): NextGenQueryResult {
+    const m = store.meta();
+    if (!selector || typeof selector !== 'object') return { status: 'unavailable', reason: 'invalid-query' };
+    if (selector.kind === 'workspace') {
+      const version = selector.version === undefined ? m.version : selector.version;
+      if (!Number.isInteger(version)) return { status: 'unavailable', reason: 'invalid-query' };
+      if (version === 0) return { status: 'unavailable', reason: 'not-found' };
+      if (version < 0) return { status: 'unavailable', reason: 'invalid-query' };
+      const snapshot = store.readVersion(version);
+      if (!snapshot) return { status: 'unavailable', reason: version === 0 || version > m.version ? 'not-found' : 'version-unavailable' };
+      return { status: 'ok', snapshot };
+    }
+    if (selector.kind === 'requirement') {
+      if (typeof selector.requirementId !== 'string' || selector.requirementId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
+      const scoped = store.readRequirementScoped(selector.requirementId);
+      if (!scoped) return { status: 'unavailable', reason: 'not-found' };
+      return { status: 'ok', ...scoped, version: m.version, digest: m.digest };
+    }
+    if (selector.kind === 'neighborhood') {
+      if (typeof selector.objectId !== 'string' || selector.objectId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
+      const depth = selector.depth === undefined ? 1 : selector.depth;
+      if (!Number.isInteger(depth) || depth < 1 || depth > 2) return { status: 'unavailable', reason: 'invalid-query' };
+      const found = store.readNeighborhood(selector.objectId, depth);
+      if (!found) return { status: 'unavailable', reason: 'not-found' };
+      return { status: 'ok', ...found, version: m.version, digest: m.digest };
+    }
+    return { status: 'unavailable', reason: 'invalid-query' };
+  }
+
+  function snapshotResult(): { snapshot: NextGenWorkspaceSnapshot; version: number; digest: string; sourceRevision: number } | undefined {
+    const current = store.readCurrentSnapshot();
+    if (!current) return undefined;
+    return { snapshot: current, version: current.version, digest: current.digest, sourceRevision: current.sourceRevision };
+  }
+
+  function openView(subject: string) {
+    if (closed) return undefined;
+    const first = store.getGrant(subject);
+    if (!first || !first.active) return undefined;
+    const generation = first.generation;
+    const authorized = () => {
+      const grant = store.getGrant(subject);
+      return !!grant && grant.active && grant.generation === generation;
+    };
+    return {
+      subject, generation,
+      query(selector: NextGenQuery): NextGenQueryResult {
+        if (closed || !authorized()) return { status: 'unavailable', reason: 'grant-required' };
+        return runQuery(selector);
+      },
+      observe(selector: NextGenQuery, callbacks: NextGenObserveCallbacks) {
+        let cancelled = false;
+        let unsubscribe: (() => void) | undefined;
+        const emitSnapshot = () => {
+          if (cancelled || !authorized()) return;
+          const current = snapshotResult();
+          if (!current) return;
+          callbacks.onEvent({
+            type: 'snapshot', snapshot: current.snapshot,
+            basis: { version: current.version, digest: current.digest, sourceRevision: current.sourceRevision, query: selector }
+          });
+        };
+        const finish = (reason: 'revoked' | 'cancelled' | 'closed') => {
+          if (cancelled) return;
+          cancelled = true; unsubscribe?.(); unsubscribe = undefined;
+          const event: Extract<NextGenObserveEvent, { type: 'closed' }> = { type: 'closed', reason };
+          try { callbacks.onEvent(event); } catch { /* observer isolated */ }
+          try { callbacks.onClosed?.(event); } catch { /* observer isolated */ }
+        };
+        if (closed || !authorized()) { finish('revoked'); return { cancel: () => {} }; }
+        emitSnapshot();
+        unsubscribe = store.subscribe(change => {
+          if (cancelled) return;
+          if (change.type === 'commit') {
+            if (!authorized()) return;
+            callbacks.onEvent({ type: 'invalidate', reason: 'source-updated', version: change.version });
+            emitSnapshot();
+          } else if (!authorized()) finish('revoked');
+        });
+        return { cancel: () => finish('cancelled') };
+      }
+    };
+  }
+
+  return {
+    ingest,
+    openView,
+    query(subject: string, selector: NextGenQuery): NextGenQueryResult {
+      const view = openView(subject);
+      if (!view) {
+        const existing = store.getGrant(subject);
+        return { status: 'unavailable', reason: existing && !existing.active ? 'revoked' : 'grant-required' };
+      }
+      return view.query(selector);
+    },
+    revoke(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : store.revoke(subject); },
+    grant(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : store.grant(subject); },
+    meta: () => store.meta(),
+    close(): void { if (closed) return; closed = true; store.close(); }
+  };
+}
