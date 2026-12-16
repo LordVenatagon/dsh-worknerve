@@ -55,21 +55,17 @@ pnpm trial:dsh-workbench                      # 或直接 node scripts/trial-dsh
 - **实测证据**：`node tests/host/dsh-workbench-builtin.mjs`（`test:host:workbench-builtin`）实际驱动本 trial 启动器与安装的 DSH Web + Chrome：从原生侧栏“需求动态”进入，验证 Atlas 布局高度/索引宽/行高、Inspector 四类对象（需求/节点/改期/证据）、搜索、缩放/今天/适配、密度、主题、生命周期历史、Esc 焦点与相机恢复、原生 panel 切换；显式 `--state` 走通 `12-18 → 12-20 → 12-22` → `q` 退出保留 → 同目录重启 → `12-24 → 12-26`，核对业务时区时间/证据/来源 basis 版本 7..10、数据库水位 revision 7..10；等待 2.2s（>默认 1500ms 外部轮询间隔）确认内建 provider 未自动轮询（trace 仅 `mode=builtin-manual pollMs=0`、无 `SOURCE_READUNIT`/无事件、current 仍 `12-18`、events=0）；对 1440×900、1920×1080、dark、窄屏 1100×800（Inspector 覆盖式）做几何防裁切/防重叠断言并输出真实截图到 `.nx/atlas/`；另启动无 `--state` 默认自动临时试用确认打印 URL 可加载、`q` 退出清理自有临时目录且 Host 停止。
 - **限制**：这是**临时 profile 的合成数据手动试用**，不是日常安装、真实企业/凭据/外网/真实身份绑定 IPC 或发布；没有实际第二用户试用反馈/满意度结论；仅一条合成 R-101（不造假其他需求/人员/进度），完整 P2 手势（触控板深入/反向镜头/惯性等）与跨层空间、多需求/多用户、真实 Adapter、Electron 独立形态等仍未做。自动同步与水位证据见上文及 `docs/reports/WN-M3-ATLAS-TIMELINE.md`。
 
-## NextGen Workspace 合成组合数据基础（additive，默认关闭）
+## WorkNerve · Programme Desk 交付作业台（拟真 NextGen 产品）
 
-下一代业务空间探索的正式数据层，与旧 R-101/Atlas 默认模式、旧数据库、旧 `/__worknerve_workbench/*` 路由完全分开。默认不设置模式时不注册 NextGen 路由、不创建 NextGen SQLite。
+下一代真实 DSH 产品：以**拟真、可信的现代专业工作软件**为方向，采用哑光炭黑控制台、暖骨白文本、信号橙与真实系统识别色；不做星域/河流/晶体/舞台等幻想视觉。正式入口为 DSH 原生 `main` key `worknerve` + `sidebar.panellist`「需求动态」，默认 NextGen 模式；旧 `--r101` 模式回退既有 Atlas v1（默认未启用 NextGen 路由的旧 Host 也自动回退 Atlas）。
 
-- **启用**：`WORKNERVE_DSH_WORKBENCH_MODE=nextgen`。可选 `WORKNERVE_DSH_NEXTGEN_DB=<sqlite路径>`；默认 `DSH_HOME/worknerve-nextgen-workspace.sqlite`。trial 启动器会转发这两个可选变量（默认不设，旧试用行为不变）。
-- **契约/来源**：`@worknerve/contracts/nextgen` 定义稳定 ID 的 Workspace 快照/来源/查询/观察类型；内建合成 provider `packages/dsh-plugin/src/backend/nextgen-synthetic.ts` 仅输出原始结构化观察（22需求=16 active+6 completed；约98阶段/142任务/8人员/30文档/5系统/22事件/27证据/22 Agent活动/659真实语义边；含R-101四次改期、长中英标题、逾期/今天/稍后/未知、partial/unknown、缺失日期/负责人/occurredAt/basis/observedAt/agent at）。来源 revision 2 推进真实 R-103 改期与 R-101 任务完成/证据/Agent活动/事件。
-- **适配与持久化**：`worknerve/src/domains/adapter/nextgen.ts` 纯校验/映射（严格 schema/类型/引用/重复 ID/自依赖/日期时刻/未知限制）；`worknerve/src/composition/nextgen.ts` 生成 SHA-256 内容寻址 command/digest，`worknerve/src/infrastructure/nextgen-store.ts` 在私有 SQLite（WAL、FULL、FK、busy_timeout、STRICT 表）单事务写归一化对象、关系边、改期历史、证据、Agent 活动、receipt/watermark 与版本快照。相同观察重放幂等；旧 revision/stale epoch/同 revision 冲突/畸形引用/源失败零副作用；重启同一 SQLite 保留全部对象/关系/版本。查询使用归一化表：全量、按 requirementId、按 objectId depth1–2 关系邻域、按历史 version。
-- **Host API（均经 `ctx.connection.admit` owner→A；未授权 B/Mallory 无读取；control 同源 POST）**：
-  - `GET /__worknerve_next/workspace`、`?requirementId=R-101`、`?objectId=T-101-2-1&depth=1`、`?version=1`
-  - `GET /__worknerve_next/events`：真实 observe SSE；初始 `snapshot`；来源更新 `invalidate`→fresh `snapshot`；撤权 `closed` reason=revoked 并断开；旧 handle 不因 grant 复活，重授后新请求/新 SSE 获取新基线。
-  - `POST /__worknerve_next/control` with same-origin + JSON `{action:'next'|'revoke'|'grant'}`：`next` 触发 provider 下一 revision 入湖；`revoke` 立即拒绝并关闭观察者；`grant` 递增 authGeneration。
-- **运行**：`pnpm build` 后，例如 PowerShell：
-  ```powershell
-  $env:WORKNERVE_DSH_DESKTOP_ROOT = "D:\tools\dsh"
-  $env:WORKNERVE_DSH_WORKBENCH_MODE = "nextgen"
-  node scripts/trial-dsh-workbench.mjs --state .\.nx\nextgen-trial
-  ```
-  用打印的带凭据 URL 在浏览器登录后即可访问 `/__worknerve_next/*`；未登录/非 owner 返回 401/403。`tests/host/dsh-nextgen-host.mjs` 为真实 DSH Web 临时 profile 冒烟；`tests/integration/nextgen-workspace.test.mjs` 为核心适配/持久化/授权/观察/重放/反例测试。本轮只建设数据/Host 基础，不改 UI 客户端或旧 R101 live；设计选型后的下一代前端接入留待后续。
+- **启用/启动**：trial 默认 NextGen。`pnpm build` 后运行 `node scripts/trial-dsh-workbench.mjs --state .\.nx\worktrial`（可选 `WORKNERVE_DSH_DESKTOP_ROOT=D:\tools\dsh`）；旧 R101 用 `--r101` 或 `WORKNERVE_DSH_WORKBENCH_MODE=r101`。NextGen 数据独立存于 `WORKNERVE_DSH_NEXTGEN_DB` 或 `DSH_HOME/worknerve-nextgen-workspace.sqlite`。正式 Host API/路由/权限见下节。
+- **唯一事实来源**：`src/client/workspace/data.ts` 只消费正式 `/__worknerve_next/workspace` 快照（22需求/98阶段/142任务/8人员/30文档/5系统/22事件/27证据/22 Agent活动/659边）；无本地 generator、无假进度百分比/风险分/负责人；任务完成数仅由真实 done 状态派生并标注“派生计数”，证据来源字段只显示齐备度（部分字段缺失明确提示“不应视为已核实”），Agent 活动不替代人工完成/业务验证；缺失字段显示 `Unknown / 暂无记录`。正式关系来自真实 edges：relatedTo、跨需求 dependsOn、共享参与人 owns/participatesIn 派生解释注记。
+- **三层连续语义深度（左 DEPTH 轨，与时间精度独立）**：
+  - `00 态势 PROGRAMME`：22 条真实需求的时间面。每行真实系统色点、序号、ID、标题与系统码；实心深板=原计划工作跨度，尾部橙色斜纹帽=原计划到期→当前计划到期的漂移增量并标注 `+N天 / 改期N次`（R-101 的 12.18→12.26 一眼可读），Unknown/partial 需求虚线边框；今日线、派生到期提示；顶部统计与底部状态栏。
+  - `01 需求作业`：需求标题、当前计划大日期/原计划/改期次数与滑期天数、生命周期/覆盖/日程覆盖 chips、确定性业务 cue、原/当前计划与来源限制、完整改期历史（prior→next/occurredAt/basis label+version+observedAt+source）、关键真实关系迁移按钮；阶段时间线按真实计划日期定位阶段卡片（已完成/当前/下一节点/后续/Unknown），点击进入阶段；底部真实台账：证据（来源字段缺失降级提示）、文档、人员与系统、Agent活动与事件，可直接打开真实字段卡。
+  - `02 记录核验`：阶段任务列表（真实标题/状态/负责人/计划-实际/证据文档活动计数）→任务与证据工作区：原始字段（ID/源状态/计划日期/实际日期/所属/派生观察）、真实负责人、真实 dependsOn 依赖、证据晶体字段/来源版本、文档、Agent活动、来源计数与继续关系迁移；所有证据/文档/人员/系统/Agent活动/事件可打开真实字段 Inspector（未知/缺失不补写）。
+- **空间/键盘交互**：`Ctrl + 滚轮`（或受支持触控板捏合）按指针锚定缩放时间精度（E2E 实测锚点误差 0 ms）；普通滚轮仅平移；`Alt + 滚轮` 或左侧深度轨改变语义深度且保持时间精度/中心不变；拖拽平移松手带惯性；`Backspace / Esc / Alt+←` 逐层精确返回相机、焦点与深度；`Home / F / 0` 适配/回组合；`]`/`[` 或深度轨按钮切换层次；`Ctrl+K` 或 `/` 打开搜索，`I` 打开可访问业务对象目录（语义化 DOM `<button>` 列表，全部真实对象；Tab/Esc 可用）；`?`/侧栏按钮显示快捷键与真实数据说明。搜索覆盖需求/阶段/任务/证据/文档/人员/系统/事件/Agent活动/Agent身份，支持 `Unknown`/`partial` 定位真实非完整对象。
+- **真实实时与权限**：真实 `EventSource /__worknerve_next/events` 接收 `snapshot / invalidate / fresh snapshot / closed revoked`；顶栏「接收下一步真实更新」调正式 `POST /__worknerve_next/control {action:'next'}`：rev1→rev2 原位更新（R-103 当前计划 12-30 改期1次、R-101 T-101-2-1 完成/实际 2026-12-16/新证据+Agent活动、证据27→28、活动22→23、边659→664），镜头/焦点/层次保持且无重载；再点返回 up-to-date、不编造本地事件。顶栏「撤权」调正式 revoke：立即清空受限 UI、关闭真实 SSE、API 返回 403 revoked；「恢复授权」后必须显式「重新连接并读取」获得新授权代次基线（旧流不复活）；重启 Host 同 SQLite 后 v2 持久，页面刷新仍读 v2。
+- **真实 DSH 验证**：`tests/host/dsh-nextgen-workspace.mjs`（真实安装 DSH Web 0.3.0-rc.2 临时 profile + trial 默认 nextgen + Chrome）覆盖 API↔UI 全对象对账、1440×900/1280×720/1920×1080 几何（26 张真实截图与 evidence.json 输出到 `.nx/workspace/`）、滚轮锚定/反向、普通滚轮平移、Alt 深度独立、拖拽惯性（实测滑行约104.9h 时间跨度）、Backspace 精确恢复、真实关系迁移、搜索全部10类对象与 Inspector、`I` 目录380真实对象按钮、Unknown 检索、control/SSE 原位 rev2、撤权/grant/重连、重启与刷新持久、无 console error/warning。`tests/host/dsh-nextgen-host.mjs` 为 Host API 认证/SSE/持久化冒烟；`tests/integration/nextgen-workspace.test.mjs` 为核心校验/幂等/授权反例测试；`scripts/check-architecture.mjs`、完整集成/旧 R101 E2E/probes/browser Playwright 回归仍须在最终交付前实跑（见交付回报）。
+- **本页与边界**：Atlas 4.5.6 仅约 6/10 历史参考与回滚基线；维护者 2026-12-16 决定见 `docs/PRODUCT-ROADMAP.md`。本候选只读观察、不写业务系统；仍为合成 provider/临时 profile；触控板/触屏硬件、真实 GPU/DPR2/读屏全面测试、真实企业/多用户/写操作均未做；不 push、不发布、不签 PASS。

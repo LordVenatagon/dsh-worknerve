@@ -97,14 +97,14 @@ export class WorkspaceNavigation {
   }
   focusRequirement(id: string, viewport: Viewport, opts: { record?: boolean } = {}): ExplorerState {
     const req = this.view.byId.requirement.get(id); if (!req) return cloneState(this.state);
-    return this.transition(opts.record === false ? undefined : '定位需求 ' + id, viewport, draft => { this.state.camera.depth = Math.max(1, this.state.camera.depth); this.setFocusRequirement(id); this.frameRequirement(req, viewport); draft.selected = { type: 'requirement', id }; });
+    return this.transition(opts.record === false ? undefined : '定位需求 ' + id, viewport, draft => { this.state.camera.depth = 1; this.setFocusRequirement(id); this.frameRequirement(req, viewport); draft.selected = { type: 'requirement', id }; });
   }
   focusPhase(id: string, viewport: Viewport, opts: { record?: boolean } = {}): ExplorerState {
     const phase = this.view.byId.phase.get(id); if (!phase) return cloneState(this.state);
     return this.transition(opts.record === false ? undefined : '定位阶段 ' + id, viewport, draft => {
       const req = this.view.byId.requirement.get(phase.requirementId); this.state.focus.requirementId = req.id; this.state.focus.phaseId = phase.id;
       this.state.focus.taskId = phase.taskIds.map((tid: string) => this.view.byId.task.get(tid)).find((t: any) => t?.state === 'active')?.id ?? this.view.byId.task.get(phase.taskIds[0])?.id ?? null;
-      this.state.camera.depth = Math.max(2, this.state.camera.depth); this.frameSpan(phase.displayStartMs, phase.displayEndMs, viewport, 0.56, 9 * DAY_MS); draft.selected = { type: 'phase', id };
+      this.state.camera.depth = 2; this.frameSpan(phase.displayStartMs, phase.displayEndMs, viewport, 0.56, 9 * DAY_MS); draft.selected = { type: 'phase', id };
     });
   }
   focusTask(id: string, viewport: Viewport, opts: { record?: boolean } = {}): ExplorerState {
@@ -124,7 +124,7 @@ export class WorkspaceNavigation {
   migrateToRequirement(id: string, viewport: Viewport): ExplorerState {
     const target = this.view.byId.requirement.get(id); if (!target) return cloneState(this.state);
     const from = this.state.focus.requirementId; this.pushHistory('关系迁移 ' + (from ?? '组合') + ' → ' + id);
-    this.state.camera.depth = Math.max(1, this.state.camera.depth); this.setFocusRequirement(id); this.frameRequirement(target, viewport); this.state.selected = { type: 'requirement', id }; this.future = []; this.emit();
+    this.state.camera.depth = 1; this.setFocusRequirement(id); this.frameRequirement(target, viewport); this.state.selected = { type: 'requirement', id }; this.future = []; this.emit();
     return cloneState(this.state);
   }
   selectObject(type: string, id: string): ExplorerState { this.state.selected = { type, id }; this.emit(); return cloneState(this.state); }

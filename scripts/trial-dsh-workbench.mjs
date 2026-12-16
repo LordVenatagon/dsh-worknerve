@@ -188,7 +188,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('试用状态目录: ' + stateDir);
   console.log('试用 profile: ' + profile);
   console.log('合成数据库（仅 R-101 临时 SQLite/WAL）: ' + dbPath);
-  console.log('WorkNerve 试用 URL: ' + launchUrl);
+console.log('WorkNerve 试用 URL: ' + launchUrl + (options.legacy ? '#wnw-r101' : ''));
   console.log('来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
   console.log('进入: 在 Chrome/Edge 打开上面的 URL（含临时访问凭据，请勿分享）；');
@@ -232,7 +232,7 @@ function startHost({ executable, cli, temp, dbPath }) {
   // WORKNERVE_DSH_WORKBENCH_MODE=r101) for the legacy Atlas v1 R-101 experience.
   // The two modes are isolated by separate SQLite files under this trial state.
   env.WORKNERVE_DSH_WORKBENCH_MODE = options.legacy ? 'r101' : 'nextgen';
-  if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = join(stateDir, 'worknerve-nextgen-workspace.sqlite');
+  if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = process.env.WORKNERVE_DSH_NEXTGEN_DB || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
     '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
