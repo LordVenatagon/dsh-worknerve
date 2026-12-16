@@ -179,7 +179,9 @@ async function startHost() {
       DSH_HOME: home, ELECTRON_RUN_AS_NODE: '1',
       WORKNERVE_DSH_WORKBENCH_DB: dbPath,
       WORKNERVE_DSH_WORKBENCH_TRACE: '1',
-      WORKNERVE_DSH_SYNTHETIC_SOURCE_URL: sourceUrl
+      WORKNERVE_DSH_SYNTHETIC_SOURCE_URL: sourceUrl,
+      // Existing deterministic manual journey keeps polling explicitly off.
+      WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS: '0'
     }
   });
   let failure;

@@ -39,6 +39,10 @@ export type R101RescheduleCommand = Readonly<{
   occurredAt?: string;
   // Additive optional source basis carried by a verified read-unit occurrence.
   basis?: R101OccurrenceBasis;
+  // Additive sourced read-unit observation revision. Present only for sourced
+  // read-units carrying occurrence/provenance; enforced against the durable
+  // per-requirement source high-water mark inside the commit transaction.
+  sourceRevision?: number;
 }>;
 
 export type R101TimelineSchedule = Readonly<{
@@ -53,7 +57,7 @@ export type R101TimelineSchedule = Readonly<{
 
 export type R101RescheduleResult =
   | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean }>
-  | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'conflict' | 'invalid' }>;
+  | Readonly<{ status: 'unavailable' | 'stale-epoch' | 'stale' | 'baseline-required' | 'conflict' | 'invalid' }>;
 
 export type R101RevokeResult = Readonly<{ status: 'ok' }>;
 
@@ -307,7 +311,7 @@ function normalizeValue(value: unknown): string | undefined {
 }
 
 type ReadUnitValidation =
-  | Readonly<{ status: 'ok'; date: string; occurredAt?: string; basis?: R101OccurrenceBasis }>
+  | Readonly<{ status: 'ok'; date: string; occurredAt?: string; basis?: R101OccurrenceBasis; sourceRevision?: number }>
   | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
 
 function validateReadUnit(readUnit: unknown, expectedRequirementId: string): ReadUnitValidation {
@@ -385,7 +389,11 @@ function validateReadUnit(readUnit: unknown, expectedRequirementId: string): Rea
     status: 'ok',
     date: date as string,
     ...(occurrenceValue?.occurredAt === undefined ? {} : { occurredAt: occurrenceValue.occurredAt }),
-    ...(occurrenceValue?.basis === undefined ? {} : { basis: occurrenceValue.basis })
+    ...(occurrenceValue?.basis === undefined ? {} : { basis: occurrenceValue.basis }),
+    // Sourced provenance pages carry occurrence; only this path advances or is
+    // fenced by the durable source revision watermark. Legacy minimal pages
+    // remain date-only compatible and do not participate in the watermark.
+    ...(occurrenceValue === undefined ? {} : { sourceRevision: revision as number })
   };
 }
 
@@ -438,6 +446,21 @@ function seed(database: R101Database) {
   ).get() !== undefined;
   database.exec('BEGIN IMMEDIATE');
   try {
+    // F-110-01 upgrade baseline detection. A pre-watermark (#109 or earlier)
+    // database can carry sourced reschedule history whose source revision was
+    // never persisted, so an empty new watermark table must not be read as
+    // "no sourced observation was ever committed". source_schema_meta marks
+    // that the watermark-aware schema/bootstrap has run; if it is absent on an
+    // existing database with any event history, persist a fail-closed marker.
+    const hadSchemaMeta = database.prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'source_schema_meta'"
+    ).get() !== undefined;
+    const schemaTracked = initialized && hadSchemaMeta && database.prepare(
+      "SELECT 1 AS present FROM source_schema_meta WHERE key = 'source_watermark'"
+    ).get() !== undefined;
+    const hadEventHistory = initialized && database.prepare(
+      'SELECT 1 AS present FROM event LIMIT 1'
+    ).get() !== undefined;
     database.exec(`
     CREATE TABLE IF NOT EXISTS fact (
       id TEXT PRIMARY KEY,
@@ -530,6 +553,19 @@ function seed(database: R101Database) {
       source TEXT,
       version INTEGER CHECK (version IS NULL OR version >= 0)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS source_watermark (
+      requirement_id TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL CHECK (revision >= 0),
+      seq INTEGER NOT NULL REFERENCES event(seq) ON DELETE RESTRICT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS source_baseline_required (
+      requirement_id TEXT PRIMARY KEY,
+      reason TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS source_schema_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS personal_subject (
       subject TEXT PRIMARY KEY,
       auth_generation INTEGER NOT NULL CHECK (auth_generation >= 1)
@@ -586,7 +622,17 @@ function seed(database: R101Database) {
       gate_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     ) STRICT;
-  `);
+    `);
+    if (!schemaTracked) {
+      if (hadEventHistory) {
+        database.prepare(
+          'INSERT OR IGNORE INTO source_baseline_required(requirement_id, reason) VALUES (?, ?)'
+        ).run(requirementId, 'legacy-reschedule-history-without-source-watermark');
+      }
+      database.prepare(
+        "INSERT OR IGNORE INTO source_schema_meta(key, value) VALUES ('source_watermark', '1')"
+      ).run();
+    }
     // Synthetic in-place upgrade for temporary databases created by the first
     // #70 candidate: seen identity now includes evidence_version. Earlier rows
     // keep their recorded version and only match a currently shown event when
@@ -723,6 +769,16 @@ export function createR101Store(database: R101Database) {
   );
   const selectRescheduleBasis = database.prepare(
     'SELECT id, label, observed_at AS observedAt, source, version FROM reschedule_basis WHERE seq = ?'
+  );
+  const selectSourceWatermark = database.prepare(
+    'SELECT revision FROM source_watermark WHERE requirement_id = ?'
+  );
+  const selectSourceBaselineRequired = database.prepare(
+    'SELECT reason FROM source_baseline_required WHERE requirement_id = ?'
+  );
+  const upsertSourceWatermark = database.prepare(
+    'INSERT INTO source_watermark(requirement_id, revision, seq) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(requirement_id) DO UPDATE SET revision = excluded.revision, seq = excluded.seq'
   );
   const selectRescheduleTime = database.prepare('SELECT occurred_at AS occurredAt FROM reschedule_time WHERE seq = ?');
   const selectTimelineChanges = database.prepare(
@@ -1140,7 +1196,10 @@ export function createR101Store(database: R101Database) {
     const basis = basisCheck.basis;
     if (!isNonEmptyString(command.command) || !isNonEmptyString(command.digest) ||
         !isNonEmptyString(command.subject) || !isDate(command.date) || !isEpoch(command.expectedEpoch) ||
-        (command.occurredAt !== undefined && !isOccurrenceInstant(command.occurredAt))) {
+        (command.occurredAt !== undefined && !isOccurrenceInstant(command.occurredAt)) ||
+        (command.sourceRevision !== undefined && (
+          typeof command.sourceRevision !== 'number' || !Number.isSafeInteger(command.sourceRevision) ||
+          command.sourceRevision < 0))) {
       return { status: 'invalid' };
     }
     const { subject, expectedEpoch, date } = command;
@@ -1191,10 +1250,34 @@ export function createR101Store(database: R101Database) {
           : { status: 'conflict' };
       }
 
+      // Upgraded pre-watermark databases with reschedule history must establish
+      // a trusted fresh baseline; no non-replay sourced observation (not even a
+      // higher revision) may write or resolve the marker. Receipt replay above
+      // remains exact/idempotent, and legacy/direct unsourced paths below are
+      // intentionally unaffected.
+      if (command.sourceRevision !== undefined) {
+        const baseline = selectSourceBaselineRequired.get(requirementId) as Row | undefined;
+        if (baseline !== undefined) {
+          database.exec('ROLLBACK');
+          return { status: 'baseline-required' };
+        }
+      }
+
       const fact = selectFact.get(requirementId) as Row | undefined;
       if (!fact) {
         database.exec('ROLLBACK');
         return { status: 'unavailable' };
+      }
+      // Sourced provenance fence: an already committed observation is handled
+      // above as an exact receipt replay even when newer revisions exist. Any
+      // other sourced observation must be strictly newer than the durable high
+      // water mark; equal/older revisions fail closed with zero side effects.
+      if (command.sourceRevision !== undefined) {
+        const high = selectSourceWatermark.get(requirementId) as Row | undefined;
+        if (high !== undefined && command.sourceRevision <= Number(high.revision)) {
+          database.exec('ROLLBACK');
+          return { status: 'stale' };
+        }
       }
       const current = String(fact.current);
       if (current === date) {
@@ -1226,6 +1309,9 @@ export function createR101Store(database: R101Database) {
           sequence, basis.id, basis.label,
           basis.observedAt ?? null, basis.source ?? null, basis.version ?? null
         );
+      }
+      if (command.sourceRevision !== undefined) {
+        upsertSourceWatermark.run(requirementId, command.sourceRevision, sequence);
       }
       updateCheckpoint.run(sequence, 'complete', writerId);
       const token = globalThis.crypto.randomUUID();
@@ -1365,7 +1451,8 @@ export function createR101Store(database: R101Database) {
         requirementId: command.requirementId,
         date: validated.date,
         ...(validated.occurredAt === undefined ? {} : { occurredAt: validated.occurredAt }),
-        ...(validated.basis === undefined ? {} : { basis: validated.basis })
+        ...(validated.basis === undefined ? {} : { basis: validated.basis }),
+        ...(validated.sourceRevision === undefined ? {} : { sourceRevision: validated.sourceRevision })
       });
     },
 
