@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+// WorkNerve temporary-profile manual trial launcher (#106/#111 follow-up).
+// Starts the real installed DSH Web Host with an isolated temporary DSH_HOME
+// and profile, loads the formal built @worknerve/dsh-plugin package, and uses
+// the built-in manual synthetic R-101 provider (never an external source URL).
+// It never touches the user's daily DSH_HOME/profile and only cleans state it
+// created itself.
+
+import { spawn } from 'node:child_process';
+import { existsSync, rmSync } from 'node:fs';
+import { access, cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const builtPackage = join(root, 'packages', 'dsh-plugin', 'dist', 'dsh');
+const markerName = '.worknerve-dsh-trial.json';
+const profileName = 'worknerve-trial';
+const packageName = '@worknerve/dsh-plugin';
+const disabledPlugins = [
+  'session-log-deepseek', 'session-telemetry-otel', 'otel', 'llm-deepseek',
+  'llm-deepseek-account', 'llm-pi-ai', 'web-search-deepseek'
+];
+
+function usage() {
+  return [
+    'WorkNerve 临时 DSH Web 手动试用启动器',
+    '',
+    '用法:',
+    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state]',
+    '',
+    '环境:',
+    '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
+    '  可选 WORKNERVE_DSH_WORKBENCH_TRACE=1 显示 Host 固定状态追踪（不含凭据）',
+    '',
+    '选项:',
+    '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
+    '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
+    '  --help, -h       显示帮助',
+    '',
+    '默认不指定 --state 时，脚本在系统临时目录创建独立 DSH_HOME/profile；',
+    '退出（输入 q 回车或 Ctrl+C）会停止自己启动的 Host 并清理该临时目录。',
+    '脚本不会读写你的日常 DSH_HOME/profile，也不会启动外部 loopback 来源或自动轮询。',
+    '需要先在仓库根运行 pnpm install --frozen-lockfile 和 pnpm build。'
+  ].join('\n');
+}
+
+function parseArgs(argv) {
+  let explicitState;
+  let keepState = false;
+  let help = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--help' || arg === '-h') help = true;
+    else if (arg === '--keep-state') keepState = true;
+    else if (arg === '--state') {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('--')) throw Error('--state 需要一个目录参数');
+      explicitState = resolve(value);
+      index += 1;
+    } else {
+      throw Error('未知参数: ' + arg);
+    }
+  }
+  return { explicitState, keepState, help };
+}
+
+let options;
+try {
+  options = parseArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(String(error.message ?? error));
+  console.error(usage());
+  process.exit(1);
+}
+if (options.help) {
+  console.log(usage());
+  process.exit(0);
+}
+
+const desktopRoot = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
+if (typeof desktopRoot !== 'string' || desktopRoot.trim() === '') {
+  console.error('缺少环境变量 WORKNERVE_DSH_DESKTOP_ROOT。');
+  console.error('PowerShell 示例: $env:WORKNERVE_DSH_DESKTOP_ROOT = "D:\\tools\\dsh"');
+  console.error(usage());
+  process.exit(1);
+}
+
+for (const file of ['host.js', 'client.js', 'package.json']) {
+  if (!existsSync(join(builtPackage, file))) {
+    console.error('未找到正式产品构建产物: ' + join(builtPackage, file));
+    console.error('请先在仓库根运行: pnpm install --frozen-lockfile; pnpm build');
+    process.exit(1);
+  }
+}
+
+const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+let stateDir;
+let ephemeral = false;
+let removeStateOnExit = false;
+let child;
+let childExit = Promise.resolve();
+let stopping = false;
+let shuttingDown;
+let rl;
+let url;
+let hostReady = false;
+let outputBuffer = '';
+let stderrTail = '';
+let launchUrl;
+let resolveReady;
+let rejectReady;
+const ready = new Promise((resolvePromise, rejectPromise) => {
+  resolveReady = resolvePromise;
+  rejectReady = rejectPromise;
+});
+
+function emitTrace(line) {
+  if (trace && /^WORKNERVE_DSH_[A-Z_]+(?:\s|$)/.test(line)) process.stdout.write(line + '\n');
+}
+
+function handleHostLine(line) {
+  emitTrace(line);
+  const urlMatch = line.match(/^dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\S*)/);
+  if (urlMatch) url = urlMatch[1];
+  if (line.includes('WORKNERVE_DSH_WORKBENCH_READY')) hostReady = true;
+  if (url && hostReady && launchUrl === undefined) {
+    launchUrl = url;
+    resolveReady(launchUrl);
+  }
+}
+
+async function prepareState() {
+  if (options.explicitState) {
+    stateDir = options.explicitState;
+    if (existsSync(stateDir)) {
+      const entries = await readdir(stateDir);
+      if (entries.length > 0 && !existsSync(join(stateDir, markerName))) {
+        throw Error('拒绝使用非空且不是 WorkNerve 试用状态的 --state 目录: ' + stateDir);
+      }
+    } else {
+      await mkdir(stateDir, { recursive: true });
+    }
+    ephemeral = false;
+  } else {
+    await mkdir(join(tmpdir(), 'worknerve-dsh-trial-root'), { recursive: true });
+    stateDir = await realpath(await mkdtemp(join(tmpdir(), 'worknerve-dsh-trial-')));
+    ephemeral = true;
+  }
+  removeStateOnExit = ephemeral && !options.keepState;
+  const marker = join(stateDir, markerName);
+  if (!existsSync(marker)) {
+    await writeFile(marker, JSON.stringify({
+      kind: 'worknerve-dsh-trial-state', version: 1, createdAt: new Date().toISOString()
+    }, null, 2) + '\n');
+  }
+}
+
+async function prepareProfile() {
+  const profile = join(stateDir, 'profiles', profileName);
+  const plugin = join(profile, 'node_modules', '@worknerve', 'dsh-plugin');
+  const temp = join(stateDir, 'temp');
+  await mkdir(temp, { recursive: true });
+  await rm(plugin, { recursive: true, force: true });
+  await mkdir(plugin, { recursive: true });
+  await cp(builtPackage, plugin, { recursive: true });
+  await writeFile(join(profile, 'package.json'), JSON.stringify({
+    name: 'worknerve-trial-profile', private: true,
+    dependencies: { [packageName]: '0.0.0' },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } }
+  }, null, 2) + '\n');
+  await writeFile(join(profile, 'cordis.patch.yml'), [
+    ...disabledPlugins.map(id => '- id: ' + id + '\n  disabled: true'),
+    '- insert:\n    - id: worknerve-trial\n      name: ' + JSON.stringify(packageName)
+  ].join('\n') + '\n');
+  return { profile, temp, dbPath: join(stateDir, 'worknerve-trial-r101.sqlite') };
+}
+
+function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
+  console.log('');
+  console.log('WorkNerve 临时试用已启动（真实安装 DSH Web，临时 profile，仅合成数据）。');
+  console.log('DSH 安装: ' + desktop);
+  console.log('试用状态目录: ' + stateDir);
+  console.log('试用 profile: ' + profile);
+  console.log('合成数据库（仅 R-101 临时 SQLite/WAL）: ' + dbPath);
+  console.log('WorkNerve 试用 URL: ' + launchUrl);
+  console.log('来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
+  console.log('');
+  console.log('进入: 在 Chrome/Edge 打开上面的 URL（含临时访问凭据，请勿分享）；');
+  console.log('      首次启动如出现 DSH“预览版说明”，点击“继续”，再点击页面上的“WorkNerve 需求工作台”。');
+  console.log('试用: 初始 R-101 原/当前计划 2026-12-18、下一节点 Verification 2026-12-20（覆盖 1 年合成上下文）。');
+  console.log('      在面板“合成来源（演示数据）”按顺序点击：');
+  console.log('        模拟来源改期到 2026-12-20 → 2026-12-22 → 2026-12-24 → 2026-12-26');
+  console.log('      每次均由真实受管 R-101 读单元提交 + store observe Snapshot 刷新；可展开“依据”查看发生时间（Asia/Singapore）/证据/来源 basis。');
+  console.log('      关闭面板再打开可核对保留；合成撤权立即清屏、恢复授权后点“重新连接并读取”读取新基线。');
+  console.log('重启继续: 停止后以同一隔离状态目录重新启动本脚本即可继续下一条内建序列（12-24、12-26）。');
+  console.log('退出: 在本终端输入 q 后回车，或按 Ctrl+C。' +
+    (ephemeral && !options.keepState
+      ? '将停止本脚本启动的 DSH Host 并清理自动创建的临时状态目录。'
+      : '将停止本脚本启动的 DSH Host；保留状态目录（清理时请只删除该试用目录）。'));
+  if (!(ephemeral && !options.keepState)) {
+    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"');
+  }
+  if (trace) console.log('（已启用 WORKNERVE_DSH_WORKBENCH_TRACE=1，仅打印固定 Host 状态标记。）');
+  console.log('');
+}
+
+function startHost({ executable, cli, temp, dbPath }) {
+  // Explicit isolation: never inherit WORKNERVE_DSH_SYNTHETIC_SOURCE_URL or
+  // polling intervals from the parent environment. Built-in manual provider is
+  // the only source for trial unless the user later opts into the documented
+  // external source setup separately.
+  const env = {
+    SystemRoot: process.env.SystemRoot,
+    PATH: process.env.PATH,
+    TEMP: temp,
+    TMP: temp,
+    USERPROFILE: process.env.USERPROFILE,
+    APPDATA: process.env.APPDATA,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    DSH_HOME: stateDir,
+    ELECTRON_RUN_AS_NODE: '1',
+    WORKNERVE_DSH_WORKBENCH_DB: dbPath
+  };
+  if (trace) env.WORKNERVE_DSH_WORKBENCH_TRACE = '1';
+  for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+  child = spawn(executable, [
+    '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
+  ], { cwd: stateDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+  childExit = new Promise(resolvePromise => {
+    child.once('close', (code, signal) => resolvePromise({ code, signal }));
+  });
+  child.once('error', error => {
+    rejectReady(error);
+  });
+  child.once('exit', (code, signal) => {
+    if (!stopping) {
+      rejectReady(Error('DSH Host 提前退出（code=' + String(code) + ', signal=' + String(signal) + '）'));
+      void shutdown('host-exit', 1);
+    }
+  });
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    outputBuffer += chunk;
+    let newline = outputBuffer.indexOf('\n');
+    while (newline >= 0) {
+      const line = outputBuffer.slice(0, newline).trimEnd();
+      outputBuffer = outputBuffer.slice(newline + 1);
+      handleHostLine(line);
+      newline = outputBuffer.indexOf('\n');
+    }
+  });
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    stderrTail = (stderrTail + chunk).slice(-3000);
+  });
+}
+
+async function shutdown(reason, code = 0) {
+  if (shuttingDown) return shuttingDown;
+  stopping = true;
+  shuttingDown = (async () => {
+    try { rl?.close(); } catch { /* already closed */ }
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill(); } catch { /* own child already gone */ }
+      const stopped = await Promise.race([childExit.then(() => true), delay(5000, false, { ref: false })]);
+      if (!stopped) {
+        try { child.kill('SIGKILL'); } catch { /* best effort for own child */ }
+      }
+    }
+    let removed = false;
+    if (removeStateOnExit && stateDir && existsSync(stateDir)) {
+      try {
+        await rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        removed = true;
+      } catch (error) {
+        console.error('清理自动临时状态目录失败: ' + stateDir + ' (' + String(error?.code ?? 'error') + ')');
+      }
+    }
+    if (['user-quit', 'SIGINT', 'SIGTERM'].includes(reason)) {
+      console.log('已停止本脚本启动的 DSH Host。');
+      if (options.explicitState) {
+        console.log('已保留--state 试用目录: ' + stateDir);
+        console.log('继续试用: 使用同一 --state 路径重新运行本脚本；清理: 仅删除该试用目录。');
+      } else if (options.keepState) {
+        console.log('已保留临时试用目录: ' + stateDir);
+        console.log('继续试用: node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"');
+      } else if (removed) {
+        console.log('已清理自动创建的临时状态目录: ' + stateDir);
+      }
+    } else if (reason === 'host-exit') {
+      console.error('DSH Host 意外退出；未启动任何外部来源；退出码 ' + String(code) + '。');
+    } else {
+      console.error('WorkNerve 试用启动失败；已尽力清理本脚本自有进程/临时资源。');
+    }
+    process.exit(code);
+  })();
+  return shuttingDown;
+}
+
+process.on('SIGINT', () => { void shutdown('SIGINT', 0); });
+process.on('SIGTERM', () => { void shutdown('SIGTERM', 0); });
+process.on('exit', () => {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    try { child.kill(); } catch { /* own child */ }
+  }
+  if (removeStateOnExit && stateDir && existsSync(stateDir)) {
+    try { rmSync(stateDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* best effort on abrupt exit */ }
+  }
+});
+
+try {
+  let desktop;
+  try {
+    desktop = await realpath(desktopRoot);
+  } catch {
+    throw Error('无法访问 WORKNERVE_DSH_DESKTOP_ROOT=' + desktopRoot);
+  }
+  const executable = join(desktop, 'DeepSeek Harness.exe');
+  const cli = join(desktop, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js');
+  try {
+    await access(executable);
+  } catch {
+    throw Error('WORKNERVE_DSH_DESKTOP_ROOT 下未找到已验证的 DSH Desktop 安装（需要 DeepSeek Harness.exe）');
+  }
+  await prepareState();
+  const prepared = await prepareProfile();
+  startHost({ executable, cli, temp: prepared.temp, dbPath: prepared.dbPath });
+  let timer;
+  const timeout = new Promise((_, rejectPromise) => {
+    timer = setTimeout(() => rejectPromise(Error('等待 DSH Web 启动超时（30 秒）')), 30000);
+  });
+  try {
+    await Promise.race([ready, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+  rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', line => {
+    if (['q', 'quit', 'exit'].includes(line.trim().toLowerCase())) void shutdown('user-quit', 0);
+  });
+  showReadyInstructions({ executable, desktop, dbPath: prepared.dbPath, temp: prepared.temp, profile: prepared.profile });
+} catch (error) {
+  const safe = String(error?.message ?? error).replace(/https?:\/\/\S+/g, '[url omitted]');
+  console.error('WorkNerve 试用启动错误: ' + safe);
+  const tail = stderrTail.trim().split(/\r?\n/).slice(-6).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]');
+  if (tail) console.error('DSH Host stderr（末尾，已去除 URL）:\n' + tail);
+  await shutdown('error', 1);
+}
