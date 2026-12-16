@@ -4,7 +4,7 @@
 
 ## 1. 全局规范
 
-**先看人在 DSH 里能完成什么。** 从[需求工作台的首个使用场景](PRODUCT-ROADMAP.md#dsh-first)进入，按[项目运行规则](DEVELOPMENT-GOVERNANCE.md#function-first)选择工作。现有[宿主探针](../packages/dsh-plugin/README.md)只证明部分接入。F1–F5 已批准，历史 M1/M2 等待说明只作追溯。按 [#2 最新决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2)核实授权与后置项，保留 J06/J04 义务。
+**从业务变化追到 DSH 中的使用结果。** 从[需求工作台的首个使用场景](PRODUCT-ROADMAP.md#dsh-first)进入，按[项目运行规则](DEVELOPMENT-GOVERNANCE.md#function-first)选择工作。现有[宿主探针](../packages/dsh-plugin/README.md)只证明部分接入。F1–F5 已批准，历史 M1/M2 等待说明只作追溯。按 [#2 最新决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2)核实授权与后置项，保留 J06/J04 义务。
 
 **新人及工程 Agent 阅读顺序：** 产品愿景/路线 → 现行软件详细设计 → 任务涉及的 DD 和原领域契约 → J04/J05 实施与验收 → AGENTS 与实际获准 Issue。没有必要读取全部研究、历史轮次或原模拟实现。
 
