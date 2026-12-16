@@ -483,7 +483,16 @@ function assemble(
                 },
                 pagingPolicy,
                 pagingBinding,
-                { now: timelineNow }
+                {
+                  now: timelineNow,
+                  onFence: () => {
+                    // Any path (paged or unpaged) observing authorization loss
+                    // fences the whole timeline handle: legacy list/detail on
+                    // the same handle must never resurrect after re-grant.
+                    timelineFenced = true;
+                    timelinePager?.close();
+                  }
+                }
               );
             }
             return timelinePager.query(request, control);

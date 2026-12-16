@@ -52,6 +52,10 @@ export interface TimelinePagingControl {
 export interface TimelinePagerOptions {
   readonly now?: () => number;
   readonly generateToken?: () => string;
+  // Notified synchronously when this pager latches a permanent authorization
+  // fence (revocation/observed permission loss). The owning handle uses it to
+  // fence its whole-handle legacy timeline list/detail paths as well (#104 F1).
+  readonly onFence?: () => void;
 }
 
 export type TimelineBaseline = Readonly<{
@@ -253,6 +257,7 @@ export function createTimelinePager(
   function latch(): WorkbenchTimelineResult {
     fenced = true;
     tokens.clear();
+    try { options.onFence?.(); } catch { /* Callback must not mask the latch. */ }
     return unavailable;
   }
 
