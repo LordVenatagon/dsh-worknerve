@@ -9,8 +9,30 @@
 - 本地分步提交：
   - `8bd63794861121507258a1bba254b7b6f42698b5` — `feat(m3): add purpose-bound bounded timeline list continuation (#68b)`：公共契约、独立 `timeline-paging` 纯 pager、composition/capability 装配、契约 README。
   - `e2fa68e29a7a1ae254f18c78d2dc658c74f05147` — `test(m3): cover timeline paging backend bounds and browser load-more flows (#68b)`：大世界/时钟/控制 fixture、10 个后端续页集成用例、6 个新浏览器用例、UI 续页与合成桥持久句柄。
-  - 本报告提交（`docs(m3): report timeline list paging implementation and verification (#68b)`）位于其后；最终候选 head = 包含本报告的 `codex/m3-timeline-paging` 提交，精确 SHA 以交付回执和 `git rev-parse HEAD` 为准（未 push/未合入 main）。
-- 状态：**review-ready / 候选可审**。仅实施方自测、变异与证据交付；**独立复核待未参与实施的新上下文执行；本报告不签 PASS、不宣称完整 #68/P2/FR13/M3 阶段或产品验收**。#68 因其他后置 (a)/(d) 等仍保持 Open。
+  - 首版候选 head `da4cd55c6108fc45529c391015aba6c64a90290b`（PR #104）被第一轮独立复核判 **NEEDS_REVISION**（F1 High/Blocker、F2 Medium、F3 Medium、F4 Low）；以下整改提交位于其后，均为本地提交（未 push/未合入 main）。
+  - `5a449f7727931c44f3ce700a735583079a037ba6` — `fix(m3): propagate timeline pager fence to whole handle and probe baseline without minting tokens (#104 F1-F3)`：pager latch 通过 `onFence` 回写 whole-handle `timelineFenced` 并关闭 pager；后台版本探测改走不铸造 token 的 legacy unpaged 读（合成桥新增 header 区分）。
+  - `fix(m3): hold and re-probe visible SSE during in-flight continuation (#104 F2)`：UI 在 continuations in-flight 期间收到 SSE 不再丢弃，标记 pending，旧响应结束后丢弃旧页并按新授权基线探测/重置第一页。
+  - `test(m3): cover whole-handle fence, in-flight SSE races and hidden-storm continuation (#104 F1-F4)`：新增 F1 注入+受管真实 SQLite/WAL 混合路径回归、F2/F3 真实 Chrome 回归、F4 断言；旧断言/计数按实跑更新。
+  - `docs(m3): record #104 first-round review remediation (F1-F4)`：本报告更新。
+  - 整改后最终候选 head = 包含本报告的 `codex/m3-timeline-paging` 提交；精确 SHA 以交付回执和 `git rev-parse HEAD` 为准（未 push/未合入 main；lead 将更新评审工作区后独立复验）。
+- 状态：**review-ready / 第一轮整改候选**。第一轮独立复核为 NEEDS_REVISION；本报告仅记录实施方整改与自测证据，**整改后的独立复验待未参与实施的新上下文执行；本报告不签 PASS、不宣称完整 #68/P2/FR13/M3 阶段或产品验收**。#68 因其他后置 (a)/(d) 等仍保持 Open。
+
+## 第一轮独立复核与整改（#104 F1–F4，保留历史）
+
+**第一轮独立复核（非实施者，绑定 base `413e50924d46f0ae84f12a3876c09a6c4d37aa9b` / 首版 head `da4cd55c6108fc45529c391015aba6c64a90290b`，PR #104）：** 复核实跑确认 root/browser typecheck PASS、Nx 无缓存 build 4 projects PASS、timeline 22/22、完整集成 422/422、架构 44 modules/112 edges + 架构测试 36/36、foundation 18 + handover 8 + governance 49 + harness PASS、真实 Chrome 158.0.8127.109 Playwright 16/16 PASS、独立后端约 4 万断言/48 组页大小预算拼接 == unpaged PASS、旧 timeline purpose isolation 更新合理、`continuation.ts`/`requirements.read` 零改动；但发现以下待整改项。以下逐项整改均已实跑：
+
+| Finding | 首版缺陷/根因 | 整改（已实跑） | 回归证据 |
+| --- | --- | --- | --- |
+| **F1 High/Blocker** | 授权句柄栅栏分裂：`timeline-paging.ts` 的 `latch()` 只设 pager 局部 fenced；`composition.ts` 的 paged wrapper 未回写 `timelineFenced`，legacy 无分页 list/detail 仍可复活。混合路径 paged ok→revoke→paged unavailable→grant 后同旧 handle legacy list/detail 读取新基线（注入 A/B 与受管真实 SQLite/WAL 均可复现）。 | `TimelinePagerOptions` 增加 `onFence?: () => void`；`latch()` 同步调用回调。`composition.ts` 创建 pager 时传 `onFence: () => { timelineFenced = true; timelinePager?.close(); }`；paged/unpaged 观察撤权/授权丢失/缺失可信 revision 均置位同一 whole-handle fence，legacy list/detail 与 paged 共用 `timelineFenced`，旧 handle 重授权后全部拒绝；新 handle 才读新基线。反向顺序（unpaged 观察撤权→grant）也关闭 pager/fence。受管 R-101 以 store `contextReadable/contextRevision` 为权威；注入源以 `mayRead/authorize/contextRevision` 为准。 | 新增 2 个集成用例：注入大世界 A（paged 首链→revoke→paged unavailable→grant→旧 handle legacy list/detail/paged/旧 token 全 unavailable，新 handle list/detail/paged ok）；B（active paged→revoke→completed paged unavailable→grant→旧 handle legacy list/detail/paged unavailable，新 handle ok）；反向顺序 A（unpaged 观察撤权→grant→旧 handle paged/unpaged/detail 全 unavailable，新 handle ok）。受管真实 SQLite/WAL：同 handle paged ok→真实 #49 改期→paged ok→`r101().revoke('A')`→paged unavailable→`r101().grant('A')` ok→旧 handle legacy list/detail/paged/completed 全 unavailable，新 handle paged/list/detail ok 且看到改期后当前 12-20；再 revoke（fresh handle 经 unpaged 观察）→grant→同 fresh handle paged/list/detail 全 unavailable，最新 handle ok。正常同 handle 多页/改期重取仍 ok（既有测试）。 |
+| **F2 Medium** | 后台可见 SSE 在“继续加载”in-flight 时被 `app.tsx` 的 `loadMoreInFlightRef` 直接丢弃且不排队；旧页响应随后追加成旧基线 100 行、旧标题，无刷新请求。 | `pendingRefreshRef` 排队：`runBackgroundRefresh` 在 `loadMoreInFlightRef.current` 时仅置 pending 并返回；`loadMore` 在旧响应到达后若 pending 为真，丢弃旧页（不追加）、复位 loading 状态、立即调用背景探测/刷新；背景刷新先做不铸造 token 的 unpaged 基线探测，发现可见 version 变化后请求新基线 paged 第一页并重置列表、焦点/滚动保持；隐藏未变则忽略。撤权/关闭/新读/取消清 pending；撤权立即 abort 清屏；过期在服务端 TTL 校验后返回 cursor-invalid 清页提示。 | 新增真实 Chrome 回归 3 例：F2 visible SSE（`route.fetch` 先取旧基线第2页并挂起→A 可见更新 `LA-0001` title `Visible update arriving during in-flight continuation` SSE→放行旧响应：最终重置为新基线第1页50行、新标题、无 `LA-0051`、`continue` 按钮 `aria-busy=false`、分页状态已显示50/预算450，并可继续到新基线100行 `LA-0100`；不再追加成旧基线100行）；F2 revoke race（continuation 在途→revoke A：立即清0/alert/disabled，放行迟到响应后仍0、无继续按钮、状态不可用）；F2 expired race（continuation 到达服务端前 advanceClock 60001ms→放行：状态“续页已失效，请重新读取”，行数0，令牌失效说明）。 |
+| **F3 Medium** | 64 次仅隐藏更新（SSE 同 version 被 UI 忽略）每次后台刷新都在同 handle 铸造首链 token，占满 `maxTokens=64` 后逐出用户当前续页 token，点击继续得到 cursor-invalid 清0。 | 后台版本探测改为 legacy unpaged 完整授权读（不经过 pager，不铸造/占用/驱逐 token registry）；只有探测到可见 version 变化时才请求一次新基线 paged 第一页并重置。合成浏览器桥用 `X-Worknerve-Timeline-Unpaged: 1` 头区分后台探测与 UI 分页首查（URL 保持 `?subject=A` 兼容旧路由），探测请求调用 `view.query({capability,lifecycle})` 非分页；UI 首查/继续加载仍走 paged 契约。Token registry 仍由 maxTokens=64 有界（驱逐测试保留），不泄漏/不无限增长。 | 新增真实 Chrome 回归：大世界首链50行→连续 64 次后台仅隐藏 `LH-001` 更新（每例等待后台探测响应，计数≥64）→用户点击继续加载成功追加到100行（`LA-0100`）、状态仍“读取完成”，未 cursor-invalid 清0；随后可见更新 `LA-0001` 仍正确重置为新基线第一页50行新标题、预算450。新增后端回归：同 handle 首链 token→80 次 unpaged 基线探测（每次伴随隐藏 `LH-001` 更新，版本不变、probe 无 page）→原 continuation 仍有效追加到 `LA-0051..LA-0100`、remaining400/hasMore true；随后可见 `LA-0001` 更新使该后继 token cursor-invalid、新首链版本变化且标题更新。 |
+| **F4 Low** | 报告 :90 称“指纹不符会清旧 chain token”与实现不符；实测不符请求虽 cursor-invalid，但原合法 token 随后仍 ok。 | **选择文档+断言一致（不改变实现语义）**：指纹/绑定不符请求仅被拒绝（`cursor-invalid`），不消耗、不撤销原合法 token/chain；原 token 仍可继续使用（避免恶意错配请求拒绝服务合法续页）。契约 README 与报告错误矩阵已改写明确该语义。 | 集成 token binding 用例新增 F4 断言：首链合法 token `ownedToken`→用改 pageSize=2/maxItems=6/completed 的请求均 cursor-invalid→随后用原 `{pageSize:1,maxItems:5,continuation:ownedToken}` 仍 ok 得 R-103、remainingBudget 3。 |
+
+**文案与事实更正：**
+
+- 首版 PR body 中“两次真实改期后 paged”与首版报告/复核仅一次不符：本次在受管真实 R-101 paged 用例实际补足**两次** `applyReschedule`（12-18→12-20→12-22，带两次 occurredAt），同一 handle 每次改期后 paged 查询验证新 version/current/两次 changes/quality complete；F1 受管混合路径用例另验证一次改期后的 paged 基线。报告统一如实记录：受管 paged 常规用例现为两次真实改期；F1 受管 fence 用例一次改期。
+- **真实 Chrome 证据边界**：本轮全部 Playwright（20 例）运行于合成 `fixtureBridge`（注入 `ports.timeline` 的合成世界 + 合成 SSE/控制端点），**不是真实受管 R-101 宿主 E2E**；受管默认 R-101 路径证据来自真实 `createManagedBackendRuntime({r101DatabasePath})` 临时 SQLite/WAL 的集成测试（含 F1 混合 fence/改期）。不宣称浏览器覆盖真实受管 store 分支或真实 DSH 宿主。
+- 旧首版报告中的 22/22、422/422、16/16 等计数为第一轮候选历史记录，已被下方整改后实测计数（25/25、425/425、20/20）取代；文件计数 architecture 仍为 44 modules / 112 edges。
 
 ## 原目标与本次交付
 
@@ -75,10 +97,10 @@
          continuation?, limitations:[]|['budget-exhausted'] } }
 ```
 
-- **归一化与指纹**：`fingerprint = JSON.stringify(['workbench.timeline.read','timeline-paging/v1', lifecycle, pageSize, maxItems])`。缺省 `lifecycle` 与显式 `active` 归一化等价；其他字段任何变化（lifecycle/pageSize/maxItems）不匹配 → `cursor-invalid`。`continuation` 不在首链指纹中，但每次后继由同一链 mint。
+- **归一化与指纹**：`fingerprint = JSON.stringify(['workbench.timeline.read','timeline-paging/v1', lifecycle, pageSize, maxItems])`。缺省 `lifecycle` 与显式 `active` 归一化等价；其他字段任何变化（lifecycle/pageSize/maxItems）不匹配 → `cursor-invalid`。**指纹不符仅拒绝本次请求，不消耗、不撤销原合法 token/chain；原 token 仍可继续使用（#104 F4 文档与断言一致）。** `continuation` 不在首链指纹中，但每次后继由同一链 mint。
 - **绑定**：token 存于当前 handle pager registry；`TimelinePagingBinding{subject, scope, destination, purpose:'workbench.timeline.read'}`（`scope/destination` 来自受信 ReadContext，无则 null）随 chain 固化；`sameBinding` 复核。`ViewClient` 每 handle 独立 pager；跨 handle/跨 subject token 不在 registry → `cursor-invalid`；`rq1.` 与 `tlp1.` 互不解释 → `cursor-invalid`；任意篡改/未知 → `cursor-invalid`。
 - **完整授权基线**：首链 `readAuthorizedBaseline(lifecycle)` 执行当前授权裁剪→投影，保存深冻结的完整有序 `items`（全部，不限本页）、`version`、`coverage`、`limitations`、`businessTimeZone`、`scope` 与 `authRevision`；chain 仅接受严格按 id 升序的规范基线。每页（包括 replay）重新执行 provider 当前完整授权投影，并通过 `stableText` 对**全部 item**逐项比对 + version/quality/coverage/limitations/scope/timeZone 比对；不只比较当前页或已交付前缀。因此：隐藏/未授权记录（对 A 的 `LH-*`）与另一 lifecycle 范围（active 链看 completed `LC-*`）变化不改变 A 的可见基线、版本、hasMore、预算与 continuation；任一可见字段变化（即使在尚未加载的后续页，如 `LA-0300`）使旧 token `cursor-invalid` 并清除该 chain 的所有 token。
-- **授权代际与撤权**：每页进入前后读取受信 `revision()`；缺失/非法/抛错 → `unavailable` 并清空 token（首链 fail closed，不读源）。`revision` 变化但已交付仍可读（例如无关主体撤权）→ 旧代 token `cursor-invalid`、旧代 token 清除；新首链按新代建立可继续。`policy.authorize()` 或任一已交付 id `mayRead` 失败/观察到撤权 → `latch()` 永久 fenced、清空全部 token、返回 `unavailable`；受管旧句柄/注入旧句柄不因重授权复活，新 handle 才能读新基线（受管 store 为权威 grant；注入源残余见下）。终尾 fence 在每次分页与 replay 前后再次复核 authorize/已交付 id/本页 id/revision/live/cancelled。
+- **授权代际与撤权**：每页进入前后读取受信 `revision()`；缺失/非法/抛错 → `unavailable` 并清空 token（首链 fail closed，不读源；paged 路径观察到该失败会 latch 整个 handle）。`revision` 变化但已交付仍可读（例如无关主体撤权）→ 旧代 token `cursor-invalid`、旧代 token 清除；新首链按新代建立可继续。`policy.authorize()` 或任一已交付 id `mayRead` 失败/观察到撤权 → `latch()` 永久 fenced、清空全部 token、调用 `onFence` 置位 whole-handle `timelineFenced`、关闭 pager、返回 `unavailable`；**无论撤权由 paged 还是 legacy list/detail 路径观察到，同旧 handle 的 legacy list/detail/paged 后续全部永久 unavailable；重授权后旧 handle 不复活，新 handle 才能读新基线**（受管 store 为权威 grant；注入源残余 (d) 见下）。终尾 fence 在每次分页与 replay 前后再次复核 authorize/已交付 id/本页 id/revision/live/cancelled。
 - **TTL/时钟**：每 token 记录 `issuedAt`/`expiresAt=now+60_000`；每次访问先 prune：`now<issuedAt` 或 `now>=expiresAt` 删除该 token → `cursor-invalid`；时钟非有限/抛错 → 清空 token、`unavailable`；回退（`now<issuedAt`）→ `cursor-invalid`。
 - **预算与 hasMore**：首链 `take=min(pageSize,maxItems,baseline.length)`，`remaining=maxItems-take`，`hasMore=baseline.length>take`；后继 `take=min(pageSize,entry.remainingBudget,baseline.length-startIndex)`，`newRemaining=remaining-take`，`hasMore=baseline.length>deliveredAfter`。`hasMore`/`remainingBudget` 均基于授权裁剪后基线计算，隐藏项不进入数量/预算。`hasMore && remaining>0` 时签发唯一后继（`remainingBudget=newRemaining`、`startIndex=deliveredAfter`）；`hasMore && remaining===0` 时 `limitations:['budget-exhausted']` 且无 continuation；`hasMore=false` 时无 continuation、limitations 为空。`continuation` 不透明随机 `tlp1.<uuid>`（`crypto.randomUUID`），不接受客户端自报位置/预算/afterKey/offset（`invalid-request`）。
 - **幂等 replay 与并发**：首链提交后继；后继首次提交时同步标记 `consumed=true`、冻结 `outcome.result`、更新 `chain.deliveredCount`、至多登记一个后继。此后任意重复/并发呈现同一 token（含并发 `Promise.all`）返回**同一冻结页与同一后继 token**，不再扣预算/不生成分叉后继；TTL 过期后的 replay 仍按过期处理（prune → cursor-invalid）。预算耗尽终页 replay 仍返回同一终页，无新 token。
@@ -87,8 +109,8 @@
 | 情形 | 结果 |
 | --- | --- |
 | `requirementId` + 任意分页字段、`filter`、`sort`、未知字段/非法 pageSize/maxItems/continuation 形状、非法 lifecycle、禁用的位置/预算自报字段（offset/remainingBudget 等） | `invalid-request`（pager 归一化或 capability 路由；不读源；不消耗 token） |
-| 未知/随机/篡改 token、跨用途 `rq1.`、跨 handle、跨 subject、跨 lifecycle、pageSize/maxItems 指纹不符、过期、时钟回退、无关授权代际变化、完整授权基线任何可见变化 | `cursor-invalid`（相关旧 chain token 被清除；不交付任何页数据） |
-| 观察到的授权丢失/撤权/粗粒度 `authorize` false/已交付 id 不再可读/受管 store grant 消失、缺失或非法可信 revision、非法时钟、源不可用/取消 | `unavailable`（latch 时永久 fenced 并清空 token；不读源/不泄漏） |
+| 未知/随机/篡改 token、跨用途 `rq1.`、跨 handle、跨 subject、跨 lifecycle、pageSize/maxItems 指纹不符、过期、时钟回退、无关授权代际变化、完整授权基线任何可见变化 | `cursor-invalid`（不交付任何页数据；指纹不符仅拒绝本次请求、不消耗/不撤销原合法 token；过期/旧代/基线变化/无关代际变化清除相关旧 chain token） |
+| 观察到的授权丢失/撤权/粗粒度 `authorize` false/已交付 id 不再可读/受管 store grant 消失、缺失或非法可信 revision、非法时钟、源不可用/取消 | `unavailable`（latch 时永久 fenced 并清空 token、回写 whole-handle fence；legacy list/detail/paged 全部拒绝；不读源/不泄漏） |
 | 调用方 `AbortSignal` 取消（同步检查点） | `cancelled`（不提交 token/预算） |
 | legacy 无分页字段 timeline list/detail | 原成功形状、无 `page`、全量授权投影；行为兼容 |
 
@@ -101,16 +123,16 @@
 | `node ./node_modules/typescript-native/bin/tsc -p tsconfig.json` | PASS，exit 0 |
 | `node ./node_modules/typescript-native/bin/tsc -p tests/harness/browser/tsconfig.json` | PASS，exit 0 |
 | `node ./node_modules/nx/dist/bin/nx.js run-many -t build --exclude dsh-worknerve --skip-nx-cache` | PASS，exit 0，4 项目（contracts/presentation/core/dsh-plugin） |
-| `node --test tests/integration/timeline.test.mjs tests/integration/timeline-paging.test.mjs` | PASS，**22/22**（旧 timeline 12 + 新 paging 10），exit 0 |
-| `node --test tests/integration/*.test.mjs` | PASS，**422/422**（原 412 + 新 10），exit 0，27.3s |
+| `node --test tests/integration/timeline.test.mjs tests/integration/timeline-paging.test.mjs` | PASS，**25/25**（旧 timeline 12 + paging 首版 10 + 整改新增 3：F1 注入/受管 + F3 后端），exit 0 |
+| `node --test tests/integration/*.test.mjs` | PASS，**425/425**（原 412 + paging 13），exit 0，27.6s（整改后最终重跑） |
 | `node scripts/check-architecture.mjs` | PASS，exit 0；Source graph **44 modules / 112 declared edges**；contracts 6 + presentation 1 + core 1 + dsh-plugin backend/client 2 共 10 bundle 边界通过 |
 | `node --test tests/architecture/*.test.mjs` | PASS，36/36，exit 0 |
 | `node_modules/.bin/vitest.cmd run tests/foundation` | PASS，2 文件 / 18 例，exit 0 |
 | `node --test verification/handover/*.test.mjs verification/handover/design-audit.mjs` | PASS，8/8，exit 0 |
 | `node --test scripts/tests/*.test.mjs` | PASS，49/49，exit 0 |
 | `node tests/harness/main.mjs` | PASS，exit 0；旧 A/B 展示保持 `A: R-101 Release preparation · 2026-12-18` / `B: R-102 Intake review · 2026-12-21` |
-| `node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.config.ts` | PASS，**16/16**（foundation 1 + seen 4 + timeline 5 + timeline-paging 6），exit 0，13.1s |
-| `git diff --check` / `git status` | PASS / clean（最终报告提交前仅报告文件待提交） |
+| `node node_modules/@playwright/test/cli.js test --config tests/browser/playwright.config.ts` | PASS，**20/20**（foundation 1 + seen 4 + timeline 5 + timeline-paging 10：首版 6 + F2/F3 新增 4），exit 0，24.2s（整改后最终重跑，真实 Chrome 158.0.8127.109） |
+| `git diff --check` / `git status` | PASS / clean（最终报告提交前仅报告/README 待提交；最终提交后 clean） |
 
 未使用 `pnpm` 包装脚本（本机 pnpm shim 输出为空，沿用直接入口；CI 由 lead/整合入口读回）。未将测试数当作验收。
 
@@ -151,13 +173,24 @@
 | M7 UI `read()` 不再取消/递增旧续页，同时移除迟到 token/epoch/abort 守卫 | 旧页迟到覆盖/混入 | FAIL exit1；`late old continuation response...` 失败（预期50实际0，旧响应污染当前范围） |
 | M8 UI 追加时重复 `appended` | 继续加载重复追加 | FAIL exit1；`continue loading appends atomically...` 失败（预期100实际150） |
 
-所有变异均在 `finally` 中 `git checkout -- <file>` 恢复；生产变异每次经 Nx 重建；最终重建后 22 个 timeline 测试 22/22、浏览器全量 16/16、完整集成 422/422 通过。
+首版变异 M1–M8 均在 `finally` 中 `git checkout -- <file>` 恢复；生产变异每次经 Nx 重建；首版恢复重建后 22 个 timeline 测试 22/22、浏览器全量 16/16、完整集成 422/422 通过（历史记录）。
+
+### 第一轮整改（#104）新增变异验证（均以原文件内容恢复或 git 恢复并重建；最终 clean）
+
+| 变异 | 目标缺陷 | 实跑结果 |
+| --- | --- | --- |
+| M9 `composition.ts` 将 `onFence` 改为空函数（paged latch 不回写 whole-handle fence） | F1 句柄栅栏分裂 | FAIL exit1；`timeline-paging.test.mjs` 3 例失败（F1 注入、F1 受管真实 SQLite/WAL、TTL/撤权 token 用例） |
+| M10 `app.tsx` 在 `loadMoreInFlightRef` 时直接返回（丢弃在途 SSE） | F2 可见 SSE 被丢 | FAIL exit1；真实 Chrome `F2 visible SSE arriving while a continuation is in flight...` 失败（旧标题保留、未重置到新基线） |
+| M11 `app.tsx` 后台探测重新携带 `pageSize/maxItems`（后台刷新铸造 paged token） | F3 隐藏风暴驱逐用户 token | FAIL exit1；真实 Chrome `F3 64 hidden-only background updates...` 失败（点击继续后行数预期100实际0） |
+| M12 `timeline-paging.ts` 指纹不符时 `invalidateChain(chain)`（错误撤销原合法 chain） | F4 与文档不符/误杀合法 token | FAIL exit1；`token binding...` F4 用例失败（12 pass / 1 fail）；恢复后 13/13 |
+
+整改后最终恢复并重建实跑：timeline 25/25、完整集成 425/425、浏览器全量 20/20、架构检查 44 modules/112 edges + 架构测试 36/36、foundation 18/18、handover 8/8、governance 49/49、harness PASS、root/browser tsc exit0、Nx 无缓存 build 4 项目 PASS。首版 M1–M8 记录保留为历史。
 
 ## 受影响/残余与未测项
 
 - **#62 `requirements.read` 零改动**：未修改 `packages/worknerve/src/domains/context/continuation.ts`、`REQUIREMENT_CONTINUATION_LIMITS`、`rq1.` registry 或 requirements 分页测试断言；新 pager 独立文件/独立前缀/独立 registry/purpose。跨用途 token 互换均拒绝。
 - **旧 timeline 断言变更（诚实记录）**：旧 `tests/integration/timeline.test.mjs` 的 `purpose isolation` 曾断言 timeline 携带 `pageSize:2` 与 `continuation:'opaque'` 均 `invalid-request`；按本轮授权，lifecycle 列表的 `pageSize`/`continuation` 变为合法 paged 协议（`continuation:'opaque'` 现为 `cursor-invalid`），该一例断言按新契约更新；其余 11 个 timeline 集成用例与旧 5 个 timeline 浏览器用例断言未放宽、全部保持通过。`requirements.read` 分页仍按 #62 拒绝 `pageSize/maxItems` 越界及未支持选择器。
-- **仍未接 #64 `observe()` / #65 `observeDelta()`**：时间轴续页是 query 语义；未宣称真实宿主 push/Delta 连续性。浏览器 harness 用合成 SSE `changed/revoked` 提示触发重新授权完整 query，后台更新只对比授权 version；真实受管 R-101 的失效驱动仍未接线，留待 (a) 安排。
+- **仍未接 #64 `observe()` / #65 `observeDelta()`**：时间轴续页是 query 语义；未宣称真实宿主 push/Delta 连续性。**真实 Chrome 20 例均运行于合成 fixture bridge（注入 `ports.timeline`、合成 SSE/控制端点），不是真实受管 R-101 宿主 E2E**；真实受管路径证据来自临时 SQLite/WAL 集成测试（F1 混合 fence 与两次 #49 改期 paged）。后台版本探测使用 legacy unpaged 完整授权读（不铸造/驱逐用户 continuation token）；真实受管 R-101 的失效驱动仍未接线，留待 (a) 安排。
 - **(d) 注入源 revision 历史残余未变**：受管 R-101 以 store 权威 grant/context revision 为准；注入 `ports.timeline` 若从未观察旧句柄即重授权，仍依赖端口残余（本轮未混入 (d)）；新 pager 在受管与注入两分支均补了每页完整基线/revision/撤权复验，但不声称修复 (d) 的“从未观察即重授权”历史证明问题。
 - **大世界合成边界**：仅公开合成 998 条（498 active + 500 completed + 3 hidden）与现有小世界；不是 500 行真实产品 SLA/性能验收；`maxTotalItems=1000` 为本地安全界，单 lifecycle 超过 1000 条时需重新规划/分段；分页仅支持 lifecycle 列表，不支持 `filter/sort`，单目标详情保持不分页。
 - **浏览器 harness 边界**：Vite fixtureBridge 的持久 per-subject handle 是为合成浏览器会话的运输适配（每 HTTP 请求复用同 ViewClient handle 以保留 pager registry；reset/world/revoke/grant/close 退役旧 handle）；真实 DSH 宿主会话/多标签/重连/取消/重授权 handle 生命周期仍需独立宿主验证。未测试真实 Windows 触控板/物理滚轮、断网恢复、长时间重复加载内存/计时器、主题/动效/完整 Atlas 引擎/完整 P2/FR13；未接真实企业/凭据/外网/发布部署。未改权威设计/冻结 Atlas/根配置/锁文件/CI/依赖。
@@ -165,5 +198,5 @@
 
 ## 结束时实际时间与可得用量
 
-- 候选完成与交付时 Asia/Singapore 实际时间以最终回执换算（约 2026-12-16 09:30–09:50 SGT，窗口 02:00–20:00 内，早于 10:50 目标；20:00 硬停止未触及）。
-- 可得用量：本会话/任务 token 数、费用与宿主并发额度计数 **Unknown**（宿主未向本实施会话暴露用量计量）；未新增外部请求、模型调用或依赖；本地验证耗时：完整集成约 27.3s、架构测试约 24.5s、浏览器 16 例约 13.1s；变异 M1–M8 各一次重建/目标测试已在上述记录。
+- 首版候选交付约 2026-12-16 09:46 SGT；第一轮独立复核整改于 2026-12-16 09:57–10:20 SGT 前后在每日 02:00–20:00 窗口内完成（早于 10:20 目标；最终时间以回执 `Get-Date` 换算为准；20:00 硬停止未触及）。
+- 可得用量：本会话/任务 token 数、费用与宿主并发额度计数 **Unknown**（宿主未向本实施会话暴露用量计量）；未新增外部请求、模型调用或依赖；整改后本地验证耗时：完整集成约 27.6s、架构测试约 30.0s、浏览器 20 例约 24.2s；变异 M1–M12 各一次重建/目标测试已在上述记录。
