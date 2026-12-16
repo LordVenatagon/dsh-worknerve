@@ -44,7 +44,7 @@ export type Domain = Readonly<{
 }>;
 
 export const DAY_MS = 86_400_000;
-export const MIN_PX_PER_DAY = 18;
+export const MIN_PX_PER_DAY = 24;
 export const MAX_PX_PER_DAY = 170;
 
 export const syntheticSchedule: Readonly<Record<string, Readonly<{ date: string; occurredAt: string }>>> = Object.freeze({
@@ -396,7 +396,7 @@ export function nodeById(item: TimelineRequirementView, id: string): TimelineNod
   return item.nodes.find(node => node.id === id);
 }
 
-export function summaryFor(items: readonly TimelineRequirementView[], coverage: string): ReadonlyArray<Readonly<{ key: string; label: string; tone?: string }>> {
+export function summaryFor(items: readonly TimelineRequirementView[], coverage: string, scope: Scope = 'active'): ReadonlyArray<Readonly<{ key: string; label: string; tone?: string }>> {
   let rescheduled = 0;
   let changes = 0;
   let evidence = 0;
@@ -408,7 +408,9 @@ export function summaryFor(items: readonly TimelineRequirementView[], coverage: 
     if (item.nextNode?.plannedDate) knownNext += 1;
   }
   const summary: { key: string; label: string; tone?: string }[] = [
-    { key: 'active', label: items.length + ' 项未归档' }
+    scope === 'completed'
+      ? { key: 'completed', label: items.length + ' 项已完成（历史）' }
+      : { key: 'active', label: items.length + ' 项未归档' }
   ];
   if (rescheduled > 0) summary.push({ key: 'rescheduled', label: rescheduled + ' 项已改期', tone: 'accent' });
   if (changes > 0) summary.push({ key: 'changes', label: changes + ' 次计划变更', tone: 'accent' });

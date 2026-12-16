@@ -1,11 +1,13 @@
 import { atlasIcon } from './icons.ts';
-import { currentPhase, latestChange, lifecycleLabel, nextNodeCopy, type AtlasSelection, type TimelineRequirementView } from './model.ts';
+import { currentPhase, latestChange, lifecycleLabel, nextNodeCopy, type AtlasSelection, type Scope, type TimelineRequirementView } from './model.ts';
 
 export function IndexPane(props: {
   h: any; items: readonly TimelineRequirementView[]; today: string; selection: AtlasSelection | null;
+  scope: Scope; width: number;
   onSelectRequirement: (item: TimelineRequirementView, trigger: any) => void;
   onSelectChanges: (item: TimelineRequirementView, index: number, trigger: any) => void;
   onResizeStart: (event: any) => void; resizing: boolean;
+  onResizeBy: (delta: number) => void; onResizeTo: (value: number) => void;
 }) {
   const { h, items, today, selection } = props;
   return h('aside', { className: 'atlas-index-pane', 'aria-label': '需求索引', 'data-atlas-index-pane': '' },
@@ -13,7 +15,8 @@ export function IndexPane(props: {
       h('span', null, '需求 / 当前阶段'),
       h('span', { className: 'atlas-count atlas-num', 'data-atlas-index-count': '' }, String(items.length) + ' 项')
     ),
-    h('div', { className: 'atlas-index-scroll', role: 'list', 'aria-label': '未归档需求' },
+    h('div', { className: 'atlas-index-scroll', role: 'list', id: 'atlas-index-list', 'data-atlas-index-list': '',
+      'aria-label': props.scope === 'completed' ? '已完成需求（历史）' : '未归档需求' },
       items.map(item => {
         const phase = currentPhase(item);
         const count = nextNodeCopy(item, today);
@@ -58,8 +61,18 @@ export function IndexPane(props: {
     ),
     h('div', {
       className: 'atlas-index-resizer' + (props.resizing ? ' is-dragging' : ''), role: 'separator',
-      'aria-orientation': 'vertical', 'aria-label': '调整需求索引宽度', 'data-atlas-index-resizer': '',
-      onMouseDown: props.onResizeStart
+      tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': '调整需求索引宽度',
+      'aria-controls': 'atlas-index-list', 'aria-valuemin': 240, 'aria-valuemax': 420,
+      'aria-valuenow': props.width, 'aria-valuetext': props.width + ' 像素；左右方向键调整，每次 8 像素，Shift 32 像素',
+      'data-atlas-index-resizer': '', 'data-atlas-index-width': String(props.width),
+      onMouseDown: props.onResizeStart,
+      onKeyDown: (event: any) => {
+        const step = event.shiftKey ? 32 : 8;
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); props.onResizeBy(-step); }
+        else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); props.onResizeBy(step); }
+        else if (event.key === 'Home') { event.preventDefault(); event.stopPropagation(); props.onResizeTo(240); }
+        else if (event.key === 'End') { event.preventDefault(); event.stopPropagation(); props.onResizeTo(420); }
+      }
     })
   );
 }

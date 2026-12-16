@@ -8,7 +8,7 @@ import {
 
 type Props = {
   h: any; item: TimelineRequirementView; selection: AtlasSelection; timeZone: string; today: string;
-  closeRef: any; onClose: () => void;
+  closeRef: any; titleRef: any; onClose: () => void;
   onSelectRequirement: (item: TimelineRequirementView, trigger: any, focus?: 'summary' | 'plan' | 'changes') => void;
   onSelectNode: (item: TimelineRequirementView, nodeId: string, trigger: any) => void;
   onSelectChange: (item: TimelineRequirementView, index: number, trigger: any) => void;
@@ -209,13 +209,16 @@ function nodeView(h: any, props: Props, node: TimelineNodeView) {
         h('dt', null, '与下一节点'), h('dd', null, node.state === 'next' ? count.primary + ' · ' + (node.plannedDate ?? '日期未知') : '当前观察 ' + count.label + '（' + count.primary + '）')
       ),
       h('p', { className: 'atlas-insp-note' }, node.state === 'done'
-        ? '已完成状态来自正式 DTO state=done；此处只显示来源提供的计划日期，不把计划日期宣称为实际完成时刻。'
-        : node.state === 'current' ? '当前阶段由正式 DTO state=current 明确；主轨迹实线表示已确认进度/当前阶段，不表示完成百分比。'
-          : '后续节点以空心计划标记显示；未提供日期时不放置到时间轴。')
+        ? '已完成是正式 DTO 的当前阶段状态；来源未提供实际完成时刻，此处仅显示计划日期，不把计划日期画成实际已发生轨迹。'
+        : node.state === 'current' ? '当前阶段由正式 DTO state=current 明确；来源未提供实际发生时间，时间轴仅以空心计划标记与静态强调环表示当前阶段，不画实线/实心进度，也不推断完成百分比。'
+          : '后续节点以空心计划标记显示；未提供日期时不放置到时间轴；实际发生时间仍为未知。')
     ),
     h('section', { key: 'evidence', className: 'atlas-insp-section' },
       h('h3', null, '相关获准证据', h('span', { className: 'atlas-insp-hint' }, String(related.length) + ' 项')),
-      evidenceRows(h, props, related.length > 0 ? related : item.evidence)
+      related.length > 0
+        ? evidenceRows(h, props, related)
+        : h('p', { className: 'atlas-insp-note', 'data-atlas-no-related-evidence': '' },
+            '当前获准证据中没有直接关联到此节点的条目（0 项）；不把需求级证据当作本节点的关联证据。可在需求 Inspector 查看需求级证据。')
     )
   ];
 }
@@ -356,7 +359,7 @@ export function Inspector(props: Props) {
   },
     h('div', { className: 'atlas-inspector-head' },
       h('div', { className: 'atlas-inspector-eyebrow' }, atlasIcon(h, eyebrowIcon, 13), h('span', null, eyebrow)),
-      h('h2', { className: 'atlas-inspector-title', id: 'atlas-inspector-title', tabIndex: -1, 'data-atlas-inspector-title': '' }, title),
+      h('h2', { className: 'atlas-inspector-title', id: 'atlas-inspector-title', ref: props.titleRef, tabIndex: -1, 'data-atlas-inspector-title': '' }, title),
       h('div', { className: 'atlas-inspector-sub' }, ...sub),
       h('button', {
         type: 'button', className: 'atlas-icon-btn atlas-inspector-close', ref: props.closeRef, onClick: props.onClose,

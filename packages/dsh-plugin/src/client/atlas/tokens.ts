@@ -5,18 +5,25 @@
 export const TOKENS_CSS = `
 .atlas-app {
   --atlas-font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-  --atlas-shell:#F6F7F9; --atlas-canvas:#FFFFFF; --atlas-header:#F8F9FB; --atlas-index:#FBFCFD; --atlas-inspector:#FFFFFF;
-  --atlas-ink:#1C2129; --atlas-text:#394454; --atlas-muted:#536173; --atlas-dim:#606D7D;
-  --atlas-border:#DCE1E8; --atlas-hair:#E8EBEF; --atlas-grid:#EDF0F3; --atlas-weekend:#F7F8FA;
-  --atlas-hover:#F3F6FA; --atlas-selected:#EDF3FC; --atlas-accent:#345FA6; --atlas-actual:#65768D; --atlas-plan:#A3AFBF;
-  --atlas-activebg:#E9EFF9; --atlas-risk:#A23C24; --atlas-riskbg:#FDF0EA; --atlas-riskborder:#D49B87;
+  /* Host DSH aliases drive the shared chrome surfaces; tuned fallbacks keep the
+     Atlas observation palette if a host token is renamed or absent. */
+  --atlas-shell:var(--dsw-alias-bg-base,#F6F7F9); --atlas-canvas:var(--dsw-alias-bg-layer-1,#FFFFFF);
+  --atlas-header:var(--dsw-alias-bg-base,#F8F9FB); --atlas-index:var(--dsw-specific-sidebar-fill,#FBFCFD);
+  --atlas-inspector:var(--dsw-alias-bg-layer-1,#FFFFFF);
+  --atlas-ink:var(--dsw-alias-label-primary,#1C2129); --atlas-text:var(--dsw-alias-label-secondary,#394454);
+  --atlas-muted:#536173; --atlas-dim:#606D7D;
+  --atlas-border:var(--dsw-alias-border-l1,#DCE1E8); --atlas-hair:#E8EBEF; --atlas-grid:#EDF0F3; --atlas-weekend:#F7F8FA;
+  --atlas-hover:#F3F6FA; --atlas-selected:#EDF3FC; --atlas-accent:var(--dsw-alias-brand-primary,#345FA6);
+  --atlas-actual:#65768D; --atlas-plan:#A3AFBF;
+  --atlas-activebg:var(--dsw-alias-bg-layer-2,#E9EFF9); --atlas-risk:#A23C24; --atlas-riskbg:#FDF0EA; --atlas-riskborder:#D49B87;
   --atlas-live:#247A59; --atlas-livebg:#E9F4EE; --atlas-today:#7A9DCD;
   --atlas-soon:#9A641B; --atlas-soon-bg:#FBEFD9; --atlas-today-deadline:#9A461B; --atlas-today-deadline-bg:#F9E4D5;
   --atlas-late:#B13C2D; --atlas-late-bg:#FCE9E5; --atlas-signal:#436EB5; --atlas-signal-success:#287B60;
   --atlas-brand-bg:#1C2129; --atlas-brand-ink:#FFFFFF; --atlas-pop-shadow:0 12px 34px rgba(28,33,41,.18); --atlas-modal-scrim:rgba(28,33,41,.24);
   --atlas-index-w:316px; --atlas-inspector-w:410px; --atlas-topbar-h:48px; --atlas-heading-h:76px;
   --atlas-toolbar-h:43px; --atlas-axis-h:58px; --atlas-footer-h:33px;
-  --atlas-row-h:120px; --atlas-track-y:38px; --atlas-label-top:50px; --atlas-event-top-1:78px; --atlas-event-top-2:100px; --atlas-flag-top:5px;
+  --atlas-row-h:120px; --atlas-track-y:38px; --atlas-label-top:48px; --atlas-label-step:18px;
+  --atlas-event-top-1:86px; --atlas-event-top-2:104px; --atlas-event-h:16px; --atlas-flag-top:5px;
   --atlas-ease:cubic-bezier(.2,.75,.2,1);
   height:100%; flex:1 1 auto; min-height:0; width:100%; position:relative; overflow:hidden; isolation:isolate;
   container-type:inline-size; container-name:atlas-app; display:flex; flex-direction:column; box-sizing:border-box;
@@ -24,22 +31,27 @@ export const TOKENS_CSS = `
   -webkit-font-smoothing:antialiased; text-align:left; letter-spacing:0;
 }
 .atlas-app[data-atlas-theme="dark"] {
-  --atlas-shell:#15171B; --atlas-canvas:#1C1F24; --atlas-header:#20242A; --atlas-index:#1F2227; --atlas-inspector:#20242A;
-  --atlas-ink:#EDF0F4; --atlas-text:#C4CBD5; --atlas-muted:#AEB7C4; --atlas-dim:#929DAA;
-  --atlas-border:#343A43; --atlas-hair:#2B3139; --atlas-grid:#292E35; --atlas-weekend:#22262C;
-  --atlas-hover:#282E37; --atlas-selected:#29384C; --atlas-accent:#91B6EF; --atlas-actual:#91A2B9; --atlas-plan:#687687;
-  --atlas-activebg:#2A394E; --atlas-risk:#EAA18A; --atlas-riskbg:#382B28; --atlas-riskborder:#8D5E51;
+  --atlas-shell:var(--dsw-alias-bg-base,#15171B); --atlas-canvas:var(--dsw-alias-bg-layer-1,#1C1F24);
+  --atlas-header:var(--dsw-alias-bg-base,#20242A); --atlas-index:var(--dsw-specific-sidebar-fill,#1F2227);
+  --atlas-inspector:var(--dsw-alias-bg-layer-1,#20242A);
+  --atlas-ink:var(--dsw-alias-label-primary,#EDF0F4); --atlas-text:var(--dsw-alias-label-secondary,#C4CBD5);
+  --atlas-muted:#AEB7C4; --atlas-dim:#929DAA;
+  --atlas-border:var(--dsw-alias-border-l1,#343A43); --atlas-hair:#2B3139; --atlas-grid:#292E35; --atlas-weekend:#22262C;
+  --atlas-hover:#282E37; --atlas-selected:#29384C; --atlas-accent:var(--dsw-alias-brand-primary,#91B6EF);
+  --atlas-actual:#91A2B9; --atlas-plan:#687687;
+  --atlas-activebg:var(--dsw-alias-bg-layer-2,#2A394E); --atlas-risk:#EAA18A; --atlas-riskbg:#382B28; --atlas-riskborder:#8D5E51;
   --atlas-live:#80C6A6; --atlas-livebg:#23392F; --atlas-today:#7294C4;
   --atlas-soon:#E8BD76; --atlas-soon-bg:#423523; --atlas-today-deadline:#FFC29B; --atlas-today-deadline-bg:#483029;
   --atlas-late:#F2A192; --atlas-late-bg:#442B2A; --atlas-signal:#9ABDF7; --atlas-signal-success:#8BC9AC;
   --atlas-brand-bg:#EDF0F4; --atlas-brand-ink:#1C2129; --atlas-pop-shadow:0 14px 38px rgba(0,0,0,.48); --atlas-modal-scrim:rgba(0,0,0,.46);
 }
 .atlas-app[data-density="compact"] {
-  --atlas-row-h:96px; --atlas-track-y:30px; --atlas-label-top:41px; --atlas-event-top-1:59px; --atlas-event-top-2:77px; --atlas-flag-top:4px;
+  --atlas-row-h:96px; --atlas-track-y:30px; --atlas-label-top:39px; --atlas-label-step:16px;
+  --atlas-event-top-1:59px; --atlas-event-top-2:77px; --atlas-event-h:16px; --atlas-flag-top:4px;
 }
 .atlas-app *, .atlas-app *::before, .atlas-app *::after { box-sizing:border-box; }
-.atlas-app button, .atlas-app input, .atlas-app select { font:inherit; color:inherit; margin:0; }
-.atlas-app button { border:0; background:none; padding:0; cursor:pointer; text-align:inherit; -webkit-tap-highlight-color:transparent; }
+:where(.atlas-app) :where(button, input, select) { font-family:inherit; font-size:inherit; line-height:inherit; color:inherit; margin:0; }
+:where(.atlas-app) :where(button) { border:0; background:none; padding:0; cursor:pointer; text-align:inherit; -webkit-tap-highlight-color:transparent; }
 .atlas-app button:disabled { cursor:default; opacity:.55; }
 .atlas-app button:focus-visible, .atlas-app input:focus-visible, .atlas-app select:focus-visible, .atlas-app [tabindex]:focus-visible {
   outline:2px solid var(--atlas-accent); outline-offset:2px;

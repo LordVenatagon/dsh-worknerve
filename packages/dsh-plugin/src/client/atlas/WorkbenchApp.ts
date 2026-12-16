@@ -7,8 +7,8 @@ import { OVERLAYS_CSS } from './overlays.ts';
 import { TOKENS_CSS } from './tokens.ts';
 import { WORKSPACE_CSS } from './workspace.ts';
 import {
-  buildDomain, clampScroll, coversKnownBoundaries, dateFromDay, defaultCamera, fitCamera, inspectorInlineCamera, isOkTimeline,
-  monthDayLabel, nextSyntheticUpdate, panCamera, scrollForToday, summaryFor, todayInTimeZone, zoomCamera,
+  buildDomain, clampScroll, coversKnownBoundaries, dateFromDay, defaultCamera, fitCamera, isOkTimeline,
+  monthDayLabel, nextSyntheticUpdate, panCamera, scrollForToday, summaryFor, todayInTimeZone, xForDate, xForDay, zoomCamera,
   type AtlasSelection, type Camera, type Density, type OkTimeline, type Scope, type Theme, type ViewState
 } from './model.ts';
 
@@ -23,8 +23,20 @@ export interface WorkbenchReact {
 const capability = 'workbench.timeline.read';
 const routeBase = '/__worknerve_workbench';
 const fallbackTimeZone = 'Asia/Singapore';
+const INDEX_MIN_WIDTH = 240;
+const INDEX_MAX_WIDTH = 420;
+const INDEX_DEFAULT_WIDTH = 316;
+const INSPECTOR_INLINE_WIDTH = 410;
+const MIN_AXIS_CANVAS = 560;
+const MIN_INLINE_AXIS_CANVAS = 620;
 
-export function createAtlasWorkbench(React: WorkbenchReact) {
+export interface ThemeBridge {
+  getTheme: () => { active?: { colorScheme?: string } } | undefined;
+  setTheme: (id: string) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+export function createAtlasWorkbench(React: WorkbenchReact, themeBridge?: ThemeBridge) {
   const h = (type: any, props: any, ...children: any[]) => React.createElement(type, props, ...children);
   const useLayoutEffect = React.useLayoutEffect ?? React.useEffect;
 
@@ -32,7 +44,8 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const [state, setState] = React.useState<ViewState>({ kind: 'loading' });
     const stateRef = React.useRef<ViewState>(state);
     stateRef.current = state;
-    const [theme, setTheme] = React.useState<Theme>('light');
+    const readHostTheme = (): Theme => themeBridge?.getTheme?.()?.active?.colorScheme === 'dark' ? 'dark' : 'light';
+    const [theme, setTheme] = React.useState<Theme>(readHostTheme());
     const [density, setDensity] = React.useState<Density>('comfortable');
     const [scope, setScope] = React.useState<Scope>('active');
     const [selection, setSelection] = React.useState<AtlasSelection | null>(null);
@@ -50,7 +63,7 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const [camera, setCamera] = React.useState<Camera | null>(null);
     const cameraRef = React.useRef<Camera | null>(camera);
     cameraRef.current = camera;
-    const [indexWidth, setIndexWidth] = React.useState(316);
+    const [indexWidth, setIndexWidth] = React.useState(INDEX_DEFAULT_WIDTH);
     const [resizingIndex, setResizingIndex] = React.useState(false);
     const [dragging, setDragging] = React.useState(false);
     const draggingRef = React.useRef(false);
@@ -65,12 +78,25 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const demoTriggerRef = React.useRef<any>(null);
     const searchTriggerRef = React.useRef<any>(null);
     const searchInputRef = React.useRef<any>(null);
+    const searchLayerRef = React.useRef<any>(null);
+    const pendingSearchFocusRef = React.useRef(false);
+    const pendingInspectorFocusTargetRef = React.useRef<'close' | 'title' | null>(null);
+    const overlayPanRef = React.useRef<{ savedScroll: number } | null>(null);
     const inspectorCloseRef = React.useRef<any>(null);
+    const inspectorTitleRef = React.useRef<any>(null);
     const lastInspectorTriggerRef = React.useRef<any>(null);
     const lastInspectorFocusKeyRef = React.useRef<string | null>(null);
     const pendingInspectorFocusRef = React.useRef<{ element?: any; key?: string } | null>(null);
-    const savedInspectorCameraRef = React.useRef<Camera | null>(null);
     const environmentRef = React.useRef<any>({ domain: null, plotWidth: 0, camera: null });
+
+    // Follow the DSH Client theme service (`getTheme` + `theme/change`); the
+    // toggle only writes through setTheme so the whole host switches together.
+    React.useEffect(() => {
+      const sync = () => setTheme(readHostTheme());
+      sync();
+      const unsubscribe = themeBridge?.subscribe?.(sync);
+      return () => { unsubscribe?.(); };
+    }, []);
 
     // Authorized read + real observe Snapshot subscription. Scope/history is a
     // real query; a new generation discards any late old response or event.
@@ -82,7 +108,6 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
       setState({ kind: 'loading' });
       setSelection(null);
       selectionRef.current = null;
-      if (savedInspectorCameraRef.current) { setCamera(savedInspectorCameraRef.current); savedInspectorCameraRef.current = null; }
       setNotice('');
       setSearchOpen(false);
 
@@ -139,7 +164,6 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
         setRevokedView(revoked);
         setSelection(null);
         selectionRef.current = null;
-        if (savedInspectorCameraRef.current) { setCamera(savedInspectorCameraRef.current); savedInspectorCameraRef.current = null; }
         setState({ kind: 'unavailable', revoked, reason });
         setNotice(revoked ? '访问已撤销，受限内容已清除。' : '实时连接已关闭；请重新连接并读取。');
       };
@@ -151,7 +175,6 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
         if (current.kind === 'unavailable' && current.revoked) return;
         setSelection(null);
         selectionRef.current = null;
-        if (savedInspectorCameraRef.current) { setCamera(savedInspectorCameraRef.current); savedInspectorCameraRef.current = null; }
         setState({ kind: 'unavailable', reason: 'connection' });
         setNotice('实时连接不可用，无法确认当前授权；请重新连接并读取。');
       };
@@ -213,40 +236,87 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const cam = camera ?? (domain ? defaultCamera(Math.max(plotWidth, 1), domain, today) : { pxPerDay: 60, scrollX: 0 });
     environmentRef.current = { domain, plotWidth, camera: cam, today, timeZone };
     const inspectorOpen = selection !== null;
-    const inspectorInline = inspectorOpen && containerWidth >= 1000;
-    const effectiveIndexWidth = inspectorInline && containerWidth < 1320 ? Math.min(indexWidth, 252) : indexWidth;
+    // User index width is never rewritten by Inspector. Only at very narrow
+    // containers does the *displayed* index clamp so the axis keeps a minimum
+    // working bed; the stored/user width restores as soon as there is room.
+    const effectiveIndexWidth = Math.min(indexWidth, Math.max(INDEX_MIN_WIDTH, containerWidth - MIN_AXIS_CANVAS));
+    const availableInlinePlot = containerWidth - effectiveIndexWidth - INSPECTOR_INLINE_WIDTH;
+    const realSpanPx = domain ? (domain.dataMaxDay - domain.dataMinDay) * cam.pxPerDay : Number.POSITIVE_INFINITY;
+    // Inline only when the remaining real canvas is large enough AND the current
+    // time precision can still show every real plan/reschedule boundary without
+    // zooming. Otherwise Inspector overlays and the plot/camera stay untouched.
+    const inspectorInline = inspectorOpen && availableInlinePlot >= MIN_INLINE_AXIS_CANVAS && realSpanPx + 56 <= availableInlinePlot;
 
-    // Seat the camera once real plot width is known. An inline Inspector always
-    // keeps every real known plan/reschedule boundary in its overview, including
-    // when Snapshot updates grow the domain while open; after closing, restore
-    // the observer camera only if it still covers all real boundaries, otherwise
-    // adopt the all-boundaries default so the latest current plan never falls off.
+    // Single camera authority: seat/revalidate against the measured plot width
+    // and current domain, never rewriting precision/index on Inspector open.
+    // Overlay Inspector minimally pans (same px/day) on a useful remaining bed
+    // so the latest real plan stays visible left of the drawer; closing restores
+    // only the pre-overlay scroll. An inline Inspector (only when the remaining
+    // canvas and current precision already fit all real boundaries) uses at most
+    // a minimal scroll shift; unsupported layouts never inline.
     React.useEffect(() => {
       if (!domain || plotWidth <= 0) return;
-      const inlineInspectorOpen = selectionRef.current !== null && containerWidth >= 1000;
-      if (inlineInspectorOpen) {
-        const nextIndex = containerWidth < 1320 ? Math.min(indexWidth, 252) : indexWidth;
-        const nextPlot = Math.max(200, containerWidth - nextIndex - 410);
-        setCamera(inspectorInlineCamera(nextPlot, domain, today));
-        return;
-      }
       const current = cameraRef.current;
-      if (!current) {
-        setCamera(defaultCamera(plotWidth, domain, today));
-      } else if (!coversKnownBoundaries(current, domain, plotWidth)) {
-        setCamera(defaultCamera(plotWidth, domain, today));
-      } else {
+      let next: Camera = current ?? defaultCamera(plotWidth, domain, today);
+      let changed = !current;
+      if (current && !coversKnownBoundaries(current, domain, plotWidth)) {
+        const span = (domain.dataMaxDay - domain.dataMinDay) * current.pxPerDay;
+        if (span <= plotWidth - 16) {
+          const margin = Math.min(24, Math.max(0, (plotWidth - span) / 2));
+          const target = clampScroll(xForDay(domain.dataMinDay, current.pxPerDay, domain, 0) - margin,
+            current.pxPerDay, domain, plotWidth);
+          const shifted = { ...current, scrollX: target };
+          next = coversKnownBoundaries(shifted, domain, plotWidth) ? shifted : fitCamera(plotWidth, domain);
+        } else {
+          next = fitCamera(plotWidth, domain);
+        }
+        changed = true;
+      } else if (current) {
         const clamped = clampScroll(current.scrollX, current.pxPerDay, domain, plotWidth);
-        if (Math.abs(clamped - current.scrollX) > .5) setCamera({ ...current, scrollX: clamped });
+        if (Math.abs(clamped - current.scrollX) > .5) { next = { ...current, scrollX: clamped }; changed = true; }
       }
-    }, [plotWidth, state.kind, domain?.startDay, domain?.endDay, containerWidth]);
+      if (inspectorOpen && !inspectorInline) {
+        if (!overlayPanRef.current) overlayPanRef.current = { savedScroll: next.scrollX };
+        const uncovered = plotWidth - INSPECTOR_INLINE_WIDTH;
+        if (uncovered >= 260) {
+          const px = next.pxPerDay;
+          // Full "<date>" labels at high zoom need a little more right breathing room;
+          // denser overview label names fit a narrower margin without crossing the drawer.
+          const margin = Math.min(uncovered * 0.25, next.pxPerDay >= 54 ? 84 : 56);
+          const maxOverlayScroll = Math.max(0, domain.totalDays * px - uncovered);
+          const latestX = xForDay(domain.dataMaxDay, px, domain, 0);
+          let target = latestX - (uncovered - margin);
+          // If the real plan-flag span fits the uncovered bed, do not pan past
+          // the original plan anchor: keep original/intermediate/current flags together.
+          const planDates = new Set<string>();
+          for (const item of items) {
+            planDates.add(item.schedule.original);
+            planDates.add(item.schedule.current);
+            for (const change of item.schedule.changes) planDates.add(change.next);
+          }
+          let earliestPlanX = Number.POSITIVE_INFINITY;
+          for (const date of planDates) {
+            const value = xForDate(date, px, domain, 0);
+            if (value !== undefined && value < earliestPlanX) earliestPlanX = value;
+          }
+          if (Number.isFinite(earliestPlanX) && latestX - earliestPlanX <= uncovered - 4) {
+            target = Math.min(target, earliestPlanX - 12);
+          }
+          target = Math.max(0, Math.min(maxOverlayScroll, target));
+          if (Math.abs(target - next.scrollX) > .5) { next = { pxPerDay: px, scrollX: target }; changed = true; }
+        }
+      } else if (overlayPanRef.current) {
+        const saved = overlayPanRef.current.savedScroll;
+        overlayPanRef.current = null;
+        const target = clampScroll(saved, next.pxPerDay, domain, plotWidth);
+        if (Math.abs(target - next.scrollX) > .5) { next = { ...next, scrollX: target }; changed = true; }
+      }
+      if (changed) setCamera(next);
+    }, [plotWidth, state.kind, domain?.startDay, domain?.endDay, containerWidth, inspectorOpen, inspectorInline]);
 
     const applySelection = (next: AtlasSelection | null, trigger?: any) => {
       const wasOpen = selectionRef.current !== null;
       if (next === null) {
-        const savedCamera = savedInspectorCameraRef.current;
-        savedInspectorCameraRef.current = null;
-        if (savedCamera) setCamera(savedCamera);
         const triggerToRestore = lastInspectorTriggerRef.current;
         const focusKey = lastInspectorFocusKeyRef.current;
         lastInspectorTriggerRef.current = null;
@@ -261,17 +331,9 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
         lastInspectorTriggerRef.current = trigger;
         lastInspectorFocusKeyRef.current = trigger.getAttribute?.('data-atlas-focus-key') ?? null;
       }
-      if (!wasOpen && !fromInspector && domain && containerWidth >= 1000) {
-        savedInspectorCameraRef.current = cameraRef.current ?? cam;
-        const nextIndex = containerWidth < 1320 ? Math.min(indexWidth, 252) : indexWidth;
-        const nextPlotWidth = Math.max(200, containerWidth - nextIndex - 410);
-        setCamera(inspectorInlineCamera(nextPlotWidth, domain, today));
-      }
+      pendingInspectorFocusTargetRef.current = wasOpen || fromInspector ? 'title' : 'close';
       selectionRef.current = next;
       setSelection(next);
-      if (!wasOpen && !fromInspector) {
-        window.requestAnimationFrame(() => inspectorCloseRef.current?.focus?.());
-      }
     };
     const selectRequirement = (item: any, trigger?: any, focus: 'summary' | 'plan' | 'changes' = 'summary') => {
       applySelection({ kind: 'requirement', reqId: item.id, focus }, trigger);
@@ -282,16 +344,18 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const closeInspector = () => applySelection(null);
 
     const closeSearch = () => {
+      pendingSearchFocusRef.current = true;
       setSearchOpen(false);
       setSearchQuery('');
-      window.requestAnimationFrame(() => searchTriggerRef.current?.focus?.());
     };
     const openSearch = () => {
+      pendingSearchFocusRef.current = false;
       setDemoOpen(false);
       setSearchQuery('');
       setSearchOpen(true);
     };
     const chooseFromSearch = (next: AtlasSelection) => {
+      pendingSearchFocusRef.current = false;
       const trigger = searchTriggerRef.current;
       setSearchOpen(false);
       setSearchQuery('');
@@ -325,11 +389,65 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
       });
     }, [searchOpen]);
 
+    // Search is a real modal: Tab/Shift+Tab cycle only inside the palette and a
+    // focus-in guard brings stray pointer/programmatic focus back to its input,
+    // so host sidebar controls never become the next Tab stop.
+    React.useEffect(() => {
+      if (!searchOpen) return;
+      const layer = searchLayerRef.current;
+      const focusables = () => {
+        if (!layer) return [];
+        return [...layer.querySelectorAll('input, button:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+          .filter((node: any) => node.getClientRects().length > 0);
+      };
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== 'Tab') return;
+        const list = focusables();
+        if (list.length === 0) return;
+        const first = list[0];
+        const last = list[list.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !layer.contains(active)) { event.preventDefault(); last.focus(); }
+        } else if (active === last || !layer.contains(active)) {
+          event.preventDefault(); first.focus();
+        }
+      };
+      const onFocusIn = (event: FocusEvent) => {
+        if (layer && event.target instanceof Node && !layer.contains(event.target)) {
+          searchInputRef.current?.focus?.();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('focusin', onFocusIn, true);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('focusin', onFocusIn, true);
+      };
+    }, [searchOpen]);
+
+    // Return focus to the visible search trigger after the palette commits closed.
+    React.useEffect(() => {
+      if (searchOpen || !pendingSearchFocusRef.current) return;
+      pendingSearchFocusRef.current = false;
+      const timer = window.setTimeout(() => searchTriggerRef.current?.focus?.(), 0);
+      return () => window.clearTimeout(timer);
+    }, [searchOpen]);
+
     // Restore focus only after React has committed Inspector removal/camera
     // restoration, so the original trigger (or its keyed current DOM element)
     // becomes active again instead of focus falling to document.body.
     React.useEffect(() => {
-      if (selection !== null) return;
+      if (selection !== null) {
+        const target = pendingInspectorFocusTargetRef.current;
+        if (!target) return;
+        pendingInspectorFocusTargetRef.current = null;
+        const timer = window.setTimeout(() => {
+          if (target === 'title') inspectorTitleRef.current?.focus?.();
+          else inspectorCloseRef.current?.focus?.();
+        }, 0);
+        return () => window.clearTimeout(timer);
+      }
       const pending = pendingInspectorFocusRef.current;
       if (!pending) return;
       pendingInspectorFocusRef.current = null;
@@ -382,7 +500,6 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
           setRevokedView(true);
           setSelection(null);
           selectionRef.current = null;
-          if (savedInspectorCameraRef.current) { setCamera(savedInspectorCameraRef.current); savedInspectorCameraRef.current = null; }
           setState({ kind: 'unavailable', revoked: true, reason: 'revoked' });
           setNotice('访问已撤销，受限内容已清除。');
         } else {
@@ -487,6 +604,20 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const panRange = (direction: number) => {
       if (domain) setCamera(panCamera(cam, direction * Math.max(120, plotWidth * 0.62), domain, Math.max(plotWidth, 1)));
     };
+    const onAxisKeyDown = (event: any) => {
+      if (!domain || plotWidth <= 0) return;
+      const page = Math.max(cam.pxPerDay, plotWidth * 0.62);
+      let next = cam;
+      if (event.key === 'ArrowLeft') next = panCamera(cam, -Math.max(cam.pxPerDay, 24), domain, plotWidth);
+      else if (event.key === 'ArrowRight') next = panCamera(cam, Math.max(cam.pxPerDay, 24), domain, plotWidth);
+      else if (event.key === 'PageUp') next = panCamera(cam, -page, domain, plotWidth);
+      else if (event.key === 'PageDown') next = panCamera(cam, page, domain, plotWidth);
+      else if (event.key === 'Home') next = { pxPerDay: cam.pxPerDay, scrollX: 0 };
+      else if (event.key === 'End') next = panCamera(cam, Number.MAX_SAFE_INTEGER, domain, plotWidth);
+      else return;
+      event.preventDefault();
+      setCamera(next);
+    };
 
     let rangeLabel = '—';
     if (domain) {
@@ -499,8 +630,10 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
     const primary = items.find(item => item.id === 'R-101') ?? items[0];
     const nextSynthetic = nextSyntheticUpdate(primary);
     const metrics = density === 'compact'
-      ? { rowHeight: 96, trackY: 30, eventTops: [59, 77] as const }
-      : { rowHeight: 120, trackY: 38, eventTops: [78, 100] as const };
+      ? { rowHeight: 96, trackY: 30, eventTops: [59, 77] as const, labelTop: 39, labelStep: 16, labelRows: 1, compact: true }
+      : { rowHeight: 120, trackY: 38, eventTops: [86, 104] as const, labelTop: 48, labelStep: 18, labelRows: 2, compact: false };
+    const axisNow = domain ? Math.max(domain.startDay, Math.min(domain.endDay, Math.floor(domain.startDay + cam.scrollX / Math.max(1, cam.pxPerDay) + 0.001))) : 0;
+    const axisMax = domain ? Math.max(domain.startDay, domain.endDay - Math.max(1, Math.floor(plotWidth / Math.max(1, cam.pxPerDay)))) : 0;
     const emptyTitle = scope === 'completed' ? '没有可见的已完成需求' : '没有可见的未归档需求';
     const emptyBody = scope === 'completed'
       ? '当前获准范围与筛选下没有已完成需求；这不代表组织内没有历史。'
@@ -524,6 +657,16 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
           )
         );
       }
+      if (state.kind === 'unavailable' && state.reason === 'granted') {
+        return h('div', { className: 'atlas-state', 'data-kind': 'granted', 'data-atlas-granted': '', role: 'status' },
+          h('span', { className: 'atlas-state-icon', style: { background: 'var(--atlas-livebg)', color: 'var(--atlas-live)' } }, atlasIcon(h, 'check', 18)),
+          h('h2', null, '已恢复授权，等待重新读取'),
+          h('p', null, '授权已恢复；旧内容仍保持清空。请点击下方按钮重新连接并读取新的获准基线。'),
+          h('div', { className: 'atlas-state-actions' },
+            h('button', { type: 'button', className: 'atlas-btn', 'data-variant': 'primary', 'data-atlas-state-retry': '', disabled: busy, onClick: retry }, '重新连接并读取')
+          )
+        );
+      }
       return h('div', { className: 'atlas-state', 'data-kind': 'unavailable', 'data-atlas-unavailable': '', role: 'status' },
         h('span', { className: 'atlas-state-icon' }, h('span', null, '!')),
         h('h2', null, '暂不可用或无法确认当前授权'),
@@ -536,16 +679,25 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
 
     return h('div', {
       className: 'atlas-app', ref: rootRef, 'data-atlas-app': '', 'data-atlas-theme': theme, 'data-density': density,
+      'data-atlas-inspector-mode': inspectorOpen ? (inspectorInline ? 'inline' : 'overlay') : 'closed',
       'data-atlas-zoom': cam.pxPerDay < 48 ? 'overview' : 'detail',
       style: { '--atlas-index-w': effectiveIndexWidth + 'px' }
     },
       h('style', null, TOKENS_CSS + WORKSPACE_CSS + OVERLAYS_CSS),
       TopBar({
-        h, theme, stateKind: state.kind, demoOpen, onToggleTheme: () => setTheme(value => value === 'light' ? 'dark' : 'light'),
-        onOpenSearch: openSearch, onToggleDemo: toggleDemo, demoTriggerRef: demoTriggerRef, demoWrapRef: demoWrapRef,
+        h, theme, stateKind: state.kind === 'unavailable' && state.reason === 'granted' ? 'granted' : state.kind, demoOpen,
+        onToggleTheme: () => {
+          const next: Theme = theme === 'light' ? 'dark' : 'light';
+          if (themeBridge) {
+            try { themeBridge.setTheme(next); setTheme(next); return; } catch { /* fallback below */ }
+          }
+          setTheme(next);
+        },
+        onOpenSearch: openSearch, onToggleDemo: toggleDemo, searchTriggerRef, demoTriggerRef: demoTriggerRef, demoWrapRef: demoWrapRef,
         demoPopoverRef: null,
         demo: {
           busy, ready: !!readyData, nextSynthetic, currentDate: primary?.schedule.current, notice, revokedView,
+          granted: state.kind === 'unavailable' && state.reason === 'granted',
           handlers: {
             onReschedule: () => { void submitControl('reschedule'); },
             onRevoke: () => { void submitControl('revoke'); },
@@ -554,7 +706,7 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
           }
         }
       }),
-      Heading({ h, state, summary: readyData ? summaryFor(items, readyData.coverage) : [], today, timeZone }),
+      Heading({ h, state, scope, summary: readyData ? summaryFor(items, readyData.coverage, scope) : [], today, timeZone }),
       Toolbar({
         h, stateKind: state.kind, density, theme, scope, notice, rangeLabel,
         zoomLabel: Math.round(cam.pxPerDay) + ' px/日',
@@ -570,7 +722,10 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
                 h, items, today, selection,
                 onSelectRequirement: (item: any, trigger: any) => selectRequirement(item, trigger, 'summary'),
                 onSelectChanges: (item: any, index: number, trigger: any) => selectChange(item, index, trigger),
+                scope, width: effectiveIndexWidth,
                 resizing: resizingIndex,
+                onResizeBy: (delta: number) => setIndexWidth(previous => Math.max(INDEX_MIN_WIDTH, Math.min(INDEX_MAX_WIDTH, previous + delta))),
+                onResizeTo: (value: number) => setIndexWidth(Math.max(INDEX_MIN_WIDTH, Math.min(INDEX_MAX_WIDTH, value))),
                 onResizeStart: (event: any) => {
                   resizeRef.current = { startX: event.clientX, startWidth: indexWidth };
                   setResizingIndex(true);
@@ -578,7 +733,13 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
                 }
               }),
               Timeline({
-                h, items, timeZone, today, domain, camera: cam, plotWidth, metrics, selection, dragging,
+                h, items, timeZone, today, domain, camera: cam, plotWidth, metrics, selection, dragging, rangeLabel,
+                layoutWidth: inspectorOpen && !inspectorInline && plotWidth - INSPECTOR_INLINE_WIDTH >= 260
+                  ? plotWidth - INSPECTOR_INLINE_WIDTH : plotWidth,
+                axisMin: domain.startDay, axisMax, axisNow, onAxisKeyDown,
+                canvasHint: inspectorOpen && !inspectorInline
+                  ? (plotWidth - INSPECTOR_INLINE_WIDTH >= 260 ? 'Esc 关闭查看完整轨迹与改期历史' : 'Esc 关闭')
+                  : '选择需求、空心计划节点或改期事件打开 Inspector；实际发生时间来源未提供',
                 axisRef, canvasRef,
                 onAxisWheel, onCanvasWheel, onCanvasPointerDown, onBlankClick,
                 onSelectRequirement: selectRequirement, onSelectNode: selectNode, onSelectChange: selectChange,
@@ -586,7 +747,7 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
               } as any),
               selectedItem ? Inspector({
                 h, item: selectedItem, selection: selection as AtlasSelection, timeZone, today,
-                closeRef: inspectorCloseRef, onClose: closeInspector,
+                closeRef: inspectorCloseRef, titleRef: inspectorTitleRef, onClose: closeInspector,
                 onSelectRequirement: selectRequirement, onSelectNode: selectNode,
                 onSelectChange: selectChange, onSelectEvidence: selectEvidence
               }) : null
@@ -595,7 +756,7 @@ export function createAtlasWorkbench(React: WorkbenchReact) {
       ),
       Footer({ h }),
       searchOpen ? SearchPalette({
-        h, query: searchQuery, onQuery: setSearchQuery, inputRef: searchInputRef, items,
+        h, query: searchQuery, onQuery: setSearchQuery, inputRef: searchInputRef, layerRef: searchLayerRef, items,
         onSelect: chooseFromSearch, onClose: closeSearch
       }) : null
     );

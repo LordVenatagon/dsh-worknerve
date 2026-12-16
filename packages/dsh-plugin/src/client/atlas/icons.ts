@@ -52,6 +52,9 @@ export function atlasIcon(h: AtlasH, name: string, size = 16, extra: Record<stri
     case 'close':
       children = [path('M5 5l10 10M15 5 5 15')];
       break;
+    case 'check':
+      children = [path('M4.5 10.4 8.3 14l7.2-8')];
+      break;
     case 'chevron-down':
       children = [path('M5 7.8 10 12.8l5-5')];
       break;

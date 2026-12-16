@@ -79,9 +79,7 @@ export const OVERLAYS_CSS = `
 .atlas-insp-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
 .atlas-insp-actions .atlas-btn { height:28px; font-size:11.5px; padding:0 9px; }
 
-@container atlas-app (max-width: 999px) {
-  .atlas-inspector { position:absolute; top:0; right:0; bottom:0; width:min(var(--atlas-inspector-w), calc(100% - 48px)); z-index:40; box-shadow:-10px 0 30px color-mix(in srgb, var(--atlas-ink) 14%, transparent); border-left-color:var(--atlas-border); }
-}
+.atlas-app[data-atlas-inspector-mode="overlay"] .atlas-inspector { position:absolute; top:0; right:0; bottom:0; width:min(var(--atlas-inspector-w), calc(100% - 48px)); z-index:40; box-shadow:-10px 0 30px color-mix(in srgb, var(--atlas-ink) 14%, transparent); border-left-color:var(--atlas-border); }
 
 /* Restrained demo control popover anchored to the top-bar synthetic badge */
 .atlas-demo-popover { position:absolute; top:36px; right:0; width:344px; max-width:calc(100vw - 28px); z-index:65; background:var(--atlas-canvas); border:1px solid var(--atlas-border); border-radius:10px; box-shadow:var(--atlas-pop-shadow); padding:14px; color:var(--atlas-text); text-align:left; animation:atlas-pop-in .16s var(--atlas-ease); }

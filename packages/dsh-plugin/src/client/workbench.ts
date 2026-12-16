@@ -12,7 +12,6 @@ export const WORKNERVE_PANEL_ID = 'worknerve';
 
 export function createWorkbenchPlugin(React: WorkbenchReact) {
   const h = (type: any, props: any, ...children: any[]) => React.createElement(type, props, ...children);
-  const AtlasWorkbench = createAtlasWorkbench(React);
 
   function WorkbenchIcon(props: any) {
     return atlasIcon(h, 'layers', props?.size ?? 16);
@@ -20,8 +19,22 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
 
   return {
     name: 'worknerve-workbench',
-    inject: ['slots', 'layout'],
+    inject: ['slots', 'layout', 'theme'],
     apply(ctx: any) {
+      // DSH Client theme service is the single owner of light/dark preference:
+      // Atlas reads its snapshot, writes only through setTheme, and follows the
+      // host `theme/change` event so sidebar, chrome and Atlas switch together.
+      const themeListeners = new Set<() => void>();
+      const themeBridge = {
+        getTheme: () => ctx.theme.getTheme(),
+        setTheme: (id: string) => ctx.theme.setTheme(id),
+        subscribe: (listener: () => void) => {
+          themeListeners.add(listener);
+          return () => { themeListeners.delete(listener); };
+        }
+      };
+      ctx.on('theme/change', () => { for (const listener of [...themeListeners]) listener(); });
+      const AtlasWorkbench = createAtlasWorkbench(React, themeBridge);
       // Global main panel keyed by 'worknerve'. Native sidebar row selects this
       // panel through ctx.layout.selectPanel('worknerve'); switching back to a
       // conversation/session leaves this panel without touching its local state.

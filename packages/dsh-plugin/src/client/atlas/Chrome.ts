@@ -5,11 +5,13 @@ type AnyProps = Record<string, any>;
 
 export function TopBar(props: {
   h: any; theme: Theme; stateKind: string; demoOpen: boolean; onToggleTheme: () => void;
-  onOpenSearch: () => void; onToggleDemo: () => void; demoTriggerRef: any; demoWrapRef: any; demoPopoverRef: any;
+  onOpenSearch: () => void; onToggleDemo: () => void; searchTriggerRef: any; demoTriggerRef: any; demoWrapRef: any; demoPopoverRef: any;
   demo: AnyProps;
 }) {
   const { h, theme, stateKind, demoOpen } = props;
-  const liveLabel = stateKind === 'ready' ? '实时观察' : stateKind === 'loading' || stateKind === 'idle' ? '连接中' : '不可用';
+  const liveLabel = stateKind === 'ready' ? '实时观察'
+    : stateKind === 'loading' || stateKind === 'idle' ? '连接中'
+      : stateKind === 'granted' ? '已恢复 · 待重读' : '不可用';
   return h('header', { className: 'atlas-topbar', 'data-atlas-topbar': '' },
     h('div', { className: 'atlas-brand' },
       h('span', { className: 'atlas-brand-mark' }, atlasIcon(h, 'brand', 24)),
@@ -20,7 +22,7 @@ export function TopBar(props: {
     h('div', { className: 'atlas-topbar-spacer' }),
     h('div', { className: 'atlas-topbar-actions' },
       h('button', {
-        type: 'button', className: 'atlas-search-trigger', onClick: props.onOpenSearch,
+        type: 'button', className: 'atlas-search-trigger', ref: props.searchTriggerRef, onClick: props.onOpenSearch,
         'aria-label': '搜索需求与对象', 'data-atlas-search-trigger': ''
       }, atlasIcon(h, 'search', 15), h('span', { className: 'atlas-search-label' }, '搜索'), h('kbd', { className: 'atlas-kbd' }, 'Ctrl K')),
       h('div', { className: 'atlas-synth-wrap', ref: props.demoWrapRef },
@@ -44,18 +46,21 @@ export function TopBar(props: {
   );
 }
 
-export function Heading(props: { h: any; state: ViewState; summary: readonly Readonly<{ key: string; label: string; tone?: string }>[]; today: string; timeZone: string }) {
-  const { h, state, summary, today, timeZone } = props;
+export function Heading(props: { h: any; state: ViewState; scope: Scope; summary: readonly Readonly<{ key: string; label: string; tone?: string }>[]; today: string; timeZone: string }) {
+  const { h, state, scope, summary, today, timeZone } = props;
+  const granted = state.kind === 'unavailable' && state.reason === 'granted';
   return h('section', { className: 'atlas-heading', 'data-atlas-heading': '' },
     h('div', { className: 'atlas-heading-main' },
       h('h1', null, '需求动态'),
       state.kind === 'ready'
-        ? h('div', { className: 'atlas-summary', 'aria-label': '当前获准范围摘要', 'data-atlas-summary': '' },
+        ? h('div', { className: 'atlas-summary', 'aria-label': scope === 'completed' ? '已完成历史范围摘要' : '未归档需求范围摘要', 'data-atlas-summary': '' },
             summary.map(item => h('span', {
               key: item.key, className: 'atlas-summary-item', 'data-tone': item.tone, 'data-atlas-summary-item': item.key
             }, item.label)))
-        : h('div', { className: 'atlas-summary atlas-summary-empty' },
-            state.kind === 'loading' || state.kind === 'idle' ? '正在读取获准观察…' : '暂无可显示的需求内容')
+        : h('div', { className: 'atlas-summary atlas-summary-empty', 'data-atlas-summary-empty': '' },
+            state.kind === 'loading' || state.kind === 'idle' ? '正在读取获准观察…'
+              : granted ? '已恢复授权，等待重新读取'
+                : '暂无可显示的需求内容')
     ),
     h('div', { className: 'atlas-observe-date' },
       h('strong', { 'data-atlas-today-label': '' }, monthDayLabel(today) + ' · ' + weekdayLabel(today)),
@@ -126,9 +131,9 @@ export function Footer(props: { h: any }) {
     h('span', { className: 'atlas-legend-item', 'data-secondary': secondary || undefined }, mark, label);
   return h('footer', { className: 'atlas-footer', 'data-atlas-footer': '' },
     h('div', { className: 'atlas-legend', 'aria-label': '轨迹图例' },
-      item('已完成 / 当前轨迹', h('i', { className: 'atlas-legend-mark atlas-line-solid', 'aria-hidden': 'true' })),
-      item('后续计划', h('i', { className: 'atlas-legend-mark atlas-line-dash', 'aria-hidden': 'true' })),
+      item('计划轨迹（虚线）', h('i', { className: 'atlas-legend-mark atlas-line-dash', 'aria-hidden': 'true' })),
       item('计划节点', h('i', { className: 'atlas-legend-mark atlas-circle-outline', 'aria-hidden': 'true' })),
+      item('当前阶段（空心的强调环）', h('i', { className: 'atlas-legend-mark atlas-circle-current', 'aria-hidden': 'true' })),
       item('计划日期', h('i', { className: 'atlas-legend-mark atlas-flag', 'aria-hidden': 'true' }, atlasIcon(h, 'flag', 11))),
       item('改期事件', h('i', { className: 'atlas-legend-mark atlas-event', 'aria-hidden': 'true' }, atlasIcon(h, 'diamond', 11))),
       item('证据', h('i', { className: 'atlas-legend-mark atlas-event', 'aria-hidden': 'true' }, atlasIcon(h, 'layers', 11)), true)
@@ -137,13 +142,13 @@ export function Footer(props: { h: any }) {
       h('span', null, h('b', null, '日期标尺 / Ctrl+滚轮'), ' 缩放'),
       h('span', null, h('b', null, 'Shift+滚轮'), ' 横移'),
       h('span', null, h('b', null, '拖动'), ' 平移'),
-      h('span', null, '合成数据 · 非真实交付状态')
+      h('span', { 'data-atlas-actual-legend': '' }, '实际发生时间未知 · 轨迹仅示计划')
     )
   );
 }
 
 function DemoPopover(props: AnyProps) {
-  const { h, busy, ready, nextSynthetic, currentDate, notice, revokedView, handlers, onClose } = props;
+  const { h, busy, ready, nextSynthetic, currentDate, notice, revokedView, granted, handlers, onClose } = props;
   return h('div', {
     className: 'atlas-demo-popover', role: 'dialog', 'aria-label': '模拟数据与演示控制',
     'data-atlas-demo-popover': '', onClick: (event: any) => event.stopPropagation()
@@ -172,7 +177,8 @@ function DemoPopover(props: AnyProps) {
           'data-atlas-synthetic-grant': '', disabled: busy, onClick: () => handlers.onGrant()
         }, '模拟恢复授权') : null,
         !ready ? h('button', {
-          type: 'button', className: 'atlas-btn', 'data-atlas-retry': '', disabled: busy, onClick: () => handlers.onRetry()
+          type: 'button', className: 'atlas-btn', 'data-variant': granted ? 'primary' : undefined,
+          'data-atlas-retry': '', disabled: busy, onClick: () => handlers.onRetry()
         }, '重新连接并读取') : null
       ),
       notice ? h('p', { className: 'atlas-demo-status', role: 'status', 'data-atlas-demo-notice': '' }, notice) : null
@@ -184,14 +190,14 @@ function DemoPopover(props: AnyProps) {
 
 export function SearchPalette(props: {
   h: any; query: string; onQuery: (q: string) => void; inputRef: any; items: readonly any[];
-  onSelect: (selection: AtlasSelection) => void; onClose: () => void;
+  layerRef: any; onSelect: (selection: AtlasSelection) => void; onClose: () => void;
 }) {
   const { h, query, items } = props;
   const q = query.trim().toLowerCase();
   const matches = items.filter(item => !q || item.id.toLowerCase().includes(q) || item.title.toLowerCase().includes(q));
   const choose = (reqId: string) => props.onSelect({ kind: 'requirement', reqId, focus: 'summary' });
   return h('div', {
-    className: 'atlas-command-layer', 'data-atlas-command-layer': '',
+    className: 'atlas-command-layer', 'data-atlas-command-layer': '', ref: props.layerRef,
     onMouseDown: (event: any) => { if (event.target === event.currentTarget) props.onClose(); }
   },
     h('div', { className: 'atlas-command', role: 'dialog', 'aria-modal': 'true', 'aria-label': '搜索需求与对象', 'data-atlas-command': '' },
