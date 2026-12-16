@@ -117,6 +117,14 @@ fences the whole timeline handle (paged and legacy list/detail alike; a fresh ha
 after re-grant). Unpaged
 timeline list/detail calls keep their previous shape without `page`.
 
+The same `workbench.timeline.read` unpaged list/detail requests are supported by the additive
+authorized Snapshot lifecycle (#68a): `ViewClient.observe({capability:'workbench.timeline.read',
+lifecycle?, requirementId?}, observer)` delivers the complete authorized timeline projection with
+the same version/basis semantics as #64, reuses the store head/watch invalidation path for the real
+managed R-101 runtime, stays silent for hidden/unauthorized changes, closes revoked on observed
+authorization loss and requires a fresh handle after re-grant. Paging fields and `filter`/`sort`
+are rejected on observe; Delta transport is not wired for this capability.
+
 ## Dependency and build boundaries
 
 - Development and test tools are declared as `devDependencies` and are not production bundle inputs.

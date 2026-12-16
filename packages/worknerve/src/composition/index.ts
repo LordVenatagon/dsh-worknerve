@@ -218,6 +218,9 @@ function assemble(
         read: (request: ViewRequest) => WorkbenchTimelineResult;
         paged?: (request: ViewRequest, control: TimelinePagingControl) => WorkbenchTimelineResult;
       }> | undefined;
+      let timelineSnapshotRevision: (() => string | number | undefined) | undefined;
+      let timelineSnapshotAuthorize: (() => boolean) | undefined;
+      let timelineSnapshotMayRead: ((id: string) => boolean) | undefined;
       // Per-handle delivery fence for the timeline projection. Once a
       // previously delivered requirement is no longer readable the old
       // handle is permanently fenced and cannot resurrect after re-grant;
@@ -453,6 +456,9 @@ function assemble(
           purpose: 'workbench.timeline.read' as const
         });
         const timelineNow = ports?.clock ?? (() => Date.now());
+        timelineSnapshotRevision = pagingPolicy.revision;
+        timelineSnapshotAuthorize = pagingPolicy.authorize ?? (() => true);
+        timelineSnapshotMayRead = pagingPolicy.mayRead;
         generation.onClose(() => { timelinePager?.close(); });
         timelineResolver = {
           read: unpagedRead,
@@ -614,6 +620,28 @@ function assemble(
           changes: contextChanges,
           live,
           authorize: deltaGuard
+        } : undefined,
+        timeline: timelineResolver && timelineSnapshotRevision ? {
+          read: request => timelineResolver?.read(request) ?? { status: 'unavailable' as const },
+          revision: timelineSnapshotRevision,
+          live,
+          authorize: deltaGuard,
+          revoked: () => timelineFenced,
+          stillAllowed: () => {
+            try {
+              return generation.active() && current() && (timelineSnapshotAuthorize?.() ?? true);
+            } catch {
+              return false;
+            }
+          },
+          mayRead: id => {
+            try {
+              return timelineSnapshotMayRead ? timelineSnapshotMayRead(id) === true : true;
+            } catch {
+              return false;
+            }
+          },
+          changes: storeChanges ?? ports?.changes
         } : undefined
       });
       const authorizationWatch = deltaGuard && deltaSource && typeof deltaSource.watch === 'function'
