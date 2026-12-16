@@ -77,7 +77,7 @@ Atlas explores the intended business observation experience; it is not a final p
 | Product source layout | Present on main: four private workspace packages, six domains, four kernels |
 | M1 | [Stage accepted](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908) at `687653a` |
 | M2 / M3 | The maintainer accepted the [synthetic R-101 slice](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586) and the [bounded synthetic M3 scope](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129). Deferrals remain in effect. |
-| Usability | The standalone timeline and temporary DSH Web probe have separate evidence. The full journey inside DSH is still unverified. [Host integration](packages/dsh-plugin/README.md) |
+| Usability | [#111](https://github.com/LordVenatagon/dsh-worknerve/pull/111) enabled a synthetic trial in a temporary DSH Web profile. Its side panel showed schedule changes but fell short of the [shared timeline interactions](docs/PRODUCT-ROADMAP.md#dsh-first). [Trial instructions](packages/dsh-plugin/README.md) |
 | DSH host | The #50 evidence covers a standalone browser with synthetic A/B data and assembly, authenticated reads and unload on a real DSH Web host with a synthetic fixture. Electron-specific validation was approved for deferral and has not run. [Verification record](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | Platform SDK / executor and enterprise integration | Their existing authorization and acceptance gates apply |
 | Release | Unreleased; #10 remains an independent acceptance track |

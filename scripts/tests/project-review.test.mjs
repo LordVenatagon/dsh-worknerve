@@ -79,6 +79,7 @@ function source({ issues = [], pulls = [], files = {}, after = {} } = {}) {
 test('an empty queue sends the coordinator back to the original outcomes', () => {
   const report = projectReview(source());
   assert.equal(report.observation, 'observed');
+  assert.equal(report.firstScenario, 'pnpm project:trace ' + main.sha + ' R-101');
   assert.deepEqual(report.next, [
     'trace_business_flow_to_dsh',
     'trace_design_to_tasks_and_consumers',
@@ -90,6 +91,7 @@ test('an assignee and an open PR call for ownership and delivery checks', () => 
   const report = projectReview(source({
     issues: [issue], pulls: [pull], files: { 11: [{ filename: 'src/feature.ts' }] },
   }));
+  assert.equal(report.firstScenario, 'pnpm project:trace ' + main.sha + ' R-101');
   assert.deepEqual(report.next, [
     'trace_business_flow_to_dsh',
     'trace_design_to_tasks_and_consumers',

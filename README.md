@@ -77,7 +77,7 @@ Atlas 用于探索业务观察意图，不是最终产品截图。演示使用�
 | 正式源码目录 | main 已落位；四个私有 workspace 包、六域四内核 |
 | M1 | [阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，基准 `687653a` |
 | M2 / M3 | [M2 的 R-101 合成切片](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)与 [M3 有界合成范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129)获验收，原后置项保留 |
-| 可用性 | 独立浏览器时间轴和临时 DSH Web 探针分别有证据。在 DSH 内完成上述操作仍待验证。[宿主入口与边界](packages/dsh-plugin/README.md) |
+| 可用性 | [#111](https://github.com/LordVenatagon/dsh-worknerve/pull/111) 已提供临时 DSH Web 合成试用。侧栏月历能查看改期，仍未满足[共享时间轴的操作要求](docs/PRODUCT-ROADMAP.md#dsh-first)。[试用说明](packages/dsh-plugin/README.md) |
 | DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
 | 发布 | 尚未发布；#10 独立验收轨继续保持 |
