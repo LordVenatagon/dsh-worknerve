@@ -358,6 +358,11 @@ try {
   evidence.v2 = v2.stats;
   assert.equal(v2.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
   await expect(app()).toHaveAttribute('data-digest', v2.digest);
+  // The viewer binding survives live updates; a task completed in revision 2
+  // leaves 周岚's open work while remaining assigned as a completed task.
+  await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
+  await expect(app().locator('[data-mine-toggle]')).toContainText('5');
+  await expect(app().locator('[data-mine-toggle]')).not.toContainText('6');
   await assertRestored(selected, 'SSE');
   assert.deepEqual(await point(attr('object', 'P-ZHOU')), position);
   await expect(attr('label', 'T-101-2-1')).toContainText('已完成');
@@ -373,7 +378,7 @@ try {
   await page.locator('#mp-revoke-btn').click();
   await page.locator('[data-mp-state-panel="revoked"]').waitFor();
   await expect(app()).toHaveCount(0);
-  await expect(page.locator('.wn-index,.wn-spot,.wn-doc,.wn canvas')).toHaveCount(0);
+  await expect(page.locator('.wn-index,.wn-spot,.wn-doc,.wn canvas,[data-mine-toggle],[data-mine-list]')).toHaveCount(0);
   assert.equal((await page.request.get(origin + '/__worknerve_next/workspace')).status(), 403);
   await snap('13-revoked');
   await page.locator('[data-mp-grant]').click();
@@ -381,6 +386,8 @@ try {
   await expect(app()).toHaveCount(0);
   await page.locator('[data-mp-reconnect]').click();
   await expect(app()).toHaveAttribute('data-version', '2');
+  await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
+  await expect(app().locator('[data-mine-toggle]')).toContainText('5');
   await expect(attr('shortcut', 'EVD-REV2-R101-1')).toBeVisible();
   const video = page.video();
   await page.close();
@@ -433,6 +440,61 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await key('Home');
   const pathHome = await read();
+
+  // Personal default view: the authenticated host binds the synthetic demo
+  // viewer to 周岚. Her open work appears under each owning requirement at the
+  // aligned scale, aggregates in "我的工作", locates any task and returns;
+  // zooming out collapses details to counts while all requirements remain.
+  const mineHome = await read();
+  await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
+  await expect(app()).toHaveAttribute('data-viewer-binding', 'synthetic-demo');
+  await expect(app().locator('[data-mine-toggle]')).toBeVisible();
+  await expect(app().locator('[data-mine-toggle]')).toContainText('6');
+  await expect(app().locator('[data-mine-list] [data-mine-task]')).toHaveCount(8);
+  await expect(app().locator('[data-mine-list="R-101"] [data-mine-task="T-101-2-1"]')).toBeVisible();
+  await expect(app().locator('[data-mine-list="R-104"] [data-mine-task="T-104-4-1"]')).toBeVisible();
+  await expect(app().locator('[data-mine-list="R-108"] [data-mine-task="T-108-3-1"]')).toBeVisible();
+  await expect(app().locator('[data-mine-list="R-101"] [data-mine-task="T-101-2-1"]')).toContainText('进行中 · 计划 12/18');
+  await expect(app().locator('[data-mine-tone="overdue"]')).toHaveCount(1);
+  await expect(app().locator('[data-mine-tone="planned"]')).toHaveCount(2);
+  await expect(app().locator('[data-mine-task="T-104-4-2"]')).toHaveCount(0);
+  await app().locator('[data-mine-toggle]').click();
+  await delay(260);
+  const minePane = app().locator('[data-mine-pane]');
+  await expect(minePane).toContainText('周岚');
+  await expect(minePane).toContainText('合成演示身份');
+  await expect(minePane).toContainText('现在 6 项');
+  await expect(minePane).toContainText('接下来 2 项');
+  await expect(minePane.locator('[data-mine-task]')).toHaveCount(8);
+  await expect(minePane.locator('[data-mine-task]').first()).toHaveAttribute('data-mine-task', 'T-113-3-1');
+  await expect(minePane.locator('[data-mine-task]').first()).toHaveAttribute('data-mine-tone', 'overdue');
+  await snap('mine-popover');
+  await minePane.locator('[data-mine-task="T-113-3-1"]').click();
+  await delay(620);
+  assert.equal((await read()).task, 'T-113-3-1');
+  await expect(app().locator('[data-mine-pane]')).toHaveCount(0);
+  await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
+  await button('返回上个位置').click();
+  await delay(560);
+  await assertRestored(mineHome, 'my task returns to personal home');
+  await app().locator('[data-mine-list="R-101"] [data-mine-task="T-101-2-1"]').click();
+  await delay(620);
+  assert.equal((await read()).task, 'T-101-2-1');
+  await snap('mine-task');
+  await app().locator('[data-mine-toggle]').click();
+  await delay(240);
+  await app().locator('[data-mine-return]').click();
+  await delay(520);
+  await assertRestored(mineHome, 'return to my work');
+  await expect(app().locator('[data-mine-pane]')).toHaveCount(0);
+  await key('0');
+  await expect(app().locator('[data-mine-list]')).toHaveCount(0);
+  await expect(app().locator('.wn-seek').filter({ hasText: '我的 1 项' })).toHaveCount(8);
+  await snap('mine-collapsed');
+  await key('Home');
+  await assertRestored(mineHome, 'personal home after overview');
+  evidence.personal = { viewer: 'P-ZHOU', binding: 'synthetic-demo', current: 6, later: 2 };
+  evidence.events.push('personal default view, explicit ownership, locate any task, return to my work, collapse on zoom out');
 
   // Representative verification path inside one complex requirement:
   // failed test round → real dependency to the development task → readable

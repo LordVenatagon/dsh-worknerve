@@ -2,6 +2,7 @@ import type { Spotlight } from './attention.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
 import { type CameraDriver } from './camera.ts';
 import { type Target, type View } from './data.ts';
+import type { MineItem, PersonalWork } from './personal.ts';
 
 const strokes: Record<string, string> = {
   bookmark: 'M4.5 3.5Q4.5 2 6 2h8q1.5 0 1.5 1.5V18L10 14l-5.5 4Z',
@@ -44,6 +45,8 @@ export type UI = {
   compare: Target[];
   toggleCompare: (target: Target) => void;
   clearCompare: () => void;
+  mine?: PersonalWork;
+  goTask: (item: MineItem) => void;
   read: (mark: Spotlight) => void;
   fix: (req: string, target?: Target) => void;
   hot: string | null;

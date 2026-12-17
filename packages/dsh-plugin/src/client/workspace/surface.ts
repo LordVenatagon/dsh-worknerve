@@ -12,6 +12,7 @@ import { control, icon, type UI } from './ui.ts';
 import { inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { compareBar, compareStyles } from './compare.ts';
+import { personalWork, type MineItem } from './personal.ts';
 import { styles } from './styles.ts';
 
 interface Props {
@@ -20,7 +21,7 @@ interface Props {
   busy: boolean;
   failure: string;
 }
-type Menu = 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | null;
+type Menu = 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const h = React.createElement;
@@ -162,6 +163,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (nav.c.key || nav.stack.length) nav.back();
     };
     const person = nav.c.trace?.kind === 'person' ? nav.c.trace.id : undefined;
+    const mine = personalWork(v);
     const marks = new Map(nav.world.today.marksFor(person));
     for (const [req, target] of fixed) {
       const place = v.places.get(keyOf(target));
@@ -175,7 +177,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         anchor: route.row.current?.id ?? req, reason: '你已将它保留在这条路线，关闭地图后恢复自动推荐。' };
       marks.set(req, mark);
     }
-    const ui: UI = { h, v, nav, hot, hover, open, live, marks,
+    const goMineItem = (item: MineItem) => {
+      showTip(null); menuSet(null); commit([]);
+      const node = nav.nodes.get(item.id);
+      if (node) nav.go(node);
+    };
+    const ui: UI = { h, v, nav, hot, hover, open, live, marks, mine, goTask: goMineItem,
       compare: compared,
       toggleCompare: t => setCompared(old => old.some(o => keyOf(o) === keyOf(t))
         ? old.filter(o => keyOf(o) !== keyOf(t))
@@ -288,6 +295,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => nav.trace(null) },
         icon(h, c.trace.kind), v.places.get(keyOf(c.trace))?.title, icon(h, 'close'))
         : h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('traces') }, icon(h, 'branch'), '追踪关系'),
+      mine && h('button', { type: 'button', className: 'wn-mode wn-mine-open', 'data-mine-toggle': '',
+        'aria-expanded': menu === 'mine', 'aria-label': '我的工作：' + mine.name + '，' + mine.current.length + ' 项现在',
+        title: '查看我的工作并回到我的工作（' + (mine.label ?? '查看者身份') + '：' + mine.name + '）',
+        onClick: () => toggle('mine') }, icon(h, 'person'), '我的工作', h('b', null, mine.current.length)),
       h('span', { className: 'wn-fill' }),
       h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': '搜索' },
         icon(h, 'search', 18), h('span', null, '搜索需求、任务、人员或证据'), h('kbd', null, 'Ctrl K')),
@@ -347,7 +358,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': '需求索引', 'data-pane': '',
         className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
       const title = { data: '合成数据', help: '地图操作', search: '查找业务对象', updates: '本次更新',
-        links: '关联需求', layers: '观察范围', traces: '沿关系探索' }[menu];
+        links: '关联需求', layers: '观察范围', traces: '沿关系探索', mine: '我的工作' }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
         menu !== 'search' && h('div', { className: 'wn-pop-title' }, h('b', null, title), control(h, 'close', '关闭', close)),
@@ -364,6 +375,31 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           h('h3', null, '系统和上下游'),
           [...v.systems.values()].map(s => h('button', { type: 'button', key: s.id, 'data-system': s.id,
             onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
+        menu === 'mine' && mine && (() => {
+          const row = (item: MineItem) => h('button', { type: 'button', key: item.id, className: 'wn-mine-row tone-' + item.tone,
+            'data-mine-task': item.id, 'data-mine-req': item.reqId, 'data-mine-tone': item.tone,
+            title: item.reqId + ' · ' + item.title + ' · ' + item.outcome + ' · ' + item.when,
+            onClick: () => goMineItem(item) },
+            h('i', { className: 'wn-mine-dot' }),
+            h('span', { className: 'wn-mine-row-main' }, h('strong', null, item.title),
+              h('small', null, item.reqId + ' · ' + item.row.r.title)),
+            h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', null, item.when)));
+          return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
+            h('div', { className: 'wn-mine-who' },
+              h('span', { className: 'wn-face wn-mine-face', 'data-ink': mine.name.charCodeAt(0) % 5 }, mine.name.slice(0, 1)),
+              h('div', { className: 'wn-mine-who-main' }, h('b', null, mine.name),
+                h('small', null, [mine.title, mine.team].filter(Boolean).join(' · ')),
+                h('em', { 'data-mine-binding': mine.binding }, mine.label ?? '查看者绑定')),
+              h('button', { type: 'button', className: 'wn-primary wn-mine-return', 'data-mine-return': '',
+                onClick: () => { showTip(null); menuSet(null); commit([]); nav.reset(); } },
+                icon(h, 'today', 15), '回到我的工作')),
+            h('h3', { className: 'wn-mine-heading' }, '现在 ', h('b', null, mine.current.length), ' 项'),
+            mine.current.length ? h('div', { className: 'wn-mine-rows' }, mine.current.map(row))
+              : h('p', { className: 'wn-mine-empty' }, '当前没有明确分配给你的进行中工作。'),
+            mine.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, '接下来 ', h('b', null, mine.later.length), ' 项'),
+            mine.later.length > 0 && h('div', { className: 'wn-mine-rows' }, mine.later.map(row)),
+            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。日期与状态来自同一授权快照。'));
+        })(),
         menu === 'links' && row && h('div', { className: 'wn-menu' },
           h('h3', null, row.r.id + ' · ' + row.r.title),
           neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
@@ -380,6 +416,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           onClick: () => visit({ kind: 'requirement', id }) }, id, ' ', v.req.get(id)?.title, icon(h, 'chevron-right'))),
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点击名称可定位当前阶段。'),
+          mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。左侧在当前尺度下把个人工作展开在所属需求下，点任务可定位；缩小后个人细节收拢为数量。个人工作不等于关注点推荐或正式计划。'),
           h('p', null, '地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。'),
           h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。点名称可把它移到视野中央。向下滚动拉远，Esc 回到上个位置。'),
           h('p', null, '拖动或按方向键移动。+ / − 缩放地图。在日期栏滚动、捏合或按 [ / ] 单独调整时间精度。0 适配范围，Home 回到初始位置。'),
@@ -403,7 +440,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
       'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
-      'data-scroll': c.y, 'data-task': selected?.task ?? '', 'data-target': c.key },
+      'data-scroll': c.y, 'data-task': selected?.task ?? '', 'data-target': c.key,
+      'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '' },
       h('style', null, styles + planStyles + compareStyles), primary,
       h('div', { className: 'wn-content' },
         indexOpen && dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index')),

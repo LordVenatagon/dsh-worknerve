@@ -1,6 +1,7 @@
 import { day, type Filter, type Target, type View } from './data.ts';
 import { anchored, buildWorld, clamp, containsRegion, regionPad, mix, minZoom, maxZoom, projection, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
+import { personalWork } from './personal.ts';
 
 export type Camera = Lens & { key: string; filter: Filter; trace: Trace | null };
 type Bookmark = { c: Camera; focus?: string };
@@ -46,7 +47,13 @@ export class CameraDriver {
     const z = compact ? clamp(height / 868, .76, 1.02) : clamp((height - 24) / 850, .655, 1.13);
     const time = compact ? 1.12 : clamp(width / (20.5 * unit * z), 1.06, 1.94);
     const x = day(this.view.today) * unit + width * .082 / (z * time);
-    const primary = this.world.today.centers.find(e => e.row.r.lifecycle === 'active');
+    // Start around the most urgent requirement where the viewer has current
+    // work; other requirements remain part of the same map around it.
+    const mine = personalWork(this.view);
+    const centers = this.world.today.centers;
+    const primary = centers.find(e => e.row.r.lifecycle === 'active'
+        && (!mine || mine.current.some(item => item.reqId === e.row.r.id)))
+      ?? centers.find(e => e.row.r.lifecycle === 'active');
     return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + (height < 660 ? 7 : -4), z, time, key: '',
       filter: 'active', trace: null };
   }

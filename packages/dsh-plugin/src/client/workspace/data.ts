@@ -3,6 +3,9 @@ import type {
 } from '@worknerve/contracts/nextgen';
 
 export type Snapshot = NextGenWorkspaceSnapshot;
+/** Optional authenticated viewer binding. Personal work never comes from a
+ * guess about the display name; the host supplies this synthetic/real context. */
+export type Viewer = Readonly<{ personId: string; binding: string; label?: string }>;
 export type Req = NextGenRequirement;
 export type Phase = NextGenPhase;
 export type Task = NextGenTask;
@@ -46,7 +49,7 @@ export const keyOf = (o: Target) => o.kind + '/' + o.id;
 export const changeId = (r: Req, i: number) => r.id + '/change/' + i;
 export const rowHasGap = (r: Req) => r.coverage !== 'complete' || r.scheduleCoverage !== 'complete';
 
-export function project(snapshot: Snapshot) {
+export function project(snapshot: Snapshot, viewer?: Viewer) {
   if (snapshot.schema !== 'worknerve.nextgen.workspace.v1' || !Number.isSafeInteger(snapshot.version)
     || !snapshot.digest || !snapshot.businessTimeZone) throw Error('Invalid workspace');
   const clock = new Intl.DateTimeFormat('sv-SE', {
@@ -200,7 +203,8 @@ export function project(snapshot: Snapshot) {
     return [...places.values()].filter(p => terms.every(t => p.keywords.includes(t)))
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
-  return { snapshot, today, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
+  return { snapshot, viewer: bound, today, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     activity, events, eventsByTask, testRuns, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }

@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { personalWork } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
+import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
+
+const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
+const make = (raw = structuredClone(buildBuiltinNextGenRevision(1)), bound = viewer) => project({
+  ...raw, schema: 'worknerve.nextgen.workspace.v1', version: raw.sourceRevision, digest: 'personal-test'
+}, bound);
+
+test('without an authenticated viewer binding the same authorized portfolio has no personal view', () => {
+  const plain = make(undefined, null);
+  assert.equal(plain.viewer, undefined);
+  assert.equal(personalWork(plain), undefined);
+  assert.equal(plain.rows.length, 22, 'all authorized requirements remain visible');
+  const unknown = make(undefined, { personId: 'P-NOT-IN-PEOPLE', binding: 'synthetic-demo' });
+  assert.equal(unknown.viewer, undefined, 'a binding to an unknown person is not trusted');
+  assert.equal(personalWork(unknown), undefined);
+});
+
+test('personal work follows explicit ownership, not attention, blocked work of others or completed tasks', () => {
+  const v = make();
+  const mine = personalWork(v);
+  assert.ok(mine);
+  assert.equal(mine.personId, 'P-ZHOU');
+  assert.equal(mine.name, '周岚');
+  assert.equal(mine.binding, 'synthetic-demo');
+  assert.equal(mine.label, '合成演示身份');
+  assert.deepEqual(mine.current.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-110-1-1', 'T-109-2-1', 'T-108-3-1']);
+  assert.deepEqual(mine.later.map(i => i.id), ['T-115-4-1', 'T-107-4-1']);
+  assert.equal(mine.all.length, 8);
+  assert.ok(mine.all.every(i => i.task.ownerIds.includes('P-ZHOU')));
+  assert.deepEqual([...mine.requirementIds].sort(), ['R-101', 'R-104', 'R-108', 'R-109', 'R-110', 'R-113']);
+  assert.deepEqual(mine.currentByReq.get('R-104').map(i => i.id), ['T-104-4-1']);
+  // R-104's blocked integration exercise belongs to 陈拓; the failed test item
+  // belongs to 许澄. Neither becomes 周岚's responsibility by being nearby.
+  assert.ok(!mine.all.some(i => ['T-104-4-2', 'T-104-4-4', 'T-101-2-2'].includes(i.id)));
+  assert.ok(!mine.all.some(i => i.id === 'T-101-2-3'), 'completed ownership is not an open personal task');
+  const overdue = mine.currentByReq.get('R-113')[0];
+  assert.equal(overdue.tone, 'overdue');
+  assert.equal(overdue.when, '已超期 6 天');
+  assert.equal(overdue.outcome, '待开始');
+  const today = mine.currentByReq.get('R-104')[0];
+  assert.equal(today.tone, 'active');
+  assert.equal(today.when, '今天');
+  assert.equal(today.title, '迁移测试 · 全量回归');
+  const later = mine.byReq.get('R-107')[0];
+  assert.equal(later.group, 'later');
+  assert.equal(later.tone, 'planned');
+  assert.equal(later.when, '计划 12/22');
+});
+
+test('blocked responsibility is prioritised, unknown dates stay unknown and undated work remains reachable', () => {
+  const v = make(structuredClone(buildBuiltinNextGenRevision(1)), { personId: 'P-CHEN', binding: 'synthetic-demo', label: '合成演示身份' });
+  const chen = personalWork(v);
+  assert.ok(chen);
+  assert.equal(chen.current[0].tone, 'blocked');
+  assert.ok(chen.current[0].id === 'T-101-2-2' || chen.current[0].id === 'T-104-4-2' || chen.current[0].tone === 'blocked');
+
+  const raw = structuredClone(buildBuiltinNextGenRevision(1));
+  const r101 = raw.requirements[0];
+  r101.phases[1].tasks.push({ id: 'T-101-2-9', phaseId: 'PH-101-2', requirementId: 'R-101', title: 'Implementation · 未排期复核',
+    state: 'ready', ownerIds: ['P-ZHOU'], dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: [] });
+  r101.phases[3].tasks[0].ownerIds = [...new Set([...r101.phases[3].tasks[0].ownerIds, 'P-ZHOU'])];
+  r101.phases[3].tasks[0].plannedDate = '2026-12-20';
+  r101.phases[3].tasks[0].state = 'ready';
+  const mine = personalWork(make(raw));
+  const undated = mine.all.find(i => i.id === 'T-101-2-9');
+  assert.ok(undated);
+  assert.equal(undated.plannedDate, undefined);
+  assert.equal(undated.when, '日期未知');
+  assert.equal(undated.at, null);
+  assert.equal(undated.group, 'current');
+  assert.ok(mine.currentByReq.get('R-101').some(i => i.id === 'T-101-2-9'));
+});
+
+test('opening camera centres on a requirement where the viewer has current work', () => {
+  const raw = structuredClone(buildBuiltinNextGenRevision(1));
+  raw.people.push({ id: 'P-ONLY110', name: '仅负责移动端', role: 'engineering', title: '工程师' });
+  const target = raw.requirements[9];
+  assert.equal(target.id, 'R-110');
+  target.phases[0].tasks[0].ownerIds = ['P-ONLY110'];
+  target.phases[0].tasks[0].state = 'active';
+  const v = project({ ...raw, schema: 'worknerve.nextgen.workspace.v1', version: 1, digest: 'personal-start' },
+    { personId: 'P-ONLY110', binding: 'synthetic-demo', label: '合成演示身份' });
+  const mine = personalWork(v);
+  assert.deepEqual([...new Set(mine.current.map(i => i.reqId))], ['R-110']);
+  const driver = new CameraDriver(v, () => {});
+  const route = driver.world.byId.get('R-110');
+  assert.ok(route);
+  assert.equal(driver.zero.y, route.center.y - 4, 'zero view starts around the viewer current requirement');
+  assert.equal(driver.c.y, driver.zero.y);
+});

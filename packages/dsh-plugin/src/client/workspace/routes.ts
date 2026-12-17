@@ -128,6 +128,7 @@ export function routes(ui: UI, overviewOpen = false) {
       next?.title, next?.plannedDate, '计划交付 ' + r.currentPlan].filter(Boolean).join(' · ');
     const tag = reason || (blocked.length > 0 ? blocked.length + ' 项受阻'
       : rowHasGap(r) ? '资料待核' : !active ? '已完成' : '');
+    const mineCount = ui.mine?.currentByReq.get(r.id)?.length ?? 0;
     const pt = { x: clamp(root.x, Math.min(point(finish).x - 60, tw / 2 + 23),
       Math.max(point(stops[0] ?? title).x - 32, width - tw / 2 - 14)), y: root.y };
     const left = point(stops[0] ?? title);
@@ -155,7 +156,8 @@ export function routes(ui: UI, overviewOpen = false) {
       content: h('span', null,
         h('strong', null, name),
         !tiny && h('span', { className: 'wn-location' }, h('i', null), r.id,
-          h('span', null, system?.name ?? '系统未知'), tag && h('em', { className: (blocked.length || row.late) && !reason ? 'wn-danger' : '' }, tag)),
+          h('span', null, system?.name ?? '系统未知'), tag && h('em', { className: (blocked.length || row.late) && !reason ? 'wn-danger' : '' }, tag),
+          mineCount > 0 && h('em', { className: 'wn-mine-tag' }, '我的 ' + mineCount + ' 项')),
         !tiny && (describe || z < .60) && h('small', null, summary),
         describe && h('small', null, '交付 ', md(r.currentPlan), '　', row.all.length, ' 项任务 · ',
           row.docs.length, ' 份交付物 · ', row.evs.length, ' 条证据')),

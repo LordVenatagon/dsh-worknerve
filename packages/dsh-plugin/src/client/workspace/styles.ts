@@ -174,6 +174,35 @@ export const styles = `
   & .wn-location i { width: 7px; height: 7px; background: var(--route); border-radius: 50% }
   & .wn-location span { font-weight: 500; color: var(--muted); margin-right: 3px }
   & .wn-location em { font-weight: 600; font-size: 12px; line-height: 17px; font-style: normal }
+  & .wn-location em.wn-mine-tag { color: var(--accent); background: var(--accent-bg) }
+  & .wn-head .wn-mine-open { color: var(--accent); gap: 5px }
+  & .wn-head .wn-mine-open b { min-width: 18px; padding: 0 5px; line-height: 18px; border-radius: 9px; text-align: center;
+    background: var(--accent-bg); color: var(--accent); font-size: 12px }
+  & .wn-mine-list { display: flex; flex-direction: column; gap: 3px; align-items: stretch; min-width: 0 }
+  & .wn-aligned .wn-mine-list { position: absolute; left: 10px; right: 10px; bottom: 9px; z-index: 2; pointer-events: none }
+  & .wn-aligned .wn-mine-item { pointer-events: auto; box-shadow: 0 1px 3px #16334810 }
+  & .wn-aligned .wn-entry:has(.wn-mine-list) .wn-seek .wn-entry-main { transform: translateY(-19px) }
+  & .wn-aligned .wn-entry:has(.wn-mine-list) .wn-shortcut { transform: translateY(-19px) }
+  & .wn-mine-item, & .wn-mine-row { --mine-tone: var(--accent) }
+  & .wn-mine-item.tone-blocked, & .wn-mine-row.tone-blocked { --mine-tone: var(--warning) }
+  & .wn-mine-item.tone-overdue, & .wn-mine-row.tone-overdue { --mine-tone: var(--danger) }
+  & .wn-mine-item.tone-active, & .wn-mine-row.tone-active { --mine-tone: var(--accent) }
+  & .wn-mine-item.tone-ready, & .wn-mine-row.tone-ready { --mine-tone: var(--blue) }
+  & .wn-mine-item.tone-planned, & .wn-mine-row.tone-planned { --mine-tone: var(--muted) }
+  & .wn-mine-item.tone-unknown, & .wn-mine-row.tone-unknown,
+  & .wn-mine-item.tone-waiting, & .wn-mine-row.tone-waiting { --mine-tone: var(--subtle) }
+  & .wn-mine-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--mine-tone); display: block }
+  & .wn-mine-item { display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; min-width: 0;
+    padding: 4px 7px; border-radius: 8px; text-align: left; overflow: hidden; font-size: 12px;
+    background: color-mix(in srgb, var(--accent-bg) 58%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-line) 55%, transparent) }
+  & .wn-mine-item:hover { background: var(--accent-bg); border-color: var(--accent-line) }
+  & .wn-mine-chip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; text-align: left }
+  & .wn-mine-chip-main strong { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & .wn-mine-chip-main small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & .wn-mine-item.tone-overdue .wn-mine-chip-main small, & .wn-mine-item.tone-blocked .wn-mine-chip-main small { color: var(--mine-tone) }
+  & .wn-mine-item.tone-overdue .wn-mine-chip-main strong { color: var(--danger) }
+  & .wn-mine-more { align-self: flex-start; padding-left: 5px; font-size: 11px; color: var(--muted) }
   & .wn-danger { color: var(--danger) }
   & .wn-stage { padding: 2px; font-size: 13px }
   & .wn-stage b { font-weight: 550 }
@@ -262,6 +291,31 @@ export const styles = `
   & .wn-info p + p { margin-top: 10px }
   & .wn-info .wn-danger { display: flex; padding: 8px; margin-top: 10px }
   & .wn-shade { position: absolute; inset: 0; z-index: 13; background: #11283e21 }
+  & .pop-mine { left: clamp(16px, 24%, calc(100% - 478px)); right: auto; width: min(462px, calc(100% - 24px));
+    top: 55px; max-height: calc(100% - 73px) }
+  & .wn-mine-pane { padding-bottom: 12px }
+  & .wn-mine-who { display: flex; align-items: center; gap: 10px; padding: 13px 16px 12px; border-bottom: 1px solid var(--fine); flex-wrap: wrap }
+  & .wn-mine-face { width: 34px; height: 34px; flex: none; font-size: 15px }
+  & .wn-mine-who-main { flex: 1; min-width: 130px; display: flex; flex-direction: column; gap: 1px }
+  & .wn-mine-who-main b { font-size: 15px }
+  & .wn-mine-who-main small { font-size: 12px }
+  & .wn-mine-who-main em[data-mine-binding] { align-self: flex-start; font-style: normal; font-size: 11px; font-weight: 600;
+    color: var(--accent); background: var(--accent-bg); border-radius: 4px; padding: 1px 6px; margin-top: 3px }
+  & .wn-mine-return { margin-top: 0; padding: 7px 11px; font-size: 12.5px; gap: 5px }
+  & .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
+  & .wn-mine-heading b { color: var(--text); font-size: 13px }
+  & .wn-mine-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 8px }
+  & .wn-mine-row { display: flex; align-items: center; justify-content: flex-start; gap: 9px; width: 100%; min-width: 0;
+    padding: 8px; border-radius: 9px; text-align: left }
+  & .wn-mine-row:hover { background: var(--wash) }
+  & .wn-mine-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px }
+  & .wn-mine-row-main strong { font-size: 13px; color: var(--text); font-weight: 600; white-space: normal; overflow-wrap: anywhere }
+  & .wn-mine-row-main small { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & .wn-mine-row-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right }
+  & .wn-mine-row-meta b { font-size: 11.5px; font-weight: 600; color: var(--mine-tone) }
+  & .wn-mine-row-meta small { font-size: 11px; color: var(--muted); white-space: nowrap }
+  & .wn-mine-empty { margin: 4px 16px; font-size: 12.5px; color: var(--muted) }
+  & .wn-mine-note { margin: 11px 16px 0; padding-top: 10px; border-top: 1px solid var(--fine); font-size: 11.5px; color: var(--muted); line-height: 1.65 }
   & .pop-search { width: min(565px,96%); left: 50%; transform: translateX(-50%); top: 10%; max-height: 76% }
   & .wn-results { max-height: 55vh; overflow: auto; padding: 6px; overflow-wrap: anywhere }
   & .wn-results [aria-selected=true] { background: var(--accent-bg) }

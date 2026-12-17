@@ -1,5 +1,5 @@
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
-import { project, type Snapshot, type View } from './data.ts';
+import { project, type Snapshot, type View, type Viewer } from './data.ts';
 import { createSurface } from './surface.ts';
 import { styles } from './styles.ts';
 
@@ -36,12 +36,13 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       const ctrl = new AbortController();
       active.current = ctrl;
       let timer = 0;
+      let viewer: Viewer | undefined;
       const fail = () => { if (!ctrl.signal.aborted) clear('error'); };
       const read = (snap: Snapshot) => {
         const previous = current.current?.snapshot;
         if (previous && previous.version === snap.version && previous.digest === snap.digest) return;
         if (previous && previous.version >= snap.version) throw Error('Stale workspace');
-        const next = project(snap);
+        const next = project(snap, viewer);
         current.current = next;
         set(next);
         show('ready');
@@ -61,6 +62,24 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         const result = await res.json();
         if (ctrl.signal.aborted) return;
         if (result?.status !== 'ok' || !result.snapshot) return fail();
+        // The host decides who the authenticated viewer is. This is optional:
+        // without a binding the map shows the authorized portfolio exactly as
+        // before; a denied read follows the same revocation path.
+        try {
+          const readViewer = await fetch(base + '/viewer', { cache: 'no-store', signal: ctrl.signal,
+            headers: { Accept: 'application/json' } });
+          if (ctrl.signal.aborted) return;
+          if (readViewer.status === 401 || readViewer.status === 403) { clear('revoked'); return; }
+          if (readViewer.ok) {
+            const found = await readViewer.json();
+            if (ctrl.signal.aborted) return;
+            if (found?.status === 'ok' && typeof found.viewer?.personId === 'string' && found.viewer.personId) {
+              viewer = { personId: found.viewer.personId,
+                binding: typeof found.viewer.binding === 'string' ? found.viewer.binding : 'synthetic-demo',
+                ...(typeof found.viewer.label === 'string' ? { label: found.viewer.label } : {}) };
+            }
+          }
+        } catch { if (ctrl.signal.aborted) return; }
         // Verify the snapshot on the authorized live stream before first paint.
         const es = new EventSource(base + '/events');
         stream.current = es;

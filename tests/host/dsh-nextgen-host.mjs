@@ -73,9 +73,13 @@ try {
   expect(output).toContain('WORKNERVE_NEXTGEN_HOST_MODE nextgen');
   browser = await chromium.launch({ channel: 'chrome' });
   // Anonymous peer must be rejected before touching the NextGen runtime.
-  for (const path of ['/__worknerve_next/workspace', '/__worknerve_next/events']) {
+  for (const path of ['/__worknerve_next/workspace', '/__worknerve_next/events', '/__worknerve_next/viewer']) {
     const response = await fetch(origin + path);
     assert.ok([401, 403].includes(response.status), path + ' anonymous access should be rejected, got ' + response.status);
+    if (path.endsWith('/viewer')) {
+      const body = await response.text();
+      assert.ok(!body.includes('P-ZHOU') && !body.includes('"viewer"'), 'anonymous viewer read must not reveal a demo identity: ' + body);
+    }
   }
   const page = await startPage(url);
   const api = page.request;
@@ -106,6 +110,21 @@ try {
   assert.equal((await response.json()).snapshot.version, 1);
   response = await api.get(origin + '/__worknerve_next/workspace?objectId=NOPE');
   assert.equal(response.status(), 404);
+
+  // Authenticated demo viewer binding: readable only with the same grant as the
+  // workspace, never part of the source observation or workspace snapshot.
+  assert.equal(Object.hasOwn(initial.snapshot, 'viewer'), false);
+  assert.ok(initial.snapshot.people.some(person => person.id === 'P-ZHOU'));
+  const expectedViewer = { status: 'ok', viewer: { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' } };
+  response = await api.get(origin + '/__worknerve_next/viewer');
+  assert.equal(response.status(), 200);
+  assert.equal(response.headers()['cache-control'], 'no-store');
+  assert.deepEqual(await response.json(), expectedViewer);
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    response = await api.fetch(origin + '/__worknerve_next/viewer', { method, headers: headers(origin), data: method === 'DELETE' ? undefined : {} });
+    assert.equal(response.status(), 405, method + ' viewer must be method-not-allowed');
+    assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'method-not-allowed' });
+  }
 
   // Real observe stream: baseline -> control next -> invalidate -> fresh v2 snapshot.
   await page.evaluate(() => {
@@ -145,6 +164,11 @@ try {
   response = await api.get(origin + '/__worknerve_next/workspace');
   assert.equal(response.status(), 403);
   assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'revoked' });
+  response = await api.get(origin + '/__worknerve_next/viewer');
+  assert.equal(response.status(), 403);
+  const revokedViewer = await response.text();
+  assert.deepEqual(JSON.parse(revokedViewer), { status: 'unavailable', reason: 'revoked' });
+  assert.ok(!revokedViewer.includes('P-ZHOU') && !revokedViewer.includes('"viewer"'), 'revoked viewer read must not reveal a demo identity');
   response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'grant' } });
   const granted = await response.json();
   assert.equal(granted.ok, true); assert.equal(granted.result.authGeneration, 3);
@@ -152,6 +176,9 @@ try {
   assert.equal(response.status(), 200);
   const freshBaseline = await response.json();
   assert.equal(freshBaseline.snapshot.version, 2);
+  response = await api.get(origin + '/__worknerve_next/viewer');
+  assert.equal(response.status(), 200);
+  assert.deepEqual(await response.json(), expectedViewer);
   const oldClosedCount = await page.evaluate(() => window.__nextEvents.filter(e => e.type === 'closed').length);
   assert.equal(oldClosedCount, 1);
   await page.close();
@@ -171,11 +198,14 @@ try {
   assert.equal(restarted.snapshot.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
   response = await page2.request.get(origin2 + '/__worknerve_next/workspace?version=1');
   assert.equal((await response.json()).snapshot.version, 1);
+  response = await page2.request.get(origin2 + '/__worknerve_next/viewer');
+  assert.equal(response.status(), 200);
+  assert.deepEqual(await response.json(), expectedViewer);
   response = await page2.request.post(origin2 + '/__worknerve_next/control', { headers: headers(origin2), data: { action: 'next' } });
   const afterRestartNext = await response.json();
   assert.equal(afterRestartNext.ok, false); assert.equal(afterRestartNext.result.status, 'up-to-date');
   await page2.close();
-  console.log('NextGen Host API real DSH Web smoke passed: auth filter, full/scoped/neighborhood/version queries, SSE snapshot/invalidate/snapshot, revoke closed+denied, grant fresh baseline, restart persistence.');
+  console.log('NextGen Host API real DSH Web smoke passed: auth filter, full/scoped/neighborhood/version queries, authenticated demo viewer binding (revoke denied / grant restored / method-not-allowed), SSE snapshot/invalidate/snapshot, revoke closed+denied, grant fresh baseline, restart persistence.');
 } catch (error) {
   if (output) console.error('trial output tail:', output.split(/\r?\n/).slice(-12).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]'));
   throw error;

@@ -151,6 +151,25 @@ export type NextGenQueryResult =
   | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
   | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' }>;
 
+/** Authenticated demo viewer binding for the personal default view.
+ * Only the built-in synthetic demonstration environment supplies this
+ * identity. It is a demo binding for presentation, not part of a source
+ * observation or workspace snapshot, and it grants no access or authority of
+ * its own: the viewer route is readable only while the same owner grant that
+ * authorizes the workspace read is active. */
+export type NextGenViewer = Readonly<{
+  personId: string;
+  binding: 'synthetic-demo';
+  label: string;
+}>;
+
+/** Result of the authenticated viewer read. `viewer: null` means the
+ * authorized snapshot is readable but does not contain the demo person, so no
+ * identity is asserted. Unavailable reasons mirror the workspace read. */
+export type NextGenViewerResult =
+  | Readonly<{ status: 'ok'; viewer: NextGenViewer | null }>
+  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'unauthorized' | 'method-not-allowed' }>;
+
 export type NextGenApplyResult =
   | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }>
   | Readonly<{ status: 'invalid'; errors?: readonly string[] }>
