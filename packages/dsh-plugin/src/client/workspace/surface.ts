@@ -13,6 +13,7 @@ import { inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
+import { loadScene, saveScene, type Scene } from './scene.ts';
 import { styles } from './styles.ts';
 
 interface Props {
@@ -51,6 +52,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const detailsRef = React.useRef<Target[]>([]);
     const memory = React.useRef(new Map<string, Target[]>());
     const selection = React.useRef(nav.c.key);
+    const sceneReady = React.useRef(false);
+    const saveTimer = React.useRef(0);
+    const comparedRef = React.useRef(compared); comparedRef.current = compared;
+    const fixedRef = React.useRef(fixed); fixedRef.current = fixed;
+    const viewRef = React.useRef(v); viewRef.current = v;
     // The camera selection is the single source of truth for what the reader
     // is looking at. Each open detail stack is remembered per selected place
     // so moving along a dependency or returning restores the matching object
@@ -134,6 +140,47 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (node?.kind === 'task') commit([{ kind: 'task', id: node.id, req: node.req }]);
       else commit([]);
     }, [selectionKey]);
+    // Restore the scene last left in this tab after the first layout has
+    // measured the map. Only objects still present in this exact authorized
+    // workspace/viewer survive; reset/Home still returns to personal default.
+    layout(() => {
+      if (sceneReady.current) return;
+      sceneReady.current = true;
+      const saved = loadScene(v);
+      if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack })) return;
+      selection.current = nav.c.key;
+      detailsRef.current = saved.details;
+      inspect(saved.details);
+      memory.current.clear();
+      if (nav.c.key && saved.details.length) memory.current.set(nav.c.key, saved.details);
+      setCompared(saved.compare);
+      keep(new Map(saved.fixed));
+    }, []);
+    const currentScene = (): Scene => ({
+      version: 1,
+      camera: { ...nav.c },
+      stack: nav.stack.map(bookmark => ({ c: { ...bookmark.c }, ...(bookmark.focus !== undefined ? { focus: bookmark.focus } : {}) })),
+      details: detailsRef.current,
+      compare: comparedRef.current,
+      fixed: [...fixedRef.current.entries()]
+    });
+    const sceneRef = React.useRef(currentScene); sceneRef.current = currentScene;
+    layout(() => {
+      if (!sceneReady.current) return;
+      clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => saveScene(viewRef.current, sceneRef.current()), 140);
+      return () => clearTimeout(saveTimer.current);
+    }, [v, nav.c, compared, fixed, details]);
+    React.useEffect(() => {
+      const flush = () => { if (sceneReady.current) saveScene(viewRef.current, sceneRef.current()); };
+      const away = () => { if (document.visibilityState === 'hidden') flush(); };
+      window.addEventListener('pagehide', flush);
+      document.addEventListener('visibilitychange', away);
+      return () => {
+        window.removeEventListener('pagehide', flush);
+        document.removeEventListener('visibilitychange', away);
+      };
+    }, []);
 
     const close = () => {
       menuSet(null);
@@ -443,7 +490,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-task': selected?.task ?? '', 'data-target': c.key,
-      'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '' },
+      'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
+      'data-filter': c.filter },
       h('style', null, styles + planStyles + compareStyles), primary,
       h('div', { className: 'wn-content' },
         indexOpen && dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index')),

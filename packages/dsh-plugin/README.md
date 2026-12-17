@@ -61,10 +61,12 @@ node scripts/trial-dsh-workbench.mjs
 
 选择“保留在地图”可以在当前页面临时覆盖一条路线的推荐，“恢复自动”重新跟随来源。关闭地图或撤权后清空。默认不需任何标记操作。试用只消费本地获准的合成记录，模型插件关闭，不发送正文、不发起推理或创建 Agent 会话。文档正文是可选纯文本，旧版本仅有元数据时按原样显示。
 
+**继续上次观察。** 同一标签页内刷新或暂时离开 DSH 再回来，会恢复上次的筛选、时间范围与精度、相机位置、当前选中对象、打开的对象详情、临时共同观察和“保留在地图”的选择，返回按钮仍能沿之前的观察历史回溯；`Home` 或“回到我的工作”仍回到默认视野。记忆只保存在当前标签页的会话存储中，内容只有坐标、编号和观察选择，不含业务正文或标题；它绑定当前授权工作区与查看者，工作区或身份不同不会复用。撤权、未授权或切到旧版入口会立即清除；重新授权后按最新快照重新计算。关闭标签页或新开标签页不会恢复旧位置。
+
 ### 复验与回退
 
-- `node tests/host/dsh-nextgen-map.mjs` 驱动真实 DSH Web 与 Chrome，经过原生入口、已授权 API、SQLite 和 SSE。除总览、阶段内部地图、失败测试轮次、实时更新、撤权恢复与重启持久外，还验证个人工作默认视野（查看者绑定、所属需求下展开、我的工作面板定位/返回/收缩、实时完成后离开清单）、共同观察带的时间坐标、原归属、未知日期、打开原对象不移动镜头和清空。截图与逐帧记录在 `.nx/map`。设置 `WORKNERVE_MAP_RECORD=1` 并确保 Playwright 的 FFmpeg 可用可同时录制第一段操作。触控使用浏览器模拟输入。
-- `node tests/host/dsh-nextgen-host.mjs` 检查授权、版本、关系查询与变更流，以及 `/__worknerve_next/viewer` 的鉴权、撤权拒绝、恢复与重启后读取。`node --test tests/integration/nextgen-map.test.mjs` 覆盖文档投影、错误关联、跨日、并列推荐与锚点；`node --test tests/integration/nextgen-compare.test.mjs` 覆盖跨需求/跨层级共同观察的时间对齐、原归属、未知日期、R-104 失败测试项到设计依据的真实链路，以及合成观察不含未来事实；`node --test tests/integration/nextgen-personal.test.mjs` 覆盖无绑定降级、显式责任归属、优先级与未知日期、个人起点。
+- `node tests/host/dsh-nextgen-map.mjs` 驱动真实 DSH Web 与 Chrome，经过原生入口、已授权 API、SQLite 和 SSE。除总览、阶段内部地图、失败测试轮次、实时更新、撤权恢复与重启持久外，还验证个人工作默认视野（查看者绑定、所属需求下展开、我的工作面板定位/返回/收缩、实时完成后离开清单）、离开后刷新恢复观察现场（筛选/相机/选中对象/详情/共同观察/返回历史、只存编号坐标、撤权清除）、共同观察带的时间坐标、原归属、未知日期、打开原对象不移动镜头和清空。截图与逐帧记录在 `.nx/map`。设置 `WORKNERVE_MAP_RECORD=1` 并确保 Playwright 的 FFmpeg 可用可同时录制第一段操作。触控使用浏览器模拟输入。
+- `node tests/host/dsh-nextgen-host.mjs` 检查授权、版本、关系查询与变更流，以及 `/__worknerve_next/viewer` 的鉴权、撤权拒绝、恢复与重启后读取。`node --test tests/integration/nextgen-map.test.mjs` 覆盖文档投影、错误关联、跨日、并列推荐与锚点；`node --test tests/integration/nextgen-compare.test.mjs` 覆盖跨需求/跨层级共同观察的时间对齐、原归属、未知日期、R-104 失败测试项到设计依据的真实链路，以及合成观察不含未来事实；`node --test tests/integration/nextgen-personal.test.mjs` 覆盖无绑定降级、显式责任归属、优先级与未知日期、个人起点；`node --test tests/integration/nextgen-scene.test.mjs` 覆盖观察记忆按工作区/查看者隔离、无效对象/跟踪剔除、相机与历史恢复。
 - 默认数据库为试用目录内的 `worknerve-nextgen-workspace.sqlite`。旧试用目录沿用其历史内容。要查看新样本，在新的临时目录启动即可。
 - `node scripts/trial-dsh-workbench.mjs --r101` 保留原有 R-101 工作台。点击计划和轨迹查看依据，从“合成数据”依次模拟改期到 12/20、12/22、12/24、12/26。该路径使用独立的 `worknerve-trial-r101.sqlite`，由 `node tests/host/dsh-workbench-builtin.mjs` 复验。
 - 对照 [Atlas 原体验与地图原则](../../docs/PRODUCT-ROADMAP.md#nextgen-product-principles)。本试用保留原 P2 验收义务，模拟数据、触控模拟和浏览器录屏均不覆盖企业接入、物理触控板、完整读屏及长期运行验收。

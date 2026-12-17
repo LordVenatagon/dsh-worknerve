@@ -4,7 +4,7 @@ import { anchored, buildWorld, clamp, containsRegion, regionPad, mix, minZoom, m
 import { personalWork } from './personal.ts';
 
 export type Camera = Lens & { key: string; filter: Filter; trace: Trace | null };
-type Bookmark = { c: Camera; focus?: string };
+export type Bookmark = { c: Camera; focus?: string };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
@@ -63,6 +63,38 @@ export class CameraDriver {
     this.zero = this.start();
     if (this.initial) this.c = this.zero;
     this.notify();
+  }
+  /** Restore an observation saved in this browser. Only places and business
+   * objects still present in the current authorized view are accepted. */
+  restore(state: { c: unknown; stack?: ReadonlyArray<{ c: unknown; focus?: unknown }> }): boolean {
+    const filters: Filter[] = ['active', 'completed', 'changed', 'late', 'blocked', 'all'];
+    const saved = (raw: any): Camera | undefined => {
+      if (!raw || typeof raw !== 'object') return;
+      const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z), time = Number(raw.time);
+      if (![x, y, z, time].every(Number.isFinite) || z <= 0 || time <= 0) return;
+      const filter: Filter = filters.includes(raw.filter) ? raw.filter : 'active';
+      const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
+        && typeof raw.trace.id === 'string' && this.view.places.has(raw.trace.kind + '/' + raw.trace.id)
+        ? { kind: raw.trace.kind as Trace['kind'], id: raw.trace.id } : null;
+      let key = typeof raw.key === 'string' && this.nodes.has(raw.key) ? raw.key : '';
+      if (key) {
+        const route = this.world.byId.get(this.nodes.get(key)!.req);
+        const visible = new Set(this.view.filtered(filter));
+        if (!route || !visible.has(route.row)) key = '';
+      }
+      return this.safe({ ...this.c, x, y, z: clamp(z, minZoom, maxZoom), time: clamp(time, .5, 3.5), key, filter, trace });
+    };
+    const camera = saved(state?.c);
+    if (!camera) return false;
+    this.stop();
+    this.initial = false;
+    this.c = camera;
+    this.stack = (Array.isArray(state.stack) ? state.stack : []).flatMap(entry => {
+      const c = saved(entry?.c);
+      return c ? [{ c, ...(typeof entry.focus === 'string' ? { focus: entry.focus } : {}) }] : [];
+    }).slice(-48);
+    this.notify();
+    return true;
   }
   get nodes() { return this.world.nodes; }
   get visible() {

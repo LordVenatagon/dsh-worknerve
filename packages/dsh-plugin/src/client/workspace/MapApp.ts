@@ -1,6 +1,7 @@
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { project, type Snapshot, type View, type Viewer } from './data.ts';
 import { createSurface } from './surface.ts';
+import { clearSceneStorage } from './scene.ts';
 import { styles } from './styles.ts';
 
 const base = '/__worknerve_next';
@@ -20,6 +21,9 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const stream = React.useRef<EventSource | null>(null);
     const current = React.useRef<View | null>(null);
     const clear = (status: State) => {
+      // Revoked/unauthorized content must not leave a restorable observation
+      // behind in browser storage.
+      if (status === 'revoked') clearSceneStorage();
       stream.current?.close();
       stream.current = null;
       current.current = null;
@@ -55,6 +59,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         // The legacy DSH Web server serves its HTML shell for an unknown route.
         // Never reinterpret an unavailable, malformed or denied view as R-101.
         if (!retry && (res.status === 404 || (res.ok && res.headers.get('content-type')?.includes('text/html')))) {
+          clearSceneStorage();
           show('legacy');
           return;
         }

@@ -624,6 +624,56 @@ try {
   await expect(app().locator('[data-compare]')).toHaveCount(4);
   await app().locator('.wn-compare-clear').click();
   await expect(app().locator('[data-compare-bar]')).toHaveCount(0);
+
+  // Leaving and returning to the tab restores the observation, not only the
+  // data: filter, camera, selected task, Inspector stack, comparison and back
+  // history. Stored state carries no business text; revocation clears it.
+  await app().locator('.wn-head .wn-mode').first().click();
+  await delay(160);
+  await app().locator('[data-filter="all"]').click();
+  await delay(560);
+  await expect(app()).toHaveAttribute('data-filter', 'all');
+  await key('Control+k');
+  await page.getByRole('combobox').fill('T-104-4-4');
+  await delay(180);
+  await key('Enter');
+  await delay(620);
+  await button('查看当前对象详情').click();
+  await delay(240);
+  await attr('compare-toggle', 'task/T-104-4-4').click();
+  await delay(320);
+  const savedScene = await read();
+  assert.equal(savedScene.task, 'T-104-4-4');
+  await expect(app().locator('[data-compare]')).toHaveCount(1);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await delay(1350);
+  if (!await app().isVisible()) await button('需求动态').click();
+  await app().waitFor({ timeout: 18000 });
+  await delay(720);
+  await assertRestored(savedScene, 'scene restored after reload');
+  await expect(app()).toHaveAttribute('data-filter', 'all');
+  await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('数据一致性检查');
+  await expect(app().locator('[data-compare]')).toHaveCount(1);
+  await expect(attr('compare-open', 'task/T-104-4-4')).toBeVisible();
+  await expect(button('返回上个位置')).toBeVisible();
+  const stored = await page.evaluate(() => Object.keys(sessionStorage)
+    .filter(k => k.startsWith('worknerve.nextgen.scene.')).map(k => sessionStorage.getItem(k) ?? '').join(''));
+  assert.ok(stored.length > 0 && !stored.includes('数据一致性检查未通过') && !stored.includes('客户数据迁移演练'),
+    'observation memory stores coordinates, ids and choices rather than business text');
+  await snap('scene-restored');
+  await button('返回上个位置').click();
+  await delay(560);
+  await expect(app()).toHaveAttribute('data-filter', 'all');
+  await expect(app()).toHaveAttribute('data-target', '');
+  await expect(app().locator('#mp-inspector')).toHaveCount(0);
+  await app().locator('.wn-sync').click();
+  await delay(160);
+  await page.locator('#mp-revoke-btn').click();
+  await page.locator('[data-mp-state-panel="revoked"]').waitFor();
+  assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage).filter(k => k.startsWith('worknerve.nextgen.scene.'))), []);
+  evidence.scene = { restored: savedScene, memoryClearedOnRevoke: true };
+  evidence.events.push('observation memory restore after reload, back history, no business text stored, cleared on revoke');
   evidence.compare = { rows: compareRows.map(({ dotX, ...r }) => r), pxPerDay };
   evidence.events.push('cross-level observation, shared time, origins, unknown date, reversible inspector, clear');
   assert.deepEqual(evidence.errors, []);
