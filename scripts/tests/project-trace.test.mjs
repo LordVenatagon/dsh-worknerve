@@ -78,6 +78,8 @@ test('R-101 links business inputs, the actual DD-09 example and Atlas in the sam
   assert.equal(rows['XCON-04'].length, 2);
   const scenario = rows['R-101'];
   assert.deepEqual(traceDesign(commit, ['R-101']).rows['R-101'], scenario);
+  const vision = scenario.find(row => row.path === 'docs/PRODUCT-VISION.md');
+  assert.match(vision.text, /多对多.*独立任务/);
   const body = scenario.find(row => row.path.endsWith('/WORKBENCH.md'));
   assert.match(body.text, /保持选中.*真实改期发生时间.*新计划日期/);
   assert.ok(scenario.some(row => row.path.endsWith('/STRUCTURE.md')));

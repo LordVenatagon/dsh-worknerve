@@ -7,7 +7,7 @@ const structure = 'docs/architecture/software/STRUCTURE.md';
 const adapterMatrix = 'docs/adapter/T02-ACCEPTANCE-MATRIX.md';
 const sources = [
   'docs/architecture/software/*.md', 'docs/adapter/ED-*.md',
-  'docs/PERCEPTION-ARCHITECTURE.md', 'docs/BUSINESS-CONTEXT.md',
+  'docs/PRODUCT-VISION.md', 'docs/PERCEPTION-ARCHITECTURE.md', 'docs/BUSINESS-CONTEXT.md',
   adapterMatrix, 'docs/FIRST-RELEASE-GATES.md', 'docs/PRODUCT-ROADMAP.md',
 ];
 const git = (...args) => execFileSync('git', args, {
@@ -21,7 +21,7 @@ export function traceDesign(revision, selectors) {
   }
   const commit = git('rev-parse', '--verify', revision + '^{commit}').trim();
   const scenario = selectors.includes('R-101');
-  const pattern = '^(' + (scenario ? '\\| F3 |\\*\\*|<a id="dsh-first"|' : '') +
+  const pattern = '^(' + (scenario ? '\\| F3 |\\*\\*|<a id="dsh-first"|观察层级|' : '') +
     '\\| *[A-Z][A-Z0-9-]*[0-9] *\\||#{1,6} )';
   const lines = git('grep', '--no-color', '-n', '-E', pattern, commit, '--', ...sources);
   const result = collectRows(lines, selectors.filter(id => id !== 'R-101'));
@@ -46,6 +46,7 @@ export function traceReschedule(lines, files) {
   const gaps = [];
   const gates = 'docs/FIRST-RELEASE-GATES.md';
   const anchors = [
+    ['docs/PRODUCT-VISION.md', '观察层级'],
     ['docs/PRODUCT-ROADMAP.md', '<a id="dsh-first">'],
     ['docs/architecture/software/README.md', '| F3 业务与产品实现 |'],
     [structure, '##### 6.5.1 第一轮：R-101'],
