@@ -226,6 +226,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         else if (key === 'Enter' && results[cursor] && !e.isComposing && (e.target as HTMLElement).tagName === 'INPUT') visit(results[cursor]);
         else return;
       } else if (key === 'Backspace' && !menu) previous();
+      // Recenter/fit are map commands: while reading an Inspector they close
+      // the reading context and return the map, instead of being ignored.
+      else if (detail && !menu && key === 'Home') { showTip(null); commit([]); nav.reset(); }
+      else if (detail && !menu && key === '0') { showTip(null); commit([]); nav.fit(); }
       else if (menu || detail || e.ctrlKey || e.metaKey) return;
       else if (key === '/' || key === 'i') toggle('search');
       else if (key === 'f') nav.fit();

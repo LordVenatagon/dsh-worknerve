@@ -480,10 +480,20 @@ try {
   await delay(560);
   await assertRestored(failedRound, 'back to failed test round');
   await expect(app().locator('[data-mp-inspector=event]')).toContainText('数据一致性检查未通过，3 条回执缺失');
-  await key('Escape');
-  await key('Escape');
+  const zoomBox = await app().locator('.wn-zoom').boundingBox();
+  const inspectorBox = await app().locator('#mp-inspector').boundingBox();
+  assert.ok(zoomBox && inspectorBox && zoomBox.x + zoomBox.width <= inspectorBox.x,
+    'map zoom controls stay clear of the Inspector');
+  await button('回到初始位置').click();
+  await delay(480);
+  await assertRestored(pathHome, 'map control returns to overview while Inspector open');
+  await expect(app().locator('#mp-inspector')).toHaveCount(0);
+  await attr('spot', 'DOC-101-DESIGN').click();
+  await delay(240);
+  await expect(app().locator('#mp-inspector')).toBeVisible();
   await key('Home');
-  await assertRestored(pathHome, 'verification path returns to overview');
+  await assertRestored(pathHome, 'Home closes Inspector and returns to overview');
+  await expect(app().locator('#mp-inspector')).toHaveCount(0);
   evidence.path = { failed: failedRound, events: 'R-104 failed round → T-104-3-3 → DOC-104-DESIGN → back → overview' };
   evidence.events.push('R-104 failed test round, design basis, synced inspector, reversible return');
 

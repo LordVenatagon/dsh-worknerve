@@ -153,6 +153,8 @@ export const styles = `
   & .wn-zoom .wn-ctl { color: var(--body) }
   & .wn-zoom .wn-ctl:nth-child(3) { border-top: 1px solid var(--line) }
   & .wn-zoom .wn-ctl[aria-pressed=true] { background: var(--accent-bg); color: var(--accent) }
+  & .wn-zoom, & .wn-minimap { transition: right 140ms ease }
+  &:has(.wn-inspector) .wn-zoom, &:has(.wn-inspector) .wn-minimap { right: 422px }
   & .wn-hit, & .wn-label { position: absolute; top: 0; left: 0; border-radius: 7px; cursor: zoom-in; touch-action: none }
   & .wn-hit { border-radius: 50%; z-index: 2 }
   & .wn-plane .wn-hit:focus-visible { background: var(--accent-bg) }
