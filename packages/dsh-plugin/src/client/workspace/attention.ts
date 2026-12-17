@@ -1,4 +1,5 @@
 import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
+import { personalWork } from './personal.ts';
 
 export interface Spotlight {
   target: Target;
@@ -156,6 +157,20 @@ export function attention(view: View) {
     const at = entry.row.current?.plannedDate;
     return at ? Math.abs(atDay - day(at)) : Infinity;
   };
-  const centers = entries.slice().sort((a, b) => priority(a) - priority(b) || a.row.r.id.localeCompare(b.row.r.id));
+  const usual = entries.slice().sort((a, b) => priority(a) - priority(b) || a.row.r.id.localeCompare(b.row.r.id));
+  // With a known viewer, the four most pressing requirements where they have
+  // current work lead the spatial attention order, so overdue or due-today
+  // responsibility is visible at first open. All remaining requirements keep
+  // the normal portfolio order around them; no requirement is removed.
+  const personal = personalWork(view);
+  const lead: string[] = [];
+  for (const item of personal?.current ?? []) {
+    if (!lead.includes(item.reqId)) lead.push(item.reqId);
+    if (lead.length === 4) break;
+  }
+  const centers = lead.length ? [
+    ...lead.map(id => usual.find(entry => entry.row.r.id === id)).filter((entry): entry is DayEntry => !!entry),
+    ...usual.filter(entry => !lead.includes(entry.row.r.id))
+  ] : usual;
   return { entries, marks: marksFor(), marksFor, centers };
 }

@@ -54,13 +54,14 @@ export function personalWork(v: View): PersonalWork | undefined {
       }
     }
   }
-  // What needs action now comes first: blocked, overdue, due today, active,
-  // then upcoming ready work and unknown states. Later plans follow dates.
-  const rank = (i: MineItem) => i.task.state === 'blocked' ? 0 : i.overdueDays > 0 ? 1
-    : i.plannedDate === v.today ? 2 : i.task.state === 'active' ? 3 : i.task.state === 'ready' ? 4
-    : i.task.state === 'unknown' ? 5 : 6;
-  current.sort((a, b) => rank(a) - rank(b) || (a.plannedDate ?? '9999').localeCompare(b.plannedDate ?? '9999')
-    || a.reqId.localeCompare(b.reqId) || a.id.localeCompare(b.id));
+  // What needs action now comes first: blocked, overdue, due today, then the
+  // rest by planned date (active before ready on the same day, unknown last).
+  // Later plans follow their own dates.
+  const urgency = (i: MineItem) => i.task.state === 'blocked' ? 0 : i.overdueDays > 0 ? 1
+    : i.plannedDate === v.today ? 2 : i.task.state === 'unknown' ? 4 : 3;
+  const readiness = (i: MineItem) => i.task.state === 'active' ? 0 : i.task.state === 'ready' ? 1 : 2;
+  current.sort((a, b) => urgency(a) - urgency(b) || (a.plannedDate ?? '9999').localeCompare(b.plannedDate ?? '9999')
+    || readiness(a) - readiness(b) || a.reqId.localeCompare(b.reqId) || a.id.localeCompare(b.id));
   later.sort((a, b) => (a.plannedDate ?? '9999').localeCompare(b.plannedDate ?? '9999')
     || a.reqId.localeCompare(b.reqId) || a.id.localeCompare(b.id));
   const all = [...current, ...later];

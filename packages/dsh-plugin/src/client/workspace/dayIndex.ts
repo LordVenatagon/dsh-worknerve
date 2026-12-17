@@ -23,7 +23,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
   // At the default aligned scale each row has room for its personal tasks
   // under the requirement title. On very short rows they collapse to a count
   // so the title and route stay aligned.
-  const showMine = aligned && height >= 124;
+  const showMine = mobile || (aligned && height >= 124);
   return h('nav', { className: 'wn-index' + (mobile ? ' compact' : aligned ? ' wn-aligned' : ''), 'aria-label': '需求与当前阶段', 'data-native': '' },
     h('div', { className: 'wn-index-title' },
       h('b', null, trace?.kind === 'person' ? v.name(trace.id) + '参与的需求' : trace ? '相关需求' : label === '进行中' ? '当前进度' : label), aligned ? h('button', { className: 'wn-all', type: 'button', onClick: showAll }, '全部 ', list.length, icon(h, 'chevron-right', 13)) : h('span', null, list.length),

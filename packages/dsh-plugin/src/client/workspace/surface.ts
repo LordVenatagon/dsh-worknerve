@@ -298,7 +298,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       mine && h('button', { type: 'button', className: 'wn-mode wn-mine-open', 'data-mine-toggle': '',
         'aria-expanded': menu === 'mine', 'aria-label': '我的工作：' + mine.name + '，' + mine.current.length + ' 项现在',
         title: '查看我的工作并回到我的工作（' + (mine.label ?? '查看者身份') + '：' + mine.name + '）',
-        onClick: () => toggle('mine') }, icon(h, 'person'), '我的工作', h('b', null, mine.current.length)),
+        onClick: () => toggle('mine') }, icon(h, 'person'), h('span', { className: 'wn-mine-name' }, mine.name),
+        h('span', { className: 'wn-mine-demo' }, '演示'), h('span', { className: 'wn-mine-word' }, '我的工作'),
+        h('b', null, mine.current.length)),
       h('span', { className: 'wn-fill' }),
       h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': '搜索' },
         icon(h, 'search', 18), h('span', null, '搜索需求、任务、人员或证据'), h('kbd', null, 'Ctrl K')),
@@ -398,7 +400,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
               : h('p', { className: 'wn-mine-empty' }, '当前没有明确分配给你的进行中工作。'),
             mine.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, '接下来 ', h('b', null, mine.later.length), ' 项'),
             mine.later.length > 0 && h('div', { className: 'wn-mine-rows' }, mine.later.map(row)),
-            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。日期与状态来自同一授权快照。'));
+            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。“现在”按受阻、超期、今天优先，其余按计划日期排列。日期与状态来自同一授权快照。'));
         })(),
         menu === 'links' && row && h('div', { className: 'wn-menu' },
           h('h3', null, row.r.id + ' · ' + row.r.title),

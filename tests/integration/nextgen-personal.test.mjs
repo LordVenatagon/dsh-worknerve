@@ -28,7 +28,7 @@ test('personal work follows explicit ownership, not attention, blocked work of o
   assert.equal(mine.name, '周岚');
   assert.equal(mine.binding, 'synthetic-demo');
   assert.equal(mine.label, '合成演示身份');
-  assert.deepEqual(mine.current.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-110-1-1', 'T-109-2-1', 'T-108-3-1']);
+  assert.deepEqual(mine.current.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-108-3-1', 'T-110-1-1', 'T-109-2-1']);
   assert.deepEqual(mine.later.map(i => i.id), ['T-115-4-1', 'T-107-4-1']);
   assert.equal(mine.all.length, 8);
   assert.ok(mine.all.every(i => i.task.ownerIds.includes('P-ZHOU')));
@@ -50,6 +50,11 @@ test('personal work follows explicit ownership, not attention, blocked work of o
   assert.equal(later.group, 'later');
   assert.equal(later.tone, 'planned');
   assert.equal(later.when, '计划 12/22');
+  // Overdue, due today and the next dated responsibilities lead the default
+  // spatial order; an unrelated high-attention requirement stays around them.
+  const centers = new CameraDriver(v, () => {}).world.today.centers.map(e => e.row.r.id);
+  assert.deepEqual(centers.slice(0, 5), ['R-113', 'R-104', 'R-101', 'R-108', 'R-106']);
+  assert.equal(centers.length, 22, 'no requirement is removed from the portfolio');
 });
 
 test('blocked responsibility is prioritised, unknown dates stay unknown and undated work remains reachable', () => {
