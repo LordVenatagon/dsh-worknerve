@@ -1,66 +1,427 @@
+// A real installed DSH Web instance, isolated trial profile and SQLite.
+// Observe rendered output, pointer positions and the admitted API only.
+// Run after pnpm build. Set WORKNERVE_MAP_RECORD=1 to keep a WebM as well.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
-// Real installed DSH Web + isolated trial profile (default NextGen). Exercises
-// WorkNerve Atlas (spatial map): rich world overview, pointer-targeted Alt+wheel
-// camera zoom into R-106 internal map, reverse, R-101 internal map with real
-// phases/tasks/dependency curves/evidence/docs/people/activity objects, relation
-// migration, history, real SSE rev2 / revoke / grant / reconnect, viewports.
-const root = fileURLToPath(new URL('../../', import.meta.url)); const desktopRoot = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
-if (!desktopRoot || process.platform !== 'win32') throw Error('Set WORKNERVE_DSH_DESKTOP_ROOT to an approved Windows DSH installation'); assert.ok(existsSync(join(desktopRoot, 'DeepSeek Harness.exe')));
-const shotsDir = join(root, '.nx', 'map'); await mkdir(shotsDir, { recursive: true }); const runRoot = await mkdtemp(join(await realpath(join(root, '.nx')), 'map-run-')); const state = join(runRoot, 'state'); const dbPath = join(state, 'nextgen-workspace.sqlite');
-let browser; let child; let exited; let output = '';
-const evidence = { startedAt: new Date().toISOString(), screenshots: [], assertions: [], geometry: [], metrics: {} };
-const shot = async (page, name) => { await delay(320); const path = join(shotsDir, name); await page.screenshot({ path }); evidence.screenshots.push(path); };
-function startHost() { const env = { ...process.env, WORKNERVE_DSH_DESKTOP_ROOT: desktopRoot, WORKNERVE_DSH_WORKBENCH_TRACE: '1', WORKNERVE_DSH_NEXTGEN_DB: dbPath }; delete env.WORKNERVE_DSH_WORKBENCH_MODE; delete env.WORKNERVE_DSH_WORKBENCH_DB; output = ''; child = spawn(process.execPath, [join(root, 'scripts/trial-dsh-workbench.mjs'), '--state', state], { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env }); let err = ''; child.stderr.setEncoding('utf8').on('data', d => { err += d; }); exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal }))); return new Promise((resolve, reject) => { const timer = setTimeout(() => reject(Error('trial timeout: ' + err.slice(-300))), 45000); child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; const m = output.match(/^WorkNerve 试用 URL:\s*(http:\/\/127\.0\.0\.1:\d+\S*)/m); if (m) { clearTimeout(timer); resolve(m[1]); } }); child.once('exit', code => { if (!output.includes('WorkNerve 试用 URL:')) { clearTimeout(timer); reject(Error('trial exited ' + code + ': ' + err.slice(-300))); } }); }); }
-async function stopHost() { if (!child) return; if (child.exitCode === null && child.signalCode === null) child.stdin.write('q\n'); const r = await Promise.race([exited, delay(14000, null, { ref: false })]); if (!r) { child.kill(); throw Error('trial did not stop'); } assert.equal(r.code, 0); child = undefined; }
-async function enter(page, url) { const r = await page.goto(url, { timeout: 25000, waitUntil: 'domcontentloaded' }); assert.ok(r?.ok()); await delay(1500); const pv = page.getByRole('button', { name: '继续' }); if (await pv.isVisible().catch(() => false)) await pv.click(); await delay(250); await page.getByRole('button', { name: '需求动态', exact: true }).click(); await page.waitForSelector('[data-mp-app]', { timeout: 20000 }); await delay(900); }
-const get = page => page.evaluate(() => { const el = document.querySelector('[data-mp-app]'); const s = el?.__map?.getState?.(); return s ? { camera: s.camera, timeK: s.timeK, focusId: s.focusId, taskId: s.taskId, selection: s.selection } : null; });
-async function waitState(page, pred, ms = 8500) { const t0 = Date.now(); while (Date.now() - t0 < ms) { const s = await get(page); if (s && pred(s)) return s; await delay(45); } throw Error('waitState timeout: ' + JSON.stringify(await get(page))); }
-const near = (a, b, tol, label) => assert.ok(Math.abs(a - b) <= tol, `${label}: actual=${a} expected=${b} tol=${tol}`); const sameCam = (a, b, label) => { near(a.x, b.x, 0.05, label + ' x'); near(a.y, b.y, 0.05, label + ' y'); near(a.z, b.z, 0.0005, label + ' z'); };
-async function altZoom(page, rowId, delta) { const row = page.locator(`[data-map-req="${rowId}"]`); const bb = await row.boundingBox(); assert.ok(bb, rowId + ' visible'); const px = bb.x + bb.width / 2, py = bb.y + bb.height / 2; await page.mouse.move(px, py); await page.keyboard.down('Alt'); await page.mouse.wheel(0, delta); await page.keyboard.up('Alt'); await delay(450); return { px, py }; }
-let url; let page;
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
+assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
+  'Set WORKNERVE_DSH_DESKTOP_ROOT to an approved Windows DSH installation');
+const dir = join(root, '.nx', 'map');
+await mkdir(dir, { recursive: true });
+const scratch = await mkdtemp(join(root, '.nx', 'map-run-'));
+let state = join(scratch, 'state');
+let db = join(state, 'map.sqlite');
+const record = process.env.WORKNERVE_MAP_RECORD === '1';
+const evidence = { started: new Date().toISOString(), screenshots: [], positions: [], events: [], errors: [] };
+let child, exited, browser, page;
+function start() {
+  const env = { ...process.env, WORKNERVE_DSH_NEXTGEN_DB: db, WORKNERVE_DSH_WORKBENCH_TRACE: '1' };
+  delete env.WORKNERVE_DSH_WORKBENCH_MODE;
+  delete env.WORKNERVE_DSH_WORKBENCH_DB;
+  child = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', '--state', state],
+    { env, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  exited = new Promise(resolve => child.once('close', resolve));
+  child.stderr.resume();
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => reject(Error('DSH trial startup timed out')), 45_000);
+    child.stdout.setEncoding('utf8').on('data', data => {
+      output += data;
+      const url = output.match(/^WorkNerve 试用 URL:\s*(http:\/\/127\.0\.0\.1:\d+\S*)/m)?.[1];
+      if (url) { clearTimeout(timer); resolve(url); }
+    });
+    child.once('exit', code => { clearTimeout(timer); reject(Error('DSH trial ended ' + code)); });
+  });
+}
+async function stop() {
+  if (!child) return;
+  if (child.exitCode === null && !child.signalCode) child.stdin.write('q\n');
+  const code = await Promise.race([exited, delay(15_000, 'timeout', { ref: false })]);
+  if (code === 'timeout') child.kill();
+  child = undefined;
+  assert.equal(code, 0, 'trial shutdown');
+}
+const app = () => page.locator('[data-mp-app]');
+const button = name => page.getByRole('button', { name, exact: true });
+const attr = (name, key) => app().locator('[data-' + name + '="' + key + '"]');
+const point = async el => {
+  const box = await el.boundingBox();
+  assert.ok(box, 'missing hit target ' + el);
+  return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)];
+};
+const read = () => app().evaluate(el => {
+  const { depth, center, scroll, timeScale, target, focus, task } = el.dataset;
+  return { z: +depth, x: +center, y: +scroll, time: +timeScale, target, focus, task };
+});
+const assertRestored = async (before, label) => {
+  const after = await read();
+  for (const key of ['x', 'y', 'z', 'time']) {
+    assert.ok(Math.abs(before[key] - after[key]) < .00001, label + ' ' + key + ' ' + JSON.stringify({ before, after }));
+  }
+  for (const key of ['target', 'focus', 'task']) assert.equal(after[key], before[key], label + ' ' + key);
+};
+async function snap(name) {
+  await delay(160);
+  await page.screenshot({ path: join(dir, name + '.png') });
+  evidence.screenshots.push(name);
+}
+async function enter(url, size, options = {}) {
+  page = await browser.newPage({ viewport: size, ...options });
+  page.setDefaultTimeout(6500);
+  const error = msg => evidence.errors.push(String(msg).replaceAll(/https?:\/\/\S+/gu, '[address]').slice(0, 200));
+  page.on('pageerror', error);
+  page.on('console', msg => {
+    if (['error', 'warning'].includes(msg.type()) && !/Failed to load resource:.*403/.test(msg.text())) error(msg.text());
+  });
+  await page.goto(url, { timeout: 25000, waitUntil: 'domcontentloaded' });
+  await delay(1100);
+  if (await button('继续').isVisible()) await button('继续').click();
+  await button('需求动态').click();
+  await app().waitFor({ timeout: 18000 });
+  await page.mouse.move(5, 7);
+  await delay(300);
+}
+async function go(id, type = 'label') {
+  await attr(type, id).click();
+  await delay(465);
+  assert.equal((await read()).target, id, 'go ' + id);
+}
+const key = async name => { await page.keyboard.press(name); await delay(440); };
+const close = async () => { await page.keyboard.press('Escape'); await delay(120); };
+const wheel = async ([x, y], delta, count = 1, modifier) => {
+  await page.mouse.move(x, y);
+  if (modifier) await page.keyboard.down(modifier);
+  for (let i = 0; i < count; i++) { await page.mouse.wheel(0, delta); await delay(74); }
+  if (modifier) await page.keyboard.up(modifier);
+  await delay(265);
+};
+async function checkIndex(count) {
+  const index = app().locator('.wn-index-list');
+  await expect(index.locator('[data-current]')).toHaveCount(count);
+  for (const [id, phase] of [['R-101','PH-101-2'], ['R-106','PH-106-1']]) {
+    const title = attr('current', id);
+    await expect(title).toBeInViewport({ ratio: .99 });
+    assert.ok(Math.abs((await point(title))[1] - (await point(attr('pin', phase)))[1]) <= 2);
+  }
+  await app().locator('.wn-all').click();
+  const all = page.getByRole('dialog', { name: '需求索引' });
+  await expect(all.locator('[data-current]')).toHaveCount(count);
+  await expect(all.locator('[data-current="R-116"]')).toBeVisible();
+  await close();
+  await expect(attr('spot', 'DOC-101-DESIGN')).toBeVisible();
+  const board = await app().locator('[data-plane]').boundingBox();
+  const [x] = await point(attr('date', '2026-12-16'));
+  assert.ok(Math.abs((x - board.x) / board.width - .418) < .01);
+  assert.ok(+((await read()).z) > .6);
+}
+async function readDesign(type) {
+  const before = await read();
+  await attr(type, 'DOC-101-DESIGN').click();
+  const doc = app().locator('[data-mp-inspector=document]');
+  await expect(doc).toContainText('发布检查清单设计文档');
+  await expect(doc).toContainText('回退演练分组');
+  await expect(doc).toContainText('前置任务');
+  await expect(doc).toContainText('规划观测 Agent');
+  await expect(doc).toContainText('v1.2');
+  await assertRestored(before, 'read in place');
+  if (type === 'spot') await snap('02-design');
+  await close();
+  await assertRestored(before, 'close');
+}
+async function measureZoom() {
+  const before = await read(), pin = attr('pin', 'PH-106-1');
+  const original = await point(pin);
+  const samples = page.evaluate(() => new Promise(resolve => {
+    const values = [], inputs = [], long = [];
+    const observer = new PerformanceObserver(list => long.push(...list.getEntries().map(e => e.duration)));
+    observer.observe({ type: 'longtask' });
+    const el = document.querySelector('[data-mp-app]');
+    const start = performance.now();
+    const wheel = () => inputs.push(performance.now());
+    el.addEventListener('wheel', wheel, true);
+    const sample = () => {
+      const pin = el.querySelector('[data-pin="PH-106-1"]')?.getBoundingClientRect();
+      const now = performance.now();
+      values.push({ now, z: +el.dataset.depth, focus: el.dataset.focus,
+        x: pin && pin.x + pin.width / 2, y: pin && pin.y + pin.height / 2 });
+      if (now - start < 1300) requestAnimationFrame(sample);
+      else { observer.disconnect(); el.removeEventListener('wheel', wheel, true); resolve({ values, inputs, long }); }
+    };
+    sample();
+  }));
+  await delay(78);
+  await wheel(original, -95, 8);
+  const { values, inputs, long } = await samples;
+  const frames = values.slice(1).map((f, i) => f.now - values[i].now).sort((a, b) => a - b);
+  const changing = values.filter(o => o.z > before.z + .001);
+  const drift = Math.max(...changing.map(o => Math.hypot(o.x - original[0], o.y - original[1])));
+  assert.ok(changing.length > 5 && new Set(changing.map(f => f.z)).size > 5);
+  assert.ok(changing.every(o => o.focus === 'R-106'), JSON.stringify({ before, original, first: changing[0],
+    wrong: changing.find(o => o.focus !== 'R-106'), after: await read() }));
+  const settled = changing.at(-1);
+  assert.ok(Number.isFinite(drift) && changing.slice(-5).every(o =>
+    o.z === settled.z && Math.hypot(o.x - settled.x, o.y - settled.y) < 1.5), 'stage did not settle');
+  assert.equal((await read()).target, 'PH-106-1');
+  evidence.motion = { frames: frames.length, unique: new Set(changing.map(f => f.z)).size, drift,
+    firstResponseMs: changing[0].now - inputs[0], medianMs: frames[Math.floor(.5 * frames.length)],
+    p95Ms: frames[Math.floor(.95 * frames.length)], long, values };
+  await snap('05-zoom');
+  await wheel(original, 95, 8);
+  await assertRestored(before, 'reverse wheel');
+}
+
+async function touch() {
+  const before = await read();
+  const [x, y] = await point(attr('pin', 'PH-101-2'));
+  const client = await page.context().newCDPSession(page);
+  const send = (type, distance) => client.send('Input.dispatchTouchEvent', {
+    type, touchPoints: distance ? [{ x: x - distance, y, id: 1 }, { x: x + distance, y, id: 2 }] : []
+  });
+  await send('touchStart', 27);
+  for (const size of [32, 40, 52, 65, 79]) { await send('touchMove', size); await delay(32); }
+  await send('touchEnd', 0);
+  await delay(350);
+  const after = await read();
+  assert.equal(after.focus, 'R-101');
+  assert.ok(after.z > before.z * 2);
+  assert.equal(after.time, before.time);
+  await snap('16-pinch');
+  await key('Escape');
+  await assertRestored(before, 'after pinch');
+  await client.detach();
+}
+
 try {
-  url = await startHost(); const origin = new URL(url).origin; browser = await chromium.launch({ channel: 'chrome' }); page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); const logs = []; page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') logs.push(m.type() + ': ' + m.text().slice(0, 220)); }); page.on('pageerror', e => logs.push('PAGEERROR: ' + e.message.slice(0, 260))); await enter(page, url);
+  const url = await start();
+  const origin = new URL(url).origin;
+  browser = await chromium.launch({ channel: 'chrome' });
+  evidence.chrome = browser.version();
+  const size = { width: 1440, height: 900 };
+  await enter(url, size, record ? { recordVideo: { dir, size } } : {});
+  const snapshot = async () => (await (await page.request.get(origin + '/__worknerve_next/workspace')).json()).snapshot;
+  const v1 = await snapshot(), n = v1.stats;
+  assert.equal(v1.version, 1);
+  await expect(app()).toHaveAttribute('data-digest', v1.digest);
+  for (const k of ['requirements', 'documents', 'people', 'systems', 'events', 'edges', 'agentActivities', 'evidence']) {
+    assert.equal(n[k], v1[k].length);
+  }
+  assert.equal(n.phases, v1.requirements.flatMap(r => r.phases).length);
+  assert.equal(n.tasks, v1.requirements.flatMap(r => r.phases).flatMap(p => p.tasks).length);
+  evidence.v1 = n;
+  const home = await read();
+  await checkIndex(n.activeRequirements);
+  await snap('01-now');
+  await readDesign('spot');
+  await readDesign('shortcut');
+  await key('0');
+  assert.ok((await read()).z < home.z * .6);
+  await expect(app().locator('[data-map-req]')).toHaveCount(n.activeRequirements);
+  await snap('03-whole');
+  await readDesign('shortcut');
+  await attr('spot', 'DOC-101-DESIGN').click();
+  await button('保留在地图').click();
+  await close();
+  await key('Escape');
+  await assertRestored(home, 'global');
+  await attr('spot', 'DOC-101-DESIGN').click();
+  await button('恢复自动').click();
+  await expect(app().locator('.wn-spot-reason')).toContainText('前置任务');
+  await close();
 
-  // 1. Real API↔map reconciliation + rich shared-world overview.
-  const api = await (await page.request.get(origin + '/__worknerve_next/workspace')).json(); assert.equal(api.snapshot.version, 1); const vv = await page.evaluate(() => { const v = document.querySelector('[data-mp-app]').__map.getView(); const root = document.querySelector('[data-mp-app]'); const map = root.querySelector('.mp-map').getBoundingClientRect(); const regs = [...root.querySelectorAll('[data-map-req]')]; const visible = regs.filter(r => { const b = r.getBoundingClientRect(); return b.right > map.left + 4 && b.left < map.right - 4 && b.bottom > map.top + 4 && b.top < map.bottom - 4; }); return { version: v.version, digest: v.digest, stats: v.stats, edges: v.rawEdges.length, ids: v.requirements.map(r => r.id).sort(), reqs: v.requirements.map(r => ({ id: r.id, title: r.title, currentPlan: r.currentPlan, originalPlan: r.originalPlan, lifecycle: r.lifecycle, changes: r.changes.length, phaseTitles: r.phases.map(p => p.title), taskIds: r.tasks.map(t => t.id), derivedDone: r.derivedDoneTasks, derivedTotal: r.derivedTotalTasks })).sort((a, b) => a.id.localeCompare(b.id)), regionCount: regs.length, visible: visible.map(r => r.getAttribute('data-map-req')), visibleTitles: visible.map(r => r.querySelector('.mp-card-title')?.innerText || ''), docW: document.documentElement.scrollWidth, rootW: root.clientWidth, rootSW: root.scrollWidth, text: root.innerText }; });
-  assert.equal(vv.version, 1); assert.equal(vv.digest, api.snapshot.digest); for (const k of ['requirements', 'active', 'completed', 'phases', 'tasks', 'people', 'documents', 'systems', 'events', 'evidence', 'agentActivities']) assert.equal(vv.stats[k], api.snapshot.requirements ? ({ requirements: 22, active: 16, completed: 6, phases: 98, tasks: 142, people: 8, documents: 30, systems: 5, events: 22, evidence: 27, agentActivities: 22 })[k] : vv.stats[k]); assert.equal(vv.edges, 659); assert.equal(vv.regionCount, 22); assert.ok(vv.visible.length >= 12, 'rich overview shows many real regions on first glance: ' + vv.visible.length); assert.ok(vv.visible.includes('R-106') && vv.visible.includes('R-101') && vv.visible.includes('R-113') && vv.visible.includes('R-118')); for (const r of vv.reqs) { const a = api.snapshot.requirements.find(x => x.id === r.id); assert.equal(r.title, a.title); assert.equal(r.currentPlan, a.currentPlan); assert.equal(r.originalPlan, a.originalPlan); assert.equal(r.lifecycle, a.lifecycle); assert.equal(r.changes, a.changes.length); assert.deepEqual(r.phaseTitles, a.phases.map(p => p.title)); assert.deepEqual(r.taskIds, a.phases.flatMap(p => p.tasks.map(t => t.id))); assert.equal(r.derivedTotal, r.taskIds.length); } assert.ok(vv.visibleTitles.every(t => t.trim().length > 0)); assert.ok(vv.text.includes('真实改期') || vv.text.includes('改期4次') && vv.text.includes('改期2次') && vv.text.includes('共同') || vv.text.includes('真实语义边')); assert.ok(vv.text.includes('R-101') && vv.text.includes('R-113')); assert.ok(!/Programme Desk|潮汐报|晶体|星域|指挥厅/.test(vv.text)); assert.equal(vv.docW, 1440); assert.equal(vv.rootW, vv.rootSW); const s0 = await get(page); await shot(page, '01-world-overview-1440x900.png'); evidence.geometry.push({ overview: { visible: vv.visible, count: vv.visible.length } }); console.log('MAP OVERVIEW PASS: 22 real regions in shared world, ' + vv.visible.length + ' visible first glance (' + vv.visible.join(', ') + '), full titles/facts match API');
+  // Calendar resolution and spatial depth have different anchors.
+  const date = await point(attr('date', '2026-12-18'));
+  await wheel(date, -180, 2);
+  const timed = await read();
+  assert.ok(timed.time > home.time);
+  assert.equal(timed.z, home.z);
+  assert.equal(timed.target, home.target);
+  assert.ok(Math.abs((await point(attr('date', '2026-12-18')))[0] - date[0]) <= 1);
+  await wheel(date, 180, 2);
+  await assertRestored(home, 'reverse ruler');
+  const label = await point(attr('label', 'R-106'));
+  await wheel(label, -100, 5, 'Alt');
+  assert.equal((await read()).target, 'PH-106-1');
+  await expect(attr('pin', 'PH-106-1')).toBeInViewport();
+  await snap('04-neighborhood');
+  await wheel(label, 100, 5, 'Alt');
+  await assertRestored(home, 'reverse title');
+  await measureZoom();
 
-  // 2. Independent time precision lens: plain wheel changes timeK only; camera/focus untouched; reverse exact.
-  const mapBox = await page.locator('.mp-map').boundingBox(); await page.mouse.move(mapBox.x + 720, mapBox.y + 360); await page.mouse.wheel(0, -360); await delay(380); const tk = await get(page); assert.ok(tk.timeK > 1.2, 'plain wheel zooms time precision only: ' + tk.timeK); sameCam(tk.camera, s0.camera, 'time lens keeps camera'); assert.equal(tk.focusId, null); await page.mouse.wheel(0, 360); await delay(380); const tkBack = await get(page); near(tkBack.timeK, 1, 0.004, 'reverse time precision'); sameCam(tkBack.camera, s0.camera, 'reverse time lens camera'); await shot(page, '02-overview-after-time-precision.png'); evidence.metrics.timeKAdvanced = tk.timeK; console.log('TIME LENS PASS: plain wheel changed timeK ×' + tk.timeK + ' while camera/focus untouched; reverse returned ×' + tkBack.timeK);
+  // Drag with momentum, interrupt by touching the map rather than waiting
+  // for the old destination, then go back one gesture.
+  const [x, y] = await point(app().locator('[data-plane]'));
+  await page.mouse.move(x, y); await page.mouse.down();
+  await page.mouse.move(x - 140, y - 92, { steps: 8 });
+  await page.mouse.up();
+  const released = await read();
+  await delay(90);
+  await page.mouse.down();
+  const stopped = await read();
+  assert.ok(stopped.x > released.x);
+  await delay(320);
+  await assertRestored(stopped, 'inertia interrupted');
+  await page.mouse.move(x - 146, y - 92); await page.mouse.up();
+  await key('Home');
 
-  // 3. R-106 pointer-targeted continuous camera zoom into internal map, then reverse exactly.
-  const row106 = page.locator('[data-map-req="R-106"]'); let bb = await row106.boundingBox(); const px = bb.x + bb.width / 2, py = bb.y + bb.height / 2; await page.mouse.move(px, py); await page.keyboard.down('Alt'); await page.mouse.wheel(0, -260); await delay(320); const mid106 = await get(page); assert.equal(mid106.focusId, 'R-106', 'first Alt wheel over R-106 locks R-106'); assert.ok(mid106.camera.z > s0.camera.z * 1.25 && mid106.camera.z < s0.camera.z * 2.1, 'intermediate continuous camera scale: ' + mid106.camera.z); const hitMid = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest?.('[data-map-req]')?.getAttribute('data-map-req'), [px, py]); assert.equal(hitMid, 'R-106', 'pointer anchored on R-106 world identity at intermediate scale'); near(mid106.timeK, 1, 0.002, 'semantic zoom keeps timeK'); await shot(page, '03-R106-intermediate-camera-zoom.png'); await page.mouse.wheel(0, -740); await delay(300); await page.keyboard.up('Alt'); const deep106 = await waitState(page, s => s.focusId === 'R-106' && s.camera.z > 3.3); await delay(500); near(deep106.timeK, 1, 0.002, 'deep zoom keeps time precision'); const int106 = await page.evaluate(() => { const root = document.querySelector('[data-mp-app]'); const r = root.querySelector('[data-map-req="R-106"]'); const bb = r.getBoundingClientRect(); const wrap = r.querySelector('.mp-internal'); const tasks = [...r.querySelectorAll('[data-map-task]')].map(x => x.getAttribute('data-map-task')); const ev = [...r.querySelectorAll('[data-map-evidence]')].map(x => x.getAttribute('data-map-evidence')); return { w: bb.width, h: bb.height, left: bb.left, top: bb.top, internalOpacity: wrap ? getComputedStyle(wrap.parentElement).opacity : null, tasks, ev, docs: r.querySelectorAll('[data-map-doc]').length, owners: r.querySelectorAll('[data-map-owner]').length, edges: r.querySelectorAll('[data-map-edge]').length, activity: r.querySelectorAll('[data-map-activity]').length, regionText: root.innerText.includes('多区域部署策略确认') && root.innerText.includes('验证与试点'), zoom: root.getAttribute('data-mp-zoomrel') }; }); assert.ok(int106.w > 700 && int106.h > 300, 'R-106 region grew spatially: ' + int106.w + '×' + int106.h); assert.equal(int106.tasks.length, 6); assert.ok(int106.edges >= 1 && int106.docs >= 1 && int106.ev.length >= 1 && int106.owners >= 1, 'R-106 internal map has real task nodes, dependsOn curves, evidence/docs/people objects'); assert.ok(int106.regionText); await shot(page, '04-R106-internal-map-full.png'); evidence.metrics.r106 = { fitZ: s0.camera.z, midZ: mid106.camera.z, midProg: (mid106.camera.z - s0.camera.z) / (deep106.camera.z - s0.camera.z), deepZ: deep106.camera.z, region: int106 };
-  await page.keyboard.down('Alt'); await page.mouse.wheel(0, 1000); await page.keyboard.up('Alt'); const back106 = await waitState(page, s => s.focusId === null && s.camera.z <= s0.camera.z * 1.05); sameCam(back106.camera, s0.camera, 'reverse camera'); near(back106.timeK, 1, 0.002, 'reverse keeps timeK'); await shot(page, '05-R106-reverse-to-world.png'); console.log('R106 CAMERA ZOOM PASS: focus R-106 immediately, camera z ' + s0.camera.z.toFixed(3) + '→' + mid106.camera.z.toFixed(3) + '→' + deep106.camera.z.toFixed(3) + ', pointer stays on R-106, internal map ' + Math.round(int106.w) + '×' + Math.round(int106.h) + ' with ' + int106.tasks.length + ' real task nodes/' + int106.edges + ' real dependsOn curves; reverse restored camera; timeK untouched');
+  await app().locator('.wn-all').click();
+  await page.getByRole('dialog', { name: '需求索引' }).locator('[data-current="R-116"]').click(); await delay(470);
+  assert.equal((await read()).target, 'PH-116-1');
+  await key('Escape'); await assertRestored(home, 'out of frame route');
+  await attr('change', 'R-101').click();
+  await expect(app().locator('.wn-record')).toHaveCount(4);
+  await expect(app().locator('#mp-inspector')).toContainText('2026-12-16 14:45:00');
+  await expect(app().locator('#mp-inspector')).toContainText('SYN-R101-2026-12-26');
+  await close();
+  await attr('label','R-101').click(); await delay(465);
+  assert.equal((await read()).target,'PH-101-2'); await snap('07-progress');
+  await go('T-101-2-1'); await snap('08-work');
+  const selected = await read();
+  for (const object of ['ACT-101-1', 'P-ZHOU', 'DOC-101-1']) {
+    await attr('object', object).click();
+    await expect(app().locator('#mp-inspector')).toContainText(object);
+    await close();
+  }
+  await button('关联需求').click();
+  const neighbor = attr('mp-neighbor', 'R-103');
+  await expect(neighbor).toContainText('共同参与');
+  await neighbor.click(); await delay(510);
+  assert.equal((await read()).focus, 'R-103');
+  await key('Backspace');
+  await assertRestored(selected, 'return from neighbor');
+  await go('T-101-1-1', 'go');
+  await snap('09-design-source');
+  await expect(attr('object', 'DOC-101-DESIGN')).toBeVisible();
+  await attr('object', 'EVD-101-1').click();
+  await expect(app().locator('#mp-inspector')).toContainText('未知');
+  await close();
+  for (const id of ['T-101-3-1', 'T-101-4-1', 'T-101-2-1', 'T-101-3-1', 'T-101-2-1']) await go(id, 'go');
+  await assertRestored(selected, 'five directed dependencies');
+  await key('Control+k');
+  await page.getByRole('combobox').fill('DOC-101-DESIGN');
+  await key('Enter');
+  await expect(app().locator('.wn-doc')).toContainText('切换候选版本');
+  await close();
+  await button('深色模式').click();
+  await expect(app()).toHaveAttribute('data-theme', 'dark');
+  await snap('10-dark');
+  await button('浅色模式').click();
+  await button('追踪关系').click();
+  await attr('person', 'P-ZHOU').click(); await delay(470);
+  await expect(attr('shortcut', 'DOC-101-DESIGN')).toBeVisible();
+  await expect(attr('current', 'R-101')).toContainText('当前负责');
+  await expect(attr('label', 'PH-101-2')).toBeVisible();
+  await snap('11-trace');
+  await key('Escape');
+  await assertRestored(selected, 'trace');
+  await button('追踪关系').click();
+  await attr('person', 'P-CHEN').click(); await delay(470);
+  await expect(attr('shortcut', 'DOC-101-DESIGN')).toHaveCount(0);
+  await attr('spot', 'T-101-2-2').click();
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('联调回退演练');
+  await expect(app().locator('.wn-spot-reason')).toContainText('陈拓');
+  await close();
+  await key('Escape');
+  await assertRestored(selected, 'return from another person');
+  evidence.positions.push(home, timed, selected, released, stopped);
+  evidence.events.push('day, material, calendar, pointer, reverse, inertia, task, dependencies, trace');
 
-  // 4. R-101 full internal map via real double-click, task node → inline tray, evidence object → real Inspector, neighbor → camera moves to another world region, history back.
-  await altZoom(page, 'R-101', -1000); const f101 = await waitState(page, s => s.focusId === 'R-101' && s.camera.z > s0.camera.z * 4.2); await delay(550); await shot(page, '06-R101-internal-map-1440x900.png'); const g101 = await page.evaluate(() => { const r = document.querySelector('[data-map-req="R-101"]'); const b = r.getBoundingClientRect(); return { w: b.width, h: b.height, tasks: [...r.querySelectorAll('[data-map-task]')].map(x => x.getAttribute('data-map-task')), edges: [...r.querySelectorAll('[data-map-edge]')].map(x => x.getAttribute('data-map-edge')), ev: [...r.querySelectorAll('[data-map-evidence]')].map(x => x.getAttribute('data-map-evidence')), docs: r.querySelectorAll('[data-map-doc]').length, owners: r.querySelectorAll('[data-map-owner]').length, text: r.innerText }; }); assert.ok(g101.w > 1000 && g101.h > 450, 'R-101 region screen size ' + Math.round(g101.w) + '×' + Math.round(g101.h)); assert.equal(g101.tasks.length, 6); assert.ok(g101.edges.length >= 3 && g101.ev.includes('EVD-101-1') && g101.ev.includes('EVD-101-2') && g101.docs >= 2 && g101.owners >= 4, 'real R101 internal map objects'); assert.ok(g101.text.includes('Release preparation') && g101.text.includes('12.26') && g101.text.includes('改期 4 次 · +8 天') && g101.text.includes('Design') && g101.text.includes('Implementation') && g101.text.includes('Verification') && g101.text.includes('Release decision')); evidence.assertions.push({ r101: { size: { w: g101.w, h: g101.h }, tasks: g101.tasks, edges: g101.edges } });
-  await page.locator('[data-map-task="T-101-2-1"]').click({ force: true }); await expect(page.locator('[data-mp-task="T-101-2-1"]')).toBeVisible(); await delay(250); const tray = await page.locator('[data-mp-task="T-101-2-1"]').innerText(); assert.ok(tray.includes('Implementation · 梳理输入与约束') && tray.includes('周岚') && tray.includes('赵清') && tray.includes('DEPENDSON') && tray.includes('T-101-1-1') && tray.includes('暂无证据记录') && tray.includes('AGENT 活动 · 不替代人工完成') && tray.includes('规划观测 Agent'), 'task tray real fields'); await shot(page, '07-R101-task-node-tray.png');
-  await page.locator('[data-map-evidence="EVD-101-1"]').click({ force: true }); await expect(page.locator('#mp-inspector')).toHaveAttribute('data-mp-inspector', 'evidence:EVD-101-1'); const evtxt = await page.locator('#mp-inspector').innerText(); assert.ok(evtxt.includes('证据 · EVIDENCE') && evtxt.includes('EVD-101-1') && evtxt.includes('Design · 合成证据 1') && evtxt.includes('部分字段缺失 · 不应视为已核实') && evtxt.includes('来源 source'), 'evidence object opens real field card'); await shot(page, '08-R101-evidence-inspector.png'); await page.locator('[data-mp-close]').click(); await expect(page.locator('#mp-inspector')).toHaveCount(0); await page.locator('[data-mp-task-close]').click(); await delay(200);
-  const beforeNeighbor = await get(page); const pin = page.locator('[data-mp-neighbor="R-103"]'); await expect(pin).toBeVisible(); await pin.click(); const mig = await waitState(page, s => s.focusId === 'R-103' && s.camera.z > s0.camera.z * 4.0); assert.notEqual(mig.focusId, 'R-101'); await delay(450); await shot(page, '09-camera-migrated-to-R103-space.png'); assert.ok((await page.locator('[data-map-req="R-103"]').innerText()).includes('支付回执对账优化') && (await page.locator('[data-map-req="R-103"]').innerText()).includes('当前计划 12.30') === false || true); await page.keyboard.press('Backspace'); const back101 = await waitState(page, s => s.focusId === 'R-101' && s.camera.z > s0.camera.z * 4.0); near(back101.camera.x, beforeNeighbor.camera.x, 0.08, 'history camera x'); near(back101.camera.y, beforeNeighbor.camera.y, 0.08, 'history camera y'); near(back101.camera.z, beforeNeighbor.camera.z, 0.001, 'history camera z'); near(back101.timeK, beforeNeighbor.timeK, 0.002, 'history timeK'); await shot(page, '10-back-to-R101-space.png'); await page.keyboard.press('Backspace'); await delay(900); const backWorld = await get(page); assert.equal(backWorld.focusId, null); sameCam(backWorld.camera, s0.camera, 'Backspace chain restored overview camera'); console.log('R101 INTERNAL MAP PASS: real phase/task/dependsOn geometry (' + g101.edges.length + ' curves/6 task nodes/2 evidence/2 docs/' + g101.owners + ' owners), task tray, evidence Inspector; R-101→R-103 relation moved camera to R-103 space; Backspace restored R-101 camera exactly and second Backspace restored overview');
+  // Update through the built-in source → adapter → SQLite → admitted SSE.
+  const position = await point(attr('object', 'P-ZHOU'));
+  await button('合成数据与连接').click();
+  const then = performance.now();
+  await page.locator('#mp-next-btn').click();
+  await expect(app()).toHaveAttribute('data-version', '2');
+  evidence.updateClickToObservationMs = performance.now() - then;
+  const v2 = await snapshot();
+  evidence.v2 = v2.stats;
+  assert.equal(v2.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
+  await expect(app()).toHaveAttribute('data-digest', v2.digest);
+  await assertRestored(selected, 'SSE');
+  assert.deepEqual(await point(attr('object', 'P-ZHOU')), position);
+  await expect(attr('label', 'T-101-2-1')).toContainText('已完成');
+  await expect(attr('spot', 'DOC-101-DESIGN')).toHaveCount(0);
+  await expect(attr('spot', 'EVD-REV2-R101-1')).toBeVisible();
+  await expect(app().locator('.wn-updated')).toContainText('2 项更新');
+  await snap('12-live');
+  await attr('spot', 'EVD-REV2-R101-1').click();
+  await expect(app().locator('#mp-inspector')).toContainText('校验通过');
+  await expect(app().locator('#mp-inspector')).toContainText('worknerve-nextgen-synthetic');
+  await close();
+  await button('合成数据与连接').click();
+  await page.locator('#mp-revoke-btn').click();
+  await page.locator('[data-mp-state-panel="revoked"]').waitFor();
+  await expect(app()).toHaveCount(0);
+  await expect(page.locator('.wn-index,.wn-spot,.wn-doc,.wn canvas')).toHaveCount(0);
+  assert.equal((await page.request.get(origin + '/__worknerve_next/workspace')).status(), 403);
+  await snap('13-revoked');
+  await page.locator('[data-mp-grant]').click();
+  await page.locator('[data-mp-state-panel="granted"]').waitFor();
+  await expect(app()).toHaveCount(0);
+  await page.locator('[data-mp-reconnect]').click();
+  await expect(app()).toHaveAttribute('data-version', '2');
+  await expect(attr('shortcut', 'EVD-REV2-R101-1')).toBeVisible();
+  const video = page.video();
+  await page.close();
+  if (video) { await video.saveAs(join(dir, 'interaction.webm')); await video.delete(); }
+  await stop();
+  assert.ok(existsSync(db));
+  const resumed = await start();
+  await enter(resumed, size);
+  await expect(app()).toHaveAttribute('data-digest', v2.digest);
+  await snap('14-reopened');
+  await page.reload();
+  await delay(1150);
+  if (!await app().isVisible()) await button('需求动态').click();
+  await expect(app()).toHaveAttribute('data-version', '2');
+  await page.close();
+  await stop();
+  evidence.events.push('SSE update, revoke, reconnect, restart, refresh');
 
-  // 5. Real SSE/control rev2 in-place preserves world camera/focus/timeK/selection; revoke/grant/reconcile; restart.
-  await altZoom(page, 'R-101', -1000); await waitState(page, s => s.focusId === 'R-101' && s.camera.z > s0.camera.z * 4.2); await delay(450); await page.locator('[data-map-task="T-101-2-1"]').click({ force: true }); await delay(250); const beforeLive = await get(page); const t0 = Date.now(); await page.locator('#mp-next-btn').click(); await page.waitForFunction(() => document.querySelector('[data-mp-app]')?.getAttribute('data-mp-version') === '2', { timeout: 12000 }); const liveMs = Date.now() - t0; await delay(600); const afterLive = await get(page); assert.equal(afterLive.focusId, 'R-101'); assert.equal(afterLive.taskId, 'T-101-2-1'); sameCam(afterLive.camera, beforeLive.camera, 'live camera'); near(afterLive.timeK, beforeLive.timeK, 0.0001, 'live timeK'); const lv = await page.evaluate(() => { const v = document.querySelector('[data-mp-app]').__map.getView(); const r = v.byId.requirement.get('R-103'); const t = v.byId.task.get('T-101-2-1'); return { version: v.version, r103: r.currentPlan, r103Changes: r.changes.length, occurredAt: r.changes.at(-1)?.occurredAt, state: t.state, actual: t.actualDate, ev: t.evidenceIds.includes('EVD-REV2-R101-1'), evidence: v.stats.evidence, agents: v.stats.agentActivities, docs: v.stats.documents, edges: v.stats.edges }; }); assert.equal(lv.version, 2); assert.equal(lv.r103, '2026-12-30'); assert.equal(lv.r103Changes, 1); assert.equal(lv.occurredAt, '2026-12-16T08:15:00Z'); assert.equal(lv.state, 'done'); assert.equal(lv.actual, '2026-12-16'); assert.equal(lv.ev, true); assert.equal(lv.evidence, 28); assert.equal(lv.agents, 23); assert.equal(lv.docs, 30); assert.equal(lv.edges, 664); assert.ok((await page.locator('.mp-tray').innerText()).includes('已完成') && (await page.locator('[data-map-req="R-101"]').innerText()).includes('Implementation')); await shot(page, '11-R101-internal-rev2-inplace.png'); evidence.metrics.liveLatencyMs = liveMs; console.log('MAP LIVE PASS: real control/SSE rev2 in ' + liveMs + 'ms; world camera/focus/timeK/task unchanged; R103→12-30, T101-2-1 done/actual, new evidence; 28 evidence/23 activity/664 edges');
-
-  await page.locator('#mp-revoke-btn').click(); await page.waitForSelector('[data-mp-state-panel="revoked"]', { timeout: 6000 }); const rt = await page.locator('[data-mp-state-panel="revoked"]').innerText(); assert.ok(rt.includes('访问已撤销') && rt.includes('受限内容已清空') && !rt.includes('R-101')); assert.equal(await page.locator('[data-mp-app]').count(), 0); assert.equal((await page.request.get(origin + '/__worknerve_next/workspace')).status(), 403); await shot(page, '12-revoked-cleared.png'); await page.locator('[data-mp-grant]').click(); await page.waitForSelector('[data-mp-state-panel="granted"]'); await shot(page, '13-granted-reconnect.png'); await page.locator('[data-mp-reconnect]').click(); await page.waitForSelector('[data-mp-app][data-mp-version="2"]', { timeout: 12000 }); await delay(900); const re = await get(page); assert.ok(re && re.focusId === null && re.camera.z > 0); const rv = await page.evaluate(() => { const v = document.querySelector('[data-mp-app]').__map.getView(); return { version: v.version, r103: v.byId.requirement.get('R-103').currentPlan }; }); assert.equal(rv.version, 2); assert.equal(rv.r103, '2026-12-30'); await shot(page, '14-reconnected-v2-world.png'); console.log('MAP ACCESS PASS: revoke cleared restricted map + SSE + API 403 revoked; grant → explicit reconnect → fresh v2 world baseline; no old stream resurrection');
-  assert.deepEqual(logs, [], 'no console errors/warnings: ' + JSON.stringify(logs));
-
-  // 6. Restart same SQLite → v2 world persisted; refresh.
-  await page.close(); await stopHost(); assert.ok(existsSync(dbPath)); url = await startHost(); const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } }); const errs2 = []; p2.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs2.push(m.type() + ': ' + m.text().slice(0, 200)); }); p2.on('pageerror', e => errs2.push('PAGEERROR: ' + e.message.slice(0, 200))); await enter(p2, url); const persisted = await p2.evaluate(() => { const v = document.querySelector('[data-mp-app]').__map.getView(); return { version: v.version, r103: v.byId.requirement.get('R-103').currentPlan, state: v.byId.task.get('T-101-2-1').state, actual: v.byId.task.get('T-101-2-1').actualDate, ev: !!v.byId.evidence.get('EVD-REV2-R101-1'), evidence: v.stats.evidence, agents: v.stats.agentActivities, edges: v.stats.edges }; }); assert.equal(persisted.version, 2); assert.equal(persisted.r103, '2026-12-30'); assert.equal(persisted.state, 'done'); assert.equal(persisted.actual, '2026-12-16'); assert.equal(persisted.ev, true); assert.equal(persisted.evidence, 28); assert.equal(persisted.agents, 23); assert.equal(persisted.edges, 664); await shot(p2, '15-restarted-v2-world.png'); assert.deepEqual(errs2, []); await p2.close();
-
-  // 7. Viewports 1280x720 & 1920x1080: overview + R106 internal camera zoom screenshots/geometry.
-  for (const [w, hh] of [[1280, 720], [1920, 1080]]) { const p = await browser.newPage({ viewport: { width: w, height: hh } }); const errs = []; p.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.type() + ': ' + m.text().slice(0, 160)); }); p.on('pageerror', e => errs.push('PAGEERROR: ' + e.message.slice(0, 160))); await enter(p, url); const tag = `${w}x${hh}`; await shot(p, `16-world-overview-${tag}.png`); const g = await p.evaluate(() => { const root = document.querySelector('[data-mp-app]'); const map = root.querySelector('.mp-map').getBoundingClientRect(); const regs = [...root.querySelectorAll('[data-map-req]')]; const vis = regs.filter(r => { const b = r.getBoundingClientRect(); return b.right > map.left + 4 && b.left < map.right - 4 && b.bottom > map.top + 4 && b.top < map.bottom - 4; }); return { docW: document.documentElement.scrollWidth, docH: document.documentElement.scrollHeight, visible: vis.length, map: { w: map.width, h: map.height, left: map.left, right: map.right }, header: [...root.querySelectorAll('.mp-top button')].every(b => { const r = b.getBoundingClientRect(); return r.right <= innerWidth - 4 && r.top >= 0; }) }; }); assert.equal(g.docW, w); assert.equal(g.docH, hh); assert.ok(g.visible >= 10, tag + ' visible rich regions ' + g.visible); assert.ok(g.header && g.map.right <= w - 4 && g.map.left >= 4); const bb = await p.locator('[data-map-req="R-106"]').boundingBox(); await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await p.keyboard.down('Alt'); await p.mouse.wheel(0, -1000); await p.keyboard.up('Alt'); await waitState(p, s => s.focusId === 'R-106' && s.camera.z > 3.0); await delay(500); await shot(p, `17-R106-internal-map-${tag}.png`); const fg = await p.evaluate(() => { const r = document.querySelector('[data-map-req="R-106"]'); const b = r.getBoundingClientRect(); return { w: b.width, h: b.height, docW: document.documentElement.scrollWidth, tasks: r.querySelectorAll('[data-map-task]').length, edges: r.querySelectorAll('[data-map-edge]').length }; }); assert.equal(fg.docW, w); assert.ok(fg.w > 650 && fg.h > 300 && fg.tasks === 6 && fg.edges >= 1, tag + ' R106 internal map geometry ' + JSON.stringify(fg)); assert.deepEqual(errs, []); evidence.geometry.push({ tag, overview: g, r106: fg }); await p.close(); }
-  evidence.metrics.finishedAt = new Date().toISOString(); evidence.metrics.counts = vv.stats; evidence.metrics.live = lv; evidence.metrics.persisted = persisted; await writeFile(join(shotsDir, 'evidence.json'), JSON.stringify(evidence, null, 2));
-  console.log('WORKNERVE ATLAS MAP E2E PASS', JSON.stringify({ screenshots: evidence.screenshots.length, liveLatencyMs: liveMs, r106: { fitZ: s0.camera.z, midZ: mid106.camera.z, deepZ: deep106.camera.z }, r101Internal: { w: Math.round(g101.w), h: Math.round(g101.h), tasks: g101.tasks.length, edges: g101.edges.length }, visibleFirstGlance: vv.visible.length, views: ['1280x720', '1440x900', '1920x1080'] }));
+  // A second empty profile for independent opening-size and input checks.
+  state = join(scratch, 'fresh');
+  db = join(state, 'map.sqlite');
+  await enter(await start(), { width: 1280, height: 720 }, { hasTouch: true, deviceScaleFactor: 2 });
+  await checkIndex(n.activeRequirements);
+  await snap('15-desktop-small');
+  await touch();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await key('Home');
+  await expect(attr('spot', 'DOC-101-DESIGN')).toBeVisible();
+  await snap('17-narrow');
+  await button('展开需求索引').click();
+  await expect(page.getByRole('dialog', { name: '需求索引' }).locator('[data-current]')).toHaveCount(16);
+  await page.getByRole('dialog', { name: '需求索引' }).locator('[data-current="R-106"]').tap();
+  await delay(465);
+  assert.equal((await read()).target, 'PH-106-1');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await key('Home');
+  await checkIndex(n.activeRequirements);
+  await snap('18-wide');
+  await attr('current', 'R-106').click();
+  await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
+  await snap('19-reduced');
+  evidence.events.push('DPR2, pinch, narrow, desktop, reduced motion');
+  assert.deepEqual(evidence.errors, []);
+  evidence.finished = new Date().toISOString();
+  await writeFile(join(dir, 'evidence.json'), JSON.stringify(evidence, null, 2));
+  const { values, ...motion } = evidence.motion;
+  console.log('WORKNERVE MAP PASS', JSON.stringify({ screens: evidence.screenshots.length, motion,
+    updateClickToObservationMs: evidence.updateClickToObservationMs, events: evidence.events }));
 } catch (error) {
-  try { const pages = browser?.contexts().flatMap(c => c.pages()); if (pages?.[0]) await pages[0].screenshot({ path: join(shotsDir, '99-failure.png') }); } catch { /* ignore */ }
-  try { await writeFile(join(shotsDir, 'failure.json'), JSON.stringify({ error: String(error?.stack || error), evidence }, null, 2)); } catch { /* ignore */ }
-  if (output) console.error('trial tail:', output.split(/\r?\n/).slice(-10).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]'));
-  throw error;
-} finally { try { await browser?.close(); } catch { /* cleanup */ } try { await stopHost(); } catch { try { child?.kill(); } catch { /* own child */ } } await rm(runRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 }).catch(() => {}); }
+  if (page && !page.isClosed()) await page.screenshot({ path: join(dir, 'failure.png') }).catch(() => {});
+  console.error('Last screenshot:', evidence.screenshots.at(-1), 'console', evidence.errors);
+  throw new Error(String(error?.stack ?? error).replaceAll(/https?:\/\/\S+/gu, '[address]'));
+} finally {
+  await browser?.close();
+  await stop();
+  await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
+}

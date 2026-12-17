@@ -36,9 +36,9 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
       };
       ctx.on('theme/change', () => { for (const listener of [...themeListeners]) listener(); });
       const AtlasWorkbench = createAtlasWorkbench(React, themeBridge);
-      // Realistic NextGen-first WorkNerve Workspace; legacy R101 Host (no nextgen
+      // The business map uses the DSH theme. A legacy R101 Host (no NextGen
       // route) falls back to the existing Atlas v1 workbench unchanged.
-      const WorkspaceSurface = createMapApp(React, AtlasWorkbench);
+      const WorkspaceSurface = createMapApp(React, AtlasWorkbench, themeBridge);
       // Global main panel keyed by 'worknerve'. Native sidebar row selects this
       // panel through ctx.layout.selectPanel('worknerve'); switching back to a
       // conversation/session leaves this panel without touching its local state.

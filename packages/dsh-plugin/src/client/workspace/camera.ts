@@ -1,0 +1,466 @@
+import { day, type Filter, type Target, type View } from './data.ts';
+import { anchored, buildWorld, clamp, containsRegion, regionPad, mix, minZoom, maxZoom, projection, unit,
+  type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
+
+export type Camera = Lens & { key: string; filter: Filter; trace: Trace | null };
+type Bookmark = { c: Camera; focus?: string };
+const ease = (t: number) => 1 - (1 - t) ** 3;
+const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
+  && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
+
+export class CameraDriver {
+  c: Camera;
+  d: Size = { width: 1440, height: 780 };
+  world: World;
+  stack: Bookmark[] = [];
+  root: HTMLElement | null = null;
+  canvas: HTMLElement | null = null;
+  private motion = 0;
+  private reduced = false;
+  private initial = true;
+  private destination: Camera | null = null;
+  private burst = -Infinity;
+  private direction = 0;
+  private wheelTime = -Infinity;
+  private previousAxis = false;
+  private lastHit = '';
+  private lastPoint: Point | null = null;
+  private lastSign = 0;
+  private holdPin = false;
+  view: View;
+  notify: () => void;
+  private zero: Camera;
+  constructor(view: View, notify: () => void) {
+    this.view = view;
+    this.notify = notify;
+    this.world = buildWorld(view);
+    this.c = this.start();
+    this.zero = this.c;
+  }
+  start(): Camera {
+    const { width, height } = this.d;
+    // Leave more room for upcoming milestones than for elapsed days. Keep
+    // progress legible, irrespective of how many other routes are in scope.
+    const compact = width < 710;
+    const z = compact ? clamp(height / 868, .76, 1.02) : clamp((height - 24) / 850, .655, 1.13);
+    const time = compact ? 1.12 : clamp(width / (20.5 * unit * z), 1.06, 1.94);
+    const x = day(this.view.today) * unit + width * .082 / (z * time);
+    const primary = this.world.today.centers.find(e => e.row.r.lifecycle === 'active');
+    return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + (height < 660 ? 7 : -4), z, time, key: '',
+      filter: 'active', trace: null };
+  }
+  resize(size: Size) {
+    if (size.width < 1 || size.height < 1) return;
+    this.d = size;
+    this.zero = this.start();
+    if (this.initial) this.c = this.zero;
+    this.notify();
+  }
+  get nodes() { return this.world.nodes; }
+  get visible() {
+    const rows = new Set(this.view.filtered(this.c.filter));
+    return this.world.routes.filter(route => rows.has(route.row));
+  }
+  get selected() { return this.nodes.get(this.c.key); }
+  get row() { return this.view.byId.get(this.selected?.req ?? ''); }
+  get aligned() {
+    return !this.c.key && !this.c.trace && this.c.filter === 'active' && this.c.z >= .65 &&
+      !!this.root && this.root.clientWidth >= 960 && this.d.width < this.root.clientWidth - 200;
+  }
+  get origin() { return this.zero; }
+  get middle() { return { x: this.d.width / 2, y: this.d.height / 2 }; }
+  reconcile(view: View) {
+    this.world = buildWorld(view, this.world, this.selected?.req);
+    this.view = view;
+    this.zero = this.start();
+    const safe = (c: Camera) => (!c.key || this.nodes.has(c.key))
+      && (!c.trace || view.places.has(c.trace.kind + '/' + c.trace.id));
+    this.stack = this.stack.filter(b => safe(b.c));
+    if (!safe(this.c) || (this.destination && !safe(this.destination))) {
+      this.stop();
+      this.c = { ...this.c, key: '', trace: null };
+    }
+  }
+  stop() {
+    cancelAnimationFrame(this.motion);
+    this.motion = 0;
+    this.destination = null;
+  }
+  private remember() {
+    const c = this.c;
+    if (this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
+    this.stack = [...this.stack.slice(-47), { c, focus: (document.activeElement as HTMLElement)?.dataset?.place }];
+  }
+  private focus(key?: string) {
+    requestAnimationFrame(() => {
+      if (!this.root) return;
+      const el = key && this.root.querySelector<HTMLElement>(`[data-place="${CSS.escape(key)}"]`);
+      (el || this.root).focus({ preventScroll: true });
+    });
+  }
+  private safe(c: Camera): Camera {
+    const { l, r, t, b } = this.world.bounds;
+    const padX = this.d.width * .34 / (c.z * c.time), padY = this.d.height * .34 / c.z;
+    return { ...c, x: clamp(c.x, l - padX, r + padX), y: clamp(c.y, t - padY, b + padY) };
+  }
+  private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false) {
+    this.stop();
+    if (!anchor) this.lastPoint = null;
+    this.initial = false;
+    const c = this.c, goal = this.safe(dest);
+    const a = projection(c, this.d).point(goal);
+    const span = length(a, this.middle) / Math.max(1, Math.min(this.d.width, this.d.height));
+    const hump = fly ? clamp(Math.log(Math.max(1, span * 1.3)), 0, 2.1) : 0;
+    if (!ms || this.reduced) {
+      this.c = goal;
+      this.notify();
+      done?.();
+      return;
+    }
+    this.destination = goal;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = clamp((now - start) / ms, 0, 1);
+      const p = fly ? t * t * (3 - 2 * t) : ease(t);
+      let lens: Lens;
+      if (anchor) {
+        lens = anchored(c, this.d, anchor, Math.pow(goal.z / c.z, p));
+        lens = anchored(lens, this.d, anchor, Math.pow(goal.time / c.time, p), true);
+      } else {
+        lens = { x: mix(c.x, goal.x, p), y: mix(c.y, goal.y, p),
+          z: clamp(c.z * Math.exp(Math.log(goal.z / c.z) * p - Math.sin(p * Math.PI) * hump), minZoom, maxZoom),
+          time: c.time * Math.pow(goal.time / c.time, p) };
+      }
+      if (t >= 1) {
+        this.c = goal;
+        this.destination = null;
+        this.motion = 0;
+        done?.();
+      } else {
+        // anchored() receives a Camera at runtime. Copy only its continuous
+        // coordinates so the old key cannot shadow the new hit for one frame.
+        this.c = this.safe({ ...goal, x: lens.x, y: lens.y, z: lens.z, time: lens.time });
+        this.motion = requestAnimationFrame(step);
+      }
+      this.notify();
+    };
+    this.motion = requestAnimationFrame(step);
+  }
+  reset() {
+    this.stack = [];
+    this.move(this.zero, 380, () => this.focus(), undefined, true);
+  }
+  back(all = false) {
+    if (all) return this.reset();
+    const prev = this.stack.pop();
+    if (!prev) return this.reset();
+    this.move(prev.c, 370, () => this.focus(prev.focus), undefined, true);
+  }
+  pan(dx: number, dy: number, ms = 0) {
+    const c = this.c;
+    this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
+  }
+  locate(n: number) {
+    this.remember();
+    this.move({ ...this.c, x: n * unit }, 280);
+  }
+  jump(point: Point) {
+    this.remember();
+    this.move({ ...this.c, ...point, key: '' }, 340, undefined, undefined, true);
+  }
+  current(id: string) {
+    const route = this.world.byId.get(id);
+    if (!route) return;
+    this.go(route.title);
+  }
+  go(node: Landmark): void {
+    const route = this.world.byId.get(node.req)!;
+    if (node.kind === 'requirement') {
+      // Only a unique current phase provides an unambiguous destination.
+      const current = route.stops.find(s => s.id === route.row.current?.id);
+      if (current) return this.go(current);
+    }
+    this.remember();
+    const width = this.d.width, h = this.d.height;
+    let z: number, point: Point;
+    if (node.kind === 'requirement' && node.key === node.id) {
+      const fit = width / ((route.right - route.left + 130) * this.c.time);
+      z = clamp(Math.min(fit, h / 338), width < 710 ? 1.62 : 1.47, 2.45);
+      point = route.center;
+    } else {
+      z = node.kind === 'task' ? clamp(Math.min(width / (183 * this.c.time), h / 152), 3.25, maxZoom)
+        : clamp(Math.min(width / (310 * this.c.time), h / 227), 2.2, 4.5);
+      point = node;
+    }
+    const stage = route.stops.find(s => s.id === node.id);
+    if (stage?.branches.some(t => t.startX != null)) {
+      z = clamp(Math.min(h / 298, width / (320 * this.c.time)), 1.6, 3);
+      point = { x: node.x - 79, y: node.y };
+    }
+    if (node.task && node.kind !== 'task') z = Math.min(5.8, maxZoom);
+    const filter = this.visible.includes(route) ? this.c.filter : route.row.r.lifecycle;
+    const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, filter };
+    this.move(next, 290, () => this.focus(node.key), undefined, true);
+  }
+  find(t: Target) {
+    return this.nodes.get(t.id) ?? [...this.nodes.values()].find(n => n.id === t.id && (!t.req || n.req === t.req));
+  }
+  filter(filter: Filter) {
+    this.remember();
+    const results = new Set(this.view.filtered(filter));
+    const routes = this.world.routes.filter(r => results.has(r.row));
+    const y = routes.map(r => r.center.y).sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? 0;
+    this.move({ ...this.zero, filter, y }, 320, () => this.focus());
+  }
+  trace(trace: Trace | null) {
+    this.remember();
+    const matches = this.visible.filter(({ row }) => !trace || (trace.kind === 'person'
+      ? row.peopleIds.includes(trace.id) : row.system?.id === trace.id));
+    const owns = (route: World['routes'][number]) => !!trace && trace.kind === 'person'
+      && route.row.activePhases.some(p => p.tasks.some(t => t.ownerIds.includes(trace.id))) ? 1 : 0;
+    const at = matches.sort((a, b) => owns(b) - owns(a) || length(a.center, this.c) - length(b.center, this.c))[0];
+    const stop = at?.stops.find(o => o.id === at.row.current?.id);
+    const goal = trace && at ? { ...this.zero, x: stop?.x ?? at.center.x, y: at.center.y,
+      key: at.title.key, filter: this.c.filter } : this.c;
+    this.move({ ...goal, trace }, 385, () => this.focus(), undefined, true);
+  }
+  fit() {
+    const rows = this.visible;
+    if (!rows.length) return;
+    this.remember();
+    const l = Math.min(...rows.map(r => r.left)) - 60, r = Math.max(...rows.map(r => r.right)) + 60;
+    const t = Math.min(...rows.map(r => r.center.y)) - 140, b = Math.max(...rows.map(r => r.center.y)) + 140;
+    const z = clamp(Math.min(this.d.width / (r - l), (this.d.height - 32) / (b - t)), minZoom, 1.3);
+    const time = clamp((this.d.width - 88) / ((r - l) * z), .5, 3.5);
+    this.move({ ...this.c, x: (l + r) / 2, y: (t + b) / 2, time, key: '', z }, 340);
+  }
+  private region(point: Point) {
+    const pr = projection(this.c, this.d);
+    if (this.aligned) return this.visible.find(r => Math.abs(pr.y(r.center.y) - point.y) <= 85 * this.c.z);
+    return this.visible.find(r => containsRegion(r.outline.map(pr.point), point, regionPad(this.c.z)));
+  }
+  private near(point: Point) {
+    const pr = projection(this.c, this.d);
+    let key = '', dist = Infinity;
+    const test = (node: Landmark) => {
+      const d = length(point, pr.point(node));
+      if (d < dist) { key = node.key; dist = d; }
+    };
+    const home = this.region(point);
+    if (home && this.c.z <= 1.18) return home.title.key;
+    for (const route of home ? [home] : this.visible) {
+      test(route.title);
+      for (const stop of route.stops) {
+        test(stop);
+        if (this.c.z > 1.23) for (const task of stop.branches) test(task);
+      }
+    }
+    return key;
+  }
+  zoom(point: Point, factor: number, axis = false, hit?: string, direct = false) {
+    if (!axis) {
+      if (factor < 1) {
+        // Zoom out skips sibling visits. Esc still retraces each visit.
+        const kind = this.nodes.get(this.c.key)?.kind;
+        if (kind === 'phase' || kind === 'task') {
+          while (this.stack.length) {
+            const prior = this.nodes.get(this.stack[this.stack.length - 1].c.key)?.kind;
+            if (prior !== 'task' && !(kind === 'phase' && prior === 'phase')) break;
+            this.stack.pop();
+          }
+        }
+        if (this.stack.length || this.c.key) this.back();
+        else if (this.c.z >= this.origin.z) this.fit();
+        return;
+      }
+      const target = this.nodes.get(hit || this.near(point));
+      if (!target) return;
+      if (target.kind === 'task' || target.kind === 'phase' || target.kind === 'requirement') {
+        if (target.key === this.c.key) {
+          const branches = this.world.byId.get(target.req)?.stops.find(s => s.id === target.id)?.branches;
+          const pr = projection(this.c,this.d);
+          const closest = branches?.slice().sort((a,b) => length(pr.point(a),point) - length(pr.point(b),point))[0];
+          if (closest) this.go(closest);
+        } else this.go(target);
+      }
+      return;
+    }
+    const now = performance.now(), sign = Math.sign(factor - 1);
+    const steady = this.lastPoint && length(this.lastPoint, point) < 6 && axis === this.previousAxis;
+    const grouped = steady && now - this.wheelTime < 285;
+    // A label may slide to avoid another one as the view grows. Keep the
+    // geographic point behind the original hit, even if the DOM target changes.
+    if (!direct && !grouped) this.remember();
+    if (!direct && (!steady || (!grouped && hit))) {
+      this.lastHit = hit || this.near(point);
+      this.holdPin = !!hit;
+    }
+    const picked = this.nodes.get(this.lastHit);
+    const pr = projection(this.c, this.d);
+    // Requirement names live above their route. At reading distance their
+    // vertical offset stays in screen pixels, so zooming a name on the lower
+    // edge keeps both the name and the stage line within reach.
+    const titleRoute = picked && this.world.byId.get(picked.key);
+    const at = picked && pr.point(titleRoute ? { x: picked.x, y: titleRoute.center.y } : picked);
+    const snap = !axis && !direct && this.holdPin && at && length(at, point) <= 180;
+    // Only snap to visible map features. Directional shortcuts may refer to
+    // a place several screens away.
+    const anchor = snap ? at : point;
+    // Accumulate only outstanding scale. When reversing, interrupt from the
+    // displayed transform instead of completing a stale pan or fly-to.
+    const start = this.destination && grouped && sign === this.lastSign ? this.destination : this.c;
+    const scale = (axis ? start.time / this.c.time : start.z / this.c.z) * factor;
+    const z = anchored(this.c, this.d, anchor, scale, axis);
+    const key = axis ? this.c.key : this.lastHit;
+    const target = { ...this.c, ...z, key };
+    // The inverse may be a second, slower gesture. Restore identity as well
+    // as coordinates, skipping only bookmarks along the retraced path.
+    let index = this.stack.length - 1;
+    while (index >= 0 && !same(this.stack[index].c, target)) index--;
+    const restored = index < 0 ? null : this.stack.splice(index)[0];
+    this.wheelTime = now;
+    this.lastPoint = point;
+    this.lastSign = sign;
+    this.previousAxis = axis;
+    this.move(restored?.c ?? target, direct ? 0 : 100, undefined, anchor);
+  }
+
+  bind(root: HTMLElement, board: HTMLElement) {
+    this.root = root;
+    this.canvas = board;
+    const ctrl = new AbortController(), signal = ctrl.signal;
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
+    const prefs = () => { this.reduced = media.matches; };
+    prefs();
+    media.addEventListener('change', prefs, { signal });
+    const local = (e: MouseEvent) => {
+      const rect = board.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+    const key = (el: Element) => el.closest<HTMLElement>('[data-place]')?.dataset.place;
+    const eligible = (el: Element) => el.closest('[data-plane],[data-ruler]') && !el.closest('[data-native]');
+    root.addEventListener('wheel', e => {
+      const el = e.target as Element;
+      if (this.aligned && el.closest('.wn-aligned .wn-index-list') && !e.altKey && !e.ctrlKey) {
+        e.preventDefault();
+        this.pan(0, e.deltaY * ([1, 16, this.d.height][e.deltaMode] ?? 1));
+        return;
+      }
+      const indexZoom = (e.altKey || e.ctrlKey) && el.closest('.wn-index:not(.compact) [data-current]');
+      if (!eligible(el) && !indexZoom) return;
+      e.preventDefault();
+      const ratio = [1, 16, this.d.height * .8][e.deltaMode] ?? 1;
+      const dx = e.deltaX * ratio, dy = e.deltaY * ratio;
+      if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) {
+        this.pan(e.shiftKey ? dy || dx : dx, e.shiftKey ? 0 : dy);
+        return;
+      }
+      if (!el.closest('[data-ruler]')) {
+        const time = performance.now();
+        const repeated = time - this.burst < 220 && Math.sign(dy) === this.direction;
+        this.burst = time;
+        this.direction = Math.sign(dy);
+        if (repeated || !dy) return;
+      }
+      this.zoom(local(e), Math.exp(clamp(-dy * (e.ctrlKey ? .006 : .0023), -2, 2)),
+        !!el.closest('[data-ruler]'), indexZoom ? indexZoom.getAttribute('data-current')! : key(el));
+    }, { passive: false, signal });
+    const points = new Map<number, Point>();
+    const pair = () => {
+      const [a, b] = [...points.values()];
+      return { span: length(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+    };
+    let pinchStart = 0, stepped = false;
+    let pressed = { x: 0, y: 0 };
+    let moved = false, axis = false, suppress = false, vx = 0, vy = 0, at = 0;
+    root.addEventListener('pointerdown', e => {
+      suppress = false;
+      const el = e.target as Element;
+      if (e.button !== 0 || !eligible(el) || points.size >= 2) return;
+      this.stop();
+      this.lastPoint = null;
+      suppress = false;
+      pressed = local(e);
+      points.set(e.pointerId, pressed);
+      vx = vy = 0;
+      if (points.size === 1) {
+        stepped = false;
+        axis = !!el.closest('[data-ruler]');
+        moved = false;
+        at = performance.now();
+      } else {
+        if (axis) this.remember();
+        pinchStart = pair().span;
+        stepped = false;
+        this.lastHit = this.near(pair().mid);
+        for (const id of points.keys()) root.setPointerCapture(id);
+        moved = true;
+      }
+    }, { signal });
+    root.addEventListener('pointermove', e => {
+      if (!points.has(e.pointerId)) return;
+      const p = local(e);
+      if (points.size === 2) {
+        const before = pair();
+        points.set(e.pointerId, p);
+        const after = pair();
+        if (!axis) {
+          if (!stepped && Math.abs(after.span - pinchStart) > 14) {
+            stepped = true;
+            this.zoom(after.mid, after.span / pinchStart, false, this.lastHit);
+          }
+          return;
+        }
+        if (before.span > 1 && after.span > 1) {
+          this.zoom(before.mid, after.span / before.span, axis, this.lastHit, true);
+          this.pan(before.mid.x - after.mid.x, axis ? 0 : before.mid.y - after.mid.y);
+        }
+        return;
+      }
+      if (stepped && moved) return;
+      if (!moved && length(pressed, p) < 4) return;
+      if (!moved) {
+        moved = true;
+        this.remember();
+        root.setPointerCapture(e.pointerId);
+      }
+      const dx = pressed.x - p.x, dy = axis ? 0 : pressed.y - p.y;
+      const now = performance.now(), elapsed = clamp(now - at, 8, 90);
+      vx = mix(vx, dx / elapsed, .55);
+      vy = mix(vy, dy / elapsed, .55);
+      at = now;
+      points.set(e.pointerId, p);
+      pressed = p;
+      this.pan(dx, dy);
+    }, { signal });
+    const finish = (e: PointerEvent) => {
+      if (!points.delete(e.pointerId)) return;
+      if (points.size) { pressed = [...points.values()][0]; return; }
+      suppress = moved;
+      if (moved && e.type === 'pointerup' && !this.reduced && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
+        const gain = Math.min(125, 340 / Math.hypot(vx, vy));
+        this.pan(gain * vx, gain * vy, 320);
+      }
+    };
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
+      root.addEventListener(type, finish, { signal });
+    root.addEventListener('click', e => {
+      if (suppress && e.detail && eligible(e.target as Element)) { suppress = false; e.preventDefault(); e.stopPropagation(); }
+    }, { capture: true, signal });
+    board.addEventListener('click', e => {
+      if (e.defaultPrevented || moved || e.target !== board || this.c.z > 1.28) return;
+      const region = this.region(local(e));
+      if (region) this.go(region.title);
+    }, { signal });
+    board.addEventListener('dblclick', e => {
+      if (e.target === board && (this.c.z > 1.28 || !this.region(local(e)))) this.zoom(local(e), e.shiftKey ? .5 : 2);
+    }, { signal });
+    return () => {
+      ctrl.abort();
+      this.stop();
+      this.root = null;
+      this.canvas = null;
+    };
+  }
+}

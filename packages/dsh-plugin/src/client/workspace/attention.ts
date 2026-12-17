@@ -1,0 +1,161 @@
+import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
+
+export interface Spotlight {
+  target: Target;
+  task?: string;
+  anchor: string;
+  label: string;
+  reason: string;
+  agent?: string;
+  alternative?: Target[];
+  fixed?: boolean;
+}
+type Candidate = Spotlight & { rank: number; match: number };
+const needsWork = (t: Task) => t.state === 'active' || t.state === 'blocked';
+const materials: Record<string, [string, string]> = {
+  discovery: ['brief', '需求说明'], design: ['brief', '需求说明'],
+  implementation: ['design', '设计文档'], verification: ['report', '验证记录'],
+  release: ['report', '验证记录'], operations: ['report', '运行报告']
+};
+
+// Only compare already-linked candidates. Bigram overlap helps distinguish
+// equally named designs for different tasks without inspecting private text
+// outside this snapshot. A title match by itself can never create a candidate.
+function overlap(a: string, b: string) {
+  const tokens = (s: string) => {
+    const set = new Set<string>(s.toLowerCase().match(/[a-z0-9]{2,}/g) ?? []);
+    for (const [, pair] of s.matchAll(/(?=(\p{Script=Han}{2}))/gu)) set.add(pair);
+    return set;
+  };
+  const query = tokens(a), content = tokens(b);
+  return [...query].filter(t => content.has(t)).length;
+}
+
+function infer(view: View, row: Row, now: number, person?: string): Spotlight | undefined {
+  const { r, current } = row;
+  if (!current || r.lifecycle !== 'active') return;
+  const anchor = current.id;
+  const options = new Map<string, Candidate>();
+  const valid = (date?: string) => !!date && Date.parse(date) <= now;
+  const better = (a: Candidate, b: Candidate) => b.rank - a.rank || Number(!!b.agent) - Number(!!a.agent)
+    || b.match - a.match;
+  const offer = (c: Candidate) => {
+    const prev = options.get(c.target.id);
+    if (!prev || better(c, prev) < 0) options.set(c.target.id, c);
+  };
+  const kind = Object.hasOwn(materials, current.kind) ? materials[current.kind] : undefined;
+  for (const task of current.tasks) {
+    if (person && !task.ownerIds.includes(person)) continue;
+    const working = needsWork(task);
+    if (!working && task.state !== 'done') continue;
+    const work = taskName(task, current);
+    const req = r.id;
+    const target = (kind: Target['kind'], id: string) => ({ kind, id, req });
+    if (task.state === 'blocked') {
+      offer({ target: target('task', task.id), anchor, task: task.id, label: '受阻任务', rank: 3, match: 0,
+        reason: current.title + ' 阶段的「' + work + '」仍受阻。' });
+    }
+    // An observed, sourced check on a finished task is useful at handoff.
+    // Agent completion alone never establishes task completion.
+    for (const id of task.evidenceIds) {
+      const e = view.evidence.get(id);
+      if (!e || !e.source || e.taskId !== task.id || e.requirementId !== req || !valid(e.observedAt)) continue;
+      const recent = view.time(e.observedAt).slice(0, 10) === view.today;
+      if (!recent && current.kind !== 'verification' && current.kind !== 'release') continue;
+      offer({ target: target('evidence', id), anchor, task: task.id, label: recent ? '新增证据' : '验证证据',
+        reason: '「' + work + '」的证据由 ' + e.source + ' 提供，观察于 ' + view.time(e.observedAt) + '。',
+        rank: recent ? 5 : 3, match: Date.parse(e.observedAt!) });
+    }
+    if (!working || !kind) continue;
+    const [expected, label] = kind;
+    const upstream = [...view.prerequisites.get(task.id) ?? []].map(id => view.tasks.get(id))
+      .filter((t): t is Task => !!t && t.state === 'done'
+        && view.phases.get(t.phaseId)?.kind === (expected === 'design' ? 'design' : expected === 'report' ? 'verification' : 'discovery'));
+    for (const source of [task, ...upstream]) {
+      const phase = view.phases.get(source.phaseId);
+      if (!phase) continue;
+      for (const id of source.relatedDocumentIds) {
+        const doc = view.documents.get(id);
+        if (!doc || doc.kind !== expected || !valid(doc.updatedAt) || !doc.text) continue;
+        // A completed Agent activity can disambiguate materials only when it
+        // references this task AND this exact document in the authorized graph.
+        const agent = task.agentActivityIds.map(a => view.activity.get(a)).find(a => a?.objectId === task.id
+          && a.requirementId === req && a.status === 'completed' && valid(a.at)
+          && Date.parse(a.at!) >= Date.parse(doc.updatedAt!)
+          && view.edges(a.id).some(e => e.from === a.id && e.to === id && e.kind === 'about'));
+        const reason = source === task
+          ? current.title + ' 阶段的「' + work + '」直接关联了这份' + label + '。'
+          : '当前在 ' + current.title + '。「' + work + '」依赖 ' + phase.title + ' 的「' + taskName(source, phase) + '」，这份文档来自该前置任务。';
+        offer({ target: target('document', id), anchor, task: task.id, label,
+          rank: expected === 'brief' ? 2 : 6, agent: agent?.id, reason,
+          match: overlap(work, doc.title + ' ' + doc.text) });
+      }
+    }
+  }
+  const list = [...options.values()].sort(better);
+  const first = list[0];
+  if (!first) return;
+  const tied = list.filter(other => !better(first, other) && first.label === other.label);
+  if (tied.length > 1) return { ...first, alternative: tied.map(o => o.target), label: first.label + ' ' + tied.length };
+  return first;
+}
+
+export function readDay(v: View, row: Row) {
+  const { r, current, late } = row;
+  const today = day(v.today), due = day(r.currentPlan) - today;
+  const at = current?.plannedDate;
+  const milestone = r.nextNode?.plannedDate;
+  const offset = at ? day(at) - today : Infinity;
+  const next = milestone ? day(milestone) - today : Infinity;
+  const changed = r.changes.findIndex(c => c.occurredAt !== undefined
+    && Date.parse(c.occurredAt) <= Date.parse(v.snapshot.observedAt) && v.time(c.occurredAt).slice(0, 10) === v.today);
+  const blocked = row.activePhases.some(p => p.tasks.some(t => t.state === 'blocked'));
+  const open = r.lifecycle === 'active';
+  const near = Math.min(offset >= 0 ? offset : Infinity, next >= 0 ? next : Infinity, due >= 0 ? due : Infinity);
+  const word = (n: number) => n === 0 ? '今天' : n === 1 ? '明天' : '后天';
+  const signal = !open ? '已完成' : late ? '超期 ' + -due + ' 天'
+    : due <= 2 ? word(due) + '交付' : changed >= 0 ? '今日改期'
+    : blocked ? '任务受阻' : next <= 2 && next >= 0 ? word(next) + '下一步'
+    : offset <= 2 && offset >= 0 ? word(offset) + '节点' : '交付 ' + md(r.currentPlan);
+  // Sort by things that can be acted on in this observation. Never use
+  // host clock, source array order, a privileged requirement ID or a fake user.
+  const priority = !open ? 10 : changed >= 0 ? 0 : near === 0 ? 1 : late ? 2 : due <= 2 ? 3
+    : blocked ? 4 : near <= 2 ? 5 : 6;
+  const distance = Math.min(Math.abs(offset), Math.abs(next), Math.abs(due));
+  return { row, signal, priority, near, distance, blocked,
+    change: changed >= 0 ? changeId(r, changed) : undefined };
+}
+export type DayEntry = ReturnType<typeof readDay>;
+
+export function attention(view: View) {
+  const now = Date.parse(view.snapshot.observedAt);
+  const entries = view.rows.map(r => readDay(view, r)).sort((a, b) =>
+    a.priority - b.priority || a.distance - b.distance || a.row.r.id.localeCompare(b.row.r.id));
+  // An explicit person trace is the only personal context in the synthetic
+  // host. Never identify a viewer from a display name or a previous visitor.
+  const scopes = new Map<string | undefined, Map<string, Spotlight>>();
+  const marksFor = (person?: string) => {
+    const prior = scopes.get(person);
+    if (prior) return prior;
+    const marks = new Map<string, Spotlight>();
+    for (const row of view.rows) {
+      const mark = infer(view, row, now, person);
+      if (mark) marks.set(row.r.id, person
+        ? { ...mark, reason: '由' + view.name(person) + '负责。' + mark.reason } : mark);
+    }
+    scopes.set(person, marks);
+    return marks;
+  };
+  // Start around the work that moved today and the closest live phases.
+  // The index also covers overdue work whose entire route lies in the past.
+  const atDay = day(view.today);
+  const priority = (entry: DayEntry) => {
+    if (entry.row.r.lifecycle !== 'active') return Infinity;
+    if (entry.change) return -2;
+    if (entry.row.current?.plannedDate === view.today) return -1;
+    const at = entry.row.current?.plannedDate;
+    return at ? Math.abs(atDay - day(at)) : Infinity;
+  };
+  const centers = entries.slice().sort((a, b) => priority(a) - priority(b) || a.row.r.id.localeCompare(b.row.r.id));
+  return { entries, marks: marksFor(), marksFor, centers };
+}

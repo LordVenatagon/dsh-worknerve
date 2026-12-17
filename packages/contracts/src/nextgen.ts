@@ -76,6 +76,8 @@ export type NextGenPerson = Readonly<{
 
 export type NextGenDocument = Readonly<{
   id: string; title: string; kind: string; version: string; updatedAt?: string;
+  /** Optional plain text from this document version. Absence means metadata only. */
+  text?: string;
   links: readonly string[];
 }>;
 
@@ -100,7 +102,9 @@ export type NextGenEdge = Readonly<{
   id: string; from: string; to: string; kind: string; label?: string;
 }>;
 
-/** Raw provider observation: nested requirements + shared collections. No version/digest. */
+/** NextGen's requirement view uses nested records for local containment.
+ * Shared objects keep their identity across typed edges. This shape does
+ * not prescribe an enterprise hierarchy or the Canonical storage model. */
 export type NextGenSourceSnapshot = Readonly<{
   schema: 'worknerve.nextgen.source.v1';
   sourceRevision: number;

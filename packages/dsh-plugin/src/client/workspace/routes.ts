@@ -1,0 +1,341 @@
+import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
+import { clamp, projection, smooth, unit, type Node, type Point } from './geometry.ts';
+import { guide, traceInfo, ways } from './connections.ts';
+import { at, avatar, icon, type UI } from './ui.ts';
+
+export function calendar({ h, v, nav }: UI) {
+  const { x, inverse, px } = projection(nav.c, nav.d);
+  const w = nav.d.width;
+  const start = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
+  const end = Math.ceil(inverse({ x: w, y: 0 }).x / unit);
+  const ticks = [];
+  const mid = iso((start + end) / 2);
+  const margin = w >= 710 ? 116 : 0;
+  const step = px < 8 ? 7 : px < 18 ? 4 : px < 29 ? 2 : 1;
+  const u = x(day(v.today) * unit);
+  for (let i = start; i < end; i++) {
+    const date = iso(i), current = date === v.today;
+    const dow = (i + 4) % 7;
+    const pos = x((i + .5) * unit);
+    const major = date.endsWith('-01') || i % 7 === 4;
+    if (px > 117) {
+      const interval = px > 440 ? 2 : px > 212 ? 4 : 6;
+      for (let j = 0; j < 24; j += interval) {
+        const tx = x((i + j / 24) * unit);
+        if (tx > margin + 12 && tx < w - 12) ticks.push(h('span', { key: date + j,
+          className: 'wn-hour', style: { left: tx } }, (j < 10 ? '0' : '') + j));
+      }
+    }
+    const pad = current ? 44 : px > 117 ? 42 : w < 710 ? 21 : 14;
+    if (pos < margin + pad || pos > w - pad || (!current && (i % step !== 0 || Math.abs(pos - u) < 46 + pad))) continue;
+    ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: '定位 ' + date,
+      onClick: () => nav.locate(i + .5),
+      className: 'wn-date' + (current ? ' current' : major ? ' major' : dow === 0 || dow === 6 ? ' weekend' : ''),
+      style: { left: pos } }, current ? '观察日 ' + md(date) : px > 117 ? md(date) + ' 周' + '日一二三四五六'[dow]
+        : date.endsWith('-01') || step >= 4 || (w < 710 && step * px > 45) ? md(date) : date.slice(8)));
+  }
+  return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': '日期标尺，滚轮调整时间精度' },
+    h('span', { className: 'wn-period' }, mid.slice(0, 4), ' 年 ', +mid.slice(5, 7), ' 月'), ticks);
+}
+
+const measure = (s: string, px: number) => Math.ceil([...s].reduce((n, c) =>
+  n + (/[^\x00-\x7f]/.test(c) ? 1.02 : /[ilI .]/.test(c) ? .33 : .64), 0) * px);
+type Box = { x: number; y: number; w: number; h: number };
+type Label = {
+  key: string; node?: Node; pt: Point; priority: number; alpha: number; className: string;
+  w: number; h: number; offsets: number[][]; content: unknown; hint: string; onClick: () => void;
+  props?: Record<string, unknown>; hue?: number;
+};
+const collision = (a: Box, b: Box) => Math.abs(a.x - b.x) * 2 < a.w + b.w + 5 && Math.abs(a.y - b.y) * 2 < a.h + b.h + 4;
+
+function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], overviewOpen: boolean) {
+  const { nav, h } = ui;
+  const w = nav.d.width, height = nav.d.height;
+  const taken: Box[] = [];
+  const compact = w < 710;
+  // Keep the actual hit targets stable while making room for nearby names.
+  for (const l of labels.sort((a, b) => b.priority - a.priority)) {
+    if (l.alpha < .045) continue;
+    const width = Math.min(w - 14, l.w);
+    const { x, y } = l.pt;
+    let selected: Box | null = null;
+    for (const [dx, dy] of l.offsets) {
+      const center = clamp(x + dx, width / 2 + 6, w - width / 2 - 6);
+      if (Math.abs(center - x - dx) > width * .57 || y + dy - l.h / 2 < 3 || y + dy + l.h / 2 > height - 6) continue;
+      const box = { x: center, y: y + dy, w: width, h: l.h };
+      if (nav.stack.length && box.y - box.h / 2 < 64 && box.x - box.w / 2 < (compact ? 320 : nav.selected && nav.c.z > 1.03 ? 448 : 64)) continue;
+      if (nav.c.trace && box.y - box.h / 2 < (w > 880 ? 66 : 133) && box.x + box.w / 2 > w - 386) continue;
+      if (box.x + box.w / 2 > w - 66 && box.y + box.h / 2 > height - 199) continue;
+      if (overviewOpen && box.x + box.w / 2 > w - 239 && box.y + box.h / 2 > height - 140) continue;
+      if (taken.some(other => collision(box, other))) continue;
+      if ((l.priority < 96 || l.className.startsWith('wn-spot') || l.className.startsWith('wn-leaf')) && pins.some(other => collision(box, other))) continue;
+      selected = box;
+      break;
+    }
+    if (!selected) continue;
+    taken.push(selected);
+    const n = l.node;
+    buttons.push(h('button', { type: 'button', key: l.key, className: 'wn-label ' + l.className,
+      style: { ...at(selected.x, selected.y), opacity: l.alpha, width, pointerEvents: l.alpha > .48 ? 'auto' : 'none' },
+      tabIndex: l.alpha > .48 ? 0 : -1,
+      'data-ink': l.hue, 'data-place': n?.key, 'data-label': l.key, 'data-hint': l.hint, 'aria-label': l.hint,
+      onMouseEnter: () => ui.hover(n?.key ?? null), onMouseLeave: () => ui.hover(null),
+      onClick: l.onClick, ...l.props }, l.content));
+  }
+}
+
+export function routes(ui: UI, overviewOpen = false) {
+  const { h, v, nav, open, live } = ui;
+  const { z, trace } = nav.c;
+  const { width, height } = nav.d;
+  const { point } = projection(nav.c, nav.d);
+  const labels: Label[] = [], buttons: unknown[] = [], pins: Box[] = [];
+  const on = (p: Point, pad = 0) => p.x > -pad && p.x < width + pad && p.y > -pad && p.y < height + pad;
+  const overview = 1 - smooth(2.29, 3.15, z);
+  const selected = nav.selected;
+  function hit(n: Node, pt: Point, size: number, hint: string, click: () => void, attrs = {}) {
+    if (!on(pt, 2)) return;
+    if (size >= 21) pins.push({ ...pt, w: 16, h: 16 });
+    buttons.push(h('button', { key: 'point/' + n.key, type: 'button', className: 'wn-hit', 'data-place': n.key,
+      'data-pin': n.key, tabIndex: -1, 'aria-label': hint, 'data-hint': hint,
+      onMouseEnter: () => ui.hover(n.key), onMouseLeave: () => ui.hover(null),
+      style: { ...at(pt.x, pt.y), width: size, height: size }, onClick: click, ...attrs }));
+  }
+  for (const route of nav.visible) {
+    const { row, title, finish, stops } = route;
+    if (selected?.phase && z > 2 && selected.req !== row.r.id) continue;
+    const { r, system, hue, blocked } = row;
+    const name = r.title;
+    const middle = point(route.center);
+    if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
+    const reason = traceInfo(nav, row);
+    const strength = trace && !reason ? .15 : selected && selected.req !== r.id ? 1 - smooth(1.03, 2.4, z) * .52 : 1;
+    const focus = selected?.req === r.id;
+    const active = r.lifecycle === 'active';
+    const next = r.nextNode;
+    const jump = () => nav.go(title);
+    const root = point(title);
+    if (selected?.key === r.id && z > nav.origin.z) root.y = middle.y - 89 * nav.origin.z;
+    const tiny = z < .52;
+    const quiet = z < 1.26;
+    const chosenTitle = selected?.key === title.key;
+    const describe = ((chosenTitle && z > 1.45) || (focus && z > 1.85 && overview > .35)) && width > 570;
+    const nearby = row.activePhases.map(p => p.title).join('、') || (active ? '当前未知' : '已完成');
+    const summary = nearby + (next ? ' → ' + next.title + ' ' + md(next.plannedDate) : '');
+    const tw = clamp(Math.max(measure(name, tiny ? 14 : 19) + (tiny ? 22 : 36),
+      describe ? Math.max(288, measure(summary, 13) + 32) : 0), tiny ? 100 : 229, tiny ? 271 : 457);
+    const desc = [r.id, name, system?.name, nearby,
+      next?.title, next?.plannedDate, '计划交付 ' + r.currentPlan].filter(Boolean).join(' · ');
+    const tag = reason || (blocked.length > 0 ? blocked.length + ' 项受阻'
+      : rowHasGap(r) ? '资料待核' : !active ? '已完成' : '');
+    const pt = { x: clamp(root.x, Math.min(point(finish).x - 60, tw / 2 + 23),
+      Math.max(point(stops[0] ?? title).x - 32, width - tw / 2 - 14)), y: root.y };
+    const left = point(stops[0] ?? title);
+    // A growing caption must not move its map anchor. Only clamp at a
+    // viewport edge when the route is still visible but its title would vanish.
+    if (quiet && !tiny && left.x < width - 28 && point(finish).x > 24) {
+      const edge = middle.y > height - 135 ? 73 : 14;
+      pt.x = clamp(root.x, tw / 2 + (width < 710 ? 8 : 23), width - edge - tw / 2);
+    }
+    if (tiny) {
+      pt.x = Math.max(tw/2 + 10, left.x - tw/2 - 14);
+      pt.y = middle.y;
+    }
+    const centered = middle.y < height + 21 * z || chosenTitle || (z > 1.7 && focus);
+    if (centered && middle.y > 60 && middle.y < height) pt.y = Math.max(width < 710 ? 45 : 36, pt.y);
+    if (!nav.aligned && !(focus && selected?.phase && z > 2.35 && stops.some(s => s.id === selected.phase && s.branches.some(t => t.startX != null))) && centered && on(pt, 40) && (middle.y > -24 || chosenTitle) && (!quiet || width >= 710 || left.x < width && point(finish).x > width * .33)) labels.push({
+      key: r.id, node: title, pt, hue, priority: 98 + (focus ? 22 : 0) + (reason ? 20 : 0),
+      alpha: (chosenTitle ? 1 : overview) * strength, w: tw, h: tiny ? 24 : describe ? 90 : 54,
+      className: 'wn-place' + (tiny ? ' tiny' : '') + (live.has(r.id) ? ' is-live' : ''),
+      offsets: tiny ? [[0, 0], [-30, 0], [30, 0], [0, 34]] : [[0, 0], [0, -18], [45, 10], [-36, 10], [0, -43]],
+      content: h('span', null,
+        h('strong', null, name),
+        !tiny && h('span', { className: 'wn-location' }, h('i', null), r.id,
+          h('span', null, system?.name ?? '系统未知'), tag && h('em', { className: (blocked.length || row.late) && !reason ? 'wn-danger' : '' }, tag)),
+        !tiny && (describe || z < .60) && h('small', null, summary),
+        describe && h('small', null, '交付 ', md(r.currentPlan), '　', row.all.length, ' 项任务 · ',
+          row.docs.length, ' 份交付物 · ', row.evs.length, ' 条证据')),
+      hint: desc, onClick: jump, props: { 'data-map-req': r.id }
+    });
+    const end = point(finish);
+    const plan = { x: end.x - 20, y: middle.y - (nav.aligned ? 43 : Math.max(54, 83 * z)) };
+    if (on(end, 18)) {
+      const label = r.id + ' 计划交付 ' + r.currentPlan;
+      const click = () => open({ kind: 'requirement', id: r.id });
+      hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
+      labels.push({ key: finish.key, node: finish, pt: end, hue, priority: 95, alpha: smooth(.29, .65, z) * strength,
+        className: 'wn-delivery' + (row.late ? ' wn-danger' : ''), w: 101, h: 26,
+        offsets: nav.aligned ? [[-42,-44],[-70,-31],[0,-47]] : quiet ? [[-42, plan.y - end.y - (r.changes.length ? 12 : 0)], [-40, -53], [0, -47], [-55, -30]] :
+          [[-29, -52], [-42, -45], [0, -49], [-62, -24], [0, -81]],
+        content: h('span', null, row.late ? '已超期 ' : '交付 ', h('b', null, md(r.currentPlan))),
+        hint: label, onClick: click, props: { 'data-plan': r.currentPlan } });
+    }
+    const mark = ui.marks.get(r.id);
+    if (mark && (!trace || reason)) {
+      const phase = nav.nodes.get(mark.anchor);
+      const task = mark.task ? nav.nodes.get(mark.task) : undefined;
+      const n = z >= 2.55 && task && on(point(task)) ? task : phase;
+      const nearby = task && nav.nodes.get(task.id + '/' + mark.target.kind + '/' + mark.target.id);
+      const atSource = nearby && selected?.task === task?.id && z >= 3.25 && on(point(nearby), -30) && !mark.alternative;
+      if (!atSource && n && on(point(n), 12) && (focus || !selected || z < 1.5)) {
+        const target = mark.target;
+        const isBlock = target.kind === 'task' && !mark.fixed;
+        const dot = tiny || (isBlock && z > 2.35) || (!mark.fixed && !focus && !trace && (mark.label === '需求说明' || isBlock));
+        const w = dot ? 26 : 40 + measure(mark.label, 13);
+        const hint = name + ' · ' + mark.label + '。' + mark.reason;
+        const ax = point(n);
+        const dy = z >= 1.6 ? 42 : -Math.min(53, 27 + 17 * z);
+        labels.push({ key: 'mark/' + r.id, node: n, pt: ax, hue, w, h: dot ? 26 : 29,
+          priority: (trace && focus ? 60 : 0) + ((mark.fixed || !dot || mark.label === '设计文档') ? 97.5 : 85), alpha: strength,
+          offsets: tiny ? [[29, 7], [-29, 7], [38, 1], [-38, 1], [0, 24], [0, -27], [57, 14]]
+            : dot ? [[29, -33], [-30, -29], [37, 22], [0, -39], [52, -14], [-46, -6]]
+            : [[0, dy], [w * .6, dy], [-w * .6, dy], [w * .65, -dy], [-w * .65, -dy], [0, dy * 2]],
+          className: 'wn-spot' + (dot ? ' dot' : '') + (isBlock ? ' warn' : ''), hint,
+          content: h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+            icon(h, mark.fixed ? 'bookmark' : isBlock ? 'alert' : target.kind, 16), !dot && mark.label),
+          props: { title: hint, 'data-spot': target.id }, onClick: () => ui.read(mark) });
+      }
+    }
+    for (const s of stops) {
+      const p = point(s);
+      if (!on(p, 145 * z + 70)) continue;
+      const a = s.source, isCurrent = a.state === 'current', isNext = a.id === next?.id;
+      const status = phaseState[a.state];
+      const dateText = s.date ? (a.actualDate ? '实际 ' : '计划 ') + md(s.date) : '日期未知';
+      const hint = `${r.id} · ${a.title} · ${status} · ${dateText} · ${a.tasks.length} 项任务`;
+      const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : nav.go(s);
+      if (on(p, 15) && (s.date || z >= .55)) {
+        hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
+        const detail = isCurrent || isNext || z >= 1.17 || !s.date;
+        const near = selected?.phase === s.id;
+        const deep = near && z > 2.35 && !selected?.task;
+        const w = Math.max(deep ? 162 : detail ? 82 : 46, measure(a.title, isCurrent ? 15 : 13) + 11);
+        const offset = z < 1.6 ? 1 : (isCurrent || s.branches[0]?.y > s.y) ? -1 : 1;
+        const dy = deep ? 66 : nav.aligned ? (detail ? 31 : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
+        const pad = Math.max(0, (112 - 2 * unit * nav.c.z * nav.c.time) / 2);
+        const push = z < 1.55 ? (isCurrent ? -1 : isNext ? 1 : 0) * pad : 0;
+        labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : detail ? 44 : 25,
+          priority: (focus && isCurrent ? 55 : 0) + (isCurrent ? 97 : isNext ? 96 : 63) + (near ? 22 : 0),
+          alpha: strength * smooth(isCurrent || isNext ? .32 : .48, isCurrent || isNext ? .56 : .7, z),
+          offsets: quiet ? [[push, dy], [0, dy], [w * .28, dy], [-w * .28, dy], [w * .36, dy], [0, -dy - 10]] :
+            [[push, offset * dy], [0, offset * dy], [-w * .23, offset * dy], [w * .23, offset * dy], [0, -offset * dy],
+            [w * .5 + 18, 0], [-w * .5 - 18, 0]],
+          className: 'wn-stage state-' + a.state + (deep ? ' selected' : ''), hint, onClick: choose,
+          content: h('span', null, h('b', null, a.title),
+            detail && h('small', null, isNext ? '下一步 ' + md(s.date) : isCurrent ? '当前 · ' + md(s.date) : dateText),
+            deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,
+              a.kind === 'verification' ? ' 已执行 · 测试明细' : ' 已完成 · 分项进度')) });
+      }
+      if (!focus || selected?.phase !== s.key) continue;
+      for (const branch of s.branches) {
+        if (selected.task && selected.task !== branch.id) continue;
+        const t = branch.source, b = point(branch);
+        if (!on(b, 55 * z + 30)) continue;
+        const chosen = selected?.task === t.id;
+        const visible = smooth(1.13, 1.4, z) * (focus || !selected ? 1 : 0);
+        const info = chosen || (z > 1.89 && (!selected?.phase || selected.phase === s.id));
+        const person = trace?.kind === 'person' && t.ownerIds.includes(trace.id);
+        const title = taskName(t, a);
+        const outcome = v.result(t);
+        const owners = t.ownerIds.map(v.name).join('、');
+        const detail = t.actualDate ? '实际 ' + md(t.actualDate) : '计划 ' + md(t.plannedDate);
+        const hint = `${t.title} · ${outcome} · ${detail} · ${owners || '负责人未知'}`;
+        const click = () => z > 3 && chosen ? open(branch) : nav.go(branch);
+        if (on(b)) {
+          if (z > 1.26 && visible > .3) hit(branch, b, z > 1.3 ? 25 : 17, hint, click, { 'data-map-task': t.id, 'data-parent': r.id });
+          const side = Math.sign(branch.y - s.y);
+          const track = branch.startX != null && !chosen;
+          const labelAt = track ? { x: Math.max(102, (point({x:branch.startX!,y:branch.y}).x + b.x)/2), y: b.y } : b;
+          labels.push({ key: branch.key, node: branch, pt: labelAt, hue, w: info ? 179 : 143, h: info ? 69 : 41,
+            priority: (track ? 114 : chosen || person ? 118 : t.state === 'blocked' ? 79 : 68) + (z > 2 ? 24 : 0),
+            alpha: strength * (person ? smooth(1.19, 1.48, z) : visible), className: 'wn-task t-' + (outcome === '未通过' ? 'failed' : t.state) + (chosen ? ' selected' : '') + (live.has(t.id) ? ' is-live' : ''),
+            offsets: track ? [[0,-(info ? 47 : 31)],[130,-47],[0,45],[-64,-46],[62,-46],[185,0]] : [[0, -side * (info ? 55 : 35)], [0, side * (info ? 55 : 35)], [info ? 111 : 95, 0], [info ? -111 : -95, 0]],
+            content: h('span', null, h('strong', null, title),
+              h('small', null, h('i', null), outcome, '　', detail),
+              info && h('span', { className: 'wn-attribution' }, t.ownerIds.slice(0, 2).map(id => avatar(ui, id)), owners || '负责人未知')),
+            hint, onClick: click });
+        }
+        if (chosen && z > 3.2) {
+          for (const [i, event] of (v.testRuns.get(t.id) ?? []).entries()) {
+            const passed = event.type === 'test-passed';
+            const time = v.time(event.at).slice(11,16);
+            const pos = point({x: v.atDay(event.at)! * unit, y: branch.y});
+            const dy = i % 2 ? -132 : 94;
+            labels.push({ key: event.id, pt: pos, node: branch, priority: 128, alpha: smooth(3.2,4,z),
+              w: 189, h: 54, offsets: [[0,dy],[100,dy],[-100,dy]], className: 'wn-task ' + (passed ? 'selected' : 't-failed'),
+              hint: event.label, onClick: () => open({kind:'event',id:event.id,req:r.id}),
+              content: h('span', null,h('strong',null,'第 ',v.testRuns.get(t.id)!.length-i,' 轮 · ',time,passed?' 通过':' 未通过'),
+                h('small',null,event.label.split('，').at(-1))) });
+          }
+        }
+        if (branch.startX != null && !chosen) continue;
+        for (const l of branch.leaves) {
+          const leaf = point(l);
+          const reveal = chosen ? smooth(1.95, 3.24, z) : selected?.phase && selected.phase !== s.key
+            ? 0 : smooth(3.26, 4.5, z);
+          if (!on(leaf) || reveal < .08 || (!focus && selected)) continue;
+          const hint = l.title + ' · ' + l.detail;
+          const marked = chosen && mark?.target.id === l.id && !mark.alternative && mark.task === t.id && z >= 3.25 && on(leaf, -30);
+          const read = () => open(l);
+          hit(l, leaf, 21, hint, read, { 'data-leaf': l.id });
+          const wide = z > 3.18;
+          const full = wide && chosen && z > 4.1 && l.source;
+          const w = clamp(Math.max(measure(l.title, 13) + 45, wide ? measure(l.detail, 12) + 50 : 0,
+            full ? measure(full, 12) + 48 : 0), wide ? 111 : 71, 301);
+          const dx = Math.sign(leaf.x - b.x) || 1;
+          labels.push({ key: l.key, node: l, pt: leaf, hue, w, h: full ? 69 : wide ? 50 : 32,
+            priority: selected?.key === l.key ? 120 : chosen ? (l.kind === 'evidence' ? 109 : 103) : 72, alpha: reveal * strength, className: 'wn-leaf obj-' + l.kind + (marked ? ' wn-match' : ''),
+            offsets: [[(w / 2 + 14) * dx, 0], [0, 49], [0, -49], [(w / 2 + 14) * dx, 32],
+              [(w / 2 + 14) * dx, -32], [-(w / 2 + 12) * dx, 0],
+              [0, -79], [0, 79], [-(w / 2 + 16) * dx, 39], [-(w / 2 + 16) * dx, -39]],
+            content: h('span', null, icon(h, l.kind, 17), h('span', null, h('b', null, l.title), wide && h('small', null, l.detail), full && h('small', null, full))),
+            hint, onClick: read, props: { 'data-spot': marked ? l.id : undefined, 'data-object': l.id, 'data-map-evidence': l.kind === 'evidence' ? l.id : undefined } });
+        }
+      }
+    }
+    for (const [i, n] of route.changes.entries()) {
+      if (focus && selected?.phase && z > 2.35) continue;
+      if (!quiet && selected && (!focus || selected.phase)) continue;
+      const p = point(n);
+      const detail = z > 3;
+      if ((!on(p, 5) && (!quiet || !on(end))) || (!detail && i !== route.changes.length - 1)) continue;
+      const change = r.changes[Number(n.id.split('/').pop())];
+      const hint = `${r.id} · ${v.time(change.occurredAt)} · ${change.prior} → ${change.next}`;
+      const text = detail ? md(change.prior) + ' → ' + md(change.next)
+        : z < 1.25 ? `改期 ${r.changes.length} 次 · ${changeLabel(r.originalPlan, r.currentPlan)}`
+        : `改期 ${r.changes.length} 次 · ${md(r.originalPlan)} → ${md(r.currentPlan)} · ${changeLabel(r.originalPlan, r.currentPlan)}`;
+      if (z > 1.3) hit(n, p, 18, hint, () => open(n));
+      const target = quiet ? { ...plan, x: Math.min(plan.x, width - 25) } : p;
+      labels.push({ key: n.key, pt: target, hue, node: n, priority: focus ? 94 : 80, w: detail ? 123 : quiet ? 151 : 245, h: 23,
+        offsets: nav.aligned ? [[-185,0],[-62,21]] : quiet ? [[-61, 18], [-177, -7], [-174, 20], [-155, 0]] : [[0, 28], [72, 28], [-64, 28], [-123, 30], [0, 53]],
+        alpha: strength * smooth(.5, .67, z), className: 'wn-shift' + (quiet ? ' summary' : ''),
+        content: h('span', null, icon(h, 'change', 15), text), hint, onClick: () => open(n), props: { 'data-change': r.id } });
+    }
+    for (const e of route.events) {
+      if (z < 1.42 || selected && !focus) continue;
+      const p = point(e);
+      if (!on(p)) continue;
+      labels.push({ key: e.key, node: e, pt: p, hue, priority: 41, alpha: strength * smooth(.64, 1.12, z),
+        className: 'wn-feed', w: 123, h: 26, offsets: [[0, -21], [0, 22]], hint: e.title + ' ' + e.detail,
+        content: h('span', null, icon(h, 'event', 14), e.title), onClick: () => open(e) });
+    }
+  }
+  for (const { from, to, edge, text } of ways(nav)) {
+    const { pt, angle } = guide(point(from), point(to), nav.d);
+    const routeLink = to.req !== from.req;
+    if (routeLink && selected?.phase && from.kind !== 'task') continue;
+    const jump = routeLink ? nav.nodes.get(to.req)! : to;
+    const dependency = from.kind === 'task' && to.kind === 'task';
+    const hint = text + ' · ' + (v.places.get(jump.kind + '/' + jump.id)?.title ?? jump.id);
+    const caption = routeLink ? from.req + ' ' + text : text;
+    const w = measure(caption, 12) + 40;
+    labels.push({ key: 'to/' + edge, pt, node: jump, priority: dependency ? 101 : routeLink ? 80 : 81, alpha: smooth(.35, .64, z),
+      className: 'wn-thread' + (dependency ? ' dependency' : ''), w, h: 30,
+      offsets: [[0, 0], [0, -35], [0, 35], [-65, 0], [65, 0], [-35, 60], [35, -64], [-80, 96], [45, 110],
+        [0, -92], [0, 92], [0, -128], [0, 129], [0, -166], [0, 166]],
+      hint, onClick: () => nav.go(jump), props: { 'data-go': jump.key },
+      content: h('span', null, h('i', { style: { transform: `rotate(${angle}rad)` } }, icon(h, 'arrow', 15)), caption) });
+  }
+  labelLayer(ui, labels, buttons, pins, overviewOpen);
+  return buttons;
+}

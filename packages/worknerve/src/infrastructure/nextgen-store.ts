@@ -37,6 +37,14 @@ const parse = <T>(value: string | null, fallback: T): T => value === null || val
 
 export function createNextGenStore(database: Database) {
   const listeners = new Set<(change: NextGenStoreChange) => void>();
+  // A separate optional projection keeps pre-existing databases and older
+  // document versions readable without backfilling text they never contained.
+  const documentRows = 'SELECT d.*, t.content FROM nextgen_document d LEFT JOIN nextgen_document_text t ON d.id=t.document_id AND d.version=t.version';
+  const document = (row: any): NextGenDocument => ({
+    id: row.id, title: row.title, kind: row.kind, version: row.version,
+    ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}),
+    ...(row.content !== null ? { text: row.content } : {}), links: parse(row.links_json, [])
+  });
   const one = (sql: string, ...params: any[]) => database.prepare(sql).get(...params);
   const all = (sql: string, ...params: any[]) => database.prepare(sql).all(...params) as any[];
   const run = (sql: string, ...params: any[]) => database.prepare(sql).run(...params);
@@ -78,6 +86,7 @@ export function createNextGenStore(database: Database) {
       evidence_ids_json TEXT NOT NULL, agent_activity_ids_json TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_person (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL, team TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_document_text (document_id TEXT PRIMARY KEY, version TEXT NOT NULL, content TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_document (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, updated_at TEXT, links_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_system (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT) STRICT;
@@ -153,11 +162,14 @@ export function createNextGenStore(database: Database) {
         ...observation, schema: 'worknerve.nextgen.workspace.v1', version, digest, command, committedAt, stats: statsOf(observation)
       });
       // Replace normalized current projection atomically (children first).
-      for (const table of ['nextgen_edge', 'nextgen_agent_activity', 'nextgen_evidence', 'nextgen_event', 'nextgen_task', 'nextgen_phase', 'nextgen_change', 'nextgen_requirement', 'nextgen_person', 'nextgen_document', 'nextgen_system']) {
+      for (const table of ['nextgen_edge', 'nextgen_agent_activity', 'nextgen_evidence', 'nextgen_event', 'nextgen_task', 'nextgen_phase', 'nextgen_change', 'nextgen_requirement', 'nextgen_person', 'nextgen_document_text', 'nextgen_document', 'nextgen_system']) {
         run('DELETE FROM ' + table);
       }
       for (const p of observation.people) run('INSERT INTO nextgen_person(id,name,role,title,team) VALUES(?,?,?,?,?)', p.id, p.name, p.role, p.title, optional(p.team));
-      for (const d of observation.documents) run('INSERT INTO nextgen_document(id,title,kind,version,updated_at,links_json) VALUES(?,?,?,?,?,?)', d.id, d.title, d.kind, d.version, optional(d.updatedAt), json(d.links));
+      for (const d of observation.documents) {
+        run('INSERT INTO nextgen_document(id,title,kind,version,updated_at,links_json) VALUES(?,?,?,?,?,?)', d.id, d.title, d.kind, d.version, optional(d.updatedAt), json(d.links));
+        if (d.text !== undefined) run('INSERT INTO nextgen_document_text(document_id,version,content) VALUES(?,?,?)', d.id, d.version, d.text);
+      }
       for (const s of observation.systems) run('INSERT INTO nextgen_system(id,name,kind) VALUES(?,?,?)', s.id, s.name, s.kind);
       for (const r of observation.requirements) {
         run('INSERT INTO nextgen_requirement(id,title,lifecycle,coverage,limitations_json,original_plan,current_plan,schedule_coverage,next_node_json,version) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -247,7 +259,7 @@ export function createNextGenStore(database: Database) {
     const edgeRows = all('SELECT * FROM nextgen_edge').filter(row => ids.has(row.from_id) || ids.has(row.to_id));
     for (const row of edgeRows) { ids.add(row.from_id); ids.add(row.to_id); }
     const people = observationLike('SELECT * FROM nextgen_person').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, role: row.role, title: row.title, ...(row.team !== null ? { team: row.team } : {}) }));
-    const documents = observationLike('SELECT * FROM nextgen_document').filter(row => ids.has(row.id)).map(row => ({ id: row.id, title: row.title, kind: row.kind, version: row.version, ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}), links: parse(row.links_json, []) }));
+    const documents = observationLike(documentRows).filter(row => ids.has(row.id)).map(document);
     const systems = observationLike('SELECT * FROM nextgen_system').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, kind: row.kind }));
     const events = all('SELECT * FROM nextgen_event WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
       .map(row => ({ id: row.id, type: row.type, ...(row.at !== null ? { at: row.at } : {}), label: row.label, ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), ...(row.source !== null ? { source: row.source } : {}) }));
@@ -266,7 +278,8 @@ export function createNextGenStore(database: Database) {
     const task = one('SELECT * FROM nextgen_task WHERE id = ?', id);
     if (task) return { objectType: 'task', id: task.id, phaseId: task.phase_id, requirementId: task.requirement_id, title: task.title, state: task.state, ...(task.planned_date !== null ? { plannedDate: task.planned_date } : {}), ...(task.actual_date !== null ? { actualDate: task.actual_date } : {}), ownerIds: parse(task.owner_ids_json, []), dependsOn: parse(task.depends_on_json, []), relatedDocumentIds: parse(task.related_document_ids_json, []), evidenceIds: parse(task.evidence_ids_json, []), agentActivityIds: parse(task.agent_activity_ids_json, []) };
     const person = one('SELECT * FROM nextgen_person WHERE id = ?', id); if (person) return { objectType: 'person', id: person.id, name: person.name, role: person.role, title: person.title, ...(person.team !== null ? { team: person.team } : {}) };
-    const doc = one('SELECT * FROM nextgen_document WHERE id = ?', id); if (doc) return { objectType: 'document', id: doc.id, title: doc.title, kind: doc.kind, version: doc.version, ...(doc.updated_at !== null ? { updatedAt: doc.updated_at } : {}), links: parse(doc.links_json, []) };
+    const doc = one(documentRows + ' WHERE d.id = ?', id);
+    if (doc) return { objectType: 'document', ...document(doc) };
     const sys = one('SELECT * FROM nextgen_system WHERE id = ?', id); if (sys) return { objectType: 'system', id: sys.id, name: sys.name, kind: sys.kind };
     const event = one('SELECT * FROM nextgen_event WHERE id = ?', id); if (event) return { objectType: 'event', id: event.id, type: event.type, ...(event.at !== null ? { at: event.at } : {}), label: event.label, ...(event.requirement_id !== null ? { requirementId: event.requirement_id } : {}), ...(event.object_id !== null ? { objectId: event.object_id } : {}), ...(event.source !== null ? { source: event.source } : {}) };
     const evid = one('SELECT * FROM nextgen_evidence WHERE id = ?', id); if (evid) return { objectType: 'evidence', id: evid.id, requirementId: evid.requirement_id, ...(evid.node_id !== null ? { nodeId: evid.node_id } : {}), ...(evid.task_id !== null ? { taskId: evid.task_id } : {}), label: evid.label, ...(evid.observed_at !== null ? { observedAt: evid.observed_at } : {}), ...(evid.source !== null ? { source: evid.source } : {}), ...(evid.version !== null ? { version: evid.version } : {}) };

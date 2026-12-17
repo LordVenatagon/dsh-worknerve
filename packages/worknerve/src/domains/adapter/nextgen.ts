@@ -147,8 +147,9 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const id = register(d.id, at, 'document');
     const title = str(d.title, at + '.title'); const kind = str(d.kind, at + '.kind'); const version = str(d.version, at + '.version');
     const updatedAt = instantOpt(d.updatedAt, at + '.updatedAt');
+    const text = str(d.text, at + '.text', true);
     const links = stringArray(d.links, at + '.links');
-    return Object.freeze({ id, title: title ?? '', kind: kind ?? '', version: version ?? '', ...(updatedAt !== undefined ? { updatedAt } : {}), links: uniqueStrings(links) });
+    return Object.freeze({ id, title: title ?? '', kind: kind ?? '', version: version ?? '', ...(updatedAt !== undefined ? { updatedAt } : {}), ...(text !== undefined ? { text } : {}), links: uniqueStrings(links) });
   });
   const systems: NextGenSystem[] = raw.systems.map((item: any, i: number) => {
     const s = object(item); const at = `systems[${i}]`; if (!s) { push(at, 'expected object'); return undefined as any; }

@@ -143,7 +143,17 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     }
     // Structured documents / evidence / agent activity / events per requirement.
     const doc1Id = 'DOC-' + num + '-1';
-    documents.push({ id: doc1Id, title: title + ' · 需求说明', kind: 'brief', version: 'v1.' + ((i % 4) + 1), ...(i === 15 ? {} : { updatedAt: instant(original, -2, '08:30:00') }), links: [id] });
+    const brief = [
+      '汇总候选版本的构建、配置和回退演练结果，提交验证前能逐项查看尚缺的依据。',
+      '供应商资料变更后，采购人员可以复用仍然有效的材料，只需复核已变化和即将到期的部分。',
+      '对账时按支付流水与回执编号匹配。重复回执只计一次，金额不符或缺少回执的交易需单独呈现。',
+      '先对照迁移前后的客户数量和关键字段，再按批次检查失败原因，保留每一批的核对记录。',
+      '汇总事件发生、发现、恢复三个时间点，复盘时可以追溯处置记录和后续改进项。',
+      '明确各区域的发布顺序、流量切换条件和回退责任人。某一区域验证失败时，暂停后续区域的切换。'
+    ][i];
+    documents.push({ id: doc1Id, title: title + ' · 需求说明', kind: 'brief', version: 'v1.' + ((i % 4) + 1),
+      ...(brief ? { text: brief } : {}),
+      ...(i === 15 ? {} : { updatedAt: instant(brief && original > '2026-12-16' ? '2026-12-16' : original, -2, '08:30:00') }), links: [id] });
     let doc2Id: string | undefined;
     if (i % 3 === 0) {
       doc2Id = 'DOC-' + num + '-2';
@@ -165,6 +175,26 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
         }
         for (const owner of task.ownerIds) addEdge(owner, task.id, 'owns', '负责交付任务');
       }
+    }
+    // The design is attached only to the upstream task. An implementation
+    // view has to follow its dependency, not guess from the requirement ID.
+    if (isR101) {
+      const design = phases.find(p => p.kind === 'design').tasks[0];
+      design.title = 'Design · 设计发布检查清单';
+      phases[1].tasks[0].title = 'Implementation · 实现发布检查清单';
+      phases[1].tasks[1].title = 'Implementation · 联调回退演练';
+      const spec = {
+        id: 'DOC-101-DESIGN', title: title + ' · 发布检查清单设计文档', kind: 'design', version: 'v1.2',
+        updatedAt: '2026-12-10T07:40:00Z', links: [design.id],
+        text: [
+          '发布前，负责人需要知道还缺哪一项检查、谁来补齐，以及复核时从哪里找到依据。',
+          '每个候选版本生成一份清单，按构建、配置、回退演练分组。每项记录检查人、结果和证据。缺少依据时保留“待核实”，不计入通过数。',
+          '同一版本重复提交只更新对应的检查项。切换候选版本后保留上版记录，新版重新核验。',
+          '进入验证阶段前汇总未通过项。检查完成和发布决定分开记录，复核人可以从每一项回到原始证据。'
+        ].join('\n\n')
+      };
+      documents.push(spec);
+      design.relatedDocumentIds.push(spec.id);
     }
     // Evidence: 1-2 per requirement (a few intentionally omit provenance/observedAt).
     const evCount = i % 5 === 0 ? 2 : 1;
@@ -192,6 +222,11 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       requirementId: id, objectId: activityTask.id, status: agentStatus,
       summary: id + ' · ' + activityTask.title + ' 的合成 Agent 活动（不替代业务事实）。'
     };
+    if (isR101) {
+      activity.status = 'completed';
+      activity.at = '2026-12-16T04:00:00Z';
+      activity.summary = '发布检查清单的实现需要对照设计文档核对三组检查项。回退演练仍在等待联调。';
+    }
     agentActivities.push(activity);
     activityTask.agentActivityIds.push(activityId);
     addEdge(activityId, activityTask.id, 'about', 'Agent 活动关联对象');
@@ -230,6 +265,77 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   }
   for (let p = 0; p < people.length; p += 1) addEdge(people[p].id, people[(p + 3) % people.length].id, 'collaboratesWith', '跨团队协作');
 
+  const design = documents.find(d => d.kind === 'design');
+  if (design) {
+    addEdge(design.id, design.links[0], 'about', '设计文档关联任务');
+    addEdge(agentActivities[0].id, design.id, 'about', '规划摘要引用的设计文档');
+  }
+
+  // Two levels of work in the sample: development handoffs and parallel
+  // test tracks. A completed test run carries a separate result event.
+  const develop = requirements[0].phases[1];
+  const migration = requirements[3];
+  const verify = migration.phases[3];
+  for (const [index, p] of migration.phases.entries()) {
+    p.state = ['done', 'done', 'done', 'current', 'next', 'later'][index];
+    p.plannedDate = ['2026-12-03', '2026-12-07', '2026-12-12', '2026-12-16', '2026-12-17', '2026-12-17'][index];
+    for (const task of p.tasks) {
+      task.state = index < 3 ? 'done' : index === 3 ? 'active' : index === 4 ? 'ready' : 'planned';
+      task.plannedDate = p.plannedDate;
+      if (index < 3) task.actualDate = p.plannedDate;
+    }
+  }
+  const release = migration.phases[4];
+  migration.nextNode = { id: release.id, title: release.title, plannedDate: release.plannedDate, state: 'next' };
+  const addWork = (phase: any, label: string, state: string, date: string, owner: string) => {
+    const id = 'T-' + phase.id.slice(3) + '-' + (phase.tasks.length + 1);
+    const task = { id, title: phase.title + ' · ' + label, phaseId: phase.id, requirementId: phase.requirementId,
+      state, plannedDate: date, ...(state === 'done' ? { actualDate: date } : {}),
+      ownerIds: [owner], dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: [] };
+    phase.tasks.push(task);
+    addEdge(phase.id, id, 'contains');
+    addEdge(owner, id, 'owns');
+    return task;
+  };
+  addWork(develop, '接口契约确认', 'done', '2026-12-15', 'P-ZHOU');
+  addWork(develop, '代码评审', 'planned', '2026-12-19', 'P-WANG');
+  const implementation = migration.phases[2];
+  implementation.title = '迁移开发';
+  implementation.tasks[0].title = '迁移开发 · 后端 · 增量迁移';
+  implementation.tasks[1].title = '迁移开发 · 前端 · 批次控制台';
+  addWork(implementation, '数据 · 回执映射', 'done', '2026-12-11', 'P-XU');
+  addWork(implementation, '集成 · 回退脚本', 'done', '2026-12-12', 'P-CHEN');
+  verify.title = '迁移测试';
+  verify.tasks[0].title = verify.title + ' · 全量回归';
+  addWork(verify, '异常回退演练', 'blocked', '2026-12-16', 'P-CHEN');
+  const smoke = addWork(verify, '冒烟测试', 'done', '2026-12-15', 'P-ZHAO');
+  const reconcile = addWork(verify, '数据一致性检查', 'done', '2026-12-16', 'P-XU');
+  for (const phase of [implementation, verify]) {
+    phase.tasks.forEach((task: any, i: number) => {
+      const id = 'START-' + task.id;
+      const date = (phase === implementation ? ['08','09','08','10'] : ['13','14','13','14'])[i];
+      events.push({ id, type: 'task-started', at: '2026-12-' + date + 'T04:00:00Z',
+        label: task.title + ' 开始', requirementId: migration.id, objectId: task.id, source: 'synthetic-worklog' });
+      addEdge(id, task.id, 'about');
+      if (phase === verify) {
+        const source = implementation.tasks[[0,3,1,2][i]];
+        if (!task.dependsOn.includes(source.id)) {
+          task.dependsOn.push(source.id);
+          addEdge(task.id, source.id, 'dependsOn');
+        }
+      }
+    });
+  }
+  for (const [task, outcome, at, label] of [
+    [smoke, 'failed', '2026-12-15T02:30:00Z', '首次冒烟未通过，迁移服务连接中断'],
+    [smoke, 'passed', '2026-12-15T06:10:00Z', '冒烟测试通过，迁移服务可读写'],
+    [reconcile, 'failed', '2026-12-16T03:20:00Z', '数据一致性检查未通过，3 条回执缺失']
+  ] as const) {
+    const id = 'CHECK-' + task.id + '-' + outcome;
+    events.push({ id, type: 'test-' + outcome, at, label, requirementId: migration.id, objectId: task.id, source: 'synthetic-ci' });
+    addEdge(id, task.id, 'about', label);
+  }
+
   let raw: any = {
     schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
     businessTimeZone: 'Asia/Singapore', requirements, people, documents, systems, events, evidence, agentActivities, edges
@@ -242,7 +348,7 @@ function applyRevisionTwo(raw: any): any {
   const next = JSON.parse(JSON.stringify(raw));
   next.sourceRevision = 2;
   next.observedAt = '2026-12-16T08:25:00Z';
-  // Real business change 1: reschedule R-103 from 2026-12-28 -> 2026-12-30 with occurrence/basis.
+  // Real business change 1: reschedule R-103 from 2026-12-14 -> 2026-12-30 with occurrence/basis.
   const r103 = next.requirements.find((r: any) => r.id === 'R-103');
   if (r103) {
     const prior = r103.currentPlan;
