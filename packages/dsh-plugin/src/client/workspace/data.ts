@@ -160,7 +160,9 @@ export function project(snapshot: Snapshot) {
       add('phase', p.id, p.title, `${r.id} · ${r.title} · ${phaseState[p.state]}`, r.id);
     }
     for (const t of all) {
-      add('task', t.id, t.title, `${r.id} · ${taskState[t.state]} · ${t.ownerIds.map(name).join('、')}`, r.id,
+      // Verification items report their observed test outcome (failed runs,
+      // awaiting result) instead of only the source task's execution state.
+      add('task', t.id, t.title, `${r.id} · ${result(t)} · ${t.ownerIds.map(name).join('、')}`, r.id,
         [t.plannedDate, t.actualDate, ...t.ownerIds].join(' '));
     }
     for (const obj of [...r.phases, ...all]) {

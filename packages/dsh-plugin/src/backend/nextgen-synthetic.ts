@@ -41,6 +41,12 @@ function addDays(date: string, days: number): string {
 function instant(date: string, dayOffset = 0, time = '09:00:00'): string {
   return addDays(date, dayOffset) + 'T' + time + 'Z';
 }
+function dateDiff(from: string, to: string): number {
+  return Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
+}
+function localDate(at: string, timeZone: string): string {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
+}
 
 /** Deterministic structured synthetic observation; revision 1 is the initial portfolio, revision 2 advances real objects. */
 export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceSnapshot {
@@ -53,6 +59,13 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   const people: any[] = PEOPLE.map(([id, name, role, title, team]) => ({ id, name, role, title, team }));
   const systems: any[] = SYSTEMS.map(([id, name, kind]) => ({ id, name, kind }));
   const observedBase = revision === 1 ? '2026-12-16T07:00:00Z' : '2026-12-16T08:25:00Z';
+  // Every generated observation fact anchors to the earlier snapshot instant so
+  // revision 2 advances only the real business changes it applies (R-103 and
+  // R-101) and never rewrites unrelated samples. The local business day, not
+  // the UTC date, decides when an observed instant counts as "today".
+  const factObservation = '2026-12-16T07:00:00Z';
+  const today = localDate(factObservation, 'Asia/Singapore');
+  const yesterday = addDays(today, -1);
   let edgeSeq = 0;
   const addEdge = (from: string, to: string, kind: string, label?: string) => {
     edgeSeq += 1;
@@ -79,13 +92,22 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       );
     } else if (rescheduled) {
       const firstNext = addDays(original, 2 + (i % 3));
-      const firstBasis = i % 5 === 0 ? undefined : { id: 'SYN-' + num + '-R1', label: '合成组合源改期 ' + id + ' 到 ' + firstNext, observedAt: instant(original, -1, '10:15:05'), source: 'worknerve-nextgen-synthetic', version: 1 };
+      // A reschedule is an observed fact: it has to have happened before the
+      // snapshot. Plans still ahead of the observation day were adjusted
+      // earlier in their preparation window; R-115's second adjustment lands
+      // the same evening as its first one because its original date is today.
+      const firstDate = original <= today
+        ? addDays(original, -1)
+        : addDays(today, -(2 + (i % 5)));
+      const secondCandidate = original <= today ? addDays(original, 1) : addDays(firstDate, 1);
+      const secondDate = secondCandidate <= yesterday ? secondCandidate : firstDate;
+      const firstBasis = i % 5 === 0 ? undefined : { id: 'SYN-' + num + '-R1', label: '合成组合源改期 ' + id + ' 到 ' + firstNext, observedAt: instant(firstDate, 0, '10:15:05'), source: 'worknerve-nextgen-synthetic', version: 1 };
       const first: any = { prior: original, next: firstNext };
-      if (i % 6 !== 0) first.occurredAt = instant(original, -1, '10:15:00');
+      if (i % 6 !== 0) first.occurredAt = instant(firstDate, 0, '10:15:00');
       if (firstBasis) first.basis = firstBasis;
       changes.push(first);
       if (current !== firstNext) {
-        changes.push({ prior: firstNext, next: current, occurredAt: instant(original, 1, '14:20:00'), basis: { id: 'SYN-' + num + '-R2', label: '合成组合源再次改期 ' + id + ' 到 ' + current, observedAt: instant(original, 1, '14:20:05'), source: 'worknerve-nextgen-synthetic', version: 2 } });
+        changes.push({ prior: firstNext, next: current, occurredAt: instant(secondDate, 0, '14:20:00'), basis: { id: 'SYN-' + num + '-R2', label: '合成组合源再次改期 ' + id + ' 到 ' + current, observedAt: instant(secondDate, 0, '14:20:05'), source: 'worknerve-nextgen-synthetic', version: 2 } });
       }
     }
     const coverage = i === 11 ? 'partial' : i === 15 ? 'unknown' : i === 20 ? 'partial' : 'complete';
@@ -113,9 +135,7 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       else if (i === 15) planned = pi < 2 ? addDays(current, (pi - (phaseKinds.length - 1)) * 4) : undefined;
       else if (i === 11 && pi === phaseKinds.length - 1) planned = undefined;
       else planned = addDays(current, (pi - (phaseKinds.length - 1)) * 4);
-      let actual: string | undefined;
-      if (state === 'done' && !isR101 && i !== 15 && (i % 4 !== 1) && ((i + pi) % 2 === 0)) actual = addDays(planned ?? current, -1);
-      const phase: any = { id: phaseId, requirementId: id, title: phaseTitle, kind, state, ...(planned ? { plannedDate: planned } : {}), ...(actual ? { actualDate: actual } : {}), tasks: [] };
+      const phase: any = { id: phaseId, requirementId: id, title: phaseTitle, kind, state, ...(planned ? { plannedDate: planned } : {}), tasks: [] };
       const taskCount = 1 + ((i + pi) % 2);
       for (let ti = 0; ti < taskCount; ti += 1) {
         const taskId = 'T-' + num + '-' + (pi + 1) + '-' + (ti + 1);
@@ -129,17 +149,33 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
         if (i === 11 && ti === 1 && state === 'current') taskState = 'unknown';
         let taskPlanned: string | undefined = planned ? (ti === 0 ? planned : addDays(planned, 2)) : undefined;
         if (i === 15 && ti === 1) taskPlanned = undefined;
-        let taskActual: string | undefined = undefined;
-        if (taskState === 'done' && !isR101 && i !== 15 && (i % 4 !== 1) && actual && ti === 0) taskActual = actual;
         const ownerPool = i === 11 || i === 15 ? [] : [people[(i + pi + ti) % people.length].id, ...(ti === 0 && i % 3 === 0 ? [people[(i + pi + 3) % people.length].id] : [])];
         phase.tasks.push({
           id: taskId, phaseId, requirementId: id, title: phaseTitle + ' · ' + TASK_LABELS[ti], state: taskState,
-          ...(taskPlanned ? { plannedDate: taskPlanned } : {}), ...(taskActual ? { actualDate: taskActual } : {}),
+          ...(taskPlanned ? { plannedDate: taskPlanned } : {}),
           ownerIds: [...new Set(ownerPool)], dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: []
         });
       }
       if (state === 'next' && planned && nextNode === null) nextNode = { id: phaseId, title: phaseTitle, plannedDate: planned, state: 'next' };
       phases.push(phase);
+    }
+    // Completion dates are observed facts and cannot postdate the local
+    // observation day. A done stage whose planned date is still ahead is
+    // treated as finished early; the completion timeline shifts as a whole so
+    // phase order and spacing remain intact. Requirements that already end in
+    // the past keep their original completion dates.
+    if (!isR101 && i !== 15 && i % 4 !== 1) {
+      const candidates = phases
+        .map((phase, pi) => ({ phase, candidate: addDays(phase.plannedDate ?? current, -1) }))
+        .filter(({ phase }, pi) => phase.state === 'done' && (i + pi) % 2 === 0);
+      const latest = candidates.reduce((max, { candidate }) => candidate > max ? candidate : max, today);
+      const overdue = latest > today ? dateDiff(today, latest) : 0;
+      const shift = overdue > 0 ? overdue + 1 + (i % 3) : 0;
+      for (const { phase, candidate } of candidates) {
+        const actualDate = addDays(candidate, -shift);
+        phase.actualDate = actualDate;
+        if (phase.tasks[0]?.state === 'done') phase.tasks[0].actualDate = actualDate;
+      }
     }
     // Structured documents / evidence / agent activity / events per requirement.
     const doc1Id = 'DOC-' + num + '-1';
@@ -151,13 +187,22 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       '汇总事件发生、发现、恢复三个时间点，复盘时可以追溯处置记录和后续改进项。',
       '明确各区域的发布顺序、流量切换条件和回退责任人。某一区域验证失败时，暂停后续区域的切换。'
     ][i];
+    // Briefs are dated in the past. A brief whose original plan is still ahead
+    // is pulled back before the observation day; metadata-only briefs stagger
+    // their revision day so the sample does not collapse to one timestamp.
+    const briefDate = original > today ? (brief ? today : addDays(today, -(i % 5))) : original;
     documents.push({ id: doc1Id, title: title + ' · 需求说明', kind: 'brief', version: 'v1.' + ((i % 4) + 1),
       ...(brief ? { text: brief } : {}),
-      ...(i === 15 ? {} : { updatedAt: instant(brief && original > '2026-12-16' ? '2026-12-16' : original, -2, '08:30:00') }), links: [id] });
+      ...(i === 15 ? {} : { updatedAt: instant(briefDate, -2, '08:30:00') }), links: [id] });
     let doc2Id: string | undefined;
     if (i % 3 === 0) {
       doc2Id = 'DOC-' + num + '-2';
-      documents.push({ id: doc2Id, title: title + ' · 验证记录', kind: 'report', version: 'v0.' + (5 + (i % 4)), ...(i === 15 ? {} : { updatedAt: instant(current, -1, '11:10:00') }), links: [] });
+      // Verification records are last revised the day before the planned
+      // close, or a few days before the observation when that close is ahead.
+      const reportClose = addDays(current, -1);
+      const reportDate = reportClose <= yesterday ? reportClose : addDays(today, -(1 + ((i / 3) % 5)));
+      const reportTime = ['11:10:00', '10:25:00', '15:40:00', '09:50:00'][i % 4];
+      documents.push({ id: doc2Id, title: title + ' · 验证记录', kind: 'report', version: 'v0.' + (5 + (i % 4)), ...(i === 15 ? {} : { updatedAt: instant(reportDate, 0, reportTime) }), links: [] });
     }
     for (let pi = 0; pi < phases.length; pi += 1) {
       for (let ti = 0; ti < phases[pi].tasks.length; ti += 1) {
@@ -203,7 +248,18 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       const chosenTask = chosenPhase.tasks[0];
       const evidenceId = 'EVD-' + num + '-' + (k + 1);
       const missing = i === 15 || (i === 11 && k === 1) || (i % 9 === 0 && k === 1);
-      const observed = missing ? undefined : instant(chosenTask.plannedDate ?? original, -1, '09:00:00');
+      // Evidence is observed before the snapshot: either the day before the
+      // task's planned date when that already lies in the past, or a recent
+      // past day for work whose planned date is still ahead.
+      let observed: string | undefined;
+      if (!missing) {
+        const plannedObservation = addDays(chosenTask.plannedDate ?? original, -1);
+        if (plannedObservation <= yesterday) observed = instant(plannedObservation, 0, '09:00:00');
+        else {
+          const lag = 1 + ((i + k) % 3);
+          observed = instant(addDays(today, -lag), 0, ['09:00:00', '09:20:00', '10:05:00'][(i + k) % 3]);
+        }
+      }
       const evidenceRecord: any = { id: evidenceId, requirementId: id, taskId: chosenTask.id, label: chosenPhase.title + ' · 合成证据 ' + (k + 1), ...(observed ? { observedAt: observed } : {}), ...(i % 7 === 0 ? {} : { source: i % 4 === 0 ? 'synthetic-ci' : 'worknerve-nextgen-synthetic', version: 1 }) };
       if (!missing) evidenceRecord.nodeId = chosenTask.id;
       evidence.push(evidenceRecord);
@@ -215,10 +271,21 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     const activityId = 'ACT-' + num + '-1';
     const missingAgent = i === 15 || i === 11;
     const agentStatus = i === 15 ? 'unknown' : i % 7 === 0 ? 'active' : i === 11 ? 'queued' : 'completed';
+    // Agent activity is observed before the snapshot: the day before the
+    // planned close when that is already past, otherwise a recent past day.
+    let activityAt: string | undefined;
+    if (!missingAgent) {
+      const plannedActivity = addDays(current, -1);
+      if (plannedActivity <= yesterday) activityAt = instant(plannedActivity, 0, '12:30:00');
+      else {
+        const lag = 1 + (i % 4);
+        activityAt = instant(addDays(today, -lag), 0, ['12:30:00', '10:15:00', '15:05:00', '09:40:00'][i % 4]);
+      }
+    }
     const activity: any = {
       id: activityId, agentId: 'AGT-' + String((i % 4) + 1).padStart(2, '0'),
       agentName: ['规划观测 Agent', '依赖巡检 Agent', '证据校验 Agent', '组合摘要 Agent'][i % 4],
-      activity: ['summarize', 'watch-dependencies', 'verify-evidence', 'observe'][i % 4], ...(missingAgent ? {} : { at: instant(current, -1, '12:30:00') }),
+      activity: ['summarize', 'watch-dependencies', 'verify-evidence', 'observe'][i % 4], ...(activityAt ? { at: activityAt } : {}),
       requirementId: id, objectId: activityTask.id, status: agentStatus,
       summary: id + ' · ' + activityTask.title + ' 的合成 Agent 活动（不替代业务事实）。'
     };
@@ -234,9 +301,28 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     // Events: real timeline records, some without an instant.
     const eventId = 'EVT-' + num + '-1';
     const missingEventAt = i === 15 || i === 11 || i % 8 === 0;
+    // Events without a deliberately missing instant are anchored to when the
+    // reschedule or observation actually happened, never after the snapshot.
+    let eventAt: string | undefined;
+    if (!missingEventAt) {
+      if (rescheduled) {
+        if (original <= yesterday) eventAt = instant(original, 0, '10:00:00');
+        else {
+          const firstChangeDate = original <= today ? addDays(original, -1) : addDays(today, -(2 + (i % 5)));
+          eventAt = instant(firstChangeDate, 0, '10:30:00');
+        }
+      } else {
+        const observedDay = addDays(current, -1);
+        if (observedDay <= yesterday) eventAt = instant(observedDay, 0, '10:00:00');
+        else {
+          const lag = 1 + (i % 4);
+          eventAt = instant(addDays(today, -lag), 0, ['10:00:00', '10:35:00', '14:10:00', '09:25:00'][i % 4]);
+        }
+      }
+    }
     events.push({
       id: eventId, type: rescheduled ? 'rescheduled' : active ? 'observed' : 'completed',
-      ...(missingEventAt ? {} : { at: instant(rescheduled ? original : current, rescheduled ? 0 : -1, '10:00:00') }),
+      ...(eventAt ? { at: eventAt } : {}),
       label: rescheduled ? id + ' 计划发生改期' : active ? id + ' 进入当前观察' : id + ' 生命周期已完成',
       requirementId: id, objectId: phases[0].id, source: i % 5 === 0 ? 'synthetic-event-feed' : 'worknerve-nextgen-synthetic'
     });
@@ -265,10 +351,10 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   }
   for (let p = 0; p < people.length; p += 1) addEdge(people[p].id, people[(p + 3) % people.length].id, 'collaboratesWith', '跨团队协作');
 
-  const design = documents.find(d => d.kind === 'design');
-  if (design) {
-    addEdge(design.id, design.links[0], 'about', '设计文档关联任务');
-    addEdge(agentActivities[0].id, design.id, 'about', '规划摘要引用的设计文档');
+  const releaseDesign = documents.find(d => d.id === 'DOC-101-DESIGN');
+  if (releaseDesign) {
+    addEdge(releaseDesign.id, releaseDesign.links[0], 'about', '设计文档关联任务');
+    addEdge(agentActivities[0].id, releaseDesign.id, 'about', '规划摘要引用的设计文档');
   }
 
   // Two levels of work in the sample: development handoffs and parallel
@@ -334,6 +420,29 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     const id = 'CHECK-' + task.id + '-' + outcome;
     events.push({ id, type: 'test-' + outcome, at, label, requirementId: migration.id, objectId: task.id, source: 'synthetic-ci' });
     addEdge(id, task.id, 'about', label);
+  }
+
+  // R-104 design basis: the failed consistency test item depends on the
+  // receipt-mapping development task, which owns the design document. The
+  // document was revised before that task finished (2026-12-11) and before
+  // both observation instants, so it is readable evidence rather than a plan.
+  const mappingTask = implementation.tasks.find((task: any) => task.id === 'T-104-3-3');
+  if (mappingTask) {
+    const designId = 'DOC-104-DESIGN';
+    const migrationDesign = {
+      id: designId, title: migration.title + ' · 回执映射与一致性检查设计文档', kind: 'design', version: 'v1.3',
+      updatedAt: '2026-12-10T09:20:00Z', links: [mappingTask.id],
+      text: [
+        '本设计面向客户数据迁移演练中的回执数据链路，规定回执从源系统迁移到目标系统时的匹配口径、去重规则、一致性判定与失败复测方式。迁移批次、客户数量与关键字段的核对记录沿用需求说明的约定；本文只补充回执映射和一致性检查的实现依据。',
+        '回执映射：每条回执以“支付流水号 + 回执编号”作为联合业务键。迁移时先在源端按该业务键建立回执索引，再逐条写入目标端；目标端已有同一业务键且金额、币种、回执状态与回执时间一致的记录视为已迁移，不再重复插入。缺少支付流水号或回执编号的回执不参与自动匹配，单独列入“无法映射”清单并保留原始批次号，交由数据治理分析师确认。',
+        '重复回执处理：同一支付流水号下重复出现的同一回执编号只计一次，以回执时间最早的一条为准。若重复记录之间的金额、币种或状态不一致，则不自行合并，标记为“回执冲突”，在批次核对记录中保留全部原始条目，待确认后再决定采用哪一条。源端与目标端分别去重后再比较数量，避免把重复回执误判为缺失或多余。',
+        '一致性检查：数据一致性检查按迁移批次对比源端与目标端去重后的回执集合。源端存在、目标端无法按“支付流水号 + 回执编号”匹配到的有效回执，判定为“缺失回执”；目标端多出的回执判定为“多余回执”；业务键匹配但关键字段不一致的判定为“字段不一致”。每次检查都要记录缺失、多余、不一致的回执数量及对应业务键，并保留本次运行的结果事件，供复核时逐条追溯。',
+        '失败判定与复测：缺失回执、多余回执或字段不一致任一数量不为零时，本次数据一致性检查即判定为未通过，不因其他批次通过而放行。未通过后先按失败清单区分源端漏迁、映射规则遗漏和目标端写入失败三类原因；修复后只重跑受影响批次的一致性检查，补录或重放的回执必须重新经过映射与去重，再纳入下一轮核对。历史失败记录不会被覆盖，复测通过后以最新一次运行结果作为该测试项的结论。'
+      ].join('\n\n')
+    };
+    documents.push(migrationDesign);
+    mappingTask.relatedDocumentIds.push(designId);
+    addEdge(designId, mappingTask.id, 'about', '设计文档关联任务');
   }
 
   let raw: any = {

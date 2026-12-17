@@ -147,7 +147,11 @@ export function routes(ui: UI, overviewOpen = false) {
       key: r.id, node: title, pt, hue, priority: 98 + (focus ? 22 : 0) + (reason ? 20 : 0),
       alpha: (chosenTitle ? 1 : overview) * strength, w: tw, h: tiny ? 24 : describe ? 90 : 54,
       className: 'wn-place' + (tiny ? ' tiny' : '') + (live.has(r.id) ? ' is-live' : ''),
-      offsets: tiny ? [[0, 0], [-30, 0], [30, 0], [0, 34]] : [[0, 0], [0, -18], [45, 10], [-36, 10], [0, -43]],
+      // Tiny overview labels can start in the top-left corner, under the back
+      // control. Try sliding along the route before giving up that name:
+      // every requirement in the fitted overview stays identifiable.
+      offsets: tiny ? [[0, 0], [-30, 0], [30, 0], [0, 34], [96, 0], [-96, 0], [132, 0], [-132, 0], [0, -34], [0, 62]]
+        : [[0, 0], [0, -18], [45, 10], [-36, 10], [0, -43]],
       content: h('span', null,
         h('strong', null, name),
         !tiny && h('span', { className: 'wn-location' }, h('i', null), r.id,
@@ -312,7 +316,10 @@ export function routes(ui: UI, overviewOpen = false) {
         content: h('span', null, icon(h, 'change', 15), text), hint, onClick: () => open(n), props: { 'data-change': r.id } });
     }
     for (const e of route.events) {
-      if (z < 1.42 || selected && !focus) continue;
+      // Inside a single stage the map answers that stage's own questions.
+      // Requirement-level feed events from other stages would float over its
+      // objects without a relation to them, so they stay at the route level.
+      if (z < 1.42 || selected && (!focus || selected.phase)) continue;
       const p = point(e);
       if (!on(p)) continue;
       labels.push({ key: e.key, node: e, pt: p, hue, priority: 41, alpha: strength * smooth(.64, 1.12, z),

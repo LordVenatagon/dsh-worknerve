@@ -11,6 +11,7 @@ import { calendar, routes } from './routes.ts';
 import { control, icon, type UI } from './ui.ts';
 import { inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
+import { compareBar, compareStyles } from './compare.ts';
 import { styles } from './styles.ts';
 
 interface Props {
@@ -35,6 +36,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [dark, setDark] = React.useState(readTheme());
     const [indexOpen, setIndex] = React.useState(true);
     const [fixed, keep] = React.useState(new Map<string, Target>());
+    const [compared, setCompared] = React.useState<Target[]>([]);
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
     const [menu, menuSet] = React.useState<Menu>(null);
@@ -45,6 +47,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [live, mark] = React.useState(new Set<string>());
     const [changed, update] = React.useState<string[]>([]);
     const pending = React.useRef<string[]>([]);
+    const detailsRef = React.useRef<Target[]>([]);
+    const memory = React.useRef(new Map<string, Target[]>());
+    const selection = React.useRef(nav.c.key);
+    // The camera selection is the single source of truth for what the reader
+    // is looking at. Each open detail stack is remembered per selected place
+    // so moving along a dependency or returning restores the matching object
+    // instead of leaving another task's or event's Inspector on screen.
+    const commit = (next: Target[]) => {
+      detailsRef.current = next;
+      inspect(next);
+      const at = nav.c.key;
+      if (at) memory.current.set(at, next);
+    };
     // Never project old business objects with a new disclosure scope. Update
     // the world before building any labels and reconcile the open object by ID.
     if (nav.view !== v) {
@@ -91,15 +106,37 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       pending.current = [];
       update(ids.filter(id => v.req.has(id)));
       mark(new Set(ids));
-      inspect(prev => prev.filter(t => v.places.has(keyOf(t))));
+      const kept = detailsRef.current.filter(t => v.places.has(keyOf(t)));
+      if (kept.length !== detailsRef.current.length) commit(kept);
       keep(old => new Map([...old].filter(([req, t]) => v.req.has(req) && v.places.has(keyOf(t)))));
       const timer = window.setTimeout(() => mark(new Set()), 3600);
       return () => clearTimeout(timer);
     }, [v]);
+    // A temporary comparison follows only objects still present in the
+    // authorized snapshot. Revocation unmounts this surface entirely.
+    layout(() => {
+      setCompared(old => old.every(t => v.places.has(keyOf(t))) ? old : old.filter(t => v.places.has(keyOf(t))));
+    }, [v]);
+    const selectionKey = nav.c.key;
+    layout(() => {
+      const prior = selection.current;
+      if (prior === selectionKey) return;
+      selection.current = selectionKey;
+      if (!detailsRef.current.length) return;
+      if (!selectionKey) { commit([]); return; }
+      const saved = memory.current.get(selectionKey);
+      if (saved?.length) { commit(saved); return; }
+      const node = nav.selected;
+      // Tasks are the working units shown in a stage map. A phase or
+      // requirement view is not auto-expanded over the map; a stale Inspector
+      // simply closes so the next click opens the object actually under focus.
+      if (node?.kind === 'task') commit([{ kind: 'task', id: node.id, req: node.req }]);
+      else commit([]);
+    }, [selectionKey]);
 
     const close = () => {
       menuSet(null);
-      inspect([]);
+      commit([]);
       const focus = origin.current;
       requestAnimationFrame(() => (focus?.isConnected ? focus : root.current)?.focus({ preventScroll: true }));
     };
@@ -108,7 +145,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       nav.stop();
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
-      inspect([]);
+      commit([]);
       filterText('');
       setCursor(0);
       menuSet(name);
@@ -117,10 +154,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
       menuSet(null);
-      inspect(old => [...old.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster }]);
+      commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster }]);
     };
     const previous = () => {
-      if (details.length > 1) { inspect(a => a.slice(0, -1)); return; }
+      if (detailsRef.current.length > 1) { commit(detailsRef.current.slice(0, -1)); return; }
       if (menu || details.length) return close();
       if (nav.c.key || nav.stack.length) nav.back();
     };
@@ -139,6 +176,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       marks.set(req, mark);
     }
     const ui: UI = { h, v, nav, hot, hover, open, live, marks,
+      compare: compared,
+      toggleCompare: t => setCompared(old => old.some(o => keyOf(o) === keyOf(t))
+        ? old.filter(o => keyOf(o) !== keyOf(t))
+        : [...old, { kind: t.kind, id: t.id, req: t.req ?? v.places.get(keyOf(t))?.req }]),
+      clearCompare: () => setCompared([]),
       read: m => open(m.alternative ? { ...m.target, cluster: m.alternative } : m.target),
       fix: (req, t) => keep(old => {
         const next = new Map(old);
@@ -147,7 +189,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         return next;
       }),
       trace: (kind, id) => {
-      inspect([]); menuSet(null); nav.trace({ kind, id });
+      commit([]); menuSet(null); nav.trace({ kind, id });
     } };
     const c = nav.c;
     const row = nav.row;
@@ -162,7 +204,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const visit = (t: Target) => {
       const req = t.req ?? (t.kind === 'requirement' ? t.id : null);
       if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
-        inspect([]);
+        commit([]);
         menuSet(null);
         const node = nav.find(t);
         if (node) nav.go(node);
@@ -265,7 +307,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         h('button', { type: 'button', 'aria-label': '关联需求', onClick: () => toggle('links') }, icon(h, 'link'), '关联'),
         selected.kind === 'phase' ? h('button', { type: 'button', onClick: () => open(selected) },
           icon(h, 'task'), v.phases.get(selected.id)?.kind === 'verification' ? '测试明细' : '分项进度')
-          : control(h, 'info', '查看当前对象详情', () => open(selected)))) : null;
+          : h('button', { type: 'button', title: '查看当前对象详情', 'aria-label': '查看当前对象详情',
+            onClick: () => open(selected) }, icon(h, 'info', 18), '详情'))) : null;
     const { l, r, t, b } = nav.world.bounds;
     const mx = (n: number) => (n - l) / (r - l) * 166;
     const my = (n: number) => (n - t) / (b - t) * 106;
@@ -338,6 +381,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           h('p', null, '拖动或按方向键移动。+ / − 缩放地图。在日期栏滚动、捏合或按 [ / ] 单独调整时间精度。0 适配范围，Home 回到初始位置。'),
           h('p', null, '同色路线属于同一系统。主线上的阶段按实际日期或计划日期定位，问号表示日期未知。任务和人员分布在所属阶段周围，日期以标注为准。'),
           h('p', null, '蓝色箭头从前置任务指向受影响的任务。点沿线的文字可去往另一端。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
+          h('p', null, '在任务、阶段、改期或交付物的详情里选择“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。'),
           h('p', null, '按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。日期与时刻按 ', v.snapshot.businessTimeZone, ' 显示。')),
         menu === 'search' && h('div', { className: 'wn-finder' },
           h('div', { className: 'wn-input' }, icon(h, 'search', 22),
@@ -356,12 +400,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-task': selected?.task ?? '', 'data-target': c.key },
-      h('style', null, styles + planStyles), primary,
+      h('style', null, styles + planStyles + compareStyles), primary,
       h('div', { className: 'wn-content' },
         indexOpen && dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index')),
         h('div', { className: 'wn-chart' }, ruler,
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane },
         h('canvas', { ref: canvas, 'aria-hidden': true }), routes(ui, overview), toolbar, traceKey(ui), minimap, zoom,
+        compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
       legend, detail?.kind === 'phase' ? phasePlan(ui, detail.id, previous)

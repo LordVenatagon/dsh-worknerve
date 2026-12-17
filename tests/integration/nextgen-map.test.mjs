@@ -97,6 +97,7 @@ test('a business handoff changes the recommendation, a passive activity cannot c
   verification.tasks[0].state = 'active';
   const report = first.documents.find(d => d.id === 'DOC-101-2');
   report.text = '验证范围与结果';
+  report.updatedAt = '2026-12-16T07:00:01Z';
   assert.equal(mark(first), undefined, 'report dated later than observation is withheld');
   report.updatedAt = '2026-12-15T02:40:00Z';
   assert.equal(mark(first).target.id, report.id);

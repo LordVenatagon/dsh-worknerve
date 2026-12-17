@@ -41,6 +41,9 @@ export type UI = {
   trace: (kind: 'person' | 'system', id: string) => void;
   live: Set<string>;
   marks: Map<string, Spotlight>;
+  compare: Target[];
+  toggleCompare: (target: Target) => void;
+  clearCompare: () => void;
   read: (mark: Spotlight) => void;
   fix: (req: string, target?: Target) => void;
   hot: string | null;

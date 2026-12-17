@@ -52,7 +52,7 @@ export function preview(ui: UI, target: Preview | null) {
   const phase = v.phases.get(node.id);
   const item = (label: string, detail: string) => h('span', null, h('b', null, label), h('small', null, detail));
   if (task) {
-    content.push(item(task.title, taskState[task.state]),
+    content.push(item(task.title, v.result(task)),
       item(task.ownerIds.map(v.name).join('、') || '负责人未知',
         task.actualDate ? '实际 ' + task.actualDate : '计划 ' + (task.plannedDate ?? '未知')),
       item('前置 ' + (v.prerequisites.get(task.id)?.size ?? 0) + ' 项 · 影响 ' + (v.dependents.get(task.id)?.size ?? 0) + ' 项',

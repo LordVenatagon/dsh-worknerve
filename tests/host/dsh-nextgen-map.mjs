@@ -296,6 +296,20 @@ try {
   assert.equal((await read()).focus, 'R-103');
   await key('Backspace');
   await assertRestored(selected, 'return from neighbor');
+  // The open Inspector follows the camera along a real dependency and returns
+  // to the original task with it; it never keeps another task on screen.
+  await button('查看当前对象详情').click();
+  await delay(240);
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('实现发布检查清单');
+  await attr('go', 'T-101-1-1').click();
+  await delay(560);
+  assert.equal((await read()).task, 'T-101-1-1');
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('设计发布检查清单');
+  await button('返回上个位置').click();
+  await delay(560);
+  await assertRestored(selected, 'dependency inspector return');
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('实现发布检查清单');
+  await close();
   await go('T-101-1-1', 'go');
   await snap('09-design-source');
   await expect(attr('object', 'DOC-101-DESIGN')).toBeVisible();
@@ -410,6 +424,136 @@ try {
   await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
   await snap('19-reduced');
   evidence.events.push('DPR2, pinch, narrow, desktop, reduced motion');
+
+  // Cross-level observation: pin a design document, a failed test item, a
+  // development task, a reschedule and an undated document. The bar uses the
+  // shared calendar coordinate, keeps each origin, never moves the camera and
+  // can be cleared without touching business relations.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await key('Home');
+  const pathHome = await read();
+
+  // Representative verification path inside one complex requirement:
+  // failed test round → real dependency to the development task → readable
+  // design basis → back to that same failed round → overview in original place.
+  await attr('current', 'R-104').click();
+  await delay(540);
+  assert.equal((await read()).target, 'PH-104-4');
+  await app().locator('[data-map-task="T-104-4-4"]').click();
+  await delay(560);
+  assert.equal((await read()).task, 'T-104-4-4');
+  await button('查看当前对象详情').click();
+  await delay(240);
+  let inspector = app().locator('#mp-inspector');
+  await expect(inspector).toContainText('测试结论');
+  await expect(inspector).toContainText('未通过');
+  await expect(inspector).toContainText('执行状态');
+  await expect(inspector).toContainText('已完成');
+  await expect(inspector).toContainText('测试记录 · 共 1 轮');
+  await expect(inspector).toContainText('第 1 轮 · 2026-12-16 11:20:00 · synthetic-ci');
+  await snap('20-failed-test');
+  await inspector.locator('[data-target="CHECK-T-104-4-4-failed"]').click();
+  await delay(260);
+  inspector = app().locator('#mp-inspector');
+  await expect(app().locator('[data-mp-inspector=event]')).toContainText('数据一致性检查未通过，3 条回执缺失');
+  await expect(inspector).toContainText('synthetic-ci');
+  await expect(inspector).toContainText('2026-12-16 11:20:00');
+  const failedRound = await read();
+  await attr('go', 'T-104-3-3').click();
+  await delay(560);
+  assert.equal((await read()).task, 'T-104-3-3');
+  inspector = app().locator('#mp-inspector');
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('数据 · 回执映射');
+  await expect(inspector).toContainText('交付物');
+  await expect(inspector).toContainText('回执映射与一致性检查设计文档');
+  await snap('21-dev-task-synced-inspector');
+  await inspector.locator('[data-target="DOC-104-DESIGN"]').click();
+  await delay(260);
+  inspector = app().locator('#mp-inspector');
+  await expect(app().locator('[data-mp-inspector=document]')).toContainText('支付流水号 + 回执编号');
+  await expect(inspector).toContainText('复测');
+  await expect(inspector).toContainText('v1.3');
+  await expect(inspector).toContainText('数据 · 回执映射');
+  await snap('22-design-basis');
+  await button('返回上个位置').click();
+  await delay(560);
+  await assertRestored(failedRound, 'back to failed test round');
+  await expect(app().locator('[data-mp-inspector=event]')).toContainText('数据一致性检查未通过，3 条回执缺失');
+  await key('Escape');
+  await key('Escape');
+  await key('Home');
+  await assertRestored(pathHome, 'verification path returns to overview');
+  evidence.path = { failed: failedRound, events: 'R-104 failed round → T-104-3-3 → DOC-104-DESIGN → back → overview' };
+  evidence.events.push('R-104 failed test round, design basis, synced inspector, reversible return');
+
+  const compareHome = await read();
+  await attr('spot', 'DOC-101-DESIGN').click();
+  await app().locator('[data-mp-inspector=document]').waitFor();
+  await attr('compare-toggle', 'document/DOC-101-DESIGN').click();
+  await expect(app().locator('[data-compare-bar]')).toBeVisible();
+  await close();
+  await assertRestored(compareHome, 'compare document add');
+  const searchVisit = async (query, id, type, toggle) => {
+    await key('Control+k');
+    await page.getByRole('combobox').fill(query);
+    await delay(170);
+    await key('Enter');
+    await expect(app()).toHaveAttribute('data-target', id);
+    if (type) {
+      if (type === 'task') { await button('查看当前对象详情').click(); await delay(240); }
+      await expect(app().locator('[data-mp-inspector=' + type + ']')).toBeVisible();
+      await attr('compare-toggle', toggle).click();
+      await delay(140);
+      await close();
+    }
+  };
+  await searchVisit('T-104-4-4', 'T-104-4-4', 'task', 'task/T-104-4-4');
+  await searchVisit('T-101-2-1', 'T-101-2-1', 'task', 'task/T-101-2-1');
+  await searchVisit('R-101/change/0', 'T-101-2-1', 'change', 'change/R-101/change/0');
+  await searchVisit('DOC-116-1', 'T-101-2-1', 'document', 'document/DOC-116-1');
+  await key('Home');
+  await assertRestored(compareHome, 'compare state follows camera return');
+  const compareRows = await app().locator('[data-compare]').evaluateAll(els => els.map(el => {
+    const dot = el.querySelector('.wn-compare-dot').getBoundingClientRect();
+    return { key: el.dataset.compare, req: el.dataset.compareReq, origin: el.dataset.compareOrigin,
+      off: el.dataset.compareOff, at: +el.dataset.compareAt, dotX: dot.x + dot.width / 2, text: el.textContent };
+  }));
+  assert.deepEqual(compareRows.map(r => r.key), ['document/DOC-101-DESIGN', 'task/T-104-4-4', 'task/T-101-2-1',
+    'change/R-101/change/0', 'document/DOC-116-1']);
+  const byCompare = Object.fromEntries(compareRows.map(r => [r.key, r]));
+  assert.match(byCompare['document/DOC-101-DESIGN'].origin, /^R-101 · 交付物/);
+  assert.match(byCompare['task/T-104-4-4'].origin, /^R-104 · 迁移测试/);
+  assert.match(byCompare['task/T-104-4-4'].text, /未通过 · 实际 12\/16/);
+  assert.match(byCompare['task/T-101-2-1'].origin, /^R-101 · Implementation/);
+  assert.match(byCompare['task/T-101-2-1'].text, /进行中 · 计划 12\/18/);
+  assert.match(byCompare['change/R-101/change/0'].origin, /^R-101 · 改期/);
+  assert.match(byCompare['change/R-101/change/0'].text, /12\/18 → 12\/20.*12-15 10:30/);
+  assert.equal(byCompare['document/DOC-116-1'].off, 'unknown');
+  assert.match(byCompare['document/DOC-116-1'].text, /更新时间未知/);
+  const timedRows = compareRows.filter(r => r.off === '').sort((a, b) => a.at - b.at);
+  assert.equal(timedRows.length, 4, 'all dated comparison objects are inside the opening time range');
+  assert.deepEqual(timedRows.map(r => r.key), ['document/DOC-101-DESIGN', 'change/R-101/change/0', 'task/T-104-4-4', 'task/T-101-2-1']);
+  const compareCamera = await read(), pxPerDay = 48 * compareCamera.z * compareCamera.time;
+  for (let i = 1; i < timedRows.length; i++) {
+    const expected = (timedRows[i].at - timedRows[0].at) * pxPerDay;
+    const actual = timedRows[i].dotX - timedRows[0].dotX;
+    assert.ok(Math.abs(actual - expected) < 2, 'shared time coordinate ' + timedRows[i].key + ' expected ' + expected + ' got ' + actual);
+  }
+  await snap('23-compare');
+  const compareBeforeOpen = await read();
+  await attr('compare-open', 'task/T-104-4-4').click();
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('数据一致性检查');
+  await expect(attr('compare-toggle', 'task/T-104-4-4')).toHaveAttribute('aria-pressed', 'true');
+  await assertRestored(compareBeforeOpen, 'compare chip opens original inspector');
+  await snap('24-compare-inspector');
+  await close();
+  await attr('compare-remove', 'document/DOC-116-1').click();
+  await expect(app().locator('[data-compare]')).toHaveCount(4);
+  await app().locator('.wn-compare-clear').click();
+  await expect(app().locator('[data-compare-bar]')).toHaveCount(0);
+  evidence.compare = { rows: compareRows.map(({ dotX, ...r }) => r), pxPerDay };
+  evidence.events.push('cross-level observation, shared time, origins, unknown date, reversible inspector, clear');
   assert.deepEqual(evidence.errors, []);
   evidence.finished = new Date().toISOString();
   await writeFile(join(dir, 'evidence.json'), JSON.stringify(evidence, null, 2));

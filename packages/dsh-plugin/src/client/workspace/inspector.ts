@@ -1,5 +1,6 @@
 import { activityState, changeId, changeLabel, coverage, day, keyOf, kinds, phaseState, taskState,
   type Target, type Kind } from './data.ts';
+import { canCompare } from './compare.ts';
 import { control, icon, type UI } from './ui.ts';
 
 export function inspector(ui: UI, target: Target, back: () => void, close: () => void,
@@ -27,6 +28,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const mark = owner ? ui.marks.get(owner) : undefined;
   const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
   const fixed = matching && mark?.fixed;
+  const comparing = !target.cluster && ui.compare.some(t => keyOf(t) === keyOf(target));
   if (target.cluster) {
     contents.push(group(matching ? '同样相关' : '原位记录', target.cluster.map(t => item(t.kind, t.id))));
   } else if (mark && matching) {
@@ -67,13 +69,18 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (kind === 'task') {
     const t = v.tasks.get(id)!;
+    const outcome = v.result(t);
+    const testing = v.phases.get(t.phaseId)?.kind === 'verification';
+    const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核';
     if (mark?.task === id && mark.target.kind !== 'task') {
       contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
     }
     const runs = v.testRuns.get(t.id);
     if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) =>
       item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source))));
-    contents.push(summary(fact('任务状态', taskState[t.state]), fact('计划日期', t.plannedDate), fact('实际日期', t.actualDate)),
+    contents.push(summary(fact(testing ? (concluded ? '测试结论' : '测试项状态') : '任务状态', outcome),
+      testing && concluded && fact('执行状态', taskState[t.state]),
+      fact('计划日期', t.plannedDate), fact('实际日期', t.actualDate)),
       group('负责人', t.ownerIds.length ? t.ownerIds.map(i => item('person', i)) : ['未知']),
       group('前置任务', [...v.prerequisites.get(id) ?? []].map(i => item('task', i))),
       group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i))),
@@ -131,6 +138,11 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     className: 'wn-inspector', 'data-native': '', 'data-pane': '', role: 'dialog', 'aria-label': place.title },
     h('div', { className: 'wn-pop-title' }, nested && control(h, 'chevron-left', '返回上个对象', back),
       icon(h, kind, 18), kinds[kind], h('span', { className: 'wn-fill' }),
+      !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',
+        'data-compare-toggle': kind + '/' + id, 'aria-pressed': comparing,
+        title: comparing ? '把这个对象移出共同观察' : '不同需求或层级的对象可按同一时间坐标对照；不改变归属、分配或业务关系',
+        onClick: () => ui.toggleCompare({ kind, id, req: owner }) },
+        icon(h, 'layers', 15), comparing ? '移出观察' : '加入观察'),
       !target.cluster && owner && ['document', 'task', 'evidence', 'activity'].includes(kind)
         && h('button', { type: 'button', className: 'wn-shortcut',
           title: '每条路线保留一处，关闭地图后恢复自动推荐', 'aria-pressed': !!fixed,
