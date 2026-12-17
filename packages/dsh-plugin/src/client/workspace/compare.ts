@@ -128,8 +128,9 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
   // Reserve a gutter for each row's remove button so neither the date dot nor
   // the chip can hide it, and the time coordinate stays exact in between.
   const track = Math.max(120, width - left - right - 34);
-  return h('section', { className: 'wn-compare', 'data-native': '', 'data-compare-bar': '',
+  return h('section', { className: 'wn-compare' + (compact ? ' compact' : ''), 'data-native': '', 'data-compare-bar': '',
     role: 'region', 'aria-label': '共同观察',
+    title: 'Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。',
     style: { left, right, bottom } },
     h('header', { className: 'wn-compare-head' },
       icon(h, 'layers', 16), h('b', null, '共同观察'),
@@ -140,7 +141,13 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       const exact = f.at == null ? null : x(f.at * unit) - left;
       const outside = exact == null ? 'unknown' : exact < 6 ? 'left' : exact > track - 6 ? 'right' : '';
       const anchor = outside === 'unknown' ? 9 : exact == null ? 9 : clamp(exact, 7, track - 7);
-      const flip = exact != null && anchor > track * .58;
+      // Choose the side with more room and cap the chip there. The date dot
+      // stays on the exact shared-time coordinate while the label always fits
+      // inside the band, including at 390px.
+      const rowWidth = track + 34;
+      const leftSpace = anchor - 14, rightSpace = rowWidth - anchor - 46;
+      const flip = leftSpace > rightSpace;
+      const space = Math.max(96, Math.min(compact ? rowWidth * .72 : 560, flip ? leftSpace : rightSpace));
       const direction = outside === 'left' ? '← ' : outside === 'right' ? '→ ' : '';
       const hint = outside === 'unknown' ? '没有可用的日期；保留原归属与正文，不虚构排期。'
         : outside ? '该对象的日期在当前时间视野之外；可调整时间范围后对齐查看。' : '';
@@ -152,7 +159,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
         h('i', { className: 'wn-compare-dot', style: { left: anchor } }),
         h('button', { type: 'button', className: 'wn-compare-chip', 'data-compare-open': f.key,
           'aria-label': '查看原对象：' + kinds[f.kind] + '，' + f.title + '，' + f.origin + '，' + f.detail,
-          style: { left: anchor, transform: flip ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)' },
+          style: { left: anchor, transform: flip ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)', maxWidth: space },
           onClick: () => ui.open(f.target) },
           icon(h, f.kind, 15), h('strong', null, text), h('small', null, f.detail)),
         h('button', { type: 'button', className: 'wn-compare-x', 'data-compare-remove': f.key,
@@ -188,8 +195,10 @@ export const compareStyles = `
   font-size: 12px; color: var(--body); white-space: nowrap; overflow: hidden; z-index: 1 }
 .wn .wn-compare-chip:hover { border-color: var(--compare); color: var(--text); background: var(--paper) }
 .wn .wn-compare-chip svg { color: var(--compare); flex: none }
-.wn .wn-compare-chip strong { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0 }
+.wn .wn-compare-chip strong { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; max-width: 70%; min-width: 0 }
 .wn .wn-compare-chip small { flex: 0 1 auto; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.wn .wn-compare.compact .wn-compare-chip { padding: 0 7px; gap: 4px }
+.wn .wn-compare.compact .wn-compare-chip > svg { display: none }
 .wn .wn-compare-row.is-off .wn-compare-chip, .wn .wn-compare-row[data-compare-off="left"] .wn-compare-chip,
 .wn .wn-compare-row[data-compare-off="right"] .wn-compare-chip, .wn .wn-compare-row[data-compare-off="unknown"] .wn-compare-chip {
   border-style: dashed; background: color-mix(in srgb, var(--paper) 84%, transparent) }
