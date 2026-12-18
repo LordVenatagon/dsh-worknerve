@@ -175,7 +175,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         icon(h, muted ? 'bookmark' : 'close', 15), muted ? '恢复提醒（仅本次观察）' : '忽略建议（仅本次观察）'),
         h('p', { className: 'wn-gap' }, muted
           ? '此建议仅在本次观察中忽略，来源结果仍为待确认，未确认或修改任何业务事实。'
-          : '仅隐藏个人工作中的提醒，不确认、不关闭来源建议，也不改变任务、计划或测试结论。'));
+          : '仅弱化本次观察中该建议的提醒（个人工作徽标、阅读提示），不确认、不关闭来源建议，也不改变任务、计划或测试结论。'));
     }
     if (a.objectId) contents.push(item(v.phases.has(a.objectId) ? 'phase' : 'task', a.objectId));
   }
