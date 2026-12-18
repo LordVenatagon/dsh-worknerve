@@ -281,8 +281,39 @@ try {
   await expect(app().locator('#mp-inspector')).toContainText('SYN-R101-2026-12-26');
   await close();
   await attr('label','R-101').click(); await delay(465);
-  assert.equal((await read()).target,'PH-101-2'); await snap('07-progress');
-  await go('T-101-2-1'); await snap('08-work');
+  assert.equal((await read()).target,'PH-101-2');
+  await expect(app().locator('.wn-explore')).toHaveCount(1);
+  await expect(app().locator('.wn-parent-name')).toContainText('Implementation');
+  await expect(app().locator('.wn-parent-name')).toContainText('1 / 4 项完成');
+  await expect(app().locator('[data-work-row]')).toHaveCount(4);
+  await expect(app().locator('.wn-adjacent.prior')).toHaveAttribute('data-go', 'PH-101-1');
+  await expect(app().locator('.wn-adjacent.after')).toHaveAttribute('data-go', 'PH-101-3');
+  await snap('07-progress');
+  // Shift-wheel previews and commits one adjacent stage; a small preview alone
+  // does not switch. Shift+ArrowLeft returns to the exact prior phase camera.
+  const progressView = await read();
+  const workTrack = await app().locator('[data-work-row="T-101-2-1"] .wn-track').boundingBox();
+  assert.ok(workTrack);
+  await page.mouse.move(Math.round(workTrack.x + workTrack.width * .55), Math.round(workTrack.y + workTrack.height / 2));
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel(0, 140);
+  await delay(60);
+  await expect(app().locator('.wn-adjacent.after')).toHaveAttribute('style', /--fill: (?!0%)/);
+  await page.mouse.wheel(0, 100); await delay(60);
+  await page.mouse.wheel(0, 100); await delay(620);
+  await page.keyboard.up('Shift');
+  await delay(480);
+  assert.equal((await read()).target, 'PH-101-3');
+  await expect(app().locator('.wn-parent-name')).toContainText('Verification');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await delay(650);
+  assert.equal((await read()).target, 'PH-101-2');
+  await assertRestored(progressView, 'adjacent phase gesture');
+  await go('T-101-2-1');
+  await expect(app().locator('.wn-explore')).toHaveClass(/reading/);
+  await expect(app().locator('.wn-journal')).toContainText('任务活动');
+  await expect(app().locator('.wn-work-link[data-go="T-101-1-1"]')).toContainText('依赖 · Design');
+  await snap('08-work');
   const selected = await read();
   for (const object of ['ACT-101-1', 'P-ZHOU', 'DOC-101-1']) {
     await attr('object', object).click();
@@ -505,6 +536,13 @@ try {
   await app().locator('[data-map-task="T-104-4-4"]').click();
   await delay(560);
   assert.equal((await read()).task, 'T-104-4-4');
+  await expect(app().locator('.wn-explore')).toHaveClass(/reading/);
+  await expect(app().locator('.wn-journal')).toContainText('测试经过');
+  await expect(app().locator('.wn-journal')).toContainText('3 轮');
+  await expect(app().locator('[data-record]')).toHaveCount(6);
+  await expect(app().locator('.wn-journal')).toContainText('首轮核对，128 条回执缺失');
+  await expect(app().locator('.wn-journal')).toContainText('批次复测，12 条回执缺失');
+  await expect(app().locator('.wn-work-link[data-go="T-104-3-3"]')).toContainText('依赖 · 迁移开发');
   await button('查看当前对象详情').click();
   await delay(240);
   let inspector = app().locator('#mp-inspector');
@@ -525,6 +563,8 @@ try {
   await attr('go', 'T-104-3-3').click();
   await delay(560);
   assert.equal((await read()).task, 'T-104-3-3');
+  await expect(app().locator('.wn-journal')).toContainText('完成联合业务键去重规则评审');
+  await expect(app().locator('.wn-asset[data-object="DOC-104-DESIGN"]')).toContainText('回执映射与一致性检查设计文档');
   inspector = app().locator('#mp-inspector');
   await expect(app().locator('[data-mp-inspector=task]')).toContainText('数据 · 回执映射');
   await expect(inspector).toContainText('交付物');

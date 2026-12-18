@@ -488,7 +488,12 @@ export class CameraDriver {
         return;
       }
       const indexZoom = (e.altKey || e.ctrlKey) && el.closest('.wn-index:not(.compact) [data-current]');
-      if (!eligible(el) && !indexZoom) return;
+      // Shift-wheel inside a focused phase switches adjacent stages even when
+      // the pointer rests over the reading surface (activity, links, notes),
+      // but not over floating controls or temporary observation tools.
+      const shiftLocal = e.shiftKey && !!this.local && !!el.closest('[data-plane]')
+        && !el.closest('.wn-compare, .wn-zoom, .wn-minimap, input, textarea, [contenteditable]');
+      if (!eligible(el) && !indexZoom && !shiftLocal) return;
       const scroll = el.closest<HTMLElement>('[data-work-scroll]');
       if (!e.shiftKey && !e.altKey && !e.ctrlKey && scroll && scroll.scrollHeight > scroll.clientHeight
         && Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;
