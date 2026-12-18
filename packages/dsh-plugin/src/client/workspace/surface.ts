@@ -10,7 +10,7 @@ import { draw, colors } from './network.ts';
 import { traceInfo } from './connections.ts';
 import { calendar, routes } from './routes.ts';
 import { control, icon, type UI } from './ui.ts';
-import { inspector } from './inspector.ts';
+import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
@@ -54,7 +54,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [menu, menuSet] = React.useState<Menu>(null);
     const [query, filterText] = React.useState('');
     const [cursor, setCursor] = React.useState(0);
-    const [details, inspect] = React.useState<Target[]>([]);
+  const [details, inspect] = React.useState<Target[]>([]);
+  const [matchCursor, setMatchCursor] = React.useState(0);
     const origin = React.useRef<HTMLElement | null>(null);
     const [live, mark] = React.useState(new Set<string>());
     const [changed, update] = React.useState<string[]>([]);
@@ -284,11 +285,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     // A document opened from a full-text hit highlights matched terms in the
     // body and brings the first match into view inside the reading pane.
     const matchQuery = detail?.kind === 'document' ? detail.match ?? '' : '';
+    const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
+    const docIndex = docCount > 0 ? ((matchCursor % docCount) + docCount) % docCount : 0;
+    layout(() => { setMatchCursor(0); }, [detail?.id, matchQuery]);
     layout(() => {
       if (!matchQuery) return;
-      const hit = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark');
+      const hit = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark.active')
+        ?? root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark');
       if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
-    }, [selectionKey, detail?.id, matchQuery]);
+    }, [selectionKey, detail?.id, matchQuery, docIndex, docCount]);
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
       if (key === 'Tab' && (menu || detail)) {
@@ -536,7 +541,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
-      legend, detail && inspector(ui, detail, previous, close, details.length > 1, visit),
+      legend, detail && inspector(ui, detail, previous, close, details.length > 1, visit,
+        matchQuery ? { index: docIndex, count: docCount, step: d => setMatchCursor(c => c + d) } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
       h('div', { role: 'status', className: 'wn-sr' }, changed.length ? changed.join('、') + ' 有新变化' : ''));

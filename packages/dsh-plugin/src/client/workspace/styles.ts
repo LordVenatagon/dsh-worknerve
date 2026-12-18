@@ -126,6 +126,15 @@ export const styles = `
   & .wn-spot-reason button { text-decoration: underline; text-underline-offset: 3px; margin-top: 6px }
   & .wn-doc { white-space: pre-wrap; font-size: 15px; line-height: 1.8 }
   & .wn-doc mark { padding: 0 2px; border-radius: 2px; background: var(--accent-bg); color: var(--text); font-weight: 600 }
+  & .wn-doc mark.active { background: var(--accent); color: var(--paper) }
+  & .wn-doc-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; padding: 6px 8px;
+    border-radius: 6px; background: var(--wash); font-size: 12px; color: var(--body) }
+  & .wn-doc-nav > span { flex: 1; min-width: 120px }
+  & .wn-doc-nav b { color: var(--text); font-weight: 650 }
+  & .wn-doc-nav em { font-style: normal; color: var(--muted); overflow-wrap: anywhere }
+  & .wn-doc-nav button { height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px;
+    background: var(--paper); color: var(--text); font-size: 11.5px }
+  & .wn-doc-nav button:hover { background: var(--accent-bg); color: var(--accent) }
   & .wn-aligned .wn-index-list { position: relative; padding: 0; overflow: clip; touch-action: none }
   & .wn-aligned .wn-entry { position: absolute; inset-inline: 0; border-top: 1px solid var(--line); padding-inline: 10px }
   & .wn-aligned .wn-entry-main { gap: 6px; text-align: left }

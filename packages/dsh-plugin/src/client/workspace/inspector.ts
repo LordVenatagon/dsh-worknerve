@@ -3,16 +3,32 @@ import { activityState, changeId, changeLabel, coverage, day, keyOf, kinds, phas
 import { canCompare } from './compare.ts';
 import { control, icon, type UI } from './ui.ts';
 
-function markDocument(h: any, text: string, query: string) {
+function termPattern(query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!terms.length) return text;
+  if (!terms.length) return null;
   const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return text.split(new RegExp('(' + escaped + ')', 'gi'))
-    .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+  return new RegExp('(' + escaped + ')', 'gi');
+}
+
+export function countDocumentMatches(text: string, query: string) {
+  const pattern = termPattern(query);
+  if (!pattern || !text) return 0;
+  return [...text.matchAll(pattern)].length;
+}
+
+function markDocument(h: any, text: string, query: string, active: number) {
+  const pattern = termPattern(query);
+  if (!pattern) return text;
+  let ordinal = 0;
+  return text.split(pattern).map((part, i) => {
+    if (!(i % 2)) return part;
+    const index = ordinal++;
+    return h('mark', { key: i, className: index === active ? 'active' : undefined, 'data-match-index': index }, part);
+  });
 }
 
 export function inspector(ui: UI, target: Target, back: () => void, close: () => void,
-  nested: boolean, visit: (t: Target) => void) {
+  nested: boolean, visit: (t: Target) => void, searchNav?: { index: number; count: number; step: (delta: number) => void }) {
   const { v, h, nav, open } = ui;
   const place = v.places.get(keyOf(target));
   if (!place) return null;
@@ -131,7 +147,11 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (kind === 'document' && !target.cluster) {
     const d = v.documents.get(id)!;
-    const body = d.text ? (target.match ? markDocument(h, d.text, target.match) : d.text) : '来源只提供了文档信息，暂无正文。';
+    const body = d.text ? (target.match ? markDocument(h, d.text, target.match, searchNav?.index ?? 0) : d.text) : '来源只提供了文档信息，暂无正文。';
+    if (target.match && searchNav && searchNav.count > 0) contents.push(h('div', { className: 'wn-doc-nav', 'data-doc-nav': searchNav.count },
+      icon(h, 'search', 14), h('span', null, '搜索命中 ', h('b', null, (searchNav.index + 1) + ' / ' + searchNav.count), ' 处：', h('em', null, target.match)),
+      h('button', { type: 'button', 'aria-label': '上一处命中', onClick: () => searchNav.step(-1) }, '上一处'),
+      h('button', { type: 'button', 'aria-label': '下一处命中', onClick: () => searchNav.step(1) }, '下一处')));
     contents.push(h('div', { className: 'wn-doc' }, body),
       summary(fact('交付物类型', d.kind), fact('版本', d.version), fact('最近更新', v.time(d.updatedAt))),
       group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
