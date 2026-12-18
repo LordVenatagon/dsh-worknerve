@@ -126,12 +126,17 @@ try {
     assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'method-not-allowed' });
   }
 
+  for (const query of ['?version=1', '?requirementId=R-101', '?objectId=R-101']) {
+    response = await api.get(origin + '/__worknerve_next/events' + query, { timeout: 4000 });
+    assert.equal(response.status(), 400);
+    assert.equal((await response.json()).reason, 'invalid-query');
+  }
   // Real observe stream: baseline -> control next -> invalidate -> fresh v2 snapshot.
   await page.evaluate(() => {
     window.__nextEvents = [];
     const es = new EventSource('/__worknerve_next/events');
     window.__nextStream = es;
-    for (const type of ['snapshot', 'invalidate', 'closed']) {
+    for (const type of ['snapshot', 'invalidate', 'seen', 'closed']) {
       es.addEventListener(type, event => {
         window.__nextEvents.push({ type, data: JSON.parse(event.data) });
         if (type === 'closed') es.close();
@@ -150,6 +155,32 @@ try {
   assert.equal(streamState[2].data.snapshot.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
   assert.equal(streamState[2].data.snapshot.requirements.find(r => r.id === 'R-101').phases[1].tasks[0].state, 'done');
   assert.ok(streamState[2].data.snapshot.agentActivities.some(a => a.id === 'ACT-REV2-R101-1'));
+  const baseline = streamState[0].data.snapshot;
+  const revised = streamState[2].data.snapshot;
+  assert.equal(baseline.outlook.date, '2026-12-16');
+  assert.deepEqual(baseline.unread, []);
+  assert.equal(revised.unread.length, 5);
+  const { receipt } = revised.unread.find(record => record.id === 'DOC-101-DESIGN-R3');
+  const mark = (value, from = origin) => api.post(origin + '/__worknerve_next/control',
+    { headers: headers(from), data: { action: 'seen', receipt: value } });
+  assert.equal((await mark('invalid')).status(), 400);
+  assert.equal((await mark(receipt, 'https://invalid.example')).status(), 403);
+  assert.equal((await mark(receipt)).status(), 200);
+  await expect.poll(() => page.evaluate(() => window.__nextEvents.at(-1)?.type)).toBe('seen');
+  assert.deepEqual(await page.evaluate(() => window.__nextEvents.at(-1)?.data), { type: 'seen', receipt });
+  assert.equal((await mark(receipt)).status(), 200);
+  const afterRead = (await (await api.get(origin + '/__worknerve_next/workspace')).json()).snapshot;
+  assert.equal(afterRead.unread.length, 4);
+  assert.ok(afterRead.unread.every(record => record.receipt !== receipt));
+  assert.equal(afterRead.digest, revised.digest);
+  assert.equal(afterRead.version, revised.version);
+  // A second tab can still carry a restore button after the first reconnects.
+  const duplicateGrant = await api.post(origin + '/__worknerve_next/control',
+    { headers: headers(origin), data: { action: 'grant' } });
+  assert.equal((await duplicateGrant.json()).result.authGeneration, 1);
+  const retained = (await (await api.get(origin + '/__worknerve_next/workspace')).json()).snapshot;
+  assert.deepEqual(retained.unread, afterRead.unread);
+  assert.equal(await page.evaluate(() => window.__nextEvents.at(-1).type), 'seen');
   // The handoff and test run are independent source observations. Neither
   // mutates the previous revision or removes a historical failure.
   let latest;
@@ -158,7 +189,7 @@ try {
     const update = await response.json();
     assert.equal(update.ok, true);
     assert.equal(update.result.version, revision);
-    await expect.poll(() => page.evaluate(() => window.__nextEvents.length)).toBe(revision * 2 - 1);
+    await expect.poll(() => page.evaluate(() => window.__nextEvents.length)).toBe(revision * 2);
     const [invalidation, full] = await page.evaluate(() => window.__nextEvents.slice(-2));
     assert.equal(invalidation.type, 'invalidate');
     assert.equal(invalidation.data.version, revision);
@@ -186,6 +217,7 @@ try {
   assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'revoked' });
   response = await api.get(origin + '/__worknerve_next/viewer');
   assert.equal(response.status(), 403);
+  assert.equal((await mark(receipt)).status(), 403);
   const revokedViewer = await response.text();
   assert.deepEqual(JSON.parse(revokedViewer), { status: 'unavailable', reason: 'revoked' });
   assert.ok(!revokedViewer.includes('P-ZHOU') && !revokedViewer.includes('"viewer"'), 'revoked viewer read must not reveal a demo identity');
@@ -197,6 +229,7 @@ try {
   const freshBaseline = await response.json();
   assert.equal(freshBaseline.snapshot.version, 4);
   assert.deepEqual(freshBaseline.snapshot.events, latest.events);
+  assert.deepEqual(freshBaseline.snapshot.unread, []);
   response = await api.get(origin + '/__worknerve_next/viewer');
   assert.equal(response.status(), 200);
   assert.deepEqual(await response.json(), expectedViewer);

@@ -1,15 +1,16 @@
-import { day, type Filter, type Target, type View } from './data.ts';
-import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, unit,
+import { bindReading } from './scene.ts';
+import { day, keyOf, type Filter, type Target, type View } from './data.ts';
+import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
 
-export type Camera = Lens & { key: string; event?: string; scroll?: number; filter: Filter; trace: Trace | null };
+export type Camera = Lens & { key: string; event?: string; located?: Target; scroll?: number; filter: Filter; trace: Trace | null };
 export type Bookmark = { c: Camera; focus?: string };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
-  && a.key === b.key && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
+  && a.key === b.key && a.located?.id === b.located?.id && a.located?.revision === b.located?.revision && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
 
 export class CameraDriver {
   c: Camera;
@@ -50,14 +51,14 @@ export class CameraDriver {
     // Leave more room for upcoming milestones than for elapsed days. Keep
     // progress legible, irrespective of how many other routes are in scope.
     const compact = (this.root?.clientWidth || width) < 960;
-    const z = compact ? clamp(height / 868, .78, 1.02) : clamp((height - 24) / 850, .655, 1.13);
+    const z = compact ? clamp(height / 834, .91, 1.02) : clamp((height - 24) / 850, .655, 1.13);
     const mine = personalWork(this.view);
     // Include recent missed dates in the initial calendar. An old overdue
     // item stays reachable by name without compressing months into a phone.
     const past = Math.min(7, Math.max(0, ...(mine?.current.map(t => t.overdueDays) ?? [])));
     const span = 2 * Math.max(5, past + 1.25);
     const time = compact
-      ? Math.max(width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
+      ? Math.max(26.5 / (unit * z), width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
       : clamp(width / (20.5 * unit * z), 1.06, 1.94);
     const x = day(this.view.today) * unit + width * (compact && past ? 0 : .082) / (z * time);
     // Start around the most urgent requirement where the viewer has current
@@ -66,7 +67,12 @@ export class CameraDriver {
     const primary = centers.find(e => e.row.r.lifecycle === 'active'
         && (!mine || mine.current.some(item => item.reqId === e.row.r.id)))
       ?? centers.find(e => e.row.r.lifecycle === 'active');
-    return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + (height < 660 ? 7 : -4), z, time, key: '',
+    // Align the first visible personal row with the date bar on small
+    // screens. Keep the fourth, including its source material, in reach.
+    const originOffset = compact && mine && height >= 510
+      ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
+      : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, -4) : -4;
+    return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset, z, time, key: '',
       filter: 'active', trace: null };
   }
   resize(size: Size) {
@@ -77,8 +83,8 @@ export class CameraDriver {
     // Refit only views that still match automatic framing. Do not undo a
     // reader's calendar pan, scale or chosen moment on a window resize.
     const refit = (c: Camera) => {
-      if (size.width === before.width) return c;
       if (same(c, home)) return this.zero;
+      if (size.width === before.width) return c;
       const focus = resolveFocus(this.world, c.key);
       if (focus) {
         const prev = phaseWindow(this.view, before, focus, c.time);
@@ -112,6 +118,7 @@ export class CameraDriver {
         if (!route || !visible.has(route.row)) key = '';
       }
       return this.safe({ ...this.c, x, y, z: clamp(z, minZoom, maxZoom), time: clamp(time, .5, 3.5), key, filter, trace,
+        located: !key && raw.located && this.view.places.has(keyOf(raw.located)) ? raw.located : undefined,
         ...(key && this.view.taskHistory.get(key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
         ...(key && Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}) });
     };
@@ -224,10 +231,33 @@ export class CameraDriver {
       (el || this.root).focus({ preventScroll: true });
     });
   }
+  private laneRange?: { world: World; filter: Filter; lo: number; hi: number };
   private safe(c: Camera): Camera {
     const { l, r, t, b } = this.world.bounds;
     const padX = this.d.width * .34 / (c.z * c.time), padY = this.d.height * .34 / c.z;
-    return { ...c, x: clamp(c.x, l - padX, r + padX), y: clamp(c.y, t - padY, b + padY) };
+    let y = clamp(c.y, t - padY, b + padY);
+    if (!c.key && !c.trace && (c.filter === 'active' || c.filter === 'all')) {
+      // Hidden historical lanes and deep task geometry can extend well
+      // beyond the list. At a scroll limit keep a visible row in reach.
+      if (this.laneRange?.world !== this.world || this.laneRange.filter !== c.filter) {
+        let lo = Infinity, hi = -Infinity;
+        for (const route of this.world.routes) {
+          if (c.filter === 'active' && route.row.r.lifecycle !== 'active') continue;
+          lo = Math.min(lo, route.center.y);
+          hi = Math.max(hi, route.center.y);
+        }
+        this.laneRange = { world: this.world, filter: c.filter, lo, hi };
+      }
+      const { lo, hi } = this.laneRange;
+      if (lo <= hi) {
+        // Preserve room for a pointer-anchored zoom out of a compact
+        // overview, with no abrupt change at a semantic zoom threshold.
+        const inset = smooth(.24, .52, c.z) * Math.min((hi - lo) / 2,
+          Math.max(0, (this.d.height / 2 - 15) / c.z - rowPitch / 2));
+        y = clamp(y, lo + inset, hi - inset);
+      }
+    }
+    return { ...c, x: clamp(c.x, l - padX, r + padX), y };
   }
   private railY(c: Camera, id: string) {
     return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.world.byId.get(id)!.center.y);
@@ -321,9 +351,26 @@ export class CameraDriver {
     }
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
   }
-  locate(n: number) {
+  get located() {
+    const item = !this.c.key && this.c.located && bindReading(this.view, this.c.located);
+    if (!item || item.revision === 'changed') return;
+    const record = this.world.today.readings.byTarget.get(keyOf(item))?.[0];
+    return record && record.when != null ? { ...record, req: item.req ?? record.req } : undefined;
+  }
+  locate(n: number, req?: string, reading?: Target) {
     this.remember();
-    this.move({ ...this.c, x: n * unit }, 280);
+    const at = req && this.world.byId.get(req);
+    if (!at) { this.move({ ...this.c, located: undefined, x: n * unit }, 280); return; }
+    // A notice can belong to an off-screen lane or to a different filter.
+    // Bring both axes into view. The previous observation is one Esc away.
+    const base = this.aligned && this.c.z >= .65 || this.inlineRows ? this.c : this.zero;
+    const filter = at.row.r.lifecycle === 'completed' ? 'all' : base.filter;
+    const y = projection(base, this.d).y(at.center.y);
+    const edge = rowPitch * base.z * .5;
+    const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req });
+    this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
+      y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
+      310, () => this.focus(at.row.r.id), undefined, true);
   }
   jump(point: Point) {
     this.remember();
@@ -434,7 +481,7 @@ export class CameraDriver {
     const t = Math.min(...rows.map(r => r.center.y)) - 140, b = Math.max(...rows.map(r => r.center.y)) + 140;
     const z = clamp(Math.min(this.d.width / (r - l), (this.d.height - 32) / (b - t)), minZoom, 1.3);
     const time = clamp((this.d.width - 88) / ((r - l) * z), .5, 3.5);
-    this.move({ ...this.c, x: (l + r) / 2, y: (t + b) / 2, time, key: '', event: undefined, scroll: 0, z }, 340);
+    this.move({ ...this.c, located: undefined, x: (l + r) / 2, y: (t + b) / 2, time, key: '', event: undefined, scroll: 0, z }, 340);
   }
   private region(point: Point) {
     const pr = projection(this.c, this.d);
@@ -592,7 +639,20 @@ export class CameraDriver {
       // but not over floating controls or temporary observation tools.
       const shiftLocal = e.shiftKey && !!this.local && !!el.closest('[data-plane]')
         && !el.closest('.wn-compare, .wn-zoom, .wn-minimap, input, textarea, [contenteditable]');
-      if (!eligible(el) && !indexZoom && !shiftLocal) return;
+      if (!eligible(el) && !indexZoom && !shiftLocal) {
+        // A reverse flight can replace the reading pane with the gap
+        // between two index buttons under a stationary pointer. Those
+        // intermediate ticks still belong to the ongoing modified gesture.
+        if ((e.altKey || e.ctrlKey) && !e.shiftKey && el.closest('.wn-index:not(.compact) .wn-index-list')
+          && Math.sign(e.deltaY) === this.direction && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          const now = performance.now();
+          if (this.destination || now - this.burst < 320) {
+            e.preventDefault();
+            this.burst = now;
+          }
+        }
+        return;
+      }
       const scroll = el.closest<HTMLElement>('[data-work-scroll]');
       if (!e.shiftKey && !e.altKey && !e.ctrlKey && scroll && scroll.scrollHeight > scroll.clientHeight
         && Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;

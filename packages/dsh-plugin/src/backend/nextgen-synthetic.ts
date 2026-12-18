@@ -585,7 +585,14 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
 
   let raw: any = {
     schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
-    businessTimeZone: 'Asia/Singapore', requirements, people, documents, systems, events, evidence, agentActivities, edges
+    businessTimeZone: 'Asia/Singapore',
+    // Explicit exercise calendar, not a national calendar inferred from an IANA zone.
+    calendar: [
+      { date: '2026-12-19', kind: 'workday', label: '项目调休补班' },
+      { date: '2026-12-25', kind: 'holiday', label: '年末假期' },
+      { date: '2027-01-01', kind: 'holiday', label: '新年假期' }
+    ],
+    requirements, people, documents, systems, events, evidence, agentActivities, edges
   };
   if (revision >= 2) raw = applyRevisionTwo(raw);
   if (revision === 3 || revision === 4) return applyMigrationRetest(raw, revision);
@@ -608,6 +615,18 @@ function applyRevisionTwo(raw: any): any {
   }
   // Real business change 2: advance a real R-101 implementation task and attach sourced evidence/activity/event.
   const r101 = next.requirements.find((r: any) => r.id === 'R-101');
+  // The provider keeps both readable versions with explicit version identity.
+  // A reader who already opened v1.2 must not be silently switched to v1.3.
+  const design = next.documents.find((d: NextGenDocument) => d.id === 'DOC-101-DESIGN');
+  const authoring = r101?.phases.flatMap((p: any) => p.tasks).find((t: any) => t.id === design?.links[0]);
+  if (design && authoring) {
+    const id = 'DOC-101-DESIGN-R3';
+    next.documents.push({ ...design, id, version: 'v1.3', updatedAt: '2026-12-16T08:18:00Z',
+      text: '本次修订补充了回退演练的证据要求。进入复核前需附最近一次快照编号和恢复校验结果。清单通过不代表发布已批准。\n\n' + design.text });
+    authoring.relatedDocumentIds.push(id);
+    next.edges.push({ id: 'E-101-DESIGN-R3', from: id, to: design.id, kind: 'supersedes', label: '发布检查清单设计修订' });
+    next.edges.push({ id: 'E-101-DESIGN-TASK', from: id, to: authoring.id, kind: 'about', label: '发布清单设计交付物' });
+  }
   const phase = r101?.phases.find((p: any) => p.state === 'current') ?? r101?.phases[1];
   const task = phase?.tasks[0];
   if (task) {
@@ -622,7 +641,7 @@ function applyRevisionTwo(raw: any): any {
     task.agentActivityIds.push(activityId);
     next.edges.push({ id: 'E-REV2-2', from: activityId, to: task.id, kind: 'about', label: 'Agent 活动关联对象' });
     next.edges.push({ id: 'E-REV2-3', from: activityId, to: 'R-101', kind: 'about', label: 'Agent 活动关联需求' });
-    next.events.push({ id: 'EVT-REV2-R101-1', type: 'task-progress', at: '2026-12-16T08:20:00Z', label: 'R-101 Implementation 检查清单已完成', requirementId: 'R-101', objectId: task.id, source: 'worknerve-nextgen-synthetic' });
+    next.events.push({ id: 'EVT-REV2-R101-1', type: 'task-progress', taskStateAtEvent: 'done', at: '2026-12-16T08:20:00Z', label: 'R-101 Implementation 检查清单已完成', requirementId: 'R-101', objectId: task.id, source: 'worknerve-nextgen-synthetic' });
     next.edges.push({ id: 'E-REV2-4', from: 'EVT-REV2-R101-1', to: task.id, kind: 'about', label: '事件关联任务' });
     next.edges.push({ id: 'E-REV2-5', from: 'EVT-REV2-R101-1', to: 'R-101', kind: 'about', label: '事件关联需求' });
   }

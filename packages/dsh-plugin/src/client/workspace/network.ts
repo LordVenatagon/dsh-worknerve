@@ -1,4 +1,4 @@
-import { day } from './data.ts';
+import { day, iso } from './data.ts';
 import { inFrame, linked, traceInfo } from './connections.ts';
 import type { CameraDriver } from './camera.ts';
 import { clamp, mix, ownsDate, projection, rowPitch, regionPad, smooth, unit, type Point } from './geometry.ts';
@@ -82,9 +82,12 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   for (let i = from; i <= to; i++) {
     const dow = (i + 4) % 7;
     const u = x(i * unit);
-    if (dow === 6 && px > 13) {
-      ctx.fillStyle = dark ? '#0000000f' : '#67888803';
-      ctx.fillRect(u, 0, 2 * px, h);
+    const calendar = px >= 8 ? nav.view.calendar.get(iso(i)) : undefined;
+    if (px >= 8 && (calendar || dow === 6 || dow === 0)) {
+      ctx.fillStyle = calendar?.kind === 'holiday' ? (dark ? '#977bff26' : '#8368cd18')
+        : calendar ? (dark ? '#e3af551a' : '#eab45812')
+        : (dark ? '#9db9ff0e' : '#6784a413');
+      ctx.fillRect(u, 0, px, h);
     }
     if (dow === 1 || px >= 36) line({ x: u, y: 0 }, { x: u, y: h },
       dark ? (dow === 1 ? '#ffffff13' : '#ffffff07') : (dow === 1 ? '#49697a15' : '#49697a08'), 1);

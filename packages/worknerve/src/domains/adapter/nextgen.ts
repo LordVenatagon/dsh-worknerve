@@ -4,7 +4,7 @@
 // Every date/instant/enum/version/string-array/reference is validated strictly;
 // malformed facts never reach digest, version or SQLite.
 import type {
-  NextGenAgentActivity, NextGenBasis, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
+  NextGenAgentActivity, NextGenBasis, NextGenCalendarDay, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
@@ -126,6 +126,24 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
   };
   const uniqueStrings = (values: readonly string[]): readonly string[] => Object.freeze([...new Set(values)]);
 
+  // Exceptions belong to the provider's calendar, not the browser's locale.
+  // One date cannot simultaneously be a rest day and a make-up workday.
+  const calendar: NextGenCalendarDay[] = [];
+  if (raw.calendar !== undefined) {
+    const taken = new Set<string>();
+    if (!Array.isArray(raw.calendar)) push('calendar', 'expected array of day exceptions');
+    else raw.calendar.forEach((value: unknown, i: number) => {
+      const item = object(value), path = 'calendar[' + i + ']';
+      const date = parseNextGenDate(item?.date);
+      const label = str(item?.label, path + '.label');
+      if (!date || taken.has(date)) push(path + '.date', 'expected unique calendar date');
+      else if (item?.kind !== 'holiday' && item?.kind !== 'workday') push(path + '.kind', 'expected holiday or workday');
+      else if (label) {
+        taken.add(date);
+        calendar.push(Object.freeze({ date, label, kind: item.kind }));
+      }
+    });
+  }
   const ids = new Set<string>();
   const idTypes = new Map<string, string>();
   const register = (id: unknown, path: string, type: string): string => {
@@ -172,6 +190,7 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const currentPlan = parseNextGenDate(r.currentPlan); if (!currentPlan) push(at + '.currentPlan', 'expected real YYYY-MM-DD date');
     if (!COVERAGE.has(r.scheduleCoverage)) push(at + '.scheduleCoverage', 'invalid coverage enum');
     if (!Array.isArray(r.changes)) push(at + '.changes', 'expected array');
+    const changeIds = new Set<string>();
     const changes: NextGenChange[] = (Array.isArray(r.changes) ? r.changes : []).map((rawChange: any, ci: number) => {
       const c = object(rawChange); const cp = `${at}.changes[${ci}]`;
       if (!c) { push(cp, 'expected object'); return undefined as any; }
@@ -195,6 +214,11 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
           basis = Object.freeze({ id: bid ?? '', label: blabel ?? '', ...(observed !== undefined ? { observedAt: observed } : {}), ...(source !== undefined ? { source } : {}), ...(bversion !== undefined ? { version: bversion } : {}) });
         }
       }
+      // Identical occurrences must never acquire two ordered locators.
+      // Compare normalized instants, including equivalent zone offsets.
+      const identity = JSON.stringify([basis?.id, occurredAtVal, prior, next]);
+      if (changeIds.has(identity)) push(cp, 'duplicate change occurrence');
+      changeIds.add(identity);
       return Object.freeze({ prior: prior ?? '', next: next ?? '', ...(occurredAtVal !== undefined ? { occurredAt: occurredAtVal } : {}), ...(basis !== undefined ? { basis } : {}) });
     });
     let nextNode: NextGenRequirement['nextNode'] = null;
@@ -252,7 +276,10 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const source = str(e.source, at + '.source', true);
     const environment = str(e.environment, at + '.environment', true);
     const version = str(e.version, at + '.version', true);
-    return Object.freeze({ id, type: type ?? '', label: label ?? '', ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}), ...(environment !== undefined ? { environment } : {}), ...(version !== undefined ? { version } : {}) });
+    if (e.taskStateAtEvent !== undefined && (type !== 'task-progress' || !TASK_STATE.has(e.taskStateAtEvent)))
+      push(at + '.taskStateAtEvent', 'expected a reported state on a task progress event');
+    return Object.freeze({ id, type: type ?? '', label: label ?? '',
+      ...(e.taskStateAtEvent !== undefined ? { taskStateAtEvent: e.taskStateAtEvent } : {}), ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}), ...(environment !== undefined ? { environment } : {}), ...(version !== undefined ? { version } : {}) });
   });
   const evidence: NextGenEvidence[] = raw.evidence.map((item: any, i: number) => {
     const e = object(item); const at = `evidence[${i}]`; if (!e) { push(at, 'expected object'); return undefined as any; }
@@ -392,6 +419,11 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
   }
   for (const event of events) {
     if (event.requirementId !== undefined && !requirementIds.has(event.requirementId)) push('event ' + event.id, 'unknown requirement ' + event.requirementId);
+    if (event.taskStateAtEvent !== undefined) {
+      const own = event.objectId && taskById.get(event.objectId);
+      if (!own || own.requirementId !== event.requirementId || !event.at)
+        push('event ' + event.id, 'task state needs its matching task, requirement and occurrence time');
+    }
     if (event.objectId !== undefined && !ids.has(event.objectId)) push('event ' + event.id + '.objectId', 'unknown object ' + event.objectId);
   }
   for (const activity of agentActivities) {
@@ -431,6 +463,7 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     sourceRevision: raw.sourceRevision,
     observedAt: observedAt as string,
     businessTimeZone: timeZone as string,
+    ...(calendar.length ? { calendar: Object.freeze(calendar.sort((a, b) => a.date.localeCompare(b.date))) } : {}),
     requirements: normalizedRequirements,
     people: byId(people), documents: byId(documents), systems: byId(systems), events: byId(events),
     evidence: byId(evidence), agentActivities: byId(agentActivities), edges: byId(edges)

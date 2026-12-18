@@ -86,6 +86,8 @@ export type NextGenSystem = Readonly<{ id: string; name: string; kind: string }>
 export type NextGenEvent = Readonly<{
   id: string; type: string; at?: string; label: string;
   requirementId?: string; objectId?: string; source?: string;
+  /** Source-reported task state at this individual progress event. */
+  taskStateAtEvent?: NextGenTask['state'];
   /** Optional test execution context. Runs in different environments or
    * versions must not be merged into one another's result. */
   environment?: string; version?: string;
@@ -105,6 +107,12 @@ export type NextGenEdge = Readonly<{
   id: string; from: string; to: string; kind: string; label?: string;
 }>;
 
+export type NextGenCalendarDay = Readonly<{
+  date: string;
+  kind: 'holiday' | 'workday';
+  label: string;
+}>;
+
 /** NextGen's requirement view uses nested records for local containment.
  * Shared objects keep their identity across typed edges. This shape does
  * not prescribe an enterprise hierarchy or the Canonical storage model. */
@@ -113,6 +121,8 @@ export type NextGenSourceSnapshot = Readonly<{
   sourceRevision: number;
   observedAt: string;
   businessTimeZone: string;
+  /** Provider-declared exceptions for display. They never shift a plan or change the counting policy. */
+  calendar?: readonly NextGenCalendarDay[];
   requirements: readonly NextGenRequirement[];
   people: readonly NextGenPerson[];
   documents: readonly NextGenDocument[];
@@ -134,6 +144,24 @@ export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, '
   schema: 'worknerve.nextgen.observation.v1';
 }>;
 
+/** Read-time assessment of known, open date commitments in the authorized view.
+ * Separate from the immutable source, its digest, and historical occurrences. */
+export type NextGenDeadline = Readonly<{
+  requirementId: string; targetId: string; kind: 'delivery' | 'node'; date: string;
+  days: number; state: 'overdue' | 'today' | 'soon' | 'later';
+}>;
+/** Personal, opaque reading receipts. A receipt cannot change a schedule,
+ * mark work complete or be reused after the current grant is withdrawn. */
+export type NextGenNotice = Readonly<{
+  kind: 'change' | 'event' | 'document' | 'activity' | 'evidence';
+  id: string; receipt: string;
+  /** First admitted workspace version. An older receipt may become visible again without a new arrival. */
+  arrivedIn?: number;
+}>;
+export type NextGenOutlook = Readonly<{
+  date: string; deadlines: readonly NextGenDeadline[];
+}>;
+
 export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation, 'schema'> & {
   schema: 'worknerve.nextgen.workspace.v1';
   version: number;
@@ -141,6 +169,10 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   command: string;
   committedAt: string;
   stats: NextGenWorkspaceStats;
+  /** Absent in snapshots stored before projection or served by an earlier host. */
+  outlook?: NextGenOutlook;
+  /** Only on the current granted read. Never part of the source or a historical snapshot. */
+  unread?: readonly NextGenNotice[];
 }>;
 
 export type NextGenQuery =
@@ -183,6 +215,7 @@ export type NextGenGrantResult =
   | Readonly<{ status: 'invalid' | 'unavailable' }>;
 
 export type NextGenObserveEvent =
+  | Readonly<{ type: 'seen'; receipt: string }>
   | Readonly<{ type: 'snapshot'; snapshot: NextGenWorkspaceSnapshot; basis: Readonly<{ version: number; digest: string; sourceRevision: number; query: NextGenQuery }> }>
   | Readonly<{ type: 'invalidate'; reason: 'source-updated'; version: number }>
   | Readonly<{ type: 'closed'; reason: 'revoked' | 'cancelled' | 'closed' }>;

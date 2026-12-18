@@ -15,6 +15,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [state, show] = React.useState<State>('loading');
     const [view, set] = React.useState<View | null>(null);
     const [retry, restart] = React.useState(0);
+    const [seen, setSeen] = React.useState<Set<string>>(new Set());
     const [busy, setBusy] = React.useState(false);
     const [failure, notice] = React.useState('');
     const active = React.useRef<AbortController | null>(null);
@@ -30,6 +31,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       active.current?.abort();
       active.current = null;
       set(null);
+      setSeen(new Set());
       show(status);
       setBusy(false);
       notice('');
@@ -48,6 +50,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         if (previous && previous.version >= snap.version) throw Error('Stale workspace');
         const next = project(snap, viewer);
         current.current = next;
+        setSeen(new Set());
         set(next);
         show('ready');
       };
@@ -112,6 +115,14 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             read(snapshot);
           } catch { fail(); }
         });
+        es.addEventListener('seen', event => {
+          if (ctrl.signal.aborted) return;
+          try {
+            const { receipt } = JSON.parse(event.data);
+            if (typeof receipt !== 'string') return fail();
+            setSeen(old => new Set([...old, receipt]));
+          } catch { fail(); }
+        });
         es.addEventListener('closed', event => {
           if (ctrl.signal.aborted) return;
           try { clear(JSON.parse(event.data).reason === 'revoked' ? 'revoked' : 'error'); } catch { fail(); }
@@ -128,6 +139,20 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       };
     }, [retry]);
 
+    async function markSeen(receipt: string) {
+      const observer = active.current;
+      if (!observer || observer.signal.aborted) return;
+      try {
+        const response = await fetch(base + '/control', { method: 'POST', signal: observer.signal,
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'seen', receipt }) });
+        if (observer !== active.current || observer.signal.aborted) return;
+        if (response.status === 403 || response.status === 401) return clear('revoked');
+        if (!response.ok) throw Error('Unavailable');
+        setSeen(old => old.has(receipt) ? old : new Set([...old, receipt]));
+      } catch {
+        if (observer === active.current && !observer.signal.aborted) notice('查看状态未保存，重新打开这条记录可重试。');
+      }
+    }
     async function control(action: Action) {
       if (busy) return;
       const observer = active.current;
@@ -147,7 +172,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       } finally { if (observer === active.current) setBusy(false); }
     }
     if (state === 'legacy') return h(AtlasFallback, null);
-    if (state === 'ready' && view) return h(Surface, { view, control, busy, failure,
+    if (state === 'ready' && view) return h(Surface, { view, control, busy, failure, seen, markSeen,
       canRemember: () => current.current !== null && !!active.current && !active.current.signal.aborted });
     const revoked = state === 'revoked';
     return h('section', { className: 'wn', 'data-mp-state': state },

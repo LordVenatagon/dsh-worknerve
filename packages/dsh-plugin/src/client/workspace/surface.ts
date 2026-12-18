@@ -16,13 +16,20 @@ import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
-import { loadScene, saveScene, type Scene } from './scene.ts';
+import { bindReading, loadScene, saveScene, type Scene } from './scene.ts';
 import { styles } from './styles.ts';
+import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
+import { trackAttention } from './attentionMotion.ts';
+import { createRecordWindow } from './recordWindow.ts';
+import { headings, summaryList, summaryStrip } from './overviewSummary.ts';
+import { signalStyles } from './signalStyles.ts';
 
 interface Props {
   view: View;
   control: (action: 'revoke' | 'next') => void;
   canRemember: () => boolean;
+  markSeen?: (receipt: string) => void;
+  seen?: ReadonlySet<string>;
   busy: boolean;
   failure: string;
 }
@@ -39,9 +46,10 @@ function markTerms(h: any, text: string, query: string) {
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const h = React.createElement;
+  const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, control: send, canRemember, busy, failure }: Props) {
+  return function Surface({ view: v, control: send, canRemember, busy, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -62,8 +70,46 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [acknowledged, setAcknowledged] = React.useState<string[]>([]);
     const origin = React.useRef<HTMLElement | null>(null);
     const [live, mark] = React.useState(new Set<string>());
-    const [changed, update] = React.useState<string[]>([]);
-    const pending = React.useRef<string[]>([]);
+    const [summary, choose] = React.useState<Summary>({ kind: 'activity' });
+    const [temporary, setUnread] = React.useState<Set<string>>(new Set());
+    const [highlight, highlightBatch] = React.useState<string[]>([]);
+    const [playing, play] = React.useState(false);
+    const playingVersion = React.useRef(0);
+    const [motion, allowMotion] = React.useState(true);
+    const [foreground, setForeground] = React.useState(true);
+    const simulate = () => {
+      if (menu === 'data') close();
+      if (playing) { play(false); return; }
+      if (busy || v.snapshot.sourceRevision >= 4 || !canRemember()) return;
+      playingVersion.current = v.snapshot.version;
+      play(true);
+      send('next');
+    };
+    React.useEffect(() => {
+      const visibility = () => {
+        const visible = document.visibilityState === 'visible' && !!root.current?.getClientRects().length;
+        setForeground(visible);
+        if (!visible) { mark(new Set()); play(false); }
+      };
+      const untrack = trackAttention(root.current!);
+      const observer = new IntersectionObserver(visibility);
+      if (root.current) observer.observe(root.current);
+      document.addEventListener('visibilitychange', visibility);
+      return () => { untrack(); observer.disconnect(); document.removeEventListener('visibilitychange', visibility); };
+    }, []);
+    React.useEffect(() => {
+      if (!playing || busy) return;
+      if (failure || v.snapshot.sourceRevision >= 4) { play(false); return; }
+      if (v.snapshot.version <= playingVersion.current) return;
+      const timer = window.setTimeout(() => {
+        if (document.visibilityState !== 'visible' || !root.current?.getClientRects().length || !canRemember()) { play(false); return; }
+        playingVersion.current = v.snapshot.version;
+        send('next');
+      }, 6400);
+      return () => clearTimeout(timer);
+    }, [playing, busy, failure, v]);
+    const [arrival, announce] = React.useState('');
+    const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
     const detailsRef = React.useRef<Target[]>([]);
     const memory = React.useRef(new Map<string, Target[]>());
     const selection = React.useRef(nav.c.key);
@@ -77,7 +123,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     // is looking at. Each open detail stack is remembered per selected place
     // so moving along a dependency or returning restores the matching object
     // instead of leaving another task's or event's Inspector on screen.
-    const commit = (next: Target[]) => {
+    const resolveReading = (t: Target) => {
+      const current = bindReading(v, t);
+      return current && v.places.has(keyOf(current)) ? current : undefined;
+    };
+    const commit = (items: Target[]) => {
+      const next = items.flatMap(t => resolveReading(t) ?? []);
       detailsRef.current = next;
       inspect(next);
       const at = nav.c.key;
@@ -86,15 +137,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     // Never project old business objects with a new disclosure scope. Update
     // the world before building any labels and reconcile the open object by ID.
     if (nav.view !== v) {
-      const ids = v.rows.filter(({ r }) => JSON.stringify(r) !== JSON.stringify(nav.view.req.get(r.id))).map(o => o.r.id);
-      for (const event of v.events.values()) {
-        if (event.requirementId && !ids.includes(event.requirementId)
-          && JSON.stringify(event) !== JSON.stringify(nav.view.events.get(event.id))) ids.push(event.requirementId);
-      }
-      const tasks = [...v.tasks.values()].filter(t => JSON.stringify(t) !== JSON.stringify(nav.view.tasks.get(t.id)));
-      pending.current = [...ids, ...tasks.map(t => t.id)];
+      const before = nav.world.today.readings;
       nav.reconcile(v);
+      pending.current = changesSince(before, nav.world.today.readings, temporary);
     }
+    const receipts = new Map((v.snapshot.unread ?? []).filter(n => !seen?.has(n.receipt))
+      .map(n => [keyOf(n), n.receipt]));
+    const unread = v.snapshot.unread
+      ? new Set([...receipts.keys()].flatMap(key => nav.world.today.readings.byTarget.get(key)?.map(r => r.key) ?? []))
+      : temporary;
     layout(() => {
       const el = root.current!, board = plane.current!;
       const unbind = nav.bind(el, board);
@@ -140,13 +191,18 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       return () => { clearTimeout(timer); hoverEvents.abort(); unbind(); off?.(); observer.disconnect(); };
     }, []);
     layout(() => {
-      const ids = pending.current;
-      if (!ids.length) return;
-      pending.current = [];
-      update(ids.filter(id => v.req.has(id)));
+      const batch = pending.current;
+      if (!batch) return;
+      pending.current = null;
+      if (!v.snapshot.unread) setUnread(batch.unread);
+      const arrivals = v.snapshot.unread ? batch.fresh.filter(a => unread.has(a.key)) : batch.fresh;
+      highlightBatch(arrivals.slice().sort((a, b) => b.priority - a.priority).map(r => r.key));
+      const visible = document.visibilityState === 'visible' && root.current?.getClientRects().length;
+      const ids = visible ? arrivals.flatMap(a => [a.req, a.target.id,
+        a.target.kind === 'event' ? v.events.get(a.target.id)?.objectId ?? a.target.id : a.target.id]) : [];
       mark(new Set(ids));
-      const kept = detailsRef.current.filter(t => v.places.has(keyOf(t)));
-      if (kept.length !== detailsRef.current.length) commit(kept);
+      announce(arrivals.slice(0, 4).map(a => a.req + ' ' + a.title + ' ' + a.detail).join('。'));
+      if (detailsRef.current.length) commit(detailsRef.current);
       keep(old => new Map([...old].filter(([req, t]) => v.req.has(req) && v.places.has(keyOf(t)))));
       const timer = window.setTimeout(() => mark(new Set()), 3600);
       return () => clearTimeout(timer);
@@ -257,10 +313,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       setCursor(0);
       menuSet(name);
     };
+    const viewRecord = (t: Target) => {
+      if (t.cluster) return;
+      const entries = nav.world.today.readings.byTarget.get(keyOf(t));
+      if (!entries?.some(e => unread.has(e.key))) return;
+      const receipt = receipts.get(keyOf(t));
+      if (receipt && markSeen) { markSeen(receipt); return; }
+      setUnread(old => {
+        const next = new Set(old);
+        for (const record of entries) next.delete(record.key);
+        return next;
+      });
+    };
     const open = (t: Target) => {
+      viewRecord(t);
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
-      if (t.kind === 'event' && nav.local?.branch) nav.pickRecord(nav.local.branch.id, t.id);
+      if (t.kind === 'event' && nav.local?.branch && v.events.get(t.id)?.objectId === nav.local.branch.id)
+        nav.pickRecord(nav.local.branch.id, t.id);
       menuSet(null);
       commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
         ...(t.match ? { match: t.match } : {}) }]);
@@ -297,7 +367,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (mark) marks.set(local.route.row.r.id, mark);
       else marks.delete(local.route.row.r.id);
     }
-    const ui: UI = { h, v, nav, hot, hover, open, live, marks, pinned: fixed, mine, goTask: goMineItem,
+    const showSummary = (selection: Summary) => {
+      choose(selection);
+      if (menu !== 'updates') toggle('updates');
+    };
+    const ui: UI = { h, v, nav, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       compare: compared,
       acknowledged: new Set(acknowledged),
       toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
@@ -318,6 +392,22 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const c = nav.c;
     const row = nav.row;
     const selected = nav.selected;
+    layout(() => {
+      // Selecting a dated round is a read only once its own record is
+      // visible. Opening a group, panning or merely scrolling is not.
+      const id = nav.c.event;
+      if (!id || nav.moving || !local?.branch || !foreground || details.length) return;
+      const record = root.current?.querySelector<HTMLElement>('[data-record="' + CSS.escape(id) + '"]');
+      if (!record) return;
+      const watcher = new IntersectionObserver(items => {
+        if (items.some(i => i.isIntersecting) && nav.c.event === id && canRemember()) {
+          watcher.disconnect();
+          viewRecord({ kind: 'event', id });
+        }
+      }, { threshold: .5 });
+      watcher.observe(record);
+      return () => watcher.disconnect();
+    }, [nav.c.event, nav.moving, local?.branch?.key, foreground, details, v]);
     // Land on the original event, even if a later update changes the number
     // of runs. Restore the reader's actual scroll offset on a return visit.
     // During a return the destination is already in the camera while the
@@ -370,7 +460,18 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     layout(() => {
       if (canvas.current) draw(canvas.current, nav, dark, hot);
     });
-    const ruler = calendar(ui);
+    const focus = local?.route.row ?? whole?.row;
+    const summaryCache = React.useRef<{ v: View; query: string; scope: ReturnType<typeof calendarScope> } | null>(null);
+    const queryKey = JSON.stringify([c.filter, c.trace?.kind, c.trace?.id, focus?.r.id]);
+    if (summaryCache.current?.v !== v || summaryCache.current.query !== queryKey) {
+      const rows = focus ? [focus] : nav.visible.filter(r => !c.trace || traceInfo(nav, r.row)).map(r => r.row);
+      summaryCache.current = { v, query: queryKey, scope: calendarScope(rows, nav.world.today.readings) };
+    }
+    const scope = summaryCache.current.scope;
+    const ruler = calendar(ui, scope);
+    const changes = new Set([...unread].flatMap(k => nav.world.today.readings.byKey.get(k)?.req ?? []));
+    const allActivity = menu === 'updates' && summary.kind === 'activity' && !summary.req
+      ? calendarScope(v.rows, nav.world.today.readings) : scope;
     const results = menu === 'search' ? v.search(query) : [];
     const pick = results[cursor];
     const observing = pick && compared.some(t => keyOf(t) === keyOf(pick));
@@ -386,10 +487,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         if (node) nav.go(node);
       } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
-    const detail = details.filter(t => v.places.has(keyOf(t))).at(-1);
+    const detail = details.flatMap(t => resolveReading(t) ?? []).at(-1);
     // A document opened from a full-text hit highlights matched terms in the
     // body and brings the first match into view inside the reading pane.
-    const matchQuery = detail?.kind === 'document' ? detail.match ?? '' : '';
+    const matchQuery = detail?.kind === 'document' && detail.revision !== 'changed' ? detail.match ?? '' : '';
     const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
     const docIndex = docCount > 0 ? ((matchCursor % docCount) + docCount) % docCount : 0;
     layout(() => { setMatchCursor(0); }, [detail?.id, matchQuery]);
@@ -457,7 +558,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const box = root.current?.querySelector<HTMLElement>('[data-pane]');
       const input = box?.querySelector<HTMLElement>('input,button');
       (input || box)?.focus({ preventScroll: true });
-    }, [menu, detail]);
+    }, [menu, detail?.kind, detail?.kind === 'change' ? detail.revision : detail?.id,
+      detail?.revision, !!detail?.cluster, details.length]);
     React.useEffect(() => {
       if (menu === 'search') root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     }, [cursor, query]);
@@ -468,6 +570,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     ];
     const activeFilter = filters.find(f => f[0] === c.filter);
     const [overview, toggleOverview] = React.useState(false);
+    const playButton = () => h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
+      'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (busy || v.snapshot.sourceRevision >= 4),
+      onClick: simulate, title: '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
+      icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
     const primary = h('header', { className: 'wn-head' },
       h('button', { type: 'button', className: 'wn-brand', 'aria-label': 'WorkNerve 返回当前进度', onClick: () => nav.reset() },
         h('span', { className: 'wn-logo' }, icon(h, 'map', 21)), h('b', null, 'WorkNerve')),
@@ -491,9 +597,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       h('span', { className: 'wn-fill' }),
       h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': '搜索' },
         icon(h, 'search', 18), h('span', null, '搜索需求、任务、人员或证据'), h('kbd', null, 'Ctrl K')),
-      changed.length > 0 && h('button', { type: 'button', className: 'wn-updated', onClick: () => toggle('updates'),
-        'aria-label': changed.length + ' 项更新' },
-        icon(h, 'activity'), h('b', null, changed.length), ' 项更新'),
+      h('button', { type: 'button', className: 'wn-updated', onClick: () => showSummary({ kind: 'activity' }),
+        'aria-label': '业务动态' + (changes.size ? ' · ' + changes.size + ' 条需求 · ' + unread.size + ' 条未查看' : ''),
+        title: '全部授权范围 · ' + changes.size + ' 条需求 · ' + unread.size + ' 条未查看', 'data-pending': changes.size > 0 },
+        icon(h, 'activity'), h('span', null, '动态'), changes.size > 0 && h('b', null, unread.size,
+          h('span', null, ' 条未读'))),
+      v.snapshot.sourceRevision < 4 && playButton(),
       h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
         'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('i', null), '合成数据', icon(h, 'chevron-down', 14)),
       control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', () => {
@@ -559,7 +668,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (!menu) return null;
       if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': '需求索引', 'data-pane': '',
         className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-      const title = { data: '合成数据', help: '地图操作', search: '查找业务对象', updates: '本次更新',
+      const title = { data: '合成数据', help: '地图操作', search: '查找业务对象', updates: headings[summary.kind],
         links: '关联需求', layers: '观察范围', traces: '沿关系探索', mine: '我的工作' }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
@@ -613,15 +722,17 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
         menu === 'data' && h('div', { className: 'wn-info' },
           h('p', null, '仅演示数据 · 版本 ', v.snapshot.sourceRevision),
-          h('p', null, ['下一次更新包含需求改期与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
+          v.snapshot.sourceRevision < 4 && playButton(),
+          h('button', { type: 'button', 'aria-pressed': motion, onClick: () => allowMotion(!motion) },
+            motion ? '关闭动态提醒动效' : '开启动态提醒动效'),
+          h('p', null, ['下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
             '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'][v.snapshot.sourceRevision - 1]),
           h('p', null, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
           h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: busy || v.snapshot.sourceRevision >= 4,
             onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
           h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: busy, onClick: () => send('revoke') },
             icon(h, 'lock'), '撤销合成授权')),
-        menu === 'updates' && changed.map(id => h('button', { key: id, type: 'button', className: 'wn-item',
-          onClick: () => visit({ kind: 'requirement', id }) }, id, ' ', v.req.get(id)?.title, icon(h, 'chevron-right'))),
+        menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow),
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
           mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),
@@ -656,8 +767,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
-      'data-filter': c.filter },
-      h('style', null, styles + exploreStyles + compareStyles), primary,
+      'data-filter': c.filter, 'data-motion': motion && foreground },
+      h('style', null, styles + exploreStyles + compareStyles + signalStyles), primary,
+      summaryStrip(ui, scope, highlight, focus),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
@@ -673,6 +785,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         matchQuery ? { index: docIndex, count: docCount, step: d => setMatchCursor(c => c + d) } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
-      h('div', { role: 'status', className: 'wn-sr' }, changed.length ? changed.join('、') + ' 有新变化' : ''));
+      h('div', { role: 'status', className: 'wn-sr' }, arrival));
   };
 }
