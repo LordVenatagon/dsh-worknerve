@@ -16,6 +16,7 @@ export const signalStyles = `
     background: var(--paper); white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--body) }
   & .wn-totals { display: flex; gap: 17px; overflow-x: auto; scrollbar-width: none; align-items: center }
   & .wn-totals button { flex: none; gap: 7px; height: 31px; padding: 0 3px }
+  & .wn-short-nodes { display: none }
   & .wn-totals button b { font-size: 16px; font-weight: 650 }
   & .wn-totals .is-late { color: var(--danger) }
   & .wn-totals .is-due { color: var(--warning) }
@@ -38,9 +39,14 @@ export const signalStyles = `
   & .wn-day-value[data-has-plans=true] { color: var(--accent); font-weight: 650 }
   & .wn-day-value[data-calendar-kind=holiday] { color: var(--purple); font-weight: 700 }
   & .wn-day-value[data-calendar-kind=workday] { color: var(--shift); font-weight: 650 }
+  & .wn-range-value { position: absolute; top: 30px; height: 23px; gap: 4px; border-radius: 4px;
+    overflow: hidden; color: var(--body); background: color-mix(in srgb,var(--accent) 7%,transparent);
+    font-size: 12px; white-space: nowrap; line-height: 1; padding: 2px }
+  & .wn-range-value b { color: var(--accent); font-weight: 650 }
+  & .wn-period-back { align-self: flex-start; color: var(--accent); font-size: 13px; padding: 7px }
   & .wn-hour { top: 33px; font-size: 12px }
   & .wn-calendar:has(.wn-hour) .wn-date { top: 6px; height: 24px }
-  & .wn-calendar:not(:has(.wn-day-value,.wn-hour)) .wn-date { top: 14px }
+  & .wn-calendar:not(:has(.wn-day-value,.wn-hour,.wn-range-value)) .wn-date { top: 14px }
   & .wn-index-title { font-size: 13px }
   & .wn-aligned:not(.wn-index-wide) .wn-entry { gap: 3px; padding-right: 10px }
   & .wn-aligned .wn-entry-main { gap: 4px }
@@ -107,10 +113,22 @@ export const signalStyles = `
 }
 @keyframes wn-arrived { 0%,36% { background-color: var(--accent-bg) } 100% { background-color: transparent } }
 @keyframes wn-follow { 50% { box-shadow: 0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent) } }
+.wn [data-attention] { --notice: var(--warning); border-radius: 4px }
+.wn [data-attention=overdue] { --notice: var(--danger) }
+.wn [data-attention=complete] { --notice: var(--accent) }
+.wn .wn-life [data-attention] { color: var(--notice); font-weight: 650 }
+@keyframes wn-attention {
+  0%,65%,100% { box-shadow: 0 0 0 0 transparent }
+  23%,39% { box-shadow: 0 0 0 1px color-mix(in srgb,var(--notice) 45%,transparent),
+    0 0 0 5px color-mix(in srgb,var(--notice) 18%,transparent) }
+}
 @media (prefers-reduced-motion:no-preference) {
   .wn .wn-entry[data-arrival=true], .wn .wn-inline[data-arrival=true] .wn-inline-head { animation: wn-arrived 1700ms ease-out 2 }
   .wn .wn-label[data-arrival=true] > span { animation: wn-follow 1100ms ease-in-out 3 }
-  .wn .wn-entry[data-complete=true] [data-row-news] { animation: wn-follow 3200ms ease-in-out infinite }
+  .wn[data-motion=true] [data-attention-visible] { animation: wn-attention 3600ms ease-in-out infinite }
+  .wn[data-motion=true] [data-attention-visible][data-attention=overdue] { animation-delay: -800ms }
+  .wn[data-motion=true] [data-attention-visible][data-attention=complete] { animation-delay: -1900ms }
+  .wn[data-motion=true] :is(.wn-stage,.wn-inline-phase) [data-attention-visible] { animation-delay: -1400ms }
 }
 @container (max-width: 1200px) {
   .wn .wn-summary-strip { padding: 0 12px; gap: 10px }
@@ -147,4 +165,61 @@ export const signalStyles = `
   .wn .wn-totals button { padding: 0 1px }
   .wn .wn-date, .wn .wn-date.current { padding-inline: 2px; font-size: 12.5px }
 }
+.wn .wn-head .wn-play, .wn .wn-info .wn-play {
+  display: inline-flex; color: var(--accent); border: 1px solid var(--accent-line); font-size: 13px;
+  padding: 5px 8px; height: 31px; gap: 4px; flex: none; background: var(--paper) }
+.wn .wn-play[data-playing=true] { background: var(--accent-bg) }
+.wn .wn-head .wn-updated b { display: inline; font-size: 13px }
+.wn[data-motion=false] :is(.wn-entry,.wn-inline-head,.wn-label>span,[data-row-news],.is-live small i,.is-live .wn-location i) { animation: none!important }
+.wn .wn-day-caption button { padding: 4px; min-height: 28px }
+.wn .wn-signal-row small { font-size: 13px }
+.wn .wn-entry .wn-commitments { flex-wrap: wrap; gap: 3px }
+.wn .wn-commitments .wn-deadline[data-node-alert] { white-space: nowrap; font-size: 13px }
+@container (max-width: 1320px) {
+  .wn .wn-head .wn-search { width: 34px; justify-content: center; background: none; padding: 0; border: none }
+  .wn .wn-head .wn-search :is(span,kbd) { display: none }
+}
+@container (max-width: 1060px) {
+  .wn .wn-head .wn-play { display: none }
+}
+@container (max-width: 380px) {
+  .wn .wn-full-nodes { display: none }
+  .wn .wn-short-nodes { display: inline }
+  .wn .wn-totals { gap: 4px }
+  .wn .wn-summary-strip { padding-inline: 5px }
+  .wn .wn-head .wn-updated { padding: 2px }
+}
+.wn .wn-away { white-space: nowrap; flex: none; gap: 5px; color: var(--accent); font-size: 13px; font-weight: 600;
+  padding: 5px 8px; line-height: 18px; border-left: 1px solid var(--line); border-radius: 0 }
+.wn .wn-source-line { display: flex; align-items: center; border-bottom: 1px solid var(--fine) }
+.wn .wn-source-line .wn-signal-row { min-width: 0; flex: 1; border-bottom: none }
+.wn .wn-source-line .wn-signal-row > span { min-width: 0 }
+.wn .wn-find-reading { flex-direction: column; flex: none; gap: 3px; font-size: 12px; font-weight: 600;
+  color: var(--accent); padding: 6px; width: 44px; min-height: 44px }
+@container (max-width: 780px) {
+  .wn .wn-away { display: none }
+}
+.wn .wn-life-material { position: absolute; top: 92px; height: 26px; transform: translateX(-50%);
+  border-radius: 5px; color: var(--doc); background: var(--doc-bg); gap: 4px; font-size: 13px; font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 16%,transparent); padding: 2px 6px }
+.wn .wn-life-material[data-kind=change] { color: var(--shift); background: var(--warn-bg) }
+.wn .wn-life-material[data-unread=true] { box-shadow: inset 0 0 0 2px var(--accent) }
+.wn .wn-life-material span { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.wn .wn-life-material b { padding-left: 4px; border-left: 1px solid var(--line) }
+.wn .wn-life.narrow .wn-life-material { top: 66px; height: 24px; font-size: 12px }
+.wn .wn-life-material:hover { color: var(--accent); background: var(--accent-bg) }
+.wn .wn-row-links { gap: 9px }
+.wn .wn-row-links button { white-space: nowrap }
+@keyframes wn-inline-attention {
+  0%,65%,100% { background-color: transparent }
+  23%,39% { background-color: color-mix(in srgb,var(--notice) 16%,transparent) }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wn[data-motion=true] .wn-totals[data-scoped=true] [data-attention-visible] { animation-name: wn-inline-attention }
+}
+.wn .wn-entry-main .wn-test-alert { display: inline-block; color: var(--warning); font-weight: 600; text-wrap: balance }
+.wn .wn-entry-main [data-current] small { text-wrap: pretty }
+.wn .wn-totals[data-scoped=true] button { font-weight: 600 }
+.wn .wn-totals[data-scoped=true] .is-late { background: var(--red-bg) }
+.wn .wn-totals[data-scoped=true] .is-due { background: var(--warn-bg) }
 `;

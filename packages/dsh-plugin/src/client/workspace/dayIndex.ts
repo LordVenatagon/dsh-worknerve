@@ -50,6 +50,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const risk = !compact && verificationRisk(v, r.id, row.current);
         const onMap = !compact && placed?.has('mark/' + r.id);
         const mine = (mineWork?.byReq.get(r.id) ?? []).filter(item => !placed?.has('my-work/' + item.id));
+        const personalCount = !showMine && !compact && aligned && mine.length > 0;
         const plan = nav.world.byId.get(r.id)?.finish.key;
         const onAxis = plan && placed?.has(plan);
         const node = row.nodes[0];
@@ -86,25 +87,33 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 title: hint, 'aria-label': [r.title, stage, risk].filter(Boolean).join(' · '),
                 onClick: () => { if (mobile) hide(); nav.current(r.id); } },
                 h('small', null, aligned && !compact && r.id + ' · ', !dense && stage,
-                  owns(row) ? ' · 当前负责' : risk ? ' · ' + risk : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
-                  !showMine && mine.length ? (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项' : ''),
-                !dense && row.current && icon(h, 'chevron-right', 12)),
+                  owns(row) ? ' · 当前负责' : risk ? h('span', { className: 'wn-test-alert' }, ' · ', risk) : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
+                  !personalCount && !showMine && mine.length ? (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项' : ''),
+                !dense && row.current && !(aligned && risk) && icon(h, 'chevron-right', 12)),
               aligned && !compact && context && h('div', { className: 'wn-commitments' },
                 h('button', { type: 'button', className: 'wn-deadline', 'data-due': r.id,
+                  'data-attention': critical ? deadline?.state : atRisk ? node?.state : undefined,
                   'data-tone': critical ? deadline?.state : atRisk ? node?.state : change ? 'change' : 'normal',
                   title: r.title + ' · ' + context,
                   onClick: () => ui.open({ kind: 'requirement', id: r.id }) }, context),
-                !critical && !atRisk && blocked && !dayText.includes('受阻') && !risk && h('small', { className: 'wn-urgent' }, '受阻'))),
+                critical && atRisk && node.date !== deadline?.date && h('button', { type: 'button',
+                  className: 'wn-deadline', 'data-tone': node.state, 'data-attention': node.state, 'data-node-alert': node.targetId,
+                  title: v.phases.get(node.targetId)?.title + ' · ' + node.date, onClick: () => {
+                    const target = nav.nodes.get(node.targetId);
+                    if (target) nav.go(target);
+                  } }, '节点' + countdown(node)))),
             !aligned && !open && h('small', { className: late ? 'wn-danger' : blocked || change ? 'wn-urgent' : '' }, dayText)),
           open && h('button', { type: 'button', className: 'wn-shortcut' + (mark.target.kind === 'task' && !mark.fixed ? ' wn-urgent' : ''), 'data-shortcut': mark.target.id,
             'aria-label': mark.label + ' · ' + r.title, title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
             onClick: () => ui.read(mark) }, icon(h, mark.fixed ? 'bookmark' : mark.target.kind === 'task' ? 'alert' : mark.target.kind, 15), !dense && !onMap && mark.label),
-          !compact && (pending.length > 0 || aligned && row.docs.length > 0) && h('div', { className: 'wn-row-links' },
+          !compact && (pending.length > 0 || aligned && row.docs.length > 0 || personalCount) && h('div', { className: 'wn-row-links' },
             pending.length > 0 && h('button', { type: 'button', 'data-row-news': r.id,
               onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 14),
-              pending.some(p => p.complete) ? '任务完成 · ' : '', pending.length, ' 条新变化'),
+              pending.some(p => p.complete) && h('span', { 'data-attention': 'complete' }, '任务完成'), pending.length, ' 条新变化'),
             aligned && row.docs.length > 0 && h('button', { type: 'button', 'data-row-docs': r.id,
-              onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'document', 14), row.docs.length, ' 份交付物')),
+              onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'document', 14), row.docs.length, ' 份交付物'),
+            personalCount && h('button', { type: 'button', title: mine.map(item => item.title).join('、'),
+              onClick: () => ui.goTask(mine[0]) }, '我的 ', mine.length, ' 项')),
           showMine && mine.length > 0 && h('div', { className: 'wn-mine-list', 'data-mine-list': r.id },
             mine.slice(0, 2).map(item => h('button', { key: item.id, type: 'button', className: 'wn-mine-item tone-' + item.tone,
               'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone,

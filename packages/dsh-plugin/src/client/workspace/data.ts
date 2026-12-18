@@ -11,7 +11,7 @@ export type Phase = NextGenPhase;
 export type Task = NextGenTask;
 export type Kind = 'requirement' | 'phase' | 'task' | 'document' | 'person' | 'system'
   | 'evidence' | 'activity' | 'agent' | 'event' | 'change';
-export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[]; match?: string };
+export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[]; match?: string; revision?: string };
 export type Filter = 'active' | 'completed' | 'changed' | 'late' | 'blocked' | 'all';
 export type Place = Target & { title: string; subtitle: string; keywords: string; snippet?: string };
 export const kinds: Record<Kind, string> = {
@@ -107,7 +107,8 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   };
   const documentsByReq = group(snapshot.documents, d => d.links.filter(id => req.has(id)));
   const evidenceByReq = group(snapshot.evidence, e => [e.requirementId]);
-  const actionsByReq = group(snapshot.agentActivities, a => [a.requirementId]);
+  const binding = (a: (typeof snapshot.agentActivities)[number]) => a.requirementId ?? tasks.get(a.objectId ?? '')?.requirementId;
+  const actionsByReq = group(snapshot.agentActivities, a => [binding(a)]);
   const signalsByReq = group(snapshot.events, e => [e.requirementId]);
   const deadlines = group(snapshot.outlook?.deadlines ?? [], d => [d.requirementId]);
   const docOwner = new Map<string, string>();
@@ -244,7 +245,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
   for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);
   for (const a of activity.values()) {
-    add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, a.requirementId,
+    add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, binding(a),
       [a.agentId, a.status, activityState[a.status], a.activity].join(' '));
     add('agent', a.agentId, a.agentName, a.agentId);
   }

@@ -6,7 +6,7 @@
 // JSON blob as the only store).
 import type {
   NextGenAgentActivity, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
-  NextGenGrantResult, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
+  NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 
@@ -14,6 +14,7 @@ type Database = { exec(sql: string): void; prepare(sql: string): any; close(): v
 type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
+  | Readonly<{ type: 'seen'; subject: string; generation: number; receipt: string }>
   | Readonly<{ type: 'commit'; version: number; digest: string; sourceRevision: number }>
   | Readonly<{ type: 'revoke'; subject: string; generation: number }>
   | Readonly<{ type: 'grant'; subject: string; generation: number }>;
@@ -54,6 +55,12 @@ export function createNextGenStore(database: Database) {
     CREATE TABLE IF NOT EXISTS nextgen_grant (
       subject TEXT PRIMARY KEY CHECK(length(subject) > 0), active INTEGER NOT NULL CHECK(active IN (0,1)),
       generation INTEGER NOT NULL CHECK(generation >= 1), updated_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_unread (
+      subject TEXT NOT NULL REFERENCES nextgen_grant(subject), generation INTEGER NOT NULL,
+      identity TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+      receipt TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+      PRIMARY KEY (subject,generation,identity)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_receipt (
       command TEXT PRIMARY KEY, digest TEXT NOT NULL, source_revision INTEGER NOT NULL, version INTEGER NOT NULL,
@@ -144,9 +151,29 @@ export function createNextGenStore(database: Database) {
     const m = meta(); return m.version > 0 ? readVersion(m.version) : undefined;
   };
 
+  type Arrival = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string };
+  const unread = (subject: string, generation: number): readonly NextGenNotice[] =>
+    all('SELECT kind,target AS id,receipt FROM nextgen_unread WHERE subject = ? AND generation = ? ORDER BY receipt',
+      subject, generation);
+  function markSeen(subject: string, generation: number, receipt: string): boolean {
+    if (typeof receipt !== 'string' || !/^[a-f0-9]{32}$/.test(receipt)) return false;
+    // The subject and generation come from the live view. Duplicate and
+    // absent receipts have the same response; only a real read wakes peers.
+    const { changes } = run(`DELETE FROM nextgen_unread WHERE subject=? AND generation=? AND receipt=?
+      AND EXISTS (SELECT 1 FROM nextgen_grant WHERE subject=? AND generation=? AND active=1)`,
+      subject, generation, receipt, subject, generation);
+    if (changes) for (const listener of [...listeners]) {
+      try { listener({ type: 'seen', subject, generation, receipt }); } catch { /* isolated observer */ }
+    }
+    return true;
+  }
+
   function applyObservation(input: Readonly<{
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number;
+    arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot) => {
+      current: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
+    };
   }>): Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }> | Readonly<{ status: 'stale-epoch' | 'stale' | 'conflict' | 'invalid' | 'unavailable' }> {
     const { observation, command, digest, expectedEpoch, committedAt, sourceRevision } = input;
     try {
@@ -166,6 +193,16 @@ export function createNextGenStore(database: Database) {
       const snapshot: NextGenWorkspaceSnapshot = Object.freeze({
         ...observation, schema: 'worknerve.nextgen.workspace.v1', version, digest, command, committedAt, stats: statsOf(observation)
       });
+      // Derive the delta against the committed predecessor under this write
+      // lock. Pending attention and the observation advance in one transaction.
+      const notices = input.arrivals(readCurrentSnapshot(), snapshot);
+      for (const row of all('SELECT identity, target, receipt FROM nextgen_unread')) {
+        const target = notices.current.get(row.identity);
+        if (!target) run('DELETE FROM nextgen_unread WHERE receipt=?', row.receipt);
+        else if (target.id !== row.target) run('UPDATE nextgen_unread SET target=? WHERE receipt=?', target.id, row.receipt);
+      }
+      for (const n of notices.added) run(`INSERT INTO nextgen_unread(subject,generation,identity,kind,target)
+        SELECT subject,generation,?,?,? FROM nextgen_grant WHERE active=1`, n.identity, n.kind, n.id);
       // Replace normalized current projection atomically (children first).
       for (const table of ['nextgen_edge', 'nextgen_agent_activity', 'nextgen_evidence', 'nextgen_event', 'nextgen_task', 'nextgen_phase', 'nextgen_change', 'nextgen_requirement', 'nextgen_person', 'nextgen_document_text', 'nextgen_document', 'nextgen_system']) {
         run('DELETE FROM ' + table);
@@ -213,6 +250,7 @@ export function createNextGenStore(database: Database) {
       const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
       if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
       const generation = current.generation + 1;
+      run('DELETE FROM nextgen_unread WHERE subject=?', subject);
       run('UPDATE nextgen_grant SET active = 0, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
       database.exec('COMMIT');
       for (const listener of [...listeners]) { try { listener({ type: 'revoke', subject, generation }); } catch { /* isolated */ } }
@@ -225,6 +263,7 @@ export function createNextGenStore(database: Database) {
       const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
       if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
       const generation = current.generation + 1;
+      run('DELETE FROM nextgen_unread WHERE subject=?', subject);
       run('UPDATE nextgen_grant SET active = 1, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
       database.exec('COMMIT');
       for (const listener of [...listeners]) { try { listener({ type: 'grant', subject, generation }); } catch { /* isolated */ } }
@@ -313,6 +352,6 @@ export function createNextGenStore(database: Database) {
   function subscribe(listener: (change: NextGenStoreChange) => void): () => void {
     listeners.add(listener); return () => { listeners.delete(listener); };
   }
-  return { meta, getGrant, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
+  return { meta, getGrant, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

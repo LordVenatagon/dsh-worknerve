@@ -1,5 +1,5 @@
 import {
-  activityState, changeId, changeLabel, keyOf, md, type Row, type Target, type View
+  activityState, changeId, changeLabel, day, iso, keyOf, md, type Row, type Target, type View
 } from './data.ts';
 
 export type Due = NonNullable<Row['delivery']>;
@@ -67,7 +67,10 @@ export function collectReadings(v: View) {
     }
     for (const e of row.signals) {
       const complete = e.type === 'task-progress' && v.tasks.get(e.objectId ?? '')?.state === 'done';
-      const title = complete ? '任务完成' : e.type === 'test-passed' ? '复测通过'
+      const retest = e.type === 'test-passed' && e.at && e.environment?.trim() && e.version?.trim()
+        && v.testRuns.get(e.objectId ?? '')?.some(run => run.type === 'test-failed' && run.at &&
+          run.version === e.version && run.environment === e.environment && Date.parse(run.at) < Date.parse(e.at!));
+      const title = complete ? '任务完成' : e.type === 'test-passed' ? (retest ? '复测通过' : '测试通过')
         : e.type === 'test-failed' ? '测试未通过' : e.type === 'blocked' ? '任务受阻' : '工作记录';
       put(r.id, { kind: 'event', id: e.id }, 'event/' + e.id, e.at, title, e.label,
         complete || e.type.startsWith('test-') ? 6 : 4, complete);
@@ -81,7 +84,7 @@ export function collectReadings(v: View) {
     || b.priority - a.priority || a.key.localeCompare(b.key);
   for (const list of byReq.values()) list.sort(latest);
   const all = [...byKey.values()].sort(latest);
-  return { byReq, byTarget, byKey, all, observed };
+  return { byReq, byTarget, byKey, all, observed, calendar: v.calendar };
 }
 export type Readings = ReturnType<typeof collectReadings>;
 
@@ -99,10 +102,15 @@ export function changesSince(before: Readings, next: Readings, pending: Readonly
   return { unread, fresh };
 }
 
-export type SummaryKind = 'overdue' | 'near' | 'nodes' | 'shift' | 'assets' | 'activity' | 'date';
-export type Summary = { kind: SummaryKind; date?: string; req?: string };
+export type SummaryKind = 'overdue' | 'near' | 'nodes' | 'shift' | 'assets' | 'activity' | 'date' | 'away' | 'period';
+export type Summary = { kind: SummaryKind; date?: string; req?: string; period?: 'week' | 'month' };
+type Period = {
+  start: string; end: string; dates: string[]; plans: number; nodes: number; events: number; shifts: number; documents: number;
+};
 export function calendarScope(rows: readonly Row[], readings: Readings) {
   const deliveries = new Map<string, Row[]>();
+  const milestones = new Map<string, number>();
+  const daily = new Map<string, Reading[]>();
   const shifts: Row[] = [], overdue: Row[] = [], near: Row[] = [], nodes: Row[] = [];
   const unique = new Map<string, Reading>();
   for (const row of rows) {
@@ -115,11 +123,41 @@ export function calendarScope(rows: readonly Row[], readings: Readings) {
       else if (urgent(due)) near.push(row);
     }
     if (row.nodes.some(urgent)) nodes.push(row);
+    for (const node of row.nodes) milestones.set(node.date, (milestones.get(node.date) ?? 0) + 1);
     if (row.r.changes.length) shifts.push(row);
     for (const item of readings.byReq.get(row.r.id) ?? []) if (!unique.has(item.key)) unique.set(item.key, item);
   }
   const ordered = readings.all.flatMap(a => unique.get(a.key) ?? []);
   const assets = ordered.filter(a => a.target.kind === 'document');
-  return { deliveries, shifts, overdue, near, nodes, ordered, assets };
+  for (const record of ordered) if (record.day) {
+    const list = daily.get(record.day) ?? [];
+    list.push(record);
+    daily.set(record.day, list);
+  }
+  // Coarse scales group the very same calendar days. A date-only
+  // commitment stays on its agreed date, even across a month/year boundary.
+  const week = new Map<string, Period>(), month = new Map<string, Period>();
+  const dates = new Set([...deliveries.keys(), ...milestones.keys(), ...daily.keys(), ...readings.calendar.keys()]);
+  for (const date of [...dates].sort()) {
+    const time = day(date);
+    const monday = time - ((Math.floor(time) + 3) % 7 + 7) % 7;
+    function include(index: Map<string, Period>, start: string, end: string) {
+      const p: Period = index.get(start) ?? { start, end, dates: [], plans: 0, nodes: 0, events: 0, shifts: 0, documents: 0 };
+      p.dates.push(date);
+      p.plans += deliveries.get(date)?.length ?? 0;
+      p.nodes += milestones.get(date) ?? 0;
+      for (const event of daily.get(date) ?? []) {
+        p.events++;
+        if (event.target.kind === 'change') p.shifts++;
+        if (event.target.kind === 'document') p.documents++;
+      }
+      index.set(start, p);
+    }
+    include(week, iso(monday), iso(monday + 6));
+    const first = date.slice(0, 8) + '01';
+    const next = iso(day(first) + 31).slice(0, 8) + '01';
+    include(month, first, iso(day(next) - 1));
+  }
+  return { rows, deliveries, shifts, overdue, near, nodes, ordered, assets, unique, milestones, daily, week, month };
 }
 export type Scope = ReturnType<typeof calendarScope>;

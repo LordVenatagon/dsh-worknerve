@@ -7,7 +7,7 @@ import type {
   NextGenApplyResult, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
   NextGenSourceSnapshot, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
-import { nextGenOutlook } from '../domains/perception/nextgen.ts';
+import { nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
@@ -37,7 +37,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     const canonical = canonicalJsonText(observation);
     const hex = await sha256Hex(canonical);
     return store.applyObservation({
-      observation, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
+      observation, arrivals: nextGenArrivals, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
       expectedEpoch: opts.expectedEpoch ?? store.meta().epoch,
       committedAt: observation.observedAt, sourceRevision: observation.sourceRevision
     });
@@ -45,10 +45,11 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   // Only project after a successful grant check. Historical queries use
   // their own observation date, not the latest date in the database.
-  const assess = (snapshot: NextGenWorkspaceSnapshot): NextGenWorkspaceSnapshot =>
-    Object.freeze({ ...snapshot, outlook: nextGenOutlook(snapshot) });
+  const assess = (snapshot: NextGenWorkspaceSnapshot, reader?: { subject: string; generation: number }): NextGenWorkspaceSnapshot =>
+    Object.freeze({ ...snapshot, outlook: nextGenOutlook(snapshot),
+      ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}) });
 
-  function runQuery(selector: NextGenQuery): NextGenQueryResult {
+  function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
     const m = store.meta();
     if (!selector || typeof selector !== 'object') return { status: 'unavailable', reason: 'invalid-query' };
     if (selector.kind === 'workspace') {
@@ -58,7 +59,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (version < 0) return { status: 'unavailable', reason: 'invalid-query' };
       const snapshot = store.readVersion(version);
       if (!snapshot) return { status: 'unavailable', reason: version === 0 || version > m.version ? 'not-found' : 'version-unavailable' };
-      return { status: 'ok', snapshot: assess(snapshot) };
+      return { status: 'ok', snapshot: assess(snapshot, selector.version === undefined ? reader : undefined) };
     }
     if (selector.kind === 'requirement') {
       if (typeof selector.requirementId !== 'string' || selector.requirementId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
@@ -77,10 +78,10 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     return { status: 'unavailable', reason: 'invalid-query' };
   }
 
-  function snapshotResult(): { snapshot: NextGenWorkspaceSnapshot; version: number; digest: string; sourceRevision: number } | undefined {
+  function snapshotResult(subject: string, generation: number): { snapshot: NextGenWorkspaceSnapshot; version: number; digest: string; sourceRevision: number } | undefined {
     const current = store.readCurrentSnapshot();
     if (!current) return undefined;
-    return { snapshot: assess(current), version: current.version, digest: current.digest, sourceRevision: current.sourceRevision };
+    return { snapshot: assess(current, { subject, generation }), version: current.version, digest: current.digest, sourceRevision: current.sourceRevision };
   }
 
   function openView(subject: string) {
@@ -96,14 +97,17 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       subject, generation,
       query(selector: NextGenQuery): NextGenQueryResult {
         if (closed || !authorized()) return { status: 'unavailable', reason: 'grant-required' };
-        return runQuery(selector);
+        return runQuery(selector, { subject, generation });
+      },
+      markSeen(receipt: string) {
+        return !closed && authorized() && store.markSeen(subject, generation, receipt);
       },
       observe(selector: NextGenQuery, callbacks: NextGenObserveCallbacks) {
         let cancelled = false;
         let unsubscribe: (() => void) | undefined;
         const emitSnapshot = () => {
           if (cancelled || !authorized()) return;
-          const current = snapshotResult();
+          const current = snapshotResult(subject, generation);
           if (!current) return;
           callbacks.onEvent({
             type: 'snapshot', snapshot: current.snapshot,
@@ -119,16 +123,28 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
           try { callbacks.onClosed?.(event); } catch { /* observer isolated */ }
         };
         if (closed || !authorized()) { finish('revoked'); return { cancel: () => {} }; }
-        emitSnapshot();
+        // Only a live workspace observation has the same disclosure shape
+        // as the current snapshot and its personal read receipts.
+        if (selector.kind !== 'workspace' || selector.version !== undefined) {
+          finish('cancelled');
+          return { cancel: () => {} };
+        }
         observerClosers.add(finish);
         unsubscribe = store.subscribe(change => {
           if (cancelled) return;
-          if (change.type === 'commit') {
+          if (change.type === 'seen') {
+            if (change.subject === subject && change.generation === generation && authorized())
+              callbacks.onEvent({ type: 'seen', receipt: change.receipt });
+          } else if (change.type === 'commit') {
             if (!authorized()) return;
             callbacks.onEvent({ type: 'invalidate', reason: 'source-updated', version: change.version });
             emitSnapshot();
           } else if (!authorized()) finish('revoked');
         });
+        // Subscribe first. A caller may consume a read or withdraw the
+        // grant while receiving the baseline. Neither wake may be lost.
+        try { emitSnapshot(); }
+        catch (error) { finish('cancelled'); throw error; }
         return { cancel: () => finish('cancelled') };
       }
     };

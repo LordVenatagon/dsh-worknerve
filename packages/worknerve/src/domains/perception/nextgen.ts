@@ -1,5 +1,5 @@
 import type {
-  NextGenDeadline, NextGenOutlook, NextGenWorkspaceSnapshot
+  NextGenDeadline, NextGenNotice, NextGenOutlook, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 
 // Convert business dates to ordinal numbers. A 23/25-hour day counts as
@@ -41,4 +41,45 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
   }
   deadlines.sort((a, b) => a.days - b.days || a.targetId.localeCompare(b.targetId));
   return Object.freeze({ date, deadlines: Object.freeze(deadlines) });
+}
+type Occurrence = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; at: string };
+
+/** The adapter has already validated these references. Identities stay
+ * stable when source ordering changes; the current locator may change. */
+function occurrences(view: NextGenWorkspaceSnapshot) {
+  const result = new Map<string, Occurrence>();
+  const cutoff = Date.parse(view.observedAt);
+  function add(kind: Occurrence['kind'], id: string, parts: unknown[], at?: string) {
+    if (!at || Date.parse(at) > cutoff) return;
+    const identity = JSON.stringify([kind, ...parts]);
+    result.set(identity, { kind, id, identity, at });
+  }
+  const documents = new Set<string>();
+  const tasks = new Set<string>();
+  for (const r of view.requirements) {
+    r.changes.forEach((c, i) => add('change', r.id + '/change/' + i,
+      [r.id, c.basis?.id, c.occurredAt, c.prior, c.next], c.occurredAt));
+    for (const p of r.phases) for (const t of p.tasks) {
+      tasks.add(t.id);
+      for (const d of t.relatedDocumentIds) documents.add(d);
+    }
+  }
+  const ids = new Set(view.requirements.map(r => r.id));
+  for (const d of view.documents) if (documents.has(d.id) || d.links.some(id => ids.has(id)))
+    add('document', d.id, [d.id, d.version, d.updatedAt], d.updatedAt);
+  for (const e of view.events) if (e.requirementId) add('event', e.id, [e.id], e.at);
+  for (const e of view.evidence) add('evidence', e.id, [e.id, e.version, e.observedAt], e.observedAt);
+  for (const a of view.agentActivities) if (a.requirementId || (a.objectId && tasks.has(a.objectId)))
+    add('activity', a.id, [a.id, a.status, a.at], a.at);
+  return result;
+}
+
+export function nextGenArrivals(before: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot) {
+  const current = occurrences(now);
+  const previous = before && occurrences(before);
+  const lower = before ? Date.parse(before.observedAt) : Infinity;
+  // Do not manufacture new arrivals on bootstrap, historical backfill or
+  // on a clock-only reassessment. Removed records lose their pending state.
+  const added = [...current.values()].filter(o => Date.parse(o.at) > lower && !previous?.has(o.identity));
+  return { current, added };
 }

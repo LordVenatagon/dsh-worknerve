@@ -142,6 +142,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     if (!view) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const selector = selectorFromUrl(url);
+    if (selector.kind !== 'workspace' || selector.version !== undefined)
+      return send(response, { status: 'unavailable', reason: 'invalid-query' }, 400);
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     response.write(': connected\n\n');
     let ended = false;
@@ -160,6 +162,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
         if (event.type === 'snapshot') {
           if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
           write('snapshot', event as object);
+        } else if (event.type === 'seen') {
+          write('seen', event as object);
         } else if (event.type === 'invalidate') {
           if (trace) console.log('WORKNERVE_NEXTGEN_INVALIDATE version=' + String(event.version));
           write('invalidate', event as object);
@@ -184,6 +188,12 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     const body = await readJson(request);
     const action = String(body.action ?? '');
     try {
+      if (action === 'seen') {
+        const view = active.openView('A');
+        if (!view) return send(response, { ok: false }, 403);
+        if (!view.markSeen(body.receipt)) return send(response, { ok: false }, 400);
+        return send(response, { ok: true });
+      }
       if (action === 'next') {
         const current = active.meta().sourceRevision;
         const target = builtinNextGenRevisions.find(revision => revision > current);

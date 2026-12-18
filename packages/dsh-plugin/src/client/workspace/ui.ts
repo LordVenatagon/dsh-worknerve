@@ -6,6 +6,8 @@ import { type Target, type View } from './data.ts';
 import type { MineItem, PersonalWork } from './personal.ts';
 
 const strokes: Record<string, string> = {
+  play: 'M5 3.5 16 10 5 16.5Z',
+  pause: 'M7 4v12m6-12v12',
   bookmark: 'M4.5 3.5Q4.5 2 6 2h8q1.5 0 1.5 1.5V18L10 14l-5.5 4Z',
   collapse: 'M2 3h16v14H2zM8 3v14m5-10-2.5 3 2.5 3',
   expand: 'M2 3h16v14H2zM8 3v14m4-10 2.5 3-2.5 3',

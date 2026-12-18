@@ -1,9 +1,76 @@
+import { shortDocument, urgent, type Reading } from './signals.ts';
 import { day, md, phaseState, taskName } from './data.ts';
-import { ownsDate, projection, unit, type Branch, type Route, type Stop } from './geometry.ts';
+import { clamp, ownsDate, projection, unit, type Branch, type Route, type Stop } from './geometry.ts';
 import { completion, schedule } from './progress.ts';
 import { tone } from './moments.ts';
 import { captionWidth, packCaptions } from './rail.ts';
 import { control, icon, type UI } from './ui.ts';
+
+// The lifecycle has one shared track below the phase line. Keep the plan
+// flag at its real date, move only captions and show each actual time stem.
+function datedMaterial(ui: UI, route: Route, finish: number) {
+  const { h, nav, v, open } = ui;
+  const { x } = projection(nav.lens, nav.d);
+  const width = nav.d.width;
+  const req = route.row.r.id;
+  const placed = (nav.world.today.readings.byReq.get(req) ?? []).flatMap(f => {
+    if (!['document', 'change'].includes(f.target.kind) || f.when == null) return [];
+    const at = x(f.when * unit);
+    return at >= 0 && at <= width ? [{ f, at }] : [];
+  }).sort((a, b) => a.at - b.at);
+  const caption = (f: Reading) => {
+    const d = f.target.kind === 'document' && v.documents.get(f.target.id);
+    return d ? shortDocument(d.title, d.kind) + ' ' + d.version : f.title;
+  };
+  function pack(points: typeof placed, left: number, right: number) {
+    if (!points.length || right - left < 70) return [];
+    const room = right - left;
+    const groups: (typeof placed)[] = [];
+    const stride = Math.max(40, (points.at(-1)!.at - points[0].at) / Math.max(1, Math.floor(room / 100)));
+    for (const p of points) {
+      const last = groups.at(-1);
+      if (last && p.at - last[0].at < stride && p.f.target.kind === last[0].f.target.kind) last.push(p);
+      else groups.push([p]);
+    }
+    // At tight scales combine the nearest labels, never trim the members.
+    const size = (group: typeof placed) => Math.min(room - 12,
+      captionWidth(caption(group.at(-1)!.f), 12) + 18 + (group.length > 1 ? 28 : 0));
+    while (groups.length > 1 && groups.reduce((n, g) => n + size(g) + 6, 6) > room) {
+      let nearest = 0, min = Infinity;
+      for (let i = 1; i < groups.length; i++) {
+        const gap = groups[i][0].at - groups[i-1].at(-1)!.at;
+        if (gap < min) { nearest = i - 1; min = gap; }
+      }
+      groups[nearest].push(...groups.splice(nearest + 1, 1)[0]);
+    }
+    const labels = groups.map(group => {
+      const { f, at } = group.at(-1)!;
+      return { id: f.key, group, f, width: size(group), x: clamp(at - left, 0, room) };
+    });
+    const positions = packCaptions(labels, room, 6, 5);
+    return labels.map(({ id, group, f, width: size }) => {
+      const center = left + positions.get(id)!;
+      const hint = group.map(p => v.time(p.f.at) + ' · ' + p.f.title + ' · ' + p.f.detail).join('；');
+      const members = group.slice().reverse().map(p => p.f.target);
+      return h('button', { type: 'button', key: id, className: 'wn-life-material', 'data-place': req,
+        'data-life-material': f.target.id, 'data-kind': f.target.kind, 'data-unread': group.some(p => ui.unread.has(p.f.key)),
+        style: { left: center, width: size }, title: hint, 'aria-label': hint,
+        onClick: () => open(members.length === 1 ? f.target : { ...f.target, cluster: members }) },
+        icon(h, f.target.kind, 14), h('span', null, caption(f)), members.length > 1 && h('b', null, '+' + (members.length - 1)),
+        h('svg', { className: 'wn-fact-stem', 'aria-hidden': true }, group.map(p => {
+          const delta = p.at - center;
+          return h('g', { key: p.f.key, 'data-life-time': p.f.target.id },
+            h('path', { d: 'M' + clamp(delta,-size/2,size/2) + ' -11 L' + delta + ' -20', fill: 'none', stroke: 'currentColor' }),
+            h('circle', { cx: delta, cy: -20, r: 2.2, fill: 'currentColor' }));
+        })));
+    });
+  }
+  if (finish <= 0 || finish > width) return pack(placed, 0, width);
+  if (finish < 174) return pack(placed, finish + 14, width);
+  if (width - finish < 174) return pack(placed, 0, finish - 14);
+  return [...pack(placed.filter(p => p.at < finish), 0, finish - 14),
+    ...pack(placed.filter(p => p.at >= finish), finish + 14, width)];
+}
 
 export function lifecycle(ui: UI, route: Route) {
   const { h, nav, v, open } = ui;
@@ -20,6 +87,8 @@ export function lifecycle(ui: UI, route: Route) {
     const at = x(s.x);
     if (at < 0 || at > w) return null;
     const text = captions.get(s.id);
+    const node = row.nodes.find(d => d.targetId === s.id);
+    const emphasis = { 'data-attention': urgent(node) ? node?.state : undefined };
     const isCurrent = s.source.state === 'current';
     const anchor = ownsDate(s);
     const action = { type: 'button', key: s.id, 'data-place': s.id, 'data-phase': s.id,
@@ -28,14 +97,14 @@ export function lifecycle(ui: UI, route: Route) {
       className: 'wn-station day-peer', style: { left: text } },
       h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M' + (at - text) + ' 26 L0 16', stroke: 'currentColor', fill: 'none' })),
-      h('span', null, h('b', null, s.source.title), h('small', null, label(s))));
+      h('span', null, h('b', null, s.source.title), h('small', emphasis, label(s))));
     return h('button', { ...action, 'data-pin': s.id,
       className: 'wn-station ' + s.source.state + (isCurrent ? ' here' : ''),
       style: { left: at } }, h('i', null),
       text != null && Math.abs(text - at) > 5 && h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M0 -6 L' + (text - at) + ' -15', stroke: 'currentColor', fill: 'none' })),
       text != null && h('span', { style: { left: text - at + 15 } }, h('b', null, s.source.title),
-        h('small', null, label(s))));
+        h('small', emphasis, label(s))));
   };
   function task(s: Stop, b: Branch) {
     const t = b.source;
@@ -114,7 +183,7 @@ export function lifecycle(ui: UI, route: Route) {
           h('strong', null, r.title), icon(h, 'info', 15)),
         h('small', null, r.id, '　', row.activePhases.map(p => p.title).join('、') ||
           (r.lifecycle === 'completed' ? '已完成' : '当前阶段未知')),
-        h('div', null, h('b', { className: row.late ? 'wn-danger' : '' }, '交付 ', md(r.currentPlan)),
+        h('div', null, h('b', { 'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined, className: row.late ? 'wn-danger' : '' }, '交付 ', md(r.currentPlan)),
           changes > 0 && h('button', { type: 'button', 'data-change': r.id,
             onClick: () => open({ kind: 'change', id: r.id + '/change/' + (changes - 1), req: r.id }) },
             icon(h, 'change', 14), '改期 ', changes, ' 次'),
@@ -123,7 +192,7 @@ export function lifecycle(ui: UI, route: Route) {
       h('div', { className: 'wn-parent-axis', 'data-parent-line': r.id },
         h('i', { className: 'wn-span', style: { left: x(route.left), width: x(route.right) - x(route.left) } }),
         current && h('i', { className: 'wn-span solid', style: { left: x(route.left), width: x(current.x) - x(route.left) } }),
-        dates.map(pin), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
+        dates.map(pin), datedMaterial(ui, route, final), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
           onClick: () => open(route.title), title: '计划交付 ' + r.currentPlan, style: { left: final } }, icon(h, 'flag', 16)))),
     h('div', { className: 'wn-work-scroll', 'data-work-scroll': r.id },
       stops.map(work), !stops.length && h('p', { className: 'wn-no-activities' }, '暂无正式阶段记录')));

@@ -1,4 +1,4 @@
-import { keyOf, type Target, type View } from './data.ts';
+import { changeId, keyOf, type Target, type View } from './data.ts';
 
 // Observation memory stores only what the reader was looking at: camera,
 // precision, filter, current focus/stack and temporary observation choices.
@@ -24,6 +24,30 @@ function digest(text: string) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);
+}
+// A document may be updated in place. A change's array index may also be
+// reused. Only a fingerprint of the open revision belongs in tab memory.
+// This is a reading guard, never an authority or a source of business data.
+export function bindReading(v: View, t: Target): Target | undefined {
+  if (t.cluster) return t;
+  if (t.kind === 'document') {
+    const d = v.documents.get(t.id);
+    if (!d) return;
+    const revision = digest(JSON.stringify([d.id, d.version, d.updatedAt]));
+    return { ...t, revision: t.revision && t.revision !== revision ? 'changed' : revision };
+  }
+  if (t.kind === 'change') {
+    const r = v.req.get(t.req ?? v.places.get(keyOf(t))?.req ?? '');
+    if (!r) return;
+    for (const [i, c] of r.changes.entries()) {
+      const revision = digest(JSON.stringify([r.id, c.basis?.id, c.occurredAt, c.prior, c.next]));
+      if (t.revision ? t.revision === revision : t.id === changeId(r, i)) {
+        return { ...t, req: r.id, id: changeId(r, i), revision };
+      }
+    }
+    return;
+  }
+  return t;
 }
 export function sceneKey(v: View) {
   const ids = v.rows.map(row => row.r.id).sort().join('|');
@@ -66,7 +90,11 @@ function baseTarget(v: View, raw: any): Target | undefined {
 function target(v: View, raw: any, cluster: boolean): Target | undefined {
   const base = baseTarget(v, raw);
   if (!base) return;
-  if (!cluster || !Array.isArray(raw.cluster)) return base;
+  if (!cluster) return base;
+  if (!Array.isArray(raw.cluster)) {
+    if (base.kind !== 'document' && base.kind !== 'change') return base;
+    return bindReading(v, typeof raw.revision === 'string' ? { ...base, revision: raw.revision } : base);
+  }
   const alternatives = raw.cluster.map((item: any) => baseTarget(v, item)).filter((item: Target | undefined): item is Target => !!item);
   return alternatives.length ? { ...base, cluster: alternatives } : base;
 }

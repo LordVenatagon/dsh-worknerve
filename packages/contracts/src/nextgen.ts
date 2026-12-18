@@ -148,6 +148,12 @@ export type NextGenDeadline = Readonly<{
   requirementId: string; targetId: string; kind: 'delivery' | 'node'; date: string;
   days: number; state: 'overdue' | 'today' | 'soon' | 'later';
 }>;
+/** Personal, opaque reading receipts. A receipt cannot change a schedule,
+ * mark work complete or be reused after the current grant is withdrawn. */
+export type NextGenNotice = Readonly<{
+  kind: 'change' | 'event' | 'document' | 'activity' | 'evidence';
+  id: string; receipt: string;
+}>;
 export type NextGenOutlook = Readonly<{
   date: string; deadlines: readonly NextGenDeadline[];
 }>;
@@ -161,6 +167,8 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   stats: NextGenWorkspaceStats;
   /** Absent in snapshots stored before projection or served by an earlier host. */
   outlook?: NextGenOutlook;
+  /** Only on the current granted read. Never part of the source or a historical snapshot. */
+  unread?: readonly NextGenNotice[];
 }>;
 
 export type NextGenQuery =
@@ -203,6 +211,7 @@ export type NextGenGrantResult =
   | Readonly<{ status: 'invalid' | 'unavailable' }>;
 
 export type NextGenObserveEvent =
+  | Readonly<{ type: 'seen'; receipt: string }>
   | Readonly<{ type: 'snapshot'; snapshot: NextGenWorkspaceSnapshot; basis: Readonly<{ version: number; digest: string; sourceRevision: number; query: NextGenQuery }> }>
   | Readonly<{ type: 'invalidate'; reason: 'source-updated'; version: number }>
   | Readonly<{ type: 'closed'; reason: 'revoked' | 'cancelled' | 'closed' }>;

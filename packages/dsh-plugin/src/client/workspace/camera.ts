@@ -1,5 +1,5 @@
 import { day, type Filter, type Target, type View } from './data.ts';
-import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, unit,
+import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
@@ -57,7 +57,7 @@ export class CameraDriver {
     const past = Math.min(7, Math.max(0, ...(mine?.current.map(t => t.overdueDays) ?? [])));
     const span = 2 * Math.max(5, past + 1.25);
     const time = compact
-      ? Math.max(width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
+      ? Math.max(26.5 / (unit * z), width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
       : clamp(width / (20.5 * unit * z), 1.06, 1.94);
     const x = day(this.view.today) * unit + width * (compact && past ? 0 : .082) / (z * time);
     // Start around the most urgent requirement where the viewer has current
@@ -69,7 +69,8 @@ export class CameraDriver {
     // Align the first visible personal row with the date bar on small
     // screens. Keep the fourth, including its source material, in reach.
     const originOffset = compact && mine && height >= 510
-      ? clamp(height / (2 * z) - 2.5 * rowPitch - 9, -120, -3) : height < 660 ? 7 : -4;
+      ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
+      : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, 15) : -4;
     return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset, z, time, key: '',
       filter: 'active', trace: null };
   }
@@ -81,8 +82,8 @@ export class CameraDriver {
     // Refit only views that still match automatic framing. Do not undo a
     // reader's calendar pan, scale or chosen moment on a window resize.
     const refit = (c: Camera) => {
-      if (size.width === before.width) return c;
       if (same(c, home)) return this.zero;
+      if (size.width === before.width) return c;
       const focus = resolveFocus(this.world, c.key);
       if (focus) {
         const prev = phaseWindow(this.view, before, focus, c.time);
@@ -228,10 +229,33 @@ export class CameraDriver {
       (el || this.root).focus({ preventScroll: true });
     });
   }
+  private laneRange?: { world: World; filter: Filter; lo: number; hi: number };
   private safe(c: Camera): Camera {
     const { l, r, t, b } = this.world.bounds;
     const padX = this.d.width * .34 / (c.z * c.time), padY = this.d.height * .34 / c.z;
-    return { ...c, x: clamp(c.x, l - padX, r + padX), y: clamp(c.y, t - padY, b + padY) };
+    let y = clamp(c.y, t - padY, b + padY);
+    if (!c.key && !c.trace && (c.filter === 'active' || c.filter === 'all')) {
+      // Hidden historical lanes and deep task geometry can extend well
+      // beyond the list. At a scroll limit keep a visible row in reach.
+      if (this.laneRange?.world !== this.world || this.laneRange.filter !== c.filter) {
+        let lo = Infinity, hi = -Infinity;
+        for (const route of this.world.routes) {
+          if (c.filter === 'active' && route.row.r.lifecycle !== 'active') continue;
+          lo = Math.min(lo, route.center.y);
+          hi = Math.max(hi, route.center.y);
+        }
+        this.laneRange = { world: this.world, filter: c.filter, lo, hi };
+      }
+      const { lo, hi } = this.laneRange;
+      if (lo <= hi) {
+        // Preserve room for a pointer-anchored zoom out of a compact
+        // overview, with no abrupt change at a semantic zoom threshold.
+        const inset = smooth(.24, .52, c.z) * Math.min((hi - lo) / 2,
+          Math.max(0, (this.d.height / 2 - 15) / c.z - rowPitch / 2));
+        y = clamp(y, lo + inset, hi - inset);
+      }
+    }
+    return { ...c, x: clamp(c.x, l - padX, r + padX), y };
   }
   private railY(c: Camera, id: string) {
     return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.world.byId.get(id)!.center.y);
@@ -325,9 +349,19 @@ export class CameraDriver {
     }
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
   }
-  locate(n: number) {
+  locate(n: number, req?: string) {
     this.remember();
-    this.move({ ...this.c, x: n * unit }, 280);
+    const at = req && this.world.byId.get(req);
+    if (!at) { this.move({ ...this.c, x: n * unit }, 280); return; }
+    // A notice can belong to an off-screen lane or to a different filter.
+    // Bring both axes into view. The previous observation is one Esc away.
+    const base = this.aligned || this.inlineRows ? this.c : this.zero;
+    const filter = at.row.r.lifecycle === 'completed' ? 'all' : base.filter;
+    const y = projection(base, this.d).y(at.center.y);
+    const edge = rowPitch * base.z * .5;
+    this.move({ ...base, filter, key: '', trace: null, event: undefined, x: n * unit,
+      y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
+      310, () => this.focus(at.row.r.id), undefined, true);
   }
   jump(point: Point) {
     this.remember();

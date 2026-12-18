@@ -42,13 +42,19 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const goCurrent = () => nav.current(r.id);
   const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
     .filter(f => f.target.kind === 'document' && f.when != null && pin(x(f.when * unit)));
-  const lead = docs.find(d => ui.unread.has(d.key)) ?? docs[0];
+  // Reading an older or newer entry must not replace the time anchor.
+  const lead = docs[0];
   const doc = lead && v.documents.get(lead.target.id);
   const at = lead ? x(lead.when! * unit) : 0;
-  const docText = doc ? shortDocument(doc.title, doc.kind) + ' ' + doc.version : '';
-  const docWidth = captionWidth(docText, 12) + (docs.length > 1 ? 45 : 18);
   const flag = x(finish.x);
   const space = pin(flag) ? (flag > w / 2 ? [6, flag - 14] : [flag + 25, w - 6]) : [6, w - 6];
+  const extra = docs.length > 1 ? 44 + Math.max(0, String(docs.length - 1).length - 1) * 7 : 18;
+  const room = space[1] - space[0];
+  const name = doc ? shortDocument(doc.title, doc.kind) : '';
+  const compactName = name.endsWith('复测报告') ? '复测报告' : name.endsWith('修复记录') ? '修复记录' : '交付物';
+  const docText = [name + ' ' + doc?.version, compactName + ' ' + doc?.version, compactName, '文档']
+    .find(s => captionWidth(s, 12) + extra <= room) ?? '';
+  const docWidth = captionWidth(docText, 12) + extra;
   const center = clamp(at, space[0] + docWidth/2, space[1] - docWidth/2);
   const badge = pending.length > 0 && h('button', { type: 'button', className: 'wn-row-news',
     'data-row-news': r.id, 'aria-label': r.title + ' · ' + pending.length + ' 条新变化',
@@ -60,6 +66,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
       h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
         title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title), badge),
       h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '', 'data-place': r.id, 'data-plan': r.currentPlan,
+        'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined,
         onClick: () => ui.open(title) }, icon(h, 'flag', 13), due),
       h('button', { type: 'button', className: 'wn-inline-mine', 'data-place': item?.id ?? r.id, 'data-mine-task': item?.id,
         'data-mine-tone': item?.tone, title: item?.title ?? r.title,
@@ -69,8 +76,8 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'data-place': current?.id, 'data-spot': risks && !mark?.fixed ? undefined : mark?.target.id, title: risks && !mark?.fixed ? '查看' + current?.title : mark?.reason,
         onClick: () => !mark || risks && !mark.fixed ? goCurrent() : ui.read(mark) },
         icon(h, mark?.fixed ? 'bookmark' : alert ? 'alert' : mark?.target.kind ?? 'document', 14), notice)),
-    lead && doc && docWidth <= space[1] - space[0] && h('button', { type: 'button', className: 'wn-inline-doc',
-      'data-material': doc.id, 'data-unread': ui.unread.has(lead.key), 'data-place': r.id,
+    lead && doc && docText && h('button', { type: 'button', className: 'wn-inline-doc',
+      'data-material': doc.id, 'data-unread': docs.some(d => ui.unread.has(d.key)), 'data-place': r.id,
       'aria-label': r.title + ' · ' + doc.title + ' ' + doc.version + ' · ' + v.time(doc.updatedAt) + ' · ' + docs.length + ' 份交付物',
       style: { left: center, width: docWidth },
       onClick: () => ui.open(docs.length === 1 ? lead.target : { ...lead.target, cluster: docs.map(d => d.target) }) },
@@ -92,13 +99,14 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     captions.map(({ s, caption, boundary, at, width }) => {
       const center = positions.get(s.id);
       if (center == null) return null;
+      const node = row.nodes.find(d => d.targetId === s.id);
       return h('button', { key: 'name/' + s.id, type: 'button', 'data-place': s.id, 'data-label': s.id,
         'data-same-day': !ownsDate(s) ? s.dateAnchor : undefined,
-        'data-due-node': row.nodes.find(d => d.targetId === s.id)?.state,
+        'data-due-node': node?.state,
         className: 'wn-inline-phase ' + s.source.state,
         style: { left: center, width }, onClick: () => nav.go(s) },
         s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },
           h('path', { d: 'M' + (at - center) + ' -7 L0 2', fill: 'none', stroke: 'currentColor' })),
-        h('b', null, s.source.title), h('small', null, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
+        h('b', null, s.source.title), h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
     }));
 }

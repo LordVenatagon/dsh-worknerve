@@ -31,12 +31,17 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       'aria-hidden': true, 'data-calendar-kind': tone, style: { left: pos - px/2, width: px } }));
     if (px <= 117 && px >= 26 && pos >= margin + 13 && pos < w - 13) {
       const wd = off || (current && px < 39 ? '今' : '日一二三四五六'[dow]);
-      const caption = n ? (px >= 46 ? '交付 ' : '') + n : off || (px >= 38 ? '周' + wd : wd);
+      const milestones = scope.milestones.get(date) ?? 0;
+      const events = scope.daily.get(date)?.length ?? 0;
+      const detail = meta + ' · ' + n + ' 项计划交付 · ' + milestones + ' 个下一节点 · ' + events + ' 条动态';
+      const caption = n ? (px >= 46 ? '交付 ' : '') + n : off ||
+        (current && events && px >= 46 ? '动态 ' + events
+          : milestones && px >= 46 ? '节点 ' + milestones : px >= 38 ? '周' + wd : wd);
       ticks.push(h('button', { key: 'day/' + date, type: 'button', 'data-day-summary': date, 'data-calendar-kind': tone,
         'data-has-plans': n > 0, className: 'wn-day-value', style: { left: pos, width: Math.min(108, px - 1) },
-        title: meta + ' · ' + n + ' 项计划交付', 'aria-label': meta + ' · ' + n + ' 项计划交付 · 查看当日记录',
-        onClick: () => summary({ kind: 'date', date }) }, n && px < 46 ? icon(h, 'flag', 11) : null,
-        n && off && px >= 59 ? off + ' ' + caption : caption));
+        'data-activity-count': events, title: detail, 'aria-label': detail + ' · 查看当日记录',
+        onClick: () => summary({ kind: 'date', date }) }, n && !off && px < 46 ? icon(h, 'flag', 11) : null,
+        n && off ? (px >= 59 ? off + ' ' + caption : off + ' ' + n) : caption));
     }
     if (px > 117) {
       const interval = px > 440 ? 2 : px > 212 ? 4 : 6;
@@ -56,6 +61,23 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       onClick: () => nav.locate(i + .5), 'aria-current': current ? 'date' : undefined,
       className: 'wn-date' + (current ? ' current' : major ? ' major' : weekend ? ' weekend' : ''),
       style: { left: pos } }, text));
+  }
+  if (px < 26) {
+    const period = px >= 11 ? 'week' : 'month';
+    for (const p of scope[period].values()) {
+      const from = Math.max(margin, x((day(p.start) - .5) * unit));
+      const to = Math.min(w, x((day(p.end) + .5) * unit));
+      const room = to - from - 4;
+      if (room < 50) continue;
+      const label = p.start + ' 至 ' + p.end + ' · 交付 ' + p.plans + ' · 下一节点 ' + p.nodes + ' · 动态 ' + p.events;
+      const main = p.plans ? '交付 ' + p.plans : p.nodes ? '节点 ' + p.nodes : p.events ? '动态 ' + p.events : '调休日历';
+      const name = period === 'month' ? Number(p.start.slice(5, 7)) + ' 月' : md(p.start) + ' 起';
+      const extra = room >= 117 && p.plans && p.nodes ? ' · 节点 ' + p.nodes : '';
+      ticks.push(h('button', { type: 'button', className: 'wn-range-value', title: label, 'aria-label': label,
+        'data-period-summary': p.start, 'data-period-unit': period, key: period + p.start,
+        style: { left: from + 2, width: room }, onClick: () => summary({ kind: 'period', date: p.start, period }) },
+        (room >= 195 || period === 'month' && room >= 105) && h('span', null, name), h('b', null, main), extra));
+    }
   }
   return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': '日期标尺，滚轮调整时间精度' },
     h('span', { className: 'wn-period' }, h('b', null, mid.slice(0, 4), ' 年 ', +mid.slice(5, 7), ' 月'),
@@ -289,7 +311,7 @@ export function routes(ui: UI, overviewOpen = false) {
         className: 'wn-delivery' + (row.late ? ' wn-danger' : closeDue ? ' wn-soon' : ''), w: closeDue ? 118 : 100, h: 28,
         offsets: nav.aligned ? [[-42,-44],[-70,-31],[0,-47]] : quiet ? [[-42, plan.y - end.y - (r.changes.length ? 12 : 0)], [-40, -53], [0, -47], [-55, -30]] :
           [[-29, -52], [-42, -45], [0, -49], [-62, -24], [0, -81]],
-        content: h('span', null, closeDue ? icon(h, 'flag', 14) : null, row.late ? '超期 ' : '交付 ', h('b', null, md(r.currentPlan))),
+        content: h('span', { 'data-attention': closeDue ? due?.state : undefined }, closeDue ? icon(h, 'flag', 14) : null, row.late ? '超期 ' : '交付 ', h('b', null, md(r.currentPlan))),
         hint: label, onClick: click, props: { 'data-plan': r.currentPlan } });
     }
     // Keep the version's own update time even when a current task also
@@ -306,8 +328,7 @@ export function routes(ui: UI, overviewOpen = false) {
         else groups.push([d]);
       }
       for (const group of groups) {
-        group.sort((a,b) => Number(ui.unread.has(b.f.key)) - Number(ui.unread.has(a.f.key))
-          || b.f.priority - a.f.priority || b.x - a.x);
+        group.sort((a,b) => b.x - a.x || b.f.priority - a.f.priority);
         const { f, x } = group[0];
         const doc = v.documents.get(f.target.id)!;
         const text = shortDocument(doc.title, doc.kind);
@@ -325,7 +346,7 @@ export function routes(ui: UI, overviewOpen = false) {
           offsets: [[0,-lane],[-gap,-lane],[gap,-lane],[0,lane],[-gap,lane],[gap,lane],
             [-(w+32),-lane],[w+32,-lane],[0,-rise]],
           props: { 'data-material': doc.id, 'data-updated-at': doc.updatedAt, 'data-unread': isNew,
-            'data-arrival': group.some(d => live.has(d.f.target.id)), title: hint },
+            'data-arrival': count === 1 && live.has(doc.id), title: hint },
           onClick: () => open(count === 1 ? f.target : { ...f.target, cluster: group.map(d => d.f.target) }),
           content: h('span', null, icon(h, 'document', 15), h('b', null, text), h('small', null, doc.version),
             count > 1 && h('em', null, '+' + (count-1))) });
@@ -397,7 +418,7 @@ export function routes(ui: UI, overviewOpen = false) {
           className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
           hint, onClick: choose, props: { 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
           content: h('span', null, h('b', null, a.title),
-            detail && h('small', null, !anchor ? '同日 ' + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? '已超期 ' : nodeDue?.state === 'today' ? '今天到期 ' : '下一步 ') + md(s.date)
+            detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? '同日 ' + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? '已超期 ' : nodeDue?.state === 'today' ? '今天到期 ' : '下一步 ') + md(s.date)
               : isCurrent ? '当前 · ' + md(s.date) : dateText),
             deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,
               a.kind === 'verification' ? ' 已执行 · 测试明细' : ' 已完成 · 分项进度')) });

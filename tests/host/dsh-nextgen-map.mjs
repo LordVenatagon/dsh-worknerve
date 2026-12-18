@@ -420,7 +420,10 @@ async function regression() {
   await expect(attr('label', 'T-101-2-1')).toContainText('已完成');
   await expect(attr('spot', 'DOC-101-DESIGN')).toHaveCount(0);
   await expect(attr('spot', 'EVD-REV2-R101-1')).toBeVisible();
-  await expect(app().locator('.wn-updated')).toContainText('2 项更新');
+  // The badge counts records, not affected requirements. Both scopes
+  // are explicit: R-103 rescheduling and four records from R-101.
+  await expect(app().locator('.wn-updated')).toHaveAttribute('aria-label', '业务动态 · 2 条需求 · 5 条未查看');
+  await expect(app().locator('.wn-updated b')).toContainText('5 条未读');
   await snap('12-live');
   await attr('spot', 'EVD-REV2-R101-1').click();
   await expect(app().locator('#mp-inspector')).toContainText('校验通过');
@@ -785,16 +788,29 @@ async function regression() {
 try {
   browser = await chromium.launch({ channel: 'chrome' });
   evidence.chrome = browser.version();
-  if (!process.argv.includes('--journey')) await regression();
-  state = join(scratch, 'migration');
-  db = join(state, 'map.sqlite');
+  const onlySignals = process.argv.includes('--signals');
+  const onlyJourney = process.argv.includes('--journey');
   const size = { width: 1440, height: 900 };
-  await enter(await start(), size, record ? { recordVideo: { dir, size } } : {});
-  evidence.migration = await migrationJourney({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
-  const video = page.video();
-  await page.close();
-  if (video) { await video.saveAs(join(dir, 'migration.webm')); await video.delete(); }
-  evidence.events.push('personal calendar, complete lifecycle, phase lens, handoff, scoped retest, review evidence and release blockers');
+  async function exercise(name, journey) {
+    state = join(scratch, name);
+    db = join(state, 'map.sqlite');
+    await enter(await start(), size, record ? { recordVideo: { dir, size } } : {});
+    evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
+    const video = page.video();
+    await page.close();
+    if (video) { await video.saveAs(join(dir, name + '.webm')); await video.delete(); }
+    await stop();
+  }
+  if (!onlySignals && !onlyJourney) await regression();
+  if (!onlySignals) {
+    await exercise('migration', migrationJourney);
+    evidence.events.push('personal calendar, complete lifecycle, phase lens, handoff, scoped retest, review evidence and release blockers');
+  }
+  if (!onlyJourney) {
+    const { signalJourney } = await import('./nextgen-signals.mjs');
+    await exercise('signals', signalJourney);
+    evidence.events.push('deadline conflicts, exception dates, document history, off-screen rescheduling, unread persistence and live playback');
+  }
   assert.deepEqual(evidence.errors, []);
   evidence.finished = new Date().toISOString();
   await writeFile(join(dir, 'evidence.json'), JSON.stringify(evidence, null, 2));
