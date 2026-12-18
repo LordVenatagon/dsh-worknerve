@@ -139,7 +139,7 @@ export const exploreStyles = `
   & .wn-ready-counts { display: flex; flex-wrap: wrap; gap: 6px }
   & .wn-ready-counts > span { display: inline-flex; align-items: center; gap: 3px; padding: 1px 8px;
     border-radius: 10px; font-size: 11.5px; font-weight: 550; color: var(--tone);
-    background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
+    background: color-mix(in srgb, var(--tone) 11%, var(--paper)); cursor: default }
   & .wn-ready-counts b { font-weight: 700 }
   & .wn-ready-blockers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px }
   & .wn-ready-blockers > small { font-size: 11.5px; color: var(--muted) }
@@ -168,6 +168,7 @@ export const exploreStyles = `
     & .wn-source { display: none }
     & .wn-owners .wn-more-info { margin-left: 6px }
     & .wn-readiness-main { padding: 10px 14px 11px }
+    & .wn-ready-blockers > small { flex-basis: 100% }
   }
 }
 .wn .exploring .wn-plane:has(.wn-compare) .wn-work-scroll { padding-bottom: 230px }
