@@ -232,10 +232,15 @@ function chronology(ui: UI, stage: Stop, b: Branch) {
       [e.environment, e.version].filter(Boolean).join(' · ') || undefined);
   });
   const leaves = b.leaves.filter(l => l.kind !== 'person');
+  const activities = leaves.filter(l => l.kind === 'activity');
   return h('div', { className: 'wn-journal', 'data-native': '', 'data-activity': b.id },
     h('div', { className: 'wn-journal-top' },
       h('b', null, stage.source.kind === 'verification' ? '测试经过' : '任务活动'),
       runs.length > 0 && h('small', null, runs.length, ' 轮'),
+      activities.length > 0 && h('button', { type: 'button', className: 'wn-agent-hint', 'data-agent-hint': activities[0].id,
+        title: activities.map(l => v.activity.get(l.id)?.summary).filter(Boolean).join(' '),
+        onClick: () => open({ kind: 'activity', id: activities[0].id, req: b.req }) },
+        icon(h, 'activity', 13), 'Agent 分析 · 仅供参考'),
       h('span', { className: 'wn-fill' }), h('small', null, v.snapshot.businessTimeZone)),
     events.length ? h('div', { className: 'wn-steps' }, events) :
       h('p', { className: 'wn-no-activities' }, '暂无工作日志执行记录',

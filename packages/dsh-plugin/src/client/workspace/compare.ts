@@ -93,7 +93,7 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
     if (!a) return null;
     req = a.requirementId ?? req;
     title = a.agentName + ' · ' + a.activity;
-    detail = activityState[a.status] + ' · ' + (a.at ? shortMoment(a.at) : '时间未知');
+    detail = 'Agent 活动 · 执行' + activityState[a.status] + '（仅供参考） · ' + (a.at ? shortMoment(a.at) : '时间未知');
     tone = a.status === 'failed' ? 'fail' : a.status === 'active' ? 'active' : a.status === 'completed' ? 'done' : 'waiting';
     at = observed(a.at);
     origin = (req ?? '未归属') + ' · Agent 活动';

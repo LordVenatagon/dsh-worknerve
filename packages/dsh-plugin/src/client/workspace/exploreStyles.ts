@@ -106,6 +106,11 @@ export const exploreStyles = `
     font-size: 11px; font-weight: 600; color: var(--tone); background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
   & .wn-journal { padding: 18px clamp(60px,10%,136px) 22px 32px; max-width: 1060px }
   & .wn-journal-top, & .wn-assets h3 { display: flex; align-items: center; gap: 10px; height: 28px; font-size: 15px; color: var(--text) }
+  & .wn-journal-top .wn-agent-hint { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--wash); color: var(--muted);
+    font-size: 11px; font-weight: 550; white-space: nowrap }
+  & .wn-journal-top .wn-agent-hint:hover { color: var(--text); background: var(--paper) }
+  & .wn-journal-top .wn-agent-hint svg { color: var(--accent) }
   & .wn-steps, & .wn-assets { display: flex; flex-direction: column; padding-top: 10px }
   & .wn-step { position: relative; display: grid; text-align: left;
     grid-template-columns: 54px 14px minmax(0,1fr) auto 18px; gap: 16px; min-height: 62px;

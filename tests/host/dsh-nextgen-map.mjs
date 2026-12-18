@@ -549,6 +549,14 @@ try {
   await expect(app().locator('.wn-journal')).toContainText('证据校验 Agent');
   await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('analyze-failures');
   await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('2026-12-16 12:10:00');
+  const agentHint = app().locator('[data-agent-hint="ACT-104-2"]');
+  await expect(agentHint).toBeVisible();
+  await expect(agentHint).toContainText('Agent 分析 · 仅供参考');
+  await agentHint.click(); await delay(260);
+  await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('待验证的根因假设');
+  await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('需人工确认');
+  await page.keyboard.press('Escape'); await delay(240);
+  assert.equal((await read()).task, 'T-104-4-4');
   await expect(app().locator('.wn-test-scopes small')).toHaveCount(3);
   await expect(app().locator('.wn-test-scopes small').first()).toContainText('staging · migration-2026.12.16 · 未通过');
   await expect(app().locator('.wn-work-link[data-go="T-104-3-3"]')).toContainText('依赖 · 迁移开发');
