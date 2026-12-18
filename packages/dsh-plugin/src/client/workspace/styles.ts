@@ -299,6 +299,8 @@ export const styles = `
   & .wn-item, & .wn-results button { display: flex; width: 100%; padding: 10px 9px; justify-content: flex-start; gap: 12px }
   & .wn-item svg:last-child, & .wn-results button > small { margin-left: auto; color: var(--muted); flex: none }
   & .wn-item span small, & .wn-results span small { display: block; margin-top: 4px }
+  & .wn-results span small.wn-result-snippet { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--accent-line);
+    color: var(--body); line-height: 1.55; text-align: left }
   & .wn-item svg, & .wn-results svg { color: var(--accent) }
   & .wn-info { padding: 16px; font-size: 14px; color: var(--body); line-height: 1.75 }
   & .wn-info p + p { margin-top: 10px }

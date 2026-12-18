@@ -13,7 +13,7 @@ export type Kind = 'requirement' | 'phase' | 'task' | 'document' | 'person' | 's
   | 'evidence' | 'activity' | 'agent' | 'event' | 'change';
 export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[] };
 export type Filter = 'active' | 'completed' | 'changed' | 'late' | 'blocked' | 'all';
-export type Place = Target & { title: string; subtitle: string; keywords: string };
+export type Place = Target & { title: string; subtitle: string; keywords: string; snippet?: string };
 export const kinds: Record<Kind, string> = {
   requirement: '需求', phase: '阶段', task: '任务', document: '交付物', person: '人员',
   system: '系统', evidence: '证据', activity: 'Agent 活动', agent: 'Agent', event: '事件', change: '改期记录'
@@ -233,9 +233,26 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     const n = atDay('at' in item ? item.at : 'observedAt' in item ? item.observedAt : 'updatedAt' in item ? item.updatedAt : undefined);
     if (n != null) dates.push(n);
   }
+  const snippetFor = (text: string, terms: string[]) => {
+    const lower = text.toLowerCase();
+    let best = -1, length = 0;
+    for (const term of terms) {
+      if (!term) continue;
+      const index = lower.indexOf(term);
+      if (index >= 0 && (best < 0 || index < best)) { best = index; length = term.length; }
+    }
+    if (best < 0) return undefined;
+    const start = Math.max(0, best - 36), end = Math.min(text.length, best + length + 88);
+    return (start > 0 ? '…' : '') + text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '');
+  };
   const search = (value: string) => {
     const terms = value.toLowerCase().trim().split(/\s+/);
     return [...places.values()].filter(p => terms.every(t => p.keywords.includes(t)))
+      .map(p => {
+        if (p.kind !== 'document' || !terms.some(Boolean)) return p;
+        const snippet = snippetFor(documents.get(p.id)?.text ?? '', terms);
+        return snippet ? { ...p, snippet } : p;
+      })
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;

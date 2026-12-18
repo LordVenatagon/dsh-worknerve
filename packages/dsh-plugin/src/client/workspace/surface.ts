@@ -495,7 +495,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           h('div', { role: 'listbox', id: 'wn-results', className: 'wn-results' }, results.slice(0, Math.max(35, cursor + 4)).map((item, i) =>
             h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
               onClick: () => visit(item) }, icon(h, item.kind, 20),
-            h('span', null, h('strong', null, item.title), h('small', null, item.subtitle)),
+            h('span', null, h('strong', null, item.title), h('small', null, item.subtitle),
+              item.snippet && h('small', { className: 'wn-result-snippet' }, item.snippet)),
             h('small', null, kinds[item.kind]))),
           !results.length && h('p', null, '没有找到匹配的内容'))));
     }
