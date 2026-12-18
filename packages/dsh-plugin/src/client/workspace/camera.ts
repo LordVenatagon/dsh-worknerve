@@ -70,7 +70,7 @@ export class CameraDriver {
     // screens. Keep the fourth, including its source material, in reach.
     const originOffset = compact && mine && height >= 510
       ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
-      : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, 15) : -4;
+      : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, -4) : -4;
     return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset, z, time, key: '',
       filter: 'active', trace: null };
   }
@@ -630,7 +630,20 @@ export class CameraDriver {
       // but not over floating controls or temporary observation tools.
       const shiftLocal = e.shiftKey && !!this.local && !!el.closest('[data-plane]')
         && !el.closest('.wn-compare, .wn-zoom, .wn-minimap, input, textarea, [contenteditable]');
-      if (!eligible(el) && !indexZoom && !shiftLocal) return;
+      if (!eligible(el) && !indexZoom && !shiftLocal) {
+        // A reverse flight can replace the reading pane with the gap
+        // between two index buttons under a stationary pointer. Those
+        // intermediate ticks still belong to the ongoing modified gesture.
+        if ((e.altKey || e.ctrlKey) && !e.shiftKey && el.closest('.wn-index:not(.compact) .wn-index-list')
+          && Math.sign(e.deltaY) === this.direction && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          const now = performance.now();
+          if (this.destination || now - this.burst < 320) {
+            e.preventDefault();
+            this.burst = now;
+          }
+        }
+        return;
+      }
       const scroll = el.closest<HTMLElement>('[data-work-scroll]');
       if (!e.shiftKey && !e.altKey && !e.ctrlKey && scroll && scroll.scrollHeight > scroll.clientHeight
         && Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;
