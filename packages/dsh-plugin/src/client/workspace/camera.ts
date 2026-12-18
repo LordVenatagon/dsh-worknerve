@@ -51,25 +51,32 @@ export class CameraDriver {
     // Leave more room for upcoming milestones than for elapsed days. Keep
     // progress legible, irrespective of how many other routes are in scope.
     const compact = (this.root?.clientWidth || width) < 960;
-    const z = compact ? clamp(height / 834, .91, 1.02) : clamp((height - 24) / 850, .655, 1.13);
+    // Portrait uses a week at reading size. Keep time precision independent
+    // of lane spacing even on short screens and after rotating the device.
+    const phone = this.handset;
+    const z = phone ? clamp((height - 4) / (3 * rowPitch), 1.29, 1.34)
+      : compact ? clamp(height / 834, .91, 1.02) : clamp((height - 24) / 850, .655, 1.13);
     const mine = personalWork(this.view);
     // Include recent missed dates in the initial calendar. An old overdue
     // item stays reachable by name without compressing months into a phone.
     const past = Math.min(7, Math.max(0, ...(mine?.current.map(t => t.overdueDays) ?? [])));
     const span = 2 * Math.max(5, past + 1.25);
-    const time = compact
+    const time = phone ? clamp(width / ((width >= 464 ? 9 : 7) * unit * z), .5, 1.3)
+      : compact
       ? Math.max(26.5 / (unit * z), width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
       : clamp(width / (20.5 * unit * z), 1.06, 1.94);
-    const x = day(this.view.today) * unit + width * (compact && past ? 0 : .082) / (z * time);
+    const x = day(this.view.today) * unit + width * (phone || (compact && past) ? 0 : .082) / (z * time);
     // Start around the most urgent requirement where the viewer has current
     // work; other requirements remain part of the same map around it.
     const centers = this.world.today.centers;
     const primary = centers.find(e => e.row.r.lifecycle === 'active'
         && (!mine || mine.current.some(item => item.reqId === e.row.r.id)))
       ?? centers.find(e => e.row.r.lifecycle === 'active');
-    // Align the first visible personal row with the date bar on small
-    // screens. Keep the fourth, including its source material, in reach.
-    const originOffset = compact && mine && height >= 510
+    // Start on a whole row. Leave one neighbor above the priority lane on
+    // phones, and allow a two-row viewport to still show both in full.
+    const originOffset = phone
+      ? height / (2 * z) - (height >= 1.75 * rowPitch * z ? 1.5 : .5) * rowPitch - 14 / z
+      : compact && mine && height >= 510
       ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
       : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, -4) : -4;
     return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset, z, time, key: '',
@@ -166,10 +173,11 @@ export class CameraDriver {
   }
   get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
+  get handset() { return (this.root?.clientWidth || this.d.width) <= 600; }
   get inlineRows() {
     const c = this.backdrop ?? this.c;
     return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
-      (this.root?.clientWidth || this.d.width) < 960 && c.z >= .73 && c.z < 1.26;
+      (this.root?.clientWidth || this.d.width) < 960 && c.z >= .73 && c.z < (this.handset ? 1.43 : 1.26);
   }
   get aligned() {
     const c = this.backdrop ?? this.c;
@@ -262,7 +270,7 @@ export class CameraDriver {
   private railY(c: Camera, id: string) {
     return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.world.byId.get(id)!.center.y);
   }
-  get wholeRail() { return this.gutter ? 79 : 125; }
+  get wholeRail() { return this.gutter ? 79 : this.handset ? 116 : 125; }
   private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false) {
     const dock = this.dock;
     const leaving = this.local;
@@ -503,7 +511,7 @@ export class CameraDriver {
       if (d < dist) { key = node.key; dist = d; }
     };
     const home = this.region(point);
-    if (home && this.c.z <= 1.18) {
+    if (home && (this.inlineRows || this.c.z <= 1.18)) {
       const pin = home.stops.filter(s => s.date && ownsDate(s) && length(point, pr.point(s)) < 15)
         .sort((a, b) => length(point, pr.point(a)) - length(point, pr.point(b)))[0];
       return pin?.key ?? home.title.key;
@@ -773,6 +781,9 @@ export class CameraDriver {
       this.pan(dx, dy);
     }, { signal });
     const finish = (e: PointerEvent) => {
+      // Touch implicitly captures the child under the finger. Moving capture
+      // to the surface emits a bubbling loss on that child, not a release.
+      if (e.type === 'lostpointercapture' && e.target !== root && root.hasPointerCapture(e.pointerId)) return;
       if (!points.delete(e.pointerId)) return;
       if (points.size) { pressed = [...points.values()][0]; return; }
       suppress = moved;

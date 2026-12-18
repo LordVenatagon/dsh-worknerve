@@ -181,9 +181,9 @@ export function lifecycle(ui: UI, route: Route) {
         compact && control(h, 'undo', '返回上个位置', () => nav.back()),
         h('button', { type: 'button', 'data-place': r.id, title: '查看需求详情', onClick: () => open(route.title) },
           h('strong', null, r.title), icon(h, 'info', 15)),
-        h('small', null, r.id, '　', row.activePhases.map(p => p.title).join('、') ||
+        nav.handset ? h('small', null, r.id) : h('small', null, r.id, '　', row.activePhases.map(p => p.title).join('、') ||
           (r.lifecycle === 'completed' ? '已完成' : '当前阶段未知')),
-        h('div', null, h('b', { 'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined, className: row.late ? 'wn-danger' : '' }, '交付 ', md(r.currentPlan)),
+        !nav.handset && h('div', null, h('b', { 'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined, className: row.late ? 'wn-danger' : '' }, '交付 ', md(r.currentPlan)),
           changes > 0 && h('button', { type: 'button', 'data-change': r.id,
             onClick: () => open({ kind: 'change', id: r.id + '/change/' + (changes - 1), req: r.id }) },
             icon(h, 'change', 14), '改期 ', changes, ' 次'),

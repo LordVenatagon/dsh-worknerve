@@ -67,10 +67,8 @@ export const signalStyles = `
   & .wn-inline :is([data-due-node=today],[data-due-node=soon]) small { color: var(--warning); font-weight: 650 }
   & .wn-stage.state-current b { font-weight: 700; font-size: 16px }
   & .wn-stage.state-next b, & .wn-my-work-text b { font-size: 14px; font-weight: 650 }
-  & .wn-row-links { display: flex; gap: 11px; grid-column: 1/-1; padding-left: 12px }
-  & .wn-row-links button, & .wn-inline .wn-row-news { gap: 4px; border-radius: 4px; font-size: 12px;
-    color: var(--doc); line-height: 21px; font-weight: 500 }
-  & .wn-row-links button[data-row-news], & .wn-inline .wn-row-news { color: var(--accent); font-weight: 650 }
+  & .wn-inline .wn-row-news { gap: 4px; border-radius: 4px; font-size: 12px; line-height: 21px;
+    color: var(--accent); font-weight: 650 }
   & .wn-entry[data-pending=true] { box-shadow: inset 3px 0 var(--accent) }
   & .wn-delivery > span { display: inline-flex; align-items: center; gap: 4px }
   & .wn-delivery:is(.wn-danger,.wn-soon) > span { padding: 3px 6px; border-radius: 5px;
@@ -208,8 +206,6 @@ export const signalStyles = `
 .wn .wn-life-material b { padding-left: 4px; border-left: 1px solid var(--line) }
 .wn .wn-life.narrow .wn-life-material { top: 66px; height: 24px; font-size: 12px }
 .wn .wn-life-material:hover { color: var(--accent); background: var(--accent-bg) }
-.wn .wn-row-links { gap: 9px }
-.wn .wn-row-links button { white-space: nowrap }
 @keyframes wn-inline-attention {
   0%,65%,100% { background-color: transparent }
   23%,39% { background-color: color-mix(in srgb,var(--notice) 16%,transparent) }

@@ -203,15 +203,10 @@ export const styles = `
   & .wn-head .wn-mine-demo { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 4px; border-radius: 4px;
     color: var(--accent); background: transparent; border: 1px solid var(--accent-line) }
   & .wn-index.compact .wn-entry { flex-wrap: wrap; padding-bottom: 7px }
-  & .wn-index.compact .wn-mine-list { flex-basis: 100%; margin-left: 16px; margin-right: 2px; padding-top: 3px }
-  & .wn-mine-list { display: flex; flex-direction: column; gap: 3px; align-items: stretch; min-width: 0 }
   & .wn-aligned:not(.wn-index-wide) .wn-entry { display: grid; grid-template-columns: minmax(0,1fr) auto;
     grid-template-rows: auto; align-content: center; gap: 4px; padding-inline: 10px 15px; overflow: clip }
   & .wn-aligned:not(.wn-index-wide) .wn-seek { padding: 0 }
-  & .wn-aligned .wn-mine-list { grid-column: 1 / -1; margin-left: 12px }
-  & .wn-aligned .wn-mine-item { background: none; box-shadow: none; padding: 2px 0; border: none }
-  & .wn-aligned .wn-mine-item:hover { background: var(--wash) }
-  & .wn-mine-own, & .wn-my-work-text i { flex: none; font-style: normal; color: var(--accent); background: var(--accent-bg);
+  & .wn-my-work-text i { flex: none; font-style: normal; color: var(--accent); background: var(--accent-bg);
     line-height: 19px; width: 20px; font-size: 12px; border-radius: 5px; font-weight: 550; text-align: center }
   & .wn-my-work { cursor: pointer; text-align: left; min-height: 38px; padding: 2px 0; gap: 0 }
   & .wn-my-work-text { display: grid; grid-template-columns: 22px auto; gap: 0 6px; text-align: left; line-height: 1.4 }
@@ -225,26 +220,15 @@ export const styles = `
   & .wn-work-stem { width: 1px; height: 1px; top: 50%; left: 50%; color: var(--accent); position: absolute;
     pointer-events: none; overflow: visible }
   & .wn-work-stem path { opacity: .55 }
-  & .wn-mine-item, & .wn-mine-row { --mine-tone: var(--accent) }
-  & .wn-mine-item.tone-blocked, & .wn-mine-row.tone-blocked { --mine-tone: var(--warning) }
-  & .wn-mine-item.tone-overdue, & .wn-mine-row.tone-overdue { --mine-tone: var(--danger) }
-  & .wn-mine-item.tone-active, & .wn-mine-row.tone-active { --mine-tone: var(--accent) }
-  & .wn-mine-item.tone-ready, & .wn-mine-row.tone-ready { --mine-tone: var(--blue) }
-  & .wn-mine-item.tone-planned, & .wn-mine-row.tone-planned { --mine-tone: var(--muted) }
-  & .wn-mine-item.tone-unknown, & .wn-mine-row.tone-unknown,
-  & .wn-mine-item.tone-waiting, & .wn-mine-row.tone-waiting { --mine-tone: var(--subtle) }
+  & .wn-mine-row { --mine-tone: var(--accent) }
+  & .wn-mine-row.tone-blocked { --mine-tone: var(--warning) }
+  & .wn-mine-row.tone-overdue { --mine-tone: var(--danger) }
+  & .wn-mine-row.tone-active { --mine-tone: var(--accent) }
+  & .wn-mine-row.tone-ready { --mine-tone: var(--blue) }
+  & .wn-mine-row.tone-planned { --mine-tone: var(--muted) }
+  & .wn-mine-row.tone-unknown,
+  & .wn-mine-row.tone-waiting { --mine-tone: var(--subtle) }
   & .wn-mine-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--mine-tone); display: block }
-  & .wn-mine-item { display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; min-width: 0;
-    padding: 4px 7px; border-radius: 8px; text-align: left; overflow: hidden; font-size: 12px;
-    background: color-mix(in srgb, var(--accent-bg) 58%, transparent);
-    border: 1px solid color-mix(in srgb, var(--accent-line) 55%, transparent) }
-  & .wn-mine-item:hover { background: var(--accent-bg); border-color: var(--accent-line) }
-  & .wn-mine-chip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; text-align: left }
-  & .wn-mine-chip-main strong { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-  & .wn-mine-chip-main small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-  & .wn-mine-item.tone-overdue .wn-mine-chip-main small, & .wn-mine-item.tone-blocked .wn-mine-chip-main small { color: var(--mine-tone) }
-  & .wn-mine-item.tone-overdue .wn-mine-chip-main strong { color: var(--danger) }
-  & .wn-mine-more { align-self: flex-start; padding-left: 5px; font-size: 11px; color: var(--muted) }
   & .wn-danger { color: var(--danger) }
   & .wn-stage { padding: 2px; font-size: 13px }
   & .wn-stage b { font-weight: 550 }

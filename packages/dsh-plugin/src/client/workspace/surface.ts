@@ -23,6 +23,9 @@ import { trackAttention } from './attentionMotion.ts';
 import { createRecordWindow } from './recordWindow.ts';
 import { headings, summaryList, summaryStrip } from './overviewSummary.ts';
 import { signalStyles } from './signalStyles.ts';
+import { readingStyles } from './readingStyles.ts';
+import { portraitStyles } from './portraitStyles.ts';
+import { indexStyles } from './indexStyles.ts';
 
 interface Props {
   view: View;
@@ -33,7 +36,7 @@ interface Props {
   busy: boolean;
   failure: string;
 }
-type Menu = 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
+type Menu = 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
 function markTerms(h: any, text: string, query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -63,6 +66,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
     const [menu, menuSet] = React.useState<Menu>(null);
+    const [mineReq, setMineReq] = React.useState<string | undefined>(undefined);
     const [query, filterText] = React.useState('');
     const [cursor, setCursor] = React.useState(0);
   const [details, inspect] = React.useState<Target[]>([]);
@@ -303,7 +307,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const focus = origin.current;
       requestAnimationFrame(() => (focus?.isConnected ? focus : root.current)?.focus({ preventScroll: true }));
     };
-    const toggle = (name: Menu) => {
+    const toggle = (name: Menu, req?: string) => {
+      setMineReq(name === 'mine' ? req : undefined);
       if (name === menu) return close();
       nav.stop();
       showTip(null);
@@ -372,6 +377,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (menu !== 'updates') toggle('updates');
     };
     const ui: UI = { h, v, nav, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+      showMine: req => toggle('mine', req),
       compare: compared,
       acknowledged: new Set(acknowledged),
       toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
@@ -488,6 +494,29 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
     const detail = details.flatMap(t => resolveReading(t) ?? []).at(-1);
+    const reading = detail?.kind === 'document' && (!detail.cluster || detail.cluster.every(t => t.kind === 'document'));
+    // Detached elements already report scrollTop 0. Record native scrolling
+    // while mounted, bound to the current path, without caching any body text.
+    const offsets = React.useRef(new Map<number, { key: string; top: number }>());
+    const pageKey = detail && JSON.stringify([keyOf(detail), detail.revision, !!detail.cluster]);
+    layout(() => {
+      const level = details.length;
+      for (const k of offsets.current.keys()) if (k > level) offsets.current.delete(k);
+      if (!pageKey) { offsets.current.clear(); return; }
+      const area = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-reading');
+      if (!area) return;
+      const saved = offsets.current.get(level);
+      const position = saved?.key === pageKey ? saved : { key: pageKey, top: 0 };
+      offsets.current.set(level, position);
+      // A fresh recommendation can shorten the footer of an older edition.
+      // Keep its current line in view even when the natural scroll range shrinks.
+      const paper = area.querySelector<HTMLElement>('.wn-paper');
+      if (paper && position.top > 0) paper.style.minHeight = (area.clientHeight + position.top) + 'px';
+      area.scrollTop = position.top;
+      const remember = () => { position.top = area.scrollTop; };
+      area.addEventListener('scroll', remember, { passive: true });
+      return () => area.removeEventListener('scroll', remember);
+    }, [pageKey, details.length, v]);
     // A document opened from a full-text hit highlights matched terms in the
     // body and brings the first match into view inside the reading pane.
     const matchQuery = detail?.kind === 'document' && detail.revision !== 'changed' ? detail.match ?? '' : '';
@@ -500,10 +529,17 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         ?? root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark');
       if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
     }, [selectionKey, detail?.id, matchQuery, docIndex, docCount]);
+    layout(() => {
+      const sheet = root.current;
+      if (!sheet || !reading) return;
+      const background = sheet.querySelectorAll<HTMLElement>(':scope > :is(.wn-head,.wn-summary-strip,.wn-content,.wn-legend)');
+      for (const el of background) el.inert = true;
+      return () => { for (const el of background) el.inert = false; };
+    }, [reading]);
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
       if (key === 'Tab' && (menu || detail)) {
-        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input)')];
+        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,[tabindex="0"])')];
         const end = options.at(-1);
         if (e.shiftKey && e.target === options[0]) end?.focus();
         else if (!e.shiftKey && e.target === end) options[0]?.focus();
@@ -517,6 +553,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           else visit(pick);
         }
         else return;
+      } else if (reading && ['Home', 'End', 'PageDown', 'PageUp', 'ArrowUp', 'ArrowDown', ' '].includes(key)
+        && !e.ctrlKey && !e.metaKey && (key !== ' ' || !(e.target as Element).closest('button'))) {
+        const area = root.current?.querySelector<HTMLElement>('.wn-reading-space .wn-reading');
+        if (area) {
+          const step = key.startsWith('Arrow') ? 56 : area.clientHeight * .85;
+          area.scrollTop = key === 'Home' ? 0 : key === 'End' ? area.scrollHeight
+            : area.scrollTop + (key.endsWith('Up') || (key === ' ' && e.shiftKey) ? -step : step);
+        }
       } else if (key === 'Backspace' && !menu) previous();
       // Recenter/fit are map commands: while reading an Inspector they close
       // the reading context and return the map, instead of being ignored.
@@ -574,7 +618,31 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (busy || v.snapshot.sourceRevision >= 4),
       onClick: simulate, title: '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
       icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
-    const primary = h('header', { className: 'wn-head' },
+    const phone = nav.handset;
+    const switchTheme = () => {
+      theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
+    };
+    const hasBack = !!(nav.stack.length || c.key) && !local && !whole;
+    const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
+      hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': '返回上个位置',
+          onClick: () => nav.back() }, icon(h, 'chevron-left', 18), '返回')
+        : h('button', { type: 'button', className: 'wn-phone-title', onClick: () => toggle('index'),
+          'aria-label': '展开需求索引', 'aria-expanded': menu === 'index' },
+          c.filter === 'active' ? '需求' : activeFilter?.[1] ?? '需求',
+          c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
+      h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
+        'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('span', null, playing ? '演示中' : '演示')),
+      h('span', { className: 'wn-fill' }),
+      control(h, 'search', '搜索', () => toggle('search')),
+      mine && h('button', { type: 'button', 'data-mine-toggle': '', 'aria-expanded': menu === 'mine',
+        'aria-label': '我的工作：' + mine.name + '，' + mine.current.length + ' 项现在',
+        onClick: () => toggle('mine') }, icon(h, 'person', 19), !!mine.current.length && h('b', null, mine.current.length)),
+      h('button', { type: 'button', className: 'wn-updated', 'data-pending': unread.size > 0,
+        'aria-label': '业务动态' + (changes.size ? ' · ' + changes.size + ' 条需求 · ' + unread.size + ' 条未查看' : ''),
+        onClick: () => showSummary({ kind: 'activity' }) },
+        icon(h, 'activity', 20), !!unread.size && h('b', null, unread.size)),
+      control(h, 'options', '地图工具', () => toggle('tools'), { 'aria-expanded': menu === 'tools' }));
+    const primary = phoneHead || h('header', { className: 'wn-head' },
       h('button', { type: 'button', className: 'wn-brand', 'aria-label': 'WorkNerve 返回当前进度', onClick: () => nav.reset() },
         h('span', { className: 'wn-logo' }, icon(h, 'map', 21)), h('b', null, 'WorkNerve')),
       h('span', { className: 'wn-separator' }, '/'),
@@ -605,9 +673,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       v.snapshot.sourceRevision < 4 && playButton(),
       h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
         'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('i', null), '合成数据', icon(h, 'chevron-down', 14)),
-      control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', () => {
-        theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
-      }),
+      control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', switchTheme),
       control(h, 'help', '地图操作', () => toggle('help')));
     const linkedTo = row && selected && (c.z > 1.03 || c.trace);
     const pathButton = (n: Landmark) => h('button', { type: 'button', className: 'wn-crumb', key: n.key,
@@ -646,7 +712,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       control(h, 'fit', '查看全部范围', () => nav.fit()),
       control(h, 'today', '回到初始位置', () => nav.reset()),
       control(h, 'map', '全景导航', () => toggleOverview(!overview), { 'aria-pressed': overview }));
-    const legend = pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
+    const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), '操作'),
       zoom, h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'))
       : h('footer', { className: 'wn-legend' },
@@ -664,15 +730,37 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       h('span', { className: 'wn-fill' }),
       h('button', { type: 'button', onClick: () => toggle('help') }, local ? '按住 Shift 用滚轮或方向键切阶段　日期栏调时间　Esc 返回' : '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
       h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'));
+    const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
+      h('button', { type: 'button', 'aria-label': label, 'aria-pressed': pressed,
+        onClick: () => { close(); run(); } }, icon(h, glyph, 20), caption);
     function popover() {
       if (!menu) return null;
       if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': '需求索引', 'data-pane': '',
         className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-      const title = { data: '合成数据', help: '地图操作', search: '查找业务对象', updates: headings[summary.kind],
+      const title = { tools: '地图工具', digest: '完整汇总', data: '合成数据', help: '地图操作', search: '查找业务对象', updates: headings[summary.kind],
         links: '关联需求', layers: '观察范围', traces: '沿关系探索', mine: '我的工作' }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
         menu !== 'search' && h('div', { className: 'wn-pop-title' }, h('b', null, title), control(h, 'close', '关闭', close)),
+        menu === 'digest' && summaryStrip(ui, scope, highlight, focus),
+        menu === 'digest' && focus && marks.get(focus.r.id) && h('div', { className: 'wn-menu' },
+          h('button', { type: 'button', onClick: () => { const mark = marks.get(focus.r.id); if (mark) ui.read(mark); } },
+            icon(h, 'bookmark'), marks.get(focus.r.id)?.label, icon(h, 'chevron-right', 14))),
+        menu === 'tools' && h('div', { className: 'wn-menu wn-phone-menu' },
+          h('button', { type: 'button', onClick: () => toggle('index') }, icon(h, 'expand'), '需求索引', h('b', null, nav.visible.length)),
+          h('button', { type: 'button', onClick: () => toggle('layers') }, icon(h, 'layers'), '观察范围', h('b', null, activeFilter?.[1])),
+          h('button', { type: 'button', onClick: () => toggle('digest') }, icon(h, 'flag'), '完整汇总'),
+          h('button', { type: 'button', onClick: () => {
+            if (c.trace) { close(); nav.trace(null); } else toggle('traces');
+          } }, icon(h, 'branch'), c.trace ? '退出关系追踪' : '追踪关系'),
+          h('div', { className: 'wn-tool-row' },
+            mapTool('minus', '拉远', '拉远', () => nav.zoom(nav.middle, 1 / 1.5)),
+            mapTool('plus', '拉近', '拉近', () => nav.zoom(nav.middle, 1.5)),
+            mapTool('fit', '查看全部范围', '看全图', () => nav.fit()),
+            mapTool('map', '全景导航', '小地图', () => toggleOverview(!overview), overview)),
+          h('button', { type: 'button', onClick: () => { close(); nav.reset(); } }, icon(h, 'today'), '回到初始位置'),
+          h('button', { type: 'button', onClick: switchTheme }, icon(h, dark ? 'sun' : 'moon'), dark ? '浅色模式' : '深色模式'),
+          h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help'), '地图操作')),
         menu === 'layers' && h('div', { className: 'wn-menu' },
           filters.map(([filter, label, glyph]) => h('button', { type: 'button', key: filter, 'data-filter': filter,
             'aria-pressed': c.filter === filter, onClick: () => { close(); nav.filter(filter); } }, icon(h, glyph),
@@ -697,6 +785,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', null, item.when),
               item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
                 title: item.pendingAgents.map(a => a.summary).join(' ') }, 'Agent 待确认 ', item.pendingAgents.length)));
+          if (mineReq) return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
+            h('h3', { className: 'wn-mine-heading' }, v.req.get(mineReq)?.title ?? '当前需求'),
+            h('div', { className: 'wn-mine-rows' }, mine.byReq.get(mineReq)?.map(row)
+              ?? h('p', { className: 'wn-mine-empty' }, '当前需求已没有分配给你的未完成工作。')),
+            h('button', { type: 'button', className: 'wn-mine-return', onClick: () => setMineReq(undefined) },
+              '我的全部任务', icon(h, 'chevron-right')));
           return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
             h('div', { className: 'wn-mine-who' },
               h('span', { className: 'wn-face wn-mine-face', 'data-ink': mine.name.charCodeAt(0) % 5 }, mine.name.slice(0, 1)),
@@ -768,8 +862,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-motion': motion && foreground },
-      h('style', null, styles + exploreStyles + compareStyles + signalStyles), primary,
-      summaryStrip(ui, scope, highlight, focus),
+      h('style', null, styles + exploreStyles + compareStyles + signalStyles + readingStyles + portraitStyles + indexStyles), primary,
+      summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
@@ -777,7 +871,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
-        !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
+        !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),

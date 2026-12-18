@@ -6,6 +6,7 @@ import { type Target, type View } from './data.ts';
 import type { MineItem, PersonalWork } from './personal.ts';
 
 const strokes: Record<string, string> = {
+  options: 'M2.5 6H6m4 0h7.5M2.5 14H10m4 0h3.5M6 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0m4 8a2 2 0 1 0 4 0 2 2 0 0 0-4 0',
   play: 'M5 3.5 16 10 5 16.5Z',
   pause: 'M7 4v12m6-12v12',
   bookmark: 'M4.5 3.5Q4.5 2 6 2h8q1.5 0 1.5 1.5V18L10 14l-5.5 4Z',
@@ -56,6 +57,7 @@ export type UI = {
   toggleAcknowledged: (id: string) => void;
   mine?: PersonalWork;
   goTask: (item: MineItem) => void;
+  showMine: (req: string) => void;
   read: (mark: Spotlight) => void;
   fix: (req: string, target?: Target) => void;
   hot: string | null;

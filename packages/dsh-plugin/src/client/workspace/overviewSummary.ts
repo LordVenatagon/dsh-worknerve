@@ -30,7 +30,7 @@ function outside(ui: UI, scope: Scope) {
   return directions;
 }
 
-export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: Row) {
+export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: Row, expand?: () => void) {
   const { h, summary, unread } = ui;
   const actions = (kind: SummaryKind, name: string, value: number, tone = '') =>
     h('button', { type: 'button', 'data-summary-kind': kind, className: tone,
@@ -45,6 +45,34 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
   const areas = new Map<string, number>();
   for (const name of directions.values()) areas.set(name, (areas.get(name) ?? 0) + 1);
   const counts = [...areas].map(([name, n]) => name + ' ' + n + ' 条').join(' · ');
+  if (expand && focus) {
+    const sameDay = due?.date && due.date === focus.delivery?.date;
+    return h('div', { className: 'wn-summary-strip wn-compact-summary', 'data-native': '', 'aria-label': '当前需求汇总' },
+      h('div', { className: 'wn-totals' },
+        h('button', { type: 'button', onClick: () => ui.open({ kind: 'requirement', id: focus.r.id }),
+          'data-attention': urgent(focus.delivery) ? focus.delivery?.state : undefined,
+          className: focus.late ? 'is-late' : urgent(focus.delivery) ? 'is-due' : '' },
+          icon(h, 'flag', 14), finishLabel(focus), urgent(focus.delivery) && md(focus.r.currentPlan)),
+        due && !sameDay && urgent(due) && h('button', { type: 'button',
+          'data-attention': due.state, className: due.days < 0 ? 'is-late' : 'is-due',
+          onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.nav.go(node); } },
+          '节点' + countdown(due)),
+        actions('assets', '交付物', scope.assets.length)),
+      h('button', { type: 'button', className: 'wn-open-summary', 'aria-label': '完整汇总', onClick: expand },
+        '汇总', icon(h, 'chevron-down', 14)));
+  }
+  if (expand && !focus) {
+    // On a phone show the commitments that may need action now. Keep all
+    // numbers and offscreen shortcuts together, one tap away.
+    return h('div', { className: 'wn-summary-strip wn-compact-summary', 'data-native': '', 'aria-label': '当前观察范围汇总' },
+      h('div', { className: 'wn-totals' },
+        scope.overdue.length > 0 && actions('overdue', '交付超期', scope.overdue.length, 'is-late'),
+        scope.near.length > 0 && actions('near', scope.overdue.length ? '临期' : '交付临期', scope.near.length, 'is-due'),
+        !scope.overdue.length && !scope.near.length && scope.nodes.length > 0 && actions('nodes', '节点预警', scope.nodes.length),
+        actions('assets', '交付物', scope.assets.length)),
+      h('button', { type: 'button', className: 'wn-open-summary', 'aria-label': '完整汇总' + (counts ? ' · ' + counts : ''),
+        onClick: expand }, directions.size ? '视野外 ' + directions.size : '汇总', icon(h, 'chevron-down', 14)));
+  }
   return h('div', { className: 'wn-summary-strip', 'data-native': '', 'aria-label': '当前观察范围汇总' },
     h('div', { className: 'wn-totals', 'data-scoped': !!focus },
       !focus && actions('overdue', '交付超期', scope.overdue.length, scope.overdue.length ? 'is-late' : ''),
