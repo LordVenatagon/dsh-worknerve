@@ -1,4 +1,6 @@
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
+import { lifecycle } from './lifecycle.ts';
+import { focusSpotlight } from './focusSpotlight.ts';
 import { explore, phaseRail } from './explore.ts';
 import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
@@ -12,7 +14,7 @@ import { calendar, routes } from './routes.ts';
 import { control, icon, type UI } from './ui.ts';
 import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
-import { compareBar, compareStyles } from './compare.ts';
+import { canCompare, compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
 import { loadScene, saveScene, type Scene } from './scene.ts';
 import { styles } from './styles.ts';
@@ -84,6 +86,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     // the world before building any labels and reconcile the open object by ID.
     if (nav.view !== v) {
       const ids = v.rows.filter(({ r }) => JSON.stringify(r) !== JSON.stringify(nav.view.req.get(r.id))).map(o => o.r.id);
+      for (const event of v.events.values()) {
+        if (event.requirementId && !ids.includes(event.requirementId)
+          && JSON.stringify(event) !== JSON.stringify(nav.view.events.get(event.id))) ids.push(event.requirementId);
+      }
       const tasks = [...v.tasks.values()].filter(t => JSON.stringify(t) !== JSON.stringify(nav.view.tasks.get(t.id)));
       pending.current = [...ids, ...tasks.map(t => t.id)];
       nav.reconcile(v);
@@ -105,6 +111,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const peek = (e: PointerEvent) => {
         hide();
         if (e.pointerType !== 'mouse' || e.buttons) return;
+        if (nav.overviewHover && !nav.moving) {
+          const row = (e.target as HTMLElement).closest<HTMLElement>('[data-overview-row]')?.dataset.overviewRow;
+          const hit = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place;
+          hover(row ?? hit ?? nav.requirementAt(e.clientY - board.getBoundingClientRect().top) ?? null);
+          return;
+        }
         const el = (e.target as HTMLElement).closest<HTMLElement>('[data-hint]');
         const key = el?.dataset.place;
         if (!key || !el || el.dataset.go || (!el.dataset.pin && !el.dataset.change)) return;
@@ -117,6 +129,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         }, 580);
       };
       board.addEventListener('pointermove', peek, options);
+      board.addEventListener('pointerleave', () => hover(null), options);
+      board.addEventListener('focusin', e => {
+        if (!nav.overviewHover) return;
+        const place = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place;
+        if (place) hover(place);
+      }, options);
       for (const event of ['pointerleave', 'pointerdown', 'wheel', 'keydown']) board.addEventListener(event, hide, options);
       return () => { clearTimeout(timer); hoverEvents.abort(); unbind(); off?.(); observer.disconnect(); };
     }, []);
@@ -141,6 +159,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     layout(() => {
       const prior = selection.current;
       if (prior === selectionKey) return;
+      hover(null);
       selection.current = selectionKey;
       if (!detailsRef.current.length) return;
       if (!selectionKey) { commit([]); return; }
@@ -216,6 +235,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const open = (t: Target) => {
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
+      if (t.kind === 'event' && nav.local?.branch) nav.pickRecord(nav.local.branch.id, t.id);
       menuSet(null);
       commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
         ...(t.match ? { match: t.match } : {}) }]);
@@ -245,7 +265,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const node = nav.nodes.get(item.id);
       if (node) nav.go(node);
     };
-    const ui: UI = { h, v, nav, hot, hover, open, live, marks, mine, goTask: goMineItem,
+    const local = nav.local;
+    const whole = nav.whole;
+    if (local) {
+      const mark = focusSpotlight(v, local.stage.source, local.branch?.source);
+      if (mark) marks.set(local.route.row.r.id, mark);
+      else marks.delete(local.route.row.r.id);
+    }
+    const ui: UI = { h, v, nav, hot, hover, open, live, marks, pinned: fixed, mine, goTask: goMineItem,
       compare: compared,
       acknowledged: new Set(acknowledged),
       toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
@@ -266,21 +293,63 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const c = nav.c;
     const row = nav.row;
     const selected = nav.selected;
-    const local = nav.local;
+    // Land on the original event, even if a later update changes the number
+    // of runs. Restore the reader's actual scroll offset on a return visit.
+    const wasReading = React.useRef<{ id: string; top: number } | null>(null);
     layout(() => {
       const scroll = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
-      if (scroll && !nav.dock.slide) scroll.scrollTop = nav.c.scroll ?? 0;
-    }, [selectionKey, local?.branch?.id, local?.stage.id, nav.dock.slide === 0]);
-    const pr = projection(c, nav.d);
+      if (!scroll || nav.dock.slide) return;
+      const id = nav.c.event;
+      const record = id && scroll.querySelector<HTMLElement>('[data-record="' + CSS.escape(id) + '"]');
+      if (!record) {
+        scroll.scrollTop = nav.c.scroll ?? 0;
+        wasReading.current = null;
+        return;
+      }
+      const visible = scroll.getBoundingClientRect();
+      const hiddenBy = root.current?.querySelector('.wn-compare')?.getBoundingClientRect().top ?? visible.bottom;
+      const space = Math.min(visible.bottom, hiddenBy) - visible.top;
+      const top = record.getBoundingClientRect().top - visible.top + scroll.scrollTop;
+      const before = wasReading.current;
+      if (nav.c.scroll == null) {
+        const bottom = top + record.offsetHeight;
+        if (top < scroll.scrollTop + 6 || bottom > scroll.scrollTop + space - Math.min(100, space * .2)) {
+          scroll.scrollTop = Math.max(0, top - (space - record.offsetHeight) * .55);
+        }
+      } else if (before?.id === id) {
+        scroll.scrollTop = nav.c.scroll + top - before.top;
+      } else scroll.scrollTop = nav.c.scroll;
+      nav.c = { ...nav.c, scroll: scroll.scrollTop };
+      wasReading.current = { id, top };
+      const from = nav.takeTickOrigin();
+      const dot = record.querySelector('i');
+      if (!from || !dot || nav.reduceMotion) return;
+      const at = dot.getBoundingClientRect();
+      const dx = from.x - (at.left + at.width / 2);
+      const dy = from.y - (at.top + at.height / 2);
+      // Follow the same event as its horizontal marker folds into the journal.
+      const motion = dot.animate([
+        { transform: 'translate(' + dx + 'px,' + dy + 'px) scale(1.22) rotate(45deg)' },
+        { transform: 'translate(' + dx * .22 + 'px,' + dy * .82 + 'px) scale(1.3) rotate(15deg)', offset: .45 },
+        { transform: 'translate(0px,0px)' }
+      ], { duration: 360, easing: 'cubic-bezier(.2,.7,.25,1)' });
+      return () => motion.cancel();
+    }, [selectionKey, nav.c.event, nav.dock.slide === 0, nav.d.width, v, compared.length]);
+    const pr = projection(nav.lens, nav.d);
     const { px } = pr;
     layout(() => {
       if (canvas.current) draw(canvas.current, nav, dark, hot);
     });
     const ruler = calendar(ui);
     const results = menu === 'search' ? v.search(query) : [];
+    const pick = results[cursor];
+    const observing = pick && compared.some(t => keyOf(t) === keyOf(pick));
     const visit = (t: Target & { snippet?: string }) => {
       const req = t.req ?? (t.kind === 'requirement' ? t.id : null);
-      if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
+      if (t.kind === 'event' && v.events.get(t.id)?.objectId && nav.followEvent(v.events.get(t.id)!.objectId!, t.id)) {
+        commit([]);
+        menuSet(null);
+      } else if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
         commit([]);
         menuSet(null);
         const node = nav.find(t);
@@ -312,7 +381,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       else if (key === 'Escape') { showTip(null); previous(); }
       else if (menu === 'search') {
         if (key === 'ArrowDown' || key === 'ArrowUp') setCursor(i => Math.max(0, Math.min(results.length - 1, i + (key === 'ArrowDown' ? 1 : -1))));
-        else if (key === 'Enter' && results[cursor] && !e.isComposing && (e.target as HTMLElement).tagName === 'INPUT') visit(results[cursor]);
+        else if (key === 'Enter' && pick && !e.isComposing && (e.target as HTMLElement).tagName === 'INPUT') {
+          if ((e.ctrlKey || e.metaKey) && canCompare(pick.kind)) ui.toggleCompare(pick);
+          else visit(pick);
+        }
         else return;
       } else if (key === 'Backspace' && !menu) previous();
       // Recenter/fit are map commands: while reading an Inspector they close
@@ -389,8 +461,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       h('span', { className: 'wn-fill' }),
       h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': '搜索' },
         icon(h, 'search', 18), h('span', null, '搜索需求、任务、人员或证据'), h('kbd', null, 'Ctrl K')),
-      changed.length > 0 && h('button', { type: 'button', className: 'wn-updated', onClick: () => toggle('updates') },
-        icon(h, 'activity'), changed.length, ' 项更新'),
+      changed.length > 0 && h('button', { type: 'button', className: 'wn-updated', onClick: () => toggle('updates'),
+        'aria-label': changed.length + ' 项更新' },
+        icon(h, 'activity'), h('b', null, changed.length), ' 项更新'),
       h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
         'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('i', null), '合成数据', icon(h, 'chevron-down', 14)),
       control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', () => {
@@ -426,19 +499,30 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           opacity: c.trace && !traceInfo(nav, o.row) ? .18 : .84, strokeWidth: 2.5, fill: 'none', strokeLinecap: 'round' })),
       h('rect', { x: mx(start.x), y: my(start.y), width: Math.max(3, mx(end.x) - mx(start.x)),
         height: Math.max(3, my(end.y) - my(start.y)), rx: 3, stroke: 'var(--accent)', strokeWidth: 1.7, fill: 'var(--accent)', fillOpacity: .1 })));
+    const pocket = (nav.root?.clientWidth ?? nav.d.width) <= 710;
     const zoom = h('div', { className: 'wn-zoom', 'data-native': '' },
       control(h, 'plus', '拉近', () => nav.zoom(nav.middle, 1.5)),
       control(h, 'minus', '拉远', () => nav.zoom(nav.middle, 1 / 1.5)),
       control(h, 'fit', '查看全部范围', () => nav.fit()),
       control(h, 'today', '回到初始位置', () => nav.reset()),
       control(h, 'map', '全景导航', () => toggleOverview(!overview), { 'aria-pressed': overview }));
-    const legend = h('footer', { className: 'wn-legend' },
-      h('div', null, h('span', null, h('i', { className: 'done' }), '完成'),
+    const legend = pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
+      h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), '操作'),
+      zoom, h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'))
+      : h('footer', { className: 'wn-legend' },
+      local?.branch ? h('div', null,
+        h('span', null, icon(h, 'today', 14), v.snapshot.businessTimeZone),
+        h('span', null, '横向按时间刻度，纵向按发生顺序'))
+        : local ? h('div', null,
+          h('span', null, h('i', { className: 'done' }), '实际日期'),
+          h('span', null, h('i', null), '计划日期'),
+          h('span', null, h('i', { className: 'next' }), '活动记录'))
+        : h('div', null, h('span', null, h('i', { className: 'done' }), '完成'),
         h('span', null, h('i', { className: 'current' }), '当前阶段'),
         h('span', null, h('i', { className: 'next' }), '下一步'),
         h('span', null, icon(h, 'flag', 14), '计划交付')),
       h('span', { className: 'wn-fill' }),
-      h('button', { type: 'button', onClick: () => toggle('help') }, local ? 'Shift + 滚轮或 ← → 切阶段　日期栏调时间　Esc 返回' : '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
+      h('button', { type: 'button', onClick: () => toggle('help') }, local ? '按住 Shift 用滚轮或方向键切阶段　日期栏调时间　Esc 返回' : '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
       h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'));
     function popover() {
       if (!menu) return null;
@@ -498,22 +582,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
         menu === 'data' && h('div', { className: 'wn-info' },
           h('p', null, '仅演示数据 · 版本 ', v.snapshot.sourceRevision),
+          h('p', null, ['下一次更新包含需求改期与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
+            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'][v.snapshot.sourceRevision - 1]),
           h('p', null, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
-          h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: busy || v.snapshot.sourceRevision >= 2,
-            onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 2 ? '已是最新版本' : '模拟来源更新'),
+          h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: busy || v.snapshot.sourceRevision >= 4,
+            onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
           h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: busy, onClick: () => send('revoke') },
             icon(h, 'lock'), '撤销合成授权')),
         menu === 'updates' && changed.map(id => h('button', { key: id, type: 'button', className: 'wn-item',
           onClick: () => visit({ kind: 'requirement', id }) }, id, ' ', v.req.get(id)?.title, icon(h, 'chevron-right'))),
         menu === 'help' && h('div', { className: 'wn-info' },
-          h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点击名称可定位当前阶段。'),
-          mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。左侧在当前尺度下把个人工作展开在所属需求下，点任务可定位；缩小后个人细节收拢为数量。个人工作不等于关注点推荐或正式计划。'),
+          h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
+          mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),
           h('p', null, '地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。'),
-          h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。点名称可把它移到视野中央。向下滚动拉远，Esc 回到上个位置。'),
+          h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。缩至全景后，指向某行可直接选择阶段。向下滚动拉远，Esc 回到上个位置。'),
           h('p', null, '拖动或按方向键移动。+ / − 缩放地图。在日期栏滚动、捏合或按 [ / ] 单独调整时间精度。0 适配范围，Home 回到初始位置。'),
           h('p', null, '进入阶段后，需求线停靠在标尺下方。按住 Shift 滚动或按 Shift + 左右键切换阶段，也可点两侧的阶段名。缩小回所属层级，Esc 按访问顺序返回。'),
-          h('p', null, '有来源记录的开始时间才会展开为时间段，虚线表示计划。点分项查看活动，点依赖或影响定位关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
-          h('p', null, '在任务、阶段、改期或交付物的详情里选择“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。'),
+          h('p', null, '有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
+          h('p', null, '搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。'),
           h('p', null, '按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。日期与时刻按 ', v.snapshot.businessTimeZone, ' 显示。')),
         menu === 'search' && h('div', { className: 'wn-finder' },
           h('div', { className: 'wn-input' }, icon(h, 'search', 22),
@@ -527,23 +613,28 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('span', null, h('strong', null, item.title), h('small', null, item.subtitle),
               item.snippet && h('small', { className: 'wn-result-snippet' }, markTerms(h, item.snippet, query))),
             h('small', null, kinds[item.kind]))),
-          !results.length && h('p', null, '没有找到匹配的内容'))));
+          !results.length && h('p', null, '没有找到匹配的内容')),
+          pick && canCompare(pick.kind) && h('button', { type: 'button', className: 'wn-search-compare',
+            'aria-pressed': !!observing, 'data-search-compare': keyOf(pick), 'aria-keyshortcuts': 'Control+Enter Meta+Enter',
+            title: pick.title, onClick: () => ui.toggleCompare(pick) },
+            icon(h, 'layers', 16), h('span', null, pick.title), h('b', null, observing ? '移出观察' : '加入观察'), h('kbd', null, 'Ctrl ↵'))));
     }
+    const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
       'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
-      'data-scroll': c.y, 'data-task': selected?.task ?? '', 'data-target': c.key,
+      'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter },
       h('style', null, styles + exploreStyles + compareStyles), primary,
-      h('div', { className: 'wn-content' + (local ? ' exploring' : '') },
-        indexOpen && (local ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
-          : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'))),
+      h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
+        indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
+          : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
         h('div', { className: 'wn-chart' }, ruler,
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
-        local ? explore(ui, local, () => toggle('links')) : routes(ui, overview),
-        !local && toolbar, !local && traceKey(ui), minimap, zoom,
+        local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
+        !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),

@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
+import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
+import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/client/workspace/moments.ts';
+import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { packCaptions } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
+
+const check = 'T-104-4-4', mapping = 'T-104-3-3', pass = 'CHECK-T-104-4-4-passed';
+const raw = () => structuredClone(buildBuiltinNextGenRevision(4));
+function inspect(data, id = check) {
+  const v = project({ ...data, schema: 'worknerve.nextgen.workspace.v1', version: data.sourceRevision, digest: 'moments' });
+  const focus = resolveFocus(buildWorld(v), id);
+  return { v, focus, ...taskMoments(v, focus.branch) };
+}
+const ids = list => list.map(item => item.id);
+
+test('retest sources open from their own run and retain their original seconds', () => {
+  const { v, moments } = inspect(raw());
+  const run = moments.find(m => m.target.id === pass);
+  assert.equal(v.time(run.at), '2026-12-16 17:12:00');
+  for (const id of ['DOC-104-RETEST', 'EVD-104-RETEST']) {
+    const leaf = run.sources.find(l => l.id === id);
+    assert.ok(leaf, id);
+    assert.equal(v.time(observedAt(v, leaf)), '2026-12-16 17:12:05');
+    assert.ok(!moments.some(m => m.target.id === id), 'do not duplicate the same source as a new occurrence');
+  }
+  assert.ok(moments.some(m => m.target.id === 'DOC-104-REPAIR'), 'the earlier repair input keeps its own time');
+});
+
+test('matching times cannot establish ownership, and a close timestamp across a minute is distinct', () => {
+  const data = raw();
+  const evidence = data.evidence.find(e => e.id === 'EVD-104-RETEST');
+  const doc = data.documents.find(d => d.id === 'DOC-104-RETEST');
+  doc.updatedAt = '2026-12-16T17:11:59+08:00';
+  for (const patch of [{ taskId: mapping }, { requirementId: 'R-101' }]) {
+    const copy = structuredClone(data);
+    Object.assign(copy.evidence.find(e => e.id === evidence.id), patch);
+    const { moments } = inspect(copy);
+    const run = moments.find(m => m.target.id === pass);
+    assert.ok(!ids(run.sources).includes(evidence.id));
+    assert.ok(moments.some(m => m.target.id === doc.id));
+  }
+  data.edges = data.edges.filter(e => !(e.from === evidence.id && e.to === pass));
+  assert.ok(inspect(data).moments.some(m => m.target.id === evidence.id), 'no event link despite the same minute');
+});
+
+test('a crowded midnight handoff keeps the selected event, business dates and true temporal order on a phone', () => {
+  const data = raw();
+  const sample = data.events.find(e => e.id === pass);
+  const stamps = ['2026-12-15T15:59:59Z', '2026-12-16T00:00:01+08:00'];
+  data.events.unshift(...stamps.map((at, i) => ({ ...sample, at, id: 'handoff-' + i, type: 'checkpoint' })).reverse());
+  const { moments } = inspect(data);
+  const pair = moments.filter(m => m.target.id.startsWith('handoff-'));
+  assert.deepEqual(pair.map(m => m.date), ['2026-12-15', '2026-12-16']);
+  assert.equal(Math.round((pair[1].n - pair[0].n) * 86400), 2);
+  const x = n => 150 + (n - pair[0].n) * 48;
+  const groups = strands(moments, 310, x, pair[1].target.id);
+  assert.deepEqual(groups.flatMap(g => g.items.map(m => m.target.id)), moments.map(m => m.target.id));
+  const selected = groups.find(g => g.pin.target.id === pair[1].target.id);
+  assert.equal(selected?.x, x(pair[1].n));
+});
+
+test('dense captions stay on the ruler in order, reserving room for the selected run', () => {
+  const marks = [0, 2, 147, 148, 149, 308, 310].map((x, i) =>
+    ({ id: 'run-' + i, x, width: 72 + i, priority: i === 3 ? 10 : 1 }));
+  const before = structuredClone(marks);
+  for (const width of [310, 850]) {
+    const placed = packCaptions(marks, width);
+    assert.ok(placed.has('run-3'));
+    let right = 0;
+    for (const item of marks.filter(m => placed.has(m.id))) {
+      const center = placed.get(item.id);
+      assert.ok(center - item.width / 2 >= right, item.id + ' overlaps or crosses the left edge');
+      right = center + item.width / 2;
+      assert.ok(right <= width);
+    }
+    if (width === 850) assert.equal(placed.size, marks.length, 'when all fit, keep every caption readable');
+  }
+  assert.deepEqual(marks, before, 'label placement must not move the actual timestamps');
+});
+
+test('one deadline is not a duration, and a missing date does not borrow a reference or future timestamp', () => {
+  const data = raw();
+  const task = data.requirements.flatMap(r => r.phases.flatMap(p => p.tasks)).find(t => t.id === mapping);
+  data.events = data.events.filter(e => e.objectId !== mapping);
+  delete task.actualDate;
+  const onlyDue = inspect(data, mapping);
+  assert.deepEqual(schedule(onlyDue.v, task).points, [day(task.plannedDate)]);
+  delete task.plannedDate;
+  delete data.documents.find(d => d.id === 'DOC-104-DESIGN').updatedAt;
+  data.documents.find(d => d.id === 'DOC-104-REPAIR').updatedAt = '2027-01-01T00:00:00Z';
+  const { v, moments, references } = inspect(data, mapping);
+  assert.deepEqual(schedule(v, task).points, []);
+  assert.ok(ids(references).includes('DOC-104-DESIGN'));
+  assert.ok(!moments.some(m => m.target.id === 'DOC-104-REPAIR'));
+  assert.ok(moments.some(m => m.target.id === 'DOC-104-MAPPING-CHANGE'), 'observed materials keep their own dates');
+});
+
+test('archived design remains reachable without compressing the current repair work', () => {
+  const data = raw();
+  const doc = data.documents.find(d => d.id === 'DOC-104-DESIGN');
+  doc.updatedAt = '2001-01-01T09:00:00Z';
+  const { v, focus, moments, references } = inspect(data, mapping);
+  assert.ok(moments.some(m => m.target.id === doc.id) || ids(references).includes(doc.id));
+  const withoutArchive = structuredClone(data);
+  withoutArchive.documents = withoutArchive.documents.filter(d => d.id !== doc.id);
+  const recent = inspect(withoutArchive, mapping);
+  for (const width of [390, 1260]) {
+    const size = { width, height: 700 };
+    const { x, px } = projection(phaseWindow(v, size, focus, 1), size);
+    const points = schedule(v, focus.branch.source).points.map(n => x(n * unit));
+    assert.ok(Math.min(...points) >= 0 && Math.max(...points) <= width);
+    const baseline = projection(phaseWindow(recent.v, size, recent.focus, 1), size);
+    assert.ok(px >= baseline.px - 1e-6, 'the archive alone must not shrink the recent work');
+  }
+});

@@ -1,5 +1,6 @@
 import { activityState, changeId, changeLabel, coverage, day, keyOf, kinds, phaseState, taskState,
   type Target, type Kind } from './data.ts';
+import { eventLinks } from './eventLinks.ts';
 import { canCompare } from './compare.ts';
 import { control, icon, type UI } from './ui.ts';
 
@@ -51,7 +52,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   };
   const mark = owner ? ui.marks.get(owner) : undefined;
   const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
-  const fixed = matching && mark?.fixed;
+  const fixed = !!owner && ui.pinned?.get(owner)?.id === id;
   const comparing = !target.cluster && ui.compare.some(t => keyOf(t) === keyOf(target));
   if (target.cluster) {
     contents.push(group(matching ? '同样相关' : '原位记录', target.cluster.map(t => item(t.kind, t.id))));
@@ -104,10 +105,12 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const outcome = v.result(t);
     const testing = v.phases.get(t.phaseId)?.kind === 'verification';
     const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核' || outcome === '结果不一致';
-    if (mark?.task === id && mark.target.kind !== 'task') {
+    const runs = v.testRuns.get(t.id);
+    const listed = mark && [...t.relatedDocumentIds, ...t.evidenceIds, ...t.agentActivityIds,
+      ...(runs ?? []).map(run => run.id)].includes(mark.target.id);
+    if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
       contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
     }
-    const runs = v.testRuns.get(t.id);
     if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) => {
       const context = [run.environment, run.version].filter(Boolean).join(' · ');
       return item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
@@ -190,6 +193,12 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     contents.push(summary(fact('发生时间', v.time(e.at)), fact('来源', e.source), fact('事件类型', e.type),
       e.environment !== undefined && fact('环境', e.environment), e.version !== undefined && fact('版本', e.version)));
     if (e.objectId) contents.push(item(v.phases.has(e.objectId) ? 'phase' : 'task', e.objectId));
+    if (e.objectId && v.taskHistory.get(e.objectId)?.some(o => o.id === id)) {
+      contents.push(h('button', { type: 'button', className: 'wn-locate', 'data-visit-event': id, onClick: () => visit(target) },
+        icon(h, 'event'), '在经过中定位这条记录'));
+    }
+    contents.push(group('相关记录与依据', eventLinks(v, id).map(({ target, caption, at }) =>
+      item(target.kind, target.id, [caption, at && v.time(at)].filter(Boolean).join(' · ')))));
   }
   if (kind !== 'requirement' && owner) contents.push(group('所属需求', [item('requirement', owner)]));
   return h('aside', { id: 'mp-inspector', key: keyOf(target), 'data-mp-inspector': kind,

@@ -1,7 +1,7 @@
 // Built-in synthetic NextGen portfolio provider. Emits a raw structured source
 // observation only; it never writes SQLite or builds final views. The trusted
 // adapter/runtime validates and commits each revision.
-import type { NextGenSourceSnapshot } from '@worknerve/contracts/nextgen';
+import type { NextGenDocument, NextGenEvidence, NextGenSourceSnapshot } from '@worknerve/contracts/nextgen';
 
 const PEOPLE = [
   ['P-LIN', '林晓', 'product', '产品负责人', 'Product'],
@@ -48,8 +48,10 @@ function localDate(at: string, timeZone: string): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
 }
 
-/** Deterministic structured synthetic observation; revision 1 is the initial portfolio, revision 2 advances real objects. */
-export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceSnapshot {
+export const builtinNextGenRevisions = [1, 2, 3, 4] as const;
+
+/** Initial portfolio, schedule update, repair handoff and scoped retest. */
+export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevisions[number] = 1): NextGenSourceSnapshot {
   const requirements: any[] = [];
   const documents: any[] = [];
   const events: any[] = [];
@@ -585,7 +587,8 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
     businessTimeZone: 'Asia/Singapore', requirements, people, documents, systems, events, evidence, agentActivities, edges
   };
-  if (revision === 2) raw = applyRevisionTwo(raw);
+  if (revision >= 2) raw = applyRevisionTwo(raw);
+  if (revision === 3 || revision === 4) return applyMigrationRetest(raw, revision);
   return raw as NextGenSourceSnapshot;
 }
 
@@ -624,4 +627,121 @@ function applyRevisionTwo(raw: any): any {
     next.edges.push({ id: 'E-REV2-5', from: 'EVT-REV2-R101-1', to: 'R-101', kind: 'about', label: '事件关联需求' });
   }
   return next;
+}
+
+// Another observation adds work to the same development and test objects.
+// A repair handoff never changes a test result. Only the fourth CI run
+// supplies a new conclusion for its own environment and migration version.
+function applyMigrationRetest(base: NextGenSourceSnapshot, revision: 3 | 4): NextGenSourceSnapshot {
+  const requirementId = 'R-104';
+  const mapping = 'T-104-3-3', check = 'T-104-4-4';
+  const failed = 'CHECK-T-104-4-4-failed';
+  const selfCheck = 'SELF-CHECK-T-104-3-3-2026-12-16';
+  const review = 'REVIEW-T-104-3-3-2026-12-16';
+  const change = 'DOC-104-MAPPING-CHANGE';
+  const delivery = 'DELIVERY-T-104-3-3-2026-12-16';
+  const repair = 'REPAIR-T-104-4-4-2026-12-16';
+  const passed = 'CHECK-T-104-4-4-passed';
+  const scope = { requirementId, environment: 'staging', version: 'migration-2026.12.16' };
+  const events = [...base.events], edges = [...base.edges];
+  const documents: NextGenDocument[] = [], evidence: NextGenEvidence[] = [];
+  const link = (from: string, to: string, kind: string, label: string) => {
+    edges.push({ id: 'E-104-' + from + '-' + to, from, to, kind, label });
+  };
+
+  events.push(
+    { ...scope, id: selfCheck, objectId: mapping, type: 'checkpoint', source: 'synthetic-worklog',
+      at: '2026-12-16T08:31:00Z', label: '许澄自测重放清单，6 条样本中选出 3 条，重复执行未新增写入' },
+    { ...scope, id: review, objectId: mapping, type: 'checkpoint', source: 'synthetic-worklog',
+      at: '2026-12-16T08:38:00Z', label: '赵清独立复核，3 个联合键与第三轮缺失清单逐项一致' },
+    { ...scope, id: delivery, objectId: mapping, type: 'checkpoint', source: 'synthetic-worklog',
+      at: '2026-12-16T08:42:00Z', label: '许澄完成 M-17 批次的 3 条回执重放，交付映射修复记录' },
+    { ...scope, id: repair, objectId: check, type: 'repair', source: 'synthetic-worklog',
+      at: '2026-12-16T08:47:00Z', label: '已收到 M-17 批次的 3 条回执重放记录，等待一致性复测' }
+  );
+  documents.push({
+    id: 'DOC-104-REPAIR', title: 'M-17 批次 · 回执映射修复记录', kind: 'report', version: 'v1.0',
+    updatedAt: '2026-12-16T08:42:00Z', links: [mapping, check],
+    text: [
+      '12 月 16 日 11:20，staging 的 migration-2026.12.16 第三轮核对发现 M-17 批次少了 3 条回执。许澄按《回执映射与一致性检查设计文档》v1.3 逐条比对支付流水号和回执编号。',
+      '3 条记录均在源端，目标端没有匹配的联合业务键。许澄保留原批次号，按设计重新建立索引，只重放这 3 条记录，跳过已有的匹配项。16:42，工作日志记录了 3 条写入回执。Agent 提出的空白字符假设仍待核实。',
+      '接下来由数据一致性检查复测同一环境、同一版本的 M-17 批次。分别核对缺失、多余和字段不一致的数量。写入回执仅证明本次重放已执行，测试结论以独立的运行记录为准。'
+    ].join('\n\n')
+  });
+  evidence.push({ id: 'EVD-104-REPAIR', requirementId, taskId: mapping, label: 'M-17 · 3 条回执重放交付记录',
+    observedAt: '2026-12-16T08:42:05Z', source: 'synthetic-worklog', version: 3 });
+  link(delivery, mapping, 'about', '回执映射修复交付');
+  link(repair, check, 'about', '测试项收到修复记录');
+  link(repair, failed, 'relatedTo', '针对第三轮缺失的 3 条回执');
+  link(repair, delivery, 'relatedTo', '接收映射任务的修复交付');
+  link('DOC-104-REPAIR', mapping, 'about', '映射任务交付的修复记录');
+  link('DOC-104-REPAIR', check, 'about', '复测输入');
+  link('DOC-104-REPAIR', repair, 'about', '修复记录原文');
+  link('DOC-104-REPAIR', 'DOC-104-DESIGN', 'relatedTo', '回执映射与复测依据');
+  link('EVD-104-REPAIR', mapping, 'supports', '映射任务的重放回执');
+  link('EVD-104-REPAIR', delivery, 'supports', '修复交付证据');
+
+  // This is the development branch's input to the existing handoff.
+  // Sample checks and an independent comparison are not CI test runs.
+  documents.push({
+    id: change, title: 'M-17 批次 · 重放清单修订与复核', kind: 'report', version: 'v1.0',
+    updatedAt: '2026-12-16T08:38:00Z', links: [mapping],
+    text: [
+      '合成演练 · 12 月 16 日 · staging · migration-2026.12.16',
+      '16:26　许澄修订了本次重放清单。原清单按 M-17 批次取数，修订后只选第三轮缺失的 3 个联合键。按映射设计 v1.3 逐条匹配支付流水号和回执编号，保留原批次号。已有相同记录就跳过，键不全或字段冲突则先隔离，禁止覆盖。',
+      '16:31　许澄在隔离样本中自测。6 条输入包含 3 条缺失、1 条已存在、1 条缺少回执编号、1 条金额冲突。首次试跑新增 3 条、跳过 1 条、隔离 2 条。再次试跑新增 0 条，原有金额未变。',
+      '16:38　验证工程师赵清独立从第三轮差异表提取联合键，与待重放清单交叉核对。两边各 3 个键，逐项一致，无遗漏、无额外条目。复核仅覆盖重放范围，缺失原因仍待核实，实际批次须另行复测。'
+    ].join('\n\n')
+  });
+  evidence.push({ id: 'EVD-104-MAPPING-REVIEW', requirementId, taskId: mapping,
+    label: '合成复核 · 赵清核对 M-17 重放清单，3 个联合键相符',
+    observedAt: '2026-12-16T08:38:05Z', source: 'synthetic-worklog', version: 3 });
+  link(selfCheck, mapping, 'about', '映射分支自测');
+  link(review, mapping, 'about', '映射分支独立复核');
+  link('P-XU', selfCheck, 'participatesIn', '修订与自测');
+  link('P-ZHAO', review, 'participatesIn', '独立核对重放范围');
+  link(change, mapping, 'about', '本轮重放清单修订');
+  link(change, selfCheck, 'about', '隔离样本自测明细');
+  link(change, review, 'about', '重放范围复核明细');
+  link(change, 'DOC-104-DESIGN', 'relatedTo', '联合业务键与冲突隔离规则');
+  link(change, failed, 'relatedTo', '第三轮缺失清单');
+  link(change, delivery, 'about', '本次交付的修订依据');
+  link('EVD-104-MAPPING-REVIEW', mapping, 'supports', '映射分支范围复核证据');
+  link('EVD-104-MAPPING-REVIEW', review, 'supports', '第三轮差异表与重放清单核对结果');
+
+  if (revision === 4) {
+    events.push({ ...scope, id: passed, objectId: check, type: 'test-passed', source: 'synthetic-ci',
+      at: '2026-12-16T09:12:00Z', label: 'M-17 批次复测通过，缺失、多余和字段不一致均为 0 条' });
+    documents.push({
+      id: 'DOC-104-RETEST', title: 'M-17 批次 · 一致性复测报告', kind: 'report', version: 'v1.0',
+      updatedAt: '2026-12-16T09:12:05Z', links: [check],
+      text: [
+        '12 月 16 日 17:12，synthetic-ci 在 staging 对 migration-2026.12.16 执行第四轮数据一致性检查。依据许澄交付的修复记录，本轮只重跑第三轮出现缺失的 M-17 批次。',
+        '按支付流水号与回执编号组成的联合业务键分别去重，源端和目标端均有 1,280 条有效回执。第三轮缺失的 3 条均已匹配。缺失 0 条，多余 0 条，金额、币种、状态或时间不一致 0 条。本轮通过。',
+        '本次结果仅覆盖 staging 的 migration-2026.12.16。12 月 14 日和 15 日的两个版本仍保留各自的失败结论。全量回归和异常回退演练须分别核验，发布决定仍待复核。'
+      ].join('\n\n')
+    });
+    evidence.push({ id: 'EVD-104-RETEST', requirementId, taskId: check, label: 'M-17 · 复测通过，三类差异均为 0 条',
+      observedAt: '2026-12-16T09:12:05Z', source: 'synthetic-ci', version: 4 });
+    link(passed, check, 'about', '第四轮数据一致性复测');
+    link(passed, repair, 'relatedTo', '复测采用的修复交付');
+    link(passed, failed, 'relatedTo', '同一环境与版本的上一次运行');
+    link('DOC-104-RETEST', check, 'about', '测试项的复测报告');
+    link('DOC-104-RETEST', passed, 'about', '复测运行报告原文');
+    link('EVD-104-RETEST', check, 'supports', '测试项的复测证据');
+    link('EVD-104-RETEST', passed, 'supports', '第四轮运行证据');
+  }
+
+  const requirements = base.requirements.map(r => r.id !== requirementId ? r : {
+    ...r, phases: r.phases.map(p => ({ ...p, tasks: p.tasks.map(t => {
+      if (t.id !== mapping && t.id !== check) return t;
+      return {
+        ...t,
+        relatedDocumentIds: [...t.relatedDocumentIds, ...documents.filter(d => d.links.includes(t.id)).map(d => d.id)],
+        evidenceIds: [...t.evidenceIds, ...evidence.filter(e => e.taskId === t.id).map(e => e.id)]
+      };
+    }) }))
+  });
+  return { ...base, sourceRevision: revision, observedAt: revision === 3 ? '2026-12-16T08:50:00Z' : '2026-12-16T09:15:00Z',
+    requirements, events, edges, documents: [...base.documents, ...documents], evidence: [...base.evidence, ...evidence] };
 }

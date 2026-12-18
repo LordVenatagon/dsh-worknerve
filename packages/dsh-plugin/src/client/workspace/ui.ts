@@ -41,6 +41,7 @@ export type UI = {
   open: (target: Target) => void;
   trace: (kind: 'person' | 'system', id: string) => void;
   live: Set<string>;
+  pinned?: ReadonlyMap<string, Target>;
   marks: Map<string, Spotlight>;
   compare: Target[];
   toggleCompare: (target: Target) => void;

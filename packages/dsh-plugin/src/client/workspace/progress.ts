@@ -1,4 +1,5 @@
 import { day, type Phase, type Task, type View } from './data.ts';
+import { observedAt, relevance } from './moments.ts';
 import { clamp, unit, type Route, type Stop, type Branch, type World, type Size } from './geometry.ts';
 
 export type Focus = { route: Route; stage: Stop; branch?: Branch };
@@ -32,6 +33,17 @@ export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number
   const tasks = branch ? [branch] : stage.branches;
   const times = tasks.flatMap(b => schedule(v, b.source).points);
   if (stage.date) times.push(day(stage.date));
+  // A nearby design revision, work result or advisory belongs on this same
+  // clock. A years-old reference must not flatten a week of current work.
+  const context = tasks.flatMap(b => b.leaves.flatMap(l => {
+    if (!branch && relevance(v, stage, b, l) === 'reference') return [];
+    const n = v.atDay(observedAt(v, l));
+    return n === undefined ? [] : [n];
+  }));
+  if (times.length) {
+    const l = Math.min(...times), r = Math.max(...times), span = Math.max(r - l, branch ? 2 : 3.4);
+    times.push(...context.filter(n => n >= l - span && n <= r + span));
+  } else times.push(...context);
   // Keep an undated branch in the context of its parent. Do not place it
   // at a synthetic start, the observation date or a neighbour's deadline.
   if (!times.length) times.push(route.center.x / unit);
@@ -59,18 +71,20 @@ export function completion(v: View, p: Phase) {
 
 export type ReleaseReadiness = {
   phaseId: string; phaseTitle: string; total: number; passed: number; failed: number;
-  blocked: number; active: number; pending: number;
+  blocked: number; active: number; pending: number; mixed: number; unresolved: number;
   blockers: Array<{ task: Task; outcome: string }>;
 };
 
 function verificationSummary(v: View, phase: Phase): ReleaseReadiness {
   const blockers: Array<{ task: Task; outcome: string }> = [];
-  let passed = 0, failed = 0, blocked = 0, active = 0, pending = 0;
+  let passed = 0, failed = 0, blocked = 0, active = 0, pending = 0, mixed = 0, unresolved = 0;
   for (const task of phase.tasks) {
     const outcome = v.result(task);
     if (outcome === '通过') passed += 1;
     else {
-      if (outcome === '未通过' || outcome === '结果不一致') failed += 1;
+      if (outcome === '未通过') failed += 1;
+      else if (outcome === '结果不一致') mixed += 1;
+      else if (outcome === '结果待核') unresolved += 1;
       else if (outcome === '受阻') blocked += 1;
       else if (outcome === '进行中') active += 1;
       else pending += 1;
@@ -78,7 +92,7 @@ function verificationSummary(v: View, phase: Phase): ReleaseReadiness {
     }
   }
   return { phaseId: phase.id, phaseTitle: phase.title, total: phase.tasks.length,
-    passed, failed, blocked, active, pending, blockers };
+    passed, failed, blocked, active, pending, mixed, unresolved, blockers };
 }
 
 /** Coverage summary for the verification map itself: how many items have an

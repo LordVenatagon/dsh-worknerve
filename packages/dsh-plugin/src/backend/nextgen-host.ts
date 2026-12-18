@@ -3,7 +3,7 @@
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
 import type { NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
-import { buildBuiltinNextGenRevision } from './nextgen-synthetic.ts';
+import { buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -186,9 +186,9 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     try {
       if (action === 'next') {
         const current = active.meta().sourceRevision;
-        const target = Math.max(1, current) + 1;
-        if (target > 2) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
-        const result = await active.ingest(buildBuiltinNextGenRevision(target as 1 | 2), { expectedEpoch: active.meta().epoch });
+        const target = builtinNextGenRevisions.find(revision => revision > current);
+        if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
+        const result = await active.ingest(buildBuiltinNextGenRevision(target), { expectedEpoch: active.meta().epoch });
         if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }

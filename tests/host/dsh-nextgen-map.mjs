@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
+import { migrationJourney } from './nextgen-journey.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
@@ -108,8 +109,9 @@ async function checkIndex(count) {
   await expect(index.locator('[data-current]')).toHaveCount(count);
   for (const [id, phase] of [['R-101','PH-101-2'], ['R-106','PH-106-1']]) {
     const title = attr('current', id);
+    const row = app().locator('.wn-entry').filter({ has: page.locator('[data-current="' + id + '"]') });
     await expect(title).toBeInViewport({ ratio: .99 });
-    assert.ok(Math.abs((await point(title))[1] - (await point(attr('pin', phase)))[1]) <= 2);
+    assert.ok(Math.abs((await point(row))[1] - (await point(attr('pin', phase)))[1]) <= 2);
   }
   await app().locator('.wn-all').click();
   const all = page.getByRole('dialog', { name: '需求索引' });
@@ -199,11 +201,9 @@ async function touch() {
   await client.detach();
 }
 
-try {
+async function regression() {
   const url = await start();
   const origin = new URL(url).origin;
-  browser = await chromium.launch({ channel: 'chrome' });
-  evidence.chrome = browser.version();
   const size = { width: 1440, height: 900 };
   await enter(url, size, record ? { recordVideo: { dir, size } } : {});
   const snapshot = async () => (await (await page.request.get(origin + '/__worknerve_next/workspace')).json()).snapshot;
@@ -248,11 +248,18 @@ try {
   await assertRestored(home, 'reverse ruler');
   const label = await point(attr('label', 'R-106'));
   await wheel(label, -100, 5, 'Alt');
-  assert.equal((await read()).target, 'PH-106-1');
+  assert.equal((await read()).target, 'R-106');
+  await expect(attr('lifecycle','R-106')).toBeVisible();
+  await expect(attr('life-task','T-106-1-3')).toContainText('尚未排期');
   await expect(attr('pin', 'PH-106-1')).toBeInViewport();
   await snap('04-neighborhood');
   await wheel(label, 100, 5, 'Alt');
   await assertRestored(home, 'reverse title');
+  const stageLabel = await point(attr('current', 'R-106'));
+  await wheel(stageLabel, -100, 5, 'Alt');
+  assert.equal((await read()).target, 'PH-106-1');
+  await wheel(stageLabel, 100, 5, 'Alt');
+  await assertRestored(home, 'reverse current stage');
   await measureZoom();
 
   // Drag with momentum, interrupt by touching the map rather than waiting
@@ -275,12 +282,23 @@ try {
   await page.getByRole('dialog', { name: '需求索引' }).locator('[data-current="R-116"]').click(); await delay(470);
   assert.equal((await read()).target, 'PH-116-1');
   await key('Escape'); await assertRestored(home, 'out of frame route');
+  await expect(app().locator('.wn-all')).toBeFocused();
+  await page.keyboard.press('Enter');
+  const offscreenName = page.getByRole('dialog', { name: '需求索引' }).locator('[data-requirement="R-116"]');
+  await offscreenName.press('Enter'); await delay(470);
+  await expect(attr('lifecycle','R-116')).toBeVisible();
+  await key('Escape'); await assertRestored(home, 'offscreen requirement via keyboard');
+  await expect(app().locator('.wn-all')).toBeFocused();
   await attr('change', 'R-101').click();
   await expect(app().locator('.wn-record')).toHaveCount(4);
   await expect(app().locator('#mp-inspector')).toContainText('2026-12-16 14:45:00');
   await expect(app().locator('#mp-inspector')).toContainText('SYN-R101-2026-12-26');
   await close();
   await attr('label','R-101').click(); await delay(465);
+  assert.equal((await read()).target, 'R-101');
+  await expect(attr('lifecycle','R-101')).toBeVisible();
+  await expect(attr('life-stage','PH-101-2')).toContainText('实现发布检查清单');
+  await attr('label','PH-101-2').click(); await delay(465);
   assert.equal((await read()).target,'PH-101-2');
   await expect(app().locator('.wn-explore')).toHaveCount(1);
   await expect(app().locator('.wn-parent-name')).toContainText('Implementation');
@@ -299,6 +317,7 @@ try {
   await page.mouse.wheel(0, 140);
   await delay(60);
   await expect(app().locator('.wn-adjacent.after')).toHaveAttribute('style', /--fill: (?!0%)/);
+  await expect(attr('preview-stage', 'PH-101-3')).toContainText('Verification');
   await page.mouse.wheel(0, 100); await delay(60);
   await page.mouse.wheel(0, 100); await delay(620);
   await page.keyboard.up('Shift');
@@ -311,7 +330,9 @@ try {
   await assertRestored(progressView, 'adjacent phase gesture');
   await go('T-101-2-1');
   await expect(app().locator('.wn-explore')).toHaveClass(/reading/);
-  await expect(app().locator('.wn-journal')).toContainText('任务活动');
+  await expect(app().locator('.wn-journal')).toHaveAttribute('aria-label', /任务活动/);
+  await expect(app().locator('[data-parent-line]')).toHaveCount(0);
+  await expect(app().locator('[data-task-line]')).toHaveCount(1);
   await expect(app().locator('.wn-work-link[data-go="T-101-1-1"]')).toContainText('依赖 · Design');
   await snap('08-work');
   const selected = await read();
@@ -473,20 +494,24 @@ try {
   const pathHome = await read();
 
   // Personal default view: the authenticated host binds the synthetic demo
-  // viewer to 周岚. Her open work appears under each owning requirement at the
-  // aligned scale, aggregates in "我的工作", locates any task and returns;
+  // viewer to 周岚. Her dated work uses the shared calendar at the
+  // aligned scale. Unscheduled and offscreen work stays discoverable by name.
   // zooming out collapses details to counts while all requirements remain.
   const mineHome = await read();
   await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
   await expect(app()).toHaveAttribute('data-viewer-binding', 'synthetic-demo');
   await expect(app().locator('[data-mine-toggle]')).toBeVisible();
   await expect(app().locator('[data-mine-toggle]')).toContainText('7');
-  await expect(app().locator('[data-mine-list] [data-mine-task]')).toHaveCount(9);
-  await expect(app().locator('[data-mine-list="R-101"] [data-mine-task="T-101-2-1"]')).toBeVisible();
-  await expect(app().locator('[data-mine-list="R-104"] [data-mine-task="T-104-4-1"]')).toBeVisible();
-  await expect(app().locator('[data-mine-list="R-108"] [data-mine-task="T-108-3-1"]')).toBeVisible();
+  await expect(app().locator('[data-mine-req][data-mine-task]')).toHaveCount(9);
+  await expect(app().locator('[data-mine-req="R-101"][data-mine-task="T-101-2-1"]')).toBeVisible();
+  await expect(app().locator('[data-mine-req="R-104"][data-mine-task="T-104-4-1"]')).toBeVisible();
+  await expect(app().locator('[data-mine-req="R-108"][data-mine-task="T-108-3-1"]')).toBeVisible();
   await expect(app().locator('[data-mine-list="R-106"] [data-mine-task="T-106-1-3"]')).toContainText('日期未知');
-  await expect(app().locator('[data-mine-list="R-101"] [data-mine-task="T-101-2-1"]')).toContainText('进行中 · 计划 12/18');
+  await expect(app().locator('[data-mine-req="R-101"][data-mine-task="T-101-2-1"]')).toContainText('进行中 · 计划 12/18');
+  const [due] = await point(attr('mine-anchor', 'T-104-4-1'));
+  const [phaseDate] = await point(attr('pin', 'PH-104-4'));
+  assert.ok(Math.abs(due - phaseDate) <= 1, 'my task is aligned to its due date on the same ruler');
+  await expect(attr('mine-anchor', 'T-106-1-3')).toHaveCount(0);
   await expect(app().locator('[data-mine-tone="overdue"]')).toHaveCount(1);
   await expect(app().locator('[data-mine-tone="planned"]')).toHaveCount(2);
   await expect(app().locator('[data-mine-task="T-104-4-2"]')).toHaveCount(0);
@@ -512,7 +537,7 @@ try {
   await button('返回上个位置').click();
   await delay(560);
   await assertRestored(mineHome, 'my task returns to personal home');
-  await app().locator('[data-mine-list="R-101"] [data-mine-task="T-101-2-1"]').click();
+  await app().locator('[data-mine-req="R-101"][data-mine-task="T-101-2-1"]').click();
   await delay(620);
   assert.equal((await read()).task, 'T-101-2-1');
   await snap('mine-task');
@@ -524,6 +549,7 @@ try {
   await expect(app().locator('[data-mine-pane]')).toHaveCount(0);
   await key('0');
   await expect(app().locator('[data-mine-list]')).toHaveCount(0);
+  await expect(app().locator('[data-mine-anchor]')).toHaveCount(0);
   await expect(app().locator('.wn-seek').filter({ hasText: '我的 1 项' })).toHaveCount(9);
   await snap('mine-collapsed');
   await key('Home');
@@ -538,31 +564,31 @@ try {
   await delay(540);
   assert.equal((await read()).target, 'PH-104-4');
   const coverage = app().locator('[data-coverage="PH-104-4"]');
-  await expect(coverage).toContainText('测试覆盖与状态');
-  await expect(coverage).toContainText('1 通过');
-  await expect(coverage).toContainText('1 未通过');
-  await expect(coverage).toContainText('1 受阻');
-  await expect(coverage).toContainText('1 进行中');
-  await expect(coverage).toContainText('已形成结论 2 / 4 项');
-  await expect(coverage).toContainText('尚无结论 2 项：进行中 1、受阻 1');
+  await expect(coverage).toContainText('1 / 4 项通过');
+  await expect(coverage).toHaveAttribute('title', /已形成结论 2 \/ 4 项 · 1 通过 · 1 未通过 · 1 受阻 · 1 进行中/);
+  for (const [i, state] of ['进行中', '受阻', '通过', '未通过'].entries()) {
+    await expect(attr('work-row', 'T-104-4-' + (i + 1))).toHaveAttribute('data-state', state);
+  }
+  await expect(attr('work-row', 'T-104-4-2')).toContainText('回退环境缺少全量快照');
+  await expect(attr('next-task', 'T-104-5-3')).toContainText('确认回滚与值班安排');
+  await expect(attr('caption', 'CHECK-T-104-4-4-failed')).toContainText('3 条回执缺失');
   await app().locator('[data-map-task="T-104-4-4"]').click();
   await delay(560);
   assert.equal((await read()).task, 'T-104-4-4');
   await expect(app().locator('.wn-explore')).toHaveClass(/reading/);
-  await expect(app().locator('.wn-journal')).toContainText('测试经过');
-  await expect(app().locator('.wn-journal')).toContainText('3 轮');
+  await expect(app().locator('.wn-journal')).toHaveAttribute('aria-label', /测试经过/);
+  await expect(app().locator('.wn-execution')).toContainText('3 轮');
   await expect(app().locator('[data-record]')).toHaveCount(6);
   await expect(app().locator('.wn-journal')).toContainText('首轮核对，128 条回执缺失');
   await expect(app().locator('.wn-journal')).toContainText('批次复测，12 条回执缺失');
   await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.14');
   await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.16');
   await expect(app().locator('.wn-journal')).toContainText('证据校验 Agent');
-  await expect(app().locator('.wn-journal')).toContainText('待确认 · analyze-failures');
-  await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('analyze-failures');
-  await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('2026-12-16 12:10:00');
+  await expect(attr('object', 'ACT-104-2')).toHaveAttribute('title', /待确认 · analyze-failures · 2026-12-16 12:10:00/);
+  await expect(attr('moment', 'ACT-104-2').locator('time')).toContainText('12:10');
   const agentHint = app().locator('[data-agent-hint="ACT-104-2"]');
   await expect(agentHint).toBeVisible();
-  await expect(agentHint).toContainText('Agent 分析 · 仅供参考');
+  await expect(agentHint).toContainText('待确认 · 仅供参考');
   await agentHint.click(); await delay(260);
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('待验证的根因假设');
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('需人工确认');
@@ -570,8 +596,9 @@ try {
   await expect(app().locator('[data-mp-inspector="activity"] [data-ack-closed]')).toHaveCount(0);
   await page.keyboard.press('Escape'); await delay(240);
   assert.equal((await read()).task, 'T-104-4-4');
-  await expect(app().locator('.wn-test-scopes small')).toHaveCount(3);
-  await expect(app().locator('.wn-test-scopes small').first()).toContainText('staging · migration-2026.12.16 · 未通过');
+  await expect(app().locator('.wn-date-knot')).toHaveCount(3);
+  await expect(app().locator('.wn-date-knot').last()).toContainText('staging · migration-2026.12.16');
+  await expect(attr('moment', 'CHECK-T-104-4-4-failed')).toContainText('第 3 轮 · 未通过');
   await expect(app().locator('.wn-work-link[data-go="T-104-3-3"]')).toContainText('依赖 · 迁移开发');
   await button('查看当前对象详情').click();
   await delay(240);
@@ -751,10 +778,27 @@ try {
   evidence.events.push('observation memory restore after reload, back history, no business text stored, cleared on revoke');
   evidence.compare = { rows: compareRows.map(({ dotX, ...r }) => r), pxPerDay };
   evidence.events.push('cross-level observation, shared time, origins, unknown date, reversible inspector, clear');
+  await page.close();
+  await stop();
+}
+
+try {
+  browser = await chromium.launch({ channel: 'chrome' });
+  evidence.chrome = browser.version();
+  if (!process.argv.includes('--journey')) await regression();
+  state = join(scratch, 'migration');
+  db = join(state, 'map.sqlite');
+  const size = { width: 1440, height: 900 };
+  await enter(await start(), size, record ? { recordVideo: { dir, size } } : {});
+  evidence.migration = await migrationJourney({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
+  const video = page.video();
+  await page.close();
+  if (video) { await video.saveAs(join(dir, 'migration.webm')); await video.delete(); }
+  evidence.events.push('personal calendar, complete lifecycle, phase lens, handoff, scoped retest, review evidence and release blockers');
   assert.deepEqual(evidence.errors, []);
   evidence.finished = new Date().toISOString();
   await writeFile(join(dir, 'evidence.json'), JSON.stringify(evidence, null, 2));
-  const { values, ...motion } = evidence.motion;
+  const { values, ...motion } = evidence.motion ?? {};
   console.log('WORKNERVE MAP PASS', JSON.stringify({ screens: evidence.screenshots.length, motion,
     updateClickToObservationMs: evidence.updateClickToObservationMs, events: evidence.events }));
 } catch (error) {

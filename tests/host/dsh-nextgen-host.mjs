@@ -150,7 +150,27 @@ try {
   assert.equal(streamState[2].data.snapshot.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
   assert.equal(streamState[2].data.snapshot.requirements.find(r => r.id === 'R-101').phases[1].tasks[0].state, 'done');
   assert.ok(streamState[2].data.snapshot.agentActivities.some(a => a.id === 'ACT-REV2-R101-1'));
-  // Re-sending next at revision 2 is a no-op (no source advance beyond synthetic provider horizon).
+  // The handoff and test run are independent source observations. Neither
+  // mutates the previous revision or removes a historical failure.
+  let latest;
+  for (const revision of [3, 4]) {
+    response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'next' } });
+    const update = await response.json();
+    assert.equal(update.ok, true);
+    assert.equal(update.result.version, revision);
+    await expect.poll(() => page.evaluate(() => window.__nextEvents.length)).toBe(revision * 2 - 1);
+    const [invalidation, full] = await page.evaluate(() => window.__nextEvents.slice(-2));
+    assert.equal(invalidation.type, 'invalidate');
+    assert.equal(invalidation.data.version, revision);
+    assert.equal(full.type, 'snapshot');
+    latest = full.data.snapshot;
+    assert.equal(latest.version, revision);
+    assert.ok(latest.events.some(e => e.id === 'CHECK-T-104-4-4-failed'));
+    assert.ok(latest.events.some(e => e.id === 'REPAIR-T-104-4-4-2026-12-16'));
+    assert.equal(latest.events.some(e => e.id === 'CHECK-T-104-4-4-passed'), revision === 4);
+    assert.equal(latest.documents.some(d => d.id === 'DOC-104-RETEST'), revision === 4);
+  }
+  // Re-sending next at the provider horizon is a no-op.
   response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'next' } });
   const exhausted = await response.json();
   assert.equal(exhausted.ok, false); assert.equal(exhausted.result.status, 'up-to-date');
@@ -175,7 +195,8 @@ try {
   response = await api.get(origin + '/__worknerve_next/workspace');
   assert.equal(response.status(), 200);
   const freshBaseline = await response.json();
-  assert.equal(freshBaseline.snapshot.version, 2);
+  assert.equal(freshBaseline.snapshot.version, 4);
+  assert.deepEqual(freshBaseline.snapshot.events, latest.events);
   response = await api.get(origin + '/__worknerve_next/viewer');
   assert.equal(response.status(), 200);
   assert.deepEqual(await response.json(), expectedViewer);
@@ -192,9 +213,12 @@ try {
   response = await page2.request.get(origin2 + '/__worknerve_next/workspace');
   assert.equal(response.status(), 200);
   const restarted = await response.json();
-  assert.equal(restarted.snapshot.version, 2);
-  assert.deepEqual(restarted.snapshot.stats, streamState[2].data.snapshot.stats);
-  assert.deepEqual(restarted.snapshot.edges, streamState[2].data.snapshot.edges);
+  assert.equal(restarted.snapshot.version, 4);
+  assert.deepEqual(restarted.snapshot.events, latest.events);
+  assert.deepEqual(restarted.snapshot.evidence, latest.evidence);
+  assert.deepEqual(restarted.snapshot.documents, latest.documents);
+  assert.deepEqual(restarted.snapshot.stats, latest.stats);
+  assert.deepEqual(restarted.snapshot.edges, latest.edges);
   assert.equal(restarted.snapshot.requirements.find(r => r.id === 'R-103').currentPlan, '2026-12-30');
   response = await page2.request.get(origin2 + '/__worknerve_next/workspace?version=1');
   assert.equal((await response.json()).snapshot.version, 1);

@@ -1,0 +1,114 @@
+import { activityState, keyOf, md, type Target } from './data.ts';
+import { clamp, projection, unit, type Branch, type Leaf, type Stop } from './geometry.ts';
+import { eventLinks } from './eventLinks.ts';
+import { eventText, strands, taskMoments, tone, type Moment } from './moments.ts';
+import { packCaptions } from './rail.ts';
+import { icon, type UI } from './ui.ts';
+
+function material(ui: UI, item: Leaf, historical: boolean, inline = false) {
+  const { h, open, v } = ui;
+  const agent = v.activity.get(item.id);
+  const doc = v.documents.get(item.id);
+  const muted = agent && ui.acknowledged?.has(item.id);
+  const context = agent ? muted ? '已忽略（仅本次观察）'
+    : historical && agent.status === 'pending-confirmation' ? '历史待确认（任务已结束）' : activityState[agent.status]
+    : doc ? '更新 · ' + doc.version : inline ? '证据' : '采集证据';
+  const title = [item.title, item.detail, item.source, agent?.summary].filter(Boolean).join(' · ');
+  return h('button', { type: 'button', className: 'wn-asset', key: item.key,
+    'data-object': item.id, 'data-agent-hint': agent && item.id, 'data-observed': doc?.updatedAt ?? agent?.at ?? v.evidence.get(item.id)?.observedAt, 'data-muted': !!muted,
+    title, 'aria-label': title + ' · ' + context, onClick: () => open(item) },
+    icon(h, item.kind, 16),
+    inline ? doc ? item.title.replace(/^.*? · /, '') + ' ' + doc.version : '查看证据' :
+      h('span', null, h('b', null, item.title), h('small', null, context, agent && ' · 仅供参考')));
+}
+
+function scope(m: Moment) {
+  const e = m.event;
+  return [e?.environment, e?.version].filter(Boolean).join(' · ');
+}
+
+export function chronology(ui: UI, stage: Stop, b: Branch) {
+  const { h, v, nav, open } = ui;
+  const { moments, references } = taskMoments(v, b);
+  const selected = nav.c.event;
+  const paired = new Map((selected ? eventLinks(v, selected) : []).map(link => [link.target.id, link]));
+  const historical = stage.source.kind !== 'verification' && ['done', 'cancelled'].includes(b.source.state);
+  const { x } = projection(nav.lens, nav.d);
+  const px = (n: number) => x(n * unit);
+  const w = nav.d.width;
+  const pad = w < 480 ? 8 : 16;
+  const safe = w - (nav.gutter ? 48 : 0);
+  const rows = strands(moments, safe, px, selected);
+  const width = Math.max(1, Math.min(rows.length === 1 ? 552 : 394, (safe - 2 * pad + 10) / Math.max(1, rows.length) - 10));
+  const centers = packCaptions(rows.map(({ pin, x }) => ({
+    id: pin.target.id, x: clamp(x, 0, safe), width
+  })), safe, 10, pad);
+  const place = (m: Moment, detail: string) => {
+    const e = m.event!;
+    const active = e.id === selected;
+    const { title, tag, state } = eventText(v, b, e);
+    const goal: Target = m.target;
+    const hint = [v.time(m.at), tag, title, scope(m), e.source].filter(Boolean).join(' · ');
+    const link = paired.get(e.id);
+    const showTag = state || e.type === 'repair';
+    return h('div', { className: 'wn-reading-event' },
+      h('button', { type: 'button', className: 'wn-reading-line', 'data-record': e.id,
+        'aria-current': active ? 'step' : undefined, 'data-tone': tone(state),
+        'data-related': link && e.id, 'aria-description': link?.source, title: hint, 'aria-label': hint,
+        onClick: () => active ? open(goal) : nav.followEvent(b.id, e.id) },
+        h('i', null),
+        h('span', null,
+          showTag && h('b', null, tag, state && state !== tag && ' · ' + state),
+          h('span', { className: 'wn-title' }, title),
+          detail && h('small', null, detail))),
+      !!m.sources.length && h('div', { className: 'wn-run-sources' },
+        m.sources.map(item => material(ui, item, historical, true))));
+  };
+  const group = ({ items, pin, x: point }: typeof rows[number], index: number) => {
+    const center = centers.get(pin.target.id) ?? pad + width / 2 + index * (width + 10);
+    const start = center - width / 2;
+    const dx = point - start - 50;
+    const outside = point < 0 || point > w;
+    const dates = [...new Set(items.map(m => m.date))];
+    // Shared context can be printed once. Never imply one version across
+    // different runs, even when they have the same local date.
+    const contexts = new Map<string, string>();
+    for (const date of dates) {
+      const values = new Set(items.filter(m => m.date === date && (scope(m) || m.event?.type.startsWith('test-'))).map(scope));
+      if (values.size === 1) contexts.set(date, [...values][0]);
+    }
+    const label = (m: Moment) => {
+      const stamp = md(m.date);
+      const focused = items.some(it => it.date === m.date && it.target.id === selected);
+      return h('div', { className: 'wn-date-knot', 'data-own': focused },
+        h('button', { type: 'button', title: '定位 ' + m.date, 'data-locate-moment': m.target.id,
+          onClick: () => nav.locate(m.n) }, px(m.n) < 0 ? '← ' : '', stamp, px(m.n) > w ? ' →' : ''),
+        contexts.get(m.date) && h('small', null, contexts.get(m.date)));
+    };
+    return h('section', { className: 'wn-strand', 'data-anchor': pin.target.id,
+      key: items[0].target.id, style: { width, marginLeft: start },
+      'data-has-focus': items.some(m => m.target.id === selected) ? 'yes' : undefined },
+      !outside && h('svg', { className: 'wn-drop', 'aria-hidden': true },
+        h('path', { d: 'M' + dx + ' -52 C' + dx + ' -30 0 -26 0 1', stroke: 'currentColor', fill: 'none' })),
+      items.map((m, i) => {
+        const detail = scope(m);
+        const active = m.target.id === selected;
+        const related = paired.get(m.target.id);
+        return h('div', { key: keyOf(m.target), className: 'wn-moment', 'data-moment': m.target.id,
+          'data-highlight': active ? 'selected' : related ? 'linked' : undefined },
+          (!i || items[i - 1].date !== m.date) && label(m),
+          h('div', { className: 'wn-moment-content' },
+            h('time', { dateTime: m.at, title: v.time(m.at) + ' · ' + v.snapshot.businessTimeZone },
+              v.time(m.at).slice(11, 16)),
+            m.asset ? material(ui, m.asset, historical) :
+              place(m, detail !== contexts.get(m.date) ? detail : '')));
+      }));
+  };
+  const testing = stage.source.kind === 'verification';
+  return h('div', { className: 'wn-journal', 'data-activity': b.id, 'data-native': '',
+    'aria-label': (testing ? '测试经过' : '任务活动') + ' · ' + v.snapshot.businessTimeZone },
+    rows.length > 0 && h('div', { className: 'wn-strands' }, rows.map(group)),
+    !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, '暂无工作日志执行记录'),
+    !!references.length && h('div', { className: 'wn-references' },
+      references.map(item => material(ui, item, historical))));
+}

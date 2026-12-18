@@ -97,10 +97,13 @@ export const styles = `
     min-height: clamp(40px,calc((100cqh - 71px)/var(--count)),63px) }
   & .wn-entry:is([data-active=true],[data-hot=true],:hover) { background: var(--soft) }
   & .wn-entry[data-active=true] { box-shadow: inset 3px 0 var(--route) }
-  & .wn-seek { flex: 1; align-self: stretch; gap: 9px; justify-content: flex-start; line-height: 1.35; padding: 3px 0 }
+  & .wn-seek { display: flex; min-width: 0; flex: 1; align-items: center; align-self: stretch; gap: 9px; justify-content: flex-start; line-height: 1.35; padding: 3px 0 }
   & .wn-entry .wn-seek:hover { background: transparent }
   & .wn-seek i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--route) }
   & .wn-entry-main { flex: 1; min-width: 0; overflow-wrap: anywhere; display: grid; gap: 1px; font-size: 14px }
+  & .wn-entry-main button { justify-content: flex-start; text-align: left; gap: 4px; line-height: inherit; font: inherit }
+  & .wn-entry-main button:hover, & .wn-entry-main button:hover small { color: var(--accent); text-decoration: underline }
+  & .wn-entry-main [data-current] svg { color: var(--route); flex-shrink: 0 }
   & .wn-entry-main strong { font-weight: 500 }
   & .wn-entry:not([data-active=true],[data-hot=true],:hover) .wn-seek i { visibility: hidden }
   & .wn-entry:not([data-active=true],[data-hot=true],:hover) .wn-urgent { color: var(--muted) }
@@ -202,10 +205,26 @@ export const styles = `
   & .wn-index.compact .wn-entry { flex-wrap: wrap; padding-bottom: 7px }
   & .wn-index.compact .wn-mine-list { flex-basis: 100%; margin-left: 16px; margin-right: 2px; padding-top: 3px }
   & .wn-mine-list { display: flex; flex-direction: column; gap: 3px; align-items: stretch; min-width: 0 }
-  & .wn-aligned .wn-mine-list { position: absolute; left: 10px; right: 10px; bottom: 9px; z-index: 2; pointer-events: none }
-  & .wn-aligned .wn-mine-item { pointer-events: auto; box-shadow: 0 1px 3px #16334810 }
-  & .wn-aligned .wn-entry:has(.wn-mine-list) .wn-seek .wn-entry-main { transform: translateY(-19px) }
-  & .wn-aligned .wn-entry:has(.wn-mine-list) .wn-shortcut { transform: translateY(-19px) }
+  & .wn-aligned:not(.wn-index-wide) .wn-entry { display: grid; grid-template-columns: minmax(0,1fr) auto;
+    grid-template-rows: auto; align-content: center; gap: 4px; padding-inline: 10px 15px; overflow: clip }
+  & .wn-aligned:not(.wn-index-wide) .wn-seek { padding: 0 }
+  & .wn-aligned .wn-mine-list { grid-column: 1 / -1; margin-left: 12px }
+  & .wn-aligned .wn-mine-item { background: none; box-shadow: none; padding: 2px 0; border: none }
+  & .wn-aligned .wn-mine-item:hover { background: var(--wash) }
+  & .wn-mine-own, & .wn-my-work-text i { flex: none; font-style: normal; color: var(--accent); background: var(--accent-bg);
+    line-height: 19px; width: 20px; font-size: 12px; border-radius: 5px; font-weight: 550; text-align: center }
+  & .wn-my-work { cursor: pointer; text-align: left; min-height: 38px; padding: 2px 0; gap: 0 }
+  & .wn-my-work-text { display: grid; grid-template-columns: 22px auto; gap: 0 6px; text-align: left; line-height: 1.4 }
+  & .wn-my-work-text i { grid-row: span 2; align-self: center }
+  & .wn-my-work-text b { font-size: 13px; color: var(--text); font-weight: 600 }
+  & .wn-my-work-text small { font-size: 12px; color: var(--muted) }
+  & .wn-my-work:hover { background: var(--accent-bg) }
+  & .wn-my-work.tone-overdue :is(b,small) { color: var(--danger) }
+  & .wn-my-work.tone-blocked :is(b,small) { color: var(--warning) }
+  & .wn-my-work.tone-planned :is(b,i) { color: var(--muted) }
+  & .wn-work-stem { width: 1px; height: 1px; top: 50%; left: 50%; color: var(--accent); position: absolute;
+    pointer-events: none; overflow: visible }
+  & .wn-work-stem path { opacity: .55 }
   & .wn-mine-item, & .wn-mine-row { --mine-tone: var(--accent) }
   & .wn-mine-item.tone-blocked, & .wn-mine-row.tone-blocked { --mine-tone: var(--warning) }
   & .wn-mine-item.tone-overdue, & .wn-mine-row.tone-overdue { --mine-tone: var(--danger) }
@@ -347,6 +366,11 @@ export const styles = `
   & .wn-mine-note { margin: 11px 16px 0; padding-top: 10px; border-top: 1px solid var(--fine); font-size: 11.5px; color: var(--muted); line-height: 1.65 }
   & .pop-search { width: min(565px,96%); left: 50%; transform: translateX(-50%); top: 10%; max-height: 76% }
   & .wn-results { max-height: 55vh; overflow: auto; padding: 6px; overflow-wrap: anywhere }
+  & .wn-search-compare { display: flex; width: 100%; padding: 11px 15px; gap: 9px;
+    border-top: 1px solid var(--line); color: var(--accent); font-size: 13px; justify-content: flex-start; border-radius: 0 }
+  & .wn-search-compare span { margin-right: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-search-compare b, & .wn-search-compare svg, & .wn-search-compare kbd { flex: none }
+  & .wn-search-compare:hover { background: var(--wash) }
   & .wn-results [aria-selected=true] { background: var(--accent-bg) }
   & .wn-input { display: flex; align-items: center; padding: 12px 16px; gap: 10px; border-bottom: 1px solid var(--line) }
   & .wn-input input { flex: 1; padding: 8px; min-width: 0; font-size: 16px }
@@ -397,6 +421,23 @@ export const styles = `
   .wn .wn-content .wn-index { display: none }
   .wn .wn-expand.mobile { display: inline-flex }
 }
+@container (max-width: 1350px) {
+  .wn .wn-head { gap: 7px; padding-inline: 12px }
+  .wn .wn-head .wn-search { width: 178px }
+  .wn .wn-head .wn-search kbd { display: none }
+  .wn .wn-head .wn-mode.tracing { max-width: 144px; overflow: hidden }
+}
+@container (max-width: 1180px) {
+  .wn .wn-head .wn-search { width: 34px; padding: 0; background: none; border: none; flex: none; justify-content: center }
+  .wn .wn-head .wn-search span { display: none }
+  .wn .wn-head .wn-brand b, .wn .wn-head .wn-separator { display: none }
+}
+@container (max-width: 980px) {
+  .wn .wn-head .wn-mode:not(.wn-mine-open) { font-size: 0; min-width: 34px; gap: 1px; padding: 0 6px; justify-content: center; overflow: hidden }
+  .wn .wn-head .wn-mode:not(.wn-mine-open) b, .wn .wn-head .wn-mode svg:not(:first-child) { display: none }
+  .wn .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0; border-left: none }
+  .wn .wn-head .wn-mine-name, .wn .wn-head .wn-mine-demo { display: none }
+}
 @container (max-width: 970px) {
   .wn {
     & .wn-head { padding-inline: 13px; gap: 7px }
@@ -441,4 +482,26 @@ export const styles = `
     & .pop-mine .wn-mine-note { margin-top: 8px; padding-top: 7px; line-height: 1.55 }
   }
 }
+
+.wn .wn-mobile-legend { flex: none; height: 45px; display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; background: var(--paper); padding: 0 9px }
+.wn .wn-mobile-legend .wn-zoom { position: static; display: flex; flex-direction: row; gap: 1px; padding: 0;
+  box-shadow: none; border: none; background: transparent; transform: none }
+.wn .wn-mobile-legend .wn-zoom .wn-ctl { width: clamp(33px,9cqw,40px); height: 39px; border: none }
+.wn .wn-mobile-legend > button { height: 39px; gap: 4px; color: var(--body) }
+@container (max-width: 510px) {
+  .wn .wn-head { padding-inline: 6px }
+  .wn .wn-head .wn-breadcrumb { display: none }
+  .wn .wn-head .wn-mode:not(.wn-mine-open) { flex: none; min-width: 28px; padding: 0 2px; justify-content: center }
+  .wn .wn-head .wn-breadcrumb + .wn-mode { margin: 0; padding: 0 2px; border-left: none }
+  .wn .wn-head .wn-updated { font-size: 0; gap: 3px; min-width: 31px; height: 32px }
+  .wn .wn-head .wn-updated svg { display: block; width: 14px }
+  .wn .wn-head .wn-updated b { font-size: 12px }
+  .wn .wn-head .wn-search { min-width: 28px; height: 32px; justify-content: center }
+}
+@container (max-width: 374px) {
+  .wn .wn-head .wn-brand { display: none }
+  .wn .wn-head { gap: 1px; padding-inline: 3px }
+}
+
 `;

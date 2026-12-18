@@ -1,10 +1,11 @@
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
-import { clamp, projection, smooth, unit, type Node, type Point } from './geometry.ts';
+import { clamp, projection, rowPitch, smooth, unit, type Node, type Point } from './geometry.ts';
 import { guide, traceInfo, ways } from './connections.ts';
+import { packCaptions, captionWidth } from './rail.ts';
 import { at, avatar, icon, type UI } from './ui.ts';
 
 export function calendar({ h, v, nav }: UI) {
-  const { x, inverse, px } = projection(nav.c, nav.d);
+  const { x, inverse, px } = projection(nav.lens, nav.d);
   const w = nav.d.width;
   const start = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
   const end = Math.ceil(inverse({ x: w, y: 0 }).x / unit);
@@ -52,6 +53,7 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
   const { nav, h } = ui;
   const w = nav.d.width, height = nav.d.height;
   const taken: Box[] = [];
+  const visible = new Set<string>();
   const compact = w < 710;
   // Keep the actual hit targets stable while making room for nearby names.
   for (const l of labels.sort((a, b) => b.priority - a.priority)) {
@@ -74,14 +76,21 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
     }
     if (!selected) continue;
     taken.push(selected);
+    visible.add(l.key);
     const n = l.node;
+    const personal = l.key.startsWith('my-work/');
+    const dx = x - selected.x, dy = y - selected.y;
     buttons.push(h('button', { type: 'button', key: l.key, className: 'wn-label ' + l.className,
       style: { ...at(selected.x, selected.y), opacity: l.alpha, width, pointerEvents: l.alpha > .48 ? 'auto' : 'none' },
       tabIndex: l.alpha > .48 ? 0 : -1,
       'data-ink': l.hue, 'data-place': n?.key, 'data-label': l.key, 'data-hint': l.hint, 'aria-label': l.hint,
-      onMouseEnter: () => ui.hover(n?.key ?? null), onMouseLeave: () => ui.hover(null),
-      onClick: l.onClick, ...l.props }, l.content));
+      onMouseEnter: () => ui.hover(n?.key ?? null), onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
+      onClick: l.onClick, ...l.props }, l.content,
+      personal && h('svg', { className: 'wn-work-stem', 'aria-hidden': true },
+        h('path', { d: 'M0 18 L' + dx + ' ' + (dy - 8), fill: 'none', stroke: 'currentColor' }),
+        h('circle', { cx: dx, cy: dy - 8, r: 2.5, fill: 'currentColor', 'data-mine-anchor': n?.id }))));
   }
+  return visible;
 }
 
 export function routes(ui: UI, overviewOpen = false) {
@@ -98,7 +107,7 @@ export function routes(ui: UI, overviewOpen = false) {
     if (size >= 21) pins.push({ ...pt, w: 16, h: 16 });
     buttons.push(h('button', { key: 'point/' + n.key, type: 'button', className: 'wn-hit', 'data-place': n.key,
       'data-pin': n.key, tabIndex: -1, 'aria-label': hint, 'data-hint': hint,
-      onMouseEnter: () => ui.hover(n.key), onMouseLeave: () => ui.hover(null),
+      onMouseEnter: () => ui.hover(n.key), onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
       style: { ...at(pt.x, pt.y), width: size, height: size }, onClick: click, ...attrs }));
   }
   for (const route of nav.visible) {
@@ -117,6 +126,50 @@ export function routes(ui: UI, overviewOpen = false) {
     const root = point(title);
     if (selected?.key === r.id && z > nav.origin.z) root.y = middle.y - 89 * nav.origin.z;
     const tiny = z < .52;
+    const expanded = nav.overviewHover && (ui.hot === r.id || nav.nodes.get(ui.hot ?? '')?.req === r.id);
+    if (nav.overviewHover && middle.y > 10 && middle.y < height - 10) {
+      const points = stops.filter(s => s.date).map(s => ({ id: s.id, x: point(s).x,
+        width: Math.max(s.id === next?.id ? 90 : 78, captionWidth(s.source.title, 13)), priority: s.id === next?.id || s.source.state === 'current' ? 2 : 1 }));
+      const pen = row.current && stops.find(s => s.id === row.current?.id);
+      const last = Math.max(point(finish).x, ...points.map(p => p.x));
+      const first = Math.min(point(finish).x, ...points.map(p => p.x));
+      const amount = Math.max(0, width - last - (middle.y > height - 200 ? 78 : 12));
+      const lead = first - (middle.y < 68 ? 70 : 15);
+      const after = amount >= 186 || amount >= lead;
+      const room = (after ? amount : lead) - 25;
+      const when = (next?.plannedDate ? next.title + ' ' + md(next.plannedDate) : '') || '待定';
+      const note = (next && room > captionWidth(when, 12) + 95 ? when + '　' : '')
+        + (row.late ? '已超期 ' : '交付 ') + md(r.currentPlan);
+      if (room > captionWidth(note, 12)) {
+        buttons.push(h('button', { type: 'button', key: 'summary/' + r.id, className: 'wn-far-note',
+          'data-place': r.id, 'data-summary': r.id, 'data-late': row.late,
+          title: [r.title, pen?.source.title, next && '下一步 ' + when, '交付 ' + r.currentPlan].filter(Boolean).join(' · '),
+          style: { left: after ? last + 24 : first - 24, top: middle.y, transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' },
+          onClick: () => nav.go(title) }, note));
+      }
+      if (expanded) {
+        const positions = packCaptions(points, width, 5, 12);
+        // The overview expands *within* the pointed row. Never cover the
+        // preceding requirement or move the calendar underneath the cursor.
+        const half = Math.max(9, Math.floor(z * rowPitch / 2) - 1);
+        const hLabel = Math.min(22, Math.max(16, half - 1));
+        const rail = Math.min(half - hLabel / 2, hLabel / 2 + 6);
+        buttons.push(h('div', { className: 'wn-far-stages', key: 'names/' + r.id, 'data-overview-row': r.id,
+          'data-ink': hue, style: { top: middle.y - half, height: half * 2 } },
+          stops.map(s => {
+            const center = positions.get(s.id);
+            if (center == null) return null;
+            const px = point(s).x;
+            return h('button', { type: 'button', key: s.id, 'data-place': s.key, 'data-overview-stage': s.id,
+              className: 'wn-far-phase ' + s.source.state,
+              title: [s.source.title, phaseState[s.source.state], s.date && md(s.date)].filter(Boolean).join(' · '),
+              style: { left: center, top: half - rail, height: hLabel }, onClick: () => nav.go(s) },
+              h('b', null, s.source.title),
+              h('svg', { className: 'wn-leader', 'aria-hidden': true }, h('path', {
+                d: 'M0 ' + hLabel / 2 + ' L' + (px - center) + ' ' + rail, stroke: 'currentColor', fill: 'none' })));
+          })));
+      }
+    }
     const quiet = z < 1.26;
     const chosenTitle = selected?.key === title.key;
     const describe = ((chosenTitle && z > 1.45) || (focus && z > 1.85 && overview > .35)) && width > 570;
@@ -163,6 +216,27 @@ export function routes(ui: UI, overviewOpen = false) {
           row.docs.length, ' 份交付物 · ', row.evs.length, ' 条证据')),
       hint: desc, onClick: jump, props: { 'data-map-req': r.id }
     });
+    if (nav.aligned && rowPitch * z >= 124) {
+      for (const item of ui.mine?.byReq.get(r.id) ?? []) {
+        const task = nav.nodes.get(item.id);
+        if (!task || item.at == null) continue;
+        const pt = point({ x: item.at * unit, y: route.center.y });
+        if (!on(pt)) continue;
+        const detail = item.outcome + ' · ' + item.when;
+        const w = Math.max(132, measure(item.shortTitle, 13) + 46, measure(detail, 12) + 44);
+        if (w > width * .4) continue; // Keep a long title in the index.
+        const side = w * .5 + 52;
+        const priority = item.group === 'later' ? 72 : 92;
+        labels.push({ key: 'my-work/' + item.id, node: task, pt, hue, w, h: 40,
+          className: 'wn-my-work tone-' + item.tone, priority, alpha: 1,
+          offsets: [[0,-42],[-side,-42],[side,-42],[-side - 69,-42],[side + 69,-42]],
+          hint: [name, '我的工作', item.phaseTitle, item.shortTitle, detail].join(' · '),
+          content: h('span', { className: 'wn-my-work-text' },
+            h('i', null, '我'), h('b', null, item.shortTitle), h('small', null, detail)),
+          props: { 'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone },
+          onClick: () => ui.goTask(item) });
+      }
+    }
     const end = point(finish);
     const plan = { x: end.x - 20, y: middle.y - (nav.aligned ? 43 : Math.max(54, 83 * z)) };
     if (on(end, 18)) {
@@ -345,6 +419,6 @@ export function routes(ui: UI, overviewOpen = false) {
       hint, onClick: () => nav.go(jump), props: { 'data-go': jump.key },
       content: h('span', null, h('i', { style: { transform: `rotate(${angle}rad)` } }, icon(h, 'arrow', 15)), caption) });
   }
-  labelLayer(ui, labels, buttons, pins, overviewOpen);
-  return buttons;
+  const placed = labelLayer(ui, labels, buttons, pins, overviewOpen);
+  return { buttons, placed };
 }

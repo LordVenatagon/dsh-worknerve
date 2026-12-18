@@ -3,9 +3,9 @@ import { traceInfo } from './connections.ts';
 import { keyOf, md } from './data.ts';
 import { control, icon, type UI } from './ui.ts';
 
-// This is the calendar's index, including routes outside the camera. A row
-// locates the current phase. Its separate material link reads in place.
-export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false, showAll?: () => void) {
+// Keep the requirement, its active stage and reading a source independent.
+// A missing or ambiguous active stage still has the requirement entrance.
+export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false, showAll?: () => void, placed?: ReadonlySet<string>) {
   const { h, nav, v, marks } = ui;
   const mineWork = ui.mine;
   const ids = new Set(nav.visible.map(route => route.row.r.id));
@@ -19,7 +19,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
   const { y } = projection(nav.lens, nav.d);
   const center = (id: string) => nav.world.byId.get(id)!.center.y;
   if (aligned) list.sort((a,b) => center(a.row.r.id) - center(b.row.r.id));
-  const height = rowPitch * nav.c.z;
+  const height = rowPitch * nav.lens.z;
   // At the default aligned scale each row has room for its personal tasks
   // under the requirement title. On very short rows they collapse to a count
   // so the title and route stay aligned.
@@ -38,26 +38,37 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const { r, late, hue } = row;
         const stage = row.activePhases.map(p => p.title).join('、') || (r.lifecycle === 'completed' ? '已完成' : '阶段未知');
         const mark = marks.get(r.id);
-        const mine = mineWork?.byReq.get(r.id) ?? [];
+        const mine = (mineWork?.byReq.get(r.id) ?? []).filter(item => !placed?.has('my-work/' + item.id));
+        const plan = nav.world.byId.get(r.id)?.finish.key;
+        const onAxis = plan && placed?.has(plan);
+        const due = onAxis ? '' : '交付 ' + md(r.currentPlan);
+        const context = [signal, due].filter(Boolean).join('　');
         const material = mark && (trace?.kind === 'person' || mark.target.kind === 'document' || mark.target.kind === 'evidence' || mark.fixed);
         const open = mark && (trace || mark.fixed || mark.label !== '需求说明') && material;
         const hint = r.id + ' · ' + r.title + ' · ' + stage + ' · ' + signal;
         return h('div', { key: r.id, className: 'wn-entry', 'data-ink': hue,
           style: aligned ? { top: y(center(r.id)) - height/2, height } : undefined,
           onFocus: aligned ? () => {
+            if (compact) ui.hover(r.id);
             const cy = center(r.id);
             if (y(cy) < 0 || y(cy) > nav.d.height) nav.pan(0, y(cy) - nav.d.height / 2);
           } : undefined,
-          'data-hot': ui.hot === r.id, 'data-active': selected === r.id,
-          onMouseEnter: () => ui.hover(r.id), onMouseLeave: () => ui.hover(null) },
-          h('button', { type: 'button', className: 'wn-seek', 'data-current': r.id, title: hint,
-            'data-place': aligned ? r.id : undefined, 'data-label': aligned ? r.id : undefined,
-            'data-map-req': compact ? r.id : undefined,
-            onClick: () => { if (mobile) hide(); nav.current(r.id); } },
-            h('i', null), h('span', { className: 'wn-entry-main' }, h('strong', null, r.title),
-              h('small', null, aligned && !compact && r.id + ' · ', !dense && stage, owns(row) ? ' · 当前负责' : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
-                !showMine && mine.length ? (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项' : ''),
-              aligned && !compact && h('small', { className: late ? 'wn-danger' : blocked ? 'wn-urgent' : '' }, signal, '　交付 ', md(r.currentPlan))),
+          'data-hot': ui.hot === r.id || nav.nodes.get(ui.hot ?? '')?.req === r.id, 'data-active': selected === r.id,
+          onMouseEnter: () => ui.hover(r.id), onMouseLeave: () => { if (!compact) ui.hover(null); } },
+          h('div', { className: 'wn-seek' },
+            h('i', null), h('div', { className: 'wn-entry-main' },
+              h('button', { type: 'button', 'data-requirement': r.id, 'data-place': r.id,
+                'data-label': aligned ? r.id : undefined, 'data-map-req': compact ? r.id : undefined,
+                title: '查看完整需求 · ' + hint, onClick: () => { if (mobile) hide(); nav.go(nav.world.byId.get(r.id)!.title); } },
+                h('strong', null, r.title)),
+              h('button', { type: 'button', 'data-current': r.id, 'data-place': row.current?.id ?? r.id,
+                title: hint, 'aria-label': r.title + ' · ' + stage,
+                onClick: () => { if (mobile) hide(); nav.current(r.id); } },
+                h('small', null, aligned && !compact && r.id + ' · ', !dense && stage,
+                  owns(row) ? ' · 当前负责' : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
+                  !showMine && mine.length ? (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项' : ''),
+                !dense && row.current && icon(h, 'chevron-right', 12)),
+              aligned && !compact && context && h('small', { className: late ? 'wn-danger' : blocked ? 'wn-urgent' : '' }, context)),
             !aligned && !open && h('small', { className: late ? 'wn-danger' : blocked || change ? 'wn-urgent' : '' }, signal)),
           open && h('button', { type: 'button', className: 'wn-shortcut' + (mark.target.kind === 'task' && !mark.fixed ? ' wn-urgent' : ''), 'data-shortcut': mark.target.id,
             title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
@@ -67,9 +78,9 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
               'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone,
               title: r.id + ' ' + r.title + ' · ' + item.title + ' · ' + item.outcome + ' · ' + item.when,
               onClick: () => ui.goTask(item) },
-              h('i', { className: 'wn-mine-dot' }),
+              h('span', { className: 'wn-mine-own' }, '我'),
               h('span', { className: 'wn-mine-chip-main' }, h('strong', null, item.shortTitle),
-                h('small', null, item.phaseTitle + ' · ' + item.outcome + ' · ' + item.when)))),
+                h('small', null, (item.phaseTitle === stage ? '' : item.phaseTitle + ' · ') + item.outcome + ' · ' + item.when)))),
             mine.length > 2 && h('small', { className: 'wn-mine-more' }, '+' + (mine.length - 2))));
       }),
       !list.length && h('p', { className: 'wn-status' }, '当前筛选没有需求')));

@@ -40,13 +40,14 @@ export const exploreStyles = `
   & .wn-milestone, & .wn-parent-delivery { top: 10px; height: 26px; position: absolute; transform: translateX(-50%);
     font-size: 13px; font-weight: 600; color: var(--route); white-space: nowrap }
   & .wn-parent-delivery { color: var(--muted); font-size: 12px }
-  & .wn-adjacent { position: absolute; bottom: 6px; height: 31px; padding: 0 8px; max-width: 46%; font-size: 13px;
+  & .wn-adjacent { position: absolute; bottom: 6px; height: 31px; width: max-content; white-space: nowrap; padding: 0 8px; max-width: 46%; font-size: 13px;
     font-weight: 550; gap: 6px; border-radius: 6px; color: var(--body);
     background: linear-gradient(to right,color-mix(in srgb,var(--route) 22%,var(--paper)) var(--fill),transparent var(--fill)) }
   & .wn-adjacent.prior { left: 11px; background: linear-gradient(to left,color-mix(in srgb,var(--route) 22%,var(--paper)) var(--fill),transparent var(--fill)) }
   & .wn-adjacent.prior svg { transform: rotate(180deg) }
-  & .wn-adjacent.after { right: 11px }
-  & .wn-adjacent svg { color: var(--route) }
+  & .wn-adjacent.after { right: auto }
+  & .wn-adjacent svg { color: var(--route); flex: none }
+  & .wn-adjacent span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   & .wn-adjacent small { font-weight: 400 }
   & .wn-adjacent:hover, & .wn-adjacent:focus-visible { color: var(--route); background-color: var(--soft) }
   & .wn-work-scroll { position: relative; flex: 1; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none }
@@ -89,78 +90,37 @@ export const exploreStyles = `
   & .wn-when, & .wn-track-doc { transform: translateX(-50%); top: calc(50% + 12px); line-height: 22px }
   & .wn-track-doc { color: var(--accent); font-weight: 600 }
   & .wn-track-doc:hover, & .wn-when:hover { text-decoration: underline }
-  & .wn-solo-title { transform: translateX(-50%); bottom: calc(50% + 14px); color: var(--body) }
   & .wn-offscreen { top: 50%; transform: translate(-50%,-50%); background: var(--paper); padding: 4px 7px }
-  & .wn-undated, & .wn-run-count { position: absolute; display: flex; align-items: center; gap: 4px; color: var(--muted);
+  & .wn-undated { position: absolute; display: flex; align-items: center; gap: 4px; color: var(--muted);
     left: 18px; top: 50%; transform: translateY(-50%); font-size: 13px }
-  & .wn-run-count:hover { color: var(--accent) }
 
   &.reading .wn-work-row { min-height: 113px }
   & .wn-work-body { min-height: calc(100% - 113px); background: var(--paper); cursor: auto; user-select: text }
   & .wn-work-links { display: flex; flex-direction: column; gap: 16px; margin-top: 12px }
   & .wn-work-link { text-align: left; justify-content: flex-start; gap: 10px; padding: 6px 0 }
   & .wn-work-link svg { color: var(--accent) }
-  & .wn-work-link span, & .wn-asset span { display: flex; gap: 3px; flex-direction: column; min-width: 0; overflow-wrap: anywhere }
+  & .wn-work-link span { display: flex; gap: 3px; flex-direction: column; min-width: 0; overflow-wrap: anywhere }
   & .wn-work-link:hover { color: var(--accent) }
   & .wn-work-link .wn-link-state { width: fit-content; padding: 0 5px; border-radius: 4px; line-height: 17px;
     font-size: 11px; font-weight: 600; color: var(--tone); background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
-  & .wn-journal { padding: 18px clamp(60px,10%,136px) 22px 32px; max-width: 1060px }
-  & .wn-journal-top, & .wn-assets h3 { display: flex; align-items: center; gap: 10px; height: 28px; font-size: 15px; color: var(--text) }
-  & .wn-journal-top .wn-agent-hint { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px;
-    border: 1px solid var(--line); border-radius: 10px; background: var(--wash); color: var(--muted);
-    font-size: 11px; font-weight: 550; white-space: nowrap }
-  & .wn-journal-top .wn-agent-hint:hover { color: var(--text); background: var(--paper) }
-  & .wn-journal-top .wn-agent-hint svg { color: var(--accent) }
-  & .wn-steps, & .wn-assets { display: flex; flex-direction: column; padding-top: 10px }
-  & .wn-step { position: relative; display: grid; text-align: left;
-    grid-template-columns: 54px 14px minmax(0,1fr) auto 18px; gap: 16px; min-height: 62px;
-    padding: 7px 10px 7px 3px; border-radius: 7px }
-  & .wn-step time { color: var(--body); display: flex; flex-direction: column; text-align: right }
-  & .wn-step i { height: 11px; width: 11px; border-radius: 50%; box-shadow: 0 0 0 4px var(--paper);
-    border: 2px solid var(--tone); background: var(--paper); z-index: 1 }
-  & .wn-step[data-tone=fail] i, & .wn-step[data-tone=pass] i { background: var(--tone) }
-  & .wn-step:not(:last-child):before { content: ''; position: absolute; top: 50%; left: 78px; height: 100%; width: 1px; background: var(--line) }
-  & .wn-step-main { display: flex; gap: 2px 13px; flex-wrap: wrap; align-items: center; overflow-wrap: anywhere }
-  & .wn-step-main b { font-size: 13px; color: var(--tone) }
-  & .wn-step-main span { color: var(--text) }
-  & .wn-step-main .wn-step-scope { flex-basis: 100%; align-self: flex-start; width: fit-content; padding: 1px 6px;
-    border-radius: 4px; background: var(--wash); color: var(--muted); font-size: 11px; line-height: 17px }
-  & .wn-test-scopes { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; margin-top: 3px }
-  & .wn-test-scopes small { padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 17px; white-space: nowrap;
-    color: var(--tone); background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
-  & .wn-step:hover, & .wn-asset:hover { background: var(--wash) }
-  & .wn-source, & .wn-step svg { color: var(--muted) }
-  & .wn-asset { justify-content: flex-start; text-align: left; gap: 14px; min-height: 58px; padding: 9px 9px 9px 5px }
-  & .wn-asset > svg:last-child { margin-left: auto }
-  & .wn-asset > svg:first-child { color: var(--accent) }
-  & .wn-no-activities { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 15px 0; color: var(--muted) }
-  & .wn-readiness { display: grid; grid-template-columns: var(--cols); border-bottom: 1px solid var(--line);
-    background: color-mix(in srgb, var(--warning) 4%, var(--paper)) }
-  & .wn-readiness-main { grid-column: 2; padding: 12px 28px 13px 24px; display: flex; flex-direction: column;
-    gap: 8px; min-width: 0 }
-  & .wn-readiness.wn-coverage { background: color-mix(in srgb, var(--accent) 3%, var(--paper)) }
-  & .wn-coverage-line { font-size: 12px; color: var(--body); line-height: 1.55 }
-  & .wn-coverage-line b { color: var(--text); font-weight: 700 }
-  & .wn-readiness-head { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap }
-  & .wn-readiness-head b { font-size: 13px; color: var(--text) }
-  & .wn-readiness-head small { font-size: 11.5px; color: var(--muted) }
-  & .wn-ready-counts { display: flex; flex-wrap: wrap; gap: 6px }
-  & .wn-ready-counts > span { display: inline-flex; align-items: center; gap: 3px; padding: 1px 8px;
-    border-radius: 10px; font-size: 11.5px; font-weight: 550; color: var(--tone);
-    background: color-mix(in srgb, var(--tone) 11%, var(--paper)); cursor: default }
-  & .wn-ready-counts b { font-weight: 700 }
-  & .wn-ready-blockers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px }
-  & .wn-ready-blockers > small { font-size: 11.5px; color: var(--muted) }
-  & .wn-ready-blocker { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px;
-    border: 1px solid color-mix(in srgb, var(--tone) 38%, var(--line)); background: var(--paper);
-    color: var(--text); font-size: 12px; line-height: 19px; text-align: left }
-  & .wn-ready-blocker b { color: var(--tone); font-weight: 600 }
-  & .wn-ready-blocker:hover { background: var(--wash) }
-  & .wn-ready-clear { font-size: 12px; font-weight: 550; color: var(--accent) }
-  & .wn-ready-runbook { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
-    border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 19px; color: var(--accent);
-    background: var(--paper) }
-  & .wn-ready-runbook:hover { background: var(--wash) }
+  & .wn-no-activities { margin-left: 20px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 15px 0; color: var(--muted) }
+  & .wn-readiness { display: grid; grid-template-columns: var(--cols); align-items: center; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb,var(--route) 3%,var(--paper)) }
+  & .wn-verification { padding: 12px 22px; color: var(--text); min-height: 68px; flex-direction: column;
+    align-items: flex-start; gap: 4px; text-align: left; border-right: 1px solid var(--line); border-radius: 0 }
+  & .wn-ready-blockers { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 9px 20px }
+  & .wn-ready-blocker { padding: 6px; font-size: 13px; gap: 6px }
+  & .wn-ready-blocker span { color: var(--text) }
+  & .wn-ready-blocker:hover, & .wn-verification:hover { background: var(--wash) }
+  & .wn-ready-clear { color: var(--accent) }
+  & .wn-shared-doc { position: absolute; top: 48px; width: 24px; height: 24px; transform: translate(-50%,-50%);
+    border: 1px solid var(--fine); background: var(--paper); color: var(--accent); border-radius: 50% }
+  & .wn-shared-doc:has(span) { background: transparent; border: none }
+  & .wn-shared-doc i { height: 6px; width: 6px; background: var(--accent); border-radius: 50%; outline: 1px solid var(--paper) }
+  & .wn-shared-doc span { display: inline-flex; align-items: center; gap: 5px; position: absolute; bottom: 26px; font-size: 13px; font-weight: 550; transform: translateX(-50%); white-space: nowrap }
+  & .wn-shared-doc:hover span { text-decoration: underline }
+  & .wn-shared-doc .wn-leader { width: 1px; height: 1px; position: absolute; top: 50%; left: 50%; overflow: visible;
+    opacity: .5; pointer-events: none }
   &.narrow {
     --cols: minmax(0,1fr);
     & .wn-parent-name { padding: 2px 12px; min-height: 56px; display: grid; grid-template-columns: 1fr auto; column-gap: 6px }
@@ -174,20 +134,222 @@ export const exploreStyles = `
     & .wn-work-aside { padding: 4px 12px; border: none }
     & .wn-work-links { flex-direction: row; margin-top: 0; flex-wrap: wrap; gap: 0 12px }
     & .wn-work-caption { justify-content: flex-start; gap: 12px }
-    & .wn-journal { padding: 6px 16px 22px }
-    & .wn-step { gap: 10px; padding-inline: 0; grid-template-columns: 46px 11px minmax(0,1fr) 14px }
-    & .wn-step:not(:last-child):before { left: 61px }
-    & .wn-source { display: none }
     & .wn-owners .wn-more-info { margin-left: 6px }
-    & .wn-readiness-main { padding: 10px 14px 11px }
-    & .wn-ready-blockers > small { flex-basis: 100% }
+    & .wn-verification { padding: 8px 14px 0; min-height: 38px; flex-direction: row; align-items: baseline; flex-wrap: wrap;
+      justify-content: flex-start; gap: 4px 10px; border: 0 }
+    & .wn-ready-blockers { padding: 4px 8px 9px; gap: 2px 6px }
+    & .wn-ready-blocker { padding: 3px 6px }
   }
 }
 .wn .exploring .wn-plane:has(.wn-compare) .wn-work-scroll { padding-bottom: 230px }
 .wn .exploring .wn-work-scroll { touch-action: pan-y }
 @container (max-width: 710px) {
-  .wn .exploring .wn-zoom { bottom: 6px; padding: 1px; flex-direction: row; gap: 0 }
-  .wn .exploring .wn-zoom button:nth-child(3) { border-top: 0 }
-  .wn .exploring .wn-work-scroll { padding-bottom: 78px }
+  .wn .exploring .wn-work-scroll { padding-bottom: 15px }
 }
+
+.wn .wn-life {
+  & .wn-life-heading { display: flex; flex-direction: column; justify-content: center; align-items: flex-start;
+    gap: 8px; padding: 15px 22px; border-right: 1px solid var(--line); background: var(--paper); min-height: 125px }
+  & .wn-life-heading strong { font-size: 18px; line-height: 1.3; color: var(--text) }
+  & .wn-life-heading > div { display: flex; gap: 8px; font-size: 12px; align-items: center; flex-wrap: wrap }
+  & .wn-life-heading button { color: var(--accent) }
+  & .wn-life-heading [data-change] { color: var(--warning) }
+  & .wn-parent-axis { min-height: 125px }
+  & .wn-span { top: 78px }
+  & .wn-station { top: 79px }
+  & .wn-station span { display: grid; gap: 2px; text-align: center; position: absolute; bottom: 29px;
+    transform: translateX(-50%); white-space: nowrap; color: var(--body) }
+  & .wn-station.here b, & .wn-station:hover b { color: var(--route) }
+  & .wn-station:hover b, & .wn-life-caption:hover strong { text-decoration: underline }
+  & .wn-life-finish { position: absolute; top: 93px; color: var(--route); transform: translateX(-50%) }
+  & .wn-work-scroll { padding-bottom: 64px; background: color-mix(in srgb,var(--paper) 87%,transparent) }
+  & .wn-life-stage { display: grid; grid-template-columns: var(--cols); align-items: stretch; border-bottom: 1px solid var(--fine); min-height: 70px }
+  & .wn-life-stage[data-state=current] { background: color-mix(in srgb,var(--route) 5%,transparent); box-shadow: inset 3px 0 var(--route) }
+  & .wn-life-name { display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+    border-right: 1px solid var(--line) }
+  & .wn-life-caption { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 9px 22px; border-radius: 0; width: 100% }
+  & .wn-life-caption strong { font-size: 16px; display: flex; align-items: center; gap: 6px; color: var(--text) }
+  & .wn-life-stage[data-state=current] .wn-life-caption strong { color: var(--route) }
+  & .wn-life-branches { display: flex; flex-direction: column; justify-content: center; padding-block: 5px;
+    overflow: hidden; gap: 1px; min-width: 0 }
+  & .wn-station .wn-leader { width: 1px; height: 1px; position: absolute; top: 50%; left: 50%; overflow: visible;
+    color: var(--route); opacity: .7; pointer-events: none }
+  & .wn-life-branches > small { margin-inline-start: 16px }
+  & .wn-life-run { position: relative; display: flex; align-items: center; min-height: 28px; color: var(--tone) }
+  & .wn-life-run[data-before=true] { justify-content: flex-end }
+  & .wn-life-run > i { position: absolute; top: 50%; height: 10px; width: 10px; border: 2px solid var(--tone);
+    background: var(--tone); border-radius: 50%; pointer-events: none; transform: translate(-50%,-50%) }
+  & .wn-life-duration { position: absolute; top: 50%; transform: translateY(-50%); height: 24px; border-radius: 0 }
+  & .wn-life-duration:before { content: ''; width: 100%; height: 7px; background: color-mix(in srgb,var(--tone) 14%,transparent);
+    border-radius: 2px; border-left: 2px solid var(--tone) }
+  & .wn-life-duration:after { content: ''; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--tone) }
+  & .wn-life-run[data-planned=true] > i { background: var(--paper) }
+  & .wn-life-run[data-planned=true] .wn-life-duration:after { border-top-style: dashed }
+  & .wn-life-work, & .wn-life-unscheduled { display: flex; flex-wrap: wrap; gap: 2px 8px; position: relative; padding: 3px 6px;
+    font-size: 13px; line-height: 1.45; color: var(--tone); min-width: 0; min-height: 26px; overflow-wrap: anywhere }
+  & .wn-life-work b, & .wn-life-unscheduled b { font-weight: 550; color: var(--text) }
+  & .wn-life-work small { font-size: 12px }
+  & .wn-life-work .wn-self { color: var(--accent); background: var(--accent-bg); padding-inline: 4px; border-radius: 3px }
+  & .wn-life-work:hover, & .wn-life-unscheduled:hover, & .wn-life-duration:hover, & .wn-life-update:hover { background: var(--wash) }
+  & .wn-life-unscheduled { margin: 0 12px 6px 16px; justify-content: flex-start }
+  & .wn-life-update { position: absolute; transform: translateX(-7px); font-size: 12px; color: var(--accent); gap: 3px; white-space: nowrap }
+  &.narrow .wn-life-heading { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 3px 10px; padding: 5px 14px; min-height: 72px }
+  &.narrow .wn-life-heading strong { font-size: 15px }
+  &.narrow .wn-life-heading > div { margin-left: 6px }
+  &.narrow .wn-parent-axis { min-height: 94px }
+  &.narrow .wn-span { top: 52px }
+  &.narrow .wn-station { top: 53px }
+  &.narrow .wn-life-finish { top: 65px }
+  &.narrow .wn-life-caption { flex-flow: row wrap; align-items: center; gap: 4px 10px; justify-content: flex-start; padding: 12px 14px 4px }
+  &.narrow .wn-life-caption strong { order: -1; font-size: 14px }
+  &.narrow .wn-life-name { border-right: 0 }
+  &.narrow .wn-life-run { min-height: 34px }
+  &.narrow .wn-life-work { font-size: 13px; background: color-mix(in srgb, var(--paper) 90%, transparent) }
+}
+
+
+.wn .wn-explore {
+  & .wn-track .wn-occurrence span { bottom: 34px; border-radius: 4px; line-height: 24px; font-weight: 600;
+    background: color-mix(in srgb,var(--tone) 6%,var(--paper)); padding: 0 5px }
+  & .wn-track .wn-occurrence:hover span, & .wn-track .wn-occurrence:focus-visible span,
+  & .wn-occurrence[aria-current] span { background: var(--tone); color: var(--paper) }
+  & .wn-occurrence[aria-current] i { box-shadow: 0 0 0 2px var(--tone), 0 0 0 6px color-mix(in srgb,var(--tone) 18%,transparent) }
+  & .wn-occurrence .wn-leader { width: 1px; height: 1px; position: absolute; top: 50%; left: 50%; overflow: visible;
+    opacity: .55; pointer-events: none }
+  & .wn-phase-preview { position: absolute; top: 102px; z-index: 4; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--paper); padding: 16px; box-shadow: var(--shadow); width: min(75%,300px);
+    display: flex; flex-direction: column; align-items: stretch; gap: 7px; pointer-events: none }
+  & .wn-phase-preview strong { color: var(--route); font-size: 16px }
+  & .wn-phase-preview span { display: flex; justify-content: space-between; align-items: center; gap: 8px }
+  &.narrow .wn-phase-preview { top: 159px }
+  &.narrow .wn-work-row .wn-track { min-height: 104px }
+}
+
+
+.wn .wn-far-note { position: absolute; min-height: 23px; font-size: 12px; white-space: pre; color: var(--muted) }
+.wn .wn-far-note[data-late=true] { color: var(--danger) }
+.wn .wn-far-stages { position: absolute; z-index: 6; inset-inline: 0; pointer-events: none }
+.wn .wn-far-phase { position: absolute; transform: translate(-50%,-50%); pointer-events: auto;
+  padding: 0 6px; white-space: nowrap; font-size: 12px; line-height: 1.2; border-radius: 4px; background: var(--paper) }
+.wn .wn-far-phase b { font-weight: 500 }
+.wn .wn-far-phase.current, .wn .wn-far-phase:hover, .wn .wn-far-phase:focus-visible {
+  background: var(--soft); color: var(--route); box-shadow: inset 0 0 0 1px var(--route) }
+.wn .wn-far-phase.current b { font-weight: 700 }
+.wn .wn-far-phase .wn-leader { position: absolute; top: 50%; left: 50%; width: 1px; height: 1px;
+  color: var(--route); pointer-events: none; overflow: visible }
+
+
+.wn .wn-explore {
+  & .wn-follow { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-block: 8px 16px;
+    border-bottom: 1px solid var(--line); padding-bottom: 16px }
+  & .wn-follow-title { display: flex; justify-content: space-between; align-items: center; color: var(--text) }
+  & .wn-follow button { justify-content: flex-start; text-align: left; color: var(--accent); font-size: 12px; padding: 5px 3px }
+  & .wn-follow .wn-counterpart { font-size: 13px; color: var(--accent) }
+  & .wn-follow button span { display: grid; color: var(--body); gap: 2px; overflow-wrap: anywhere }
+  & .wn-follow button span b { color: var(--accent); font-size: 13px }
+  & .wn-follow .wn-follow-entry { color: var(--text); font-size: 13px }
+  & .wn-follow svg { flex-shrink: 0 }
+  &.narrow .wn-follow { margin: 4px 0; display: flex; flex-flow: row wrap; padding: 2px 0 7px; gap: 0 12px }
+  &.narrow .wn-follow-title { width: 100% }
+  &.narrow .wn-follow button span { font-size: 0 }
+  &.narrow .wn-follow .wn-follow-entry { flex-basis: 100%; padding-block: 0 }
+  &.narrow .wn-follow button { padding-block: 5px }
+}
+
+
+.wn .wn-explore {
+  & .wn-track .wn-occurrence span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap }
+  & .wn-track .wn-occurrence[data-quiet=true]:not(:hover,:focus-visible,[aria-current]) span {
+    background: var(--paper); color: var(--muted); font-weight: 450 }
+  & .wn-track .wn-occurrence[data-quiet=true]:not([aria-current]) i { background: var(--paper); width: 8px; height: 8px }
+  & .wn-occurrence[data-asset-pin] i { width: 6px; height: 6px; border-radius: 50%; transform: none }
+  & .wn-occurrence[aria-current], & .wn-occurrence:focus-visible, & .wn-occurrence:hover { z-index: 1 }
+  & .wn-after-plan { pointer-events: none; position: absolute; top: 50%; height: 1px;
+    border-top: 1px dotted var(--muted) }
+  & .wn-trail { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px }
+  & .wn-trail button { line-height: 1.4; text-align: left }
+  & .wn-trail .wn-ctl, & .wn-owners .wn-ctl { flex: none; width: 22px; height: 22px }
+  & .wn-trail svg { flex: none }
+  &.reading .wn-work-caption strong { font-size: 17px }
+  &.reading .wn-work-caption { min-height: 24px }
+  &.reading .wn-work-name { padding-top: 8px }
+  & .wn-test-scopes { margin-bottom: 14px }
+  & .wn-run-summary, & .wn-handoff { align-self: flex-start; font-size: 12px; gap: 5px; min-height: 23px; color: var(--muted) }
+  & .wn-handoff b { color: var(--tone); white-space: nowrap }
+  & .wn-run-summary:hover, & .wn-handoff:hover { color: var(--accent) }
+  & .wn-test-scopes { display: grid; font-variant-numeric: tabular-nums; gap: 1px }
+  & .wn-test-scopes button { font-size: 12px; justify-content: space-between; gap: 5px; text-align: left;
+    min-height: 24px; color: var(--muted); overflow-wrap: anywhere }
+  & .wn-test-scopes b { color: var(--tone); white-space: nowrap }
+  & .wn-test-scopes button:first-child { color: var(--text) }
+  &.reading .wn-work-row { border-bottom: none; grid-template-rows: 114px }
+  &.reading .wn-work-name { gap: 5px; min-height: 114px; align-self: start; padding-bottom: 9px; z-index: 1 }
+  &.reading .wn-work-aside { padding-top: 8px }
+  & .wn-work-aside button:hover { background: var(--wash) }
+  & .wn-journal { position: relative; min-width: 0; padding: 0 0 28px; cursor: default; overflow: visible;
+    font-variant-numeric: tabular-nums; background: color-mix(in srgb,var(--paper) 94%,transparent) }
+  & .wn-strands { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 0 }
+  & .wn-strand { grid-area: 1 / 1; position: relative; align-self: start; color: var(--muted) }
+  & .wn-drop { position: absolute; width: 1px; height: 1px; left: 50px; top: 0;
+    overflow: visible; opacity: .46; pointer-events: none }
+  & .wn-strand[data-has-focus] .wn-drop { color: var(--route); opacity: .9; stroke-width: 1.5px }
+  & .wn-strand:before { content: ''; position: absolute; width: 1px; top: 0; bottom: 21px; left: 50px;
+    background: var(--line); pointer-events: none }
+  & .wn-moment { position: relative; min-width: 0 }
+  & .wn-date-knot { display: flex; padding-block: 5px 9px; align-items: center; gap: 18px; min-height: 38px }
+  & .wn-date-knot button { color: var(--text); width: 50px; flex: none; min-height: 25px; padding-right: 8px; font-weight: 650;
+    font-size: 14px; white-space: nowrap; justify-content: flex-end }
+  & .wn-date-knot button:hover { color: var(--accent) }
+  & .wn-date-knot small { overflow-wrap: anywhere; line-height: 1.35; font-size: 12px }
+  & .wn-date-knot:before { content: ''; position: absolute; left: 47px; width: 7px; height: 7px;
+    transform: rotate(45deg); background: var(--muted) }
+  & .wn-date-knot[data-own=true]:before { background: var(--route) }
+  & .wn-moment-content { display: grid; grid-template-columns: 42px minmax(0,1fr); column-gap: 19px;
+    padding: 3px 0 8px; position: relative; line-height: 1.5; color: var(--body) }
+  & .wn-moment-content time { font-size: 12px; color: var(--muted); text-align: right; padding-top: 7px }
+  & .wn-reading-line, & .wn-asset { min-height: 35px; justify-content: flex-start; white-space: normal;
+    display: flex; text-align: left; font-size: 14px; width: 100%; line-height: 1.55; position: relative;
+    padding: 4px 8px; border-radius: 5px; min-width: 0; overflow-wrap: anywhere }
+  & .wn-reading-line:hover, & .wn-asset:hover { background: var(--wash) }
+  & .wn-reading-line i { position: absolute; left: -15px; top: 12px; width: 9px; height: 9px;
+    background: var(--paper); border: 2px solid var(--tone); border-radius: 50%; box-shadow: 0 0 0 3px var(--paper) }
+  & .wn-reading-line:is([data-tone=fail],[data-tone=pass],[data-tone=blocked]) i { background: var(--tone) }
+  & .wn-reading-line > span, & .wn-asset span { display: grid; gap: 1px }
+  & .wn-reading-line .wn-title { color: var(--body) }
+  & .wn-reading-line b { color: var(--tone); font-size: 13px }
+  & .wn-reading-line small { overflow-wrap: anywhere }
+  & .wn-reading-line[aria-current] { color: var(--text); background: color-mix(in srgb,var(--tone) 7%,var(--paper)) }
+  & .wn-reading-line[aria-current] i { box-shadow: 0 0 0 3px var(--paper),0 0 0 5px var(--tone) }
+  & .wn-reading-line[data-related] { box-shadow: inset 2px 0 var(--tone) }
+  & .wn-asset { align-items: flex-start; color: var(--accent); gap: 7px }
+  & .wn-asset svg { flex: none; margin-top: 2px }
+  & .wn-asset b { font-size: 13px; font-weight: 550 }
+  & .wn-asset[data-agent-hint], & .wn-asset[data-muted=true] { color: var(--body) }
+  & .wn-asset[data-muted=true] b { color: var(--muted); font-weight: 400 }
+  & .wn-asset small { font-size: 12px }
+  & .wn-asset:not(.wn-run-sources *):before { content: ''; position: absolute; left: -14px; top: 12px;
+    width: 7px; height: 7px; background: var(--paper); border: 1px solid currentColor; transform: rotate(45deg) }
+  & .wn-run-sources { display: flex; flex-wrap: wrap; gap: 0 6px }
+  & .wn-run-sources .wn-asset { align-items: center; width: auto; min-height: 26px; font-size: 12px }
+  & .wn-run-sources .wn-asset svg { margin: 0 }
+  & .wn-references { display: flex; flex-flow: row wrap; padding: 10px 24px; gap: 12px }
+  & .wn-references .wn-asset { width: auto }
+  &.narrow.reading .wn-work-row { grid-template-rows: 114px }
+  &.narrow.reading > .wn-work-name { min-height: 74px; width: 100%; flex: none; border-bottom: 1px solid var(--fine);
+    background: var(--paper); padding-block: 5px; gap: 0 }
+  &.narrow.reading .wn-work-caption strong { font-size: 15px }
+  &.narrow.reading .wn-trail { gap: 5px }
+  &.narrow.reading .wn-trail button { font-size: 12px }
+  &.narrow.reading .wn-trail button:first-of-type { margin-left: -5px }
+  &.narrow.reading .wn-owners .wn-ctl { width: 28px; height: 28px }
+  &.narrow.reading .wn-trail .wn-ctl { width: 30px; height: 28px }
+  &.narrow.reading .wn-execution { font-size: 11px; margin-bottom: 2px }
+  &.narrow.reading .wn-work-aside { order: 2; padding-top: 0 !important }
+  &.narrow .wn-test-scopes { display: flex; flex-flow: wrap; gap: 2px 12px }
+  &.narrow .wn-work-row { padding-block: 3px }
+  &.narrow .wn-work-name { gap: 2px }
+  &.narrow .wn-run-summary, &.narrow .wn-handoff { min-height: 24px }
+  &.narrow.reading .wn-work-row { padding-block: 0 }
+}
+
 `;

@@ -55,7 +55,7 @@ function region(ctx: Context, outline: Point[], color: string, z: number, focus:
 export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  const { c, d } = nav;
+  const { lens: c, d } = nav;
   const ratio = Math.min(2, devicePixelRatio || 1);
   const w = d.width, h = d.height;
   if (canvas.width !== Math.round(w * ratio)) canvas.width = Math.round(w * ratio);
@@ -94,12 +94,13 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   ctx.setLineDash([]);
   // A focused phase uses this same calendar grid. Its parent line and
   // branches keep their dates in the interactive foreground.
-  if (nav.local) { ctx.restore(); return; }
+  if (nav.whole || (nav.local && (!nav.fade || nav.world.byId.has(nav.backdrop?.key ?? '')))) { ctx.restore(); return; }
   const routes = nav.visible;
-  const items = routes.filter(r => x(r.right + 180) > -260 && x(r.left - 180) < w + 260
+  const items = routes.filter(r => r.row.r.id !== nav.local?.route.row.r.id && x(r.right + 180) > -260 && x(r.left - 180) < w + 260
     && y(r.center.y + 172) > -160 && y(r.center.y - 172) < h + 160);
-  const chosen = nav.selected;
+  const chosen = nav.backdrop ? nav.nodes.get(nav.backdrop.key) : nav.selected;
   const hovered = hot && nav.nodes.get(hot);
+  ctx.globalAlpha = nav.backdrop ? nav.fade : 1;
   if (nav.aligned) for (const r of routes) {
     const top = y(r.center.y - rowPitch / 2);
     if (top > h || top < -rowPitch * z) continue;
@@ -157,7 +158,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     const alpha = nav.c.trace && !traceInfo(nav, r.row) ? .16
       : chosen && !highlighted ? 1 - smooth(1.16, 1.63, z) * .72 : 1;
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
     const track = r.path.map(point);
     const size = clamp(2 * z ** .28, 1.2, 3);
     const current = r.path.findIndex(p => 'source' in p && p.source === r.row.current);
@@ -198,7 +199,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
         arc(ctx, previous, 3.2, paper, warning, 1.4);
       }
     }
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
     for (const e of r.events) if (z > 1.47) arc(ctx, point(e), 3, paper, color, 1.5);
     for (const stop of r.stops) {
       const p = point(stop);
