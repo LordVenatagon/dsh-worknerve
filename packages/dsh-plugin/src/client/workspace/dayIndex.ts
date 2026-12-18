@@ -1,4 +1,5 @@
 import { projection, rowPitch } from './geometry.ts';
+import { verificationRisk } from './progress.ts';
 import { traceInfo } from './connections.ts';
 import { keyOf, md } from './data.ts';
 import { control, icon, type UI } from './ui.ts';
@@ -38,6 +39,8 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const { r, late, hue } = row;
         const stage = row.activePhases.map(p => p.title).join('、') || (r.lifecycle === 'completed' ? '已完成' : '阶段未知');
         const mark = marks.get(r.id);
+        const risk = !compact && verificationRisk(v, r.id, row.current);
+        const onMap = !compact && placed?.has('mark/' + r.id);
         const mine = (mineWork?.byReq.get(r.id) ?? []).filter(item => !placed?.has('my-work/' + item.id));
         const plan = nav.world.byId.get(r.id)?.finish.key;
         const onAxis = plan && placed?.has(plan);
@@ -45,7 +48,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const context = [signal, due].filter(Boolean).join('　');
         const material = mark && (trace?.kind === 'person' || mark.target.kind === 'document' || mark.target.kind === 'evidence' || mark.fixed);
         const open = mark && (trace || mark.fixed || mark.label !== '需求说明') && material;
-        const hint = r.id + ' · ' + r.title + ' · ' + stage + ' · ' + signal;
+        const hint = [r.id, r.title, stage, signal, risk].filter(Boolean).join(' · ');
         return h('div', { key: r.id, className: 'wn-entry', 'data-ink': hue,
           style: aligned ? { top: y(center(r.id)) - height/2, height } : undefined,
           onFocus: aligned ? () => {
@@ -62,17 +65,17 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 title: '查看完整需求 · ' + hint, onClick: () => { if (mobile) hide(); nav.go(nav.world.byId.get(r.id)!.title); } },
                 h('strong', null, r.title)),
               h('button', { type: 'button', 'data-current': r.id, 'data-place': row.current?.id ?? r.id,
-                title: hint, 'aria-label': r.title + ' · ' + stage,
+                title: hint, 'aria-label': [r.title, stage, risk].filter(Boolean).join(' · '),
                 onClick: () => { if (mobile) hide(); nav.current(r.id); } },
                 h('small', null, aligned && !compact && r.id + ' · ', !dense && stage,
-                  owns(row) ? ' · 当前负责' : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
+                  owns(row) ? ' · 当前负责' : risk ? ' · ' + risk : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
                   !showMine && mine.length ? (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项' : ''),
                 !dense && row.current && icon(h, 'chevron-right', 12)),
               aligned && !compact && context && h('small', { className: late ? 'wn-danger' : blocked ? 'wn-urgent' : '' }, context)),
             !aligned && !open && h('small', { className: late ? 'wn-danger' : blocked || change ? 'wn-urgent' : '' }, signal)),
           open && h('button', { type: 'button', className: 'wn-shortcut' + (mark.target.kind === 'task' && !mark.fixed ? ' wn-urgent' : ''), 'data-shortcut': mark.target.id,
-            title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
-            onClick: () => ui.read(mark) }, icon(h, mark.fixed ? 'bookmark' : mark.target.kind === 'task' ? 'alert' : mark.target.kind, 15), !dense && mark.label),
+            'aria-label': mark.label + ' · ' + r.title, title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
+            onClick: () => ui.read(mark) }, icon(h, mark.fixed ? 'bookmark' : mark.target.kind === 'task' ? 'alert' : mark.target.kind, 15), !dense && !onMap && mark.label),
           showMine && mine.length > 0 && h('div', { className: 'wn-mine-list', 'data-mine-list': r.id },
             mine.slice(0, 2).map(item => h('button', { key: item.id, type: 'button', className: 'wn-mine-item tone-' + item.tone,
               'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone,

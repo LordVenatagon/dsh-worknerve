@@ -1,7 +1,7 @@
 import { day } from './data.ts';
 import { inFrame, linked, traceInfo } from './connections.ts';
 import type { CameraDriver } from './camera.ts';
-import { clamp, mix, projection, rowPitch, regionPad, smooth, unit, type Point } from './geometry.ts';
+import { clamp, mix, ownsDate, projection, rowPitch, regionPad, smooth, unit, type Point } from './geometry.ts';
 
 export const colors = ['#087f75', '#4d70a3', '#7367a7', '#99714b', '#397d9b', '#607888'];
 const night = ['#46dac0', '#8faeff', '#c9a5ff', '#ffae75', '#5cc9ee', '#c7d6e3'];
@@ -101,8 +101,8 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   const chosen = nav.backdrop ? nav.nodes.get(nav.backdrop.key) : nav.selected;
   const hovered = hot && nav.nodes.get(hot);
   ctx.globalAlpha = nav.backdrop ? nav.fade : 1;
-  if (nav.aligned) for (const r of routes) {
-    const top = y(r.center.y - rowPitch / 2);
+  if (nav.aligned || nav.inlineRows) for (const r of routes) {
+    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? 9 : 0);
     if (top > h || top < -rowPitch * z) continue;
     if (hovered && hovered.req === r.row.r.id) {
       ctx.fillStyle = dark ? '#ffffff08' : '#3669a609';
@@ -115,7 +115,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   for (const r of items) {
     const color = palette[r.row.hue];
     const focused = hovered && hovered.req === r.row.r.id;
-    if (nav.aligned || !focused || chosen?.phase) continue;
+    if (nav.aligned || nav.inlineRows || !focused || chosen?.phase) continue;
     const alpha = nav.c.trace && !traceInfo(nav, r.row) ? .12 : 1;
     ctx.save();
     ctx.globalAlpha = alpha * .28 * (1 - smooth(1.3, 4.1, z) * .92);
@@ -262,6 +262,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     }
     ctx.globalAlpha = alpha;
     for (const stop of r.stops) {
+      if (!ownsDate(stop)) continue;
       const pt = point(stop);
       if (!on(pt, 60)) continue;
       const active = stop.source.state === 'current';
@@ -291,9 +292,10 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     }
     if (on(end) && z > .45) {
       if (track.at(-1) && r.path.at(-1) === r.finish) arc(ctx, end, 5, paper, color, 2);
-      line({ x: end.x, y: end.y - 8 }, { x: end.x, y: end.y - 29 }, r.row.late ? late : color, 1.7);
-      ctx.beginPath(); ctx.moveTo(end.x, end.y - 29); ctx.lineTo(end.x + 13, end.y - 25);
-      ctx.lineTo(end.x, end.y - 20); ctx.fillStyle = r.row.late ? late : color; ctx.fill();
+      const top = end.y - (nav.inlineRows ? 21 : 29);
+      line({ x: end.x, y: end.y - 8 }, { x: end.x, y: top }, r.row.late ? late : color, 1.7);
+      ctx.beginPath(); ctx.moveTo(end.x, top); ctx.lineTo(end.x + 13, top + 4);
+      ctx.lineTo(end.x, top + 9); ctx.fillStyle = r.row.late ? late : color; ctx.fill();
     }
     ctx.restore();
   }

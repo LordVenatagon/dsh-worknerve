@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
-import { sanitizeScene, sceneKey, scenePrefix } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
+import { sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 
 if (typeof globalThis.cancelAnimationFrame !== 'function') globalThis.cancelAnimationFrame = () => 0;
 
@@ -68,6 +68,34 @@ test('only state valid for the current view survives; revoked or unknown objects
   assert.equal(sanitizeScene(v, { ...rawScene(), camera: { ...camera, z: 'x' } }), undefined);
   assert.equal(sanitizeScene(v, { ...rawScene(), version: 2 }), undefined);
   assert.equal(sanitizeScene(v, null), undefined);
+});
+
+test('stored bookmarks omit search words and extra fields even in nested targets and legacy entries', t => {
+  const v = make(), stored = new Map(), prior = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value),
+    removeItem: key => stored.delete(key), key: index => [...stored.keys()][index],
+    get length() { return stored.size; }
+  } });
+  t.after(() => prior ? Object.defineProperty(globalThis, 'sessionStorage', prior) : Reflect.deleteProperty(globalThis, 'sessionStorage'));
+  const raw = rawScene();
+  const phrase = '异常回滚步骤';
+  raw.details[1].match = phrase;
+  raw.details[1].cluster = [{ ...raw.details[1], title: phrase }];
+  raw.compare[0].match = phrase;
+  raw.fixed[0][1].text = phrase;
+  raw.stack.push({ c: { ...camera, key: phrase }, focus: phrase });
+  raw.camera.text = phrase;
+  stored.set('different-app', 'keep');
+  saveScene(v, raw);
+  const encoded = stored.get(sceneKey(v));
+  assert.ok(encoded && !encoded.includes(phrase));
+  assert.equal(JSON.parse(encoded).details[1].cluster[0].id, 'DOC-101-DESIGN');
+  stored.set(sceneKey(v), JSON.stringify(raw));
+  assert.equal(loadScene(v).details[1].id, 'DOC-101-DESIGN');
+  assert.equal(stored.get(sceneKey(v)), encoded, 'old memory is sanitized immediately on read');
+  clearSceneStorage();
+  assert.deepEqual([...stored], [['different-app', 'keep']]);
 });
 
 test('camera restore accepts coordinates in the authorized world and rejects stale selections', () => {

@@ -30,6 +30,20 @@ export function sceneKey(v: View) {
   const who = v.viewer ? v.viewer.binding + ':' + v.viewer.personId : 'general';
   return scenePrefix + digest(who + '|' + v.snapshot.businessTimeZone + '|' + ids);
 }
+const idsByView = new WeakMap<View, Set<string>>();
+function visibleId(v: View, raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw) return false;
+  let ids = idsByView.get(v);
+  if (!ids) {
+    ids = new Set([...v.places.values()].map(place => place.id));
+    for (const id of v.byId.keys()) ids.add(id + '/delivery');
+    idsByView.set(v, ids);
+  }
+  if (ids.has(raw)) return true;
+  // A leaf on a task is identified by the task id and the typed object id.
+  const split = raw.indexOf('/');
+  return split > 0 && v.tasks.has(raw.slice(0, split)) && v.places.has(raw.slice(split + 1));
+}
 function camera(v: View, raw: any): SceneCamera | undefined {
   if (!raw || typeof raw !== 'object') return;
   const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z), time = Number(raw.time);
@@ -40,12 +54,14 @@ function camera(v: View, raw: any): SceneCamera | undefined {
     ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
   return { x, y, z, time,
     ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
-    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: typeof raw.key === 'string' ? raw.key : '', filter, trace };
+    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter, trace };
 }
 function baseTarget(v: View, raw: any): Target | undefined {
   if (!raw || typeof raw !== 'object' || typeof raw.kind !== 'string' || typeof raw.id !== 'string') return;
-  const target: Target = { kind: raw.kind, id: raw.id, ...(typeof raw.req === 'string' ? { req: raw.req } : {}) };
-  return v.places.has(keyOf(target)) ? target : undefined;
+  const place = v.places.get(keyOf(raw));
+  if (!place || place.kind !== raw.kind || place.id !== raw.id) return;
+  const req = typeof raw.req === 'string' && v.byId.has(raw.req) ? raw.req : undefined;
+  return { kind: place.kind, id: place.id, ...(req ? { req } : {}) };
 }
 function target(v: View, raw: any, cluster: boolean): Target | undefined {
   const base = baseTarget(v, raw);
@@ -68,7 +84,7 @@ export function sanitizeScene(v: View, raw: any): Scene | undefined {
   if (!c) return;
   const stack = (Array.isArray(raw.stack) ? raw.stack : []).flatMap((entry: any) => {
     const c = camera(v, entry?.c);
-    return c ? [{ c, ...(typeof entry.focus === 'string' ? { focus: entry.focus } : {}) }] : [];
+    return c ? [{ c, ...(visibleId(v, entry.focus) ? { focus: entry.focus } : {}) }] : [];
   }).slice(-48);
   const fixed = (Array.isArray(raw.fixed) ? raw.fixed : []).flatMap((entry: any) => {
     if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !v.byId.has(entry[0])) return [];
@@ -90,12 +106,24 @@ function storage(): Storage | undefined {
 }
 export function loadScene(v: View): Scene | undefined {
   try {
-    const text = storage()?.getItem(sceneKey(v));
-    return text ? sanitizeScene(v, JSON.parse(text)) : undefined;
+    const store = storage();
+    const key = sceneKey(v);
+    const text = store?.getItem(key);
+    if (!text || !store) return;
+    // Immediately retire any free text written by earlier builds.
+    store.removeItem(key);
+    const clean = sanitizeScene(v, JSON.parse(text));
+    if (clean) store.setItem(key, JSON.stringify(clean));
+    return clean;
   } catch { return undefined; }
 }
 export function saveScene(v: View, scene: Scene) {
-  try { storage()?.setItem(sceneKey(v), JSON.stringify(scene)); } catch { /* storage unavailable or full */ }
+  // In-memory targets can include search text, previews and clustered items.
+  // Apply the same allowlist on every write, including a pagehide flush.
+  try {
+    const clean = sanitizeScene(v, scene);
+    if (clean) storage()?.setItem(sceneKey(v), JSON.stringify(clean));
+  } catch { /* storage unavailable or full */ }
 }
 export function clearSceneStorage() {
   try {

@@ -1,5 +1,6 @@
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
-import { clamp, projection, rowPitch, smooth, unit, type Node, type Point } from './geometry.ts';
+import { clamp, ownsDate, projection, rowPitch, smooth, unit, type Node, type Point } from './geometry.ts';
+import { inlineRoute } from './inlineRoute.ts';
 import { guide, traceInfo, ways } from './connections.ts';
 import { packCaptions, captionWidth } from './rail.ts';
 import { at, avatar, icon, type UI } from './ui.ts';
@@ -117,6 +118,10 @@ export function routes(ui: UI, overviewOpen = false) {
     const name = r.title;
     const middle = point(route.center);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
+    if (nav.inlineRows && !nav.backdrop) {
+      buttons.push(inlineRoute(ui, route, middle.y));
+      continue;
+    }
     const reason = traceInfo(nav, row);
     const strength = trace && !reason ? .15 : selected && selected.req !== r.id ? 1 - smooth(1.03, 2.4, z) * .52 : 1;
     const focus = selected?.req === r.id;
@@ -131,8 +136,11 @@ export function routes(ui: UI, overviewOpen = false) {
       const points = stops.filter(s => s.date).map(s => ({ id: s.id, x: point(s).x,
         width: Math.max(s.id === next?.id ? 90 : 78, captionWidth(s.source.title, 13)), priority: s.id === next?.id || s.source.state === 'current' ? 2 : 1 }));
       const pen = row.current && stops.find(s => s.id === row.current?.id);
-      const last = Math.max(point(finish).x, ...points.map(p => p.x));
-      const first = Math.min(point(finish).x, ...points.map(p => p.x));
+      // Reserve the real width of the names before positioning the delivery
+      // note. Hovering a row must not move the note from under the pointer.
+      const positions = packCaptions(points, width, 5, 12);
+      const last = Math.max(point(finish).x, ...points.map(p => Math.max(p.x, (positions.get(p.id) ?? p.x) + p.width / 2)));
+      const first = Math.min(point(finish).x, ...points.map(p => Math.min(p.x, (positions.get(p.id) ?? p.x) - p.width / 2)));
       const amount = Math.max(0, width - last - (middle.y > height - 200 ? 78 : 12));
       const lead = first - (middle.y < 68 ? 70 : 15);
       const after = amount >= 186 || amount >= lead;
@@ -148,7 +156,6 @@ export function routes(ui: UI, overviewOpen = false) {
           onClick: () => nav.go(title) }, note));
       }
       if (expanded) {
-        const positions = packCaptions(points, width, 5, 12);
         // The overview expands *within* the pointed row. Never cover the
         // preceding requirement or move the calendar underneath the cursor.
         const half = Math.max(9, Math.floor(z * rowPitch / 2) - 1);
@@ -282,11 +289,14 @@ export function routes(ui: UI, overviewOpen = false) {
       const a = s.source, isCurrent = a.state === 'current', isNext = a.id === next?.id;
       const status = phaseState[a.state];
       const dateText = s.date ? (a.actualDate ? '实际 ' : '计划 ') + md(s.date) : '日期未知';
-      const hint = `${r.id} · ${a.title} · ${status} · ${dateText} · ${a.tasks.length} 项任务`;
+      const anchor = ownsDate(s);
+      const others = s.dateAnchor && anchor ? stops.filter(it => it !== s && it.date === s.date) : [];
+      const hint = [r.id, a.title, status, dateText, a.tasks.length + ' 项任务',
+        others.length && '同日还有' + others.map(it => it.source.title).join('、')].filter(Boolean).join(' · ');
       const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : nav.go(s);
       if (on(p, 15) && (s.date || z >= .55)) {
-        hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
-        const detail = isCurrent || isNext || z >= 1.17 || !s.date;
+        if (anchor) hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
+        const detail = !anchor || isCurrent || isNext || z >= 1.17 || !s.date;
         const near = selected?.phase === s.id;
         const deep = near && z > 2.35 && !selected?.task;
         const w = Math.max(deep ? 162 : detail ? 82 : 46, measure(a.title, isCurrent ? 15 : 13) + 11);
@@ -295,14 +305,17 @@ export function routes(ui: UI, overviewOpen = false) {
         const pad = Math.max(0, (112 - 2 * unit * nav.c.z * nav.c.time) / 2);
         const push = z < 1.55 ? (isCurrent ? -1 : isNext ? 1 : 0) * pad : 0;
         labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : detail ? 44 : 25,
-          priority: (focus && isCurrent ? 55 : 0) + (isCurrent ? 97 : isNext ? 96 : 63) + (near ? 22 : 0),
+          priority: (focus && isCurrent ? 55 : 0) + (isCurrent ? 97 : isNext ? 96 : !anchor ? 91 : 63) + (near ? 22 : 0),
           alpha: strength * smooth(isCurrent || isNext ? .32 : .48, isCurrent || isNext ? .56 : .7, z),
-          offsets: quiet ? [[push, dy], [0, dy], [w * .28, dy], [-w * .28, dy], [w * .36, dy], [0, -dy - 10]] :
+          offsets: !anchor ? [[w + 38, dy], [-w - 38, dy], [w + 38, -dy - 8], [-w - 38, -dy - 8],
+            [2 * w + 38, dy], [-2 * w - 38, dy]] : quiet ? [[push, dy], [0, dy], [w * .28, dy], [-w * .28, dy], [w * .36, dy], [0, -dy - 10]] :
             [[push, offset * dy], [0, offset * dy], [-w * .23, offset * dy], [w * .23, offset * dy], [0, -offset * dy],
             [w * .5 + 18, 0], [-w * .5 - 18, 0]],
-          className: 'wn-stage state-' + a.state + (deep ? ' selected' : ''), hint, onClick: choose,
+          className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
+          hint, onClick: choose, props: !anchor ? { 'data-same-day': s.dateAnchor } : {},
           content: h('span', null, h('b', null, a.title),
-            detail && h('small', null, isNext ? '下一步 ' + md(s.date) : isCurrent ? '当前 · ' + md(s.date) : dateText),
+            detail && h('small', null, !anchor ? '同日 ' + md(s.date) : isNext ? '下一步 ' + md(s.date)
+              : isCurrent ? '当前 · ' + md(s.date) : dateText),
             deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,
               a.kind === 'verification' ? ' 已执行 · 测试明细' : ' 已完成 · 分项进度')) });
       }

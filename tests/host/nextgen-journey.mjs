@@ -37,14 +37,47 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
       return n.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     }), 'click target is covered: ' + el);
   };
+  const checkDay = async () => {
+    const before = await read();
+    const planned = attr('pin','PH-104-5'), later = attr('label','PH-104-6');
+    await checkVisible(planned);
+    await expect(attr('pin','PH-104-6')).toHaveCount(0);
+    await expect(later).toContainText('同日');
+    await checkVisible(later);
+    await page.mouse.move(...await point(planned));
+    await page.mouse.wheel(0, -160);
+    await delay(520);
+    await expect(app()).toHaveAttribute('data-target','PH-104-5');
+    await checkVisible(attr('pin','PH-104-5'));
+    await key('Escape');
+    await assertRestored(before, 'same-day pin returns to the same calendar');
+    await click(planned);
+    await expect(app()).toHaveAttribute('data-target','PH-104-5');
+    await key('Escape');
+    await click(later);
+    await expect(app()).toHaveAttribute('data-target','PH-104-6');
+    await expect(attr('pin','PH-104-5')).toHaveCount(0);
+    await checkVisible(attr('pin','PH-104-6'));
+    await key('Escape');
+    await assertRestored(before, 'the other same-day phase also returns');
+  };
   const home = await read();
   await snap('journey-01-work');
+  await expect(attr('current', 'R-104')).toContainText('1 未通过');
+  await checkDay();
   await click(attr('requirement', 'R-104'));
   await expect(attr('life-stage', 'PH-104-4')).toContainText('数据一致性检查');
   await sameX(attr('life-pin', 'T-104-3-1'), attr('pin', 'PH-104-3'), 'development actual date');
   await sameX(attr('life-pin', 'T-104-4-1'), attr('pin', 'PH-104-4'), 'regression plan');
   await expect(attr('life-stage','PH-104-1').locator('.wn-life-duration')).toHaveCount(0);
   await snap('journey-02-delivery');
+  const lifecycle = await read();
+  const peer = attr('phase', 'PH-104-6');
+  await checkVisible(peer);
+  await click(peer);
+  await expect(app()).toHaveAttribute('data-target', 'PH-104-6');
+  await key('Escape');
+  await assertRestored(lifecycle, 'same-date lifecycle text keeps its own identity');
   await key(']');
   await sameX(attr('life-pin', 'T-104-3-1'), attr('pin', 'PH-104-3'), 'after changing calendar scale');
   await key('Home');
@@ -60,6 +93,11 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   for (const label of await labels.all()) {
     const b = await label.boundingBox();
     assert.ok(b.y >= box.y - 1 && b.y + b.height <= box.y + box.height + 1, 'stage choices stay in the pointed row');
+  }
+  const bounds = await attr('summary', 'R-104').boundingBox();
+  for (const name of await labels.all()) {
+    const b = await name.boundingBox();
+    assert.ok(b.x + b.width <= bounds.x || bounds.x + bounds.width <= b.x, 'phase names do not overlap the delivery');
   }
   await snap('journey-03-overview');
   const development = attr('overview-stage', 'PH-104-3');
@@ -200,9 +238,9 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await click(attr('caption', failed));
   await select(failed);
   await checkVisible(run);
-  const widths = [320, 375, 390, 768, 1024, 1181, 1280, 390];
+  const widths = [320, 375, 390, 768, 780, 820, 900, 959, 960, 1024, 1181, 1280, 390];
   for (const width of widths) {
-    await page.setViewportSize({ width, height: phone.height });
+    await page.setViewportSize({ width, height: width === 780 || width === 900 ? 740 : phone.height });
     await delay(170);
     const layout = await app().evaluate(el => ({
       left: el.scrollLeft, width: el.clientWidth, content: el.scrollWidth,
@@ -211,6 +249,17 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     assert.ok(!layout.left && Math.max(layout.header, layout.legend, layout.content) <= layout.width,
       'no spill or horizontal jump after updates at ' + width + ': ' + JSON.stringify(layout));
     await select(failed);
+    if (width >= 768 && width < 960) {
+      await work.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await delay(180);
+      const add = attr('add-event', failed);
+      await checkVisible(add);
+      if (width === 780) {
+        await click(add, 230);
+        await expect(attr('compare', 'event/' + failed)).toBeVisible();
+        await click(button('清空共同观察'), 230);
+      }
+    }
   }
   await work.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await delay(260);
@@ -223,5 +272,33 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await expect(app().locator('#mp-inspector')).toContainText('migration-2026.12.16');
   await key('Escape');
   await select(failed);
-  return { anchor, positions, clock, observations, widths };
+  await key('Home');
+  await checkVisible(attr('map-req', 'R-113'));
+  await expect(attr('inline', 'R-113')).toContainText('已超期 6 天');
+  await expect(attr('inline', 'R-104')).toContainText('结果不一致');
+  await checkVisible(attr('spot', 'DOC-101-DESIGN').or(attr('spot', 'EVD-REV2-R101-1')));
+  await snap('journey-14-phone-home');
+  await checkDay();
+  await page.setViewportSize({ width: 780, height: 740 });
+  await key('Home');
+  await checkDay();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await key('Home');
+  await key('Control+k');
+  const phrase = '异常回滚步骤';
+  await page.getByRole('combobox').fill(phrase);
+  await click(app().locator('.wn-result-snippet').first());
+  await expect(app().locator('#mp-inspector')).toContainText(phrase);
+  const memory = () => page.evaluate(() => Object.keys(sessionStorage)
+    .filter(k => k.startsWith('worknerve.nextgen.scene.')).map(k => sessionStorage.getItem(k) ?? '').join(''));
+  const encoded = await memory();
+  assert.ok(encoded.includes('DOC-104-RELEASE') && !encoded.includes(phrase) && !encoded.includes('"match"'));
+  await page.evaluate(() => { location.hash = 'wnw-r101'; });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await delay(1350);
+  const atlas = page.locator('[data-atlas-app]');
+  if (!await atlas.isVisible()) await button('需求动态').click();
+  await expect(atlas).toBeVisible({ timeout: 18000 });
+  assert.equal(await memory(), '', 'explicit fallback discards all map observation keys');
+  return { anchor, positions, clock, observations, widths, legacyCleared: true };
 }

@@ -155,17 +155,21 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     // stay visibly unresolved rather than collapsing into one green result.
     const groups = new Map<string, Signal[]>();
     for (const run of newest) {
-      const key = JSON.stringify([run.environment ?? '', run.version ?? '']);
+      const key = JSON.stringify([run.environment?.trim() ? run.environment : null, run.version?.trim() ? run.version : null]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(run);
     }
     testScopes.set(id, [...groups.values()].map(scope => {
       const latest = scope[0];
-      const tied = scope.some(r => Date.parse(r.at!) === Date.parse(latest.at!) && r.type !== latest.type);
+      // Legacy rows can lack either dimension. Matching omissions are not
+      // evidence that two runs used the same build and environment.
+      const incomplete = !latest.environment?.trim() || !latest.version?.trim();
+      const conflict = scope.some(r => r.type !== latest.type &&
+        (incomplete || Date.parse(r.at!) === Date.parse(latest.at!)));
       return {
-        ...(latest.environment !== undefined ? { environment: latest.environment } : {}),
-        ...(latest.version !== undefined ? { version: latest.version } : {}),
-        outcome: tied ? '结果待核' : latest.type === 'test-passed' ? '通过' : '未通过',
+        ...(latest.environment?.trim() ? { environment: latest.environment } : {}),
+        ...(latest.version?.trim() ? { version: latest.version } : {}),
+        outcome: conflict ? '结果待核' : latest.type === 'test-passed' ? '通过' : '未通过',
         runs: scope
       };
     }));

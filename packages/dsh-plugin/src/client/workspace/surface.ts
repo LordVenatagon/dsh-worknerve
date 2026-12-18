@@ -22,6 +22,7 @@ import { styles } from './styles.ts';
 interface Props {
   view: View;
   control: (action: 'revoke' | 'next') => void;
+  canRemember: () => boolean;
   busy: boolean;
   failure: string;
 }
@@ -40,7 +41,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const h = React.createElement;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, control: send, busy, failure }: Props) {
+  return function Surface({ view: v, control: send, canRemember, busy, failure }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -199,14 +200,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       acknowledged: ackRef.current
     });
     const sceneRef = React.useRef(currentScene); sceneRef.current = currentScene;
+    const flush = () => {
+      if (sceneReady.current && canRemember()) saveScene(viewRef.current, sceneRef.current());
+    };
     layout(() => {
       if (!sceneReady.current) return;
       clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => saveScene(viewRef.current, sceneRef.current()), 140);
+      saveTimer.current = window.setTimeout(flush, 140);
       return () => clearTimeout(saveTimer.current);
     }, [v, nav.c, compared, fixed, details, acknowledged]);
     React.useEffect(() => {
-      const flush = () => { if (sceneReady.current) saveScene(viewRef.current, sceneRef.current()); };
       const away = () => { if (document.visibilityState === 'hidden') flush(); };
       window.addEventListener('pagehide', flush);
       document.addEventListener('visibilitychange', away);
@@ -499,7 +502,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           opacity: c.trace && !traceInfo(nav, o.row) ? .18 : .84, strokeWidth: 2.5, fill: 'none', strokeLinecap: 'round' })),
       h('rect', { x: mx(start.x), y: my(start.y), width: Math.max(3, mx(end.x) - mx(start.x)),
         height: Math.max(3, my(end.y) - my(start.y)), rx: 3, stroke: 'var(--accent)', strokeWidth: 1.7, fill: 'var(--accent)', fillOpacity: .1 })));
-    const pocket = (nav.root?.clientWidth ?? nav.d.width) <= 710;
+    // A single-column reader occupies the full width, including on tablets.
+    const pocket = (nav.root?.clientWidth ?? nav.d.width) < 960 || (!!(local || whole) && !nav.gutter);
     const zoom = h('div', { className: 'wn-zoom', 'data-native': '' },
       control(h, 'plus', '拉近', () => nav.zoom(nav.middle, 1.5)),
       control(h, 'minus', '拉远', () => nav.zoom(nav.middle, 1 / 1.5)),

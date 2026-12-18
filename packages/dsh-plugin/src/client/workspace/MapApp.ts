@@ -23,7 +23,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const clear = (status: State) => {
       // Revoked/unauthorized content must not leave a restorable observation
       // behind in browser storage.
-      if (status === 'revoked') clearSceneStorage();
+      if (status === 'revoked' || status === 'legacy') clearSceneStorage();
       stream.current?.close();
       stream.current = null;
       current.current = null;
@@ -36,7 +36,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     };
 
     React.useEffect(() => {
-      if (location.hash === '#wnw-r101') { show('legacy'); return; }
+      if (location.hash === '#wnw-r101') { clear('legacy'); return; }
       const ctrl = new AbortController();
       active.current = ctrl;
       let timer = 0;
@@ -59,8 +59,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         // The legacy DSH Web server serves its HTML shell for an unknown route.
         // Never reinterpret an unavailable, malformed or denied view as R-101.
         if (!retry && (res.status === 404 || (res.ok && res.headers.get('content-type')?.includes('text/html')))) {
-          clearSceneStorage();
-          show('legacy');
+          clear('legacy');
           return;
         }
         if (!res.ok) return fail();
@@ -148,7 +147,8 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       } finally { if (observer === active.current) setBusy(false); }
     }
     if (state === 'legacy') return h(AtlasFallback, null);
-    if (state === 'ready' && view) return h(Surface, { view, control, busy, failure });
+    if (state === 'ready' && view) return h(Surface, { view, control, busy, failure,
+      canRemember: () => current.current !== null && !!active.current && !active.current.signal.aborted });
     const revoked = state === 'revoked';
     return h('section', { className: 'wn', 'data-mp-state': state },
       h('style', null, styles),

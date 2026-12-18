@@ -1,5 +1,5 @@
 import { day, md, phaseState, taskName } from './data.ts';
-import { projection, unit, type Branch, type Route, type Stop } from './geometry.ts';
+import { ownsDate, projection, unit, type Branch, type Route, type Stop } from './geometry.ts';
 import { completion, schedule } from './progress.ts';
 import { tone } from './moments.ts';
 import { captionWidth, packCaptions } from './rail.ts';
@@ -21,10 +21,17 @@ export function lifecycle(ui: UI, route: Route) {
     if (at < 0 || at > w) return null;
     const text = captions.get(s.id);
     const isCurrent = s.source.state === 'current';
-    return h('button', { type: 'button', key: s.id, 'data-place': s.id, 'data-phase': s.id,
-      'data-pin': s.id, 'aria-label': s.source.title + ' · ' + phaseState[s.source.state] + ' · ' + label(s),
+    const anchor = ownsDate(s);
+    const action = { type: 'button', key: s.id, 'data-place': s.id, 'data-phase': s.id,
+      'aria-label': s.source.title + ' · ' + phaseState[s.source.state] + ' · ' + label(s), onClick: () => nav.go(s) };
+    if (!anchor) return text == null ? null : h('button', { ...action, 'data-same-day': s.dateAnchor,
+      className: 'wn-station day-peer', style: { left: text } },
+      h('svg', { className: 'wn-leader', 'aria-hidden': true },
+        h('path', { d: 'M' + (at - text) + ' 26 L0 16', stroke: 'currentColor', fill: 'none' })),
+      h('span', null, h('b', null, s.source.title), h('small', null, label(s))));
+    return h('button', { ...action, 'data-pin': s.id,
       className: 'wn-station ' + s.source.state + (isCurrent ? ' here' : ''),
-      style: { left: at }, onClick: () => nav.go(s) }, h('i', null),
+      style: { left: at } }, h('i', null),
       text != null && Math.abs(text - at) > 5 && h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M0 -6 L' + (text - at) + ' -15', stroke: 'currentColor', fill: 'none' })),
       text != null && h('span', { style: { left: text - at + 15 } }, h('b', null, s.source.title),

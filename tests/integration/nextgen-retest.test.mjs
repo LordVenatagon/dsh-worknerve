@@ -6,9 +6,40 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 
+import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/focusSpotlight.ts';
+
 const mapping = 'T-104-3-3', check = 'T-104-4-4';
 const failed = 'CHECK-T-104-4-4-failed', passed = 'CHECK-T-104-4-4-passed';
 const repair = 'REPAIR-T-104-4-4-2026-12-16', delivery = 'DELIVERY-T-104-3-3-2026-12-16';
+
+test('incomplete run context cannot erase prior failures in the authorized release check', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'worknerve-scope-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }));
+  for (const absent of [['version'], ['environment'], ['version', 'environment']]) {
+    const runtime = createNextGenWorkspaceRuntime({ databasePath: join(dir, absent.join('-') + '.sqlite') });
+    try {
+      for (let revision = 1; revision <= 4; revision++) {
+        const raw = structuredClone(buildBuiltinNextGenRevision(revision));
+        for (const e of raw.events) if (e.objectId === check) for (const field of absent) delete e[field];
+        assert.equal((await runtime.ingest(raw, { expectedEpoch: runtime.meta().epoch })).version, revision);
+        const v = project(runtime.query('A', { kind: 'workspace', version: revision }).snapshot);
+        const task = v.tasks.get(check);
+        const expected = revision < 4 ? '未通过' : '结果待核';
+        assert.equal(v.result(task), expected, String(absent));
+        const ready = releaseReadiness(v, 'R-104', 'PH-104-5');
+        assert.equal(ready.passed, 1);
+        assert.equal(ready.blockers.find(item => item.task.id === check).outcome, expected);
+        if (revision === 4) {
+          assert.equal(v.testRuns.get(check).length, 4);
+          const mark = focusSpotlight(v, v.phases.get(task.phaseId), task);
+          assert.match(mark.reason, /环境或版本缺失/);
+          assert.doesNotMatch(mark.reason, /同一时刻/);
+        }
+      }
+    } finally { runtime.close(); }
+  }
+});
 
 test('R-104 repair and retest preserve earlier runs, scope, readable evidence and the revocation fence', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'worknerve-nextgen-retest-'));

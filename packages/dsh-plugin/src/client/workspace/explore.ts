@@ -1,5 +1,5 @@
 import { day, keyOf, md, phaseState, taskName, type Target } from './data.ts';
-import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
+import { clamp, ownsDate, projection, unit, type Branch, type Stop } from './geometry.ts';
 import { eventLinks } from './eventLinks.ts';
 import { eventText, observedAt, relevance, tone } from './moments.ts';
 import { captionWidth, packCaptions } from './rail.ts';
@@ -96,7 +96,7 @@ function parentLine(ui: UI, focus: Focus) {
   const start = x(route.left), end = x(route.right);
   const solid = current && route.stops.find(s => s.id === current.id && s.date);
   const pin = (s: Stop) => {
-    if (!s.date || x(s.x) < -16 || x(s.x) > w + 16) return null;
+    if (!s.date || !ownsDate(s, stage) || x(s.x) < -16 || x(s.x) > w + 16) return null;
     const here = s.id === stage.id;
     return h('button', { type: 'button', key: s.key, 'data-place': s.key, 'data-pin': s.key, 'data-phase': s.id,
       className: 'wn-station ' + s.source.state + (here ? ' here' : ''),

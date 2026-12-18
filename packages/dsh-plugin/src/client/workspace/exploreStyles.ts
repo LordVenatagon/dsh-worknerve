@@ -157,6 +157,8 @@ export const exploreStyles = `
   & .wn-parent-axis { min-height: 125px }
   & .wn-span { top: 78px }
   & .wn-station { top: 79px }
+  & .wn-station.day-peer { width: auto; height: auto; transform: translate(-50%,-50%) translateY(-32px) }
+  & .wn-station.day-peer span { position: static; transform: none }
   & .wn-station span { display: grid; gap: 2px; text-align: center; position: absolute; bottom: 29px;
     transform: translateX(-50%); white-space: nowrap; color: var(--body) }
   & .wn-station.here b, & .wn-station:hover b { color: var(--route) }
@@ -350,6 +352,34 @@ export const exploreStyles = `
   &.narrow .wn-work-name { gap: 2px }
   &.narrow .wn-run-summary, &.narrow .wn-handoff { min-height: 24px }
   &.narrow.reading .wn-work-row { padding-block: 0 }
+}
+
+
+.wn .wn-inline {
+  position: absolute; inset-inline: 0; height: 0; pointer-events: none; color: var(--muted); font-size: 12px;
+  & button { pointer-events: auto; background: transparent; gap: 4px; padding: 0 }
+  & .wn-inline-head { position: absolute; top: var(--ceiling); left: 13px; right: 13px;
+    display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: 5px; align-items: center }
+  & .wn-inline-head button { min-height: 22px; white-space: normal; line-height: 1.3; text-align: left; justify-self: end }
+  & .wn-inline-head .wn-inline-title, & .wn-inline-head .wn-inline-mine { justify-self: start; min-width: 0 }
+  & .wn-inline-head .wn-inline-title { color: var(--text); font-size: 15px; font-weight: 650 }
+  & .wn-inline-mine i { font-style: normal; font-weight: 600; color: var(--accent); background: var(--accent-bg);
+    padding: 1px 3px; border-radius: 3px; flex: none }
+  & .wn-inline-mine:is([data-mine-tone=overdue],[data-mine-tone=blocked]), & .wn-danger { color: var(--danger) }
+  & .wn-inline-note { color: var(--accent) }
+  & .wn-inline-note.wn-urgent { color: var(--warning) }
+  & .wn-inline-pin, & .wn-inline-flag { position: absolute; height: 24px; transform: translate(-50%,-50%); border-radius: 50% }
+  & .wn-inline-flag { width: 26px; height: 16px; top: -18px }
+  & .wn-inline-phase { position: absolute; transform: translateX(-50%); top: 13px; min-height: 38px;
+    flex-direction: column; gap: 1px; font-size: 13px; white-space: nowrap }
+  & .wn-inline-phase.current { color: var(--route) }
+  & .wn-inline-phase b { font-weight: 500 }
+  & .wn-inline-phase.current b { font-weight: 700 }
+  & .wn-inline-phase.next b { color: var(--text); font-weight: 600 }
+  & .wn-inline-phase small { font-size: 11px }
+  & .wn-inline-phase .wn-leader { position: absolute; left: 50%; top: 0; width: 1px; height: 1px;
+    opacity: .55; pointer-events: none; overflow: visible }
+  & button:hover { color: var(--accent); text-decoration: underline }
 }
 
 `;

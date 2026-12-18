@@ -1,5 +1,5 @@
 import { day, type Filter, type Target, type View } from './data.ts';
-import { anchored, buildWorld, clamp, containsRegion, regionPad, mix, minZoom, maxZoom, projection, rowPitch, unit,
+import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
@@ -49,13 +49,19 @@ export class CameraDriver {
     const { width, height } = this.d;
     // Leave more room for upcoming milestones than for elapsed days. Keep
     // progress legible, irrespective of how many other routes are in scope.
-    const compact = width < 710;
-    const z = compact ? clamp(height / 868, .76, 1.02) : clamp((height - 24) / 850, .655, 1.13);
-    const time = compact ? 1.12 : clamp(width / (20.5 * unit * z), 1.06, 1.94);
-    const x = day(this.view.today) * unit + width * .082 / (z * time);
+    const compact = (this.root?.clientWidth || width) < 960;
+    const z = compact ? clamp(height / 868, .78, 1.02) : clamp((height - 24) / 850, .655, 1.13);
+    const mine = personalWork(this.view);
+    // Include recent missed dates in the initial calendar. An old overdue
+    // item stays reachable by name without compressing months into a phone.
+    const past = Math.min(7, Math.max(0, ...(mine?.current.map(t => t.overdueDays) ?? [])));
+    const span = 2 * Math.max(5, past + 1.25);
+    const time = compact
+      ? Math.max(width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
+      : clamp(width / (20.5 * unit * z), 1.06, 1.94);
+    const x = day(this.view.today) * unit + width * (compact && past ? 0 : .082) / (z * time);
     // Start around the most urgent requirement where the viewer has current
     // work; other requirements remain part of the same map around it.
-    const mine = personalWork(this.view);
     const centers = this.world.today.centers;
     const primary = centers.find(e => e.row.r.lifecycle === 'active'
         && (!mine || mine.current.some(item => item.reqId === e.row.r.id)))
@@ -153,6 +159,11 @@ export class CameraDriver {
   }
   get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
+  get inlineRows() {
+    const c = this.backdrop ?? this.c;
+    return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
+      (this.root?.clientWidth || this.d.width) < 960 && c.z >= .73 && c.z < 1.26;
+  }
   get aligned() {
     const c = this.backdrop ?? this.c;
     return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
@@ -427,7 +438,7 @@ export class CameraDriver {
   }
   private region(point: Point) {
     const pr = projection(this.c, this.d);
-    if (this.aligned) return this.visible.find(r => Math.abs(pr.y(r.center.y) - point.y) <= rowPitch * .5 * this.c.z);
+    if (this.aligned || this.inlineRows) return this.visible.find(r => Math.abs(pr.y(r.center.y) - point.y) <= rowPitch * .5 * this.c.z);
     return this.visible.find(r => containsRegion(r.outline.map(pr.point), point, regionPad(this.c.z)));
   }
   private near(point: Point) {
@@ -446,13 +457,14 @@ export class CameraDriver {
     };
     const home = this.region(point);
     if (home && this.c.z <= 1.18) {
-      const pin = home.stops.find(s => s.date && length(point, pr.point(s)) < 15);
+      const pin = home.stops.filter(s => s.date && ownsDate(s) && length(point, pr.point(s)) < 15)
+        .sort((a, b) => length(point, pr.point(a)) - length(point, pr.point(b)))[0];
       return pin?.key ?? home.title.key;
     }
     for (const route of home ? [home] : this.visible) {
       test(route.title);
       for (const stop of route.stops) {
-        test(stop);
+        if (ownsDate(stop)) test(stop);
         if (this.c.z > 1.23) for (const task of stop.branches) test(task);
       }
     }

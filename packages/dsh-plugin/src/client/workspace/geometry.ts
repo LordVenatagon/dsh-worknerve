@@ -17,7 +17,13 @@ export type Lens = Point & { z: number; time: number };
 export type Node = Point & Target & { req: string; key: string; phase?: string; task?: string };
 export type Leaf = Node & { detail: string; title: string; source?: string };
 export type Branch = Node & { startX?: number; source: Task; leaves: Leaf[] };
-export type Stop = Node & { source: Phase; branches: Branch[]; date?: string };
+export type Stop = Node & { source: Phase; branches: Branch[]; date?: string; dateAnchor?: string };
+/** Same date, same x. Only one phase owns the point. All its siblings can
+ * still be reached by name. A docked phase keeps its own point in focus. */
+export function ownsDate(stop: Stop, focused?: Stop) {
+  if (!stop.dateAnchor) return true;
+  return stop.date === focused?.date ? stop.id === focused?.id : stop.id === stop.dateAnchor;
+}
 export type Route = {
   row: Row; stops: Stop[]; path: Point[]; title: Node; finish: Node; original: Point;
   changes: Node[]; events: Leaf[]; outline: Point[]; center: Point; left: number; right: number; lane: number; ordinal: number;
@@ -108,6 +114,18 @@ function buildRoute(view: View, row: Row, lane: number, ordinal: number, left: n
     return { ...node, date, phase: p.id, source: p, branches: branches(view, p, node, i) };
   });
   const dated = stops.filter(p => p.date);
+  const sameDay = new Map<string, Stop[]>();
+  for (const stop of dated) {
+    const group = sameDay.get(stop.date!) ?? [];
+    group.push(stop);
+    sameDay.set(stop.date!, group);
+  }
+  for (const group of sameDay.values()) {
+    if (group.length < 2) continue;
+    const anchor = group.find(s => s.source.state === 'current')
+      ?? group.find(s => s.id === r.nextNode?.id) ?? group[0];
+    for (const s of group) s.dateAnchor = anchor.id;
+  }
   const last = dated.at(-1);
   const endX = projectDate(r.currentPlan);
   const sameDate = last && last.x === endX;

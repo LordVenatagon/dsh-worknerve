@@ -42,9 +42,12 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
       for (const scope of scopes) {
         const run = scope.runs[0];
         if (scope.outcome === '结果待核') {
-          const origins = new Set(scope.runs.filter(e => Date.parse(e.at!) === Date.parse(run.at!)).map(e => e.source));
+          const incomplete = !scope.environment || !scope.version;
+          const origins = new Set(scope.runs.filter(e => incomplete || Date.parse(e.at!) === Date.parse(run.at!)).map(e => e.source));
           const info = [scope.environment, scope.version, ...origins, v.time(run.at)].filter(Boolean).join(' · ');
-          offer(10, 'task', t.id, '结果待核', '在同一时刻有相互冲突的测试记录。' + info, run.at);
+          const why = incomplete ? '有通过和未通过记录，环境或版本缺失，无法确认是否为同一范围的复测。'
+            : '在同一时刻有相互冲突的测试记录。';
+          offer(10, 'task', t.id, '结果待核', why + info, run.at);
         } else if (scope.outcome === '未通过') {
           event(run, 9, mixed ? '结果不一致' : '未通过记录');
         } else {

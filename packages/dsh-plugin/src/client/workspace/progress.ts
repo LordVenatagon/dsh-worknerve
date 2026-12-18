@@ -104,6 +104,14 @@ export function verificationCoverage(v: View, requirementId: string, phaseId: st
   return verificationSummary(v, phase);
 }
 
+/** What needs attention before opening a verification phase. */
+export function verificationRisk(v: View, requirement: string, phase?: Phase) {
+  const summary = phase && verificationCoverage(v, requirement, phase.id);
+  if (!summary) return '';
+  return [summary.failed && summary.failed + ' 未通过', summary.mixed && '结果不一致',
+    summary.unresolved && '结果待核', summary.blocked && summary.blocked + ' 受阻'].filter(Boolean).join(' · ');
+}
+
 /** The release phase only reports readiness derived from the observed
  * verification items before it. It is not an approval or a new business fact;
  * absent verification keeps the answer unknown instead of assuming green. */
