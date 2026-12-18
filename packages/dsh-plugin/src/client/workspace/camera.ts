@@ -520,9 +520,21 @@ export class CameraDriver {
       }
       if (!el.closest('[data-ruler]')) {
         const time = performance.now();
-        const repeated = time - this.burst < 220 && Math.sign(dy) === this.direction;
+        // A burst that already started a direct zoom-in/navigation must not
+        // stack another gesture while its 340ms flight is still settling;
+        // otherwise five fast wheel ticks could jump overview -> phase -> task.
+        // Reversing direction is still allowed to interrupt the flight.
+        const sign = Math.sign(dy);
+        if (this.destination && sign === this.direction) {
+          // Keep the burst alive while the flight settles so a continued
+          // scroll after arrival is still the same gesture, not a new zoom.
+          this.burst = time;
+          this.direction = sign;
+          return;
+        }
+        const repeated = time - this.burst < 220 && sign === this.direction;
         this.burst = time;
-        this.direction = Math.sign(dy);
+        this.direction = sign;
         if (repeated || !dy) return;
       }
       this.zoom(local(e), Math.exp(clamp(-dy * (e.ctrlKey ? .006 : .0023), -2, 2)),

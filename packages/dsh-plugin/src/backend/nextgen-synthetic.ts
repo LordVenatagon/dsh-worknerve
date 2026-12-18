@@ -396,6 +396,20 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   addWork(verify, '异常回退演练', 'blocked', '2026-12-16', 'P-CHEN');
   const smoke = addWork(verify, '冒烟测试', 'done', '2026-12-15', 'P-ZHAO');
   const reconcile = addWork(verify, '数据一致性检查', 'done', '2026-12-16', 'P-XU');
+  // A release decision depends on every actual verification item, not only
+  // the first one. The review step then follows that decision.
+  const releaseDecision = release.tasks[0];
+  for (const tested of verify.tasks) {
+    if (!releaseDecision.dependsOn.includes(tested.id)) {
+      releaseDecision.dependsOn.push(tested.id);
+      addEdge(releaseDecision.id, tested.id, 'dependsOn', '发布决策依赖测试结果');
+    }
+  }
+  const releaseReview = release.tasks[1];
+  if (releaseReview && !releaseReview.dependsOn.includes(releaseDecision.id)) {
+    releaseReview.dependsOn.push(releaseDecision.id);
+    addEdge(releaseReview.id, releaseDecision.id, 'dependsOn', '发布复核依赖发布决策');
+  }
   for (const phase of [implementation, verify]) {
     phase.tasks.forEach((task: any, i: number) => {
       const id = 'START-' + task.id;

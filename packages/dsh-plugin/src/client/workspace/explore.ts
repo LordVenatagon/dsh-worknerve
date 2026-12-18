@@ -201,11 +201,13 @@ function connections(ui: UI, b: Branch) {
     const task = v.tasks.get(id), node = nav.nodes.get(id);
     const p = task && v.phases.get(task.phaseId);
     if (!node || !task || !p) return null;
+    const status = v.result(task);
     return h('button', { key: id, type: 'button', 'data-go': id, className: 'wn-work-link',
-      onClick: () => nav.go(node), title: task.title },
+      onClick: () => nav.go(node), title: task.title + ' · ' + status },
       icon(h, from ? 'chevron-left' : 'arrow', 16), h('span', null,
         h('small', null, from ? '依赖' : '影响', ' · ', p.title, task.requirementId !== b.req ? ' · ' + task.requirementId : ''),
-        h('b', null, taskName(task, p))));
+        h('b', null, taskName(task, p)),
+        h('small', { className: 'wn-link-state', 'data-tone': tone(status) }, status)));
   });
   const rows = [...links(true), ...links(false)].filter(Boolean);
   return rows.length ? h('div', { className: 'wn-work-links' }, rows) : null;

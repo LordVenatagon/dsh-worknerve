@@ -100,6 +100,16 @@ test('phase focus uses the shared date transform without assuming a number of br
   }
 });
 
+test('the release decision depends on every verification item and review follows that decision', () => {
+  const v = view(data());
+  const decision = v.tasks.get('T-104-5-1'), review = v.tasks.get('T-104-5-2');
+  assert.deepEqual([...v.prerequisites.get(decision.id)].sort(), ['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4']);
+  assert.ok(v.dependents.get('T-104-4-4').has(decision.id));
+  assert.deepEqual([...v.prerequisites.get(review.id)], [decision.id]);
+  assert.deepEqual(['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'].map(id => v.result(v.tasks.get(id))),
+    ['进行中', '受阻', '通过', '未通过']);
+});
+
 test('one adjacent stage per Shift burst, reversal unwinds the preview, and normal wheel pauses reset it', () => {
   const g = new PhaseGesture();
   assert.equal(g.feed(160, 1000, 0).step, 0);

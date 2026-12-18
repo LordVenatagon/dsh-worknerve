@@ -102,6 +102,8 @@ export const exploreStyles = `
   & .wn-work-link svg { color: var(--accent) }
   & .wn-work-link span, & .wn-asset span { display: flex; gap: 3px; flex-direction: column; min-width: 0; overflow-wrap: anywhere }
   & .wn-work-link:hover { color: var(--accent) }
+  & .wn-work-link .wn-link-state { width: fit-content; padding: 0 5px; border-radius: 4px; line-height: 17px;
+    font-size: 11px; font-weight: 600; color: var(--tone); background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
   & .wn-journal { padding: 18px clamp(60px,10%,136px) 22px 32px; max-width: 1060px }
   & .wn-journal-top, & .wn-assets h3 { display: flex; align-items: center; gap: 10px; height: 28px; font-size: 15px; color: var(--text) }
   & .wn-steps, & .wn-assets { display: flex; flex-direction: column; padding-top: 10px }
