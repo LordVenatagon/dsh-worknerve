@@ -405,11 +405,14 @@ export const styles = `
   .wn .wn-content .wn-index { display: none }
   .wn .wn-expand.mobile { display: inline-flex }
 }
-@container (max-width: 1350px) {
+@container (max-width: 1540px) {
   .wn .wn-head { gap: 7px; padding-inline: 12px }
-  .wn .wn-head .wn-search { width: 178px }
+  .wn .wn-head .wn-search { width: 221px }
   .wn .wn-head .wn-search kbd { display: none }
   .wn .wn-head .wn-mode.tracing { max-width: 144px; overflow: hidden }
+}
+@container (max-width: 1380px) {
+  .wn .wn-head .wn-mine-demo { display: none }
 }
 @container (max-width: 1180px) {
   .wn .wn-head .wn-search { width: 34px; padding: 0; background: none; border: none; flex: none; justify-content: center }
@@ -430,6 +433,11 @@ export const styles = `
     & .wn-legend div { gap: 11px }
     & .wn-legend div span:nth-child(4) { display: none }
   }
+}
+@container (min-width: 601px) and (max-width: 767px) {
+  /* The native DSH sidebar trigger overlays the first 40px at these widths. */
+  .wn .wn-head:not(.wn-phone-head) { padding-left: 48px }
+  .wn .wn-head .wn-brand, .wn .wn-head .wn-mine-word { display: none }
 }
 @container (max-width: 710px) {
   .wn {

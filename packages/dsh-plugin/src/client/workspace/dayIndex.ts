@@ -1,4 +1,5 @@
 import { projection, rowPitch } from './geometry.ts';
+import { captionWidth } from './rail.ts';
 import { verificationRisk } from './progress.ts';
 import { traceInfo } from './connections.ts';
 import { keyOf, md } from './data.ts';
@@ -61,7 +62,9 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
           : signal.startsWith('交付 ') && onAxis ? '' : signal;
         const context = r.lifecycle === 'completed' ? '' : r.scheduleCoverage === 'unknown' || critical || atRisk
           || change || (!blocked && near <= 2) ? dayText : !onAxis ? '交付 ' + md(r.currentPlan) : '';
-        const showMine = mine.length > 0 && (mobile || aligned && height >= 122 && !pending.length);
+        // Allow the heading to wrap before reserving another line for a personal task.
+        const taskHeight = captionWidth(r.title, 16) > nav.gutter - 104 ? 136 : 122;
+        const showMine = mine.length > 0 && (mobile || aligned && height >= taskHeight && !pending.length);
         const priorityWork = mine.find(t => t.tone === 'overdue' || t.tone === 'blocked' || t.plannedDate === v.today)
           ?? mine.find(t => t.at == null) ?? mine[0];
         const needsMe = priorityWork && (priorityWork.at == null || priorityWork.tone === 'overdue'

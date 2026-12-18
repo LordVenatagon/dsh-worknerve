@@ -78,7 +78,8 @@ export const portraitStyles = `
   & .wn-out-of-time[data-outside=after] { right: 16px }
 }
 @container (max-width: 600px) {
-  .wn .wn-calendar:has(.wn-calendar-day) { height: 59px }
+  /* Keep the viewport identical when switching from daily cells to a full lifecycle. */
+  .wn .wn-calendar { height: 59px }
   .wn .wn-pop .wn-pop-title { height: 52px; padding-block: 4px }
   .wn .wn-pop .wn-pop-title .wn-ctl { width: 40px; height: 40px }
   .wn .wn-pop:not(.pop-index) { max-height: calc(100% - 70px) }

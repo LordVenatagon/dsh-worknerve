@@ -75,7 +75,7 @@ export class CameraDriver {
     // Start on a whole row. Leave one neighbor above the priority lane on
     // phones, and allow a two-row viewport to still show both in full.
     const originOffset = phone
-      ? height / (2 * z) - (height >= 1.75 * rowPitch * z ? 1.5 : .5) * rowPitch - 14 / z
+      ? height / (2 * z) - (height >= 1.75 * rowPitch * z ? 1.5 : .5) * rowPitch - this.inlineLift / z
       : compact && mine && height >= 510
       ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
       : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, -4) : -4;
@@ -173,6 +173,8 @@ export class CameraDriver {
   }
   get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
+  // A lane starts above its geometric half-pitch to fit the title above the rail.
+  get inlineLift() { return this.handset ? 14 : 9; }
   get handset() { return (this.root?.clientWidth || this.d.width) <= 600; }
   get inlineRows() {
     const c = this.backdrop ?? this.c;
@@ -493,17 +495,26 @@ export class CameraDriver {
   }
   private region(point: Point) {
     const pr = projection(this.c, this.d);
-    if (this.aligned || this.inlineRows) return this.visible.find(r => Math.abs(pr.y(r.center.y) - point.y) <= rowPitch * .5 * this.c.z);
+    if (this.aligned || this.inlineRows) {
+      const mid = point.y + (this.inlineRows ? this.inlineLift : 0);
+      const radius = rowPitch * .5 * this.c.z;
+      return this.visible.find(r => {
+        const dy = mid - pr.y(r.center.y);
+        return dy >= -radius && dy < radius;
+      });
+    }
     return this.visible.find(r => containsRegion(r.outline.map(pr.point), point, regionPad(this.c.z)));
   }
   private near(point: Point) {
+    // A pinch has no single event target. Resolve the visible label at its
+    // initial midpoint before capture, including labels packed away from a pin.
+    const rect = this.canvas?.getBoundingClientRect();
+    const element = rect && document.elementFromPoint(rect.left + point.x, rect.top + point.y)
+      ?.closest<HTMLElement>('[data-place]');
+    const hit = element?.dataset.place;
+    if (hit && this.canvas?.contains(element) && this.nodes.has(hit)) return hit;
     const local = this.local;
-    if (local || this.whole) {
-      const rect = this.canvas?.getBoundingClientRect();
-      const hit = rect && document.elementFromPoint(rect.left + point.x, rect.top + point.y)
-        ?.closest<HTMLElement>('[data-place]')?.dataset.place;
-      return hit ?? local?.branch?.key ?? local?.stage.key ?? this.c.key;
-    }
+    if (local || this.whole) return local?.branch?.key ?? local?.stage.key ?? this.c.key;
     const pr = projection(this.c, this.d);
     let key = '', dist = Infinity;
     const test = (node: Landmark) => {

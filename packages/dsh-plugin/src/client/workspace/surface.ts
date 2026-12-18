@@ -69,8 +69,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [mineReq, setMineReq] = React.useState<string | undefined>(undefined);
     const [query, filterText] = React.useState('');
     const [cursor, setCursor] = React.useState(0);
-  const [details, inspect] = React.useState<Target[]>([]);
-  const [matchCursor, setMatchCursor] = React.useState(0);
+    const [details, inspect] = React.useState<Target[]>([]);
     const [acknowledged, setAcknowledged] = React.useState<string[]>([]);
     const origin = React.useRef<HTMLElement | null>(null);
     const [live, mark] = React.useState(new Set<string>());
@@ -497,38 +496,40 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const reading = detail?.kind === 'document' && (!detail.cluster || detail.cluster.every(t => t.kind === 'document'));
     // Detached elements already report scrollTop 0. Record native scrolling
     // while mounted, bound to the current path, without caching any body text.
-    const offsets = React.useRef(new Map<number, { key: string; top: number }>());
+    const offsets = React.useRef(new Map<number, { key: string; top: number; index: number; seek: boolean }>());
     const pageKey = detail && JSON.stringify([keyOf(detail), detail.revision, !!detail.cluster]);
+    const level = details.length;
+    const saved = offsets.current.get(level);
+    const position = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };
+    const matchQuery = detail?.kind === 'document' && detail.revision !== 'changed' ? detail.match ?? '' : '';
+    const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
+    const docIndex = docCount > 0 ? ((position.index % docCount) + docCount) % docCount : 0;
+    const stepMatch = (delta: number) => {
+      position.index += delta;
+      position.seek = true;
+      redraw(n => n + 1);
+    };
     layout(() => {
-      const level = details.length;
       for (const k of offsets.current.keys()) if (k > level) offsets.current.delete(k);
       if (!pageKey) { offsets.current.clear(); return; }
       const area = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-reading');
       if (!area) return;
-      const saved = offsets.current.get(level);
-      const position = saved?.key === pageKey ? saved : { key: pageKey, top: 0 };
       offsets.current.set(level, position);
       // A fresh recommendation can shorten the footer of an older edition.
       // Keep its current line in view even when the natural scroll range shrinks.
       const paper = area.querySelector<HTMLElement>('.wn-paper');
       if (paper && position.top > 0) paper.style.minHeight = (area.clientHeight + position.top) + 'px';
-      area.scrollTop = position.top;
+      // Only a new search result or an explicit step should seek a match.
+      // Coming back restores the paragraph, even if the reader scrolled on.
+      const hit = position.seek && matchQuery && (area.querySelector('.wn-doc mark.active') ?? area.querySelector('.wn-doc mark'));
+      if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
+      else area.scrollTop = position.top;
+      position.seek = false;
       const remember = () => { position.top = area.scrollTop; };
+      remember();
       area.addEventListener('scroll', remember, { passive: true });
       return () => area.removeEventListener('scroll', remember);
-    }, [pageKey, details.length, v]);
-    // A document opened from a full-text hit highlights matched terms in the
-    // body and brings the first match into view inside the reading pane.
-    const matchQuery = detail?.kind === 'document' && detail.revision !== 'changed' ? detail.match ?? '' : '';
-    const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
-    const docIndex = docCount > 0 ? ((matchCursor % docCount) + docCount) % docCount : 0;
-    layout(() => { setMatchCursor(0); }, [detail?.id, matchQuery]);
-    layout(() => {
-      if (!matchQuery) return;
-      const hit = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark.active')
-        ?? root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark');
-      if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
-    }, [selectionKey, detail?.id, matchQuery, docIndex, docCount]);
+    }, [pageKey, level, position.index, v]);
     layout(() => {
       const sheet = root.current;
       if (!sheet || !reading) return;
@@ -876,7 +877,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
       legend, detail && inspector(ui, detail, previous, close, details.length > 1, visit,
-        matchQuery ? { index: docIndex, count: docCount, step: d => setMatchCursor(c => c + d) } : undefined),
+        matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
       h('div', { role: 'status', className: 'wn-sr' }, arrival));

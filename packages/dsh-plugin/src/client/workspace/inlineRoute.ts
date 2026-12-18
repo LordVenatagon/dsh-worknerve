@@ -80,7 +80,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 13), pending.length);
   const stem = phone ? 20 : 16;
   return h('div', { key: 'inline/' + r.id, className: phone ? 'wn-inline wn-touch-lane' : 'wn-inline', 'data-inline': r.id, 'data-arrival': ui.live.has(r.id), 'data-ink': row.hue,
-    style: { top: y, '--ceiling': -pitch / 2 - (phone ? 14 : 6) + 'px' } },
+    style: { top: y, '--ceiling': -pitch / 2 - nav.inlineLift + 'px' } },
     h('div', { className: 'wn-inline-head' },
       h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
         title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title), badge),

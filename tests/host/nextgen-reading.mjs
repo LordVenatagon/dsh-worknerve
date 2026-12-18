@@ -41,6 +41,24 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
     await back(origin, 'return after drag');
     return moved;
   };
+  const pinchLabel = async (label, target, atTop = false) => {
+    const rect = await label.boundingBox(), origin = await read();
+    const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + (atTop ? 3 : rect.height / 2));
+    const spread = Math.min(27, Math.floor(rect.width / 3));
+    const hits = await page.evaluate(([x, y, d]) => [x - d, x, x + d].map(at =>
+      document.elementFromPoint(at, y)?.closest('[data-place]')?.dataset.place), [x, y, spread]);
+    assert.deepEqual(hits, [target, target, target], 'the initial contacts and midpoint belong to the same label');
+    const send = (type, d) => finger.send('Input.dispatchTouchEvent', { type,
+      touchPoints: d ? [{ x: x - d, y, id: 1 }, { x: x + d, y, id: 2 }] : [] });
+    await send('touchStart', spread);
+    for (let i = 1; i <= 8; i++) { await send('touchMove', spread + i * 5); await delay(18); }
+    await send('touchEnd', 0);
+    await delay(535);
+    assert.equal((await read()).target, target, 'zoom into the label, even when its pin is elsewhere');
+    await show('pinch-' + target);
+    await key('Escape');
+    await assertRestored(origin, 'back from ' + target);
+  };
   const phoneHome = async count => {
     const days = app().locator('.wn-calendar-day');
     await expect(days).toHaveCount(7);
@@ -61,6 +79,8 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   const home = await read();
   const height = await phoneHome(3);
   await show('01-week');
+  await pinchLabel(lane('R-113').locator('.wn-inline-title'), 'R-113', true);
+  await pinchLabel(lane('R-104').locator('.wn-inline-phase.next'), 'PH-104-5');
   const docDrag = await swipe(lane('R-101').locator('.wn-inline-doc'), 170);
   await lane('R-113').locator('[data-outside]').tap();
   await delay(455);
@@ -130,9 +150,33 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   await show('10-resume');
   await dismiss.tap();
   await assertRestored(home, 'SSE and reading');
+  // A search hit and the reader's subsequent manual scroll are independent.
+  await rotate(320, 568);
+  await page.keyboard.press('Control+k');
+  await app().locator('.pop-search input').fill('发布检查清单设计文档 检查');
+  await page.keyboard.press('Enter');
+  const match = pane.locator('.wn-doc-nav b');
+  await expect(match).toHaveText('1 / 4');
+  for (let i = 0; i < 3; i++) await button('下一处命中').tap();
+  await expect(match).toHaveText('4 / 4');
+  const lastHit = await position();
+  assert.ok(lastHit.top > 0);
+  await edition.tap();
+  await button('返回上个对象').tap();
+  await expect(match).toHaveText('4 / 4');
+  assert.deepEqual(await position(), lastHit, 'resume the same search match');
+  await key('End');
+  const end = await position();
+  assert.ok(end.top > lastHit.top);
+  await pick('T-101-1-1').tap();
+  await expect(pane).toHaveAttribute('data-mp-inspector', 'task');
+  await key('Escape');
+  await expect(match).toHaveText('4 / 4');
+  assert.deepEqual(await position(), end, 'manual scroll takes priority over re-centering the match');
+  await show('10b-match');
+  await dismiss.tap();
   await update(3);
   await update(4);
-  await rotate(320, 568);
   await phoneHome(2);
   await expect(lane('R-104').locator('[data-row-news]')).toHaveAccessibleName(/11 条新变化/);
   await show('11-live');
@@ -144,6 +188,7 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   await button('关闭').tap();
   await rotate(1366, 768);
   await key('Home');
+  await reachable(app().locator('.wn-head button:visible'));
   const entries = app().locator('.wn-aligned .wn-progress-entry');
   await expect(entries.first()).toBeAttached();
   assert.deepEqual(await entries.evaluateAll(es => es.flatMap(el => {
@@ -169,5 +214,6 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   await key('Escape');
   await expect(design).toBeFocused();
   await assertRestored(desktop, 'reader keyboard return');
-  return { height, small, stageDrag, docDrag, versionOffset: before.top, paperWidth: paper.width };
+  return { height, small, stageDrag, docDrag, versionOffset: before.top, searchOffset: lastHit.top,
+    taskReturn: end.top, paperWidth: paper.width };
 }
