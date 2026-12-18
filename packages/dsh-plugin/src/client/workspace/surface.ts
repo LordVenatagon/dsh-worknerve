@@ -203,17 +203,27 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const flush = () => {
       if (sceneReady.current && canRemember()) saveScene(viewRef.current, sceneRef.current());
     };
-    layout(() => {
+    const queueSave = () => {
       if (!sceneReady.current) return;
       clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(flush, 140);
-      return () => clearTimeout(saveTimer.current);
-    }, [v, nav.c, compared, fixed, details, acknowledged]);
-    React.useEffect(() => {
+    };
+    // Native scrolling need not redraw the map. It must still update the
+    // bookmark if the reader refreshes without making another selection.
+    const readPosition = (event: { target: HTMLElement }) => {
+      const el = event.target;
+      if (!nav.c.key || el.dataset?.workScroll !== nav.c.key || nav.c.scroll === el.scrollTop) return;
+      nav.c = { ...nav.c, scroll: el.scrollTop };
+      queueSave();
+    };
+    layout(queueSave, [v, nav.c, compared, fixed, details, acknowledged]);
+    layout(() => {
       const away = () => { if (document.visibilityState === 'hidden') flush(); };
       window.addEventListener('pagehide', flush);
       document.addEventListener('visibilitychange', away);
       return () => {
+        clearTimeout(saveTimer.current);
+        flush();
         window.removeEventListener('pagehide', flush);
         document.removeEventListener('visibilitychange', away);
       };
@@ -637,7 +647,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
         h('div', { className: 'wn-chart' }, ruler,
-      h('div', { className: 'wn-plane', 'data-plane': '', ref: plane },
+      h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
         !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,

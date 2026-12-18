@@ -125,7 +125,6 @@ export function lifecycle(ui: UI, route: Route) {
         current && h('i', { className: 'wn-span solid', style: { left: x(route.left), width: x(current.x) - x(route.left) } }),
         dates.map(pin), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
           onClick: () => open(route.title), title: '计划交付 ' + r.currentPlan, style: { left: final } }, icon(h, 'flag', 16)))),
-    h('div', { className: 'wn-work-scroll', 'data-work-scroll': r.id, onScroll: (e: {currentTarget: HTMLElement}) => {
-      if (nav.c.key === r.id) nav.c = { ...nav.c, scroll: e.currentTarget.scrollTop };
-    } }, stops.map(work), !stops.length && h('p', { className: 'wn-no-activities' }, '暂无正式阶段记录')));
+    h('div', { className: 'wn-work-scroll', 'data-work-scroll': r.id },
+      stops.map(work), !stops.length && h('p', { className: 'wn-no-activities' }, '暂无正式阶段记录')));
 }

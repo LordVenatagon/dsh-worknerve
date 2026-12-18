@@ -266,10 +266,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
         h('small', null, v.result(b.source))))),
     h('div', { key, className: 'wn-work-scroll', 'data-work-scroll': key,
       style: { opacity: clamp((reveal - .22) / .78, 0, 1), transform: 'translate(' +
-        50 * slide + 'px,' + (1 - reveal) * -18 + 'px)', pointerEvents: reveal < .65 ? 'none' : undefined },
-      onScroll: (e: { currentTarget: HTMLElement }) => {
-        if (nav.c.key === key) nav.c = { ...nav.c, scroll: e.currentTarget.scrollTop };
-      } },
+        50 * slide + 'px,' + (1 - reveal) * -18 + 'px)', pointerEvents: reveal < .65 ? 'none' : undefined } },
       readiness && h('section', { className: 'wn-readiness', 'data-readiness': readiness.phaseId,
         'aria-label': '发布前验证检查' },
         h('button', { type: 'button', className: 'wn-verification', onClick: () => {

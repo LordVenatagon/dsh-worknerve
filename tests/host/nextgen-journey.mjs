@@ -287,6 +287,29 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await page.setViewportSize({ width: 780, height: 740 });
   await key('Home');
   await checkDay();
+  // No other interaction should be necessary to remember a reading offset.
+  await page.setViewportSize({ width: 1060, height: 505 });
+  await key('Home');
+  await click(attr('current', 'R-104'));
+  await page.mouse.move(...await point(work));
+  await page.mouse.wheel(0, 170);
+  await delay(560);
+  const scrollBefore = await work.evaluate(el => el.scrollTop);
+  assert.ok(scrollBefore > 0);
+  const atRest = await page.evaluate(() => Object.keys(sessionStorage)
+    .filter(k => k.startsWith('worknerve.nextgen.scene.')).map(k => JSON.parse(sessionStorage.getItem(k)).camera));
+  assert.ok(atRest.some(c => c.key === 'PH-104-4' && c.scroll === scrollBefore));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await delay(1350);
+  if (!await app().isVisible()) await button('需求动态').click();
+  await expect(attr('work-scroll', 'PH-104-4')).toBeVisible({ timeout: 18000 });
+  await delay(420);
+  assert.equal(await work.evaluate(el => el.scrollTop), scrollBefore, 'a scroll-only bookmark survives reload');
+  await key('Shift+ArrowRight');
+  await expect(attr('work-scroll', 'PH-104-5')).toBeVisible();
+  assert.equal(await work.evaluate(el => el.scrollTop), 0, 'another phase starts at its own top');
+  await key('Escape');
+  assert.equal(await work.evaluate(el => el.scrollTop), scrollBefore, 'restore the same row after visiting release');
   await page.setViewportSize({ width: 1440, height: 900 });
   await key('Home');
   await key('Control+k');
@@ -305,5 +328,5 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   if (!await atlas.isVisible()) await button('需求动态').click();
   await expect(atlas).toBeVisible({ timeout: 18000 });
   assert.equal(await memory(), '', 'explicit fallback discards all map observation keys');
-  return { anchor, positions, clock, observations, widths, legacyCleared: true };
+  return { anchor, positions, clock, observations, widths, scrollBefore, legacyCleared: true };
 }
