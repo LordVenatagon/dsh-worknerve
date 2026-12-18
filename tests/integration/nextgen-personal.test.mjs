@@ -28,11 +28,20 @@ test('personal work follows explicit ownership, not attention, blocked work of o
   assert.equal(mine.name, '周岚');
   assert.equal(mine.binding, 'synthetic-demo');
   assert.equal(mine.label, '合成演示身份');
-  assert.deepEqual(mine.current.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-108-3-1', 'T-110-1-1', 'T-109-2-1']);
+  assert.deepEqual(mine.current.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-108-3-1', 'T-110-1-1', 'T-109-2-1', 'T-106-1-3']);
   assert.deepEqual(mine.later.map(i => i.id), ['T-115-4-1', 'T-107-4-1']);
-  assert.equal(mine.all.length, 8);
+  assert.equal(mine.all.length, 9);
   assert.ok(mine.all.every(i => i.task.ownerIds.includes('P-ZHOU')));
-  assert.deepEqual([...mine.requirementIds].sort(), ['R-101', 'R-104', 'R-108', 'R-109', 'R-110', 'R-113']);
+  assert.deepEqual([...mine.requirementIds].sort(), ['R-101', 'R-104', 'R-106', 'R-108', 'R-109', 'R-110', 'R-113']);
+  const undated = mine.currentByReq.get('R-106')[0];
+  assert.equal(undated.id, 'T-106-1-3');
+  assert.equal(undated.group, 'current', 'undated open work remains actionable now, not silently dropped or pushed to later');
+  assert.equal(undated.when, '日期未知');
+  assert.equal(undated.at, null);
+  assert.equal(undated.plannedDate, undefined);
+  assert.equal(undated.tone, 'ready');
+  assert.equal(undated.task.plannedDate, undefined);
+  assert.equal(undated.task.actualDate, undefined);
   assert.deepEqual(mine.currentByReq.get('R-104').map(i => i.id), ['T-104-4-1']);
   // R-104's blocked integration exercise belongs to 陈拓; the failed test item
   // belongs to 许澄. Neither becomes 周岚's responsibility by being nearby.

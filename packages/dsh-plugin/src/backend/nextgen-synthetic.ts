@@ -426,6 +426,21 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       }
     });
   }
+  // Personal responsibility can be real without a promised date. 周岚 owns an
+  // open follow-up in R-106; the source deliberately omits planned/actual
+  // dates, so every view must keep it reachable as "日期未知/尚未排期".
+  const regional = requirements.find((r: any) => r.id === 'R-106');
+  const regionalPhase = regional?.phases.find((p: any) => p.id === 'PH-106-1') ?? regional?.phases[0];
+  if (regional && regionalPhase && !regionalPhase.tasks.some((t: any) => t.id === 'T-106-1-3')) {
+    const id = 'T-106-1-3';
+    regionalPhase.tasks.push({
+      id, title: regionalPhase.title + ' · 补齐区域验收清单', phaseId: regionalPhase.id, requirementId: regional.id,
+      state: 'ready', ownerIds: ['P-ZHOU'], dependsOn: [],
+      relatedDocumentIds: [...(regionalPhase.tasks[0]?.relatedDocumentIds ?? [])], evidenceIds: [], agentActivityIds: []
+    });
+    addEdge(regionalPhase.id, id, 'contains');
+    addEdge('P-ZHOU', id, 'owns');
+  }
   for (const [task, outcome, at, label, environment, version] of [
     [smoke, 'failed', '2026-12-15T02:30:00Z', '首次冒烟未通过，迁移服务连接中断', 'preview', 'v1.4.0'],
     [smoke, 'passed', '2026-12-15T06:10:00Z', '冒烟测试通过，迁移服务可读写', 'preview', 'v1.4.0'],
