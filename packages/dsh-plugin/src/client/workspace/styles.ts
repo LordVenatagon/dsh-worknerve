@@ -132,6 +132,15 @@ export const styles = `
   & .wn-aligned .wn-entry-main small.wn-danger { color: var(--danger) }
   & .wn-aligned .wn-entry-main small.wn-urgent { color: var(--warning) }
   & .wn-aligned .wn-seek i { width: 3px; height: 46px; border-radius: 2px }
+  & .wn-index-wide .wn-entry { min-height: 0; padding-inline: 12px 19px; overflow: clip }
+  & .wn-index-wide .wn-entry-main { gap: 0; line-height: 1.28 }
+  & .wn-index-wide .wn-entry-main strong { font-size: 13px; font-weight: 580 }
+  & .wn-index-wide .wn-entry-main small { font-size: 11.5px }
+  & .wn-index-wide .wn-seek i { height: 19px }
+  & .wn-index-wide .wn-seek { min-width: 0; padding: 0; gap: 7px }
+  & .wn-index-wide .wn-shortcut { white-space: nowrap }
+  & .wn-index-wide.dense .wn-entry-main { display: flex; gap: 5px; align-items: center }
+  & .wn-index-wide.dense .wn-entry-main small { white-space: nowrap; color: var(--accent) }
   & .wn-all { font-size: 12px; color: var(--accent); gap: 3px; padding: 6px }
   & .wn-plane { flex: 1; overflow: hidden; min-height: 0; position: relative; touch-action: none; cursor: grab;
     background: light-dark(#fcfdfd,#162028); user-select: none; contain: layout paint }

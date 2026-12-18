@@ -124,7 +124,7 @@ function buildRoute(view: View, row: Row, lane: number, ordinal: number, left: n
     if (at != null) changes.push(make('change', req + '/change/' + i, at * unit, baseY + 86));
   });
   const events = row.signals.flatMap(event => {
-    if (event.type === 'task-started' || event.type.startsWith('test-')) return [];
+    if (event.objectId && view.tasks.has(event.objectId)) return [];
     const n = view.atDay(event.at);
     if (n == null) return [];
     return [{ ...make('event', event.id, n * unit, baseY - 77),

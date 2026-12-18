@@ -92,6 +92,9 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   ctx.setLineDash([3, 5]);
   line({ x: x(today), y: 0 }, { x: x(today), y: h }, accent + '74', 1.25);
   ctx.setLineDash([]);
+  // A focused phase uses this same calendar grid. Its parent line and
+  // branches keep their dates in the interactive foreground.
+  if (nav.local) { ctx.restore(); return; }
   const routes = nav.visible;
   const items = routes.filter(r => x(r.right + 180) > -260 && x(r.left - 180) < w + 260
     && y(r.center.y + 172) > -160 && y(r.center.y - 172) < h + 160);

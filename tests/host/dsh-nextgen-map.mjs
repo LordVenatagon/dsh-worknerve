@@ -512,8 +512,8 @@ try {
   await expect(inspector).toContainText('未通过');
   await expect(inspector).toContainText('执行状态');
   await expect(inspector).toContainText('已完成');
-  await expect(inspector).toContainText('测试记录 · 共 1 轮');
-  await expect(inspector).toContainText('第 1 轮 · 2026-12-16 11:20:00 · synthetic-ci');
+  await expect(inspector).toContainText('测试记录 · 共 3 轮');
+  await expect(inspector).toContainText('第 3 轮 · 2026-12-16 11:20:00 · synthetic-ci');
   await snap('20-failed-test');
   await inspector.locator('[data-target="CHECK-T-104-4-4-failed"]').click();
   await delay(260);

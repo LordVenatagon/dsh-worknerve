@@ -124,7 +124,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
   const left = compact ? 8 : 12;
   const right = inspectorOpen ? 422 : compact ? 56 : 76;
   const bottom = overviewOpen ? 138 : 14;
-  const { x } = projection(nav.c, nav.d);
+  const { x } = projection(nav.lens, nav.d);
   // Reserve a gutter for each row's remove button so neither the date dot nor
   // the chip can hide it, and the time coordinate stays exact in between.
   const track = Math.max(120, width - left - right - 34);

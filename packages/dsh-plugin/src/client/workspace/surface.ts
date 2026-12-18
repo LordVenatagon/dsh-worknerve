@@ -1,5 +1,6 @@
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
-import { phasePlan, planStyles } from './phasePlan.ts';
+import { explore, phaseRail } from './explore.ts';
+import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
 import type { Spotlight } from './attention.ts';
 import { CameraDriver } from './camera.ts';
@@ -248,6 +249,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const c = nav.c;
     const row = nav.row;
     const selected = nav.selected;
+    const local = nav.local;
+    layout(() => {
+      const scroll = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
+      if (scroll && !nav.dock.slide) scroll.scrollTop = nav.c.scroll ?? 0;
+    }, [selectionKey, local?.branch?.id, local?.stage.id, nav.dock.slide === 0]);
     const pr = projection(c, nav.d);
     const { px } = pr;
     layout(() => {
@@ -292,6 +298,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       else if (key === '0') nav.fit();
       else if (key === '[' || key === ']') nav.zoom(nav.middle, key === ']' ? 1.25 : .8, true);
       else if (key === '+' || key === '=' || key === '-') nav.zoom(nav.middle, key === '-' ? .8 : 1.25);
+      else if (e.shiftKey && local && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        if (!e.repeat) nav.adjacent(key === 'ArrowLeft' ? -1 : 1);
+      }
       else if (key === 'ArrowLeft' || key === 'ArrowRight') nav.pan(px * (key === 'ArrowLeft' ? -3 : 3), 0);
       else if (key === 'ArrowUp' || key === 'ArrowDown') nav.pan(0, (key === 'ArrowUp' ? -1 : 1) * 110);
       else if (key === 'Home') nav.reset();
@@ -400,7 +409,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         h('span', null, h('i', { className: 'next' }), '下一步'),
         h('span', null, icon(h, 'flag', 14), '计划交付')),
       h('span', { className: 'wn-fill' }),
-      h('button', { type: 'button', onClick: () => toggle('help') }, '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
+      h('button', { type: 'button', onClick: () => toggle('help') }, local ? 'Shift + 滚轮或 ← → 切阶段　日期栏调时间　Esc 返回' : '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
       h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'));
     function popover() {
       if (!menu) return null;
@@ -469,8 +478,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           h('p', null, '地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。'),
           h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。点名称可把它移到视野中央。向下滚动拉远，Esc 回到上个位置。'),
           h('p', null, '拖动或按方向键移动。+ / − 缩放地图。在日期栏滚动、捏合或按 [ / ] 单独调整时间精度。0 适配范围，Home 回到初始位置。'),
-          h('p', null, '同色路线属于同一系统。主线上的阶段按实际日期或计划日期定位，问号表示日期未知。任务和人员分布在所属阶段周围，日期以标注为准。'),
-          h('p', null, '蓝色箭头从前置任务指向受影响的任务。点沿线的文字可去往另一端。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
+          h('p', null, '进入阶段后，需求线停靠在标尺下方。按住 Shift 滚动或按 Shift + 左右键切换阶段，也可点两侧的阶段名。缩小回所属层级，Esc 按访问顺序返回。'),
+          h('p', null, '有来源记录的开始时间才会展开为时间段，虚线表示计划。点分项查看活动，点依赖或影响定位关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
           h('p', null, '在任务、阶段、改期或交付物的详情里选择“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。'),
           h('p', null, '按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。日期与时刻按 ', v.snapshot.businessTimeZone, ' 显示。')),
         menu === 'search' && h('div', { className: 'wn-finder' },
@@ -492,17 +501,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       'data-scroll': c.y, 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter },
-      h('style', null, styles + planStyles + compareStyles), primary,
-      h('div', { className: 'wn-content' },
-        indexOpen && dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index')),
+      h('style', null, styles + exploreStyles + compareStyles), primary,
+      h('div', { className: 'wn-content' + (local ? ' exploring' : '') },
+        indexOpen && (local ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
+          : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'))),
         h('div', { className: 'wn-chart' }, ruler,
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane },
-        h('canvas', { ref: canvas, 'aria-hidden': true }), routes(ui, overview), toolbar, traceKey(ui), minimap, zoom,
+        h('canvas', { ref: canvas, 'aria-hidden': true }),
+        local ? explore(ui, local, () => toggle('links')) : routes(ui, overview),
+        !local && toolbar, !local && traceKey(ui), minimap, zoom,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
-      legend, detail?.kind === 'phase' ? phasePlan(ui, detail.id, previous)
-        : detail && inspector(ui, detail, previous, close, details.length > 1, visit),
+      legend, detail && inspector(ui, detail, previous, close, details.length > 1, visit),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
       h('div', { role: 'status', className: 'wn-sr' }, changed.length ? changed.join('、') + ' 有新变化' : ''));

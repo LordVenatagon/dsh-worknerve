@@ -124,26 +124,33 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     return r.lifecycle === 'active' && (filter === 'active' || (filter === 'changed' && r.changes.length)
       || (filter === 'late' && late) || (filter === 'blocked' && blocked.length));
   });
-  const eventsByTask = new Map<string, Snapshot['events'][number]>();
-  for (const e of snapshot.events) if (e.type === 'task-started' && e.objectId && e.at && e.source
-    && tasks.get(e.objectId)?.requirementId === e.requirementId && Date.parse(e.at) <= Date.parse(snapshot.observedAt)) {
-    eventsByTask.set(e.objectId, e);
-  }
-  const testRuns = new Map<string, Snapshot['events'][number][]>();
-  for (const e of snapshot.events) {
-    if (!e.objectId || !e.at || !e.source || !['test-passed', 'test-failed'].includes(e.type)
-      || Date.parse(e.at) > Date.parse(snapshot.observedAt)) continue;
+  // The map, task history and test outcome use the same admitted, ordered
+  // observations. A source can send events out of order or omit a timestamp.
+  type Signal = Snapshot['events'][number];
+  const eventsByTask = new Map<string, Signal>();
+  const taskHistory = new Map<string, Signal[]>();
+  const testRuns = new Map<string, Signal[]>();
+  for (const e of events.values()) {
+    if (!e.objectId || !e.at || !e.source || !(Date.parse(e.at) <= Date.parse(snapshot.observedAt))) continue;
     const task = tasks.get(e.objectId);
-    if (!task || task.requirementId !== e.requirementId || phases.get(task.phaseId)?.kind !== 'verification') continue;
-    const history = testRuns.get(task.id) ?? [];
+    if (!task || task.requirementId !== e.requirementId) continue;
+    const history = taskHistory.get(task.id) ?? [];
     history.push(e);
-    testRuns.set(task.id, history);
+    taskHistory.set(task.id, history);
   }
-  for (const history of testRuns.values()) history.sort((a, b) => Date.parse(b.at!) - Date.parse(a.at!));
+  for (const [id, history] of taskHistory) {
+    history.sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!) || a.id.localeCompare(b.id));
+    const start = history.find(e => e.type === 'task-started');
+    if (start) eventsByTask.set(id, start);
+    const task = tasks.get(id)!;
+    if (phases.get(task.phaseId)?.kind !== 'verification') continue;
+    const runs = history.filter(e => e.type === 'test-passed' || e.type === 'test-failed');
+    if (runs.length) testRuns.set(id, runs.reverse());
+  }
   const result = (task: Task) => {
     if (phases.get(task.phaseId)?.kind !== 'verification' || task.state !== 'done') return taskState[task.state];
     const runs = testRuns.get(task.id);
-    if (!runs?.length || runs.some(r => r.at === runs[0].at && r.type !== runs[0].type)) return '结果待核';
+    if (!runs?.length || runs.some(r => Date.parse(r.at!) === Date.parse(runs[0].at!) && r.type !== runs[0].type)) return '结果待核';
     return runs[0].type === 'test-passed' ? '通过' : '未通过';
   };
   const name = (id: string) => people.get(id)?.name ?? id;
@@ -205,7 +212,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, time, atDay, req, phases, tasks, people, systems, documents, evidence,
-    activity, events, eventsByTask, testRuns, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
+    activity, events, eventsByTask, taskHistory, testRuns, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }
 

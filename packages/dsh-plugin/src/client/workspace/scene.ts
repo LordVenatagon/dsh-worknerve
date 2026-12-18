@@ -6,7 +6,7 @@ import { keyOf, type Target, type View } from './data.ts';
 // viewer. Revocation/unauthorized responses clear it in MapApp.
 export const scenePrefix = 'worknerve.nextgen.scene.v1:';
 export type SceneCamera = {
-  x: number; y: number; z: number; time: number; key: string; filter: string;
+  x: number; y: number; z: number; time: number; key: string; event?: string; scroll?: number; filter: string;
   trace: { kind: 'person' | 'system'; id: string } | null;
 };
 export type SceneBookmark = { c: SceneCamera; focus?: string };
@@ -37,7 +37,9 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
     && typeof raw.trace.id === 'string' && v.places.has(raw.trace.kind + '/' + raw.trace.id)
     ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
-  return { x, y, z, time, key: typeof raw.key === 'string' ? raw.key : '', filter, trace };
+  return { x, y, z, time,
+    ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
+    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: typeof raw.key === 'string' ? raw.key : '', filter, trace };
 }
 function baseTarget(v: View, raw: any): Target | undefined {
   if (!raw || typeof raw !== 'object' || typeof raw.kind !== 'string' || typeof raw.id !== 'string') return;

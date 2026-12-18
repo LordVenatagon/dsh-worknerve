@@ -1,0 +1,265 @@
+import { day, keyOf, md, phaseState, taskName, taskState, type Snapshot, type Target } from './data.ts';
+import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
+import { completion, schedule, type Focus } from './progress.ts';
+import { avatar, control, icon, type UI } from './ui.ts';
+
+const tone = (s: string) => s === '未通过' ? 'fail' : s === '受阻' ? 'blocked'
+  : s === '通过' || s === '已完成' ? 'pass' : s === '进行中' ? 'active' : 'waiting';
+
+function spot(ui: UI, focus: Focus) {
+  const { h, marks, v, read } = ui;
+  const mark = marks.get(focus.route.row.r.id);
+  if (!mark || !v.places.has(keyOf(mark.target))) return null;
+  return h('button', { type: 'button', className: 'wn-relevant', 'data-spot': mark.target.id,
+    title: mark.reason, onClick: () => read(mark) }, icon(h, mark.target.kind, 14), mark.label);
+}
+
+export function phaseRail(ui: UI, showAll: () => void, hide: () => void) {
+  const { h, nav } = ui;
+  return h('div', { className: 'wn-index wn-focus-rail', 'data-native': '' },
+    h('div', { className: 'wn-index-title' }, control(h, 'undo', '返回上个位置', () => nav.back()),
+      h('button', { type: 'button', onClick: showAll, className: 'wn-all' },
+        '全部需求', icon(h, 'chevron-down', 14)), h('span', { className: 'wn-fill' }),
+      control(h, 'collapse', '收起需求索引', hide)));
+}
+
+function heading(ui: UI, focus: Focus, links: () => void) {
+  const { h, nav, v, open } = ui;
+  const { route, stage, branch } = focus;
+  const { r } = route.row;
+  const phase = stage.source;
+  const label = phase.kind === 'verification' ? '测试明细' : '分项进度';
+  const small = !nav.gutter;
+  return h('div', { className: 'wn-parent-name', 'data-native': '' },
+    h('div', null, small && control(h, 'undo', '返回上个位置', () => nav.back()),
+      h('button', { type: 'button', className: 'wn-req-name', 'data-current': r.id, title: r.id + ' · ' + r.title,
+        onClick: () => open(route.title) }, r.title),
+      h('small', null, r.id), control(h, 'link', '关联需求', links)),
+    h('div', null,
+      h('button', { type: 'button', className: 'wn-phase-name', 'data-label': phase.id, 'data-place': phase.id,
+        onClick: () => branch ? nav.zoom(nav.middle, .8) : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
+      h('button', { type: 'button', className: 'wn-phase-total', 'aria-label': label, title: label,
+        onClick: () => open(stage) }, completion(v, phase), icon(h, 'chevron-right', 14))),
+    spot(ui, focus));
+}
+
+function parentLine(ui: UI, focus: Focus) {
+  const { h, nav, open } = ui;
+  const { stage, route, branch } = focus;
+  const { x } = projection(nav.c, nav.d);
+  const w = nav.d.width;
+  const i = route.stops.indexOf(stage);
+  const adjacent = (direction: number) => {
+    const to = route.stops[i + direction];
+    if (!to) return null;
+    const title = to.source.title;
+    const hint = (direction < 0 ? '上一阶段' : '下一阶段') + ' · ' + title;
+    const progress = Math.max(0, nav.preview * direction / .6);
+    return h('button', { type: 'button', className: 'wn-adjacent ' + (direction < 0 ? 'prior' : 'after'),
+      'data-go': to.id, 'data-place': to.id, 'aria-label': hint, title: hint + ' · Shift + 滚轮',
+      style: { '--fill': progress * 100 + '%' }, onClick: () => nav.go(to) },
+      direction < 0 && icon(h, 'arrow', 15), h('span', null, title),
+      to.date && w >= 600 && h('small', null, md(to.date)), direction > 0 && icon(h, 'arrow', 15));
+  };
+  const phase = stage.source;
+  const cap = stage.date ? (phase.actualDate ? '实际 ' : '计划 ') + md(stage.date) : '尚未排期';
+  const current = route.row.current;
+  const at = stage.date ? x(stage.x) : w / 2;
+  const pos = clamp(at, Math.min(106, w / 2), Math.max(w / 2, w - 106));
+  const delivery = x(day(route.row.r.currentPlan) * unit);
+  const start = x(route.left), end = x(route.right);
+  const solid = current && route.stops.find(s => s.id === current.id && s.date);
+  const pin = (s: Stop) => {
+    if (!s.date || x(s.x) < -16 || x(s.x) > w + 16) return null;
+    const here = s.id === stage.id;
+    return h('button', { type: 'button', key: s.key, 'data-place': s.key, 'data-pin': s.key, 'data-phase': s.id,
+      className: 'wn-station ' + s.source.state + (here ? ' here' : ''),
+      'aria-label': s.source.title + ' · ' + phaseState[s.source.state] + ' · ' + md(s.date),
+      style: { left: x(s.x) }, title: s.source.title + ' · ' + md(s.date),
+      onClick: () => !here ? nav.go(s) : branch ? nav.zoom(nav.middle, .8) : open(s) }, h('i', null));
+  };
+  return h('div', { className: 'wn-parent-axis', 'data-parent-line': route.row.r.id },
+    h('i', { className: 'wn-span', style: { left: start, width: Math.max(0, end - start) } }),
+    solid && h('i', { className: 'wn-span solid', style: { left: start, width: Math.max(0, x(solid.x) - start) } }),
+    route.stops.map(pin),
+    h('button', { className: 'wn-milestone', type: 'button', style: { left: pos }, title: phase.title + ' · ' + cap,
+      onClick: () => nav.go(stage) }, at < 0 ? '← ' : '', phaseState[phase.state], ' · ', cap, at > w ? ' →' : ''),
+    delivery >= 61 && delivery < w - 58 && Math.abs(delivery - pos) > 118 &&
+      h('button', { type: 'button', className: 'wn-parent-delivery', style: { left: delivery },
+        onClick: () => open(route.title) }, icon(h, 'flag', 14), '交付 ', md(route.row.r.currentPlan)),
+    adjacent(-1), adjacent(1));
+}
+
+type Signal = Snapshot['events'][number];
+
+function eventText(v: UI['v'], branch: Branch, e: Signal) {
+  const runs = v.testRuns.get(branch.id) ?? [];
+  const i = runs.indexOf(e);
+  if (i >= 0) return { tag: '第 ' + (runs.length - i) + ' 轮', state: e.type === 'test-passed' ? '通过' : '未通过', title: e.label };
+  if (e.type === 'task-started') return { tag: '开始', state: '', title: '开始执行' };
+  if (e.type === 'repair') return { tag: '修复', state: '', title: e.label };
+  if (e.type === 'blocked') return { tag: '受阻', state: '受阻', title: e.label };
+  return { tag: '进展', state: '', title: e.label };
+}
+
+function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
+  const { h, v, nav, open } = ui;
+  const { x } = projection(nav.c, nav.d);
+  const w = nav.d.width;
+  const t = branch.source;
+  const { history, start, end, actual, plan, runs } = schedule(v, t);
+  const left = start != null ? x(start * unit) : undefined;
+  const right = end != null ? x(end * unit) : undefined;
+  const line = left != null && right != null && right > left;
+  const span = line ? right - left : 0;
+  const chosen = () => selected ? open(branch) : nav.go(branch);
+  const datum = t.actualDate ? '实际 ' + md(t.actualDate) : t.plannedDate ? '计划 ' + md(t.plannedDate) : '尚未排期';
+  const opened = (e: Signal) => open({ kind: 'event', id: e.id, req: branch.req });
+  const marks: unknown[] = [];
+  // Real instants keep their exact x. Adjacent labels share a single
+  // annotation when they would collide. All runs remain readable below.
+  const reserved: [number, number][] = [];
+  for (const e of history.slice().reverse()) {
+    if (e.type === 'task-started') continue;
+    const { title, tag, state } = eventText(v, branch, e);
+    const point = x(v.atDay(e.at)! * unit);
+    if (point < 2 || point > w - 2) continue;
+    const text = state && state !== '受阻' ? tag + ' · ' + state : e.type === 'repair' ? '修复' : title;
+    const len = Math.min(w - 34, Math.min(286, [...text].length * 13 + 18));
+    const aligned = clamp(point, len / 2 + 8, w - len / 2 - 8);
+    const show = reserved.every(([a,b]) => a > aligned + len / 2 || b < aligned - len / 2);
+    if (show) reserved.push([aligned - len / 2, aligned + len / 2]);
+    marks.push(h('button', { type: 'button', key: e.id, className: 'wn-occurrence', 'data-tick': e.id,
+      'data-tone': tone(state), title: v.time(e.at) + ' · ' + e.label, 'aria-label': v.time(e.at) + ' · ' + e.label,
+      onClick: () => opened(e), style: { left: point } }, h('i', null),
+      show && h('span', { style: { left: aligned - point + 9, maxWidth: len } }, text)));
+  }
+  const startEvent = v.eventsByTask.get(t.id);
+  const design = t.relatedDocumentIds.map(id => v.documents.get(id)).find(d => d?.kind === 'design');
+  const center = clamp(right ?? left ?? w / 2, 74, Math.max(w - 88, 74));
+  return h('div', { className: 'wn-track', 'data-place': t.id, 'data-task-line': t.id, 'data-tone': tone(v.result(t)) },
+    line && h('button', { type: 'button', className: 'wn-duration' + (actual == null ? ' planned' : ''),
+      style: { left, width: span }, title: taskName(t, stage.source) + ' · ' + datum, onClick: chosen },
+      h('i', null)),
+    left != null && startEvent && h('button', { type: 'button', className: 'wn-start-pin', style: { left },
+      onClick: () => opened(startEvent), title: '开始 · ' + v.time(startEvent.at), 'aria-label': '开始 · ' + v.time(startEvent.at) },
+      (right == null || span > 144) && h('small', null, md(v.time(startEvent.at).slice(0, 10)), ' 开始')),
+    plan != null && actual != null && plan !== actual && h('button', { type: 'button',
+      className: 'wn-plan-pin', style: { left: x(plan * unit) }, title: '计划 ' + t.plannedDate,
+      onClick: chosen }, h('small', null, '计划 ', md(t.plannedDate))),
+    right != null && h('button', { type: 'button', className: 'wn-end-pin' + (actual == null ? ' planned' : ''),
+      style: { left: right }, title: datum, 'aria-label': taskName(t, stage.source) + ' · ' + datum,
+      'data-deadline': t.id, onClick: chosen }, h('i', null)),
+    right != null && (right < 0 || right > w) && h('button', { type: 'button',
+      className: 'wn-offscreen', style: { left: center }, onClick: () => nav.locate(end!) },
+      right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
+    right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
+      style: { left: center }, onClick: chosen }, datum),
+    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), '尚未排期'),
+    marks,
+    !selected && design && h('button', { type: 'button', className: 'wn-track-doc', title: design.title,
+      'data-track-doc': design.id, style: { left: line && span > 275 ? (left + right) / 2 : 65 },
+      onClick: () => open({ kind: 'document', id: design.id, req: branch.req }) }, icon(h, 'document', 14),
+      '设计文档 ', design.version),
+    !line && !history.length && !design && right != null && w > 470 &&
+      h('button', { type: 'button', className: 'wn-solo-title', onClick: chosen, style: { left: center } },
+        taskName(t, stage.source)),
+    runs.length > 0 && !selected && w > 580 && h('button', { type: 'button', className: 'wn-run-count',
+      onClick: chosen }, runs.length, ' 轮记录', icon(h, 'chevron-right', 13)));
+}
+
+function taskNameplate(ui: UI, stage: Stop, b: Branch, selected: boolean) {
+  const { h, v, nav, open } = ui;
+  const t = b.source;
+  const mine = !!v.viewer && t.ownerIds.includes(v.viewer.personId);
+  const name = taskName(t, stage.source);
+  const status = v.result(t);
+  return h('div', { className: 'wn-work-name', 'data-live': ui.live.has(t.id), 'data-place': t.id },
+    h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
+      className: 'wn-work-caption', onClick: () => selected ? open(b) : nav.go(b), title: t.title },
+      h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, status)),
+    h('div', { className: 'wn-owners' }, !t.ownerIds.length && h('small', null, '负责人未知'),
+      ...t.ownerIds.map(id => h('button', { type: 'button', key: id, 'data-object': selected ? id : undefined,
+        onClick: () => open({ kind: 'person', id, req: b.req }) }, avatar(ui, id), v.name(id))),
+      mine && h('small', { className: 'wn-self' }, '我'),
+      selected && h('button', { type: 'button', className: 'wn-more-info', 'aria-label': '查看当前对象详情',
+        onClick: () => open(b) }, icon(h, 'info', 15), '详情')),
+    selected && stage.source.kind === 'verification' && status !== taskState[t.state]
+      && h('small', null, '执行', taskState[t.state], ' · 结论', status));
+}
+
+function connections(ui: UI, b: Branch) {
+  const { h, nav, v } = ui;
+  const links = (from: boolean) => [...(from ? v.prerequisites : v.dependents).get(b.id) ?? []].map(id => {
+    const task = v.tasks.get(id), node = nav.nodes.get(id);
+    const p = task && v.phases.get(task.phaseId);
+    if (!node || !task || !p) return null;
+    return h('button', { key: id, type: 'button', 'data-go': id, className: 'wn-work-link',
+      onClick: () => nav.go(node), title: task.title },
+      icon(h, from ? 'chevron-left' : 'arrow', 16), h('span', null,
+        h('small', null, from ? '依赖' : '影响', ' · ', p.title, task.requirementId !== b.req ? ' · ' + task.requirementId : ''),
+        h('b', null, taskName(task, p))));
+  });
+  const rows = [...links(true), ...links(false)].filter(Boolean);
+  return rows.length ? h('div', { className: 'wn-work-links' }, rows) : null;
+}
+
+function chronology(ui: UI, stage: Stop, b: Branch) {
+  const { h, v, open } = ui;
+  const history = v.taskHistory.get(b.id) ?? [];
+  const runs = v.testRuns.get(b.id) ?? [];
+  const t = b.source;
+  const record = (target: Target, at: string | undefined, tag: string, state: string, label: string, from?: string) =>
+    h('button', { type: 'button', key: keyOf(target), className: 'wn-step', 'data-tone': tone(state),
+      'data-record': target.id, title: [v.time(at), label, from].filter(Boolean).join(' · '), onClick: () => open(target) },
+      h('time', { dateTime: at }, at ? md(v.time(at).slice(0, 10)) : '日期未知',
+        at && h('small', null, v.time(at).slice(11, 16))),
+      h('i', null), h('span', { className: 'wn-step-main' }, h('b', null, tag, state && tag !== state && ' · ' + state),
+        h('span', null, label)), h('small', { className: 'wn-source' }, from), icon(h, 'chevron-right', 15));
+  const events = history.map(e => {
+    const { tag, state, title } = eventText(v, b, e);
+    return record({ kind: 'event', id: e.id, req: b.req }, e.at, tag, state, title, e.source);
+  });
+  const leaves = b.leaves.filter(l => l.kind !== 'person');
+  return h('div', { className: 'wn-journal', 'data-native': '', 'data-activity': b.id },
+    h('div', { className: 'wn-journal-top' },
+      h('b', null, stage.source.kind === 'verification' ? '测试经过' : '任务活动'),
+      runs.length > 0 && h('small', null, runs.length, ' 轮'),
+      h('span', { className: 'wn-fill' }), h('small', null, v.snapshot.businessTimeZone)),
+    events.length ? h('div', { className: 'wn-steps' }, events) :
+      h('p', { className: 'wn-no-activities' }, '暂无带时间和来源的活动记录',
+        (t.actualDate || t.plannedDate) && h('small', null, t.actualDate ? '实际日期 ' + t.actualDate : '计划日期 ' + t.plannedDate)),
+    !!leaves.length && h('div', { className: 'wn-assets' }, h('h3', null, '相关材料与活动'),
+      leaves.map(l => h('button', { key: l.key, type: 'button', className: 'wn-asset', 'data-object': l.id,
+        title: [l.title, l.detail, l.source].filter(Boolean).join(' · '), onClick: () => open(l) },
+        icon(h, l.kind, 18), h('span', null, h('b', null, l.title),
+          h('small', null, l.detail, l.source && ' · ' + l.source)), icon(h, 'chevron-right', 14)))));
+}
+
+export function explore(ui: UI, focus: Focus, links: () => void) {
+  const { h, nav, v } = ui;
+  const { route, stage, branch } = focus;
+  const { y, reveal, slide } = nav.dock;
+  const small = !nav.gutter;
+  const list = branch ? [branch] : stage.branches;
+  const height = clamp((nav.d.height - 100) / Math.max(4, list.length), 102, 152);
+  const key = branch?.key ?? stage.key;
+  return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
+    'data-ink': route.row.hue, 'data-explore': stage.key, 'data-name': stage.source.title,
+    'aria-label': route.row.r.title + ' · ' + stage.source.title,
+    style: { '--gutter': nav.gutter + 'px', '--pitch': height + 'px' } },
+    h('div', { className: 'wn-parent', style: { transform: 'translateY(' + (y - 48) + 'px)' } },
+      heading(ui, focus, links), parentLine(ui, focus)),
+    h('div', { key, className: 'wn-work-scroll', 'data-work-scroll': key,
+      style: { opacity: clamp((reveal - .22) / .78, 0, 1), transform: 'translate(' +
+        50 * slide + 'px,' + (1 - reveal) * -18 + 'px)', pointerEvents: reveal < .65 ? 'none' : undefined },
+      onScroll: (e: { currentTarget: HTMLElement }) => {
+        if (nav.c.key === key) nav.c = { ...nav.c, scroll: e.currentTarget.scrollTop };
+      } },
+      !list.length && h('p', { className: 'wn-no-activities' }, '此阶段暂无可见分项'),
+      list.map(b => h('article', { key: b.key, className: 'wn-work-row', 'data-place': b.key, 'data-work-row': b.key,
+        'data-state': v.result(b.source) },
+        taskNameplate(ui, stage, b, !!branch), track(ui, stage, b, !!branch))),
+      branch && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': '' },
+        connections(ui, branch)), chronology(ui, stage, branch))));
+}

@@ -67,6 +67,14 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       group('任务证据', row.evs.map(e => item('evidence', e.id))),
       group('事件与活动', [...row.signals.map(e => item('event', e.id)), ...row.acts.map(a => item('activity', a.id))]));
   }
+  if (kind === 'phase') {
+    const phase = v.phases.get(id)!;
+    const testing = phase.kind === 'verification';
+    contents.push(summary(fact('阶段状态', phaseState[phase.state]), fact('计划日期', phase.plannedDate),
+      fact('实际日期', phase.actualDate)), group(testing ? '测试项' : '分项进度',
+      phase.tasks.map(t => item('task', t.id, [v.result(t), t.ownerIds.map(v.name).join('、'),
+        t.actualDate ? '实际 ' + t.actualDate : t.plannedDate ? '计划 ' + t.plannedDate : '尚未排期'].filter(Boolean).join(' · ')))));
+  }
   if (kind === 'task') {
     const t = v.tasks.get(id)!;
     const outcome = v.result(t);

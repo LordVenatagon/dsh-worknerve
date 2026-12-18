@@ -2,13 +2,14 @@ import { day, type Filter, type Target, type View } from './data.ts';
 import { anchored, buildWorld, clamp, containsRegion, regionPad, mix, minZoom, maxZoom, projection, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
+import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
 
-export type Camera = Lens & { key: string; filter: Filter; trace: Trace | null };
+export type Camera = Lens & { key: string; event?: string; scroll?: number; filter: Filter; trace: Trace | null };
 export type Bookmark = { c: Camera; focus?: string };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
-  && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
+  && a.key === b.key && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
 
 export class CameraDriver {
   c: Camera;
@@ -18,6 +19,11 @@ export class CameraDriver {
   root: HTMLElement | null = null;
   canvas: HTMLElement | null = null;
   private motion = 0;
+  // Transient animation coordinates are never saved as a separate map level.
+  private flight?: { key: string; y: number; reveal: number; slide: number; outside?: Camera };
+  private recoil = 0;
+  private gesture = new PhaseGesture();
+  preview = 0;
   private reduced = false;
   private initial = true;
   private destination: Camera | null = null;
@@ -82,7 +88,9 @@ export class CameraDriver {
         const visible = new Set(this.view.filtered(filter));
         if (!route || !visible.has(route.row)) key = '';
       }
-      return this.safe({ ...this.c, x, y, z: clamp(z, minZoom, maxZoom), time: clamp(time, .5, 3.5), key, filter, trace });
+      return this.safe({ ...this.c, x, y, z: clamp(z, minZoom, maxZoom), time: clamp(time, .5, 3.5), key, filter, trace,
+        ...(key && this.view.taskHistory.get(key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
+        ...(key && Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}) });
     };
     const camera = saved(state?.c);
     if (!camera) return false;
@@ -102,9 +110,27 @@ export class CameraDriver {
     return this.world.routes.filter(route => rows.has(route.row));
   }
   get selected() { return this.nodes.get(this.c.key); }
+  get local() { return resolveFocus(this.world, this.c.key || this.flight?.key || ''); }
+  get dock() { return this.flight ?? { y: 48, reveal: 1, slide: 0 }; }
+  get backdrop() { return this.flight?.outside; }
+  get fade() { return this.backdrop ? 1 - clamp(this.dock.reveal / .68, 0, 1) : 0; }
+  /** The preview is a temporary movement on the existing date axis. It
+   * never mutates the user's bookmark, saved scale or observation history. */
+  get lens(): Camera {
+    const focus = this.local;
+    if (!focus) return this.c;
+    const { stage, route } = focus;
+    const neighbor = route.stops[route.stops.indexOf(stage) + Math.sign(this.preview)];
+    const dx = this.preview && neighbor?.date && stage.date ? neighbor.x - stage.x : 0;
+    const span = this.d.width / (this.c.z * this.c.time);
+    return { ...this.c, x: this.c.x + clamp(dx, -span, span) * Math.abs(this.preview),
+      y: route.center.y + (this.middle.y - this.dock.y) / this.c.z };
+  }
+  get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
   get aligned() {
-    return !this.c.key && !this.c.trace && this.c.filter === 'active' && this.c.z >= .65 &&
+    const c = this.backdrop ?? this.c;
+    return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
       !!this.root && this.root.clientWidth >= 960 && this.d.width < this.root.clientWidth - 200;
   }
   get origin() { return this.zero; }
@@ -123,6 +149,9 @@ export class CameraDriver {
   }
   stop() {
     cancelAnimationFrame(this.motion);
+    cancelAnimationFrame(this.recoil);
+    this.flight = undefined;
+    this.preview = 0;
     this.motion = 0;
     this.destination = null;
   }
@@ -134,7 +163,7 @@ export class CameraDriver {
   private focus(key?: string) {
     requestAnimationFrame(() => {
       if (!this.root) return;
-      const el = key && this.root.querySelector<HTMLElement>(`[data-place="${CSS.escape(key)}"]`);
+      const el = key && this.root.querySelector<HTMLElement>(`button[data-place="${CSS.escape(key)}"]`);
       (el || this.root).focus({ preventScroll: true });
     });
   }
@@ -144,13 +173,23 @@ export class CameraDriver {
     return { ...c, x: clamp(c.x, l - padX, r + padX), y: clamp(c.y, t - padY, b + padY) };
   }
   private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false) {
+    const dock = this.dock;
+    const leaving = this.local;
     this.stop();
     if (!anchor) this.lastPoint = null;
     this.initial = false;
     const c = this.c, goal = this.safe(dest);
     const a = projection(c, this.d).point(goal);
     const span = length(a, this.middle) / Math.max(1, Math.min(this.d.width, this.d.height));
-    const hump = fly ? clamp(Math.log(Math.max(1, span * 1.3)), 0, 2.1) : 0;
+    const entering = resolveFocus(this.world, goal.key);
+    const focus = entering ?? leaving;
+    const sameRoute = entering && leaving && entering.route === leaving.route;
+    const crossing = sameRoute && leaving.stage !== entering.stage;
+    const direction = crossing ? Math.sign(entering.route.stops.indexOf(entering.stage)
+      - leaving.route.stops.indexOf(leaving.stage)) : 0;
+    const startY = focus && !leaving ? projection(c, this.d).y(focus.route.center.y) : dock.y;
+    const endY = focus && !entering ? projection(goal, this.d).y(focus.route.center.y) : 48;
+    const hump = fly && !sameRoute ? clamp(Math.log(Math.max(1, span * 1.3)), 0, 2.1) : 0;
     if (!ms || this.reduced) {
       this.c = goal;
       this.notify();
@@ -172,11 +211,26 @@ export class CameraDriver {
           time: c.time * Math.pow(goal.time / c.time, p) };
       }
       if (t >= 1) {
+        this.flight = undefined;
         this.c = goal;
         this.destination = null;
         this.motion = 0;
         done?.();
       } else {
+        if (focus && !anchor) {
+          const moving = !!entering !== !!leaving || crossing || entering?.branch !== leaving?.branch;
+          this.flight = { key: entering ? goal.key : c.key, y: mix(startY, endY, p),
+            outside: !entering ? goal : !leaving ? c : undefined,
+            reveal: !moving ? 1 : !entering ? 1 - p : leaving ? .28 + .72 * p : p,
+            slide: direction * (1 - p) };
+          // Keep the selected milestone on a smooth screen-space path when
+          // its time window changes, including entry from a distant overview.
+          if (moving && focus.stage.date) {
+            const at = focus.stage.x;
+            const sx = mix(projection(c, this.d).x(at), projection(goal, this.d).x(at), p);
+            lens.x = at + (this.middle.x - sx) / (lens.z * lens.time);
+          }
+        }
         // anchored() receives a Camera at runtime. Copy only its continuous
         // coordinates so the old key cannot shadow the new hit for one frame.
         this.c = this.safe({ ...goal, x: lens.x, y: lens.y, z: lens.z, time: lens.time });
@@ -198,6 +252,11 @@ export class CameraDriver {
   }
   pan(dx: number, dy: number, ms = 0) {
     const c = this.c;
+    if (this.local) {
+      if (dy) this.root?.querySelector('[data-work-scroll]')?.scrollBy({ top: dy });
+      if (!dx) return;
+      dy = 0;
+    }
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
   }
   locate(n: number) {
@@ -213,14 +272,31 @@ export class CameraDriver {
     if (!route) return;
     this.go(route.title);
   }
-  go(node: Landmark): void {
+  adjacent(direction: number) {
+    const focus = this.local;
+    if (!focus) return;
+    const stages = focus.route.stops;
+    const next = stages[stages.indexOf(focus.stage) + direction];
+    if (!next) return;
+    this.remember();
+    this.c = { ...this.c, x: this.lens.x };
+    this.go(next, false);
+  }
+  go(node: Landmark, remember = true, event?: string): void {
     const route = this.world.byId.get(node.req)!;
     if (node.kind === 'requirement') {
       // Only a unique current phase provides an unambiguous destination.
       const current = route.stops.find(s => s.id === route.row.current?.id);
       if (current) return this.go(current);
     }
-    this.remember();
+    if (remember) this.remember();
+    const filter = this.visible.includes(route) ? this.c.filter : route.row.r.lifecycle;
+    const focus = resolveFocus(this.world, node.key);
+    if (focus) {
+      this.move({ ...this.c, ...phaseWindow(this.view, this.d, focus, this.c.time), key: node.key, scroll: 0, event, filter },
+        340, () => this.focus(node.key), undefined, true);
+      return;
+    }
     const width = this.d.width, h = this.d.height;
     let z: number, point: Point;
     if (node.kind === 'requirement' && node.key === node.id) {
@@ -232,14 +308,7 @@ export class CameraDriver {
         : clamp(Math.min(width / (310 * this.c.time), h / 227), 2.2, 4.5);
       point = node;
     }
-    const stage = route.stops.find(s => s.id === node.id);
-    if (stage?.branches.some(t => t.startX != null)) {
-      z = clamp(Math.min(h / 298, width / (320 * this.c.time)), 1.6, 3);
-      point = { x: node.x - 79, y: node.y };
-    }
-    if (node.task && node.kind !== 'task') z = Math.min(5.8, maxZoom);
-    const filter = this.visible.includes(route) ? this.c.filter : route.row.r.lifecycle;
-    const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, filter };
+    const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, filter, scroll: 0 };
     this.move(next, 290, () => this.focus(node.key), undefined, true);
   }
   find(t: Target) {
@@ -280,6 +349,13 @@ export class CameraDriver {
     return this.visible.find(r => containsRegion(r.outline.map(pr.point), point, regionPad(this.c.z)));
   }
   private near(point: Point) {
+    const local = this.local;
+    if (local) {
+      const rect = this.canvas?.getBoundingClientRect();
+      const hit = rect && document.elementFromPoint(rect.left + point.x, rect.top + point.y)
+        ?.closest<HTMLElement>('[data-place]')?.dataset.place;
+      return hit ?? local.branch?.key ?? local.stage.key;
+    }
     const pr = projection(this.c, this.d);
     let key = '', dist = Infinity;
     const test = (node: Landmark) => {
@@ -309,6 +385,13 @@ export class CameraDriver {
             this.stack.pop();
           }
         }
+        // A task reached directly from search, personal work or a dependency
+        // still belongs to its own phase. Escape retraces visits instead.
+        const local = this.local;
+        if (local?.branch && this.stack.at(-1)?.c.key !== local.stage.key) {
+          this.go(local.stage, false);
+          return;
+        }
         if (this.stack.length || this.c.key) this.back();
         else if (this.c.z >= this.origin.z) this.fit();
         return;
@@ -319,7 +402,8 @@ export class CameraDriver {
         if (target.key === this.c.key) {
           const branches = this.world.byId.get(target.req)?.stops.find(s => s.id === target.id)?.branches;
           const pr = projection(this.c,this.d);
-          const closest = branches?.slice().sort((a,b) => length(pr.point(a),point) - length(pr.point(b),point))[0];
+          const closest = this.local ? branches?.[0]
+            : branches?.slice().sort((a,b) => length(pr.point(a),point) - length(pr.point(b),point))[0];
           if (closest) this.go(closest);
         } else this.go(target);
       }
@@ -370,7 +454,7 @@ export class CameraDriver {
     this.canvas = board;
     const ctrl = new AbortController(), signal = ctrl.signal;
     const media = matchMedia('(prefers-reduced-motion: reduce)');
-    const prefs = () => { this.reduced = media.matches; };
+    const prefs = () => { this.reduced = media.matches; if (this.reduced) this.preview = 0; };
     prefs();
     media.addEventListener('change', prefs, { signal });
     const local = (e: MouseEvent) => {
@@ -379,6 +463,23 @@ export class CameraDriver {
     };
     const key = (el: Element) => el.closest<HTMLElement>('[data-place]')?.dataset.place;
     const eligible = (el: Element) => el.closest('[data-plane],[data-ruler]') && !el.closest('[data-native]');
+    let previewTimer = 0;
+    const clearGesture = () => {
+      clearTimeout(previewTimer);
+      this.gesture.clear();
+      if (!this.preview) return;
+      const start = performance.now(), initial = this.preview;
+      cancelAnimationFrame(this.recoil);
+      const release = (now: number) => {
+        const t = clamp((now - start) / 150, 0, 1);
+        this.preview = initial * (1 - ease(t));
+        if (t < 1) this.recoil = requestAnimationFrame(release);
+        this.notify();
+      };
+      this.recoil = requestAnimationFrame(release);
+    };
+    root.addEventListener('keyup', e => { if (e.key === 'Shift') clearGesture(); }, { signal });
+    window.addEventListener('blur', clearGesture, { signal });
     root.addEventListener('wheel', e => {
       const el = e.target as Element;
       if (this.aligned && el.closest('.wn-aligned .wn-index-list') && !e.altKey && !e.ctrlKey) {
@@ -388,9 +489,26 @@ export class CameraDriver {
       }
       const indexZoom = (e.altKey || e.ctrlKey) && el.closest('.wn-index:not(.compact) [data-current]');
       if (!eligible(el) && !indexZoom) return;
+      const scroll = el.closest<HTMLElement>('[data-work-scroll]');
+      if (!e.shiftKey && !e.altKey && !e.ctrlKey && scroll && scroll.scrollHeight > scroll.clientHeight
+        && Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;
       e.preventDefault();
       const ratio = [1, 16, this.d.height * .8][e.deltaMode] ?? 1;
       const dx = e.deltaX * ratio, dy = e.deltaY * ratio;
+      if (e.shiftKey && this.local) {
+        const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+        const { step, progress } = this.gesture.feed(delta, this.d.width, performance.now());
+        cancelAnimationFrame(this.recoil);
+        if (step) this.adjacent(step);
+        else {
+          this.preview = this.reduced ? 0 : progress;
+          this.notify();
+        }
+        clearTimeout(previewTimer);
+        previewTimer = window.setTimeout(clearGesture, 250);
+        return;
+      }
+      clearGesture();
       if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) {
         this.pan(e.shiftKey ? dy || dx : dx, e.shiftKey ? 0 : dy);
         return;
@@ -417,6 +535,7 @@ export class CameraDriver {
       suppress = false;
       const el = e.target as Element;
       if (e.button !== 0 || !eligible(el) || points.size >= 2) return;
+      clearGesture();
       this.stop();
       this.lastPoint = null;
       suppress = false;
@@ -488,7 +607,7 @@ export class CameraDriver {
       if (suppress && e.detail && eligible(e.target as Element)) { suppress = false; e.preventDefault(); e.stopPropagation(); }
     }, { capture: true, signal });
     board.addEventListener('click', e => {
-      if (e.defaultPrevented || moved || e.target !== board || this.c.z > 1.28) return;
+      if (e.defaultPrevented || moved || e.target !== board || this.local) return;
       const region = this.region(local(e));
       if (region) this.go(region.title);
     }, { signal });
@@ -497,6 +616,7 @@ export class CameraDriver {
     }, { signal });
     return () => {
       ctrl.abort();
+      clearTimeout(previewTimer);
       this.stop();
       this.root = null;
       this.canvas = null;

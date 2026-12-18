@@ -422,6 +422,25 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     addEdge(id, task.id, 'about', label);
   }
 
+  // Store each run and repair as a distinct source observation. Repair
+  // reports do not change execution state, supersede a check or imply a pass.
+  for (const [task, type, at, label, source] of [
+    [smoke, 'repair', '2026-12-15T04:40:00Z', '恢复迁移服务连接，重新建立读写会话', 'synthetic-worklog'],
+    [reconcile, 'test-failed', '2026-12-14T07:10:00Z', '首轮核对，128 条回执缺失', 'synthetic-ci'],
+    [reconcile, 'repair', '2026-12-14T09:45:00Z', '补录遗漏的迁移批次，重新生成回执索引', 'synthetic-worklog'],
+    [reconcile, 'test-failed', '2026-12-15T02:05:00Z', '批次复测，12 条回执缺失', 'synthetic-ci'],
+    [reconcile, 'repair', '2026-12-15T07:30:00Z', '修正空白字符的映射规则，重放未匹配记录', 'synthetic-worklog'],
+    [verify.tasks[1], 'blocked', '2026-12-14T06:35:00Z', '回退环境缺少全量快照，等待重新备份', 'synthetic-worklog'],
+    [implementation.tasks[0], 'checkpoint', '2026-12-10T01:40:00Z', '完成分批迁移与断点续传验证', 'synthetic-worklog'],
+    [implementation.tasks[1], 'checkpoint', '2026-12-11T06:30:00Z', '批次暂停与恢复联调通过', 'synthetic-worklog'],
+    [implementation.tasks[2], 'checkpoint', '2026-12-09T07:20:00Z', '完成联合业务键去重规则评审', 'synthetic-worklog'],
+    [implementation.tasks[3], 'checkpoint', '2026-12-11T02:00:00Z', '在样本批次验证回退脚本', 'synthetic-worklog']
+  ] as const) {
+    const id = type.toUpperCase() + '-' + task.id + '-' + at.slice(0, 10);
+    events.push({ id, type, at, label, requirementId: migration.id, objectId: task.id, source });
+    addEdge(id, task.id, 'about', label);
+  }
+
   // R-104 design basis: the failed consistency test item depends on the
   // receipt-mapping development task, which owns the design document. The
   // document was revised before that task finished (2026-12-11) and before

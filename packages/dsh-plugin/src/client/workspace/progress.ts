@@ -1,0 +1,77 @@
+import { day, type Phase, type Task, type View } from './data.ts';
+import { clamp, unit, type Route, type Stop, type Branch, type World, type Size } from './geometry.ts';
+
+export type Focus = { route: Route; stage: Stop; branch?: Branch };
+
+export function resolveFocus(world: World, key: string): Focus | undefined {
+  const chosen = world.nodes.get(key);
+  if (!chosen?.phase) return;
+  const route = world.byId.get(chosen.req);
+  const stage = route?.stops.find(s => s.id === chosen.phase);
+  if (!route || !stage) return;
+  const branch = stage.branches.find(b => b.id === chosen.task);
+  return { route, stage, branch };
+}
+
+/** A date-only deadline anchors one mark. Only the source can give a task a
+ * duration. An undated task can still have observed events, or neither. */
+export function schedule(v: View, t: Task) {
+  const history = v.taskHistory.get(t.id) ?? [];
+  const runs = v.testRuns.get(t.id) ?? [];
+  const start = v.atDay(v.eventsByTask.get(t.id)?.at);
+  const plan = t.plannedDate ? day(t.plannedDate) : undefined;
+  const actual = t.actualDate ? day(t.actualDate) : undefined;
+  const end = actual ?? plan;
+  const points = [start, plan, actual, ...history.map(e => v.atDay(e.at))]
+    .filter((n): n is number => n !== undefined && Number.isFinite(n));
+  return { start, plan, actual, end, history, runs, points };
+}
+
+export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number) {
+  const { route, stage, branch } = focus;
+  const tasks = branch ? [branch] : stage.branches;
+  const times = tasks.flatMap(b => schedule(v, b.source).points);
+  if (stage.date) times.push(day(stage.date));
+  // Keep an undated branch in the context of its parent. Do not place it
+  // at a synthetic start, the observation date or a neighbour's deadline.
+  if (!times.length) times.push(route.center.x / unit);
+  const first = Math.min(...times), last = Math.max(...times);
+  const margin = size.width < 600 ? 56 : 122;
+  const usable = Math.max(size.width * .6, size.width - margin * 2);
+  const px = Math.min(branch ? 298 : 187, usable / Math.max(branch ? 2 : 3.4, last - first));
+  // Preserve the independent ruler setting across business gestures.
+  // Adjust its multiplier only if the spatial lens reaches its limits.
+  const natural = px / (unit * timeScale);
+  const z = clamp(natural, .7, 7.2);
+  const time = z === natural ? timeScale : clamp(px / (unit * z), .5, 3.5);
+  return { x: (first + last) / 2 * unit, y: route.center.y, z, time };
+}
+
+export function completion(v: View, p: Phase) {
+  const count = p.tasks.length;
+  const finished = p.tasks.filter(t => t.state === 'done').length;
+  if (!count) return '暂无分项';
+  if (p.kind !== 'verification') return finished + ' / ' + count + ' 项完成';
+  const labels = p.tasks.map(v.result);
+  const passed = labels.filter(s => s === '通过').length;
+  return passed + ' / ' + count + ' 项通过';
+}
+
+/** Interpret Shift-wheel as a single adjacent-stage gesture. A small
+ * reversal unwinds the preview. Momentum cannot advance another stage. */
+export class PhaseGesture {
+  private last = -Infinity;
+  private distance = 0;
+  private committed = false;
+  clear() { this.distance = 0; this.committed = false; this.last = -Infinity; }
+  feed(delta: number, width: number, now: number) {
+    if (now - this.last > 240) this.clear();
+    this.last = now;
+    if (this.committed) return { progress: 0, step: 0 };
+    this.distance += delta;
+    const progress = this.distance / clamp(width * .38, 220, 420);
+    if (Math.abs(progress) < .6) return { progress, step: 0 };
+    this.committed = true;
+    return { progress: 0, step: Math.sign(progress) };
+  }
+}
