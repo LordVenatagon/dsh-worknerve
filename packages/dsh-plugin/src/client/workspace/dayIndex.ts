@@ -1,4 +1,5 @@
 import { projection, rowPitch } from './geometry.ts';
+import { captionWidth } from './rail.ts';
 import { verificationRisk } from './progress.ts';
 import { traceInfo } from './connections.ts';
 import { keyOf, md } from './data.ts';
@@ -22,12 +23,9 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
   const center = (id: string) => nav.world.byId.get(id)!.center.y;
   if (aligned) list.sort((a,b) => center(a.row.r.id) - center(b.row.r.id));
   const height = rowPitch * nav.lens.z;
-  // At the default aligned scale each row has room for its personal tasks
-  // under the requirement title. On very short rows they collapse to a count
-  // so the title and route stay aligned.
-  const showMine = mobile || (aligned && height >= 124);
   const compact = aligned && height < 94;
   const dense = compact && height < 41;
+  const full = (aligned && !compact) || mobile;
   // The aligned map owns the vertical camera. Keep the focused row and a
   // small overscan on either side. The full drawer and search remain intact.
   const inFocus = nav.nodes.get(ui.hot ?? '')?.req;
@@ -39,10 +37,11 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
     style: nav.backdrop && !mobile ? { opacity: nav.fade, pointerEvents: 'none' } : undefined },
     h('div', { className: 'wn-index-title' },
       h('b', null, trace?.kind === 'person' ? v.name(trace.id) + '参与的需求' : trace ? '相关需求' : label === '进行中' ? '当前进度' : label), aligned ? h('button', { className: 'wn-all', type: 'button', onClick: showAll }, '全部 ', list.length, icon(h, 'chevron-right', 13)) : h('span', null, list.length),
-      h('span', { className: 'wn-fill' }), h('span', null, md(v.today), ' · 周', '日一二三四五六'[new Date(v.today).getUTCDay()]),
+      h('span', { className: 'wn-fill' }), !aligned && !mobile &&
+        h('span', null, md(v.today), ' · 周', '日一二三四五六'[new Date(v.today).getUTCDay()]),
       control(h, mobile ? 'close' : 'collapse', '收起需求索引', hide)),
     h('div', { className: 'wn-index-list', style: { '--count': Math.max(1, list.length) } },
-      render.map(({ row, signal, blocked, change }) => {
+      render.map(({ row, signal, blocked, change, near }) => {
         if (!mobile && nav.backdrop && row.r.id === nav.local?.route.row.r.id) return null;
         const { r, late, hue } = row;
         const stage = row.activePhases.map(p => p.title).join('、') || (r.lifecycle === 'completed' ? '已完成' : '阶段未知');
@@ -50,7 +49,6 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const risk = !compact && verificationRisk(v, r.id, row.current);
         const onMap = !compact && placed?.has('mark/' + r.id);
         const mine = (mineWork?.byReq.get(r.id) ?? []).filter(item => !placed?.has('my-work/' + item.id));
-        const personalCount = !showMine && !compact && aligned && mine.length > 0;
         const plan = nav.world.byId.get(r.id)?.finish.key;
         const onAxis = plan && placed?.has(plan);
         const node = row.nodes[0];
@@ -62,12 +60,30 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const dayText = r.lifecycle === 'completed' ? '已完成' : row.r.scheduleCoverage === 'unknown' ? '排期待核'
           : critical ? finishLabel(row) : atRisk ? '节点' + countdown(node)
           : signal.startsWith('交付 ') && onAxis ? '' : signal;
-        const context = [dayText, !onAxis && !dayText.includes(md(r.currentPlan)) && r.lifecycle === 'active'
-          ? (critical ? md(r.currentPlan) : '交付 ' + md(r.currentPlan)) : ''].filter(Boolean).join('　');
+        const context = r.lifecycle === 'completed' ? '' : r.scheduleCoverage === 'unknown' || critical || atRisk
+          || change || (!blocked && near <= 2) ? dayText : !onAxis ? '交付 ' + md(r.currentPlan) : '';
+        // Allow the heading to wrap before reserving another line for a personal task.
+        const taskHeight = captionWidth(r.title, 16) > nav.gutter - 104 ? 136 : 122;
+        const showMine = mine.length > 0 && (mobile || aligned && height >= taskHeight && !pending.length);
+        const priorityWork = mine.find(t => t.tone === 'overdue' || t.tone === 'blocked' || t.plannedDate === v.today)
+          ?? mine.find(t => t.at == null) ?? mine[0];
+        const needsMe = priorityWork && (priorityWork.at == null || priorityWork.tone === 'overdue'
+          || priorityWork.tone === 'blocked' || priorityWork.plannedDate === v.today);
         const material = mark && (trace?.kind === 'person' || mark.target.kind === 'document' || mark.target.kind === 'evidence' || mark.fixed);
         const open = mark && (trace || mark.fixed || mark.label !== '需求说明') && material;
         const hint = [r.id, r.title, stage, dayText, risk].filter(Boolean).join(' · ');
-        return h('div', { key: r.id, className: 'wn-entry', 'data-ink': hue,
+        const shortcut = open && h('button', { type: 'button', className: 'wn-shortcut',
+          'data-shortcut': mark.target.id, 'data-fixed': !!mark.fixed,
+          'aria-label': mark.label + ' · ' + r.title, title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
+          onClick: () => ui.read(mark) }, icon(h, mark.fixed ? 'bookmark' : mark.target.kind === 'task' ? 'alert' : mark.target.kind, 16),
+          !dense && !onMap && !full && mark.label);
+        const openTitle = () => { if (mobile) hide(); nav.go(nav.world.byId.get(r.id)!.title); };
+        const openStage = () => { if (mobile) hide(); nav.current(r.id); };
+        const status = owns(row) ? '当前负责' : risk || (blocked ? '受阻' : '');
+        const destination = () => ui.goTask(priorityWork);
+        const personal = () => ui.showMine(r.id);
+        const workHint = mine.map(t => t.title + ' · ' + t.outcome + ' · ' + t.when).join('、');
+        return h('div', { key: r.id, className: 'wn-entry' + (full ? ' wn-progress-entry' : ''), 'data-ink': hue,
           style: aligned ? { top: y(center(r.id)) - height/2, height } : undefined,
           onFocus: aligned ? () => {
             if (compact) ui.hover(r.id);
@@ -77,52 +93,63 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
           'data-arrival': live, 'data-pending': !!pending.length, 'data-complete': pending.some(p => p.complete),
           'data-hot': ui.hot === r.id || nav.nodes.get(ui.hot ?? '')?.req === r.id, 'data-active': selected === r.id,
           onMouseEnter: () => ui.hover(r.id), onMouseLeave: () => { if (!compact) ui.hover(null); } },
-          h('div', { className: 'wn-seek' },
+          full ? h('div', { className: 'wn-entry-main' },
+            h('div', { className: 'wn-entry-heading' },
+              h('button', { type: 'button', 'data-requirement': r.id, 'data-place': r.id,
+                'data-label': aligned ? r.id : undefined, title: '查看完整需求 · ' + hint, onClick: openTitle },
+                h('strong', null, r.title)),
+              h('div', { className: 'wn-reference' },
+                h('span', { className: 'wn-ref' }, r.id),
+                (shortcut || row.docs.length > 0) && h('div', { className: 'wn-entry-actions' }, shortcut,
+                  row.docs.length > 0 && h('button', { type: 'button', 'data-row-docs': r.id,
+                    'aria-label': r.title + ' · ' + row.docs.length + ' 份交付物', title: '查看全部 ' + row.docs.length + ' 份交付物',
+                    onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'layers', 15), row.docs.length)))),
+            h('div', { className: 'wn-entry-stage' },
+              h('button', { type: 'button', 'data-current': r.id, 'data-place': row.current?.id ?? r.id,
+                title: hint, 'aria-label': [r.title, stage, status].filter(Boolean).join(' · '), onClick: openStage },
+                h('i', { 'aria-hidden': true }), stage, !!row.current && icon(h, 'chevron-right', 13)),
+              !!status && h('button', { type: 'button', className: 'wn-stage-risk', onClick: openStage }, status),
+              mine.length > 0 && !showMine && h('button', { type: 'button', className: 'wn-owned',
+                title: workHint, 'aria-label': r.title + ' · 我的 ' + mine.length + ' 项 · ' + workHint,
+                'data-mine-task': priorityWork.id, 'data-urgent': !!needsMe, 'data-mine-tone': priorityWork.tone,
+                onClick: mine.length > 1 ? personal : destination }, icon(h, 'person', 14),
+                mine.length > 1 ? mine.length + ' 项' : needsMe ? (priorityWork.at == null ? '待排期' :
+                  priorityWork.tone === 'overdue' ? '已超期' : priorityWork.tone === 'blocked' ? '受阻' : '今天') : '我')),
+            h('div', { className: 'wn-commitments' },
+              !!context && h('button', { type: 'button', className: 'wn-deadline', 'data-due': r.id,
+                'data-attention': critical ? deadline?.state : atRisk ? node?.state : undefined,
+                'data-tone': critical ? deadline?.state : atRisk ? node?.state : change ? 'change' : 'normal',
+                title: [r.title, context, r.scheduleCoverage === 'unknown' ? '' : r.currentPlan].filter(Boolean).join(' · '),
+                onClick: () => ui.open({ kind: 'requirement', id: r.id }) },
+                icon(h, critical ? 'flag' : atRisk ? 'clock' : change ? 'change' : 'flag', 14), context),
+              critical && atRisk && node.date !== deadline?.date && h('button', { type: 'button',
+                className: 'wn-deadline', 'data-tone': node.state, 'data-attention': node.state, 'data-node-alert': node.targetId,
+                title: v.phases.get(node.targetId)?.title + ' · ' + node.date, onClick: () => {
+                  const target = nav.nodes.get(node.targetId);
+                  if (target) { if (mobile) hide(); nav.go(target); }
+                } }, '节点' + countdown(node)),
+              pending.length > 0 && h('button', { type: 'button', 'data-row-news': r.id,
+                onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 14),
+                pending.some(p => p.complete) && h('span', { 'data-attention': 'complete' }, '任务完成'), pending.length, ' 条新变化')),
+            showMine && h('div', { className: 'wn-personal-row', 'data-mine-list': r.id },
+              h('button', { type: 'button', className: 'wn-personal-action',
+                'data-mine-task': priorityWork.id, 'data-mine-req': r.id, 'data-mine-tone': priorityWork.tone,
+                title: workHint, onClick: destination },
+                icon(h, 'person', 14), priorityWork.shortTitle, h('span', null, priorityWork.when)),
+              mine.length > 1 && h('button', { type: 'button', title: workHint,
+                'aria-label': '查看' + r.title + '中我的所有任务', onClick: personal }, '+' + (mine.length - 1))))
+          : h('div', { className: 'wn-seek' },
             h('i', null), h('div', { className: 'wn-entry-main' },
               h('button', { type: 'button', 'data-requirement': r.id, 'data-place': r.id,
                 'data-label': aligned ? r.id : undefined, 'data-map-req': compact ? r.id : undefined,
-                title: '查看完整需求 · ' + hint, onClick: () => { if (mobile) hide(); nav.go(nav.world.byId.get(r.id)!.title); } },
-                h('strong', null, r.title)),
+                title: '查看完整需求 · ' + hint, onClick: openTitle }, h('strong', null, r.title)),
               h('button', { type: 'button', 'data-current': r.id, 'data-place': row.current?.id ?? r.id,
-                title: hint, 'aria-label': [r.title, stage, risk].filter(Boolean).join(' · '),
-                onClick: () => { if (mobile) hide(); nav.current(r.id); } },
-                h('small', null, aligned && !compact && r.id + ' · ', !dense && stage,
-                  owns(row) ? ' · 当前负责' : risk ? h('span', { className: 'wn-test-alert' }, ' · ', risk) : blocked && !signal.includes('受阻') ? ' · 受阻' : '',
-                  !personalCount && !showMine && mine.length ? (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项' : ''),
-                !dense && row.current && !(aligned && risk) && icon(h, 'chevron-right', 12)),
-              aligned && !compact && context && h('div', { className: 'wn-commitments' },
-                h('button', { type: 'button', className: 'wn-deadline', 'data-due': r.id,
-                  'data-attention': critical ? deadline?.state : atRisk ? node?.state : undefined,
-                  'data-tone': critical ? deadline?.state : atRisk ? node?.state : change ? 'change' : 'normal',
-                  title: r.title + ' · ' + context,
-                  onClick: () => ui.open({ kind: 'requirement', id: r.id }) }, context),
-                critical && atRisk && node.date !== deadline?.date && h('button', { type: 'button',
-                  className: 'wn-deadline', 'data-tone': node.state, 'data-attention': node.state, 'data-node-alert': node.targetId,
-                  title: v.phases.get(node.targetId)?.title + ' · ' + node.date, onClick: () => {
-                    const target = nav.nodes.get(node.targetId);
-                    if (target) nav.go(target);
-                  } }, '节点' + countdown(node)))),
-            !aligned && !open && h('small', { className: late ? 'wn-danger' : blocked || change ? 'wn-urgent' : '' }, dayText)),
-          open && h('button', { type: 'button', className: 'wn-shortcut' + (mark.target.kind === 'task' && !mark.fixed ? ' wn-urgent' : ''), 'data-shortcut': mark.target.id,
-            'aria-label': mark.label + ' · ' + r.title, title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
-            onClick: () => ui.read(mark) }, icon(h, mark.fixed ? 'bookmark' : mark.target.kind === 'task' ? 'alert' : mark.target.kind, 15), !dense && !onMap && mark.label),
-          !compact && (pending.length > 0 || aligned && row.docs.length > 0 || personalCount) && h('div', { className: 'wn-row-links' },
-            pending.length > 0 && h('button', { type: 'button', 'data-row-news': r.id,
-              onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 14),
-              pending.some(p => p.complete) && h('span', { 'data-attention': 'complete' }, '任务完成'), pending.length, ' 条新变化'),
-            aligned && row.docs.length > 0 && h('button', { type: 'button', 'data-row-docs': r.id,
-              onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'document', 14), row.docs.length, ' 份交付物'),
-            personalCount && h('button', { type: 'button', title: mine.map(item => item.title).join('、'),
-              onClick: () => ui.goTask(mine[0]) }, '我的 ', mine.length, ' 项')),
-          showMine && mine.length > 0 && h('div', { className: 'wn-mine-list', 'data-mine-list': r.id },
-            mine.slice(0, 2).map(item => h('button', { key: item.id, type: 'button', className: 'wn-mine-item tone-' + item.tone,
-              'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone,
-              title: r.id + ' ' + r.title + ' · ' + item.title + ' · ' + item.outcome + ' · ' + item.when,
-              onClick: () => ui.goTask(item) },
-              h('span', { className: 'wn-mine-own' }, '我'),
-              h('span', { className: 'wn-mine-chip-main' }, h('strong', null, item.shortTitle),
-                h('small', null, (item.phaseTitle === stage ? '' : item.phaseTitle + ' · ') + item.outcome + ' · ' + item.when)))),
-            mine.length > 2 && h('small', { className: 'wn-mine-more' }, '+' + (mine.length - 2))));
+                title: hint, 'aria-label': [r.title, stage, status].filter(Boolean).join(' · '), onClick: openStage },
+                h('small', null, !dense && stage, !!status && ' · ' + status,
+                  mine.length > 0 && (dense ? '我的 ' : ' · 我的 ') + mine.length + ' 项'),
+                !dense && row.current && icon(h, 'chevron-right', 12)),
+              !aligned && !open && h('small', { className: late ? 'wn-danger' : blocked || change ? 'wn-urgent' : '' }, dayText))),
+          !full && shortcut);
       }),
       !list.length && h('p', { className: 'wn-status' }, '当前筛选没有需求')));
 }

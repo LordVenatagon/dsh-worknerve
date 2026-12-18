@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
+const selected = process.argv.slice(2).filter(flag => flag !== '--');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals or --reading.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -85,7 +88,12 @@ async function enter(url, size, options = {}) {
   await page.goto(url, { timeout: 25000, waitUntil: 'domcontentloaded' });
   await delay(1100);
   if (await button('继续').isVisible()) await button('继续').click();
-  await button('需求动态').click();
+  if (size.width <= 600) {
+    const sidebar = button('打开侧边栏'), entry = button('需求动态');
+    await entry.or(sidebar).first().waitFor();
+    if (!await entry.isVisible()) await sidebar.tap();
+    await entry.tap();
+  } else await button('需求动态').click();
   await app().waitFor({ timeout: 18000 });
   await page.mouse.move(5, 7);
   await delay(300);
@@ -788,28 +796,31 @@ async function regression() {
 try {
   browser = await chromium.launch({ channel: 'chrome' });
   evidence.chrome = browser.version();
-  const onlySignals = process.argv.includes('--signals');
-  const onlyJourney = process.argv.includes('--journey');
-  const size = { width: 1440, height: 900 };
-  async function exercise(name, journey) {
+  const run = flag => !selected.length || selected.includes(flag);
+  async function exercise(name, journey, size = { width: 1440, height: 900 }, options = {}) {
     state = join(scratch, name);
     db = join(state, 'map.sqlite');
-    await enter(await start(), size, record ? { recordVideo: { dir, size } } : {});
+    await enter(await start(), size, record ? { ...options, recordVideo: { dir, size } } : options);
     evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
     const video = page.video();
     await page.close();
     if (video) { await video.saveAs(join(dir, name + '.webm')); await video.delete(); }
     await stop();
   }
-  if (!onlySignals && !onlyJourney) await regression();
-  if (!onlySignals) {
+  if (!selected.length) await regression();
+  if (run('--journey')) {
     await exercise('migration', migrationJourney);
     evidence.events.push('personal calendar, complete lifecycle, phase lens, handoff, scoped retest, review evidence and release blockers');
   }
-  if (!onlyJourney) {
+  if (run('--signals')) {
     const { signalJourney } = await import('./nextgen-signals.mjs');
     await exercise('signals', signalJourney);
     evidence.events.push('deadline conflicts, exception dates, document history, off-screen rescheduling, unread persistence and live playback');
+  }
+  if (run('--reading')) {
+    const { readingJourney } = await import('./nextgen-reading.mjs');
+    await exercise('reading', readingJourney, { width: 390, height: 844 }, { hasTouch: true });
+    evidence.events.push('portrait touch tracking, off-screen dates, grouped documents, stable edition reading and aligned index');
   }
   assert.deepEqual(evidence.errors, []);
   evidence.finished = new Date().toISOString();

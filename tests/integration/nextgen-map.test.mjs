@@ -197,10 +197,16 @@ test('opening lens follows observation date and business state, independently of
   data.requirements.reverse();
   data.requirements[0].currentPlan = '2050-01-01';
   const view = projectSource(data), nav = new CameraDriver(view, () => {});
-  for (const [width, height] of [[350, 736], [959, 572], [1119, 761], [1510, 980]]) {
+  for (const [width, height, days] of [[350, 736, 7], [480, 736, 9], [959, 572], [1119, 761], [1510, 980]]) {
     nav.resize({ width, height });
     const pr = projection(nav.c, nav.d);
-    closeTo(pr.x(day(view.today) * unit), width * .418);
+    const today = day(view.today);
+    if (days) {
+      // Portrait opens on complete day cells with today in the middle.
+      closeTo(pr.x(today * unit), width / 2);
+      closeTo(pr.x((today - days / 2) * unit), 0);
+      closeTo(pr.x((today + days / 2) * unit), width);
+    } else closeTo(pr.x(today * unit), width * .418);
     assert.ok(width / pr.px <= 21);
     assert.ok(nav.visible.every(r => r.row.r.lifecycle === 'active'));
     assert.equal(nav.visible.length, 16);

@@ -105,7 +105,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   const hovered = hot && nav.nodes.get(hot);
   ctx.globalAlpha = nav.backdrop ? nav.fade : 1;
   if (nav.aligned || nav.inlineRows) for (const r of routes) {
-    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? 9 : 0);
+    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.inlineLift : 0);
     if (top > h || top < -rowPitch * z) continue;
     if (hovered && hovered.req === r.row.r.id) {
       ctx.fillStyle = dark ? '#ffffff08' : '#3669a609';
@@ -188,7 +188,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
         }
       }
     }
-    if (r.changes.length && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
+    if (r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
       ctx.globalAlpha = alpha * smooth(1.06, 1.66, z);
       const history = r.changes.map(point);
       const old = point(r.original);

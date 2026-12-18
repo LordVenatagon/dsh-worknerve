@@ -37,7 +37,15 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const { id, kind } = target;
   const owner = target.req ?? place.req;
   const row = owner ? v.byId.get(owner) : undefined;
-  const contents = [];
+  const reader = kind === 'document' && !target.cluster;
+  const picker = kind === 'document' && target.cluster?.every(t => t.kind === 'document');
+  const context = (reader || picker) && row ? row.r.title : '';
+  const withoutContext = (name: string) => context && name.startsWith(context + ' · ') ? name.slice(context.length + 3) : name;
+  const contents: unknown[] = [];
+  const references: unknown[] = [];
+  let findBar;
+  let version;
+  let revisions: unknown[] = [];
   const fact = (label: string, value?: string | number) => h('div', { className: 'wn-fact' },
     h('dt', null, label), h('dd', null, value ?? '未知'));
   const summary = (...facts: unknown[]) => h('dl', { className: 'wn-facts' }, ...facts);
@@ -49,7 +57,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const obj = { kind: type, id: to, req: p.req ?? owner };
     return h('button', { type: 'button', className: 'wn-item', 'data-target': to,
       onClick: () => type === 'requirement' && to !== owner ? visit(obj) : open(obj) },
-      icon(h, type, 18), h('span', null, h('strong', null, p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
+      icon(h, type, 18), h('span', null, h('strong', null, picker ? withoutContext(p.title) : p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
   };
   const mark = owner ? ui.marks.get(owner) : undefined;
   const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
@@ -64,7 +72,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       })));
   } else if (mark && matching) {
     const agent = mark.agent && v.activity.get(mark.agent);
-    contents.push(h('div', { className: 'wn-spot-reason' },
+    (reader ? references : contents).push(h('div', { className: 'wn-spot-reason' },
       h('b', null, icon(h, 'bookmark'), fixed ? '已保留' : '为什么出现在这里'),
       mark.reason, agent && h('button', { type: 'button', onClick: () => open({ kind: 'activity', id: agent.id, req: owner }) },
         agent.agentName, ' 在这项任务中引用了它', icon(h, 'chevron-right'))));
@@ -175,29 +183,30 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   } else if (kind === 'document' && !target.cluster) {
     const d = v.documents.get(id)!;
     const body = d.text ? (target.match ? markDocument(h, d.text, target.match, searchNav?.index ?? 0) : d.text) : '来源只提供了文档信息，暂无正文。';
-    if (target.match && searchNav && searchNav.count > 0) contents.push(h('div', { className: 'wn-doc-nav', 'data-doc-nav': searchNav.count },
+    if (target.match && searchNav && searchNav.count > 0) findBar = h('div', { className: 'wn-doc-nav', 'data-doc-nav': searchNav.count },
       icon(h, 'search', 14), h('span', null, '搜索命中 ', h('b', null, (searchNav.index + 1) + ' / ' + searchNav.count), ' 处：', h('em', null, target.match)),
       h('button', { type: 'button', 'aria-label': '上一处命中', onClick: () => searchNav.step(-1) }, '上一处'),
-      h('button', { type: 'button', 'aria-label': '下一处命中', onClick: () => searchNav.step(1) }, '下一处')));
-    const editions = v.edges(id).flatMap(e => {
+      h('button', { type: 'button', 'aria-label': '下一处命中', onClick: () => searchNav.step(1) }, '下一处'));
+    revisions = v.edges(id).flatMap(e => {
       if (e.kind !== 'supersedes') return [];
       const newer = e.to === id;
       const linked = v.documents.get(newer ? e.from : e.to);
       if (!linked) return [];
       return [h('button', { key: e.id, type: 'button', className: 'wn-edition', 'data-edition': linked.id,
-        'data-newer': newer, onClick: () => open({ kind: 'document', id: linked.id, req: owner }) },
-        icon(h, 'document'), newer ? '新版本 ' : '上一版 ', linked.version, ' · ', v.time(linked.updatedAt), icon(h, 'chevron-right', 14))];
+        'data-newer': newer, title: linked.title + ' · ' + v.time(linked.updatedAt),
+        onClick: () => open({ kind: 'document', id: linked.id, req: owner }) },
+        newer ? '新版本 ' : '上一版 ', linked.version, icon(h, 'chevron-right', 14))];
     });
-    contents.push(h('div', { className: 'wn-version', 'data-version-name': d.version },
-      h('b', null, d.version), d.updatedAt ? '更新于 ' + v.time(d.updatedAt) : '更新时间未知',
-      !d.text && h('small', null, '仅版本信息')), ...editions,
+    version = h('div', { className: 'wn-version', 'data-version-name': d.version },
+      h('b', null, d.version), !d.text && h('small', null, '仅版本信息'),
+      d.updatedAt ? '更新于 ' + v.time(d.updatedAt) : '更新时间未知',
       owner && d.updatedAt && Date.parse(d.updatedAt) <= Date.parse(v.snapshot.observedAt)
-        && h('button', { type: 'button', className: 'wn-locate',
-          onClick: () => { close(); nav.locate(v.atDay(d.updatedAt)!, owner, target); } }, icon(h, 'today'), '定位更新时间'),
-      h('div', { className: 'wn-doc' }, body),
-      summary(fact('交付物类型', d.kind), fact('版本', d.version), fact('最近更新', v.time(d.updatedAt))),
-      group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
-      group('关联需求', d.links.filter(r => v.req.has(r)).map(r => item('requirement', r))));
+        && h('button', { type: 'button', className: 'wn-locate', 'aria-label': '定位更新时间',
+          title: '在时间线上定位更新', onClick: () => { close(); nav.locate(v.atDay(d.updatedAt)!, owner, target); } },
+          icon(h, 'today', 16), '定位'));
+    contents.push(h('div', { className: 'wn-doc', 'data-body': !!d.text }, body));
+    references.push(group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
+      group('关联需求', d.links.filter(r => r !== owner && v.req.has(r)).map(r => item('requirement', r))));
   }
   if (kind === 'evidence' && !target.cluster) {
     const e = v.evidence.get(id)!;
@@ -239,23 +248,46 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     contents.push(group('相关记录与依据', eventLinks(v, id).map(({ target, caption, at }) =>
       item(target.kind, target.id, [caption, at && v.time(at)].filter(Boolean).join(' · ')))));
   }
-  if (kind !== 'requirement' && owner) contents.push(group('所属需求', [item('requirement', owner)]));
-  return h('aside', { id: 'mp-inspector', key: (kind === 'change' ? 'change/' + owner : keyOf(target)) + '/' + (target.revision ?? ''), 'data-mp-inspector': kind,
-    className: 'wn-inspector', 'data-native': '', 'data-pane': '', role: 'dialog', 'aria-label': place.title },
+  if (kind !== 'requirement' && owner && !reader && !picker) contents.push(group('所属需求', [item('requirement', owner)]));
+  const kindName = reader && v.documents.get(id)?.kind;
+  const readingName = kindName === 'design' ? '设计文档' : kindName === 'report' ? '报告' : '交付物';
+  const panel = h('aside', { id: 'mp-inspector', key: (kind === 'change' ? 'change/' + owner : keyOf(target)) + '/' + (target.revision ?? ''), 'data-mp-inspector': kind,
+    className: reader ? 'wn-inspector wn-reader' : picker ? 'wn-inspector wn-picker' : 'wn-inspector', 'data-native': '', 'data-pane': '',
+    role: 'dialog', 'aria-modal': reader || picker || undefined, 'aria-label': picker ? '选择交付物 · ' + context : place.title },
     h('div', { className: 'wn-pop-title' }, nested && control(h, 'chevron-left', '返回上个对象', back),
-      icon(h, kind, 18), kinds[kind], h('span', { className: 'wn-fill' }),
+      icon(h, kind, 18), reader ? h('span', { className: 'wn-doc-kind' }, readingName) : picker ? '选择交付物' : kinds[kind],
+      reader && revisions.length > 0 && h('div', { className: 'wn-version-switch' }, revisions),
+      h('span', { className: 'wn-fill' }),
       !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',
         'data-compare-toggle': kind + '/' + id, 'aria-pressed': comparing,
+        'aria-label': comparing ? '移出观察' : '加入观察',
         title: comparing ? '把这个对象移出共同观察' : '不同需求或层级的对象可按同一时间坐标对照；不改变归属、分配或业务关系',
         onClick: () => ui.toggleCompare({ kind, id, req: owner }) },
         icon(h, 'layers', 15), comparing ? '移出观察' : '加入观察'),
       !target.cluster && owner && ['document', 'task', 'evidence', 'activity'].includes(kind)
         && h('button', { type: 'button', className: 'wn-shortcut',
           title: '每条路线保留一处，关闭地图后恢复自动推荐', 'aria-pressed': !!fixed,
+          'aria-label': fixed ? '恢复自动' : '保留在地图',
           onClick: () => ui.fix(owner, fixed ? undefined : target) },
           icon(h, 'bookmark', 15), fixed ? '恢复自动' : '保留在地图'),
       control(h, 'close', '关闭详情', close)),
-    h('div', { className: 'wn-reading', key: keyOf(target) }, h('small', null, target.cluster || kind === 'change' ? owner : id),
+    findBar,
+    reader ? h('div', { className: 'wn-reading', key: keyOf(target), tabIndex: 0, 'aria-label': '阅读正文' },
+      h('article', { className: 'wn-paper' },
+        row && h('button', { type: 'button', className: 'wn-doc-origin', 'data-target': row.r.id,
+          onClick: () => open({ kind: 'requirement', id: row.r.id, req: row.r.id }) },
+          row.r.id, ' · ', context, icon(h, 'chevron-right', 14)),
+        h('h2', null, withoutContext(place.title)), version, ...contents,
+        h('footer', { className: 'wn-doc-references' }, ...references,
+          h('small', null, id, '　时间按 ', v.snapshot.businessTimeZone, ' 显示'))))
+    : picker ? h('div', { className: 'wn-reading', key: 'picker/' + keyOf(target) },
+      row && h('button', { type: 'button', className: 'wn-doc-origin', 'data-target': row.r.id,
+        onClick: () => open({ kind: 'requirement', id: row.r.id, req: row.r.id }) },
+        row.r.id, ' · ', context, icon(h, 'chevron-right', 14)),
+      ...contents, h('small', null, '时间按 ', v.snapshot.businessTimeZone, ' 显示'))
+    : h('div', { className: 'wn-reading', key: keyOf(target) }, h('small', null, target.cluster || kind === 'change' ? owner : id),
       h('h2', null, target.cluster ? row?.r.title ?? '相关记录' : kind === 'change' ? row?.r.title : place.title),
       ...contents, h('small', null, '时间均按 ', v.snapshot.businessTimeZone, ' 显示')));
+  return reader || picker ? h('div', { className: 'wn-reading-space', 'data-native': '',
+    onClick: (e: MouseEvent) => { if (e.target === e.currentTarget) back(); } }, panel) : panel;
 }

@@ -37,6 +37,17 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       const caption = n ? (px >= 46 ? '交付 ' : '') + n : off ||
         (current && events && px >= 46 ? '动态 ' + events
           : milestones && px >= 46 ? '节点 ' + milestones : px >= 38 ? '周' + wd : wd);
+      if (nav.handset && px >= 40) {
+        // One finger-sized day target. The date panel also offers centering.
+        const heading = current || date.endsWith('-01') ? md(date) : +date.slice(8);
+        ticks.push(h('button', { key: 'day/' + date, type: 'button', className: 'wn-calendar-day',
+          'data-day-summary': date, 'data-calendar-kind': tone, 'data-has-plans': n > 0,
+          'data-activity-count': events, 'aria-current': current ? 'date' : undefined, 'aria-label': detail + ' · 查看当日记录',
+          style: { left: pos, width: Math.min(px, 104) }, onClick: () => summary({ kind: 'date', date }) },
+          h('b', { 'data-date': date }, heading),
+          h('span', null, !!n && !off && icon(h, 'flag', 12), off ? off + (n ? ' · ' + n : '') : n || (current ? '今天' : '周' + wd))));
+        continue;
+      }
       ticks.push(h('button', { key: 'day/' + date, type: 'button', 'data-day-summary': date, 'data-calendar-kind': tone,
         'data-has-plans': n > 0, className: 'wn-day-value', style: { left: pos, width: Math.min(108, px - 1) },
         'data-activity-count': events, title: detail, 'aria-label': detail + ' · 查看当日记录',

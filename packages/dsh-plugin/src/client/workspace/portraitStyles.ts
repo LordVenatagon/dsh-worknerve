@@ -1,0 +1,117 @@
+// The native DSH navigation owns the first touch target on narrow screens.
+export const portraitStyles = `
+.wn .wn-head.wn-phone-head {
+  height: 55px; padding: 0 9px 0 49px; gap: 3px; border: none; flex: none;
+  & button { flex: none; min-width: 41px; min-height: 42px; color: var(--body); padding: 0 4px; gap: 3px }
+  & button.wn-ctl:last-child { display: inline-flex }
+  & .wn-phone-title { font-size: 17px; color: var(--text); font-weight: 650; padding: 0 1px; gap: 0 }
+  & .wn-phone-title svg { margin-inline: 2px }
+  & .wn-sync { padding: 0 2px; min-width: 37px }
+  & .wn-sync span { font-size: 12px; color: var(--muted); padding: 2px 5px; border-radius: 5px; background: var(--wash) }
+  & .wn-updated { width: auto; background: none }
+  & .wn-updated svg { display: block; width: 20px; height: 20px }
+  & .wn-updated[data-pending=true] { color: var(--accent) }
+  & button b { background: var(--accent-bg); color: var(--accent); border-radius: 7px; line-height: 19px;
+    padding-inline: 4px; font-size: 13px; font-weight: 650 }
+}
+.wn .wn-compact-summary {
+  height: 43px; gap: 5px; padding: 0 14px; border-top: 1px solid var(--fine);
+  & .wn-totals { flex: 1; justify-content: flex-start; gap: clamp(12px,4.4cqw,28px) }
+  & .wn-totals button, & .wn-open-summary { gap: 5px; height: 40px; font-size: 14px; padding: 0 }
+  & .wn-totals button b { font-size: 15px }
+  & .wn-open-summary { color: var(--muted); gap: 3px; min-width: 46px }
+}
+.wn .pop-digest {
+  & .wn-summary-strip, & .wn-totals { display: flex; align-items: stretch; flex-direction: column;
+    height: auto; gap: 0; padding: 0; border: none }
+  & .wn-summary-strip { padding: 6px 12px 15px; font-size: 15px; white-space: normal }
+  & .wn-totals button { padding: 0 10px; justify-content: space-between; font-size: 15px; min-height: 46px }
+  & .wn-totals button b { font-size: 17px }
+  & .wn-full-nodes { display: block }
+  & .wn-short-nodes { display: none }
+  & :is(.wn-recent,.wn-away) { display: flex; justify-content: flex-start; padding: 12px 10px;
+    flex: none; width: 100%; max-width: none; border: none; border-top: 1px solid var(--line);
+    min-height: 46px; height: auto; font-size: 14px; text-align: left; line-height: 1.55 }
+  & .wn-recent span { overflow: visible; overflow-wrap: anywhere; white-space: normal }
+  & .wn-recent b, & .wn-recent svg { flex-shrink: 0 }
+}
+.wn .wn-phone-menu {
+  & button { min-height: 44px; font-size: 15px }
+  & .wn-tool-row { border-block: 1px solid var(--fine); padding-block: 4px; margin-block: 4px;
+    display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) }
+  & .wn-tool-row button { flex-direction: column; gap: 5px; min-height: 59px;
+    padding: 5px 0; align-items: center; justify-content: center; font-size: 13px }
+  & button > svg:only-child { margin-left: 0 }
+}
+.wn .wn-calendar-day {
+  position: absolute; top: 0; height: 100%; transform: translateX(-50%); display: flex; flex-direction: column;
+  gap: 3px; padding: 0; border-radius: 0; line-height: 1.15; font-size: 13px; color: var(--muted);
+  & b { height: 26px; min-width: 26px; display: grid; place-items: center; color: var(--text); font-size: 15px }
+  & span { display: flex; align-items: center; min-height: 17px; gap: 3px }
+  &[aria-current=date] b { border-radius: 8px; background: var(--accent); color: var(--paper); padding: 0 5px; font-size: 13px }
+  &[data-has-plans=true] span, &[aria-current=date] span { color: var(--accent); font-weight: 600 }
+  &[data-calendar-kind=holiday] span { color: var(--purple); font-weight: 650 }
+  &[data-calendar-kind=workday] span { color: var(--shift); font-weight: 650 }
+}
+.wn .wn-inline-context { display: contents }
+.wn .wn-inline.wn-touch-lane {
+  & .wn-inline-head { top: var(--ceiling); left: 0; right: 0; padding: 8px 16px 0;
+    align-items: center; column-gap: 8px; row-gap: 0; background: var(--canvas); font-size: 14px }
+  & .wn-inline-head button { min-height: 30px }
+  & .wn-inline-head .wn-inline-title { min-height: 32px; font-size: 17px; line-height: 1.25; letter-spacing: -.01em }
+  & .wn-inline-head > [data-plan] { font-size: 13px; white-space: nowrap; color: var(--muted); gap: 3px }
+  & .wn-inline-head > [data-plan][data-attention] { font-weight: 650; color: var(--warning); padding-inline: 5px }
+  & .wn-inline-head > [data-plan][data-attention=overdue] { color: var(--danger) }
+  & .wn-inline-context { display: flex; grid-column: 1/-1; justify-content: space-between; align-items: center; gap: 6px }
+  & .wn-inline-head .wn-inline-note { margin-left: auto; flex: none; font-size: 13px }
+  & .wn-inline-head .wn-inline-mine { grid-column: 1; font-size: 14px; gap: 6px }
+  & .wn-inline-head .wn-inline-mine i { font-size: 12px; padding: 2px 4px }
+  & .wn-inline-head .wn-row-news { padding: 0 5px; font-size: 13px; min-height: 27px }
+  & button.wn-inline-doc { top: -32px; height: 29px; font-size: 13px; font-weight: 550; border-radius: 6px; gap: 5px }
+  & .wn-inline-phase { top: 15px; min-height: 46px; gap: 4px; font-size: 15px }
+  & .wn-inline-phase small { font-size: 13px }
+  & .wn-inline-phase b { white-space: normal; text-align: center; line-height: 1.3 }
+  & .wn-inline-pin { height: 32px }
+  & button.wn-out-of-time { position: absolute; display: inline-flex; padding-inline: 8px; height: 35px; top: -27px;
+    font-size: 14px; color: var(--accent); border: 1px solid var(--accent-line); background: var(--paper); gap: 4px; border-radius: 8px }
+  & .wn-out-of-time[data-outside=before] { left: 16px }
+  & .wn-out-of-time[data-outside=after] { right: 16px }
+}
+@container (max-width: 600px) {
+  /* Keep the viewport identical when switching from daily cells to a full lifecycle. */
+  .wn .wn-calendar { height: 59px }
+  .wn .wn-pop .wn-pop-title { height: 52px; padding-block: 4px }
+  .wn .wn-pop .wn-pop-title .wn-ctl { width: 40px; height: 40px }
+  .wn .wn-pop:not(.pop-index) { max-height: calc(100% - 70px) }
+  .wn .pop-index .wn-index-title { padding-left: 52px }
+  .wn .pop-index .wn-index-title .wn-ctl { width: 42px; height: 42px }
+  .wn .wn-life.narrow .wn-life-heading { justify-content: flex-start; min-height: 54px; padding-block: 6px; gap: 6px; flex-wrap: nowrap }
+  .wn .wn-life.narrow .wn-life-heading small { flex: none }
+  .wn .wn-life.narrow .wn-life-heading strong { font-size: 16px }
+  .wn .wn-life.narrow .wn-parent-axis { min-height: 112px }
+  .wn .wn-life.narrow .wn-span { top: 61px }
+  .wn .wn-life.narrow .wn-station { top: 62px }
+  .wn .wn-life.narrow .wn-life-finish { top: 76px }
+  .wn .wn-life.narrow .wn-life-material { top: 76px; min-height: 29px; font-size: 13px }
+  .wn .wn-life.narrow .wn-life-run { min-height: 43px }
+  .wn .wn-life.narrow .wn-life-work { font-size: 14px; min-height: 30px }
+  .wn .wn-life.narrow .wn-life-caption strong { font-size: 15px }
+  .wn .wn-life.narrow .wn-life-caption { padding-top: 16px; padding-bottom: 7px }
+  .wn .wn-life.narrow .wn-life-stage { padding-bottom: 5px }
+  .wn .wn-inspector:not(.wn-reader) .wn-pop-title { padding-left: 49px; padding-right: 8px; gap: 4px }
+  .wn .wn-inspector:not(.wn-reader) .wn-pop-title .wn-shortcut { font-size: 0; gap: 0; width: 36px; min-height: 38px }
+  .wn .wn-inspector:not(.wn-reader) .wn-pop-title .wn-shortcut svg { width: 17px; height: 17px }
+}
+@container (max-width: 370px) {
+  .wn .wn-head.wn-phone-head { gap: 1px; padding-right: 4px; padding-left: 46px }
+  .wn .wn-head.wn-phone-head .wn-phone-title { font-size: 16px }
+  .wn .wn-head.wn-phone-head .wn-phone-title span { display: none }
+  .wn .wn-head.wn-phone-head button { padding-inline: 2px; min-width: 38px }
+  .wn .wn-compact-summary { padding-inline: 10px }
+  .wn .wn-compact-summary .wn-totals { gap: 11px }
+  .wn .wn-compact-summary .wn-totals button { font-size: 13px; gap: 3px }
+  .wn .wn-inline.wn-touch-lane .wn-inline-head { padding-inline: 11px }
+  .wn .wn-inline.wn-touch-lane .wn-inline-head .wn-inline-title { font-size: 16px }
+  .wn .wn-inline.wn-touch-lane .wn-inline-head .wn-inline-mine { font-size: 13px }
+}
+`;
