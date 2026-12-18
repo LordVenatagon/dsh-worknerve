@@ -106,9 +106,12 @@ test('the release decision depends on every verification item and review follows
   const decision = v.tasks.get('T-104-5-1'), review = v.tasks.get('T-104-5-2');
   assert.deepEqual([...v.prerequisites.get(decision.id)].sort(), ['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4']);
   assert.ok(v.dependents.get('T-104-4-4').has(decision.id));
-  assert.deepEqual([...v.prerequisites.get(review.id)], [decision.id]);
   assert.deepEqual(['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'].map(id => v.result(v.tasks.get(id))),
     ['进行中', '受阻', '通过', '未通过']);
+  const rollbackCheck = v.tasks.get('T-104-5-3');
+  assert.equal(rollbackCheck.state, 'blocked');
+  assert.deepEqual([...v.prerequisites.get(rollbackCheck.id)], ['T-104-4-2']);
+  assert.deepEqual([...v.prerequisites.get(review.id)].sort(), [decision.id, rollbackCheck.id]);
   const readiness = releaseReadiness(v, 'R-104', 'PH-104-5');
   assert.deepEqual([readiness.total, readiness.passed, readiness.failed, readiness.blocked, readiness.active, readiness.pending],
     [4, 1, 1, 1, 1, 0]);
@@ -130,6 +133,8 @@ test('the release decision depends on every verification item and review follows
   assert.ok(Date.parse(releaseDoc.updatedAt) <= Date.parse(v.snapshot.observedAt));
   assert.ok(v.tasks.get('T-104-5-1').relatedDocumentIds.includes('DOC-104-RELEASE'));
   assert.ok(v.tasks.get('T-104-5-2').relatedDocumentIds.includes('DOC-104-RELEASE'));
+  assert.ok(v.tasks.get('T-104-5-3').relatedDocumentIds.includes('DOC-104-RELEASE'));
+  assert.ok(releaseDoc.links.includes('T-104-5-3'));
   assert.equal(readiness.passed, 1, 'a written checklist does not turn unmet conditions into passes');
   const rollbackHit = v.search('异常回滚步骤').find(p => p.kind === 'document' && p.id === 'DOC-104-RELEASE');
   assert.ok(rollbackHit, 'readable document body is searchable');

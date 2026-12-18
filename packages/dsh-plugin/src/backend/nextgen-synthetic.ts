@@ -410,6 +410,15 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     releaseReview.dependsOn.push(releaseDecision.id);
     addEdge(releaseReview.id, releaseDecision.id, 'dependsOn', '发布复核依赖发布决策');
   }
+  // The runbook's rollback and on-call confirmation is its own release step,
+  // blocked by the unfinished rollback rehearsal; review waits for it too.
+  const rollbackCheck = addWork(release, '确认回滚与值班安排', 'blocked', '2026-12-17', 'P-CHEN');
+  (rollbackCheck.dependsOn as string[]).push('T-104-4-2');
+  addEdge(rollbackCheck.id, 'T-104-4-2', 'dependsOn', '回滚与值班确认依赖回退演练');
+  if (releaseReview && !releaseReview.dependsOn.includes(rollbackCheck.id)) {
+    releaseReview.dependsOn.push(rollbackCheck.id);
+    addEdge(releaseReview.id, rollbackCheck.id, 'dependsOn', '发布复核依赖回滚与值班确认');
+  }
   for (const phase of [implementation, verify]) {
     phase.tasks.forEach((task: any, i: number) => {
       const id = 'START-' + task.id;
@@ -509,11 +518,13 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   // It states required conditions and steps, never asserting that they are met.
   const releaseDecisionTask = release.tasks.find((t: any) => t.id === 'T-104-5-1');
   const releaseReviewTask = release.tasks.find((t: any) => t.id === 'T-104-5-2');
+  const releaseRollbackTask = release.tasks.find((t: any) => t.id === 'T-104-5-3');
   if (releaseDecisionTask) {
     const releaseDocId = 'DOC-104-RELEASE';
     const releaseDoc = {
       id: releaseDocId, title: migration.title + ' · 发布就绪检查单与回滚清单', kind: 'report', version: 'v0.4',
-      updatedAt: '2026-12-16T05:30:00Z', links: [releaseDecisionTask.id, ...(releaseReviewTask ? [releaseReviewTask.id] : [])],
+      updatedAt: '2026-12-16T05:30:00Z', links: [releaseDecisionTask.id, ...(releaseReviewTask ? [releaseReviewTask.id] : []),
+        ...(releaseRollbackTask ? [releaseRollbackTask.id] : [])],
       text: [
         '本检查单用于 R-104 的发布决策与发布复核，规定进入发布前必须核实的条件与回滚步骤。它记录要求与操作顺序，不代表任何条件已经自动满足；是否满足以观察到的验证结果、证据和正式发布决定为准。',
         '进入发布前应逐项核实：① 迁移测试的全量回归已完成并取得通过结果；② 异常回退演练在具备全量快照的环境中重新执行并取得通过证据；③ 冒烟测试通过；④ 数据一致性检查针对最新环境版本复测通过，历史失败、修复与来源记录保留；⑤ 发布窗口、值班人、业务确认与回滚责任人均已确认。',
@@ -524,8 +535,10 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     documents.push(releaseDoc);
     (releaseDecisionTask.relatedDocumentIds as string[]).push(releaseDocId);
     if (releaseReviewTask) (releaseReviewTask.relatedDocumentIds as string[]).push(releaseDocId);
+    if (releaseRollbackTask) (releaseRollbackTask.relatedDocumentIds as string[]).push(releaseDocId);
     addEdge(releaseDocId, releaseDecisionTask.id, 'about', '发布检查单关联发布决策');
     if (releaseReviewTask) addEdge(releaseDocId, releaseReviewTask.id, 'about', '发布检查单关联发布复核');
+    if (releaseRollbackTask) addEdge(releaseDocId, releaseRollbackTask.id, 'about', '发布检查单关联回滚与值班确认');
   }
   // A second pending-confirmation advisory lives on 周岚's own open work:
   // personal work can show “there is an AI suggestion awaiting you” without
