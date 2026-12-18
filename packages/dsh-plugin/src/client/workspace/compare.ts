@@ -124,7 +124,9 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
   const compact = width < 520;
   const left = compact ? 8 : 12;
   const right = inspectorOpen ? 422 : compact ? 56 : 76;
-  const bottom = overviewOpen ? 138 : 14;
+  // Compact screens have a horizontal zoom toolbar at the lower right; keep
+  // the observation band above it so chips are neither covered nor squeezed.
+  const bottom = overviewOpen ? 138 : compact ? 64 : 14;
   const { x } = projection(nav.lens, nav.d);
   // Reserve a gutter for each row's remove button so neither the date dot nor
   // the chip can hide it, and the time coordinate stays exact in between.
@@ -158,7 +160,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       // accessible label and lead the visible chip with the advisory status.
       const compactActivity = compact && f.kind === 'activity';
       const chipTitle = compactActivity ? 'Agent 分析' : text;
-      const chipDetail = compactActivity ? f.detail.replace('Agent 活动 · ', '') : f.detail;
+      const chipDetail = compactActivity ? f.detail.replace('Agent 活动 · ', '').split(' · ')[0] : f.detail;
       return h('div', { key: f.key, className: 'wn-compare-row tone-' + f.tone, 'data-compare': f.key,
         'data-compare-req': f.req ?? '', 'data-compare-origin': f.origin, 'data-compare-off': outside,
         'data-compare-at': f.at == null ? '' : f.at.toFixed(4), 'data-ink': f.hue,
