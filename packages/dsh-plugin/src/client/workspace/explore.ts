@@ -237,6 +237,7 @@ function chronology(ui: UI, stage: Stop, b: Branch) {
       - Number(v.activity.get(a.id)?.status === 'pending-confirmation'));
   const pendingActivities = activities.filter(l => v.activity.get(l.id)?.status === 'pending-confirmation');
   const allPendingMuted = pendingActivities.length > 0 && pendingActivities.every(l => ui.acknowledged?.has(l.id));
+  const closedTask = stage.source.kind !== 'verification' && (b.source.state === 'done' || b.source.state === 'cancelled');
   return h('div', { className: 'wn-journal', 'data-native': '', 'data-activity': b.id },
     h('div', { className: 'wn-journal-top' },
       h('b', null, stage.source.kind === 'verification' ? '测试经过' : '任务活动'),
@@ -244,7 +245,8 @@ function chronology(ui: UI, stage: Stop, b: Branch) {
       activities.length > 0 && h('button', { type: 'button', className: 'wn-agent-hint', 'data-agent-hint': activities[0].id,
         title: activities.map(l => v.activity.get(l.id)?.summary).filter(Boolean).join(' '),
         onClick: () => open({ kind: 'activity', id: activities[0].id, req: b.req }) },
-        icon(h, 'activity', 13), allPendingMuted ? 'Agent 建议 · 已忽略（仅本次观察）' : 'Agent 分析 · 仅供参考'),
+        icon(h, 'activity', 13), allPendingMuted ? 'Agent 建议 · 已忽略（仅本次观察）'
+          : closedTask && pendingActivities.length > 0 ? 'Agent 建议 · 历史待确认（任务已结束）' : 'Agent 分析 · 仅供参考'),
       h('span', { className: 'wn-fill' }), h('small', null, v.snapshot.businessTimeZone)),
     events.length ? h('div', { className: 'wn-steps' }, events) :
       h('p', { className: 'wn-no-activities' }, '暂无工作日志执行记录',

@@ -555,6 +555,20 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   // counting it as a task, a formal plan, or a completed result.
   const releaseTask = requirements.find((r: any) => r.id === 'R-101')?.phases
     .find((p: any) => p.id === 'PH-101-2')?.tasks.find((t: any) => t.id === 'T-101-2-1');
+  // Give the release-preparation design stage a second, parallel review
+  // branch producing the same design document, rather than one generic card.
+  const releaseDesignPhase = requirements.find((r: any) => r.id === 'R-101')?.phases.find((p: any) => p.id === 'PH-101-1');
+  if (releaseDesignPhase && !releaseDesignPhase.tasks.some((t: any) => t.id === 'T-101-1-2')) {
+    const reviewTask: any = {
+      id: 'T-101-1-2', title: 'Design · 评审回退演练分组', phaseId: 'PH-101-1', requirementId: 'R-101',
+      state: 'done', plannedDate: '2026-12-10', actualDate: '2026-12-10', ownerIds: ['P-CHEN'], dependsOn: [],
+      relatedDocumentIds: ['DOC-101-DESIGN'], evidenceIds: [], agentActivityIds: []
+    };
+    releaseDesignPhase.tasks.push(reviewTask);
+    addEdge(releaseDesignPhase.id, reviewTask.id, 'contains');
+    addEdge('P-CHEN', reviewTask.id, 'owns');
+    addEdge('DOC-101-DESIGN', reviewTask.id, 'about', '设计文档关联回退演练分组评审');
+  }
   if (releaseTask) {
     const pendingPlan: any = {
       id: 'ACT-101-2', agentId: 'AGT-01', agentName: '规划观测 Agent', activity: 'suggest-plan',

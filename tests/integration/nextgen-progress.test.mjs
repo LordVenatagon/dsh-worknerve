@@ -183,6 +183,18 @@ test('an Agent failure analysis stays advisory on the failed test item and leave
   assert.ok(v.search('pending-confirmation').some(p => p.kind === 'activity' && p.id === 'ACT-104-2'));
 });
 
+test('R-101 design stage shows parallel design branches sharing the design document', () => {
+  const v = view(data());
+  const design = v.phases.get('PH-101-1');
+  assert.deepEqual(design.tasks.map(t => t.id), ['T-101-1-1', 'T-101-1-2']);
+  const review = v.tasks.get('T-101-1-2');
+  assert.equal(review.title, 'Design · 评审回退演练分组');
+  assert.equal(review.state, 'done');
+  assert.deepEqual(review.ownerIds, ['P-CHEN']);
+  assert.ok(review.relatedDocumentIds.includes('DOC-101-DESIGN'));
+  assert.equal(completion(v, design), '2 / 2 项完成');
+});
+
 test('one adjacent stage per Shift burst, reversal unwinds the preview, and normal wheel pauses reset it', () => {
   const g = new PhaseGesture();
   assert.equal(g.feed(160, 1000, 0).step, 0);
