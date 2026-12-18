@@ -532,7 +532,9 @@ export class CameraDriver {
           this.direction = sign;
           return;
         }
-        const repeated = time - this.burst < 220 && sign === this.direction;
+        // Keep a burst together across jittery trackpad/USB tick delivery and
+        // the end of a flight; a deliberate pause (>320ms) starts a new zoom.
+        const repeated = time - this.burst < 320 && sign === this.direction;
         this.burst = time;
         this.direction = sign;
         if (repeated || !dy) return;

@@ -547,6 +547,7 @@ try {
   await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.14');
   await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.16');
   await expect(app().locator('.wn-journal')).toContainText('证据校验 Agent');
+  await expect(app().locator('.wn-journal')).toContainText('待确认 · analyze-failures');
   await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('analyze-failures');
   await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('2026-12-16 12:10:00');
   const agentHint = app().locator('[data-agent-hint="ACT-104-2"]');
@@ -555,6 +556,7 @@ try {
   await agentHint.click(); await delay(260);
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('待验证的根因假设');
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('需人工确认');
+  await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('待确认');
   await page.keyboard.press('Escape'); await delay(240);
   assert.equal((await read()).task, 'T-104-4-4');
   await expect(app().locator('.wn-test-scopes small')).toHaveCount(3);

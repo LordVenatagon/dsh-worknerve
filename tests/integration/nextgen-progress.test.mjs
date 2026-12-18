@@ -4,9 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
-import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { activityState, day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { completion, phaseWindow, PhaseGesture, releaseReadiness, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
 
 const data = () => structuredClone(buildBuiltinNextGenRevision(1));
 const view = source => project({ ...source, schema: 'worknerve.nextgen.workspace.v1', version: 1, digest: 'observed' });
@@ -134,7 +135,7 @@ test('an Agent failure analysis stays advisory on the failed test item and leave
   assert.ok(analysis);
   assert.equal(analysis.requirementId, 'R-104');
   assert.equal(analysis.objectId, item.id);
-  assert.equal(analysis.status, 'completed');
+  assert.equal(analysis.status, 'pending-confirmation');
   assert.match(analysis.summary, /待验证的根因假设/);
   assert.match(analysis.summary, /需人工确认/);
   assert.ok(item.agentActivityIds.includes('ACT-104-2'));
@@ -142,7 +143,9 @@ test('an Agent failure analysis stays advisory on the failed test item and leave
   assert.equal(item.state, 'done');
   assert.equal(v.result(item), '未通过');
   assert.equal(v.result(v.tasks.get('T-104-4-3')), '通过');
-  assert.equal(completion(v, v.phases.get(item.phaseId)), '1 / 4 项通过', 'Agent completion never counts as a passed test');
+  assert.equal(completion(v, v.phases.get(item.phaseId)), '1 / 4 项通过', 'Agent output never counts as a passed test');
+  assert.equal(activityState[analysis.status], '待确认');
+  assert.ok(!attention(v).marks.get('R-104')?.reason.includes('ACT-104-2'), 'an unconfirmed Agent result never becomes a material recommendation');
 });
 
 test('one adjacent stage per Shift burst, reversal unwinds the preview, and normal wheel pauses reset it', () => {

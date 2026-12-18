@@ -480,7 +480,7 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
   // change task state, and the hypothesis still needs human confirmation.
   const failureAnalysis: any = {
     id: 'ACT-104-2', agentId: 'AGT-03', agentName: '证据校验 Agent', activity: 'analyze-failures',
-    at: '2026-12-16T04:10:00Z', requirementId: migration.id, objectId: reconcile.id, status: 'completed',
+    at: '2026-12-16T04:10:00Z', requirementId: migration.id, objectId: reconcile.id, status: 'pending-confirmation',
     summary: '对照三轮失败的 128→12→3 条回执缺失与回执映射设计，空白字符未进入联合业务键是待验证的根因假设；分析只供研发核实，不改变测试结论或任务状态，需人工确认后再决定下一次修复。'
   };
   agentActivities.push(failureAnalysis);

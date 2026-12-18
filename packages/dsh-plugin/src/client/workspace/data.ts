@@ -26,7 +26,8 @@ export const phaseState = {
   done: '已完成', current: '当前', next: '下一步', later: '后续', planned: '计划', unknown: '状态未知'
 };
 export const activityState = {
-  active: '进行中', queued: '排队中', completed: '已完成', failed: '失败', unknown: '未知'
+  active: '进行中', queued: '排队中', completed: '已完成', failed: '失败', unknown: '未知',
+  'pending-confirmation': '待确认'
 };
 export const coverage = { complete: '完整', unknown: '未知', partial: '不完整' };
 export const dayMs = 86_400_000;

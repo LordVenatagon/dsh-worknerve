@@ -134,7 +134,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     v.snapshot.agentActivities.filter(a => a.agentId === id).map(a => item('activity', a.id))));
   if (kind === 'activity') {
     const a = v.activity.get(id)!;
-    contents.push(h('p', null, a.summary), summary(fact('活动', a.activity), fact('执行状态', activityState[a.status]),
+    contents.push(h('p', null, a.summary), summary(fact('活动', a.activity), fact('结果状态', activityState[a.status]),
       fact('活动时间', v.time(a.at))), item('agent', a.agentId));
     if (a.objectId) contents.push(item(v.phases.has(a.objectId) ? 'phase' : 'task', a.objectId));
   }

@@ -6,7 +6,7 @@ export type NextGenCoverage = 'complete' | 'partial' | 'unknown';
 export type NextGenLifecycle = 'active' | 'completed';
 export type NextGenPhaseState = 'done' | 'current' | 'next' | 'later' | 'planned' | 'unknown';
 export type NextGenTaskState = 'planned' | 'ready' | 'active' | 'blocked' | 'done' | 'cancelled' | 'unknown';
-export type NextGenAgentStatus = 'completed' | 'active' | 'queued' | 'failed' | 'unknown';
+export type NextGenAgentStatus = 'completed' | 'active' | 'queued' | 'failed' | 'unknown' | 'pending-confirmation';
 
 export type NextGenBasis = Readonly<{
   id: string;
