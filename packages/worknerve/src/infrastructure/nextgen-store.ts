@@ -9,6 +9,7 @@ import type {
   NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
+import { applySqliteMigrations } from './sqlite-migrations.ts';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
 type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
@@ -50,7 +51,12 @@ export function createNextGenStore(database: Database) {
   const all = (sql: string, ...params: any[]) => database.prepare(sql).all(...params) as any[];
   const run = (sql: string, ...params: any[]) => database.prepare(sql).run(...params);
 
-  database.exec(`
+  applySqliteMigrations(database, 'nextgen', [
+    {
+      version: 1,
+      name: 'nextgen-baseline',
+      checksum: 'nextgen-baseline-2026-12-18',
+      apply: database => database.exec(`
     CREATE TABLE IF NOT EXISTS nextgen_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_grant (
       subject TEXT PRIMARY KEY CHECK(length(subject) > 0), active INTEGER NOT NULL CHECK(active IN (0,1)),
@@ -116,19 +122,34 @@ export function createNextGenStore(database: Database) {
     CREATE INDEX IF NOT EXISTS nextgen_evidence_req ON nextgen_evidence(requirement_id);
     CREATE INDEX IF NOT EXISTS nextgen_event_req ON nextgen_event(requirement_id);
     CREATE INDEX IF NOT EXISTS nextgen_agent_req ON nextgen_agent_activity(requirement_id);
-  `);
-  // Existing trial databases predate test run context. Add nullable columns in
-  // place; old events remain readable without inventing an environment/version.
-  const eventColumns = new Set(all('PRAGMA table_info(nextgen_event)').map((row: any) => row.name));
-  if (!eventColumns.has('environment')) run('ALTER TABLE nextgen_event ADD COLUMN environment TEXT');
-  if (!eventColumns.has('task_state_at_event')) run('ALTER TABLE nextgen_event ADD COLUMN task_state_at_event TEXT');
-  if (!eventColumns.has('version')) run('ALTER TABLE nextgen_event ADD COLUMN version TEXT');
-
-  // Existing receipts have no first-arrival version. A zero version keeps
-  // them unread without replaying a first-arrival pulse after an upgrade.
-  const noticeColumns = new Set(all('PRAGMA table_info(nextgen_unread)').map(row => row.name));
-  if (!noticeColumns.has('visible')) run('ALTER TABLE nextgen_unread ADD COLUMN visible INTEGER NOT NULL DEFAULT 1 CHECK(visible IN (0,1))');
-  if (!noticeColumns.has('arrived_in')) run('ALTER TABLE nextgen_unread ADD COLUMN arrived_in INTEGER NOT NULL DEFAULT 0');
+  `),
+    },
+    {
+      version: 2,
+      name: 'nextgen-event-context',
+      checksum: 'nextgen-event-context-2026-12-18',
+      apply: () => {
+        // Older trial databases predate test run context. Keep old events
+        // readable without inventing an environment, version or state.
+        const eventColumns = new Set(all('PRAGMA table_info(nextgen_event)').map((row: any) => row.name));
+        if (!eventColumns.has('environment')) run('ALTER TABLE nextgen_event ADD COLUMN environment TEXT');
+        if (!eventColumns.has('task_state_at_event')) run('ALTER TABLE nextgen_event ADD COLUMN task_state_at_event TEXT');
+        if (!eventColumns.has('version')) run('ALTER TABLE nextgen_event ADD COLUMN version TEXT');
+      }
+    },
+    {
+      version: 3,
+      name: 'nextgen-notice-arrival',
+      checksum: 'nextgen-notice-arrival-2026-12-18',
+      apply: () => {
+        // Existing receipts have no first-arrival version. A zero version
+        // keeps them unread without replaying a first-arrival pulse after an upgrade.
+        const noticeColumns = new Set(all('PRAGMA table_info(nextgen_unread)').map(row => row.name));
+        if (!noticeColumns.has('visible')) run('ALTER TABLE nextgen_unread ADD COLUMN visible INTEGER NOT NULL DEFAULT 1 CHECK(visible IN (0,1))');
+        if (!noticeColumns.has('arrived_in')) run('ALTER TABLE nextgen_unread ADD COLUMN arrived_in INTEGER NOT NULL DEFAULT 0');
+      }
+    }
+  ]);
 
   const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
   if (getMetaValue('initialized') !== '1') {

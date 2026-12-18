@@ -76,6 +76,14 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM nextgen_change').get().n, snap1.requirements.reduce((n, r) => n + r.changes.length, 0));
       assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
       assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+      const migrations = db.prepare(
+        'SELECT version, name FROM worknerve_schema_migration WHERE scope = ? ORDER BY version'
+      ).all('nextgen').map(row => ({ version: row.version, name: row.name }));
+      assert.deepEqual(migrations, [
+        { version: 1, name: 'nextgen-baseline' },
+        { version: 2, name: 'nextgen-event-context' },
+        { version: 3, name: 'nextgen-notice-arrival' }
+      ], 'NextGen schema migrations are recorded in order');
     } finally { db.close(); }
   }
 
