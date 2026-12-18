@@ -13,6 +13,7 @@ export type SceneBookmark = { c: SceneCamera; focus?: string };
 export type Scene = {
   version: 1; camera: SceneCamera; stack: SceneBookmark[];
   details: Target[]; compare: Target[]; fixed: Array<[string, Target]>;
+  acknowledged: string[];
 };
 
 const filters = ['active', 'completed', 'changed', 'late', 'blocked', 'all'];
@@ -78,8 +79,10 @@ export function sanitizeScene(v: View, raw: any): Scene | undefined {
     if (!place || (place.req !== entry[0] && !route.docs.includes(place.id))) return [];
     return [[entry[0], t]] as [[string, Target]];
   }).slice(0, 16);
+  const acknowledged = (Array.isArray(raw.acknowledged) ? raw.acknowledged : [])
+    .filter((id: any) => typeof id === 'string' && v.activity.get(id)?.status === 'pending-confirmation').slice(0, 32);
   return { version: 1, camera: c, stack, details: targets(v, raw.details, 16, true),
-    compare: targets(v, raw.compare, 16, false), fixed };
+    compare: targets(v, raw.compare, 16, false), fixed, acknowledged };
 }
 
 function storage(): Storage | undefined {

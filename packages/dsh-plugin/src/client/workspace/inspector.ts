@@ -168,6 +168,15 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const a = v.activity.get(id)!;
     contents.push(h('p', null, a.summary), summary(fact('活动', a.activity), fact('结果状态', activityState[a.status]),
       fact('活动时间', v.time(a.at))), item('agent', a.agentId));
+    if (a.status === 'pending-confirmation') {
+      const muted = !!ui.acknowledged?.has(a.id);
+      contents.push(h('button', { type: 'button', className: 'wn-shortcut wn-ack-toggle', 'data-ack-toggle': a.id,
+        'aria-pressed': muted, onClick: () => ui.toggleAcknowledged(a.id) },
+        icon(h, muted ? 'bookmark' : 'close', 15), muted ? '恢复提醒（仅本次观察）' : '忽略建议（仅本次观察）'),
+        h('p', { className: 'wn-gap' }, muted
+          ? '此建议仅在本次观察中忽略，来源结果仍为待确认，未确认或修改任何业务事实。'
+          : '仅隐藏个人工作中的提醒，不确认、不关闭来源建议，也不改变任务、计划或测试结论。'));
+    }
     if (a.objectId) contents.push(item(v.phases.has(a.objectId) ? 'phase' : 'task', a.objectId));
   }
   if (kind === 'event') {

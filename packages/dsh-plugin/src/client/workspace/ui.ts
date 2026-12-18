@@ -45,6 +45,9 @@ export type UI = {
   compare: Target[];
   toggleCompare: (target: Target) => void;
   clearCompare: () => void;
+  /** Advice hidden only in this tab's observation; source status is unchanged. */
+  acknowledged?: ReadonlySet<string>;
+  toggleAcknowledged: (id: string) => void;
   mine?: PersonalWork;
   goTask: (item: MineItem) => void;
   read: (mark: Spotlight) => void;

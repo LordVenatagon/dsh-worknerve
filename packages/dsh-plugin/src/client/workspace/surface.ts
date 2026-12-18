@@ -56,6 +56,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [cursor, setCursor] = React.useState(0);
   const [details, inspect] = React.useState<Target[]>([]);
   const [matchCursor, setMatchCursor] = React.useState(0);
+    const [acknowledged, setAcknowledged] = React.useState<string[]>([]);
     const origin = React.useRef<HTMLElement | null>(null);
     const [live, mark] = React.useState(new Set<string>());
     const [changed, update] = React.useState<string[]>([]);
@@ -67,6 +68,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const saveTimer = React.useRef(0);
     const comparedRef = React.useRef(compared); comparedRef.current = compared;
     const fixedRef = React.useRef(fixed); fixedRef.current = fixed;
+    const ackRef = React.useRef(acknowledged); ackRef.current = acknowledged;
     const viewRef = React.useRef(v); viewRef.current = v;
     // The camera selection is the single source of truth for what the reader
     // is looking at. Each open detail stack is remembered per selected place
@@ -166,6 +168,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (nav.c.key && saved.details.length) memory.current.set(nav.c.key, saved.details);
       setCompared(saved.compare);
       keep(new Map(saved.fixed));
+      setAcknowledged(saved.acknowledged);
     }, []);
     const currentScene = (): Scene => ({
       version: 1,
@@ -173,7 +176,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       stack: nav.stack.map(bookmark => ({ c: { ...bookmark.c }, ...(bookmark.focus !== undefined ? { focus: bookmark.focus } : {}) })),
       details: detailsRef.current,
       compare: comparedRef.current,
-      fixed: [...fixedRef.current.entries()]
+      fixed: [...fixedRef.current.entries()],
+      acknowledged: ackRef.current
     });
     const sceneRef = React.useRef(currentScene); sceneRef.current = currentScene;
     layout(() => {
@@ -181,7 +185,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => saveScene(viewRef.current, sceneRef.current()), 140);
       return () => clearTimeout(saveTimer.current);
-    }, [v, nav.c, compared, fixed, details]);
+    }, [v, nav.c, compared, fixed, details, acknowledged]);
     React.useEffect(() => {
       const flush = () => { if (sceneReady.current) saveScene(viewRef.current, sceneRef.current()); };
       const away = () => { if (document.visibilityState === 'hidden') flush(); };
@@ -222,7 +226,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (nav.c.key || nav.stack.length) nav.back();
     };
     const person = nav.c.trace?.kind === 'person' ? nav.c.trace.id : undefined;
-    const mine = personalWork(v);
+    const mine = personalWork(v, new Set(acknowledged));
     const marks = new Map(nav.world.today.marksFor(person));
     for (const [req, target] of fixed) {
       const place = v.places.get(keyOf(target));
@@ -243,6 +247,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     };
     const ui: UI = { h, v, nav, hot, hover, open, live, marks, mine, goTask: goMineItem,
       compare: compared,
+      acknowledged: new Set(acknowledged),
+      toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
       toggleCompare: t => setCompared(old => old.some(o => keyOf(o) === keyOf(t))
         ? old.filter(o => keyOf(o) !== keyOf(t))
         : [...old, { kind: t.kind, id: t.id, req: t.req ?? v.places.get(keyOf(t))?.req }]),

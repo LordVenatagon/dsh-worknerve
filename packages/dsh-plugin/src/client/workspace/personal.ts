@@ -25,7 +25,7 @@ export type PersonalWork = {
 
 const openStates = new Set(['active', 'blocked', 'ready', 'unknown']);
 
-export function personalWork(v: View): PersonalWork | undefined {
+export function personalWork(v: View, acknowledged?: ReadonlySet<string>): PersonalWork | undefined {
   const viewer = v.viewer;
   if (!viewer) return;
   const person = v.people.get(viewer.personId);
@@ -52,6 +52,7 @@ export function personalWork(v: View): PersonalWork | undefined {
         const pendingAgents = task.agentActivityIds.map(id => v.activity.get(id))
           .filter((a): a is PendingAgentAdvice => !!a && a.status === 'pending-confirmation'
             && a.requirementId === row.r.id && a.objectId === task.id
+            && !acknowledged?.has(a.id)
             && (!a.at || Date.parse(a.at) <= Date.parse(v.snapshot.observedAt)));
         const item: MineItem = {
           id: task.id, task, row, reqId: row.r.id, phaseId: phase.id,

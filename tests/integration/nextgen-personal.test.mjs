@@ -53,6 +53,10 @@ test('personal work follows explicit ownership, not attention, blocked work of o
   assert.equal(mine.all.length, 9, 'Agent advice does not increase the task count');
   assert.equal(mine.current.length, 7);
   assert.equal(mine.currentByReq.get('R-101')[0].pendingAgents.length, 1);
+  const muted = personalWork(v, new Set(['ACT-101-2']));
+  assert.equal(muted.pendingAgents.length, 0, 'a locally muted advice leaves personal reminders');
+  assert.equal(muted.currentByReq.get('R-101')[0].pendingAgents.length, 0);
+  assert.equal(muted.all.length, 9, 'muting advice never changes tasks or responsibility');
   assert.deepEqual(mine.currentByReq.get('R-104').map(i => i.id), ['T-104-4-1']);
   // R-104's blocked integration exercise belongs to 陈拓; the failed test item
   // belongs to 许澄. Neither becomes 周岚's responsibility by being nearby.

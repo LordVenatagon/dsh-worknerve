@@ -52,6 +52,7 @@ test('only state valid for the current view survives; revoked or unknown objects
   dirty.camera.trace = { kind: 'person', id: 'P-MISSING' };
   dirty.camera.filter = 'invented';
   dirty.stack.push({ c: { x: 'bad' } });
+  dirty.acknowledged = ['ACT-101-2', 'ACT-104-2', 'ACT-UNKNOWN', 'T-101-2-1'];
   const cleaned = sanitizeScene(v, dirty);
   assert.ok(cleaned);
   assert.equal(cleaned.camera.trace, null, 'a revoked person trace is not kept');
@@ -62,6 +63,8 @@ test('only state valid for the current view survives; revoked or unknown objects
   assert.ok(cleaned.details.every(t => t.id !== 'T-REVOKED'));
   assert.ok(cleaned.compare.every(t => t.id !== 'DOC-SECRET'));
   assert.equal(cleaned.fixed.length, 1);
+  assert.deepEqual(cleaned.acknowledged, ['ACT-101-2', 'ACT-104-2'], 'only real pending-confirmation activities keep an observation-only mute');
+  assert.deepEqual(sanitizeScene(v, rawScene()).acknowledged, []);
   assert.equal(sanitizeScene(v, { ...rawScene(), camera: { ...camera, z: 'x' } }), undefined);
   assert.equal(sanitizeScene(v, { ...rawScene(), version: 2 }), undefined);
   assert.equal(sanitizeScene(v, null), undefined);
