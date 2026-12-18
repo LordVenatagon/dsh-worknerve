@@ -284,6 +284,22 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await checkVisible(attr('spot', 'DOC-101-DESIGN').or(attr('spot', 'EVD-REV2-R101-1')));
   await snap('journey-14-phone-home');
   await checkDay();
+  await click(attr('map-req', 'R-104'));
+  await page.mouse.move(...await point(work));
+  await page.mouse.wheel(0, 237);
+  await delay(360);
+  const lifecycleScroll = await work.evaluate(el => el.scrollTop);
+  assert.ok(lifecycleScroll > 0);
+  const testing = attr('life-stage', 'PH-104-4').locator('[data-label="PH-104-4"]');
+  await checkVisible(testing);
+  const nameAt = await point(testing);
+  await click(testing);
+  await expect(app()).toHaveAttribute('data-target', 'PH-104-4');
+  await key('Escape');
+  await expect(attr('work-scroll', 'R-104')).toBeVisible();
+  assert.equal(await work.evaluate(el => el.scrollTop), lifecycleScroll, 'restore only on the mounted lifecycle');
+  assert.deepEqual(await point(testing), nameAt, 'the selected row returns to the original pixel');
+  await key('Home');
   await page.setViewportSize({ width: 780, height: 740 });
   await key('Home');
   await checkDay();
@@ -299,17 +315,26 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   const atRest = await page.evaluate(() => Object.keys(sessionStorage)
     .filter(k => k.startsWith('worknerve.nextgen.scene.')).map(k => JSON.parse(sessionStorage.getItem(k)).camera));
   assert.ok(atRest.some(c => c.key === 'PH-104-4' && c.scroll === scrollBefore));
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await delay(1350);
-  if (!await app().isVisible()) await button('需求动态').click();
-  await expect(attr('work-scroll', 'PH-104-4')).toBeVisible({ timeout: 18000 });
-  await delay(420);
-  assert.equal(await work.evaluate(el => el.scrollTop), scrollBefore, 'a scroll-only bookmark survives reload');
+  const refreshStage = async () => {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await delay(1350);
+    if (!await app().isVisible()) await button('需求动态').click();
+    await expect(attr('work-scroll', 'PH-104-4')).toBeVisible({ timeout: 18000 });
+    await delay(420);
+    return work.evaluate(el => el.scrollTop);
+  };
+  assert.equal(await refreshStage(), scrollBefore, 'a scroll-only bookmark survives reload');
   await key('Shift+ArrowRight');
   await expect(attr('work-scroll', 'PH-104-5')).toBeVisible();
   assert.equal(await work.evaluate(el => el.scrollTop), 0, 'another phase starts at its own top');
   await key('Escape');
   assert.equal(await work.evaluate(el => el.scrollTop), scrollBefore, 'restore the same row after visiting release');
+  await page.mouse.move(...await point(work));
+  await page.mouse.wheel(0, -65);
+  await page.waitForFunction(top => document.querySelector('[data-work-scroll]')?.scrollTop < top, scrollBefore);
+  const lastScroll = await work.evaluate(el => el.scrollTop);
+  assert.ok(lastScroll > 0 && lastScroll < scrollBefore);
+  assert.equal(await refreshStage(), lastScroll, 'capture the final scroll even on an immediate reload');
   await page.setViewportSize({ width: 1440, height: 900 });
   await key('Home');
   await key('Control+k');
@@ -328,5 +353,5 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   if (!await atlas.isVisible()) await button('需求动态').click();
   await expect(atlas).toBeVisible({ timeout: 18000 });
   assert.equal(await memory(), '', 'explicit fallback discards all map observation keys');
-  return { anchor, positions, clock, observations, widths, scrollBefore, legacyCleared: true };
+  return { anchor, positions, clock, observations, widths, scrollBefore, lastScroll, lifecycleScroll, legacyCleared: true };
 }

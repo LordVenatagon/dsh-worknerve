@@ -219,11 +219,23 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     layout(queueSave, [v, nav.c, compared, fixed, details, acknowledged]);
     layout(() => {
       const away = () => { if (document.visibilityState === 'hidden') flush(); };
+      // Host teardown can start before pagehide. Capture the real offset
+      // here even when a final native scroll notification is still queued.
+      const leaving = () => {
+        if (!canRemember()) return;
+        const area = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
+        if (area && area.dataset.workScroll === nav.c.key && !nav.moving) {
+          nav.c = { ...nav.c, scroll: area.scrollTop };
+        }
+        flush();
+      };
+      window.addEventListener('beforeunload', leaving);
       window.addEventListener('pagehide', flush);
       document.addEventListener('visibilitychange', away);
       return () => {
         clearTimeout(saveTimer.current);
         flush();
+        window.removeEventListener('beforeunload', leaving);
         window.removeEventListener('pagehide', flush);
         document.removeEventListener('visibilitychange', away);
       };
@@ -308,10 +320,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const selected = nav.selected;
     // Land on the original event, even if a later update changes the number
     // of runs. Restore the reader's actual scroll offset on a return visit.
+    // During a return the destination is already in the camera while the
+    // outgoing phase is still on screen. Wait for the actual reader to mount.
+    const readingKey = local?.branch?.key ?? local?.stage.key ?? whole?.title.key;
     const wasReading = React.useRef<{ id: string; top: number } | null>(null);
     layout(() => {
       const scroll = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
-      if (!scroll || nav.dock.slide) return;
+      if (!scroll || scroll.dataset.workScroll !== selectionKey || nav.dock.slide) return;
       const id = nav.c.event;
       const record = id && scroll.querySelector<HTMLElement>('[data-record="' + CSS.escape(id) + '"]');
       if (!record) {
@@ -349,7 +364,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         { transform: 'translate(0px,0px)' }
       ], { duration: 360, easing: 'cubic-bezier(.2,.7,.25,1)' });
       return () => motion.cancel();
-    }, [selectionKey, nav.c.event, nav.dock.slide === 0, nav.d.width, v, compared.length]);
+    }, [readingKey, selectionKey, nav.c.event, nav.dock.slide === 0, nav.d.width, v, compared.length]);
     const pr = projection(nav.lens, nav.d);
     const { px } = pr;
     layout(() => {
