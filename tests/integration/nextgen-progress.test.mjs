@@ -112,6 +112,13 @@ test('the release decision depends on every verification item and review follows
   assert.equal(rollbackCheck.state, 'blocked');
   assert.deepEqual([...v.prerequisites.get(rollbackCheck.id)], ['T-104-4-2']);
   assert.deepEqual([...v.prerequisites.get(review.id)].sort(), [decision.id, rollbackCheck.id]);
+  const operations = v.tasks.get('T-104-6-1');
+  assert.ok(v.prerequisites.get(operations.id).has(review.id), 'operations and review follow the final release review');
+  assert.ok(v.dependents.get(review.id).has(operations.id));
+  const rollbackReason = v.taskHistory.get(rollbackCheck.id).find(e => e.type === 'blocked');
+  assert.ok(rollbackReason);
+  assert.match(rollbackReason.label, /回退演练完成快照恢复与验证/);
+  assert.ok(Date.parse(rollbackReason.at) <= Date.parse(v.snapshot.observedAt));
   const readiness = releaseReadiness(v, 'R-104', 'PH-104-5');
   assert.deepEqual([readiness.total, readiness.passed, readiness.failed, readiness.blocked, readiness.active, readiness.pending],
     [4, 1, 1, 1, 1, 0]);

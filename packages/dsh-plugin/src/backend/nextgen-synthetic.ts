@@ -419,6 +419,11 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     releaseReview.dependsOn.push(rollbackCheck.id);
     addEdge(releaseReview.id, rollbackCheck.id, 'dependsOn', '发布复核依赖回滚与值班确认');
   }
+  const operationsTask = migration.phases[5]?.tasks[0];
+  if (operationsTask && releaseReview && !operationsTask.dependsOn.includes(releaseReview.id)) {
+    operationsTask.dependsOn.push(releaseReview.id);
+    addEdge(operationsTask.id, releaseReview.id, 'dependsOn', '运行与复盘依赖发布复核');
+  }
   for (const phase of [implementation, verify]) {
     phase.tasks.forEach((task: any, i: number) => {
       const id = 'START-' + task.id;
@@ -479,6 +484,11 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       ...(type === 'test-failed' && task === reconcile ? { environment: 'staging', version: 'migration-' + at.slice(0, 10).replaceAll('-', '.') } : {}) });
     addEdge(id, task.id, 'about', label);
   }
+  const rollbackBlockId = 'BLOCKED-' + rollbackCheck.id + '-2026-12-16';
+  events.push({ id: rollbackBlockId, type: 'blocked', at: '2026-12-16T06:00:00Z',
+    label: '等待异常回退演练完成快照恢复与验证', requirementId: migration.id, objectId: rollbackCheck.id,
+    source: 'synthetic-worklog' });
+  addEdge(rollbackBlockId, rollbackCheck.id, 'about', '回滚与值班确认受阻原因');
 
   // R-104 design basis: the failed consistency test item depends on the
   // receipt-mapping development task, which owns the design document. The
