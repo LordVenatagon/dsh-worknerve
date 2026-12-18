@@ -267,6 +267,11 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     ? releaseReadiness(v, route.row.r.id, stage.id) : undefined;
   const coverage = !branch && stage.source.kind === 'verification'
     ? verificationCoverage(v, route.row.r.id, stage.id) : undefined;
+  const releaseSteps = !branch && stage.source.kind === 'release'
+    ? stage.branches.filter(b => v.result(b.source) === '受阻') : [];
+  const runbook = !branch && stage.source.kind === 'release'
+    ? [...new Set(stage.branches.flatMap(b => b.source.relatedDocumentIds))]
+      .map(id => v.documents.get(id)).find(d => !!d && /检查单|回滚/.test(d.title)) : undefined;
   const height = clamp((nav.d.height - 100) / Math.max(4, list.length), 102, 152);
   const key = branch?.key ?? stage.key;
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
@@ -285,7 +290,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
         'aria-label': '发布前验证检查' },
         h('div', { className: 'wn-readiness-main' },
           h('div', { className: 'wn-readiness-head' }, h('b', null, '发布前验证检查'),
-            h('small', null, readiness.phaseTitle + ' · 派生自已观察的测试结果，不替代正式发布决策')),
+            h('small', null, readiness.phaseTitle + ' 与发布步骤 · 派生自已观察的结果，不替代正式发布决策')),
           h('div', { className: 'wn-ready-counts' },
             h('span', { 'data-tone': 'pass' }, h('b', null, readiness.passed), ' 通过'),
             readiness.failed > 0 && h('span', { 'data-tone': 'fail' }, h('b', null, readiness.failed), ' 未通过'),
@@ -300,7 +305,15 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
                 title: task.title + ' · ' + outcome,
                 onClick: () => { const node = nav.nodes.get(task.id); if (node) nav.go(node); } },
                 h('span', null, task.title), h('b', null, outcome))))
-            : h('small', { className: 'wn-ready-clear' }, '验证项均已通过；发布仍需按正式决策确认。'))),
+            : h('small', { className: 'wn-ready-clear' }, '验证项均已通过；发布仍需按正式决策确认。'),
+          releaseSteps.length > 0 && h('div', { className: 'wn-ready-blockers', 'data-ready-steps': '' },
+            h('small', null, '发布步骤受阻：'),
+            releaseSteps.map(b => h('button', { key: b.id, type: 'button', className: 'wn-ready-blocker',
+              'data-ready-step': b.id, 'data-tone': 'blocked', title: b.source.title + ' · 受阻',
+              onClick: () => nav.go(b) }, h('span', null, taskName(b.source, stage.source)), h('b', null, '受阻')))),
+          runbook && h('button', { type: 'button', className: 'wn-ready-runbook', 'data-runbook': runbook.id,
+            onClick: () => ui.open({ kind: 'document', id: runbook.id, req: route.row.r.id }) },
+            icon(h, 'document', 14), '阅读检查单与回滚清单'))),
       coverage && h('section', { className: 'wn-readiness wn-coverage', 'data-coverage': coverage.phaseId,
         'aria-label': '测试覆盖与状态' },
         h('div', { className: 'wn-readiness-main' },

@@ -157,6 +157,10 @@ export const exploreStyles = `
   & .wn-ready-blocker b { color: var(--tone); font-weight: 600 }
   & .wn-ready-blocker:hover { background: var(--wash) }
   & .wn-ready-clear { font-size: 12px; font-weight: 550; color: var(--accent) }
+  & .wn-ready-runbook { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+    border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 19px; color: var(--accent);
+    background: var(--paper) }
+  & .wn-ready-runbook:hover { background: var(--wash) }
   &.narrow {
     --cols: minmax(0,1fr);
     & .wn-parent-name { padding: 2px 12px; min-height: 56px; display: grid; grid-template-columns: 1fr auto; column-gap: 6px }
