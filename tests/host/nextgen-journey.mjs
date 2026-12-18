@@ -128,8 +128,13 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await page.keyboard.down('Shift');
   await page.mouse.wheel(0, 104);
   await expect(attr('preview-stage','PH-104-4')).toContainText('数据一致性检查');
+  const filling = app().locator('.wn-adjacent[data-filling]');
+  await expect(filling).toHaveAttribute('data-go', 'PH-104-4');
+  const fraction = await filling.evaluate(el => parseFloat(getComputedStyle(el, '::before').width) / el.offsetWidth);
+  assert.ok(fraction > 0 && fraction < 1, 'only the approached stage shows partial progress');
   await delay(610);
   await expect(app().locator('[data-preview-stage]')).toHaveCount(0);
+  await expect(filling).toHaveCount(0);
   await assertRestored(dev, 'recoil without committing the phase');
   for (const d of [95, 95, 95, 85, 62, 40, 28, 16, 8]) { await page.mouse.wheel(0, d); await delay(26); }
   await page.keyboard.up('Shift');

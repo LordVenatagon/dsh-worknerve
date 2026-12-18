@@ -41,9 +41,12 @@ export const exploreStyles = `
     font-size: 13px; font-weight: 600; color: var(--route); white-space: nowrap }
   & .wn-parent-delivery { color: var(--muted); font-size: 12px }
   & .wn-adjacent { position: absolute; bottom: 6px; height: 31px; width: max-content; white-space: nowrap; padding: 0 8px; max-width: 46%; font-size: 13px;
-    font-weight: 550; gap: 6px; border-radius: 6px; color: var(--body);
-    background: linear-gradient(to right,color-mix(in srgb,var(--route) 22%,var(--paper)) var(--fill),transparent var(--fill)) }
-  & .wn-adjacent.prior { left: 11px; background: linear-gradient(to left,color-mix(in srgb,var(--route) 22%,var(--paper)) var(--fill),transparent var(--fill)) }
+    font-weight: 550; gap: 6px; border-radius: 6px; color: var(--body); overflow: hidden }
+  & .wn-adjacent.prior { left: 11px }
+  /* An idle stage has no progress layer. Only a preview needs a fill. */
+  & .wn-adjacent[data-filling]::before { content: ''; position: absolute; inset-block: 0; left: 0; width: var(--fill);
+    background: color-mix(in srgb,var(--route) 22%,var(--paper)); z-index: -1; pointer-events: none }
+  & .wn-adjacent.prior::before { left: auto; right: 0 }
   & .wn-adjacent.prior svg { transform: rotate(180deg) }
   & .wn-adjacent.after { right: auto }
   & .wn-adjacent svg { color: var(--route); flex: none }

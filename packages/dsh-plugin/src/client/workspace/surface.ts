@@ -305,7 +305,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const id = nav.c.event;
       const record = id && scroll.querySelector<HTMLElement>('[data-record="' + CSS.escape(id) + '"]');
       if (!record) {
-        scroll.scrollTop = nav.c.scroll ?? 0;
+        // Each new phase has its own keyed scroll area, already at zero.
+        // Assigning scrollTop during its first frame forces a layout flush.
+        if (nav.c.scroll || wasReading.current) scroll.scrollTop = nav.c.scroll ?? 0;
         wasReading.current = null;
         return;
       }

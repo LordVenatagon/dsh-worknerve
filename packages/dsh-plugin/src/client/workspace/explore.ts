@@ -63,12 +63,12 @@ function parentLine(ui: UI, focus: Focus) {
     if (!to) return null;
     const title = to.source.title;
     const hint = (direction < 0 ? '上一阶段' : '下一阶段') + ' · ' + title;
-    const progress = Math.max(0, nav.preview * direction / .6);
+    const progress = clamp(nav.preview * direction / .6, 0, 1);
     const anchor = to.date ? x(to.x) : direction < 0 ? 0 : w;
     const center = Math.min(w * .24, w >= 600 ? 86 : 68);
     const position = direction < 0 ? clamp(anchor, center, w * .5 - center) : clamp(anchor, w * .5 + center, w - center);
     return h('button', { type: 'button', className: 'wn-adjacent ' + (direction < 0 ? 'prior' : 'after'),
-      'data-go': to.id, 'data-place': to.id, 'aria-label': hint, title: hint + ' · Shift + 滚轮',
+      'data-go': to.id, 'data-place': to.id, 'data-filling': progress > 0 ? '' : undefined, 'aria-label': hint, title: hint + ' · Shift + 滚轮',
       style: { '--fill': progress * 100 + '%', left: position, right: 'auto', transform: 'translateX(-50%)', maxWidth: center * 2 - 4 }, onClick: () => nav.go(to) },
       direction < 0 && icon(h, 'arrow', 15), h('span', null, title),
       to.date && w >= 600 && h('small', null, md(to.date)), direction > 0 && icon(h, 'arrow', 15));
