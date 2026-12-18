@@ -567,6 +567,7 @@ try {
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('待验证的根因假设');
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('需人工确认');
   await expect(app().locator('[data-mp-inspector="activity"]')).toContainText('待确认');
+  await expect(app().locator('[data-mp-inspector="activity"] [data-ack-closed]')).toHaveCount(0);
   await page.keyboard.press('Escape'); await delay(240);
   assert.equal((await read()).task, 'T-104-4-4');
   await expect(app().locator('.wn-test-scopes small')).toHaveCount(3);

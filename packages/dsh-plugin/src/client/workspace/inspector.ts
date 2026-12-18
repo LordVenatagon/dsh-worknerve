@@ -171,7 +171,9 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     if (a.status === 'pending-confirmation') {
       const muted = !!ui.acknowledged?.has(a.id);
       const subjectTask = a.objectId ? v.tasks.get(a.objectId) : undefined;
-      const subjectClosed = subjectTask && (subjectTask.state === 'done' || subjectTask.state === 'cancelled');
+      const subjectPhaseKind = subjectTask ? v.phases.get(subjectTask.phaseId)?.kind : undefined;
+      const subjectClosed = subjectTask && subjectPhaseKind !== 'verification'
+        && (subjectTask.state === 'done' || subjectTask.state === 'cancelled');
       contents.push(h('button', { type: 'button', className: 'wn-shortcut wn-ack-toggle', 'data-ack-toggle': a.id,
         'aria-pressed': muted, onClick: () => ui.toggleAcknowledged(a.id) },
         icon(h, muted ? 'bookmark' : 'close', 15), muted ? '恢复提醒（仅本次观察）' : '忽略建议（仅本次观察）'),
