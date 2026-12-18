@@ -1,15 +1,16 @@
-import { day, type Filter, type Target, type View } from './data.ts';
+import { bindReading } from './scene.ts';
+import { day, keyOf, type Filter, type Target, type View } from './data.ts';
 import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
 
-export type Camera = Lens & { key: string; event?: string; scroll?: number; filter: Filter; trace: Trace | null };
+export type Camera = Lens & { key: string; event?: string; located?: Target; scroll?: number; filter: Filter; trace: Trace | null };
 export type Bookmark = { c: Camera; focus?: string };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
-  && a.key === b.key && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
+  && a.key === b.key && a.located?.id === b.located?.id && a.located?.revision === b.located?.revision && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
 
 export class CameraDriver {
   c: Camera;
@@ -117,6 +118,7 @@ export class CameraDriver {
         if (!route || !visible.has(route.row)) key = '';
       }
       return this.safe({ ...this.c, x, y, z: clamp(z, minZoom, maxZoom), time: clamp(time, .5, 3.5), key, filter, trace,
+        located: !key && raw.located && this.view.places.has(keyOf(raw.located)) ? raw.located : undefined,
         ...(key && this.view.taskHistory.get(key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
         ...(key && Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}) });
     };
@@ -349,17 +351,24 @@ export class CameraDriver {
     }
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
   }
-  locate(n: number, req?: string) {
+  get located() {
+    const item = !this.c.key && this.c.located && bindReading(this.view, this.c.located);
+    if (!item || item.revision === 'changed') return;
+    const record = this.world.today.readings.byTarget.get(keyOf(item))?.[0];
+    return record && record.when != null ? { ...record, req: item.req ?? record.req } : undefined;
+  }
+  locate(n: number, req?: string, reading?: Target) {
     this.remember();
     const at = req && this.world.byId.get(req);
-    if (!at) { this.move({ ...this.c, x: n * unit }, 280); return; }
+    if (!at) { this.move({ ...this.c, located: undefined, x: n * unit }, 280); return; }
     // A notice can belong to an off-screen lane or to a different filter.
     // Bring both axes into view. The previous observation is one Esc away.
-    const base = this.aligned || this.inlineRows ? this.c : this.zero;
+    const base = this.aligned && this.c.z >= .65 || this.inlineRows ? this.c : this.zero;
     const filter = at.row.r.lifecycle === 'completed' ? 'all' : base.filter;
     const y = projection(base, this.d).y(at.center.y);
     const edge = rowPitch * base.z * .5;
-    this.move({ ...base, filter, key: '', trace: null, event: undefined, x: n * unit,
+    const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req });
+    this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
       y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
       310, () => this.focus(at.row.r.id), undefined, true);
   }
@@ -472,7 +481,7 @@ export class CameraDriver {
     const t = Math.min(...rows.map(r => r.center.y)) - 140, b = Math.max(...rows.map(r => r.center.y)) + 140;
     const z = clamp(Math.min(this.d.width / (r - l), (this.d.height - 32) / (b - t)), minZoom, 1.3);
     const time = clamp((this.d.width - 88) / ((r - l) * z), .5, 3.5);
-    this.move({ ...this.c, x: (l + r) / 2, y: (t + b) / 2, time, key: '', event: undefined, scroll: 0, z }, 340);
+    this.move({ ...this.c, located: undefined, x: (l + r) / 2, y: (t + b) / 2, time, key: '', event: undefined, scroll: 0, z }, 340);
   }
   private region(point: Point) {
     const pr = projection(this.c, this.d);

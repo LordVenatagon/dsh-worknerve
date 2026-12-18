@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { bindReading } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
-import { calendarScope, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { bindReading, sanitizeScene } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
+import { calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { nextGenOutlook } from '../../packages/worknerve/src/domains/perception/nextgen.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
@@ -166,9 +166,15 @@ test('reading a change follows its source identity across index changes, never a
   const original = snap();
   const target = { kind: 'change', id: 'R-101/change/1', req: 'R-101' };
   const reading = bindReading(project(original), target);
+  const last = bindReading(project(original), { ...target, id: 'R-101/change/3' });
   const reordered = structuredClone(original);
   reordered.requirements.find(r => r.id === 'R-101').changes.shift();
   assert.equal(bindReading(project(reordered), reading).id, 'R-101/change/0');
+  const restored = sanitizeScene(project(reordered), { version: 1, details: [last],
+    camera: { x: 1, y: 2, z: 1, time: 1, located: last } });
+  assert.equal(restored.details[0].id, 'R-101/change/2');
+  assert.equal(restored.camera.located.revision, last.revision);
+  assert.equal(restored.camera.located.id, 'R-101/change/2');
   reordered.requirements.find(r => r.id === 'R-101').changes.shift();
   assert.equal(bindReading(project(reordered), reading), undefined);
 });
@@ -196,4 +202,72 @@ test('the baseline cannot lose a concurrent read or withdrawal, or be requested 
   } });
   assert.deepEqual(concurrent, ['snapshot', 'closed']);
   assert.deepEqual(log, ['snapshot', 'seen', 'closed']);
+});
+test('a late restore in another tab preserves the current grant, observer and unread receipts', async t => {
+  const { current, ingest, snap } = exercise(t);
+  await ingest(raw()); await ingest(raw(2));
+  assert.equal(current().revoke('A').status, 'ok');
+  const grant = current().grant('A');
+  assert.equal(grant.authGeneration, 3);
+  const viewer = current().openView('A');
+  const log = [];
+  viewer.observe({ kind: 'workspace' }, { onEvent: e => log.push(e.type) });
+  await ingest(raw(3));
+  const before = snap().unread;
+  assert.equal(before.length, 8);
+  assert.deepEqual(current().grant('A'), grant);
+  assert.deepEqual(snap().unread, before);
+  assert.equal(viewer.markSeen(before[0].receipt), true);
+  assert.deepEqual(log, ['snapshot', 'invalidate', 'snapshot', 'seen']);
+});
+
+test('an observed interval cannot become new again across restart, clock rollback or withdrawal', async t => {
+  const { current, ingest, snap, restart } = exercise(t);
+  await ingest(raw());
+  const duplicate = raw(2);
+  const changes = duplicate.requirements.find(r => r.id === 'R-103').changes;
+  changes.push({ ...changes[0] });
+  const before = snap();
+  const rejected = await ingest(duplicate);
+  assert.equal(rejected.status, 'invalid');
+  assert.match(rejected.errors.join(' '), /duplicate change occurrence/);
+  assert.deepEqual(snap(), before);
+  assert.equal((await ingest(raw(2))).status, 'ok');
+  const viewer = current().openView('A');
+  for (const entry of snap().unread) assert.equal(viewer.markSeen(entry.receipt), true);
+  assert.deepEqual(snap().unread, []);
+  for (const [version, source] of [[3, raw(2)], [5, raw(1)]]) {
+    assert.equal((await ingest({ ...source, sourceRevision: version, observedAt: '2026-12-16T07:00:00Z' })).status, 'ok');
+    const earlier = collectReadings(project(snap()));
+    restart();
+    assert.equal((await ingest({ ...raw(2), sourceRevision: version + 1 })).status, 'ok');
+    assert.deepEqual(snap().unread, []);
+    const restored = collectReadings(project(snap()));
+    assert.deepEqual(changesSince(earlier, restored, new Set()).fresh, []);
+  }
+  assert.equal((await ingest({ ...raw(3), sourceRevision: 7 })).status, 'ok');
+  assert.equal(snap().unread.length, 8);
+});
+
+test('a later task completion cannot turn historical progress into completion', async t => {
+  const { current, ingest, snap, restart } = exercise(t);
+  await ingest(raw());
+  const source = raw(2);
+  const done = source.events.find(event => event.id === 'EVT-REV2-R101-1');
+  const progress = { ...done, id: 'halfway', label: '进度 50%', at: '2026-12-16T07:20:00Z' };
+  delete progress.taskStateAtEvent;
+  for (const fields of [{ requirementId: 'R-103' }, { type: 'blocked' }, { taskStateAtEvent: 'unknown-value' }, { at: undefined }]) {
+    const invalid = { ...source, events: [...source.events, { ...progress, taskStateAtEvent: 'done', ...fields }] };
+    assert.equal((await ingest(invalid)).status, 'invalid');
+  }
+  source.events.push(progress);
+  assert.equal((await ingest(source)).status, 'ok');
+  restart();
+  const events = current().query('A', { kind: 'requirement', requirementId: 'R-101' }).related.events;
+  assert.equal(events.find(e => e.id === done.id).taskStateAtEvent, 'done');
+  assert.equal(events.find(e => e.id === progress.id).taskStateAtEvent, undefined);
+  const list = collectReadings(project(snap())).byReq.get('R-101');
+  assert.equal(list.find(e => e.target.id === done.id).complete, true);
+  assert.equal(list.find(e => e.target.id === progress.id).complete, false);
+  assert.equal(list.find(e => e.target.id === progress.id).detail, '进度 50%');
 });

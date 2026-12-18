@@ -43,7 +43,9 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
     .filter(f => f.target.kind === 'document' && f.when != null && pin(x(f.when * unit)));
   // Reading an older or newer entry must not replace the time anchor.
-  const lead = docs[0];
+  const reading = nav.located;
+  const located = reading?.req === r.id && reading.when != null && pin(x(reading.when * unit)) ? reading : undefined;
+  const lead = located ? undefined : docs[0];
   const doc = lead && v.documents.get(lead.target.id);
   const at = lead ? x(lead.when! * unit) : 0;
   const flag = x(finish.x);
@@ -56,6 +58,11 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     .find(s => captionWidth(s, 12) + extra <= room) ?? '';
   const docWidth = captionWidth(docText, 12) + extra;
   const center = clamp(at, space[0] + docWidth/2, space[1] - docWidth/2);
+  const focused = located && v.time(located.at).slice(11,16) + ' ' +
+    (located.target.kind === 'change' ? located.detail : located.title);
+  const focusWidth = Math.min(room, captionWidth(focused ?? '', 12) + 17);
+  const anchor = located ? x(located.when! * unit) : 0;
+  const focusAt = clamp(anchor, space[0] + focusWidth/2, space[1] - focusWidth/2);
   const badge = pending.length > 0 && h('button', { type: 'button', className: 'wn-row-news',
     'data-row-news': r.id, 'aria-label': r.title + ' · ' + pending.length + ' 条新变化',
     onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 13), pending.length);
@@ -76,6 +83,13 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'data-place': current?.id, 'data-spot': risks && !mark?.fixed ? undefined : mark?.target.id, title: risks && !mark?.fixed ? '查看' + current?.title : mark?.reason,
         onClick: () => !mark || risks && !mark.fixed ? goCurrent() : ui.read(mark) },
         icon(h, mark?.fixed ? 'bookmark' : alert ? 'alert' : mark?.target.kind ?? 'document', 14), notice)),
+    located && h('button', { type: 'button', className: 'wn-inline-doc wn-located', 'data-located': located.target.id,
+      'data-place': r.id, title: v.time(located.at) + ' · ' + located.title + ' · ' + located.detail,
+      style: { left: focusAt, width: focusWidth }, onClick: () => ui.open(located.target) },
+      icon(h, located.target.kind, 13), h('span', null, focused),
+      h('svg', { className: 'wn-fact-stem', 'aria-hidden': true },
+        h('path', { d: 'M0 9 L' + (anchor - focusAt) + ' 17', stroke: 'currentColor' }),
+        h('circle', { cx: anchor - focusAt, cy: 17, r: 2, fill: 'currentColor' }))),
     lead && doc && docText && h('button', { type: 'button', className: 'wn-inline-doc',
       'data-material': doc.id, 'data-unread': docs.some(d => ui.unread.has(d.key)), 'data-place': r.id,
       'aria-label': r.title + ' · ' + doc.title + ' ' + doc.version + ' · ' + v.time(doc.updatedAt) + ' · ' + docs.length + ' 份交付物',

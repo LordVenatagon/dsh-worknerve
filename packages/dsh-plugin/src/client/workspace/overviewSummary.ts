@@ -1,6 +1,7 @@
 import { changeId, changeLabel, day, iso, md, type Row, type Target } from './data.ts';
 import { countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
 import { projection, unit } from './geometry.ts';
+import { groupRows, type createRecordWindow } from './recordWindow.ts';
 import { icon, type UI } from './ui.ts';
 
 export const headings: Record<SummaryKind, string> = {
@@ -68,7 +69,8 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
       icon(h, 'chevron-right', 14)));
 }
 
-export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t: Target) => void, close: () => void) {
+export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t: Target) => void,
+  close: () => void, RecordWindow: ReturnType<typeof createRecordWindow>) {
   const { h, v, nav, unread, open } = ui;
   const { kind, date, req } = selection;
   const current = date && v.calendar.get(date);
@@ -90,7 +92,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
         h('small', null, r.at ? v.time(r.at) : '更新时间未知')), icon(h, 'chevron-right', 14)),
       r.when != null && h('button', { type: 'button', className: 'wn-find-reading', 'data-locate-reading': r.target.id,
         'aria-label': where(row) + ' · 定位' + r.title, title: '在时间线上定位 · ' + v.time(r.at),
-        onClick: () => { close(); nav.locate(r.when!, r.req); } },
+        onClick: () => { close(); nav.locate(r.when!, r.req, r.target); } },
         icon(h, 'map', 16), direction || '定位'));
 
   };
@@ -101,6 +103,17 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     { kind: 'requirement', id: row.r.id, req: row.r.id }, row.delivery?.state);
   const ordered = (list: Row[]) => list.slice().sort((a, b) => a.r.currentPlan.localeCompare(b.r.currentPlan));
   const children: unknown[] = [];
+  const groups: ReturnType<typeof groupRows>[] = [];
+  const planTerms = (row: Row) => [where(row), finishLabel(row), row.r.currentPlan,
+    ...row.nodes.map(n => v.phases.get(n.targetId)?.title)].join(' ');
+  const recordTerms = (r: Reading) => [where(v.byId.get(r.req)!), r.title, r.detail, r.target.id,
+    r.at ? v.time(r.at) : '更新时间未知', unread.has(r.key) ? '未读' : ''].join(' ');
+  const milestone = ({ row, d }: { row: Row; d: Row['nodes'][number] }) =>
+    task(row, (v.phases.get(d.targetId)?.title ?? '下一节点') + ' · ' + countdown(d),
+      '节点计划 ' + d.date + '　交付 ' + row.r.currentPlan,
+      { kind: 'phase', id: d.targetId, req: row.r.id }, d.state);
+  const milestoneTerms = ({ row, d }: { row: Row; d: Row['nodes'][number] }) =>
+    [where(row), d.date, v.phases.get(d.targetId)?.title, countdown(d), row.r.currentPlan].join(' ');
   if (kind === 'period' && date && selection.period) {
     const period = scope[selection.period].get(date);
     if (period) {
@@ -118,7 +131,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
           onClick: () => ui.summary({ kind: 'date', date: when, period: selection.period }) },
           h('span', null, h('strong', null, md(when), ' 周', '日一二三四五六'[new Date(when).getUTCDay()],
             calendar && (calendar.kind === 'holiday' ? ' · 休 ' : ' · 班 ') + calendar.label), h('span', null, entries || '无计划交付、下一节点或动态'),
-            plans.length > 0 && h('small', null, plans.map(row => row.r.title).join('、'))), icon(h, 'chevron-right', 14)));
+            plans.length > 0 && h('small', null, plans.slice(0, 3).map(row => row.r.title).join('、'), plans.length > 3 && ' 等 ' + plans.length + ' 项')), icon(h, 'chevron-right', 14)));
       }
     }
   } else if (kind === 'date' && date) {
@@ -138,37 +151,35 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
       h('button', { type: 'button', onClick: () => { close(); nav.locate(day(date)); } }, '居中定位')));
     const plans = scope.deliveries.get(date) ?? [];
     const events = scope.daily.get(date) ?? [];
-    const milestones = scope.rows.flatMap(row => row.nodes.filter(d => d.date === date).map(d =>
-      task(row, (v.phases.get(d.targetId)?.title ?? '下一节点') + ' · ' + countdown(d),
-        '交付计划 ' + row.r.currentPlan, { kind: 'phase', id: d.targetId, req: row.r.id }, d.state)));
-    children.push(title('计划交付 · ' + plans.length), ...plans.map(plan),
-      title('下一节点 · ' + milestones.length), ...milestones,
-      title('当日动态 · ' + events.length), ...events.map(item));
+    const milestones = scope.rows.flatMap(row => row.nodes.filter(d => d.date === date).map(d => ({ row, d })));
+    groups.push(groupRows(plans, plan, planTerms, '计划交付 · ' + plans.length, '交付'),
+      groupRows(milestones, milestone, milestoneTerms, '下一节点 · ' + milestones.length, '节点'),
+      groupRows(events, item, recordTerms, '当日动态 · ' + events.length, '动态'));
   } else if (kind === 'near' || kind === 'overdue') {
-    children.push(...ordered(scope[kind]).map(plan));
+    groups.push(groupRows(ordered(scope[kind]), plan, planTerms));
   } else if (kind === 'nodes') {
     const milestones = scope.nodes.flatMap(row => row.nodes.filter(urgent).map(d => ({ row, d })));
-    for (const { row, d } of milestones.sort((a, b) => a.d.days - b.d.days)) {
-      children.push(task(row, (v.phases.get(d.targetId)?.title ?? '下一节点') + ' · ' + countdown(d),
-        '节点计划 ' + d.date + '　交付 ' + row.r.currentPlan,
-        { kind: 'phase', id: d.targetId, req: row.r.id }, d.state));
-    }
+    groups.push(groupRows(milestones.sort((a, b) => a.d.days - b.d.days), milestone, milestoneTerms));
   } else if (kind === 'shift') {
-    for (const row of scope.shifts) {
+    groups.push(groupRows(scope.shifts, row => {
       const { r } = row;
       const c = r.changes.at(-1)!;
-      children.push(task(row, changeLabel(r.originalPlan, r.currentPlan) + ' · ' + md(r.originalPlan) + ' → ' + md(r.currentPlan),
+      return task(row, changeLabel(r.originalPlan, r.currentPlan) + ' · ' + md(r.originalPlan) + ' → ' + md(r.currentPlan),
         r.changes.length + ' 次改期 · 最近 ' + v.time(c.occurredAt),
-        { kind: 'change', id: changeId(r, r.changes.length - 1), req: r.id }));
-    }
+        { kind: 'change', id: changeId(r, r.changes.length - 1), req: r.id });
+    }, row => [where(row), row.r.originalPlan, row.r.currentPlan, v.time(row.r.changes.at(-1)!.occurredAt)].join(' ')));
   } else {
     const records = req ? (nav.world.today.readings.byReq.get(req) ?? []).filter(r => kind === 'activity' || r.target.kind === 'document')
       : kind === 'away' ? scope.ordered.filter(r => directions.has(r.key))
       : kind === 'activity' ? scope.ordered : scope.assets;
     const pending = records.filter(e => unread.has(e.key));
-    if (pending.length) children.push(title('未读 ' + pending.length + ' 条 · 涉及 ' + new Set(pending.map(r => r.req)).size + ' 条需求'), ...pending.map(item));
+    if (pending.length) groups.push(groupRows(pending, item, recordTerms,
+      '未读 ' + pending.length + ' 条 · 涉及 ' + new Set(pending.map(r => r.req)).size + ' 条需求', '未读'));
     const rest = records.filter(e => !unread.has(e.key));
-    if (rest.length) children.push(title(kind === 'activity' ? '来源记录' : '按更新时间'), ...rest.map(item));
+    if (rest.length) groups.push(groupRows(rest, item, recordTerms, kind === 'activity' ? '来源记录' : '按更新时间', '其他记录'));
+  }
+  if (kind === 'date' || groups.some(g => g.entries.length)) {
+    children.push(h(RecordWindow, { groups, key: JSON.stringify([kind, req, date]) }));
   }
   return h('div', { className: 'wn-signal-list' },
     req && h('p', null, v.req.get(req)?.title), children.length ? children : h('p', null, '当前范围没有对应记录'),

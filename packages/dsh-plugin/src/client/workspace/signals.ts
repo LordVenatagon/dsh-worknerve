@@ -66,7 +66,7 @@ export function collectReadings(v: View) {
         d.title + (d.text ? '' : ' · 仅版本信息'), old ? 7 : d.text ? 5 : 2);
     }
     for (const e of row.signals) {
-      const complete = e.type === 'task-progress' && v.tasks.get(e.objectId ?? '')?.state === 'done';
+      const complete = e.type === 'task-progress' && e.taskStateAtEvent === 'done';
       const retest = e.type === 'test-passed' && e.at && e.environment?.trim() && e.version?.trim()
         && v.testRuns.get(e.objectId ?? '')?.some(run => run.type === 'test-failed' && run.at &&
           run.version === e.version && run.environment === e.environment && Date.parse(run.at) < Date.parse(e.at!));
@@ -84,7 +84,8 @@ export function collectReadings(v: View) {
     || b.priority - a.priority || a.key.localeCompare(b.key);
   for (const list of byReq.values()) list.sort(latest);
   const all = [...byKey.values()].sort(latest);
-  return { byReq, byTarget, byKey, all, observed, calendar: v.calendar };
+  const admitted = v.snapshot.unread && new Set(v.snapshot.unread.map(keyOf));
+  return { byReq, byTarget, byKey, all, observed, admitted, calendar: v.calendar };
 }
 export type Readings = ReturnType<typeof collectReadings>;
 
@@ -93,6 +94,9 @@ export type Readings = ReturnType<typeof collectReadings>;
 export function changesSince(before: Readings, next: Readings, pending: ReadonlySet<string>) {
   const unread = new Set<string>(), fresh: Reading[] = [];
   for (const record of next.all) {
+    // A corrected observation clock can expose old records again. Only
+    // receipts admitted for this viewer may animate in the live workspace.
+    if (next.admitted && !next.admitted.has(keyOf(record.target))) continue;
     if (pending.has(record.key)) unread.add(record.key);
     else if (record.at && !before.byKey.has(record.key) && Date.parse(record.at) > before.observed) {
       fresh.push(record);

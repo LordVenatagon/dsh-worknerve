@@ -6,7 +6,7 @@ import { changeId, keyOf, type Target, type View } from './data.ts';
 // viewer. Revocation/unauthorized responses clear it in MapApp.
 export const scenePrefix = 'worknerve.nextgen.scene.v1:';
 export type SceneCamera = {
-  x: number; y: number; z: number; time: number; key: string; event?: string; scroll?: number; filter: string;
+  x: number; y: number; z: number; time: number; key: string; located?: Target; event?: string; scroll?: number; filter: string;
   trace: { kind: 'person' | 'system'; id: string } | null;
 };
 export type SceneBookmark = { c: SceneCamera; focus?: string };
@@ -76,7 +76,9 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
     && typeof raw.trace.id === 'string' && v.places.has(raw.trace.kind + '/' + raw.trace.id)
     ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
+  const located = raw.located && target(v, raw.located, true);
   return { x, y, z, time,
+    ...(located && !located.cluster && located.revision !== 'changed' ? { located } : {}),
     ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
     ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter, trace };
 }
@@ -88,6 +90,13 @@ function baseTarget(v: View, raw: any): Target | undefined {
   return { kind: place.kind, id: place.id, ...(req ? { req } : {}) };
 }
 function target(v: View, raw: any, cluster: boolean): Target | undefined {
+  // A source may remove an older history entry while the tab is away.
+  // Recover by the checked requirement and occurrence before consulting
+  // the obsolete array position, even if that position no longer exists.
+  if (cluster && raw?.kind === 'change' && typeof raw.req === 'string' && typeof raw.id === 'string'
+    && typeof raw.revision === 'string' && raw.id.startsWith(raw.req + '/change/') && !raw.cluster) {
+    return bindReading(v, { kind: 'change', id: raw.id, req: raw.req, revision: raw.revision });
+  }
   const base = baseTarget(v, raw);
   if (!base) return;
   if (!cluster) return base;

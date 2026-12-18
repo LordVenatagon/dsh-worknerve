@@ -84,18 +84,23 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     }
     contents.push(...r.limitations.map(t => h('p', { className: 'wn-gap' }, t)));
     const records = r.changes.map((c, i) => h('article', { className: 'wn-record', 'data-occurrence': c.occurredAt,
-      'data-chosen': id === changeId(r, i) },
+      key: changeId(r, i), 'data-chosen': id === changeId(r, i) },
       h('b', null, c.prior, ' → ', c.next),
       h('small', null, changeLabel(c.prior, c.next)),
       summary(fact('发生时间', v.time(c.occurredAt)), fact('改期依据', c.basis?.label),
         fact('来源', c.basis?.source), fact('版本', c.basis?.version),
         fact('观察时间', v.time(c.basis?.observedAt)), fact('依据编号', c.basis?.id)),
       c.occurredAt && h('button', { type: 'button', className: 'wn-locate', onClick: () => {
-        close(); nav.locate(v.atDay(c.occurredAt)!, r.id);
+        close(); nav.locate(v.atDay(c.occurredAt)!, r.id, { kind: 'change', id: changeId(r, i), req: r.id });
       } }, icon(h, 'today'), '定位发生时间'),
       h('button', { type: 'button', className: 'wn-locate', onClick: () => { close(); nav.locate(day(c.next), r.id); } },
         icon(h, 'today'), '定位新计划')));
-    contents.push(group('改期记录 · ' + records.length + ' 次', records.reverse()),
+    const selected = kind === 'change' ? r.changes.findIndex((_, i) => id === changeId(r, i)) : -1;
+    if (selected !== -1) {
+      const chosen = records.splice(selected, 1)[0];
+      contents.unshift(group('所选改期 · 第 ' + (selected + 1) + ' 次，共 ' + r.changes.length + ' 次', [chosen]));
+    }
+    contents.push(group(selected < 0 ? '改期记录 · ' + records.length + ' 次' : '其他改期记录', records.reverse()),
       group('阶段与里程碑', r.phases.map(p => item('phase', p.id,
         phaseState[p.state] + ' · ' + (p.actualDate ? '实际 ' + p.actualDate : '计划 ' + (p.plannedDate ?? '未知'))))),
       group('关联任务', row.relatedTasks.map(id => item('task', id))),
@@ -188,7 +193,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       !d.text && h('small', null, '仅版本信息')), ...editions,
       owner && d.updatedAt && Date.parse(d.updatedAt) <= Date.parse(v.snapshot.observedAt)
         && h('button', { type: 'button', className: 'wn-locate',
-          onClick: () => { close(); nav.locate(v.atDay(d.updatedAt)!, owner); } }, icon(h, 'today'), '定位更新时间'),
+          onClick: () => { close(); nav.locate(v.atDay(d.updatedAt)!, owner, target); } }, icon(h, 'today'), '定位更新时间'),
       h('div', { className: 'wn-doc' }, body),
       summary(fact('交付物类型', d.kind), fact('版本', d.version), fact('最近更新', v.time(d.updatedAt))),
       group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
@@ -235,7 +240,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       item(target.kind, target.id, [caption, at && v.time(at)].filter(Boolean).join(' · ')))));
   }
   if (kind !== 'requirement' && owner) contents.push(group('所属需求', [item('requirement', owner)]));
-  return h('aside', { id: 'mp-inspector', key: keyOf(target) + '/' + (target.revision ?? ''), 'data-mp-inspector': kind,
+  return h('aside', { id: 'mp-inspector', key: (kind === 'change' ? 'change/' + owner : keyOf(target)) + '/' + (target.revision ?? ''), 'data-mp-inspector': kind,
     className: 'wn-inspector', 'data-native': '', 'data-pane': '', role: 'dialog', 'aria-label': place.title },
     h('div', { className: 'wn-pop-title' }, nested && control(h, 'chevron-left', '返回上个对象', back),
       icon(h, kind, 18), kinds[kind], h('span', { className: 'wn-fill' }),

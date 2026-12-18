@@ -96,7 +96,7 @@ export function createNextGenStore(database: Database) {
     CREATE TABLE IF NOT EXISTS nextgen_document_text (document_id TEXT PRIMARY KEY, version TEXT NOT NULL, content TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_document (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, updated_at TEXT, links_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_system (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT, environment TEXT, version TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT, environment TEXT, version TEXT, task_state_at_event TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_evidence (
       id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL REFERENCES nextgen_requirement(id) ON DELETE CASCADE, node_id TEXT, task_id TEXT,
       label TEXT NOT NULL, observed_at TEXT, source TEXT, version INTEGER
@@ -120,6 +120,7 @@ export function createNextGenStore(database: Database) {
   // place; old events remain readable without inventing an environment/version.
   const eventColumns = new Set(all('PRAGMA table_info(nextgen_event)').map((row: any) => row.name));
   if (!eventColumns.has('environment')) run('ALTER TABLE nextgen_event ADD COLUMN environment TEXT');
+  if (!eventColumns.has('task_state_at_event')) run('ALTER TABLE nextgen_event ADD COLUMN task_state_at_event TEXT');
   if (!eventColumns.has('version')) run('ALTER TABLE nextgen_event ADD COLUMN version TEXT');
 
   const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
@@ -171,7 +172,7 @@ export function createNextGenStore(database: Database) {
   function applyObservation(input: Readonly<{
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number;
-    arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot) => {
+    arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
       current: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
     };
   }>): Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }> | Readonly<{ status: 'stale-epoch' | 'stale' | 'conflict' | 'invalid' | 'unavailable' }> {
@@ -195,7 +196,17 @@ export function createNextGenStore(database: Database) {
       });
       // Derive the delta against the committed predecessor under this write
       // lock. Pending attention and the observation advance in one transaction.
-      const notices = input.arrivals(readCurrentSnapshot(), snapshot);
+      // Source corrections can have newer revision numbers and earlier
+      // observation clocks. Preserve the highest assessed instant across
+      // restart and rollback without modifying the original source time.
+      const saved = getMetaValue('attentionThrough');
+      const through = saved === undefined
+        ? all('SELECT created_at FROM nextgen_snapshot_version').reduce((n, r) => Math.max(n, Date.parse(r.created_at)), -Infinity)
+        : Number(saved);
+      const notices = input.arrivals(readCurrentSnapshot(), snapshot, through);
+      const upper = Math.max(through, Date.parse(snapshot.observedAt));
+      run("INSERT INTO nextgen_meta(key,value) VALUES('attentionThrough',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        String(upper));
       for (const row of all('SELECT identity, target, receipt FROM nextgen_unread')) {
         const target = notices.current.get(row.identity);
         if (!target) run('DELETE FROM nextgen_unread WHERE receipt=?', row.receipt);
@@ -225,7 +236,7 @@ export function createNextGenStore(database: Database) {
             task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds)));
         });
       }
-      for (const e of observation.events) run('INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source,environment,version) VALUES(?,?,?,?,?,?,?,?,?)', e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source), optional(e.environment), optional(e.version));
+      for (const e of observation.events) run('INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source,environment,version,task_state_at_event) VALUES(?,?,?,?,?,?,?,?,?,?)', e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source), optional(e.environment), optional(e.version), optional(e.taskStateAtEvent));
       for (const e of observation.evidence) run('INSERT INTO nextgen_evidence(id,requirement_id,node_id,task_id,label,observed_at,source,version) VALUES(?,?,?,?,?,?,?,?)', e.id, e.requirementId, optional(e.nodeId), optional(e.taskId), e.label, optional(e.observedAt), optional(e.source), e.version === undefined ? null : e.version);
       for (const a of observation.agentActivities) run('INSERT INTO nextgen_agent_activity(id,agent_id,agent_name,activity,at,requirement_id,object_id,status,summary) VALUES(?,?,?,?,?,?,?,?,?)', a.id, a.agentId, a.agentName, a.activity, optional(a.at), optional(a.requirementId), optional(a.objectId), a.status, a.summary);
       for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
@@ -262,6 +273,12 @@ export function createNextGenStore(database: Database) {
       database.exec('BEGIN IMMEDIATE');
       const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
       if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
+      // Another open DSH tab may have already restored this grant.
+      // A delayed duplicate must not retire its observer or erase readings.
+      if (current.active === 1) {
+        database.exec('COMMIT');
+        return { status: 'ok', authGeneration: current.generation };
+      }
       const generation = current.generation + 1;
       run('DELETE FROM nextgen_unread WHERE subject=?', subject);
       run('UPDATE nextgen_grant SET active = 1, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
@@ -306,7 +323,7 @@ export function createNextGenStore(database: Database) {
     const documents = observationLike(documentRows).filter(row => ids.has(row.id)).map(document);
     const systems = observationLike('SELECT * FROM nextgen_system').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, kind: row.kind }));
     const events = all('SELECT * FROM nextgen_event WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
-      .map(row => ({ id: row.id, type: row.type, ...(row.at !== null ? { at: row.at } : {}), label: row.label, ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.environment !== null && row.environment !== undefined ? { environment: row.environment } : {}), ...(row.version !== null && row.version !== undefined ? { version: row.version } : {}) }));
+      .map(row => ({ id: row.id, type: row.type, ...(row.at !== null ? { at: row.at } : {}), label: row.label, ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.task_state_at_event != null ? { taskStateAtEvent: row.task_state_at_event } : {}), ...(row.environment !== null && row.environment !== undefined ? { environment: row.environment } : {}), ...(row.version !== null && row.version !== undefined ? { version: row.version } : {}) }));
     const evidence = all('SELECT * FROM nextgen_evidence WHERE requirement_id = ?', requirementId).map(row => ({ id: row.id, requirementId: row.requirement_id, ...(row.node_id !== null ? { nodeId: row.node_id } : {}), ...(row.task_id !== null ? { taskId: row.task_id } : {}), label: row.label, ...(row.observed_at !== null ? { observedAt: row.observed_at } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.version !== null ? { version: row.version } : {}) }));
     const agentActivities = all('SELECT * FROM nextgen_agent_activity WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
       .map(row => ({ id: row.id, agentId: row.agent_id, agentName: row.agent_name, activity: row.activity, ...(row.at !== null ? { at: row.at } : {}), ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), status: row.status, summary: row.summary }));

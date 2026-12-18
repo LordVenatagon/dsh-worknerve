@@ -174,6 +174,13 @@ try {
   assert.ok(afterRead.unread.every(record => record.receipt !== receipt));
   assert.equal(afterRead.digest, revised.digest);
   assert.equal(afterRead.version, revised.version);
+  // A second tab can still carry a restore button after the first reconnects.
+  const duplicateGrant = await api.post(origin + '/__worknerve_next/control',
+    { headers: headers(origin), data: { action: 'grant' } });
+  assert.equal((await duplicateGrant.json()).result.authGeneration, 1);
+  const retained = (await (await api.get(origin + '/__worknerve_next/workspace')).json()).snapshot;
+  assert.deepEqual(retained.unread, afterRead.unread);
+  assert.equal(await page.evaluate(() => window.__nextEvents.at(-1).type), 'seen');
   // The handoff and test run are independent source observations. Neither
   // mutates the previous revision or removes a historical failure.
   let latest;

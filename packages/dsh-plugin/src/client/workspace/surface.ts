@@ -20,6 +20,7 @@ import { bindReading, loadScene, saveScene, type Scene } from './scene.ts';
 import { styles } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
+import { createRecordWindow } from './recordWindow.ts';
 import { headings, summaryList, summaryStrip } from './overviewSummary.ts';
 import { signalStyles } from './signalStyles.ts';
 
@@ -45,6 +46,7 @@ function markTerms(h: any, text: string, query: string) {
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const h = React.createElement;
+  const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
   return function Surface({ view: v, control: send, canRemember, busy, failure, seen, markSeen }: Props) {
@@ -193,12 +195,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (!batch) return;
       pending.current = null;
       if (!v.snapshot.unread) setUnread(batch.unread);
-      highlightBatch(batch.fresh.slice().sort((a, b) => b.priority - a.priority).map(r => r.key));
+      const arrivals = v.snapshot.unread ? batch.fresh.filter(a => unread.has(a.key)) : batch.fresh;
+      highlightBatch(arrivals.slice().sort((a, b) => b.priority - a.priority).map(r => r.key));
       const visible = document.visibilityState === 'visible' && root.current?.getClientRects().length;
-      const ids = visible ? batch.fresh.flatMap(a => [a.req, a.target.id,
+      const ids = visible ? arrivals.flatMap(a => [a.req, a.target.id,
         a.target.kind === 'event' ? v.events.get(a.target.id)?.objectId ?? a.target.id : a.target.id]) : [];
       mark(new Set(ids));
-      announce(batch.fresh.slice(0, 4).map(a => a.req + ' ' + a.title + ' ' + a.detail).join('。'));
+      announce(arrivals.slice(0, 4).map(a => a.req + ' ' + a.title + ' ' + a.detail).join('。'));
       if (detailsRef.current.length) commit(detailsRef.current);
       keep(old => new Map([...old].filter(([req, t]) => v.req.has(req) && v.places.has(keyOf(t)))));
       const timer = window.setTimeout(() => mark(new Set()), 3600);
@@ -555,7 +558,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const box = root.current?.querySelector<HTMLElement>('[data-pane]');
       const input = box?.querySelector<HTMLElement>('input,button');
       (input || box)?.focus({ preventScroll: true });
-    }, [menu, detail]);
+    }, [menu, detail?.kind, detail?.kind === 'change' ? detail.revision : detail?.id,
+      detail?.revision, !!detail?.cluster, details.length]);
     React.useEffect(() => {
       if (menu === 'search') root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     }, [cursor, query]);
@@ -728,7 +732,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
           h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: busy, onClick: () => send('revoke') },
             icon(h, 'lock'), '撤销合成授权')),
-        menu === 'updates' && summaryList(ui, summary, allActivity, visit, close),
+        menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow),
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
           mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),

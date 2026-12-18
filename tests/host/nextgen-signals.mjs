@@ -77,6 +77,41 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(attr('signal', 'PH-107-3')).toContainText('后天到期');
   await key('Escape');
   await assertRestored(origin, 'calendar browsing');
+  const history = async (mode, direct = false) => {
+    const anchor = await read();
+    await day(15).click();
+    const id = 'R-101/change/0';
+    if (direct) await attr('locate-reading', id).click();
+    else {
+      await attr('reading', id).click();
+      const first = panel.locator('.wn-record').first();
+      await expect(first).toHaveAttribute('data-chosen', 'true');
+      await expect(first).toContainText('2026-12-18 → 2026-12-20');
+      await expect(first.locator('b').first()).toBeInViewport();
+      await first.getByRole('button', { name: '定位发生时间' }).click();
+    }
+    await delay(500);
+    const label = attr('located', id);
+    await expect(label).toBeInViewport();
+    await expect(label).toContainText('10:30');
+    await expect(label).toContainText('12/18 → 12/20');
+    await show('history-' + mode);
+    await key('Escape');
+    await assertRestored(anchor, mode + ' historical change');
+  };
+  await history('desktop');
+  await unread.click();
+  const filter = list.getByRole('searchbox', { name: '筛选本清单' });
+  await expect(list.locator('.wn-signal-row')).toHaveCount(32);
+  await button('最后一组').click();
+  await expect(list.getByRole('status')).toContainText('129–146 / 146');
+  await filter.fill('R-101 设计文档 v1.2');
+  await expect(list.locator('.wn-signal-row')).toHaveCount(1);
+  await attr('locate-reading', 'DOC-101-DESIGN').click();
+  await delay(520);
+  await expect(attr('located', 'DOC-101-DESIGN')).toContainText('15:40');
+  await key('Escape');
+  await assertRestored(origin, 'filtered version location');
   await attr('label', 'R-104').click();
   await delay(480);
   const life = attr('lifecycle', 'R-104');
@@ -100,6 +135,8 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(panel.locator('.wn-version')).toContainText('v1.2');
   const original = await panel.locator('.wn-doc').innerText();
   await show('03-reading');
+  const dismiss = panel.getByRole('button', { name: '关闭详情' });
+  await dismiss.focus();
   // A second client advances the simulated source while the reader stays on v1.2.
   assert.ok(await page.evaluate(() => fetch('/__worknerve_next/control', { method: 'POST',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'next' }) }).then(r => r.ok)));
@@ -109,7 +146,10 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(attr('edition', 'DOC-101-DESIGN-R3')).toContainText('新版本 v1.3');
   assert.equal(await panel.locator('.wn-doc').innerText(), original);
   await assertRestored(origin, 'SSE while reading');
+  await expect(dismiss).toBeFocused();
   await show('04-arrival');
+  await delay(3800);
+  await expect(dismiss).toBeFocused();
   await attr('edition', 'DOC-101-DESIGN-R3').click();
   await expect(panel.locator('.wn-doc')).toContainText('回退演练');
   await pending(4);
@@ -198,6 +238,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(mobile).toContainText('1 受阻');
   await expect(mobile.locator('[data-material]')).toContainText('复测报告');
   await show('13-mobile');
+  await history('mobile', true);
   await mobile.locator('[data-row-news]').click();
   await expect(list).toContainText('未读 10 条');
   await key('Escape');
@@ -207,6 +248,14 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(attr('summary-kind', 'assets')).toBeInViewport({ ratio: .99 });
   await expect(attr('inline', 'R-104').locator('[data-material]')).toBeInViewport();
   await show('14-narrow');
+  await unread.click();
+  const groups = list.getByRole('group', { name: '记录类型' });
+  await groups.getByRole('button', { name: /未读/ }).click();
+  await expect(list.locator('[data-unread=true]')).toHaveCount(12);
+  await expect(list.locator('[data-unread=false]')).toHaveCount(0);
+  assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await key('Escape');
+  await pending(12);
   await page.setViewportSize({ width: 1440, height: 900 });
   await delay(450);
   await key('Home');

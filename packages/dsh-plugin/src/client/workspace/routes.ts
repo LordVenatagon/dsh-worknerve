@@ -154,6 +154,7 @@ export function routes(ui: UI, overviewOpen = false) {
   const { z, trace } = nav.c;
   const { width, height } = nav.d;
   const { point } = projection(nav.c, nav.d);
+  const located = nav.located;
   const labels: Label[] = [], buttons: unknown[] = [], pins: Box[] = [];
   const on = (p: Point, pad = 0) => p.x > -pad && p.x < width + pad && p.y > -pad && p.y < height + pad;
   const overview = 1 - smooth(2.29, 3.15, z);
@@ -176,6 +177,24 @@ export function routes(ui: UI, overviewOpen = false) {
     if (nav.inlineRows && !nav.backdrop) {
       buttons.push(inlineRoute(ui, route, middle.y));
       continue;
+    }
+    const chosen = located?.req === r.id ? located : undefined;
+    const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
+    const locatedHere = chosen && position && on(position);
+    if (locatedHere && position) {
+      const { target } = chosen;
+      const time = v.time(chosen.at).slice(11,16);
+      const detail = target.kind === 'change' ? chosen.detail : chosen.title;
+      const text = time + '  ' + detail;
+      const hint = r.id + ' · ' + v.time(chosen.at) + ' · ' + chosen.title + ' · ' + chosen.detail;
+      labels.push({ key: 'located/' + target.id, node: { ...title, ...target, req: r.id }, pt: position,
+        priority: 160, alpha: 1, className: 'wn-located', anchors: [position.x],
+        offsets: [[0,-38],[0,38],[96,-38],[-96,-38],[96,38],[-96,38]],
+        w: Math.min(335, measure(text, 13) + 49), h: 28, hue, hint, onClick: () => open(target),
+        props: { 'data-located': target.id, title: hint,
+          ...(target.kind === 'change' ? { 'data-change': r.id, 'data-changed-at': chosen.at } : {}),
+          ...(target.kind === 'document' ? { 'data-material': target.id, 'data-updated-at': chosen.at } : {}) },
+        content: h('span', null, icon(h, target.kind, 15), text) });
     }
     const reason = traceInfo(nav, row);
     const strength = trace && !reason ? .15 : selected && selected.req !== r.id ? 1 - smooth(1.03, 2.4, z) * .52 : 1;
@@ -318,7 +337,7 @@ export function routes(ui: UI, overviewOpen = false) {
     // recommends the same document. The stem, not the caption, owns time.
     if (nav.aligned && rowPitch * z >= 105 && (!trace || reason)) {
       const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
-        .filter(f => f.target.kind === 'document' && f.when != null)
+        .filter(f => f.target.kind === 'document' && f.when != null && !(locatedHere && f.key === chosen?.key))
         .map(f => ({ f, x: point({ x: f.when! * unit, y: route.center.y }).x }))
         .filter(d => d.x >= 2 && d.x <= width - 2).sort((a, b) => a.x - b.x);
       const groups: (typeof docs)[] = [];
@@ -491,6 +510,7 @@ export function routes(ui: UI, overviewOpen = false) {
       }
     }
     for (const [i, n] of route.changes.entries()) {
+      if (locatedHere && chosen?.target.kind === 'change') continue;
       if (focus && selected?.phase && z > 2.35) continue;
       if (!quiet && selected && (!focus || selected.phase)) continue;
       const p = point(n);

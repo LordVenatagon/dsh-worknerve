@@ -74,10 +74,11 @@ function occurrences(view: NextGenWorkspaceSnapshot) {
   return result;
 }
 
-export function nextGenArrivals(before: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot) {
+export function nextGenArrivals(before: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot,
+  attentionThrough = -Infinity) {
   const current = occurrences(now);
   const previous = before && occurrences(before);
-  const lower = before ? Date.parse(before.observedAt) : Infinity;
+  const lower = before ? Math.max(attentionThrough, Date.parse(before.observedAt)) : Infinity;
   // Do not manufacture new arrivals on bootstrap, historical backfill or
   // on a clock-only reassessment. Removed records lose their pending state.
   const added = [...current.values()].filter(o => Date.parse(o.at) > lower && !previous?.has(o.identity));

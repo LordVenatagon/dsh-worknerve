@@ -222,4 +222,28 @@ export const signalStyles = `
 .wn .wn-totals[data-scoped=true] button { font-weight: 600 }
 .wn .wn-totals[data-scoped=true] .is-late { background: var(--red-bg) }
 .wn .wn-totals[data-scoped=true] .is-due { background: var(--warn-bg) }
+.wn .wn-label.wn-located > span, .wn .wn-inline button.wn-located {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; color: var(--accent);
+  font-weight: 650; border-radius: 5px; background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent);
+  white-space: nowrap; text-shadow: none }
+.wn .wn-located { color: var(--accent) }
+.wn .wn-label.wn-located > span, .wn .wn-inline .wn-located > span { overflow: hidden; text-overflow: ellipsis; max-width: 100% }
+.wn .pop-updates .wn-pop-title { height: 50px; z-index: 2 }
+.wn .wn-record-bar { position: sticky; top: 50px; z-index: 1; padding: 6px 6px 2px; background: var(--paper);
+  border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted) }
+.wn .wn-record-bar label, .wn .wn-record-bar > div { display: flex; align-items: center; gap: 4px }
+.wn .wn-record-bar label { border-radius: 8px; border: 1px solid var(--line); padding: 0 9px; gap: 8px }
+.wn .wn-record-bar label:focus-within { border-color: var(--accent) }
+.wn .wn-record-bar input { min-width: 0; flex: 1; font-size: 15px; color: var(--text); height: 34px; padding: 2px }
+.wn .wn-record-bar [role=status] { margin-right: auto; font-variant-numeric: tabular-nums }
+.wn .wn-record-bar > div { min-height: 33px }
+.wn .wn-record-bar button { min-width: 32px; min-height: 32px; color: var(--accent); font-weight: 600; padding: 0 3px }
+.wn .wn-record-bar input:focus-visible { outline: none }
+.wn .wn-record-bar label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px }
+.wn .wn-record-bar .wn-record-groups { flex-wrap: wrap; gap: 3px; padding-top: 4px }
+.wn .wn-record-groups button { font-size: 13px; gap: 3px; min-height: 29px; padding-inline: 5px; color: var(--body) }
+.wn .wn-record-groups button[aria-pressed=true] { background: var(--accent-bg); color: var(--accent) }
+.wn .wn-record-bar button[aria-disabled=true] { color: var(--muted); opacity: .55; cursor: default }
+.wn .wn-record-window .wn-signal-row, .wn .wn-record-window .wn-find-reading { scroll-margin-top: 177px }
+.wn .wn-record-window:has(.wn-record-bar) h3 { margin-top: 12px }
 `;
