@@ -213,7 +213,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     });
   }
   for (const d of documents.values()) add('document', d.id, d.title, d.version,
-    rows.find(row => row.docs.includes(d.id))?.r.id, d.links.join(' '));
+    rows.find(row => row.docs.includes(d.id))?.r.id, [d.links.join(' '), d.text ?? ''].join(' '));
   for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
   for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);

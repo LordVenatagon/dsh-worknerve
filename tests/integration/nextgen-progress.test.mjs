@@ -131,6 +131,9 @@ test('the release decision depends on every verification item and review follows
   assert.ok(v.tasks.get('T-104-5-1').relatedDocumentIds.includes('DOC-104-RELEASE'));
   assert.ok(v.tasks.get('T-104-5-2').relatedDocumentIds.includes('DOC-104-RELEASE'));
   assert.equal(readiness.passed, 1, 'a written checklist does not turn unmet conditions into passes');
+  assert.ok(v.search('异常回滚步骤').some(p => p.kind === 'document' && p.id === 'DOC-104-RELEASE'),
+    'readable document body is searchable');
+  assert.ok(v.search('联合业务键').some(p => p.kind === 'document' && p.id === 'DOC-104-DESIGN'));
   const repaired = data();
   const testIds = ['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'];
   repaired.events = repaired.events.filter(e => !(testIds.includes(e.objectId) && (e.type === 'test-passed' || e.type === 'test-failed')));
