@@ -127,6 +127,24 @@ test('the release decision depends on every verification item and review follows
     [4, 4, 0, 0, 0, 0, 0], 'readiness comes only from observed latest per-scope results');
 });
 
+test('an Agent failure analysis stays advisory on the failed test item and leaves its result unchanged', () => {
+  const v = view(data());
+  const item = v.tasks.get('T-104-4-4');
+  const analysis = v.activity.get('ACT-104-2');
+  assert.ok(analysis);
+  assert.equal(analysis.requirementId, 'R-104');
+  assert.equal(analysis.objectId, item.id);
+  assert.equal(analysis.status, 'completed');
+  assert.match(analysis.summary, /待验证的根因假设/);
+  assert.match(analysis.summary, /需人工确认/);
+  assert.ok(item.agentActivityIds.includes('ACT-104-2'));
+  assert.ok(Date.parse(analysis.at) <= Date.parse(v.snapshot.observedAt));
+  assert.equal(item.state, 'done');
+  assert.equal(v.result(item), '未通过');
+  assert.equal(v.result(v.tasks.get('T-104-4-3')), '通过');
+  assert.equal(completion(v, v.phases.get(item.phaseId)), '1 / 4 项通过', 'Agent completion never counts as a passed test');
+});
+
 test('one adjacent stage per Shift burst, reversal unwinds the preview, and normal wheel pauses reset it', () => {
   const g = new PhaseGesture();
   assert.equal(g.feed(160, 1000, 0).step, 0);

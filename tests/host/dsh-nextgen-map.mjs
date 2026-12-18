@@ -546,6 +546,9 @@ try {
   await expect(app().locator('.wn-journal')).toContainText('批次复测，12 条回执缺失');
   await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.14');
   await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.16');
+  await expect(app().locator('.wn-journal')).toContainText('证据校验 Agent');
+  await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('analyze-failures');
+  await expect(app().locator('.wn-asset[data-object="ACT-104-2"]')).toContainText('2026-12-16 12:10:00');
   await expect(app().locator('.wn-test-scopes small')).toHaveCount(3);
   await expect(app().locator('.wn-test-scopes small').first()).toContainText('staging · migration-2026.12.16 · 未通过');
   await expect(app().locator('.wn-work-link[data-go="T-104-3-3"]')).toContainText('依赖 · 迁移开发');
