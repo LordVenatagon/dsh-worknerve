@@ -227,8 +227,11 @@ function chronology(ui: UI, stage: Stop, b: Branch) {
       runs.length > 0 && h('small', null, runs.length, ' 轮'),
       h('span', { className: 'wn-fill' }), h('small', null, v.snapshot.businessTimeZone)),
     events.length ? h('div', { className: 'wn-steps' }, events) :
-      h('p', { className: 'wn-no-activities' }, '暂无带时间和来源的活动记录',
-        (t.actualDate || t.plannedDate) && h('small', null, t.actualDate ? '实际日期 ' + t.actualDate : '计划日期 ' + t.plannedDate)),
+      h('p', { className: 'wn-no-activities' }, '暂无工作日志执行记录',
+        (t.actualDate || t.plannedDate || leaves.some(l => l.kind === 'activity')) && h('small', null, [
+          t.actualDate ? '实际日期 ' + t.actualDate : t.plannedDate ? '计划日期 ' + t.plannedDate : '',
+          leaves.some(l => l.kind === 'activity') ? 'Agent 摘要见下方相关材料' : ''
+        ].filter(Boolean).join(' · '))),
     !!leaves.length && h('div', { className: 'wn-assets' }, h('h3', null, '相关材料与活动'),
       leaves.map(l => h('button', { key: l.key, type: 'button', className: 'wn-asset', 'data-object': l.id,
         title: [l.title, l.detail, l.source].filter(Boolean).join(' · '), onClick: () => open(l) },

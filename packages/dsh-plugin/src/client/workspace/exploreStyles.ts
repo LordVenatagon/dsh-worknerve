@@ -42,8 +42,8 @@ export const exploreStyles = `
   & .wn-parent-delivery { color: var(--muted); font-size: 12px }
   & .wn-adjacent { position: absolute; bottom: 6px; height: 31px; padding: 0 8px; max-width: 46%; font-size: 13px;
     font-weight: 550; gap: 6px; border-radius: 6px; color: var(--body);
-    background: linear-gradient(to right,var(--soft) var(--fill),transparent var(--fill)) }
-  & .wn-adjacent.prior { left: 11px; background: linear-gradient(to left,var(--soft) var(--fill),transparent var(--fill)) }
+    background: linear-gradient(to right,color-mix(in srgb,var(--route) 22%,var(--paper)) var(--fill),transparent var(--fill)) }
+  & .wn-adjacent.prior { left: 11px; background: linear-gradient(to left,color-mix(in srgb,var(--route) 22%,var(--paper)) var(--fill),transparent var(--fill)) }
   & .wn-adjacent.prior svg { transform: rotate(180deg) }
   & .wn-adjacent.after { right: 11px }
   & .wn-adjacent svg { color: var(--route) }
@@ -147,6 +147,6 @@ export const exploreStyles = `
 @container (max-width: 710px) {
   .wn .exploring .wn-zoom { bottom: 6px; padding: 1px; flex-direction: row; gap: 0 }
   .wn .exploring .wn-zoom button:nth-child(3) { border-top: 0 }
-  .wn .exploring .wn-work-scroll { padding-bottom: 52px }
+  .wn .exploring .wn-work-scroll { padding-bottom: 78px }
 }
 `;
