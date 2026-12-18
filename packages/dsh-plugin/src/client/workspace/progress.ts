@@ -57,6 +57,42 @@ export function completion(v: View, p: Phase) {
   return passed + ' / ' + count + ' 项通过';
 }
 
+export type ReleaseReadiness = {
+  phaseId: string; phaseTitle: string; total: number; passed: number; failed: number;
+  blocked: number; active: number; pending: number;
+  blockers: Array<{ task: Task; outcome: string }>;
+};
+
+/** The release phase only reports readiness derived from the observed
+ * verification items before it. It is not an approval or a new business fact;
+ * absent verification keeps the answer unknown instead of assuming green. */
+export function releaseReadiness(v: View, requirementId: string, releasePhaseId: string): ReleaseReadiness | undefined {
+  const requirement = v.req.get(requirementId);
+  if (!requirement) return;
+  const releaseIndex = requirement.phases.findIndex(p => p.id === releasePhaseId);
+  if (releaseIndex < 0 || requirement.phases[releaseIndex].kind !== 'release') return;
+  let verification: Phase | undefined;
+  for (let i = releaseIndex - 1; i >= 0; i--) {
+    if (requirement.phases[i].kind === 'verification') { verification = requirement.phases[i]; break; }
+  }
+  if (!verification?.tasks.length) return;
+  const blockers: Array<{ task: Task; outcome: string }> = [];
+  let passed = 0, failed = 0, blocked = 0, active = 0, pending = 0;
+  for (const task of verification.tasks) {
+    const outcome = v.result(task);
+    if (outcome === '通过') passed += 1;
+    else {
+      if (outcome === '未通过' || outcome === '结果不一致') failed += 1;
+      else if (outcome === '受阻') blocked += 1;
+      else if (outcome === '进行中') active += 1;
+      else pending += 1;
+      blockers.push({ task, outcome });
+    }
+  }
+  return { phaseId: verification.id, phaseTitle: verification.title, total: verification.tasks.length,
+    passed, failed, blocked, active, pending, blockers };
+}
+
 /** Interpret Shift-wheel as a single adjacent-stage gesture. A small
  * reversal unwinds the preview. Momentum cannot advance another stage. */
 export class PhaseGesture {

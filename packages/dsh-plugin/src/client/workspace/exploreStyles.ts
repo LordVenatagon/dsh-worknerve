@@ -129,6 +129,26 @@ export const exploreStyles = `
   & .wn-asset > svg:last-child { margin-left: auto }
   & .wn-asset > svg:first-child { color: var(--accent) }
   & .wn-no-activities { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 15px 0; color: var(--muted) }
+  & .wn-readiness { display: grid; grid-template-columns: var(--cols); border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--warning) 4%, var(--paper)) }
+  & .wn-readiness-main { grid-column: 2; padding: 12px 28px 13px 24px; display: flex; flex-direction: column;
+    gap: 8px; min-width: 0 }
+  & .wn-readiness-head { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap }
+  & .wn-readiness-head b { font-size: 13px; color: var(--text) }
+  & .wn-readiness-head small { font-size: 11.5px; color: var(--muted) }
+  & .wn-ready-counts { display: flex; flex-wrap: wrap; gap: 6px }
+  & .wn-ready-counts > span { display: inline-flex; align-items: center; gap: 3px; padding: 1px 8px;
+    border-radius: 10px; font-size: 11.5px; font-weight: 550; color: var(--tone);
+    background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
+  & .wn-ready-counts b { font-weight: 700 }
+  & .wn-ready-blockers { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px }
+  & .wn-ready-blockers > small { font-size: 11.5px; color: var(--muted) }
+  & .wn-ready-blocker { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--tone) 38%, var(--line)); background: var(--paper);
+    color: var(--text); font-size: 12px; line-height: 19px; text-align: left }
+  & .wn-ready-blocker b { color: var(--tone); font-weight: 600 }
+  & .wn-ready-blocker:hover { background: var(--wash) }
+  & .wn-ready-clear { font-size: 12px; font-weight: 550; color: var(--accent) }
   &.narrow {
     --cols: minmax(0,1fr);
     & .wn-parent-name { padding: 2px 12px; min-height: 56px; display: grid; grid-template-columns: 1fr auto; column-gap: 6px }
@@ -147,6 +167,7 @@ export const exploreStyles = `
     & .wn-step:not(:last-child):before { left: 61px }
     & .wn-source { display: none }
     & .wn-owners .wn-more-info { margin-left: 6px }
+    & .wn-readiness-main { padding: 10px 14px 11px }
   }
 }
 .wn .exploring .wn-plane:has(.wn-compare) .wn-work-scroll { padding-bottom: 230px }

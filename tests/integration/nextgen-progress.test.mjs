@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { completion, phaseWindow, PhaseGesture, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { completion, phaseWindow, PhaseGesture, releaseReadiness, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
 
 const data = () => structuredClone(buildBuiltinNextGenRevision(1));
 const view = source => project({ ...source, schema: 'worknerve.nextgen.workspace.v1', version: 1, digest: 'observed' });
@@ -108,6 +108,23 @@ test('the release decision depends on every verification item and review follows
   assert.deepEqual([...v.prerequisites.get(review.id)], [decision.id]);
   assert.deepEqual(['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'].map(id => v.result(v.tasks.get(id))),
     ['进行中', '受阻', '通过', '未通过']);
+  const readiness = releaseReadiness(v, 'R-104', 'PH-104-5');
+  assert.deepEqual([readiness.total, readiness.passed, readiness.failed, readiness.blocked, readiness.active, readiness.pending],
+    [4, 1, 1, 1, 1, 0]);
+  assert.deepEqual(readiness.blockers.map(b => [b.task.id, b.outcome]),
+    [['T-104-4-1', '进行中'], ['T-104-4-2', '受阻'], ['T-104-4-4', '未通过']]);
+  assert.equal(readiness.phaseId, 'PH-104-4');
+  assert.equal(releaseReadiness(v, 'R-104', 'PH-104-4'), undefined, 'a test phase is not a release gate');
+  const repaired = data();
+  const testIds = ['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'];
+  repaired.events = repaired.events.filter(e => !(testIds.includes(e.objectId) && (e.type === 'test-passed' || e.type === 'test-failed')));
+  for (const item of repaired.requirements.find(r => r.id === 'R-104').phases[3].tasks) item.state = 'done';
+  for (const id of testIds) repaired.events.push({
+    id: 'GREEN-' + id, type: 'test-passed', at: '2026-12-16T04:00:00Z', label: '复测通过', requirementId: 'R-104',
+    objectId: id, source: 'synthetic-ci', environment: 'staging', version: 'migration-2026.12.17' });
+  const green = releaseReadiness(view(repaired), 'R-104', 'PH-104-5');
+  assert.deepEqual([green.total, green.passed, green.failed, green.blocked, green.active, green.pending, green.blockers.length],
+    [4, 4, 0, 0, 0, 0, 0], 'readiness comes only from observed latest per-scope results');
 });
 
 test('one adjacent stage per Shift burst, reversal unwinds the preview, and normal wheel pauses reset it', () => {

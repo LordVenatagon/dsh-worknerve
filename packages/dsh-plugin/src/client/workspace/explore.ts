@@ -1,6 +1,6 @@
 import { day, keyOf, md, phaseState, taskName, taskState, type Snapshot, type Target } from './data.ts';
 import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
-import { completion, schedule, type Focus } from './progress.ts';
+import { completion, releaseReadiness, schedule, type Focus } from './progress.ts';
 import { avatar, control, icon, type UI } from './ui.ts';
 
 const tone = (s: string) => s === '未通过' ? 'fail' : s === '受阻' || s === '结果不一致' ? 'blocked'
@@ -256,6 +256,8 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
   const { y, reveal, slide } = nav.dock;
   const small = !nav.gutter;
   const list = branch ? [branch] : stage.branches;
+  const readiness = !branch && stage.source.kind === 'release'
+    ? releaseReadiness(v, route.row.r.id, stage.id) : undefined;
   const height = clamp((nav.d.height - 100) / Math.max(4, list.length), 102, 152);
   const key = branch?.key ?? stage.key;
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
@@ -270,6 +272,26 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
       onScroll: (e: { currentTarget: HTMLElement }) => {
         if (nav.c.key === key) nav.c = { ...nav.c, scroll: e.currentTarget.scrollTop };
       } },
+      readiness && h('section', { className: 'wn-readiness', 'data-readiness': readiness.phaseId,
+        'aria-label': '发布前验证检查' },
+        h('div', { className: 'wn-readiness-main' },
+          h('div', { className: 'wn-readiness-head' }, h('b', null, '发布前验证检查'),
+            h('small', null, readiness.phaseTitle + ' · 派生自已观察的测试结果，不替代正式发布决策')),
+          h('div', { className: 'wn-ready-counts' },
+            h('span', { 'data-tone': 'pass' }, h('b', null, readiness.passed), ' 通过'),
+            readiness.failed > 0 && h('span', { 'data-tone': 'fail' }, h('b', null, readiness.failed), ' 未通过'),
+            readiness.blocked > 0 && h('span', { 'data-tone': 'blocked' }, h('b', null, readiness.blocked), ' 受阻'),
+            readiness.active > 0 && h('span', { 'data-tone': 'active' }, h('b', null, readiness.active), ' 进行中'),
+            readiness.pending > 0 && h('span', { 'data-tone': 'waiting' }, h('b', null, readiness.pending), ' 待完成'),
+            h('span', { 'data-tone': 'waiting' }, '共 ', h('b', null, readiness.total), ' 项')),
+          readiness.blockers.length > 0
+            ? h('div', { className: 'wn-ready-blockers' }, h('small', null, '尚未全部通过：'),
+              readiness.blockers.map(({ task, outcome }) => h('button', { key: task.id, type: 'button',
+                className: 'wn-ready-blocker', 'data-ready-go': task.id, 'data-tone': tone(outcome),
+                title: task.title + ' · ' + outcome,
+                onClick: () => { const node = nav.nodes.get(task.id); if (node) nav.go(node); } },
+                h('span', null, task.title), h('b', null, outcome))))
+            : h('small', { className: 'wn-ready-clear' }, '验证项均已通过；发布仍需按正式决策确认。'))),
       !list.length && h('p', { className: 'wn-no-activities' }, '此阶段暂无可见分项'),
       list.map(b => h('article', { key: b.key, className: 'wn-work-row', 'data-place': b.key, 'data-work-row': b.key,
         'data-state': v.result(b.source) },
