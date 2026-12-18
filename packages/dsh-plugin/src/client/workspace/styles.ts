@@ -301,6 +301,7 @@ export const styles = `
   & .wn-item span small, & .wn-results span small { display: block; margin-top: 4px }
   & .wn-results span small.wn-result-snippet { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--accent-line);
     color: var(--body); line-height: 1.55; text-align: left }
+  & .wn-result-snippet mark { padding: 0 2px; border-radius: 2px; background: var(--accent-bg); color: var(--text); font-weight: 600 }
   & .wn-item svg, & .wn-results svg { color: var(--accent) }
   & .wn-info { padding: 16px; font-size: 14px; color: var(--body); line-height: 1.75 }
   & .wn-info p + p { margin-top: 10px }

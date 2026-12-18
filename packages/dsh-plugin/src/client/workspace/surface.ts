@@ -25,6 +25,15 @@ interface Props {
 }
 type Menu = 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
+function markTerms(h: any, text: string, query: string) {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  if (!terms.length) return text;
+  const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return text.split(new RegExp('(' + escaped + ')', 'gi'))
+    .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+}
+
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const h = React.createElement;
   const layout = React.useLayoutEffect ?? React.useEffect;
@@ -496,7 +505,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
               onClick: () => visit(item) }, icon(h, item.kind, 20),
             h('span', null, h('strong', null, item.title), h('small', null, item.subtitle),
-              item.snippet && h('small', { className: 'wn-result-snippet' }, item.snippet)),
+              item.snippet && h('small', { className: 'wn-result-snippet' }, markTerms(h, item.snippet, query))),
             h('small', null, kinds[item.kind]))),
           !results.length && h('p', null, '没有找到匹配的内容'))));
     }
