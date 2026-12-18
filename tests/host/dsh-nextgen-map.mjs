@@ -497,6 +497,7 @@ try {
   await expect(minePane).toContainText('合成演示身份');
   await expect(minePane).toContainText('现在 7 项');
   await expect(minePane).toContainText('接下来 2 项');
+  await expect(minePane).toContainText('共 9 项');
   await expect(minePane.locator('[data-mine-task]')).toHaveCount(9);
   await expect(minePane.locator('[data-mine-task]').first()).toHaveAttribute('data-mine-task', 'T-113-3-1');
   await expect(minePane.locator('[data-mine-task]').first()).toHaveAttribute('data-mine-tone', 'overdue');

@@ -315,8 +315,10 @@ export const styles = `
   & .wn-mine-who-main em[data-mine-binding] { align-self: flex-start; font-style: normal; font-size: 11px; font-weight: 600;
     color: var(--accent); background: var(--accent-bg); border-radius: 4px; padding: 1px 6px; margin-top: 3px }
   & .wn-mine-return { margin-top: 0; padding: 7px 11px; font-size: 12.5px; gap: 5px }
-  & .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
+& .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
   & .wn-mine-heading b { color: var(--text); font-size: 13px }
+  & .wn-mine-heading .wn-mine-total { margin-left: auto; display: inline-flex; align-items: center; gap: 3px;
+    font-style: normal; font-weight: 500; font-size: 11.5px; color: var(--muted) }
   & .wn-mine-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 8px }
   & .wn-mine-row { display: flex; align-items: center; justify-content: flex-start; gap: 9px; width: 100%; min-width: 0;
     padding: 8px; border-radius: 9px; text-align: left }
@@ -418,6 +420,11 @@ export const styles = `
     & .wn-head .wn-mine-open { gap: 1px; padding: 0 4px; min-width: 42px; justify-content: center }
     & .wn-head .wn-mine-demo { display: none }
     & .wn-head .wn-mine-open b { display: inline-block; font-size: 11px; min-width: 16px; padding: 0 4px; line-height: 16px }
+    & .pop-mine .wn-mine-pane { padding-bottom: 7px }
+    & .pop-mine .wn-mine-who { padding: 8px 16px 8px }
+    & .pop-mine .wn-mine-heading { margin: 8px 16px 4px }
+    & .pop-mine .wn-mine-row { padding: 6px 8px }
+    & .pop-mine .wn-mine-note { margin-top: 8px; padding-top: 7px; line-height: 1.55 }
   }
 }
 `;

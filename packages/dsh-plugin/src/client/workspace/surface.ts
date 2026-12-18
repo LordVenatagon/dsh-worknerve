@@ -451,7 +451,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
               h('button', { type: 'button', className: 'wn-primary wn-mine-return', 'data-mine-return': '',
                 onClick: () => { showTip(null); menuSet(null); commit([]); nav.reset(); } },
                 icon(h, 'today', 15), '回到我的工作')),
-            h('h3', { className: 'wn-mine-heading' }, '现在 ', h('b', null, mine.current.length), ' 项'),
+            h('h3', { className: 'wn-mine-heading' }, '现在 ', h('b', null, mine.current.length), ' 项',
+              h('em', { className: 'wn-mine-total', 'data-mine-total': mine.all.length }, '共 ' + mine.all.length + ' 项')),
             mine.current.length ? h('div', { className: 'wn-mine-rows' }, mine.current.map(row))
               : h('p', { className: 'wn-mine-empty' }, '当前没有明确分配给你的进行中工作。'),
             mine.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, '接下来 ', h('b', null, mine.later.length), ' 项'),
