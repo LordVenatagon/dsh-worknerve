@@ -4,17 +4,22 @@ import { day, md, taskName, type Row, type Task, type View } from './data.ts';
 // observation. Recommendations and AI suggestions stay separate. A viewer
 // binding is optional so the map keeps working without a known identity.
 export type MineTone = 'blocked' | 'overdue' | 'active' | 'ready' | 'planned' | 'unknown' | 'waiting';
+export type PendingAgentAdvice = NonNullable<ReturnType<View['activity']['get']>>;
 export type MineItem = {
   id: string; task: Task; row: Row; reqId: string; phaseId: string;
   title: string; shortTitle: string; phaseTitle: string; outcome: string;
   tone: MineTone; plannedDate?: string; when: string; at: number | null;
   overdueDays: number; group: 'current' | 'later';
+  /** Observed completed-agent output that still needs the owner to confirm it.
+   * It is advice, never a personal task or a formal plan change. */
+  pendingAgents: PendingAgentAdvice[];
 };
 export type PersonalWork = {
   personId: string; binding: string; label?: string;
   name: string; role?: string; title?: string; team?: string;
   current: MineItem[]; later: MineItem[]; all: MineItem[];
   byReq: Map<string, MineItem[]>; currentByReq: Map<string, MineItem[]>;
+  pendingAgents: Array<{ item: MineItem; activity: PendingAgentAdvice }>;
   requirementIds: Set<string>; today: string;
 };
 
@@ -44,11 +49,15 @@ export function personalWork(v: View): PersonalWork | undefined {
           : plannedDate === v.today ? '今天'
           : due != null && Math.round(due - today) === 1 ? '明天'
           : plannedDate ? '计划 ' + md(plannedDate) : '日期未知';
+        const pendingAgents = task.agentActivityIds.map(id => v.activity.get(id))
+          .filter((a): a is PendingAgentAdvice => !!a && a.status === 'pending-confirmation'
+            && a.requirementId === row.r.id && a.objectId === task.id
+            && (!a.at || Date.parse(a.at) <= Date.parse(v.snapshot.observedAt)));
         const item: MineItem = {
           id: task.id, task, row, reqId: row.r.id, phaseId: phase.id,
           title: task.title, shortTitle: taskName(task, phase), phaseTitle: phase.title,
           outcome, tone, ...(plannedDate ? { plannedDate } : {}), when,
-          at: plannedDate ? day(plannedDate) : null, overdueDays, group
+          at: plannedDate ? day(plannedDate) : null, overdueDays, group, pendingAgents
         };
         (group === 'current' ? current : later).push(item);
       }
@@ -65,6 +74,7 @@ export function personalWork(v: View): PersonalWork | undefined {
   later.sort((a, b) => (a.plannedDate ?? '9999').localeCompare(b.plannedDate ?? '9999')
     || a.reqId.localeCompare(b.reqId) || a.id.localeCompare(b.id));
   const all = [...current, ...later];
+  const pendingAgents = all.flatMap(item => item.pendingAgents.map(activity => ({ item, activity })));
   const byReq = new Map<string, MineItem[]>(), currentByReq = new Map<string, MineItem[]>();
   for (const item of all) {
     if (!byReq.has(item.reqId)) byReq.set(item.reqId, []);
@@ -76,7 +86,7 @@ export function personalWork(v: View): PersonalWork | undefined {
   return {
     personId: person.id, binding: viewer.binding, ...(viewer.label ? { label: viewer.label } : {}),
     name: person.name, role: person.role, title: person.title, ...(person.team ? { team: person.team } : {}),
-    current, later, all, byReq, currentByReq,
+    current, later, all, byReq, currentByReq, pendingAgents,
     requirementIds: new Set(current.map(i => i.reqId)), today: v.today
   };
 }

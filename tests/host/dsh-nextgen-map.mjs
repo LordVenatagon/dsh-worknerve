@@ -498,6 +498,8 @@ try {
   await expect(minePane).toContainText('现在 7 项');
   await expect(minePane).toContainText('接下来 2 项');
   await expect(minePane).toContainText('共 9 项');
+  await expect(minePane).toContainText('待确认建议 1');
+  await expect(minePane.locator('[data-mine-task="T-101-2-1"] [data-mine-agent-badge="1"]')).toContainText('Agent 待确认 1');
   await expect(minePane.locator('[data-mine-task]')).toHaveCount(9);
   await expect(minePane.locator('[data-mine-task]').first()).toHaveAttribute('data-mine-task', 'T-113-3-1');
   await expect(minePane.locator('[data-mine-task]').first()).toHaveAttribute('data-mine-tone', 'overdue');

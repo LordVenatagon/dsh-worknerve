@@ -42,6 +42,17 @@ test('personal work follows explicit ownership, not attention, blocked work of o
   assert.equal(undated.tone, 'ready');
   assert.equal(undated.task.plannedDate, undefined);
   assert.equal(undated.task.actualDate, undefined);
+  // A pending-confirmation Agent suggestion belongs to the owned task as
+  // advice only: it is counted separately, never as a task or formal change.
+  assert.equal(mine.pendingAgents.length, 1);
+  assert.equal(mine.pendingAgents[0].item.id, 'T-101-2-1');
+  assert.equal(mine.pendingAgents[0].activity.id, 'ACT-101-2');
+  assert.equal(mine.pendingAgents[0].activity.status, 'pending-confirmation');
+  assert.equal(mine.pendingAgents[0].activity.agentName, '规划观测 Agent');
+  assert.match(mine.pendingAgents[0].activity.summary, /供周岚确认/);
+  assert.equal(mine.all.length, 9, 'Agent advice does not increase the task count');
+  assert.equal(mine.current.length, 7);
+  assert.equal(mine.currentByReq.get('R-101')[0].pendingAgents.length, 1);
   assert.deepEqual(mine.currentByReq.get('R-104').map(i => i.id), ['T-104-4-1']);
   // R-104's blocked integration exercise belongs to 陈拓; the failed test item
   // belongs to 许澄. Neither becomes 周岚's responsibility by being nearby.

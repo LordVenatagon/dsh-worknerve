@@ -232,7 +232,9 @@ function chronology(ui: UI, stage: Stop, b: Branch) {
       [e.environment, e.version].filter(Boolean).join(' · ') || undefined);
   });
   const leaves = b.leaves.filter(l => l.kind !== 'person');
-  const activities = leaves.filter(l => l.kind === 'activity');
+  const activities = leaves.filter(l => l.kind === 'activity')
+    .sort((a, b) => Number(v.activity.get(b.id)?.status === 'pending-confirmation')
+      - Number(v.activity.get(a.id)?.status === 'pending-confirmation'));
   return h('div', { className: 'wn-journal', 'data-native': '', 'data-activity': b.id },
     h('div', { className: 'wn-journal-top' },
       h('b', null, stage.source.kind === 'verification' ? '测试经过' : '任务活动'),

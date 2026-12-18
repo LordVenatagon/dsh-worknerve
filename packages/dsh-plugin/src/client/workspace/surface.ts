@@ -441,7 +441,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('i', { className: 'wn-mine-dot' }),
             h('span', { className: 'wn-mine-row-main' }, h('strong', null, item.title),
               h('small', null, item.reqId + ' · ' + item.row.r.title)),
-            h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', null, item.when)));
+            h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', null, item.when),
+              item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
+                title: item.pendingAgents.map(a => a.summary).join(' ') }, 'Agent 待确认 ', item.pendingAgents.length)));
           return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
             h('div', { className: 'wn-mine-who' },
               h('span', { className: 'wn-face wn-mine-face', 'data-ink': mine.name.charCodeAt(0) % 5 }, mine.name.slice(0, 1)),
@@ -452,12 +454,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
                 onClick: () => { showTip(null); menuSet(null); commit([]); nav.reset(); } },
                 icon(h, 'today', 15), '回到我的工作')),
             h('h3', { className: 'wn-mine-heading' }, '现在 ', h('b', null, mine.current.length), ' 项',
-              h('em', { className: 'wn-mine-total', 'data-mine-total': mine.all.length }, '共 ' + mine.all.length + ' 项')),
+              h('em', { className: 'wn-mine-total', 'data-mine-total': mine.all.length, 'data-mine-pending': mine.pendingAgents.length },
+                (mine.pendingAgents.length > 0 ? '待确认建议 ' + mine.pendingAgents.length + ' · ' : '') + '共 ' + mine.all.length + ' 项')),
             mine.current.length ? h('div', { className: 'wn-mine-rows' }, mine.current.map(row))
               : h('p', { className: 'wn-mine-empty' }, '当前没有明确分配给你的进行中工作。'),
             mine.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, '接下来 ', h('b', null, mine.later.length), ' 项'),
             mine.later.length > 0 && h('div', { className: 'wn-mine-rows' }, mine.later.map(row)),
-            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。“现在”按受阻、超期、今天优先，其余按计划日期排列。日期与状态来自同一授权快照。'));
+            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。“现在”按受阻、超期、今天优先，其余按计划日期排列。日期与状态来自同一授权快照。Agent 待确认建议不计入任务项或计划。'));
         })(),
         menu === 'links' && row && h('div', { className: 'wn-menu' },
           h('h3', null, row.r.id + ' · ' + row.r.title),

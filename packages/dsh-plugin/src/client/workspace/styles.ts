@@ -329,6 +329,7 @@ export const styles = `
   & .wn-mine-row-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right }
   & .wn-mine-row-meta b { font-size: 11.5px; font-weight: 600; color: var(--mine-tone) }
   & .wn-mine-row-meta small { font-size: 11px; color: var(--muted); white-space: nowrap }
+  & .wn-mine-row-meta small.wn-mine-agent-badge { color: var(--accent); font-weight: 600 }
   & .wn-mine-empty { margin: 4px 16px; font-size: 12.5px; color: var(--muted) }
   & .wn-mine-note { margin: 11px 16px 0; padding-top: 10px; border-top: 1px solid var(--fine); font-size: 11.5px; color: var(--muted); line-height: 1.65 }
   & .pop-search { width: min(565px,96%); left: 50%; transform: translateX(-50%); top: 10%; max-height: 76% }

@@ -505,6 +505,22 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     mappingTask.relatedDocumentIds.push(designId);
     addEdge(designId, mappingTask.id, 'about', '设计文档关联任务');
   }
+  // A second pending-confirmation advisory lives on 周岚's own open work:
+  // personal work can show “there is an AI suggestion awaiting you” without
+  // counting it as a task, a formal plan, or a completed result.
+  const releaseTask = requirements.find((r: any) => r.id === 'R-101')?.phases
+    .find((p: any) => p.id === 'PH-101-2')?.tasks.find((t: any) => t.id === 'T-101-2-1');
+  if (releaseTask) {
+    const pendingPlan: any = {
+      id: 'ACT-101-2', agentId: 'AGT-01', agentName: '规划观测 Agent', activity: 'suggest-plan',
+      at: '2026-12-16T05:00:00Z', requirementId: 'R-101', objectId: releaseTask.id, status: 'pending-confirmation',
+      summary: '建议把回退演练拆为“快照备份完成”与“回滚脚本验证”两个检查点，供周岚确认；这只是规划建议，不改变现有任务、依赖、负责人或计划日期。'
+    };
+    agentActivities.push(pendingPlan);
+    (releaseTask.agentActivityIds as string[]).push(pendingPlan.id);
+    addEdge(pendingPlan.id, releaseTask.id, 'about', 'Agent 规划建议关联任务');
+    addEdge(pendingPlan.id, 'R-101', 'about', 'Agent 规划建议关联需求');
+  }
 
   let raw: any = {
     schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
