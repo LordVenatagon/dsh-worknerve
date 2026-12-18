@@ -153,6 +153,12 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       const hint = outside === 'unknown' ? '没有可用的日期；保留原归属与正文，不虚构排期。'
         : outside ? '该对象的日期在当前时间视野之外；可调整时间范围后对齐查看。' : '';
       const text = (direction || '') + f.title;
+      // On narrow screens an activity title can consume the whole chip while
+      // its status qualifier is what matters most. Keep the full title in the
+      // accessible label and lead the visible chip with the advisory status.
+      const compactActivity = compact && f.kind === 'activity';
+      const chipTitle = compactActivity ? 'Agent 分析' : text;
+      const chipDetail = compactActivity ? f.detail.replace('Agent 活动 · ', '') : f.detail;
       return h('div', { key: f.key, className: 'wn-compare-row tone-' + f.tone, 'data-compare': f.key,
         'data-compare-req': f.req ?? '', 'data-compare-origin': f.origin, 'data-compare-off': outside,
         'data-compare-at': f.at == null ? '' : f.at.toFixed(4), 'data-ink': f.hue,
@@ -162,7 +168,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
           'aria-label': '查看原对象：' + kinds[f.kind] + '，' + f.title + '，' + f.origin + '，' + f.detail,
           style: { left: anchor, transform: flip ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)', maxWidth: space },
           onClick: () => ui.open(f.target) },
-          icon(h, f.kind, 15), h('strong', null, text), h('small', null, f.detail)),
+          icon(h, f.kind, 15), h('strong', null, chipTitle), h('small', null, chipDetail)),
         h('button', { type: 'button', className: 'wn-compare-x', 'data-compare-remove': f.key,
           'aria-label': '移出共同观察：' + f.title, title: '移出共同观察', onClick: () => ui.toggleCompare(f.target) },
           icon(h, 'close', 13)));

@@ -535,6 +535,14 @@ try {
   await attr('current', 'R-104').click();
   await delay(540);
   assert.equal((await read()).target, 'PH-104-4');
+  const coverage = app().locator('[data-coverage="PH-104-4"]');
+  await expect(coverage).toContainText('测试覆盖与状态');
+  await expect(coverage).toContainText('1 通过');
+  await expect(coverage).toContainText('1 未通过');
+  await expect(coverage).toContainText('1 受阻');
+  await expect(coverage).toContainText('1 进行中');
+  await expect(coverage).toContainText('已形成结论 2 / 4 项');
+  await expect(coverage).toContainText('尚无结论 2 项：进行中 1、受阻 1');
   await app().locator('[data-map-task="T-104-4-4"]').click();
   await delay(560);
   assert.equal((await read()).task, 'T-104-4-4');

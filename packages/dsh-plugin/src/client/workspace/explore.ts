@@ -1,6 +1,6 @@
 import { day, keyOf, md, phaseState, taskName, taskState, type Snapshot, type Target } from './data.ts';
 import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
-import { completion, releaseReadiness, schedule, type Focus } from './progress.ts';
+import { completion, releaseReadiness, schedule, verificationCoverage, type Focus } from './progress.ts';
 import { avatar, control, icon, type UI } from './ui.ts';
 
 const tone = (s: string) => s === '未通过' ? 'fail' : s === '受阻' || s === '结果不一致' ? 'blocked'
@@ -263,6 +263,8 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
   const list = branch ? [branch] : stage.branches;
   const readiness = !branch && stage.source.kind === 'release'
     ? releaseReadiness(v, route.row.r.id, stage.id) : undefined;
+  const coverage = !branch && stage.source.kind === 'verification'
+    ? verificationCoverage(v, route.row.r.id, stage.id) : undefined;
   const height = clamp((nav.d.height - 100) / Math.max(4, list.length), 102, 152);
   const key = branch?.key ?? stage.key;
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
@@ -297,6 +299,24 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
                 onClick: () => { const node = nav.nodes.get(task.id); if (node) nav.go(node); } },
                 h('span', null, task.title), h('b', null, outcome))))
             : h('small', { className: 'wn-ready-clear' }, '验证项均已通过；发布仍需按正式决策确认。'))),
+      coverage && h('section', { className: 'wn-readiness wn-coverage', 'data-coverage': coverage.phaseId,
+        'aria-label': '测试覆盖与状态' },
+        h('div', { className: 'wn-readiness-main' },
+          h('div', { className: 'wn-readiness-head' }, h('b', null, '测试覆盖与状态'),
+            h('small', null, stage.source.title + ' · 派生自已观察的测试结果')),
+          h('div', { className: 'wn-ready-counts' },
+            h('span', { 'data-tone': 'pass' }, h('b', null, coverage.passed), ' 通过'),
+            coverage.failed > 0 && h('span', { 'data-tone': 'fail' }, h('b', null, coverage.failed), ' 未通过'),
+            coverage.blocked > 0 && h('span', { 'data-tone': 'blocked' }, h('b', null, coverage.blocked), ' 受阻'),
+            coverage.active > 0 && h('span', { 'data-tone': 'active' }, h('b', null, coverage.active), ' 进行中'),
+            coverage.pending > 0 && h('span', { 'data-tone': 'waiting' }, h('b', null, coverage.pending), ' 待完成'),
+            h('span', { 'data-tone': 'waiting' }, '共 ', h('b', null, coverage.total), ' 项')),
+          h('small', { className: 'wn-coverage-line' },
+            '已形成结论 ', h('b', null, coverage.passed + coverage.failed), ' / ', coverage.total,
+            ' 项：通过 ', coverage.passed, '、未通过 ', coverage.failed,
+            '；尚无结论 ', coverage.blocked + coverage.active + coverage.pending,
+            ' 项：进行中 ', coverage.active, '、受阻 ', coverage.blocked,
+            coverage.pending > 0 ? '、待完成 ' + coverage.pending : ''))),
       !list.length && h('p', { className: 'wn-no-activities' }, '此阶段暂无可见分项'),
       list.map(b => h('article', { key: b.key, className: 'wn-work-row', 'data-place': b.key, 'data-work-row': b.key,
         'data-state': v.result(b.source) },

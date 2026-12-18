@@ -63,6 +63,33 @@ export type ReleaseReadiness = {
   blockers: Array<{ task: Task; outcome: string }>;
 };
 
+function verificationSummary(v: View, phase: Phase): ReleaseReadiness {
+  const blockers: Array<{ task: Task; outcome: string }> = [];
+  let passed = 0, failed = 0, blocked = 0, active = 0, pending = 0;
+  for (const task of phase.tasks) {
+    const outcome = v.result(task);
+    if (outcome === '通过') passed += 1;
+    else {
+      if (outcome === '未通过' || outcome === '结果不一致') failed += 1;
+      else if (outcome === '受阻') blocked += 1;
+      else if (outcome === '进行中') active += 1;
+      else pending += 1;
+      blockers.push({ task, outcome });
+    }
+  }
+  return { phaseId: phase.id, phaseTitle: phase.title, total: phase.tasks.length,
+    passed, failed, blocked, active, pending, blockers };
+}
+
+/** Coverage summary for the verification map itself: how many items have an
+ * observed conclusion, how many are still open, and their current outcomes.
+ * It never turns a blocked/active/unknown item into a pass. */
+export function verificationCoverage(v: View, requirementId: string, phaseId: string): ReleaseReadiness | undefined {
+  const phase = v.req.get(requirementId)?.phases.find(p => p.id === phaseId);
+  if (!phase || phase.kind !== 'verification' || !phase.tasks.length) return;
+  return verificationSummary(v, phase);
+}
+
 /** The release phase only reports readiness derived from the observed
  * verification items before it. It is not an approval or a new business fact;
  * absent verification keeps the answer unknown instead of assuming green. */
@@ -76,21 +103,7 @@ export function releaseReadiness(v: View, requirementId: string, releasePhaseId:
     if (requirement.phases[i].kind === 'verification') { verification = requirement.phases[i]; break; }
   }
   if (!verification?.tasks.length) return;
-  const blockers: Array<{ task: Task; outcome: string }> = [];
-  let passed = 0, failed = 0, blocked = 0, active = 0, pending = 0;
-  for (const task of verification.tasks) {
-    const outcome = v.result(task);
-    if (outcome === '通过') passed += 1;
-    else {
-      if (outcome === '未通过' || outcome === '结果不一致') failed += 1;
-      else if (outcome === '受阻') blocked += 1;
-      else if (outcome === '进行中') active += 1;
-      else pending += 1;
-      blockers.push({ task, outcome });
-    }
-  }
-  return { phaseId: verification.id, phaseTitle: verification.title, total: verification.tasks.length,
-    passed, failed, blocked, active, pending, blockers };
+  return verificationSummary(v, verification);
 }
 
 /** Interpret Shift-wheel as a single adjacent-stage gesture. A small

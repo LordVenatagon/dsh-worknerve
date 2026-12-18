@@ -138,6 +138,9 @@ export const exploreStyles = `
     background: color-mix(in srgb, var(--warning) 4%, var(--paper)) }
   & .wn-readiness-main { grid-column: 2; padding: 12px 28px 13px 24px; display: flex; flex-direction: column;
     gap: 8px; min-width: 0 }
+  & .wn-readiness.wn-coverage { background: color-mix(in srgb, var(--accent) 3%, var(--paper)) }
+  & .wn-coverage-line { font-size: 12px; color: var(--body); line-height: 1.55 }
+  & .wn-coverage-line b { color: var(--text); font-weight: 700 }
   & .wn-readiness-head { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap }
   & .wn-readiness-head b { font-size: 13px; color: var(--text) }
   & .wn-readiness-head small { font-size: 11.5px; color: var(--muted) }

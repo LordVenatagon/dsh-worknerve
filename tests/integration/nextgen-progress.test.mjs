@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { activityState, day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { completion, phaseWindow, PhaseGesture, releaseReadiness, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { completion, phaseWindow, PhaseGesture, releaseReadiness, resolveFocus, schedule, verificationCoverage } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
 import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
 
 const data = () => structuredClone(buildBuiltinNextGenRevision(1));
@@ -116,6 +116,12 @@ test('the release decision depends on every verification item and review follows
     [['T-104-4-1', '进行中'], ['T-104-4-2', '受阻'], ['T-104-4-4', '未通过']]);
   assert.equal(readiness.phaseId, 'PH-104-4');
   assert.equal(releaseReadiness(v, 'R-104', 'PH-104-4'), undefined, 'a test phase is not a release gate');
+  const coverage = verificationCoverage(v, 'R-104', 'PH-104-4');
+  assert.deepEqual([coverage.total, coverage.passed, coverage.failed, coverage.blocked, coverage.active, coverage.pending],
+    [4, 1, 1, 1, 1, 0]);
+  assert.equal(coverage.passed + coverage.failed, 2, 'two items have observed conclusions; blocked/active items do not count as covered');
+  assert.equal(verificationCoverage(v, 'R-104', 'PH-104-5'), undefined, 'a release phase is not the verification map');
+  assert.equal(verificationCoverage(v, 'R-101', 'PH-101-2'), undefined, 'a development phase is not the verification map');
   const repaired = data();
   const testIds = ['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'];
   repaired.events = repaired.events.filter(e => !(testIds.includes(e.objectId) && (e.type === 'test-passed' || e.type === 'test-failed')));

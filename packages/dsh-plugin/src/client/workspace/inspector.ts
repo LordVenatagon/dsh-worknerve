@@ -96,7 +96,10 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i))),
       group('交付物', t.relatedDocumentIds.map(i => item('document', i))),
       group('证据', t.evidenceIds.map(i => item('evidence', i))),
-      group('Agent 活动', t.agentActivityIds.map(i => item('activity', i))));
+    group('Agent 活动', t.agentActivityIds.map(i => {
+      const a = v.activity.get(i);
+      return item('activity', i, a ? activityState[a.status] + ' · ' + a.activity : undefined);
+    })));
   }
   if (kind === 'person' || kind === 'system') {
     contents.push(h('button', { type: 'button', className: 'wn-locate', onClick: () => ui.trace(kind, id) },
