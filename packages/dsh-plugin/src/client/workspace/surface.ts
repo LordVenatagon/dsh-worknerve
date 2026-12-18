@@ -212,7 +212,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
       menuSet(null);
-      commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster }]);
+      commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
+        ...(t.match ? { match: t.match } : {}) }]);
     };
     const previous = () => {
       if (detailsRef.current.length > 1) { commit(detailsRef.current.slice(0, -1)); return; }
@@ -270,16 +271,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     });
     const ruler = calendar(ui);
     const results = menu === 'search' ? v.search(query) : [];
-    const visit = (t: Target) => {
+    const visit = (t: Target & { snippet?: string }) => {
       const req = t.req ?? (t.kind === 'requirement' ? t.id : null);
       if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
         commit([]);
         menuSet(null);
         const node = nav.find(t);
         if (node) nav.go(node);
-      } else open(t);
+      } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
     const detail = details.filter(t => v.places.has(keyOf(t))).at(-1);
+    // A document opened from a full-text hit highlights matched terms in the
+    // body and brings the first match into view inside the reading pane.
+    const matchQuery = detail?.kind === 'document' ? detail.match ?? '' : '';
+    layout(() => {
+      if (!matchQuery) return;
+      const hit = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark');
+      if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }, [selectionKey, detail?.id, matchQuery]);
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
       if (key === 'Tab' && (menu || detail)) {

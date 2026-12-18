@@ -11,7 +11,7 @@ export type Phase = NextGenPhase;
 export type Task = NextGenTask;
 export type Kind = 'requirement' | 'phase' | 'task' | 'document' | 'person' | 'system'
   | 'evidence' | 'activity' | 'agent' | 'event' | 'change';
-export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[] };
+export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[]; match?: string };
 export type Filter = 'active' | 'completed' | 'changed' | 'late' | 'blocked' | 'all';
 export type Place = Target & { title: string; subtitle: string; keywords: string; snippet?: string };
 export const kinds: Record<Kind, string> = {

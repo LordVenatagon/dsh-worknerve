@@ -3,6 +3,14 @@ import { activityState, changeId, changeLabel, coverage, day, keyOf, kinds, phas
 import { canCompare } from './compare.ts';
 import { control, icon, type UI } from './ui.ts';
 
+function markDocument(h: any, text: string, query: string) {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!terms.length) return text;
+  const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return text.split(new RegExp('(' + escaped + ')', 'gi'))
+    .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+}
+
 export function inspector(ui: UI, target: Target, back: () => void, close: () => void,
   nested: boolean, visit: (t: Target) => void) {
   const { v, h, nav, open } = ui;
@@ -123,7 +131,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (kind === 'document' && !target.cluster) {
     const d = v.documents.get(id)!;
-    contents.push(h('div', { className: 'wn-doc' }, d.text ?? '来源只提供了文档信息，暂无正文。'),
+    const body = d.text ? (target.match ? markDocument(h, d.text, target.match) : d.text) : '来源只提供了文档信息，暂无正文。';
+    contents.push(h('div', { className: 'wn-doc' }, body),
       summary(fact('交付物类型', d.kind), fact('版本', d.version), fact('最近更新', v.time(d.updatedAt))),
       group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
       group('关联需求', d.links.filter(r => v.req.has(r)).map(r => item('requirement', r))));

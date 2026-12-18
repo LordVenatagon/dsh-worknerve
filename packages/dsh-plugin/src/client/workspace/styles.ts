@@ -125,6 +125,7 @@ export const styles = `
   & .wn-spot-reason b { display: flex; align-items: center; gap: 6px; margin-bottom: 5px }
   & .wn-spot-reason button { text-decoration: underline; text-underline-offset: 3px; margin-top: 6px }
   & .wn-doc { white-space: pre-wrap; font-size: 15px; line-height: 1.8 }
+  & .wn-doc mark { padding: 0 2px; border-radius: 2px; background: var(--accent-bg); color: var(--text); font-weight: 600 }
   & .wn-aligned .wn-index-list { position: relative; padding: 0; overflow: clip; touch-action: none }
   & .wn-aligned .wn-entry { position: absolute; inset-inline: 0; border-top: 1px solid var(--line); padding-inline: 10px }
   & .wn-aligned .wn-entry-main { gap: 6px; text-align: left }
