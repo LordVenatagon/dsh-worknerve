@@ -84,7 +84,8 @@ export function collectReadings(v: View) {
     || b.priority - a.priority || a.key.localeCompare(b.key);
   for (const list of byReq.values()) list.sort(latest);
   const all = [...byKey.values()].sort(latest);
-  const admitted = v.snapshot.unread && new Set(v.snapshot.unread.map(keyOf));
+  const admitted = v.snapshot.unread && new Set(v.snapshot.unread
+    .filter(n => n.arrivedIn === undefined || n.arrivedIn === v.snapshot.version).map(keyOf));
   return { byReq, byTarget, byKey, all, observed, admitted, calendar: v.calendar };
 }
 export type Readings = ReturnType<typeof collectReadings>;

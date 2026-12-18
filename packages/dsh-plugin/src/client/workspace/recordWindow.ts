@@ -47,12 +47,13 @@ export function createRecordWindow(React: WorkbenchReact) {
       onClick: () => { if (index >= 0 && index <= last && index !== first) jump(index); }
     }, content);
     let offset = 0;
-    const contents = matches.map(({ title, entries }) => {
+    const contents = matches.map(({ title, label, entries }) => {
       const begin = offset;
       offset += entries.length;
       const part = entries.slice(Math.max(0, first - begin), Math.max(0, end - begin));
       if (large && !part.length) return null;
-      return [title && h('h3', { key: title }, title), ...part.map(entry => entry.render())];
+      const caption = words.length && label ? label + ' · ' + entries.length + ' 条匹配' : title;
+      return [caption && h('h3', { key: title }, caption), ...part.map(entry => entry.render())];
     });
     return h('div', { className: 'wn-record-window' },
       large && h('div', { ref: bar, className: 'wn-record-bar' },

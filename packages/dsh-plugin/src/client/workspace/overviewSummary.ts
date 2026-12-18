@@ -176,7 +176,8 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     if (pending.length) groups.push(groupRows(pending, item, recordTerms,
       '未读 ' + pending.length + ' 条 · 涉及 ' + new Set(pending.map(r => r.req)).size + ' 条需求', '未读'));
     const rest = records.filter(e => !unread.has(e.key));
-    if (rest.length) groups.push(groupRows(rest, item, recordTerms, kind === 'activity' ? '来源记录' : '按更新时间', '其他记录'));
+    if (rest.length) groups.push(groupRows(rest, item, recordTerms, kind === 'activity' ? '来源记录' : '按更新时间',
+      pending.length ? '其他记录' : kind === 'activity' ? '来源记录' : '交付物'));
   }
   if (kind === 'date' || groups.some(g => g.entries.length)) {
     children.push(h(RecordWindow, { groups, key: JSON.stringify([kind, req, date]) }));

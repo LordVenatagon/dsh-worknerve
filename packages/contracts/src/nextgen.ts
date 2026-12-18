@@ -155,6 +155,8 @@ export type NextGenDeadline = Readonly<{
 export type NextGenNotice = Readonly<{
   kind: 'change' | 'event' | 'document' | 'activity' | 'evidence';
   id: string; receipt: string;
+  /** First admitted workspace version. An older receipt may become visible again without a new arrival. */
+  arrivedIn?: number;
 }>;
 export type NextGenOutlook = Readonly<{
   date: string; deadlines: readonly NextGenDeadline[];

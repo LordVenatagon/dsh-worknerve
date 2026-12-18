@@ -42,7 +42,7 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
   deadlines.sort((a, b) => a.days - b.days || a.targetId.localeCompare(b.targetId));
   return Object.freeze({ date, deadlines: Object.freeze(deadlines) });
 }
-type Occurrence = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; at: string };
+type Occurrence = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; at: string; visible: boolean };
 
 /** The adapter has already validated these references. Identities stay
  * stable when source ordering changes; the current locator may change. */
@@ -50,9 +50,9 @@ function occurrences(view: NextGenWorkspaceSnapshot) {
   const result = new Map<string, Occurrence>();
   const cutoff = Date.parse(view.observedAt);
   function add(kind: Occurrence['kind'], id: string, parts: unknown[], at?: string) {
-    if (!at || Date.parse(at) > cutoff) return;
+    if (!at) return;
     const identity = JSON.stringify([kind, ...parts]);
-    result.set(identity, { kind, id, identity, at });
+    result.set(identity, { kind, id, identity, at, visible: Date.parse(at) <= cutoff });
   }
   const documents = new Set<string>();
   const tasks = new Set<string>();
@@ -81,6 +81,9 @@ export function nextGenArrivals(before: NextGenWorkspaceSnapshot | undefined, no
   const lower = before ? Math.max(attentionThrough, Date.parse(before.observedAt)) : Infinity;
   // Do not manufacture new arrivals on bootstrap, historical backfill or
   // on a clock-only reassessment. Removed records lose their pending state.
-  const added = [...current.values()].filter(o => Date.parse(o.at) > lower && !previous?.has(o.identity));
+  // A correction to the observation clock can temporarily put a retained
+  // source occurrence in the future. Keep its receipt, but suspend display.
+  const added = [...current.values()].filter(o =>
+    o.visible && Date.parse(o.at) > lower && !previous?.has(o.identity));
   return { current, added };
 }

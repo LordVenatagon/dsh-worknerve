@@ -106,6 +106,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await button('最后一组').click();
   await expect(list.getByRole('status')).toContainText('129–146 / 146');
   await filter.fill('R-101 设计文档 v1.2');
+  await expect(list.locator('h3')).toHaveText('来源记录 · 1 条匹配');
   await expect(list.locator('.wn-signal-row')).toHaveCount(1);
   await attr('locate-reading', 'DOC-101-DESIGN').click();
   await delay(520);
@@ -253,6 +254,12 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await groups.getByRole('button', { name: /未读/ }).click();
   await expect(list.locator('[data-unread=true]')).toHaveCount(12);
   await expect(list.locator('[data-unread=false]')).toHaveCount(0);
+  await filter.fill('R-104 复测报告');
+  await expect(list.getByRole('status')).toHaveText('没有匹配记录');
+  await expect(list.locator('.wn-signal-row')).toHaveCount(0);
+  await filter.fill('R-104 回执映射修复记录');
+  await expect(list.locator('h3')).toHaveText('未读 · 1 条匹配');
+  await expect(list.locator('.wn-signal-row')).toHaveCount(1);
   assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await key('Escape');
   await pending(12);

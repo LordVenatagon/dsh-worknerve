@@ -265,9 +265,61 @@ test('a later task completion cannot turn historical progress into completion', 
   restart();
   const events = current().query('A', { kind: 'requirement', requirementId: 'R-101' }).related.events;
   assert.equal(events.find(e => e.id === done.id).taskStateAtEvent, 'done');
+  const around = current().query('A', { kind: 'neighborhood', objectId: done.id });
+  assert.equal(around.objects.find(e => e.id === done.id).taskStateAtEvent, 'done');
   assert.equal(events.find(e => e.id === progress.id).taskStateAtEvent, undefined);
   const list = collectReadings(project(snap())).byReq.get('R-101');
   assert.equal(list.find(e => e.target.id === done.id).complete, true);
   assert.equal(list.find(e => e.target.id === progress.id).complete, false);
   assert.equal(list.find(e => e.target.id === progress.id).detail, '进度 50%');
+});
+test('a partial clock rollback suspends unread records without consuming or replaying them', async t => {
+  const { current, ingest, snap, restart } = exercise(t);
+  await ingest(raw()); await ingest(raw(2));
+  const owner = current().openView('A');
+  const read = snap().unread.find(n => n.kind === 'change');
+  assert.equal(owner.markSeen(read.receipt), true);
+  const before = snap().unread;
+  assert.equal(before.length, 4);
+  const revision = async (sourceRevision, time) => {
+    const observedAt = '2026-12-16T' + time + ':00Z';
+    assert.equal((await ingest({ ...raw(2), sourceRevision, observedAt })).status, 'ok');
+    return collectReadings(project(snap()));
+  };
+  const partial = await revision(3, '08:19');
+  assert.equal(snap().unread.length, 1);
+  const hidden = before.find(n => n.id === 'EVT-REV2-R101-1');
+  owner.markSeen(hidden.receipt); // Stale client, no longer visible.
+  const visible = await revision(4, '08:25');
+  assert.deepEqual(snap().unread, before);
+  assert.deepEqual(changesSince(partial, visible, new Set()).fresh, []);
+  const earlier = await revision(5, '07:00');
+  assert.deepEqual(snap().unread, []);
+  restart();
+  const restored = await revision(6, '08:25');
+  assert.deepEqual(snap().unread, before);
+  assert.deepEqual(changesSince(earlier, restored, new Set()).fresh, []);
+  assert.equal((await ingest({ ...raw(3), sourceRevision: 7 })).status, 'ok');
+  assert.equal(snap().unread.length, 12);
+  const delta = changesSince(restored, collectReadings(project(snap())), new Set());
+  assert.equal(delta.fresh.length, 8);
+  assert.ok(!snap().unread.some(n => n.receipt === read.receipt));
+});
+
+test('suspended receipts are still removed by withdrawal or revocation', async t => {
+  const { current, ingest, snap } = exercise(t);
+  await ingest(raw()); await ingest(raw(2));
+  const rewind = { ...raw(2), sourceRevision: 3, observedAt: '2026-12-16T07:00:00Z' };
+  await ingest(rewind);
+  await ingest({ ...raw(), sourceRevision: 4 });
+  await ingest({ ...raw(2), sourceRevision: 5 });
+  assert.deepEqual(snap().unread, []);
+  await ingest({ ...raw(3), sourceRevision: 6 });
+  assert.equal(snap().unread.length, 8);
+  await ingest({ ...raw(3), sourceRevision: 7, observedAt: rewind.observedAt });
+  assert.deepEqual(snap().unread, []);
+  current().revoke('A');
+  current().grant('A');
+  await ingest({ ...raw(3), sourceRevision: 8 });
+  assert.deepEqual(snap().unread, []);
 });
