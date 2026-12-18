@@ -105,6 +105,12 @@ export type NextGenEdge = Readonly<{
   id: string; from: string; to: string; kind: string; label?: string;
 }>;
 
+export type NextGenCalendarDay = Readonly<{
+  date: string;
+  kind: 'holiday' | 'workday';
+  label: string;
+}>;
+
 /** NextGen's requirement view uses nested records for local containment.
  * Shared objects keep their identity across typed edges. This shape does
  * not prescribe an enterprise hierarchy or the Canonical storage model. */
@@ -113,6 +119,8 @@ export type NextGenSourceSnapshot = Readonly<{
   sourceRevision: number;
   observedAt: string;
   businessTimeZone: string;
+  /** Provider-declared exceptions for display. They never shift a plan or change the counting policy. */
+  calendar?: readonly NextGenCalendarDay[];
   requirements: readonly NextGenRequirement[];
   people: readonly NextGenPerson[];
   documents: readonly NextGenDocument[];
@@ -134,6 +142,16 @@ export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, '
   schema: 'worknerve.nextgen.observation.v1';
 }>;
 
+/** Read-time assessment of known, open date commitments in the authorized view.
+ * Separate from the immutable source, its digest, and historical occurrences. */
+export type NextGenDeadline = Readonly<{
+  requirementId: string; targetId: string; kind: 'delivery' | 'node'; date: string;
+  days: number; state: 'overdue' | 'today' | 'soon' | 'later';
+}>;
+export type NextGenOutlook = Readonly<{
+  date: string; deadlines: readonly NextGenDeadline[];
+}>;
+
 export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation, 'schema'> & {
   schema: 'worknerve.nextgen.workspace.v1';
   version: number;
@@ -141,6 +159,8 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   command: string;
   committedAt: string;
   stats: NextGenWorkspaceStats;
+  /** Absent in snapshots stored before projection or served by an earlier host. */
+  outlook?: NextGenOutlook;
 }>;
 
 export type NextGenQuery =

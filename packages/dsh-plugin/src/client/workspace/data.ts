@@ -64,6 +64,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     return day(s.slice(0, 10)) - .5 + (+s.slice(11, 13) * 3600 + +s.slice(14, 16) * 60 + +s.slice(17)) / 86400;
   };
   const today = time(snapshot.observedAt).slice(0, 10);
+  const calendar = new Map(snapshot.calendar?.map(d => [d.date, d]));
   const req = index(snapshot.requirements);
   const phases = index(snapshot.requirements.flatMap(r => r.phases));
   const tasks = index([...phases.values()].flatMap(p => p.tasks));
@@ -94,6 +95,22 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       dependents.get(id)!.add(task.id);
     }
   }
+  // Index by authorized references once. A document shared by several tasks
+  // in one requirement gets one timeline anchor in that row.
+  const group = <T,>(xs: readonly T[], keys: (x: T) => readonly (string | undefined)[]) => {
+    const out = new Map<string, T[]>();
+    for (const x of xs) for (const key of new Set(keys(x))) if (key) {
+      const list = out.get(key);
+      if (list) list.push(x); else out.set(key, [x]);
+    }
+    return out;
+  };
+  const documentsByReq = group(snapshot.documents, d => d.links.filter(id => req.has(id)));
+  const evidenceByReq = group(snapshot.evidence, e => [e.requirementId]);
+  const actionsByReq = group(snapshot.agentActivities, a => [a.requirementId]);
+  const signalsByReq = group(snapshot.events, e => [e.requirementId]);
+  const deadlines = group(snapshot.outlook?.deadlines ?? [], d => [d.requirementId]);
+  const docOwner = new Map<string, string>();
   const rows = snapshot.requirements.map(r => {
     const systemId = edges(r.id).find(e => e.kind === 'belongsTo' && e.from === r.id)?.to;
     const system = systemId ? systems.get(systemId) : undefined;
@@ -108,15 +125,20 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       ...all.flatMap(t => t.ownerIds)
     ]);
     const docs = unique([...all.flatMap(t => t.relatedDocumentIds),
-      ...snapshot.documents.filter(d => d.links.includes(r.id)).map(d => d.id)]);
-    const evs = snapshot.evidence.filter(e => e.requirementId === r.id);
-    const acts = snapshot.agentActivities.filter(a => a.requirementId === r.id
-      || all.some(t => t.agentActivityIds.includes(a.id)));
-    const signals = snapshot.events.filter(e => e.requirementId === r.id);
+      ...(documentsByReq.get(r.id) ?? []).map(d => d.id)]);
+    for (const id of docs) if (!docOwner.has(id)) docOwner.set(id, r.id);
+    const evs = evidenceByReq.get(r.id) ?? [];
+    const acts = unique([...(actionsByReq.get(r.id) ?? []), ...all.flatMap(t => t.agentActivityIds)
+      .flatMap(id => activity.get(id) ?? [])]);
+    const signals = signalsByReq.get(r.id) ?? [];
+    const due = deadlines.get(r.id) ?? [];
+    const delivery = due.find(d => d.kind === 'delivery');
+    const nodes = due.filter(d => d.kind === 'node');
     const blocked = all.filter(t => t.state === 'blocked');
-    const late = r.lifecycle === 'active' && r.currentPlan < today;
+    const late = snapshot.outlook ? delivery?.state === 'overdue'
+      : r.lifecycle === 'active' && r.scheduleCoverage !== 'unknown' && r.currentPlan < today;
     const hue = system ? snapshot.systems.indexOf(system) % 5 : 5;
-    return { r, system, all, current, activePhases, relatedTasks, peopleIds, docs, evs, acts, signals, blocked, late, hue };
+    return { r, system, all, current, activePhases, relatedTasks, peopleIds, docs, evs, acts, signals, blocked, late, hue, delivery, nodes };
   });
   const byId = new Map(rows.map(row => [row.r.id, row]));
   const filtered = (filter: Filter) => rows.filter(({ r, blocked, late }) => {
@@ -217,7 +239,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     });
   }
   for (const d of documents.values()) add('document', d.id, d.title, d.version,
-    rows.find(row => row.docs.includes(d.id))?.r.id, [d.links.join(' '), d.text ?? ''].join(' '));
+    docOwner.get(d.id), [d.links.join(' '), d.text ?? ''].join(' '));
   for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
   for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);
@@ -260,7 +282,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
-  return { snapshot, viewer: bound, today, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  return { snapshot, viewer: bound, today, calendar, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     activity, events, eventsByTask, taskHistory, testRuns, testScopes, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }

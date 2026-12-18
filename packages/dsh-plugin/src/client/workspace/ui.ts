@@ -1,3 +1,4 @@
+import type { Summary } from './signals.ts';
 import type { Spotlight } from './attention.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
 import { type CameraDriver } from './camera.ts';
@@ -41,6 +42,8 @@ export type UI = {
   open: (target: Target) => void;
   trace: (kind: 'person' | 'system', id: string) => void;
   live: Set<string>;
+  unread: ReadonlySet<string>;
+  summary: (selection: Summary) => void;
   pinned?: ReadonlyMap<string, Target>;
   marks: Map<string, Spotlight>;
   compare: Target[];

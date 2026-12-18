@@ -1,4 +1,5 @@
 import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
+import { collectReadings } from './signals.ts';
 import { personalWork } from './personal.ts';
 
 export interface Spotlight {
@@ -78,6 +79,8 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
       for (const id of source.relatedDocumentIds) {
         const doc = view.documents.get(id);
         if (!doc || doc.kind !== expected || !valid(doc.updatedAt) || !doc.text) continue;
+        if (view.edges(id).some(e => e.kind === 'supersedes' && e.to === id && source.relatedDocumentIds.includes(e.from)
+          && valid(view.documents.get(e.from)?.updatedAt) && view.documents.get(e.from)?.text)) continue;
         // A completed Agent activity can disambiguate materials only when it
         // references this task AND this exact document in the authorized graph.
         const agent = task.agentActivityIds.map(a => view.activity.get(a)).find(a => a?.objectId === task.id
@@ -112,9 +115,10 @@ export function readDay(v: View, row: Row) {
     && Date.parse(c.occurredAt) <= Date.parse(v.snapshot.observedAt) && v.time(c.occurredAt).slice(0, 10) === v.today);
   const blocked = row.activePhases.some(p => p.tasks.some(t => t.state === 'blocked'));
   const open = r.lifecycle === 'active';
-  const near = Math.min(offset >= 0 ? offset : Infinity, next >= 0 ? next : Infinity, due >= 0 ? due : Infinity);
+  const known = r.scheduleCoverage !== 'unknown';
+  const near = known ? Math.min(offset >= 0 ? offset : Infinity, next >= 0 ? next : Infinity, due >= 0 ? due : Infinity) : Infinity;
   const word = (n: number) => n === 0 ? '今天' : n === 1 ? '明天' : '后天';
-  const signal = !open ? '已完成' : late ? '超期 ' + -due + ' 天'
+  const signal = !open ? '已完成' : !known ? '排期待核' : late ? '超期 ' + -due + ' 天'
     : due <= 2 ? word(due) + '交付' : changed >= 0 ? '今日改期'
     : blocked ? '任务受阻' : next <= 2 && next >= 0 ? word(next) + '下一步'
     : offset <= 2 && offset >= 0 ? word(offset) + '节点' : '交付 ' + md(r.currentPlan);
@@ -172,5 +176,5 @@ export function attention(view: View) {
     ...lead.map(id => usual.find(entry => entry.row.r.id === id)).filter((entry): entry is DayEntry => !!entry),
     ...usual.filter(entry => !lead.includes(entry.row.r.id))
   ] : usual;
-  return { entries, marks: marksFor(), marksFor, centers };
+  return { entries, marks: marksFor(), marksFor, centers, readings: collectReadings(view) };
 }

@@ -1,7 +1,8 @@
 import { md, phaseState, taskName } from './data.ts';
-import { clamp, ownsDate, projection, rowPitch, type Route } from './geometry.ts';
+import { clamp, ownsDate, projection, rowPitch, unit, type Route } from './geometry.ts';
 import { captionWidth, packCaptions } from './rail.ts';
 import { verificationRisk } from './progress.ts';
+import { finishLabel, shortDocument, urgent } from './signals.ts';
 import { icon, type UI } from './ui.ts';
 
 /** On a tablet or phone the index is a drawer. Keep the same rows and
@@ -17,7 +18,8 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const item = mine?.byReq.get(r.id)?.[0];
   const mark = ui.marks.get(r.id);
   const risks = verificationRisk(v, r.id, current);
-  const due = (late ? '超期 ' : '交付 ') + md(r.currentPlan);
+  const due = finishLabel(row);
+  const pending = nav.world.today.readings.byReq.get(r.id)?.filter(a => ui.unread.has(a.key)) ?? [];
   const changed = r.changes.at(-1);
   const reminder = item ? [item.shortTitle, item.when].join(' · ') : changed
     ? '改期 ' + md(changed.prior) + ' → ' + md(changed.next) : r.id;
@@ -38,13 +40,26 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   });
   const positions = packCaptions(captions, w, 3, 6);
   const goCurrent = () => nav.current(r.id);
+  const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
+    .filter(f => f.target.kind === 'document' && f.when != null && pin(x(f.when * unit)));
+  const lead = docs.find(d => ui.unread.has(d.key)) ?? docs[0];
+  const doc = lead && v.documents.get(lead.target.id);
+  const at = lead ? x(lead.when! * unit) : 0;
+  const docText = doc ? shortDocument(doc.title, doc.kind) + ' ' + doc.version : '';
+  const docWidth = captionWidth(docText, 12) + (docs.length > 1 ? 45 : 18);
+  const flag = x(finish.x);
+  const space = pin(flag) ? (flag > w / 2 ? [6, flag - 14] : [flag + 25, w - 6]) : [6, w - 6];
+  const center = clamp(at, space[0] + docWidth/2, space[1] - docWidth/2);
+  const badge = pending.length > 0 && h('button', { type: 'button', className: 'wn-row-news',
+    'data-row-news': r.id, 'aria-label': r.title + ' · ' + pending.length + ' 条新变化',
+    onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 13), pending.length);
   const alert = !!risks || mark?.target.kind === 'task' && !mark.fixed;
-  return h('div', { key: 'inline/' + r.id, className: 'wn-inline', 'data-inline': r.id, 'data-ink': row.hue,
+  return h('div', { key: 'inline/' + r.id, className: 'wn-inline', 'data-inline': r.id, 'data-arrival': ui.live.has(r.id), 'data-ink': row.hue,
     style: { top: y, '--ceiling': -pitch / 2 - 6 + 'px' } },
     h('div', { className: 'wn-inline-head' },
-      h('button', { type: 'button', 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
-        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title),
-      h('button', { type: 'button', className: late ? 'wn-danger' : '', 'data-place': r.id, 'data-plan': r.currentPlan,
+      h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
+        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title), badge),
+      h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '', 'data-place': r.id, 'data-plan': r.currentPlan,
         onClick: () => ui.open(title) }, icon(h, 'flag', 13), due),
       h('button', { type: 'button', className: 'wn-inline-mine', 'data-place': item?.id ?? r.id, 'data-mine-task': item?.id,
         'data-mine-tone': item?.tone, title: item?.title ?? r.title,
@@ -54,6 +69,17 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'data-place': current?.id, 'data-spot': risks && !mark?.fixed ? undefined : mark?.target.id, title: risks && !mark?.fixed ? '查看' + current?.title : mark?.reason,
         onClick: () => !mark || risks && !mark.fixed ? goCurrent() : ui.read(mark) },
         icon(h, mark?.fixed ? 'bookmark' : alert ? 'alert' : mark?.target.kind ?? 'document', 14), notice)),
+    lead && doc && docWidth <= space[1] - space[0] && h('button', { type: 'button', className: 'wn-inline-doc',
+      'data-material': doc.id, 'data-unread': ui.unread.has(lead.key), 'data-place': r.id,
+      'aria-label': r.title + ' · ' + doc.title + ' ' + doc.version + ' · ' + v.time(doc.updatedAt) + ' · ' + docs.length + ' 份交付物',
+      style: { left: center, width: docWidth },
+      onClick: () => ui.open(docs.length === 1 ? lead.target : { ...lead.target, cluster: docs.map(d => d.target) }) },
+      icon(h, 'document', 13), docText, docs.length > 1 && h('b', null, '+' + (docs.length - 1)),
+      h('svg', { className: 'wn-fact-stem', 'aria-hidden': true }, docs.map(d => {
+        const offset = x(d.when! * unit) - center;
+        return h('g', { key: d.key }, h('path', { d: 'M' + clamp(offset,-docWidth/2,docWidth/2) + ' 9 L' + offset + ' 16',
+          fill: 'none', stroke: 'currentColor' }), h('circle', { cx: offset, cy: 16, r: 2.2, fill: 'currentColor' }));
+      }))),
     pin(x(finish.x)) && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
       title: due, 'aria-label': r.title + ' · ' + due, style: { left: x(finish.x) + 6 }, onClick: () => ui.open(title) }),
     stops.map(s => {
@@ -68,6 +94,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
       if (center == null) return null;
       return h('button', { key: 'name/' + s.id, type: 'button', 'data-place': s.id, 'data-label': s.id,
         'data-same-day': !ownsDate(s) ? s.dateAnchor : undefined,
+        'data-due-node': row.nodes.find(d => d.targetId === s.id)?.state,
         className: 'wn-inline-phase ' + s.source.state,
         style: { left: center, width }, onClick: () => nav.go(s) },
         s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },

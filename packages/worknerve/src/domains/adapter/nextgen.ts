@@ -4,7 +4,7 @@
 // Every date/instant/enum/version/string-array/reference is validated strictly;
 // malformed facts never reach digest, version or SQLite.
 import type {
-  NextGenAgentActivity, NextGenBasis, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
+  NextGenAgentActivity, NextGenBasis, NextGenCalendarDay, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
@@ -126,6 +126,24 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
   };
   const uniqueStrings = (values: readonly string[]): readonly string[] => Object.freeze([...new Set(values)]);
 
+  // Exceptions belong to the provider's calendar, not the browser's locale.
+  // One date cannot simultaneously be a rest day and a make-up workday.
+  const calendar: NextGenCalendarDay[] = [];
+  if (raw.calendar !== undefined) {
+    const taken = new Set<string>();
+    if (!Array.isArray(raw.calendar)) push('calendar', 'expected array of day exceptions');
+    else raw.calendar.forEach((value: unknown, i: number) => {
+      const item = object(value), path = 'calendar[' + i + ']';
+      const date = parseNextGenDate(item?.date);
+      const label = str(item?.label, path + '.label');
+      if (!date || taken.has(date)) push(path + '.date', 'expected unique calendar date');
+      else if (item?.kind !== 'holiday' && item?.kind !== 'workday') push(path + '.kind', 'expected holiday or workday');
+      else if (label) {
+        taken.add(date);
+        calendar.push(Object.freeze({ date, label, kind: item.kind }));
+      }
+    });
+  }
   const ids = new Set<string>();
   const idTypes = new Map<string, string>();
   const register = (id: unknown, path: string, type: string): string => {
@@ -431,6 +449,7 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     sourceRevision: raw.sourceRevision,
     observedAt: observedAt as string,
     businessTimeZone: timeZone as string,
+    ...(calendar.length ? { calendar: Object.freeze(calendar.sort((a, b) => a.date.localeCompare(b.date))) } : {}),
     requirements: normalizedRequirements,
     people: byId(people), documents: byId(documents), systems: byId(systems), events: byId(events),
     evidence: byId(evidence), agentActivities: byId(agentActivities), edges: byId(edges)

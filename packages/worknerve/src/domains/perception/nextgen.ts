@@ -1,0 +1,44 @@
+import type {
+  NextGenDeadline, NextGenOutlook, NextGenWorkspaceSnapshot
+} from '@worknerve/contracts/nextgen';
+
+// Convert business dates to ordinal numbers. A 23/25-hour day counts as
+// one calendar day; a calendar exception does not move a commitment.
+function ordinal(date: string) {
+  const [year, month, day] = date.split('-').map(Number);
+  const y = year - Number(month < 3);
+  const m = (month + 9) % 12;
+  return 365 * y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400)
+    + Math.floor((153 * m + 2) / 5) + day;
+}
+
+/** The exercise clock starts with the provider's observation. Moving it
+ * reassesses the same authorized facts and does not create an occurrence. */
+export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
+  evaluation = snapshot.observedAt): NextGenOutlook {
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: snapshot.businessTimeZone,
+    year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(evaluation));
+  const today = ordinal(date);
+  const deadlines: NextGenDeadline[] = [];
+  for (const r of snapshot.requirements) {
+    if (r.lifecycle !== 'active' || r.scheduleCoverage === 'unknown') continue;
+    const add = (kind: NextGenDeadline['kind'], targetId: string, when: string) => {
+      const days = ordinal(when) - today;
+      deadlines.push(Object.freeze({ requirementId: r.id, targetId, kind, date: when, days,
+        state: days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 2 ? 'soon' : 'later' }));
+    };
+    add('delivery', r.id, r.currentPlan);
+    // A phase's planned start is not automatically an end date. Only a
+    // positively identified open next milestone gets a countdown.
+    for (const phase of r.phases) {
+      if (phase.state !== 'next' || phase.actualDate) continue;
+      const next = r.nextNode?.id === phase.id ? r.nextNode : undefined;
+      if (next && (next.state && next.state !== 'next'
+        || next.plannedDate && phase.plannedDate && next.plannedDate !== phase.plannedDate)) continue;
+      const when = next?.plannedDate ?? phase.plannedDate;
+      if (when) add('node', phase.id, when);
+    }
+  }
+  deadlines.sort((a, b) => a.days - b.days || a.targetId.localeCompare(b.targetId));
+  return Object.freeze({ date, deadlines: Object.freeze(deadlines) });
+}

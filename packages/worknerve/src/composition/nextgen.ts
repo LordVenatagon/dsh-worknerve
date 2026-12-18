@@ -7,6 +7,7 @@ import type {
   NextGenApplyResult, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
   NextGenSourceSnapshot, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
+import { nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
@@ -42,6 +43,11 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     });
   }
 
+  // Only project after a successful grant check. Historical queries use
+  // their own observation date, not the latest date in the database.
+  const assess = (snapshot: NextGenWorkspaceSnapshot): NextGenWorkspaceSnapshot =>
+    Object.freeze({ ...snapshot, outlook: nextGenOutlook(snapshot) });
+
   function runQuery(selector: NextGenQuery): NextGenQueryResult {
     const m = store.meta();
     if (!selector || typeof selector !== 'object') return { status: 'unavailable', reason: 'invalid-query' };
@@ -52,7 +58,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (version < 0) return { status: 'unavailable', reason: 'invalid-query' };
       const snapshot = store.readVersion(version);
       if (!snapshot) return { status: 'unavailable', reason: version === 0 || version > m.version ? 'not-found' : 'version-unavailable' };
-      return { status: 'ok', snapshot };
+      return { status: 'ok', snapshot: assess(snapshot) };
     }
     if (selector.kind === 'requirement') {
       if (typeof selector.requirementId !== 'string' || selector.requirementId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
@@ -74,7 +80,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   function snapshotResult(): { snapshot: NextGenWorkspaceSnapshot; version: number; digest: string; sourceRevision: number } | undefined {
     const current = store.readCurrentSnapshot();
     if (!current) return undefined;
-    return { snapshot: current, version: current.version, digest: current.digest, sourceRevision: current.sourceRevision };
+    return { snapshot: assess(current), version: current.version, digest: current.digest, sourceRevision: current.sourceRevision };
   }
 
   function openView(subject: string) {

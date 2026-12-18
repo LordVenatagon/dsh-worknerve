@@ -50,7 +50,7 @@ export class CameraDriver {
     // Leave more room for upcoming milestones than for elapsed days. Keep
     // progress legible, irrespective of how many other routes are in scope.
     const compact = (this.root?.clientWidth || width) < 960;
-    const z = compact ? clamp(height / 868, .78, 1.02) : clamp((height - 24) / 850, .655, 1.13);
+    const z = compact ? clamp(height / 834, .91, 1.02) : clamp((height - 24) / 850, .655, 1.13);
     const mine = personalWork(this.view);
     // Include recent missed dates in the initial calendar. An old overdue
     // item stays reachable by name without compressing months into a phone.
@@ -66,7 +66,11 @@ export class CameraDriver {
     const primary = centers.find(e => e.row.r.lifecycle === 'active'
         && (!mine || mine.current.some(item => item.reqId === e.row.r.id)))
       ?? centers.find(e => e.row.r.lifecycle === 'active');
-    return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + (height < 660 ? 7 : -4), z, time, key: '',
+    // Align the first visible personal row with the date bar on small
+    // screens. Keep the fourth, including its source material, in reach.
+    const originOffset = compact && mine && height >= 510
+      ? clamp(height / (2 * z) - 2.5 * rowPitch - 9, -120, -3) : height < 660 ? 7 : -4;
+    return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset, z, time, key: '',
       filter: 'active', trace: null };
   }
   resize(size: Size) {
