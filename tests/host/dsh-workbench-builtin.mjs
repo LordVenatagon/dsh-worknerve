@@ -32,6 +32,14 @@ await mkdir(shots, { recursive: true });
 let browser;
 const trials = new Set();
 
+// The expected visible date ranges below are the Dec 16 scenario in the
+// business timezone. Fix Date only, leaving real animation frames and SSE live.
+async function legacyPage(options) {
+  const page = await browser.newPage(options);
+  await page.clock.setFixedTime(new Date('2026-12-16T07:00:00Z'));
+  return page;
+}
+
 function startTrial(args) {
   const env = { ...process.env, WORKNERVE_DSH_DESKTOP_ROOT: desktop, WORKNERVE_DSH_WORKBENCH_TRACE: '1' };
   delete env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
@@ -240,12 +248,12 @@ function lum(css) {
 
 try {
   // Part 1: explicit --state trial, native main panel, accessibility, honest planned semantics, built-in updates.
-  const first = startTrial(['--state', explicitState]);
+  const first = startTrial(['--r101', '--state', explicitState]);
   await first.ready;
   assert.equal(resolve(first.reportedState), resolve(explicitState));
   await expect.poll(() => first.output.includes('来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。')).toBe(true);
   browser = await chromium.launch({ channel: 'chrome' });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await legacyPage({ viewport: { width: 1440, height: 900 } });
   const pageErrors = [];
   page.on('pageerror', e => pageErrors.push(e.message));
   page.on('console', m => { if (m.type() === 'error') pageErrors.push(m.text()); });
@@ -557,9 +565,9 @@ try {
   console.log('Atlas F-01 camera/index, F-03 one-change flag fit, F-04 planned/hollow, F-06 host theme, F-07 focus/ARIA, F-08/09/11 + built-in 12-20 -> 12-22 passed.');
 
   // Part 2: restart same --state, updates 12-24/12-26, four-change responsive/overlay/flag/typography checks.
-  const second = startTrial(['--state', explicitState]);
+  const second = startTrial(['--r101', '--state', explicitState]);
   await second.ready;
-  const page2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page2 = await legacyPage({ viewport: { width: 1440, height: 900 } });
   const secondOpened = await openAtlas(page2, second.url);
   const app2 = secondOpened.app;
   await expect(app2.locator('[data-atlas-zoom-readout]')).toHaveText('60 px/日');
@@ -600,7 +608,7 @@ try {
 
   // Fresh four-change pages by viewport: default 1440 closed/fit, Inspector open must preserve 40px/index316/canvas844,
   // then shrink to 1100x800 + Esc (F-01 regression) must show all boundaries at readable fit.
-  const page3 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page3 = await legacyPage({ viewport: { width: 1440, height: 900 } });
   const opened3 = await openAtlas(page3, second.url);
   const app3 = opened3.app;
   await expect(app3.locator('[data-atlas-zoom-readout]')).toHaveText('40 px/日');
@@ -637,7 +645,7 @@ try {
   await page3.close();
 
   // Fresh 1920 / 1366 / 1280 / 1100 pages on persisted four-change state.
-  const page1920 = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  const page1920 = await legacyPage({ viewport: { width: 1920, height: 1080 } });
   const ui1920 = await openAtlas(page1920, second.url);
   await expect(ui1920.app.locator('[data-atlas-zoom-readout]')).toHaveText('63 px/日');
   await assertClosedOverview(ui1920.app, 'fresh closed four changes 1920', { changes: 4 });
@@ -668,7 +676,7 @@ try {
   await assertAtlasGeometry(ui1920.app, 'inline Inspector probe 1920');
   await page1920.close();
 
-  const page1366 = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  const page1366 = await legacyPage({ viewport: { width: 1366, height: 768 } });
   const ui1366 = await openAtlas(page1366, second.url);
   const zoom1366 = parseFloat(await ui1366.app.locator('[data-atlas-zoom-readout]').innerText());
   assert.ok(zoom1366 >= 36 && zoom1366 <= 45, '1366 zoom should fit measured plot, got ' + zoom1366);
@@ -683,7 +691,7 @@ try {
   await page1366.screenshot({ path: join(shots, 'atlas-1366-inspector-4changes.png') });
   await page1366.close();
 
-  const page1280 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page1280 = await legacyPage({ viewport: { width: 1280, height: 800 } });
   const ui1280 = await openAtlas(page1280, second.url);
   const zoom1280 = parseFloat(await ui1280.app.locator('[data-atlas-zoom-readout]').innerText());
   assert.ok(zoom1280 >= 24 && zoom1280 <= 40, '1280 zoom should fit measured plot, got ' + zoom1280);
@@ -698,7 +706,7 @@ try {
   await page1280.screenshot({ path: join(shots, 'atlas-1280-inspector-4changes.png') });
   await page1280.close();
 
-  const page1100 = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+  const page1100 = await legacyPage({ viewport: { width: 1100, height: 800 } });
   const ui1100 = await openAtlas(page1100, second.url);
   const zoom1100 = parseFloat(await ui1100.app.locator('[data-atlas-zoom-readout]').innerText());
   assert.ok(zoom1100 >= 24 && zoom1100 <= 30, '1100 zoom should fit measured 560px plot, got ' + zoom1100);
@@ -722,7 +730,7 @@ try {
   await page1100.close();
 
   // F-03 / F-10: flags at 40 / 49 / 60 px/day, including the 12-24 intermediate vs current 12-26 pair.
-  const zoomPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const zoomPage = await legacyPage({ viewport: { width: 1440, height: 900 } });
   const zoomUi = await openAtlas(zoomPage, second.url);
   const zoomApp = zoomUi.app;
   await expect(zoomApp.locator('[data-atlas-zoom-readout]')).toHaveText('40 px/日');
@@ -750,11 +758,11 @@ try {
   console.log('Atlas four-change F-01 wide->narrow Esc, F-02 1366/1280/1100 overlay with measured widths, inline only when enough canvas, F-03 40/49/60 flag packing, F-05/F-10 readable labels/fonts passed.');
 
   // Part 3: default auto-temp trial, initial 1920 screenshot, static/reduced emphasis, cleanup.
-  const ephemeral = startTrial([]);
+  const ephemeral = startTrial(['--r101']);
   await ephemeral.ready;
   const ephemeralState = ephemeral.reportedState;
   assert.ok(existsSync(ephemeralState));
-  const page4 = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  const page4 = await legacyPage({ viewport: { width: 1920, height: 1080 } });
   const ui4 = await openAtlas(page4, ephemeral.url);
   const app4 = ui4.app;
   await expect(app4.locator('[data-atlas-zoom-readout]')).toHaveText('78 px/日');

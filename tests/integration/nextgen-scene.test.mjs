@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
+import { sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
+
+if (typeof globalThis.cancelAnimationFrame !== 'function') globalThis.cancelAnimationFrame = () => 0;
+
+const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
+const make = (rev = 1, bound = viewer) => {
+  const obj = buildBuiltinNextGenRevision(rev);
+  return project({ ...obj, schema: 'worknerve.nextgen.workspace.v1', version: obj.sourceRevision, digest: 'scene-' + rev }, bound);
+};
+const camera = { x: 998621, y: 68, z: 4.66221793635487, time: 1.3115547539464538, key: 'T-101-2-1',
+  filter: 'active', trace: null };
+const rawScene = () => ({
+  version: 1,
+  camera: { ...camera },
+  stack: [{ c: { x: 998648.688, y: -4, z: .8670588235294118, time: 1.3115547539464538, key: '', filter: 'active', trace: null } }],
+  details: [{ kind: 'task', id: 'T-101-2-1', req: 'R-101' }, { kind: 'document', id: 'DOC-101-DESIGN', req: 'R-101' }],
+  compare: [{ kind: 'document', id: 'DOC-101-DESIGN', req: 'R-101' }, { kind: 'task', id: 'T-104-4-4', req: 'R-104' }],
+  fixed: [['R-101', { kind: 'document', id: 'DOC-101-DESIGN', req: 'R-101' }]]
+});
+
+test('observation memory is scoped to the same authorized workspace and viewer, across source revisions', () => {
+  const rev1 = make(1), rev2 = make(2);
+  assert.ok(sceneKey(rev1).startsWith(scenePrefix));
+  assert.equal(sceneKey(rev1), sceneKey(rev2), 'a normal data revision does not lose the observation');
+  assert.notEqual(sceneKey(rev1), sceneKey(make(1, { personId: 'P-CHEN', binding: 'synthetic-demo', label: '合成演示身份' })));
+  assert.notEqual(sceneKey(rev1), sceneKey(make(1, null)));
+  const changed = structuredClone(buildBuiltinNextGenRevision(1));
+  changed.requirements.pop();
+  const other = project({ ...changed, schema: 'worknerve.nextgen.workspace.v1', version: 1, digest: 'other' }, viewer);
+  assert.notEqual(sceneKey(rev1), sceneKey(other), 'a different authorized portfolio never reuses the scene');
+});
+
+test('only state valid for the current view survives; revoked or unknown objects are dropped', () => {
+  const v = make(1);
+  const saved = sanitizeScene(v, rawScene());
+  assert.ok(saved);
+  assert.deepEqual(saved.camera, camera);
+  assert.equal(saved.stack.length, 1);
+  assert.deepEqual(saved.details.map(t => t.kind + '/' + t.id), ['task/T-101-2-1', 'document/DOC-101-DESIGN']);
+  assert.deepEqual(saved.compare.map(t => t.id), ['DOC-101-DESIGN', 'T-104-4-4']);
+  assert.equal(saved.fixed.length, 1);
+
+  const dirty = rawScene();
+  dirty.details.push({ kind: 'task', id: 'T-REVOKED', req: 'R-101' }, { kind: 'task', id: 'T-104-4-2', req: 'R-104' });
+  dirty.compare.push({ kind: 'document', id: 'DOC-SECRET' });
+  dirty.fixed.push(['R-101', { kind: 'document', id: 'DOC-SECRET' }]);
+  dirty.camera.trace = { kind: 'person', id: 'P-MISSING' };
+  dirty.camera.filter = 'invented';
+  dirty.stack.push({ c: { x: 'bad' } });
+  dirty.acknowledged = ['ACT-101-2', 'ACT-104-2', 'ACT-UNKNOWN', 'T-101-2-1'];
+  const cleaned = sanitizeScene(v, dirty);
+  assert.ok(cleaned);
+  assert.equal(cleaned.camera.trace, null, 'a revoked person trace is not kept');
+  assert.equal(cleaned.camera.filter, 'active', 'unknown filter falls back to the safe default');
+  assert.equal(cleaned.stack.length, 1, 'malformed bookmarks are dropped');
+  // T-104-4-2 exists in the view but is just another person's task; it is still
+  // a valid authorized object, while objects absent from the view disappear.
+  assert.ok(cleaned.details.every(t => t.id !== 'T-REVOKED'));
+  assert.ok(cleaned.compare.every(t => t.id !== 'DOC-SECRET'));
+  assert.equal(cleaned.fixed.length, 1);
+  assert.deepEqual(cleaned.acknowledged, ['ACT-101-2', 'ACT-104-2'], 'only real pending-confirmation activities keep an observation-only mute');
+  assert.deepEqual(sanitizeScene(v, rawScene()).acknowledged, []);
+  assert.equal(sanitizeScene(v, { ...rawScene(), camera: { ...camera, z: 'x' } }), undefined);
+  assert.equal(sanitizeScene(v, { ...rawScene(), version: 2 }), undefined);
+  assert.equal(sanitizeScene(v, null), undefined);
+});
+
+test('stored bookmarks omit search words and extra fields even in nested targets and legacy entries', t => {
+  const v = make(), stored = new Map(), prior = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value),
+    removeItem: key => stored.delete(key), key: index => [...stored.keys()][index],
+    get length() { return stored.size; }
+  } });
+  t.after(() => prior ? Object.defineProperty(globalThis, 'sessionStorage', prior) : Reflect.deleteProperty(globalThis, 'sessionStorage'));
+  const raw = rawScene();
+  const phrase = '异常回滚步骤';
+  raw.details[1].match = phrase;
+  raw.details[1].cluster = [{ ...raw.details[1], title: phrase }];
+  raw.compare[0].match = phrase;
+  raw.fixed[0][1].text = phrase;
+  raw.stack.push({ c: { ...camera, key: phrase }, focus: phrase });
+  raw.camera.text = phrase;
+  stored.set('different-app', 'keep');
+  saveScene(v, raw);
+  const encoded = stored.get(sceneKey(v));
+  assert.ok(encoded && !encoded.includes(phrase));
+  assert.equal(JSON.parse(encoded).details[1].cluster[0].id, 'DOC-101-DESIGN');
+  stored.set(sceneKey(v), JSON.stringify(raw));
+  assert.equal(loadScene(v).details[1].id, 'DOC-101-DESIGN');
+  assert.equal(stored.get(sceneKey(v)), encoded, 'old memory is sanitized immediately on read');
+  clearSceneStorage();
+  assert.deepEqual([...stored], [['different-app', 'keep']]);
+});
+
+test('camera restore accepts coordinates in the authorized world and rejects stale selections', () => {
+  const v = make(1);
+  const driver = new CameraDriver(v, () => {});
+  assert.equal(driver.restore({ c: { ...camera, x: 'broken' } }), false, 'malformed camera never replaces the view');
+  assert.equal(driver.restore(savedDriverState()), true);
+  assert.equal(driver.c.key, 'T-101-2-1');
+  assert.equal(driver.c.filter, 'active');
+  assert.ok(Math.abs(driver.c.z - camera.z) < 1e-9);
+  assert.equal(driver.stack.length, 1);
+  // A task that no longer belongs to the active filter is an invalid target.
+  assert.equal(driver.restore({ c: { ...camera, key: 'T-101-2-1', filter: 'changed', trace: null } }), true);
+  assert.equal(driver.c.key, 'T-101-2-1', 'R-101 has changes so it is still a valid active target');
+  assert.equal(driver.restore({ c: { ...camera, key: 'T-NO-LONGER-THERE', trace: { kind: 'person', id: 'P-REVOKED' } } }), true);
+  assert.equal(driver.c.key, '');
+  assert.equal(driver.c.trace, null);
+});
+
+function savedDriverState() {
+  const scene = sanitizeScene(make(1), rawScene());
+  return { c: scene.camera, stack: scene.stack };
+}

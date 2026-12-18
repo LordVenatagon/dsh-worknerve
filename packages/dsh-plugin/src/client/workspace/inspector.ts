@@ -1,0 +1,222 @@
+import { activityState, changeId, changeLabel, coverage, day, keyOf, kinds, phaseState, taskState,
+  type Target, type Kind } from './data.ts';
+import { eventLinks } from './eventLinks.ts';
+import { canCompare } from './compare.ts';
+import { control, icon, type UI } from './ui.ts';
+
+function termPattern(query: string) {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!terms.length) return null;
+  const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return new RegExp('(' + escaped + ')', 'gi');
+}
+
+export function countDocumentMatches(text: string, query: string) {
+  const pattern = termPattern(query);
+  if (!pattern || !text) return 0;
+  return [...text.matchAll(pattern)].length;
+}
+
+function markDocument(h: any, text: string, query: string, active: number) {
+  const pattern = termPattern(query);
+  if (!pattern) return text;
+  let ordinal = 0;
+  return text.split(pattern).map((part, i) => {
+    if (!(i % 2)) return part;
+    const index = ordinal++;
+    return h('mark', { key: i, className: index === active ? 'active' : undefined, 'data-match-index': index }, part);
+  });
+}
+
+export function inspector(ui: UI, target: Target, back: () => void, close: () => void,
+  nested: boolean, visit: (t: Target) => void, searchNav?: { index: number; count: number; step: (delta: number) => void }) {
+  const { v, h, nav, open } = ui;
+  const place = v.places.get(keyOf(target));
+  if (!place) return null;
+  const { id, kind } = target;
+  const owner = target.req ?? place.req;
+  const row = owner ? v.byId.get(owner) : undefined;
+  const contents = [];
+  const fact = (label: string, value?: string | number) => h('div', { className: 'wn-fact' },
+    h('dt', null, label), h('dd', null, value ?? '未知'));
+  const summary = (...facts: unknown[]) => h('dl', { className: 'wn-facts' }, ...facts);
+  const group = (label: string, items: unknown[]) => items.length > 0
+    ? h('section', { className: 'wn-group' }, h('h3', null, label), ...items) : null;
+  const item = (type: Kind, to: string, sub?: string) => {
+    const p = v.places.get(type + '/' + to);
+    if (!p) return null;
+    const obj = { kind: type, id: to, req: p.req ?? owner };
+    return h('button', { type: 'button', className: 'wn-item', 'data-target': to,
+      onClick: () => type === 'requirement' && to !== owner ? visit(obj) : open(obj) },
+      icon(h, type, 18), h('span', null, h('strong', null, p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
+  };
+  const mark = owner ? ui.marks.get(owner) : undefined;
+  const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
+  const fixed = !!owner && ui.pinned?.get(owner)?.id === id;
+  const comparing = !target.cluster && ui.compare.some(t => keyOf(t) === keyOf(target));
+  if (target.cluster) {
+    contents.push(group(matching ? '同样相关' : '原位记录', target.cluster.map(t => item(t.kind, t.id))));
+  } else if (mark && matching) {
+    const agent = mark.agent && v.activity.get(mark.agent);
+    contents.push(h('div', { className: 'wn-spot-reason' },
+      h('b', null, icon(h, 'bookmark'), fixed ? '已保留' : '为什么出现在这里'),
+      mark.reason, agent && h('button', { type: 'button', onClick: () => open({ kind: 'activity', id: agent.id, req: owner }) },
+        agent.agentName, ' 在这项任务中引用了它', icon(h, 'chevron-right'))));
+  }
+  if (!target.cluster && owner && (kind === 'requirement' || kind === 'phase' || kind === 'task')) {
+    contents.push(h('button', { type: 'button', className: 'wn-locate', onClick: () => visit(place) }, icon(h, 'map'), '在地图中定位'));
+  }
+  if (!target.cluster && row && (kind === 'requirement' || kind === 'change')) {
+    const { r } = row;
+    contents.push(summary(fact('当前阶段', r.lifecycle === 'completed' ? '已完成' : row.activePhases.map(p => p.title).join('、') || undefined),
+      fact('下一节点', r.nextNode && r.nextNode.title + ' · ' + (r.nextNode.plannedDate ?? '日期未知') || undefined),
+      fact('最初交付计划', r.originalPlan), fact('当前交付计划', r.currentPlan),
+      fact('资料 / 排期', coverage[r.coverage] + ' / ' + coverage[r.scheduleCoverage])));
+    contents.push(...r.limitations.map(t => h('p', { className: 'wn-gap' }, t)));
+    const records = r.changes.map((c, i) => h('article', { className: 'wn-record', 'data-occurrence': c.occurredAt,
+      'data-chosen': id === changeId(r, i) },
+      h('b', null, c.prior, ' → ', c.next),
+      h('small', null, changeLabel(c.prior, c.next)),
+      summary(fact('发生时间', v.time(c.occurredAt)), fact('改期依据', c.basis?.label),
+        fact('来源', c.basis?.source), fact('版本', c.basis?.version),
+        fact('观察时间', v.time(c.basis?.observedAt)), fact('依据编号', c.basis?.id)),
+      h('button', { type: 'button', className: 'wn-locate', onClick: () => { close(); nav.locate(day(c.next)); } },
+        icon(h, 'today'), '定位新计划')));
+    contents.push(group('改期记录 · ' + records.length + ' 次', records.reverse()),
+      group('阶段与里程碑', r.phases.map(p => item('phase', p.id,
+        phaseState[p.state] + ' · ' + (p.actualDate ? '实际 ' + p.actualDate : '计划 ' + (p.plannedDate ?? '未知'))))),
+      group('关联任务', row.relatedTasks.map(id => item('task', id))),
+      group('所属系统', row.system ? [item('system', row.system.id)] : []),
+      group('参与人员', row.peopleIds.map(pid => item('person', pid))),
+      group('交付物', row.docs.map(d => item('document', d))),
+      group('任务证据', row.evs.map(e => item('evidence', e.id))),
+      group('事件与活动', [...row.signals.map(e => item('event', e.id)), ...row.acts.map(a => item('activity', a.id))]));
+  }
+  if (kind === 'phase') {
+    const phase = v.phases.get(id)!;
+    const testing = phase.kind === 'verification';
+    contents.push(summary(fact('阶段状态', phaseState[phase.state]), fact('计划日期', phase.plannedDate),
+      fact('实际日期', phase.actualDate)), group(testing ? '测试项' : '分项进度',
+      phase.tasks.map(t => item('task', t.id, [v.result(t), t.ownerIds.map(v.name).join('、'),
+        t.actualDate ? '实际 ' + t.actualDate : t.plannedDate ? '计划 ' + t.plannedDate : '尚未排期'].filter(Boolean).join(' · ')))));
+  }
+  if (kind === 'task') {
+    const t = v.tasks.get(id)!;
+    const outcome = v.result(t);
+    const testing = v.phases.get(t.phaseId)?.kind === 'verification';
+    const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核' || outcome === '结果不一致';
+    const runs = v.testRuns.get(t.id);
+    const listed = mark && [...t.relatedDocumentIds, ...t.evidenceIds, ...t.agentActivityIds,
+      ...(runs ?? []).map(run => run.id)].includes(mark.target.id);
+    if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
+      contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
+    }
+    if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) => {
+      const context = [run.environment, run.version].filter(Boolean).join(' · ');
+      return item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
+    })));
+    contents.push(summary(fact(testing ? (concluded ? '测试结论' : '测试项状态') : '任务状态', outcome),
+      testing && concluded && fact('执行状态', taskState[t.state]),
+      fact('计划日期', t.plannedDate), fact('实际日期', t.actualDate)),
+      group('负责人', t.ownerIds.length ? t.ownerIds.map(i => item('person', i)) : ['未知']),
+      group('前置任务', [...v.prerequisites.get(id) ?? []].map(i => item('task', i))),
+      group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i))),
+      group('交付物', t.relatedDocumentIds.map(i => item('document', i))),
+      group('证据', t.evidenceIds.map(i => item('evidence', i))),
+    group('Agent 活动', t.agentActivityIds.map(i => {
+      const a = v.activity.get(i);
+      return item('activity', i, a ? activityState[a.status] + ' · ' + a.activity : undefined);
+    })));
+  }
+  if (kind === 'person' || kind === 'system') {
+    contents.push(h('button', { type: 'button', className: 'wn-locate', onClick: () => ui.trace(kind, id) },
+      icon(h, 'branch'), kind === 'person' ? '在图中追踪参与的需求' : '在图中追踪上下游系统'));
+  }
+  if (kind === 'person') {
+    const p = v.people.get(id)!;
+    contents.push(summary(fact('职责', p.title), fact('角色', p.role), fact('团队', p.team)),
+      group('参与需求', v.rows.filter(o => o.peopleIds.includes(id)).map(o => item('requirement', o.r.id))),
+      group('负责任务', [...v.tasks.values()].filter(t => t.ownerIds.includes(id)).map(t => item('task', t.id))));
+  }
+  if (kind === 'system') {
+    const s = v.systems.get(id)!;
+    contents.push(summary(fact('系统类型', s.kind)),
+      group('系统关系', v.edges(id).filter(e => e.kind !== 'belongsTo').map(e => {
+        const other = e.from === id ? e.to : e.from;
+        return item(v.systems.has(other) ? 'system' : 'person', other,
+          e.kind === 'dependsOn' ? (e.from === id ? '上游系统' : '下游系统') : e.label);
+      })),
+      group('所属需求', v.rows.filter(o => o.system?.id === id).map(o => item('requirement', o.r.id))));
+  }
+  if (kind === 'document' && !target.cluster) {
+    const d = v.documents.get(id)!;
+    const body = d.text ? (target.match ? markDocument(h, d.text, target.match, searchNav?.index ?? 0) : d.text) : '来源只提供了文档信息，暂无正文。';
+    if (target.match && searchNav && searchNav.count > 0) contents.push(h('div', { className: 'wn-doc-nav', 'data-doc-nav': searchNav.count },
+      icon(h, 'search', 14), h('span', null, '搜索命中 ', h('b', null, (searchNav.index + 1) + ' / ' + searchNav.count), ' 处：', h('em', null, target.match)),
+      h('button', { type: 'button', 'aria-label': '上一处命中', onClick: () => searchNav.step(-1) }, '上一处'),
+      h('button', { type: 'button', 'aria-label': '下一处命中', onClick: () => searchNav.step(1) }, '下一处')));
+    contents.push(h('div', { className: 'wn-doc' }, body),
+      summary(fact('交付物类型', d.kind), fact('版本', d.version), fact('最近更新', v.time(d.updatedAt))),
+      group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
+      group('关联需求', d.links.filter(r => v.req.has(r)).map(r => item('requirement', r))));
+  }
+  if (kind === 'evidence' && !target.cluster) {
+    const e = v.evidence.get(id)!;
+    contents.push(summary(fact('观察时间', v.time(e.observedAt)), fact('来源', e.source), fact('版本', e.version),
+      fact('关联节点', e.nodeId)), group('支持任务', e.taskId ? [item('task', e.taskId)] : []));
+  }
+  if (kind === 'agent') contents.push(group('活动记录',
+    v.snapshot.agentActivities.filter(a => a.agentId === id).map(a => item('activity', a.id))));
+  if (kind === 'activity') {
+    const a = v.activity.get(id)!;
+    contents.push(h('p', null, a.summary), summary(fact('活动', a.activity), fact('结果状态', activityState[a.status]),
+      fact('活动时间', v.time(a.at))), item('agent', a.agentId));
+    if (a.status === 'pending-confirmation') {
+      const muted = !!ui.acknowledged?.has(a.id);
+      const subjectTask = a.objectId ? v.tasks.get(a.objectId) : undefined;
+      const subjectPhaseKind = subjectTask ? v.phases.get(subjectTask.phaseId)?.kind : undefined;
+      const subjectClosed = subjectTask && subjectPhaseKind !== 'verification'
+        && (subjectTask.state === 'done' || subjectTask.state === 'cancelled');
+      contents.push(h('button', { type: 'button', className: 'wn-shortcut wn-ack-toggle', 'data-ack-toggle': a.id,
+        'aria-pressed': muted, onClick: () => ui.toggleAcknowledged(a.id) },
+        icon(h, muted ? 'bookmark' : 'close', 15), muted ? '恢复提醒（仅本次观察）' : '忽略建议（仅本次观察）'),
+        h('p', { className: 'wn-gap' }, muted
+          ? '此建议仅在本次观察中忽略，来源结果仍为待确认，未确认或修改任何业务事实。'
+          : '仅弱化本次观察中该建议的提醒（个人工作徽标、阅读提示），不确认、不关闭来源建议，也不改变任务、计划或测试结论。'));
+      if (subjectClosed) contents.push(h('p', { className: 'wn-gap', 'data-ack-closed': subjectTask.id },
+        '关联任务已处于“' + taskState[subjectTask.state] + '”；此建议仍为待确认，仅作参考，不计入个人工作。'));
+    }
+    if (a.objectId) contents.push(item(v.phases.has(a.objectId) ? 'phase' : 'task', a.objectId));
+  }
+  if (kind === 'event') {
+    const e = v.events.get(id)!;
+    contents.push(summary(fact('发生时间', v.time(e.at)), fact('来源', e.source), fact('事件类型', e.type),
+      e.environment !== undefined && fact('环境', e.environment), e.version !== undefined && fact('版本', e.version)));
+    if (e.objectId) contents.push(item(v.phases.has(e.objectId) ? 'phase' : 'task', e.objectId));
+    if (e.objectId && v.taskHistory.get(e.objectId)?.some(o => o.id === id)) {
+      contents.push(h('button', { type: 'button', className: 'wn-locate', 'data-visit-event': id, onClick: () => visit(target) },
+        icon(h, 'event'), '在经过中定位这条记录'));
+    }
+    contents.push(group('相关记录与依据', eventLinks(v, id).map(({ target, caption, at }) =>
+      item(target.kind, target.id, [caption, at && v.time(at)].filter(Boolean).join(' · ')))));
+  }
+  if (kind !== 'requirement' && owner) contents.push(group('所属需求', [item('requirement', owner)]));
+  return h('aside', { id: 'mp-inspector', key: keyOf(target), 'data-mp-inspector': kind,
+    className: 'wn-inspector', 'data-native': '', 'data-pane': '', role: 'dialog', 'aria-label': place.title },
+    h('div', { className: 'wn-pop-title' }, nested && control(h, 'chevron-left', '返回上个对象', back),
+      icon(h, kind, 18), kinds[kind], h('span', { className: 'wn-fill' }),
+      !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',
+        'data-compare-toggle': kind + '/' + id, 'aria-pressed': comparing,
+        title: comparing ? '把这个对象移出共同观察' : '不同需求或层级的对象可按同一时间坐标对照；不改变归属、分配或业务关系',
+        onClick: () => ui.toggleCompare({ kind, id, req: owner }) },
+        icon(h, 'layers', 15), comparing ? '移出观察' : '加入观察'),
+      !target.cluster && owner && ['document', 'task', 'evidence', 'activity'].includes(kind)
+        && h('button', { type: 'button', className: 'wn-shortcut',
+          title: '每条路线保留一处，关闭地图后恢复自动推荐', 'aria-pressed': !!fixed,
+          onClick: () => ui.fix(owner, fixed ? undefined : target) },
+          icon(h, 'bookmark', 15), fixed ? '恢复自动' : '保留在地图'),
+      control(h, 'close', '关闭详情', close)),
+    h('div', { className: 'wn-reading' }, h('small', null, kind === 'change' ? owner : id),
+      h('h2', null, kind === 'change' ? row?.r.title : place.title),
+      ...contents, h('small', null, '时间均按 ', v.snapshot.businessTimeZone, ' 显示')));
+}

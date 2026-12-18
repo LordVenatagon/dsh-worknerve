@@ -17,7 +17,7 @@ const COVERAGE = new Set(['complete', 'partial', 'unknown']);
 const LIFECYCLE = new Set(['active', 'completed']);
 const PHASE_STATE = new Set(['done', 'current', 'next', 'later', 'planned', 'unknown']);
 const TASK_STATE = new Set(['planned', 'ready', 'active', 'blocked', 'done', 'cancelled', 'unknown']);
-const AGENT_STATUS = new Set(['completed', 'active', 'queued', 'failed', 'unknown']);
+const AGENT_STATUS = new Set(['completed', 'active', 'queued', 'failed', 'unknown', 'pending-confirmation']);
 const DATE_PARTS = /^(\d{4})-(\d{2})-(\d{2})$/;
 const INSTANT_PARTS = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/;
 const MIN_YEAR = 1970;
@@ -147,8 +147,9 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const id = register(d.id, at, 'document');
     const title = str(d.title, at + '.title'); const kind = str(d.kind, at + '.kind'); const version = str(d.version, at + '.version');
     const updatedAt = instantOpt(d.updatedAt, at + '.updatedAt');
+    const text = str(d.text, at + '.text', true);
     const links = stringArray(d.links, at + '.links');
-    return Object.freeze({ id, title: title ?? '', kind: kind ?? '', version: version ?? '', ...(updatedAt !== undefined ? { updatedAt } : {}), links: uniqueStrings(links) });
+    return Object.freeze({ id, title: title ?? '', kind: kind ?? '', version: version ?? '', ...(updatedAt !== undefined ? { updatedAt } : {}), ...(text !== undefined ? { text } : {}), links: uniqueStrings(links) });
   });
   const systems: NextGenSystem[] = raw.systems.map((item: any, i: number) => {
     const s = object(item); const at = `systems[${i}]`; if (!s) { push(at, 'expected object'); return undefined as any; }
@@ -249,7 +250,9 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const requirementId = str(e.requirementId, at + '.requirementId', true);
     const objectId = str(e.objectId, at + '.objectId', true);
     const source = str(e.source, at + '.source', true);
-    return Object.freeze({ id, type: type ?? '', label: label ?? '', ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}) });
+    const environment = str(e.environment, at + '.environment', true);
+    const version = str(e.version, at + '.version', true);
+    return Object.freeze({ id, type: type ?? '', label: label ?? '', ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}), ...(environment !== undefined ? { environment } : {}), ...(version !== undefined ? { version } : {}) });
   });
   const evidence: NextGenEvidence[] = raw.evidence.map((item: any, i: number) => {
     const e = object(item); const at = `evidence[${i}]`; if (!e) { push(at, 'expected object'); return undefined as any; }

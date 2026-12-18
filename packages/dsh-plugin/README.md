@@ -30,46 +30,50 @@ Evidence and remaining limits (DSH Web only, synthetic R-101, no Electron/real e
 - **Upgrade policy and `baseline-required`:** `source_schema_meta(key='source_watermark', value='1')` records that the watermark-aware schema has been initialized. On first open of an older database without that marker, any existing reschedule history (`event` has rows, including an empty `source_watermark` left by an earlier candidate) cannot have its source revision reconstructed, so the seed persists `source_baseline_required(R-101, 'legacy-reschedule-history-without-source-watermark')` and never fabricates a watermark. For that requirement, exact replay of an already-committed observation still hits the persisted receipt first (`ok, replayed:true`, zero writes/notifications); every other sourced read-unit (different old revision or even a strictly higher revision) returns `{status:'baseline-required'}` and rolls back with zero fact/event/receipt/basis/time/watermark writes and no observe notification. The marker is not auto-cleared by later deliveries or retries; Host poller/manual trace records the fixed `baseline-required` status and backs off without committing. **An upgraded old synthetic SQLite database that already has reschedule history requires a fresh synthetic database path**; the new version does not delete, rewrite or silently reset the old database. A new database—or an old database with initial fact/grant only and zero events—upgrades cleanly and starts tracking the first sourced observation normally. Legacy minimal read-units without `occurrence` and direct unsourced `applyReschedule` retain their existing compatible semantics even on a baseline-required database (they do not write a sourced watermark or clear the marker).
 - **Verification:** `node tests/integration/r101-source-chain.test.mjs` covers watermark advance/persistence/stale zero-side-effects/legacy compatibility/built-in monotonic revisions and the F-110-01 upgrade scenarios (pre-watermark history database persists `baseline-required` and rejects old/lower/higher non-replay sourced observations with zero side effects while exact old receipt replay and legacy remain compatible; history-free upgrade tracks normally; empty-watermark candidate upgrade also becomes baseline-required); `node tests/host/dsh-source-sync.mjs` (`test:host:source-sync`) launches the installed DSH Host with a real loopback source and `POLL_MS=120`, and—without clicking any source/reschedule UI control—observes DSH Web automatically move 12-20→12-22, then fences a stale old-revision observation (`stale`, no rollback/events), recovers to 12-24, survives an HTTP outage, recovers to 12-26, and after a real Host restart on the same SQLite continues automatically to 12-28 with ordered bases `AUTO-1..5` and no `conflict`. It also runs a manual-mode Host (`POLL_MS=0`) on the same SQLite, holds the source's second page while two admitted reschedule requests arrive concurrently, and asserts both join one single-flight two-page read/commit (2 HTTP page requests, identical token, `replayed:false`, one new history entry `AUTO-6`). Finally it starts the installed Host on a downgraded #109 history database and asserts the real poller and an admitted manual trigger both record `baseline-required` with zero writes/notifications and unchanged legacy UI/history. The existing manual E2E `node tests/host/dsh-workbench.mjs` remains passing with `POLL_MS=0`.
 
-### 手动试用：临时 profile 启动真实 DSH Web（不安装到日常配置）
+## 业务地图试用
 
-**已验证环境（仅此范围）**：Windows 11 x64、Node `26+`、pnpm、仓库依赖已安装；已获授权安装的 DSH Desktop 位于 `D:\tools\dsh`（实测其 DSH Web 形态为 Desktop `0.3.0-rc.2` / Cordis `4.2.0`，Electron Node `v24.22.3`、Chrome）。不推出 Electron 独立形态、其他 DSH 版本或真实企业/发布使用。
+在 Windows 的仓库根目录运行以下命令。试用使用已安装的 DSH Web 和单独的临时 profile，只加载合成来源。在日常配置之外创建的 `DSH_HOME` 和数据库在退出时清理。需要重启继续时，给启动脚本加 `--state .\.nx\worknerve-trial` 并复用同一目录。
 
 ```powershell
-cd D:\itemPerson\dsh-worknerve-wt\atlas-workbench-ui   # 你的检出目录
 pnpm install --frozen-lockfile
-pnpm build                                    # 必须先构建出 packages/dsh-plugin/dist/dsh
+pnpm build
 $env:WORKNERVE_DSH_DESKTOP_ROOT = "D:\tools\dsh"
-pnpm trial:dsh-workbench                      # 或直接 node scripts/trial-dsh-workbench.mjs
+node scripts/trial-dsh-workbench.mjs
 ```
 
-- **临时启用（不碰日常配置）**：`scripts/trial-dsh-workbench.mjs` 只在系统临时目录创建独立 `DSH_HOME`/profile，复制正式构建的 `dist/dsh` 与必要的 Cordis/package 配置，启动安装的 DSH Web Host（`--profile worknerve-trial --host 127.0.0.1 --port 0 --no-open`）。它不读取/改写你的日常 `DSH_HOME`、profile 或设置，不安装插件到日常 DSH，不发布；启动后打印隔离状态目录、合成 SQLite 路径和 **WorkNerve 试用 URL**（含临时访问凭据，含端口，请勿分享）。
-- **进入与查看**：在 Chrome/Edge 打开打印的 URL；首次启动如看到 DSH 自带“预览版说明”，点“继续”；在 DSH **原生左侧栏点击“需求动态”**（原生 global panel 条目，带选中态），WorkNerve 占据中央主区域（DSH 外壳保留，不再有右下角悬浮按钮/抽屉）。数据仅为合成 R-101（临时 SQLite/WAL，默认内建手动合成来源，未配置外部 URL，不自动轮询）：页面标题“需求动态”与真实摘要、固定左索引 `Release preparation`（Implementation · R-101、下一节点 Verification/倒计时）、共享日期轴与时间画布（Design/Implementation/Verification/Release decision 真实节点、原计划/当前计划旗标、今日线）；点击左索引需求行、轨迹节点或改期事件打开右侧 Inspector（默认关闭），在其中查看原/当前计划、下一节点、本次变化、发生时间/来源 basis、改期历史、生命周期和获准证据 V1/V2。
-- **操作**：点击顶栏 **“合成数据”** 打开克制的演示控制 popover（不在主画布堆按钮），在“合成来源更新”按顺序点击 `模拟来源改期到 2026-12-20`、`…2026-12-22`：每次经正式读单元校验/提交与真实 observe Snapshot 原位刷新；Inspector“本次变化”可见发生时间（Asia/Singapore）`10:30:00`/`14:45:00`、来源 basis（`合成需求源改期到 <日期>`、`worknerve-synthetic-requirements`、basis 版本 `7`/`8` 对应来源 revision、观察时间 `10:30:05`/`14:45:05`）；轨迹上原计划/中间/当前计划旗标与两条改期次级事件同步更新。Esc/X 关闭 Inspector 会恢复焦点与用户相机（不重置缩放）；`适配` 可查看全部已知日期，`今天` 回到今日；`舒适/紧凑` 切换固定行高 120/96；工具栏缩放/日期前后、生命周期历史、`Ctrl+K` 搜索、主题切换均可用。关闭 Inspector 或切到 DSH 左侧“自动化任务”再回“需求动态”仍保留/重读持久状态。
-- **重启继续（持久化）**：默认无 `--state` 的自动临时目录在退出时清理，因此若要验证重启继续，请显式给一个隔离目录，例如：
-  ```powershell
-  node scripts/trial-dsh-workbench.mjs --state .\.nx\worknerve-trial
-  ```
-  完成 `12-20`、`12-22` 后输入 `q` 回车或 Ctrl+C 停止（显式 `--state` 目录保留）；再次运行**同一命令/同一目录**，新页面打开 DSH 侧栏“需求动态”并点击需求行，Inspector/摘要读回原计划 `12-18`、当前 `12-22`、改期历史 2 次；继续点击顶栏合成数据里的 `12-24`、`12-26` → 当前 `12-26`、历史 4 次、来源 basis 版本 `9`/`10`、发生时间 `2026-12-16 10:30:00`/`14:45:00`、观察时间 `10:30:05`/`14:45:05`，关闭 Inspector 后点击 `适配` 可在轨迹上看到原计划 `12-18` 与当前计划 `12-26`（多改期在次级轨合并为 `改期 ×2 · 12-15` / `改期 ×2 · 12-16`，Inspector 历史仍逐条保留 4 次），重开仍保留。`--keep-state` 可让默认自动临时目录在退出后保留（用打印的 `--state <目录>` 继续）。
-- **撤权/恢复**：在顶栏合成数据 popover 点击 `模拟来源撤权` 后主区域立即清屏受限内容并显示访问已撤销不可用（真实 observe 关闭 revoked）；仍在 popover 点击 `模拟恢复授权` 后点 `重新连接并读取` 获取新基线；迟到旧响应不会重显。
-- **退出与清理**：在该终端输入 `q` 后回车（`quit`/`exit` 也可）或 Ctrl+C；脚本只停止自己启动的 DSH Host。默认自动临时状态目录会删除；显式 `--state` 目录保留，续试用复用同一路径，清理时仅删除你指定的该试用目录。`--help` 查看参数。外部自动同步如需启用，另按上文设置 `WORKNERVE_DSH_SYNTHETIC_SOURCE_URL` 与 `WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS`（trial 脚本本身只启动默认内建手动来源，显式不继承这两个变量）；旧合成库升级提示见 `baseline-required` 策略（已有改期历史请换全新 `--state` 路径）。
-- **实测证据**：`node tests/host/dsh-workbench-builtin.mjs`（`test:host:workbench-builtin`）实际驱动本 trial 启动器与安装的 DSH Web + Chrome：从原生侧栏“需求动态”进入，验证 Atlas 布局高度/索引宽/行高、Inspector 四类对象（需求/节点/改期/证据）、搜索、缩放/今天/适配、密度、主题、生命周期历史、Esc 焦点与相机恢复、原生 panel 切换；显式 `--state` 走通 `12-18 → 12-20 → 12-22` → `q` 退出保留 → 同目录重启 → `12-24 → 12-26`，核对业务时区时间/证据/来源 basis 版本 7..10、数据库水位 revision 7..10；等待 2.2s（>默认 1500ms 外部轮询间隔）确认内建 provider 未自动轮询（trace 仅 `mode=builtin-manual pollMs=0`、无 `SOURCE_READUNIT`/无事件、current 仍 `12-18`、events=0）；对 1440×900、1920×1080、dark、窄屏 1100×800（Inspector 覆盖式）做几何防裁切/防重叠断言并输出真实截图到 `.nx/atlas/`；另启动无 `--state` 默认自动临时试用确认打印 URL 可加载、`q` 退出清理自有临时目录且 Host 停止。
-- **限制**：这是**临时 profile 的合成数据手动试用**，不是日常安装、真实企业/凭据/外网/真实身份绑定 IPC 或发布；没有实际第二用户试用反馈/满意度结论；仅一条合成 R-101（不造假其他需求/人员/进度），完整 P2 手势（触控板深入/反向镜头/惯性等）与跨层空间、多需求/多用户、真实 Adapter、Electron 独立形态等仍未做。自动同步与水位证据见上文及 `docs/reports/WN-M3-ATLAS-TIMELINE.md`。
+在 Chrome 中打开终端显示的本机试用地址。该地址含临时访问凭据，请勿分享。首次出现预览说明时选择“继续”，然后在 DSH 左侧栏点“需求动态”。在终端输入 `q` 回车或按 Ctrl+C 结束试用。
 
-## NextGen Workspace 合成组合数据基础（additive，默认关闭）
+### 从今天的工作判断能否发布
 
-下一代业务空间探索的正式数据层，与旧 R-101/Atlas 默认模式、旧数据库、旧 `/__worknerve_workbench/*` 路由完全分开。默认不设置模式时不注册 NextGen 路由、不创建 NextGen SQLite。
+1. 在新试用目录打开“我的工作”。合成演示账号周岚有 7 项当前工作和 2 项接下来的工作。先看受阻、超期和今天需处理的事。点“全量回归”可定位到“客户数据迁移演练”。按 `Home` 回到个人视野，按 `0` 在共享日历上比较 16 条需求。窄屏直接在日期线上方看需求、个人责任和风险，从左上角打开完整索引。
+2. 点“客户数据迁移演练”的需求名称看整个生命周期，点“迁移测试”直接看当前的 4 个测试项。同日的“发布决策”和“运行与复盘”共用 12/17 的日期位置。点日期节点进入下一步发布决策，点“运行与复盘”名称可直接去复盘。在缩远的总览里，把指针移到该需求轨迹上，找到“迁移开发”，点它或在它上面滚轮拉近。不同任务按共同日期对齐。看“数据 · 回执映射”由谁负责、交给哪项测试，打开设计文档 v1.3 核对“支付流水号 + 回执编号”。`Esc` 关闭详情。
+3. 在“迁移开发”按住 `Shift` 滚动，或按 `Shift + →` 进入“迁移测试”。轻滚只预览，松手后退回。一次连续手势至多跨一个阶段。点“数据一致性检查”看每轮经过，也可以直接点时间轨迹上的第三轮失败。对照三次运行从缺 128 条回执到 12 条、3 条的变化。12/16 12:10 的 Agent 分析只是待核实的假设。
+4. 保持第三轮选中，在“合成数据”里依次点三次“模拟来源更新”。第一次同时将 R-103 交付日调整到 12/30，并完成 R-101 的实现任务。第二次带来回执映射自查、评审、交付和 16:47 的修复记录，测试仍未通过。第三次带来 17:12 的复测与报告。只有 `staging · migration-2026.12.16` 的最新一轮通过，12/14、12/15 两个版本仍各自未通过，汇总显示“结果不一致”。如果历史记录缺环境或版本，无法确认同范围的冲突轮次会保留为“结果待核”，不会增加通过项。
+5. 从第三轮沿关联进入修复，再到“数据 · 回执映射”的交付记录，检查变更正文和证据。按 `Esc` 沿访问路径返回，核对仍在同一轮、同一阅读位置。按 `-` 退回父层。用日期标尺或 `[`、`]` 改变时间精度。窄屏阅读时任务身份留在顶部，向下滚动能读到复测报告并打开证据。
+6. 到“发布决策”查看发布前验证。仍只有 1 / 4 项通过。点“异常回退演练”查看缺少全量快照如何阻塞回滚与值班确认，打开共享检查单核对回滚步骤。检查单和复测均不能替代发布批准。
+7. 在“合成数据”撤销授权，确认索引、详情、共同观察和个人清单全部消失。恢复授权后显式重连，按最新快照重新读取。
 
-- **启用**：`WORKNERVE_DSH_WORKBENCH_MODE=nextgen`。可选 `WORKNERVE_DSH_NEXTGEN_DB=<sqlite路径>`；默认 `DSH_HOME/worknerve-nextgen-workspace.sqlite`。trial 启动器会转发这两个可选变量（默认不设，旧试用行为不变）。
-- **契约/来源**：`@worknerve/contracts/nextgen` 定义稳定 ID 的 Workspace 快照/来源/查询/观察类型；内建合成 provider `packages/dsh-plugin/src/backend/nextgen-synthetic.ts` 仅输出原始结构化观察（22需求=16 active+6 completed；约98阶段/142任务/8人员/30文档/5系统/22事件/27证据/22 Agent活动/659真实语义边；含R-101四次改期、长中英标题、逾期/今天/稍后/未知、partial/unknown、缺失日期/负责人/occurredAt/basis/observedAt/agent at）。来源 revision 2 推进真实 R-103 改期与 R-101 任务完成/证据/Agent活动/事件。
-- **适配与持久化**：`worknerve/src/domains/adapter/nextgen.ts` 纯校验/映射（严格 schema/类型/引用/重复 ID/自依赖/日期时刻/未知限制）；`worknerve/src/composition/nextgen.ts` 生成 SHA-256 内容寻址 command/digest，`worknerve/src/infrastructure/nextgen-store.ts` 在私有 SQLite（WAL、FULL、FK、busy_timeout、STRICT 表）单事务写归一化对象、关系边、改期历史、证据、Agent 活动、receipt/watermark 与版本快照。相同观察重放幂等；旧 revision/stale epoch/同 revision 冲突/畸形引用/源失败零副作用；重启同一 SQLite 保留全部对象/关系/版本。查询使用归一化表：全量、按 requirementId、按 objectId depth1–2 关系邻域、按历史 version。
-- **Host API（均经 `ctx.connection.admit` owner→A；未授权 B/Mallory 无读取；control 同源 POST）**：
-  - `GET /__worknerve_next/workspace`、`?requirementId=R-101`、`?objectId=T-101-2-1&depth=1`、`?version=1`
-  - `GET /__worknerve_next/events`：真实 observe SSE；初始 `snapshot`；来源更新 `invalidate`→fresh `snapshot`；撤权 `closed` reason=revoked 并断开；旧 handle 不因 grant 复活，重授后新请求/新 SSE 获取新基线。
-  - `POST /__worknerve_next/control` with same-origin + JSON `{action:'next'|'revoke'|'grant'}`：`next` 触发 provider 下一 revision 入湖；`revoke` 立即拒绝并关闭观察者；`grant` 递增 authGeneration。
-- **运行**：`pnpm build` 后，例如 PowerShell：
-  ```powershell
-  $env:WORKNERVE_DSH_DESKTOP_ROOT = "D:\tools\dsh"
-  $env:WORKNERVE_DSH_WORKBENCH_MODE = "nextgen"
-  node scripts/trial-dsh-workbench.mjs --state .\.nx\nextgen-trial
-  ```
-  用打印的带凭据 URL 在浏览器登录后即可访问 `/__worknerve_next/*`；未登录/非 owner 返回 401/403。`tests/host/dsh-nextgen-host.mjs` 为真实 DSH Web 临时 profile 冒烟；`tests/integration/nextgen-workspace.test.mjs` 为核心适配/持久化/授权/观察/重放/反例测试。本轮只建设数据/Host 基础，不改 UI 客户端或旧 R101 live；设计选型后的下一代前端接入留待后续。
+### 找依据与对照
+
+- 用 `Ctrl + K` 搜索“联合业务键”或“异常回滚步骤”。结果显示可读正文的命中片段，打开全文后可逐处定位。顶栏还可按人或系统追踪。
+- 在事件旁或对象详情点“加入观察”，也可在搜索结果按 `Ctrl + Enter` 加入并继续查找。对照带沿用同一时间比例。点对象查原文，用 × 或“清空”结束。此操作只影响观察视野。
+- 主机从经鉴权的 `/__worknerve_next/viewer` 提供合成身份。个人工作只计来源明确分配给查看者的开放责任。即使“补齐区域验收清单”还未排期，也能在个人面板找到负责人和下一件要办的事。完成项实时退出清单。主机未绑定查看者时按普通授权视图展示。
+- R-101 的“实现发布检查清单”有一条待确认建议（ACT-101-2）。可暂时忽略或恢复提醒。任务完成后这条建议仍能在历史中查到。提醒偏好只影响本次观察，不会确认建议、增加工作项或变更业务事实。
+
+**本轮聚焦单条需求（2026-12-18）。** 按维护者确认，本轮先沿同一需求的开发分支、测试项、执行轮次追到对应开发任务与设计依据，再返回原观察位置；跨需求依赖展示、影响推演与全局自由画布暂缓，保留已有对象身份、关系类型、授权查询与临时共同观察结果。总览在缩小时采用按同一日期比较进度的简化布局；深入后只展开当前焦点附近有来源依据的内容，不再把需求内部工作压成通用任务卡列表或独立表格页。
+
+**标记依据。** 每个在进行的需求从当前任务、直接依赖和有来源的证据中找可操作项。开发阶段优先采用当前任务关联的设计文档，或已完成的前置设计任务的交付物。设计阶段可读需求说明，验证和发布阶段可读验证记录。文件需要可读正文和不晚于观察时刻的更新时间。缺少依据就不推荐材料。相同优先级下，已完成且引用同一任务和当前材料的 Agent 活动、任务与文档内容的匹配程度参与排序。无法区分时并列展示。Agent 活动不能证明业务已完成。
+
+合成来源不会把尚未发生的改期、实际完成、文档更新、证据观察、Agent 活动或事件写成已观察事实：这些时间都不晚于快照的观察时刻；晚于观察时刻的只能是计划日期。验证测试项的列表、Inspector 与对照带统一显示观察到的测试结论（通过、未通过、结果待核），同时保留来源执行状态，不用“已完成”掩盖未通过的测试。判断先后时区分来源事件、计划期限与资料更新时间。对照缺少日期的对象时明示未知。任务正在依赖的依据可以在任务旁直接打开，资料的修改时间不能代替任务执行时间。
+
+选择“保留在地图”可以在当前页面临时覆盖一条路线的推荐，“恢复自动”重新跟随来源。关闭地图或撤权后清空。默认不需任何标记操作。试用只消费本地获准的合成记录，模型插件关闭，不发送正文、不发起推理或创建 Agent 会话。文档正文是可选纯文本，旧版本仅有元数据时按原样显示。
+
+**继续上次观察。** 同一标签页内刷新或暂时离开 DSH 再回来，会恢复上次的筛选、时间范围与精度、相机位置、生命周期及阶段和任务内的阅读位置、当前选中对象、打开的对象详情、临时共同观察和“保留在地图”的选择，返回按钮仍能沿之前的观察历史回溯；`Home` 或“回到我的工作”仍回到默认视野，但只调整视角，不会清空临时共同观察（要结束请点“清空”或各行的 ×）。整页刷新后 DSH 可能先显示宿主自带落地页，需再点一次左侧“需求动态”；插件重新挂载后的首帧直接恢复现场，不会先显示默认再跳动。记忆只保存在当前标签页的会话存储中，内容只有坐标、编号和观察选择，不含搜索词、业务正文或标题；它绑定当前授权工作区与查看者，工作区或身份不同不会复用。撤权、未授权或切到旧版入口会立即清除；重新授权后按最新快照重新计算。关闭标签页或新开标签页不会恢复旧位置。
+
+### 复验与回退
+
+- `node tests/host/dsh-nextgen-map.mjs` 在真实 DSH Web 与 Chrome 中检验地图手势、观察恢复、个人工作、撤权、重启和上述迁移演练。加 `--journey` 可单独复跑迁移。已安装 Playwright FFmpeg 时设 `WORKNERVE_MAP_RECORD=1` 录制过程。截图、记录和录屏位于 `.nx/map/`。
+- `node tests/host/dsh-nextgen-host.mjs` 检查主机授权、四个来源版本、关系查询、变化流和重启。运行 `node --test "tests/integration/nextgen-*.test.mjs"` 检查合成来源、时间、关联和授权投影。
+- 默认数据库为试用目录内的 `worknerve-nextgen-workspace.sqlite`。旧试用目录沿用其历史内容。要查看新样本，在新的临时目录启动即可。
+- `node scripts/trial-dsh-workbench.mjs --r101` 保留原有 R-101 工作台。点击计划和轨迹查看依据，从“合成数据”依次模拟改期到 12/20、12/22、12/24、12/26。该路径使用独立的 `worknerve-trial-r101.sqlite`，由 `node tests/host/dsh-workbench-builtin.mjs` 复验。
+- 对照 [Atlas 原体验与地图原则](../../docs/PRODUCT-ROADMAP.md#nextgen-product-principles)。本试用保留原 P2 验收义务，模拟数据、触控模拟和浏览器录屏均不覆盖企业接入、物理触控板、完整读屏及长期运行验收。

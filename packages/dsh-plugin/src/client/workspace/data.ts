@@ -1,0 +1,303 @@
+import type {
+  NextGenRequirement, NextGenPhase, NextGenTask, NextGenWorkspaceSnapshot
+} from '@worknerve/contracts/nextgen';
+
+export type Snapshot = NextGenWorkspaceSnapshot;
+/** Optional authenticated viewer binding. Personal work never comes from a
+ * guess about the display name; the host supplies this synthetic/real context. */
+export type Viewer = Readonly<{ personId: string; binding: string; label?: string }>;
+export type Req = NextGenRequirement;
+export type Phase = NextGenPhase;
+export type Task = NextGenTask;
+export type Kind = 'requirement' | 'phase' | 'task' | 'document' | 'person' | 'system'
+  | 'evidence' | 'activity' | 'agent' | 'event' | 'change';
+export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[]; match?: string };
+export type Filter = 'active' | 'completed' | 'changed' | 'late' | 'blocked' | 'all';
+export type Place = Target & { title: string; subtitle: string; keywords: string; snippet?: string };
+export const kinds: Record<Kind, string> = {
+  requirement: '需求', phase: '阶段', task: '任务', document: '交付物', person: '人员',
+  system: '系统', evidence: '证据', activity: 'Agent 活动', agent: 'Agent', event: '事件', change: '改期记录'
+};
+export const taskState = {
+  active: '进行中', ready: '待开始', blocked: '受阻', done: '已完成',
+  planned: '计划中', cancelled: '已取消', unknown: '状态未知'
+};
+export const phaseState = {
+  done: '已完成', current: '当前', next: '下一步', later: '后续', planned: '计划', unknown: '状态未知'
+};
+export const activityState = {
+  active: '进行中', queued: '排队中', completed: '已完成', failed: '失败', unknown: '未知',
+  'pending-confirmation': '待确认'
+};
+export const coverage = { complete: '完整', unknown: '未知', partial: '不完整' };
+export const dayMs = 86_400_000;
+// A business date is a calendar coordinate, not the UTC instant of observation.
+// Place date-only marks in the middle of their day, timed events at their wall time.
+export const day = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs + .5;
+export const iso = (n: number) => new Date(Math.floor(n) * dayMs).toISOString().slice(0, 10);
+export const md = (date?: string) => date ? date.slice(5).replace('-', '/') : '日期未知';
+export const daysBetween = (a: string, b: string) => day(b) - day(a);
+export const changeLabel = (a: string, b: string) => {
+  const n = daysBetween(a, b);
+  return n === 0 ? '回到原计划' : `${n > 0 ? '推迟' : '提前'} ${Math.abs(n)} 天`;
+};
+export const taskName = (t: Task, phase: Phase) =>
+  t.title.startsWith(phase.title + ' · ') ? t.title.slice(phase.title.length + 3) : t.title;
+const index = <T extends { id: string }>(list: readonly T[]) => new Map(list.map(item => [item.id, item]));
+const unique = <T>(list: T[]) => [...new Set(list)];
+export const dateOf = (p: Phase | Task) => p.actualDate ?? p.plannedDate;
+export const keyOf = (o: Target) => o.kind + '/' + o.id;
+export const changeId = (r: Req, i: number) => r.id + '/change/' + i;
+export const rowHasGap = (r: Req) => r.coverage !== 'complete' || r.scheduleCoverage !== 'complete';
+
+export function project(snapshot: Snapshot, viewer?: Viewer) {
+  if (snapshot.schema !== 'worknerve.nextgen.workspace.v1' || !Number.isSafeInteger(snapshot.version)
+    || !snapshot.digest || !snapshot.businessTimeZone) throw Error('Invalid workspace');
+  const clock = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: snapshot.businessTimeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  });
+  const time = (at?: string) => at ? clock.format(new Date(at)) : '时间未知';
+  const atDay = (at?: string) => {
+    if (!at) return;
+    const s = time(at);
+    return day(s.slice(0, 10)) - .5 + (+s.slice(11, 13) * 3600 + +s.slice(14, 16) * 60 + +s.slice(17)) / 86400;
+  };
+  const today = time(snapshot.observedAt).slice(0, 10);
+  const req = index(snapshot.requirements);
+  const phases = index(snapshot.requirements.flatMap(r => r.phases));
+  const tasks = index([...phases.values()].flatMap(p => p.tasks));
+  const people = index(snapshot.people);
+  const systems = index(snapshot.systems);
+  const documents = index(snapshot.documents);
+  const evidence = index(snapshot.evidence);
+  const activity = index(snapshot.agentActivities);
+  const events = index(snapshot.events);
+  const incident = new Map<string, Snapshot['edges'][number][]>();
+  for (const edge of snapshot.edges) {
+    for (const id of [edge.from, edge.to]) {
+      if (!incident.has(id)) incident.set(id, []);
+      incident.get(id)!.push(edge);
+    }
+  }
+  const edges = (id: string) => incident.get(id) ?? [];
+  // The task records can include additional dependencies not duplicated in
+  // the generic edge list. Index both directions without inventing new links.
+  const prerequisites = new Map<string, Set<string>>();
+  const dependents = new Map<string, Set<string>>();
+  for (const task of tasks.values()) {
+    const refs = new Set([...task.dependsOn, ...edges(task.id)
+      .filter(e => e.kind === 'dependsOn' && e.from === task.id).map(e => e.to)]);
+    prerequisites.set(task.id, refs);
+    for (const id of refs) {
+      if (!dependents.has(id)) dependents.set(id, new Set());
+      dependents.get(id)!.add(task.id);
+    }
+  }
+  const rows = snapshot.requirements.map(r => {
+    const systemId = edges(r.id).find(e => e.kind === 'belongsTo' && e.from === r.id)?.to;
+    const system = systemId ? systems.get(systemId) : undefined;
+    const all = r.phases.flatMap(p => p.tasks);
+    const activePhases = r.phases.filter(p => p.state === 'current');
+    const current = activePhases.length === 1 ? activePhases[0] : undefined;
+    // An explicit cross-link is navigable without moving or copying the task.
+    const relatedTasks = unique(edges(r.id).filter(e => e.kind === 'relatedTo')
+      .map(e => e.from === r.id ? e.to : e.from)).filter(id => tasks.has(id));
+    const peopleIds = unique([
+      ...edges(r.id).filter(e => e.kind === 'participatesIn' && e.to === r.id).map(e => e.from),
+      ...all.flatMap(t => t.ownerIds)
+    ]);
+    const docs = unique([...all.flatMap(t => t.relatedDocumentIds),
+      ...snapshot.documents.filter(d => d.links.includes(r.id)).map(d => d.id)]);
+    const evs = snapshot.evidence.filter(e => e.requirementId === r.id);
+    const acts = snapshot.agentActivities.filter(a => a.requirementId === r.id
+      || all.some(t => t.agentActivityIds.includes(a.id)));
+    const signals = snapshot.events.filter(e => e.requirementId === r.id);
+    const blocked = all.filter(t => t.state === 'blocked');
+    const late = r.lifecycle === 'active' && r.currentPlan < today;
+    const hue = system ? snapshot.systems.indexOf(system) % 5 : 5;
+    return { r, system, all, current, activePhases, relatedTasks, peopleIds, docs, evs, acts, signals, blocked, late, hue };
+  });
+  const byId = new Map(rows.map(row => [row.r.id, row]));
+  const filtered = (filter: Filter) => rows.filter(({ r, blocked, late }) => {
+    if (filter === 'all') return true;
+    if (filter === 'completed') return r.lifecycle === 'completed';
+    return r.lifecycle === 'active' && (filter === 'active' || (filter === 'changed' && r.changes.length)
+      || (filter === 'late' && late) || (filter === 'blocked' && blocked.length));
+  });
+  // The map, task history and test outcome use the same admitted, ordered
+  // observations. A source can send events out of order or omit a timestamp.
+  type Signal = Snapshot['events'][number];
+  const eventsByTask = new Map<string, Signal>();
+  const taskHistory = new Map<string, Signal[]>();
+  const testRuns = new Map<string, Signal[]>();
+  const testScopes = new Map<string, Array<{ environment?: string; version?: string; outcome: '通过' | '未通过' | '结果待核'; runs: Signal[] }>>();
+  for (const e of events.values()) {
+    if (!e.objectId || !e.at || !e.source || !(Date.parse(e.at) <= Date.parse(snapshot.observedAt))) continue;
+    const task = tasks.get(e.objectId);
+    if (!task || task.requirementId !== e.requirementId) continue;
+    const history = taskHistory.get(task.id) ?? [];
+    history.push(e);
+    taskHistory.set(task.id, history);
+  }
+  for (const [id, history] of taskHistory) {
+    history.sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!) || a.id.localeCompare(b.id));
+    const start = history.find(e => e.type === 'task-started');
+    if (start) eventsByTask.set(id, start);
+    const task = tasks.get(id)!;
+    if (phases.get(task.phaseId)?.kind !== 'verification') continue;
+    const runs = history.filter(e => e.type === 'test-passed' || e.type === 'test-failed');
+    if (!runs.length) continue;
+    const newest = runs.reverse();
+    testRuns.set(id, newest);
+    // A pass in one environment/version is never evidence for another. Each
+    // execution context gets its own latest conclusion; conflicting contexts
+    // stay visibly unresolved rather than collapsing into one green result.
+    const groups = new Map<string, Signal[]>();
+    for (const run of newest) {
+      const key = JSON.stringify([run.environment?.trim() ? run.environment : null, run.version?.trim() ? run.version : null]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(run);
+    }
+    testScopes.set(id, [...groups.values()].map(scope => {
+      const latest = scope[0];
+      // Legacy rows can lack either dimension. Matching omissions are not
+      // evidence that two runs used the same build and environment.
+      const incomplete = !latest.environment?.trim() || !latest.version?.trim();
+      const conflict = scope.some(r => r.type !== latest.type &&
+        (incomplete || Date.parse(r.at!) === Date.parse(latest.at!)));
+      return {
+        ...(latest.environment?.trim() ? { environment: latest.environment } : {}),
+        ...(latest.version?.trim() ? { version: latest.version } : {}),
+        outcome: conflict ? '结果待核' : latest.type === 'test-passed' ? '通过' : '未通过',
+        runs: scope
+      };
+    }));
+  }
+  const result = (task: Task) => {
+    if (phases.get(task.phaseId)?.kind !== 'verification' || task.state !== 'done') return taskState[task.state];
+    const scopes = testScopes.get(task.id);
+    if (!scopes?.length) return '结果待核';
+    const outcomes = new Set(scopes.map(scope => scope.outcome));
+    if (outcomes.size === 1) return scopes[0].outcome;
+    return outcomes.has('通过') && outcomes.has('未通过') ? '结果不一致' : '结果待核';
+  };
+  const name = (id: string) => people.get(id)?.name ?? id;
+  const places = new Map<string, Place>();
+  function add(kind: Kind, id: string, title: string, subtitle: string, owner?: string, extra = '') {
+    const keywords = [id, title, subtitle, owner, kinds[kind], extra].join(' ').toLowerCase();
+    const entry = { kind, id, title, subtitle, req: owner, keywords };
+    places.set(keyOf(entry), entry);
+  }
+  const dates = [day(today)];
+  for (const { r, system, all } of rows) {
+    const next = r.nextNode;
+    dates.push(day(r.originalPlan), day(r.currentPlan));
+    add('requirement', r.id, r.title, `${r.id} · ${system?.name ?? '系统未知'} · 计划 ${r.currentPlan}`, r.id,
+      [r.originalPlan, next?.title, ...r.limitations, rowHasGap(r) ? '未知 缺失 partial' : ''].join(' '));
+    for (const p of r.phases) {
+      add('phase', p.id, p.title, `${r.id} · ${r.title} · ${phaseState[p.state]}`, r.id);
+    }
+    for (const t of all) {
+      // Verification items report their observed test outcome (failed runs,
+      // awaiting result) instead of only the source task's execution state.
+      add('task', t.id, t.title, `${r.id} · ${result(t)} · ${t.ownerIds.map(name).join('、')}`, r.id,
+        [t.plannedDate, t.actualDate, ...t.ownerIds].join(' '));
+    }
+    for (const obj of [...r.phases, ...all]) {
+      if (obj.plannedDate) dates.push(day(obj.plannedDate));
+      if (obj.actualDate) dates.push(day(obj.actualDate));
+    }
+    r.changes.forEach((c, i) => {
+      dates.push(day(c.prior), day(c.next));
+      const at = atDay(c.occurredAt);
+      if (at != null) dates.push(at);
+      add('change', changeId(r, i), `${c.prior} → ${c.next}`,
+        `${r.id} · ${c.basis?.label ?? '改期依据未知'}`, r.id, [c.basis?.id, c.basis?.source, time(c.occurredAt)].join(' '));
+    });
+  }
+  for (const d of documents.values()) add('document', d.id, d.title, d.version,
+    rows.find(row => row.docs.includes(d.id))?.r.id, [d.links.join(' '), d.text ?? ''].join(' '));
+  for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
+  for (const s of systems.values()) add('system', s.id, s.name, s.kind);
+  for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);
+  for (const a of activity.values()) {
+    add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, a.requirementId,
+      [a.agentId, a.status, activityState[a.status], a.activity].join(' '));
+    add('agent', a.agentId, a.agentName, a.agentId);
+  }
+  for (const e of events.values()) {
+    const context = [e.environment, e.version].filter(Boolean).join(' · ');
+    add('event', e.id, e.label, context ? time(e.at) + ' · ' + context : time(e.at), e.requirementId,
+      [e.type, e.environment, e.version].filter(Boolean).join(' '));
+    const at = atDay(e.at);
+    if (at != null) dates.push(at);
+  }
+  for (const item of [...snapshot.agentActivities, ...snapshot.evidence, ...snapshot.documents]) {
+    const n = atDay('at' in item ? item.at : 'observedAt' in item ? item.observedAt : 'updatedAt' in item ? item.updatedAt : undefined);
+    if (n != null) dates.push(n);
+  }
+  const snippetFor = (text: string, terms: string[]) => {
+    const lower = text.toLowerCase();
+    let best = -1, length = 0;
+    for (const term of terms) {
+      if (!term) continue;
+      const index = lower.indexOf(term);
+      if (index >= 0 && (best < 0 || index < best)) { best = index; length = term.length; }
+    }
+    if (best < 0) return undefined;
+    const start = Math.max(0, best - 36), end = Math.min(text.length, best + length + 88);
+    return (start > 0 ? '…' : '') + text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '');
+  };
+  const search = (value: string) => {
+    const terms = value.toLowerCase().trim().split(/\s+/);
+    return [...places.values()].filter(p => terms.every(t => p.keywords.includes(t)))
+      .map(p => {
+        if (p.kind !== 'document' || !terms.some(Boolean)) return p;
+        const snippet = snippetFor(documents.get(p.id)?.text ?? '', terms);
+        return snippet ? { ...p, snippet } : p;
+      })
+      .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
+  };
+  const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
+  return { snapshot, viewer: bound, today, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+    activity, events, eventsByTask, taskHistory, testRuns, testScopes, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
+    start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
+}
+
+export type View = ReturnType<typeof project>;
+export type Row = View['rows'][number];
+
+// Direct links and shared people have different meanings. A shared assignee
+// never implies a dependency or a change to another requirement's plan.
+export function neighbors(view: View, row: Row) {
+  const { r, all, system } = row;
+  const incoming = new Set(all.flatMap(t => [...view.prerequisites.get(t.id) ?? []]));
+  const owns = new Set(all.map(t => t.id));
+  return view.rows.flatMap(other => {
+    if (other === row) return [];
+    const links: string[] = [];
+    const id = other.r.id;
+    const direct = view.edges(r.id).filter(e => e.to === id || e.from === id);
+    if (direct.some(e => e.kind === 'dependsOn' && e.from === r.id)
+      || other.all.some(t => incoming.has(t.id))) links.push('依赖此需求');
+    if (direct.some(e => e.kind === 'dependsOn' && e.to === r.id)
+      || other.all.some(t => [...view.prerequisites.get(t.id) ?? []].some(d => owns.has(d)))) links.push('此需求依赖当前项');
+    if (direct.some(e => e.kind === 'relatedTo')) links.push('关联需求');
+    const strong = links.length > 0;
+    if (system && other.system) {
+      if (system.id === other.system.id) links.push('同属' + system.name);
+      else {
+        const edge = view.edges(system.id).find(e => e.kind === 'dependsOn'
+          && (e.from === other.system?.id || e.to === other.system?.id));
+        if (edge) links.push(edge.to === other.system.id ? '上游系统' : '下游系统');
+      }
+    }
+    const shared = row.peopleIds.filter(pid => other.peopleIds.includes(pid));
+    if (shared.length) links.push('共同参与 · ' + shared.map(view.name).join('、'));
+    if (!links.length) return [];
+    return [{ row: other, links, strong, shared }];
+  }).sort((a, b) => Number(b.strong) - Number(a.strong)
+    || Number(b.row.r.lifecycle === 'active') - Number(a.row.r.lifecycle === 'active')
+    || b.shared.length - a.shared.length);
+}

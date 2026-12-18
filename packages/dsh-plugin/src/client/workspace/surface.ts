@@ -1,0 +1,678 @@
+import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
+import { lifecycle } from './lifecycle.ts';
+import { focusSpotlight } from './focusSpotlight.ts';
+import { explore, phaseRail } from './explore.ts';
+import { exploreStyles } from './exploreStyles.ts';
+import { dayIndex } from './dayIndex.ts';
+import type { Spotlight } from './attention.ts';
+import { CameraDriver } from './camera.ts';
+import { kinds, keyOf, neighbors, type Filter, type View, type Target } from './data.ts';
+import { projection, type Node as Landmark } from './geometry.ts';
+import { draw, colors } from './network.ts';
+import { traceInfo } from './connections.ts';
+import { calendar, routes } from './routes.ts';
+import { control, icon, type UI } from './ui.ts';
+import { countDocumentMatches, inspector } from './inspector.ts';
+import { preview, traceKey, type Preview } from './wayfinding.ts';
+import { canCompare, compareBar, compareStyles } from './compare.ts';
+import { personalWork, type MineItem } from './personal.ts';
+import { loadScene, saveScene, type Scene } from './scene.ts';
+import { styles } from './styles.ts';
+
+interface Props {
+  view: View;
+  control: (action: 'revoke' | 'next') => void;
+  canRemember: () => boolean;
+  busy: boolean;
+  failure: string;
+}
+type Menu = 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
+
+function markTerms(h: any, text: string, query: string) {
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  if (!terms.length) return text;
+  const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return text.split(new RegExp('(' + escaped + ')', 'gi'))
+    .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+}
+
+export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
+  const h = React.createElement;
+  const layout = React.useLayoutEffect ?? React.useEffect;
+  const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
+  return function Surface({ view: v, control: send, canRemember, busy, failure }: Props) {
+    const root = React.useRef<HTMLElement | null>(null);
+    const plane = React.useRef<HTMLElement | null>(null);
+    const canvas = React.useRef<HTMLCanvasElement | null>(null);
+    const [, redraw] = React.useState(0);
+    const driver = React.useRef<CameraDriver | null>(null);
+    const nav = driver.current ??= new CameraDriver(v, () => redraw(n => n + 1));
+    const [dark, setDark] = React.useState(readTheme());
+    const [indexOpen, setIndex] = React.useState(true);
+    const [fixed, keep] = React.useState(new Map<string, Target>());
+    const [compared, setCompared] = React.useState<Target[]>([]);
+    const [hot, hover] = React.useState<string | null>(null);
+    const [tip, showTip] = React.useState<Preview | null>(null);
+    const [menu, menuSet] = React.useState<Menu>(null);
+    const [query, filterText] = React.useState('');
+    const [cursor, setCursor] = React.useState(0);
+  const [details, inspect] = React.useState<Target[]>([]);
+  const [matchCursor, setMatchCursor] = React.useState(0);
+    const [acknowledged, setAcknowledged] = React.useState<string[]>([]);
+    const origin = React.useRef<HTMLElement | null>(null);
+    const [live, mark] = React.useState(new Set<string>());
+    const [changed, update] = React.useState<string[]>([]);
+    const pending = React.useRef<string[]>([]);
+    const detailsRef = React.useRef<Target[]>([]);
+    const memory = React.useRef(new Map<string, Target[]>());
+    const selection = React.useRef(nav.c.key);
+    const sceneReady = React.useRef(false);
+    const saveTimer = React.useRef(0);
+    const comparedRef = React.useRef(compared); comparedRef.current = compared;
+    const fixedRef = React.useRef(fixed); fixedRef.current = fixed;
+    const ackRef = React.useRef(acknowledged); ackRef.current = acknowledged;
+    const viewRef = React.useRef(v); viewRef.current = v;
+    // The camera selection is the single source of truth for what the reader
+    // is looking at. Each open detail stack is remembered per selected place
+    // so moving along a dependency or returning restores the matching object
+    // instead of leaving another task's or event's Inspector on screen.
+    const commit = (next: Target[]) => {
+      detailsRef.current = next;
+      inspect(next);
+      const at = nav.c.key;
+      if (at) memory.current.set(at, next);
+    };
+    // Never project old business objects with a new disclosure scope. Update
+    // the world before building any labels and reconcile the open object by ID.
+    if (nav.view !== v) {
+      const ids = v.rows.filter(({ r }) => JSON.stringify(r) !== JSON.stringify(nav.view.req.get(r.id))).map(o => o.r.id);
+      for (const event of v.events.values()) {
+        if (event.requirementId && !ids.includes(event.requirementId)
+          && JSON.stringify(event) !== JSON.stringify(nav.view.events.get(event.id))) ids.push(event.requirementId);
+      }
+      const tasks = [...v.tasks.values()].filter(t => JSON.stringify(t) !== JSON.stringify(nav.view.tasks.get(t.id)));
+      pending.current = [...ids, ...tasks.map(t => t.id)];
+      nav.reconcile(v);
+    }
+    layout(() => {
+      const el = root.current!, board = plane.current!;
+      const unbind = nav.bind(el, board);
+      // The native sidebar keeps focus after opening a panel. Move it once
+      // so the first map shortcut works without intercepting other DSH tabs.
+      if (el.getClientRects().length) el.focus({ preventScroll: true });
+      const observer = new ResizeObserver(() => nav.resize({ width: board.clientWidth, height: board.clientHeight }));
+      observer.observe(board);
+      nav.resize({ width: board.clientWidth, height: board.clientHeight });
+      const off = theme?.subscribe(() => setDark(readTheme()));
+      const hoverEvents = new AbortController();
+      const options = { signal: hoverEvents.signal };
+      let timer = 0;
+      const hide = () => { clearTimeout(timer); showTip(null); };
+      const peek = (e: PointerEvent) => {
+        hide();
+        if (e.pointerType !== 'mouse' || e.buttons) return;
+        if (nav.overviewHover && !nav.moving) {
+          const row = (e.target as HTMLElement).closest<HTMLElement>('[data-overview-row]')?.dataset.overviewRow;
+          const hit = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place;
+          hover(row ?? hit ?? nav.requirementAt(e.clientY - board.getBoundingClientRect().top) ?? null);
+          return;
+        }
+        const el = (e.target as HTMLElement).closest<HTMLElement>('[data-hint]');
+        const key = el?.dataset.place;
+        if (!key || !el || el.dataset.go || (!el.dataset.pin && !el.dataset.change)) return;
+        const rect = board.getBoundingClientRect();
+        const lens = nav.c;
+        timer = window.setTimeout(() => {
+          if (nav.c === lens && el.isConnected) showTip({
+            key, x: e.clientX - rect.left, y: e.clientY - rect.top, lens
+          });
+        }, 580);
+      };
+      board.addEventListener('pointermove', peek, options);
+      board.addEventListener('pointerleave', () => hover(null), options);
+      board.addEventListener('focusin', e => {
+        if (!nav.overviewHover) return;
+        const place = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place;
+        if (place) hover(place);
+      }, options);
+      for (const event of ['pointerleave', 'pointerdown', 'wheel', 'keydown']) board.addEventListener(event, hide, options);
+      return () => { clearTimeout(timer); hoverEvents.abort(); unbind(); off?.(); observer.disconnect(); };
+    }, []);
+    layout(() => {
+      const ids = pending.current;
+      if (!ids.length) return;
+      pending.current = [];
+      update(ids.filter(id => v.req.has(id)));
+      mark(new Set(ids));
+      const kept = detailsRef.current.filter(t => v.places.has(keyOf(t)));
+      if (kept.length !== detailsRef.current.length) commit(kept);
+      keep(old => new Map([...old].filter(([req, t]) => v.req.has(req) && v.places.has(keyOf(t)))));
+      const timer = window.setTimeout(() => mark(new Set()), 3600);
+      return () => clearTimeout(timer);
+    }, [v]);
+    // A temporary comparison follows only objects still present in the
+    // authorized snapshot. Revocation unmounts this surface entirely.
+    layout(() => {
+      setCompared(old => old.every(t => v.places.has(keyOf(t))) ? old : old.filter(t => v.places.has(keyOf(t))));
+    }, [v]);
+    const selectionKey = nav.c.key;
+    layout(() => {
+      const prior = selection.current;
+      if (prior === selectionKey) return;
+      hover(null);
+      selection.current = selectionKey;
+      if (!detailsRef.current.length) return;
+      if (!selectionKey) { commit([]); return; }
+      const saved = memory.current.get(selectionKey);
+      if (saved?.length) { commit(saved); return; }
+      const node = nav.selected;
+      // Tasks are the working units shown in a stage map. A phase or
+      // requirement view is not auto-expanded over the map; a stale Inspector
+      // simply closes so the next click opens the object actually under focus.
+      if (node?.kind === 'task') commit([{ kind: 'task', id: node.id, req: node.req }]);
+      else commit([]);
+    }, [selectionKey]);
+    // Restore the scene last left in this tab after the first layout has
+    // measured the map. Only objects still present in this exact authorized
+    // workspace/viewer survive; reset/Home still returns to personal default.
+    layout(() => {
+      if (sceneReady.current) return;
+      sceneReady.current = true;
+      const saved = loadScene(v);
+      if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack })) return;
+      selection.current = nav.c.key;
+      detailsRef.current = saved.details;
+      inspect(saved.details);
+      memory.current.clear();
+      if (nav.c.key && saved.details.length) memory.current.set(nav.c.key, saved.details);
+      setCompared(saved.compare);
+      keep(new Map(saved.fixed));
+      setAcknowledged(saved.acknowledged);
+    }, []);
+    const currentScene = (): Scene => ({
+      version: 1,
+      camera: { ...nav.c },
+      stack: nav.stack.map(bookmark => ({ c: { ...bookmark.c }, ...(bookmark.focus !== undefined ? { focus: bookmark.focus } : {}) })),
+      details: detailsRef.current,
+      compare: comparedRef.current,
+      fixed: [...fixedRef.current.entries()],
+      acknowledged: ackRef.current
+    });
+    const sceneRef = React.useRef(currentScene); sceneRef.current = currentScene;
+    const flush = () => {
+      if (sceneReady.current && canRemember()) saveScene(viewRef.current, sceneRef.current());
+    };
+    const queueSave = () => {
+      if (!sceneReady.current) return;
+      clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(flush, 140);
+    };
+    // Native scrolling need not redraw the map. It must still update the
+    // bookmark if the reader refreshes without making another selection.
+    const readPosition = (event: { target: HTMLElement }) => {
+      const el = event.target;
+      if (!nav.c.key || el.dataset?.workScroll !== nav.c.key || nav.c.scroll === el.scrollTop) return;
+      nav.c = { ...nav.c, scroll: el.scrollTop };
+      queueSave();
+    };
+    layout(queueSave, [v, nav.c, compared, fixed, details, acknowledged]);
+    layout(() => {
+      const away = () => { if (document.visibilityState === 'hidden') flush(); };
+      // Host teardown can start before pagehide. Capture the real offset
+      // here even when a final native scroll notification is still queued.
+      const leaving = () => {
+        if (!canRemember()) return;
+        const area = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
+        if (area && area.dataset.workScroll === nav.c.key && !nav.moving) {
+          nav.c = { ...nav.c, scroll: area.scrollTop };
+        }
+        flush();
+      };
+      window.addEventListener('beforeunload', leaving);
+      window.addEventListener('pagehide', flush);
+      document.addEventListener('visibilitychange', away);
+      return () => {
+        clearTimeout(saveTimer.current);
+        flush();
+        window.removeEventListener('beforeunload', leaving);
+        window.removeEventListener('pagehide', flush);
+        document.removeEventListener('visibilitychange', away);
+      };
+    }, []);
+
+    const close = () => {
+      menuSet(null);
+      commit([]);
+      const focus = origin.current;
+      requestAnimationFrame(() => (focus?.isConnected ? focus : root.current)?.focus({ preventScroll: true }));
+    };
+    const toggle = (name: Menu) => {
+      if (name === menu) return close();
+      nav.stop();
+      showTip(null);
+      if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
+      commit([]);
+      filterText('');
+      setCursor(0);
+      menuSet(name);
+    };
+    const open = (t: Target) => {
+      showTip(null);
+      if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
+      if (t.kind === 'event' && nav.local?.branch) nav.pickRecord(nav.local.branch.id, t.id);
+      menuSet(null);
+      commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
+        ...(t.match ? { match: t.match } : {}) }]);
+    };
+    const previous = () => {
+      if (detailsRef.current.length > 1) { commit(detailsRef.current.slice(0, -1)); return; }
+      if (menu || details.length) return close();
+      if (nav.c.key || nav.stack.length) nav.back();
+    };
+    const person = nav.c.trace?.kind === 'person' ? nav.c.trace.id : undefined;
+    const mine = personalWork(v, new Set(acknowledged));
+    const marks = new Map(nav.world.today.marksFor(person));
+    for (const [req, target] of fixed) {
+      const place = v.places.get(keyOf(target));
+      const route = nav.world.byId.get(req);
+      if (!place || !route || (place.req !== req && !route.row.docs.includes(place.id))) continue;
+      const auto = nav.world.today.marks.get(req);
+      const base = auto?.target.id === target.id ? auto : undefined;
+      const type = target.kind === 'document' ? v.documents.get(target.id)?.kind : '';
+      const name = type === 'design' ? '设计文档' : type === 'brief' ? '需求说明' : kinds[target.kind];
+      const mark: Spotlight = { target, label: base?.label ?? name, fixed: true, task: base?.task,
+        anchor: route.row.current?.id ?? req, reason: '你已将它保留在这条路线，关闭地图后恢复自动推荐。' };
+      marks.set(req, mark);
+    }
+    const goMineItem = (item: MineItem) => {
+      showTip(null); menuSet(null); commit([]);
+      const node = nav.nodes.get(item.id);
+      if (node) nav.go(node);
+    };
+    const local = nav.local;
+    const whole = nav.whole;
+    if (local) {
+      const mark = focusSpotlight(v, local.stage.source, local.branch?.source);
+      if (mark) marks.set(local.route.row.r.id, mark);
+      else marks.delete(local.route.row.r.id);
+    }
+    const ui: UI = { h, v, nav, hot, hover, open, live, marks, pinned: fixed, mine, goTask: goMineItem,
+      compare: compared,
+      acknowledged: new Set(acknowledged),
+      toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
+      toggleCompare: t => setCompared(old => old.some(o => keyOf(o) === keyOf(t))
+        ? old.filter(o => keyOf(o) !== keyOf(t))
+        : [...old, { kind: t.kind, id: t.id, req: t.req ?? v.places.get(keyOf(t))?.req }]),
+      clearCompare: () => setCompared([]),
+      read: m => open(m.alternative ? { ...m.target, cluster: m.alternative } : m.target),
+      fix: (req, t) => keep(old => {
+        const next = new Map(old);
+        if (t) next.set(req, { kind: t.kind, id: t.id, req });
+        else next.delete(req);
+        return next;
+      }),
+      trace: (kind, id) => {
+      commit([]); menuSet(null); nav.trace({ kind, id });
+    } };
+    const c = nav.c;
+    const row = nav.row;
+    const selected = nav.selected;
+    // Land on the original event, even if a later update changes the number
+    // of runs. Restore the reader's actual scroll offset on a return visit.
+    // During a return the destination is already in the camera while the
+    // outgoing phase is still on screen. Wait for the actual reader to mount.
+    const readingKey = local?.branch?.key ?? local?.stage.key ?? whole?.title.key;
+    const wasReading = React.useRef<{ id: string; top: number } | null>(null);
+    layout(() => {
+      const scroll = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
+      if (!scroll || scroll.dataset.workScroll !== selectionKey || nav.dock.slide) return;
+      const id = nav.c.event;
+      const record = id && scroll.querySelector<HTMLElement>('[data-record="' + CSS.escape(id) + '"]');
+      if (!record) {
+        // Each new phase has its own keyed scroll area, already at zero.
+        // Assigning scrollTop during its first frame forces a layout flush.
+        if (nav.c.scroll || wasReading.current) scroll.scrollTop = nav.c.scroll ?? 0;
+        wasReading.current = null;
+        return;
+      }
+      const visible = scroll.getBoundingClientRect();
+      const hiddenBy = root.current?.querySelector('.wn-compare')?.getBoundingClientRect().top ?? visible.bottom;
+      const space = Math.min(visible.bottom, hiddenBy) - visible.top;
+      const top = record.getBoundingClientRect().top - visible.top + scroll.scrollTop;
+      const before = wasReading.current;
+      if (nav.c.scroll == null) {
+        const bottom = top + record.offsetHeight;
+        if (top < scroll.scrollTop + 6 || bottom > scroll.scrollTop + space - Math.min(100, space * .2)) {
+          scroll.scrollTop = Math.max(0, top - (space - record.offsetHeight) * .55);
+        }
+      } else if (before?.id === id) {
+        scroll.scrollTop = nav.c.scroll + top - before.top;
+      } else scroll.scrollTop = nav.c.scroll;
+      nav.c = { ...nav.c, scroll: scroll.scrollTop };
+      wasReading.current = { id, top };
+      const from = nav.takeTickOrigin();
+      const dot = record.querySelector('i');
+      if (!from || !dot || nav.reduceMotion) return;
+      const at = dot.getBoundingClientRect();
+      const dx = from.x - (at.left + at.width / 2);
+      const dy = from.y - (at.top + at.height / 2);
+      // Follow the same event as its horizontal marker folds into the journal.
+      const motion = dot.animate([
+        { transform: 'translate(' + dx + 'px,' + dy + 'px) scale(1.22) rotate(45deg)' },
+        { transform: 'translate(' + dx * .22 + 'px,' + dy * .82 + 'px) scale(1.3) rotate(15deg)', offset: .45 },
+        { transform: 'translate(0px,0px)' }
+      ], { duration: 360, easing: 'cubic-bezier(.2,.7,.25,1)' });
+      return () => motion.cancel();
+    }, [readingKey, selectionKey, nav.c.event, nav.dock.slide === 0, nav.d.width, v, compared.length]);
+    const pr = projection(nav.lens, nav.d);
+    const { px } = pr;
+    layout(() => {
+      if (canvas.current) draw(canvas.current, nav, dark, hot);
+    });
+    const ruler = calendar(ui);
+    const results = menu === 'search' ? v.search(query) : [];
+    const pick = results[cursor];
+    const observing = pick && compared.some(t => keyOf(t) === keyOf(pick));
+    const visit = (t: Target & { snippet?: string }) => {
+      const req = t.req ?? (t.kind === 'requirement' ? t.id : null);
+      if (t.kind === 'event' && v.events.get(t.id)?.objectId && nav.followEvent(v.events.get(t.id)!.objectId!, t.id)) {
+        commit([]);
+        menuSet(null);
+      } else if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
+        commit([]);
+        menuSet(null);
+        const node = nav.find(t);
+        if (node) nav.go(node);
+      } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
+    };
+    const detail = details.filter(t => v.places.has(keyOf(t))).at(-1);
+    // A document opened from a full-text hit highlights matched terms in the
+    // body and brings the first match into view inside the reading pane.
+    const matchQuery = detail?.kind === 'document' ? detail.match ?? '' : '';
+    const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
+    const docIndex = docCount > 0 ? ((matchCursor % docCount) + docCount) % docCount : 0;
+    layout(() => { setMatchCursor(0); }, [detail?.id, matchQuery]);
+    layout(() => {
+      if (!matchQuery) return;
+      const hit = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark.active')
+        ?? root.current?.querySelector<HTMLElement>('#mp-inspector .wn-doc mark');
+      if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }, [selectionKey, detail?.id, matchQuery, docIndex, docCount]);
+    const navKeys = (e: KeyboardEvent) => {
+      const key = e.key;
+      if (key === 'Tab' && (menu || detail)) {
+        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input)')];
+        const end = options.at(-1);
+        if (e.shiftKey && e.target === options[0]) end?.focus();
+        else if (!e.shiftKey && e.target === end) options[0]?.focus();
+        else return;
+      } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'k') toggle('search');
+      else if (key === 'Escape') { showTip(null); previous(); }
+      else if (menu === 'search') {
+        if (key === 'ArrowDown' || key === 'ArrowUp') setCursor(i => Math.max(0, Math.min(results.length - 1, i + (key === 'ArrowDown' ? 1 : -1))));
+        else if (key === 'Enter' && pick && !e.isComposing && (e.target as HTMLElement).tagName === 'INPUT') {
+          if ((e.ctrlKey || e.metaKey) && canCompare(pick.kind)) ui.toggleCompare(pick);
+          else visit(pick);
+        }
+        else return;
+      } else if (key === 'Backspace' && !menu) previous();
+      // Recenter/fit are map commands: while reading an Inspector they close
+      // the reading context and return the map, instead of being ignored.
+      else if (detail && !menu && key === 'Home') { showTip(null); commit([]); nav.reset(); }
+      else if (detail && !menu && key === '0') { showTip(null); commit([]); nav.fit(); }
+      else if (menu || detail || e.ctrlKey || e.metaKey) return;
+      else if (key === '/' || key === 'i') toggle('search');
+      else if (key === 'f') nav.fit();
+      else if (e.altKey && key === 'ArrowLeft') previous();
+      else if (key === '?') toggle('help');
+      else if (key === '0') nav.fit();
+      else if (key === '[' || key === ']') nav.zoom(nav.middle, key === ']' ? 1.25 : .8, true);
+      else if (key === '+' || key === '=' || key === '-') nav.zoom(nav.middle, key === '-' ? .8 : 1.25);
+      else if (e.shiftKey && local && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        if (!e.repeat) nav.adjacent(key === 'ArrowLeft' ? -1 : 1);
+      }
+      else if (key === 'ArrowLeft' || key === 'ArrowRight') nav.pan(px * (key === 'ArrowLeft' ? -3 : 3), 0);
+      else if (key === 'ArrowUp' || key === 'ArrowDown') nav.pan(0, (key === 'ArrowUp' ? -1 : 1) * 110);
+      else if (key === 'Home') nav.reset();
+      else if (key === 'Enter' && e.target === root.current && nav.selected) open(nav.selected);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const keys = React.useRef(navKeys);
+    keys.current = navKeys;
+    React.useEffect(() => {
+      const el = root.current!;
+      const key = (e: KeyboardEvent) => {
+        if (!el.isConnected || !el.getClientRects().length || !(e.target instanceof Node)) return;
+        if (!el.contains(e.target) && e.target !== document.body) return;
+        keys.current(e);
+      };
+      document.addEventListener('keydown', key, true);
+      return () => document.removeEventListener('keydown', key, true);
+    }, []);
+    layout(() => {
+      if (!menu && !detail) return;
+      const box = root.current?.querySelector<HTMLElement>('[data-pane]');
+      const input = box?.querySelector<HTMLElement>('input,button');
+      (input || box)?.focus({ preventScroll: true });
+    }, [menu, detail]);
+    React.useEffect(() => {
+      if (menu === 'search') root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    }, [cursor, query]);
+    const filters: [Filter, string, string][] = [
+      ['all', '全部需求', 'map'],
+      ['active', '进行中', 'layers'], ['late', '超过计划', 'clock'], ['blocked', '有受阻任务', 'alert'],
+      ['changed', '有改期', 'change'], ['completed', '已完成', 'check']
+    ];
+    const activeFilter = filters.find(f => f[0] === c.filter);
+    const [overview, toggleOverview] = React.useState(false);
+    const primary = h('header', { className: 'wn-head' },
+      h('button', { type: 'button', className: 'wn-brand', 'aria-label': 'WorkNerve 返回当前进度', onClick: () => nav.reset() },
+        h('span', { className: 'wn-logo' }, icon(h, 'map', 21)), h('b', null, 'WorkNerve')),
+      h('span', { className: 'wn-separator' }, '/'),
+      control(h, 'expand', '展开需求索引', () => {
+        if ((root.current?.clientWidth ?? 0) < 960) toggle('index');
+        else setIndex(true);
+      }, { className: 'wn-ctl wn-expand' + (indexOpen ? ' mobile' : '') }),
+      h('button', { type: 'button', className: 'wn-breadcrumb', onClick: () => nav.reset() }, '业务地图'),
+      h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('layers'), 'aria-expanded': menu === 'layers' },
+        icon(h, 'layers'), activeFilter?.[1] ?? '全部需求', h('b', null, nav.visible.length), icon(h, 'chevron-down', 14)),
+      c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => nav.trace(null) },
+        icon(h, c.trace.kind), v.places.get(keyOf(c.trace))?.title, icon(h, 'close'))
+        : h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('traces') }, icon(h, 'branch'), '追踪关系'),
+      mine && h('button', { type: 'button', className: 'wn-mode wn-mine-open', 'data-mine-toggle': '',
+        'aria-expanded': menu === 'mine', 'aria-label': '我的工作：' + mine.name + '，' + mine.current.length + ' 项现在',
+        title: '查看我的工作并回到我的工作（' + (mine.label ?? '查看者身份') + '：' + mine.name + '）',
+        onClick: () => toggle('mine') }, icon(h, 'person'), h('span', { className: 'wn-mine-name' }, mine.name),
+        h('span', { className: 'wn-mine-demo' }, '演示'), h('span', { className: 'wn-mine-word' }, '我的工作'),
+        h('b', null, mine.current.length)),
+      h('span', { className: 'wn-fill' }),
+      h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': '搜索' },
+        icon(h, 'search', 18), h('span', null, '搜索需求、任务、人员或证据'), h('kbd', null, 'Ctrl K')),
+      changed.length > 0 && h('button', { type: 'button', className: 'wn-updated', onClick: () => toggle('updates'),
+        'aria-label': changed.length + ' 项更新' },
+        icon(h, 'activity'), h('b', null, changed.length), ' 项更新'),
+      h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
+        'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('i', null), '合成数据', icon(h, 'chevron-down', 14)),
+      control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', () => {
+        theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
+      }),
+      control(h, 'help', '地图操作', () => toggle('help')));
+    const linkedTo = row && selected && (c.z > 1.03 || c.trace);
+    const pathButton = (n: Landmark) => h('button', { type: 'button', className: 'wn-crumb', key: n.key,
+      title: v.places.get(keyOf(n))?.title, onClick: () => nav.go(n) },
+      n.kind === 'requirement' ? n.id : n.kind === 'phase' ? v.phases.get(n.id)?.title : n.id);
+    const toolbar = (nav.stack.length || c.key) ? h('div', { className: 'wn-map-tools', 'data-native': '' },
+      (nav.stack.length > 0 || c.key) && control(h, 'undo', '返回上个位置', () => nav.back()),
+      linkedTo && h('div', { className: 'wn-path' }, pathButton(nav.nodes.get(row.r.id)!),
+        c.z > 1.8 && selected.phase && pathButton(nav.nodes.get(selected.phase)!),
+        c.z > 3.5 && selected.task && pathButton(nav.nodes.get(selected.task)!),
+        h('button', { type: 'button', 'aria-label': '关联需求', onClick: () => toggle('links') }, icon(h, 'link'), '关联'),
+        selected.kind === 'phase' ? h('button', { type: 'button', onClick: () => open(selected) },
+          icon(h, 'task'), v.phases.get(selected.id)?.kind === 'verification' ? '测试明细' : '分项进度')
+          : h('button', { type: 'button', title: '查看当前对象详情', 'aria-label': '查看当前对象详情',
+            onClick: () => open(selected) }, icon(h, 'info', 18), '详情'))) : null;
+    const { l, r, t, b } = nav.world.bounds;
+    const mx = (n: number) => (n - l) / (r - l) * 166;
+    const my = (n: number) => (n - t) / (b - t) * 106;
+    const start = pr.inverse({ x: 0, y: 0 }), end = pr.inverse({ x: nav.d.width, y: nav.d.height });
+    const minimap = overview && h('div', { className: 'wn-minimap', 'data-native': '' },
+      h('svg', { viewBox: '0 0 166 106', 'aria-label': '全景导航', role: 'img',
+        onClick: (e: MouseEvent) => {
+          const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
+          nav.jump({ x: l + (e.clientX - rect.left) / rect.width * (r - l),
+            y: t + (e.clientY - rect.top) / rect.height * (b - t) });
+        } }, nav.visible.map(o => h('polyline', { key: o.row.r.id,
+          points: o.path.map(n => mx(n.x) + ',' + my(n.y)).join(' '), stroke: colors[o.row.hue],
+          opacity: c.trace && !traceInfo(nav, o.row) ? .18 : .84, strokeWidth: 2.5, fill: 'none', strokeLinecap: 'round' })),
+      h('rect', { x: mx(start.x), y: my(start.y), width: Math.max(3, mx(end.x) - mx(start.x)),
+        height: Math.max(3, my(end.y) - my(start.y)), rx: 3, stroke: 'var(--accent)', strokeWidth: 1.7, fill: 'var(--accent)', fillOpacity: .1 })));
+    // A single-column reader occupies the full width, including on tablets.
+    const pocket = (nav.root?.clientWidth ?? nav.d.width) < 960 || (!!(local || whole) && !nav.gutter);
+    const zoom = h('div', { className: 'wn-zoom', 'data-native': '' },
+      control(h, 'plus', '拉近', () => nav.zoom(nav.middle, 1.5)),
+      control(h, 'minus', '拉远', () => nav.zoom(nav.middle, 1 / 1.5)),
+      control(h, 'fit', '查看全部范围', () => nav.fit()),
+      control(h, 'today', '回到初始位置', () => nav.reset()),
+      control(h, 'map', '全景导航', () => toggleOverview(!overview), { 'aria-pressed': overview }));
+    const legend = pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
+      h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), '操作'),
+      zoom, h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'))
+      : h('footer', { className: 'wn-legend' },
+      local?.branch ? h('div', null,
+        h('span', null, icon(h, 'today', 14), v.snapshot.businessTimeZone),
+        h('span', null, '横向按时间刻度，纵向按发生顺序'))
+        : local ? h('div', null,
+          h('span', null, h('i', { className: 'done' }), '实际日期'),
+          h('span', null, h('i', null), '计划日期'),
+          h('span', null, h('i', { className: 'next' }), '活动记录'))
+        : h('div', null, h('span', null, h('i', { className: 'done' }), '完成'),
+        h('span', null, h('i', { className: 'current' }), '当前阶段'),
+        h('span', null, h('i', { className: 'next' }), '下一步'),
+        h('span', null, icon(h, 'flag', 14), '计划交付')),
+      h('span', { className: 'wn-fill' }),
+      h('button', { type: 'button', onClick: () => toggle('help') }, local ? '按住 Shift 用滚轮或方向键切阶段　日期栏调时间　Esc 返回' : '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
+      h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'));
+    function popover() {
+      if (!menu) return null;
+      if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': '需求索引', 'data-pane': '',
+        className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
+      const title = { data: '合成数据', help: '地图操作', search: '查找业务对象', updates: '本次更新',
+        links: '关联需求', layers: '观察范围', traces: '沿关系探索', mine: '我的工作' }[menu];
+      return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
+        className: 'wn-pop pop-' + menu },
+        menu !== 'search' && h('div', { className: 'wn-pop-title' }, h('b', null, title), control(h, 'close', '关闭', close)),
+        menu === 'layers' && h('div', { className: 'wn-menu' },
+          filters.map(([filter, label, glyph]) => h('button', { type: 'button', key: filter, 'data-filter': filter,
+            'aria-pressed': c.filter === filter, onClick: () => { close(); nav.filter(filter); } }, icon(h, glyph),
+            label, h('b', null, v.filtered(filter).length))),
+          h('h3', null, '定位需求'), nav.visible.map(({ row: o }) => h('button', { type: 'button', key: o.r.id,
+            onClick: () => visit({ kind: 'requirement', id: o.r.id }) }, o.r.id, ' ', o.r.title))),
+        menu === 'traces' && h('div', { className: 'wn-menu' },
+          h('h3', null, '人员参与和任务归属'),
+          [...v.people.values()].map(p => h('button', { type: 'button', key: p.id, 'data-person': p.id,
+            onClick: () => ui.trace('person', p.id) }, icon(h, 'person'), p.name, h('small', null, p.title))),
+          h('h3', null, '系统和上下游'),
+          [...v.systems.values()].map(s => h('button', { type: 'button', key: s.id, 'data-system': s.id,
+            onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
+        menu === 'mine' && mine && (() => {
+          const row = (item: MineItem) => h('button', { type: 'button', key: item.id, className: 'wn-mine-row tone-' + item.tone,
+            'data-mine-task': item.id, 'data-mine-req': item.reqId, 'data-mine-tone': item.tone,
+            title: item.reqId + ' · ' + item.title + ' · ' + item.outcome + ' · ' + item.when,
+            onClick: () => goMineItem(item) },
+            h('i', { className: 'wn-mine-dot' }),
+            h('span', { className: 'wn-mine-row-main' }, h('strong', null, item.title),
+              h('small', null, item.reqId + ' · ' + item.row.r.title)),
+            h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', null, item.when),
+              item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
+                title: item.pendingAgents.map(a => a.summary).join(' ') }, 'Agent 待确认 ', item.pendingAgents.length)));
+          return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
+            h('div', { className: 'wn-mine-who' },
+              h('span', { className: 'wn-face wn-mine-face', 'data-ink': mine.name.charCodeAt(0) % 5 }, mine.name.slice(0, 1)),
+              h('div', { className: 'wn-mine-who-main' }, h('b', null, mine.name),
+                h('small', null, [mine.title, mine.team].filter(Boolean).join(' · ')),
+                h('em', { 'data-mine-binding': mine.binding }, mine.label ?? '查看者绑定')),
+              h('button', { type: 'button', className: 'wn-primary wn-mine-return', 'data-mine-return': '',
+                onClick: () => { showTip(null); menuSet(null); commit([]); nav.reset(); } },
+                icon(h, 'today', 15), '回到我的工作')),
+            h('h3', { className: 'wn-mine-heading' }, '现在 ', h('b', null, mine.current.length), ' 项',
+              h('em', { className: 'wn-mine-total', 'data-mine-total': mine.all.length, 'data-mine-pending': mine.pendingAgents.length },
+                (mine.pendingAgents.length > 0 ? '待确认建议 ' + mine.pendingAgents.length + ' · ' : '') + '共 ' + mine.all.length + ' 项')),
+            mine.current.length ? h('div', { className: 'wn-mine-rows' }, mine.current.map(row))
+              : h('p', { className: 'wn-mine-empty' }, '当前没有明确分配给你的进行中工作。'),
+            mine.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, '接下来 ', h('b', null, mine.later.length), ' 项'),
+            mine.later.length > 0 && h('div', { className: 'wn-mine-rows' }, mine.later.map(row)),
+            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。“现在”按受阻、超期、今天优先，其余按计划日期排列。日期与状态来自同一授权快照。Agent 待确认建议不计入任务项或计划。'));
+        })(),
+        menu === 'links' && row && h('div', { className: 'wn-menu' },
+          h('h3', null, row.r.id + ' · ' + row.r.title),
+          neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
+            onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
+            h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
+        menu === 'data' && h('div', { className: 'wn-info' },
+          h('p', null, '仅演示数据 · 版本 ', v.snapshot.sourceRevision),
+          h('p', null, ['下一次更新包含需求改期与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
+            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'][v.snapshot.sourceRevision - 1]),
+          h('p', null, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
+          h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: busy || v.snapshot.sourceRevision >= 4,
+            onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
+          h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: busy, onClick: () => send('revoke') },
+            icon(h, 'lock'), '撤销合成授权')),
+        menu === 'updates' && changed.map(id => h('button', { key: id, type: 'button', className: 'wn-item',
+          onClick: () => visit({ kind: 'requirement', id }) }, id, ' ', v.req.get(id)?.title, icon(h, 'chevron-right'))),
+        menu === 'help' && h('div', { className: 'wn-info' },
+          h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
+          mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),
+          h('p', null, '地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。'),
+          h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。缩至全景后，指向某行可直接选择阶段。向下滚动拉远，Esc 回到上个位置。'),
+          h('p', null, '拖动或按方向键移动。+ / − 缩放地图。在日期栏滚动、捏合或按 [ / ] 单独调整时间精度。0 适配范围，Home 回到初始位置。'),
+          h('p', null, '进入阶段后，需求线停靠在标尺下方。按住 Shift 滚动或按 Shift + 左右键切换阶段，也可点两侧的阶段名。缩小回所属层级，Esc 按访问顺序返回。'),
+          h('p', null, '有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
+          h('p', null, '搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。'),
+          h('p', null, '按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。日期与时刻按 ', v.snapshot.businessTimeZone, ' 显示。')),
+        menu === 'search' && h('div', { className: 'wn-finder' },
+          h('div', { className: 'wn-input' }, icon(h, 'search', 22),
+            h('input', { type: 'text', role: 'combobox', placeholder: '输入名称、编号或人员', 'aria-label': '搜索业务对象',
+              value: query, onChange: (e: { target: HTMLInputElement }) => { filterText(e.target.value); setCursor(0); },
+              'aria-expanded': true, 'aria-controls': 'wn-results', 'aria-activedescendant': results[cursor] ? 'wn-' + cursor : undefined }),
+            control(h, 'close', '关闭', close)),
+          h('div', { role: 'listbox', id: 'wn-results', className: 'wn-results' }, results.slice(0, Math.max(35, cursor + 4)).map((item, i) =>
+            h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
+              onClick: () => visit(item) }, icon(h, item.kind, 20),
+            h('span', null, h('strong', null, item.title), h('small', null, item.subtitle),
+              item.snippet && h('small', { className: 'wn-result-snippet' }, markTerms(h, item.snippet, query))),
+            h('small', null, kinds[item.kind]))),
+          !results.length && h('p', null, '没有找到匹配的内容')),
+          pick && canCompare(pick.kind) && h('button', { type: 'button', className: 'wn-search-compare',
+            'aria-pressed': !!observing, 'data-search-compare': keyOf(pick), 'aria-keyshortcuts': 'Control+Enter Meta+Enter',
+            title: pick.title, onClick: () => ui.toggleCompare(pick) },
+            icon(h, 'layers', 16), h('span', null, pick.title), h('b', null, observing ? '移出观察' : '加入观察'), h('kbd', null, 'Ctrl ↵'))));
+    }
+    const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
+    return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
+      'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
+      'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
+      'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
+      'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
+      'data-filter': c.filter },
+      h('style', null, styles + exploreStyles + compareStyles), primary,
+      h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
+        indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
+          : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
+        h('div', { className: 'wn-chart' }, ruler,
+      h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
+        h('canvas', { ref: canvas, 'aria-hidden': true }),
+        local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
+        !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
+        compareBar(ui, overview, !!detail),
+        !detail && !menu && preview(ui, tip),
+        !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
+      legend, detail && inspector(ui, detail, previous, close, details.length > 1, visit,
+        matchQuery ? { index: docIndex, count: docCount, step: d => setMatchCursor(c => c + d) } : undefined),
+      menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
+      failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
+      h('div', { role: 'status', className: 'wn-sr' }, changed.length ? changed.join('、') + ' 有新变化' : ''));
+  };
+}

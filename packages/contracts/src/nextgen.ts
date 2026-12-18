@@ -6,7 +6,7 @@ export type NextGenCoverage = 'complete' | 'partial' | 'unknown';
 export type NextGenLifecycle = 'active' | 'completed';
 export type NextGenPhaseState = 'done' | 'current' | 'next' | 'later' | 'planned' | 'unknown';
 export type NextGenTaskState = 'planned' | 'ready' | 'active' | 'blocked' | 'done' | 'cancelled' | 'unknown';
-export type NextGenAgentStatus = 'completed' | 'active' | 'queued' | 'failed' | 'unknown';
+export type NextGenAgentStatus = 'completed' | 'active' | 'queued' | 'failed' | 'unknown' | 'pending-confirmation';
 
 export type NextGenBasis = Readonly<{
   id: string;
@@ -76,6 +76,8 @@ export type NextGenPerson = Readonly<{
 
 export type NextGenDocument = Readonly<{
   id: string; title: string; kind: string; version: string; updatedAt?: string;
+  /** Optional plain text from this document version. Absence means metadata only. */
+  text?: string;
   links: readonly string[];
 }>;
 
@@ -84,6 +86,9 @@ export type NextGenSystem = Readonly<{ id: string; name: string; kind: string }>
 export type NextGenEvent = Readonly<{
   id: string; type: string; at?: string; label: string;
   requirementId?: string; objectId?: string; source?: string;
+  /** Optional test execution context. Runs in different environments or
+   * versions must not be merged into one another's result. */
+  environment?: string; version?: string;
 }>;
 
 export type NextGenEvidence = Readonly<{
@@ -100,7 +105,9 @@ export type NextGenEdge = Readonly<{
   id: string; from: string; to: string; kind: string; label?: string;
 }>;
 
-/** Raw provider observation: nested requirements + shared collections. No version/digest. */
+/** NextGen's requirement view uses nested records for local containment.
+ * Shared objects keep their identity across typed edges. This shape does
+ * not prescribe an enterprise hierarchy or the Canonical storage model. */
 export type NextGenSourceSnapshot = Readonly<{
   schema: 'worknerve.nextgen.source.v1';
   sourceRevision: number;
@@ -146,6 +153,25 @@ export type NextGenQueryResult =
   | Readonly<{ status: 'ok'; requirement: NextGenRequirement; related: Readonly<Record<string, readonly unknown[]>>; edges: readonly NextGenEdge[]; version: number; digest: string }>
   | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
   | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' }>;
+
+/** Authenticated demo viewer binding for the personal default view.
+ * Only the built-in synthetic demonstration environment supplies this
+ * identity. It is a demo binding for presentation, not part of a source
+ * observation or workspace snapshot, and it grants no access or authority of
+ * its own: the viewer route is readable only while the same owner grant that
+ * authorizes the workspace read is active. */
+export type NextGenViewer = Readonly<{
+  personId: string;
+  binding: 'synthetic-demo';
+  label: string;
+}>;
+
+/** Result of the authenticated viewer read. `viewer: null` means the
+ * authorized snapshot is readable but does not contain the demo person, so no
+ * identity is asserted. Unavailable reasons mirror the workspace read. */
+export type NextGenViewerResult =
+  | Readonly<{ status: 'ok'; viewer: NextGenViewer | null }>
+  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'unauthorized' | 'method-not-allowed' }>;
 
 export type NextGenApplyResult =
   | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }>

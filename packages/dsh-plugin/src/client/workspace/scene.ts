@@ -1,0 +1,136 @@
+import { keyOf, type Target, type View } from './data.ts';
+
+// Observation memory stores only what the reader was looking at: camera,
+// precision, filter, current focus/stack and temporary observation choices.
+// It stores no business content and is scoped to the authorized workspace and
+// viewer. Revocation/unauthorized responses clear it in MapApp.
+export const scenePrefix = 'worknerve.nextgen.scene.v1:';
+export type SceneCamera = {
+  x: number; y: number; z: number; time: number; key: string; event?: string; scroll?: number; filter: string;
+  trace: { kind: 'person' | 'system'; id: string } | null;
+};
+export type SceneBookmark = { c: SceneCamera; focus?: string };
+export type Scene = {
+  version: 1; camera: SceneCamera; stack: SceneBookmark[];
+  details: Target[]; compare: Target[]; fixed: Array<[string, Target]>;
+  acknowledged: string[];
+};
+
+const filters = ['active', 'completed', 'changed', 'late', 'blocked', 'all'];
+function digest(text: string) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+export function sceneKey(v: View) {
+  const ids = v.rows.map(row => row.r.id).sort().join('|');
+  const who = v.viewer ? v.viewer.binding + ':' + v.viewer.personId : 'general';
+  return scenePrefix + digest(who + '|' + v.snapshot.businessTimeZone + '|' + ids);
+}
+const idsByView = new WeakMap<View, Set<string>>();
+function visibleId(v: View, raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw) return false;
+  let ids = idsByView.get(v);
+  if (!ids) {
+    ids = new Set([...v.places.values()].map(place => place.id));
+    for (const id of v.byId.keys()) ids.add(id + '/delivery');
+    idsByView.set(v, ids);
+  }
+  if (ids.has(raw)) return true;
+  // A leaf on a task is identified by the task id and the typed object id.
+  const split = raw.indexOf('/');
+  return split > 0 && v.tasks.has(raw.slice(0, split)) && v.places.has(raw.slice(split + 1));
+}
+function camera(v: View, raw: any): SceneCamera | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z), time = Number(raw.time);
+  if (![x, y, z, time].every(Number.isFinite) || z <= 0 || time <= 0) return;
+  const filter = filters.includes(raw.filter) ? raw.filter : 'active';
+  const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
+    && typeof raw.trace.id === 'string' && v.places.has(raw.trace.kind + '/' + raw.trace.id)
+    ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
+  return { x, y, z, time,
+    ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
+    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter, trace };
+}
+function baseTarget(v: View, raw: any): Target | undefined {
+  if (!raw || typeof raw !== 'object' || typeof raw.kind !== 'string' || typeof raw.id !== 'string') return;
+  const place = v.places.get(keyOf(raw));
+  if (!place || place.kind !== raw.kind || place.id !== raw.id) return;
+  const req = typeof raw.req === 'string' && v.byId.has(raw.req) ? raw.req : undefined;
+  return { kind: place.kind, id: place.id, ...(req ? { req } : {}) };
+}
+function target(v: View, raw: any, cluster: boolean): Target | undefined {
+  const base = baseTarget(v, raw);
+  if (!base) return;
+  if (!cluster || !Array.isArray(raw.cluster)) return base;
+  const alternatives = raw.cluster.map((item: any) => baseTarget(v, item)).filter((item: Target | undefined): item is Target => !!item);
+  return alternatives.length ? { ...base, cluster: alternatives } : base;
+}
+function targets(v: View, list: any, limit: number, cluster: boolean) {
+  return (Array.isArray(list) ? list : []).flatMap((raw: any) => {
+    const item = target(v, raw, cluster);
+    return item ? [item] : [];
+  }).slice(0, limit);
+}
+
+/** Accept only state valid for this exact authorized workspace/viewer. */
+export function sanitizeScene(v: View, raw: any): Scene | undefined {
+  if (!raw || raw.version !== 1) return;
+  const c = camera(v, raw.camera);
+  if (!c) return;
+  const stack = (Array.isArray(raw.stack) ? raw.stack : []).flatMap((entry: any) => {
+    const c = camera(v, entry?.c);
+    return c ? [{ c, ...(visibleId(v, entry.focus) ? { focus: entry.focus } : {}) }] : [];
+  }).slice(-48);
+  const fixed = (Array.isArray(raw.fixed) ? raw.fixed : []).flatMap((entry: any) => {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !v.byId.has(entry[0])) return [];
+    const t = target(v, entry[1], false);
+    if (!t) return [];
+    const place = v.places.get(keyOf(t));
+    const route = v.byId.get(entry[0])!;
+    if (!place || (place.req !== entry[0] && !route.docs.includes(place.id))) return [];
+    return [[entry[0], t]] as [[string, Target]];
+  }).slice(0, 16);
+  const acknowledged = (Array.isArray(raw.acknowledged) ? raw.acknowledged : [])
+    .filter((id: any) => typeof id === 'string' && v.activity.get(id)?.status === 'pending-confirmation').slice(0, 32);
+  return { version: 1, camera: c, stack, details: targets(v, raw.details, 16, true),
+    compare: targets(v, raw.compare, 16, false), fixed, acknowledged };
+}
+
+function storage(): Storage | undefined {
+  try { return typeof sessionStorage === 'undefined' ? undefined : sessionStorage; } catch { return undefined; }
+}
+export function loadScene(v: View): Scene | undefined {
+  try {
+    const store = storage();
+    const key = sceneKey(v);
+    const text = store?.getItem(key);
+    if (!text || !store) return;
+    // Immediately retire any free text written by earlier builds.
+    store.removeItem(key);
+    const clean = sanitizeScene(v, JSON.parse(text));
+    if (clean) store.setItem(key, JSON.stringify(clean));
+    return clean;
+  } catch { return undefined; }
+}
+export function saveScene(v: View, scene: Scene) {
+  // In-memory targets can include search text, previews and clustered items.
+  // Apply the same allowlist on every write, including a pagehide flush.
+  try {
+    const clean = sanitizeScene(v, scene);
+    if (clean) storage()?.setItem(sceneKey(v), JSON.stringify(clean));
+  } catch { /* storage unavailable or full */ }
+}
+export function clearSceneStorage() {
+  try {
+    const store = storage();
+    if (!store) return;
+    const keys: string[] = [];
+    for (let i = 0; i < store.length; i++) { const key = store.key(i); if (key?.startsWith(scenePrefix)) keys.push(key); }
+    for (const key of keys) store.removeItem(key);
+  } catch { /* nothing to clear */ }
+}

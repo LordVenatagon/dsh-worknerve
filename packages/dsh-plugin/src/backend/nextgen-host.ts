@@ -2,7 +2,8 @@
 // The legacy R-101 workbench routes/mode stay untouched; authentication uses the
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
-import { buildBuiltinNextGenRevision } from './nextgen-synthetic.ts';
+import type { NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
+import { buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -112,6 +113,26 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     return send(response, result);
   });
 
+  // Authenticated demo viewer binding for the personal default view. This is a
+  // read-only presentation binding, not a business fact: it never enters the
+  // source observation or workspace snapshot, and it is resolved only from the
+  // same authorized snapshot read that the workspace route exposes. If that
+  // read is unavailable (no grant, revoked, ...) the route answers with the
+  // same status/reason and never reveals an identity on its own.
+  const demoViewer: NextGenViewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
+  register(base + '/viewer', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' } satisfies NextGenViewerResult, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' } satisfies NextGenViewerResult, 405);
+    const active = await ensureRuntime();
+    const result = active.query('A', { kind: 'workspace' });
+    if (result.status === 'unavailable') return send(response, result, statusFor(result.reason));
+    // Only assert the demo identity when the authorized snapshot really holds
+    // that person; never return a personId that is absent from the snapshot.
+    const present = result.snapshot.people.some((person: any) => person.id === demoViewer.personId);
+    return send(response, { status: 'ok', viewer: present ? demoViewer : null } satisfies NextGenViewerResult);
+  });
+
   register(base + '/events', async (request: any, response: any) => {
     const allowed = admit(request);
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
@@ -165,9 +186,9 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     try {
       if (action === 'next') {
         const current = active.meta().sourceRevision;
-        const target = Math.max(1, current) + 1;
-        if (target > 2) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
-        const result = await active.ingest(buildBuiltinNextGenRevision(target as 1 | 2), { expectedEpoch: active.meta().epoch });
+        const target = builtinNextGenRevisions.find(revision => revision > current);
+        if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
+        const result = await active.ingest(buildBuiltinNextGenRevision(target), { expectedEpoch: active.meta().epoch });
         if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }

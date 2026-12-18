@@ -30,7 +30,7 @@ function usage() {
     'WorkNerve 临时 DSH Web 手动试用启动器',
     '',
     '用法:',
-    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state]',
+    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -39,6 +39,7 @@ function usage() {
     '选项:',
     '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
+    '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --help, -h       显示帮助',
     '',
     '默认不指定 --state 时，脚本在系统临时目录创建独立 DSH_HOME/profile；',
@@ -52,10 +53,12 @@ function parseArgs(argv) {
   let explicitState;
   let keepState = false;
   let help = false;
+  let legacy = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
+    else if (arg === '--r101') legacy = true;
     else if (arg === '--state') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) throw Error('--state 需要一个目录参数');
@@ -65,7 +68,7 @@ function parseArgs(argv) {
       throw Error('未知参数: ' + arg);
     }
   }
-  return { explicitState, keepState, help };
+  return { explicitState, keepState, help, legacy };
 }
 
 let options;
@@ -185,27 +188,32 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('DSH 安装: ' + desktop);
   console.log('试用状态目录: ' + stateDir);
   console.log('试用 profile: ' + profile);
-  console.log('合成数据库（仅 R-101 临时 SQLite/WAL）: ' + dbPath);
-  console.log('WorkNerve 试用 URL: ' + launchUrl);
+  console.log('合成数据库（SQLite/WAL）: ' + (options.legacy ? dbPath : mapDatabase()));
+  console.log('WorkNerve 试用 URL: ' + launchUrl + (options.legacy ? '#wnw-r101' : ''));
   console.log('来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
-  console.log('进入: 在 Chrome/Edge 打开上面的 URL（含临时访问凭据，请勿分享）；');
-  console.log('      首次启动如出现 DSH“预览版说明”，点击“继续”；在 DSH 原生左侧栏点击“需求动态”，进入占满中央主区域的 Atlas 工作台。');
-  console.log('试用: 初始 R-101 原/当前计划 2026-12-18、下一节点 Verification 2026-12-20；点击左侧 Release preparation 行或轨迹节点打开右侧 Inspector。');
-  console.log('      点击顶栏“合成数据”打开演示控制 popover，按顺序点击：');
-  console.log('        模拟来源改期到 2026-12-20 → 2026-12-22 → 2026-12-24 → 2026-12-26');
-  console.log('      每次均由真实受管 R-101 读单元提交 + store observe Snapshot 刷新；在 Inspector 的“本次变化”查看发生时间（Asia/Singapore）/来源依据，或点击“获准证据”。');
-  console.log('      关闭 Inspector（Esc/X）可回到完整轨迹；切换 DSH 左侧“自动化任务”再回“需求动态”或重开可核对保留；合成撤权立即清屏、恢复授权后点“重新连接并读取”读取新基线。');
-  console.log('重启继续: 停止后以同一隔离状态目录重新启动本脚本即可继续下一条内建序列（12-24、12-26）。');
+  console.log('请在 Chrome 或 Edge 打开上面的 URL，临时访问凭据请勿分享。');
+  console.log('如果出现预览说明，点“继续”，再从 DSH 左侧栏进入“需求动态”。');
+  if (options.legacy) {
+    console.log('旧版 Atlas 可查看 R-101 的计划、阶段和证据。打开“合成数据”，按顺序执行四次模拟改期。');
+    console.log('重新使用同一状态目录和 --r101 可从上次的进度继续。');
+  } else {
+    console.log('初次进入业务地图，在当前开发节点上方点“设计文档”。滚轮深入，拖动平移，Esc 返回，Home 回到当前进度。');
+    console.log('点“合成数据”中的“模拟来源更新”，查看任务完成后的证据与改期。保留状态目录后重启将恢复到最新版本。');
+  }
   console.log('退出: 在本终端输入 q 后回车，或按 Ctrl+C。' +
     (ephemeral && !options.keepState
       ? '将停止本脚本启动的 DSH Host 并清理自动创建的临时状态目录。'
       : '将停止本脚本启动的 DSH Host；保留状态目录（清理时请只删除该试用目录）。'));
   if (!(ephemeral && !options.keepState)) {
-    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"');
+    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.legacy ? ' --r101' : ''));
   }
   if (trace) console.log('（已启用 WORKNERVE_DSH_WORKBENCH_TRACE=1，仅打印固定 Host 状态标记。）');
   console.log('');
+}
+
+function mapDatabase() {
+  return process.env.WORKNERVE_DSH_NEXTGEN_DB || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
 }
 
 function startHost({ executable, cli, temp, dbPath }) {
@@ -226,9 +234,10 @@ function startHost({ executable, cli, temp, dbPath }) {
     WORKNERVE_DSH_WORKBENCH_DB: dbPath
   };
   if (trace) env.WORKNERVE_DSH_WORKBENCH_TRACE = '1';
-  // Optional additive NextGen Workspace Host API (default unset keeps legacy UI/routes only).
-  if (process.env.WORKNERVE_DSH_WORKBENCH_MODE) env.WORKNERVE_DSH_WORKBENCH_MODE = process.env.WORKNERVE_DSH_WORKBENCH_MODE;
-  if (process.env.WORKNERVE_DSH_NEXTGEN_DB) env.WORKNERVE_DSH_NEXTGEN_DB = process.env.WORKNERVE_DSH_NEXTGEN_DB;
+  // Trial defaults to the business map. Use --r101 for the legacy Atlas experience.
+  // The two modes are isolated by separate SQLite files under this trial state.
+  env.WORKNERVE_DSH_WORKBENCH_MODE = options.legacy ? 'r101' : 'nextgen';
+  if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = mapDatabase();
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
     '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
@@ -288,7 +297,7 @@ async function shutdown(reason, code = 0) {
         console.log('继续试用: 使用同一 --state 路径重新运行本脚本；清理: 仅删除该试用目录。');
       } else if (options.keepState) {
         console.log('已保留临时试用目录: ' + stateDir);
-        console.log('继续试用: node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"');
+        console.log('继续试用: node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.legacy ? ' --r101' : ''));
       } else if (removed) {
         console.log('已清理自动创建的临时状态目录: ' + stateDir);
       }
