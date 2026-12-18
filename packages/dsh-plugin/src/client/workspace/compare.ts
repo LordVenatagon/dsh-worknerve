@@ -159,8 +159,10 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       // its status qualifier is what matters most. Keep the full title in the
       // accessible label and lead the visible chip with the advisory status.
       const compactActivity = compact && f.kind === 'activity';
+      const compactEvent = compact && f.kind === 'event';
       const chipTitle = compactActivity ? 'Agent 分析' : text;
-      const chipDetail = compactActivity ? f.detail.replace('Agent 活动 · ', '').split(' · ')[0] : f.detail;
+      const chipDetail = compactActivity ? f.detail.replace('Agent 活动 · ', '').split(' · ')[0]
+        : compactEvent ? (f.detail.split(' · ')[1] ?? f.detail) : f.detail;
       return h('div', { key: f.key, className: 'wn-compare-row tone-' + f.tone, 'data-compare': f.key,
         'data-compare-req': f.req ?? '', 'data-compare-origin': f.origin, 'data-compare-off': outside,
         'data-compare-at': f.at == null ? '' : f.at.toFixed(4), 'data-ink': f.hue,
@@ -208,6 +210,7 @@ export const compareStyles = `
 .wn .wn-compare-chip small { flex: 0 1 auto; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0 }
 .wn .wn-compare.compact .wn-compare-chip { padding: 0 7px; gap: 4px }
 .wn .wn-compare.compact .wn-compare-chip > svg { display: none }
+.wn .wn-compare.compact .wn-compare-chip strong { max-width: 52% }
 .wn .wn-compare-row.is-off .wn-compare-chip, .wn .wn-compare-row[data-compare-off="left"] .wn-compare-chip,
 .wn .wn-compare-row[data-compare-off="right"] .wn-compare-chip, .wn .wn-compare-row[data-compare-off="unknown"] .wn-compare-chip {
   border-style: dashed; background: color-mix(in srgb, var(--paper) 84%, transparent) }

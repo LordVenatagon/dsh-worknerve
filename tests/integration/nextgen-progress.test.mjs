@@ -122,6 +122,15 @@ test('the release decision depends on every verification item and review follows
   assert.equal(coverage.passed + coverage.failed, 2, 'two items have observed conclusions; blocked/active items do not count as covered');
   assert.equal(verificationCoverage(v, 'R-104', 'PH-104-5'), undefined, 'a release phase is not the verification map');
   assert.equal(verificationCoverage(v, 'R-101', 'PH-101-2'), undefined, 'a development phase is not the verification map');
+  const releaseDoc = v.documents.get('DOC-104-RELEASE');
+  assert.ok(releaseDoc, 'release decision carries its readable checklist and rollback runbook');
+  assert.match(releaseDoc.text, /进入发布前应逐项核实/);
+  assert.match(releaseDoc.text, /异常回滚步骤/);
+  assert.match(releaseDoc.text, /不替代测试通过、人工确认或正式发布决定/);
+  assert.ok(Date.parse(releaseDoc.updatedAt) <= Date.parse(v.snapshot.observedAt));
+  assert.ok(v.tasks.get('T-104-5-1').relatedDocumentIds.includes('DOC-104-RELEASE'));
+  assert.ok(v.tasks.get('T-104-5-2').relatedDocumentIds.includes('DOC-104-RELEASE'));
+  assert.equal(readiness.passed, 1, 'a written checklist does not turn unmet conditions into passes');
   const repaired = data();
   const testIds = ['T-104-4-1', 'T-104-4-2', 'T-104-4-3', 'T-104-4-4'];
   repaired.events = repaired.events.filter(e => !(testIds.includes(e.objectId) && (e.type === 'test-passed' || e.type === 'test-failed')));

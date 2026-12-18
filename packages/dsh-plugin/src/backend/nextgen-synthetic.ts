@@ -505,6 +505,28 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     mappingTask.relatedDocumentIds.push(designId);
     addEdge(designId, mappingTask.id, 'about', '设计文档关联任务');
   }
+  // Release decision has its own readable checklist and rollback runbook.
+  // It states required conditions and steps, never asserting that they are met.
+  const releaseDecisionTask = release.tasks.find((t: any) => t.id === 'T-104-5-1');
+  const releaseReviewTask = release.tasks.find((t: any) => t.id === 'T-104-5-2');
+  if (releaseDecisionTask) {
+    const releaseDocId = 'DOC-104-RELEASE';
+    const releaseDoc = {
+      id: releaseDocId, title: migration.title + ' · 发布就绪检查单与回滚清单', kind: 'report', version: 'v0.4',
+      updatedAt: '2026-12-16T05:30:00Z', links: [releaseDecisionTask.id, ...(releaseReviewTask ? [releaseReviewTask.id] : [])],
+      text: [
+        '本检查单用于 R-104 的发布决策与发布复核，规定进入发布前必须核实的条件与回滚步骤。它记录要求与操作顺序，不代表任何条件已经自动满足；是否满足以观察到的验证结果、证据和正式发布决定为准。',
+        '进入发布前应逐项核实：① 迁移测试的全量回归已完成并取得通过结果；② 异常回退演练在具备全量快照的环境中重新执行并取得通过证据；③ 冒烟测试通过；④ 数据一致性检查针对最新环境版本复测通过，历史失败、修复与来源记录保留；⑤ 发布窗口、值班人、业务确认与回滚责任人均已确认。',
+        '异常回滚步骤：暂停新的迁移批次并记录断点；核对全量快照完整性后恢复目标库；按“支付流水号 + 回执编号”的联合业务键重建回执索引，重放未匹配记录并保留原始批次号；重新核对可读写与一致性结果，保留本轮操作、环境和版本证据；确认恢复后再重新开放迁移。',
+        '责任与证据：陈拓负责回退演练与快照准备，何川与陈拓梳理发布输入，林晓负责发布复核；测试结论来自各环境与版本的观察结果。Agent 的总结、根因假设或“已完成”状态仅作辅助，不替代测试通过、人工确认或正式发布决定。'
+      ].join('\n\n')
+    };
+    documents.push(releaseDoc);
+    (releaseDecisionTask.relatedDocumentIds as string[]).push(releaseDocId);
+    if (releaseReviewTask) (releaseReviewTask.relatedDocumentIds as string[]).push(releaseDocId);
+    addEdge(releaseDocId, releaseDecisionTask.id, 'about', '发布检查单关联发布决策');
+    if (releaseReviewTask) addEdge(releaseDocId, releaseReviewTask.id, 'about', '发布检查单关联发布复核');
+  }
   // A second pending-confirmation advisory lives on 周岚's own open work:
   // personal work can show “there is an AI suggestion awaiting you” without
   // counting it as a task, a formal plan, or a completed result.
