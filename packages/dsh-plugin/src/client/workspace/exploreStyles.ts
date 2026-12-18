@@ -116,6 +116,11 @@ export const exploreStyles = `
   & .wn-step-main { display: flex; gap: 2px 13px; flex-wrap: wrap; align-items: center; overflow-wrap: anywhere }
   & .wn-step-main b { font-size: 13px; color: var(--tone) }
   & .wn-step-main span { color: var(--text) }
+  & .wn-step-main .wn-step-scope { flex-basis: 100%; align-self: flex-start; width: fit-content; padding: 1px 6px;
+    border-radius: 4px; background: var(--wash); color: var(--muted); font-size: 11px; line-height: 17px }
+  & .wn-test-scopes { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; margin-top: 3px }
+  & .wn-test-scopes small { padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 17px; white-space: nowrap;
+    color: var(--tone); background: color-mix(in srgb, var(--tone) 11%, var(--paper)) }
   & .wn-step:hover, & .wn-asset:hover { background: var(--wash) }
   & .wn-source, & .wn-step svg { color: var(--muted) }
   & .wn-asset { justify-content: flex-start; text-align: left; gap: 14px; min-height: 58px; padding: 9px 9px 9px 5px }

@@ -86,6 +86,9 @@ export type NextGenSystem = Readonly<{ id: string; name: string; kind: string }>
 export type NextGenEvent = Readonly<{
   id: string; type: string; at?: string; label: string;
   requirementId?: string; objectId?: string; source?: string;
+  /** Optional test execution context. Runs in different environments or
+   * versions must not be merged into one another's result. */
+  environment?: string; version?: string;
 }>;
 
 export type NextGenEvidence = Readonly<{

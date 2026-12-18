@@ -79,13 +79,15 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const t = v.tasks.get(id)!;
     const outcome = v.result(t);
     const testing = v.phases.get(t.phaseId)?.kind === 'verification';
-    const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核';
+    const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核' || outcome === '结果不一致';
     if (mark?.task === id && mark.target.kind !== 'task') {
       contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
     }
     const runs = v.testRuns.get(t.id);
-    if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) =>
-      item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source))));
+    if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) => {
+      const context = [run.environment, run.version].filter(Boolean).join(' · ');
+      return item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
+    })));
     contents.push(summary(fact(testing ? (concluded ? '测试结论' : '测试项状态') : '任务状态', outcome),
       testing && concluded && fact('执行状态', taskState[t.state]),
       fact('计划日期', t.plannedDate), fact('实际日期', t.actualDate)),
@@ -138,7 +140,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (kind === 'event') {
     const e = v.events.get(id)!;
-    contents.push(summary(fact('发生时间', v.time(e.at)), fact('来源', e.source), fact('事件类型', e.type)));
+    contents.push(summary(fact('发生时间', v.time(e.at)), fact('来源', e.source), fact('事件类型', e.type),
+      e.environment !== undefined && fact('环境', e.environment), e.version !== undefined && fact('版本', e.version)));
     if (e.objectId) contents.push(item(v.phases.has(e.objectId) ? 'phase' : 'task', e.objectId));
   }
   if (kind !== 'requirement' && owner) contents.push(group('所属需求', [item('requirement', owner)]));

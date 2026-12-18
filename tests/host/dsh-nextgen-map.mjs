@@ -542,6 +542,10 @@ try {
   await expect(app().locator('[data-record]')).toHaveCount(6);
   await expect(app().locator('.wn-journal')).toContainText('首轮核对，128 条回执缺失');
   await expect(app().locator('.wn-journal')).toContainText('批次复测，12 条回执缺失');
+  await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.14');
+  await expect(app().locator('.wn-journal')).toContainText('staging · migration-2026.12.16');
+  await expect(app().locator('.wn-test-scopes small')).toHaveCount(3);
+  await expect(app().locator('.wn-test-scopes small').first()).toContainText('staging · migration-2026.12.16 · 未通过');
   await expect(app().locator('.wn-work-link[data-go="T-104-3-3"]')).toContainText('依赖 · 迁移开发');
   await button('查看当前对象详情').click();
   await delay(240);
@@ -552,6 +556,7 @@ try {
   await expect(inspector).toContainText('已完成');
   await expect(inspector).toContainText('测试记录 · 共 3 轮');
   await expect(inspector).toContainText('第 3 轮 · 2026-12-16 11:20:00 · synthetic-ci');
+  await expect(inspector).toContainText('staging · migration-2026.12.16');
   await snap('20-failed-test');
   await inspector.locator('[data-target="CHECK-T-104-4-4-failed"]').click();
   await delay(260);
@@ -559,6 +564,10 @@ try {
   await expect(app().locator('[data-mp-inspector=event]')).toContainText('数据一致性检查未通过，3 条回执缺失');
   await expect(inspector).toContainText('synthetic-ci');
   await expect(inspector).toContainText('2026-12-16 11:20:00');
+  await expect(inspector).toContainText('环境');
+  await expect(inspector).toContainText('staging');
+  await expect(inspector).toContainText('版本');
+  await expect(inspector).toContainText('migration-2026.12.16');
   const failedRound = await read();
   await attr('go', 'T-104-3-3').click();
   await delay(560);

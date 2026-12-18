@@ -89,7 +89,7 @@ export function createNextGenStore(database: Database) {
     CREATE TABLE IF NOT EXISTS nextgen_document_text (document_id TEXT PRIMARY KEY, version TEXT NOT NULL, content TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_document (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, updated_at TEXT, links_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_system (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT, environment TEXT, version TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_evidence (
       id TEXT PRIMARY KEY, requirement_id TEXT NOT NULL REFERENCES nextgen_requirement(id) ON DELETE CASCADE, node_id TEXT, task_id TEXT,
       label TEXT NOT NULL, observed_at TEXT, source TEXT, version INTEGER
@@ -109,6 +109,11 @@ export function createNextGenStore(database: Database) {
     CREATE INDEX IF NOT EXISTS nextgen_event_req ON nextgen_event(requirement_id);
     CREATE INDEX IF NOT EXISTS nextgen_agent_req ON nextgen_agent_activity(requirement_id);
   `);
+  // Existing trial databases predate test run context. Add nullable columns in
+  // place; old events remain readable without inventing an environment/version.
+  const eventColumns = new Set(all('PRAGMA table_info(nextgen_event)').map((row: any) => row.name));
+  if (!eventColumns.has('environment')) run('ALTER TABLE nextgen_event ADD COLUMN environment TEXT');
+  if (!eventColumns.has('version')) run('ALTER TABLE nextgen_event ADD COLUMN version TEXT');
 
   const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
   if (getMetaValue('initialized') !== '1') {
@@ -183,7 +188,7 @@ export function createNextGenStore(database: Database) {
             task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds)));
         });
       }
-      for (const e of observation.events) run('INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source) VALUES(?,?,?,?,?,?,?)', e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source));
+      for (const e of observation.events) run('INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source,environment,version) VALUES(?,?,?,?,?,?,?,?,?)', e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source), optional(e.environment), optional(e.version));
       for (const e of observation.evidence) run('INSERT INTO nextgen_evidence(id,requirement_id,node_id,task_id,label,observed_at,source,version) VALUES(?,?,?,?,?,?,?,?)', e.id, e.requirementId, optional(e.nodeId), optional(e.taskId), e.label, optional(e.observedAt), optional(e.source), e.version === undefined ? null : e.version);
       for (const a of observation.agentActivities) run('INSERT INTO nextgen_agent_activity(id,agent_id,agent_name,activity,at,requirement_id,object_id,status,summary) VALUES(?,?,?,?,?,?,?,?,?)', a.id, a.agentId, a.agentName, a.activity, optional(a.at), optional(a.requirementId), optional(a.objectId), a.status, a.summary);
       for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
@@ -262,7 +267,7 @@ export function createNextGenStore(database: Database) {
     const documents = observationLike(documentRows).filter(row => ids.has(row.id)).map(document);
     const systems = observationLike('SELECT * FROM nextgen_system').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, kind: row.kind }));
     const events = all('SELECT * FROM nextgen_event WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
-      .map(row => ({ id: row.id, type: row.type, ...(row.at !== null ? { at: row.at } : {}), label: row.label, ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), ...(row.source !== null ? { source: row.source } : {}) }));
+      .map(row => ({ id: row.id, type: row.type, ...(row.at !== null ? { at: row.at } : {}), label: row.label, ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.environment !== null && row.environment !== undefined ? { environment: row.environment } : {}), ...(row.version !== null && row.version !== undefined ? { version: row.version } : {}) }));
     const evidence = all('SELECT * FROM nextgen_evidence WHERE requirement_id = ?', requirementId).map(row => ({ id: row.id, requirementId: row.requirement_id, ...(row.node_id !== null ? { nodeId: row.node_id } : {}), ...(row.task_id !== null ? { taskId: row.task_id } : {}), label: row.label, ...(row.observed_at !== null ? { observedAt: row.observed_at } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.version !== null ? { version: row.version } : {}) }));
     const agentActivities = all('SELECT * FROM nextgen_agent_activity WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
       .map(row => ({ id: row.id, agentId: row.agent_id, agentName: row.agent_name, activity: row.activity, ...(row.at !== null ? { at: row.at } : {}), ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), status: row.status, summary: row.summary }));
@@ -281,7 +286,7 @@ export function createNextGenStore(database: Database) {
     const doc = one(documentRows + ' WHERE d.id = ?', id);
     if (doc) return { objectType: 'document', ...document(doc) };
     const sys = one('SELECT * FROM nextgen_system WHERE id = ?', id); if (sys) return { objectType: 'system', id: sys.id, name: sys.name, kind: sys.kind };
-    const event = one('SELECT * FROM nextgen_event WHERE id = ?', id); if (event) return { objectType: 'event', id: event.id, type: event.type, ...(event.at !== null ? { at: event.at } : {}), label: event.label, ...(event.requirement_id !== null ? { requirementId: event.requirement_id } : {}), ...(event.object_id !== null ? { objectId: event.object_id } : {}), ...(event.source !== null ? { source: event.source } : {}) };
+    const event = one('SELECT * FROM nextgen_event WHERE id = ?', id); if (event) return { objectType: 'event', id: event.id, type: event.type, ...(event.at !== null ? { at: event.at } : {}), label: event.label, ...(event.requirement_id !== null ? { requirementId: event.requirement_id } : {}), ...(event.object_id !== null ? { objectId: event.object_id } : {}), ...(event.source !== null ? { source: event.source } : {}), ...(event.environment !== null && event.environment !== undefined ? { environment: event.environment } : {}), ...(event.version !== null && event.version !== undefined ? { version: event.version } : {}) };
     const evid = one('SELECT * FROM nextgen_evidence WHERE id = ?', id); if (evid) return { objectType: 'evidence', id: evid.id, requirementId: evid.requirement_id, ...(evid.node_id !== null ? { nodeId: evid.node_id } : {}), ...(evid.task_id !== null ? { taskId: evid.task_id } : {}), label: evid.label, ...(evid.observed_at !== null ? { observedAt: evid.observed_at } : {}), ...(evid.source !== null ? { source: evid.source } : {}), ...(evid.version !== null ? { version: evid.version } : {}) };
     const agent = one('SELECT * FROM nextgen_agent_activity WHERE id = ?', id); if (agent) return { objectType: 'agentActivity', id: agent.id, agentId: agent.agent_id, agentName: agent.agent_name, activity: agent.activity, ...(agent.at !== null ? { at: agent.at } : {}), ...(agent.requirement_id !== null ? { requirementId: agent.requirement_id } : {}), ...(agent.object_id !== null ? { objectId: agent.object_id } : {}), status: agent.status, summary: agent.summary };
     return undefined;

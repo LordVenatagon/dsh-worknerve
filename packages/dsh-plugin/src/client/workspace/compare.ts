@@ -26,7 +26,7 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
   const observed = (iso?: string) => iso ? v.atDay(iso) ?? null : null;
   const shortMoment = (iso?: string) => iso ? v.time(iso).slice(5, 16) : '';
   const taskTone = (outcome: string): CompareTone => outcome === '未通过' ? 'fail'
-    : outcome === '受阻' ? 'blocked' : outcome === '通过' || outcome === '已完成' ? 'done'
+    : outcome === '受阻' || outcome === '结果不一致' ? 'blocked' : outcome === '通过' || outcome === '已完成' ? 'done'
     : outcome === '进行中' ? 'active' : 'waiting';
   if (kind === 'task') {
     const t = v.tasks.get(id), p = t && v.phases.get(t.phaseId);
@@ -102,7 +102,8 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
     if (!e) return null;
     req = e.requirementId ?? req;
     title = e.label;
-    detail = (e.source ?? '来源未知') + ' · ' + (e.at ? shortMoment(e.at) : '时间未知');
+    const scope = [e.environment, e.version].filter(Boolean).join(' · ');
+    detail = (e.source ?? '来源未知') + ' · ' + (e.at ? shortMoment(e.at) : '时间未知') + (scope ? ' · ' + scope : '');
     tone = e.type.includes('failed') ? 'fail' : e.type.includes('passed') ? 'done' : 'waiting';
     at = observed(e.at);
     origin = (req ?? '未归属') + ' · 事件';

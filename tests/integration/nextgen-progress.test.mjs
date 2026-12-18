@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { completion, phaseWindow, PhaseGesture, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
@@ -26,9 +29,47 @@ test('task progress uses only observed events from that task and requirement, wi
   assert.equal(item.state, 'done');
   assert.equal(v.result(item), '未通过');
   assert.equal(v.result(v.tasks.get('T-104-4-3')), '通过');
+  assert.deepEqual([...v.testScopes.get(id)].map(s => [s.environment, s.version, s.outcome]),
+    [['staging', 'migration-2026.12.16', '未通过'], ['staging', 'migration-2026.12.15', '未通过'], ['staging', 'migration-2026.12.14', '未通过']]);
+  assert.deepEqual([...v.testScopes.get('T-104-4-3')].map(s => [s.environment, s.version, s.outcome]),
+    [['preview', 'v1.4.0', '通过']], 'a repaired retest in the same environment/version supersedes its earlier failure');
   assert.equal(completion(v, v.phases.get(item.phaseId)), '1 / 4 项通过');
   source.events.push({ ...last, id: 'conflicting', type: 'test-passed', at: '2026-12-16T11:20:00+08:00' });
   assert.equal(view(source).result(item), '结果待核', 'a tie across clock offsets is unresolved');
+  const mixed = data();
+  mixed.events.push({ id: 'PREVIEW-PASS', type: 'test-passed', at: '2026-12-16T04:30:00Z', label: '预发环境复核通过',
+    requirementId: 'R-104', objectId: id, source: 'synthetic-ci', environment: 'preview', version: 'migration-2026.12.16' });
+  const other = view(mixed), otherItem = other.tasks.get(id);
+  const scopes = other.testScopes.get(id);
+  assert.ok(scopes.some(s => s.environment === 'preview' && s.outcome === '通过'));
+  assert.ok(scopes.some(s => s.environment === 'staging' && s.outcome === '未通过'));
+  assert.equal(other.result(otherItem), '结果不一致', 'a pass in preview cannot turn a failed staging version green');
+  assert.equal(completion(other, other.phases.get(otherItem.phaseId)), '1 / 4 项通过');
+});
+
+test('test environment and version survive the authorized SQLite snapshot and scoped query', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'worknerve-test-scope-'));
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: join(directory, 'scope.sqlite') });
+  try {
+    const first = buildBuiltinNextGenRevision(1);
+    assert.equal((await runtime.ingest(first, { expectedEpoch: runtime.meta().epoch })).status, 'ok');
+    const read = runtime.query('A', { kind: 'workspace' });
+    assert.equal(read.status, 'ok');
+    const runs = read.snapshot.events.filter(e => e.objectId === 'T-104-4-4' && e.type.startsWith('test-'));
+    assert.deepEqual(runs.map(e => [e.at, e.environment, e.version]).sort(), [
+      ['2026-12-14T07:10:00Z', 'staging', 'migration-2026.12.14'],
+      ['2026-12-15T02:05:00Z', 'staging', 'migration-2026.12.15'],
+      ['2026-12-16T03:20:00Z', 'staging', 'migration-2026.12.16']
+    ]);
+    const smoke = read.snapshot.events.filter(e => e.objectId === 'T-104-4-3' && e.type.startsWith('test-'));
+    assert.ok(smoke.length === 2 && smoke.every(e => e.environment === 'preview' && e.version === 'v1.4.0'));
+    const scoped = runtime.query('A', { kind: 'requirement', requirementId: 'R-104' });
+    assert.equal(scoped.status, 'ok');
+    assert.equal(scoped.related.events.find(e => e.id === 'CHECK-T-104-4-4-failed').version, 'migration-2026.12.16');
+  } finally {
+    runtime.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('phase focus uses the shared date transform without assuming a number of branches or inventing a start', () => {

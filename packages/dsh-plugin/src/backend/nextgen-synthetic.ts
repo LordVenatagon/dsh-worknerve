@@ -412,13 +412,13 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
       }
     });
   }
-  for (const [task, outcome, at, label] of [
-    [smoke, 'failed', '2026-12-15T02:30:00Z', '首次冒烟未通过，迁移服务连接中断'],
-    [smoke, 'passed', '2026-12-15T06:10:00Z', '冒烟测试通过，迁移服务可读写'],
-    [reconcile, 'failed', '2026-12-16T03:20:00Z', '数据一致性检查未通过，3 条回执缺失']
+  for (const [task, outcome, at, label, environment, version] of [
+    [smoke, 'failed', '2026-12-15T02:30:00Z', '首次冒烟未通过，迁移服务连接中断', 'preview', 'v1.4.0'],
+    [smoke, 'passed', '2026-12-15T06:10:00Z', '冒烟测试通过，迁移服务可读写', 'preview', 'v1.4.0'],
+    [reconcile, 'failed', '2026-12-16T03:20:00Z', '数据一致性检查未通过，3 条回执缺失', 'staging', 'migration-2026.12.16']
   ] as const) {
     const id = 'CHECK-' + task.id + '-' + outcome;
-    events.push({ id, type: 'test-' + outcome, at, label, requirementId: migration.id, objectId: task.id, source: 'synthetic-ci' });
+    events.push({ id, type: 'test-' + outcome, at, label, requirementId: migration.id, objectId: task.id, source: 'synthetic-ci', environment, version });
     addEdge(id, task.id, 'about', label);
   }
 
@@ -437,7 +437,8 @@ export function buildBuiltinNextGenRevision(revision: 1 | 2 = 1): NextGenSourceS
     [implementation.tasks[3], 'checkpoint', '2026-12-11T02:00:00Z', '在样本批次验证回退脚本', 'synthetic-worklog']
   ] as const) {
     const id = type.toUpperCase() + '-' + task.id + '-' + at.slice(0, 10);
-    events.push({ id, type, at, label, requirementId: migration.id, objectId: task.id, source });
+    events.push({ id, type, at, label, requirementId: migration.id, objectId: task.id, source,
+      ...(type === 'test-failed' && task === reconcile ? { environment: 'staging', version: 'migration-' + at.slice(0, 10).replaceAll('-', '.') } : {}) });
     addEdge(id, task.id, 'about', label);
   }
 

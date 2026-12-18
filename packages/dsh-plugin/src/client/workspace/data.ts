@@ -130,6 +130,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const eventsByTask = new Map<string, Signal>();
   const taskHistory = new Map<string, Signal[]>();
   const testRuns = new Map<string, Signal[]>();
+  const testScopes = new Map<string, Array<{ environment?: string; version?: string; outcome: '通过' | '未通过' | '结果待核'; runs: Signal[] }>>();
   for (const e of events.values()) {
     if (!e.objectId || !e.at || !e.source || !(Date.parse(e.at) <= Date.parse(snapshot.observedAt))) continue;
     const task = tasks.get(e.objectId);
@@ -145,13 +146,36 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     const task = tasks.get(id)!;
     if (phases.get(task.phaseId)?.kind !== 'verification') continue;
     const runs = history.filter(e => e.type === 'test-passed' || e.type === 'test-failed');
-    if (runs.length) testRuns.set(id, runs.reverse());
+    if (!runs.length) continue;
+    const newest = runs.reverse();
+    testRuns.set(id, newest);
+    // A pass in one environment/version is never evidence for another. Each
+    // execution context gets its own latest conclusion; conflicting contexts
+    // stay visibly unresolved rather than collapsing into one green result.
+    const groups = new Map<string, Signal[]>();
+    for (const run of newest) {
+      const key = JSON.stringify([run.environment ?? '', run.version ?? '']);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(run);
+    }
+    testScopes.set(id, [...groups.values()].map(scope => {
+      const latest = scope[0];
+      const tied = scope.some(r => Date.parse(r.at!) === Date.parse(latest.at!) && r.type !== latest.type);
+      return {
+        ...(latest.environment !== undefined ? { environment: latest.environment } : {}),
+        ...(latest.version !== undefined ? { version: latest.version } : {}),
+        outcome: tied ? '结果待核' : latest.type === 'test-passed' ? '通过' : '未通过',
+        runs: scope
+      };
+    }));
   }
   const result = (task: Task) => {
     if (phases.get(task.phaseId)?.kind !== 'verification' || task.state !== 'done') return taskState[task.state];
-    const runs = testRuns.get(task.id);
-    if (!runs?.length || runs.some(r => Date.parse(r.at!) === Date.parse(runs[0].at!) && r.type !== runs[0].type)) return '结果待核';
-    return runs[0].type === 'test-passed' ? '通过' : '未通过';
+    const scopes = testScopes.get(task.id);
+    if (!scopes?.length) return '结果待核';
+    const outcomes = new Set(scopes.map(scope => scope.outcome));
+    if (outcomes.size === 1) return scopes[0].outcome;
+    return outcomes.has('通过') && outcomes.has('未通过') ? '结果不一致' : '结果待核';
   };
   const name = (id: string) => people.get(id)?.name ?? id;
   const places = new Map<string, Place>();
@@ -197,7 +221,9 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     add('agent', a.agentId, a.agentName, a.agentId);
   }
   for (const e of events.values()) {
-    add('event', e.id, e.label, time(e.at), e.requirementId, e.type);
+    const context = [e.environment, e.version].filter(Boolean).join(' · ');
+    add('event', e.id, e.label, context ? time(e.at) + ' · ' + context : time(e.at), e.requirementId,
+      [e.type, e.environment, e.version].filter(Boolean).join(' '));
     const at = atDay(e.at);
     if (at != null) dates.push(at);
   }
@@ -212,7 +238,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, time, atDay, req, phases, tasks, people, systems, documents, evidence,
-    activity, events, eventsByTask, taskHistory, testRuns, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
+    activity, events, eventsByTask, taskHistory, testRuns, testScopes, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }
 

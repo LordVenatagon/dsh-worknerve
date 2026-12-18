@@ -3,7 +3,7 @@ import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
 import { completion, schedule, type Focus } from './progress.ts';
 import { avatar, control, icon, type UI } from './ui.ts';
 
-const tone = (s: string) => s === '未通过' ? 'fail' : s === '受阻' ? 'blocked'
+const tone = (s: string) => s === '未通过' ? 'fail' : s === '受阻' || s === '结果不一致' ? 'blocked'
   : s === '通过' || s === '已完成' ? 'pass' : s === '进行中' ? 'active' : 'waiting';
 
 function spot(ui: UI, focus: Focus) {
@@ -129,8 +129,10 @@ function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
     const aligned = clamp(point, len / 2 + 8, w - len / 2 - 8);
     const show = reserved.every(([a,b]) => a > aligned + len / 2 || b < aligned - len / 2);
     if (show) reserved.push([aligned - len / 2, aligned + len / 2]);
+    const context = [e.environment, e.version].filter(Boolean).join(' · ');
     marks.push(h('button', { type: 'button', key: e.id, className: 'wn-occurrence', 'data-tick': e.id,
-      'data-tone': tone(state), title: v.time(e.at) + ' · ' + e.label, 'aria-label': v.time(e.at) + ' · ' + e.label,
+      'data-tone': tone(state), title: [v.time(e.at), e.label, context].filter(Boolean).join(' · '),
+      'aria-label': [v.time(e.at), e.label, context].filter(Boolean).join(' · '),
       onClick: () => opened(e), style: { left: point } }, h('i', null),
       show && h('span', { style: { left: aligned - point + 9, maxWidth: len } }, text)));
   }
@@ -174,6 +176,7 @@ function taskNameplate(ui: UI, stage: Stop, b: Branch, selected: boolean) {
   const mine = !!v.viewer && t.ownerIds.includes(v.viewer.personId);
   const name = taskName(t, stage.source);
   const status = v.result(t);
+  const scopes = v.testScopes.get(t.id) ?? [];
   return h('div', { className: 'wn-work-name', 'data-live': ui.live.has(t.id), 'data-place': t.id },
     h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
       className: 'wn-work-caption', onClick: () => selected ? open(b) : nav.go(b), title: t.title },
@@ -185,7 +188,11 @@ function taskNameplate(ui: UI, stage: Stop, b: Branch, selected: boolean) {
       selected && h('button', { type: 'button', className: 'wn-more-info', 'aria-label': '查看当前对象详情',
         onClick: () => open(b) }, icon(h, 'info', 15), '详情')),
     selected && stage.source.kind === 'verification' && status !== taskState[t.state]
-      && h('small', null, '执行', taskState[t.state], ' · 结论', status));
+      && h('small', null, '执行', taskState[t.state], ' · 结论', status),
+    selected && scopes.length > 0 && h('div', { className: 'wn-test-scopes', 'data-test-scopes': t.id },
+      scopes.map(scope => h('small', { key: [scope.environment, scope.version].join('|'), 'data-tone': tone(scope.outcome),
+        'data-test-scope': [scope.environment ?? '', scope.version ?? ''].join('|'), title: '该环境与版本的最新结论' },
+        scope.environment ?? '环境未注明', ' · ', scope.version ?? '版本未注明', ' · ', scope.outcome))));
 }
 
 function connections(ui: UI, b: Branch) {
@@ -209,16 +216,18 @@ function chronology(ui: UI, stage: Stop, b: Branch) {
   const history = v.taskHistory.get(b.id) ?? [];
   const runs = v.testRuns.get(b.id) ?? [];
   const t = b.source;
-  const record = (target: Target, at: string | undefined, tag: string, state: string, label: string, from?: string) =>
+  const record = (target: Target, at: string | undefined, tag: string, state: string, label: string, from?: string, context?: string) =>
     h('button', { type: 'button', key: keyOf(target), className: 'wn-step', 'data-tone': tone(state),
-      'data-record': target.id, title: [v.time(at), label, from].filter(Boolean).join(' · '), onClick: () => open(target) },
+      'data-record': target.id, title: [v.time(at), label, context, from].filter(Boolean).join(' · '), onClick: () => open(target) },
       h('time', { dateTime: at }, at ? md(v.time(at).slice(0, 10)) : '日期未知',
         at && h('small', null, v.time(at).slice(11, 16))),
       h('i', null), h('span', { className: 'wn-step-main' }, h('b', null, tag, state && tag !== state && ' · ' + state),
-        h('span', null, label)), h('small', { className: 'wn-source' }, from), icon(h, 'chevron-right', 15));
+        h('span', null, label), context && h('small', { className: 'wn-step-scope' }, context)),
+      h('small', { className: 'wn-source' }, from), icon(h, 'chevron-right', 15));
   const events = history.map(e => {
     const { tag, state, title } = eventText(v, b, e);
-    return record({ kind: 'event', id: e.id, req: b.req }, e.at, tag, state, title, e.source);
+    return record({ kind: 'event', id: e.id, req: b.req }, e.at, tag, state, title, e.source,
+      [e.environment, e.version].filter(Boolean).join(' · ') || undefined);
   });
   const leaves = b.leaves.filter(l => l.kind !== 'person');
   return h('div', { className: 'wn-journal', 'data-native': '', 'data-activity': b.id },

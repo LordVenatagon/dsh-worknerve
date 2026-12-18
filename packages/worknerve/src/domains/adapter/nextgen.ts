@@ -250,7 +250,9 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const requirementId = str(e.requirementId, at + '.requirementId', true);
     const objectId = str(e.objectId, at + '.objectId', true);
     const source = str(e.source, at + '.source', true);
-    return Object.freeze({ id, type: type ?? '', label: label ?? '', ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}) });
+    const environment = str(e.environment, at + '.environment', true);
+    const version = str(e.version, at + '.version', true);
+    return Object.freeze({ id, type: type ?? '', label: label ?? '', ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}), ...(environment !== undefined ? { environment } : {}), ...(version !== undefined ? { version } : {}) });
   });
   const evidence: NextGenEvidence[] = raw.evidence.map((item: any, i: number) => {
     const e = object(item); const at = `evidence[${i}]`; if (!e) { push(at, 'expected object'); return undefined as any; }
