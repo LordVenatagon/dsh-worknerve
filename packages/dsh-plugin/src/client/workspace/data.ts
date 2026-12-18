@@ -218,7 +218,8 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
   for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);
   for (const a of activity.values()) {
-    add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, a.requirementId, a.agentId);
+    add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, a.requirementId,
+      [a.agentId, a.status, activityState[a.status], a.activity].join(' '));
     add('agent', a.agentId, a.agentName, a.agentId);
   }
   for (const e of events.values()) {

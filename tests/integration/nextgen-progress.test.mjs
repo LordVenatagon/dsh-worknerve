@@ -146,6 +146,8 @@ test('an Agent failure analysis stays advisory on the failed test item and leave
   assert.equal(completion(v, v.phases.get(item.phaseId)), '1 / 4 项通过', 'Agent output never counts as a passed test');
   assert.equal(activityState[analysis.status], '待确认');
   assert.ok(!attention(v).marks.get('R-104')?.reason.includes('ACT-104-2'), 'an unconfirmed Agent result never becomes a material recommendation');
+  assert.ok(v.search('待确认').some(p => p.kind === 'activity' && p.id === 'ACT-104-2'), 'the formal result status is searchable');
+  assert.ok(v.search('pending-confirmation').some(p => p.kind === 'activity' && p.id === 'ACT-104-2'));
 });
 
 test('one adjacent stage per Shift burst, reversal unwinds the preview, and normal wheel pauses reset it', () => {
