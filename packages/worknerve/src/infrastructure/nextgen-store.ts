@@ -424,7 +424,7 @@ export function createNextGenStore(database: Database) {
       ...(row.environment != null ? { environment: row.environment } : {}),
       ...(row.version != null ? { version: row.version } : {}) };
   }
-  function readRequirementScoped(requirementId: string): { requirement: NextGenRequirement; related: Record<string, readonly unknown[]>; edges: readonly NextGenEdge[] } | undefined {
+  function loadRequirement(requirementId: string): NextGenRequirement | undefined {
     const r = one('SELECT * FROM nextgen_requirement WHERE id = ?', requirementId);
     if (!r) return undefined;
     const changes: NextGenChange[] = all('SELECT prior, next, occurred_at, basis_json FROM nextgen_change WHERE requirement_id = ? ORDER BY seq', requirementId).map(row => Object.freeze({
@@ -450,32 +450,77 @@ export function createNextGenStore(database: Database) {
       originalPlan: r.original_plan, currentPlan: r.current_plan, scheduleCoverage: r.schedule_coverage,
       changes: Object.freeze(changes), nextNode: r.next_node_json === null ? null : parse<any>(r.next_node_json, null), phases: Object.freeze(phases)
     });
+    return requirement;
+  }
+
+  function branch(requirement: NextGenRequirement) {
+    const { id: requirementId, phases } = requirement;
     const phaseIds = phases.map(p => p.id); const taskIds = phases.flatMap(p => p.tasks.map(t => t.id));
     const anchors = new Set([requirementId, ...phaseIds, ...taskIds]);
-    const ids = new Set(anchors);
-    for (const phase of phases) for (const task of phase.tasks) { task.ownerIds.forEach(id => ids.add(id)); task.relatedDocumentIds.forEach(id => ids.add(id)); task.evidenceIds.forEach(id => ids.add(id)); task.agentActivityIds.forEach(id => ids.add(id)); }
-    const edgeRows = all('SELECT * FROM nextgen_edge').filter(row => ids.has(row.from_id) || ids.has(row.to_id));
-    for (const row of edgeRows) { ids.add(row.from_id); ids.add(row.to_id); }
-    const people = observationLike('SELECT * FROM nextgen_person').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, role: row.role, title: row.title, ...(row.team !== null ? { team: row.team } : {}) }));
-    // A link from a shared person or system does not make another
-    // requirement's document part of this branch.
-    const adjacent = edgeRows.flatMap(e => anchors.has(e.from_id) ? [e.to_id] : anchors.has(e.to_id) ? [e.from_id] : []);
-    const documents = all(documentRefs + documentRows + `
-      WHERE d.id IN (SELECT doc FROM refs WHERE anchor IN (SELECT value FROM json_each(?)))
-         OR d.id IN (SELECT value FROM json_each(?))`, json([...anchors]), json(adjacent)).map(document);
-    const systems = observationLike('SELECT * FROM nextgen_system').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, kind: row.kind }));
-    const events = all('SELECT * FROM nextgen_event WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
-      .map(readEvent);
+    const roots = json([...anchors]);
+    // Follow an explicit constraint from a root once. Never fan out again
+    // through a shared owner, document, service or another requirement.
+    const direct = all(`SELECT * FROM nextgen_edge WHERE from_id IN (SELECT value FROM json_each(?))
+      OR to_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`, roots, roots);
+    const references = new Set<string>();
+    for (const edge of direct) references.add(anchors.has(edge.from_id) ? edge.to_id : edge.from_id);
+    for (const phase of phases) for (const task of phase.tasks) {
+      for (const owner of task.ownerIds) references.add(owner);
+      for (const doc of task.relatedDocumentIds) references.add(doc);
+    }
+    const ids = json([...references]);
+    const people = all('SELECT * FROM nextgen_person WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid', ids)
+      .map(row => ({ id: row.id, name: row.name, role: row.role, title: row.title, ...(row.team !== null ? { team: row.team } : {}) }));
+    const systems = all('SELECT * FROM nextgen_system WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid', ids)
+      .map(row => ({ id: row.id, name: row.name, kind: row.kind }));
+    const documents = all(documentRows + `
+      WHERE d.id IN (SELECT value FROM json_each(?))
+         OR EXISTS (SELECT 1 FROM json_each(d.links_json) WHERE value IN (SELECT value FROM json_each(?)))
+      ORDER BY d.rowid`, ids, roots).map(document);
+    // Explicit ownership wins. For unassigned records follow an identified
+    // local object, or the direct edge when there is no object attribution.
+    const attribution = `WHERE requirement_id = ?
+      OR (requirement_id IS NULL AND (object_id IN (SELECT value FROM json_each(?))
+        OR (object_id IS NULL AND id IN (SELECT value FROM json_each(?))))) ORDER BY rowid`;
+    const events = all('SELECT * FROM nextgen_event ' + attribution, requirementId, roots, ids).map(readEvent);
     const evidence = all('SELECT * FROM nextgen_evidence WHERE requirement_id = ?', requirementId).map(row => ({ id: row.id, requirementId: row.requirement_id, ...(row.node_id !== null ? { nodeId: row.node_id } : {}), ...(row.task_id !== null ? { taskId: row.task_id } : {}), label: row.label, ...(row.observed_at !== null ? { observedAt: row.observed_at } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.version !== null ? { version: row.version } : {}) }));
-    const agentActivities = all('SELECT * FROM nextgen_agent_activity WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
+    const agentActivities = all('SELECT * FROM nextgen_agent_activity ' + attribution, requirementId, roots, ids)
       .map(row => ({ id: row.id, agentId: row.agent_id, agentName: row.agent_name, activity: row.activity, ...(row.at !== null ? { at: row.at } : {}), ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), status: row.status, summary: row.summary }));
-    const edges: NextGenEdge[] = edgeRows.map(readEdge);
+    // Keep paths such as activity → design and report → test result when
+    // both endpoints already belong here. No additional object is admitted.
+    const materials = [...documents, ...events, ...evidence, ...agentActivities].map(item => item.id);
+    const local = new Set([...materials, ...people.map(p => p.id), ...systems.map(s => s.id)]);
+    const evidenceLinks = materials.length ? all(`SELECT * FROM nextgen_edge
+      WHERE from_id IN (SELECT value FROM json_each(?)) OR to_id IN (SELECT value FROM json_each(?))
+      ORDER BY rowid`, json(materials), json(materials))
+      .filter(e => local.has(e.from_id) && local.has(e.to_id)) : [];
+    const edges: NextGenEdge[] = [...direct, ...evidenceLinks].map(readEdge);
     return { requirement, related: { people, documents, systems, events, evidence, agentActivities, edges }, edges };
   }
-  const observationLike = (sql: string) => all(sql);
+  // All normalized rows and the source time must come from one SQLite read
+  // snapshot even if another trusted handle advances the portfolio.
+  function readRequirementScoped(id: string, subject: string, generation: number) {
+    database.exec('BEGIN');
+    try {
+      const grant = getGrant(subject);
+      if (!grant?.active || grant.generation !== generation) return { status: 'grant-required' } as const;
+      const requirement = loadRequirement(id);
+      if (!requirement) return { status: 'not-found' } as const;
+      const m = meta();
+      const record = one(`SELECT json_extract(snapshot_json, '$.observedAt') AS observedAt,
+        json_extract(snapshot_json, '$.businessTimeZone') AS businessTimeZone
+        FROM nextgen_snapshot_version WHERE version=? AND digest=? AND source_revision=?`,
+        m.version, m.digest, m.sourceRevision);
+      if (!record?.observedAt || !record.businessTimeZone) return { status: 'unavailable' } as const;
+      return {
+        status: 'ok', ...branch(requirement), version: m.version, digest: m.digest, sourceRevision: m.sourceRevision,
+        observedAt: String(record.observedAt), businessTimeZone: String(record.businessTimeZone)
+      } as const;
+    } finally { database.exec('ROLLBACK'); }
+  }
   function loadObject(id: string): any | undefined {
-    const req = one('SELECT id FROM nextgen_requirement WHERE id = ?', id);
-    if (req) return readRequirementScoped(id)?.requirement;
+    const req = loadRequirement(id);
+    if (req) return req;
     const phase = one('SELECT * FROM nextgen_phase WHERE id = ?', id);
     if (phase) return { objectType: 'phase', id: phase.id, requirementId: phase.requirement_id, title: phase.title, kind: phase.kind, state: phase.state, ...(phase.planned_date !== null ? { plannedDate: phase.planned_date } : {}), ...(phase.actual_date !== null ? { actualDate: phase.actual_date } : {}) };
     const task = one('SELECT * FROM nextgen_task WHERE id = ?', id);

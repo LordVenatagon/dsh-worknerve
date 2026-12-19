@@ -100,9 +100,14 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (!target.cluster && row && (kind === 'requirement' || kind === 'change')) {
     const { r } = row;
     const history = scheduleRecords(ui, row, id);
+    const distance = row.delivery?.daysAfterNextNode;
+    const timing = distance === undefined ? '' : distance === 0 ? '与当前交付同日'
+      : '比当前交付' + (distance > 0 ? '早 ' : '晚 ') + Math.abs(distance) + ' 天';
     if (history.chosen) contents.push(group(history.heading, [history.chosen]));
     contents.push(summary(fact('当前阶段', r.lifecycle === 'completed' ? '已完成' : row.activePhases.map(p => p.title).join('、') || undefined),
-      fact('下一节点', r.nextNode && r.nextNode.title + ' · ' + (r.nextNode.plannedDate ?? '日期未知') || undefined),
+      fact('下一节点', r.nextNode ? h('span', null,
+        r.nextNode.title, ' · ', r.nextNode.plannedDate ?? '日期未知',
+        timing && h('span', { 'data-next-timing': distance, style: { display: 'block' } }, timing)) : undefined),
       fact('最初交付计划', r.originalPlan), !history.chosen && fact(row.scheduleConflict ? '交付待核' : '当前交付计划', r.currentPlan),
       fact('资料 / 排期', coverage[r.coverage] + ' / ' + (row.scheduleConflict ? '记录冲突' : coverage[r.scheduleCoverage]))));
     for (const d of [row.delivery, ...row.nodes]) if (d && d.days <= 2) {

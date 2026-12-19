@@ -43,6 +43,7 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await expect(proof).toBeFocused();
   await expect(chosen).toContainText('TRIAL-101-7');
   await expect(chosen).toContainText('联调窗口后移');
+  await expect(panel.locator('[data-next-timing]')).toContainText('与当前交付同日');
   await delay(460);
   const reading = await read();
   await snap('source-20');
@@ -52,6 +53,7 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await expect(chosen.locator('details')).toHaveAttribute('open', '');
   await expect(chosen).toContainText('2026-12-18 → 2026-12-20');
   await expect(chosen).toContainText('当前交付计划 2026-12-22');
+  await expect(panel.locator('[data-next-timing]')).toContainText('比当前交付早 2 天');
   await assertRestored(reading, 'second publication with proof open');
   const at22 = await workspace(page);
   assert.equal(at22.requirements[0].currentPlan, '2026-12-22');
@@ -88,6 +90,13 @@ export async function afterRestart({ page, app, attr, button, snap }) {
   const selected = app().locator('#mp-inspector .wn-record[data-chosen=true]');
   await selected.locator('summary').tap();
   await expect(selected.getByText('TRIAL-101-8', { exact: true })).toBeVisible();
+  await expect(app().locator('[data-next-timing]')).toContainText('比当前交付早 2 天');
+  const scope = await page.request.get(new URL('/__worknerve_next/workspace?requirementId=R-101', page.url()).href);
+  const context = await scope.json();
+  assert.equal(context.version, now.version);
+  assert.equal(context.sourceRevision, now.sourceRevision);
+  assert.deepEqual(context.outlook.deadlines, now.outlook.deadlines.filter(d => d.requirementId === 'R-101'));
+  assert.equal(context.outlook.deadlines.find(d => d.kind === 'delivery').daysAfterNextNode, 2);
   await snap('source-restart');
   await button('关闭详情').tap();
   await expect(app().locator('#mp-inspector')).toHaveCount(0);
@@ -97,5 +106,7 @@ export async function afterRestart({ page, app, attr, button, snap }) {
   await expect(button('恢复合成授权')).toBeVisible();
   const restricted = await page.request.get(new URL('/__worknerve_next/workspace?version=2', page.url()).href);
   assert.equal(restricted.status(), 403);
+  const denied = await page.request.get(new URL('/__worknerve_next/workspace?requirementId=R-101', page.url()).href);
+  assert.equal(denied.status(), 403);
   await snap('source-revoked');
 }

@@ -19,19 +19,21 @@ export function businessDateFormatter(zone: string) {
 
 /** The exercise clock starts with the provider's observation. Moving it
  * reassesses the same authorized facts and does not create an occurrence. */
-export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
+export function nextGenOutlook(snapshot: Pick<NextGenWorkspaceSnapshot, 'observedAt' | 'businessTimeZone' | 'requirements'>,
   evaluation: number | string = snapshot.observedAt, clock?: NextGenOutlook['clock']): NextGenOutlook {
   const date = businessDateFormatter(snapshot.businessTimeZone).format(new Date(evaluation));
   const today = ordinal(date);
   const deadlines: NextGenDeadline[] = [];
   for (const r of snapshot.requirements) {
     if (r.lifecycle !== 'active' || r.scheduleCoverage === 'unknown') continue;
-    const add = (kind: NextGenDeadline['kind'], targetId: string, when: string) => {
-      const days = ordinal(when) - today;
+    let daysAfterNextNode: number | undefined;
+    const add = (kind: NextGenDeadline['kind'], targetId: string, when: string, distance?: number) => {
+      const due = ordinal(when);
+      const days = due - today;
       deadlines.push(Object.freeze({ requirementId: r.id, targetId, kind, date: when, days,
-        state: nextGenDeadlineState(days) }));
+        state: nextGenDeadlineState(days),
+        ...(distance !== undefined ? { daysAfterNextNode: distance } : {}) }));
     };
-    if (!nextGenScheduleIssue(r)) add('delivery', r.id, r.currentPlan);
     // A phase's planned start is not automatically an end date. Only a
     // positively identified open next milestone gets a countdown.
     for (const phase of r.phases) {
@@ -40,8 +42,13 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
       if (next && (next.state && next.state !== 'next'
         || next.plannedDate && phase.plannedDate && next.plannedDate !== phase.plannedDate)) continue;
       const when = next?.plannedDate ?? phase.plannedDate;
-      if (when) add('node', phase.id, when);
+      if (when) {
+        add('node', phase.id, when);
+        if (next?.plannedDate === when && r.scheduleCoverage === 'complete' && r.coverage === 'complete')
+          daysAfterNextNode = ordinal(r.currentPlan) - ordinal(when);
+      }
     }
+    if (!nextGenScheduleIssue(r)) add('delivery', r.id, r.currentPlan, daysAfterNextNode);
   }
   deadlines.sort((a, b) => a.days - b.days || a.targetId.localeCompare(b.targetId));
   return Object.freeze({ date, deadlines: Object.freeze(deadlines), ...(clock ? { clock } : {}) });

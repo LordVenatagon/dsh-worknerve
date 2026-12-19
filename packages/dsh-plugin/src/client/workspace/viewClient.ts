@@ -37,7 +37,8 @@ function validOutlook(value: NextGenOutlook, previous?: NextGenOutlook) {
   return value.deadlines.every((d, i) => {
     const old = previous?.deadlines[i];
     return d && (d.kind === 'delivery' || d.kind === 'node')
-      && (!old || (old.kind === d.kind && old.targetId === d.targetId && old.requirementId === d.requirementId && old.date === d.date))
+      && (!old || (old.kind === d.kind && old.targetId === d.targetId && old.requirementId === d.requirementId
+        && old.date === d.date && old.daysAfterNextNode === d.daysAfterNextNode))
       && Number.isInteger(d.days) && d.days === day(d.date) - day(value.date)
       && d.state === nextGenDeadlineState(d.days);
   });
