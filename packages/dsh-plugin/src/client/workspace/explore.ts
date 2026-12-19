@@ -13,6 +13,10 @@ function spot(ui: UI, focus: Focus) {
   const { h, marks, v, read } = ui;
   const mark = marks.get(focus.route.row.r.id);
   if (!mark || !v.places.has(keyOf(mark.target))) return null;
+  // On phones the source list is below the entire journal. Keep the
+  // recommendation on its existing material, or here if it lives upstream.
+  if (!ui.nav.gutter && focus.branch && !mark.alternative && !mark.fixed
+      && focus.branch.leaves.some(l => l.kind !== 'person' && keyOf(l) === keyOf(mark.target))) return null;
   return h('button', { type: 'button', className: 'wn-relevant', 'data-spot': mark.target.id,
     title: mark.reason, onClick: () => read(mark) }, icon(h, mark.target.kind, 14), mark.label);
 }
@@ -274,7 +278,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
       list.map(b => h('article', { key: b.key, className: 'wn-work-row', 'data-place': b.key, 'data-work-row': b.key,
         'data-state': v.result(b.source) },
         !(small && branch) && taskNameplate(ui, focus, b, links), track(ui, stage, b, !!branch))),
-      branch && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': '' },
+      branch && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
         recordLinks(ui, branch), testResults(ui, branch.source),
         ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus), connections(ui, branch)), chronology(ui, stage, branch))));
 }

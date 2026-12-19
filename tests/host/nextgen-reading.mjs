@@ -26,8 +26,8 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   // Touch starts on a button. Its implicit capture is transferred to the
   // map when crossing the drag threshold. Losing that first capture must
   // not end the drag. Hold before release to remove kinetic travel.
-  const swipe = async (from, distance) => {
-    const [x, y] = await point(from), origin = await read();
+  const drag = async (x, y, distance) => {
+    const origin = await read();
     const send = (type, i) => finger.send('Input.dispatchTouchEvent', { type,
       touchPoints: i === null ? [] : [{ x, y: y - i * distance / 10, id: 1 }] });
     await send('touchStart', 0);
@@ -38,8 +38,22 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
     await delay(365);
     assert.ok(Math.abs(moved - distance) <= 2, 'touch travel ' + moved + ' expected ' + distance);
     await expect(pane).toHaveCount(0);
+    return moved;
+  };
+  const swipe = async (from, distance) => {
+    const [x, y] = await point(from), origin = await read();
+    const moved = await drag(x, y, distance);
     await back(origin, 'return after drag');
     return moved;
+  };
+  const pinch = async (x, y, start, end, vertical = false) => {
+    const send = (type, d) => finger.send('Input.dispatchTouchEvent', { type,
+      touchPoints: d ? [-1, 1].map((k, i) =>
+        ({ x: vertical ? x : x + k * d, y: vertical ? y + k * d : y, id: i + 1 })) : [] });
+    await send('touchStart', start);
+    for (let i = 1; i <= 8; i++) { await send('touchMove', start + i * (end - start) / 8); await delay(18); }
+    await send('touchEnd', 0);
+    await delay(535);
   };
   const pinchLabel = async (label, target, atTop = false) => {
     const rect = await label.boundingBox(), origin = await read();
@@ -48,12 +62,7 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
     const hits = await page.evaluate(([x, y, d]) => [x - d, x, x + d].map(at =>
       document.elementFromPoint(at, y)?.closest('[data-place]')?.dataset.place), [x, y, spread]);
     assert.deepEqual(hits, [target, target, target], 'the initial contacts and midpoint belong to the same label');
-    const send = (type, d) => finger.send('Input.dispatchTouchEvent', { type,
-      touchPoints: d ? [{ x: x - d, y, id: 1 }, { x: x + d, y, id: 2 }] : [] });
-    await send('touchStart', spread);
-    for (let i = 1; i <= 8; i++) { await send('touchMove', spread + i * 5); await delay(18); }
-    await send('touchEnd', 0);
-    await delay(535);
+    await pinch(x, y, spread, spread + 40);
     assert.equal((await read()).target, target, 'zoom into the label, even when its pin is elsewhere');
     await show('pinch-' + target);
     await key('Escape');
@@ -81,6 +90,40 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   await show('01-week');
   await pinchLabel(lane('R-113').locator('.wn-inline-title'), 'R-113', true);
   await pinchLabel(lane('R-104').locator('.wn-inline-phase.next'), 'PH-104-5');
+  // On a phone the task journal replaces the title under the fingers.
+  // Reversing there must return without seeking a strip of empty canvas.
+  await drag(213, 817, 621);
+  const moved = await read();
+  const [cx, cy] = await point(lane('R-106').locator('.wn-inline-phase').first());
+  await pinch(cx, cy, 26, 82);
+  await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
+  const phase = await read();
+  for (const id of ['T-106-1-3', 'T-106-1-2']) {
+    const [x, y] = await point(attr('map-task', id));
+    await pinch(x, y, 26, 82);
+    await expect(app()).toHaveAttribute('data-task', id);
+    assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.wn-journal'), [x, y]));
+    if (id === 'T-106-1-3') {
+      const entry = attr('object', 'DOC-106-1');
+      await expect(entry).toHaveAttribute('data-spot', 'DOC-106-1');
+      await expect(attr('spot', 'DOC-106-1')).toHaveCount(1);
+      await expect(app().locator('.wn-undated')).toHaveText('尚未排期');
+      await entry.tap();
+      await expect(pane).toHaveAttribute('data-mp-inspector', 'document');
+      await pinch(x, y, 82, 26);
+      await expect(pane).toBeVisible();
+      await button('关闭详情').tap();
+      await expect(app()).toHaveAttribute('data-task', id);
+    }
+    await show('reverse-' + id);
+    await pinch(x, y, 82, 26, id.endsWith('-2'));
+    await assertRestored(phase, 'pinch back at the same task position');
+    await expect(pane).toHaveCount(0);
+  }
+  await key('Escape');
+  await assertRestored(moved, 'back from the phase without a stray journal bookmark');
+  await key('Escape');
+  await assertRestored(home, 'back from the original drag');
   const docDrag = await swipe(lane('R-101').locator('.wn-inline-doc'), 170);
   await lane('R-113').locator('[data-outside]').tap();
   await delay(455);
