@@ -177,6 +177,8 @@ async function prepareProfile() {
   }, null, 2) + '\n');
   await writeFile(join(profile, 'cordis.patch.yml'), [
     ...disabledPlugins.map(id => '- id: ' + id + '\n  disabled: true'),
+    // DSH otherwise resolves the OS Documents folder, outside this trial.
+    '- id: workspace-controller\n  config:\n    documentsDirectory: ' + JSON.stringify(join(stateDir, 'documents')),
     '- insert:\n    - id: worknerve-trial\n      name: ' + JSON.stringify(packageName)
   ].join('\n') + '\n');
   return { profile, temp, dbPath: join(stateDir, 'worknerve-trial-r101.sqlite') };

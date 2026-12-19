@@ -32,7 +32,7 @@ Evidence and remaining limits (DSH Web only, synthetic R-101, no Electron/real e
 
 ## 业务地图试用
 
-在 Windows 的仓库根目录运行以下命令。试用使用已安装的 DSH Web 和单独的临时 profile，只加载合成来源。在日常配置之外创建的 `DSH_HOME` 和数据库在退出时清理。需要重启继续时，给启动脚本加 `--state .\.nx\worknerve-trial` 并复用同一目录。
+在 Windows 的仓库根目录运行以下命令。试用使用已安装的 DSH Web 和单独的临时 profile，只加载合成来源。在日常配置之外创建的 `DSH_HOME` 和数据库在退出时清理。需要重启继续时，给启动脚本加 `--state .\.nx\worknerve-trial` 并复用同一目录。新试用在状态目录的 `documents` 下创建默认工作区。旧状态已登记的工作区仍保留原路径，不做迁移。需要完全隔离时请使用新目录。
 
 ```powershell
 pnpm install --frozen-lockfile
