@@ -1,4 +1,4 @@
-export type MigrationDatabase = Readonly<{
+type MigrationDatabase = Readonly<{
   exec(sql: string): void;
   prepare(sql: string): {
     all(...params: unknown[]): readonly Record<string, unknown>[];
@@ -11,7 +11,8 @@ export type MigrationDatabase = Readonly<{
 export type SqliteMigration = Readonly<{
   version: number;
   name: string;
-  checksum: string;
+  /** Immutable release identifier for this step, independent of JS bundling. */
+  revision: string;
   apply(database: MigrationDatabase): void;
 }>;
 
@@ -27,57 +28,38 @@ const migrationTable = [
   ') STRICT'
 ].join('\n');
 
-function rollback(database: MigrationDatabase): void {
-  try {
-    if (database.isTransaction !== false) database.exec('ROLLBACK');
-  } catch {
-    // Preserve the original migration failure.
-  }
-}
-
+// Lock before reading the ledger so simultaneous opens cannot both plan the
+// same upgrade. A failed step leaves the entire old layout and history intact.
 export function applySqliteMigrations(
-  database: MigrationDatabase,
-  scope: string,
-  migrations: readonly SqliteMigration[]
-): void {
+  database: MigrationDatabase, scope: string, migrations: readonly SqliteMigration[]
+) {
   if (!/^[A-Za-z0-9._-]+$/.test(scope)) throw new Error('Invalid SQLite migration scope');
-  const ordered = [...migrations].sort((left, right) => left.version - right.version);
-  const seen = new Set<number>();
-  for (const migration of ordered) {
-    if (!Number.isSafeInteger(migration.version) || migration.version < 1 || seen.has(migration.version)) {
-      throw new Error('Invalid SQLite migration versions');
-    }
-    if (!migration.name || !migration.checksum) throw new Error('Invalid SQLite migration metadata');
-    seen.add(migration.version);
-  }
-  database.exec(migrationTable);
-  const applied = new Map(
-    database.prepare('SELECT version, name, checksum FROM worknerve_schema_migration WHERE scope = ? ORDER BY version').all(scope)
-      .map(row => [Number(row.version), { name: String(row.name), checksum: String(row.checksum) }])
-  );
-  for (const [version, entry] of applied) {
-    const migration = ordered.find(candidate => candidate.version === version);
-    if (!migration || migration.name !== entry.name || migration.checksum !== entry.checksum) {
-      throw new Error('SQLite migration history mismatch for ' + scope + ' v' + version);
-    }
-  }
-  for (const migration of ordered) {
-    if (applied.has(migration.version)) continue;
-    const previous = Math.max(0, ...applied.keys());
-    if (migration.version !== previous + 1) {
-      throw new Error('SQLite migration gap for ' + scope + ': expected v' + (previous + 1) + ', got v' + migration.version);
-    }
-    database.exec('BEGIN IMMEDIATE');
-    try {
-      migration.apply(database);
+  const names = new Set<string>();
+  migrations.forEach(({ version, name, revision }, i) => {
+    if (version !== i + 1 || !name || names.has(name) || !revision) throw new Error('Invalid SQLite migration plan');
+    names.add(name);
+  });
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    database.exec(migrationTable);
+    const history = database.prepare(
+      'SELECT version, name, checksum FROM worknerve_schema_migration WHERE scope = ? ORDER BY version'
+    ).all(scope);
+    history.forEach((entry, i) => {
+      const step = migrations[i];
+      if (!step || entry.version !== step.version || entry.name !== step.name || entry.checksum !== step.revision) {
+        throw new Error('SQLite migration history mismatch for ' + scope + ' v' + entry.version);
+      }
+    });
+    for (const step of migrations.slice(history.length)) {
+      step.apply(database);
       database.prepare(
         'INSERT INTO worknerve_schema_migration(scope, version, name, checksum, applied_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(scope, migration.version, migration.name, migration.checksum, new Date().toISOString());
-      database.exec('COMMIT');
-      applied.set(migration.version, { name: migration.name, checksum: migration.checksum });
-    } catch (error) {
-      rollback(database);
-      throw new Error('SQLite migration failed for ' + scope + ' v' + migration.version, { cause: error });
+      ).run(scope, step.version, step.name, step.revision, new Date().toISOString());
     }
+    database.exec('COMMIT');
+  } catch (error) {
+    if (database.isTransaction !== false) database.exec('ROLLBACK');
+    throw error;
   }
 }

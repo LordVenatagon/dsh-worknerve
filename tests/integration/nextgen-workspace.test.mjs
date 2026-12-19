@@ -479,3 +479,83 @@ test('runtime.close notifies active observers with closed reason closed and is i
   assert.equal(events.length, 2);
   assert.deepEqual(view.query({ kind: 'workspace' }), { status: 'unavailable', reason: 'grant-required' });
 });
+
+function inspectDatabase(path, inspect) {
+  const db = new DatabaseSync(path);
+  try { return inspect(db); } finally { db.close(); }
+}
+
+test('pre-ledger upgrade keeps source history, grants, seen state and replay tokens intact across restarts', async t => {
+  const databasePath = scratch(t);
+  const open = () => createNextGenWorkspaceRuntime({ databasePath });
+  const raw = buildBuiltinNextGenRevision(2);
+  const runtime = open();
+  try {
+    await runtime.ingest(buildBuiltinNextGenRevision(1), { expectedEpoch: 1 });
+    await runtime.ingest(raw, { expectedEpoch: 1 });
+    const view = runtime.openView('A');
+    const unread = view.query({ kind: 'workspace' }).snapshot.unread;
+    assert.ok(unread.length > 1);
+    assert.ok(view.markSeen(unread[0].receipt));
+  } finally { runtime.close(); }
+
+  const durable = db => [
+    'SELECT * FROM nextgen_snapshot_version ORDER BY version',
+    'SELECT * FROM nextgen_receipt ORDER BY command',
+    'SELECT * FROM nextgen_grant ORDER BY subject',
+    'SELECT subject,generation,identity,receipt FROM nextgen_unread ORDER BY receipt'
+  ].map(sql => db.prepare(sql).all());
+  const before = inspectDatabase(databasePath, db => {
+    db.exec(`DROP TABLE worknerve_schema_migration;
+      ALTER TABLE nextgen_event DROP COLUMN environment;
+      ALTER TABLE nextgen_event DROP COLUMN version;
+      ALTER TABLE nextgen_event DROP COLUMN task_state_at_event;
+      ALTER TABLE nextgen_unread DROP COLUMN visible;
+      ALTER TABLE nextgen_unread DROP COLUMN arrived_in;`);
+    return durable(db);
+  });
+  let ledger;
+  for (let i = 0; i < 2; i++) {
+    const upgraded = open();
+    try {
+      assert.equal(upgraded.query('A', { kind: 'workspace', version: 1 }).snapshot.version, 1);
+      assert.ok(upgraded.query('A', { kind: 'workspace' }).snapshot.unread.every(n => n.arrivedIn === 0));
+      assert.equal((await upgraded.ingest(raw, { expectedEpoch: 1 })).replayed, true);
+      assert.equal(upgraded.query('B', { kind: 'workspace' }).reason, 'grant-required');
+    } finally { upgraded.close(); }
+    inspectDatabase(databasePath, db => {
+      assert.deepEqual(durable(db), before);
+      assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      const rows = db.prepare('SELECT * FROM worknerve_schema_migration ORDER BY version').all();
+      assert.equal(rows.length, 3);
+      if (ledger) assert.deepEqual(rows, ledger);
+      ledger = rows;
+    });
+  }
+});
+
+test('a failed upgrade rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
+  const databasePath = scratch(t);
+  const open = () => createNextGenWorkspaceRuntime({ databasePath });
+  const initial = open();
+  initial.revoke('A');
+  initial.close();
+  inspectDatabase(databasePath, db => db.exec(`
+    DELETE FROM worknerve_schema_migration WHERE version > 1;
+    ALTER TABLE nextgen_event DROP COLUMN environment;
+    ALTER TABLE nextgen_unread DROP COLUMN arrived_in;
+    CREATE TRIGGER fail_step BEFORE INSERT ON worknerve_schema_migration WHEN NEW.version = 3
+      BEGIN SELECT RAISE(ABORT, 'injected upgrade failure'); END;`));
+  assert.throws(open, /injected upgrade failure/);
+  inspectDatabase(databasePath, db => {
+    assert.deepEqual(db.prepare('SELECT version FROM worknerve_schema_migration').all().map(r => r.version), [1]);
+    assert.ok(!db.prepare('PRAGMA table_info(nextgen_event)').all().some(r => r.name === 'environment'));
+    assert.ok(!db.prepare('PRAGMA table_info(nextgen_unread)').all().some(r => r.name === 'arrived_in'));
+    db.exec('DROP TRIGGER fail_step');
+  });
+  const retry = open();
+  try { unavailableReason(retry.query('A', { kind: 'workspace' }), 'revoked'); } finally { retry.close(); }
+  inspectDatabase(databasePath, db => db.exec("UPDATE worknerve_schema_migration SET checksum='other' WHERE version=2"));
+  assert.throws(open, /history mismatch/);
+});

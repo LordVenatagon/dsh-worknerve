@@ -48,7 +48,7 @@ function branches(view: View, p: Phase, center: Point, index: number): Branch[] 
     const add = (kind: Target['kind'], id: string, title: string, detail: string, source?: string) => {
       leaves.push({ kind, key: task.id + '/' + kind + '/' + id, id, req, phase: p.id, task: task.id, title, detail, source, x, y });
     };
-    for (const id of task.relatedDocumentIds) {
+    for (const id of view.documentsFor(task)) {
       const doc = view.documents.get(id);
       if (doc) add('document', id, doc.title.replace(view.req.get(req)!.title + ' · ', ''), doc.version, '更新于 ' + view.time(doc.updatedAt));
     }

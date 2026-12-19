@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals or --reading.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading or --shared.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -800,6 +800,11 @@ try {
   async function exercise(name, journey, size = { width: 1440, height: 900 }, options = {}) {
     state = join(scratch, name);
     db = join(state, 'map.sqlite');
+    if (name === 'shared') {
+      db = join(scratch, 'shared.sqlite');
+      const { seedShared } = await import('./nextgen-shared.mjs');
+      await seedShared(db);
+    }
     await enter(await start(), size, record ? { ...options, recordVideo: { dir, size } } : options);
     evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
     const video = page.video();
@@ -811,6 +816,11 @@ try {
   if (run('--journey')) {
     await exercise('migration', migrationJourney);
     evidence.events.push('personal calendar, complete lifecycle, phase lens, handoff, scoped retest, review evidence and release blockers');
+  }
+  if (run('--shared')) {
+    const { sharedJourney } = await import('./nextgen-shared.mjs');
+    await exercise('shared', sharedJourney);
+    evidence.events.push('shared deliverable, exact task return, timeline origin and fresh grant');
   }
   if (run('--signals')) {
     const { signalJourney } = await import('./nextgen-signals.mjs');

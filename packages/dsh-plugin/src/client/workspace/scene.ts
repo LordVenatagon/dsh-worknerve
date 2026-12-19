@@ -3,7 +3,7 @@ import { changeId, keyOf, type Target, type View } from './data.ts';
 // Observation memory stores only what the reader was looking at: camera,
 // precision, filter, current focus/stack and temporary observation choices.
 // It stores no business content and is scoped to the authorized workspace and
-// viewer. Revocation/unauthorized responses clear it in MapApp.
+// viewer. Revocation/unauthorized responses clear it in the workspace client.
 export const scenePrefix = 'worknerve.nextgen.scene.v1:';
 export type SceneCamera = {
   x: number; y: number; z: number; time: number; key: string; located?: Target; event?: string; scroll?: number; filter: string;
@@ -25,6 +25,7 @@ function digest(text: string) {
   }
   return (hash >>> 0).toString(36);
 }
+const editions = new WeakMap<View['snapshot']['documents'][number], string>();
 // A document may be updated in place. A change's array index may also be
 // reused. Only a fingerprint of the open revision belongs in tab memory.
 // This is a reading guard, never an authority or a source of business data.
@@ -33,7 +34,12 @@ export function bindReading(v: View, t: Target): Target | undefined {
   if (t.kind === 'document') {
     const d = v.documents.get(t.id);
     if (!d) return;
-    const revision = digest(JSON.stringify([d.id, d.version, d.updatedAt]));
+    if (t.req && !v.documentOrigin(t.id, t.req)) return;
+    let revision = editions.get(d);
+    if (!revision) {
+      revision = digest(JSON.stringify([d.id, d.version, d.updatedAt, d.title, d.text]));
+      editions.set(d, revision);
+    }
     return { ...t, revision: t.revision && t.revision !== revision ? 'changed' : revision };
   }
   if (t.kind === 'change') {

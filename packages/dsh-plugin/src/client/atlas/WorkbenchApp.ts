@@ -17,6 +17,7 @@ export interface WorkbenchReact {
   useState: <T>(initial: T) => readonly [T, (next: T | ((previous: T) => T)) => void];
   useEffect: (effect: () => void | (() => void), deps?: readonly unknown[]) => void;
   useLayoutEffect?: (effect: () => void | (() => void), deps?: readonly unknown[]) => void;
+  useSyncExternalStore: <T>(subscribe: (listener: () => void) => () => void, getSnapshot: () => T) => T;
   useRef: <T>(initial: T) => { current: T };
 }
 

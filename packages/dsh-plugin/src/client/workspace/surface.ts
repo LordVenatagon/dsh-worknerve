@@ -497,7 +497,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     // Detached elements already report scrollTop 0. Record native scrolling
     // while mounted, bound to the current path, without caching any body text.
     const offsets = React.useRef(new Map<number, { key: string; top: number; index: number; seek: boolean }>());
-    const pageKey = detail && JSON.stringify([keyOf(detail), detail.revision, !!detail.cluster]);
+    const pageKey = detail && JSON.stringify([keyOf(detail), detail.req, detail.revision, !!detail.cluster]);
     const level = details.length;
     const saved = offsets.current.get(level);
     const position = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };

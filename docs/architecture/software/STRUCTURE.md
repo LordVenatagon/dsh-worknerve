@@ -136,6 +136,10 @@ flowchart LR
 
 ### 现行技术基线收敛
 
+**工程落地更新（2026-12-19）**  根目录和浏览器检查统一使用 catalog 中的 `typescript` 6.0.3。Nx 24.1.1 的 TypeScript peer 范围为 `^5.8.0 || ^6.0.0`。两套检查共用同一版本，取消原先专为检查引入的 7.0.2 别名，构建仍用 esbuild。后续升级在同一分支验证工具链兼容性、检查耗时和 CI。下文 12 月 9 日的版本记录保留为原决策背景。
+
+NextGen 由 SQLite 连接所有者在启动时锁定并校验迁移历史。历史必须是当前计划的连续前缀，已执行步骤的名称和修订标识保持不变。新增步骤在同一事务中执行并登记，失败回滚后停止打开，修复后可重试。只对旧库缺失的可选正文投影建空表，不从别的版本复制文本。此机制仅覆盖当前合成工作区的增量兼容，不承担破坏性迁移。
+
 **Phase III J06 技术决策补齐（2026-12-09；版本策略 Accepted，技术组合 Revised Proposed / 待确认）**：用户明确“版本的话使用新版本不要关心我本地现在版本的问题”，并质疑 Effect 等成熟技术被过度裁减。正式产品以当期正式稳定/长期支持、源码可审计的现代技术生态为目标，不受用户当前安装版 DSH/Node/browser、旧 SIM 工程编译器/锁文件限制；历史环境仅参考回归，不能决定目标技术栈。不等于自动升级每次最新、默认 beta/RC 或放弃实际目标宿主兼容、安全、依赖许可及发布门槛。正式实施前选定新目标版本并锁定发布制品与依赖闭包。依 GOV003，减少自研复杂度、整体可靠性、能力与长期维护优先于减少依赖数量；本轮修订取代 [此前原生优先候选](https://github.com/LordVenatagon/dsh-worknerve/blob/63e7739fbe78cfb0ee72316731771d0e8b1c3225/docs/research/SOFTWARE-ARCHITECTURE.md)，不将旧推荐及下文历史表作为并行权威。除用户明确版本策略外，Effect-first 及下列新选择仍为待审候选，不自动批准 F1–F5、安装、工程任务或修改 #10。
 
 **A. 完整推荐技术基线（不是最少依赖表）**
@@ -169,7 +173,7 @@ flowchart LR
 
 上述表覆盖核心运行、持久化、响应式、状态/规则、原生宿主、图形、工程工具与诊断。不是要求把所有备选一起安装。核心推荐组合是 Node26 + TS + DSH/Cordis + Effect4 + SQLite + React；TanStack DB、Motion、typed SQL、XState 等是按具体责任的优先评估，不同于永久排除。若 Effect 稳定 API/目标环境不能闭合真实生命周期、取消/恢复、可靠事务或资源预算，才选择原生对照或其他成熟库；不以“原生少依赖”作为默认获胜条件。保留 Effect 的内部编排价值，不令外部 SDK/业务协议/纯规则依赖 Effect。所有实际依赖需免费开源、源码可审计、精确锁定、许可/供应链/安全核验；本表不称已审计全量许可证。
 
-**Final Readiness 版本候选补核（2026-12-09，现行编译器决策补充）**：官方 [Node 26.15.0 LTS 安全发布](https://nodejs.org/en/blog/release/v26.15.0/)、[pnpm 12.27.0](https://pnpm.io/blog/releases/12.27.0)、[TypeScript Go 发布记录](https://github.com/microsoft/typescript-go/releases)、[Effect 4.2](https://effect.website/blog/releases/effect/42) 支持本轮目标候选方向。当前 workspace 将 TypeScript 6.0.3 作为唯一正式编译入口，原因是现行 Nx 24.1.1 的已验证 peer 范围与本地 typecheck 均闭合；TypeScript 7 保留为候选实验，不再与正式编译器并行。其余版本和宿主能力仍需在目标环境核验。
+**Final Readiness 版本候选补核（2026-12-09）**：官方 [Node 26.15.0 LTS 安全发布](https://nodejs.org/en/blog/release/v26.15.0/)、[pnpm 12.27.0](https://pnpm.io/blog/releases/12.27.0)、[TypeScript Go 发布记录](https://github.com/microsoft/typescript-go/releases)、[Effect 4.2](https://effect.website/blog/releases/effect/42) 支持本轮目标候选方向。Node 26.15.0 是本日安全补丁候选，实际开工时重新核验安全状态及目标制品；根 `engines.node: ^26.0.0` 是范围而不是已锁精确运行时，`packageManager: pnpm@12.27.0` 与 catalog TS7.0.2 是配置候选而非安装实证。具体 npm 包名/编译器发布形态、Windows 安装、DSH/Cordis 与 peer、node:sqlite API/实际 SQLite、Effect4.2 稳定子集/资源和候选 renderer 均未在目标环境验证。不能凭 upstream release 宣称依赖图、ABI、锁或安装通过；M0/M1 依 J04 授权及实证收敛，不在本轮修改根 package 或生成 lock。
 
 **新增当前公开证据（2026-12-09）**：[Node 26.14.0 release](https://github.com/nodejs/node/releases/tag/v26.14.0)、[LTS schedule](https://github.com/nodejs/Release)、[DSH development](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/development.md)（官方说明覆盖 Node26，不等实际新 release 插件 API）；[Effect 4.0 stable/LTS](https://effect.website/blog/releases/effect/40)、[4.2 release notes](https://effect.website/blog/releases/effect/42)、[ManagedRuntime](https://effect.website/docs/v4/runtime)、[Schedule](https://effect.website/docs/v4/scheduling/using-schedules)。Effect v4 有 stable、unstable、experimental API，优先稳定核心；4.2 发布说明与实际 npm 精确 patch 尚需核验，不把 effect/ui 当成熟替代 React。[TanStack DB 1.0 RC1](https://tanstack.com/blog/tanstack-db-1.0-rc1-going-all-in-on-oracles) 为明确 RC 证据，不宣称 1.0 已正式稳定；[Kysely SQLite driver](https://kysely.dev/docs/getting-started?dialect=sqlite)、[XState stable v5](https://stately.ai/docs/xstate/v5/machines)、[Motion layout](https://motion.dev/docs/react-layout-animations)、[Pixi renderers](https://pixijs.com/guides/components/renderers/)、[OTel JS](https://opentelemetry.io/docs/languages/js/)。本轮实际做官方资料及既有固定源码对照，没有执行新版本 npm 安装、DSH、数据库、图形或并发基准，未完成全依赖许可证审计。
 
