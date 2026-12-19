@@ -651,6 +651,12 @@ async function regression() {
   await expect(inspector).toContainText('v1.3');
   await expect(inspector).toContainText('数据 · 回执映射');
   await snap('22-design-basis');
+  // The document is modal. Return to its task before navigating the map.
+  await expect(inspector).toHaveAttribute('aria-modal', 'true');
+  await expect(app().locator('.wn-content')).toHaveJSProperty('inert', true);
+  await button('返回上个对象').click();
+  await expect(app().locator('[data-mp-inspector=task]')).toContainText('数据 · 回执映射');
+  await expect(app()).toHaveAttribute('data-task', 'T-104-3-3');
   await button('返回上个位置').click();
   await delay(560);
   await assertRestored(failedRound, 'back to failed test round');
@@ -666,6 +672,15 @@ async function regression() {
   await attr('spot', 'DOC-101-DESIGN').click();
   await delay(240);
   await expect(app().locator('#mp-inspector')).toBeVisible();
+  const reader = app().locator('#mp-inspector .wn-reading');
+  await key('PageDown');
+  assert.ok(await reader.evaluate(el => el.scrollTop > 0));
+  await key('Home');
+  assert.equal(await reader.evaluate(el => el.scrollTop), 0);
+  await assertRestored(pathHome, 'Home in a document only moves the reader');
+  await close();
+  await attr('change', 'R-101').click();
+  await expect(app().locator('[data-mp-inspector=change]')).toBeVisible();
   await key('Home');
   await assertRestored(pathHome, 'Home closes Inspector and returns to overview');
   await expect(app().locator('#mp-inspector')).toHaveCount(0);

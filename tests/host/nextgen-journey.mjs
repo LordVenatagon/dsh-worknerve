@@ -42,8 +42,11 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     const planned = attr('pin','PH-104-5'), later = attr('label','PH-104-6');
     await checkVisible(planned);
     await expect(attr('pin','PH-104-6')).toHaveCount(0);
-    await expect(later).toContainText('同日');
-    await checkVisible(later);
+    const phone = page.viewportSize().width <= 600;
+    if (!phone) {
+      await expect(later).toContainText('同日');
+      await checkVisible(later);
+    }
     await page.mouse.move(...await point(planned));
     await page.mouse.wheel(0, -160);
     await delay(520);
@@ -54,16 +57,31 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     await click(planned);
     await expect(app()).toHaveAttribute('data-target','PH-104-5');
     await key('Escape');
+    // Phone lanes keep the current and next stop. The full lifecycle
+    // exposes the peer with its own name and the same planned date.
+    if (phone) {
+      await click(attr('map-req', 'R-104'));
+      await expect(attr('label', 'PH-104-5')).toContainText('12/17');
+      await expect(later).toContainText('运行与复盘');
+      await expect(later).toContainText('12/17');
+      await later.scrollIntoViewIfNeeded();
+      await checkVisible(later);
+    }
     await click(later);
     await expect(app()).toHaveAttribute('data-target','PH-104-6');
     await expect(attr('pin','PH-104-5')).toHaveCount(0);
     await checkVisible(attr('pin','PH-104-6'));
     await key('Escape');
+    if (phone) await key('Escape');
     await assertRestored(before, 'the other same-day phase also returns');
   };
   const home = await read();
   await snap('journey-01-work');
-  await expect(attr('current', 'R-104')).toContainText('1 未通过');
+  const current = attr('current', 'R-104');
+  const risk = app().locator('.wn-entry-stage:has([data-current="R-104"]) .wn-stage-risk');
+  await expect(current).toHaveAccessibleName(/迁移测试.*1 未通过.*1 受阻/);
+  await expect(risk).toHaveText('1 未通过 · 1 受阻');
+  await checkVisible(risk);
   await checkDay();
   await click(attr('requirement', 'R-104'));
   await expect(attr('life-stage', 'PH-104-4')).toContainText('数据一致性检查');
@@ -249,14 +267,18 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     await delay(170);
     const layout = await app().evaluate(el => ({
       left: el.scrollLeft, width: el.clientWidth, content: el.scrollWidth,
-      header: el.querySelector('.wn-head').scrollWidth, legend: el.querySelector('.wn-legend').scrollWidth,
+      header: el.querySelector('.wn-head').scrollWidth, legend: el.querySelector('.wn-legend')?.scrollWidth,
     }));
-    assert.ok(!layout.left && Math.max(layout.header, layout.legend, layout.content) <= layout.width,
+    if (width <= 600) await checkVisible(button('地图工具'));
+    else assert.ok(layout.legend, 'wide layouts keep the legend and controls');
+    assert.ok(!layout.left && Math.max(layout.header, layout.legend ?? 0, layout.content) <= layout.width,
       'no spill or horizontal jump after updates at ' + width + ': ' + JSON.stringify(layout));
     await select(failed);
     if (width >= 768 && width < 960) {
       await work.evaluate(el => { el.scrollTop = el.scrollHeight; });
       await delay(180);
+      const content = await work.boundingBox(), tools = await app().locator('.wn-zoom').boundingBox();
+      assert.ok(content.y + content.height <= tools.y + 1, 'bottom controls leave the last line readable');
       const add = attr('add-event', failed);
       await checkVisible(add);
       if (width === 780) {
@@ -268,8 +290,13 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   }
   await work.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await delay(260);
-  const content = await work.boundingBox(), tools = await app().locator('.wn-zoom').boundingBox();
-  assert.ok(content.y + content.height <= tools.y + 1, 'bottom controls leave the last line readable');
+  const content = await work.boundingBox();
+  assert.ok(content.y + content.height <= phone.height + 1, 'the last line stays in the viewport');
+  await checkVisible(button('地图工具'));
+  await button('地图工具').click();
+  for (const name of ['拉近', '拉远', '查看全部范围', '全景导航']) await checkVisible(button(name));
+  await key('Escape');
+  await select(failed);
   await checkVisible(attr('map-task', 'T-104-4-4'));
   await checkVisible(attr('object', 'DOC-104-RETEST'));
   await snap('journey-13-mobile');
@@ -279,7 +306,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await select(failed);
   await key('Home');
   await checkVisible(attr('map-req', 'R-113'));
-  await expect(attr('inline', 'R-113')).toContainText('已超期 6 天');
+  await expect(attr('inline', 'R-113').locator('[data-plan]')).toHaveText('交付超期 6 天');
   await expect(attr('inline', 'R-104')).toContainText('结果不一致');
   await checkVisible(attr('spot', 'DOC-101-DESIGN').or(attr('spot', 'EVD-REV2-R101-1')));
   await snap('journey-14-phone-home');
