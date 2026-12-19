@@ -130,3 +130,52 @@ test('a correction with unchanged version and date cannot silently replace the o
   assert.equal(bindReading(updated, { ...target, req: 'R-104' }), undefined);
   assert.notEqual(bindReading(updated, rawScene().details[1]).revision, 'changed');
 });
+
+test('a plan bookmark keeps the selected change through moving indices, comparisons and return', () => {
+  const v = make(), raw = { kind: 'change', req: 'R-101', id: 'R-101/change/1' };
+  const chosen = bindReading(v, raw), located = { ...chosen, anchor: 'plan' };
+  const other = { ...raw, id: 'R-101/change/0' };
+  const group = bindReading(v, { ...other, cluster: [other, raw] });
+  const c = { ...camera, key: '', located };
+  const driver = new CameraDriver(v, () => {});
+  assert.ok(driver.restore({ c, stack: [{ c }] }));
+  const plan = driver.located.planDate;
+  assert.match(driver.located.label, /第 2 次改期 · 当时计划/);
+  assert.match(driver.located.hint, /当前交付计划 2026-12-26/);
+  const changes = structuredClone(v.snapshot), r = changes.requirements.find(x => x.id === raw.req);
+  r.changes.shift();
+  r.scheduleCoverage = 'partial';
+  const updated = project(changes, viewer);
+  driver.reconcile(updated);
+  assert.equal(driver.located.planDate, plan);
+  assert.doesNotMatch(driver.located.label, /第 1 次|当前计划/);
+  assert.equal(driver.stack[0].c.located.id, 'R-101/change/0');
+  const saved = { ...rawScene(), camera: c, details: [group], compare: [chosen, raw], fixed: [[raw.req, chosen]] };
+  const restored = sanitizeScene(updated, saved);
+  assert.deepEqual(restored.compare.map(t => t.id), ['R-101/change/0'], 'unversioned indices cannot be restored');
+  assert.equal(restored.fixed[0][1].revision, chosen.revision);
+  assert.deepEqual(restored.details[0].cluster.map(t => t.revision), [chosen.revision]);
+  assert.deepEqual(bindReading(updated, group), restored.details[0]);
+  assert.equal(restored.camera.located.anchor, 'plan');
+  r.changes.shift();
+  const removed = project(changes, viewer);
+  driver.reconcile(removed);
+  assert.equal(driver.located, undefined);
+  assert.equal(driver.stack[0].c.located, undefined);
+  assert.deepEqual(sanitizeScene(removed, saved).compare, []);
+  assert.deepEqual(sanitizeScene(removed, saved).fixed, []);
+});
+
+test('an undated reschedule can point at a plan without inventing an occurrence', () => {
+  const snapshot = structuredClone(make().snapshot), r = snapshot.requirements.find(x => x.id === 'R-101');
+  delete r.changes[0].occurredAt;
+  const v = project(snapshot, viewer);
+  const change = bindReading(v, { kind: 'change', req: r.id, id: r.id + '/change/0' });
+  const driver = new CameraDriver(v, () => {});
+  driver.restore({ c: { ...camera, key: '', located: change } });
+  assert.equal(driver.located, undefined);
+  driver.restore({ c: { ...camera, key: '', located: { ...change, anchor: 'plan' } } });
+  assert.equal(driver.located.planDate, '2026-12-20');
+  assert.equal(driver.located.at, undefined);
+  assert.doesNotMatch(driver.located.hint, /12:00/);
+});

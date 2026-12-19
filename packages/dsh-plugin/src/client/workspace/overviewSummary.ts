@@ -1,5 +1,5 @@
 import { changeId, changeLabel, day, iso, md, type Row, type Target } from './data.ts';
-import { countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
+import { changeCount, countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
 import { projection, unit } from './geometry.ts';
 import { groupRows, type createRecordWindow } from './recordWindow.ts';
 import { icon, type UI } from './ui.ts';
@@ -193,7 +193,8 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
       const { r } = row;
       const c = r.changes.at(-1)!;
       return task(row, changeLabel(r.originalPlan, r.currentPlan) + ' · ' + md(r.originalPlan) + ' → ' + md(r.currentPlan),
-        r.changes.length + ' 次改期 · 最近 ' + v.time(c.occurredAt),
+        changeCount(row) + (row.scheduleConflict ? ' · 排期待核' :
+          r.scheduleCoverage === 'complete' && c.occurredAt ? ' · 最近 ' + v.time(c.occurredAt) : ''),
         { kind: 'change', id: changeId(r, r.changes.length - 1), req: r.id });
     }, row => [where(row), row.r.originalPlan, row.r.currentPlan, v.time(row.r.changes.at(-1)!.occurredAt)].join(' ')));
   } else {

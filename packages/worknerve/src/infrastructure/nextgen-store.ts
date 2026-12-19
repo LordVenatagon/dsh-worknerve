@@ -212,7 +212,7 @@ export function createNextGenStore(database: Database) {
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
-      current: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
+      current: ReadonlyMap<string, Arrival>; enriched: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
     };
   }>): Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }> | Readonly<{ status: 'stale-epoch' | 'stale' | 'conflict' | 'invalid' | 'unavailable' }> {
     const { observation, command, digest, expectedEpoch, committedAt, sourceRevision } = input;
@@ -247,10 +247,11 @@ export function createNextGenStore(database: Database) {
       run("INSERT INTO nextgen_meta(key,value) VALUES('attentionThrough',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         String(upper));
       for (const row of all('SELECT identity, target, receipt, visible FROM nextgen_unread')) {
-        const target = notices.current.get(row.identity);
+        const target = notices.current.get(row.identity) ?? notices.enriched.get(row.identity);
         if (!target) run('DELETE FROM nextgen_unread WHERE receipt=?', row.receipt);
-        else if (target.id !== row.target || Number(target.visible) !== row.visible) {
-          run('UPDATE nextgen_unread SET target=?, visible=? WHERE receipt=?', target.id, Number(target.visible), row.receipt);
+        else if (target.identity !== row.identity || target.id !== row.target || Number(target.visible) !== row.visible) {
+          run('UPDATE nextgen_unread SET identity=?, target=?, visible=? WHERE receipt=?',
+            target.identity, target.id, Number(target.visible), row.receipt);
         }
       }
       for (const n of notices.added) run(`INSERT INTO nextgen_unread(subject,generation,identity,kind,target,arrived_in)

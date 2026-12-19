@@ -98,6 +98,27 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
     await show('history-' + mode);
     await key('Escape');
     await assertRestored(anchor, mode + ' historical change');
+
+    // The first new plan coincides with a milestone. A generic change
+    // aggregate here used to reopen the fourth decision instead of the first.
+    await day(15).click();
+    await attr('reading', id).click();
+    const chosen = panel.locator('.wn-record[data-chosen=true]');
+    await expect(chosen.locator('.wn-commitment')).toContainText('当前交付计划 2026-12-26');
+    await expect(chosen.locator('.wn-commitment')).toBeInViewport();
+    await chosen.getByRole('button', { name: '定位新计划' }).click();
+    await delay(520);
+    await expect(label).toHaveAttribute('data-plan-date', '2026-12-20');
+    await expect(label).toContainText('当时计划 12/20');
+    await expect(label).not.toContainText('12:00');
+    await show('plan-' + mode);
+    await label.click();
+    await expect(chosen).toContainText('2026-12-18 → 2026-12-20');
+    await chosen.locator('summary').click();
+    await expect(chosen.getByText('SYN-R101-2026-12-20', { exact: true })).toBeVisible();
+    await key('Escape');
+    await key('Escape');
+    await assertRestored(anchor, mode + ' chosen plan');
   };
   await history('desktop');
   await unread.click();
@@ -188,6 +209,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await attr('summary-kind', 'shift').click();
   await attr('signal', 'R-103/change/0').click();
   await locate('定位新计划', centerAt('2026-12-30', .5));
+  await expect(attr('located', 'R-103/change/0')).toContainText('当前计划 12/30');
   await show('08-due');
   await key('Escape');
   await assertRestored(origin, 'revised commitment');

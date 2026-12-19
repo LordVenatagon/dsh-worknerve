@@ -1,3 +1,4 @@
+import { nextGenChangeKeys, nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenDeadline, NextGenNotice, NextGenOutlook, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
@@ -27,7 +28,7 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
       deadlines.push(Object.freeze({ requirementId: r.id, targetId, kind, date: when, days,
         state: days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 2 ? 'soon' : 'later' }));
     };
-    add('delivery', r.id, r.currentPlan);
+    if (!nextGenScheduleIssue(r)) add('delivery', r.id, r.currentPlan);
     // A phase's planned start is not automatically an end date. Only a
     // positively identified open next milestone gets a countdown.
     for (const phase of r.phases) {
@@ -42,23 +43,24 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
   deadlines.sort((a, b) => a.days - b.days || a.targetId.localeCompare(b.targetId));
   return Object.freeze({ date, deadlines: Object.freeze(deadlines) });
 }
-type Occurrence = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; at: string; visible: boolean };
+type Occurrence = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; at: string; visible: boolean; provisional?: string };
 
 /** The adapter has already validated these references. Identities stay
  * stable when source ordering changes; the current locator may change. */
 function occurrences(view: NextGenWorkspaceSnapshot) {
   const result = new Map<string, Occurrence>();
   const cutoff = Date.parse(view.observedAt);
-  function add(kind: Occurrence['kind'], id: string, parts: unknown[], at?: string) {
+  function add(kind: Occurrence['kind'], id: string, parts: readonly unknown[], at?: string, provisional?: string) {
     if (!at) return;
     const identity = JSON.stringify([kind, ...parts]);
-    result.set(identity, { kind, id, identity, at, visible: Date.parse(at) <= cutoff });
+    result.set(identity, { kind, id, identity, at, provisional, visible: Date.parse(at) <= cutoff });
   }
   const documents = new Set<string>();
   const tasks = new Set<string>();
   for (const r of view.requirements) {
-    r.changes.forEach((c, i) => add('change', r.id + '/change/' + i,
-      [r.id, c.basis?.id, c.occurredAt, c.prior, c.next], c.occurredAt));
+    nextGenChangeKeys(r).forEach(({ exact, provisional }, i) =>
+      add('change', r.id + '/change/' + i, exact, r.changes[i].occurredAt,
+        provisional && JSON.stringify(['change', ...provisional])));
     for (const p of r.phases) for (const t of p.tasks) {
       tasks.add(t.id);
       for (const d of t.relatedDocumentIds) documents.add(d);
@@ -83,7 +85,15 @@ export function nextGenArrivals(before: NextGenWorkspaceSnapshot | undefined, no
   // on a clock-only reassessment. Removed records lose their pending state.
   // A correction to the observation clock can temporarily put a retained
   // source occurrence in the future. Keep its receipt, but suspend display.
-  const added = [...current.values()].filter(o =>
-    o.visible && Date.parse(o.at) > lower && !previous?.has(o.identity));
-  return { current, added };
+  const added: Occurrence[] = [];
+  const enriched = new Map<string, Occurrence>();
+  for (const o of current.values()) {
+    if (previous?.has(o.identity)) continue;
+    if (o.provisional && previous?.get(o.provisional)?.provisional === o.provisional) {
+      // Only enrichment of an unambiguous, previously unproven event.
+      // Never match two different source IDs or synthesize a new receipt.
+      enriched.set(o.provisional, o);
+    } else if (o.visible && Date.parse(o.at) > lower) added.push(o);
+  }
+  return { current, enriched, added };
 }

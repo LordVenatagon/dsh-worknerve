@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { bindReading, sanitizeScene } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
-import { calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { changeCount, describeChange, finishLabel, calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { nextGenOutlook } from '../../packages/worknerve/src/domains/perception/nextgen.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
@@ -322,4 +322,146 @@ test('suspended receipts are still removed by withdrawal or revocation', async t
   current().grant('A');
   await ingest({ ...raw(3), sourceRevision: 8 });
   assert.deepEqual(snap().unread, []);
+});
+
+test('late evidence completes the same reschedule without consuming, duplicating or replaying its receipt', async t => {
+  const { current, ingest, snap, restart } = exercise(t);
+  const change = source => source.requirements.find(r => r.id === 'R-103').changes[0];
+  await ingest(raw());
+  const pending = raw(2);
+  delete change(pending).basis;
+  assert.equal((await ingest(pending)).status, 'ok');
+  const initial = snap(), notice = initial.unread.find(n => n.kind === 'change');
+  assert.equal(notice.arrivedIn, 2);
+  const target = bindReading(project(initial), { kind: 'change', id: notice.id, req: 'R-103' });
+  restart();
+  const supported = raw(3);
+  change(supported).occurredAt = '2026-12-16T16:15:00+08:00';
+  assert.equal((await ingest(supported)).status, 'ok');
+  restart();
+  const latest = snap();
+  assert.deepEqual(latest.unread.filter(n => n.kind === 'change'), [notice]);
+  assert.equal(change(snap(2)).basis, undefined, 'no retroactive edit');
+  assert.equal(change(latest).basis.id, 'SYN-NEXT-103-02');
+  const old = collectReadings(project(initial)), next = collectReadings(project(latest));
+  assert.ok(!changesSince(old, next, new Set()).fresh.some(e => e.target.kind === 'change'));
+  const confirmed = bindReading(project(latest), target);
+  assert.equal(confirmed.id, notice.id);
+  assert.equal(confirmed.revision, bindReading(project(latest), { kind: 'change', id: notice.id }).revision);
+  assert.ok(current().openView('A').markSeen(notice.receipt));
+  await ingest(raw(4));
+  assert.ok(!snap().unread.some(n => n.kind === 'change'));
+  assert.equal(current().query('B', { kind: 'workspace' }).status, 'unavailable');
+});
+
+test('reading or revoking before enrichment never creates another personal arrival', async t => {
+  const { current, ingest, snap, restart } = exercise(t);
+  await ingest(raw());
+  const pending = raw(2);
+  delete pending.requirements.find(r => r.id === 'R-103').changes[0].basis;
+  await ingest(pending);
+  const notice = snap().unread.find(n => n.kind === 'change');
+  current().openView('A').markSeen(notice.receipt);
+  await ingest(raw(3));
+  assert.ok(!snap().unread.some(n => n.kind === 'change'));
+  current().revoke('A');
+  restart();
+  current().grant('A');
+  await ingest(raw(4));
+  assert.ok(!snap().unread.some(n => n.kind === 'change'));
+});
+
+test('a supplied source identity cannot be silently exchanged, and ambiguous backfill never picks a winner', async t => {
+  const { ingest, snap } = exercise(t);
+  await ingest(raw());
+  await ingest(raw(2));
+  const previous = project(snap());
+  const open = bindReading(previous, { kind: 'change', id: 'R-103/change/0' });
+  const replaced = raw(3);
+  replaced.requirements.find(r => r.id === 'R-103').changes[0].basis.id = 'replacement';
+  await ingest(replaced);
+  assert.equal(bindReading(project(snap()), open), undefined);
+  assert.ok(!snap().unread.some(n => n.kind === 'change'));
+  const missing = structuredClone(snap());
+  const events = missing.requirements.find(r => r.id === 'R-103').changes;
+  delete events[0].basis;
+  const provisional = bindReading(project(missing), { kind: 'change', id: 'R-103/change/0' });
+  events[0].basis = { id: 'x', label: 'first' };
+  events.push({ ...events[0], basis: { id: 'y', label: 'second' } });
+  assert.equal(bindReading(project(missing), provisional), undefined);
+  delete events[0].basis;
+  const ambiguous = bindReading(project(missing), { kind: 'change', id: 'R-103/change/0' });
+  events.shift();
+  assert.equal(bindReading(project(missing), ambiguous), undefined, 'the remaining sourced record was already present');
+});
+
+test('a complete schedule must connect original, each change and current delivery without guessing missing history', async t => {
+  const { current, ingest, snap } = exercise(t);
+  await ingest(raw());
+  const start = snap(), stream = [];
+  current().openView('A').observe({ kind: 'workspace' }, { onEvent: e => stream.push(e.type) });
+  for (const mutate of [
+    r => r.currentPlan = '2026-12-17',
+    r => r.originalPlan = '2026-12-01',
+    r => r.changes[1].prior = '2026-12-05',
+    r => r.changes = []
+  ]) {
+    const data = raw(2);
+    mutate(data.requirements.find(r => r.id === 'R-101'));
+    const result = await ingest(data);
+    assert.equal(result.status, 'invalid');
+    assert.match(result.errors.join(' '), /complete schedule/);
+    assert.deepEqual(snap(), start);
+  }
+  assert.deepEqual(stream, ['snapshot']);
+  const incomplete = raw(2);
+  const row = incomplete.requirements.find(r => r.id === 'R-103');
+  row.scheduleCoverage = 'partial';
+  row.currentPlan = '2026-12-17';
+  assert.equal((await ingest(incomplete)).status, 'ok');
+  assert.equal(snap().requirements.find(r => r.id === row.id).scheduleCoverage, 'partial');
+});
+
+test('a complete chronology compares known instants across gaps and offsets without sorting the source', async t => {
+  const { current, ingest, snap } = exercise(t);
+  await ingest(raw());
+  const baseline = snap(), events = [];
+  current().openView('A').observe({ kind: 'workspace' }, { onEvent: e => events.push(e.type) });
+  const source = raw(2), row = source.requirements.find(r => r.id === 'R-101');
+  const first = row.changes[0], last = row.changes.at(-1);
+  [first.occurredAt, last.occurredAt] = [last.occurredAt, first.occurredAt];
+  [first.basis.observedAt, last.basis.observedAt] = [last.basis.observedAt, first.basis.observedAt];
+  const invalid = await ingest(source);
+  assert.equal(invalid.status, 'invalid');
+  assert.match(invalid.errors.join(' '), /occurredAt.*out of order/);
+  delete row.changes[1].occurredAt;
+  delete row.changes[2].occurredAt;
+  assert.equal((await ingest(source)).status, 'invalid', 'an absent intermediate time must not hide inversion');
+  assert.deepEqual(snap(), baseline);
+  assert.deepEqual(events, ['snapshot']);
+  first.occurredAt = '2026-12-15T10:30:00+08:00';
+  assert.equal((await ingest(source)).status, 'ok', 'equal normalized instants do not contradict source order');
+  const kept = snap().requirements.find(r => r.id === row.id).changes;
+  assert.deepEqual(kept.map(c => c.prior), row.changes.map(c => c.prior));
+  assert.equal(kept[1].occurredAt, undefined);
+});
+
+test('a previously persisted contradiction stays inspectable without a false latest change or deadline', async t => {
+  const { ingest, snap } = exercise(t);
+  await ingest(raw());
+  const old = structuredClone(snap());
+  const req = old.requirements.find(r => r.id === 'R-101');
+  req.changes[0].occurredAt = '2026-12-16T06:50:00Z';
+  const before = structuredClone(req.changes);
+  const updated = nextGenOutlook(old);
+  assert.ok(!updated.deadlines.some(d => d.requirementId === req.id && d.kind === 'delivery'));
+  assert.deepEqual(updated.deadlines.filter(d => d.kind === 'node'), old.outlook.deadlines.filter(d => d.kind === 'node'));
+  const row = project(old).byId.get(req.id);
+  assert.equal(row.delivery, undefined);
+  assert.equal(row.scheduleConflict, true);
+  assert.equal(changeCount(row), '已知改期 4 条');
+  assert.match(finishLabel(row), /待核/);
+  assert.equal(describeChange(row, 3).context, '排期记录有冲突');
+  assert.equal(describeChange(row, 3).current, false);
+  assert.deepEqual(req.changes, before);
 });

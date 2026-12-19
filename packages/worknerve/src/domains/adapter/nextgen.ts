@@ -3,6 +3,7 @@
 // clock or host access lives here; the trusted runtime hashes/persists the result.
 // Every date/instant/enum/version/string-array/reference is validated strictly;
 // malformed facts never reach digest, version or SQLite.
+import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenAgentActivity, NextGenBasis, NextGenCalendarDay, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
@@ -221,6 +222,10 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
       changeIds.add(identity);
       return Object.freeze({ prior: prior ?? '', next: next ?? '', ...(occurredAtVal !== undefined ? { occurredAt: occurredAtVal } : {}), ...(basis !== undefined ? { basis } : {}) });
     });
+    if (originalPlan && currentPlan && changes.every(Boolean)) {
+      const issue = nextGenScheduleIssue({ originalPlan, currentPlan, changes, scheduleCoverage: r.scheduleCoverage });
+      if (issue) push(at + '.' + issue.path, issue.message);
+    }
     let nextNode: NextGenRequirement['nextNode'] = null;
     if (r.nextNode !== undefined && r.nextNode !== null) {
       const n = object(r.nextNode);
@@ -361,19 +366,9 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
       if (activity.objectId !== task.id) push(path + '.agentActivityIds', 'agent activity ' + activityId + ' does not reference this task');
     }
   }
-  for (const doc of documents) {
-    for (const link of doc.links) {
-      // Requirement/task links must be semantically reachable from the document's own attachments:
-      // task links are only valid if that task lists this doc (or doc is generic requirement brief with req link).
-    }
-  }
   for (const req of requirements as any[]) {
     if (!req?.rawObject) continue;
     const obj = req.rawObject;
-    for (const change of obj.changes) {
-      if (!parseNextGenDate(change.prior) || !parseNextGenDate(change.next)) push('requirement ' + obj.id + '.changes', 'dates invalid');
-    }
-    if (!obj.originalPlan || !obj.currentPlan) { /* already pushed at field path */ }
     const seenPhase = new Set<string>();
     for (const phaseRow of req.phaseRows) {
       const phase = phaseRow.phase; if (!phase) continue;

@@ -70,6 +70,40 @@ export type NextGenRequirement = Readonly<{
   phases: readonly NextGenPhase[];
 }>;
 
+// Check normalized facts without sorting, filling gaps or rewriting source
+// coverage. Older persisted snapshots predate this admission check.
+export function nextGenScheduleIssue(r: Pick<NextGenRequirement, 'scheduleCoverage' | 'originalPlan' | 'currentPlan' | 'changes'>) {
+  if (r.scheduleCoverage !== 'complete') return;
+  let expected = r.originalPlan, lastKnown = -Infinity;
+  for (const [i, change] of r.changes.entries()) {
+    if (change.prior !== expected) return { path: 'changes[' + i + '].prior', message: 'complete schedule has a gap' };
+    if (change.occurredAt) {
+      const instant = Date.parse(change.occurredAt);
+      if (instant < lastKnown) return { path: 'changes[' + i + '].occurredAt', message: 'complete schedule is out of order' };
+      lastKnown = instant;
+    }
+    expected = change.next;
+  }
+  if (expected !== r.currentPlan) return { path: 'currentPlan', message: 'complete schedule does not end at current plan' };
+}
+
+// The array index is only a locator. The exact tuple also preserves the
+// encoding of existing personal receipts and tab bookmarks. A provider can
+// supply missing proof later, but only one dated transition may claim it.
+export function nextGenChangeKeys(r: Pick<NextGenRequirement, 'id' | 'changes'>) {
+  const counts = new Map<string, number>();
+  const keys = r.changes.map(c => {
+    const exact = [r.id, c.basis?.id, c.occurredAt, c.prior, c.next] as const;
+    const pending = [r.id, undefined, c.occurredAt, c.prior, c.next] as const;
+    const key = JSON.stringify(pending);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    return { exact, pending, key };
+  });
+  return keys.map(({ exact, pending, key }) => ({
+    exact, provisional: pending[2] !== undefined && counts.get(key) === 1 ? pending : undefined
+  }));
+}
+
 export type NextGenPerson = Readonly<{
   id: string; name: string; role: string; title: string; team?: string;
 }>;

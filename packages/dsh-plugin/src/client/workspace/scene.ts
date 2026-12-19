@@ -1,3 +1,4 @@
+import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
 import { changeId, keyOf, type Target, type View } from './data.ts';
 
 // Observation memory stores only what the reader was looking at: camera,
@@ -5,8 +6,9 @@ import { changeId, keyOf, type Target, type View } from './data.ts';
 // It stores no business content and is scoped to the authorized workspace and
 // viewer. Revocation/unauthorized responses clear it in the workspace client.
 export const scenePrefix = 'worknerve.nextgen.scene.v1:';
+export type LocatedTarget = Target & { anchor?: 'plan' };
 export type SceneCamera = {
-  x: number; y: number; z: number; time: number; key: string; located?: Target; event?: string; scroll?: number; filter: string;
+  x: number; y: number; z: number; time: number; key: string; located?: LocatedTarget; event?: string; scroll?: number; filter: string;
   trace: { kind: 'person' | 'system'; id: string } | null;
 };
 export type SceneBookmark = { c: SceneCamera; focus?: string };
@@ -25,12 +27,25 @@ function digest(text: string) {
   }
   return (hash >>> 0).toString(36);
 }
+// A tight time scale may combine several changes into a single label.
+// Rebind each member independently, including when the old lead disappears.
+function changeGroup(v: View, req: string | undefined, items: Target[], restoring: boolean): Target | undefined {
+  if (!req || !v.req.has(req)) return;
+  const cluster = items.flatMap(item => {
+    if (item?.kind !== 'change' || item.req !== req || typeof item.id !== 'string'
+      || !item.id.startsWith(req + '/change/') || item.cluster) return [];
+    const revision = typeof item.revision === 'string' ? item.revision : undefined;
+    if (restoring && !revision) return [];
+    return bindReading(v, { kind: 'change', req, id: item.id, revision }) ?? [];
+  });
+  return cluster.length ? { ...cluster[0], cluster } : undefined;
+}
 const editions = new WeakMap<View['snapshot']['documents'][number], string>();
 // A document may be updated in place. A change's array index may also be
 // reused. Only a fingerprint of the open revision belongs in tab memory.
 // This is a reading guard, never an authority or a source of business data.
 export function bindReading(v: View, t: Target): Target | undefined {
-  if (t.cluster) return t;
+  if (t.cluster) return t.kind === 'change' ? changeGroup(v, t.req, t.cluster, false) : t;
   if (t.kind === 'document') {
     const d = v.documents.get(t.id);
     if (!d) return;
@@ -45,9 +60,13 @@ export function bindReading(v: View, t: Target): Target | undefined {
   if (t.kind === 'change') {
     const r = v.req.get(t.req ?? v.places.get(keyOf(t))?.req ?? '');
     if (!r) return;
-    for (const [i, c] of r.changes.entries()) {
-      const revision = digest(JSON.stringify([r.id, c.basis?.id, c.occurredAt, c.prior, c.next]));
-      if (t.revision ? t.revision === revision : t.id === changeId(r, i)) {
+    for (const [i, { exact, provisional }] of nextGenChangeKeys(r).entries()) {
+      // A previously ambiguous placeholder cannot claim the surviving
+      // sourced entry if the other records disappear on the next refresh.
+      const ambiguous = !exact[1] && exact[2] && !provisional;
+      const revision = (ambiguous ? 'ambiguous-' : '') + digest(JSON.stringify(exact));
+      const matches = t.revision === revision || (exact[1] && provisional && t.revision === digest(JSON.stringify(provisional)));
+      if (t.revision ? matches : t.id === changeId(r, i)) {
         return { ...t, req: r.id, id: changeId(r, i), revision };
       }
     }
@@ -55,6 +74,20 @@ export function bindReading(v: View, t: Target): Target | undefined {
   }
   return t;
 }
+// Comparisons and pins follow the object. Changes need the same occurrence
+// guard as reading a detail because their public locators are positional.
+export function observation(v: View, t: Target): Target | undefined {
+  const place = v.places.get(keyOf(t));
+  const req = t.req ?? place?.req;
+  if (t.kind === 'change') return bindReading(v, { kind: t.kind, id: t.id, req, revision: t.revision });
+  if (!place || (t.kind === 'document' && req && !v.documentOrigin(t.id, req))) return;
+  return { kind: t.kind, id: t.id, req };
+}
+// The reading surface must survive an occurrence moving to another slot.
+export const readingIdentity = (t: Target) => JSON.stringify([
+  t.kind, t.kind === 'change' && t.revision ? t.req : t.id, t.req, t.revision, !!t.cluster
+]);
+
 export function sceneKey(v: View) {
   const ids = v.rows.map(row => row.r.id).sort().join('|');
   const who = v.viewer ? v.viewer.binding + ':' + v.viewer.personId : 'general';
@@ -82,7 +115,8 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
     && typeof raw.trace.id === 'string' && v.places.has(raw.trace.kind + '/' + raw.trace.id)
     ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
-  const located = raw.located && target(v, raw.located, true);
+  const item = raw.located && target(v, raw.located, true);
+  const located = item?.kind === 'change' && raw.located.anchor === 'plan' ? { ...item, anchor: 'plan' } : item;
   return { x, y, z, time,
     ...(located && !located.cluster && located.revision !== 'changed' ? { located } : {}),
     ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
@@ -99,15 +133,18 @@ function target(v: View, raw: any, cluster: boolean): Target | undefined {
   // A source may remove an older history entry while the tab is away.
   // Recover by the checked requirement and occurrence before consulting
   // the obsolete array position, even if that position no longer exists.
-  if (cluster && raw?.kind === 'change' && typeof raw.req === 'string' && typeof raw.id === 'string'
-    && typeof raw.revision === 'string' && raw.id.startsWith(raw.req + '/change/') && !raw.cluster) {
+  if (raw?.kind === 'change' && typeof raw.req === 'string' && typeof raw.id === 'string'
+    && typeof raw.revision === 'string' && raw.revision && raw.id.startsWith(raw.req + '/change/') && !raw.cluster) {
     return bindReading(v, { kind: 'change', id: raw.id, req: raw.req, revision: raw.revision });
+  }
+  if (raw?.kind === 'change') {
+    return cluster && Array.isArray(raw.cluster) ? changeGroup(v, raw.req, raw.cluster, true) : undefined;
   }
   const base = baseTarget(v, raw);
   if (!base) return;
-  if (!cluster) return base;
+  if (!cluster) return observation(v, base);
   if (!Array.isArray(raw.cluster)) {
-    if (base.kind !== 'document' && base.kind !== 'change') return base;
+    if (base.kind !== 'document') return base;
     return bindReading(v, typeof raw.revision === 'string' ? { ...base, revision: raw.revision } : base);
   }
   const alternatives = raw.cluster.map((item: any) => baseTarget(v, item)).filter((item: Target | undefined): item is Target => !!item);

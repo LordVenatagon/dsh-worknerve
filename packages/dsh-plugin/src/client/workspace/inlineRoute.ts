@@ -70,8 +70,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     .find(s => captionWidth(s, phone ? 13 : 12) + extra <= room) ?? '';
   const docWidth = captionWidth(docText, phone ? 13 : 12) + extra;
   const center = clamp(at, space[0] + docWidth/2, space[1] - docWidth/2);
-  const focused = located && v.time(located.at).slice(11,16) + ' ' +
-    (located.target.kind === 'change' ? located.detail : located.title);
+  const focused = located?.compact;
   const focusWidth = Math.min(room, captionWidth(focused ?? '', phone ? 13 : 12) + (phone ? 35 : 17));
   const anchor = located ? x(located.when! * unit) : 0;
   const focusAt = clamp(anchor, space[0] + focusWidth/2, space[1] - focusWidth/2);
@@ -108,7 +107,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
       } },
       outside === 'before' && icon(h, 'chevron-left', 15), '定位进度', outside === 'after' && icon(h, 'chevron-right', 15)),
     located && h('button', { type: 'button', className: 'wn-inline-doc wn-located', 'data-located': located.target.id,
-      'data-place': r.id, title: v.time(located.at) + ' · ' + located.title + ' · ' + located.detail,
+      'data-place': r.id, title: located.hint, 'aria-label': located.hint, 'data-plan-date': located.planDate,
       style: { left: focusAt, width: focusWidth }, onClick: () => ui.open(located.target) },
       icon(h, located.target.kind, 13), h('span', null, focused),
       h('svg', { className: 'wn-fact-stem', 'aria-hidden': true },

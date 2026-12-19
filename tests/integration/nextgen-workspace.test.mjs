@@ -347,6 +347,9 @@ test('F-115-01 canonical normalization: valid leap day, valid offsets normalize 
   raw.observedAt = '2026-12-16T15:00:00+08:00';
   raw.requirements.find(r => r.id === 'R-101').phases[0].plannedDate = '2024-02-29';
   raw.requirements.find(r => r.id === 'R-102').changes[0].occurredAt = '2026-12-16T02:30:00.123+08:00';
+  // Keep the subsequent change later than the offset under test so the
+  // complete history is coherent. The normalized instant and replay stay identical.
+  raw.requirements.find(r => r.id === 'R-102').changes[1].occurredAt = '2026-12-16T06:45:00Z';
   raw.businessTimeZone = 'Asia/Singapore';
   const first = await runtime.ingest(raw, { expectedEpoch: 1 });
   assert.equal(first.status, 'ok', JSON.stringify(first));

@@ -1,6 +1,6 @@
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
 import { clamp, ownsDate, projection, rowPitch, smooth, unit, type Node, type Point } from './geometry.ts';
-import { finishLabel, shortDocument, urgent, type Scope } from './signals.ts';
+import { changeCount, finishLabel, shortDocument, urgent, type Scope } from './signals.ts';
 import { inlineRoute } from './inlineRoute.ts';
 import { guide, traceInfo, ways } from './connections.ts';
 import { packCaptions, captionWidth } from './rail.ts';
@@ -193,17 +193,13 @@ export function routes(ui: UI, overviewOpen = false) {
     const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
     const locatedHere = chosen && position && on(position);
     if (locatedHere && position) {
-      const { target } = chosen;
-      const time = v.time(chosen.at).slice(11,16);
-      const detail = target.kind === 'change' ? chosen.detail : chosen.title;
-      const text = time + '  ' + detail;
-      const hint = r.id + ' · ' + v.time(chosen.at) + ' · ' + chosen.title + ' · ' + chosen.detail;
+      const { target, label: text, hint, planDate } = chosen;
       labels.push({ key: 'located/' + target.id, node: { ...title, ...target, req: r.id }, pt: position,
         priority: 160, alpha: 1, className: 'wn-located', anchors: [position.x],
         offsets: [[0,-38],[0,38],[96,-38],[-96,-38],[96,38],[-96,38]],
         w: Math.min(335, measure(text, 13) + 49), h: 28, hue, hint, onClick: () => open(target),
         props: { 'data-located': target.id, title: hint,
-          ...(target.kind === 'change' ? { 'data-change': r.id, 'data-changed-at': chosen.at } : {}),
+          ...(target.kind === 'change' ? { 'data-change': r.id, 'data-changed-at': planDate ? undefined : chosen.at, 'data-plan-date': planDate } : {}),
           ...(target.kind === 'document' ? { 'data-material': target.id, 'data-updated-at': chosen.at } : {}) },
         content: h('span', null, icon(h, target.kind, 15), text) });
     }
@@ -530,8 +526,8 @@ export function routes(ui: UI, overviewOpen = false) {
       const change = r.changes[Number(n.id.split('/').pop())];
       const hint = `${r.id} · ${v.time(change.occurredAt)} · ${change.prior} → ${change.next}`;
       const text = detail ? md(change.prior) + ' → ' + md(change.next)
-        : z < 1.25 ? `改期 ${r.changes.length} 次 · ${changeLabel(r.originalPlan, r.currentPlan)}`
-        : `改期 ${r.changes.length} 次 · ${md(r.originalPlan)} → ${md(r.currentPlan)} · ${changeLabel(r.originalPlan, r.currentPlan)}`;
+        : z < 1.25 ? `${changeCount(row)} · ${changeLabel(r.originalPlan, r.currentPlan)}`
+        : `${changeCount(row)} · ${md(r.originalPlan)} → ${md(r.currentPlan)} · ${changeLabel(r.originalPlan, r.currentPlan)}`;
       if (z > 1.3) hit(n, p, 18, hint, () => open(n));
       const anchored = nav.aligned && on(p, 3);
       const target = anchored ? { x: p.x, y: middle.y } : quiet ? { ...plan, x: Math.min(plan.x, width - 25) } : p;

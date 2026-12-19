@@ -1,4 +1,4 @@
-import { shortDocument, urgent, type Reading } from './signals.ts';
+import { changeCount, shortDocument, urgent, type Reading } from './signals.ts';
 import { day, md, phaseState, taskName } from './data.ts';
 import { clamp, ownsDate, projection, unit, type Branch, type Route, type Stop } from './geometry.ts';
 import { completion, schedule } from './progress.ts';
@@ -186,7 +186,7 @@ export function lifecycle(ui: UI, route: Route) {
         !nav.handset && h('div', null, h('b', { 'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined, className: row.late ? 'wn-danger' : '' }, '交付 ', md(r.currentPlan)),
           changes > 0 && h('button', { type: 'button', 'data-change': r.id,
             onClick: () => open({ kind: 'change', id: r.id + '/change/' + (changes - 1), req: r.id }) },
-            icon(h, 'change', 14), '改期 ', changes, ' 次'),
+            icon(h, 'change', 14), changeCount(row)),
           mark && h('button', { type: 'button', 'data-spot': mark.target.id, title: mark.reason,
             onClick: () => ui.read(mark) }, icon(h, mark.target.kind, 14), mark.label))),
       h('div', { className: 'wn-parent-axis', 'data-parent-line': r.id },
