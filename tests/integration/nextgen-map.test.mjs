@@ -6,13 +6,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { project, day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { projectSource } from './nextgen-project-source.mjs';
 import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
 import { anchored, buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
-const projectSource = obj => project({ ...obj, schema: 'worknerve.nextgen.workspace.v1',
-  version: obj.sourceRevision, digest: 'isolated-projection' });
 const plan = data => attention(projectSource(data));
 const mark = data => plan(data).marks.get('R-101');
 const spec = data => data.documents.find(d => d.id === 'DOC-101-DESIGN');

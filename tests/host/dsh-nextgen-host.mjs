@@ -222,6 +222,15 @@ try {
     assert.ok(latest.events.some(e => e.id === 'REPAIR-T-104-4-4-2026-12-16'));
     assert.equal(latest.events.some(e => e.id === 'CHECK-T-104-4-4-passed'), revision === 4);
     assert.equal(latest.documents.some(d => d.id === 'DOC-104-RETEST'), revision === 4);
+    const branch = await (await api.get(origin + '/__worknerve_next/workspace?requirementId=R-104')).json();
+    assert.equal(branch.digest, latest.digest);
+    const check = branch.verification.checks.find(c => c.taskId === 'T-104-4-4');
+    const release = branch.verification.releases.find(c => c.phaseId === 'PH-104-5');
+    assert.deepEqual(check, latest.verification.checks.find(c => c.taskId === check.taskId));
+    assert.deepEqual(release, latest.verification.releases.find(c => c.phaseId === release.phaseId));
+    assert.equal(check.result, revision === 4 ? 'mixed' : 'failed');
+    assert.equal(release.testIds.length, 4);
+    assert.equal(release.passed, 1);
   }
   // Re-sending next at the provider horizon is a no-op.
   response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'next' } });

@@ -23,6 +23,8 @@ export const taskState = {
   active: '进行中', ready: '待开始', blocked: '受阻', done: '已完成',
   planned: '计划中', cancelled: '已取消', unknown: '状态未知'
 };
+const testLabels = { passed: '通过', failed: '未通过', mixed: '结果不一致', unresolved: '结果待核' } as const;
+const resultLabels = { ...taskState, ...testLabels };
 export const phaseState = {
   done: '已完成', current: '当前', next: '下一步', later: '后续', planned: '计划', unknown: '状态未知'
 };
@@ -175,10 +177,12 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   type Signal = Snapshot['events'][number];
   const eventsByTask = new Map<string, Signal>();
   const taskHistory = new Map<string, Signal[]>();
+  const checks = new Map(snapshot.verification?.checks.map(check => [check.taskId, check]));
+  const releases = new Map(snapshot.verification?.releases.map(check => [check.phaseId, check]));
   const testRuns = new Map<string, Signal[]>();
   const testScopes = new Map<string, Array<{ environment?: string; version?: string; outcome: '通过' | '未通过' | '结果待核'; runs: Signal[] }>>();
   for (const e of events.values()) {
-    if (!e.objectId || !e.at || !e.source || !(Date.parse(e.at) <= Date.parse(snapshot.observedAt))) continue;
+    if (!e.objectId || !e.at || !e.source?.trim() || !(Date.parse(e.at) <= Date.parse(snapshot.observedAt))) continue;
     const task = tasks.get(e.objectId);
     if (!task || task.requirementId !== e.requirementId) continue;
     const history = taskHistory.get(task.id) ?? [];
@@ -193,43 +197,32 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     if (phases.get(task.phaseId)?.kind !== 'verification') continue;
     const runs = history.filter(e => e.type === 'test-passed' || e.type === 'test-failed');
     if (!runs.length) continue;
-    const newest = runs.reverse();
-    testRuns.set(id, newest);
-    // A pass in one environment/version is never evidence for another. Each
-    // execution context gets its own latest conclusion; conflicting contexts
-    // stay visibly unresolved rather than collapsing into one green result.
-    const groups = new Map<string, Signal[]>();
-    for (const run of newest) {
-      const key = JSON.stringify([run.environment?.trim() ? run.environment : null, run.version?.trim() ? run.version : null]);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(run);
-    }
-    testScopes.set(id, [...groups.values()].map(scope => {
-      const latest = scope[0];
-      // Legacy rows can lack either dimension. Matching omissions are not
-      // evidence that two runs used the same build and environment.
-      const incomplete = !latest.environment?.trim() || !latest.version?.trim();
-      const conflict = scope.some(r => r.type !== latest.type &&
-        (incomplete || Date.parse(r.at!) === Date.parse(latest.at!)));
-      return {
-        ...(latest.environment?.trim() ? { environment: latest.environment } : {}),
-        ...(latest.version?.trim() ? { version: latest.version } : {}),
-        outcome: conflict ? '结果待核' : latest.type === 'test-passed' ? '通过' : '未通过',
-        runs: scope
-      };
+    testRuns.set(id, runs.reverse());
+    // Resolve only this authorized history. Never combine a projection
+    // with another task's events or choose a winning run in the browser.
+    const scopes = checks.get(id)?.scopes;
+    if (!scopes) continue;
+    const admitted = index(runs);
+    testScopes.set(id, scopes.map(scope => {
+      if (!scope.runIds.length) throw Error('Empty verification scope');
+      const matched = scope.runIds.map(runId => {
+        const run = admitted.get(runId);
+        if (!run) throw Error('Unmatched test evidence');
+        return run;
+      });
+      return { environment: scope.environment, version: scope.version,
+        outcome: testLabels[scope.outcome], runs: matched };
     }));
   }
-  // Scope conclusions describe the observed runs. They must not complete
-  // an active or blocked task, even when every known version passed.
-  const testOutcome = (id: string) => {
-    const scopes = testScopes.get(id);
-    if (!scopes?.length) return '结果待核';
-    const outcomes = new Set(scopes.map(scope => scope.outcome));
-    if (outcomes.size === 1) return scopes[0].outcome;
-    return outcomes.has('通过') && outcomes.has('未通过') ? '结果不一致' : '结果待核';
+  // A pre-projection host can still show the execution history. A task
+  // marked done without a verified outcome remains inconclusive.
+  const testOutcome = (id: string) => testLabels[checks.get(id)?.observed ?? 'unresolved'];
+  const result = (task: Task) => {
+    const check = checks.get(task.id);
+    if (check) return resultLabels[check.result];
+    return phases.get(task.phaseId)?.kind === 'verification' && task.state === 'done'
+      ? testLabels.unresolved : taskState[task.state];
   };
-  const result = (task: Task) => phases.get(task.phaseId)?.kind === 'verification' && task.state === 'done'
-    ? testOutcome(task.id) : taskState[task.state];
   const name = (id: string) => people.get(id)?.name ?? id;
   const places = new Map<string, Place>();
   function add(kind: Kind, id: string, title: string, subtitle: string, owner?: string, extra = '') {
@@ -318,7 +311,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
-    activity, events, eventsByTask, taskHistory, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
+    activity, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }
 

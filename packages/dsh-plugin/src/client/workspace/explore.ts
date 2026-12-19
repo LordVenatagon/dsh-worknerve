@@ -232,6 +232,31 @@ function recordLinks(ui: UI, b: Branch) {
       } }, icon(h, target.kind, 14), h('span', null, h('b', null, caption), title))));
 }
 
+function releasePanel({ v, h, nav }: UI, check: NonNullable<ReturnType<typeof releaseReadiness>>) {
+  const gap = check.coverage !== 'complete';
+  const pending = check.blockers.concat(check.other);
+  const go = (id: string) => {
+    const node = nav.nodes.get(id);
+    if (node) nav.go(node);
+  };
+  return h('section', { className: 'wn-readiness', 'data-readiness': check.phaseId,
+    'data-check-coverage': check.coverage, 'aria-label': '发布前验证检查' },
+    h('div', null, check.groups.length ? check.groups.map(({ phase, tasks, passed }) =>
+      h('button', { type: 'button', key: phase.id, className: 'wn-verification',
+        'data-check-phase': phase.id, onClick: () => go(phase.id) },
+        h('b', null, phase.title, '　', passed, ' / ', tasks.length, ' 项通过'),
+        h('small', null, tasks.length < phase.tasks.length ? '仅统计直接依赖项，仍需发布决策' : '根据已观察的测试结果，仍需发布决策')))
+      : h('p', { className: 'wn-no-activities' }, '未提供明确的验证前置')),
+    h('div', { className: 'wn-ready-blockers' },
+      gap && h('span', { className: 'wn-check-gap' }, check.unresolvedIds.length
+        ? '另有 ' + check.unresolvedIds.length + ' 项前置待核' : '验证范围待核'),
+      pending.map(({ task, outcome }) =>
+        h('button', { key: task.id, type: 'button', className: 'wn-ready-blocker', 'data-ready-go': task.id,
+          'data-tone': tone(outcome), title: task.title + ' · ' + outcome, onClick: () => go(task.id) },
+          h('span', null, taskName(task, v.phases.get(task.phaseId)!)), h('b', null, outcome), icon(h, 'chevron-right', 14))),
+      !gap && !pending.length && h('span', { className: 'wn-ready-clear' }, '已列出的验证项均已通过')));
+}
+
 export function explore(ui: UI, focus: Focus, links: () => void) {
   const { h, nav, v } = ui;
   const { route, stage, branch } = focus;
@@ -260,20 +285,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     h('div', { key, className: 'wn-work-scroll', 'data-work-scroll': key,
       style: { opacity: clamp((reveal - .22) / .78, 0, 1), transform: 'translate(' +
         50 * slide + 'px,' + (1 - reveal) * -18 + 'px)', pointerEvents: reveal < .65 ? 'none' : undefined } },
-      readiness && h('section', { className: 'wn-readiness', 'data-readiness': readiness.phaseId,
-        'aria-label': '发布前验证检查' },
-        h('button', { type: 'button', className: 'wn-verification', onClick: () => {
-          const to = nav.nodes.get(readiness.phaseId);
-          if (to) nav.go(to);
-        } }, h('b', null, readiness.phaseTitle, '　', readiness.passed, ' / ', readiness.total, ' 项通过'),
-        h('small', null, '根据已观察的测试结果，仍需发布决策')),
-        h('div', { className: 'wn-ready-blockers' },
-          readiness.blockers.length > 0 ? readiness.blockers.map(({ task, outcome }) =>
-            h('button', { key: task.id, type: 'button', className: 'wn-ready-blocker', 'data-ready-go': task.id,
-              'data-tone': tone(outcome), title: task.title + ' · ' + outcome,
-              onClick: () => { const node = nav.nodes.get(task.id); if (node) nav.go(node); } },
-              h('span', null, taskName(task, v.phases.get(task.phaseId)!)), h('b', null, outcome), icon(h, 'chevron-right', 14)))
-            : h('span', { className: 'wn-ready-clear' }, '验证项均已通过'))),
+      readiness && releasePanel(ui, readiness),
       !list.length && h('p', { className: 'wn-no-activities' }, '此阶段暂无可见分项'),
       list.map(b => h('article', { key: b.key, className: 'wn-work-row', 'data-place': b.key, 'data-work-row': b.key,
         'data-state': v.result(b.source) },

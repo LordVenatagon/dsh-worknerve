@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { projectSource as view } from './nextgen-project-source.mjs';
 import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
 import { testResults } from '../../packages/dsh-plugin/src/client/workspace/testResults.ts';
 import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/focusSpotlight.ts';
 
 const raw = (revision = 1) => structuredClone(buildBuiltinNextGenRevision(revision));
-const view = source => project({ ...source, schema: 'worknerve.nextgen.workspace.v1',
-  version: source.sourceRevision, digest: 'focus-test' });
 const mark = (v, phase, task) => focusSpotlight(v, v.phases.get(phase), task && v.tasks.get(task));
 
 test('phase and task marks follow the inspected object while the portfolio retains its recommendation', () => {

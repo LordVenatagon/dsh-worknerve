@@ -11,6 +11,7 @@ import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import { scheduleSource } from './schedule-source.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
+import { nextGenVerification } from '../domains/perception/verification.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
@@ -92,7 +93,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     return Math.max(value, Date.parse(observedAt));
   }
   const assess = (snapshot: NextGenWorkspaceSnapshot, reader?: { subject: string; generation: number }): NextGenWorkspaceSnapshot =>
-    Object.freeze({ ...snapshot, outlook: reader && clock
+    Object.freeze({ ...snapshot, verification: nextGenVerification(snapshot), outlook: reader && clock
       ? nextGenOutlook(snapshot, instant(snapshot.observedAt), clock.kind) : nextGenOutlook(snapshot),
       ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
       ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
@@ -115,10 +116,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       const { observedAt, businessTimeZone, requirement } = scoped;
       const outlook = nextGenOutlook({ observedAt, businessTimeZone, requirements: [requirement] },
         clock ? instant(observedAt) : observedAt, clock?.kind);
-      const grant = store.getGrant(reader.subject);
-      if (!grant?.active || grant.generation !== reader.generation)
-        return { status: 'unavailable', reason: 'grant-required' };
-      return { ...scoped, outlook };
+      const verification = nextGenVerification({ observedAt, requirements: [requirement],
+        events: scoped.related.events, edges: scoped.edges });
+      return { ...scoped, outlook, verification };
     }
     if (selector.kind === 'neighborhood') {
       const m = store.meta();
@@ -150,7 +150,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       subject, generation,
       query(selector: NextGenQuery): NextGenQueryResult {
         if (closed || !authorized()) return { status: 'unavailable', reason: 'grant-required' };
-        return runQuery(selector, { subject, generation });
+        const result = runQuery(selector, { subject, generation });
+        return !closed && authorized() ? result : { status: 'unavailable', reason: 'grant-required' };
       },
       markSeen(receipt: string) {
         return !closed && authorized() && store.markSeen(subject, generation, receipt);
@@ -165,7 +166,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         const emitSnapshot = () => {
           if (cancelled || !authorized()) return;
           const current = snapshotResult(subject, generation);
-          if (!current) return;
+          if (!current || cancelled || !authorized()) return;
           if (clock && current.snapshot.outlook) assessed = {
             version: current.version, date: current.snapshot.outlook.date, observedAt: current.snapshot.observedAt,
             format: businessDateFormatter(current.snapshot.businessTimeZone)
