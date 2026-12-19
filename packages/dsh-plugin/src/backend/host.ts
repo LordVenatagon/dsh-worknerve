@@ -1,4 +1,5 @@
-import { createManagedBackendRuntime } from './index.ts';
+import { createManagedWorkNerveRuntime } from '@worknerve/core/structure';
+import type { NextGenCalendarSubscription } from '@worknerve/contracts/nextgen';
 import type { ViewSnapshotHandle } from '@worknerve/contracts/view';
 import {
   createBuiltinSyntheticRequirementsSource,
@@ -20,25 +21,11 @@ export const name = 'worknerve-workbench';
 export const inject = ['connection', 'connection.authentication', 'loader', 'webServer'];
 
 type JsonObject = Record<string, unknown>;
-type ManagedRuntime = ReturnType<typeof createManagedBackendRuntime>;
+type ManagedRuntime = ReturnType<typeof createManagedWorkNerveRuntime>;
 type View = ReturnType<ManagedRuntime['openView']>;
 
 const capability = 'workbench.timeline.read';
 const basePath = '/__worknerve_workbench';
-const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
-const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
-const externalSourceConfigured = typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0;
-const syntheticPollMs = (() => {
-  // Background polling applies ONLY to an independent external synthetic
-  // source. Without an external URL the built-in provider stays manual-demo
-  // only and is never polled. 0 explicitly keeps external sources manual too.
-  if (!externalSourceConfigured) return 0;
-  const raw = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS;
-  if (raw === undefined || raw.trim() === '') return 1500;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) return 1500;
-  return Math.floor(parsed);
-})();
 
 function databasePath(): string {
   const configured = process.env.WORKNERVE_DSH_WORKBENCH_DB;
@@ -60,7 +47,34 @@ async function readJson(request: any): Promise<JsonObject> {
   }
 }
 
-export async function apply(ctx: any) {
+// Only trusted code can supply a reader. DSH configuration and request
+// parameters are never treated as adapter instances.
+export { subscribeICalendar } from './icalendar.ts';
+export function withCalendarSubscription(calendar: NextGenCalendarSubscription) {
+  if (calendar?.subject !== 'A' || typeof calendar.read !== 'function' || typeof calendar.watch !== 'function')
+    throw new TypeError('Expected a subscription for the synthetic workspace');
+  return { name, inject: [...inject], apply: (ctx: any) => install(ctx, calendar) };
+}
+
+export function apply(ctx: any) {
+  return install(ctx);
+}
+
+async function install(ctx: any, calendar?: NextGenCalendarSubscription) {
+  const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+  const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
+  const externalSourceConfigured = typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0;
+  const syntheticPollMs = (() => {
+    // Background polling applies ONLY to an independent external synthetic
+    // source. Without an external URL the built-in provider stays manual-demo
+    // only and is never polled. 0 explicitly keeps external sources manual too.
+    if (!externalSourceConfigured) return 0;
+    const raw = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_POLL_MS;
+    if (raw === undefined || raw.trim() === '') return 1500;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return 1500;
+    return Math.floor(parsed);
+  })();
   if (process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen' &&
       process.env.WORKNERVE_DSH_NEXTGEN_R101_URL !== undefined && externalSourceConfigured)
     throw new Error('Choose one synthetic schedule reader');
@@ -195,7 +209,7 @@ export async function apply(ctx: any) {
   const streams = new Set<() => void>();
 
   async function openRuntime(): Promise<ManagedRuntime> {
-    const next = createManagedBackendRuntime({ r101DatabasePath: dbPath });
+    const next = createManagedWorkNerveRuntime({ r101DatabasePath: dbPath });
     const started = await next.start();
     if (started !== 'started') {
       try { await next.close(); } catch { /* preserve startup failure */ }
@@ -400,7 +414,7 @@ export async function apply(ctx: any) {
   console.log('WORKNERVE_DSH_WORKBENCH_READY');
   // Additive NextGen Workspace Host API; registered only in nextgen mode so the
   // default R-101 workbench routes/state/DB remain byte-for-byte untouched.
-  registerNextGenRoutes(ctx, { trace });
+  registerNextGenRoutes(ctx, { trace, calendar });
   if (trace) {
     console.log('WORKNERVE_DSH_SOURCE_POLL_CONFIG mode=' + sourceStatus.mode + ' pollMs=' + syntheticPollMs);
   }

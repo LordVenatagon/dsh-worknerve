@@ -142,7 +142,7 @@ try {
   // workspace, never part of the source observation or workspace snapshot.
   assert.equal(Object.hasOwn(initial.snapshot, 'viewer'), false);
   assert.ok(initial.snapshot.people.some(person => person.id === 'P-ZHOU'));
-  const expectedViewer = { status: 'ok', viewer: { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' } };
+  const expectedViewer = { status: 'ok', viewer: { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份', calendarSimulation: true } };
   response = await api.get(origin + '/__worknerve_next/viewer');
   assert.equal(response.status(), 200);
   assert.equal(response.headers()['cache-control'], 'no-store');

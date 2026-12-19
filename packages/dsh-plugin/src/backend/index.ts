@@ -39,6 +39,7 @@ export {
 } from '@worknerve/core/structure';
 
 // Additive NextGen Workspace synthetic provider (raw source observations only).
+export { withCalendarSubscription } from './host.ts';
 export { subscribeICalendar, type ICalendarOptions } from './icalendar.ts';
 export { buildBuiltinNextGenRevision, buildR101SourceBaseline } from './nextgen-synthetic.ts';
 export { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';

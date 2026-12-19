@@ -2,7 +2,7 @@
 // The legacy R-101 workbench routes/mode stay untouched; authentication uses the
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
-import type { NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
+import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
 import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
@@ -39,7 +39,7 @@ function deadlineClock(mode?: string) {
   };
 }
 
-export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): void {
+export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription }): void {
   const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen';
   if (!mode) return;
   const trace = options.trace;
@@ -49,7 +49,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
   const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
     : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + (source ? '/worknerve-nextgen-source.sqlite' : '/worknerve-nextgen-workspace.sqlite');
-  const calendar = createBuiltinCalendarSource(source ? 'schedule' : 'demo');
+  const demoCalendar = options.calendar ? undefined : createBuiltinCalendarSource(source ? 'schedule' : 'demo');
   let runtime: ReturnType<typeof createNextGenWorkspaceRuntime> | undefined;
   let opening: Promise<ReturnType<typeof createNextGenWorkspaceRuntime>> | undefined;
   const streams = new Set<() => void>();
@@ -61,7 +61,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     if (!opening) {
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
-          databasePath, calendar: (await calendar).subscription, ...(evaluationClock ? { evaluationClock } : {}),
+          databasePath, calendar: options.calendar ?? (await demoCalendar!).subscription, ...(evaluationClock ? { evaluationClock } : {}),
           ...(source ? { r101Stream: source.stream } : {})
         });
         if (created.meta().version === 0) {
@@ -165,7 +165,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
   // same authorized snapshot read that the workspace route exposes. If that
   // read is unavailable (no grant, revoked, ...) the route answers with the
   // same status/reason and never reveals an identity on its own.
-  const demoViewer: NextGenViewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
+  const demoViewer: NextGenViewer = {
+    personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份',
+    ...(demoCalendar ? { calendarSimulation: true } : {})
+  };
   register(base + '/viewer', async (request: any, response: any) => {
     const allowed = admit(request);
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' } satisfies NextGenViewerResult, allowed.status);
@@ -266,7 +269,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
         const view = active.openView('A');
         if (!view) return send(response, { ok: false }, 403);
         if (Object.keys(body).some(k => k !== 'action')) return send(response, { ok: false }, 400);
-        await (await calendar).notify();
+        if (!demoCalendar) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
+        await (await demoCalendar).notify();
         const result = view.query({ kind: 'workspace' });
         if (result.status !== 'ok' || !('snapshot' in result)) return send(response, { ok: false }, 403);
         const current = result.snapshot.workCalendar;
