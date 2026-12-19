@@ -35,15 +35,17 @@ function numbered(items, valid) {
   return [...items].sort(byNumber);
 }
 
-// One small read for a returning coordinator. No bodies, file inventories or
-// conclusions about ownership, authorization, CI, acceptance or eligibility.
-function readBrief() {
+// One metadata read. Only a full inventory requests assignees.
+function readSnapshot(full = false) {
   const [owner, name] = repository.split('/');
   const query = `query($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
       ref(qualifiedName: "refs/heads/main") { target { oid } }
       issues(states: OPEN, first: 100) {
-        totalCount pageInfo { hasNextPage } nodes { number updatedAt }
+        totalCount pageInfo { hasNextPage } nodes {
+          number updatedAt
+          ${full ? 'assignees(first: 10) { totalCount pageInfo { hasNextPage } nodes { login } }' : ''}
+        }
       }
       pullRequests(states: OPEN, first: 100) {
         totalCount pageInfo { hasNextPage }
@@ -57,13 +59,17 @@ function readBrief() {
   }));
 }
 
-export function projectBrief(read = readBrief) {
-  const response = read();
+export function projectBrief(read = readSnapshot) {
+  const { commit, issues, pulls } = metadata(read(), false);
+  return { repository, commit, observation: 'signals_only', issues, pulls };
+}
+
+function metadata(response, full) {
   const repo = response?.data?.repository;
   const commit = repo?.ref?.target?.oid;
   if (response?.errors || !sha(commit)) throw new Error('Invalid GitHub snapshot');
   function page(connection, valid) {
-    if (connection?.pageInfo?.hasNextPage !== false ||
+    if (!Array.isArray(connection?.nodes) || connection.pageInfo?.hasNextPage !== false ||
         connection.totalCount > 100 ||
         connection.totalCount !== connection.nodes?.length) {
       throw new Error('Incomplete GitHub snapshot');
@@ -75,12 +81,21 @@ export function projectBrief(read = readBrief) {
         valid(item);
     });
   }
-  const issues = page(repo.issues, () => true).map(({ number, updatedAt }) => ({ number, updatedAt }));
+  const issues = page(repo.issues, () => true).map(({ number, updatedAt, assignees }) => {
+    if (!full) return { number, updatedAt };
+    if (assignees?.pageInfo?.hasNextPage !== false || assignees.totalCount !== assignees.nodes?.length) {
+      throw new Error('Incomplete GitHub assignees');
+    }
+    const logins = validateItems(assignees.nodes, user => typeof user?.login === 'string' && user.login.length > 0)
+      .map(user => user.login);
+    if (new Set(logins).size !== logins.length) throw new Error('Repeated GitHub assignee');
+    return { number, assignees: logins };
+  });
   const pulls = page(repo.pullRequests, item => sha(item.headRefOid) && sha(item.baseRefOid) &&
     typeof item.baseRefName === 'string' && item.baseRefName.length > 0 && typeof item.isDraft === 'boolean')
     .map(({ number, updatedAt, baseRefName: base, baseRefOid: baseSha, headRefOid: head, isDraft: draft }) =>
-      ({ number, updatedAt, base, baseSha, head, draft }));
-  return { repository, commit, observation: 'signals_only', issues, pulls };
+      (full ? { number, draft, base, baseSha, head } : { number, updatedAt, base, baseSha, head, draft }));
+  return { commit, issues, pulls };
 }
 
 function openPulls(read) {
@@ -96,15 +111,35 @@ function openIssues(read) {
   item => Array.isArray(item.assignees) && item.assignees.every(login => typeof login === 'string' && login.length > 0));
 }
 
-export function projectReview(read = github) {
+// Bracket the file reads with two fresh inventories. A paginated REST
+// inventory is still available for large queues and REST-only clients.
+function inventory(read, snapshot, final) {
+  if (snapshot) {
+    let response;
+    try { response = snapshot(true); } catch {
+      // Transport failure: repeat the entire inventory via REST, never reuse old data.
+    }
+    if (response !== undefined) {
+      const repo = response?.data?.repository;
+      const overflow = !response?.errors && (repo?.issues?.totalCount > 100 ||
+        repo?.pullRequests?.totalCount > 100 ||
+        repo?.issues?.nodes?.some(issue => issue?.assignees?.totalCount > 10));
+      if (!overflow) return metadata(response, true);
+    }
+  }
   const main = () => {
     const commit = read('/branches/main', '{sha: .commit.sha}')?.sha;
     if (!sha(commit)) throw new Error('Invalid main commit');
     return commit;
   };
-  const commit = main();
+  const before = final ? null : main();
   const issues = openIssues(read);
   const pulls = openPulls(read);
+  return { commit: before ?? main(), issues, pulls };
+}
+
+export function projectReview(read = github, snapshot = read === github ? readSnapshot : null) {
+  const { commit, issues, pulls } = inventory(read, snapshot, false);
   const paths = new Map();
   const incomplete = [];
   for (const pull of pulls) {
@@ -127,9 +162,7 @@ export function projectReview(read = github) {
       incomplete.push(pull.number);
     }
   }
-  const finalIssues = openIssues(read);
-  const finalPulls = openPulls(read);
-  const finalCommit = main();
+  const { commit: finalCommit, issues: finalIssues, pulls: finalPulls } = inventory(read, snapshot, true);
   const changed = JSON.stringify(issues) !== JSON.stringify(finalIssues) ||
     JSON.stringify(pulls) !== JSON.stringify(finalPulls) || commit !== finalCommit;
   const overlaps = [...paths].filter(([, owners]) => owners.size > 1)
@@ -157,7 +190,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const brief = process.argv.slice(2).includes('--brief');
   try {
     const report = brief ? projectBrief() : projectReview();
-    console.log(JSON.stringify(report, null, brief ? 0 : 2));
+    console.log(JSON.stringify(report, null, process.argv.slice(2).includes('--pretty') ? 2 : 0));
     if (!brief && report.observation !== 'observed') process.exitCode = 2;
   } catch {
     if (brief) console.error('Brief unavailable or incomplete. Run pnpm project:review and verify outstanding decisions separately.');
