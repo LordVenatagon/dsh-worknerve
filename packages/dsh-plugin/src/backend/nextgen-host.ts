@@ -21,12 +21,31 @@ function readJson(request: any): Promise<JsonObject> {
   });
 }
 
+// Ordinary replays stay pinned. Trusted hosts may opt into system time.
+// The short, deterministic rollover exercise uses the same authorized path.
+function deadlineClock(mode?: string) {
+  if (!mode) return;
+  if (mode === 'system') return { kind: 'system' as const, now: Date.now };
+  const start = Number(mode);
+  if (!Number.isSafeInteger(start) || start <= 0) throw new Error('Invalid deadline exercise start');
+  const firstMidnight = Date.parse('2026-12-19T16:00:00Z'); // 12/20 in Asia/Singapore
+  return {
+    kind: 'trial' as const,
+    now() {
+      const elapsed = Date.now() - start;
+      if (elapsed < 45000) return firstMidnight - 1;
+      return elapsed < 60000 ? firstMidnight : Date.parse('2026-12-20T16:00:00Z');
+    }
+  };
+}
+
 export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): void {
   const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen';
   if (!mode) return;
   const trace = options.trace;
   const url = process.env.WORKNERVE_DSH_NEXTGEN_R101_URL;
   const source = url === undefined ? undefined : scheduleFeed(url, trace);
+  const evaluationClock = source && deadlineClock(process.env.WORKNERVE_DSH_NEXTGEN_CLOCK);
   const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
     : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + (source ? '/worknerve-nextgen-source.sqlite' : '/worknerve-nextgen-workspace.sqlite');
@@ -42,7 +61,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     if (!opening) {
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
-          databasePath, calendar: (await calendar).subscription, ...(source ? { r101Stream: source.stream } : {})
+          databasePath, calendar: (await calendar).subscription, ...(evaluationClock ? { evaluationClock } : {}),
+          ...(source ? { r101Stream: source.stream } : {})
         });
         if (created.meta().version === 0) {
           const initial = await created.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
@@ -163,7 +183,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     let ended = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let leaveSource: (() => unknown) | undefined;
-    let handle: { cancel(): void } | undefined;
+    let handle: { cancel(): void; reassess(): void } | undefined;
     const write = (event: string, data: object) => { if (!ended && !response.destroyed) response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
     const closeStream = () => {
       if (ended) return;
@@ -175,11 +195,14 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     };
     streams.add(closeStream);
     response.once('close', closeStream);
-    // Transport liveness only. There is no revision, scope or business
-    // content in this event. It never advances a domain observation.
+    // Share the wake, not the payload. A granted day change has its own
+    // business basis. Keepalive alone never advances the map.
     const pulse = () => {
       if (response.destroyed || response.writableEnded) return closeStream();
-      if (!response.writableNeedDrain) write('keepalive', {});
+      if (!response.writableNeedDrain) {
+        handle?.reassess();
+        write('keepalive', {});
+      }
     };
     heartbeat = setInterval(pulse, 4000);
     heartbeat.unref();
@@ -195,7 +218,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
           if (event.type === 'snapshot') {
             if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
             write('snapshot', event as object);
-          } else if (event.type === 'seen' || event.type === 'calendar') {
+          } else if (event.type === 'seen' || event.type === 'calendar' || event.type === 'outlook') {
             write(event.type, event as object);
           } else if (event.type === 'invalidate') {
             if (trace) console.log('WORKNERVE_NEXTGEN_INVALIDATE version=' + String(event.version));

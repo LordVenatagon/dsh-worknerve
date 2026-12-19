@@ -105,6 +105,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       return () => clearTimeout(timer);
     }, [syncing]);
     const updating = syncing && slow;
+    const clock = v.snapshot.outlook?.clock;
     const blocked = !!schedule && schedule !== 'current' && schedule !== 'connecting';
     const sourceNote = schedule && {
       connecting: '正在核对 R-101 的两页来源，暂时显示上次确认的计划。',
@@ -914,7 +915,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
         menu === 'data' && h('div', { className: 'wn-info wn-connection' },
           h('strong', null, schedule ? '独立合成源 · 工作区版本 ' : '演示数据 · 版本 ', schedule ? v.snapshot.version : v.snapshot.sourceRevision),
-          h('time', { dateTime: v.snapshot.observedAt }, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
+          clock && h('div', null, clock === 'trial' ? '模拟评估日 ' : '业务日 ', v.today),
+          h('time', { dateTime: v.snapshot.observedAt }, clock && '来源观察于 ', v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
           h('p', null, syncing ? syncNote : sourceNote || [
             '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
             '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
@@ -931,7 +933,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             onClick: () => send('revoke') }, icon(h, 'lock'), '撤销合成授权')),
         menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow, range.current, locateRecord),
         menu === 'help' && h('div', { className: 'wn-info' },
-          h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
+          h('p', null, clock ? '倒计时随业务日更新。改期和证据仍按来源记录的时间展示。' : '观察日取自合成来源的最近快照。', '索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
           mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),
           h('p', null, '地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。'),
           h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。缩至全景后，指向某行可直接选择阶段。向下滚动拉远，Esc 回到上个位置。'),
@@ -961,7 +963,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
       'data-calendar-sequence': v.snapshot.workCalendar?.sequence,
-      'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
+      'data-evaluation-day': v.today, 'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',

@@ -518,3 +518,71 @@ test('independent schedule health is scoped to the live connection and never syn
   assert.equal(state().schedule, undefined);
   assert.equal(state().state, 'revoked');
 });
+
+function datedDeadline(date, days, state) {
+  return { clock: 'trial', date, deadlines: [
+    { requirementId: 'R-101', targetId: 'PH-101-3', kind: 'node', date: '2026-12-20', days, state }
+  ] };
+}
+function dayFrame(date = '2026-12-20', days = 0, state = 'today') {
+  return { type: 'outlook', outlook: datedDeadline(date, days, state), basis: { version: 1, digest: 'd1', sourceRevision: 1 } };
+}
+function dayBaseline() {
+  const value = frame(1);
+  value.snapshot.outlook = datedDeadline('2026-12-19', 1, 'soon');
+  value.snapshot.workCalendar = { state: 'unavailable', sequence: 0 };
+  return value;
+}
+
+test('day projection is not a same-version source replacement, read acknowledgement or calendar refresh', async t => {
+  const { state, streams } = harness(t);
+  await turn();
+  const [stream] = streams;
+  stream.emit(dayBaseline());
+  stream.emit({ type: 'seen', receipt: 'already-read' });
+  const before = state();
+  stream.emit(dayFrame());
+  const after = state();
+  assert.equal(after.view.today, '2026-12-20');
+  assert.equal(after.view.byId.get('R-101').nodes[0].days, 0);
+  assert.equal(after.view.snapshot.workCalendar, before.view.snapshot.workCalendar);
+  assert.equal(after.view.snapshot.requirements, before.view.snapshot.requirements);
+  assert.equal(after.seen, before.seen);
+  stream.emit(dayFrame());
+  stream.emit(dayFrame('2026-12-19', 1, 'soon'));
+  assert.equal(state(), after);
+  stream.emit({ type: 'invalidate', version: 2 });
+  stream.emit(dayFrame('2026-12-21', -1, 'overdue'));
+  assert.equal(state().refreshing, true);
+  assert.equal(state().view, after.view);
+  stream.emit({ type: 'closed', reason: 'revoked' });
+  stream.emit(dayFrame());
+  assert.equal(state().state, 'revoked');
+});
+
+test('a day wake cannot alter a plan, falsify a state, change clock or cross a workspace basis', async t => {
+  const invalid = [
+    frame => { frame.basis.digest = 'another'; },
+    frame => { frame.basis.sourceRevision = 2; },
+    frame => { frame.outlook.deadlines[0].date = '2026-12-23'; },
+    frame => { frame.outlook.deadlines[0].state = 'later'; },
+    frame => { frame.outlook.deadlines[0].targetId = 'PH-101-2'; },
+    frame => { frame.outlook.deadlines.pop(); },
+    frame => { frame.outlook.clock = 'system'; },
+    frame => { frame.outlook.date = '2026-11-31'; }
+  ];
+  for (const [index, mutate] of invalid.entries()) {
+    await t.test(String(index), async t => {
+      const { state, streams } = harness(t);
+      await turn();
+      const [stream] = streams;
+      stream.emit(dayBaseline());
+      const wrong = dayFrame();
+      mutate(wrong);
+      stream.emit(wrong);
+      assert.equal(state().state, 'error');
+      assert.equal(state().view, undefined);
+      assert.equal(stream.closed, true);
+    });
+  }
+});

@@ -1,4 +1,4 @@
-import { nextGenChangeKeys, nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
+import { nextGenChangeKeys, nextGenDeadlineState, nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenDeadline, NextGenNotice, NextGenOutlook, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
@@ -13,12 +13,15 @@ function ordinal(date: string) {
     + Math.floor((153 * m + 2) / 5) + day;
 }
 
+export function businessDateFormatter(zone: string) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+}
+
 /** The exercise clock starts with the provider's observation. Moving it
  * reassesses the same authorized facts and does not create an occurrence. */
 export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
-  evaluation = snapshot.observedAt): NextGenOutlook {
-  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: snapshot.businessTimeZone,
-    year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(evaluation));
+  evaluation: number | string = snapshot.observedAt, clock?: NextGenOutlook['clock']): NextGenOutlook {
+  const date = businessDateFormatter(snapshot.businessTimeZone).format(new Date(evaluation));
   const today = ordinal(date);
   const deadlines: NextGenDeadline[] = [];
   for (const r of snapshot.requirements) {
@@ -26,7 +29,7 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
     const add = (kind: NextGenDeadline['kind'], targetId: string, when: string) => {
       const days = ordinal(when) - today;
       deadlines.push(Object.freeze({ requirementId: r.id, targetId, kind, date: when, days,
-        state: days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 2 ? 'soon' : 'later' }));
+        state: nextGenDeadlineState(days) }));
     };
     if (!nextGenScheduleIssue(r)) add('delivery', r.id, r.currentPlan);
     // A phase's planned start is not automatically an end date. Only a
@@ -41,7 +44,7 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
     }
   }
   deadlines.sort((a, b) => a.days - b.days || a.targetId.localeCompare(b.targetId));
-  return Object.freeze({ date, deadlines: Object.freeze(deadlines) });
+  return Object.freeze({ date, deadlines: Object.freeze(deadlines), ...(clock ? { clock } : {}) });
 }
 type Occurrence = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; at: string; visible: boolean; provisional?: string };
 

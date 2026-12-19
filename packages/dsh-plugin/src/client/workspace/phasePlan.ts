@@ -30,7 +30,7 @@ export function phasePlan(ui: UI, id: string, close: () => void) {
       ...[...new Set(rows.map(o=>o.status))].map(s=>h('strong',{key:s,'data-tone':tone(s)},s,' ',rows.filter(o=>o.status===s).length))),
     h('div',{className:'wn-plan-grid',style:{'--days':days.length}},
       h('div',{className:'wn-plan-row header'},h('div',null,testing?'测试项 / 负责人':'任务 / 负责人'),h('div',null,'当前状态'),
-        ...days.map(d=>cell(d,(d===v.today?'观察日 ':'')+md(d)))),
+        ...days.map(d=>cell(d,(d===v.today?v.todayLabel+' ':'')+md(d)))),
       ...rows.map(({t,status,runs})=>{
         const inspect = () => open({kind:'task',id:t.id,req:r.id});
         return h('div',{key:t.id,className:'wn-plan-row'},

@@ -66,7 +66,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     }
     const pad = current ? (px > 80 ? 44 : px < 39 ? 12 : 19) : px > 117 ? 48 : date.endsWith('-01') || step >= 4 ? 20 : 13;
     if (pos < margin + pad || pos > w - pad || (!current && (i % step !== 0 || Math.abs(pos - u) < (px > 80 ? 47 : px < 39 ? 12 : 20) + pad))) continue;
-    const text = current ? px > 80 ? '观察日 ' + md(date) : px < 39 ? date.slice(8) : md(date)
+    const text = current ? px > 80 ? v.todayLabel + ' ' + md(date) : px < 39 ? date.slice(8) : md(date)
       : px > 117 ? md(date) + ' 周' + '日一二三四五六'[dow] + (off ? ' · ' + off : '')
       : date.endsWith('-01') || step >= 4 ? md(date) : date.slice(8);
     ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: '定位 ' + meta,
@@ -94,7 +94,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
   }
   return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': '日期标尺，滚轮调整时间精度' },
     h('span', { className: 'wn-period' }, h('b', null, mid.slice(0, 4), ' 年 ', +mid.slice(5, 7), ' 月'),
-      h('small', null, px > 117 ? v.snapshot.businessTimeZone : '观察日 ' + md(v.today))), ticks);
+      h('small', null, px > 117 ? v.snapshot.businessTimeZone : v.todayLabel + ' ' + md(v.today))), ticks);
 }
 
 const measure = (s: string, px: number) => Math.ceil([...s].reduce((n, c) =>

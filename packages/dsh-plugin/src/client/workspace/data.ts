@@ -64,7 +64,10 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     const s = time(at);
     return day(s.slice(0, 10)) - .5 + (+s.slice(11, 13) * 3600 + +s.slice(14, 16) * 60 + +s.slice(17)) / 86400;
   };
-  const today = time(snapshot.observedAt).slice(0, 10);
+  // Only date-based judgments move. Evidence and occurrence eligibility
+  // below continue to use the precise, immutable source observation.
+  const todayLabel = snapshot.outlook?.clock === 'trial' ? '模拟日' : snapshot.outlook?.clock ? '业务日' : '观察日';
+  const today = snapshot.outlook?.clock ? snapshot.outlook.date : time(snapshot.observedAt).slice(0, 10);
   const { calendar, agenda } = calendarIndex(snapshot);
   const req = index(snapshot.requirements);
   const phases = index(snapshot.requirements.flatMap(r => r.phases));
@@ -313,7 +316,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
-  return { snapshot, viewer: bound, today, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  return { snapshot, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
     activity, events, eventsByTask, taskHistory, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };

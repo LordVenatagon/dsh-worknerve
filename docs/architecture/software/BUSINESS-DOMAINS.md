@@ -701,6 +701,8 @@ interface PerceptionPort {
 
 AuthorizedPerceptionInput 包含一致授权事实、必要关系及语义、已批准 Profile/identity、当前 observation/episode、经许可 EventEligibility 和可靠前态/coverage、固定时钟；PerceptionComputation 包含 ScopeDecision/Signal/Impact/ActivityView/AttentionCandidate、稳定身份所需依据与合法依赖、nextDueAt；无 IO/实时全局时钟/模型调用。Event 分类、实时资格按 PER-003 cause/continuity/expiry，不以新读到等于新发生；状态重算合并但正式 occurrence 逐项处理。pure evaluator 不直接生成随机 episode/receipt ID 或持久写入，application 通过可信事务协调稳定身份和新周期。求值后重新核验全部 basis、dirtyGeneration、观察/策略版本、授权栅栏，依 DD-03 CAS 提交，否则重算或阻断。真实业务影响立即存在时不机械等待用户配置窗口；unknown 持续区间不累计为已证持续时间。Priority 仅按 PER-004 urgent/attention/informational/none，区别于真值与投递资格，不采用模型风险打分。
 
+**P01-01 在组合工作台的实现。** [跨日演练](../../../packages/dsh-plugin/README.md#只跨日不改计划)将业务评估日与来源观察时刻分开。获准的当前读取可注入时钟，宿主的连接心跳唤醒同一授权观察。跨日后按业务时区、原始计划和未完成节点重算，不改变来源版本或收据。派生帧绑定版本、摘要和来源修订。历史查询、事实可见边界和新发生资格继续使用来源观察时间。沿用含今天三个自然日的合成口径，日历例外不自动顺延。范围限于当前已授权视图，未扩展到后台通知策略或企业停计规则。
+
 ### 4. 三类观察生命周期及持久身份
 
 Activity（source attempt/target）、Event Attention（canonical Event.id）、Condition Attention（stable signal subject/rule/target + episode）分别计算；running/seen/true/eligible/accepted 是独立维度，任何一个不替代另一个。稳定身份包含可信个人观察域 o、必要安全分区及业务逻辑键，不含 UI 路径、profileVersion、accessEpoch、重试次数或标签。多角色同目标合并理由，不重复通知；不同目标/门槛独立保留。跨视图同 event 共用 observation identity。Condition episode 只在可证解除后再次成立时新建；true→unknown 保留旧 episode/合法 lastKnown、暂停依赖持续证明的提醒；重新获准/重启/新规则/重试不自动制造新周期。结束原因 cleared/not-applicable/scope-exit/excluded/revoked/corrected/expired 按 PER 分开，抑制不等业务恢复。显式 seen 只接受实际已展示且当前获准的 observation/event IDs 与 evidenceVersion；版本变化后只确认相符已见内容，新事件不被批量吞掉。hover、挂载、滚动、关闭弹窗、投递成功均不算已读。查看持续风险不解除真值。聚合只决定呈现，+N 不是未读或风险总数。

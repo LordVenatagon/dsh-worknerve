@@ -218,6 +218,10 @@ export type NextGenDeadline = Readonly<{
   requirementId: string; targetId: string; kind: 'delivery' | 'node'; date: string;
   days: number; state: 'overdue' | 'today' | 'soon' | 'later';
 }>;
+/** Approved inclusive calendar window. Also used to check a received projection. */
+export function nextGenDeadlineState(days: number): NextGenDeadline['state'] {
+  return days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 2 ? 'soon' : 'later';
+}
 /** Personal, opaque reading receipts. A receipt cannot change a schedule,
  * mark work complete or be reused after the current grant is withdrawn. */
 export type NextGenNotice = Readonly<{
@@ -228,6 +232,8 @@ export type NextGenNotice = Readonly<{
 }>;
 export type NextGenOutlook = Readonly<{
   date: string; deadlines: readonly NextGenDeadline[];
+  /** Absent for a historical or fixed observation. Never advances the source cutoff. */
+  clock?: 'system' | 'trial';
 }>;
 
 export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation, 'schema'> & {
@@ -285,6 +291,8 @@ export type NextGenGrantResult =
   | Readonly<{ status: 'invalid' | 'unavailable' }>;
 
 export type NextGenObserveEvent =
+  | Readonly<{ type: 'outlook'; outlook: NextGenOutlook;
+      basis: Pick<NextGenWorkspaceSnapshot, 'version' | 'digest' | 'sourceRevision'> }>
   | Readonly<{ type: 'calendar'; calendar: NextGenWorkCalendar;
       basis: Pick<NextGenWorkspaceSnapshot, 'version' | 'digest' | 'sourceRevision'> }>
   | Readonly<{ type: 'seen'; receipt: string }>
