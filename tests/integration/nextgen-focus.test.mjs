@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
+import { testResults } from '../../packages/dsh-plugin/src/client/workspace/testResults.ts';
 import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/focusSpotlight.ts';
 
 const raw = (revision = 1) => structuredClone(buildBuiltinNextGenRevision(revision));
@@ -67,7 +68,8 @@ test('a passed retry, conflicting observations, other versions and missing sourc
   assert.equal(focus().target.id, pass.id);
   const other = { ...pass, type: 'test-failed', id: 'alternate', environment: 'staging', label: '预演中断' };
   data.events.push(other);
-  assert.equal(focus().target.id, other.id);
+  assert.deepEqual(focus().target, { kind: 'task', id, req: 'R-104' });
+  assert.doesNotMatch(focus().reason, /预演中断/);
   assert.equal(focus().label, '结果不一致');
   data.events.push({ ...pass, id: 'same-time', environment: 'staging', at: '2026-12-15T14:10:00+08:00' });
   assert.equal(focus().label, '结果待核');
@@ -94,4 +96,47 @@ test('a readable test report, sourced evidence and work log are scoped to the se
   assert.equal(focus().target.id, 'START-' + id);
   data.events = data.events.filter(e => e.objectId !== id);
   assert.equal(focus(), undefined, 'a failure in another test cannot stand in for missing data');
+});
+
+test('a mixed conclusion opens all builds of the selected check without promoting an old failure or changing execution', () => {
+  const source = raw(4), id = 'T-104-4-4';
+  const phase = source.requirements.find(r => r.id === 'R-104').phases.find(p => p.id === 'PH-104-4');
+  const task = phase.tasks.find(t => t.id === id);
+  for (const state of ['done', 'blocked']) {
+    task.state = state;
+    source.events.reverse();
+    const v = view(source);
+    assert.equal(v.testOutcome(id), '结果不一致');
+    assert.equal(v.result(v.tasks.get(id)), state === 'done' ? '结果不一致' : '受阻');
+    const pick = mark(v, phase.id);
+    assert.deepEqual(pick.target, { kind: 'task', id, req: 'R-104' });
+    assert.equal(pick.label, '结果不一致');
+    assert.deepEqual(mark(v, phase.id, id), pick);
+    assert.deepEqual(v.testScopes.get(id).map(s => [s.version, s.outcome, s.runs.length]), [
+      ['migration-2026.12.16', '通过', 2], ['migration-2026.12.15', '未通过', 1], ['migration-2026.12.14', '未通过', 1]
+    ]);
+  }
+});
+
+test('an ambiguous result never routes to an arbitrary winning run, in the timeline or the reader', () => {
+  const id = 'T-104-4-4';
+  for (const incomplete of [true, false]) {
+    const source = raw(4);
+    const events = source.events.filter(e => e.objectId === id && ['test-failed', 'test-passed'].includes(e.type));
+    if (incomplete) for (const e of events) delete e.version;
+    else events.find(e => e.id === 'CHECK-' + id + '-failed').at = events.find(e => e.type === 'test-passed').at;
+    const v = view(source), task = v.tasks.get(id);
+    const opened = [];
+    const ui = { v, h: (type, props, ...children) => ({ type, props, children }),
+      open: t => opened.push(t), nav: { followEvent: assert.fail } };
+    const group = testResults(ui, task).children[0];
+    assert.equal(group.children.at(-1).children[0], '结果待核');
+    group.props.onClick();
+    assert.deepEqual(opened, [{ kind: 'task', id, req: 'R-104' }]);
+    const rows = testResults(ui, task, assert.fail).children;
+    const pending = rows.find(row => row && row.type === 'div');
+    assert.ok(pending && !pending.props.onClick && !pending.props['data-visit-event']);
+    assert.match(JSON.stringify(pending), incomplete ? /范围不完整/ : /相互冲突/);
+    assert.equal(v.testRuns.get(id).length, 4);
+  }
 });

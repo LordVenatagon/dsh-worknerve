@@ -231,11 +231,12 @@ export class CameraDriver {
     this.stack = [...this.stack.slice(-47), { c, onReturn, focus: (document.activeElement as HTMLElement)?.dataset?.tick
       ?? (document.activeElement as HTMLElement)?.dataset?.record ?? (document.activeElement as HTMLElement)?.dataset?.place }];
   }
-  private focus(key?: string) {
+  private focus(key?: string, marker?: string) {
     requestAnimationFrame(() => {
       if (!this.root) return;
       const id = key && CSS.escape(key);
-      const el = id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
+      const located = marker && this.root.querySelector<HTMLElement>('button[data-located="' + CSS.escape(marker) + '"]');
+      const el = located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-tick="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]:not([tabindex="-1"])')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]'));
@@ -378,8 +379,11 @@ export class CameraDriver {
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
   }
   get located() {
-    const item = !this.c.key && this.c.located;
-    if (!item || item.revision === 'changed') return;
+    if (!this.c.key && this.c.located) return this.locationOf(this.c.located);
+  }
+  locationOf(item: LocatedTarget) {
+    if (item.revision === 'changed' || item.cluster) return;
+    if (item.kind === 'document' && !this.view.documentOrigin(item.id, item.req)) return;
     const readings = this.world.today.readings;
     const record = item.req
       ? readings.byReq.get(item.req)?.find(r => keyOf(r.target) === keyOf(item))
@@ -399,7 +403,7 @@ export class CameraDriver {
     const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req, ...(reading.anchor ? { anchor: reading.anchor } : {}) });
     this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
       y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
-      310, () => this.focus(at.row.r.id), undefined, true);
+      310, () => this.focus(at.row.r.id, this.located?.target.id), undefined, true);
   }
   jump(point: Point) {
     this.remember();

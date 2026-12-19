@@ -10,7 +10,32 @@ export type ListTrip =
   | { menu: 'updates'; place: ListPlace; source?: ListPlace; summary: Summary; window: RecordPosition };
 
 export type ReaderPosition = { key: string; top: number; index: number; seek: boolean; proofOpen?: boolean };
-export type ReaderTrip = { path: Target[]; offsets: Map<number, ReaderPosition>; event: string; list?: ListTrip };
+export type ReaderTrigger = { object: string } | { event: string } | { action: 'actual' | 'plan' | 'place' };
+export type ReaderTrip = { path: Target[]; offsets: Map<number, ReaderPosition>; trigger: ReaderTrigger; list?: ListTrip };
+
+export function readerButton(pane: HTMLElement, trigger: ReaderTrigger) {
+  if ('action' in trigger) return pane.querySelector<HTMLElement>('[data-reader-action="' + trigger.action + '"]');
+  if ('event' in trigger) return pane.querySelector<HTMLElement>('[data-visit-event="' + CSS.escape(trigger.event) + '"]');
+  const id = CSS.escape(trigger.object);
+  return pane.querySelector<HTMLElement>('[data-target="' + id + '"],[data-edition="' + id + '"]');
+}
+
+export const keepWindow = (summary: Summary, position: RecordPosition) =>
+  summary.kind === 'activity' || !!(position.filter || position.group || position.start);
+
+export function rememberReader(path: Target[], offsets: Map<number, ReaderPosition>, list: ListTrip | undefined,
+  trigger: ReaderTrigger): ReaderTrip | undefined {
+  const current = path.at(-1);
+  if (!current) return;
+  // One-step checks from the map and plain day summaries go straight
+  // back. Retain a reading that took work to reach or would lose progress.
+  const fromList = list?.menu === 'mine' || (list && keepWindow(list.summary, list.window));
+  const reading = offsets.get(path.length);
+  const nested = path.slice(0, -1).some(t => t.kind === 'document' || t.kind === 'change');
+  if (!('event' in trigger) && !fromList && !nested && !reading?.proofOpen && !reading?.top
+      && !current.match && current.kind !== 'evidence' && current.kind !== 'activity') return;
+  return { path, offsets: new Map(offsets), list, trigger };
+}
 
 // The bookmark captures a locator, never the old component render or view.
 // Resolve it with the current authorized projection after returning.

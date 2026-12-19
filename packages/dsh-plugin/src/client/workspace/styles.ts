@@ -307,6 +307,19 @@ export const styles = `
   & .wn-fact { display: grid; grid-template-columns: 96px 1fr; align-items: start; gap: 6px }
   & .wn-fact dt { color: var(--muted) }
   & .wn-fact dd { color: var(--text); font-weight: 500 }
+  & .wn-version-results h3 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: 4px 12px; font-size: 14px; font-weight: 500 }
+  & .wn-version-results h3 strong { font-size: 17px }
+  & .wn-version-results p { margin: 10px 0 4px; color: var(--muted); font-size: 13px }
+  & .wn-version-results > :is(button,div) { display: flex; width: 100%; align-items: center; gap: 6px;
+    border-top: 1px solid var(--line); padding: 10px 3px; min-height: 58px; text-align: left; font-size: 14px }
+  & .wn-version-results > :is(button,div) span { min-width: 0; flex: 1; font-weight: 600 }
+  & .wn-version-results small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums }
+  & .wn-version-results :is(b,svg) { flex: none }
+  & .wn-version-results svg { color: var(--muted) }
+  & .wn-time-link { min-height: 36px; margin: -7px 0; gap: 6px; color: var(--accent); text-align: left; font-weight: 600 }
+  & .wn-time-link:hover { color: var(--accent); text-decoration: underline }
+  & .wn-time-link svg { flex: none }
   & .wn-group { padding-top: 17px; border-top: 1px solid var(--line) }
   & .wn-group h3 { font-size: 14px; margin-bottom: 11px }
   & .wn-record + .wn-record { border-top: 1px solid var(--fine) }

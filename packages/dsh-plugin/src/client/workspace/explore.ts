@@ -4,6 +4,7 @@ import { eventLinks } from './eventLinks.ts';
 import { eventText, observedAt, relevance, tone } from './moments.ts';
 import { captionWidth, packCaptions } from './rail.ts';
 import { chronology } from './journal.ts';
+import { testResults } from './testResults.ts';
 import { track } from './track.ts';
 import { completion, releaseReadiness, verificationCoverage, type Focus } from './progress.ts';
 import { avatar, control, icon, type UI } from './ui.ts';
@@ -174,18 +175,6 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
         t.plannedDate && t.actualDate && t.plannedDate !== t.actualDate ? '原计划 ' + md(t.plannedDate) : ''].filter(Boolean).join('  ·  ')));
 }
 
-function scopeSummary(ui: UI, b: Branch) {
-  const { h, nav, v } = ui;
-  const scopes = v.testScopes.get(b.id) ?? [];
-  const status = v.result(b.source);
-  const differing = status === '结果不一致' || status === '结果待核';
-  return differing && scopes.length > 0 && h('div', { className: 'wn-test-scopes', 'data-test-scopes': b.id },
-      scopes.map(scope => h('button', { type: 'button', key: JSON.stringify([scope.environment, scope.version]),
-        'data-tone': tone(scope.outcome), onClick: () => nav.followEvent(b.id, scope.runs[0].id),
-        'data-test-scope': [scope.environment ?? '', scope.version ?? ''].join('|'), title: '查看该环境与版本的最近一次运行' },
-        h('span', null, scope.environment ?? '环境未注明', ' · ', scope.version ?? '版本未注明'), h('b', null, scope.outcome))));
-}
-
 function connections(ui: UI, b: Branch) {
   const { h, nav, v } = ui;
   const links = (from: boolean) => [...(from ? v.prerequisites : v.dependents).get(b.id) ?? []].map(id => {
@@ -286,6 +275,6 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
         'data-state': v.result(b.source) },
         !(small && branch) && taskNameplate(ui, focus, b, links), track(ui, stage, b, !!branch))),
       branch && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': '' },
-        recordLinks(ui, branch), scopeSummary(ui, branch),
+        recordLinks(ui, branch), testResults(ui, branch.source),
         ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus), connections(ui, branch)), chronology(ui, stage, branch))));
 }

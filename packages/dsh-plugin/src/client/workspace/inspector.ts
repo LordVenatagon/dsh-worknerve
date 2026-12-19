@@ -1,3 +1,4 @@
+import { testResults } from './testResults.ts';
 import { sourceTrail } from './sourceTrail.ts';
 import { readingIdentity } from './scene.ts';
 import { countdown } from './signals.ts';
@@ -6,7 +7,7 @@ import { activityState, coverage, keyOf, kinds, phaseState, taskState,
   type Target, type Kind } from './data.ts';
 import { eventLinks } from './eventLinks.ts';
 import { canCompare } from './compare.ts';
-import { control, icon, type UI } from './ui.ts';
+import { control, icon, timeButton, type UI } from './ui.ts';
 
 function termPattern(query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length);
@@ -49,8 +50,10 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   let findBar;
   let version;
   let revisions: unknown[] = [];
-  const fact = (label: string, value?: string | number) => h('div', { className: 'wn-fact' },
+  const fact = (label: string, value?: unknown) => h('div', { className: 'wn-fact' },
     h('dt', null, label), h('dd', null, value ?? '未知'));
+  const recordedAt = (label: string, at?: string) =>
+    fact(label, timeButton(ui, target, '定位' + label, 'stamp') ?? v.time(at));
   const summary = (...facts: unknown[]) => h('dl', { className: 'wn-facts' }, ...facts);
   const group = (label: string, items: unknown[]) => items.length > 0
     ? h('section', { className: 'wn-group' }, h('h3', null, label), ...items) : null;
@@ -67,8 +70,9 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const mark = owner && !replaced ? ui.marks.get(owner) : undefined;
   const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
   const fixed = !!owner && ui.pinned?.get(owner)?.id === id;
-  // The task, source and observation time are already shown on proof.
-  // Keep distinct reasons (pin, person, Agent or tied choice) explicit.
+  const results = kind === 'task' && !target.cluster ? testResults(ui, v.tasks.get(id)!, visit) : undefined;
+  // Keep distinct reasons (pin, person, Agent or tied choice) explicit
+  // without duplicating the result comparison or the proof's provenance.
   const proofLabel = kind === 'evidence' && !target.cluster && mark?.target.id === id
     && !fixed && !mark.agent && !mark.alternative && nav.c.trace?.kind !== 'person' && mark.label;
   const comparing = !target.cluster && ui.compare.some(t => keyOf(t) === keyOf(target));
@@ -79,19 +83,20 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         const d = t.kind === 'document' && v.documents.get(t.id);
         return item(t.kind, t.id, d ? d.version + ' · ' + v.time(d.updatedAt) + (d.text ? '' : ' · 仅版本信息') : undefined);
       })));
-  } else if (mark && matching && !proofLabel) {
+  } else if (mark && matching && !proofLabel && (!results || fixed || mark.agent || mark.alternative || nav.c.trace?.kind === 'person')) {
     const agent = mark.agent && v.activity.get(mark.agent);
     (reader ? references : contents).push(h('div', { className: 'wn-spot-reason' },
       h('b', null, icon(h, 'bookmark'), fixed ? '已保留' : '为什么出现在这里'),
       mark.reason, agent && h('button', { type: 'button', onClick: () => open({ kind: 'activity', id: agent.id, req: owner }) },
         agent.agentName, ' 在这项任务中引用了它', icon(h, 'chevron-right'))));
   }
+  if (results) contents.push(results);
   if (!target.cluster && owner && (kind === 'requirement' || kind === 'phase' || kind === 'task')) {
-    contents.push(h('button', { type: 'button', className: 'wn-locate', onClick: () => visit(place) }, icon(h, 'map'), '在地图中定位'));
+    contents.push(h('button', { type: 'button', className: 'wn-locate', 'data-reader-action': 'place', onClick: () => visit(place) }, icon(h, 'map'), '在地图中定位'));
   }
   if (!target.cluster && row && (kind === 'requirement' || kind === 'change')) {
     const { r } = row;
-    const history = scheduleRecords(ui, row, id, close);
+    const history = scheduleRecords(ui, row, id);
     if (history.chosen) contents.push(group(history.heading, [history.chosen]));
     contents.push(summary(fact('当前阶段', r.lifecycle === 'completed' ? '已完成' : row.activePhases.map(p => p.title).join('、') || undefined),
       fact('下一节点', r.nextNode && r.nextNode.title + ' · ' + (r.nextNode.plannedDate ?? '日期未知') || undefined),
@@ -131,8 +136,10 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
       contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
     }
+    const downstream = group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i)));
+    if (results) contents.push(downstream);
     if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) => {
-      const context = [run.environment, run.version].filter(Boolean).join(' · ');
+      const context = [run.type === 'test-passed' ? '通过' : '未通过', run.environment, run.version].filter(Boolean).join(' · ');
       return item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
     })));
     contents.push(summary(fact(testing ? (concluded ? '测试结论' : '测试项状态') : '任务状态', outcome),
@@ -140,13 +147,13 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       fact('计划日期', t.plannedDate), fact('实际日期', t.actualDate)),
       group('负责人', t.ownerIds.length ? t.ownerIds.map(i => item('person', i)) : ['未知']),
       group('前置任务', [...v.prerequisites.get(id) ?? []].map(i => item('task', i))),
-      group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i))),
+      !results && downstream,
       group('交付物', v.documentsFor(t).map(i => item('document', i))),
       group('证据', t.evidenceIds.map(i => item('evidence', i))),
-    group('Agent 活动', t.agentActivityIds.map(i => {
-      const a = v.activity.get(i);
-      return item('activity', i, a ? activityState[a.status] + ' · ' + a.activity : undefined);
-    })));
+      group('Agent 活动', t.agentActivityIds.map(i => {
+        const a = v.activity.get(i);
+        return item('activity', i, a ? activityState[a.status] + ' · ' + a.activity : undefined);
+      })));
   }
   if (kind === 'person' || kind === 'system') {
     contents.push(h('button', { type: 'button', className: 'wn-locate', onClick: () => ui.trace(kind, id) },
@@ -194,10 +201,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     version = h('div', { className: 'wn-version', 'data-version-name': d.version },
       h('b', null, d.version), !d.text && h('small', null, '仅版本信息'),
       d.updatedAt ? '更新于 ' + v.time(d.updatedAt) : '更新时间未知',
-      owner && d.updatedAt && Date.parse(d.updatedAt) <= Date.parse(v.snapshot.observedAt)
-        && h('button', { type: 'button', className: 'wn-locate', 'aria-label': '定位更新时间',
-          title: '在时间线上定位更新', onClick: () => { close(); nav.locate(v.atDay(d.updatedAt)!, owner, target); } },
-          icon(h, 'today', 16), '定位'));
+      owner && timeButton(ui, { ...target, req: owner }, '定位更新时间', 'short'));
     const trail = sourceTrail(ui, target, visit);
     if (trail) (trail.count === 1 ? contents : references).push(trail.content);
     contents.push(h('div', { className: 'wn-doc', 'data-body': !!d.text }, body));
@@ -214,7 +218,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const trail = sourceTrail(ui, target, visit);
     if (trail) contents.push(trail.content);
     else if (task && v.testRuns.has(task)) contents.push(h('p', { className: 'wn-gap' }, '暂无可核对的具体运行记录'));
-    contents.push(summary(fact('观察时间', v.time(e.observedAt)), fact('来源', e.source), fact('证据版本', e.version)),
+    contents.push(summary(recordedAt('观察时间', e.observedAt), fact('来源', e.source), fact('证据版本', e.version)),
       group('支持任务', task ? [item('task', task)] : []),
       group('关联阶段', e.nodeId && v.phases.has(e.nodeId) ? [item('phase', e.nodeId)] : []));
   }
@@ -223,7 +227,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (kind === 'activity') {
     const a = v.activity.get(id)!;
     contents.push(h('p', null, a.summary), summary(fact('活动', a.activity), fact('结果状态', activityState[a.status]),
-      fact('活动时间', v.time(a.at))), item('agent', a.agentId));
+      recordedAt('活动时间', a.at)), item('agent', a.agentId));
     if (a.status === 'pending-confirmation') {
       const muted = !!ui.acknowledged?.has(a.id);
       const subjectTask = a.objectId ? v.tasks.get(a.objectId) : undefined;
