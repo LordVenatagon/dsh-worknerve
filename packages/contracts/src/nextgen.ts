@@ -238,7 +238,17 @@ export type NextGenReleaseCheck = Readonly<{
   passed: number;
 }>;
 
+/** A direct reference, never a decision about the dependent task.
+ * Finished describes a single explicitly completed input, not readiness. */
+export type NextGenPrerequisite = Readonly<{
+  taskId: string;
+  targetId: string;
+  status: 'finished' | 'open' | 'blocked' | 'failed' | 'unresolved';
+}>;
+
 export type NextGenVerification = Readonly<{
+  /** Absent on older hosts. No entry implies no declared input, not approval. */
+  prerequisites?: readonly NextGenPrerequisite[];
   checks: readonly NextGenTestCheck[];
   releases: readonly NextGenReleaseCheck[];
 }>;

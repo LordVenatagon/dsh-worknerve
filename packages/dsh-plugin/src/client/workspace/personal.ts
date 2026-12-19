@@ -23,6 +23,22 @@ export type PersonalWork = {
   requirementIds: Set<string>; today: string;
 };
 
+// Only surface exceptions for current work. An incomplete prerequisite
+// does not promote a later plan, change an owner's state or create a receipt.
+export function prerequisiteHint(v: View, item: MineItem) {
+  if (item.group !== 'current') return;
+  const pending = v.inputs.get(item.id)?.filter(input => input.status !== 'finished');
+  if (!pending?.length) return;
+  if (pending.length > 1) return pending.length + ' 项前置需核对';
+  const input = pending[0];
+  const upstream = v.tasks.get(input.targetId);
+  if (!upstream || upstream.requirementId !== item.reqId) return '前置范围待核';
+  const phase = v.phases.get(upstream.phaseId);
+  const status = input.status === 'unresolved' ? '待核' : v.result(upstream);
+  const owners = upstream.ownerIds.map(v.name).join('、') || '负责人未知';
+  return ['前置', (phase?.title ?? '任务') + status, owners].join(' · ');
+}
+
 const openStates = new Set(['active', 'blocked', 'ready', 'unknown']);
 
 export function personalWork(v: View, acknowledged?: ReadonlySet<string>): PersonalWork | undefined {
