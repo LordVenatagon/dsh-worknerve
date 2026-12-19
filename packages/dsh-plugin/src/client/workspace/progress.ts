@@ -64,44 +64,34 @@ export function completion(v: View, p: Phase) {
   const finished = p.tasks.filter(t => t.state === 'done').length;
   if (!count) return '暂无分项';
   if (p.kind !== 'verification') return finished + ' / ' + count + ' 项完成';
-  const labels = p.tasks.map(v.result);
-  const passed = labels.filter(s => s === '通过').length;
+  const passed = p.tasks.filter(t => v.checks.get(t.id)?.result === 'passed').length;
   return passed + ' / ' + count + ' 项通过';
 }
 
-export type ReleaseReadiness = {
-  phaseId: string; phaseTitle: string; total: number; passed: number; failed: number;
-  blocked: number; active: number; pending: number; mixed: number; unresolved: number;
-  blockers: Array<{ task: Task; outcome: string }>;
-};
-
-function verificationSummary(v: View, phase: Phase): ReleaseReadiness {
+function verificationSummary(v: View, tasks: readonly Task[]) {
   const blockers: Array<{ task: Task; outcome: string }> = [];
   let passed = 0, failed = 0, blocked = 0, active = 0, pending = 0, mixed = 0, unresolved = 0;
-  for (const task of phase.tasks) {
-    const outcome = v.result(task);
-    if (outcome === '通过') passed += 1;
-    else {
-      if (outcome === '未通过') failed += 1;
-      else if (outcome === '结果不一致') mixed += 1;
-      else if (outcome === '结果待核') unresolved += 1;
-      else if (outcome === '受阻') blocked += 1;
-      else if (outcome === '进行中') active += 1;
-      else pending += 1;
-      blockers.push({ task, outcome });
-    }
+  for (const task of tasks) {
+    const result = v.checks.get(task.id)?.result ?? (task.state === 'done' ? 'unresolved' : task.state);
+    if (result === 'passed') { passed += 1; continue; }
+    if (result === 'failed') failed += 1;
+    else if (result === 'mixed') mixed += 1;
+    else if (result === 'unresolved') unresolved += 1;
+    else if (result === 'blocked') blocked += 1;
+    else if (result === 'active') active += 1;
+    else pending += 1;
+    blockers.push({ task, outcome: v.result(task) });
   }
-  return { phaseId: phase.id, phaseTitle: phase.title, total: phase.tasks.length,
-    passed, failed, blocked, active, pending, mixed, unresolved, blockers };
+  return { total: tasks.length, passed, failed, blocked, active, pending, mixed, unresolved, blockers };
 }
 
 /** Coverage summary for the verification map itself: how many items have an
  * observed conclusion, how many are still open, and their current outcomes.
  * It never turns a blocked/active/unknown item into a pass. */
-export function verificationCoverage(v: View, requirementId: string, phaseId: string): ReleaseReadiness | undefined {
+export function verificationCoverage(v: View, requirementId: string, phaseId: string) {
   const phase = v.req.get(requirementId)?.phases.find(p => p.id === phaseId);
   if (!phase || phase.kind !== 'verification' || !phase.tasks.length) return;
-  return verificationSummary(v, phase);
+  return { phaseId, phaseTitle: phase.title, ...verificationSummary(v, phase.tasks) };
 }
 
 /** What needs attention before opening a verification phase. */
@@ -112,20 +102,28 @@ export function verificationRisk(v: View, requirement: string, phase?: Phase) {
     summary.unresolved && '结果待核', summary.blocked && summary.blocked + ' 受阻'].filter(Boolean).join(' · ');
 }
 
-/** The release phase only reports readiness derived from the observed
- * verification items before it. It is not an approval or a new business fact;
- * absent verification keeps the answer unknown instead of assuming green. */
-export function releaseReadiness(v: View, requirementId: string, releasePhaseId: string): ReleaseReadiness | undefined {
-  const requirement = v.req.get(requirementId);
-  if (!requirement) return;
-  const releaseIndex = requirement.phases.findIndex(p => p.id === releasePhaseId);
-  if (releaseIndex < 0 || requirement.phases[releaseIndex].kind !== 'release') return;
-  let verification: Phase | undefined;
-  for (let i = releaseIndex - 1; i >= 0; i--) {
-    if (requirement.phases[i].kind === 'verification') { verification = requirement.phases[i]; break; }
-  }
-  if (!verification?.tasks.length) return;
-  return verificationSummary(v, verification);
+/** A verification phase can be parallel, after the release in source order
+ * or only partially required. Render the declared subset and keep each
+ * referenced phase reachable. Never infer a gate from adjacency. */
+export function releaseReadiness(v: View, requirementId: string, releasePhaseId: string) {
+  const release = v.phases.get(releasePhaseId);
+  const check = v.releases.get(releasePhaseId);
+  if (!release || release.kind !== 'release' || release.requirementId !== requirementId || !check) return;
+  const selected = new Set(check.testIds);
+  const groups = v.req.get(requirementId)!.phases.flatMap(phase => {
+    if (phase.kind !== 'verification') return [];
+    const tasks = phase.tasks.filter(t => selected.has(t.id));
+    return tasks.length ? [{ phase, tasks, passed: tasks.filter(t => v.checks.get(t.id)?.result === 'passed').length }] : [];
+  });
+  const summary = verificationSummary(v, groups.flatMap(group => group.tasks));
+  const other = check.otherTaskIds.flatMap(id => {
+    const task = v.tasks.get(id);
+    return task && task.requirementId === requirementId && task.state !== 'done'
+      ? [{ task, outcome: v.result(task) }] : [];
+  });
+  if (summary.total !== check.testIds.length || summary.passed !== check.passed) return;
+  return { ...summary, groups, other, coverage: check.coverage, unresolvedIds: check.unresolvedIds,
+    phaseId: groups.length === 1 ? groups[0].phase.id : releasePhaseId };
 }
 
 /** Interpret Shift-wheel as a single adjacent-stage gesture. A small

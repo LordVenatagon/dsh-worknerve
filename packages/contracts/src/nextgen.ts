@@ -212,6 +212,37 @@ export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, '
   schema: 'worknerve.nextgen.observation.v1';
 }>;
 
+/** Test observations are distinct from task progress and release approval.
+ * Keys refer to the same authorized read, never the live head of an old view. */
+export type NextGenTestOutcome = 'passed' | 'failed' | 'mixed' | 'unresolved';
+export type NextGenTestCheck = Readonly<{
+  taskId: string;
+  observed: NextGenTestOutcome;
+  result: Exclude<NextGenTaskState, 'done'> | NextGenTestOutcome;
+  scopes: readonly Readonly<{
+    environment?: string; version?: string;
+    outcome: Exclude<NextGenTestOutcome, 'mixed'>;
+    /** Newest first. A tied or incomplete scope can remain unresolved. */
+    runIds: readonly string[];
+  }>[];
+}>;
+
+export type NextGenReleaseCheck = Readonly<{
+  phaseId: string;
+  /** Only direct prerequisites in this requirement, deduplicated. */
+  testIds: readonly string[];
+  otherTaskIds: readonly string[];
+  /** Explicit references that cannot be resolved as local prerequisites. */
+  unresolvedIds: readonly string[];
+  coverage: NextGenCoverage;
+  passed: number;
+}>;
+
+export type NextGenVerification = Readonly<{
+  checks: readonly NextGenTestCheck[];
+  releases: readonly NextGenReleaseCheck[];
+}>;
+
 /** Read-time assessment of known, open date commitments in the authorized view.
  * Separate from the immutable source, its digest, and historical occurrences. */
 export type NextGenDeadline = Readonly<{
@@ -247,6 +278,8 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   stats: NextGenWorkspaceStats;
   /** Absent in snapshots stored before projection or served by an earlier host. */
   outlook?: NextGenOutlook;
+  /** Computed on read, including stored history. Older hosts can omit it. */
+  verification?: NextGenVerification;
   /** Only on the current granted read. Never part of the source or a historical snapshot. */
   unread?: readonly NextGenNotice[];
   /** Current authorized subscription only. Absence keeps legacy inline behavior. */
@@ -263,6 +296,7 @@ export type NextGenQuery =
 export type NextGenRequirementContext = Readonly<{
   version: number; digest: string; sourceRevision: number;
   observedAt: string; businessTimeZone: string; outlook: NextGenOutlook;
+  verification: NextGenVerification;
   requirement: NextGenRequirement; edges: readonly NextGenEdge[];
   related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
 }>;

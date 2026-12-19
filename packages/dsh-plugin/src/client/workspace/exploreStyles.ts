@@ -109,7 +109,8 @@ export const exploreStyles = `
   & .wn-no-activities { margin-left: 20px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 15px 0; color: var(--muted) }
   & .wn-readiness { display: grid; grid-template-columns: var(--cols); align-items: center; border-bottom: 1px solid var(--line);
     background: color-mix(in srgb,var(--route) 3%,var(--paper)) }
-  & .wn-verification { padding: 12px 22px; color: var(--text); min-height: 68px; flex-direction: column;
+  & .wn-check-gap { color: var(--text); font-weight: 600; padding: 5px 6px }
+  & .wn-verification { width: 100%; padding: 12px 22px; color: var(--text); min-height: 68px; flex-direction: column;
     align-items: flex-start; gap: 4px; text-align: left; border-right: 1px solid var(--line); border-radius: 0 }
   & .wn-ready-blockers { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 9px 20px }
   & .wn-ready-blocker { padding: 6px; font-size: 13px; gap: 6px }

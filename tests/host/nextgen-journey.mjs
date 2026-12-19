@@ -288,7 +288,11 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await assertRestored(test, 'zoom out to test workspace');
   await compareBuilds('journey-builds', second);
   await key('Shift+ArrowRight');
-  await expect(attr('readiness','PH-104-4')).toContainText('1 / 4 项通过');
+  const readiness = attr('readiness','PH-104-4');
+  await expect(readiness).toContainText('1 / 4 项通过');
+  await expect(readiness).toHaveAttribute('data-check-coverage', 'complete');
+  await expect(readiness.locator('[data-ready-go]')).toHaveCount(3);
+  await expect(attr('check-phase','PH-104-4')).toContainText('仍需发布决策');
   await expect(attr('ready-go','T-104-4-4')).toContainText('结果不一致');
   await expect(app().locator('[data-shared="DOC-104-RELEASE"]')).toHaveCount(1);
   await expect(app().locator('[data-marker="DOC-104-RELEASE"]')).toHaveCount(0);

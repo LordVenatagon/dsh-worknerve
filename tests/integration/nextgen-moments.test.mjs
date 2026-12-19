@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { projectSource } from './nextgen-project-source.mjs';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/client/workspace/moments.ts';
 import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
@@ -12,7 +13,7 @@ import { packCaptions } from '../../packages/dsh-plugin/src/client/workspace/rai
 const check = 'T-104-4-4', mapping = 'T-104-3-3', pass = 'CHECK-T-104-4-4-passed';
 const raw = () => structuredClone(buildBuiltinNextGenRevision(4));
 function inspect(data, id = check) {
-  const v = project({ ...data, schema: 'worknerve.nextgen.workspace.v1', version: data.sourceRevision, digest: 'moments' });
+  const v = projectSource(data);
   const focus = resolveFocus(buildWorld(v), id);
   return { v, focus, ...taskMoments(v, focus.branch) };
 }

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
 import { buildBuiltinNextGenRevision, buildR101SourceBaseline, createNextGenWorkspaceRuntime,
   createBuiltinSyntheticRequirementsSource, readRequirementReadUnit } from '@worknerve/dsh-plugin/backend';
 
@@ -26,6 +28,12 @@ function verify(env, id) {
     assert.equal(ctx[key], full[key], key);
   assert.deepEqual(ctx.requirement, full.requirements.find(r => r.id === id));
   assert.deepEqual(ctx.outlook, { ...full.outlook, deadlines: full.outlook.deadlines.filter(d => d.requirementId === id) });
+  const phases = new Set(ctx.requirement.phases.map(p => p.id));
+  const tasks = new Set(ctx.requirement.phases.flatMap(p => p.tasks.map(t => t.id)));
+  assert.deepEqual(ctx.verification, {
+    checks: full.verification.checks.filter(c => tasks.has(c.taskId)),
+    releases: full.verification.releases.filter(c => phases.has(c.phaseId))
+  });
   assert.deepEqual(ctx.related.edges, ctx.edges);
   assert.equal(new Set(ctx.edges.map(e => e.id)).size, ctx.edges.length);
   assert.equal('unread' in ctx || 'workCalendar' in ctx, false);
@@ -153,4 +161,108 @@ test('unverified gaps, absent milestone, already finished stage or ambiguous att
     assert.equal((await env.rt.ingest(input)).status, 'ok');
     assert.ok(verify(env, 'R-101').outlook.deadlines.every(d => !('daysAfterNextNode' in d)));
   }
+});
+
+const decision = 'PH-104-5', checkId = 'T-104-4-4';
+const release = snapshot => releaseReadiness(project(snapshot), 'R-104', decision);
+function scenario() {
+  const data = structuredClone(buildBuiltinNextGenRevision(4));
+  const row = data.requirements.find(r => r.id === 'R-104');
+  const tests = row.phases.find(p => p.kind === 'verification');
+  const ship = row.phases.find(p => p.id === decision);
+  const step = ship.tasks[0];
+  const extra = {
+    ...tests, id: 'PH-104-4b', title: '并行审查', tasks: [{
+      ...tests.tasks[0], id: 'T-104-4b', phaseId: 'PH-104-4b', title: '并行复核',
+      state: 'blocked', dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: []
+    }]
+  };
+  row.phases.push(extra);
+  const depend = (from, to) => data.edges.push({ id: 'P-' + data.edges.length, from, to, kind: 'dependsOn' });
+  return { data, row, tests, extra, step, ship, depend };
+}
+
+test('release checks use explicit direct prerequisites across parallel phases, not the closest test lane', async t => {
+  const { data, tests, step, extra, ship, depend } = scenario();
+  depend(extra.tasks[0].id, step.id); // A consumer of the decision, not a prerequisite.
+  const env = await setup(t, data);
+  const first = verify(env, 'R-104');
+  assert.equal(first.requirement.phases.findIndex(p => p.id === decision),
+    first.requirement.phases.findIndex(p => p.id === extra.id) + 1);
+  const before = release(env.all());
+  assert.deepEqual([before.phaseId, before.passed, before.total], [tests.id, 1, 4]);
+  assert.equal(before.mixed, 1);
+  assert.equal(before.blocked, 1);
+
+  // Declare one prerequisite by task, one by edge, a whole phase by edge
+  // and another task from outside the current requirement. Do not expand it.
+  const releaseIds = ship.tasks.map(t => t.id);
+  for (const item of ship.tasks) item.dependsOn = [];
+  data.edges = data.edges.filter(e => !(releaseIds.includes(e.from) && e.kind === 'dependsOn'));
+  const external = data.requirements[0].phases[0].tasks[0].id;
+  step.dependsOn.push(tests.tasks[2].id, external);
+  depend(step.id, checkId);
+  depend(ship.id, extra.id);
+  depend(step.id, extra.tasks[0].id);
+  const development = data.requirements.find(r => r.id === 'R-104').phases[2].tasks[0];
+  development.state = 'active';
+  depend(step.id, development.id);
+  data.sourceRevision++;
+  data.edges.reverse();
+  assert.equal((await env.rt.ingest(data)).status, 'ok');
+  const current = verify(env, 'R-104');
+  const gate = current.verification.releases[0];
+  assert.deepEqual(gate.testIds, [tests.tasks[2].id, checkId, extra.tasks[0].id]);
+  assert.deepEqual(gate.unresolvedIds, [external]);
+  assert.deepEqual(gate.otherTaskIds, [development.id]);
+  assert.deepEqual([gate.coverage, gate.passed], ['partial', 1]);
+  const view = release(env.all());
+  assert.deepEqual(view.groups.map(g => [g.phase.id, g.tasks.length]), [[tests.id, 2], [extra.id, 1]]);
+  assert.deepEqual(view.other.map(b => b.task.id), [development.id]);
+  assert.deepEqual(view.blockers.map(b => b.task.id), [checkId, extra.tasks[0].id]);
+  assert.equal(view.total, 3);
+  env.restart();
+  assert.deepEqual(verify(env, 'R-104').verification, current.verification);
+  const historical = env.rt.query('A', { kind: 'workspace', version: first.version }).snapshot;
+  assert.deepEqual(historical.verification.releases.find(c => c.phaseId === decision), first.verification.releases[0]);
+});
+
+test('no declared verification or missing coverage cannot yield an all-clear from a nearby pass', async t => {
+  const { data, row, tests, ship, step } = scenario();
+  const ids = new Set(ship.tasks.map(t => t.id));
+  for (const t of ship.tasks) t.dependsOn = [];
+  data.edges = data.edges.filter(e => !(ids.has(e.from) && e.kind === 'dependsOn'));
+  const env = await setup(t, data);
+  const empty = release(env.all());
+  assert.deepEqual([empty.coverage, empty.total, empty.passed], ['unknown', 0, 0]);
+  step.dependsOn.push(tests.tasks[2].id);
+  row.coverage = 'partial';
+  row.limitations = ['仅有冒烟测试可见'];
+  data.sourceRevision++;
+  assert.equal((await env.rt.ingest(data)).status, 'ok');
+  const partial = release(env.all());
+  assert.deepEqual([partial.coverage, partial.total, partial.passed], ['partial', 1, 1]);
+  const legacy = { ...env.all() };
+  delete legacy.verification;
+  const v = project(legacy), smoke = v.tasks.get(tests.tasks[2].id);
+  assert.equal(v.result(smoke), '结果待核');
+  assert.equal(v.testRuns.get(smoke.id).length, 2);
+  assert.equal(release(legacy), undefined);
+});
+
+test('the source cannot supply its own verdict and a projected pass never closes an open execution', async t => {
+  const { data, tests } = scenario();
+  data.verification = { checks: [], releases: [{ phaseId: decision, coverage: 'complete', passed: 500 }] };
+  const smoke = tests.tasks[2];
+  smoke.state = 'blocked';
+  const passed = data.events.find(e => e.objectId === smoke.id && e.type === 'test-passed');
+  data.events.push({ ...passed, type: 'test-failed', id: 'FOREIGN-RUN', requirementId: 'R-101' },
+    { ...passed, type: 'test-failed', id: 'FUTURE-RUN', at: '2026-12-17T04:00:00Z' },
+    { ...passed, type: 'test-failed', id: 'NO-SOURCE', source: undefined });
+  const env = await setup(t, data, { evaluationClock: { kind: 'trial', now: () => Date.parse('2026-12-20T00:00:00Z') } });
+  const current = verify(env, 'R-104').verification;
+  const observed = current.checks.find(c => c.taskId === smoke.id);
+  assert.deepEqual([observed.observed, observed.result, observed.scopes[0].runIds.length], ['passed', 'blocked', 2]);
+  assert.equal(current.releases[0].passed, 0);
+  assert.equal(release(env.all()).blocked, 2);
 });

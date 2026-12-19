@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { project, day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { projectSource } from './nextgen-project-source.mjs';
 import { canCompare, compareFact } from '../../packages/dsh-plugin/src/client/workspace/compare.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
-const view = (n = 1) => {
-  const obj = raw(n);
-  return project({ ...obj, schema: 'worknerve.nextgen.workspace.v1', version: obj.sourceRevision, digest: 'compare-test' });
-};
+const view = (n = 1) => projectSource(raw(n));
 
 test('different requirements and levels align on the shared time coordinate with their own origin', () => {
   const v = view(2);
