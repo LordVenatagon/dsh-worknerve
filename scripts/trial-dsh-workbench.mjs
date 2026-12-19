@@ -40,8 +40,8 @@ function usage() {
     '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
-    '  --live-r101     从 18 日开始，独立合成源自动发布两次改期，工作台原位接收',
-    '  --rollover      配合 --live-r101，试用开始后约 45 秒和 60 秒自动跨日',
+    '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
+    '  --rollover      配合 --live-r101，改期后暂停来源，约 45 秒和 60 秒自动跨日',
     '  --help, -h       显示帮助',
     '',
     '默认不指定 --state 时，脚本在系统临时目录创建独立 DSH_HOME/profile；',
@@ -202,7 +202,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('试用 profile: ' + profile);
   console.log('合成数据库（SQLite/WAL）: ' + (options.legacy ? dbPath : mapDatabase()));
   console.log('WorkNerve 试用 URL: ' + launchUrl + (options.legacy ? '#wnw-r101' : ''));
-  console.log(options.live ? '来源模式为本机独立合成源，自动读取 R-101 两页改期。' : '来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
+  console.log(options.live ? '来源模式为本机独立合成源，按版本读取 R-101 的两页数据。' : '来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
   console.log('请在 Chrome 或 Edge 打开上面的 URL，临时访问凭据请勿分享。');
   console.log('如果出现预览说明，点“继续”，再从 DSH 左侧栏进入“需求动态”。');
@@ -213,6 +213,8 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
     console.log('打开 R-101，在首次读取后约 12 秒及 27 秒看到交付日从 18 日改到 20 日、22 日。点改期核对联调窗口和回退演练依据。');
     if (options.rollover)
       console.log('模拟业务日从 12/19 开始，在首次试用启动后约 45 秒和 60 秒进入 20、21 日。核对验证超期和交付临期。');
+    else
+      console.log('打开原设计文档，约第 42 秒收到新版。点“新版本 v1.3”，约第 57 秒可定位到实施完成记录。');
     console.log('同一目录将接续上次已收的版本。重新演练请用新试用目录。');
   } else {
     console.log('初次进入业务地图，在当前开发节点上方点“设计文档”。滚轮深入，拖动平移，Esc 返回，Home 回到当前进度。');
@@ -356,7 +358,7 @@ try {
   }
   await prepareState();
   const prepared = await prepareProfile();
-  if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource();
+  if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource({ rollover: options.rollover });
   if (options.rollover) {
     // Preserve the simulation across restarts without writing the source DB.
     const path = join(stateDir, '.worknerve-rollover-start');
