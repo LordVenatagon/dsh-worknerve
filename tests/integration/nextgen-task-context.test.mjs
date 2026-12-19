@@ -126,3 +126,38 @@ test('UTF-8 response bounds refuse a whole over-budget selection and never trunc
   assert.deepEqual(env.rt.query('A', query), denied('budget-exceeded'));
   assert.equal(env.rt.query('A', { kind: 'task', taskId: 'T-104-4-3' }).status, 'ok');
 });
+
+test('each activity only cites editions and sourced events available at its own instant', async t => {
+  const data = structuredClone(buildBuiltinNextGenRevision(4));
+  const task = data.requirements.find(r => r.id === requirementId).phases.flatMap(p => p.tasks).find(t => t.id === taskId);
+  const early = data.agentActivities.find(a => a.id === 'ACT-104-2');
+  const late = { ...early, id: 'ACT-LATER', at: '2026-12-16T09:13:00Z' };
+  data.agentActivities.push(late);
+  task.agentActivityIds.push(late.id);
+  const ids = ['DOC-104-RETEST', 'DOC-104-RELEASE', passed];
+  const cite = (from, to) => data.edges.push({ id: 'CITE-' + data.edges.length, from, to, kind: 'about' });
+  for (const to of ids) { cite(early.id, to); cite(late.id, to); }
+  const env = await setup(t, data), result = env.rt.query('A', query);
+  const citations = result.edges.filter(e => e.id.startsWith('CITE-'));
+  assert.deepEqual(citations.filter(e => e.from === early.id), []);
+  assert.deepEqual(citations.filter(e => e.from === late.id).map(e => e.to).sort(), ids.sort());
+  assert.ok(result.edges.some(e => e.from === early.id && e.to === 'DOC-104-DESIGN'));
+  assert.equal(env.rt.query('A', material(result.digest)).status, 'ok');
+});
+
+test('only an execution report can expand the task selection through a test run', async t => {
+  const data = structuredClone(buildBuiltinNextGenRevision(4));
+  const add = (id, kind, to) => {
+    data.documents.push({ id, title: id, kind, version: 'v1', updatedAt: '2026-12-16T09:12:05Z',
+      links: ['T-104-4-3'], text: 'CONTENT-' + id });
+    data.edges.push({ id: 'ABOUT-' + id, from: id, to, kind: 'about' });
+  };
+  add('OTHER-BRIEF', 'brief', passed);
+  add('OTHER-REPORT', 'report', 'START-T-104-4-4');
+  add('RUN-REPORT', 'report', passed);
+  const env = await setup(t, data), result = env.rt.query('A', query);
+  assert.doesNotMatch(JSON.stringify(result), /OTHER-/);
+  for (const id of ['OTHER-BRIEF', 'OTHER-REPORT'])
+    assert.deepEqual(env.rt.query('A', material(result.digest, id)), denied('not-found'));
+  assert.equal(env.rt.query('A', material(result.digest, 'RUN-REPORT')).document.text, 'CONTENT-RUN-REPORT');
+});
