@@ -41,11 +41,18 @@ function changeGroup(v: View, req: string | undefined, items: Target[], restorin
   return cluster.length ? { ...cluster[0], cluster } : undefined;
 }
 const editions = new WeakMap<View['snapshot']['documents'][number], string>();
-// A document may be updated in place. A change's array index may also be
+// A document or proof may be updated in place. A change's array index may also be
 // reused. Only a fingerprint of the open revision belongs in tab memory.
 // This is a reading guard, never an authority or a source of business data.
 export function bindReading(v: View, t: Target): Target | undefined {
   if (t.cluster) return t.kind === 'change' ? changeGroup(v, t.req, t.cluster, false) : t;
+  if (t.kind === 'evidence') {
+    const e = v.evidence.get(t.id);
+    if (!e || (t.req && t.req !== e.requirementId)) return;
+    const revision = digest(JSON.stringify([e.id, e.requirementId, e.taskId, e.nodeId,
+      e.version, e.observedAt, e.source, e.label]));
+    return { ...t, req: e.requirementId, revision: t.revision && t.revision !== revision ? 'changed' : revision };
+  }
   if (t.kind === 'document') {
     const d = v.documents.get(t.id);
     if (!d) return;
@@ -144,7 +151,7 @@ function target(v: View, raw: any, cluster: boolean): Target | undefined {
   if (!base) return;
   if (!cluster) return observation(v, base);
   if (!Array.isArray(raw.cluster)) {
-    if (base.kind !== 'document') return base;
+    if (base.kind !== 'document' && base.kind !== 'evidence') return base;
     return bindReading(v, typeof raw.revision === 'string' ? { ...base, revision: raw.revision } : base);
   }
   const alternatives = raw.cluster.map((item: any) => baseTarget(v, item)).filter((item: Target | undefined): item is Target => !!item);

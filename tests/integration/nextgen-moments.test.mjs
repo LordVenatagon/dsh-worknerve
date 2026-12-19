@@ -5,6 +5,8 @@ import { day, project } from '../../packages/dsh-plugin/src/client/workspace/dat
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/client/workspace/moments.ts';
 import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { eventLinks, eventText, sourceEvents } from '../../packages/dsh-plugin/src/client/workspace/eventLinks.ts';
+import { runContext } from '../../packages/dsh-plugin/src/client/workspace/sourceTrail.ts';
 import { packCaptions } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
 
 const check = 'T-104-4-4', mapping = 'T-104-3-3', pass = 'CHECK-T-104-4-4-passed';
@@ -115,4 +117,62 @@ test('archived design remains reachable without compressing the current repair w
     const baseline = projection(phaseWindow(recent.v, size, recent.focus, 1), size);
     assert.ok(px >= baseline.px - 1e-6, 'the archive alone must not shrink the recent work');
   }
+});
+
+test('a report and its proof link to exactly the fourth run, preserving their own versions, times and outcomes', () => {
+  const { v } = inspect(raw());
+  const expected = v.events.get(pass);
+  for (const [kind, id] of [['document', 'DOC-104-RETEST'], ['evidence', 'EVD-104-RETEST']]) {
+    const linked = sourceEvents(v, { kind, id, req: 'R-104' });
+    assert.equal(linked.length, 1);
+    const [{ event, source, task, at }] = linked;
+    assert.equal(event, expected);
+    assert.equal(task.id, check);
+    assert.equal(source.req, 'R-104');
+    assert.ok(eventLinks(v, pass).some(item => item.target.id === id && item.at === at));
+    assert.equal(Date.parse(at) - Date.parse(event.at), 5000);
+    assert.equal(eventText(v, task, event).tag, '第 4 轮');
+    assert.deepEqual(runContext(v, task, event), {
+      scopeLabel: 'staging · migration-2026.12.16', note: '测试项结果不一致 · 另有 2 个版本未通过'
+    });
+  }
+  const failed = v.events.get('CHECK-T-104-4-4-failed');
+  assert.match(runContext(v, v.tasks.get(check), failed).note, /该构建后续运行通过/);
+  assert.equal(v.result(v.tasks.get(check)), '结果不一致');
+});
+
+test('only directed, authorized source edges qualify in either direction, including a task-node proof', () => {
+  const id = 'EVD-104-RETEST', target = { kind: 'evidence', id, req: 'R-104' };
+  const attempt = (change, qualifies = false) => {
+    const data = raw(), proof = data.evidence.find(e => e.id === id);
+    const edge = data.edges.find(e => e.from === id && e.to === pass);
+    change(data, proof, edge, data.events.find(e => e.id === pass));
+    const { v } = inspect(data);
+    assert.equal(sourceEvents(v, target).length, Number(qualifies));
+    assert.equal(eventLinks(v, pass).some(e => e.target.id === id), qualifies);
+    assert.equal(sourceEvents(v, { ...target, req: 'R-101' }).length, 0);
+  };
+  attempt((data, proof, edge) => { delete proof.taskId; proof.nodeId = check; data.edges.push({ ...edge, id: 'also' }); }, true);
+  attempt((_, proof) => { proof.nodeId = mapping; });
+  attempt((_, proof) => { proof.requirementId = 'R-101'; });
+  attempt((_, proof) => { proof.observedAt = '2099-12-16T09:12:00Z'; });
+  attempt((_, proof, edge) => { edge.kind = 'relatedTo'; });
+  attempt((_, proof, edge) => { [edge.to, edge.from] = [edge.from, edge.to]; });
+  attempt((_, proof, edge, run) => { delete run.at; });
+  attempt((_, proof, edge, run) => { run.at = '2099-12-16T09:12:00Z'; });
+  attempt((_, proof, edge, run) => { delete run.source; });
+  attempt((data, proof, edge, run) => { proof.observedAt = run.at; data.edges.splice(data.edges.indexOf(edge), 1); });
+});
+
+test('a shared edition preserves all explicit records for the chosen origin and never guesses between requirements', () => {
+  const data = raw(), target = { kind: 'document', id: 'DOC-104-MAPPING-CHANGE' };
+  data.documents.find(d => d.id === target.id).links.push('T-101-2-1');
+  const { v } = inspect(data);
+  assert.deepEqual(sourceEvents(v, target), []);
+  assert.deepEqual(sourceEvents(v, { ...target, req: 'R-101' }), []);
+  const links = sourceEvents(v, { ...target, req: 'R-104' });
+  assert.deepEqual(links.map(l => l.event.id), [
+    'DELIVERY-T-104-3-3-2026-12-16', 'REVIEW-T-104-3-3-2026-12-16', 'SELF-CHECK-T-104-3-3-2026-12-16'
+  ]);
+  assert.ok(links.every(l => l.task.id === mapping));
 });

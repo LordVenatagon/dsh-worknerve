@@ -179,3 +179,21 @@ test('an undated reschedule can point at a plan without inventing an occurrence'
   assert.equal(driver.located.at, undefined);
   assert.doesNotMatch(driver.located.hint, /12:00/);
 });
+
+test('returning to corrected evidence keeps the old reading separate without persisting either text', () => {
+  const v = make(4);
+  const item = { kind: 'evidence', id: 'EVD-104-RETEST', req: 'R-104' };
+  const bound = bindReading(v, item);
+  const cameraScene = { ...rawScene(), details: [bound], camera: { ...camera, located: bound } };
+  assert.equal(sanitizeScene(v, cameraScene).details[0].revision, bound.revision);
+  const raw = structuredClone(v.snapshot), proof = raw.evidence.find(e => e.id === item.id);
+  const original = proof.label;
+  proof.label = '更正的同版本证据';
+  const updated = project(raw, viewer);
+  const restored = sanitizeScene(updated, cameraScene);
+  assert.equal(restored.camera.located, undefined);
+  assert.equal(restored.details[0].revision, 'changed');
+  assert.ok(!JSON.stringify(restored).includes(original) && !JSON.stringify(restored).includes(proof.label));
+  assert.equal(bindReading(updated, { ...item, req: 'R-101' }), undefined);
+  assert.notEqual(bindReading(updated, item).revision, 'changed');
+});
