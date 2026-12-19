@@ -349,6 +349,7 @@ export const exploreStyles = `
   &.narrow.reading .wn-owners .wn-ctl { width: 28px; height: 28px }
   &.narrow.reading .wn-trail .wn-ctl { width: 30px; height: 28px }
   &.narrow.reading .wn-execution { font-size: 11px; margin-bottom: 2px }
+  &.narrow.reading .wn-work-aside:empty { display: none }
   &.narrow.reading .wn-work-aside { order: 2; padding-top: 0 !important }
   &.narrow .wn-test-scopes { display: flex; flex-flow: wrap; gap: 2px 12px }
   &.narrow .wn-work-row { padding-block: 3px }

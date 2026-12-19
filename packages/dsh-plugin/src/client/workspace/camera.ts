@@ -651,6 +651,10 @@ export class CameraDriver {
     };
     const key = (el: Element) => el.closest<HTMLElement>('[data-place]')?.dataset.place;
     const eligible = (el: Element) => el.closest('[data-plane],[data-ruler]') && !el.closest('[data-native]');
+    // Task history and its sources replace the stage under the user's
+    // fingers. A second touch can still zoom out at that same position.
+    const taskReading = (el: Element) => el.closest<HTMLElement>('[data-native]')?.dataset.native === 'task'
+      && !el.closest('input,textarea,select,[contenteditable]');
     let previewTimer = 0;
     const clearGesture = () => {
       clearTimeout(previewTimer);
@@ -681,7 +685,8 @@ export class CameraDriver {
       // but not over floating controls or temporary observation tools.
       const shiftLocal = e.shiftKey && !!this.local && !!el.closest('[data-plane]')
         && !el.closest('.wn-compare, .wn-zoom, .wn-minimap, input, textarea, [contenteditable]');
-      if (!eligible(el) && !indexZoom && !shiftLocal) {
+      const readingZoom = (e.altKey || e.ctrlKey) && taskReading(el);
+      if (!eligible(el) && !indexZoom && !shiftLocal && !readingZoom) {
         // A reverse flight can replace the reading pane with the gap
         // between two index buttons under a stationary pointer. Those
         // intermediate ticks still belong to the ongoing modified gesture.
@@ -750,26 +755,33 @@ export class CameraDriver {
       const [a, b] = [...points.values()];
       return { span: length(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
     };
-    let pinchStart = 0, stepped = false;
+    let pinchStart = 0, stepped = false, pairOnly = false, touch = false;
     let pressed = { x: 0, y: 0 };
     let moved = false, axis = false, suppress = false, vx = 0, vy = 0, at = 0;
     root.addEventListener('pointerdown', e => {
       suppress = false;
       const el = e.target as Element;
-      if (e.button !== 0 || !eligible(el) || points.size >= 2) return;
-      clearGesture();
-      this.stop();
-      this.lastPoint = null;
-      suppress = false;
+      const reading = e.pointerType === 'touch' && taskReading(el);
+      if (e.button !== 0 || (!reading && !eligible(el)) || points.size >= 2) return;
+      if (points.size && (!touch || e.pointerType !== 'touch')) return;
       pressed = local(e);
       points.set(e.pointerId, pressed);
       vx = vy = 0;
       if (points.size === 1) {
-        stepped = false;
+        touch = e.pointerType === 'touch';
+        pairOnly = reading;
+        stepped = moved = false;
         axis = !!el.closest('[data-ruler]');
-        moved = false;
         at = performance.now();
-      } else {
+        // Observe the first finger without capturing it, stopping a flight,
+        // saving a bookmark, or disturbing native scrolling and activation.
+        if (reading) return;
+      }
+      clearGesture();
+      this.stop();
+      this.lastPoint = null;
+      if (points.size === 2) {
+        pairOnly = true;
         if (axis) this.remember();
         pinchStart = pair().span;
         stepped = false;
@@ -798,7 +810,11 @@ export class CameraDriver {
         }
         return;
       }
-      if (stepped && moved) return;
+      // After a pair, lifting one finger must not turn the remainder into a drag.
+      if (pairOnly) {
+        points.set(e.pointerId, p);
+        return;
+      }
       if (!moved && length(pressed, p) < 4) return;
       if (!moved) {
         moved = true;
@@ -829,7 +845,12 @@ export class CameraDriver {
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
       root.addEventListener(type, finish, { signal });
     root.addEventListener('click', e => {
-      if (suppress && e.detail && eligible(e.target as Element)) { suppress = false; e.preventDefault(); e.stopPropagation(); }
+      const el = e.target as Element;
+      if (suppress && e.detail && (eligible(el) || taskReading(el))) {
+        suppress = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }
     }, { capture: true, signal });
     board.addEventListener('click', e => {
       if (e.defaultPrevented || moved || e.target !== board || this.local) return;

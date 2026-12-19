@@ -9,12 +9,15 @@ function material(ui: UI, item: Leaf, historical: boolean, inline = false) {
   const { h, open, v } = ui;
   const agent = v.activity.get(item.id);
   const doc = v.documents.get(item.id);
+  const mark = ui.marks.get(item.req);
+  const recommended = !ui.nav.gutter && mark && !mark.alternative && !mark.fixed && keyOf(mark.target) === keyOf(item);
   const muted = agent && ui.acknowledged?.has(item.id);
   const context = agent ? muted ? '已忽略（仅本次观察）'
     : historical && agent.status === 'pending-confirmation' ? '历史待确认（任务已结束）' : activityState[agent.status]
     : doc ? '更新 · ' + doc.version : inline ? '证据' : '采集证据';
   const title = [item.title, item.detail, item.source, agent?.summary].filter(Boolean).join(' · ');
   return h('button', { type: 'button', className: 'wn-asset', key: item.key,
+    'data-spot': recommended ? item.id : undefined, 'aria-description': recommended ? mark.reason : undefined,
     'data-object': item.id, 'data-agent-hint': agent && item.id, 'data-observed': doc?.updatedAt ?? agent?.at ?? v.evidence.get(item.id)?.observedAt, 'data-muted': !!muted,
     title, 'aria-label': title + ' · ' + context, onClick: () => open(item) },
     icon(h, item.kind, 16),
@@ -105,10 +108,10 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
       }));
   };
   const testing = stage.source.kind === 'verification';
-  return h('div', { className: 'wn-journal', 'data-activity': b.id, 'data-native': '',
+  return h('div', { className: 'wn-journal', 'data-activity': b.id, 'data-native': 'task',
     'aria-label': (testing ? '测试经过' : '任务活动') + ' · ' + v.snapshot.businessTimeZone },
     rows.length > 0 && h('div', { className: 'wn-strands' }, rows.map(group)),
-    !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, '暂无工作日志执行记录'),
+    !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, '暂无任务执行记录'),
     !!references.length && h('div', { className: 'wn-references' },
       references.map(item => material(ui, item, historical))));
 }
