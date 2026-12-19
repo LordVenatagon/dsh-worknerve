@@ -305,6 +305,10 @@ test('an orphaned event or access flag cannot turn a partial feed into a deletio
   const broken = extra.split('\r\n').slice(1, -1).join('\r\n');
   const meeting = entry('review', 'DTSTART:20261216T173000Z', 'SUMMARY:withheld-review');
   for (text of [
+    ics('LOCATION:room3', 'ATTENDEE:mailto:fake@example.invalid', 'ORGANIZER:mailto:owner@example.invalid'),
+    ...['ATTENDEE', 'ORGANIZER', 'LOCATION', 'ATTACH', 'CONTACT', 'RESOURCES', 'PRIORITY', 'GEO',
+      'CREATED', 'COMMENT', 'REQUEST-STATUS', 'RELATED-TO', 'CONFERENCE', 'TRIGGER', 'UNKNOWN-FIELD']
+      .map(field => ics(field + ':withheld-review')),
     ics(broken), ics(broken, meeting), ics(meeting, 'class:private'), ics('STATUS:CANCELLED', meeting),
     ics(meeting, 'CLASS:CONFI\r\n DENTIAL'), ics(meeting, 'DTEND:20261216T183000Z'),
     ics(meeting.replace('END:VEVENT', 'BEGIN:VALARM\r\nCLASS:PRIVATE\r\nEND:VALARM\r\nEND:VEVENT')),
@@ -339,7 +343,9 @@ test('calendar metadata, observance dates and alarm summaries are not event reco
   const alarm = ['BEGIN:VALARM', 'ACTION:EMAIL', 'TRIGGER:-PT30M', 'DESCRIPTION:reminder',
     'SUMMARY:ignored-reminder', 'ATTENDEE:mailto:someone@example.invalid', 'END:VALARM'];
   const payload = ics('CALSCALE:GREGORIAN', 'UID:calendar', 'NAME:team', 'CATEGORIES:REST',
-    'X-WR-TIMEZONE:Asia/Singapore', ...timezone, extra,
+    'DESCRIPTION:team schedule', 'URL:https://example.invalid/team', 'LAST-MODIFIED:20261216T080000Z',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-WR-CALNAME:office', 'X-WR-TIMEZONE:Asia/Singapore',
+    ...timezone, extra,
     entry('review', 'DTSTART;TZID=Asia/Singapore:20261217T090000', 'SUMMARY:评审', ...alarm));
   const feed = await subscribeICalendar({ ...options, read: async () => payload });
   const runtime = await open(feed.subscription);

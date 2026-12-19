@@ -47,10 +47,16 @@ function stamp(event: Component, field: string, zone: string, clock: Intl.DateTi
 // Keep calendar metadata (including RFC 7986 UID and CATEGORIES), local
 // transitions inside VTIMEZONE and alarm text in their proper contexts.
 const calendarFields = new Set(['VERSION', 'PRODID', 'METHOD', 'CALSCALE']);
+// A header-only feed is an explicit replacement. Accept only known
+// calendar-level properties and vendor extensions there. Unknown lines
+// must not silently become an empty set of business days.
+const metadata = new Set([...calendarFields, 'NAME', 'DESCRIPTION', 'UID', 'LAST-MODIFIED',
+  'URL', 'CATEGORIES', 'REFRESH-INTERVAL', 'SOURCE', 'COLOR', 'IMAGE']);
 const eventFields = new Set(['CLASS', 'STATUS', 'DTEND', 'DTSTAMP', 'RECURRENCE-ID',
   'EXDATE', 'EXRULE', 'SEQUENCE', 'TRANSP']);
 function misplaced(name: string, parent: string) {
-  if (calendarFields.has(name)) return parent !== 'VCALENDAR';
+  if (parent === 'VCALENDAR') return !metadata.has(name) && !name.startsWith('X-');
+  if (calendarFields.has(name)) return true;
   if (parent === 'VEVENT') return false;
   if (eventFields.has(name)) return true;
   if (name === 'SUMMARY' || name === 'DURATION') return parent !== 'VALARM';
