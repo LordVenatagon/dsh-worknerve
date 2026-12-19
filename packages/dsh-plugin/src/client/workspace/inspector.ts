@@ -197,8 +197,9 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (kind === 'evidence' && !target.cluster) {
     const e = v.evidence.get(id)!;
+    const task = v.taskForEvidence(e);
     contents.push(summary(fact('观察时间', v.time(e.observedAt)), fact('来源', e.source), fact('版本', e.version),
-      fact('关联节点', e.nodeId)), group('支持任务', e.taskId ? [item('task', e.taskId)] : []));
+      fact('关联节点', e.nodeId)), group('支持任务', task ? [item('task', task.id)] : []));
   }
   if (kind === 'agent') contents.push(group('活动记录',
     v.snapshot.agentActivities.filter(a => a.agentId === id).map(a => item('activity', a.id))));

@@ -166,3 +166,23 @@ test('a requirement reschedule concerns my open work without moving my task dead
   const next = make(buildBuiltinNextGenRevision(2));
   assert.ok(!personalChanges(next, collectReadings(next)).has(change.key));
 });
+
+test('task nodes bind personal evidence for current and finished work, never for an entire phase', () => {
+  const raw = structuredClone(buildBuiltinNextGenRevision(2));
+  const done = raw.evidence.find(e => e.id === 'EVD-REV2-R101-1');
+  delete done.taskId;
+  const active = { ...done, id: 'EV-LOCAL-OWNED', requirementId: 'R-104', nodeId: 'T-104-4-1' };
+  const phase = { ...active, id: 'EV-LOCAL-PHASE', nodeId: 'PH-104-4' };
+  const peer = { ...active, id: 'EV-LOCAL-PEER', nodeId: 'T-104-5-3' };
+  raw.evidence.push(active, phase, peer);
+  const v = make(raw), readings = collectReadings(v), mine = personalChanges(v, readings);
+  const record = e => readings.all.find(r => r.target.id === e.id);
+  assert.match(mine.get(record(done).key)?.reason ?? '', /实现发布检查清单/);
+  assert.match(taskSubject(v, record(active)), /周岚 · 全量回归/);
+  assert.ok(mine.has(record(active).key));
+  assert.ok(v.phases.has(phase.nodeId));
+  assert.equal(taskSubject(v, record(phase)), undefined);
+  assert.match(taskSubject(v, record(peer)), /陈拓/);
+  for (const e of [phase, peer]) assert.equal(mine.has(record(e).key), false);
+  assert.ok(v.search(active.nodeId).some(p => p.id === active.id));
+});

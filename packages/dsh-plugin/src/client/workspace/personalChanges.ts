@@ -6,8 +6,9 @@ import type { Reading, Readings } from './signals.ts';
 export type PersonalChange = { reading: Reading; reason: string; owned?: string };
 export function subjectTask(v: View, r: Reading) {
   const { kind, id } = r.target;
+  const proof = kind === 'evidence' && v.evidence.get(id);
   const related = kind === 'event' ? v.events.get(id)?.objectId
-    : kind === 'evidence' ? v.evidence.get(id)?.taskId
+    : proof ? v.taskForEvidence(proof)?.id
     : kind === 'activity' ? v.activity.get(id)?.objectId : undefined;
   const t = related ? v.tasks.get(related) : undefined;
   return t?.requirementId === r.req ? t : undefined;

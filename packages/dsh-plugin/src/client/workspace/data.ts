@@ -73,6 +73,14 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const systems = index(snapshot.systems);
   const documents = index(snapshot.documents);
   const evidence = index(snapshot.evidence);
+  // A task node is an explicit attribution. A phase node alone never
+  // attributes the evidence to every task or owner in that phase.
+  const taskForEvidence = (e: Snapshot['evidence'][number]) => {
+    const id = e.taskId ?? e.nodeId;
+    const task = id && tasks.get(id);
+    return task && task.requirementId === e.requirementId
+      && (!e.nodeId || e.nodeId === task.id || e.nodeId === task.phaseId) ? task : undefined;
+  };
   const activity = index(snapshot.agentActivities);
   const events = index(snapshot.events);
   const incident = new Map<string, Snapshot['edges'][number][]>();
@@ -261,7 +269,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     documentOrigin(d.id), [...documentRequirements.get(d.id) ?? [], ...d.links, d.text ?? ''].join(' '));
   for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
-  for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);
+  for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, taskForEvidence(e)?.id);
   for (const a of activity.values()) {
     add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, binding(a),
       [a.agentId, a.status, activityState[a.status], a.activity].join(' '));
@@ -303,7 +311,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, calendar, time, atDay, req, phases, tasks, people, systems, documents, evidence,
-    documentsFor, documentTasks, documentRequirements, documentOrigin,
+    documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
     activity, events, eventsByTask, taskHistory, testRuns, testScopes, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }

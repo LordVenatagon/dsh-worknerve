@@ -62,7 +62,7 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
     // Agent completion alone never establishes task completion.
     for (const id of task.evidenceIds) {
       const e = view.evidence.get(id);
-      if (!e || !e.source || e.taskId !== task.id || e.requirementId !== req || !valid(e.observedAt)) continue;
+      if (!e || !e.source || view.taskForEvidence(e)?.id !== task.id || !valid(e.observedAt)) continue;
       const recent = view.time(e.observedAt).slice(0, 10) === view.today;
       if (!recent && current.kind !== 'verification' && current.kind !== 'release') continue;
       offer({ target: target('evidence', id), anchor, task: task.id, label: recent ? '新增证据' : '验证证据',
