@@ -17,7 +17,7 @@ import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
-import { bindReading, observation, loadScene, saveScene, type Scene } from './scene.ts';
+import { bindReading, observation, readingIdentity, loadScene, saveScene, type Scene } from './scene.ts';
 import { styles } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
@@ -351,8 +351,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
         ...(t.match ? { match: t.match } : {}) }]);
     };
+    const returnTarget = React.useRef<string | undefined>(undefined);
     const previous = () => {
-      if (detailsRef.current.length > 1) { commit(detailsRef.current.slice(0, -1)); return; }
+      if (detailsRef.current.length > 1) {
+        returnTarget.current = detailsRef.current.at(-1)?.id;
+        commit(detailsRef.current.slice(0, -1));
+        return;
+      }
       if (menu || details.length) return close();
       if (nav.c.key || nav.stack.length) nav.back();
     };
@@ -509,8 +514,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const reading = detail?.kind === 'document' && (!detail.cluster || detail.cluster.every(t => t.kind === 'document'));
     // Detached elements already report scrollTop 0. Record native scrolling
     // while mounted, bound to the current path, without caching any body text.
-    const offsets = React.useRef(new Map<number, { key: string; top: number; index: number; seek: boolean }>());
-    const pageKey = detail && JSON.stringify([keyOf(detail), detail.req, detail.revision, !!detail.cluster]);
+    const offsets = React.useRef(new Map<number, { key: string; top: number; index: number; seek: boolean; proofOpen?: boolean }>());
+    const pageKey = detail && readingIdentity(detail);
     const level = details.length;
     const saved = offsets.current.get(level);
     const position = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };
@@ -528,6 +533,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const area = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-reading');
       if (!area) return;
       offsets.current.set(level, position);
+      const proof = area.querySelector<HTMLDetailsElement>('.wn-record[data-chosen=true] details');
+      if (proof) proof.open = !!position.proofOpen;
       // A fresh recommendation can shorten the footer of an older edition.
       // Keep its current line in view even when the natural scroll range shrinks.
       const paper = area.querySelector<HTMLElement>('.wn-paper');
@@ -539,9 +546,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       else area.scrollTop = position.top;
       position.seek = false;
       const remember = () => { position.top = area.scrollTop; };
+      const expanded = () => { position.proofOpen = proof?.open; };
       remember();
       area.addEventListener('scroll', remember, { passive: true });
-      return () => area.removeEventListener('scroll', remember);
+      proof?.addEventListener('toggle', expanded);
+      return () => {
+        expanded();
+        area.removeEventListener('scroll', remember);
+        proof?.removeEventListener('toggle', expanded);
+      };
     }, [pageKey, level, position.index, v]);
     layout(() => {
       const sheet = root.current;
@@ -553,7 +566,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
       if (key === 'Tab' && (menu || detail)) {
-        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,[tabindex="0"])')];
+        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,summary,[tabindex="0"])')];
         const end = options.at(-1);
         if (e.shiftKey && e.target === options[0]) end?.focus();
         else if (!e.shiftKey && e.target === end) options[0]?.focus();
@@ -614,8 +627,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     layout(() => {
       if (!menu && !detail) return;
       const box = root.current?.querySelector<HTMLElement>('[data-pane]');
+      const id = detail && returnTarget.current && CSS.escape(returnTarget.current);
+      returnTarget.current = undefined;
+      const trigger = id && box?.querySelector<HTMLElement>('[data-target="' + id + '"],[data-edition="' + id + '"]');
       const input = box?.querySelector<HTMLElement>('input,button');
-      (input || box)?.focus({ preventScroll: true });
+      (trigger || input || box)?.focus({ preventScroll: true });
     }, [menu, detail?.kind, detail?.kind === 'change' ? detail.revision : detail?.id,
       detail?.revision, !!detail?.cluster, details.length]);
     React.useEffect(() => {

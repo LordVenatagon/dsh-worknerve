@@ -1,3 +1,4 @@
+import { readingIdentity } from './scene.ts';
 import { countdown } from './signals.ts';
 import { scheduleRecords } from './schedule.ts';
 import { activityState, coverage, keyOf, kinds, phaseState, taskState,
@@ -87,8 +88,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     if (history.chosen) contents.push(group(history.heading, [history.chosen]));
     contents.push(summary(fact('当前阶段', r.lifecycle === 'completed' ? '已完成' : row.activePhases.map(p => p.title).join('、') || undefined),
       fact('下一节点', r.nextNode && r.nextNode.title + ' · ' + (r.nextNode.plannedDate ?? '日期未知') || undefined),
-      fact('最初交付计划', r.originalPlan), !history.chosen && fact('当前交付计划', r.currentPlan),
-      fact('资料 / 排期', coverage[r.coverage] + ' / ' + coverage[r.scheduleCoverage])));
+      fact('最初交付计划', r.originalPlan), !history.chosen && fact(row.scheduleConflict ? '交付待核' : '当前交付计划', r.currentPlan),
+      fact('资料 / 排期', coverage[r.coverage] + ' / ' + (row.scheduleConflict ? '记录冲突' : coverage[r.scheduleCoverage]))));
     for (const d of [row.delivery, ...row.nodes]) if (d && d.days <= 2) {
       const text = (d.kind === 'node' ? v.phases.get(d.targetId)?.title ?? '下一节点' : '交付') + ' · ' + countdown(d);
       contents.push(h('b', { className: d.days < 0 ? 'wn-danger' : 'wn-urgent' }, text));
@@ -237,7 +238,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (kind !== 'requirement' && owner && !reader && !picker) contents.push(group('所属需求', [item('requirement', owner)]));
   const kindName = reader && v.documents.get(id)?.kind;
   const readingName = kindName === 'design' ? '设计文档' : kindName === 'report' ? '报告' : '交付物';
-  const panel = h('aside', { id: 'mp-inspector', key: (kind === 'change' ? 'change/' + owner : keyOf(target)) + '/' + (target.revision ?? ''), 'data-mp-inspector': kind,
+  const panel = h('aside', { id: 'mp-inspector', key: readingIdentity(target), 'data-mp-inspector': kind,
     className: reader ? 'wn-inspector wn-reader' : picker ? 'wn-inspector wn-picker' : 'wn-inspector', 'data-native': '', 'data-pane': '',
     role: 'dialog', 'aria-modal': reader || picker || undefined, 'aria-label': picker ? '选择交付物 · ' + context : place.title },
     h('div', { className: 'wn-pop-title' }, nested && control(h, 'chevron-left', '返回上个对象', back),
@@ -258,7 +259,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
           icon(h, 'bookmark', 15), fixed ? '恢复自动' : '保留在地图'),
       control(h, 'close', '关闭详情', close)),
     findBar,
-    reader ? h('div', { className: 'wn-reading', key: keyOf(target), tabIndex: 0, 'aria-label': '阅读正文' },
+    reader ? h('div', { className: 'wn-reading', tabIndex: 0, 'aria-label': '阅读正文' },
       h('article', { className: 'wn-paper' },
         row && h('button', { type: 'button', className: 'wn-doc-origin', 'data-target': row.r.id,
           onClick: () => open({ kind: 'requirement', id: row.r.id, req: row.r.id }) },
@@ -271,7 +272,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         onClick: () => open({ kind: 'requirement', id: row.r.id, req: row.r.id }) },
         row.r.id, ' · ', context, icon(h, 'chevron-right', 14)),
       ...contents, h('small', null, '时间按 ', v.snapshot.businessTimeZone, ' 显示'))
-    : h('div', { className: 'wn-reading', key: keyOf(target) }, h('small', null, target.cluster || kind === 'change' ? owner : id),
+    : h('div', { className: 'wn-reading' }, h('small', null, target.cluster || kind === 'change' ? owner : id),
       h('h2', null, target.cluster ? row?.r.title ?? '相关记录' : kind === 'change' ? row?.r.title : place.title),
       ...contents, h('small', null, '时间均按 ', v.snapshot.businessTimeZone, ' 显示')));
   return reader || picker ? h('div', { className: 'wn-reading-space', 'data-native': '',

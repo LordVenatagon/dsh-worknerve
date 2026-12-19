@@ -3,6 +3,7 @@
 // clock or host access lives here; the trusted runtime hashes/persists the result.
 // Every date/instant/enum/version/string-array/reference is validated strictly;
 // malformed facts never reach digest, version or SQLite.
+import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenAgentActivity, NextGenBasis, NextGenCalendarDay, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
@@ -221,15 +222,9 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
       changeIds.add(identity);
       return Object.freeze({ prior: prior ?? '', next: next ?? '', ...(occurredAtVal !== undefined ? { occurredAt: occurredAtVal } : {}), ...(basis !== undefined ? { basis } : {}) });
     });
-    // A complete source commits to an unbroken history. A partial source
-    // can omit intermediate steps, so never infer or insert a transition.
-    if (r.scheduleCoverage === 'complete' && originalPlan && currentPlan && changes.every(Boolean)) {
-      let expected = originalPlan;
-      for (const [index, change] of changes.entries()) {
-        if (change.prior !== expected) push(at + '.changes[' + index + '].prior', 'complete schedule has a gap');
-        expected = change.next;
-      }
-      if (expected !== currentPlan) push(at + '.currentPlan', 'complete schedule does not end at current plan');
+    if (originalPlan && currentPlan && changes.every(Boolean)) {
+      const issue = nextGenScheduleIssue({ originalPlan, currentPlan, changes, scheduleCoverage: r.scheduleCoverage });
+      if (issue) push(at + '.' + issue.path, issue.message);
     }
     let nextNode: NextGenRequirement['nextNode'] = null;
     if (r.nextNode !== undefined && r.nextNode !== null) {

@@ -1,4 +1,4 @@
-import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
+import { nextGenChangeKeys, nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenDeadline, NextGenNotice, NextGenOutlook, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
@@ -28,7 +28,7 @@ export function nextGenOutlook(snapshot: NextGenWorkspaceSnapshot,
       deadlines.push(Object.freeze({ requirementId: r.id, targetId, kind, date: when, days,
         state: days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 2 ? 'soon' : 'later' }));
     };
-    add('delivery', r.id, r.currentPlan);
+    if (!nextGenScheduleIssue(r)) add('delivery', r.id, r.currentPlan);
     // A phase's planned start is not automatically an end date. Only a
     // positively identified open next milestone gets a countdown.
     for (const phase of r.phases) {

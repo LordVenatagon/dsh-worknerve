@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { bindReading, sanitizeScene } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
-import { calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { changeCount, describeChange, finishLabel, calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { nextGenOutlook } from '../../packages/worknerve/src/domains/perception/nextgen.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
@@ -420,4 +420,48 @@ test('a complete schedule must connect original, each change and current deliver
   row.currentPlan = '2026-12-17';
   assert.equal((await ingest(incomplete)).status, 'ok');
   assert.equal(snap().requirements.find(r => r.id === row.id).scheduleCoverage, 'partial');
+});
+
+test('a complete chronology compares known instants across gaps and offsets without sorting the source', async t => {
+  const { current, ingest, snap } = exercise(t);
+  await ingest(raw());
+  const baseline = snap(), events = [];
+  current().openView('A').observe({ kind: 'workspace' }, { onEvent: e => events.push(e.type) });
+  const source = raw(2), row = source.requirements.find(r => r.id === 'R-101');
+  const first = row.changes[0], last = row.changes.at(-1);
+  [first.occurredAt, last.occurredAt] = [last.occurredAt, first.occurredAt];
+  [first.basis.observedAt, last.basis.observedAt] = [last.basis.observedAt, first.basis.observedAt];
+  const invalid = await ingest(source);
+  assert.equal(invalid.status, 'invalid');
+  assert.match(invalid.errors.join(' '), /occurredAt.*out of order/);
+  delete row.changes[1].occurredAt;
+  delete row.changes[2].occurredAt;
+  assert.equal((await ingest(source)).status, 'invalid', 'an absent intermediate time must not hide inversion');
+  assert.deepEqual(snap(), baseline);
+  assert.deepEqual(events, ['snapshot']);
+  first.occurredAt = '2026-12-15T10:30:00+08:00';
+  assert.equal((await ingest(source)).status, 'ok', 'equal normalized instants do not contradict source order');
+  const kept = snap().requirements.find(r => r.id === row.id).changes;
+  assert.deepEqual(kept.map(c => c.prior), row.changes.map(c => c.prior));
+  assert.equal(kept[1].occurredAt, undefined);
+});
+
+test('a previously persisted contradiction stays inspectable without a false latest change or deadline', async t => {
+  const { ingest, snap } = exercise(t);
+  await ingest(raw());
+  const old = structuredClone(snap());
+  const req = old.requirements.find(r => r.id === 'R-101');
+  req.changes[0].occurredAt = '2026-12-16T06:50:00Z';
+  const before = structuredClone(req.changes);
+  const updated = nextGenOutlook(old);
+  assert.ok(!updated.deadlines.some(d => d.requirementId === req.id && d.kind === 'delivery'));
+  assert.deepEqual(updated.deadlines.filter(d => d.kind === 'node'), old.outlook.deadlines.filter(d => d.kind === 'node'));
+  const row = project(old).byId.get(req.id);
+  assert.equal(row.delivery, undefined);
+  assert.equal(row.scheduleConflict, true);
+  assert.equal(changeCount(row), '已知改期 4 条');
+  assert.match(finishLabel(row), /待核/);
+  assert.equal(describeChange(row, 3).context, '排期记录有冲突');
+  assert.equal(describeChange(row, 3).current, false);
+  assert.deepEqual(req.changes, before);
 });

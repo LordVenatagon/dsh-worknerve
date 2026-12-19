@@ -83,6 +83,11 @@ export function observation(v: View, t: Target): Target | undefined {
   if (!place || (t.kind === 'document' && req && !v.documentOrigin(t.id, req))) return;
   return { kind: t.kind, id: t.id, req };
 }
+// The reading surface must survive an occurrence moving to another slot.
+export const readingIdentity = (t: Target) => JSON.stringify([
+  t.kind, t.kind === 'change' && t.revision ? t.req : t.id, t.req, t.revision, !!t.cluster
+]);
+
 export function sceneKey(v: View) {
   const ids = v.rows.map(row => row.r.id).sort().join('|');
   const who = v.viewer ? v.viewer.binding + ':' + v.viewer.personId : 'general';

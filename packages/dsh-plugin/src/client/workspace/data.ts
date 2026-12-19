@@ -1,3 +1,4 @@
+import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenRequirement, NextGenPhase, NextGenTask, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
@@ -48,7 +49,7 @@ const unique = <T>(list: T[]) => [...new Set(list)];
 export const dateOf = (p: Phase | Task) => p.actualDate ?? p.plannedDate;
 export const keyOf = (o: Target) => o.kind + '/' + o.id;
 export const changeId = (r: Req, i: number) => r.id + '/change/' + i;
-export const rowHasGap = (r: Req) => r.coverage !== 'complete' || r.scheduleCoverage !== 'complete';
+export const rowHasGap = (r: Req) => r.coverage !== 'complete' || r.scheduleCoverage !== 'complete' || !!nextGenScheduleIssue(r);
 
 export function project(snapshot: Snapshot, viewer?: Viewer) {
   if (snapshot.schema !== 'worknerve.nextgen.workspace.v1' || !Number.isSafeInteger(snapshot.version)
@@ -142,13 +143,14 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .flatMap(id => activity.get(id) ?? [])]);
     const signals = signalsByReq.get(r.id) ?? [];
     const due = deadlines.get(r.id) ?? [];
-    const delivery = due.find(d => d.kind === 'delivery');
+    const scheduleConflict = !!nextGenScheduleIssue(r);
+    const delivery = scheduleConflict ? undefined : due.find(d => d.kind === 'delivery');
     const nodes = due.filter(d => d.kind === 'node');
     const blocked = all.filter(t => t.state === 'blocked');
     const late = snapshot.outlook ? delivery?.state === 'overdue'
-      : r.lifecycle === 'active' && r.scheduleCoverage !== 'unknown' && r.currentPlan < today;
+      : !scheduleConflict && r.lifecycle === 'active' && r.scheduleCoverage !== 'unknown' && r.currentPlan < today;
     const hue = system ? snapshot.systems.indexOf(system) % 5 : 5;
-    return { r, system, all, current, activePhases, relatedTasks, peopleIds, docs, evs, acts, signals, blocked, late, hue, delivery, nodes };
+    return { r, scheduleConflict, system, all, current, activePhases, relatedTasks, peopleIds, docs, evs, acts, signals, blocked, late, hue, delivery, nodes };
   });
   const byId = new Map(rows.map(row => [row.r.id, row]));
   const filtered = (filter: Filter) => rows.filter(({ r, blocked, late }) => {

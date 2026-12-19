@@ -90,7 +90,7 @@ node scripts/trial-dsh-workbench.mjs
 
 - 运行 `node tests/host/dsh-nextgen-map.mjs --shared` 可复验共享交付物。在隔离库中从 R-104 打开联审记录，定位到时间线再打开，返回原任务，最后撤权并重新连接。
 - 只复验竖屏、阅读位置和左栏时，运行 `node tests/host/dsh-nextgen-map.mjs --reading`。从 DSH 窄屏入口开始，用 Chrome 触控模拟在节点和交付物上拖动、查看多版本文档、接收实时更新并切换回桌面。可组合多个专项参数。
-- `node tests/host/dsh-nextgen-map.mjs` 在真实 DSH Web 与 Chrome 中检验地图手势、观察恢复、个人工作、撤权、重启和上述迁移演练。加 `--journey` 可单独复跑迁移。加 `--signals` 可单独复跑日历汇总、时效提醒、交付物、离屏定位、已读与实时演示。已安装 Playwright FFmpeg 时设 `WORKNERVE_MAP_RECORD=1` 录制过程。截图、记录和录屏位于 `.nx/map/`。
+- `node tests/host/dsh-nextgen-map.mjs` 在真实 DSH Web 与 Chrome 中检验地图手势、观察恢复、个人工作、撤权、重启和上述迁移演练。加 `--journey` 可单独复跑迁移。加 `--signals` 可单独复跑日历汇总、时效提醒、交付物、离屏定位、已读与实时演示。加 `--history` 可单独复跑手机竖屏阅读改期依据时的历史重排和返回。已安装 Playwright FFmpeg 时设 `WORKNERVE_MAP_RECORD=1` 录制过程。截图、记录和录屏位于 `.nx/map/`。
 - `node tests/host/dsh-nextgen-host.mjs` 检查主机授权、四个来源版本、关系查询、变化流和重启。运行 `node --test "tests/integration/nextgen-*.test.mjs"` 检查合成来源、时间、关联和授权投影。
 - 默认数据库为试用目录内的 `worknerve-nextgen-workspace.sqlite`。旧试用目录沿用其历史内容。要查看新样本，在新的临时目录启动即可。
 - `node scripts/trial-dsh-workbench.mjs --r101` 保留原有 R-101 工作台。点击计划和轨迹查看依据，从“合成数据”依次模拟改期到 12/20、12/22、12/24、12/26。该路径使用独立的 `worknerve-trial-r101.sqlite`，由 `node tests/host/dsh-workbench-builtin.mjs` 复验。

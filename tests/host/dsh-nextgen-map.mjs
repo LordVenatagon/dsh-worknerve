@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading or --shared.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared or --history.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -815,6 +815,11 @@ try {
   async function exercise(name, journey, size = { width: 1440, height: 900 }, options = {}) {
     state = join(scratch, name);
     db = join(state, 'map.sqlite');
+    if (name === 'history') {
+      db = join(scratch, 'history.sqlite');
+      const { seedHistory } = await import('./nextgen-history.mjs');
+      await seedHistory(db);
+    }
     if (name === 'shared') {
       db = join(scratch, 'shared.sqlite');
       const { seedShared } = await import('./nextgen-shared.mjs');
@@ -841,6 +846,11 @@ try {
     const { signalJourney } = await import('./nextgen-signals.mjs');
     await exercise('signals', signalJourney);
     evidence.events.push('deadline conflicts, exception dates, document history, off-screen rescheduling, unread persistence and live playback');
+  }
+  if (run('--history')) {
+    const { historyJourney } = await import('./nextgen-history.mjs');
+    await exercise('history', historyJourney, { width: 390, height: 844 }, { hasTouch: true });
+    evidence.events.push('reschedule proof reading, retained focus and same occurrence across live reorder and return');
   }
   if (run('--reading')) {
     const { readingJourney } = await import('./nextgen-reading.mjs');

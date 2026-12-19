@@ -11,7 +11,7 @@ export function countdown(d: Due) {
 }
 export function finishLabel(r: Row) {
   const d = r.delivery;
-  if (!d || !urgent(d)) return (r.r.scheduleCoverage === 'unknown' ? '待核 ' : '交付 ') + md(r.r.currentPlan);
+  if (!d || !urgent(d)) return (r.scheduleConflict || r.r.scheduleCoverage === 'unknown' ? '待核 ' : '交付 ') + md(r.r.currentPlan);
   return d.days < 0 ? '交付' + countdown(d) : ['今天', '明天', '后天'][d.days] + '交付';
 }
 export function shortDocument(title: string, kind: string) {
@@ -28,13 +28,17 @@ export type Reading = {
 };
 
 // Only a complete history supports an ordinal or a count of later changes.
-export function describeChange(r: Row['r'], index: number) {
-  const complete = r.scheduleCoverage === 'complete';
+export function changeCount(row: Row) {
+  const n = row.r.changes.length;
+  return !row.scheduleConflict && row.r.scheduleCoverage === 'complete' ? '改期 ' + n + ' 次' : '已知改期 ' + n + ' 条';
+}
+export function describeChange({ r, scheduleConflict }: Row, index: number) {
+  const complete = !scheduleConflict && r.scheduleCoverage === 'complete';
   const after = r.changes.length - index - 1;
   const current = complete && after === 0 && r.changes[index].next === r.currentPlan;
   const ordinal = complete ? '第 ' + (index + 1) + ' 次改期' : '已记录的改期';
-  const context = !complete ? '排期记录不完整' : after > 0 ? '此后又改期 ' + after + ' 次' : '最近一次改期';
-  const commitment = r.scheduleCoverage === 'unknown' ? '交付待核' : '当前交付计划';
+  const context = scheduleConflict ? '排期记录有冲突' : !complete ? '排期记录不完整' : after > 0 ? '此后又改期 ' + after + ' 次' : '最近一次改期';
+  const commitment = scheduleConflict || r.scheduleCoverage === 'unknown' ? '交付待核' : '当前交付计划';
   return { complete, current, ordinal, context, commitment };
 }
 
@@ -42,11 +46,13 @@ export function describeChange(r: Row['r'], index: number) {
 export function timelineLocation(v: View, record: Reading, anchor?: 'plan') {
   const { req, target, at, title, detail } = record;
   if (anchor === 'plan' && target.kind === 'change') {
-    const r = v.req.get(req);
-    const index = r?.changes.findIndex((_, i) => changeId(r, i) === target.id) ?? -1;
-    const planDate = r?.changes[index]?.next;
-    if (!r || !planDate) return;
-    const { current, ordinal, commitment } = describeChange(r, index);
+    const row = v.byId.get(req);
+    if (!row) return;
+    const { r } = row;
+    const index = r.changes.findIndex((_, i) => changeId(r, i) === target.id);
+    const planDate = r.changes[index]?.next;
+    if (!planDate) return;
+    const { current, ordinal, commitment } = describeChange(row, index);
     const label = (current ? '当前计划 ' : '当时计划 ') + md(planDate);
     const live = current ? '' : ' · ' + commitment + ' ' + r.currentPlan;
     return { ...record, planDate, when: day(planDate), label: ordinal + ' · ' + label, compact: label,
