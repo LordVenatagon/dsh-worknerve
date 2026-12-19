@@ -19,6 +19,26 @@ export const readingStyles = `
   & .wn-item strong { font-size: 16px; line-height: 1.5 }
   & .wn-item small { font-size: 13px; line-height: 1.55; text-wrap: pretty }
 }
+.wn [data-mp-inspector=evidence] .wn-reading {
+  & h2 { text-wrap: balance }
+  & .wn-proof-label { color: var(--accent); margin-right: 10px; font-size: 13px }
+  & .wn-fact { grid-template-columns: clamp(70px,21cqi,96px) minmax(0,1fr); font-size: 14px }
+}
+.wn .wn-trails { display: grid; gap: 10px }
+.wn .wn-paper .wn-trails { margin-top: 19px }
+.wn .wn-source-trail {
+  display: flex; flex-direction: column; align-items: stretch; text-align: left; padding: 13px 15px;
+  min-width: 0; width: 100%; gap: 5px; background: var(--canvas); border: 1px solid var(--line);
+  border-radius: 10px; color: var(--body); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+  &:hover, &:focus-visible { border-color: var(--accent-line); background: var(--soft) }
+  & .wn-trail-title, & .wn-trail-open { display: flex; align-items: center; gap: 5px 10px; flex-wrap: wrap }
+  & strong { font-size: 15px; color: var(--text) }
+  & .wn-trail-title { justify-content: space-between }
+  & small { color: var(--muted); font-size: 13px }
+  & .wn-trail-warning { color: var(--warning); font-size: 13px; font-weight: 600 }
+  & .wn-trail-open { color: var(--accent); font-weight: 600; padding-top: 3px }
+  & .wn-trail-open svg:last-child { margin-left: auto }
+}
 .wn .wn-reader.wn-inspector {
   position: relative; inset: auto; width: min(100%,928px); height: 100%; min-height: 0;
   max-height: 1080px; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 16px 80px #11233138;

@@ -418,14 +418,14 @@ export class CameraDriver {
     this.c = { ...this.c, event: id, scroll: this.root?.querySelector('[data-work-scroll]')?.scrollTop };
     this.notify();
   }
-  followEvent(taskId: string, id: string) {
+  followEvent(taskId: string, id: string, onReturn?: () => void) {
     const node = this.nodes.get(taskId);
     if (node?.kind !== 'task' || !this.view.taskHistory.get(taskId)?.some(e => e.id === id)) return false;
     const pin = this.root?.querySelector<HTMLElement>('[data-tick="' + CSS.escape(id) + '"] i')?.getBoundingClientRect();
     this.fromTick = pin && !this.reduced ? { x: pin.left + pin.width / 2, y: pin.top + pin.height / 2 } : undefined;
-    if (taskId !== this.c.key) this.go(node, true, id);
+    if (taskId !== this.c.key) this.go(node, true, id, onReturn);
     else {
-      if (this.c.event !== id) this.remember();
+      if (this.c.event !== id || onReturn) this.remember(onReturn);
       this.stop();
       const stamp = this.view.atDay(this.view.events.get(id)?.at);
       const at = stamp != null ? stamp * unit : this.c.x;

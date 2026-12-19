@@ -1,3 +1,5 @@
+import { sourceEvents } from './eventLinks.ts';
+export { eventText } from './eventLinks.ts';
 import { day, keyOf, type Snapshot, type Target, type View } from './data.ts';
 import { type Branch, type Leaf, type Stop } from './geometry.ts';
 
@@ -5,16 +7,6 @@ export type Signal = Snapshot['events'][number];
 export const tone = (s: string) => s === '未通过' ? 'fail'
   : s === '受阻' || s === '结果不一致' || s === '结果待核' ? 'blocked'
   : s === '通过' || s === '已完成' ? 'pass' : s === '进行中' ? 'active' : 'waiting';
-
-export function eventText(v: View, branch: Branch, e: Signal) {
-  const runs = v.testRuns.get(branch.id) ?? [];
-  const i = runs.indexOf(e);
-  if (i >= 0) return { tag: '第 ' + (runs.length - i) + ' 轮', state: e.type === 'test-passed' ? '通过' : '未通过', title: e.label };
-  if (e.type === 'task-started') return { tag: '开始', state: '', title: '开始执行' };
-  if (e.type === 'repair') return { tag: '修复', state: '', title: e.label };
-  if (e.type === 'blocked') return { tag: '受阻', state: '受阻', title: e.label };
-  return { tag: '进展', state: '', title: e.label };
-}
 
 export function observedAt(v: View, leaf: Leaf) {
   const at = leaf.kind === 'document' ? v.documents.get(leaf.id)?.updatedAt
@@ -66,14 +58,9 @@ export function taskMoments(v: View, b: Branch) {
     if (leaf.kind === 'person' || !v.places.has(keyOf(leaf))) continue;
     const at = observedAt(v, leaf);
     if (!at) { references.push(leaf); continue; }
-    const parents = v.edges(leaf.id).flatMap(edge => {
-      const m = byEvent.get(edge.to);
-      if (m && edge.from === leaf.id && Math.floor(Date.parse(m.at) / 60000) === Math.floor(Date.parse(at) / 60000)
-          && (leaf.kind === 'document' && edge.kind === 'about'
-            || leaf.kind === 'evidence' && edge.kind === 'supports'
-              && v.evidence.get(leaf.id)?.requirementId === b.req
-              && (!v.evidence.get(leaf.id)?.taskId || v.evidence.get(leaf.id)?.taskId === b.id))) return [m];
-      return [];
+    const parents = sourceEvents(v, { kind: leaf.kind, id: leaf.id, req: b.req }).flatMap(({ event }) => {
+      const m = byEvent.get(event.id);
+      return m && Math.floor(Date.parse(m.at) / 60000) === Math.floor(Date.parse(at) / 60000) ? [m] : [];
     });
     if (parents.length === 1) parents[0].sources.push(leaf);
     else add(leaf, at, undefined, leaf);

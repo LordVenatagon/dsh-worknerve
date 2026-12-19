@@ -9,6 +9,9 @@ const task = 'T-104-4-4';
 // the isolated file. No HTTP interception or test-only route in the plugin.
 export async function seedShared(databasePath) {
   const raw = structuredClone(buildBuiltinNextGenRevision(1));
+  // The next built-in revision corrects a label in place, without
+  // changing the evidence ID, source timestamp or version.
+  raw.evidence.find(e => e.id === 'EVD-101-1').label = '设计校核 · 首次记录';
   const links = ['T-101-2-1', task];
   raw.documents.push({ id, title: '发布与迁移联审记录', kind: 'review', version: 'v1',
     text: '核对发布与迁移的回滚顺序。', updatedAt: '2026-12-16T04:35:00Z', links });
@@ -63,5 +66,18 @@ export async function sharedJourney({ page, app, attr, button, read, assertResto
   await expect(app()).toHaveAttribute('data-version', '1');
   await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
   await expect(pane).toHaveCount(0);
+  await key('Control+k');
+  await page.getByRole('combobox').fill('EVD-101-1');
+  await key('Enter');
+  await expect(pane).toContainText('设计校核 · 首次记录');
+  assert.ok(await page.evaluate(() => fetch('/__worknerve_next/control', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'next' }) }).then(r => r.ok)));
+  await expect(app()).toHaveAttribute('data-version', '2');
+  await expect(pane).toContainText('来源已更正这条证据');
+  await expect(pane).not.toContainText('合成证据 1');
+  await expect(pane.locator('[data-visit-event]')).toHaveCount(0);
+  await snap('shared-corrected-proof');
+  await button('打开当前证据').click();
+  await expect(pane).toContainText('合成证据 1');
   return { task, origin: 'R-104', before, reconnected: true };
 }

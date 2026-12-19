@@ -1,0 +1,46 @@
+import { taskName, type Target, type Task, type View } from './data.ts';
+import { eventText, sourceEvents } from './eventLinks.ts';
+import { tone, type Signal } from './moments.ts';
+import { icon, type UI } from './ui.ts';
+
+// A single run is evidence for its own environment and build. It cannot
+// settle other builds or replace the task's independently derived result.
+export function runContext(v: View, task: Task, event: Signal) {
+  const scopes = v.testScopes.get(task.id);
+  const scope = scopes?.find(s => s.runs.includes(event));
+  if (!scope || !scopes) return;
+  const scopeLabel = (scope.environment ?? '环境未注明') + ' · ' + (scope.version ?? '构建未注明');
+  const failures = scopes.filter(s => s !== scope && s.outcome === '未通过');
+  const versions = !!scope.environment && failures.every(s => s.environment === scope.environment && !!s.version);
+  const notes = [];
+  if (scope.outcome === '结果待核') notes.push('该组结果待核');
+  else if (scope.runs[0] !== event && scope.environment && scope.version)
+    notes.push('该构建后续运行' + scope.outcome);
+  if (failures.length) notes.push('另有 ' + failures.length + (versions ? ' 个版本未通过' : ' 组测试未通过'));
+  if (scopes.some(s => s !== scope && s.outcome === '结果待核')) notes.push('另有结果待核');
+  const outcome = v.result(task);
+  if (outcome === '结果不一致') notes.unshift('测试项结果不一致');
+  return { scopeLabel, note: notes.join(' · ') };
+}
+
+export function sourceTrail(ui: UI, target: Target, visit: (target: Target) => void) {
+  const { h, v } = ui;
+  const links = sourceEvents(v, target);
+  if (!links.length) return;
+  const entries = links.map(({ event, task }) => {
+    const info = eventText(v, task, event);
+    const context = runContext(v, task, event);
+    const action: Target = { kind: 'event', id: event.id, req: task.requirementId };
+    const subject = taskName(task, v.phases.get(task.phaseId)!);
+    return h('button', { type: 'button', className: 'wn-source-trail', key: event.id,
+      'data-visit-event': event.id, onClick: () => visit(action) },
+      h('span', { className: 'wn-trail-title' }, h('strong', null, subject),
+        h('b', { 'data-tone': tone(info.state) }, info.tag, context && ' · ' + info.state)),
+      context ? h('span', null, context.scopeLabel) : h('span', null, info.title),
+      h('small', null, context ? '执行于 ' : '发生于 ', v.time(event.at), ' · ', event.source),
+      context?.note && h('span', { className: 'wn-trail-warning' }, context.note),
+      h('span', { className: 'wn-trail-open' }, icon(h, 'event', 15), context ? '定位这轮测试' : '定位这条记录',
+        icon(h, 'chevron-right', 14)));
+  });
+  return { count: links.length, content: h('div', { className: 'wn-trails' }, ...entries) };
+}

@@ -9,9 +9,12 @@ export type ListTrip =
   | { menu: 'mine'; place: ListPlace; req?: string }
   | { menu: 'updates'; place: ListPlace; source?: ListPlace; summary: Summary; window: RecordPosition };
 
+export type ReaderPosition = { key: string; top: number; index: number; seek: boolean; proofOpen?: boolean };
+export type ReaderTrip = { path: Target[]; offsets: Map<number, ReaderPosition>; event: string; list?: ListTrip };
+
 // The bookmark captures a locator, never the old component render or view.
 // Resolve it with the current authorized projection after returning.
-export const listCallback = (callback: { current: (trip: ListTrip) => void }, trip?: ListTrip) =>
+export const onCameraReturn = <T,>(callback: { current: (trip: T) => void }, trip?: T) =>
   trip && (() => callback.current(trip));
 function controls(pane: HTMLElement, locating?: boolean) {
   if (locating) return [...pane.querySelectorAll<HTMLElement>('[data-locate-reading]')];

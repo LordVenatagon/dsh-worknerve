@@ -30,6 +30,24 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     await expect(app()).toHaveAttribute('data-event', id);
     await expect(attr('record', id)).toHaveAttribute('aria-current', 'step');
   };
+  const revisit = async name => {
+    const entry = attr('visit-event', passed);
+    await expect(entry).toContainText('第 4 轮 · 通过');
+    await expect(entry).toContainText('staging · migration-2026.12.16');
+    await expect(entry).toContainText('另有 2 个版本未通过');
+    await expect(entry).toContainText('17:12:00');
+    const area = app().locator('#mp-inspector .wn-reading');
+    await entry.focus();
+    const before = await area.evaluate(el => el.scrollTop);
+    await snap(name);
+    await key('Enter');
+    await select(passed);
+    await expect(app().locator('#mp-inspector')).toHaveCount(0);
+    await expect(attr('work-row', 'T-104-4-4')).toHaveAttribute('data-state', '结果不一致');
+    await key('Escape');
+    await expect(entry).toBeFocused();
+    assert.equal(await area.evaluate(el => el.scrollTop), before, 'return to the reading offset and the exact source');
+  };
   const checkVisible = async el => {
     await expect(el).toBeInViewport({ ratio: .95 });
     assert.ok(await el.evaluate(n => {
@@ -202,6 +220,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await select(passed);
   await click(attr('object', 'DOC-104-RETEST'));
   await expect(app().locator('#mp-inspector')).toContainText('migration-2026.12.16');
+  await revisit('journey-report-to-selected-run');
   await key('Escape'); await key('Escape'); await select(failed);
   await click(attr('record', repair));
   await click(attr('related', delivery));
@@ -302,6 +321,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await snap('journey-13-mobile');
   await click(attr('object', 'DOC-104-RETEST'));
   await expect(app().locator('#mp-inspector')).toContainText('migration-2026.12.16');
+  await revisit('journey-report-to-other-run');
   await key('Escape');
   await select(failed);
   await key('Home');
@@ -310,6 +330,21 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await expect(attr('inline', 'R-104')).toContainText('结果不一致');
   await checkVisible(attr('spot', 'DOC-101-DESIGN').or(attr('spot', 'EVD-REV2-R101-1')));
   await snap('journey-14-phone-home');
+  // A notification can be the first entry. Return via the proof to
+  // the same filtered list, even when the pass is in another branch.
+  const overview = await read();
+  await app().locator('.wn-updated').click();
+  const query = app().locator('.pop-updates').getByRole('searchbox', { name: '筛选本清单' });
+  await query.fill('EVD-104-RETEST');
+  const proof = attr('reading', 'EVD-104-RETEST');
+  await proof.click();
+  await expect(app().locator('#mp-inspector')).toContainText('17:12:05');
+  await revisit('journey-proof-to-run');
+  await key('Escape');
+  await expect(query).toHaveValue('EVD-104-RETEST');
+  await expect(proof).toBeFocused();
+  await key('Escape');
+  await assertRestored(overview, 'proof through program history');
   await checkDay();
   await click(attr('map-req', 'R-104'));
   await page.mouse.move(...await point(work));

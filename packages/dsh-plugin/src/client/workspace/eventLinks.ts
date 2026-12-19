@@ -1,4 +1,53 @@
-import { keyOf, type Target, type View } from './data.ts';
+import { keyOf, type Snapshot, type Target, type View } from './data.ts';
+
+type Signal = Snapshot['events'][number];
+
+export function eventText(v: View, branch: { id: string }, e: Signal) {
+  const runs = v.testRuns.get(branch.id) ?? [];
+  const i = runs.indexOf(e);
+  if (i >= 0) return { tag: '第 ' + (runs.length - i) + ' 轮', state: e.type === 'test-passed' ? '通过' : '未通过', title: e.label };
+  if (e.type === 'task-started') return { tag: '开始', state: '', title: '开始执行' };
+  if (e.type === 'repair') return { tag: '修复', state: '', title: e.label };
+  if (e.type === 'blocked') return { tag: '受阻', state: '受阻', title: e.label };
+  return { tag: '进展', state: '', title: e.label };
+}
+
+// One directed relation governs entry from a run, reverse lookup from a
+// deliverable, and placement on the task timeline. A shared task, timestamp
+// or version is never enough to associate a source with a specific run.
+function sourceRelation(v: View, edge: Snapshot['edges'][number]) {
+  const event = v.events.get(edge.to);
+  if (!event?.objectId || !event.requirementId) return;
+  const task = v.tasks.get(event.objectId);
+  if (!task || task.requirementId !== event.requirementId || !v.taskHistory.get(task.id)?.includes(event)) return;
+  const req = task.requirementId, id = edge.from;
+  const doc = edge.kind === 'about' && v.documents.get(id);
+  const proof = edge.kind === 'supports' && v.evidence.get(id);
+  let source: Target, at: string | undefined;
+  if (doc && v.documentOrigin(id, req)) {
+    source = { kind: 'document', id, req };
+    at = doc.updatedAt;
+  } else if (proof && proof.requirementId === req && (!proof.taskId || proof.taskId === task.id)
+    && (!proof.nodeId || proof.nodeId === task.id || proof.nodeId === task.phaseId)) {
+    source = { kind: 'evidence', id, req };
+    at = proof.observedAt;
+  } else return;
+  if (!v.places.has(keyOf(source)) || (at && !(Date.parse(at) <= Date.parse(v.snapshot.observedAt)))) return;
+  return { event, source, at, task };
+}
+
+export function sourceEvents(v: View, target: Target) {
+  const req = target.kind === 'document' ? v.documentOrigin(target.id, target.req) : v.evidence.get(target.id)?.requirementId;
+  if (!req || (target.req && req !== target.req)) return [];
+  const seen = new Set<string>();
+  return v.edges(target.id).flatMap(edge => {
+    if (edge.from !== target.id || seen.has(edge.to)) return [];
+    const link = sourceRelation(v, edge);
+    if (!link || link.source.kind !== target.kind || link.source.req !== req) return [];
+    seen.add(edge.to);
+    return [link];
+  }).sort((a, b) => Date.parse(b.event.at!) - Date.parse(a.event.at!) || a.event.id.localeCompare(b.event.id));
+}
 
 /** A shared date, similar title or shared task does not prove that a repair
  * belongs to a failed run. Follow only explicit, authorized source links. */
@@ -11,29 +60,22 @@ export function eventLinks(view: View, id: string) {
     const other = edge.from === id ? edge.to : edge.from;
     if (seen.has(other)) return [];
     const event = view.events.get(other);
-    const doc = view.documents.get(other);
-    const evidence = view.evidence.get(other);
     let target: Target;
     let caption: string;
     let at: string | undefined;
     if (event && edge.kind === 'relatedTo' && event.requirementId === owner && event.objectId
         && view.taskHistory.get(event.objectId)?.some(e => e.id === other)) {
       target = { kind: 'event', id: other, req: owner };
-      const runs = view.testRuns.get(event.objectId) ?? [];
-      const index = runs.indexOf(event);
-      caption = index < 0 ? (event.type === 'repair' ? '修复' : '工作记录')
-        : '第 ' + (runs.length - index) + ' 轮 · ' + (event.type === 'test-passed' ? '通过' : '未通过');
+      const info = eventText(view, { id: event.objectId }, event);
+      caption = info.state && info.state !== info.tag ? info.tag + ' · ' + info.state : info.tag;
       at = event.at;
-    } else if (edge.to === id && edge.kind === 'about' && doc && view.byId.get(owner)?.docs.includes(other)) {
-      target = { kind: 'document', id: other, req: owner };
-      caption = '原文 · ' + doc.version;
-      at = doc.updatedAt;
-    } else if (edge.to === id && edge.kind === 'supports' && evidence && evidence.requirementId === owner
-        && (!evidence.taskId || evidence.taskId === here.objectId)) {
-      target = { kind: 'evidence', id: other, req: owner };
-      caption = '证据';
-      at = evidence.observedAt;
-    } else return [];
+    } else {
+      const link = edge.to === id && sourceRelation(view, edge);
+      if (!link) return [];
+      target = link.source;
+      caption = target.kind === 'document' ? '原文 · ' + view.documents.get(other)!.version : '证据';
+      at = link.at;
+    }
     const place = view.places.get(keyOf(target));
     if (!place || (at && !(Date.parse(at) <= Date.parse(view.snapshot.observedAt)))) return [];
     seen.add(other);
