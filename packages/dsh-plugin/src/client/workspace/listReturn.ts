@@ -9,7 +9,10 @@ export type ListTrip =
   | { menu: 'mine'; place: ListPlace; req?: string }
   | { menu: 'updates'; place: ListPlace; source?: ListPlace; summary: Summary; window: RecordPosition };
 
-export type ReaderPosition = { key: string; top: number; index: number; seek: boolean; proofOpen?: boolean };
+export type ReaderPosition = {
+  key: string; top: number; index: number; seek: boolean; proofOpen?: boolean;
+  anchor?: { trigger: ReaderTrigger; offset: number };
+};
 export type ReaderTrigger = { object: string } | { event: string } | { action: 'actual' | 'plan' | 'place' };
 export type ReaderTrip = { path: Target[]; offsets: Map<number, ReaderPosition>; trigger: ReaderTrigger; list?: ListTrip };
 
@@ -18,6 +21,28 @@ export function readerButton(pane: HTMLElement, trigger: ReaderTrigger) {
   if ('event' in trigger) return pane.querySelector<HTMLElement>('[data-visit-event="' + CSS.escape(trigger.event) + '"]');
   const id = CSS.escape(trigger.object);
   return pane.querySelector<HTMLElement>('[data-target="' + id + '"],[data-edition="' + id + '"]');
+}
+
+// New records above a quotation can move it even when scrollTop is
+// unchanged. Keep the focused row or the row nearest the reading center.
+// At the top, leave the incoming update visible unless a row has focus.
+export function activityAnchor(area: HTMLElement): ReaderPosition['anchor'] {
+  if (!area.scrollTop && !area.contains(document.activeElement)) return;
+  const frame = area.getBoundingClientRect();
+  let best: ReaderPosition['anchor'], distance = Infinity;
+  for (const item of area.querySelectorAll<HTMLElement>('[data-target],[data-visit-event]')) {
+    const focused = item === document.activeElement;
+    if (!focused && !area.scrollTop) continue;
+    const rect = item.getBoundingClientRect();
+    if (rect.bottom <= frame.top || rect.top >= frame.bottom) continue;
+    const d = Math.abs(rect.top + rect.bottom - frame.top - frame.bottom);
+    if (!focused && d >= distance) continue;
+    const event = item.dataset.visitEvent;
+    best = { trigger: event ? { event } : { object: item.dataset.target! }, offset: rect.top - frame.top };
+    if (focused) break;
+    distance = d;
+  }
+  return best;
 }
 
 export const keepWindow = (summary: Summary, position: RecordPosition) =>

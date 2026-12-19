@@ -307,6 +307,19 @@ export const styles = `
   & .wn-fact { display: grid; grid-template-columns: 96px 1fr; align-items: start; gap: 6px }
   & .wn-fact dt { color: var(--muted) }
   & .wn-fact dd { color: var(--text); font-weight: 500 }
+  & .wn-activity-info, & .wn-advice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px }
+  & .wn-activity-info { min-height: 36px; margin-block: -10px; font-variant-numeric: tabular-nums; font-size: 14px }
+  & .wn-advice small { line-height: 1.5 }
+  & .wn-activity-list h3 { font-size: 15px; margin-bottom: 8px }
+  & .wn-activity-list button { border-top: 1px solid var(--line); border-radius: 0 }
+  & .wn-activity-entry, & .wn-activity-task { display: flex; justify-content: space-between; gap: 8px;
+    width: 100%; padding: 10px 2px; line-height: 1.5; text-align: left; font-size: 14px }
+  & .wn-activity-task { background: var(--wash); padding: 10px 12px; font-weight: 600 }
+  & .wn-activity-task b { flex: none }
+  & :is(.wn-activity-entry,.wn-activity-task) span { min-width: 0; flex: 1 }
+  & :is(.wn-activity-entry,.wn-activity-task) svg { flex: none; color: var(--muted) }
+  & :is(.wn-activity-entry,.wn-activity-task) small { display: block; font-size: 13px; font-weight: 400;
+    margin-block: 2px; color: var(--muted); font-variant-numeric: tabular-nums }
   & .wn-version-results h3 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
     gap: 4px 12px; font-size: 14px; font-weight: 500 }
   & .wn-version-results h3 strong { font-size: 17px }

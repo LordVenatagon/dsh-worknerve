@@ -22,7 +22,7 @@ import { bindReading, observation, readingIdentity, loadScene, saveScene, type S
 import { styles } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
-import { keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
+import { activityAnchor, keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
   type ListPlace, type ListTrip, type ReaderPosition, type ReaderTrigger, type ReaderTrip } from './listReturn.ts';
 import { createRecordWindow, type RecordPosition } from './recordWindow.ts';
 import { activityScope, headings, summaryList, summaryStrip } from './overviewSummary.ts';
@@ -590,7 +590,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const pageKey = detail && readingIdentity(detail);
     const level = details.length;
     const saved = offsets.current.get(level);
-    const position = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };
+    const position: ReaderPosition = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };
     const matchQuery = detail?.kind === 'document' && detail.revision !== 'changed' ? detail.match ?? '' : '';
     const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
     const docIndex = docCount > 0 ? ((position.index % docCount) + docCount) % docCount : 0;
@@ -615,16 +615,27 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       // Coming back restores the paragraph, even if the reader scrolled on.
       const hit = position.seek && matchQuery && (area.querySelector('.wn-doc mark.active') ?? area.querySelector('.wn-doc mark'));
       if (hit) hit.scrollIntoView({ block: 'center', inline: 'nearest' });
-      else area.scrollTop = position.top;
+      else {
+        area.scrollTop = position.top;
+        const anchor = position.anchor;
+        const row = anchor && readerButton(area, anchor.trigger);
+        if (row) area.scrollTop += row.getBoundingClientRect().top - area.getBoundingClientRect().top - anchor.offset;
+      }
       position.seek = false;
-      const remember = () => { position.top = area.scrollTop; };
+      const activity = detail?.kind === 'activity';
+      const remember = () => {
+        position.top = area.scrollTop;
+        if (activity) position.anchor = activityAnchor(area);
+      };
       const expanded = () => { position.proofOpen = proof?.open; };
       remember();
       area.addEventListener('scroll', remember, { passive: true });
+      if (activity) area.addEventListener('focusin', remember);
       proof?.addEventListener('toggle', expanded);
       return () => {
         expanded();
         area.removeEventListener('scroll', remember);
+        if (activity) area.removeEventListener('focusin', remember);
         proof?.removeEventListener('toggle', expanded);
       };
     }, [pageKey, level, position.index, v]);

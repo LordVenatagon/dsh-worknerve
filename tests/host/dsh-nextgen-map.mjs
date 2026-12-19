@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history or --personal.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal or --activity.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -849,6 +849,11 @@ try {
     const { signalJourney } = await import('./nextgen-signals.mjs');
     await exercise('signals', signalJourney);
     evidence.events.push('deadline conflicts, exception dates, document history, off-screen rescheduling, unread persistence and live playback');
+  }
+  if (run('--activity')) {
+    const { activityJourney } = await import('./nextgen-activity.mjs');
+    await exercise('activity', activityJourney, { width: 390, height: 844 }, { hasTouch: true });
+    evidence.events.push('agent citations, subsequent repair and retest, exact return and authorization loss');
   }
   if (run('--personal')) {
     const { personalJourney } = await import('./nextgen-personal.mjs');
