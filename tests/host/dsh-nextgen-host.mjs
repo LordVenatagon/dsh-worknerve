@@ -82,6 +82,8 @@ try {
     }
   }
   const page = await startPage(url);
+  const workspace = join(state, 'documents', 'deepseek-harness', 'default-workspace');
+  await expect.poll(() => existsSync(workspace), { message: 'DSH creates its workspace inside the trial state' }).toBe(true);
   const api = page.request;
   let response = await api.get(origin + '/__worknerve_next/workspace');
   assert.equal(response.status(), 200);
@@ -247,6 +249,7 @@ try {
   assert.ok(existsSync(join(state, 'nextgen-workspace.sqlite')));
   url = await start();
   const page2 = await startPage(url);
+  assert.ok(existsSync(workspace));
   const origin2 = new URL(url).origin;
   response = await page2.request.get(origin2 + '/__worknerve_next/workspace');
   assert.equal(response.status(), 200);
