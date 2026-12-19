@@ -113,6 +113,7 @@ await workspace.calendarReady();
 - 启动先监听再读取。通知只触发重读。没有推送时可省略 `watch`，在获准的同步时机调用 `await feed.refresh()`。取消调用 `feed.unsubscribe()`，工作区退出调用 `workspace.close()`。撤权和来源撤销会立即中止在途读取。
 - 默认以规范化日历内容判断变化。来源有整份单调修订号时可设置 `versioning: 'source'`，由 `read` 返回 `{ text, observedAt, revision }`。单个事件的 SEQUENCE 不代表整份日历。旧数据、部分结果和同版冲突不推进检查点。
 - 支持 [iCalendar 2.0 VEVENT](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.6.1) 全天及跨天日期、UTC 时刻、业务时区的本地时间。结束日期不计入区间。普通活动列在“订阅日程”。只有明确映射的全天分类能标记放假和补班。私密及取消的活动不显示。日历不改变需求期限、历史或未读。
+- 提供一份带 `VERSION:2.0` 和非空 `PRODID` 的完整日历，使用公历。每项的 `CLASS`、`STATUS` 和起止时间放在对应的 `VEVENT` 内。事件字段散落在日历外层会拒收整次读取。支持日历层的名称、UID 和分类。若确实已清空，读取器可以返回仅有完整日历头和结束标记的空文件，读取中断时请抛错。
 - 由读取器将重复规则及例外展开成有独立 UID 的单次事件，时长转为明确结束时间，其他时区转为 UTC。未展开的重复规则、无法确认的时区、冲突日期或不完整文件会使本次日历不可用，保留上次成功检查点。当前限单次 100 万字符、最长 1,098 天窗口、4,096 项日程日期记录。
 
 试用时在“合成数据与连接”选择“模拟调休通知”，点 12/17 查看两项交付、发布决策和 10:00 的协调会。补班从 12/19 移至 12/20。用 `node tests/host/dsh-nextgen-map.mjs --calendar` 复跑双窗口演练，接口回归见 [订阅用例](../../tests/integration/nextgen-icalendar.test.mjs)。

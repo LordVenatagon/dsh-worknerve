@@ -41,6 +41,24 @@ function stamp(event: Component, field: string, zone: string, clock: Intl.DateTi
     date: wall.slice(0, 10), time: wall.slice(11, 16) };
 }
 
+// A broken publisher can lose a VEVENT wrapper or put its access rules
+// after END:VEVENT. Silently ignoring those lines would turn a partial
+// read into a deletion, or a private item into a public appointment.
+// Keep calendar metadata (including RFC 7986 UID and CATEGORIES), local
+// transitions inside VTIMEZONE and alarm text in their proper contexts.
+const calendarFields = new Set(['VERSION', 'PRODID', 'METHOD', 'CALSCALE']);
+const eventFields = new Set(['CLASS', 'STATUS', 'DTEND', 'DTSTAMP', 'RECURRENCE-ID',
+  'EXDATE', 'EXRULE', 'SEQUENCE', 'TRANSP']);
+function misplaced(name: string, parent: string) {
+  if (calendarFields.has(name)) return parent !== 'VCALENDAR';
+  if (parent === 'VEVENT') return false;
+  if (eventFields.has(name)) return true;
+  if (name === 'SUMMARY' || name === 'DURATION') return parent !== 'VALARM';
+  if (name === 'DTSTART' || name === 'RRULE' || name === 'RDATE')
+    return parent !== 'STANDARD' && parent !== 'DAYLIGHT';
+  return false;
+}
+
 // The library can normalize malformed basic dates, duplicate parameters
 // and mismatched END lines before a component is available. Check that small
 // loss-prone subset against the same unfolded lines we pass to the parser.
@@ -68,7 +86,7 @@ function checkedLines(text: string) {
       }
       continue;
     }
-    if (!parent) return invalid();
+    if (!parent || misplaced(name, parent)) return invalid();
     if (parent !== 'VEVENT') continue;
     if (name === 'CLASS' || name === 'STATUS') {
       if (!/^(?:CLASS|STATUS)(?:;VALUE=TEXT)?:[A-Za-z-]+$/i.test(line)) return invalid();
@@ -102,7 +120,10 @@ function token(component: Component, key: string, allowed: readonly string[]) {
 function decodeCalendar(text: string, options: ICalendarOptions) {
   const root = new ICAL.Component(ICAL.parse(checkedLines(text)));
   if (root.name !== 'vcalendar' || token(root, 'version', ['2.0']) !== '2.0') return invalid();
+  const product = root.getFirstPropertyValue('prodid');
+  if (typeof product !== 'string' || !product.trim() || root.getAllProperties('prodid').length !== 1) return invalid();
   token(root, 'method', ['PUBLISH']);
+  token(root, 'calscale', ['GREGORIAN']);
   const days: NextGenCalendarDay[] = [], entries: NextGenCalendarEntry[] = [];
   const ids = new Set<string>();
   const { from, through, businessTimeZone } = options;

@@ -295,6 +295,59 @@ test('ambiguous access and date fields are rejected before lossy normalization',
   assert.doesNotMatch(checkpoint(path).reading, /协调|补班/);
 });
 
+test('an orphaned event or access flag cannot turn a partial feed into a deletion or publish its title', async t => {
+  const { path, open } = exercise(t);
+  let text = ics(extra);
+  const feed = await subscribeICalendar({ ...options, read: async () => text });
+  const runtime = await open(feed.subscription), before = checkpoint(path);
+  const view = runtime.openView('A'), frames = [];
+  view.observe({ kind: 'workspace' }, { onEvent: frame => frames.push(frame) });
+  const broken = extra.split('\r\n').slice(1, -1).join('\r\n');
+  const meeting = entry('review', 'DTSTART:20261216T173000Z', 'SUMMARY:withheld-review');
+  for (text of [
+    ics(broken), ics(broken, meeting), ics(meeting, 'class:private'), ics('STATUS:CANCELLED', meeting),
+    ics(meeting, 'CLASS:CONFI\r\n DENTIAL'), ics(meeting, 'DTEND:20261216T183000Z'),
+    ics(meeting.replace('END:VEVENT', 'BEGIN:VALARM\r\nCLASS:PRIVATE\r\nEND:VALARM\r\nEND:VEVENT')),
+    ics(extra, 'SUMMARY:withheld-review'), ics().replace(/PRODID:.+\r\n/, ''), ics('PRODID:second'),
+    ics().replace(/PRODID:.+/, 'PRODID: '), ics('CALSCALE:unrecognized'),
+    ics().replace('VERSION:2.0', 'BEGIN:VEVENT\r\nVERSION:2.0\r\nEND:VEVENT')
+  ]) {
+    await feed.refresh();
+    assert.equal(calendar(runtime).state, 'unavailable');
+    assert.deepEqual(checkpoint(path), before);
+    assert.doesNotMatch(JSON.stringify([current(runtime), frames, checkpoint(path)]), /withheld-review/);
+    text = ics(extra);
+    await feed.refresh();
+    assert.equal(calendar(runtime).revision, 1);
+    assert.deepEqual(checkpoint(path), before);
+  }
+  assert.ok(frames.slice(1).every(frame => frame.type === 'calendar' && frame.basis.version === 1));
+  assert.deepEqual(frames.slice(-2).map(f => f.calendar.state), ['unavailable', 'current']);
+  text = ics();
+  await feed.refresh();
+  assert.equal(calendar(runtime).revision, 2);
+  assert.deepEqual(calendar(runtime).days, []);
+  assert.equal(checkpoint(path).revision, 2);
+  assert.equal(current(runtime).version, 1);
+  assert.equal(current(runtime).unread.length, 0);
+});
+
+test('calendar metadata, observance dates and alarm summaries are not event records', async t => {
+  const { path, open } = exercise(t);
+  const timezone = ['BEGIN:VTIMEZONE', 'TZID:Asia/Singapore', 'BEGIN:STANDARD', 'DTSTART:19820101T000000',
+    'TZOFFSETFROM:+0730', 'TZOFFSETTO:+0800', 'RDATE:19820101T000000', 'END:STANDARD', 'END:VTIMEZONE'];
+  const alarm = ['BEGIN:VALARM', 'ACTION:EMAIL', 'TRIGGER:-PT30M', 'DESCRIPTION:reminder',
+    'SUMMARY:ignored-reminder', 'ATTENDEE:mailto:someone@example.invalid', 'END:VALARM'];
+  const payload = ics('CALSCALE:GREGORIAN', 'UID:calendar', 'NAME:team', 'CATEGORIES:REST',
+    'X-WR-TIMEZONE:Asia/Singapore', ...timezone, extra,
+    entry('review', 'DTSTART;TZID=Asia/Singapore:20261217T090000', 'SUMMARY:评审', ...alarm));
+  const feed = await subscribeICalendar({ ...options, read: async () => payload });
+  const runtime = await open(feed.subscription);
+  assert.equal(calendar(runtime).days.length, 1);
+  assert.deepEqual(calendar(runtime).entries, [{ date: '2026-12-17', time: '09:00', label: '评审' }]);
+  assert.doesNotMatch(checkpoint(path).reading, /ignored-reminder|someone@example/);
+});
+
 test('synchronous unsubscribe during registration fences the baseline and releases the listener once', async t => {
   const { path, open } = exercise(t);
   let reads = 0, releases = 0;
