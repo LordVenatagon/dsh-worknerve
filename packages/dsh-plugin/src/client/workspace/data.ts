@@ -12,7 +12,7 @@ export type Phase = NextGenPhase;
 export type Task = NextGenTask;
 export type Kind = 'requirement' | 'phase' | 'task' | 'document' | 'person' | 'system'
   | 'evidence' | 'activity' | 'agent' | 'event' | 'change';
-export type Target = { kind: Kind; id: string; req?: string; cluster?: Target[]; match?: string; revision?: string };
+export type Target = { kind: Kind; id: string; req?: string; recommendedFrom?: string; cluster?: Target[]; match?: string; revision?: string };
 export type Filter = 'active' | 'completed' | 'changed' | 'late' | 'blocked' | 'all';
 export type Place = Target & { title: string; subtitle: string; keywords: string; snippet?: string };
 export const kinds: Record<Kind, string> = {
@@ -87,6 +87,11 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       && (!e.nodeId || e.nodeId === task.id || e.nodeId === task.phaseId) ? task : undefined;
   };
   const activity = index(snapshot.agentActivities);
+  const references = new Map(snapshot.activityReferences?.map(r => [r.activityId, r]));
+  const referencesFor = (taskId: string, activityId: string) => {
+    const refs = references.get(activityId);
+    return refs?.taskId === taskId ? refs : undefined;
+  };
   const events = index(snapshot.events);
   const incident = new Map<string, Snapshot['edges'][number][]>();
   for (const edge of snapshot.edges) {
@@ -312,7 +317,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
-    activity, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, inputs, rows, byId, filtered, places, search, name,
+    activity, referencesFor, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, inputs, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }
 

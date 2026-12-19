@@ -1,3 +1,4 @@
+import { choiceFor } from './attention.ts';
 import { activityDetails, activityLabel } from './activityDetails.ts';
 import { testResults } from './testResults.ts';
 import { sourceTrail } from './sourceTrail.ts';
@@ -58,10 +59,10 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const summary = (...facts: unknown[]) => h('dl', { className: 'wn-facts' }, ...facts);
   const group = (label: string, items: unknown[]) => items.length > 0
     ? h('section', { className: 'wn-group' }, h('h3', null, label), ...items) : null;
-  const item = (type: Kind, to: string, sub?: string) => {
+  const item = (type: Kind, to: string, sub?: string, destination?: Target) => {
     const p = v.places.get(type + '/' + to);
     if (!p) return null;
-    const obj = { kind: type, id: to, req: type === 'document' ? v.documentOrigin(to, owner) : p.req ?? owner };
+    const obj = destination ?? { kind: type, id: to, req: type === 'document' ? v.documentOrigin(to, owner) : p.req ?? owner };
     return h('button', { type: 'button', className: 'wn-item', 'data-target': to,
       onClick: () => type === 'requirement' && to !== owner ? visit(obj) : open(obj) },
       icon(h, type, 18), h('span', null, h('strong', null, picker ? withoutContext(p.title) : p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
@@ -70,8 +71,9 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const activity = kind === 'activity' && v.activity.get(id);
   const title = replaced ? kinds[kind] + '已修订' : activity
     ? activity.agentName + ' · ' + activityLabel(activity.activity) : place.title;
-  const mark = owner && !replaced ? ui.marks.get(owner) : undefined;
-  const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
+  const referral = target.recommendedFrom ?? owner;
+  const mark = referral && !replaced ? ui.marks.get(referral) : undefined;
+  const matching = choiceFor(mark, id);
   const fixed = !!owner && ui.pinned?.get(owner)?.id === id;
   const results = kind === 'task' && !target.cluster ? testResults(ui, v.tasks.get(id)!, visit) : undefined;
   // Keep distinct reasons (pin, person, Agent or tied choice) explicit
@@ -84,13 +86,13 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     contents.push(group(matching && mark?.alternative ? '同样相关' : docs ? '交付物版本' : '原位记录',
       target.cluster.map(t => {
         const d = t.kind === 'document' && v.documents.get(t.id);
-        return item(t.kind, t.id, d ? d.version + ' · ' + v.time(d.updatedAt) + (d.text ? '' : ' · 仅版本信息') : undefined);
+        return item(t.kind, t.id, d ? d.version + ' · ' + v.time(d.updatedAt) + (d.text ? '' : ' · 仅版本信息') : undefined, t);
       })));
   } else if (mark && matching && !proofLabel && (!results || fixed || mark.agent || mark.alternative || nav.c.trace?.kind === 'person')) {
-    const agent = mark.agent && v.activity.get(mark.agent);
+    const agent = matching.agent && v.activity.get(matching.agent);
     (reader ? references : contents).push(h('div', { className: 'wn-spot-reason' },
       h('b', null, icon(h, 'bookmark'), fixed ? '已保留' : '为什么出现在这里'),
-      mark.reason, agent && h('button', { type: 'button', onClick: () => open({ kind: 'activity', id: agent.id, req: owner }) },
+      matching.reason, agent && h('button', { type: 'button', onClick: () => open({ kind: 'activity', id: agent.id, req: owner }) },
         agent.agentName, ' 在这项任务中引用了它', icon(h, 'chevron-right'))));
   }
   if (results) contents.push(results);
@@ -142,7 +144,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const listed = mark && [...v.documentsFor(t), ...t.evidenceIds, ...t.agentActivityIds,
       ...(runs ?? []).map(run => run.id)].includes(mark.target.id);
     if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
-      contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
+      contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason, mark.target)]));
     }
     const downstream = group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i)));
     if (results) contents.push(downstream);

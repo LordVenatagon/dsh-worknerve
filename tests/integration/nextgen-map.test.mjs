@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { project, day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { bindReading } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 import { projectSource } from './nextgen-project-source.mjs';
-import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
+import { attention, choiceFor } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
 import { anchored, buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
@@ -66,7 +67,7 @@ test('equally relevant material is grouped, structured agent citation can break 
     { requirementId: 'R-103' }, { objectId: 'T-101-2-2' }]) {
     const copy = structuredClone(data);
     Object.assign(copy.agentActivities.find(a => a.id === agent.id), patch);
-    assert.deepEqual(mark(copy).alternative.map(t => t.id).sort(), [twin.id, spec(data).id].sort());
+    assert.deepEqual(mark(copy).alternative.map(c => c.target.id).sort(), [twin.id, spec(data).id].sort());
   }
   agent.status = 'failed';
   twin.title = '存档索引'; twin.text = '归档目录树结构';
@@ -79,6 +80,43 @@ test('equally relevant material is grouped, structured agent citation can break 
   other.tasks[0].dependsOn = [data.requirements[0].phases[0].tasks[0].id];
   other.tasks[0].title = '实现发布检查清单';
   assert.equal(plan(data).marks.get('R-106').target.id, spec(data).id);
+});
+
+test('only granted references influence attribution, while a direct prerequisite opens in its own origin', () => {
+  const data = raw(), current = data.requirements[0].phases[1].tasks[0];
+  for (const refs of [undefined, []]) {
+    const view = project({ ...projectSource(data).snapshot, activityReferences: refs });
+    assert.equal(attention(view).marks.get('R-101').agent, undefined);
+  }
+  const foreign = data.requirements.find(r => r.id === 'R-104').phases[1].tasks[0];
+  const external = 'DOC-104-DESIGN';
+  current.dependsOn.push(foreign.id);
+  foreign.relatedDocumentIds.push(external);
+  data.edges.find(e => e.from === 'ACT-101-1' && e.to === spec(data).id).to = external;
+  assert.equal(mark(data).agent, undefined);
+  assert.equal(mark(data).target.id, spec(data).id);
+  // The visible foreign design is now the only eligible handoff.
+  delete spec(data).text;
+  const view = projectSource(data), pick = attention(view).marks.get('R-101');
+  assert.equal(pick.target.id, external);
+  assert.equal(pick.agent, undefined);
+  assert.equal(pick.target.recommendedFrom, 'R-101');
+  assert.equal(bindReading(view, pick.target).req, 'R-104');
+});
+
+test('each equally relevant material retains the activity that actually cited it', () => {
+  const data = raw(), task = data.requirements[0].phases[1].tasks[0];
+  const doc = { ...spec(data), id: 'OTHER-DESIGN' };
+  const a = { ...data.agentActivities.find(a => a.id === 'ACT-101-1'), id: 'OTHER-ACTIVITY' };
+  data.documents.push(doc);
+  data.requirements[0].phases[0].tasks[0].relatedDocumentIds.push(doc.id);
+  data.agentActivities.push(a);
+  task.agentActivityIds.push(a.id);
+  data.edges.push({ id: 'OTHER-CITATION', from: a.id, to: doc.id, kind: 'about' });
+  const pick = mark(data);
+  assert.equal(pick.alternative.length, 2);
+  assert.equal(choiceFor(pick, doc.id).agent, a.id);
+  assert.equal(choiceFor(pick, spec(data).id).agent, 'ACT-101-1');
 });
 
 test('a business handoff changes the recommendation, a passive activity cannot complete work', () => {

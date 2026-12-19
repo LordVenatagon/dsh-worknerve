@@ -5,7 +5,7 @@ import { focusSpotlight } from './focusSpotlight.ts';
 import { explore, phaseRail } from './explore.ts';
 import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
-import type { Spotlight } from './attention.ts';
+import { choiceFor, type Spotlight } from './attention.ts';
 import { CameraDriver } from './camera.ts';
 import { kinds, keyOf, neighbors, type Filter, type View, type Target } from './data.ts';
 import { projection, type Node as Landmark } from './geometry.ts';
@@ -402,6 +402,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         nav.pickRecord(nav.local.branch.id, t.id);
       menuSet(null);
       commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
+        ...(t.recommendedFrom ? { recommendedFrom: t.recommendedFrom } : {}),
         ...(t.match ? { match: t.match } : {}) }]);
     };
     const returnTarget = React.useRef<ReaderTrigger | undefined>(undefined);
@@ -438,7 +439,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const route = nav.world.byId.get(req);
       if (!place || !route || (place.req !== req && !route.row.docs.includes(place.id))) continue;
       const auto = nav.world.today.marks.get(req);
-      const base = auto?.target.id === target.id ? auto : undefined;
+      const base = choiceFor(auto, target.id);
       const type = target.kind === 'document' ? v.documents.get(target.id)?.kind : '';
       const name = type === 'design' ? '设计文档' : type === 'brief' ? '需求说明' : kinds[target.kind];
       const mark: Spotlight = { target, label: base?.label ?? name, fixed: true, task: base?.task,
@@ -487,7 +488,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         ? old.filter(o => keyOf(o) !== keyOf(t))
         : old.concat(observation(v, t) ?? [])),
       clearCompare: () => setCompared([]),
-      read: m => open(m.alternative ? { ...m.target, cluster: m.alternative } : m.target),
+      read: m => open(m.alternative ? { ...m.target, cluster: m.alternative.map(choice => choice.target) } : m.target),
       fix: (req, t) => keep(old => {
         const next = new Map(old);
         const current = t && observation(v, { ...t, req });

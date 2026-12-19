@@ -11,6 +11,7 @@ import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import { scheduleSource } from './schedule-source.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
+import { activityReferences } from '../domains/context/activity-references.ts';
 import { taskContext } from '../domains/context/task-context.ts';
 import { nextGenVerification } from '../domains/perception/verification.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
@@ -99,7 +100,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     return Math.max(value, Date.parse(observedAt));
   }
   const assess = (snapshot: NextGenWorkspaceSnapshot, reader?: { subject: string; generation: number }): NextGenWorkspaceSnapshot =>
-    Object.freeze({ ...snapshot, verification: nextGenVerification(snapshot), outlook: reader && clock
+    Object.freeze({ ...snapshot, verification: nextGenVerification(snapshot), activityReferences: activityReferences(snapshot),
+      outlook: reader && clock
       ? nextGenOutlook(snapshot, instant(snapshot.observedAt), clock.kind) : nextGenOutlook(snapshot),
       ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
       ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
@@ -124,7 +126,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         clock ? instant(observedAt) : observedAt, clock?.kind);
       const verification = nextGenVerification({ observedAt, requirements: [requirement],
         events: scoped.related.events, edges: scoped.edges });
-      const branch = { ...scoped, outlook, verification };
+      const branch = { ...scoped, outlook, verification, activityReferences: activityReferences({
+        ...scoped.related, observedAt, requirements: [requirement], edges: scoped.edges
+      }) };
       return selector.kind === 'requirement' ? branch : taskContext(branch, selector);
     }
     if (selector.kind === 'neighborhood') {

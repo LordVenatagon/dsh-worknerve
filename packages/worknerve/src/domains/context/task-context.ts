@@ -44,26 +44,23 @@ export function taskContext(branch: NextGenRequirementContext, selector: Selecto
 
   const check = verification.checks.find(c => c.taskId === taskId);
   const runs = new Set(check?.scopes.flatMap(scope => scope.runIds));
-  const history = new Map(events.filter(e => e.source?.trim() && e.at && e.requirementId === requirement.id)
-    .map(e => [e.id, instant(e.at)]));
-  const editions = new Map(related.documents.map(d => [d.id, instant(d.updatedAt)]));
-  const declared = new Set(target.agentActivityIds);
-  const agents = new Map(agentActivities.filter(a => declared.has(a.id) && a.at && a.requirementId === requirement.id)
-    .map(a => [a.id, instant(a.at)]));
+  const activityReferences = branch.activityReferences.filter(r => r.taskId === taskId);
+  const citations = new Set(activityReferences.flatMap(r => r.documentIds));
+  const byActivity = new Map(activityReferences.map(r => [r.activityId, r]));
   const activityIds = new Set(agentActivities.map(a => a.id));
-  const reports = new Set<string>(), proofs = new Set<string>(), citations = new Set<string>();
-  // An edition can be visible through several routes. Admit each citation
-  // independently: a later activity cannot supply an earlier one's basis.
+  const reports = new Set<string>(), proofs = new Set<string>();
+  // Preserve task ownership, but do not reintroduce invalid citations
+  // merely because both endpoints were selected via other paths.
   const edgesInScope = branch.edges.filter(edge => {
-    if (edge.kind === 'supports' && runs.has(edge.to)) proofs.add(edge.from);
+    if (edge.kind === 'supports') {
+      if (runs.has(edge.to)) proofs.add(edge.from);
+      return !activityIds.has(edge.to) || byActivity.get(edge.to)?.evidenceIds.includes(edge.from);
+    }
     if (edge.kind !== 'about') return true;
     if (runs.has(edge.to)) reports.add(edge.from);
     if (!activityIds.has(edge.from) || edge.to === taskId || edge.to === requirement.id) return true;
-    const at = agents.get(edge.from);
-    const when = editions.get(edge.to) ?? history.get(edge.to);
-    if (at === undefined || when === undefined || !(when <= at)) return false;
-    if (editions.has(edge.to)) citations.add(edge.to);
-    return true;
+    const refs = byActivity.get(edge.from);
+    return refs && (refs.citedEventIds.includes(edge.to) || refs.documentIds.includes(edge.to));
   });
   const evidence = related.evidence.filter(e => visible(e.observedAt)
     && ((e.taskId ?? e.nodeId) === taskId || (!e.taskId && (!e.nodeId || e.nodeId === phase.id) && proofs.has(e.id))));
@@ -98,5 +95,5 @@ export function taskContext(branch: NextGenRequirementContext, selector: Selecto
     evidenceIds: target.evidenceIds.filter(id => anchors.has(id)),
     agentActivityIds: target.agentActivityIds.filter(id => anchors.has(id)) };
   return bounded({ ...basis, outlook, parent: { requirement, phase }, task, people, events, evidence, agentActivities,
-    documents, edges, ...(check ? { check } : {}), prerequisites, linkedTasks });
+    documents, edges, activityReferences, ...(check ? { check } : {}), prerequisites, linkedTasks });
 }
