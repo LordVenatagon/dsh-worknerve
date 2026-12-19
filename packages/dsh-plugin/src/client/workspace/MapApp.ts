@@ -15,7 +15,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
     if (snapshot.state === 'ready') return h(Surface, {
-      view: snapshot.view, control, busy, failure, seen: snapshot.seen, markSeen, canRemember
+      view: snapshot.view, refreshing: snapshot.refreshing, control, busy, failure, seen: snapshot.seen, markSeen, canRemember
     });
     const revoked = state === 'revoked';
     return h('section', { className: 'wn', 'data-mp-state': state },

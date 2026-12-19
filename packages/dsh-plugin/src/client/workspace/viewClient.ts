@@ -56,7 +56,7 @@ export function createWorkspaceClient() {
       const result = await res.json();
       if (signal.aborted) return;
       if (result?.status !== 'ok' || !valid(result.snapshot)) return fail();
-      const { version, digest } = result.snapshot;
+      const { version, digest, sourceRevision } = result.snapshot as Snapshot;
       let viewer: Viewer | undefined;
       try {
         const response = await read('/viewer');
@@ -104,12 +104,14 @@ export function createWorkspaceClient() {
           const { snapshot, basis } = frame;
           if (!valid(snapshot) || snapshot.version < expected || snapshot.digest !== basis.digest
             || snapshot.version !== basis.version || snapshot.sourceRevision !== basis.sourceRevision
-            || basis.query.kind !== 'workspace' || basis.query.version !== undefined
-            || (snapshot.version === version && snapshot.digest !== digest)) return fail();
-          if (current.state === 'ready' && current.view.snapshot.version === snapshot.version) {
-            if (current.view.snapshot.digest !== snapshot.digest) fail();
-            return;
-          }
+            || basis.query.kind !== 'workspace' || basis.query.version !== undefined) return fail();
+          // As in the store, a new version requires a strictly newer source
+          // revision. Invalidations alone never advance this accepted basis.
+          const prior = current.state === 'ready' ? current.view.snapshot : { version, digest, sourceRevision };
+          if (snapshot.version === prior.version) {
+            if (snapshot.digest !== prior.digest || snapshot.sourceRevision !== prior.sourceRevision) return fail();
+            if (current.state === 'ready') return;
+          } else if (snapshot.sourceRevision <= prior.sourceRevision) return fail();
           const view = project(snapshot, viewer);
           expected = snapshot.version;
           clearTimeout(timer);
@@ -128,6 +130,7 @@ export function createWorkspaceClient() {
     if (action === 'grant' ? current.state !== 'revoked' : current.state !== 'ready') return;
     const reading = action === 'seen';
     if (!reading && current.busy) return;
+    if (action === 'next' && current.state === 'ready' && current.refreshing) return;
     const { signal } = lifetime;
     if (!reading) publish({ ...current, busy: true, failure: '' });
     try {

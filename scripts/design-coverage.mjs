@@ -9,8 +9,8 @@ const blobs = {
   README: '84ba706e0eece4d06cfcb21fa39b906b9efaac02',
   ENGINEERING: '77665d8cbcff3a733f426901768302a51e80c04c',
   KERNELS: '62b209b976d585af0475f9b9df5e453a378ee0a6',
-  STRUCTURE: '3d0218edbfdbed2f0fa09d9e9b3536a27f68128e',
-  WORKBENCH: '0d7211042f95f60d642b9706ebda9c1393a3d700',
+  STRUCTURE: '8e3553fd660784cdb046535739047a130196ee83',
+  WORKBENCH: '5c41feeb6fe8c5ae1d00735994e7dbaa133c1590',
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
@@ -61,24 +61,24 @@ const groups = [
   [supplement, 50, 'connection', {
     accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
     scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
-    destination: 'WORKBENCH:783', connectionGeneration: 'WORKBENCH:783', boundedQueue: 'WORKBENCH:783',
+    destination: 'WORKBENCH:785', connectionGeneration: 'WORKBENCH:785', boundedQueue: 'WORKBENCH:785',
     unsupportedVsEmpty: 169,
   }],
   [supplement, 50, 'dependencies', {
-    license: 'STRUCTURE:190', provenance: 'STRUCTURE:190', integrity: 'STRUCTURE:190',
-    controlledScripts: 'STRUCTURE:190', cleanWindowsBuild: 171, uncachedExecution: 'STRUCTURE:205',
-    strictPeerConflict: 'STRUCTURE:192', catalogDrift: 'STRUCTURE:192', undeclaredImport: 'STRUCTURE:192',
-    cacheEquivalence: 'STRUCTURE:205', affectedCoverage: 'STRUCTURE:203',
+    license: 'STRUCTURE:194', provenance: 'STRUCTURE:194', integrity: 'STRUCTURE:194',
+    controlledScripts: 'STRUCTURE:194', cleanWindowsBuild: 171, uncachedExecution: 'STRUCTURE:209',
+    strictPeerConflict: 'STRUCTURE:196', catalogDrift: 'STRUCTURE:196', undeclaredImport: 'STRUCTURE:196',
+    cacheEquivalence: 'STRUCTURE:209', affectedCoverage: 'STRUCTURE:207',
     sharedRoots: 165, sealedIsolation: 165, validatorReferral: 165,
     ciLeastPrivilege: 133,
   }],
   [supplement, 50, 'browserAndHost', {
     browserLoading: 151, browserUnavailable: 151, browserCancel: 151, browserUnsubscribe: 151,
-    browserIsolation: 151, hostSingleton: 'STRUCTURE:192',
+    browserIsolation: 151, hostSingleton: 'STRUCTURE:196',
   }],
   [supplement, 50, 'integration', {
     buildDecision: 145, importGuards: 146, browser: 151, host: 152, diagnostics: 153,
-    cacheInvalidation: 'STRUCTURE:205', tooling: 171, ownership: 173, regression: 328,
+    cacheInvalidation: 'STRUCTURE:209', tooling: 171, ownership: 173, regression: 328,
     independentHandover: 157, omissionControl: 159, ownerPorts: 167, independentOracle: 321,
     originalEvidence: 157, newEvidence: 157, approvedDeferral: 157,
     legacyOracle: 130, atlasP2Original: 298, j05Evidence: 305,

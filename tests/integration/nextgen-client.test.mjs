@@ -62,6 +62,21 @@ test('only admitted stream frames paint, invalidate keeps one complete view and 
   assert.equal(notifications.length, 4);
 });
 
+test('while awaiting fresh data, prevent advancing the source twice but keep revocation available', async t => {
+  const commands = [];
+  const { client, state, streams } = harness(t, (path, init) => {
+    if (path === 'control') commands.push(JSON.parse(init.body).action);
+  });
+  await turn();
+  streams[0].emit(frame(1));
+  streams[0].emit({ type: 'invalidate', version: 2 });
+  await client.control('next');
+  assert.deepEqual(commands, []);
+  await client.control('revoke');
+  assert.deepEqual(commands, ['revoke']);
+  assert.equal(state().state, 'revoked');
+});
+
 test('conflicting, out-of-order and incorrectly scoped frames close without exposing an old view', async t => {
   const { client, state, streams } = harness(t);
   await turn();
@@ -83,6 +98,36 @@ test('conflicting, out-of-order and incorrectly scoped frames close without expo
     assert.ok(stream.closed);
     await client.reconnect();
   }
+});
+
+test('HTTP and each admitted live snapshot constrain source revisions even across invalidation', async t => {
+  const { client, state, streams } = harness(t);
+  await turn();
+  for (const [admitted, version, revision] of [
+    [null, 1, 4], // Same version and digest as HTTP, conflicting source.
+    [null, 2, 1], // A newer snapshot cannot reuse the HTTP revision.
+    [2, 2, 4],    // A duplicate must match the last live revision too.
+    [2, 3, 1],    // Invalidation advances the expected version, not the source.
+    [2, 3, 2]
+  ]) {
+    const stream = streams.at(-1);
+    if (admitted) {
+      stream.emit(frame(admitted));
+      assert.equal(state().state, 'ready');
+      if (version > admitted) stream.emit({ type: 'invalidate', version });
+    }
+    const next = frame(version);
+    next.snapshot.sourceRevision = next.basis.sourceRevision = revision;
+    stream.emit(next);
+    assert.equal(state().state, 'error');
+    assert.equal(state().view, undefined);
+    assert.ok(stream.closed);
+    await client.reconnect();
+  }
+  const jumped = frame(3);
+  jumped.snapshot.sourceRevision = jumped.basis.sourceRevision = 12;
+  streams.at(-1).emit(jumped);
+  assert.equal(state().view.snapshot.sourceRevision, 12);
 });
 
 test('late events, delayed reads and responses from the previous grant cannot revive or clear a new view', async t => {
