@@ -1,3 +1,4 @@
+import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
 import {
   activityState, changeId, changeLabel, day, iso, keyOf, md, type Row, type Target, type View
 } from './data.ts';
@@ -26,6 +27,37 @@ export type Reading = {
   title: string; detail: string; complete?: boolean; priority: number;
 };
 
+// Only a complete history supports an ordinal or a count of later changes.
+export function describeChange(r: Row['r'], index: number) {
+  const complete = r.scheduleCoverage === 'complete';
+  const after = r.changes.length - index - 1;
+  const current = complete && after === 0 && r.changes[index].next === r.currentPlan;
+  const ordinal = complete ? '第 ' + (index + 1) + ' 次改期' : '已记录的改期';
+  const context = !complete ? '排期记录不完整' : after > 0 ? '此后又改期 ' + after + ' 次' : '最近一次改期';
+  const commitment = r.scheduleCoverage === 'unknown' ? '交付待核' : '当前交付计划';
+  return { complete, current, ordinal, context, commitment };
+}
+
+// A plan is a date on the business calendar, never a manufactured event time.
+export function timelineLocation(v: View, record: Reading, anchor?: 'plan') {
+  const { req, target, at, title, detail } = record;
+  if (anchor === 'plan' && target.kind === 'change') {
+    const r = v.req.get(req);
+    const index = r?.changes.findIndex((_, i) => changeId(r, i) === target.id) ?? -1;
+    const planDate = r?.changes[index]?.next;
+    if (!r || !planDate) return;
+    const { current, ordinal, commitment } = describeChange(r, index);
+    const label = (current ? '当前计划 ' : '当时计划 ') + md(planDate);
+    const live = current ? '' : ' · ' + commitment + ' ' + r.currentPlan;
+    return { ...record, planDate, when: day(planDate), label: ordinal + ' · ' + label, compact: label,
+      hint: req + ' · ' + ordinal + ' · ' + (current ? '当前计划 ' : '当时计划 ') + planDate + live };
+  }
+  if (record.when == null || !at) return;
+  const label = v.time(at).slice(11, 16) + '  ' + (target.kind === 'change' ? detail : title);
+  return { ...record, planDate: undefined, label, compact: label,
+    hint: req + ' · ' + v.time(at) + ' · ' + title + ' · ' + detail };
+}
+
 // A shared document or event has a single reading identity even when it is
 // reached through several tasks. Never use the array position of a change
 // as its identity; changeId is only a locator inside the present projection.
@@ -51,8 +83,9 @@ export function collectReadings(v: View) {
   };
   for (const row of v.rows) {
     const { r } = row;
+    const keys = nextGenChangeKeys(r);
     r.changes.forEach((c, i) => {
-      const key = JSON.stringify(['change', r.id, c.basis?.id, c.occurredAt, c.prior, c.next]);
+      const key = JSON.stringify(['change', ...keys[i].exact]);
       put(r.id, { kind: 'change', id: changeId(r, i) }, key, c.occurredAt,
         '交付' + changeLabel(c.prior, c.next), md(c.prior) + ' → ' + md(c.next), 8);
     });

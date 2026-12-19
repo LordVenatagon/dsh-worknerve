@@ -1,16 +1,18 @@
-import { bindReading } from './scene.ts';
+import { bindReading, type LocatedTarget } from './scene.ts';
+import { timelineLocation } from './signals.ts';
 import { day, keyOf, type Filter, type Target, type View } from './data.ts';
 import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
 
-export type Camera = Lens & { key: string; event?: string; located?: Target; scroll?: number; filter: Filter; trace: Trace | null };
+export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
 export type Bookmark = { c: Camera; focus?: string };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
-  && a.key === b.key && a.located?.id === b.located?.id && a.located?.revision === b.located?.revision && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
+  && a.key === b.key && a.located?.id === b.located?.id && a.located?.revision === b.located?.revision
+  && a.located?.anchor === b.located?.anchor && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
 
 export class CameraDriver {
   c: Camera;
@@ -194,8 +196,13 @@ export class CameraDriver {
     this.zero = this.start();
     const safe = (c: Camera) => (!c.key || this.nodes.has(c.key))
       && (!c.trace || view.places.has(c.trace.kind + '/' + c.trace.id));
-    const checked = (c: Camera) => !c.event || view.taskHistory.get(c.key)?.some(e => e.id === c.event)
-      ? c : { ...c, event: undefined };
+    const checked = (c: Camera) => {
+      const event = c.event && view.taskHistory.get(c.key)?.some(e => e.id === c.event) ? c.event : undefined;
+      const item = c.located && bindReading(view, c.located);
+      const located = item?.revision === 'changed' || (item && !view.places.has(keyOf(item))) ? undefined : item;
+      return event === c.event && located?.id === c.located?.id && located?.revision === c.located?.revision
+        ? c : { ...c, event, located };
+    };
     this.stack = this.stack.filter(b => safe(b.c)).map(b => ({ ...b, c: checked(b.c) }));
     this.c = checked(this.c);
     if (this.destination && checked(this.destination) !== this.destination) this.stop();
@@ -362,15 +369,15 @@ export class CameraDriver {
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
   }
   get located() {
-    const item = !this.c.key && this.c.located && bindReading(this.view, this.c.located);
+    const item = !this.c.key && this.c.located;
     if (!item || item.revision === 'changed') return;
     const readings = this.world.today.readings;
     const record = item.req
       ? readings.byReq.get(item.req)?.find(r => keyOf(r.target) === keyOf(item))
       : readings.byTarget.get(keyOf(item))?.[0];
-    return record?.when != null ? record : undefined;
+    return record && timelineLocation(this.view, record, item.anchor);
   }
-  locate(n: number, req?: string, reading?: Target) {
+  locate(n: number, req?: string, reading?: LocatedTarget) {
     this.remember();
     const at = req && this.world.byId.get(req);
     if (!at) { this.move({ ...this.c, located: undefined, x: n * unit }, 280); return; }
@@ -380,7 +387,7 @@ export class CameraDriver {
     const filter = at.row.r.lifecycle === 'completed' ? 'all' : base.filter;
     const y = projection(base, this.d).y(at.center.y);
     const edge = rowPitch * base.z * .5;
-    const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req });
+    const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req, ...(reading.anchor ? { anchor: reading.anchor } : {}) });
     this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
       y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
       310, () => this.focus(at.row.r.id), undefined, true);

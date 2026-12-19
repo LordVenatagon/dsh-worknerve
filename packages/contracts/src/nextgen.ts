@@ -70,6 +70,23 @@ export type NextGenRequirement = Readonly<{
   phases: readonly NextGenPhase[];
 }>;
 
+// The array index is only a locator. The exact tuple also preserves the
+// encoding of existing personal receipts and tab bookmarks. A provider can
+// supply missing proof later, but only one dated transition may claim it.
+export function nextGenChangeKeys(r: Pick<NextGenRequirement, 'id' | 'changes'>) {
+  const counts = new Map<string, number>();
+  const keys = r.changes.map(c => {
+    const exact = [r.id, c.basis?.id, c.occurredAt, c.prior, c.next] as const;
+    const pending = [r.id, undefined, c.occurredAt, c.prior, c.next] as const;
+    const key = JSON.stringify(pending);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    return { exact, pending, key };
+  });
+  return keys.map(({ exact, pending, key }) => ({
+    exact, provisional: pending[2] !== undefined && counts.get(key) === 1 ? pending : undefined
+  }));
+}
+
 export type NextGenPerson = Readonly<{
   id: string; name: string; role: string; title: string; team?: string;
 }>;

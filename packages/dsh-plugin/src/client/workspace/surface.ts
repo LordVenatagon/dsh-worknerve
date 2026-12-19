@@ -17,7 +17,7 @@ import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
-import { bindReading, loadScene, saveScene, type Scene } from './scene.ts';
+import { bindReading, observation, loadScene, saveScene, type Scene } from './scene.ts';
 import { styles } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
@@ -63,8 +63,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const nav = driver.current ??= new CameraDriver(v, () => redraw(n => n + 1));
     const [dark, setDark] = React.useState(readTheme());
     const [indexOpen, setIndex] = React.useState(true);
-    const [fixed, keep] = React.useState(new Map<string, Target>());
-    const [compared, setCompared] = React.useState<Target[]>([]);
+    const [pins, keep] = React.useState(new Map<string, Target>());
+    const [pairing, setCompared] = React.useState<Target[]>([]);
+    // Rebind before this frame draws. Never paint an old index against a new schedule.
+    const fixed = nav.view === v ? pins : new Map([...pins].flatMap(([req, t]) => {
+      const current = v.req.has(req) && observation(v, t);
+      return current ? [[req, current] as const] : [];
+    }));
+    const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
     const [menu, menuSet] = React.useState<Menu>(null);
@@ -216,14 +222,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       mark(new Set(ids));
       announce(arrivals.slice(0, 4).map(a => a.req + ' ' + a.title + ' ' + a.detail).join('。'));
       if (detailsRef.current.length) commit(detailsRef.current);
-      keep(old => new Map([...old].filter(([req, t]) => v.req.has(req) && v.places.has(keyOf(t)))));
+      if (fixed !== pins) keep(fixed);
+      if (compared !== pairing) setCompared(compared);
       const timer = window.setTimeout(() => mark(new Set()), 3600);
       return () => clearTimeout(timer);
-    }, [v]);
-    // A temporary comparison follows only objects still present in the
-    // authorized snapshot. Revocation unmounts this surface entirely.
-    layout(() => {
-      setCompared(old => old.every(t => v.places.has(keyOf(t))) ? old : old.filter(t => v.places.has(keyOf(t))));
     }, [v]);
     const selectionKey = nav.c.key;
     layout(() => {
@@ -392,12 +394,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
       toggleCompare: t => setCompared(old => old.some(o => keyOf(o) === keyOf(t))
         ? old.filter(o => keyOf(o) !== keyOf(t))
-        : [...old, { kind: t.kind, id: t.id, req: t.req ?? v.places.get(keyOf(t))?.req }]),
+        : old.concat(observation(v, t) ?? [])),
       clearCompare: () => setCompared([]),
       read: m => open(m.alternative ? { ...m.target, cluster: m.alternative } : m.target),
       fix: (req, t) => keep(old => {
         const next = new Map(old);
-        if (t) next.set(req, { kind: t.kind, id: t.id, req });
+        const current = t && observation(v, { ...t, req });
+        if (current) next.set(req, current);
         else next.delete(req);
         return next;
       }),

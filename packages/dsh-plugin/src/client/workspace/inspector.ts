@@ -1,5 +1,6 @@
 import { countdown } from './signals.ts';
-import { activityState, changeId, changeLabel, coverage, day, keyOf, kinds, phaseState, taskState,
+import { scheduleRecords } from './schedule.ts';
+import { activityState, coverage, keyOf, kinds, phaseState, taskState,
   type Target, type Kind } from './data.ts';
 import { eventLinks } from './eventLinks.ts';
 import { canCompare } from './compare.ts';
@@ -82,33 +83,18 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (!target.cluster && row && (kind === 'requirement' || kind === 'change')) {
     const { r } = row;
+    const history = scheduleRecords(ui, row, id, close);
+    if (history.chosen) contents.push(group(history.heading, [history.chosen]));
     contents.push(summary(fact('当前阶段', r.lifecycle === 'completed' ? '已完成' : row.activePhases.map(p => p.title).join('、') || undefined),
       fact('下一节点', r.nextNode && r.nextNode.title + ' · ' + (r.nextNode.plannedDate ?? '日期未知') || undefined),
-      fact('最初交付计划', r.originalPlan), fact('当前交付计划', r.currentPlan),
+      fact('最初交付计划', r.originalPlan), !history.chosen && fact('当前交付计划', r.currentPlan),
       fact('资料 / 排期', coverage[r.coverage] + ' / ' + coverage[r.scheduleCoverage])));
     for (const d of [row.delivery, ...row.nodes]) if (d && d.days <= 2) {
       const text = (d.kind === 'node' ? v.phases.get(d.targetId)?.title ?? '下一节点' : '交付') + ' · ' + countdown(d);
       contents.push(h('b', { className: d.days < 0 ? 'wn-danger' : 'wn-urgent' }, text));
     }
     contents.push(...r.limitations.map(t => h('p', { className: 'wn-gap' }, t)));
-    const records = r.changes.map((c, i) => h('article', { className: 'wn-record', 'data-occurrence': c.occurredAt,
-      key: changeId(r, i), 'data-chosen': id === changeId(r, i) },
-      h('b', null, c.prior, ' → ', c.next),
-      h('small', null, changeLabel(c.prior, c.next)),
-      summary(fact('发生时间', v.time(c.occurredAt)), fact('改期依据', c.basis?.label),
-        fact('来源', c.basis?.source), fact('版本', c.basis?.version),
-        fact('观察时间', v.time(c.basis?.observedAt)), fact('依据编号', c.basis?.id)),
-      c.occurredAt && h('button', { type: 'button', className: 'wn-locate', onClick: () => {
-        close(); nav.locate(v.atDay(c.occurredAt)!, r.id, { kind: 'change', id: changeId(r, i), req: r.id });
-      } }, icon(h, 'today'), '定位发生时间'),
-      h('button', { type: 'button', className: 'wn-locate', onClick: () => { close(); nav.locate(day(c.next), r.id); } },
-        icon(h, 'today'), '定位新计划')));
-    const selected = kind === 'change' ? r.changes.findIndex((_, i) => id === changeId(r, i)) : -1;
-    if (selected !== -1) {
-      const chosen = records.splice(selected, 1)[0];
-      contents.unshift(group('所选改期 · 第 ' + (selected + 1) + ' 次，共 ' + r.changes.length + ' 次', [chosen]));
-    }
-    contents.push(group(selected < 0 ? '改期记录 · ' + records.length + ' 次' : '其他改期记录', records.reverse()),
+    contents.push(group(history.others, history.records),
       group('阶段与里程碑', r.phases.map(p => item('phase', p.id,
         phaseState[p.state] + ' · ' + (p.actualDate ? '实际 ' + p.actualDate : '计划 ' + (p.plannedDate ?? '未知'))))),
       group('关联任务', row.relatedTasks.map(id => item('task', id))),

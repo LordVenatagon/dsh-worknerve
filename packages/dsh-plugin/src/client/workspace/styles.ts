@@ -303,12 +303,25 @@ export const styles = `
   & .wn-fact dd { color: var(--text); font-weight: 500 }
   & .wn-group { padding-top: 17px; border-top: 1px solid var(--line) }
   & .wn-group h3 { font-size: 14px; margin-bottom: 11px }
-  & .wn-record { padding: 14px; border-radius: 10px; border: 1px solid var(--line); margin: 0 0 12px; background: var(--canvas) }
-  & .wn-record[data-chosen=true] { border-color: var(--accent-line) }
-  & .wn-record b { display: block; font-size: 16px }
-  & .wn-record small { color: var(--warning); display: block; margin: 3px 0 12px }
+  & .wn-record + .wn-record { border-top: 1px solid var(--fine) }
+  & .wn-record b { display: block; font-size: 15px }
+  & .wn-record small { display: block; margin-top: 4px; font-size: 13px }
+  & .wn-record[data-chosen=true] { display: grid; gap: 12px; font-size: 14px }
+  & .wn-record[data-chosen=true] b { font-size: clamp(16px,4.6cqi,19px); line-height: 1.45 }
+  & .wn-change-at, & .wn-commitment { display: flex; align-items: baseline; gap: 3px 12px; flex-wrap: wrap }
+  & .wn-change-at { margin-top: -7px; font-size: 13px; color: var(--muted) }
+  & .wn-change-at strong { color: var(--accent); font-size: 15px }
+  & .wn-change-at [data-delay=true] { color: var(--warning) }
+  & .wn-commitment { padding: 10px 12px; border-left: 3px solid var(--accent); color: var(--body);
+    background: var(--accent-bg); font-size: 13px; gap: 3px 9px }
+  & .wn-commitment strong { font-size: 15px; color: var(--text) }
+  & .wn-record p { color: var(--body) }
+  & .wn-record summary { padding: 7px 0; cursor: pointer; font-size: 13px; color: var(--muted) }
+  & .wn-record summary:hover { color: var(--accent) }
+  & .wn-record .wn-facts { margin-top: 6px }
+  & .wn-change-actions { display: flex; gap: 8px; flex-wrap: wrap }
   & .wn-locate { padding: 6px 10px; color: var(--accent); background: var(--accent-bg); font-size: 13px; align-self: flex-start }
-  & .wn-record .wn-locate { margin-top: 12px }
+  & .wn-record .wn-locate { min-height: 38px; flex-grow: 1; justify-content: center }
   & .wn-item, & .wn-results button { display: flex; width: 100%; padding: 10px 9px; justify-content: flex-start; gap: 12px }
   & .wn-item svg:last-child, & .wn-results button > small { margin-left: auto; color: var(--muted); flex: none }
   & .wn-item span small, & .wn-results span small { display: block; margin-top: 4px }

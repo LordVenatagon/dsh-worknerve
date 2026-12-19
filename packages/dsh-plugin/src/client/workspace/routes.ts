@@ -193,17 +193,13 @@ export function routes(ui: UI, overviewOpen = false) {
     const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
     const locatedHere = chosen && position && on(position);
     if (locatedHere && position) {
-      const { target } = chosen;
-      const time = v.time(chosen.at).slice(11,16);
-      const detail = target.kind === 'change' ? chosen.detail : chosen.title;
-      const text = time + '  ' + detail;
-      const hint = r.id + ' · ' + v.time(chosen.at) + ' · ' + chosen.title + ' · ' + chosen.detail;
+      const { target, label: text, hint, planDate } = chosen;
       labels.push({ key: 'located/' + target.id, node: { ...title, ...target, req: r.id }, pt: position,
         priority: 160, alpha: 1, className: 'wn-located', anchors: [position.x],
         offsets: [[0,-38],[0,38],[96,-38],[-96,-38],[96,38],[-96,38]],
         w: Math.min(335, measure(text, 13) + 49), h: 28, hue, hint, onClick: () => open(target),
         props: { 'data-located': target.id, title: hint,
-          ...(target.kind === 'change' ? { 'data-change': r.id, 'data-changed-at': chosen.at } : {}),
+          ...(target.kind === 'change' ? { 'data-change': r.id, 'data-changed-at': planDate ? undefined : chosen.at, 'data-plan-date': planDate } : {}),
           ...(target.kind === 'document' ? { 'data-material': target.id, 'data-updated-at': chosen.at } : {}) },
         content: h('span', null, icon(h, target.kind, 15), text) });
     }
