@@ -583,6 +583,13 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
     addEdge(pendingPlan.id, 'R-101', 'about', 'Agent 规划建议关联需求');
   }
 
+  // The demo source identifies what the analyst examined at 12:10.
+  // Later work is recorded against the task and is not part of this input.
+  for (const id of ['TEST-FAILED-T-104-4-4-2026-12-14', 'TEST-FAILED-T-104-4-4-2026-12-15',
+    'CHECK-T-104-4-4-failed', 'DOC-104-DESIGN']) {
+    addEdge(failureAnalysis.id, id, 'about', '失败分析引用的记录');
+  }
+
   let raw: any = {
     schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
     businessTimeZone: 'Asia/Singapore',
@@ -641,6 +648,7 @@ function applyRevisionTwo(raw: any): any {
     task.agentActivityIds.push(activityId);
     next.edges.push({ id: 'E-REV2-2', from: activityId, to: task.id, kind: 'about', label: 'Agent 活动关联对象' });
     next.edges.push({ id: 'E-REV2-3', from: activityId, to: 'R-101', kind: 'about', label: 'Agent 活动关联需求' });
+    next.edges.push({ id: 'E-REV2-PROOF', from: evidenceId, to: activityId, kind: 'supports', label: '检查清单校验记录' });
     next.events.push({ id: 'EVT-REV2-R101-1', type: 'task-progress', taskStateAtEvent: 'done', at: '2026-12-16T08:20:00Z', label: 'R-101 Implementation 检查清单已完成', requirementId: 'R-101', objectId: task.id, source: 'worknerve-nextgen-synthetic' });
     next.edges.push({ id: 'E-REV2-4', from: 'EVT-REV2-R101-1', to: task.id, kind: 'about', label: '事件关联任务' });
     next.edges.push({ id: 'E-REV2-5', from: 'EVT-REV2-R101-1', to: 'R-101', kind: 'about', label: '事件关联需求' });

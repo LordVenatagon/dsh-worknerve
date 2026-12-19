@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect } from '@playwright/test';
+
+export async function activityJourney({ page, app, attr, key, snap, read, assertRestored }) {
+  const panel = app().locator('#mp-inspector'), list = app().locator('.pop-updates');
+  const query = list.getByRole('searchbox', { name: '筛选本清单' });
+  const analysis = 'ACT-104-2', design = 'DOC-104-DESIGN';
+  const cited = attr('activity-cited', analysis), later = attr('activity-later', analysis);
+  const pass = 'CHECK-T-104-4-4-passed', failure = 'CHECK-T-104-4-4-failed';
+  const source = (action) => page.evaluate(action => fetch('/__worknerve_next/control', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) }).then(r => r.ok), action);
+  const advance = async version => {
+    assert.ok(await source('next'));
+    await expect(app()).toHaveAttribute('data-version', String(version), { timeout: 12000 });
+    await delay(240);
+  };
+  const see = async id => {
+    await query.fill(id);
+    await attr('reading', id).tap();
+    await expect(panel).toHaveAttribute('data-mp-inspector', 'activity');
+    assert.ok(await panel.locator('.wn-reading').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  };
+  const original = await read();
+  await app().locator('.wn-updated').tap();
+  await see(analysis);
+  await expect(cited.locator('[data-visit-event]')).toHaveCount(3);
+  await expect(cited.locator('[data-target="' + design + '"]')).toContainText('v1.3');
+  await expect(later).toHaveCount(0);
+  await snap('activity-input');
+  await attr('ack-toggle', analysis).tap();
+  await advance(2);
+  const second = attr('visit-event', 'TEST-FAILED-T-104-4-4-2026-12-15');
+  await page.setViewportSize({ width: 320, height: 680 });
+  await delay(300);
+  await second.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await second.focus();
+  await delay(150);
+  const line = async () => (await second.boundingBox()).y;
+  const beforeLine = await line();
+  const stable = async () => {
+    await expect(second).toBeFocused();
+    assert.ok(Math.abs(await line() - beforeLine) < 1, 'the run being read must not shift when new records arrive');
+  };
+  await advance(3);
+  await stable();
+  await expect(later).toContainText('等待一致性复测');
+  await expect(later.locator('[data-visit-event]')).toHaveCount(1);
+  await expect(panel.locator('[data-target="T-104-4-4"]')).toContainText('未通过');
+  await advance(4);
+  await stable();
+  await snap('activity-reading');
+  await panel.locator('.wn-reading').evaluate(el => { el.scrollTop = 0; });
+  await delay(160);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await delay(300);
+  await expect(later.locator('[data-visit-event]')).toHaveCount(2);
+  await expect(cited.locator('[data-visit-event]')).toHaveCount(3);
+  await expect(cited.locator('[data-visit-event="' + pass + '"]')).toHaveCount(0);
+  await expect(panel.locator('[data-target="T-104-4-4"]')).toContainText('结果不一致');
+  await expect(attr('ack-toggle', analysis)).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel).toContainText('待确认');
+  await snap('activity-later');
+  for (const id of [pass, failure]) {
+    const entry = attr('visit-event', id);
+    await entry.scrollIntoViewIfNeeded();
+    await delay(120);
+    const top = () => panel.locator('.wn-reading').evaluate(el => el.scrollTop);
+    const before = await top();
+    await entry.tap();
+    await expect(app()).toHaveAttribute('data-event', id);
+    await expect(attr('record', id)).toHaveAttribute('aria-current', 'step');
+    await delay(450);
+    await key('Escape');
+    await expect(entry).toBeFocused();
+    assert.equal(await top(), before);
+  }
+  await attr('target', design).tap();
+  await expect(panel).toContainText('支付流水号');
+  await key('Escape');
+  await expect(attr('target', design)).toBeFocused();
+  await key('Escape');
+  await expect(query).toHaveValue(analysis);
+  await expect(attr('reading', analysis)).toBeFocused();
+  await assertRestored(original, 'from analysis through two executions and a design document');
+  await page.setViewportSize({ width: 320, height: 740 });
+  await delay(400);
+  await see('ACT-101-1');
+  await expect(attr('activity-cited', 'ACT-101-1')).toContainText('v1.2');
+  await expect(attr('target', 'DOC-101-DESIGN-R3')).toHaveCount(0);
+  await attr('target', 'DOC-101-DESIGN').tap();
+  await expect(panel.locator('.wn-version')).toContainText('v1.2');
+  await key('Escape'); await key('Escape');
+  await see('ACT-REV2-R101-1');
+  await expect(panel.locator('[data-reader-action=actual]')).toContainText('16:20:00');
+  await expect(attr('activity-proof', 'ACT-REV2-R101-1')).toContainText('16:20:05');
+  await expect(panel.locator('[data-activity-later]')).toHaveCount(0);
+  await snap('activity-proof');
+  await attr('target', 'EVD-REV2-R101-1').tap();
+  await expect(panel).toHaveAttribute('data-mp-inspector', 'evidence');
+  assert.ok(await source('revoke'));
+  await page.locator('[data-mp-state-panel="revoked"]').waitFor();
+  await expect(app()).toHaveCount(0);
+  return { cited: 3, later: 2, selected: [pass, failure] };
+}

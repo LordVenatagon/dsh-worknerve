@@ -1,3 +1,4 @@
+import { activityDetails, activityLabel } from './activityDetails.ts';
 import { testResults } from './testResults.ts';
 import { sourceTrail } from './sourceTrail.ts';
 import { readingIdentity } from './scene.ts';
@@ -66,7 +67,9 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       icon(h, type, 18), h('span', null, h('strong', null, picker ? withoutContext(p.title) : p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
   };
   const replaced = !target.cluster && target.revision === 'changed';
-  const title = replaced ? kinds[kind] + '已修订' : place.title;
+  const activity = kind === 'activity' && v.activity.get(id);
+  const title = replaced ? kinds[kind] + '已修订' : activity
+    ? activity.agentName + ' · ' + activityLabel(activity.activity) : place.title;
   const mark = owner && !replaced ? ui.marks.get(owner) : undefined;
   const matching = mark?.target.id === id || mark?.alternative?.some(t => t.id === id);
   const fixed = !!owner && ui.pinned?.get(owner)?.id === id;
@@ -224,27 +227,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   }
   if (kind === 'agent') contents.push(group('活动记录',
     v.snapshot.agentActivities.filter(a => a.agentId === id).map(a => item('activity', a.id))));
-  if (kind === 'activity') {
-    const a = v.activity.get(id)!;
-    contents.push(h('p', null, a.summary), summary(fact('活动', a.activity), fact('结果状态', activityState[a.status]),
-      recordedAt('活动时间', a.at)), item('agent', a.agentId));
-    if (a.status === 'pending-confirmation') {
-      const muted = !!ui.acknowledged?.has(a.id);
-      const subjectTask = a.objectId ? v.tasks.get(a.objectId) : undefined;
-      const subjectPhaseKind = subjectTask ? v.phases.get(subjectTask.phaseId)?.kind : undefined;
-      const subjectClosed = subjectTask && subjectPhaseKind !== 'verification'
-        && (subjectTask.state === 'done' || subjectTask.state === 'cancelled');
-      contents.push(h('button', { type: 'button', className: 'wn-shortcut wn-ack-toggle', 'data-ack-toggle': a.id,
-        'aria-pressed': muted, onClick: () => ui.toggleAcknowledged(a.id) },
-        icon(h, muted ? 'bookmark' : 'close', 15), muted ? '恢复提醒（仅本次观察）' : '忽略建议（仅本次观察）'),
-        h('p', { className: 'wn-gap' }, muted
-          ? '此建议仅在本次观察中忽略，来源结果仍为待确认，未确认或修改任何业务事实。'
-          : '仅弱化本次观察中该建议的提醒（个人工作徽标、阅读提示），不确认、不关闭来源建议，也不改变任务、计划或测试结论。'));
-      if (subjectClosed) contents.push(h('p', { className: 'wn-gap', 'data-ack-closed': subjectTask.id },
-        '关联任务已处于“' + taskState[subjectTask.state] + '”；此建议仍为待确认，仅作参考，不计入个人工作。'));
-    }
-    if (a.objectId) contents.push(item(v.phases.has(a.objectId) ? 'phase' : 'task', a.objectId));
-  }
+  if (kind === 'activity' && !target.cluster) contents.push(...activityDetails(ui, target, visit, item));
   if (kind === 'event') {
     const e = v.events.get(id)!;
     contents.push(summary(fact('发生时间', v.time(e.at)), fact('来源', e.source), fact('事件类型', e.type),
