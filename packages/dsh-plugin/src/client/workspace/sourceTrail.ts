@@ -27,6 +27,9 @@ export function sourceTrail(ui: UI, target: Target, visit: (target: Target) => v
   const { h, v } = ui;
   const links = sourceEvents(v, target);
   if (!links.length) return;
+  // Follow the design from submission to implementation. New records
+  // append below the current one, ahead of any changing recommendation.
+  if (target.kind === 'document' && v.documents.get(target.id)?.kind === 'design') links.reverse();
   const entries = links.map(({ event, task }) => {
     const info = eventText(v, task, event);
     const context = runContext(v, task, event);
@@ -42,5 +45,5 @@ export function sourceTrail(ui: UI, target: Target, visit: (target: Target) => v
       h('span', { className: 'wn-trail-open' }, icon(h, 'event', 15), context ? '定位这轮测试' : '定位这条记录',
         icon(h, 'chevron-right', 14)));
   });
-  return { count: links.length, content: h('div', { className: 'wn-trails' }, ...entries) };
+  return { count: links.length, content: h('div', { key: 'source-trail', className: 'wn-trails' }, ...entries) };
 }

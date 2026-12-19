@@ -146,7 +146,7 @@ export function createHttpSyntheticRequirementsSource(baseUrl: string, poll?: {
 // owner re-validates. Malformed pages are passed through as invalid/incomplete
 // rather than guessed or partially committed.
 export async function readRequirementReadUnit(
-  reader: SyntheticRequirementsReader
+  reader: SyntheticRequirementsReader, options?: { acceptDelivery: true }
 ): Promise<SyntheticReadUnitResult> {
   const pages: Readonly<Record<string, unknown>>[] = [];
   for (let pageNumber = 1; pageNumber <= 2; pageNumber += 1) {
@@ -177,7 +177,15 @@ export async function readRequirementReadUnit(
         : []
     };
     if (body.occurrence !== undefined) mapped.occurrence = body.occurrence;
-    pages.push(Object.freeze(mapped));
+    // The legacy schedule-only owner must not silently discard a deliverable.
+    if (Object.hasOwn(body, 'delivery')) {
+      if (!options?.acceptDelivery) return { status: 'invalid' };
+      mapped.delivery = body.delivery;
+    }
+    // A reader may reuse its response buffers on the next call. Capture
+    // each page before yielding so page two cannot rewrite page one's facts.
+    try { pages.push(Object.freeze(structuredClone(mapped))); }
+    catch { return { status: 'invalid' }; }
   }
   return { status: 'ok', pages: Object.freeze(pages) };
 }

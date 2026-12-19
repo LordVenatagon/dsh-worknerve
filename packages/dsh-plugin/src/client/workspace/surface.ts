@@ -109,8 +109,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const blocked = !!schedule && schedule !== 'current' && schedule !== 'connecting';
     const sourceNote = schedule && {
       connecting: '正在核对 R-101 的两页来源，暂时显示上次确认的计划。',
-      current: 'R-101 改期由独立合成来源自动送达。其他需求保留原计划。',
-      gap: '缺少中间版本，正在补读。R-101 仍显示上次确认的计划。',
+      current: clock === 'trial' ? 'R-101 改期由独立合成来源自动送达。跨日演练在两次改期后暂停来源更新。'
+        : 'R-101 改期和交付物由独立合成来源自动送达。其他需求保留原计划。',
+      gap: 'R-101 缺少中间版本，正在补读。当前显示上次确认的计划和交付物。',
       invalid: 'R-101 来源内容不一致，正在重试。仍显示上次确认的计划。',
       unavailable: 'R-101 暂时连不上来源，正在重试。仍显示上次确认的计划。'
     }[schedule];

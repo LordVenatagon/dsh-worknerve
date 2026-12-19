@@ -1,5 +1,7 @@
 import type { NextGenApplyResult, NextGenSourceSnapshot } from '@worknerve/contracts/nextgen';
-import { canonicalJsonText } from '../domains/adapter/nextgen.ts';
+import { canonicalJsonText, parseNextGenInstant } from '../domains/adapter/nextgen.ts';
+import { applyDelivery, readDelivery } from '../domains/adapter/r101-delivery.ts';
+import { businessDateFormatter } from '../domains/perception/nextgen.ts';
 import { validateReadUnit } from '../infrastructure/r101-store.ts';
 import type { NextGenStore, ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 
@@ -47,8 +49,17 @@ export function scheduleSource(store: NextGenStore, stream: string | undefined, 
       if (revision === undefined || !observedAt ||
           (unit.occurredAt && Date.parse(unit.occurredAt) > Date.parse(observedAt))) return 'invalid';
       if (revision < prior.revision) return 'stale';
-      if (revision > prior.revision + 1) return 'gap';
-      const digest = await hash(canonicalJsonText(unit));
+      const delivery = readDelivery(pages);
+      if (delivery === 'invalid') return 'invalid';
+      const at = parseNextGenInstant(unit.occurredAt);
+      if (delivery && (!at || !parseNextGenInstant(observedAt) || !unit.basis?.source?.trim() ||
+          unit.basis.version !== revision)) return 'invalid';
+      if (revision > prior.revision + 1) {
+        if ((prior.pendingThrough ?? 0) >= revision) return 'gap';
+        return store.recordScheduleGap(prior, revision, grant.subject, grant.generation) ? 'gap' : 'stale';
+      }
+      // Preserve the exact identity of existing schedule-only revisions.
+      const digest = await hash(canonicalJsonText(delivery ? { ...unit, delivery } : unit));
       if (!authorized()) return 'revoked';
       if (store.meta().version !== base.version) return 'stale';
       if (revision === prior.revision) return digest === prior.digest ? 'replayed' : 'conflict';
@@ -57,20 +68,26 @@ export function scheduleSource(store: NextGenStore, stream: string | undefined, 
       if (!previous || previous.version !== base.version) return 'stale';
       if (Date.parse(observedAt) < Date.parse(previous.observedAt)) return 'stale';
       const target = previous.requirements.find(r => r.id === 'R-101');
-      if (!target || target.currentPlan === unit.date || target.scheduleCoverage !== 'complete') return 'invalid';
-      const update = { ...target, currentPlan: unit.date, changes: [...target.changes, {
-        prior: target.currentPlan, next: unit.date, basis: unit.basis,
-        ...(unit.occurredAt ? { occurredAt: unit.occurredAt } : {})
-      }] };
-      // Copy only source fields. Trusted metadata, calendar subscriptions,
-      // status, reader receipts and projections must stay out of the digest.
-      const { businessTimeZone, calendar, people, documents, systems, events, evidence, agentActivities, edges } = previous;
-      const result = await commit({
+      if (!target || target.scheduleCoverage !== 'complete') return 'invalid';
+      // One transition per revision. A new edition has to confirm the
+      // current delivery date, never create a fictitious reschedule.
+      if ((target.currentPlan === unit.date) !== !!delivery) return 'invalid';
+      const { businessTimeZone, calendar, requirements, people, documents, systems, events, evidence, agentActivities, edges } = previous;
+      const source: NextGenSourceSnapshot = {
         schema: 'worknerve.nextgen.source.v1', sourceRevision: previous.sourceRevision + 1,
         observedAt, businessTimeZone, ...(calendar ? { calendar } : {}),
-        requirements: previous.requirements.map(r => r === target ? update : r),
-        people, documents, systems, events, evidence, agentActivities, edges
-      }, base.epoch, {
+        requirements, people, documents, systems, events, evidence, agentActivities, edges
+      };
+      const next = delivery
+        ? applyDelivery(source, delivery, unit.basis!, at!, businessDateFormatter(businessTimeZone).format(new Date(at!)))
+        : { ...source, requirements: requirements.map(r => r !== target ? r : {
+          ...r, currentPlan: unit.date, changes: [...r.changes, {
+            prior: r.currentPlan, next: unit.date, basis: unit.basis,
+            ...(unit.occurredAt ? { occurredAt: unit.occurredAt } : {})
+          }]
+        }) };
+      if (!next) return 'invalid';
+      const result = await commit(next, base.epoch, {
         expectedVersion: base.version, subject: grant.subject, generation: grant.generation,
         cursor: { stream, revision, digest }
       });

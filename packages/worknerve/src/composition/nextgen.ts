@@ -148,6 +148,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     };
     return {
       subject, generation,
+      hasR101Gap() {
+        return !closed && !!options.r101Stream && authorized() && store.scheduleCursor()?.pendingThrough !== undefined;
+      },
       query(selector: NextGenQuery): NextGenQueryResult {
         if (closed || !authorized()) return { status: 'unavailable', reason: 'grant-required' };
         const result = runQuery(selector, { subject, generation });

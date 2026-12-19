@@ -29,19 +29,25 @@ export function scheduleFeed(url: string, trace: boolean) {
     state = 'connecting';
   }
   function start(runtime: Runtime) {
-    if (lifetime || !runtime.openView('A')) return;
+    const view = runtime.openView('A');
+    if (lifetime || !view) return;
     lifetime = new AbortController();
     const { signal } = lifetime;
+    const pending = () => view.hasR101Gap();
+    if (pending()) publish('gap');
     let failures = 0;
     async function poll() {
       if (signal.aborted) return;
       const outcome = await runtime.receiveR101(after =>
-        readRequirementReadUnit(createHttpSyntheticRequirementsSource(url, { after, signal })))
+        readRequirementReadUnit(createHttpSyntheticRequirementsSource(url, { after, signal }), { acceptDelivery: true }))
         .catch(() => 'unavailable' as const);
       if (signal.aborted) return;
       if (outcome === 'revoked') return stop();
       const ok = outcome === 'ok' || outcome === 'replayed';
-      publish(ok ? 'current' : outcome === 'gap' ? 'gap' : outcome === 'unavailable' ? 'unavailable' : 'invalid');
+      // "No change" and a successful intermediate commit both leave a
+      // previously observed gap open. Keep polling from the durable cursor.
+      publish(outcome === 'gap' || (ok && pending()) ? 'gap'
+        : ok ? 'current' : outcome === 'unavailable' ? 'unavailable' : 'invalid');
       failures = ok ? 0 : Math.min(failures + 1, 3);
       if (trace && outcome !== 'replayed') console.log('WORKNERVE_NEXTGEN_R101 ' + outcome);
       if (signal.aborted) return;

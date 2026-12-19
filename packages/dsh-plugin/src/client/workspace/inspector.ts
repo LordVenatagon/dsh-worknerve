@@ -211,7 +211,12 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       d.updatedAt ? '更新于 ' + v.time(d.updatedAt) : '更新时间未知',
       owner && timeButton(ui, { ...target, req: owner }, '定位更新时间', 'short'));
     const trail = sourceTrail(ui, target, visit);
-    if (trail) (trail.count === 1 ? contents : references).push(trail.content);
+    // Keep the body of a live design in place when a later implementation
+    // record adds a second reference. A single test report can lead with its run.
+    if (trail) {
+      if (d.kind === 'design') references.unshift(trail.content);
+      else (trail.count === 1 ? contents : references).push(trail.content);
+    }
     contents.push(h('div', { className: 'wn-doc', 'data-body': !!d.text }, body));
     references.push(group('关联任务', (v.documentTasks.get(id) ?? []).map(t => item('task', t.id))),
       group('关联需求', (v.documentRequirements.get(id) ?? []).filter(r => r !== owner).map(r => item('requirement', r))));

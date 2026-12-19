@@ -73,11 +73,78 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await chosen.getByRole('button', { name: '定位发生时间' }).click();
   await expect(attr('located', 'R-101/change/1')).toContainText('14:45');
   await snap('source-occurrence');
+
+  // Stay on the original edition through an independent revision. Then
+  // leave that edition open when the implementation submits its evidence.
+  await key('Escape');
+  await button('关闭详情').click();
+  await key('Control+k');
+  await page.getByRole('combobox').fill('DOC-101-DESIGN');
+  await key('Enter');
+  const body = panel.locator('.wn-doc');
+  await expect(body).toContainText('切换候选版本');
+  const original = await body.innerText();
+  const close = button('关闭详情');
+  await close.focus();
+  const originalView = await read();
+  await snap('source-reading');
+  await expect(app()).toHaveAttribute('data-version', '4', { timeout: 23000 });
+  const edition = attr('edition', 'DOC-101-DESIGN-R3');
+  await expect(edition).toContainText('新版本 v1.3');
+  assert.equal(await body.innerText(), original);
+  await expect(close).toBeFocused();
+  await assertRestored(originalView, 'a real revision preserves the prior edition');
+  const revised = await workspace(page);
+  assert.equal(revised.requirements[0].phases[1].tasks[0].state, 'active');
+  assert.ok(revised.unread.some(n => n.id === 'DOC-101-DESIGN-R3'));
+  await snap('source-revision');
+  await edition.click();
+  await expect(body).toContainText('最近一次快照编号');
+  const revision = attr('visit-event', 'REVISION-101-9');
+  await expect(revision).toContainText('15:20:00');
+  await revision.focus();
+  const top = () => body.evaluate(element => element.getBoundingClientRect().top);
+  const beforeCompletion = await top();
+  const revisionTop = await revision.evaluate(el => el.getBoundingClientRect().top);
+  await snap('source-v13');
+  await expect(app()).toHaveAttribute('data-version', '5', { timeout: 24000 });
+  const implemented = attr('visit-event', 'IMPLEMENTED-101-10');
+  await expect(implemented).toContainText('15:45:00');
+  await expect(revision).toBeFocused();
+  assert.ok(Math.abs(await top() - beforeCompletion) < 2, 'new proof does not move the body');
+  assert.ok(Math.abs(await revision.evaluate(el => el.getBoundingClientRect().top) - revisionTop) < 2,
+    'implementation record leaves the focused revision in place');
+  await snap('source-completed');
+  await implemented.click();
+  await expect(app()).toHaveAttribute('data-event', 'IMPLEMENTED-101-10');
+  await expect(attr('record', 'IMPLEMENTED-101-10')).toHaveAttribute('aria-current', 'step');
+  await expect(attr('work-row', 'T-101-2-1')).toHaveAttribute('data-state', '已完成');
+  await snap('source-implementation');
+  const receipt = attr('moment', 'IMPLEMENTED-101-10').locator('[data-object="TRIAL-101-10"]');
+  await receipt.click();
+  await expect(panel).toContainText('缺少快照编号时保持待核实');
+  await expect(panel).toContainText('15:45:05');
+  await expect(panel).toContainText('synthetic-release-desk');
+  await snap('source-completion-proof');
+  await key('Escape');
+  await expect(app()).toHaveAttribute('data-event', 'IMPLEMENTED-101-10');
+  await key('Escape');
+  await expect(implemented).toBeFocused();
+  await key('Escape');
+  await expect(edition).toBeFocused();
+  assert.equal(await body.innerText(), original);
+  const final = await workspace(page);
+  assert.deepEqual(final.requirements[0].changes, at22.requirements[0].changes);
+  assert.deepEqual(final.requirements.slice(1), at22.requirements.slice(1));
+  assert.deepEqual(final.requirements[0].nextNode, row.nextNode);
+  assert.equal(final.requirements[0].phases[1].tasks[1].state, 'blocked');
+  assert.ok(!final.unread.some(n => n.id === 'DOC-101-DESIGN-R3'));
+  await snap('source-return');
   return { camera, reading, commitments: [18, 20, 22], node: row.nextNode.plannedDate };
 }
 
 export async function afterRestart({ page, app, attr, button, snap }) {
-  await expect(app()).toHaveAttribute('data-version', '3');
+  await expect(app()).toHaveAttribute('data-version', '5');
   const prior = await workspace(page, 2);
   const now = await workspace(page);
   assert.equal(prior.requirements[0].currentPlan, '2026-12-20');
@@ -85,6 +152,16 @@ export async function afterRestart({ page, app, attr, button, snap }) {
   assert.ok(Date.parse(now.workCalendar.observedAt) <= Date.parse(now.observedAt));
   assert.equal(now.requirements[0].nextNode.plannedDate, '2026-12-20');
   assert.equal(now.requirements[0].changes.length, 2);
+  assert.ok(!prior.documents.some(d => d.id === 'DOC-101-DESIGN-R3'));
+  assert.ok(!now.unread.some(n => n.id === 'DOC-101-DESIGN-R3'));
+  await attr('day-summary', '2026-12-15').tap();
+  await attr('reading', 'DOC-101-DESIGN-R3').tap();
+  await expect(app().locator('#mp-inspector .wn-doc')).toContainText('快照编号');
+  await expect(attr('visit-event', 'IMPLEMENTED-101-10')).toContainText('15:45:00');
+  await attr('edition', 'DOC-101-DESIGN').tap();
+  await expect(app().locator('#mp-inspector .wn-doc')).not.toContainText('快照编号');
+  await snap('source-old-mobile');
+  await button('关闭详情').tap();
   await attr('day-summary', '2026-12-15').tap();
   await attr('reading', 'R-101/change/1').tap();
   const selected = app().locator('#mp-inspector .wn-record[data-chosen=true]');
@@ -94,6 +171,8 @@ export async function afterRestart({ page, app, attr, button, snap }) {
   const scope = await page.request.get(new URL('/__worknerve_next/workspace?requirementId=R-101', page.url()).href);
   const context = await scope.json();
   assert.equal(context.version, now.version);
+  assert.ok(context.related.evidence.some(e => e.id === 'TRIAL-101-10' && e.taskId === 'T-101-2-1'));
+  assert.ok(context.edges.some(e => e.from === 'DOC-101-DESIGN-R3' && e.to === 'IMPLEMENTED-101-10'));
   assert.equal(context.sourceRevision, now.sourceRevision);
   assert.deepEqual(context.outlook.deadlines, now.outlook.deadlines.filter(d => d.requirementId === 'R-101'));
   assert.equal(context.outlook.deadlines.find(d => d.kind === 'delivery').daysAfterNextNode, 2);

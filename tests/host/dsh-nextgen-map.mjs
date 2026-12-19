@@ -866,7 +866,7 @@ try {
     await afterRestart({ page, app, attr, button, snap });
     await page.close();
     await stop();
-    evidence.events.push('two independent source transitions, selected proof, exact timeline return, mobile restart and revoke');
+    evidence.events.push('two source reschedules, document revision, completion proof, exact timeline return, mobile restart and revoke');
   }
   if (run('--calendar')) {
     const { calendarJourney } = await import('./nextgen-calendar.mjs');

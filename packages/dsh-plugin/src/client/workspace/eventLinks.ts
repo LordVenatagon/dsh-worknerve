@@ -7,6 +7,7 @@ export function eventText(v: View, branch: { id: string }, e: Signal) {
   const i = runs.indexOf(e);
   if (i >= 0) return { tag: '第 ' + (runs.length - i) + ' 轮', state: e.type === 'test-passed' ? '通过' : '未通过', title: e.label };
   if (e.type === 'task-started') return { tag: '开始', state: '', title: '开始执行' };
+  if (e.type === 'document-revised') return { tag: '修订', state: '', title: e.label };
   if (e.type === 'repair') return { tag: '修复', state: '', title: e.label };
   if (e.type === 'blocked') return { tag: '受阻', state: '受阻', title: e.label };
   return { tag: '进展', state: '', title: e.label };
