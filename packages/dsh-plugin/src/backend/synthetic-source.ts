@@ -22,7 +22,7 @@ export type SyntheticUpdateHint = Readonly<{
 
 export type SyntheticPageRead =
   | Readonly<{ status: 'ok'; body: unknown }>
-  | Readonly<{ status: 'invalid' | 'unavailable' }>;
+  | Readonly<{ status: 'invalid' | 'unavailable' | 'unchanged' }>;
 
 export interface SyntheticRequirementsReader {
   readonly name: string;
@@ -31,7 +31,7 @@ export interface SyntheticRequirementsReader {
 
 export type SyntheticReadUnitResult =
   | Readonly<{ status: 'ok'; pages: readonly Readonly<Record<string, unknown>>[] }>
-  | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
+  | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' | 'unchanged' }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -93,16 +93,44 @@ export function createBuiltinSyntheticRequirementsSource(hint: SyntheticUpdateHi
 
 // Real loopback HTTP reader for an external synthetic requirements provider.
 // The provider owns the committed date/occurrence/basis values in its pages.
-export function createHttpSyntheticRequirementsSource(baseUrl: string): SyntheticRequirementsReader {
+export function createHttpSyntheticRequirementsSource(baseUrl: string, poll?: {
+  after: number; signal: AbortSignal;
+}): SyntheticRequirementsReader {
   return {
     name: 'loopback-http-synthetic-requirements',
     async readPage(page) {
       try {
         const separator = baseUrl.includes('?') ? '&' : '?';
-        const response = await fetch(baseUrl + separator + 'page=' + String(page), {
-          method: 'GET', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000)
+        const cursor = poll ? '&after=' + String(poll.after) : '';
+        const timeout = AbortSignal.timeout(5000);
+        const response = await fetch(baseUrl + separator + 'page=' + String(page) + cursor, {
+          method: 'GET', headers: { accept: 'application/json' }, redirect: 'error',
+          signal: poll ? AbortSignal.any([poll.signal, timeout]) : timeout
         });
-        if (response.status !== 200) return { status: 'unavailable' };
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          return { status: poll && response.status === 204 && page === 1 ? 'unchanged' : 'unavailable' };
+        }
+        if (poll) {
+          // Only a small synthetic page is expected. Bound the decoded bytes
+          // even with chunked transfer or a misleading Content-Length.
+          if (!response.body) return { status: 'invalid' };
+          const reader = response.body.getReader();
+          const bytes = new Uint8Array(64 * 1024);
+          let size = 0;
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            if (size + chunk.value.length > bytes.length) {
+              await reader.cancel(); return { status: 'invalid' };
+            }
+            bytes.set(chunk.value, size);
+            size += chunk.value.length;
+          }
+          try {
+            return { status: 'ok', body: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))) };
+          } catch { return { status: 'invalid' }; }
+        }
         let body: unknown;
         try { body = await response.json(); } catch { return { status: 'invalid' }; }
         return { status: 'ok', body };
@@ -128,6 +156,7 @@ export async function readRequirementReadUnit(
     } catch {
       return { status: 'unavailable' };
     }
+    if (reading.status === 'unchanged' && pageNumber === 1) return { status: 'unchanged' };
     if (reading.status === 'unavailable') return { status: 'unavailable' };
     if (reading.status !== 'ok') return { status: 'invalid' };
     if (!isRecord(reading.body)) return { status: 'invalid' };

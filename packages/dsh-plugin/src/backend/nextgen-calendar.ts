@@ -10,9 +10,10 @@ const binding = {
   from: '2026-11-01', through: '2027-01-31'
 } as const;
 
-function demoFile(changed: boolean) {
+function demoFile(changed: boolean, observedAt: string) {
+  const stamp = 'DTSTAMP:' + observedAt.replace(/[-:]/g, '');
   const exception = (date: string, category: string, label: string) => [
-    'BEGIN:VEVENT', 'UID:day-' + date, 'DTSTAMP:20261216T063000Z',
+    'BEGIN:VEVENT', 'UID:day-' + date, stamp,
     'DTSTART;VALUE=DATE:' + date, 'CATEGORIES:' + category, 'SUMMARY:' + label, 'END:VEVENT'
   ];
   return [
@@ -21,7 +22,7 @@ function demoFile(changed: boolean) {
     ...(changed ? exception('20261217', 'HOLIDAY', '项目调休') : []),
     ...exception('20261225', 'HOLIDAY', '年末假期'),
     ...exception('20270101', 'HOLIDAY', '新年假期'),
-    'BEGIN:VEVENT', 'UID:team-review', 'DTSTAMP:20261216T063000Z',
+    'BEGIN:VEVENT', 'UID:team-review', stamp,
     'DTSTART:20261217T020000Z', 'DTEND:20261217T023000Z', 'SUMMARY:交付协调会', 'END:VEVENT',
     'END:VCALENDAR', ''
   ].join('\r\n');
@@ -29,7 +30,7 @@ function demoFile(changed: boolean) {
 
 /** The sandbox simulates an approved connector. A notification never
  * carries calendar content. A real connector owns its own upstream cursor. */
-export async function createBuiltinCalendarSource() {
+export async function createBuiltinCalendarSource(scenario: 'demo' | 'schedule' = 'demo') {
   let changed = false;
   const feed = await subscribeICalendar({
     ...binding, subject: 'A', label: '项目工作日历',
@@ -38,7 +39,10 @@ export async function createBuiltinCalendarSource() {
     async read(url, { checkpoint }) {
       if (url !== 'https://calendar.example.invalid/project.ics') throw new Error('Unknown demo calendar');
       changed ||= checkpoint >= 2;
-      return { text: demoFile(changed), revision: changed ? 2 : 1, observedAt: changed ? '2026-12-16T07:45:00Z' : '2026-12-16T06:30:00Z' };
+      const observedAt = scenario === 'schedule'
+        ? (changed ? '2026-12-15T00:45:00Z' : '2026-12-15T00:30:00Z')
+        : (changed ? '2026-12-16T07:45:00Z' : '2026-12-16T06:30:00Z');
+      return { text: demoFile(changed, observedAt), revision: changed ? 2 : 1, observedAt };
     }
   });
   return {

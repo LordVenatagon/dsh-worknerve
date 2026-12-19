@@ -1,0 +1,62 @@
+import type { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
+import { createHttpSyntheticRequirementsSource, readRequirementReadUnit } from './synthetic-source.ts';
+
+type Runtime = ReturnType<typeof createNextGenWorkspaceRuntime>;
+type Health = 'connecting' | 'current' | 'gap' | 'unavailable' | 'invalid';
+
+// An explicit isolated synthetic provider only. The stable ID in the path
+// survives ephemeral ports. No hostnames, redirects, credentials or query.
+export function scheduleFeed(url: string, trace: boolean) {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/requirements\/([a-zA-Z0-9_-]{1,64})$/.exec(url);
+  if (!match || Number(match[1]) > 65535 || new URL(url).href !== url)
+    throw new Error('Invalid local schedule provider');
+  let state: Health = 'connecting';
+  const listeners = new Set<(status: Health) => void>();
+  let lifetime: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function publish(status: Health) {
+    if (state === status) return;
+    state = status;
+    for (const listener of [...listeners]) {
+      try { listener(status); } catch { /* isolate disconnected streams */ }
+    }
+  }
+  function stop() {
+    clearTimeout(timer);
+    lifetime?.abort();
+    lifetime = undefined;
+    state = 'connecting';
+  }
+  function start(runtime: Runtime) {
+    if (lifetime || !runtime.openView('A')) return;
+    lifetime = new AbortController();
+    const { signal } = lifetime;
+    let failures = 0;
+    async function poll() {
+      if (signal.aborted) return;
+      const outcome = await runtime.receiveR101(after =>
+        readRequirementReadUnit(createHttpSyntheticRequirementsSource(url, { after, signal })))
+        .catch(() => 'unavailable' as const);
+      if (signal.aborted) return;
+      if (outcome === 'revoked') return stop();
+      const ok = outcome === 'ok' || outcome === 'replayed';
+      publish(ok ? 'current' : outcome === 'gap' ? 'gap' : outcome === 'unavailable' ? 'unavailable' : 'invalid');
+      failures = ok ? 0 : Math.min(failures + 1, 3);
+      if (trace && outcome !== 'replayed') console.log('WORKNERVE_NEXTGEN_R101 ' + outcome);
+      if (signal.aborted) return;
+      timer = setTimeout(poll, 1500 * 2 ** failures);
+      timer.unref();
+    }
+    void poll();
+  }
+
+  return {
+    stream: match[2], start, stop,
+    subscribe(listener: (status: Health) => void) {
+      listener(state);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }
+  };
+}

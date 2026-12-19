@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity or --calendar.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--source'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar or --source.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -26,11 +26,11 @@ let db = join(state, 'map.sqlite');
 const record = process.env.WORKNERVE_MAP_RECORD === '1';
 const evidence = { started: new Date().toISOString(), screenshots: [], positions: [], events: [], errors: [] };
 let child, exited, browser, page;
-function start() {
+function start(live = false) {
   const env = { ...process.env, WORKNERVE_DSH_NEXTGEN_DB: db, WORKNERVE_DSH_WORKBENCH_TRACE: '1' };
   delete env.WORKNERVE_DSH_WORKBENCH_MODE;
   delete env.WORKNERVE_DSH_WORKBENCH_DB;
-  child = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', '--state', state],
+  child = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', '--state', state, ...(live ? ['--live-r101'] : [])],
     { env, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   exited = new Promise(resolve => child.once('close', resolve));
   child.stderr.resume();
@@ -828,7 +828,7 @@ try {
       const { seedShared } = await import('./nextgen-shared.mjs');
       await seedShared(db);
     }
-    await enter(await start(), size, record ? { ...options, recordVideo: { dir, size } } : options);
+    await enter(await start(name === 'source'), size, record ? { ...options, recordVideo: { dir, size } } : options);
     evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
     const video = page.video();
     await page.close();
@@ -849,6 +849,15 @@ try {
     const { signalJourney } = await import('./nextgen-signals.mjs');
     await exercise('signals', signalJourney);
     evidence.events.push('deadline conflicts, exception dates, document history, off-screen rescheduling, unread persistence and live playback');
+  }
+  if (run('--source')) {
+    const { scheduleJourney, afterRestart } = await import('./nextgen-schedule-source.mjs');
+    await exercise('source', scheduleJourney);
+    await enter(await start(true), { width: 390, height: 844 }, { hasTouch: true });
+    await afterRestart({ page, app, attr, button, snap });
+    await page.close();
+    await stop();
+    evidence.events.push('two independent source transitions, selected proof, exact timeline return, mobile restart and revoke');
   }
   if (run('--calendar')) {
     const { calendarJourney } = await import('./nextgen-calendar.mjs');

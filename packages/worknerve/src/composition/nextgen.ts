@@ -7,6 +7,8 @@ import type {
   NextGenApplyResult, NextGenCalendarSubscription, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
   NextGenSourceSnapshot, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
+import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
+import { scheduleSource } from './schedule-source.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
@@ -20,6 +22,8 @@ async function sha256Hex(text: string): Promise<string> {
 
 export interface NextGenWorkspaceRuntimeOptions {
   readonly databasePath: string;
+  /** Isolated two-page synthetic R-101 stream. Only the initial portfolio is ingested wholesale. */
+  readonly r101Stream?: string;
   readonly calendar?: NextGenCalendarSubscription;
 }
 export interface NextGenObserveCallbacks {
@@ -30,20 +34,30 @@ export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRu
 
 export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
   const store = openNextGenStore(options.databasePath);
-  const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   let closed = false;
+  let schedule: ReturnType<typeof scheduleSource>;
+  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit); }
+  catch (error) { store.close(); throw error; }
+  const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
 
   async function ingest(raw: unknown, opts: { expectedEpoch?: number } = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
+    const bootstrap = schedule.bootstrap();
+    if (options.r101Stream && !bootstrap) return { status: 'conflict' };
+    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap);
+  }
+
+  async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit): Promise<NextGenApplyResult> {
     const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
     const observation = mapped.observation;
     const canonical = canonicalJsonText(observation);
     const hex = await sha256Hex(canonical);
+    if (closed) return { status: 'unavailable' };
     return store.applyObservation({
       observation, arrivals: nextGenArrivals, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
-      expectedEpoch: opts.expectedEpoch ?? store.meta().epoch,
+      expectedEpoch, ...(schedule ? { schedule } : {}),
       committedAt: observation.observedAt, sourceRevision: observation.sourceRevision
     });
   }
@@ -169,6 +183,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   return {
     ingest,
+    receiveR101: schedule.receive,
     calendarReady: () => calendar?.ready() ?? Promise.resolve(),
     openView,
     query(subject: string, selector: NextGenQuery): NextGenQueryResult {

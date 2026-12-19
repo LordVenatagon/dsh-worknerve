@@ -6,11 +6,12 @@ import { clearSceneStorage } from './scene.ts';
 
 const base = '/__worknerve_next';
 export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next';
+export type ScheduleHealth = 'connecting' | 'current' | 'gap' | 'unavailable' | 'invalid';
 type Action = WorkspaceCommand | 'seen';
 type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
-  | Readonly<{ state: 'ready'; view: View; seen: ReadonlySet<string>; refreshing: boolean }>
+  | Readonly<{ state: 'ready'; view: View; schedule?: ScheduleHealth; seen: ReadonlySet<string>; refreshing: boolean }>
 );
 const panel = (state: Panel): State => ({ state, pendingAction: state === 'revoking' ? 'revoke' : null, failure: '' });
 const denied = (response: Response) => response.status === 401 || response.status === 403;
@@ -129,6 +130,17 @@ export function createWorkspaceClient() {
       expected = version;
       signal.addEventListener('abort', () => stream.close(), { once: true });
       stream.onerror = fail;
+      let schedule: ScheduleHealth | undefined;
+      stream.addEventListener('schedule', event => {
+        if (signal.aborted) return;
+        try {
+          const { status } = JSON.parse((event as MessageEvent<string>).data);
+          if (!['connecting', 'current', 'gap', 'unavailable', 'invalid'].includes(status)) return fail();
+          schedule = status;
+          const current = getSnapshot();
+          if (current.state === 'ready' && current.schedule !== schedule) publish({ ...current, schedule });
+        } catch { fail(); }
+      });
       stream.addEventListener('keepalive', () => {
         if (signal.aborted) return;
         watch.pulse();
@@ -194,7 +206,7 @@ export function createWorkspaceClient() {
             (!snapshot.workCalendar || snapshot.workCalendar.sequence < current.view.snapshot.workCalendar.sequence)) return fail();
           const refreshing = quiet || behind(snapshot);
           if (!behind(snapshot)) watch.received();
-          publish({ ...current, state: 'ready', view, refreshing, seen: new Set<string>() });
+          publish({ ...current, state: 'ready', view, ...(schedule ? { schedule } : {}), refreshing, seen: new Set<string>() });
         } catch { fail(); }
       }
       for (const type of ['invalidate', 'snapshot', 'calendar', 'seen', 'closed']) {

@@ -52,6 +52,16 @@ export const builtinNextGenRevisions = [1, 2, 3, 4] as const;
 
 /** Initial portfolio, schedule update, repair handoff and scoped retest. */
 export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevisions[number] = 1): NextGenSourceSnapshot {
+  return buildPortfolio(revision, false);
+}
+
+// The independent two-page stream starts before either reschedule. Generate
+// the same portfolio as of that morning, never relabel the later demo as past.
+export function buildR101SourceBaseline(): NextGenSourceSnapshot {
+  return buildPortfolio(1, true);
+}
+
+function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiving: boolean): NextGenSourceSnapshot {
   const requirements: any[] = [];
   const documents: any[] = [];
   const events: any[] = [];
@@ -60,12 +70,12 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
   const edges: any[] = [];
   const people: any[] = PEOPLE.map(([id, name, role, title, team]) => ({ id, name, role, title, team }));
   const systems: any[] = SYSTEMS.map(([id, name, kind]) => ({ id, name, kind }));
-  const observedBase = revision === 1 ? '2026-12-16T07:00:00Z' : '2026-12-16T08:25:00Z';
+  const observedBase = receiving ? '2026-12-15T01:00:00Z' : revision === 1 ? '2026-12-16T07:00:00Z' : '2026-12-16T08:25:00Z';
   // Every generated observation fact anchors to the earlier snapshot instant so
   // revision 2 advances only the real business changes it applies (R-103 and
   // R-101) and never rewrites unrelated samples. The local business day, not
   // the UTC date, decides when an observed instant counts as "today".
-  const factObservation = '2026-12-16T07:00:00Z';
+  const factObservation = receiving ? observedBase : '2026-12-16T07:00:00Z';
   const today = localDate(factObservation, 'Asia/Singapore');
   const yesterday = addDays(today, -1);
   let edgeSeq = 0;
@@ -82,10 +92,10 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
     const systemId = systems[i % systems.length].id;
     const isR101 = i === 0;
     const original = isR101 ? '2026-12-18' : addDays('2026-12-08', (i * 3) % 34);
-    const rescheduled = isR101 || i % 4 === 1 || i % 7 === 0;
-    const current = isR101 ? '2026-12-26' : addDays(original, rescheduled ? 2 + (i % 3) * 2 : 0);
+    const rescheduled = isR101 ? !receiving : i % 4 === 1 || i % 7 === 0;
+    const current = isR101 ? (receiving ? original : '2026-12-26') : addDays(original, rescheduled ? 2 + (i % 3) * 2 : 0);
     const changes: any[] = [];
-    if (isR101) {
+    if (isR101 && !receiving) {
       changes.push(
         { prior: '2026-12-18', next: '2026-12-20', occurredAt: '2026-12-15T02:30:00Z', basis: { id: 'SYN-R101-2026-12-20', label: '合成需求源改期到 2026-12-20', observedAt: '2026-12-15T02:30:05Z', source: 'worknerve-synthetic-requirements', version: 7 } },
         { prior: '2026-12-20', next: '2026-12-22', occurredAt: '2026-12-15T06:45:00Z', basis: { id: 'SYN-R101-2026-12-22', label: '合成需求源改期到 2026-12-22', observedAt: '2026-12-15T06:45:05Z', source: 'worknerve-synthetic-requirements', version: 8 } },
@@ -291,7 +301,7 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
       requirementId: id, objectId: activityTask.id, status: agentStatus,
       summary: id + ' · ' + activityTask.title + ' 的合成 Agent 活动（不替代业务事实）。'
     };
-    if (isR101) {
+    if (isR101 && !receiving) {
       activity.status = 'completed';
       activity.at = '2026-12-16T04:00:00Z';
       activity.summary = '发布检查清单的实现需要对照设计文档核对三组检查项。回退演练仍在等待联调。';
@@ -358,6 +368,13 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
     addEdge(releaseDesign.id, releaseDesign.links[0], 'about', '设计文档关联任务');
     addEdge(agentActivities[0].id, releaseDesign.id, 'about', '规划摘要引用的设计文档');
   }
+
+  let raw: NextGenSourceSnapshot = {
+    schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
+    businessTimeZone: 'Asia/Singapore',
+    requirements, people, documents, systems, events, evidence, agentActivities, edges
+  };
+  if (receiving) return raw;
 
   // Two levels of work in the sample: development handoffs and parallel
   // test tracks. A completed test run carries a separate result event.
@@ -590,11 +607,6 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
     addEdge(failureAnalysis.id, id, 'about', '失败分析引用的记录');
   }
 
-  let raw: any = {
-    schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
-    businessTimeZone: 'Asia/Singapore',
-    requirements, people, documents, systems, events, evidence, agentActivities, edges
-  };
   if (revision >= 2) raw = applyRevisionTwo(raw);
   if (revision === 3 || revision === 4) return applyMigrationRetest(raw, revision);
   return raw as NextGenSourceSnapshot;

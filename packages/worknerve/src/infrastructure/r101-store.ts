@@ -314,7 +314,7 @@ type ReadUnitValidation =
   | Readonly<{ status: 'ok'; date: string; occurredAt?: string; basis?: R101OccurrenceBasis; sourceRevision?: number }>
   | Readonly<{ status: 'incomplete' | 'invalid' | 'unavailable' }>;
 
-function validateReadUnit(readUnit: unknown, expectedRequirementId: string): ReadUnitValidation {
+export function validateReadUnit(readUnit: unknown, expectedRequirementId: string): ReadUnitValidation {
   if (!readUnit || typeof readUnit !== 'object') return { status: 'invalid' };
   const status = (readUnit as { status?: unknown }).status;
   if (status === 'incomplete' || status === 'invalid' || status === 'unavailable') {

@@ -496,3 +496,25 @@ test('a new business snapshot cannot acknowledge the wrong calendar or revive a 
   assert.equal(state().state, 'revoked');
   assert.equal(state().view, undefined);
 });
+
+test('independent schedule health is scoped to the live connection and never synthesizes a business revision', async t => {
+  const { streams, state } = harness(t);
+  await turn();
+  const [stream] = streams;
+  stream.emit({ type: 'schedule', status: 'connecting' });
+  assert.equal(state().state, 'loading');
+  stream.emit(frame(1));
+  assert.equal(state().schedule, 'connecting');
+  const before = state().view;
+  for (const status of ['current', 'unavailable', 'invalid', 'gap', 'current']) {
+    stream.emit({ type: 'schedule', status });
+    assert.equal(state().schedule, status);
+    assert.equal(state().view, before);
+  }
+  stream.emit(frame(2));
+  assert.equal(state().schedule, 'current');
+  stream.emit({ type: 'closed', reason: 'revoked' });
+  stream.emit({ type: 'schedule', status: 'current' });
+  assert.equal(state().schedule, undefined);
+  assert.equal(state().state, 'revoked');
+});
