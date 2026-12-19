@@ -2,7 +2,7 @@
 
 Use the [stage owner’s process](docs/DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001) and the applicable work item to locate the authorized task, intended user and evidence. [Issue #2](https://github.com/LordVenatagon/dsh-worknerve/issues/2) tracks the main product requirement. Maintenance, governance and design work use their own applicable issues or authoritative documents. The project-level [Apache License 2.0](LICENSE) applies to original and validly contributed materials the project has the right to license. Public access alone does not grant rights to third-party or unverified historical materials. Submit only material you have the right to share. No CLA or DCO policy is in force by this document.
 
-从适用的阶段事项、当前授权与独立证据确认阶段状态。产品主需求见 #2。日常维护、治理和设计工作沿用各自适用的 Issue 或权威文档。请先阅读 [README](README.md)、[产品路线](docs/PRODUCT-ROADMAP.md)、[J06](docs/architecture/software/README.md#j06)、对应 DD、[AGENTS](AGENTS.md) 与 [GOV](docs/DEVELOPMENT-GOVERNANCE.md)。贡献不自动构成任务授权；历史团队治理 PR #27 已关闭，未采纳。获准范围内不重复请示。
+从 [AGENTS](AGENTS.md) 按影响范围取原文。产品主需求见 #2。日常维护、治理和设计沿用原事项或权威文档。维护先查受影响行为和[审查方式](docs/DEVELOPMENT-GOVERNANCE.md#pr-review)，涉及产品契约再追到相关设计。阶段状态查适用事项、当前授权与独立证据。贡献不自动构成任务授权，历史团队治理 PR #27 已关闭，未采纳。获准范围内不重复请示。
 
 ## Workflow / 协作流程
 
