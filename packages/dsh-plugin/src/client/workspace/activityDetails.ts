@@ -55,6 +55,7 @@ export function activityDetails(ui: UI, target: Target, visit: (target: Target) 
   } else if (a.objectId && v.phases.has(a.objectId)) contents.push(item('phase', a.objectId));
   if (context) {
     const { later, cited, documents, proof } = context;
+    if (!v.snapshot.activityReferences) contents.push(h('p', { className: 'wn-gap' }, '当前版本未提供活动引用，无法核对当时依据。'));
     if (later.length) contents.push(h('section', { key: 'later', className: 'wn-activity-list', 'data-activity-later': a.id },
       h('h3', null, '此后同一任务的记录'), ...records(context.task, later)));
     if (cited.length || documents.length) contents.push(h('section', { key: 'cited', className: 'wn-activity-list', 'data-activity-cited': a.id },

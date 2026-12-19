@@ -241,6 +241,12 @@ try {
     assert.equal(task.digest, latest.digest);
     assert.equal(task.parent.requirement.id, 'R-104');
     assert.deepEqual(task.check, check);
+    const refs = latest.activityReferences.filter(r => r.taskId === task.task.id);
+    assert.deepEqual(task.activityReferences, refs);
+    assert.deepEqual(branch.activityReferences.filter(r => r.taskId === task.task.id), refs);
+    assert.deepEqual(refs, [{ activityId: 'ACT-104-2', taskId: task.task.id, citedEventIds: [
+      'TEST-FAILED-T-104-4-4-2026-12-14', 'TEST-FAILED-T-104-4-4-2026-12-15', 'CHECK-T-104-4-4-failed'
+    ], documentIds: ['DOC-104-DESIGN'], evidenceIds: [] }]);
     assert.ok(task.documents.every(doc => !('text' in doc)));
     assert.ok(!('unread' in task) && !('workCalendar' in task));
     const material = await api.get(origin + report(task.digest));

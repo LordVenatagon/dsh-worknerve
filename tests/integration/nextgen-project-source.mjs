@@ -1,3 +1,4 @@
+import { activityReferences } from '../../packages/worknerve/src/domains/context/activity-references.ts';
 import { nextGenVerification } from '../../packages/worknerve/src/domains/perception/verification.ts';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 
@@ -6,5 +7,5 @@ import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts'
 // Runtime, authorization and storage tests use the real query instead.
 export function projectSource(source) {
   return project({ ...source, schema: 'worknerve.nextgen.workspace.v1', version: source.sourceRevision,
-    digest: 'fixture', verification: nextGenVerification(source) });
+    digest: 'fixture', activityReferences: activityReferences(source), verification: nextGenVerification(source) });
 }
