@@ -197,6 +197,12 @@ export class CameraDriver {
   get origin() { return this.zero; }
   get middle() { return { x: this.d.width / 2, y: this.d.height / 2 }; }
   reconcile(view: View) {
+    if (this.view.rows === view.rows) {
+      const { today } = this.world;
+      this.world = { ...this.world, today: { ...today, readings: { ...today.readings, calendar: view.calendar, agenda: view.agenda } } };
+      this.view = view;
+      return;
+    }
     this.world = buildWorld(view, this.world, this.selected?.req);
     this.view = view;
     this.zero = this.start();

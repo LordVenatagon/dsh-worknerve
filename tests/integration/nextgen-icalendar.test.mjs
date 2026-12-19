@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { setImmediate as turn } from 'node:timers/promises';
+import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime, subscribeICalendar } from '@worknerve/dsh-plugin/backend';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { calendarScope, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+
+// The enterprise-side reader is synthetic. All mapping, grants, persistence,
+// live observations and the browser projection are the product implementations.
+const binding = {
+  unit: { packageId: 'org', packageVersion: '1', instanceId: 'sample', sourceInstanceId: 'office-a',
+    stream: 'business-days', capability: 'calendar.read', scope: 'office', cursorContractVersion: '1' },
+  subject: 'A', accountBinding: 'office-reader', label: '演练团队', businessTimeZone: 'Asia/Singapore',
+  from: '2026-12-01', through: '2027-01-31'
+};
+const options = { ...binding, url: 'webcal://example.invalid/calendar.ics?key=demo-not-disclosed',
+  dayKinds: { REST: 'holiday', OPEN: 'workday' } };
+const ics = (...events) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Fixture//Test//ZH', ...events, 'END:VCALENDAR', ''].join('\r\n');
+const entry = (id, ...fields) => ['BEGIN:VEVENT', 'UID:' + id, 'DTSTAMP:20261216T080000Z', ...fields, 'END:VEVENT'].join('\r\n');
+const closure = entry('closure', 'DTSTART;VALUE=DATE:20261231', 'DTEND;VALUE=DATE:20270103', 'SUMMARY:跨年休', ' 假', 'CATEGORIES:REST');
+const extra = entry('extra', 'DTSTART;VALUE=DATE:20261219', 'SUMMARY:周末补班', 'CATEGORIES:OPEN');
+const standup = entry('meeting', 'DTSTART:20261216T173000Z', 'DTEND:20261216T180000Z',
+  'SUMMARY:协调\\,会议', 'CATEGORIES:REST', 'URL:https://example.invalid/demo-not-disclosed');
+function exercise(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'wn-ical-'));
+  const path = join(dir, 'subscription.sqlite');
+  let runtime;
+  t.after(() => {
+    runtime?.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  return { path, async open(calendar) {
+    runtime?.close();
+    runtime = createNextGenWorkspaceRuntime({ databasePath: path, calendar });
+    if (!runtime.meta().version) assert.equal((await runtime.ingest(buildBuiltinNextGenRevision(1))).status, 'ok');
+    await runtime.calendarReady();
+    return runtime;
+  } };
+}
+const current = r => r.query('A', { kind: 'workspace' }).snapshot;
+const calendar = r => current(r).workCalendar;
+const checkpoint = path => {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { return db.prepare('SELECT * FROM nextgen_calendar').get(); } finally { db.close(); }
+};
+
+test('webcal feed subscribes before reading, maps independent appointments, and persists without URLs or side effects', async t => {
+  const { path, open } = exercise(t), calls = [];
+  const appointments = [
+    entry('birthday', 'DTSTART;VALUE=DATE:20261220', 'SUMMARY:名为调休的普通日程'),
+    entry('private', 'DTSTART;VALUE=DATE:20261226', 'CLASS:PRIVATE', 'SUMMARY:demo-not-disclosed'),
+    entry('cancelled', 'STATUS:CANCELLED', 'SUMMARY:demo-not-disclosed'),
+    entry('early', 'DTSTART;VALUE=DATE:20261128', 'DTEND;VALUE=DATE:20261202', 'SUMMARY:跨月', 'CATEGORIES:REST'),
+    entry('local', 'DTSTART;TZID=Asia/Singapore:20270131T140000', 'DTEND;TZID=Asia/Singapore:20270201T000000', 'SUMMARY:本地时间')
+  ];
+  let text = ics(closure, standup, extra, ...appointments);
+  const feed = await subscribeICalendar({ ...options,
+    watch() { calls.push('watch'); return () => calls.push('stop'); },
+    async read(url, { checkpoint: revision }) {
+      assert.equal(url, options.url.replace('webcal:', 'https:'));
+      calls.push(revision);
+      return text;
+    }
+  });
+  let runtime = await open(feed.subscription);
+  const view = runtime.openView('A'), events = [];
+  view.observe({ kind: 'workspace' }, { onEvent: event => events.push(event) });
+  assert.deepEqual(calls, ['watch', 0]);
+  const first = current(runtime), original = calendar(runtime);
+  assert.deepEqual(original.days.map(d => [d.date, d.kind]), [['2026-12-01', 'holiday'], ['2026-12-19', 'workday'],
+    ['2026-12-31', 'holiday'], ['2027-01-01', 'holiday'], ['2027-01-02', 'holiday']]);
+  assert.equal(original.days[2].label, '跨年休假');
+  assert.deepEqual(original.entries, [
+    { date: '2026-12-17', time: '01:30', label: '协调,会议' },
+    { date: '2026-12-20', label: '名为调休的普通日程' },
+    { date: '2027-01-31', label: '本地时间', time: '14:00' }
+  ]);
+  assert.ok(!JSON.stringify([first, events, checkpoint(path)]).includes('demo-not-disclosed'));
+  const v = project(first), scope = calendarScope(v.filtered('active'), collectReadings(v));
+  assert.equal(v.agenda.get('2026-12-17')[0].time, '01:30');
+  assert.equal(v.calendar.has('2026-12-20'), false);
+  assert.ok(scope.month.get('2027-01-01').dates.includes('2027-01-31'));
+  assert.equal(scope.week.get('2026-12-14').events, 45);
+  text = ics(...appointments, extra, closure, standup);
+  await Promise.all([feed.refresh(), feed.refresh(), feed.refresh()]);
+  assert.deepEqual(calls, ['watch', 0, 1]);
+  assert.deepEqual(calendar(runtime), original, 'a re-ordered file and a later fetch time are not a new version');
+  assert.deepEqual(events.map(e => e.type), ['snapshot']);
+  text = ics(extra);
+  await feed.refresh();
+  assert.deepEqual(events.map(e => e.type), ['snapshot', 'calendar']);
+  assert.equal(events.at(-1).calendar.revision, 2);
+  assert.equal(events.at(-1).basis.digest, first.digest);
+  const next = current(runtime);
+  assert.deepEqual({ ...next, workCalendar: original }, first);
+  assert.equal(view.query({ kind: 'workspace', version: 1 }).snapshot.workCalendar, undefined);
+  assert.equal(view.query({ kind: 'requirement', requirementId: 'R-104' }).workCalendar, undefined);
+  assert.equal(runtime.query('B', { kind: 'workspace' }).status, 'unavailable');
+  runtime.close();
+  runtime = await open(feed.subscription);
+  assert.deepEqual(calls.slice(-3), ['stop', 'watch', 2]);
+  assert.equal(calendar(runtime).revision, 2);
+  assert.equal(calendar(runtime).observedAt, next.workCalendar.observedAt);
+  assert.equal((await runtime.ingest(buildBuiltinNextGenRevision(2))).status, 'ok');
+  const receipt = current(runtime).unread[0].receipt;
+  assert.ok(runtime.openView('A').markSeen(receipt));
+  const prior = current(runtime);
+  text = ics(entry('gone', 'STATUS:CANCELLED'));
+  await feed.refresh();
+  assert.deepEqual(calendar(runtime).days, []);
+  assert.deepEqual({ ...current(runtime), workCalendar: prior.workCalendar }, prior);
+  feed.unsubscribe();
+  assert.equal(calendar(runtime).state, 'unavailable');
+  assert.equal(checkpoint(path), undefined);
+  assert.equal(current(runtime).unread.length, 4);
+  assert.equal(calls.at(-1), 'stop');
+  const count = calls.length;
+  await feed.refresh();
+  assert.equal(calls.length, count);
+});
+
+test('malformed, conflicting or unexpanded feeds cannot erase an admitted window or resurrect an inline holiday', async t => {
+  const { path, open } = exercise(t);
+  let text = ics(extra);
+  const feed = await subscribeICalendar({ ...options, read: async () => text });
+  const r = await open(feed.subscription);
+  const raw = { ...buildBuiltinNextGenRevision(2), calendar: [{ date: '2026-12-20', label: '旧来源', kind: 'holiday' }] };
+  assert.equal((await r.ingest(raw)).status, 'ok');
+  const stored = checkpoint(path);
+  for (const bad of [
+    '', ics(extra).replace('END:VCALENDAR', ''), ics(extra).replace('20261219', '20260229'),
+    ics(extra, extra), ics(extra, closure.replace('20261231', '20261219')),
+    ics(extra.replace('CATEGORIES:OPEN', 'RRULE:FREQ=DAILY;COUNT=10')),
+    ics(standup.replace('DTSTART:', 'DTSTART;TZID=Unknown/Elsewhere:')),
+    ics(closure.replace('20270103', '20261231')), ics(extra.replace('CATEGORIES:OPEN', 'CATEGORIES:OPEN,REST')),
+    ics(extra).replace('VERSION:2.0', 'VERSION:1.0'), ics('X-FILL:' + 'x'.repeat(1000001))
+  ]) {
+    text = bad;
+    await feed.refresh();
+    assert.equal(calendar(r).state, 'unavailable', bad.slice(0, 155));
+    assert.equal(project(current(r)).calendar.size, 0);
+    assert.deepEqual(checkpoint(path), stored);
+    text = ics(extra);
+    await feed.refresh();
+    assert.equal(calendar(r).revision, 1);
+    assert.equal(project(current(r)).calendar.size, 1);
+  }
+  for (const url of ['http://example.invalid/c', 'file:///tmp/a.ics', 'https://user:pass@example.invalid/feed',
+    'webcal://example.invalid/c#token', 'https://bad url/a', 'relative']) {
+    await assert.rejects(subscribeICalendar({ ...options, url, read() { assert.fail('no transport'); } }), /Unsupported/);
+  }
+});
+
+test('withdrawal or revoke while reading aborts delivery, including after immediate regrant', async t => {
+  const { path, open } = exercise(t), signals = [], hints = [];
+  let next = ics(extra);
+  const feed = await subscribeICalendar({ ...options,
+    async read(_, request) { signals.push(request.signal); return next; },
+    watch(changed, withdrawn) { hints.push({ changed, withdrawn }); return () => {}; }
+  });
+  const r = await open(feed.subscription);
+  const old = r.openView('A'), events = [];
+  old.observe({ kind: 'workspace' }, { onEvent: e => events.push(e.type) });
+  const pending = Promise.withResolvers();
+  next = pending.promise;
+  const reading = feed.refresh();
+  await turn();
+  assert.equal(r.revoke('A').status, 'ok');
+  assert.ok(signals[1].aborted);
+  assert.deepEqual(events, ['snapshot', 'closed']);
+  assert.equal(checkpoint(path), undefined);
+  next = ics(standup);
+  r.grant('A');
+  await r.calendarReady();
+  pending.resolve(ics(closure));
+  await reading;
+  await hints[0].changed();
+  hints[0].withdrawn();
+  assert.equal(signals.length, 3);
+  assert.equal(old.query({ kind: 'workspace' }).status, 'unavailable');
+  assert.deepEqual(calendar(r).days, []);
+  assert.equal(calendar(r).entries[0].time, '01:30');
+  const late = Promise.withResolvers();
+  next = late.promise;
+  const blocked = feed.refresh();
+  await turn();
+  hints[1].withdrawn();
+  await blocked;
+  assert.ok(signals.at(-1).aborted);
+  late.resolve(ics(extra));
+  await turn();
+  assert.equal(calendar(r).state, 'unavailable');
+  assert.equal(checkpoint(path), undefined);
+});
+
+test('changing address, account or scope never inherits a previous checkpoint', async t => {
+  const { path, open } = exercise(t), cursors = [];
+  const read = async (_, request) => { cursors.push(request.checkpoint); return ics(extra); };
+  for (const override of [{}, { url: 'https://example.invalid/b.ics' }, { accountBinding: 'B' },
+    { unit: { ...binding.unit, scope: 'second' } }, { through: '2026-12-22' }]) {
+    const feed = await subscribeICalendar({ ...options, ...override, read });
+    const r = await open(feed.subscription);
+    assert.equal(calendar(r).revision, 1);
+    r.close();
+  }
+  assert.deepEqual(cursors, [0, 0, 0, 0, 0]);
+});
+
+test('a versioned enterprise adapter cannot replace a complete set with a partial, stale or foreign read', async t => {
+  const { path, open } = exercise(t);
+  const first = { schema: 'worknerve.nextgen.calendar.v1', revision: 7, mode: 'replace-window',
+    ...binding, coverage: 'complete', observedAt: '2026-12-16T12:00:00Z',
+    days: [{ date: '2026-12-19', label: '班', kind: 'workday' }] };
+  let hint, response = first;
+  const runtime = await open({ ...binding,
+    watch(changed) { hint = changed; return () => {}; }, read: async () => response });
+  const before = checkpoint(path);
+  assert.equal(before.revision, 7);
+  for (const override of [{ revision: 6 }, { revision: 7 }, { coverage: 'partial' }, { mode: 'page' },
+    { accountBinding: 'other' }, { unit: { ...binding.unit, sourceInstanceId: 'office-b' } },
+    { businessTimeZone: 'America/New_York' }, { through: '2027-01-30' },
+    { days: [{ date: '2026-11-30', label: 'outside', kind: 'holiday' }] }]) {
+    response = { ...first, revision: 8, days: [], ...override };
+    await hint();
+    assert.deepEqual(checkpoint(path), before);
+    assert.equal(calendar(runtime).state, 'unavailable');
+    response = first;
+    await hint();
+    assert.equal(calendar(runtime).revision, 7);
+  }
+  response = { ...first, revision: 8, days: [] };
+  await hint();
+  assert.equal(checkpoint(path).revision, 8);
+  assert.deepEqual(calendar(runtime).days, []);
+  assert.equal(runtime.meta().sourceRevision, 1);
+});
+
+test('a change during an active read supersedes it and flushes only the last complete feed', async t => {
+  const { open } = exercise(t);
+  const pending = Promise.withResolvers();
+  let text = ics(extra);
+  const feed = await subscribeICalendar({ ...options, read: async () => text });
+  const runtime = await open(feed.subscription);
+  const frames = [];
+  runtime.openView('A').observe({ kind: 'workspace' }, { onEvent: frame => frames.push(frame) });
+  text = pending.promise;
+  const old = feed.refresh();
+  await turn();
+  text = ics(standup);
+  const fresh = feed.refresh();
+  pending.resolve(ics(closure));
+  await Promise.all([old, fresh]);
+  assert.deepEqual(frames.map(f => f.type), ['snapshot', 'calendar']);
+  assert.equal(frames[1].calendar.revision, 2);
+  assert.deepEqual(frames[1].calendar.days, []);
+  assert.equal(frames[1].calendar.entries[0].time, '01:30');
+});

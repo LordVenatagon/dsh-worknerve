@@ -90,6 +90,10 @@ try {
   const initial = await response.json();
   assert.equal(initial.status, 'ok');
   assert.equal(initial.snapshot.version, 1);
+  assert.equal(initial.snapshot.workCalendar.revision, 1);
+  assert.equal(initial.snapshot.calendar, undefined);
+  assert.equal(initial.snapshot.workCalendar.entries[0].time, '10:00');
+  assert.ok(!JSON.stringify(initial).includes('calendar.example.invalid'));
   assert.equal(initial.snapshot.stats.requirements, 22);
   assert.equal(initial.snapshot.stats.activeRequirements, 16);
   assert.equal(initial.snapshot.stats.completedRequirements, 6);
@@ -140,7 +144,7 @@ try {
     const es = new EventSource('/__worknerve_next/events');
     window.__nextStream = es;
     es.addEventListener('keepalive', event => window.__keepalives.push(JSON.parse(event.data)));
-    for (const type of ['snapshot', 'invalidate', 'seen', 'closed']) {
+    for (const type of ['snapshot', 'invalidate', 'calendar', 'seen', 'closed']) {
       es.addEventListener(type, event => {
         window.__nextEvents.push({ type, data: JSON.parse(event.data) });
         if (type === 'closed') es.close();
@@ -212,6 +216,20 @@ try {
   // Invalid/unknown control does not mutate state.
   response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'malformed-provider-input' } });
   assert.equal((await response.json()).result.status, 'invalid');
+  const updateCalendar = (data = {}) => api.post(origin + '/__worknerve_next/control',
+    { headers: headers(origin), data: { action: 'calendar-next', ...data } });
+  assert.equal((await updateCalendar({ url: 'https://unapproved.invalid/foreign.ics' })).status(), 400);
+  assert.equal((await updateCalendar()).status(), 200);
+  await expect.poll(() => page.evaluate(() => window.__nextEvents.at(-1)?.type)).toBe('calendar');
+  const calendarFrame = await page.evaluate(() => window.__nextEvents.at(-1).data);
+  assert.equal(calendarFrame.calendar.revision, 2);
+  assert.equal(calendarFrame.basis.version, 4);
+  assert.equal(calendarFrame.basis.digest, latest.digest);
+  assert.equal(calendarFrame.snapshot, undefined);
+  const afterCalendar = (await (await api.get(origin + '/__worknerve_next/workspace')).json()).snapshot;
+  assert.deepEqual({ ...afterCalendar, workCalendar: latest.workCalendar }, latest);
+  const old = (await (await api.get(origin + '/__worknerve_next/workspace?version=4')).json()).snapshot;
+  assert.equal(old.workCalendar, undefined);
   // Transport-only pulses carry no workspace version or permission data.
   await expect.poll(() => page.evaluate(() => window.__keepalives.length), { timeout: 6500 }).toBeGreaterThan(1);
   assert.ok((await page.evaluate(() => window.__keepalives)).every(value => JSON.stringify(value) === '{}'));
@@ -225,6 +243,7 @@ try {
   response = await api.get(origin + '/__worknerve_next/viewer');
   assert.equal(response.status(), 403);
   assert.equal((await mark(receipt)).status(), 403);
+  assert.equal((await updateCalendar()).status(), 403);
   const revokedViewer = await response.text();
   assert.deepEqual(JSON.parse(revokedViewer), { status: 'unavailable', reason: 'revoked' });
   assert.ok(!revokedViewer.includes('P-ZHOU') && !revokedViewer.includes('"viewer"'), 'revoked viewer read must not reveal a demo identity');
@@ -255,6 +274,8 @@ try {
   assert.equal(response.status(), 200);
   const restarted = await response.json();
   assert.equal(restarted.snapshot.version, 4);
+  assert.equal(restarted.snapshot.workCalendar.revision, 2);
+  assert.deepEqual(restarted.snapshot.workCalendar.days, calendarFrame.calendar.days);
   assert.deepEqual(restarted.snapshot.events, latest.events);
   assert.deepEqual(restarted.snapshot.evidence, latest.evidence);
   assert.deepEqual(restarted.snapshot.documents, latest.documents);

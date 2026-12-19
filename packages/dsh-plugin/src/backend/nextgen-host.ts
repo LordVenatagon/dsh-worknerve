@@ -3,6 +3,7 @@
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
 import type { NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
+import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
 import { buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -26,15 +27,16 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
   const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
     : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + '/worknerve-nextgen-workspace.sqlite';
-  let runtime: any;
-  let opening: Promise<any> | undefined;
+  const calendar = createBuiltinCalendarSource();
+  let runtime: ReturnType<typeof createNextGenWorkspaceRuntime> | undefined;
+  let opening: Promise<ReturnType<typeof createNextGenWorkspaceRuntime>> | undefined;
   const streams = new Set<() => void>();
 
-  async function ensureRuntime(): Promise<any> {
+  async function ensureRuntime() {
     if (runtime) return runtime;
     if (!opening) {
       opening = (async () => {
-        const created = createNextGenWorkspaceRuntime({ databasePath });
+        const created = createNextGenWorkspaceRuntime({ databasePath, calendar: (await calendar).subscription });
         if (created.meta().version === 0) {
           const initial = await created.ingest(buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
           if (initial.status !== 'ok') { created.close(); throw new Error('NextGen initial observation failed: ' + initial.status); }
@@ -129,7 +131,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     if (result.status === 'unavailable') return send(response, result, statusFor(result.reason));
     // Only assert the demo identity when the authorized snapshot really holds
     // that person; never return a personId that is absent from the snapshot.
-    const present = result.snapshot.people.some((person: any) => person.id === demoViewer.personId);
+    if (!('snapshot' in result)) return send(response, { status: 'unavailable' }, 503);
+    const present = result.snapshot.people.some(person => person.id === demoViewer.personId);
     return send(response, { status: 'ok', viewer: present ? demoViewer : null } satisfies NextGenViewerResult);
   });
 
@@ -176,8 +179,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
           if (event.type === 'snapshot') {
             if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
             write('snapshot', event as object);
-          } else if (event.type === 'seen') {
-            write('seen', event as object);
+          } else if (event.type === 'seen' || event.type === 'calendar') {
+            write(event.type, event as object);
           } else if (event.type === 'invalidate') {
             if (trace) console.log('WORKNERVE_NEXTGEN_INVALIDATE version=' + String(event.version));
             write('invalidate', event as object);
@@ -199,13 +202,23 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { ok: false, result: { status: 'forbidden' } }, 403);
     const active = await ensureRuntime();
     const body = await readJson(request);
-    const action = String(body.action ?? '');
+    const action = typeof body.action === 'string' ? body.action : '';
     try {
       if (action === 'seen') {
         const view = active.openView('A');
         if (!view) return send(response, { ok: false }, 403);
-        if (!view.markSeen(body.receipt)) return send(response, { ok: false }, 400);
+        if (typeof body.receipt !== 'string' || !view.markSeen(body.receipt)) return send(response, { ok: false }, 400);
         return send(response, { ok: true });
+      }
+      if (action === 'calendar-next') {
+        const view = active.openView('A');
+        if (!view) return send(response, { ok: false }, 403);
+        if (Object.keys(body).some(k => k !== 'action')) return send(response, { ok: false }, 400);
+        await (await calendar).notify();
+        const result = view.query({ kind: 'workspace' });
+        if (result.status !== 'ok' || !('snapshot' in result)) return send(response, { ok: false }, 403);
+        const current = result.snapshot.workCalendar;
+        return send(response, { ok: current?.state === 'current', sequence: current?.sequence });
       }
       if (action === 'next') {
         const current = active.meta().sourceRevision;

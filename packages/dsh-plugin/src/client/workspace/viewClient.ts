@@ -1,11 +1,11 @@
 import { createViewStore } from '@worknerve/presentation/structure';
 import type { NextGenObserveEvent } from '@worknerve/contracts/nextgen';
-import { project, type Snapshot, type View, type Viewer } from './data.ts';
+import { project, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
 import { responseTimeout, watchStream } from './streamWatch.ts';
 import { clearSceneStorage } from './scene.ts';
 
 const base = '/__worknerve_next';
-export type WorkspaceCommand = 'grant' | 'revoke' | 'next';
+export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next';
 type Action = WorkspaceCommand | 'seen';
 type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
@@ -15,8 +15,22 @@ type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string 
 const panel = (state: Panel): State => ({ state, pendingAction: state === 'revoking' ? 'revoke' : null, failure: '' });
 const denied = (response: Response) => response.status === 401 || response.status === 403;
 const validVersion = (n: number) => Number.isSafeInteger(n) && n > 0;
+function validCalendar(calendar: Snapshot['workCalendar'], zone: string) {
+  if (!calendar || !Number.isSafeInteger(calendar.sequence) || calendar.sequence < 0) return false;
+  if (calendar.state === 'unavailable') return true;
+  return calendar.state === 'current' && validVersion(calendar.revision) && calendar.businessTimeZone === zone
+    && validVersion(calendar.sequence) && typeof calendar.label === 'string' && !!calendar.label
+    && typeof calendar.from === 'string' && typeof calendar.through === 'string' && calendar.from <= calendar.through
+    && (calendar.entries === undefined || (Array.isArray(calendar.entries) && calendar.entries.length <= 4096
+      && calendar.entries.every(e => e.date >= calendar.from && e.date <= calendar.through && typeof e.label === 'string'
+        && !!e.label && (e.time === undefined || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(e.time)))))
+    && Array.isArray(calendar.days) && calendar.days.every((d, i, rows) =>
+      (d.kind === 'workday' || d.kind === 'holiday') && typeof d.label === 'string' && !!d.label
+      && d.date >= calendar.from && d.date <= calendar.through && (!i || d.date > rows[i - 1].date));
+}
 function valid(snapshot: Snapshot) {
   return snapshot?.schema === 'worknerve.nextgen.workspace.v1' && validVersion(snapshot.version)
+    && (snapshot.workCalendar === undefined || validCalendar(snapshot.workCalendar, snapshot.businessTimeZone))
     && validVersion(snapshot.sourceRevision) && typeof snapshot.digest === 'string' && !!snapshot.digest;
 }
 
@@ -35,9 +49,11 @@ export function createWorkspaceClient() {
   let lifetime = new AbortController();
   let command: AbortController | undefined;
   let expectCommit: ((version: number) => void) | undefined;
+  let expectCalendar: ((sequence: number) => void) | undefined;
 
   function reset(state: Panel) {
     expectCommit = undefined;
+    expectCalendar = undefined;
     lifetime.abort();
     command?.abort();
     command = undefined;
@@ -56,7 +72,9 @@ export function createWorkspaceClient() {
     reset(recovery ? 'recovering' : 'loading');
     const { signal } = lifetime;
     const fail = () => { if (!signal.aborted) reset('error'); };
-    let expected = 0, committed = 0;
+    let expected = 0, committed = 0, calendarSequence = 0;
+    const behind = (snapshot: Snapshot) => snapshot.version < committed
+      || (snapshot.workCalendar?.sequence ?? 0) < calendarSequence;
     let retry = !recovery, quiet = false;
     const watch = watchStream(signal, () => {
       if (signal.aborted) return;
@@ -71,7 +89,7 @@ export function createWorkspaceClient() {
       quiet = missingPulse;
       const current = getSnapshot();
       if (current.state !== 'ready') return;
-      const refreshing = quiet || current.view.snapshot.version < committed;
+      const refreshing = quiet || behind(current.view.snapshot);
       if (current.refreshing !== refreshing) publish({ ...current, refreshing });
     });
     watch.expectSnapshot();
@@ -125,6 +143,13 @@ export function createWorkspaceClient() {
         watch.expectSnapshot();
         if (!current.refreshing) publish({ ...current, refreshing: true });
       };
+      expectCalendar = sequence => {
+        const current = getSnapshot();
+        if (signal.aborted || current.state !== 'ready' || sequence <= (current.view.snapshot.workCalendar?.sequence ?? 0)) return;
+        calendarSequence = Math.max(sequence, calendarSequence);
+        watch.expectSnapshot();
+        if (!current.refreshing) publish({ ...current, refreshing: true });
+      };
       function receive(event: MessageEvent<string>) {
         if (signal.aborted) return;
         try {
@@ -143,6 +168,17 @@ export function createWorkspaceClient() {
             expectCommit?.(frame.version);
             return;
           }
+          if (frame.type === 'calendar') {
+            if (current.state !== 'ready') return fail();
+            const { snapshot } = current.view, { basis, calendar } = frame;
+            if (!snapshot.workCalendar || basis.version !== snapshot.version
+              || basis.digest !== snapshot.digest || basis.sourceRevision !== snapshot.sourceRevision
+              || !validCalendar(calendar, snapshot.businessTimeZone)) return fail();
+            if (calendar.sequence <= snapshot.workCalendar.sequence) return;
+            const view = withCalendar(current.view, calendar);
+            if (!behind(view.snapshot)) watch.received();
+            return publish({ ...current, view, refreshing: quiet || behind(view.snapshot) });
+          }
           const { snapshot, basis } = frame;
           if (!valid(snapshot) || snapshot.version < expected || snapshot.digest !== basis.digest
             || snapshot.version !== basis.version || snapshot.sourceRevision !== basis.sourceRevision
@@ -154,12 +190,14 @@ export function createWorkspaceClient() {
           if (current.state === 'ready' && snapshot.version === prior.version) return;
           const view = project(snapshot, viewer);
           expected = snapshot.version;
-          const refreshing = quiet || snapshot.version < committed;
-          if (snapshot.version >= committed) watch.received();
+          if (current.state === 'ready' && current.view.snapshot.workCalendar &&
+            (!snapshot.workCalendar || snapshot.workCalendar.sequence < current.view.snapshot.workCalendar.sequence)) return fail();
+          const refreshing = quiet || behind(snapshot);
+          if (!behind(snapshot)) watch.received();
           publish({ ...current, state: 'ready', view, refreshing, seen: new Set<string>() });
         } catch { fail(); }
       }
-      for (const type of ['invalidate', 'snapshot', 'seen', 'closed']) {
+      for (const type of ['invalidate', 'snapshot', 'calendar', 'seen', 'closed']) {
         stream.addEventListener(type, receive as EventListener);
       }
     } catch { fail(); }
@@ -172,10 +210,10 @@ export function createWorkspaceClient() {
     const reading = action === 'seen';
     let signal = lifetime.signal;
     if (!reading) {
-      if (action === 'next' && current.state === 'ready' && current.refreshing) return;
+      if ((action === 'next' || action === 'calendar-next') && current.state === 'ready' && current.refreshing) return;
       // The host may publish the change before replying to the command.
       // Revocation must never wait for that reply, even after the new view paints.
-      if (current.pendingAction && !(action === 'revoke' && current.pendingAction === 'next')) return;
+      if (current.pendingAction && !(action === 'revoke' && (current.pendingAction === 'next' || current.pendingAction === 'calendar-next'))) return;
       // Clear the display and retire the entire stream (including all
       // its timers) before issuing a revocation with its own deadline.
       if (action === 'revoke') reset('revoking');
@@ -209,6 +247,10 @@ export function createWorkspaceClient() {
         return expectCommit(result.version);
       }
       if (reply?.ok !== true) throw Error('Unavailable');
+      if (action === 'calendar-next') {
+        if (!expectCalendar || !validVersion(reply.sequence)) return reset('error');
+        return expectCalendar(reply.sequence);
+      }
       if (action === 'grant') return reset('granted');
       if (action === 'revoke') return reset('revoked');
       if (receipt) acknowledge(receipt);

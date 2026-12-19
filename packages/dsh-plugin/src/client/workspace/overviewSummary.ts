@@ -1,3 +1,4 @@
+import { dateSource } from './workCalendar.ts';
 import { taskSubject } from './personalChanges.ts';
 import { changeId, changeLabel, day, iso, md, type Row, type Target } from './data.ts';
 import { changeCount, countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
@@ -150,6 +151,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
   };
   const title = (text: string) => h('h3', null, text);
   const plan = (row: Row) => task(row, finishLabel(row), h('span', null, '交付计划 ' + row.r.currentPlan,
+    v.calendar.get(row.r.currentPlan)?.kind === 'holiday' && h('b', { className: 'wn-urgent' }, '　休息日交付'),
     row.nodes.filter(urgent).map(node => h('b', { key: node.targetId, className: node.days < 0 ? 'wn-danger' : 'wn-urgent' },
       '　', v.phases.get(node.targetId)?.title ?? '下一节点', countdown(node)))),
     { kind: 'requirement', id: row.r.id, req: row.r.id }, row.delivery?.state);
@@ -179,7 +181,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
         const activity = scope.daily.get(when)?.length ?? 0;
         const calendar = v.calendar.get(when);
         const entries = [plans.length && '交付 ' + plans.length, nodes && '下一节点 ' + nodes,
-          activity && '动态 ' + activity].filter(Boolean).join(' · ');
+          activity && '动态 ' + activity, v.agenda.has(when) && '订阅日程 ' + v.agenda.get(when)!.length].filter(Boolean).join(' · ');
         children.push(h('button', { type: 'button', key: when, className: 'wn-signal-row', 'data-period-date': when,
           onClick: () => ui.summary({ kind: 'date', date: when, period: selection.period }) },
           h('span', null, h('strong', null, md(when), ' 周', '日一二三四五六'[new Date(when).getUTCDay()],
@@ -204,10 +206,19 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
       h('button', { type: 'button', onClick: () => { close(); nav.locate(day(date)); } }, '居中定位')));
     const plans = scope.deliveries.get(date) ?? [];
     const events = scope.daily.get(date) ?? [];
+    const source = dateSource(v, date);
+    if (source) children.push(h('p', { 'data-day-source': date }, source));
     const milestones = scope.rows.flatMap(row => row.nodes.filter(d => d.date === date).map(d => ({ row, d })));
+    if (current && current.kind === 'holiday' && (plans.length || milestones.length))
+      children.push(h('p', { className: 'wn-urgent' }, '休息日仍有计划，交付与节点日期未顺延。'));
     groups.push(groupRows(plans, plan, planTerms, '计划交付 · ' + plans.length, '交付'),
       groupRows(milestones, milestone, milestoneTerms, '下一节点 · ' + milestones.length, '节点'),
       groupRows(events, item, recordTerms, '当日动态 · ' + events.length, '动态', r => r.target.id));
+    const agenda = v.agenda.get(date);
+    if (agenda) groups.push(groupRows(agenda,
+      e => h('div', { className: 'wn-signal-row', 'data-subscribed-date': date },
+        h('b', null, e.time ?? '全天'), h('span', null, e.label)),
+      e => [e.time, e.label].join(' '), '订阅日程 · ' + agenda.length, '日程'));
   } else if (kind === 'near' || kind === 'overdue') {
     groups.push(groupRows(ordered(scope[kind]), plan, planTerms));
   } else if (kind === 'nodes') {

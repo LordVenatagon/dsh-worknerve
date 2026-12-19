@@ -129,7 +129,7 @@ export function collectReadings(v: View) {
   const all = [...byKey.values()].sort(latest);
   const admitted = v.snapshot.unread && new Set(v.snapshot.unread
     .filter(n => n.arrivedIn === undefined || n.arrivedIn === v.snapshot.version).map(keyOf));
-  return { byReq, byTarget, byKey, all, observed, admitted, calendar: v.calendar };
+  return { byReq, byTarget, byKey, all, observed, admitted, calendar: v.calendar, agenda: v.agenda };
 }
 export type Readings = ReturnType<typeof collectReadings>;
 
@@ -185,7 +185,7 @@ export function calendarScope(rows: readonly Row[], readings: Readings) {
   // Coarse scales group the very same calendar days. A date-only
   // commitment stays on its agreed date, even across a month/year boundary.
   const week = new Map<string, Period>(), month = new Map<string, Period>();
-  const dates = new Set([...deliveries.keys(), ...milestones.keys(), ...daily.keys(), ...readings.calendar.keys()]);
+  const dates = new Set([...deliveries.keys(), ...milestones.keys(), ...daily.keys(), ...readings.calendar.keys(), ...readings.agenda.keys()]);
   for (const date of [...dates].sort()) {
     const time = day(date);
     const monday = time - ((Math.floor(time) + 3) % 7 + 7) % 7;

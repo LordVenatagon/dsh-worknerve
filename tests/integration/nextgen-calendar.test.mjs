@@ -9,7 +9,12 @@ import { bindReading, sanitizeScene } from '../../packages/dsh-plugin/src/client
 import { changeCount, describeChange, finishLabel, calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { nextGenOutlook } from '../../packages/worknerve/src/domains/perception/nextgen.ts';
 
-const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
+// This suite also verifies compatibility with older inline providers.
+const raw = (n = 1) => ({ ...structuredClone(buildBuiltinNextGenRevision(n)), calendar: [
+  { date: '2026-12-19', kind: 'workday', label: '项目调休补班' },
+  { date: '2026-12-25', kind: 'holiday', label: '年末假期' },
+  { date: '2027-01-01', kind: 'holiday', label: '新年假期' }
+] });
 function exercise(t) {
   const dir = mkdtempSync(join(tmpdir(), 'wn-calendar-'));
   const databasePath = join(dir, 'workspace.sqlite');

@@ -85,6 +85,8 @@ test('shared fixture, schema, catalog and lock changes reach all four build targ
 const sourceCases = [
   ['undeclared package import', 'presentation/src/bad.ts',
     "import 'ajv';", /Forbidden or unresolved import.*ajv/],
+  ['calendar parser from browser', 'dsh-plugin/src/client/bad.ts',
+    "import ICAL from 'ical.js';", /Forbidden or unresolved import.*ical\.js/],
   ['client side-effect import', 'dsh-plugin/src/client/bad.ts',
     "import '@worknerve/core/structure';", /Forbidden or unresolved import.*core\/structure/],
   ['backend private store read', 'dsh-plugin/src/backend/bad.ts',
@@ -119,7 +121,7 @@ test('bundle checker independently rejects a reachable backend input in the clie
   const workspace = scratchWorkspace(t);
   writeFileSync(join(workspace, 'packages/dsh-plugin/src/backend/index.ts'), 'export const marker = "backend";');
   writeFileSync(join(workspace, 'packages/dsh-plugin/src/client/index.ts'), 'export { marker } from "../backend/index.ts";');
-  rejects(checker, [workspace, '--bundle-only'], workspace, /^Error: Forbidden bundle input .*backend/m);
+  rejects(checker, [workspace, '--bundle-only'], workspace, /^Error: Forbidden bundle runtime entry in dsh-plugin\.\/client: dsh-plugin\/src\/backend\/index\.ts/m);
 });
 
 test('package checker rejects an extra core export for an internal owner', t => {

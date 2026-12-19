@@ -25,6 +25,7 @@ import { trackAttention } from './attentionMotion.ts';
 import { activityAnchor, keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
   type ListPlace, type ListTrip, type ReaderPosition, type ReaderTrigger, type ReaderTrip } from './listReturn.ts';
 import { createRecordWindow, type RecordPosition } from './recordWindow.ts';
+import { calendarConnection } from './workCalendar.ts';
 import { activityScope, headings, summaryList, summaryStrip } from './overviewSummary.ts';
 import { signalStyles } from './signalStyles.ts';
 import { readingStyles } from './readingStyles.ts';
@@ -33,7 +34,7 @@ import { indexStyles } from './indexStyles.ts';
 
 interface Props {
   view: View;
-  control: (action: 'revoke' | 'next') => void;
+  control: (action: Exclude<WorkspaceCommand, 'grant'>) => void;
   canRemember: () => boolean;
   markSeen?: (receipt: string) => void;
   seen?: ReadonlySet<string>;
@@ -169,7 +170,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     if (nav.view !== v) {
       const before = nav.world.today.readings;
       nav.reconcile(v);
-      pending.current = changesSince(before, nav.world.today.readings, temporary);
+      if (before.all !== nav.world.today.readings.all)
+        pending.current = changesSince(before, nav.world.today.readings, temporary);
     }
     const receipts = new Map((v.snapshot.unread ?? []).filter(n => !seen?.has(n.receipt))
       .map(n => [keyOf(n), n.receipt]));
@@ -912,6 +914,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
               onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
             v.snapshot.sourceRevision < 4 && playButton()),
+          calendarConnection(ui, scope, waiting, () => send('calendar-next')),
           h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
             'aria-label': motion ? '关闭动态提醒动效' : '开启动态提醒动效', onClick: () => allowMotion(!motion) },
             '动态提醒动效', h('span', null, motion ? '已开启' : '已关闭')),
@@ -948,6 +951,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     }
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
+      'data-calendar-sequence': v.snapshot.workCalendar?.sequence,
       'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,

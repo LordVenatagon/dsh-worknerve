@@ -4,9 +4,10 @@
 // the private SQLite owner. Views are bound to a grant generation; revoke closes
 // observers immediately and grant requires a fresh handle/baseline.
 import type {
-  NextGenApplyResult, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
+  NextGenApplyResult, NextGenCalendarSubscription, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
   NextGenSourceSnapshot, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
+import { subscribeCalendar } from './calendar-subscription.ts';
 import { nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
@@ -17,7 +18,10 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export interface NextGenWorkspaceRuntimeOptions { readonly databasePath: string }
+export interface NextGenWorkspaceRuntimeOptions {
+  readonly databasePath: string;
+  readonly calendar?: NextGenCalendarSubscription;
+}
 export interface NextGenObserveCallbacks {
   onEvent(event: NextGenObserveEvent): void;
   onClosed?(closed: Extract<NextGenObserveEvent, { type: 'closed' }>): void;
@@ -26,6 +30,7 @@ export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRu
 
 export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
   const store = openNextGenStore(options.databasePath);
+  const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   let closed = false;
   const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
 
@@ -47,7 +52,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   // their own observation date, not the latest date in the database.
   const assess = (snapshot: NextGenWorkspaceSnapshot, reader?: { subject: string; generation: number }): NextGenWorkspaceSnapshot =>
     Object.freeze({ ...snapshot, outlook: nextGenOutlook(snapshot),
-      ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}) });
+      ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
+      ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
     const m = store.meta();
@@ -105,6 +111,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       observe(selector: NextGenQuery, callbacks: NextGenObserveCallbacks) {
         let cancelled = false;
         let unsubscribe: (() => void) | undefined;
+        let leaveCalendar: (() => void) | undefined;
         const emitSnapshot = () => {
           if (cancelled || !authorized()) return;
           const current = snapshotResult(subject, generation);
@@ -117,6 +124,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         const finish = (reason: 'revoked' | 'cancelled' | 'closed') => {
           if (cancelled) return;
           cancelled = true; unsubscribe?.(); unsubscribe = undefined;
+          leaveCalendar?.(); leaveCalendar = undefined;
           observerClosers.delete(finish);
           const event: Extract<NextGenObserveEvent, { type: 'closed' }> = { type: 'closed', reason };
           try { callbacks.onEvent(event); } catch { /* observer isolated */ }
@@ -141,6 +149,15 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
             emitSnapshot();
           } else if (!authorized()) finish('revoked');
         });
+        leaveCalendar = calendar?.subscribe(() => {
+          if (cancelled || !authorized()) return;
+          const snapshot = store.readCurrentSnapshot();
+          if (!snapshot) return;
+          const projection = calendar.projection(subject, snapshot.businessTimeZone);
+          if (!projection) return;
+          const { version, digest, sourceRevision } = snapshot;
+          callbacks.onEvent({ type: 'calendar', calendar: projection, basis: { version, digest, sourceRevision } });
+        });
         // Subscribe first. A caller may consume a read or withdraw the
         // grant while receiving the baseline. Neither wake may be lost.
         try { emitSnapshot(); }
@@ -152,6 +169,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   return {
     ingest,
+    calendarReady: () => calendar?.ready() ?? Promise.resolve(),
     openView,
     query(subject: string, selector: NextGenQuery): NextGenQueryResult {
       const view = openView(subject);
@@ -171,6 +189,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       }
       observerClosers.clear();
       closed = true;
+      calendar?.close();
       store.close();
     }
   };

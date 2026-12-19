@@ -441,6 +441,8 @@ stateDiagram-v2
 
 Checkpoint 复用 DD-01 read_checkpoint 与 ED05 私有字段：unit key、checkpointVersion、opaque cursor/contract version、lastSuccessfulReadAt/lastCompleteAt/lastObservedAt、coverage、lastCommitId、artifact/rule versions、epoch/generation、validator/etag、backoff refs；秘密 token 不外发。Page token 与跨轮 cursor 区分；新 attempt 不能复用旧未提交观察身份猜事件。Partial 正向组成功独立 commit，但保持父 checkpoint 与 lastCompleteAt；独立 segment 只有明确批准自己的 cursor 才推进。多 source 对同实体不同属性权威由 SEM/C08 协调；不能按完成时刻 LWW。条件变化/运行错误/回填/知识纠偏/范围调整按 PER-003 cause，不伪造正式业务事件。删除 retire、evict、invalidate、correct/retract 遵 ED05/C08；权限失效优先阻断，不等待调度结束。
 
+**工作日历本地接入（2026-12-19）。** [订阅接口](../../../packages/dsh-plugin/README.md#添加只读日历订阅)复用 C08 单元身份，按账号、地址指纹、授权代次、业务时区及获准窗口隔离。以完整替换语义读取，通知合并后重取。独立保存日历检查点。当前授权视图与 SSE 承载日历投影，日历通知带业务基准供客户端核对。历史需求快照不回填最新订阅。沿用 DD05 的可信组装及撤权边界，企业工程负责获准传输。试用只装入合成读取器，未增加通用网络代理或 SDK。
+
 ### 5. 文件组织及现有工程承接
 
 ```text

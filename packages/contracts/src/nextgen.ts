@@ -2,6 +2,8 @@
 // domain used for spatial business exploration; it does not change the legacy
 // R-101 timeline DTO, capability, routes or database.
 
+import type { SourceUnitIdentity } from './sources.ts';
+
 export type NextGenCoverage = 'complete' | 'partial' | 'unknown';
 export type NextGenLifecycle = 'active' | 'completed';
 export type NextGenPhaseState = 'done' | 'current' | 'next' | 'later' | 'planned' | 'unknown';
@@ -147,6 +149,38 @@ export type NextGenCalendarDay = Readonly<{
   label: string;
 }>;
 
+/** Read-only subscription entries. They are not requirement events. */
+export type NextGenCalendarEntry = Readonly<{ date: string; label: string; time?: string }>;
+
+/** A calendar read replaces exactly one approved interval. The adapter
+ * supplies days, never a rescheduled requirement or an access decision. */
+export type NextGenCalendarWindow = Readonly<{ businessTimeZone: string; from: string; through: string }>;
+export type NextGenCalendarReading = NextGenCalendarWindow & Readonly<{
+  revision: number; observedAt: string; days: readonly NextGenCalendarDay[];
+  entries?: readonly NextGenCalendarEntry[];
+}>;
+export type NextGenCalendarObservation = NextGenCalendarReading & Readonly<{
+  schema: 'worknerve.nextgen.calendar.v1'; unit: SourceUnitIdentity;
+  accountBinding: string; coverage: NextGenCoverage; mode: 'replace-window';
+}>;
+
+/** Internal trusted assembly only. A notification is a hint to read the
+ * pinned source again. No URL, credential or source selector comes from DSH. */
+export type NextGenCalendarSubscription = NextGenCalendarWindow & Readonly<{
+  subject: string; unit: SourceUnitIdentity; accountBinding: string; label: string;
+  /** Address fingerprint only. The URL and tokens stay in the trusted reader. */
+  resourceKey?: string;
+  versioning?: 'source' | 'content';
+  read(request: Readonly<{ signal: AbortSignal; checkpoint: number }>): Promise<unknown>;
+  watch(changed: () => Promise<void>, withdrawn: () => void): () => void;
+}>;
+
+/** Only the current grant receives this projection. Its sequence can advance
+ * independently of both the source revision and the business version. */
+export type NextGenWorkCalendar =
+  | Readonly<{ state: 'unavailable'; sequence: number }>
+  | (NextGenCalendarReading & Readonly<{ state: 'current'; sequence: number; label: string }>);
+
 /** NextGen's requirement view uses nested records for local containment.
  * Shared objects keep their identity across typed edges. This shape does
  * not prescribe an enterprise hierarchy or the Canonical storage model. */
@@ -207,6 +241,8 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   outlook?: NextGenOutlook;
   /** Only on the current granted read. Never part of the source or a historical snapshot. */
   unread?: readonly NextGenNotice[];
+  /** Current authorized subscription only. Absence keeps legacy inline behavior. */
+  workCalendar?: NextGenWorkCalendar;
 }>;
 
 export type NextGenQuery =
@@ -249,6 +285,8 @@ export type NextGenGrantResult =
   | Readonly<{ status: 'invalid' | 'unavailable' }>;
 
 export type NextGenObserveEvent =
+  | Readonly<{ type: 'calendar'; calendar: NextGenWorkCalendar;
+      basis: Pick<NextGenWorkspaceSnapshot, 'version' | 'digest' | 'sourceRevision'> }>
   | Readonly<{ type: 'seen'; receipt: string }>
   | Readonly<{ type: 'snapshot'; snapshot: NextGenWorkspaceSnapshot; basis: Readonly<{ version: number; digest: string; sourceRevision: number; query: NextGenQuery }> }>
   | Readonly<{ type: 'invalidate'; reason: 'source-updated'; version: number }>

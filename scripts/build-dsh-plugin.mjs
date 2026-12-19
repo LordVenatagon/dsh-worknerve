@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -65,6 +65,15 @@ await writeFile(resolve(out, 'package.json'), JSON.stringify({
   },
   dsh: { client: { platform: 'web', inject: [] } }
 }, null, 2) + '\n');
+
+// Include the unmodified library's license and source location with the
+// self-contained host build. The declaration-only patch is not bundled.
+const ical = resolve(plugin, 'node_modules/ical.js');
+await copyFile(resolve(ical, 'LICENSE'), resolve(out, 'LICENSE-ical.js'));
+await writeFile(resolve(out, 'NOTICE-ical.js.md'), [
+  'ical.js · MPL-2.0 · Portions Copyright (C) Philipp Kewisch',
+  '[Source distribution](https://registry.npmjs.org/ical.js/-/ical.js-2.2.1.tgz) · [License](LICENSE-ical.js)', ''
+].join('\n'));
 
 await writeFile(resolve(out, 'graph.json'), JSON.stringify({
   host: Object.keys(host.metafile.inputs).length,

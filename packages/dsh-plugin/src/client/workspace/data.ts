@@ -1,6 +1,6 @@
 import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
-  NextGenRequirement, NextGenPhase, NextGenTask, NextGenWorkspaceSnapshot
+  NextGenCalendarEntry, NextGenRequirement, NextGenPhase, NextGenTask, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 
 export type Snapshot = NextGenWorkspaceSnapshot;
@@ -65,7 +65,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     return day(s.slice(0, 10)) - .5 + (+s.slice(11, 13) * 3600 + +s.slice(14, 16) * 60 + +s.slice(17)) / 86400;
   };
   const today = time(snapshot.observedAt).slice(0, 10);
-  const calendar = new Map(snapshot.calendar?.map(d => [d.date, d]));
+  const { calendar, agenda } = calendarIndex(snapshot);
   const req = index(snapshot.requirements);
   const phases = index(snapshot.requirements.flatMap(r => r.phases));
   const tasks = index([...phases.values()].flatMap(p => p.tasks));
@@ -313,10 +313,30 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
-  return { snapshot, viewer: bound, today, calendar, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  return { snapshot, viewer: bound, today, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
     activity, events, eventsByTask, taskHistory, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
+}
+
+function calendarIndex(snapshot: Snapshot) {
+  const source = snapshot.workCalendar;
+  const feed = source?.state === 'current' && source.businessTimeZone === snapshot.businessTimeZone ? source : undefined;
+  const days = source === undefined ? snapshot.calendar : feed?.days;
+  const agenda = new Map<string, NextGenCalendarEntry[]>();
+  for (const entry of feed?.entries ?? []) {
+    const group = agenda.get(entry.date) ?? [];
+    group.push(entry);
+    agenda.set(entry.date, group);
+  }
+  return { calendar: new Map(days?.map(d => [d.date, d])), agenda };
+}
+
+/** Preserve all business identities, including row references used for
+ * the camera and reading history. Only the authorized calendar changed. */
+export function withCalendar(view: View, workCalendar: NonNullable<Snapshot['workCalendar']>): View {
+  const snapshot = { ...view.snapshot, workCalendar };
+  return { ...view, snapshot, ...calendarIndex(snapshot) };
 }
 
 export type View = ReturnType<typeof project>;

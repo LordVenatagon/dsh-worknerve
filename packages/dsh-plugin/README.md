@@ -59,6 +59,34 @@ node scripts/trial-dsh-workbench.mjs
 
 临期包括观察日、明天和后天三个自然日，超期单算。日期按合成来源的业务时区计算，观察日随来源快照推进。周末有底色，合成日历指定的 12/19 补班、12/25 年末假期、1/1 新年分别标明班或休。这些例外只说明项目日历，不能当作法定假期或自动延期的依据。资料不全时不推算未经核实的截止日。
 
+### 添加只读日历订阅
+
+后端入口为 [`subscribeICalendar`](src/backend/icalendar.ts)。受信任的宿主或企业 Adapter 提供订阅地址、获准的读取端口和工作区绑定。一个工作区可挂一份日历。试用由[本地合成来源](src/backend/nextgen-calendar.ts)提供标准 ICS 文件，浏览器不会请求订阅地址。
+
+```ts
+import { subscribeICalendar, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
+
+const feed = await subscribeICalendar({
+  ...approvedBinding, // subject、unit、accountBinding、businessTimeZone、from、through
+  label: '项目工作日历',
+  url: approvedCalendarUrl,
+  read: (url, { signal }) => approvedReader.readCompleteText(url, signal),
+  watch: (refresh, withdraw) => approvedReader.watch(refresh, withdraw),
+  dayKinds: { HOLIDAY: 'holiday', WORKDAY: 'workday' }
+});
+const workspace = createNextGenWorkspaceRuntime({ databasePath, calendar: feed.subscription });
+await workspace.calendarReady();
+```
+
+示例中的绑定和读取器由调用方提供。使用 `https://` 或 `webcal://`，后者转成 HTTPS 交给读取器。由读取器限定获准的地址、重定向、凭据、时间及响应字节数。只返回完整文件，获取失败或缺页应抛错。地址可能带有私密参数，请勿写入标签、单元身份或错误信息。浏览器控制接口不接收任意 URL。
+
+- 启动先监听再读取。通知只触发重读。没有推送时可省略 `watch`，在获准的同步时机调用 `await feed.refresh()`。取消调用 `feed.unsubscribe()`，工作区退出调用 `workspace.close()`。撤权和来源撤销会立即中止在途读取。
+- 默认以规范化日历内容判断变化。来源有整份单调修订号时可设置 `versioning: 'source'`，由 `read` 返回 `{ text, observedAt, revision }`。单个事件的 SEQUENCE 不代表整份日历。旧数据、部分结果和同版冲突不推进检查点。
+- 支持 [iCalendar 2.0 VEVENT](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.6.1) 全天及跨天日期、UTC 时刻、业务时区的本地时间。结束日期不计入区间。普通活动列在“订阅日程”。只有明确映射的全天分类能标记放假和补班。私密及取消的活动不显示。日历不改变需求期限、历史或未读。
+- 由读取器将重复规则及例外展开成有独立 UID 的单次事件，时长转为明确结束时间，其他时区转为 UTC。未展开的重复规则、无法确认的时区、冲突日期或不完整文件会使本次日历不可用，保留上次成功检查点。当前限单次 100 万字符、最长 1,098 天窗口、4,096 项日程日期记录。
+
+试用时在“合成数据与连接”选择“模拟调休通知”，点 12/17 查看两项交付、发布决策和 10:00 的协调会。补班从 12/19 移至 12/20。用 `node tests/host/dsh-nextgen-map.mjs --calendar` 复跑双窗口演练，接口回归见 [订阅用例](../../tests/integration/nextgen-icalendar.test.mjs)。
+
 ### 从今天的工作判断能否发布
 
 1. 在新试用目录打开“我的工作”。合成演示账号周岚有 7 项当前工作和 2 项接下来的工作。先看受阻、超期和今天需处理的事。点“全量回归”可定位到“客户数据迁移演练”。按 `Esc` 或点“返回上个位置”回到原清单和任务，再按 `Esc` 收起。按 `Home` 回到个人视野，按 `0` 在共享日历上比较 16 条需求。窄屏直接在日期线上方看需求、个人责任和风险，从左上角打开完整索引。

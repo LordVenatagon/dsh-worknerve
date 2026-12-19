@@ -370,6 +370,12 @@ export const styles = `
   @container (max-width: 420px) { & .wn-connection p { min-height: 3.5em } }
   & .wn-source-actions { display: flex; flex-wrap: wrap; gap: 10px; padding: 14px 0 16px; border-bottom: 1px solid var(--line) }
   & .wn-source-actions .wn-primary { flex: 1 }
+  & .wn-calendar-source { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+  & .wn-calendar-source time { margin-bottom: 0 }
+  & .wn-calendar-source .wn-primary { margin-top: 8px; width: 100% }
+  & .wn-affected-days { margin: 7px 0; max-height: 140px; overflow: auto }
+  & .wn-affected-days button { color: var(--warning); background: var(--wash); font-size: 14px;
+    display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: 6px 9px }
   & .wn-connection .wn-motion-setting { width: 100%; justify-content: space-between; padding: 0 8px; margin-top: 6px }
   & .wn-motion-setting span { font-size: 13px; color: var(--muted) }
   & .wn-motion-setting[aria-pressed=true] span { color: var(--accent); font-weight: 600 }
