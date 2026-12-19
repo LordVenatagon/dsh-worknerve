@@ -1,7 +1,8 @@
+import { taskSubject } from './personalChanges.ts';
 import { changeId, changeLabel, day, iso, md, type Row, type Target } from './data.ts';
 import { changeCount, countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
 import { projection, unit } from './geometry.ts';
-import { groupRows, type createRecordWindow } from './recordWindow.ts';
+import { groupRows, type RecordPosition, type createRecordWindow } from './recordWindow.ts';
 import { icon, type UI } from './ui.ts';
 
 export const headings: Record<SummaryKind, string> = {
@@ -40,6 +41,11 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
   const latest = highlight.filter(key => unread.has(key)).map(key => scope.unique.get(key)).find(Boolean)
     ?? scope.ordered.find(r => unread.has(r.key)) ?? scope.ordered.find(r => r.day === ui.v.today);
   const pending = latest && unread.has(latest.key);
+  const subject = latest && taskSubject(ui.v, latest);
+  const blocked = latest?.target.kind === 'event' && ui.v.events.get(latest.target.id)?.type === 'blocked';
+  const recent = latest && (blocked && subject
+    ? subject + ' · ' + latest.title
+    : latest.title + (subject ? ' · ' + subject : latest.target.kind === 'document' ? '' : ' · ' + latest.detail));
   const due = focus?.nodes[0];
   const directions = outside(ui, scope);
   const areas = new Map<string, number>();
@@ -91,16 +97,29 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
       icon(h, 'map', 15), areas.size > 2 ? '视野外 ' + directions.size + ' 条' : counts),
     latest && h('button', { type: 'button', className: 'wn-recent', 'data-recent': latest.req,
       'data-unread': !!pending, onClick: () => ui.open(latest.target),
-      title: ui.v.time(latest.at) + ' · ' + latest.title + ' · ' + latest.detail },
+      title: ui.v.time(latest.at) + ' · ' + recent + (subject ? ' · ' + latest.detail : '') },
       icon(h, 'activity', 16), h('b', { 'data-attention': pending && latest.complete ? 'complete' : undefined }, pending ? '新变化' : ui.v.time(latest.at).slice(11, 16)),
-      h('span', null, !focus && latest.req + '　', latest.title, latest.target.kind === 'document' ? '' : ' · ' + latest.detail),
+      h('span', null, !focus && latest.req + '　', recent),
       icon(h, 'chevron-right', 14)));
 }
 
+export function activityScope(ui: UI, selection: Summary) {
+  if (selection.kind !== 'activity' || selection.req || !ui.mine) return null;
+  const { h } = ui;
+  return h('div', { role: 'group', 'aria-label': '动态范围', className: 'wn-activity-scope' },
+    [false, true].map(onlyMine => h('button', { type: 'button', key: String(onlyMine),
+      'aria-pressed': !!selection.personal === onlyMine,
+      onClick: () => ui.summary({ kind: 'activity', personal: onlyMine }) }, onlyMine ? '与我相关' : '所有动态')));
+}
+
 export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t: Target) => void,
-  close: () => void, RecordWindow: ReturnType<typeof createRecordWindow>) {
+  close: () => void, RecordWindow: ReturnType<typeof createRecordWindow>, position: RecordPosition,
+  locate: (target: Target, when: number) => void) {
   const { h, v, nav, unread, open } = ui;
   const { kind, date, req } = selection;
+  const personal = nav.world.today.personal;
+  const canChoose = kind === 'activity' && !req && !!ui.mine;
+  const relevant = canChoose && selection.personal;
   const current = date && v.calendar.get(date);
   const directions = outside(ui, scope);
   const where = (row: Row) => row.r.id + ' · ' + row.r.title;
@@ -111,16 +130,21 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
   const item = (r: Reading) => {
     const row = v.byId.get(r.req)!;
     const direction = directions.get(r.key);
+    const subject = taskSubject(v, r);
+    const link = relevant ? personal.get(r.key) : undefined;
+    const context = link && !link.owned && subject ? link.reason + ' · ' + subject : link?.reason ?? subject;
     return h('div', { className: 'wn-source-line', key: r.key },
       h('button', { type: 'button', className: 'wn-signal-row', 'data-reading': r.target.id,
       'data-unread': unread.has(r.key), onClick: () => open(r.target) },
       icon(h, r.target.kind, 17), h('span', null,
         h('strong', { 'data-attention': r.complete && unread.has(r.key) ? 'complete' : undefined }, r.title, unread.has(r.key) && h('em', null, '未查看')),
-        h('span', null, r.detail), h('small', null, where(row)),
+        context && h('span', { className: 'wn-record-context' }, context),
+        !(link?.owned && r.complete) && h('span', null, r.detail),
+        h('small', null, where(row)),
         h('small', null, r.at ? v.time(r.at) : '更新时间未知')), icon(h, 'chevron-right', 14)),
       r.when != null && h('button', { type: 'button', className: 'wn-find-reading', 'data-locate-reading': r.target.id,
         'aria-label': where(row) + ' · 定位' + r.title, title: '在时间线上定位 · ' + v.time(r.at),
-        onClick: () => { close(); nav.locate(r.when!, r.req, r.target); } },
+        onClick: () => locate(r.target, r.when!) },
         icon(h, 'map', 16), direction || '定位'));
 
   };
@@ -134,7 +158,8 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
   const groups: ReturnType<typeof groupRows>[] = [];
   const planTerms = (row: Row) => [where(row), finishLabel(row), row.r.currentPlan,
     ...row.nodes.map(n => v.phases.get(n.targetId)?.title)].join(' ');
-  const recordTerms = (r: Reading) => [where(v.byId.get(r.req)!), r.title, r.detail, r.target.id,
+  const recordTerms = (r: Reading) => [where(v.byId.get(r.req)!), r.title, r.detail, r.target.id, taskSubject(v, r),
+    relevant ? personal.get(r.key)?.reason : '',
     r.at ? v.time(r.at) : '更新时间未知', unread.has(r.key) ? '未读' : ''].join(' ');
   const milestone = ({ row, d }: { row: Row; d: Row['nodes'][number] }) =>
     task(row, (v.phases.get(d.targetId)?.title ?? '下一节点') + ' · ' + countdown(d),
@@ -182,7 +207,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     const milestones = scope.rows.flatMap(row => row.nodes.filter(d => d.date === date).map(d => ({ row, d })));
     groups.push(groupRows(plans, plan, planTerms, '计划交付 · ' + plans.length, '交付'),
       groupRows(milestones, milestone, milestoneTerms, '下一节点 · ' + milestones.length, '节点'),
-      groupRows(events, item, recordTerms, '当日动态 · ' + events.length, '动态'));
+      groupRows(events, item, recordTerms, '当日动态 · ' + events.length, '动态', r => r.target.id));
   } else if (kind === 'near' || kind === 'overdue') {
     groups.push(groupRows(ordered(scope[kind]), plan, planTerms));
   } else if (kind === 'nodes') {
@@ -198,21 +223,24 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
         { kind: 'change', id: changeId(r, r.changes.length - 1), req: r.id });
     }, row => [where(row), row.r.originalPlan, row.r.currentPlan, v.time(row.r.changes.at(-1)!.occurredAt)].join(' ')));
   } else {
-    const records = req ? (nav.world.today.readings.byReq.get(req) ?? []).filter(r => kind === 'activity' || r.target.kind === 'document')
+    const records = relevant ? scope.ordered.flatMap(r => personal.get(r.key)?.reading ?? [])
+      : req ? (nav.world.today.readings.byReq.get(req) ?? []).filter(r => kind === 'activity' || r.target.kind === 'document')
       : kind === 'away' ? scope.ordered.filter(r => directions.has(r.key))
       : kind === 'activity' ? scope.ordered : scope.assets;
     const pending = records.filter(e => unread.has(e.key));
-    if (pending.length) groups.push(groupRows(pending, item, recordTerms,
-      '未读 ' + pending.length + ' 条 · 涉及 ' + new Set(pending.map(r => r.req)).size + ' 条需求', '未读'));
+    const showPending = pending.length > 0 || position.group === '未读' || position.group === '其他记录';
+    if (showPending) groups.push(groupRows(pending, item, recordTerms,
+      '未读 ' + pending.length + ' 条 · 涉及 ' + new Set(pending.map(r => r.req)).size + ' 条需求', '未读', r => r.target.id));
     const rest = records.filter(e => !unread.has(e.key));
     if (rest.length) groups.push(groupRows(rest, item, recordTerms, kind === 'activity' ? '来源记录' : '按更新时间',
-      pending.length ? '其他记录' : kind === 'activity' ? '来源记录' : '交付物'));
+      showPending ? '其他记录' : kind === 'activity' ? '来源记录' : '交付物', r => r.target.id));
   }
   if (kind === 'date' || groups.some(g => g.entries.length)) {
-    children.push(h(RecordWindow, { groups, key: JSON.stringify([kind, req, date]) }));
+    children.push(h(RecordWindow, { groups, position, searchable: relevant, key: JSON.stringify([kind, req, date, !!relevant]) }));
   }
   return h('div', { className: 'wn-signal-list' },
-    req && h('p', null, v.req.get(req)?.title), children.length ? children : h('p', null, '当前范围没有对应记录'),
+    req && h('p', null, v.req.get(req)?.title), children.length ? children
+      : h('p', null, relevant ? '当前没有与我负责的任务直接相关的变化' : '当前范围没有对应记录'),
     h('p', null, kind === 'assets' ? '按交付物的版本更新时间标注。缺少时间的资料保留在清单中。'
       : kind === 'activity' || kind === 'away' ? '只查看具体记录才会标为已读。定位保留未读状态，仍然超期或受阻的工作会继续提示。'
       : kind === 'shift' ? '按需求比较最初与当前交付计划。点开查看每次发生时间和改期依据。'

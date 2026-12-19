@@ -1,0 +1,48 @@
+import type { Target } from './data.ts';
+import type { RecordPosition } from './recordWindow.ts';
+import type { Summary } from './signals.ts';
+
+// Exact references and geometry only. These origins never go into scene
+// storage. The authorized list is rendered again before resolving focus.
+export type ListPlace = { target?: Target; index: number; top: number; offset?: number; locating?: boolean };
+export type ListTrip =
+  | { menu: 'mine'; place: ListPlace; req?: string }
+  | { menu: 'updates'; place: ListPlace; source?: ListPlace; summary: Summary; window: RecordPosition };
+
+// The bookmark captures a locator, never the old component render or view.
+// Resolve it with the current authorized projection after returning.
+export const listCallback = (callback: { current: (trip: ListTrip) => void }, trip?: ListTrip) =>
+  trip && (() => callback.current(trip));
+function controls(pane: HTMLElement, locating?: boolean) {
+  if (locating) return [...pane.querySelectorAll<HTMLElement>('[data-locate-reading]')];
+  return [...pane.querySelectorAll<HTMLElement>('[data-reading],[data-signal],[data-mine-task],[data-personal-pending]')];
+}
+function matches(el: HTMLElement, target?: Target) {
+  const d = el.dataset;
+  return target ? (d.reading ?? d.signal ?? d.mineTask ?? d.locateReading) === target.id : d.personalPending != null;
+}
+export function rememberList(root: HTMLElement | null, target?: Target, locating?: boolean): ListPlace | undefined {
+  const pane = root?.querySelector<HTMLElement>('.wn-pop');
+  if (!pane) return;
+  const items = controls(pane, locating);
+  const index = items.findIndex(el => matches(el, target));
+  const item = items[index];
+  return { target, locating, index, top: pane.scrollTop,
+    offset: item && item.getBoundingClientRect().top - pane.getBoundingClientRect().top };
+}
+
+export function restoreList(pane: HTMLElement, place: ListPlace) {
+  const items = controls(pane, place.locating);
+  // A read item may no longer match an unread-only filter. Keep the
+  // filter and focus a surviving neighbour, or its search box if empty.
+  const item = items.find(el => matches(el, place.target)) ?? items[Math.min(place.index, items.length - 1)];
+  pane.scrollTop = place.top;
+  if (!item) return pane.querySelector<HTMLElement>('input[type=search]');
+  const frame = pane.getBoundingClientRect();
+  const top = pane.querySelector('.wn-record-bar')?.getBoundingClientRect().bottom ?? frame.top;
+  const bounds = item.getBoundingClientRect();
+  const preferred = place.offset != null ? frame.top + place.offset : bounds.top;
+  const y = Math.max(top, Math.min(preferred, frame.bottom - bounds.height));
+  pane.scrollTop += bounds.top - y;
+  return item;
+}

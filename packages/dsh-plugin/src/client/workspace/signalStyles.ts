@@ -189,6 +189,13 @@ export const signalStyles = `
 }
 .wn .wn-away { white-space: nowrap; flex: none; gap: 5px; color: var(--accent); font-size: 13px; font-weight: 600;
   padding: 5px 8px; line-height: 18px; border-left: 1px solid var(--line); border-radius: 0 }
+.wn .wn-activity-scope { display: flex; align-items: center; gap: 4px; padding: 0 }
+.wn .wn-activity-scope button { font-size: 14px; min-height: 36px; padding: 0 9px; white-space: nowrap; color: var(--body) }
+.wn .wn-activity-scope button[aria-pressed=true] { font-weight: 600; color: var(--accent); background: var(--accent-bg) }
+.wn .wn-signal-row .wn-record-context { color: var(--blue); font-size: 13px }
+.wn .wn-mine-updates { display: flex; margin: 10px 12px; width: calc(100% - 24px); justify-content: space-between;
+  color: var(--accent); background: var(--accent-bg); padding: 11px 12px; font-size: 14px }
+.wn .wn-mine-updates small { display: block; font-size: 13px; margin-top: 4px; color: var(--body); overflow-wrap: anywhere }
 .wn .wn-source-line { display: flex; align-items: center; border-bottom: 1px solid var(--fine) }
 .wn .wn-source-line .wn-signal-row { min-width: 0; flex: 1; border-bottom: none }
 .wn .wn-source-line .wn-signal-row > span { min-width: 0 }

@@ -363,14 +363,15 @@ export const styles = `
     padding: 8px; border-radius: 9px; text-align: left }
   & .wn-mine-row:hover { background: var(--wash) }
   & .wn-mine-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px }
-  & .wn-mine-row-main strong { font-size: 13px; color: var(--text); font-weight: 600; white-space: normal; overflow-wrap: anywhere }
-  & .wn-mine-row-main small { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & .wn-mine-row-main strong { font-size: 15px; color: var(--text); font-weight: 600; white-space: normal; overflow-wrap: anywhere }
+  & .wn-mine-row-main small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
   & .wn-mine-row-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right }
-  & .wn-mine-row-meta b { font-size: 11.5px; font-weight: 600; color: var(--mine-tone) }
-  & .wn-mine-row-meta small { font-size: 11px; color: var(--muted); white-space: nowrap }
+  & .wn-mine-row-meta b { font-size: 13px; font-weight: 600; color: var(--mine-tone) }
+  & .wn-mine-row-meta small { font-size: 12px; color: var(--muted); white-space: nowrap }
+  & .wn-mine-row.tone-overdue .wn-mine-row-meta b { color: var(--body); font-weight: 500 }
+  & .wn-mine-row-meta small[data-overdue=true] { color: var(--danger); font-weight: 650; font-size: 13px }
   & .wn-mine-row-meta small.wn-mine-agent-badge { color: var(--accent); font-weight: 600 }
   & .wn-mine-empty { margin: 4px 16px; font-size: 12.5px; color: var(--muted) }
-  & .wn-mine-note { margin: 11px 16px 0; padding-top: 10px; border-top: 1px solid var(--fine); font-size: 11.5px; color: var(--muted); line-height: 1.65 }
   & .pop-search { width: min(565px,96%); left: 50%; transform: translateX(-50%); top: 10%; max-height: 76% }
   & .wn-results { max-height: 55vh; overflow: auto; padding: 6px; overflow-wrap: anywhere }
   & .wn-search-compare { display: flex; width: 100%; padding: 11px 15px; gap: 9px;
@@ -491,10 +492,12 @@ export const styles = `
     & .wn-head .wn-mine-demo { display: none }
     & .wn-head .wn-mine-open b { display: inline-block; font-size: 11px; min-width: 16px; padding: 0 4px; line-height: 16px }
     & .pop-mine .wn-mine-pane { padding-bottom: 7px }
-    & .pop-mine .wn-mine-who { padding: 8px 16px 8px }
+    & .pop-mine .wn-mine-who { padding: 10px 14px }
+    & .pop-mine .wn-mine-who-main { min-width: 93px }
+    & .pop-mine .wn-mine-who-main small { display: none }
+    & .pop-mine .wn-mine-who .wn-mine-return { padding-inline: 9px; min-height: 38px }
     & .pop-mine .wn-mine-heading { margin: 8px 16px 4px }
-    & .pop-mine .wn-mine-row { padding: 6px 8px }
-    & .pop-mine .wn-mine-note { margin-top: 8px; padding-top: 7px; line-height: 1.55 }
+    & .pop-mine .wn-mine-row { padding: 10px 8px }
   }
 }
 

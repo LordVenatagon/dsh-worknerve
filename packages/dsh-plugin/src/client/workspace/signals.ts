@@ -147,7 +147,7 @@ export function changesSince(before: Readings, next: Readings, pending: Readonly
 }
 
 export type SummaryKind = 'overdue' | 'near' | 'nodes' | 'shift' | 'assets' | 'activity' | 'date' | 'away' | 'period';
-export type Summary = { kind: SummaryKind; date?: string; req?: string; period?: 'week' | 'month' };
+export type Summary = { kind: SummaryKind; personal?: boolean; date?: string; req?: string; period?: 'week' | 'month' };
 type Period = {
   start: string; end: string; dates: string[]; plans: number; nodes: number; events: number; shifts: number; documents: number;
 };

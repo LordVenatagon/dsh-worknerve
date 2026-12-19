@@ -67,7 +67,7 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
     }
     for (const id of t.evidenceIds) {
       const e = v.evidence.get(id);
-      if (e?.taskId !== t.id || e.requirementId !== req || !e.source || !known(e.observedAt)) continue;
+      if (!e || v.taskForEvidence(e)?.id !== t.id || !e.source || !known(e.observedAt)) continue;
       offer(t.state === 'done' && p.kind !== 'verification' ? 8 : 6, 'evidence', id, '任务证据', '的证据来自 ' + e.source + '，观察于 ' + v.time(e.observedAt) + '。', e.observedAt);
     }
     const sources = [t];

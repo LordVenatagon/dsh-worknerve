@@ -1,3 +1,4 @@
+import { personalChanges } from './personalChanges.ts';
 import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
 import { collectReadings } from './signals.ts';
 import { personalWork } from './personal.ts';
@@ -61,7 +62,7 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
     // Agent completion alone never establishes task completion.
     for (const id of task.evidenceIds) {
       const e = view.evidence.get(id);
-      if (!e || !e.source || e.taskId !== task.id || e.requirementId !== req || !valid(e.observedAt)) continue;
+      if (!e || !e.source || view.taskForEvidence(e)?.id !== task.id || !valid(e.observedAt)) continue;
       const recent = view.time(e.observedAt).slice(0, 10) === view.today;
       if (!recent && current.kind !== 'verification' && current.kind !== 'release') continue;
       offer({ target: target('evidence', id), anchor, task: task.id, label: recent ? '新增证据' : '验证证据',
@@ -176,5 +177,6 @@ export function attention(view: View) {
     ...lead.map(id => usual.find(entry => entry.row.r.id === id)).filter((entry): entry is DayEntry => !!entry),
     ...usual.filter(entry => !lead.includes(entry.row.r.id))
   ] : usual;
-  return { entries, marks: marksFor(), marksFor, centers, readings: collectReadings(view) };
+  const readings = collectReadings(view);
+  return { entries, marks: marksFor(), marksFor, centers, readings, personal: personalChanges(view, readings) };
 }

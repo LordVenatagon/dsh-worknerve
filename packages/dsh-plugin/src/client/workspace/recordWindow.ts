@@ -3,21 +3,25 @@ import { icon } from './ui.ts';
 
 // Keep short summaries flat. Long summaries share one filter and range across
 // groups, so a date with many deliveries cannot hide its activity or milestones.
-type Entry = { terms: () => string; render: () => unknown };
+export type RecordPosition = { filter?: string; start?: number; group?: string; anchor?: string };
+type Entry = { id?: string; terms: () => string; render: () => unknown };
 type Group = { title?: string; label?: string; entries: Entry[] };
-export function groupRows<T>(list: T[], render: (item: T) => unknown, terms: (item: T) => string, title?: string, label?: string): Group {
-  return { title, label, entries: list.map(item => ({ render: () => render(item), terms: () => terms(item) })) };
+export function groupRows<T>(list: T[], render: (item: T) => unknown, terms: (item: T) => string, title?: string, label?: string, identify?: (item: T) => string): Group {
+  return { title, label, entries: list.map(item => ({ id: identify?.(item), render: () => render(item), terms: () => terms(item) })) };
 }
 const batchSize = 32;
 export function createRecordWindow(React: WorkbenchReact) {
   const h = React.createElement;
-  return function RecordWindow({ groups }: { groups: Group[] }) {
-    const [filter, setFilter] = React.useState('');
-    const [start, move] = React.useState(0);
-    const [selected, select] = React.useState('');
+  const layout = React.useLayoutEffect ?? React.useEffect;
+  return function RecordWindow({ groups, position, searchable }: {
+    groups: Group[]; position: RecordPosition; searchable?: boolean
+  }) {
+    const [filter, setFilter] = React.useState(position.filter ?? '');
+    const [start, move] = React.useState(position.start ?? 0);
+    const [selected, select] = React.useState(position.group ?? '');
     const bar = React.useRef<HTMLDivElement | null>(null);
     const total = groups.reduce((count, group) => count + group.entries.length, 0);
-    const large = total > 64 || !!filter;
+    const large = total > 64 || !!filter || !!selected || !!searchable;
     const grouped = large && groups.length > 1;
     const active = grouped && groups.some(g => g.label === selected) ? selected : '';
     const words = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -30,7 +34,18 @@ export function createRecordWindow(React: WorkbenchReact) {
     const matches = active ? filtered.filter(g => g.label === active) : filtered;
     const count = matches.reduce((n, group) => n + group.entries.length, 0);
     const last = Math.max(0, Math.floor((count - 1) / batchSize) * batchSize);
-    const first = large ? Math.min(start, last) : 0;
+    // Reading can move a record out of the unread section while its
+    // detail is open. Resolve the new page once, then resume normal paging.
+    const anchor = position.anchor ? matches.flatMap(g => g.entries).findIndex(e => e.id === position.anchor) : -1;
+    const page = anchor < 0 ? start : Math.floor(anchor / batchSize) * batchSize;
+    const first = large ? Math.min(page, last) : 0;
+    layout(() => {
+      position.filter = filter;
+      position.group = active;
+      position.start = first;
+      position.anchor = undefined;
+      if (first !== start) move(first);
+    }, [filter, active, first, start, position]);
     const end = large ? Math.min(first + batchSize, count) : count;
     const jump = (index: number) => {
       move(index);
