@@ -94,7 +94,7 @@ node scripts/trial-dsh-workbench.mjs
 后端入口为 [`subscribeICalendar`](src/backend/icalendar.ts)。受信任的宿主或企业 Adapter 提供订阅地址、获准的读取端口和工作区绑定。一个工作区可挂一份日历。试用由[本地合成来源](src/backend/nextgen-calendar.ts)提供标准 ICS 文件，浏览器不会请求订阅地址。
 
 ```ts
-import { subscribeICalendar, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
+import { subscribeICalendar, withCalendarSubscription } from '@worknerve/dsh-plugin/backend';
 
 const feed = await subscribeICalendar({
   ...approvedBinding, // subject、unit、accountBinding、businessTimeZone、from、through
@@ -104,13 +104,16 @@ const feed = await subscribeICalendar({
   watch: (refresh, withdraw) => approvedReader.watch(refresh, withdraw),
   dayKinds: { HOLIDAY: 'holiday', WORKDAY: 'workday' }
 });
-const workspace = createNextGenWorkspaceRuntime({ databasePath, calendar: feed.subscription });
-await workspace.calendarReady();
+export const { name, inject, apply } = withCalendarSubscription(feed.subscription);
 ```
+
+受信任的 DSH 插件入口可以直接导出上面的三个值。当前 NextGen 试用只映射合成工作区 `A`，保留原登录与授权检查。插件负责启动和退出，不要再为同一份订阅创建第二个工作区。接入后由该来源更新，演示调休按钮和控制指令均不可用。安装版的[隔离接入示例](../../tests/host/fixtures/dsh-calendar-entry.mjs)使用本地合成文件，可用 `node tests/host/dsh-nextgen-map.mjs --subscription` 复验。
+
+独立使用运行时时，可以改为调用同一后端导出的 `createNextGenWorkspaceRuntime({ databasePath, calendar: feed.subscription })`，用 `await workspace.calendarReady()` 等待首次读取，退出时执行 `workspace.close()`。
 
 示例中的绑定和读取器由调用方提供。使用 `https://` 或 `webcal://`，后者转成 HTTPS 交给读取器。由读取器限定获准的地址、重定向、凭据、时间及响应字节数。只返回完整文件，获取失败或缺页应抛错。地址可能带有私密参数，请勿写入标签、单元身份或错误信息。浏览器控制接口不接收任意 URL。
 
-- 启动先监听再读取。通知只触发重读。没有推送时可省略 `watch`，在获准的同步时机调用 `await feed.refresh()`。取消调用 `feed.unsubscribe()`，工作区退出调用 `workspace.close()`。撤权和来源撤销会立即中止在途读取。
+- 启动先监听再读取。通知只触发重读。没有推送时可省略 `watch`，在获准的同步时机调用 `await feed.refresh()`。取消调用 `feed.unsubscribe()`。撤权和来源撤销会立即中止在途读取。
 - 默认以规范化日历内容判断变化。来源有整份单调修订号时可设置 `versioning: 'source'`，由 `read` 返回 `{ text, observedAt, revision }`。单个事件的 SEQUENCE 不代表整份日历。旧数据、部分结果和同版冲突不推进检查点。
 - 支持 [iCalendar 2.0 VEVENT](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.6.1) 全天及跨天日期、UTC 时刻、业务时区的本地时间。结束日期不计入区间。普通活动列在“订阅日程”。只有明确映射的全天分类能标记放假和补班。私密及取消的活动不显示。日历不改变需求期限、历史或未读。
 - 提供一份带 `VERSION:2.0` 和非空 `PRODID` 的完整日历，使用公历。每项的 `CLASS`、`STATUS` 和起止时间放在对应的 `VEVENT` 内。事件字段散落在日历外层会拒收整次读取。外层只接收 [RFC 5545 的日历头](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.4)、[RFC 7986 的日历元数据](https://www.rfc-editor.org/rfc/rfc7986.html#section-4)和 `X-` 扩展，包括日历名称、UID 和分类。若确实已清空，读取器可以返回仅有完整日历头和结束标记的空文件，读取中断时请抛错。

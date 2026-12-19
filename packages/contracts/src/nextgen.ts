@@ -364,6 +364,8 @@ export type NextGenViewer = Readonly<{
   personId: string;
   binding: 'synthetic-demo';
   label: string;
+  /** Presentation hint for the built-in calendar rehearsal only. */
+  calendarSimulation?: true;
 }>;
 
 /** Result of the authenticated viewer read. `viewer: null` means the

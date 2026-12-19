@@ -6,7 +6,7 @@ import type {
 export type Snapshot = NextGenWorkspaceSnapshot;
 /** Optional authenticated viewer binding. Personal work never comes from a
  * guess about the display name; the host supplies this synthetic/real context. */
-export type Viewer = Readonly<{ personId: string; binding: string; label?: string }>;
+export type Viewer = Readonly<{ personId: string; binding: string; label?: string; calendarSimulation?: true }>;
 export type Req = NextGenRequirement;
 export type Phase = NextGenPhase;
 export type Task = NextGenTask;

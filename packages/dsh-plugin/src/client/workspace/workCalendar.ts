@@ -32,6 +32,6 @@ export function calendarConnection({ h, v, summary }: UI, scope: Scope, waiting:
     impact.length > 0 && h('div', { className: 'wn-affected-days' }, impact),
     h('div', { role: 'status' }, nextWorkday && (md(nextWorkday.date) + ' ' + nextWorkday.label + '。'),
       impact.length ? '休息日交付不自动顺延。' : ''),
-    v.viewer?.binding === 'synthetic-demo' && c.revision === 1 && h('button', { type: 'button', className: 'wn-primary', disabled: waiting,
+    v.viewer?.binding === 'synthetic-demo' && v.viewer.calendarSimulation && c.revision === 1 && h('button', { type: 'button', className: 'wn-primary', disabled: waiting,
       onClick: simulate }, '模拟调休通知'));
 }

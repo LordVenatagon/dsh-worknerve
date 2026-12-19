@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--source', '--rollover'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --source or --rollover.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--rollover'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source or --rollover.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -26,11 +26,11 @@ let db = join(state, 'map.sqlite');
 const record = process.env.WORKNERVE_MAP_RECORD === '1';
 const evidence = { started: new Date().toISOString(), screenshots: [], positions: [], events: [], errors: [] };
 let child, exited, browser, page;
-function start(live = false, rollover = false) {
+function start(live = false, rollover = false, launcher = 'scripts/trial-dsh-workbench.mjs') {
   const env = { ...process.env, WORKNERVE_DSH_NEXTGEN_DB: db, WORKNERVE_DSH_WORKBENCH_TRACE: '1' };
   delete env.WORKNERVE_DSH_WORKBENCH_MODE;
   delete env.WORKNERVE_DSH_WORKBENCH_DB;
-  child = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', '--state', state, ...(live ? ['--live-r101'] : []), ...(rollover ? ['--rollover'] : [])],
+  child = spawn(process.execPath, [launcher, '--state', state, ...(live ? ['--live-r101'] : []), ...(rollover ? ['--rollover'] : [])],
     { env, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   exited = new Promise(resolve => child.once('close', resolve));
   child.stderr.resume();
@@ -815,7 +815,7 @@ try {
   browser = await chromium.launch({ channel: 'chrome' });
   evidence.chrome = browser.version();
   const run = flag => !selected.length || selected.includes(flag);
-  async function exercise(name, journey, size = { width: 1440, height: 900 }, options = {}) {
+  async function exercise(name, journey, size = { width: 1440, height: 900 }, options = {}, launcher) {
     state = join(scratch, name);
     db = join(state, 'map.sqlite');
     if (name === 'history') {
@@ -828,7 +828,7 @@ try {
       const { seedShared } = await import('./nextgen-shared.mjs');
       await seedShared(db);
     }
-    await enter(await start(name === 'source' || name === 'rollover', name === 'rollover'), size, record ? { ...options, recordVideo: { dir, size } } : options);
+    await enter(await start(name === 'source' || name === 'rollover', name === 'rollover', launcher), size, record ? { ...options, recordVideo: { dir, size } } : options);
     evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
     const video = page.video();
     await page.close();
@@ -872,6 +872,12 @@ try {
     const { calendarJourney } = await import('./nextgen-calendar.mjs');
     await exercise('calendar', calendarJourney, { width: 390, height: 844 }, { hasTouch: true });
     evidence.events.push('subscribed meeting, live day exceptions across two tabs and unchanged delivery commitments');
+  }
+  if (run('--subscription')) {
+    const { subscriptionTrial } = await import('./nextgen-subscription.mjs');
+    const { launcher, journey } = await subscriptionTrial(root, scratch);
+    await exercise('subscription', journey, { width: 390, height: 844 }, { hasTouch: true }, launcher);
+    evidence.events.push('trusted host calendar subscription, independent refresh without demo control, loss and recovery');
   }
   if (run('--activity')) {
     const { activityJourney } = await import('./nextgen-activity.mjs');
