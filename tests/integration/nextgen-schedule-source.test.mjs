@@ -251,6 +251,11 @@ test('a revision remains a separate delivery until its implementation is observe
   assert.ok(revised.edges.some(e => e.from === edition && e.to === 'DOC-101-DESIGN' && e.kind === 'supersedes'));
   assert.deepEqual(revised.unread.filter(n => n.arrivedIn === 4).map(n => n.id).sort(),
     [edition, 'REVISION-101-9', 'TRIAL-101-9']);
+  const author = view.query({ kind: 'task', taskId: 'T-101-1-1' });
+  const work = { kind: 'task', taskId: 'T-101-2-1' };
+  assert.equal(author.digest, revised.digest);
+  assert.ok(author.edges.some(e => e.from === edition && e.to === 'DOC-101-DESIGN' && e.kind === 'supersedes'));
+  assert.ok(!view.query(work).documents.some(d => d.id === edition));
   assert.equal(view.markSeen(revised.unread.find(n => n.id === edition).receipt), true);
   assert.equal(await env.receive(design), 'replayed');
   assert.equal(await env.receive(completion), 'ok');
@@ -268,6 +273,12 @@ test('a revision remains a separate delivery until its implementation is observe
   const scoped = env.runtime.query('A', { kind: 'requirement', requirementId: 'R-101' });
   assert.deepEqual(inputs(scoped), [['T-101-1-1', 'finished'], ['T-101-2-1', 'finished']]);
   assert.deepEqual(inputs(final), inputs(scoped));
+  const implementation = view.query(work);
+  assert.equal(implementation.task.state, 'done');
+  assert.ok(implementation.evidence.some(e => e.id === 'TRIAL-101-10'));
+  const read = digest => view.query({ kind: 'task-document', taskId: work.taskId, documentId: edition, digest });
+  assert.equal(read(author.digest).reason, 'basis-changed');
+  assert.match(read(implementation.digest).document.text, /快照编号/);
   assert.deepEqual(notices.filter(e => e.type === 'snapshot').map(e => inputs(e.snapshot)),
     [inputs(original), inputs(revised), inputs(final)]);
   assert.ok(scoped.edges.some(e => e.from === edition && e.to === 'IMPLEMENTED-101-10' && e.kind === 'about'));

@@ -6,7 +6,7 @@
 // JSON blob as the only store).
 import type {
   NextGenAgentActivity, NextGenCalendarReading, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
-  NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
+  NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenQuery, NextGenRequirement, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 import { applySqliteMigrations } from './sqlite-migrations.ts';
@@ -473,7 +473,8 @@ export function createNextGenStore(database: Database) {
     return requirement;
   }
 
-  function branch(requirement: NextGenRequirement) {
+  type BranchSelector = Extract<NextGenQuery, { kind: 'requirement' | 'task' | 'task-document' }>;
+  function branch(requirement: NextGenRequirement, selector: BranchSelector) {
     const { id: requirementId, phases } = requirement;
     const phaseIds = phases.map(p => p.id); const taskIds = phases.flatMap(p => p.tasks.map(t => t.id));
     const anchors = new Set([requirementId, ...phaseIds, ...taskIds]);
@@ -493,10 +494,15 @@ export function createNextGenStore(database: Database) {
       .map(row => ({ id: row.id, name: row.name, role: row.role, title: row.title, ...(row.team !== null ? { team: row.team } : {}) }));
     const systems = all('SELECT * FROM nextgen_system WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid', ids)
       .map(row => ({ id: row.id, name: row.name, kind: row.kind }));
-    const documents = all(documentRows + `
+    // A task outline never joins the text table. For a follow-up fetch,
+    // only the requested edition can supply a body in this read transaction.
+    const columns = selector.kind === 'task' ? 'SELECT d.*, NULL AS content FROM nextgen_document d'
+      : selector.kind === 'task-document' ? documentRows + ' AND t.document_id=?' : documentRows;
+    const args = selector.kind === 'task-document' ? [selector.documentId, ids, roots] : [ids, roots];
+    const documents = all(columns + `
       WHERE d.id IN (SELECT value FROM json_each(?))
          OR EXISTS (SELECT 1 FROM json_each(d.links_json) WHERE value IN (SELECT value FROM json_each(?)))
-      ORDER BY d.rowid`, ids, roots).map(document);
+      ORDER BY d.rowid`, ...args).map(document);
     // Explicit ownership wins. For unassigned records follow an identified
     // local object, or the direct edge when there is no object attribution.
     const attribution = `WHERE requirement_id = ?
@@ -519,21 +525,25 @@ export function createNextGenStore(database: Database) {
   }
   // All normalized rows and the source time must come from one SQLite read
   // snapshot even if another trusted handle advances the portfolio.
-  function readRequirementScoped(id: string, subject: string, generation: number) {
+  function readRequirementScoped(selector: BranchSelector, subject: string, generation: number) {
     database.exec('BEGIN');
     try {
       const grant = getGrant(subject);
       if (!grant?.active || grant.generation !== generation) return { status: 'grant-required' } as const;
-      const requirement = loadRequirement(id);
-      if (!requirement) return { status: 'not-found' } as const;
       const m = meta();
+      if (selector.kind === 'task-document' && selector.digest !== m.digest)
+        return { status: 'basis-changed' } as const;
+      const id = selector.kind === 'requirement' ? selector.requirementId
+        : one('SELECT requirement_id FROM nextgen_task WHERE id=?', selector.taskId)?.requirement_id;
+      const requirement = typeof id === 'string' ? loadRequirement(id) : undefined;
+      if (!requirement) return { status: 'not-found' } as const;
       const record = one(`SELECT json_extract(snapshot_json, '$.observedAt') AS observedAt,
         json_extract(snapshot_json, '$.businessTimeZone') AS businessTimeZone
         FROM nextgen_snapshot_version WHERE version=? AND digest=? AND source_revision=?`,
         m.version, m.digest, m.sourceRevision);
       if (!record?.observedAt || !record.businessTimeZone) return { status: 'unavailable' } as const;
       return {
-        status: 'ok', ...branch(requirement), version: m.version, digest: m.digest, sourceRevision: m.sourceRevision,
+        status: 'ok', ...branch(requirement, selector), version: m.version, digest: m.digest, sourceRevision: m.sourceRevision,
         observedAt: String(record.observedAt), businessTimeZone: String(record.businessTimeZone)
       } as const;
     } finally { database.exec('ROLLBACK'); }

@@ -1,27 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { setup } from './nextgen-context-fixture.mjs';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { personalWork, prerequisiteHint } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
 import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
-import { buildBuiltinNextGenRevision, buildR101SourceBaseline, createNextGenWorkspaceRuntime,
+import { buildBuiltinNextGenRevision, buildR101SourceBaseline,
   createBuiltinSyntheticRequirementsSource, readRequirementReadUnit } from '@worknerve/dsh-plugin/backend';
 
-async function setup(t, data, extras = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'worknerve-context-'));
-  const options = { databasePath: join(dir, 'context.sqlite'), ...extras };
-  let runtime = createNextGenWorkspaceRuntime(options);
-  t.after(() => { runtime.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); });
-  assert.equal((await runtime.ingest(data)).status, 'ok');
-  return {
-    get rt() { return runtime; },
-    restart() { runtime.close(); runtime = createNextGenWorkspaceRuntime(options); },
-    branch(requirementId) { return runtime.query('A', { kind: 'requirement', requirementId }); },
-    all() { return runtime.query('A', { kind: 'workspace' }).snapshot; }
-  };
-}
 function verify(env, id) {
   const ctx = env.branch(id), full = env.all();
   assert.equal(ctx.status, 'ok');

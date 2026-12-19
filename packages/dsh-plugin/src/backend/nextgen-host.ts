@@ -122,6 +122,14 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     response.end(JSON.stringify(data));
   }
   function selectorFromUrl(url: URL): any {
+    const params = url.searchParams;
+    const taskId = params.get('taskId');
+    if (taskId !== null) {
+      if (params.size === 1) return { kind: 'task', taskId };
+      if (params.size === 3 && params.has('documentId') && params.has('digest'))
+        return { kind: 'task-document', taskId, documentId: params.get('documentId'), digest: params.get('digest') };
+      return { kind: 'invalid' };
+    }
     const requirementId = url.searchParams.get('requirementId');
     if (requirementId !== null) {
       if (url.searchParams.size !== 1) return { kind: 'invalid' };
@@ -137,7 +145,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     if (version !== null && url.searchParams.size === 1) return { kind: 'workspace', version: Number(version) };
     return url.searchParams.size === 0 ? { kind: 'workspace' } : { kind: 'invalid' };
   }
-  const statusFor = (reason: string) => reason === 'not-found' ? 404 : reason === 'invalid-query' ? 400 : 403;
+  const statusFor = (reason: string) => reason === 'not-found' ? 404 : reason === 'invalid-query' ? 400
+    : reason === 'basis-changed' ? 409 : reason === 'budget-exceeded' ? 413 : 403;
 
   register(base + '/workspace', async (request: any, response: any) => {
     const allowed = admit(request);

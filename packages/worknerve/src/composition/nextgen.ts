@@ -11,6 +11,7 @@ import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import { scheduleSource } from './schedule-source.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
+import { taskContext } from '../domains/context/task-context.ts';
 import { nextGenVerification } from '../domains/perception/verification.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
@@ -27,6 +28,11 @@ function validSelector(selector: NextGenQuery): boolean {
     case 'workspace': return only('version');
     case 'requirement': return only('requirementId') && typeof selector.requirementId === 'string'
       && !!selector.requirementId.trim();
+    case 'task': return only('taskId') && typeof selector.taskId === 'string' && !!selector.taskId.trim();
+    case 'task-document': return only('taskId', 'documentId', 'digest')
+      && typeof selector.taskId === 'string' && !!selector.taskId.trim()
+      && typeof selector.documentId === 'string' && !!selector.documentId.trim()
+      && typeof selector.digest === 'string' && !!selector.digest.trim();
     case 'neighborhood': return only('objectId', 'depth') && typeof selector.objectId === 'string'
       && !!selector.objectId.trim();
     default: return false;
@@ -110,15 +116,16 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (!snapshot) return { status: 'unavailable', reason: version === 0 || version > m.version ? 'not-found' : 'version-unavailable' };
       return { status: 'ok', snapshot: assess(snapshot, selector.version === undefined ? reader : undefined) };
     }
-    if (selector.kind === 'requirement') {
-      const scoped = store.readRequirementScoped(selector.requirementId, reader.subject, reader.generation);
+    if (selector.kind === 'requirement' || selector.kind === 'task' || selector.kind === 'task-document') {
+      const scoped = store.readRequirementScoped(selector, reader.subject, reader.generation);
       if (scoped.status !== 'ok') return { status: 'unavailable', reason: scoped.status };
       const { observedAt, businessTimeZone, requirement } = scoped;
       const outlook = nextGenOutlook({ observedAt, businessTimeZone, requirements: [requirement] },
         clock ? instant(observedAt) : observedAt, clock?.kind);
       const verification = nextGenVerification({ observedAt, requirements: [requirement],
         events: scoped.related.events, edges: scoped.edges });
-      return { ...scoped, outlook, verification };
+      const branch = { ...scoped, outlook, verification };
+      return selector.kind === 'requirement' ? branch : taskContext(branch, selector);
     }
     if (selector.kind === 'neighborhood') {
       const m = store.meta();
