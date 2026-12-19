@@ -212,6 +212,16 @@ export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, '
   schema: 'worknerve.nextgen.observation.v1';
 }>;
 
+/** Explicit references in one authorized observation. Proof can arrive
+ * after the action. It never becomes one of the action's original inputs. */
+export type NextGenActivityReferences = Readonly<{
+  activityId: string;
+  taskId: string;
+  citedEventIds: readonly string[];
+  documentIds: readonly string[];
+  evidenceIds: readonly string[];
+}>;
+
 /** Test observations are distinct from task progress and release approval.
  * Keys refer to the same authorized read, never the live head of an old view. */
 export type NextGenTestOutcome = 'passed' | 'failed' | 'mixed' | 'unresolved';
@@ -290,6 +300,8 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   outlook?: NextGenOutlook;
   /** Computed on read, including stored history. Older hosts can omit it. */
   verification?: NextGenVerification;
+  /** Sparse read-time projection. Older hosts may omit it. */
+  activityReferences?: readonly NextGenActivityReferences[];
   /** Only on the current granted read. Never part of the source or a historical snapshot. */
   unread?: readonly NextGenNotice[];
   /** Current authorized subscription only. Absence keeps legacy inline behavior. */
@@ -309,6 +321,7 @@ export type NextGenRequirementContext = Readonly<{
   version: number; digest: string; sourceRevision: number;
   observedAt: string; businessTimeZone: string; outlook: NextGenOutlook;
   verification: NextGenVerification;
+  activityReferences: readonly NextGenActivityReferences[];
   requirement: NextGenRequirement; edges: readonly NextGenEdge[];
   related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
 }>;
@@ -329,6 +342,7 @@ export type NextGenTaskContext = ReadBasis & Readonly<{
   check?: NextGenTestCheck;
   prerequisites: readonly NextGenPrerequisite[];
   linkedTasks: readonly TaskRef[];
+  activityReferences: readonly NextGenActivityReferences[];
   documents: readonly Omit<NextGenDocument, 'text'>[];
 }> & Pick<NextGenSourceSnapshot, 'people' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
 
