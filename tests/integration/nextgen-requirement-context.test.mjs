@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { personalWork, prerequisiteHint } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
 import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
 import { buildBuiltinNextGenRevision, buildR101SourceBaseline, createNextGenWorkspaceRuntime,
   createBuiltinSyntheticRequirementsSource, readRequirementReadUnit } from '@worknerve/dsh-plugin/backend';
@@ -31,6 +32,7 @@ function verify(env, id) {
   const phases = new Set(ctx.requirement.phases.map(p => p.id));
   const tasks = new Set(ctx.requirement.phases.flatMap(p => p.tasks.map(t => t.id)));
   assert.deepEqual(ctx.verification, {
+    prerequisites: full.verification.prerequisites.filter(c => tasks.has(c.taskId)),
     checks: full.verification.checks.filter(c => tasks.has(c.taskId)),
     releases: full.verification.releases.filter(c => phases.has(c.phaseId))
   });
@@ -211,6 +213,12 @@ test('release checks use explicit direct prerequisites across parallel phases, n
   data.edges.reverse();
   assert.equal((await env.rt.ingest(data)).status, 'ok');
   const current = verify(env, 'R-104');
+  const inputs = current.verification.prerequisites.filter(c => c.taskId === step.id);
+  assert.deepEqual(Object.fromEntries(inputs.map(c => [c.targetId, c.status])), {
+    [tests.tasks[2].id]: 'finished', [checkId]: 'unresolved', [external]: 'unresolved',
+    [extra.tasks[0].id]: 'blocked', [development.id]: 'open'
+  });
+  assert.equal(inputs.length, 5);
   const gate = current.verification.releases[0];
   assert.deepEqual(gate.testIds, [tests.tasks[2].id, checkId, extra.tasks[0].id]);
   assert.deepEqual(gate.unresolvedIds, [external]);
@@ -225,6 +233,37 @@ test('release checks use explicit direct prerequisites across parallel phases, n
   assert.deepEqual(verify(env, 'R-104').verification, current.verification);
   const historical = env.rt.query('A', { kind: 'workspace', version: first.version }).snapshot;
   assert.deepEqual(historical.verification.releases.find(c => c.phaseId === decision), first.verification.releases[0]);
+});
+
+test('a pending input changes the personal explanation, never the declared state, date or unread count', async t => {
+  const data = structuredClone(buildBuiltinNextGenRevision(1));
+  const r = data.requirements.find(r => r.id === 'R-113');
+  const design = r.phases[1].tasks[0], implementation = r.phases[2].tasks[0];
+  const env = await setup(t, data);
+  const explain = snapshot => {
+    const v = project(snapshot, { personId: 'P-ZHOU', binding: 'synthetic-demo' });
+    const mine = personalWork(v);
+    const own = mine.current.find(item => item.id === implementation.id);
+    assert.equal(mine.current.length, 7);
+    assert.equal(own.outcome, '待开始');
+    assert.equal(own.when, '已超期 6 天');
+    assert.equal(snapshot.unread.length, 0);
+    return prerequisiteHint(v, own);
+  };
+  const first = env.all();
+  assert.equal(explain(first), '前置 · 方案设计进行中 · 孙禾、林晓');
+  assert.equal(explain({ ...first, verification: undefined }), undefined);
+  const status = (view, taskId, target) => view.verification.prerequisites
+    .filter(input => input.taskId === taskId && input.targetId === target).map(input => input.status);
+  assert.deepEqual(status(first, 'T-104-5-1', checkId), ['failed']);
+  for (const [state, result] of [['blocked', '受阻'], ['unknown', '待核'], ['cancelled', '待核'], ['done', '']]) {
+    design.state = state;
+    data.sourceRevision++;
+    assert.equal((await env.rt.ingest(data)).status, 'ok');
+    assert.equal(explain(env.all()), result ? '前置 · 方案设计' + result + ' · 孙禾、林晓' : undefined);
+  }
+  assert.deepEqual(status(verify(env, r.id), implementation.id, design.id), ['finished']);
+  assert.deepEqual(status(first, implementation.id, design.id), ['open']);
 });
 
 test('no declared verification or missing coverage cannot yield an all-clear from a nearby pass', async t => {
@@ -252,7 +291,8 @@ test('no declared verification or missing coverage cannot yield an all-clear fro
 
 test('the source cannot supply its own verdict and a projected pass never closes an open execution', async t => {
   const { data, tests } = scenario();
-  data.verification = { checks: [], releases: [{ phaseId: decision, coverage: 'complete', passed: 500 }] };
+  data.verification = { prerequisites: [{ taskId: 'T-104-5-1', targetId: 'T-104-4-3', status: 'finished' }],
+    checks: [], releases: [{ phaseId: decision, coverage: 'complete', passed: 500 }] };
   const smoke = tests.tasks[2];
   smoke.state = 'blocked';
   const passed = data.events.find(e => e.objectId === smoke.id && e.type === 'test-passed');
@@ -263,6 +303,7 @@ test('the source cannot supply its own verdict and a projected pass never closes
   const current = verify(env, 'R-104').verification;
   const observed = current.checks.find(c => c.taskId === smoke.id);
   assert.deepEqual([observed.observed, observed.result, observed.scopes[0].runIds.length], ['passed', 'blocked', 2]);
+  assert.equal(current.prerequisites.find(c => c.taskId === 'T-104-5-1' && c.targetId === smoke.id).status, 'blocked');
   assert.equal(current.releases[0].passed, 0);
   assert.equal(release(env.all()).blocked, 2);
 });

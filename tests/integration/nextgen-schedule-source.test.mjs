@@ -243,6 +243,9 @@ test('a revision remains a separate delivery until its implementation is observe
   assert.equal(await env.receive(design), 'ok');
   const revised = env.read();
   assert.equal(row(revised).phases[1].tasks[0].state, 'active');
+  const inputs = snapshot => snapshot.verification.prerequisites.filter(c => c.taskId === 'T-101-3-1')
+    .map(c => [c.targetId, c.status]);
+  assert.deepEqual(inputs(revised), [['T-101-1-1', 'finished'], ['T-101-2-1', 'open']]);
   assert.deepEqual(revised.documents.find(d => d.id === 'DOC-101-DESIGN'), original.documents.find(d => d.id === 'DOC-101-DESIGN'));
   assert.match(revised.documents.find(d => d.id === edition).text, /快照编号/);
   assert.ok(revised.edges.some(e => e.from === edition && e.to === 'DOC-101-DESIGN' && e.kind === 'supersedes'));
@@ -263,12 +266,17 @@ test('a revision remains a separate delivery until its implementation is observe
   assert.equal(final.verification.releases.find(c => c.phaseId === 'PH-101-4').passed, 0);
   assert.ok(!final.unread.some(n => n.id === edition));
   const scoped = env.runtime.query('A', { kind: 'requirement', requirementId: 'R-101' });
+  assert.deepEqual(inputs(scoped), [['T-101-1-1', 'finished'], ['T-101-2-1', 'finished']]);
+  assert.deepEqual(inputs(final), inputs(scoped));
+  assert.deepEqual(notices.filter(e => e.type === 'snapshot').map(e => inputs(e.snapshot)),
+    [inputs(original), inputs(revised), inputs(final)]);
   assert.ok(scoped.edges.some(e => e.from === edition && e.to === 'IMPLEMENTED-101-10' && e.kind === 'about'));
   assert.ok(scoped.edges.some(e => e.from === 'TRIAL-101-10' && e.to === 'IMPLEMENTED-101-10' && e.kind === 'supports'));
   env.restart();
   assert.deepEqual(env.read(), final);
   assert.deepEqual(env.read(3).documents, original.documents);
   assert.deepEqual(env.read(4).requirements, revised.requirements);
+  assert.deepEqual(inputs(env.read(4)), inputs(revised));
   assert.equal(await env.receive(completion), 'replayed');
 });
 
