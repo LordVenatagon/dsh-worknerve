@@ -22,7 +22,6 @@ catalog:
   nx: 24.1.1
   syncpack: 15.5.0
   typescript: 6.0.3
-  typescript-native: npm:typescript@7.0.2
   yaml: 2.9.0
 
 overrides:

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
-import { sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
+import { bindReading, sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 
 if (typeof globalThis.cancelAnimationFrame !== 'function') globalThis.cancelAnimationFrame = () => 0;
 
@@ -119,3 +119,14 @@ function savedDriverState() {
   const scene = sanitizeScene(make(1), rawScene());
   return { c: scene.camera, stack: scene.stack };
 }
+
+test('a correction with unchanged version and date cannot silently replace the open edition', () => {
+  const v = make();
+  const target = bindReading(v, rawScene().details[1]);
+  const corrected = structuredClone(v.snapshot);
+  corrected.documents.find(d => d.id === target.id).text += '勘误';
+  const updated = project(corrected, viewer);
+  assert.equal(bindReading(updated, target).revision, 'changed');
+  assert.equal(bindReading(updated, { ...target, req: 'R-104' }), undefined);
+  assert.notEqual(bindReading(updated, rawScene().details[1]).revision, 'changed');
+});

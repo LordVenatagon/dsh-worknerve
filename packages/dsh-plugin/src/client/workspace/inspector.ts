@@ -35,7 +35,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const place = v.places.get(keyOf(target));
   if (!place) return null;
   const { id, kind } = target;
-  const owner = target.req ?? place.req;
+  const owner = kind === 'document' ? v.documentOrigin(id, target.req) : target.req ?? place.req;
   const row = owner ? v.byId.get(owner) : undefined;
   const reader = kind === 'document' && !target.cluster;
   const picker = kind === 'document' && target.cluster?.every(t => t.kind === 'document');
@@ -54,7 +54,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   const item = (type: Kind, to: string, sub?: string) => {
     const p = v.places.get(type + '/' + to);
     if (!p) return null;
-    const obj = { kind: type, id: to, req: p.req ?? owner };
+    const obj = { kind: type, id: to, req: type === 'document' ? v.documentOrigin(to, owner) : p.req ?? owner };
     return h('button', { type: 'button', className: 'wn-item', 'data-target': to,
       onClick: () => type === 'requirement' && to !== owner ? visit(obj) : open(obj) },
       icon(h, type, 18), h('span', null, h('strong', null, picker ? withoutContext(p.title) : p.title), h('small', null, sub ?? p.subtitle)), icon(h, 'chevron-right'));
@@ -132,7 +132,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const testing = v.phases.get(t.phaseId)?.kind === 'verification';
     const concluded = outcome === '通过' || outcome === '未通过' || outcome === '结果待核' || outcome === '结果不一致';
     const runs = v.testRuns.get(t.id);
-    const listed = mark && [...t.relatedDocumentIds, ...t.evidenceIds, ...t.agentActivityIds,
+    const listed = mark && [...v.documentsFor(t), ...t.evidenceIds, ...t.agentActivityIds,
       ...(runs ?? []).map(run => run.id)].includes(mark.target.id);
     if (mark?.task === id && mark.target.kind !== 'task' && !listed) {
       contents.push(group('当前关注', [item(mark.target.kind, mark.target.id, mark.reason)]));
@@ -147,7 +147,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       group('负责人', t.ownerIds.length ? t.ownerIds.map(i => item('person', i)) : ['未知']),
       group('前置任务', [...v.prerequisites.get(id) ?? []].map(i => item('task', i))),
       group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i))),
-      group('交付物', t.relatedDocumentIds.map(i => item('document', i))),
+      group('交付物', v.documentsFor(t).map(i => item('document', i))),
       group('证据', t.evidenceIds.map(i => item('evidence', i))),
     group('Agent 活动', t.agentActivityIds.map(i => {
       const a = v.activity.get(i);
@@ -194,7 +194,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       if (!linked) return [];
       return [h('button', { key: e.id, type: 'button', className: 'wn-edition', 'data-edition': linked.id,
         'data-newer': newer, title: linked.title + ' · ' + v.time(linked.updatedAt),
-        onClick: () => open({ kind: 'document', id: linked.id, req: owner }) },
+        onClick: () => open({ kind: 'document', id: linked.id, req: v.documentOrigin(linked.id, owner) }) },
         newer ? '新版本 ' : '上一版 ', linked.version, icon(h, 'chevron-right', 14))];
     });
     version = h('div', { className: 'wn-version', 'data-version-name': d.version },
@@ -205,8 +205,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
           title: '在时间线上定位更新', onClick: () => { close(); nav.locate(v.atDay(d.updatedAt)!, owner, target); } },
           icon(h, 'today', 16), '定位'));
     contents.push(h('div', { className: 'wn-doc', 'data-body': !!d.text }, body));
-    references.push(group('关联任务', [...v.tasks.values()].filter(t => t.relatedDocumentIds.includes(id)).map(t => item('task', t.id))),
-      group('关联需求', d.links.filter(r => r !== owner && v.req.has(r)).map(r => item('requirement', r))));
+    references.push(group('关联任务', (v.documentTasks.get(id) ?? []).map(t => item('task', t.id))),
+      group('关联需求', (v.documentRequirements.get(id) ?? []).filter(r => r !== owner).map(r => item('requirement', r))));
   }
   if (kind === 'evidence' && !target.cluster) {
     const e = v.evidence.get(id)!;

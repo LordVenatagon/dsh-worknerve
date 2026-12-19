@@ -105,13 +105,20 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     }
     return out;
   };
-  const documentsByReq = group(snapshot.documents, d => d.links.filter(id => req.has(id)));
+  // Browsing follows either direction. Automatic recommendations still
+  // require a task-declared attachment and the existing evidence checks.
+  const linkedDocs = group(snapshot.documents, d => d.links);
+  const linkedIds = (id: string) => (linkedDocs.get(id) ?? []).map(d => d.id);
+  const taskDocs = new Map([...tasks.values()].map(task =>
+    [task.id, unique([...task.relatedDocumentIds, ...linkedIds(task.id)])]));
+  const documentsFor = (task: Task) => taskDocs.get(task.id) ?? [];
+  const documentTasks = group([...tasks.values()], documentsFor);
   const evidenceByReq = group(snapshot.evidence, e => [e.requirementId]);
   const binding = (a: (typeof snapshot.agentActivities)[number]) => a.requirementId ?? tasks.get(a.objectId ?? '')?.requirementId;
   const actionsByReq = group(snapshot.agentActivities, a => [binding(a)]);
   const signalsByReq = group(snapshot.events, e => [e.requirementId]);
   const deadlines = group(snapshot.outlook?.deadlines ?? [], d => [d.requirementId]);
-  const docOwner = new Map<string, string>();
+  const documentRequirements = new Map<string, string[]>();
   const rows = snapshot.requirements.map(r => {
     const systemId = edges(r.id).find(e => e.kind === 'belongsTo' && e.from === r.id)?.to;
     const system = systemId ? systems.get(systemId) : undefined;
@@ -125,9 +132,11 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       ...edges(r.id).filter(e => e.kind === 'participatesIn' && e.to === r.id).map(e => e.from),
       ...all.flatMap(t => t.ownerIds)
     ]);
-    const docs = unique([...all.flatMap(t => t.relatedDocumentIds),
-      ...(documentsByReq.get(r.id) ?? []).map(d => d.id)]);
-    for (const id of docs) if (!docOwner.has(id)) docOwner.set(id, r.id);
+    const docs = unique([...all.flatMap(documentsFor), ...linkedIds(r.id), ...r.phases.flatMap(p => linkedIds(p.id))]);
+    for (const id of docs) {
+      const refs = documentRequirements.get(id);
+      if (refs) refs.push(r.id); else documentRequirements.set(id, [r.id]);
+    }
     const evs = evidenceByReq.get(r.id) ?? [];
     const acts = unique([...(actionsByReq.get(r.id) ?? []), ...all.flatMap(t => t.agentActivityIds)
       .flatMap(id => activity.get(id) ?? [])]);
@@ -239,8 +248,15 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
         `${r.id} · ${c.basis?.label ?? '改期依据未知'}`, r.id, [c.basis?.id, c.basis?.source, time(c.occurredAt)].join(' '));
     });
   }
+  // The document ID identifies one edition. Navigation context comes from
+  // the entry path. An unscoped search must not pick the first of several rows.
+  const documentOrigin = (id: string, from?: string) => {
+    const refs = documentRequirements.get(id) ?? [];
+    if (from) return refs.includes(from) ? from : undefined;
+    return refs.length === 1 ? refs[0] : undefined;
+  };
   for (const d of documents.values()) add('document', d.id, d.title, d.version,
-    docOwner.get(d.id), [d.links.join(' '), d.text ?? ''].join(' '));
+    documentOrigin(d.id), [...documentRequirements.get(d.id) ?? [], ...d.links, d.text ?? ''].join(' '));
   for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
   for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, e.taskId);
@@ -278,12 +294,14 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .map(p => {
         if (p.kind !== 'document' || !terms.some(Boolean)) return p;
         const snippet = snippetFor(documents.get(p.id)?.text ?? '', terms);
-        return snippet ? { ...p, snippet } : p;
+        const matches = documentRequirements.get(p.id)?.filter(id => terms.includes(id.toLowerCase()));
+        return { ...p, ...(snippet ? { snippet } : {}), ...(matches?.length === 1 ? { req: matches[0] } : {}) };
       })
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, calendar, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+    documentsFor, documentTasks, documentRequirements, documentOrigin,
     activity, events, eventsByTask, taskHistory, testRuns, testScopes, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }

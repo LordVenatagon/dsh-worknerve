@@ -64,7 +64,7 @@ function occurrences(view: NextGenWorkspaceSnapshot) {
       for (const d of t.relatedDocumentIds) documents.add(d);
     }
   }
-  const ids = new Set(view.requirements.map(r => r.id));
+  const ids = new Set([...tasks, ...view.requirements.flatMap(r => [r.id, ...r.phases.map(p => p.id)])]);
   for (const d of view.documents) if (documents.has(d.id) || d.links.some(id => ids.has(id)))
     add('document', d.id, [d.id, d.version, d.updatedAt], d.updatedAt);
   for (const e of view.events) if (e.requirementId) add('event', e.id, [e.id], e.at);

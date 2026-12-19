@@ -9,6 +9,7 @@ import type {
   NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
+import { applySqliteMigrations } from './sqlite-migrations.ts';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
 type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
@@ -41,6 +42,14 @@ export function createNextGenStore(database: Database) {
   // A separate optional projection keeps pre-existing databases and older
   // document versions readable without backfilling text they never contained.
   const documentRows = 'SELECT d.*, t.content FROM nextgen_document d LEFT JOIN nextgen_document_text t ON d.id=t.document_id AND d.version=t.version';
+  // Keep explicit edge records separate. Both projected columns are also
+  // navigable references, even when only one endpoint lists the other.
+  const documentRefs = `WITH refs(doc, anchor) AS (
+    SELECT d.id, link.value FROM nextgen_document d, json_each(d.links_json) link
+    WHERE link.value IN (SELECT id FROM nextgen_requirement UNION ALL SELECT id FROM nextgen_phase UNION ALL SELECT id FROM nextgen_task)
+    UNION ALL
+    SELECT ref.value, t.id FROM nextgen_task t, json_each(t.related_document_ids_json) ref
+  ) `;
   const document = (row: any): NextGenDocument => ({
     id: row.id, title: row.title, kind: row.kind, version: row.version,
     ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}),
@@ -50,7 +59,12 @@ export function createNextGenStore(database: Database) {
   const all = (sql: string, ...params: any[]) => database.prepare(sql).all(...params) as any[];
   const run = (sql: string, ...params: any[]) => database.prepare(sql).run(...params);
 
-  database.exec(`
+  applySqliteMigrations(database, 'nextgen', [
+    {
+      version: 1,
+      name: 'nextgen-baseline',
+      revision: 'nextgen-baseline-2026-12-18',
+      apply: database => database.exec(`
     CREATE TABLE IF NOT EXISTS nextgen_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_grant (
       subject TEXT PRIMARY KEY CHECK(length(subject) > 0), active INTEGER NOT NULL CHECK(active IN (0,1)),
@@ -94,7 +108,6 @@ export function createNextGenStore(database: Database) {
       evidence_ids_json TEXT NOT NULL, agent_activity_ids_json TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_person (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL, team TEXT) STRICT;
-    CREATE TABLE IF NOT EXISTS nextgen_document_text (document_id TEXT PRIMARY KEY, version TEXT NOT NULL, content TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_document (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, updated_at TEXT, links_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_system (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS nextgen_event (id TEXT PRIMARY KEY, type TEXT NOT NULL, at TEXT, label TEXT NOT NULL, requirement_id TEXT, object_id TEXT, source TEXT, environment TEXT, version TEXT, task_state_at_event TEXT) STRICT;
@@ -116,19 +129,38 @@ export function createNextGenStore(database: Database) {
     CREATE INDEX IF NOT EXISTS nextgen_evidence_req ON nextgen_evidence(requirement_id);
     CREATE INDEX IF NOT EXISTS nextgen_event_req ON nextgen_event(requirement_id);
     CREATE INDEX IF NOT EXISTS nextgen_agent_req ON nextgen_agent_activity(requirement_id);
-  `);
-  // Existing trial databases predate test run context. Add nullable columns in
-  // place; old events remain readable without inventing an environment/version.
-  const eventColumns = new Set(all('PRAGMA table_info(nextgen_event)').map((row: any) => row.name));
-  if (!eventColumns.has('environment')) run('ALTER TABLE nextgen_event ADD COLUMN environment TEXT');
-  if (!eventColumns.has('task_state_at_event')) run('ALTER TABLE nextgen_event ADD COLUMN task_state_at_event TEXT');
-  if (!eventColumns.has('version')) run('ALTER TABLE nextgen_event ADD COLUMN version TEXT');
+  `),
+    },
+    {
+      version: 2,
+      name: 'nextgen-event-context',
+      revision: 'nextgen-event-context-2026-12-18',
+      apply: () => {
+        // Older trial databases predate test run context. Keep old events
+        // readable without inventing an environment, version or state.
+        const eventColumns = new Set(all('PRAGMA table_info(nextgen_event)').map((row: any) => row.name));
+        if (!eventColumns.has('environment')) run('ALTER TABLE nextgen_event ADD COLUMN environment TEXT');
+        if (!eventColumns.has('task_state_at_event')) run('ALTER TABLE nextgen_event ADD COLUMN task_state_at_event TEXT');
+        if (!eventColumns.has('version')) run('ALTER TABLE nextgen_event ADD COLUMN version TEXT');
+      }
+    },
+    {
+      version: 3,
+      name: 'nextgen-notice-arrival',
+      revision: 'nextgen-notice-arrival-2026-12-18',
+      apply: () => {
+        // Existing receipts have no first-arrival version. A zero version
+        // keeps them unread without replaying a first-arrival pulse after an upgrade.
+        const noticeColumns = new Set(all('PRAGMA table_info(nextgen_unread)').map(row => row.name));
+        if (!noticeColumns.has('visible')) run('ALTER TABLE nextgen_unread ADD COLUMN visible INTEGER NOT NULL DEFAULT 1 CHECK(visible IN (0,1))');
+        if (!noticeColumns.has('arrived_in')) run('ALTER TABLE nextgen_unread ADD COLUMN arrived_in INTEGER NOT NULL DEFAULT 0');
+      }
+    }
+  ]);
 
-  // Existing receipts have no first-arrival version. A zero version keeps
-  // them unread without replaying a first-arrival pulse after an upgrade.
-  const noticeColumns = new Set(all('PRAGMA table_info(nextgen_unread)').map(row => row.name));
-  if (!noticeColumns.has('visible')) run('ALTER TABLE nextgen_unread ADD COLUMN visible INTEGER NOT NULL DEFAULT 1 CHECK(visible IN (0,1))');
-  if (!noticeColumns.has('arrived_in')) run('ALTER TABLE nextgen_unread ADD COLUMN arrived_in INTEGER NOT NULL DEFAULT 0');
+  // Optional projection. A pre-text workspace has no rows to backfill,
+  // even when its base schema is already current.
+  database.exec('CREATE TABLE IF NOT EXISTS nextgen_document_text (document_id TEXT PRIMARY KEY, version TEXT NOT NULL, content TEXT NOT NULL) STRICT;');
 
   const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
   if (getMetaValue('initialized') !== '1') {
@@ -297,6 +329,7 @@ export function createNextGenStore(database: Database) {
     } catch { try { if (database.isTransaction !== false) database.exec('ROLLBACK'); } catch { /* ignore */ } return { status: 'unavailable' }; }
   }
 
+  const readEdge = (row: any): NextGenEdge => ({ id: row.id, from: row.from_id, to: row.to_id, kind: row.kind, ...(row.label !== null ? { label: row.label } : {}) });
   function readEvent(row: any) {
     return { id: row.id, type: row.type, label: row.label,
       ...(row.at != null ? { at: row.at } : {}),
@@ -334,19 +367,25 @@ export function createNextGenStore(database: Database) {
       changes: Object.freeze(changes), nextNode: r.next_node_json === null ? null : parse<any>(r.next_node_json, null), phases: Object.freeze(phases)
     });
     const phaseIds = phases.map(p => p.id); const taskIds = phases.flatMap(p => p.tasks.map(t => t.id));
-    const ids = new Set<string>([requirementId, ...phaseIds, ...taskIds]);
+    const anchors = new Set([requirementId, ...phaseIds, ...taskIds]);
+    const ids = new Set(anchors);
     for (const phase of phases) for (const task of phase.tasks) { task.ownerIds.forEach(id => ids.add(id)); task.relatedDocumentIds.forEach(id => ids.add(id)); task.evidenceIds.forEach(id => ids.add(id)); task.agentActivityIds.forEach(id => ids.add(id)); }
     const edgeRows = all('SELECT * FROM nextgen_edge').filter(row => ids.has(row.from_id) || ids.has(row.to_id));
     for (const row of edgeRows) { ids.add(row.from_id); ids.add(row.to_id); }
     const people = observationLike('SELECT * FROM nextgen_person').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, role: row.role, title: row.title, ...(row.team !== null ? { team: row.team } : {}) }));
-    const documents = observationLike(documentRows).filter(row => ids.has(row.id)).map(document);
+    // A link from a shared person or system does not make another
+    // requirement's document part of this branch.
+    const adjacent = edgeRows.flatMap(e => anchors.has(e.from_id) ? [e.to_id] : anchors.has(e.to_id) ? [e.from_id] : []);
+    const documents = all(documentRefs + documentRows + `
+      WHERE d.id IN (SELECT doc FROM refs WHERE anchor IN (SELECT value FROM json_each(?)))
+         OR d.id IN (SELECT value FROM json_each(?))`, json([...anchors]), json(adjacent)).map(document);
     const systems = observationLike('SELECT * FROM nextgen_system').filter(row => ids.has(row.id)).map(row => ({ id: row.id, name: row.name, kind: row.kind }));
     const events = all('SELECT * FROM nextgen_event WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
       .map(readEvent);
     const evidence = all('SELECT * FROM nextgen_evidence WHERE requirement_id = ?', requirementId).map(row => ({ id: row.id, requirementId: row.requirement_id, ...(row.node_id !== null ? { nodeId: row.node_id } : {}), ...(row.task_id !== null ? { taskId: row.task_id } : {}), label: row.label, ...(row.observed_at !== null ? { observedAt: row.observed_at } : {}), ...(row.source !== null ? { source: row.source } : {}), ...(row.version !== null ? { version: row.version } : {}) }));
     const agentActivities = all('SELECT * FROM nextgen_agent_activity WHERE requirement_id = ? OR object_id IN (SELECT id FROM nextgen_phase WHERE requirement_id = ?) OR object_id IN (SELECT id FROM nextgen_task WHERE requirement_id = ?)', requirementId, requirementId, requirementId)
       .map(row => ({ id: row.id, agentId: row.agent_id, agentName: row.agent_name, activity: row.activity, ...(row.at !== null ? { at: row.at } : {}), ...(row.requirement_id !== null ? { requirementId: row.requirement_id } : {}), ...(row.object_id !== null ? { objectId: row.object_id } : {}), status: row.status, summary: row.summary }));
-    const edges: NextGenEdge[] = edgeRows.map(row => ({ id: row.id, from: row.from_id, to: row.to_id, kind: row.kind, ...(row.label !== null ? { label: row.label } : {}) }));
+    const edges: NextGenEdge[] = edgeRows.map(readEdge);
     return { requirement, related: { people, documents, systems, events, evidence, agentActivities, edges }, edges };
   }
   const observationLike = (sql: string) => all(sql);
@@ -368,21 +407,27 @@ export function createNextGenStore(database: Database) {
   }
   function readNeighborhood(rootId: string, depth: number): { root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[] } | undefined {
     if (!loadObject(rootId)) return undefined;
-    const seenNodes = new Set<string>([rootId]); const seenEdges = new Set<string>();
+    const seenNodes = new Set([rootId]);
+    const edges = new Map<string, NextGenEdge>();
     let frontier = [rootId];
-    for (let step = 0; step < depth; step += 1) {
+    for (let step = 0; step < depth && frontier.length; step++) {
       const next: string[] = [];
-      for (const id of frontier) {
-        for (const row of all('SELECT * FROM nextgen_edge WHERE from_id = ? OR to_id = ?', id, id)) {
-          if (!seenEdges.has(row.id)) seenEdges.add(row.id);
-          for (const other of [row.from_id, row.to_id]) if (!seenNodes.has(other)) { seenNodes.add(other); next.push(other); }
-        }
+      const visit = (id: string) => { if (!seenNodes.has(id)) { seenNodes.add(id); next.push(id); } };
+      const batch = json(frontier);
+      const nearby = all(documentRefs + `
+        SELECT doc, anchor FROM refs WHERE anchor IN (SELECT value FROM json_each(?))
+          OR doc IN (SELECT value FROM json_each(?))`, batch, batch);
+      for (const ref of nearby) { visit(ref.doc); visit(ref.anchor); }
+      for (const row of all(`SELECT * FROM nextgen_edge WHERE from_id IN (SELECT value FROM json_each(?))
+          OR to_id IN (SELECT value FROM json_each(?))`, batch, batch)) {
+        edges.set(row.id, readEdge(row));
+        visit(row.from_id);
+        visit(row.to_id);
       }
       frontier = next;
     }
     const objects: unknown[] = []; for (const id of seenNodes) { const obj = loadObject(id); if (obj) objects.push(obj); }
-    const edges = all('SELECT * FROM nextgen_edge').filter(row => seenEdges.has(row.id)).map(row => ({ id: row.id, from: row.from_id, to: row.to_id, kind: row.kind, ...(row.label !== null ? { label: row.label } : {}) }));
-    return { root: rootId, depth, objects, edges };
+    return { root: rootId, depth, objects, edges: [...edges.values()] };
   }
 
   function subscribe(listener: (change: NextGenStoreChange) => void): () => void {

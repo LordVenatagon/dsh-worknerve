@@ -56,7 +56,7 @@ export function preview(ui: UI, target: Preview | null) {
       item(task.ownerIds.map(v.name).join('、') || '负责人未知',
         task.actualDate ? '实际 ' + task.actualDate : '计划 ' + (task.plannedDate ?? '未知')),
       item('前置 ' + (v.prerequisites.get(task.id)?.size ?? 0) + ' 项 · 影响 ' + (v.dependents.get(task.id)?.size ?? 0) + ' 项',
-        task.relatedDocumentIds.length + ' 份交付物'));
+        v.documentsFor(task).length + ' 份交付物'));
   } else if (phase) {
     content.push(item(phase.title, phaseState[phase.state]),
       ...phase.tasks.map(t => item(t.title.replace(phase.title + ' · ', ''), taskState[t.state] + ' · ' + md(t.plannedDate))));

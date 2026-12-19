@@ -256,3 +256,47 @@ test('test items keep separate histories and a rerun does not count as a second 
   data.events = data.events.filter(e => e.objectId !== 'T-104-4-4');
   assert.equal(projectSource(data).result(phase.tasks[3]), '结果待核');
 });
+
+test('shared editions keep the entry path and link-only documents agree across projection and SQL', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'worknerve-links-'));
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: join(dir, 'scope.sqlite') });
+  t.after(() => { runtime.close(); rmSync(dir, { recursive: true, maxRetries: 3 }); });
+  const input = raw();
+  const shared = 'SHARED-REVIEW';
+  const row = 'R-104', phase = 'PH-104-4', task = 'T-104-4-4';
+  const documents = [
+    [shared, [task, 'T-101-2-1']], ['REQ-ONLY', [row]], ['PHASE-ONLY', [phase]], ['TASK-ONLY', []]
+  ];
+  for (const [id, links] of documents) {
+    input.documents.push({ id, title: '联审记录 ' + id, kind: 'review', version: 'v1', links,
+      updatedAt: '2026-12-16T04:35:00Z', text: '联审内容' });
+  }
+  input.requirements.find(r => r.id === row).phases.flatMap(p => p.tasks)
+    .find(t => t.id === task).relatedDocumentIds.push('TASK-ONLY');
+  assert.equal((await runtime.ingest(input, { expectedEpoch: 1 })).status, 'ok');
+  const query = selector => runtime.query('A', selector);
+  const view = project(query({ kind: 'workspace' }).snapshot);
+  const scoped = id => query({ kind: 'requirement', requirementId: id }).related.documents.map(d => d.id);
+  const adjacent = id => query({ kind: 'neighborhood', objectId: id, depth: 1 }).objects.map(o => o.id);
+  const readings = attention(view).readings;
+  for (const [id, refs] of documents) {
+    assert.ok(scoped(row).includes(id));
+    assert.ok(view.byId.get(row).docs.includes(id));
+    assert.equal(readings.byReq.get(row).filter(r => r.target.id === id).length, 1);
+    assert.equal(readings.all.filter(r => r.target.id === id).length, 1);
+    assert.equal(scoped('R-101').includes(id), id === shared);
+    assert.ok(!scoped('R-106').includes(id));
+    for (const ref of refs.length ? refs : [task]) {
+      assert.ok(adjacent(ref).includes(id));
+      assert.ok(adjacent(id).includes(ref));
+    }
+  }
+  assert.equal(view.search(shared)[0].req, undefined);
+  assert.equal(view.search(shared + ' R-104')[0].req, row);
+  assert.equal(view.documentOrigin(shared, 'R-101'), 'R-101');
+  assert.equal(view.documentOrigin(shared, row), row);
+  assert.equal(view.documentOrigin(shared, 'R-106'), undefined);
+  assert.ok(view.documentsFor(view.tasks.get(task)).includes(shared));
+  runtime.revoke('A');
+  assert.equal(query({ kind: 'neighborhood', objectId: shared }).reason, 'revoked');
+});

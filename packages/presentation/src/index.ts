@@ -62,6 +62,28 @@ function renderSnapshotData(result: ViewSnapshotData): string {
   return rows.length ? rows.join('\n') : 'No visible requirements';
 }
 
+// Shared publication only. Each transport admits complete snapshots using
+// its own protocol. A listener never observes intermediate field updates.
+export function createViewStore<T extends object>(initial: T) {
+  let snapshot = Object.freeze(initial);
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    publish(next: T) {
+      if (Object.is(snapshot, next)) return;
+      snapshot = Object.freeze(next);
+      for (const listener of [...listeners]) {
+        try { listener(); } catch { /* Isolate individual renderers. */ }
+      }
+    },
+    clearListeners() { listeners.clear(); }
+  };
+}
+
 // Pure client-side view store state (DD09 §2). All validation/application is
 // done by the actual ViewClient; this store only atomically swaps the complete
 // published visible state and clears controlled data on revocation/close.
@@ -138,7 +160,8 @@ function stateFromFrame(frame: ViewDeltaFrame): ViewDeltaClientState {
 // refetch is in flight; any terminal close clears the view entirely so a
 // revoked/old handle cannot keep displaying or resurrect old controlled data.
 export function createViewDeltaStore(view: ViewClient, request: ViewRequest): ViewDeltaClientStore {
-  let state: ViewDeltaClientState = Object.freeze({ kind: 'loading' as const });
+  const store = createViewStore<ViewDeltaClientState>({ kind: 'loading' });
+  const { publish } = store;
   let disposed = false;
   let closed = false;
   let expectedIncarnation: number | undefined;
@@ -146,13 +169,11 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
   let lastSequence = 0;
   let handle: ViewDeltaHandle | undefined;
   let unsubscribeLegacy: (() => void) | undefined;
-  const listeners = new Set<() => void>();
 
-  function publish(next: ViewDeltaClientState) {
-    if (disposed) return;
-    state = next;
-    for (const listener of [...listeners]) {
-      try { listener(); } catch { /* One render listener cannot block others. */ }
+  function invalidate(reason: string) {
+    const state = store.getSnapshot();
+    if (state.kind === 'ready' || state.kind === 'stale') {
+      publish({ ...state, kind: 'stale', reason });
     }
   }
 
@@ -180,18 +201,7 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
           publish(stateFromDeltaSnapshot(event.snapshot, event.reason === 'fallback' ? 'fallback' : 'delta'));
         } else if (event.type === 'delta') {
           publish(stateFromFrame(event.frame));
-        } else if (state.kind === 'ready' || state.kind === 'stale') {
-          publish(Object.freeze({
-            kind: 'stale' as const,
-            view: state.view,
-            basis: state.basis,
-            quality: state.quality,
-            mode: state.mode,
-            source: state.source,
-            ...(state.revision === undefined ? {} : { revision: state.revision }),
-            reason: event.reason
-          }));
-        }
+        } else invalidate(event.reason);
       },
       onClosed(closed) {
         onClosed(closed);
@@ -215,18 +225,7 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
         if (!acceptEvent(event)) return;
         if (event.type === 'snapshot') {
           publish(stateFromDeltaSnapshot(event.snapshot, 'fallback'));
-        } else if (state.kind === 'ready' || state.kind === 'stale') {
-          publish(Object.freeze({
-            kind: 'stale' as const,
-            view: state.view,
-            basis: state.basis,
-            quality: state.quality,
-            mode: state.mode,
-            source: state.source,
-            ...(state.revision === undefined ? {} : { revision: state.revision }),
-            reason: event.reason
-          }));
-        }
+        } else invalidate(event.reason);
       },
       onClosed(closed) {
         onClosed(closed);
@@ -243,15 +242,14 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
       expectedIncarnation = stop.incarnation;
     }
   } else {
-    state = Object.freeze({ kind: 'unavailable' as const, reason: 'unsupported' });
+    publish({ kind: 'unavailable', reason: 'unsupported' });
   }
 
   return {
-    getSnapshot: () => state,
+    getSnapshot: store.getSnapshot,
     subscribe(listener) {
       if (disposed || typeof listener !== 'function') return () => {};
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return store.subscribe(listener);
     },
     dispose() {
       if (disposed) return;
@@ -260,7 +258,8 @@ export function createViewDeltaStore(view: ViewClient, request: ViewRequest): Vi
       try { unsubscribeLegacy?.(); } catch { /* Release the listener. */ }
       handle = undefined;
       unsubscribeLegacy = undefined;
-      listeners.clear();
+      store.clearListeners();
+      store.publish({ kind: 'unavailable', reason: 'disposed' });
     }
   };
 }

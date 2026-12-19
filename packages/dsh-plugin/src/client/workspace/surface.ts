@@ -11,6 +11,7 @@ import { projection, type Node as Landmark } from './geometry.ts';
 import { draw, colors } from './network.ts';
 import { traceInfo } from './connections.ts';
 import { calendar, routes } from './routes.ts';
+import type { WorkspaceCommand } from './viewClient.ts';
 import { control, icon, type UI } from './ui.ts';
 import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
@@ -33,7 +34,8 @@ interface Props {
   canRemember: () => boolean;
   markSeen?: (receipt: string) => void;
   seen?: ReadonlySet<string>;
-  busy: boolean;
+  pendingAction: WorkspaceCommand | null;
+  refreshing: boolean;
   failure: string;
 }
 type Menu = 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
@@ -52,7 +54,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, control: send, canRemember, busy, failure, seen, markSeen }: Props) {
+  return function Surface({ view: v, control: send, canRemember, pendingAction, refreshing, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -78,12 +80,20 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [highlight, highlightBatch] = React.useState<string[]>([]);
     const [playing, play] = React.useState(false);
     const playingVersion = React.useRef(0);
+    const [slow, setSlow] = React.useState(false);
+    React.useEffect(() => {
+      if (!refreshing) { setSlow(false); return; }
+      const timer = window.setTimeout(() => setSlow(true), 600);
+      return () => clearTimeout(timer);
+    }, [refreshing]);
+    const updating = refreshing && slow;
+    const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
     const simulate = () => {
       if (menu === 'data') close();
       if (playing) { play(false); return; }
-      if (busy || v.snapshot.sourceRevision >= 4 || !canRemember()) return;
+      if (waiting || v.snapshot.sourceRevision >= 4 || !canRemember()) return;
       playingVersion.current = v.snapshot.version;
       play(true);
       send('next');
@@ -101,7 +111,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       return () => { untrack(); observer.disconnect(); document.removeEventListener('visibilitychange', visibility); };
     }, []);
     React.useEffect(() => {
-      if (!playing || busy) return;
+      if (!playing || waiting) return;
       if (failure || v.snapshot.sourceRevision >= 4) { play(false); return; }
       if (v.snapshot.version <= playingVersion.current) return;
       const timer = window.setTimeout(() => {
@@ -110,7 +120,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         send('next');
       }, 6400);
       return () => clearTimeout(timer);
-    }, [playing, busy, failure, v]);
+    }, [playing, waiting, failure, v]);
     const [arrival, announce] = React.useState('');
     const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
     const detailsRef = React.useRef<Target[]>([]);
@@ -497,7 +507,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     // Detached elements already report scrollTop 0. Record native scrolling
     // while mounted, bound to the current path, without caching any body text.
     const offsets = React.useRef(new Map<number, { key: string; top: number; index: number; seek: boolean }>());
-    const pageKey = detail && JSON.stringify([keyOf(detail), detail.revision, !!detail.cluster]);
+    const pageKey = detail && JSON.stringify([keyOf(detail), detail.req, detail.revision, !!detail.cluster]);
     const level = details.length;
     const saved = offsets.current.get(level);
     const position = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };
@@ -616,10 +626,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const activeFilter = filters.find(f => f[0] === c.filter);
     const [overview, toggleOverview] = React.useState(false);
     const playButton = () => h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
-      'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (busy || v.snapshot.sourceRevision >= 4),
+      'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
       onClick: simulate, title: '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
       icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
     const phone = nav.handset;
+    const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
+      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': refreshing,
+      title: updating ? '正在更新，仍显示上次读取的演示数据' : '合成数据与连接' },
+      phone ? h('span', null, updating ? '更新中' : playing ? '演示中' : '演示') : h('i', null),
+      !phone && (updating ? '正在更新' : '合成数据'), !phone && icon(h, 'chevron-down', 14));
     const switchTheme = () => {
       theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
     };
@@ -631,8 +646,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           'aria-label': '展开需求索引', 'aria-expanded': menu === 'index' },
           c.filter === 'active' ? '需求' : activeFilter?.[1] ?? '需求',
           c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
-      h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-        'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('span', null, playing ? '演示中' : '演示')),
+      connection,
       h('span', { className: 'wn-fill' }),
       control(h, 'search', '搜索', () => toggle('search')),
       mine && h('button', { type: 'button', 'data-mine-toggle': '', 'aria-expanded': menu === 'mine',
@@ -672,8 +686,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         icon(h, 'activity'), h('span', null, '动态'), changes.size > 0 && h('b', null, unread.size,
           h('span', null, ' 条未读'))),
       v.snapshot.sourceRevision < 4 && playButton(),
-      h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-        'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data' }, h('i', null), '合成数据', icon(h, 'chevron-down', 14)),
+      connection,
       control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', switchTheme),
       control(h, 'help', '地图操作', () => toggle('help')));
     const linkedTo = row && selected && (c.z > 1.03 || c.trace);
@@ -815,18 +828,22 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
-        menu === 'data' && h('div', { className: 'wn-info' },
-          h('p', null, '仅演示数据 · 版本 ', v.snapshot.sourceRevision),
-          v.snapshot.sourceRevision < 4 && playButton(),
-          h('button', { type: 'button', 'aria-pressed': motion, onClick: () => allowMotion(!motion) },
-            motion ? '关闭动态提醒动效' : '开启动态提醒动效'),
-          h('p', null, ['下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
-            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'][v.snapshot.sourceRevision - 1]),
-          h('p', null, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
-          h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: busy || v.snapshot.sourceRevision >= 4,
-            onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
-          h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: busy, onClick: () => send('revoke') },
-            icon(h, 'lock'), '撤销合成授权')),
+        menu === 'data' && h('div', { className: 'wn-info wn-connection' },
+          h('strong', null, '演示数据 · 版本 ', v.snapshot.sourceRevision),
+          h('time', { dateTime: v.snapshot.observedAt }, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
+          h('p', null, updating ? '正在更新，仍显示上次数据。' : [
+            '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
+            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
+          ][v.snapshot.sourceRevision - 1]),
+          h('div', { className: 'wn-source-actions' },
+            h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
+              onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
+            v.snapshot.sourceRevision < 4 && playButton()),
+          h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
+            'aria-label': motion ? '关闭动态提醒动效' : '开启动态提醒动效', onClick: () => allowMotion(!motion) },
+            '动态提醒动效', h('span', null, motion ? '已开启' : '已关闭')),
+          h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: pendingAction === 'revoke',
+            onClick: () => send('revoke') }, icon(h, 'lock'), '撤销合成授权')),
         menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow),
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
@@ -880,6 +897,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
-      h('div', { role: 'status', className: 'wn-sr' }, arrival));
+      h('div', { role: 'status', className: 'wn-sr' }, updating ? '正在更新，仍显示上次读取的演示数据' : arrival));
   };
 }

@@ -364,8 +364,11 @@ export class CameraDriver {
   get located() {
     const item = !this.c.key && this.c.located && bindReading(this.view, this.c.located);
     if (!item || item.revision === 'changed') return;
-    const record = this.world.today.readings.byTarget.get(keyOf(item))?.[0];
-    return record && record.when != null ? { ...record, req: item.req ?? record.req } : undefined;
+    const readings = this.world.today.readings;
+    const record = item.req
+      ? readings.byReq.get(item.req)?.find(r => keyOf(r.target) === keyOf(item))
+      : readings.byTarget.get(keyOf(item))?.[0];
+    return record?.when != null ? record : undefined;
   }
   locate(n: number, req?: string, reading?: Target) {
     this.remember();
