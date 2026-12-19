@@ -10,7 +10,7 @@ import type {
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import { scheduleSource } from './schedule-source.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
-import { nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
+import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
@@ -25,6 +25,8 @@ export interface NextGenWorkspaceRuntimeOptions {
   /** Isolated two-page synthetic R-101 stream. Only the initial portfolio is ingested wholesale. */
   readonly r101Stream?: string;
   readonly calendar?: NextGenCalendarSubscription;
+  /** Only current granted projections use this trusted clock. Omit for fixed replay. */
+  readonly evaluationClock?: Readonly<{ kind: 'system' | 'trial'; now(): number }>;
 }
 export interface NextGenObserveCallbacks {
   onEvent(event: NextGenObserveEvent): void;
@@ -39,6 +41,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit); }
   catch (error) { store.close(); throw error; }
   const calendar = options.calendar && subscribeCalendar(store, options.calendar);
+  const clock = options.evaluationClock;
   const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
 
   async function ingest(raw: unknown, opts: { expectedEpoch?: number } = {}): Promise<NextGenApplyResult> {
@@ -64,8 +67,15 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   // Only project after a successful grant check. Historical queries use
   // their own observation date, not the latest date in the database.
+  function instant(observedAt: string) {
+    const value = clock?.now() ?? NaN;
+    if (!Number.isSafeInteger(value) || !Number.isFinite(new Date(value).getTime()))
+      throw new Error('Invalid business clock');
+    return Math.max(value, Date.parse(observedAt));
+  }
   const assess = (snapshot: NextGenWorkspaceSnapshot, reader?: { subject: string; generation: number }): NextGenWorkspaceSnapshot =>
-    Object.freeze({ ...snapshot, outlook: nextGenOutlook(snapshot),
+    Object.freeze({ ...snapshot, outlook: reader && clock
+      ? nextGenOutlook(snapshot, instant(snapshot.observedAt), clock.kind) : nextGenOutlook(snapshot),
       ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
       ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
@@ -126,10 +136,17 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         let cancelled = false;
         let unsubscribe: (() => void) | undefined;
         let leaveCalendar: (() => void) | undefined;
+        // Retain only the granted basis and its date between wakes. A same-day
+        // heartbeat does not query storage or walk any business objects.
+        let assessed: { version: number; date: string; observedAt: string; format: Intl.DateTimeFormat } | undefined;
         const emitSnapshot = () => {
           if (cancelled || !authorized()) return;
           const current = snapshotResult(subject, generation);
           if (!current) return;
+          if (clock && current.snapshot.outlook) assessed = {
+            version: current.version, date: current.snapshot.outlook.date, observedAt: current.snapshot.observedAt,
+            format: businessDateFormatter(current.snapshot.businessTimeZone)
+          };
           callbacks.onEvent({
             type: 'snapshot', snapshot: current.snapshot,
             basis: { version: current.version, digest: current.digest, sourceRevision: current.sourceRevision, query: selector }
@@ -139,17 +156,34 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
           if (cancelled) return;
           cancelled = true; unsubscribe?.(); unsubscribe = undefined;
           leaveCalendar?.(); leaveCalendar = undefined;
+          assessed = undefined;
           observerClosers.delete(finish);
           const event: Extract<NextGenObserveEvent, { type: 'closed' }> = { type: 'closed', reason };
           try { callbacks.onEvent(event); } catch { /* observer isolated */ }
           try { callbacks.onClosed?.(event); } catch { /* observer isolated */ }
         };
-        if (closed || !authorized()) { finish('revoked'); return { cancel: () => {} }; }
+        const reassess = () => {
+          if (closed || cancelled || !clock || !assessed) return;
+          try {
+            const when = instant(assessed.observedAt);
+            const date = assessed.format.format(when);
+            if (date === assessed.date) return;
+            if (date < assessed.date) return finish('closed');
+            if (!authorized()) return finish('revoked');
+            const snapshot = store.readCurrentSnapshot();
+            if (!snapshot || snapshot.version !== assessed.version) return finish('closed');
+            const { version, digest, sourceRevision } = snapshot;
+            const outlook = nextGenOutlook(snapshot, when, clock.kind);
+            assessed.date = date;
+            callbacks.onEvent({ type: 'outlook', outlook, basis: { version, digest, sourceRevision } });
+          } catch { finish('closed'); }
+        };
+        if (closed || !authorized()) { finish('revoked'); return { cancel: () => {}, reassess }; }
         // Only a live workspace observation has the same disclosure shape
         // as the current snapshot and its personal read receipts.
         if (selector.kind !== 'workspace' || selector.version !== undefined) {
           finish('cancelled');
-          return { cancel: () => {} };
+          return { cancel: () => {}, reassess };
         }
         observerClosers.add(finish);
         unsubscribe = store.subscribe(change => {
@@ -176,7 +210,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         // grant while receiving the baseline. Neither wake may be lost.
         try { emitSnapshot(); }
         catch (error) { finish('cancelled'); throw error; }
-        return { cancel: () => finish('cancelled') };
+        return { cancel: () => finish('cancelled'), reassess };
       }
     };
   }

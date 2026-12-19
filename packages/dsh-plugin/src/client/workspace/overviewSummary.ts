@@ -255,5 +255,5 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     h('p', null, kind === 'assets' ? '按交付物的版本更新时间标注。缺少时间的资料保留在清单中。'
       : kind === 'activity' || kind === 'away' ? '只查看具体记录才会标为已读。定位保留未读状态，仍然超期或受阻的工作会继续提示。'
       : kind === 'shift' ? '按需求比较最初与当前交付计划。点开查看每次发生时间和改期依据。'
-      : '按合成观察日 ' + v.today + ' 计算。今天、明天和后天到期均计入临期，节假日不自动改变承诺。'));
+      : '按' + v.todayLabel + ' ' + v.today + ' 计算。今天、明天和后天到期均计入临期，节假日不自动改变承诺。'));
 }

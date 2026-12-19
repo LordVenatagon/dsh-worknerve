@@ -59,6 +59,20 @@ node scripts/trial-dsh-workbench.mjs
 
 可用 `node tests/host/dsh-nextgen-map.mjs --source` 复跑桌面和手机视口，故障注入见[独立来源回归](../../tests/integration/nextgen-schedule-source.test.mjs)。
 
+### 只跨日，不改计划
+
+在新的试用目录运行 `node scripts/trial-dsh-workbench.mjs --live-r101 --rollover`。打开 R-101，等到交付改为 12/22，保持窗口开启。工作区版本停在 3，验证节点和交付分别计时。
+
+| 模拟评估日 | 12/20 验证 | 12/22 交付 |
+| --- | --- | --- |
+| 12/19 | 明天到期 | 还有 3 天 |
+| 12/20 | 今天到期 | 后天交付 |
+| 12/21 | 超期 1 天 | 明天交付 |
+
+试用首次启动后约 45 秒进入 20 日，约 60 秒进入 21 日。原目录重进保留时间进度。按“合成数据与连接”查看评估日与来源观察时间。日期按业务时区计算，跨日重算不会写入改期、增加未读或使未采集的证据提前生效。可运行 `node tests/host/dsh-nextgen-map.mjs --rollover` 复跑。
+
+宿主组装可向 `createNextGenWorkspaceRuntime` 传入 `evaluationClock: { kind: 'system', now: Date.now }`，在获准观察句柄上唤醒 `reassess()`。安装版独立来源模式可由可信宿主设置 `WORKNERVE_DSH_NEXTGEN_CLOCK=system`，复用已有心跳。临时试用不继承此设置。省略时钟或查询历史版本时按该次来源观察日回放。
+
 ### 先看哪些工作需要关注
 
 默认试用从 2026 年 12 月 16 日的合成观察开始，有 22 条需求，其中 16 条进行中。例子里的需求、人员、文档正文、验证结果、日历和 Agent 活动均由本地合成来源提供。DSH Web、Adapter 校验、授权查询、SQLite 保存和 SSE 更新使用产品实现。演示不会连接企业平台。

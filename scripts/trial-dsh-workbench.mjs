@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
-import { access, cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -30,7 +30,7 @@ function usage() {
     'WorkNerve 临时 DSH Web 手动试用启动器',
     '',
     '用法:',
-    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101 | --live-r101]',
+    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101 | --live-r101 [--rollover]]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -41,6 +41,7 @@ function usage() {
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期，工作台原位接收',
+    '  --rollover      配合 --live-r101，试用开始后约 45 秒和 60 秒自动跨日',
     '  --help, -h       显示帮助',
     '',
     '默认不指定 --state 时，脚本在系统临时目录创建独立 DSH_HOME/profile；',
@@ -56,12 +57,14 @@ function parseArgs(argv) {
   let help = false;
   let legacy = false;
   let live = false;
+  let rollover = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
     else if (arg === '--r101') legacy = true;
     else if (arg === '--live-r101') live = true;
+    else if (arg === '--rollover') rollover = true;
     else if (arg === '--state') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) throw Error('--state 需要一个目录参数');
@@ -72,7 +75,8 @@ function parseArgs(argv) {
     }
   }
   if (legacy && live) throw Error('--live-r101 只适用于业务地图');
-  return { explicitState, keepState, help, legacy, live };
+  if (rollover && !live) throw Error('--rollover 需要 --live-r101');
+  return { explicitState, keepState, help, legacy, live, rollover };
 }
 
 let options;
@@ -108,6 +112,7 @@ const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
 let stateDir;
 let ephemeral = false;
 let source;
+let clockStart;
 let removeStateOnExit = false;
 let child;
 let childExit = Promise.resolve();
@@ -206,6 +211,8 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
     console.log('重新使用同一状态目录和 --r101 可从上次的进度继续。');
   } else if (options.live) {
     console.log('打开 R-101，在首次读取后约 12 秒及 27 秒看到交付日从 18 日改到 20 日、22 日。点改期核对联调窗口和回退演练依据。');
+    if (options.rollover)
+      console.log('模拟业务日从 12/19 开始，在首次试用启动后约 45 秒和 60 秒进入 20、21 日。核对验证超期和交付临期。');
     console.log('同一目录将接续上次已收的版本。重新演练请用新试用目录。');
   } else {
     console.log('初次进入业务地图，在当前开发节点上方点“设计文档”。滚轮深入，拖动平移，Esc 返回，Home 回到当前进度。');
@@ -216,7 +223,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
       ? '将停止本脚本启动的 DSH Host 并清理自动创建的临时状态目录。'
       : '将停止本脚本启动的 DSH Host；保留状态目录（清理时请只删除该试用目录）。'));
   if (!(ephemeral && !options.keepState)) {
-    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.legacy ? ' --r101' : options.live ? ' --live-r101' : ''));
+    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : ''));
   }
   if (trace) console.log('（已启用 WORKNERVE_DSH_WORKBENCH_TRACE=1，仅打印固定 Host 状态标记。）');
   console.log('');
@@ -247,6 +254,7 @@ function startHost({ executable, cli, temp, dbPath }) {
   env.WORKNERVE_DSH_WORKBENCH_MODE = options.legacy ? 'r101' : 'nextgen';
   if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = mapDatabase();
   if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
+  if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
     '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
@@ -349,6 +357,13 @@ try {
   await prepareState();
   const prepared = await prepareProfile();
   if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource();
+  if (options.rollover) {
+    // Preserve the simulation across restarts without writing the source DB.
+    const path = join(stateDir, '.worknerve-rollover-start');
+    try { await writeFile(path, '', { flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    clockStart = Math.floor((await stat(path)).mtimeMs);
+  }
   startHost({ executable, cli, temp: prepared.temp, dbPath: prepared.dbPath });
   let timer;
   const timeout = new Promise((_, rejectPromise) => {

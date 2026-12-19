@@ -1,6 +1,6 @@
 import { createViewStore } from '@worknerve/presentation/structure';
-import type { NextGenObserveEvent } from '@worknerve/contracts/nextgen';
-import { project, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
+import { nextGenDeadlineState, type NextGenObserveEvent, type NextGenOutlook } from '@worknerve/contracts/nextgen';
+import { day, iso, project, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
 import { responseTimeout, watchStream } from './streamWatch.ts';
 import { clearSceneStorage } from './scene.ts';
 
@@ -29,8 +29,23 @@ function validCalendar(calendar: Snapshot['workCalendar'], zone: string) {
       (d.kind === 'workday' || d.kind === 'holiday') && typeof d.label === 'string' && !!d.label
       && d.date >= calendar.from && d.date <= calendar.through && (!i || d.date > rows[i - 1].date));
 }
+function validOutlook(value: NextGenOutlook, previous?: NextGenOutlook) {
+  if (!value || (value.clock !== 'system' && value.clock !== 'trial') || typeof value.date !== 'string'
+    || !Number.isFinite(day(value.date)) || iso(day(value.date)) !== value.date || !Array.isArray(value.deadlines)
+    || (previous && (previous.clock !== value.clock || previous.deadlines.length !== value.deadlines.length))) return false;
+  // A clock-only frame cannot add, move, reorder or remove a commitment.
+  return value.deadlines.every((d, i) => {
+    const old = previous?.deadlines[i];
+    return d && (d.kind === 'delivery' || d.kind === 'node')
+      && (!old || (old.kind === d.kind && old.targetId === d.targetId && old.requirementId === d.requirementId && old.date === d.date))
+      && Number.isInteger(d.days) && d.days === day(d.date) - day(value.date)
+      && d.state === nextGenDeadlineState(d.days);
+  });
+}
+
 function valid(snapshot: Snapshot) {
   return snapshot?.schema === 'worknerve.nextgen.workspace.v1' && validVersion(snapshot.version)
+    && (snapshot.outlook?.clock === undefined || validOutlook(snapshot.outlook))
     && (snapshot.workCalendar === undefined || validCalendar(snapshot.workCalendar, snapshot.businessTimeZone))
     && validVersion(snapshot.sourceRevision) && typeof snapshot.digest === 'string' && !!snapshot.digest;
 }
@@ -180,6 +195,16 @@ export function createWorkspaceClient() {
             expectCommit?.(frame.version);
             return;
           }
+          if (frame.type === 'outlook') {
+            if (current.state !== 'ready') return fail();
+            const { snapshot } = current.view, { basis, outlook } = frame;
+            if (!snapshot.outlook?.clock || basis.version !== snapshot.version
+              || basis.digest !== snapshot.digest || basis.sourceRevision !== snapshot.sourceRevision
+              || !validOutlook(outlook, snapshot.outlook)) return fail();
+            if (outlook.date <= snapshot.outlook.date || basis.version < expected) return;
+            const view = project({ ...snapshot, outlook }, viewer);
+            return publish({ ...current, view });
+          }
           if (frame.type === 'calendar') {
             if (current.state !== 'ready') return fail();
             const { snapshot } = current.view, { basis, calendar } = frame;
@@ -200,6 +225,10 @@ export function createWorkspaceClient() {
           const prior = current.state === 'ready' ? current.view.snapshot : { version, digest, sourceRevision };
           if (!consistent(snapshot, prior)) return fail();
           if (current.state === 'ready' && snapshot.version === prior.version) return;
+          const previous = current.state === 'ready' ? current.view.snapshot : result.snapshot as Snapshot;
+          if (previous.outlook?.clock && (snapshot.outlook?.clock !== previous.outlook.clock
+            || (snapshot.businessTimeZone === previous.businessTimeZone && snapshot.outlook.date < previous.outlook.date)))
+            return fail();
           const view = project(snapshot, viewer);
           expected = snapshot.version;
           if (current.state === 'ready' && current.view.snapshot.workCalendar &&
@@ -209,7 +238,7 @@ export function createWorkspaceClient() {
           publish({ ...current, state: 'ready', view, ...(schedule ? { schedule } : {}), refreshing, seen: new Set<string>() });
         } catch { fail(); }
       }
-      for (const type of ['invalidate', 'snapshot', 'calendar', 'seen', 'closed']) {
+      for (const type of ['invalidate', 'snapshot', 'outlook', 'calendar', 'seen', 'closed']) {
         stream.addEventListener(type, receive as EventListener);
       }
     } catch { fail(); }
