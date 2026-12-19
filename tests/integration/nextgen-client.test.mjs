@@ -77,6 +77,38 @@ test('while awaiting fresh data, prevent advancing the source twice but keep rev
   assert.equal(state().state, 'revoked');
 });
 
+test('revocation takes priority over a slow advance, including after its snapshot has arrived', async t => {
+  const commands = [];
+  const advance = Promise.withResolvers();
+  const revoke = Promise.withResolvers();
+  const { client, state, streams } = harness(t, (path, init) => {
+    if (path !== 'control') return;
+    const action = JSON.parse(init.body).action;
+    commands.push({ action, signal: init.signal });
+    return action === 'next' ? advance.promise : revoke.promise;
+  });
+  await turn();
+  streams[0].emit(frame(1));
+  const delayed = client.control('next');
+  streams[0].emit({ type: 'invalidate', version: 2 });
+  await client.control('next');
+  const revoking = client.control('revoke');
+  await client.control('revoke');
+  assert.deepEqual(commands.map(c => c.action), ['next', 'revoke']);
+  assert.ok(commands[0].signal.aborted);
+  streams[0].emit(frame(2));
+  advance.resolve(new Response(null, { status: 500 }));
+  await delayed;
+  assert.equal(state().pendingAction, 'revoke');
+  assert.equal(state().failure, '');
+  await client.control('next');
+  assert.equal(commands.length, 2);
+  revoke.resolve(Response.json({ ok: true }));
+  await revoking;
+  assert.equal(state().state, 'revoked');
+  assert.equal(state().view, undefined);
+});
+
 test('conflicting, out-of-order and incorrectly scoped frames close without exposing an old view', async t => {
   const { client, state, streams } = harness(t);
   await turn();

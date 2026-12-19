@@ -4,13 +4,14 @@ import { project, type Snapshot, type View, type Viewer } from './data.ts';
 import { clearSceneStorage } from './scene.ts';
 
 const base = '/__worknerve_next';
-type Action = 'grant' | 'revoke' | 'next' | 'seen';
+export type WorkspaceCommand = 'grant' | 'revoke' | 'next';
+type Action = WorkspaceCommand | 'seen';
 type Panel = 'loading' | 'legacy' | 'revoked' | 'granted' | 'error';
-type State = Readonly<{ busy: boolean; failure: string }> & (
+type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
   | Readonly<{ state: 'ready'; view: View; seen: ReadonlySet<string>; refreshing: boolean }>
 );
-const panel = (state: Panel): State => ({ state, busy: false, failure: '' });
+const panel = (state: Panel): State => ({ state, pendingAction: null, failure: '' });
 const denied = (response: Response) => response.status === 401 || response.status === 403;
 const validVersion = (n: number) => Number.isSafeInteger(n) && n > 0;
 function valid(snapshot: Snapshot) {
@@ -23,9 +24,12 @@ function valid(snapshot: Snapshot) {
 export function createWorkspaceClient() {
   const { getSnapshot, subscribe, publish } = createViewStore<State>(panel('loading'));
   let lifetime = new AbortController();
+  let command: AbortController | undefined;
 
   function reset(state: Panel) {
     lifetime.abort();
+    command?.abort();
+    command = undefined;
     lifetime = new AbortController();
     if (state === 'revoked' || state === 'legacy') clearSceneStorage();
     publish(panel(state));
@@ -129,10 +133,17 @@ export function createWorkspaceClient() {
     const current = getSnapshot();
     if (action === 'grant' ? current.state !== 'revoked' : current.state !== 'ready') return;
     const reading = action === 'seen';
-    if (!reading && current.busy) return;
-    if (action === 'next' && current.state === 'ready' && current.refreshing) return;
-    const { signal } = lifetime;
-    if (!reading) publish({ ...current, busy: true, failure: '' });
+    let signal = lifetime.signal;
+    if (!reading) {
+      if (action === 'next' && current.state === 'ready' && current.refreshing) return;
+      // The host may publish the change before replying to the command.
+      // Revocation must never wait for that reply, even after the new view paints.
+      if (current.pendingAction && !(action === 'revoke' && current.pendingAction === 'next')) return;
+      command?.abort();
+      command = new AbortController();
+      signal = command.signal;
+      publish({ ...current, pendingAction: action, failure: '' });
+    }
     try {
       const response = await fetch(base + '/control', {
         method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
@@ -149,7 +160,10 @@ export function createWorkspaceClient() {
       if (!signal.aborted) publish({ ...getSnapshot(), failure: reading
         ? '查看状态未保存，重新打开这条记录可重试。' : '操作未完成，请检查连接后重试。' });
     } finally {
-      if (!reading && !signal.aborted) publish({ ...getSnapshot(), busy: false });
+      if (!reading && !signal.aborted) {
+        command = undefined;
+        publish({ ...getSnapshot(), pendingAction: null });
+      }
     }
   }
 
@@ -161,7 +175,7 @@ export function createWorkspaceClient() {
       return () => reset('loading');
     },
     reconnect: () => connect(),
-    control: (action: Exclude<Action, 'seen'>) => send(action),
+    control: (action: WorkspaceCommand) => send(action),
     markSeen: (receipt: string) => send('seen', receipt),
     canRemember: () => getSnapshot().state === 'ready'
   };

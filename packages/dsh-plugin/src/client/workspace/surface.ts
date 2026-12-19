@@ -11,6 +11,7 @@ import { projection, type Node as Landmark } from './geometry.ts';
 import { draw, colors } from './network.ts';
 import { traceInfo } from './connections.ts';
 import { calendar, routes } from './routes.ts';
+import type { WorkspaceCommand } from './viewClient.ts';
 import { control, icon, type UI } from './ui.ts';
 import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
@@ -33,7 +34,7 @@ interface Props {
   canRemember: () => boolean;
   markSeen?: (receipt: string) => void;
   seen?: ReadonlySet<string>;
-  busy: boolean;
+  pendingAction: WorkspaceCommand | null;
   refreshing: boolean;
   failure: string;
 }
@@ -53,7 +54,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, control: send, canRemember, busy, refreshing, failure, seen, markSeen }: Props) {
+  return function Surface({ view: v, control: send, canRemember, pendingAction, refreshing, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -86,7 +87,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       return () => clearTimeout(timer);
     }, [refreshing]);
     const updating = refreshing && slow;
-    const waiting = busy || refreshing;
+    const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
     const simulate = () => {
@@ -827,18 +828,22 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
-        menu === 'data' && h('div', { className: 'wn-info' },
-          h('p', null, '仅演示数据 · 版本 ', v.snapshot.sourceRevision, updating && ' · 正在更新，仍显示上次数据'),
-          v.snapshot.sourceRevision < 4 && playButton(),
-          h('button', { type: 'button', 'aria-pressed': motion, onClick: () => allowMotion(!motion) },
-            motion ? '关闭动态提醒动效' : '开启动态提醒动效'),
-          h('p', null, ['下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
-            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'][v.snapshot.sourceRevision - 1]),
-          h('p', null, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
-          h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
-            onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
-          h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: busy, onClick: () => send('revoke') },
-            icon(h, 'lock'), '撤销合成授权')),
+        menu === 'data' && h('div', { className: 'wn-info wn-connection' },
+          h('strong', null, '演示数据 · 版本 ', v.snapshot.sourceRevision),
+          h('time', { dateTime: v.snapshot.observedAt }, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
+          h('p', null, updating ? '正在更新，仍显示上次数据。' : [
+            '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
+            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
+          ][v.snapshot.sourceRevision - 1]),
+          h('div', { className: 'wn-source-actions' },
+            h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
+              onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
+            v.snapshot.sourceRevision < 4 && playButton()),
+          h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
+            'aria-label': motion ? '关闭动态提醒动效' : '开启动态提醒动效', onClick: () => allowMotion(!motion) },
+            '动态提醒动效', h('span', null, motion ? '已开启' : '已关闭')),
+          h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: pendingAction === 'revoke',
+            onClick: () => send('revoke') }, icon(h, 'lock'), '撤销合成授权')),
         menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow),
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),

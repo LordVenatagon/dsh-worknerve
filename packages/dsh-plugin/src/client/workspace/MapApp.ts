@@ -11,11 +11,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const client = ref.current ??= createWorkspaceClient();
     const snapshot = React.useSyncExternalStore(client.subscribe, client.getSnapshot);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
-    const { state, failure, busy } = snapshot;
+    const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
     if (snapshot.state === 'ready') return h(Surface, {
-      view: snapshot.view, refreshing: snapshot.refreshing, control, busy, failure, seen: snapshot.seen, markSeen, canRemember
+      view: snapshot.view, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
     });
     const revoked = state === 'revoked';
     return h('section', { className: 'wn', 'data-mp-state': state },
@@ -25,7 +25,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         h('h2', null, revoked ? '当前没有访问权限' : state === 'granted' ? '权限已恢复'
           : state === 'loading' ? '正在读取业务地图…' : '无法确认当前授权或连接已中断'),
         h('p', null, failure || (revoked ? '已清空业务内容。' : state === 'granted' ? '重新连接后将读取最新数据。' : '')),
-        state !== 'loading' && h('button', { className: 'wn-primary', type: 'button', disabled: busy,
+        state !== 'loading' && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
           'data-mp-grant': revoked ? '' : undefined, 'data-mp-reconnect': revoked ? undefined : '',
           onClick: () => {
             if (revoked) void control('grant');

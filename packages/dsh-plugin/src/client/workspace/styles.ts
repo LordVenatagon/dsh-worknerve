@@ -318,7 +318,17 @@ export const styles = `
   & .wn-item svg, & .wn-results svg { color: var(--accent) }
   & .wn-info { padding: 16px; font-size: 14px; color: var(--body); line-height: 1.75 }
   & .wn-info p + p { margin-top: 10px }
-  & .wn-info .wn-danger { display: flex; padding: 8px; margin-top: 10px }
+  & .wn-connection strong { color: var(--text); font-size: 15px }
+  & .wn-connection time { display: block; color: var(--muted); font-size: 13px; margin-bottom: 10px }
+  & .wn-connection button { min-height: 44px; margin: 0 }
+  & .wn-connection button:disabled { opacity: 1; color: var(--muted); background: var(--wash); border-color: var(--line) }
+  @container (max-width: 420px) { & .wn-connection p { min-height: 3.5em } }
+  & .wn-source-actions { display: flex; flex-wrap: wrap; gap: 10px; padding: 14px 0 16px; border-bottom: 1px solid var(--line) }
+  & .wn-source-actions .wn-primary { flex: 1 }
+  & .wn-connection .wn-motion-setting { width: 100%; justify-content: space-between; padding: 0 8px; margin-top: 6px }
+  & .wn-motion-setting span { font-size: 13px; color: var(--muted) }
+  & .wn-motion-setting[aria-pressed=true] span { color: var(--accent); font-weight: 600 }
+  & .wn-connection .wn-danger { display: flex; padding: 8px; margin-top: 6px }
   & .wn-shade { position: absolute; inset: 0; z-index: 13; background: #11283e21 }
   & .pop-mine { left: clamp(16px, 24%, calc(100% - 478px)); right: auto; width: min(462px, calc(100% - 24px));
     top: 55px; max-height: calc(100% - 73px) }
