@@ -23,9 +23,9 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
         h('b', null, 'WorkNerve'),
         h('h2', null, revoked ? '当前没有访问权限' : state === 'granted' ? '权限已恢复'
-          : state === 'loading' ? '正在读取业务地图…' : '无法确认当前授权或连接已中断'),
-        h('p', null, failure || (revoked ? '已清空业务内容。' : state === 'granted' ? '重新连接后将读取最新数据。' : '')),
-        state !== 'loading' && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
+          : state === 'recovering' ? '正在重新连接业务地图…' : state === 'loading' ? '正在读取业务地图…' : '无法确认当前授权或连接已中断'),
+        h('p', null, failure || (state === 'recovering' ? '暂时收不到最新进度，正在重新核对访问权限。' : revoked ? '已清空业务内容。' : state === 'granted' ? '重新连接后将读取最新数据。' : '')),
+        state !== 'loading' && state !== 'recovering' && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
           'data-mp-grant': revoked ? '' : undefined, 'data-mp-reconnect': revoked ? undefined : '',
           onClick: () => {
             if (revoked) void control('grant');

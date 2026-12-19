@@ -39,6 +39,7 @@ export function icon(h: AtlasH, name: string, size = 16) {
     'aria-hidden': true }, h('path', { d: strokes[name] }));
 }
 export type UI = {
+  syncNote?: string;
   h: AtlasH;
   v: View;
   nav: CameraDriver;

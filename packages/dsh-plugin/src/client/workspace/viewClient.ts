@@ -1,12 +1,13 @@
 import { createViewStore } from '@worknerve/presentation/structure';
 import type { NextGenObserveEvent } from '@worknerve/contracts/nextgen';
 import { project, type Snapshot, type View, type Viewer } from './data.ts';
+import { responseTimeout, watchStream } from './streamWatch.ts';
 import { clearSceneStorage } from './scene.ts';
 
 const base = '/__worknerve_next';
 export type WorkspaceCommand = 'grant' | 'revoke' | 'next';
 type Action = WorkspaceCommand | 'seen';
-type Panel = 'loading' | 'legacy' | 'revoked' | 'granted' | 'error';
+type Panel = 'loading' | 'recovering' | 'legacy' | 'revoked' | 'granted' | 'error';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
   | Readonly<{ state: 'ready'; view: View; seen: ReadonlySet<string>; refreshing: boolean }>
@@ -19,14 +20,24 @@ function valid(snapshot: Snapshot) {
     && validVersion(snapshot.sourceRevision) && typeof snapshot.digest === 'string' && !!snapshot.digest;
 }
 
+type Basis = Pick<Snapshot, 'version' | 'digest' | 'sourceRevision'>;
+type Recovery = { prior: Basis; minimum: number };
+function consistent(next: Basis, prior: Basis) {
+  return next.version === prior.version
+    ? next.digest === prior.digest && next.sourceRevision === prior.sourceRevision
+    : next.version > prior.version && next.sourceRevision > prior.sourceRevision;
+}
+
 // One connection owns the bootstrap, stream and commands. Aborting it also
 // fences callbacks already queued before close, including across re-grants.
 export function createWorkspaceClient() {
   const { getSnapshot, subscribe, publish } = createViewStore<State>(panel('loading'));
   let lifetime = new AbortController();
   let command: AbortController | undefined;
+  let expectCommit: ((version: number) => void) | undefined;
 
   function reset(state: Panel) {
+    expectCommit = undefined;
     lifetime.abort();
     command?.abort();
     command = undefined;
@@ -41,10 +52,29 @@ export function createWorkspaceClient() {
     publish({ ...current, seen: new Set(current.seen).add(receipt) });
   }
 
-  async function connect(allowLegacy = false) {
-    reset('loading');
+  async function connect(allowLegacy = false, recovery?: Recovery) {
+    reset(recovery ? 'recovering' : 'loading');
     const { signal } = lifetime;
     const fail = () => { if (!signal.aborted) reset('error'); };
+    let expected = 0, committed = 0;
+    let retry = !recovery, quiet = false;
+    const watch = watchStream(signal, () => {
+      if (signal.aborted) return;
+      const current = getSnapshot();
+      if (!retry || current.state !== 'ready' || current.pendingAction === 'revoke') return fail();
+      // Discard the old view. Only a fresh authorized open can restore it.
+      // A retry carries a lower bound, never business data or a command.
+      const { version, digest, sourceRevision } = current.view.snapshot;
+      void connect(false, { prior: { version, digest, sourceRevision }, minimum: Math.max(expected, committed) });
+    }, missingPulse => {
+      if (signal.aborted) return;
+      quiet = missingPulse;
+      const current = getSnapshot();
+      if (current.state !== 'ready') return;
+      const refreshing = quiet || current.view.snapshot.version < committed;
+      if (current.refreshing !== refreshing) publish({ ...current, refreshing });
+    });
+    watch.expectSnapshot();
     const read = (path: string) => fetch(base + path, {
       signal, cache: 'no-store', headers: { Accept: 'application/json' }
     });
@@ -60,6 +90,7 @@ export function createWorkspaceClient() {
       const result = await res.json();
       if (signal.aborted) return;
       if (result?.status !== 'ok' || !valid(result.snapshot)) return fail();
+      if (recovery && (result.snapshot.version < recovery.minimum || !consistent(result.snapshot, recovery.prior))) return fail();
       const { version, digest, sourceRevision } = result.snapshot as Snapshot;
       let viewer: Viewer | undefined;
       try {
@@ -77,15 +108,23 @@ export function createWorkspaceClient() {
 
       // GET supplies the lower bound. Only a consistent live baseline may paint.
       const stream = new EventSource(base + '/events');
-      let expected = version;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const guard = () => { timer ??= setTimeout(fail, 8000); };
-      signal.addEventListener('abort', () => {
-        clearTimeout(timer);
-        stream.close();
-      }, { once: true });
-      guard();
+      expected = version;
+      signal.addEventListener('abort', () => stream.close(), { once: true });
       stream.onerror = fail;
+      stream.addEventListener('keepalive', () => {
+        if (signal.aborted) return;
+        watch.pulse();
+        if (getSnapshot().state === 'ready') retry = true;
+      });
+      // A POST receipt and the SSE feed travel independently. The receipt
+      // sets a minimum; only a validated snapshot can refresh the display.
+      expectCommit = version => {
+        const current = getSnapshot();
+        if (signal.aborted || current.state !== 'ready' || version <= current.view.snapshot.version) return;
+        committed = Math.max(committed, version);
+        watch.expectSnapshot();
+        if (!current.refreshing) publish({ ...current, refreshing: true });
+      };
       function receive(event: MessageEvent<string>) {
         if (signal.aborted) return;
         try {
@@ -101,8 +140,7 @@ export function createWorkspaceClient() {
             if (!validVersion(frame.version)) return fail();
             if (frame.version <= expected) return;
             expected = frame.version;
-            guard();
-            if (current.state === 'ready' && !current.refreshing) publish({ ...current, refreshing: true });
+            expectCommit?.(frame.version);
             return;
           }
           const { snapshot, basis } = frame;
@@ -112,15 +150,13 @@ export function createWorkspaceClient() {
           // As in the store, a new version requires a strictly newer source
           // revision. Invalidations alone never advance this accepted basis.
           const prior = current.state === 'ready' ? current.view.snapshot : { version, digest, sourceRevision };
-          if (snapshot.version === prior.version) {
-            if (snapshot.digest !== prior.digest || snapshot.sourceRevision !== prior.sourceRevision) return fail();
-            if (current.state === 'ready') return;
-          } else if (snapshot.sourceRevision <= prior.sourceRevision) return fail();
+          if (!consistent(snapshot, prior)) return fail();
+          if (current.state === 'ready' && snapshot.version === prior.version) return;
           const view = project(snapshot, viewer);
           expected = snapshot.version;
-          clearTimeout(timer);
-          timer = undefined;
-          publish({ ...current, state: 'ready', view, refreshing: false, seen: new Set<string>() });
+          const refreshing = quiet || snapshot.version < committed;
+          if (snapshot.version >= committed) watch.received();
+          publish({ ...current, state: 'ready', view, refreshing, seen: new Set<string>() });
         } catch { fail(); }
       }
       for (const type of ['invalidate', 'snapshot', 'seen', 'closed']) {
@@ -144,6 +180,11 @@ export function createWorkspaceClient() {
       signal = command.signal;
       publish({ ...current, pendingAction: action, failure: '' });
     }
+    // A lost reply must not leave the play control blocked indefinitely,
+    // nor imply that an already accepted command is safe to repeat.
+    const timeout = reading ? undefined : setTimeout(() => {
+      if (!signal.aborted) reset('error');
+    }, responseTimeout);
     try {
       const response = await fetch(base + '/control', {
         method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
@@ -151,15 +192,27 @@ export function createWorkspaceClient() {
       });
       if (signal.aborted) return;
       if (denied(response)) return reset('revoked');
-      if (!response.ok || !(await response.json()).ok) throw Error('Unavailable');
+      if (!response.ok) throw Error('Unavailable');
+      const reply = await response.json();
       if (signal.aborted) return;
+      if (action === 'next' && current.state === 'ready') {
+        const result = reply?.result;
+        const at = current.view.snapshot.version;
+        const success = reply?.ok === true && result?.status === 'ok' && result.version > at;
+        const latest = reply?.ok === false && result?.status === 'up-to-date' && result.version >= at;
+        if (!expectCommit || !validVersion(result?.version) || (!success && !latest)) return reset('error');
+        return expectCommit(result.version);
+      }
+      if (reply?.ok !== true) throw Error('Unavailable');
       if (action === 'grant') return reset('granted');
       if (action === 'revoke') return reset('revoked');
       if (receipt) acknowledge(receipt);
     } catch {
+      if (!signal.aborted && action === 'next') return reset('error');
       if (!signal.aborted) publish({ ...getSnapshot(), failure: reading
         ? '查看状态未保存，重新打开这条记录可重试。' : '操作未完成，请检查连接后重试。' });
     } finally {
+      clearTimeout(timeout);
       if (!reading && !signal.aborted) {
         command = undefined;
         publish({ ...getSnapshot(), pendingAction: null });

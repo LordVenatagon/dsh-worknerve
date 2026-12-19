@@ -94,13 +94,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const [highlight, highlightBatch] = React.useState<string[]>([]);
     const [playing, play] = React.useState(false);
     const playingVersion = React.useRef(0);
+    const syncing = refreshing || pendingAction === 'next';
     const [slow, setSlow] = React.useState(false);
     React.useEffect(() => {
-      if (!refreshing) { setSlow(false); return; }
+      if (!syncing) { setSlow(false); return; }
       const timer = window.setTimeout(() => setSlow(true), 600);
       return () => clearTimeout(timer);
-    }, [refreshing]);
-    const updating = refreshing && slow;
+    }, [syncing]);
+    const updating = syncing && slow;
+    const syncNote = refreshing ? '正在更新，仍显示上次数据。' : '正在确认来源更新，请勿重复操作。';
     const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
@@ -443,7 +445,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       close();
       nav.locate(when, t.req, t, onCameraReturn(resume, source));
     };
-    const ui: UI = { h, v, nav, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+    const ui: UI = { h, v, nav, syncNote: updating ? syncNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       showMine: req => toggle('mine', req),
       compare: compared,
       acknowledged: new Set(acknowledged),
@@ -717,8 +719,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
     const phone = nav.handset;
     const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': refreshing,
-      title: updating ? '正在更新，仍显示上次读取的演示数据' : '合成数据与连接' },
+      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating,
+      title: updating ? syncNote : '合成数据与连接' },
       phone ? h('span', null, updating ? '更新中' : playing ? '演示中' : '演示') : h('i', null),
       !phone && (updating ? '正在更新' : '合成数据'), !phone && icon(h, 'chevron-down', 14));
     const switchTheme = () => {
@@ -886,7 +888,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         menu === 'data' && h('div', { className: 'wn-info wn-connection' },
           h('strong', null, '演示数据 · 版本 ', v.snapshot.sourceRevision),
           h('time', { dateTime: v.snapshot.observedAt }, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
-          h('p', null, updating ? '正在更新，仍显示上次数据。' : [
+          h('p', null, syncing ? syncNote : [
             '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
             '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
           ][v.snapshot.sourceRevision - 1]),
@@ -953,6 +955,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
-      h('div', { role: 'status', className: 'wn-sr' }, updating ? '正在更新，仍显示上次读取的演示数据' : arrival));
+      h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : arrival));
   };
 }

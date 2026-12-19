@@ -213,3 +213,172 @@ test('only first open can recognize a missing NextGen route as legacy', async t 
   assert.equal(state().state, 'error');
   assert.equal(streams.length, 0);
 });
+
+const accepted = version => Response.json({ ok: true, result: { status: 'ok', version } });
+
+test('an acknowledgement is a lower bound in either delivery order, never a second advance or a new view', async t => {
+  const actions = [], pending = Promise.withResolvers();
+  const { client, streams, state } = harness(t, (path, init) => {
+    if (path !== 'control') return;
+    actions.push(JSON.parse(init.body).action);
+    return actions.length === 1 ? accepted(2) : pending.promise;
+  });
+  await turn();
+  const stream = streams[0];
+  stream.emit(frame(1));
+  const v = state().view;
+  await client.control('next');
+  assert.equal(state().pendingAction, null);
+  assert.ok(state().refreshing);
+  assert.equal(state().view, v);
+  await client.control('next');
+  assert.equal(actions.length, 1);
+  stream.emit({ type: 'seen', receipt: 'r1' });
+  stream.emit(frame(1));
+  assert.ok(state().refreshing);
+  stream.emit({ type: 'invalidate', version: 2 });
+  stream.emit(frame(2));
+  assert.equal(state().refreshing, false);
+  const next = client.control('next');
+  stream.emit(frame(3));
+  stream.emit({ type: 'seen', receipt: 'r3' });
+  const newest = state().view;
+  pending.resolve(accepted(3));
+  await next;
+  assert.equal(state().view, newest);
+  assert.ok(state().seen.has('r3'));
+  assert.equal(state().refreshing, false);
+  assert.deepEqual(actions, ['next', 'next']);
+});
+
+test('a quiet stream cannot hide a committed change or replay the control, even with keepalives', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0, commands = 0;
+  const { client, streams, state } = harness(t, path => {
+    if (path === 'workspace') return Response.json({ status: 'ok', snapshot: snapshot(++reads === 1 ? 1 : 3) });
+    if (path === 'control') { commands++; return accepted(3); }
+  });
+  await turn();
+  const first = streams[0];
+  first.emit({ type: 'keepalive' });
+  first.emit(frame(1));
+  await client.control('next');
+  t.mock.timers.tick(4000);
+  first.emit(frame(2));
+  assert.ok(state().refreshing, 'an earlier snapshot does not settle the receipt');
+  first.emit({ type: 'keepalive' });
+  t.mock.timers.tick(3999);
+  assert.equal(state().state, 'ready');
+  t.mock.timers.tick(1);
+  assert.equal(state().state, 'recovering');
+  assert.equal(state().view, undefined);
+  assert.equal(client.canRemember(), false);
+  assert.ok(first.closed);
+  await turn();
+  first.emit({ type: 'closed', reason: 'revoked' });
+  first.emit(frame(4));
+  assert.equal(state().view, undefined);
+  streams[1].emit(frame(3));
+  assert.equal(state().view.snapshot.version, 3);
+  assert.equal(state().refreshing, false);
+  assert.equal(commands, 1);
+  assert.equal(reads, 2);
+});
+
+test('a silent idle stream rechecks authorization once, and denial removes the workspace', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  const { streams, state } = harness(t, path => {
+    if (path === 'workspace' && ++reads > 1) return new Response(null, { status: 403 });
+  });
+  await turn();
+  const stream = streams[0];
+  stream.emit({ type: 'keepalive' });
+  stream.emit(frame(1));
+  const opening = state();
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(4000);
+    stream.emit({ type: 'keepalive' });
+  }
+  assert.equal(state(), opening, 'liveness never paints or changes the viewer');
+  t.mock.timers.tick(8500);
+  assert.ok(state().refreshing);
+  stream.emit({ type: 'keepalive' });
+  assert.equal(state().refreshing, false);
+  assert.equal(state().view, opening.view);
+  t.mock.timers.tick(14000);
+  assert.ok(stream.closed);
+  assert.equal(state().view, undefined);
+  await turn();
+  assert.equal(state().state, 'revoked');
+  t.mock.timers.tick(30000);
+  assert.equal(reads, 2);
+  assert.equal(streams.length, 1);
+});
+
+test('an up-to-date response still requires the current version, with revoke available while waiting', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const actions = [];
+  const { client, streams, state } = harness(t, (path, init) => {
+    if (path !== 'control') return;
+    const action = JSON.parse(init.body).action;
+    actions.push(action);
+    if (action === 'next') return Response.json({ ok: false, result: { status: 'up-to-date', version: 4 } });
+  });
+  await turn();
+  streams[0].emit(frame(1));
+  await client.control('next');
+  assert.ok(state().refreshing);
+  await client.control('next');
+  await client.control('revoke');
+  t.mock.timers.tick(30000);
+  assert.deepEqual(actions, ['next', 'revoke']);
+  assert.equal(state().state, 'revoked');
+  assert.equal(state().view, undefined);
+  assert.equal(streams.length, 1);
+});
+
+test('a stalled open or recovery cannot paint an earlier version or poll without a new user action', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reads = 0;
+  const { client, streams, state } = harness(t, path => {
+    if (path === 'workspace') reads++;
+    if (path === 'control') return accepted(2);
+  });
+  await turn();
+  streams[0].emit(frame(1));
+  await client.control('next');
+  t.mock.timers.tick(8000);
+  await turn();
+  assert.equal(reads, 2);
+  assert.equal(state().state, 'error', 'an older HTTP baseline cannot recover a committed version');
+  assert.equal(state().view, undefined);
+  await client.reconnect();
+  streams.at(-1).emit({ type: 'keepalive' });
+  t.mock.timers.tick(8000);
+  assert.equal(state().state, 'error');
+  assert.ok(streams.at(-1).closed);
+  t.mock.timers.tick(30000);
+  assert.equal(reads, 3);
+});
+
+test('a lost or malformed control acknowledgement never invites another blind advance', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  const replies = [accepted(1), accepted(2.5), Response.json({ ok: true }), pending.promise];
+  const { client, streams, state } = harness(t, path => path === 'control' ? replies.shift() : undefined);
+  await turn();
+  for (let i = 0; i < 4; i++) {
+    if (i) await client.reconnect();
+    streams.at(-1).emit(frame(1));
+    const sent = client.control('next');
+    if (i === 3) {
+      t.mock.timers.tick(8000);
+      assert.equal(state().state, 'error');
+      pending.resolve(accepted(2));
+    }
+    await sent;
+    assert.equal(state().state, 'error');
+    assert.equal(state().view, undefined);
+  }
+});

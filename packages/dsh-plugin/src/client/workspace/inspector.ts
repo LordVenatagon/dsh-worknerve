@@ -260,7 +260,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     className: reader ? 'wn-inspector wn-reader' : picker ? 'wn-inspector wn-picker' : 'wn-inspector', 'data-native': '', 'data-pane': '',
     role: 'dialog', 'aria-modal': reader || picker || undefined, 'aria-label': picker ? '选择交付物 · ' + context : title },
     h('div', { className: 'wn-pop-title' }, backLabel && control(h, 'chevron-left', backLabel, back),
-      icon(h, kind, 18), reader ? h('span', { className: 'wn-doc-kind' }, readingName) : picker ? '选择交付物' : kinds[kind],
+      icon(h, kind, 18), ui.syncNote ? h('span', { className: 'wn-sync-wait', title: ui.syncNote, 'aria-label': ui.syncNote }, '更新中')
+        : reader ? h('span', { className: 'wn-doc-kind' }, readingName) : picker ? '选择交付物' : kinds[kind],
       reader && revisions.length > 0 && h('div', { className: 'wn-version-switch' }, revisions),
       h('span', { className: 'wn-fill' }),
       !replaced && !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',
