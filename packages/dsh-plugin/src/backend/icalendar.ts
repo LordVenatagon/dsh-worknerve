@@ -37,16 +37,72 @@ function stamp(event: Component, field: string, zone: string, clock: Intl.DateTi
   // UTC instants use the business clock. Floating times are wall time
   // in the approved zone. Never use the OS or browser's local clock.
   const wall = value.endsWith('Z') ? clock.format(millis).replace(' ', 'T') : iso;
-  return { allDay, wall, date: wall.slice(0, 10), time: wall.slice(11, 16) };
+  return { allDay, wall, instant: value.endsWith('Z') ? millis : undefined,
+    date: wall.slice(0, 10), time: wall.slice(11, 16) };
+}
+
+// The library can normalize malformed basic dates, duplicate parameters
+// and mismatched END lines before a component is available. Check that small
+// loss-prone subset against the same unfolded lines we pass to the parser.
+function checkedLines(text: string) {
+  if (typeof text !== 'string' || text.length > 1_000_000 || /\r(?!\n)|\0/.test(text)) return invalid();
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r?\n[ \t]/g, '').split(/\r?\n/).filter(Boolean);
+  if (lines[0]?.toUpperCase() !== 'BEGIN:VCALENDAR' || lines.at(-1)?.toUpperCase() !== 'END:VCALENDAR') return invalid();
+  const stack: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const name = /^([A-Za-z0-9-]+)[:;]/.exec(line)?.[1].toUpperCase();
+    if (!name) return invalid();
+    const parent = stack.at(-1);
+    if (name === 'BEGIN' || name === 'END') {
+      const component = /^(?:BEGIN|END):([A-Za-z0-9-]+)$/i.exec(line)?.[1].toUpperCase();
+      if (!component) return invalid();
+      if (name === 'END') {
+        if (component !== stack.pop()) return invalid();
+      } else {
+        const legal = !parent ? component === 'VCALENDAR' && index === 0
+          : parent === 'VCALENDAR' ? component === 'VEVENT' || component === 'VTIMEZONE'
+          : parent === 'VTIMEZONE' ? component === 'STANDARD' || component === 'DAYLIGHT'
+          : parent === 'VEVENT' && component === 'VALARM';
+        if (!legal) return invalid();
+        stack.push(component);
+      }
+      continue;
+    }
+    if (!parent) return invalid();
+    if (parent !== 'VEVENT') continue;
+    if (name === 'CLASS' || name === 'STATUS') {
+      if (!/^(?:CLASS|STATUS)(?:;VALUE=TEXT)?:[A-Za-z-]+$/i.test(line)) return invalid();
+    }
+    if (name === 'DTSTART' || name === 'DTEND') {
+      const split = line.indexOf(':');
+      if (split < 0) return invalid();
+      const fields = new Map<string, string>();
+      for (const parameter of line.slice(0, split).split(';').slice(1)) {
+        const match = /^(VALUE|TZID)=("[^"]+"|[A-Za-z0-9_+./-]+)$/i.exec(parameter);
+        if (!match || fields.has(match[1].toUpperCase())) return invalid();
+        fields.set(match[1].toUpperCase(), match[2].replaceAll('"', ''));
+      }
+      const type = fields.get('VALUE')?.toUpperCase() ?? 'DATE-TIME', value = line.slice(split + 1);
+      if (type === 'DATE' ? fields.has('TZID') || !/^\d{8}$/.test(value)
+        : type !== 'DATE-TIME' || !/^\d{8}T\d{6}Z?$/.test(value) || (fields.has('TZID') && value.endsWith('Z'))) return invalid();
+    }
+  }
+  if (stack.length) return invalid();
+  return lines.join('\r\n');
+}
+
+function token(component: Component, key: string, allowed: readonly string[]) {
+  const properties = component.getAllProperties(key);
+  if (!properties.length) return undefined;
+  const value = properties[0].getFirstValue();
+  if (properties.length !== 1 || typeof value !== 'string' || !allowed.includes(value.toUpperCase())) return invalid();
+  return value.toUpperCase();
 }
 
 function decodeCalendar(text: string, options: ICalendarOptions) {
-  if (typeof text !== 'string' || text.length > 1_000_000 || !/^BEGIN:VCALENDAR\r?\n/i.test(text.trim())
-    || !/\nEND:VCALENDAR$/i.test(text.trim())) return invalid();
-  const root = new ICAL.Component(ICAL.parse(text.trim()));
-  if (root.name !== 'vcalendar' || root.getFirstPropertyValue('version') !== '2.0') return invalid();
-  const method = root.getFirstPropertyValue('method');
-  if (method && method !== 'PUBLISH') return invalid();
+  const root = new ICAL.Component(ICAL.parse(checkedLines(text)));
+  if (root.name !== 'vcalendar' || token(root, 'version', ['2.0']) !== '2.0') return invalid();
+  token(root, 'method', ['PUBLISH']);
   const days: NextGenCalendarDay[] = [], entries: NextGenCalendarEntry[] = [];
   const ids = new Set<string>();
   const { from, through, businessTimeZone } = options;
@@ -59,16 +115,20 @@ function decodeCalendar(text: string, options: ICalendarOptions) {
     const id = event.getFirstPropertyValue('uid');
     if (typeof id !== 'string' || !id.trim() || ids.has(id) || event.getAllProperties('uid').length !== 1) return invalid();
     ids.add(id);
-    const visibility = event.getFirstPropertyValue('class');
-    if ((visibility && visibility !== 'PUBLIC') || event.getFirstPropertyValue('status') === 'CANCELLED') continue;
+    const visibility = token(event, 'class', ['PUBLIC', 'PRIVATE', 'CONFIDENTIAL']);
+    const status = token(event, 'status', ['CANCELLED', 'TENTATIVE', 'CONFIRMED']);
+    if ((visibility && visibility !== 'PUBLIC') || status === 'CANCELLED') continue;
+    if (event.getAllProperties('summary').length !== 1) return invalid();
     const label = event.getFirstPropertyValue('summary');
     if (typeof label !== 'string' || !label.trim() || label.length > 160) return invalid();
     const start = stamp(event, 'dtstart', businessTimeZone, clock);
     const end = event.hasProperty('dtend') ? stamp(event, 'dtend', businessTimeZone, clock) : undefined;
-    if (end && (start.allDay !== end.allDay || end.wall <= start.wall)) return invalid();
+    // During a UTC offset rollback the end wall clock can precede the start.
+    if (end && (start.allDay !== end.allDay ||
+      (start.instant !== undefined && end.instant !== undefined ? end.instant <= start.instant : end.wall <= start.wall))) return invalid();
     const kinds = new Set<NextGenCalendarDay['kind']>();
     for (const category of event.getAllProperties('categories').flatMap(p => p.getValues())) {
-      if (start.allDay && options.dayKinds && Object.hasOwn(options.dayKinds, category)) kinds.add(options.dayKinds[category]);
+      if (start.allDay && status !== 'TENTATIVE' && options.dayKinds && Object.hasOwn(options.dayKinds, category)) kinds.add(options.dayKinds[category]);
     }
     if (kinds.size > 1) return invalid();
     const kind = kinds.values().next().value;
@@ -78,7 +138,7 @@ function decodeCalendar(text: string, options: ICalendarOptions) {
       date <= through && (end ? date + 'T00:00:00' < end.wall : date === start.date);
       date = new Date(Date.parse(date) + 86400000).toISOString().slice(0, 10)) {
       if (kind) days.push({ date, label, kind });
-      else entries.push({ date, label, ...(!start.allDay && date === start.date ? { time: start.time } : {}) });
+      else entries.push({ date, label, ...(start.allDay ? {} : { time: date === start.date ? start.time : '00:00' }) });
       if (entries.length > 4096 || days.length > 1098) return invalid();
     }
   }
@@ -108,6 +168,7 @@ export async function subscribeICalendar(options: ICalendarOptions) {
       const release = options.watch?.(changed, withdrawn);
       refresh = changed;
       withdraw = withdrawn;
+      if (cancelled) withdrawn();
       return () => { refresh = undefined; withdraw = undefined; release?.(); };
     },
     async read(request): Promise<NextGenCalendarObservation> {

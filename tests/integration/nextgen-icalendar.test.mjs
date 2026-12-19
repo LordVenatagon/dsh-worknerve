@@ -259,3 +259,86 @@ test('a change during an active read supersedes it and flushes only the last com
   assert.deepEqual(frames[1].calendar.days, []);
   assert.equal(frames[1].calendar.entries[0].time, '01:30');
 });
+
+test('ambiguous access and date fields are rejected before lossy normalization', async t => {
+  const { path, open } = exercise(t);
+  let text = ics(extra);
+  const feed = await subscribeICalendar({ ...options, read: async () => text });
+  const runtime = await open(feed.subscription), before = checkpoint(path);
+  for (const fields of [
+    'CLASS:PUBLIC\r\nCLASS:PRIVATE', 'CLASS:', 'CLASS:UNCLASSIFIED',
+    'STATUS:CONFIRMED\r\nSTATUS:cancelled', 'SUMMARY:duplicate',
+    'BEGIN:VEVENT\r\nUID:inner\r\nEND:VEVENT'
+  ]) {
+    text = ics(extra.replace('END:VEVENT', fields + '\r\nEND:VEVENT'));
+    await feed.refresh();
+    assert.equal(calendar(runtime).state, 'unavailable', fields);
+    assert.deepEqual(checkpoint(path), before);
+  }
+  for (text of [
+    ics(extra.replace('END:VEVENT', 'END:VTODO')), ics(extra.replace('20261219', '202612190')),
+    ics(standup.replace('173000Z', '173000+0800')),
+    ics(standup.replace('DTSTART:20261216T173000Z', 'DTSTART;TZID=Other;tzid=Asia/Singapore:20261216T173000')),
+    ics(extra.replace('VALUE=DATE', 'VALUE=DATE;VALUE=DATE')), ics(extra) + ics(closure)
+  ]) {
+    await feed.refresh();
+    assert.equal(calendar(runtime).state, 'unavailable');
+    assert.deepEqual(checkpoint(path), before);
+  }
+  text = ics(extra.replace('END:VEVENT', 'STATUS:can\r\n celled\r\nEND:VEVENT'),
+    standup.replace('END:VEVENT', 'CLASS:private\r\nEND:VEVENT'),
+    closure.replace('END:VEVENT', 'STATUS:TENTATIVE\r\nEND:VEVENT'));
+  await feed.refresh();
+  assert.deepEqual(calendar(runtime).days, []);
+  assert.equal(calendar(runtime).entries.length, 3);
+  assert.ok(calendar(runtime).entries.every(e => e.label === '跨年休假'));
+  assert.doesNotMatch(checkpoint(path).reading, /协调|补班/);
+});
+
+test('synchronous unsubscribe during registration fences the baseline and releases the listener once', async t => {
+  const { path, open } = exercise(t);
+  let reads = 0, releases = 0;
+  const feed = await subscribeICalendar({ ...options,
+    watch() { feed.unsubscribe(); return () => releases++; },
+    async read() { reads++; return ics(extra); }
+  });
+  const runtime = await open(feed.subscription);
+  await feed.refresh();
+  assert.equal(calendar(runtime).state, 'unavailable');
+  assert.equal(checkpoint(path), undefined);
+  runtime.close();
+  assert.equal(reads, 0);
+  assert.equal(releases, 1);
+});
+
+test('a later retrieval of the same source edition preserves its observation, a changed payload conflicts', async t => {
+  const { path, open } = exercise(t);
+  let observedAt = '2026-12-19T09:00:00Z', text = ics(extra);
+  const feed = await subscribeICalendar({ ...options, versioning: 'source',
+    read: async () => ({ text, observedAt, revision: 31 }) });
+  const runtime = await open(feed.subscription), first = calendar(runtime), stored = checkpoint(path);
+  observedAt = '2026-12-19T09:01:00Z';
+  await feed.refresh();
+  assert.deepEqual(calendar(runtime), first);
+  text = ics(standup);
+  await feed.refresh();
+  assert.equal(calendar(runtime).state, 'unavailable');
+  assert.deepEqual(checkpoint(path), stored);
+});
+
+test('UTC instants survive a clock rollback and overnight meetings never turn into all-day entries', async t => {
+  const { open } = exercise(t);
+  const meeting = (a, b) => ics(entry('m', 'SUMMARY:跨时区会议', 'DTSTART:' + a, 'DTEND:' + b));
+  const rollback = await subscribeICalendar({ ...options, from: '2026-11-01', businessTimeZone: 'America/New_York',
+    read: async () => meeting('20261101T053000Z', '20261101T061000Z') });
+  const runtime = await open(rollback.subscription);
+  assert.equal(calendar(runtime).state, 'unavailable', 'New York days must not appear in the Singapore workspace');
+  assert.equal((await runtime.ingest({ ...buildBuiltinNextGenRevision(2), businessTimeZone: 'America/New_York' })).status, 'ok');
+  assert.deepEqual(calendar(runtime).entries, [{ date: '2026-11-01', label: '跨时区会议', time: '01:30' }]);
+  assert.equal((await runtime.ingest(buildBuiltinNextGenRevision(3))).status, 'ok');
+  const overnight = await subscribeICalendar({ ...options, read: async () => meeting('20261216T153000Z', '20261216T170000Z') });
+  assert.deepEqual(calendar(await open(overnight.subscription)).entries, [
+    { date: '2026-12-16', label: '跨时区会议', time: '23:30' },
+    { date: '2026-12-17', label: '跨时区会议', time: '00:00' }
+  ]);
+});

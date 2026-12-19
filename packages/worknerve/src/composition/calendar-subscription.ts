@@ -72,7 +72,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
             if (!reading) { unavailable(); continue; }
             // An ICS file has no monotonic whole-feed revision. A refresh
             // with identical normalized content reuses the original basis.
-            if (target?.contentVersion && previous &&
+            if (previous && (target?.contentVersion || reading.revision === previous.revision) &&
               JSON.stringify([previous.days, previous.entries]) === JSON.stringify([reading.days, reading.entries])) {
               reading = { ...reading, revision: previous.revision, observedAt: previous.observedAt };
             }
