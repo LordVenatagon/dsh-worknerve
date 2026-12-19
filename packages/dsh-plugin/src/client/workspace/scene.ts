@@ -134,7 +134,9 @@ function baseTarget(v: View, raw: any): Target | undefined {
   const place = v.places.get(keyOf(raw));
   if (!place || place.kind !== raw.kind || place.id !== raw.id) return;
   const req = typeof raw.req === 'string' && v.byId.has(raw.req) ? raw.req : undefined;
-  return { kind: place.kind, id: place.id, ...(req ? { req } : {}) };
+  const referral = place.kind === 'document' && typeof raw.recommendedFrom === 'string'
+    && v.byId.has(raw.recommendedFrom) ? raw.recommendedFrom : undefined;
+  return { kind: place.kind, id: place.id, ...(req ? { req } : {}), ...(referral ? { recommendedFrom: referral } : {}) };
 }
 function target(v: View, raw: any, cluster: boolean): Target | undefined {
   // A source may remove an older history entry while the tab is away.

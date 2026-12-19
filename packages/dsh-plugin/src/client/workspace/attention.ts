@@ -3,15 +3,22 @@ import { changeId, day, md, taskName, type Row, type Target, type Task, type Vie
 import { collectReadings } from './signals.ts';
 import { personalWork } from './personal.ts';
 
-export interface Spotlight {
+interface Choice {
   target: Target;
   task?: string;
   anchor: string;
   label: string;
   reason: string;
   agent?: string;
-  alternative?: Target[];
   fixed?: boolean;
+}
+export interface Spotlight extends Choice {
+  alternative?: Choice[];
+}
+
+// Tied documents can be relevant for different tasks or activities.
+export function choiceFor(mark: Spotlight | undefined, id: string) {
+  return mark?.target.id === id ? mark : mark?.alternative?.find(c => c.target.id === id);
 }
 type Candidate = Spotlight & { rank: number; match: number };
 const needsWork = (t: Task) => t.state === 'active' || t.state === 'blocked';
@@ -44,7 +51,8 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
     || b.match - a.match;
   const offer = (c: Candidate) => {
     const prev = options.get(c.target.id);
-    if (!prev || better(c, prev) < 0) options.set(c.target.id, c);
+    if (!prev || better(c, prev) < 0) options.set(c.target.id, person
+      ? { ...c, reason: '由' + view.name(person) + '负责。' + c.reason } : c);
   };
   const kind = Object.hasOwn(materials, current.kind) ? materials[current.kind] : undefined;
   for (const task of current.tasks) {
@@ -82,17 +90,21 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
         if (!doc || doc.kind !== expected || !valid(doc.updatedAt) || !doc.text) continue;
         if (view.edges(id).some(e => e.kind === 'supersedes' && e.to === id && source.relatedDocumentIds.includes(e.from)
           && valid(view.documents.get(e.from)?.updatedAt) && view.documents.get(e.from)?.text)) continue;
-        // A completed Agent activity can disambiguate materials only when it
-        // references this task AND this exact document in the authorized graph.
-        const agent = task.agentActivityIds.map(a => view.activity.get(a)).find(a => a?.objectId === task.id
-          && a.requirementId === req && a.status === 'completed' && valid(a.at)
-          && Date.parse(a.at!) >= Date.parse(doc.updatedAt!)
-          && view.edges(a.id).some(e => e.from === a.id && e.to === id && e.kind === 'about'));
+        // A directly linked material remains eligible on its own. Only
+        // confirmed references from this read can break a tie.
+        const agent = task.agentActivityIds.find(a => view.activity.get(a)?.status === 'completed'
+          && view.referencesFor(task.id, a)?.documentIds.includes(id));
         const reason = source === task
           ? current.title + ' 阶段的「' + work + '」直接关联了这份' + label + '。'
           : '当前在 ' + current.title + '。「' + work + '」依赖 ' + phase.title + ' 的「' + taskName(source, phase) + '」，这份文档来自该前置任务。';
-        offer({ target: target('document', id), anchor, task: task.id, label,
-          rank: expected === 'brief' ? 2 : 6, agent: agent?.id, reason,
+        // Open the authorized edition in the requirement that owns it.
+        // A prerequisite does not transfer ownership or citation rights.
+        const origin = view.documentOrigin(id, req) ?? view.documentOrigin(id, source.requirementId);
+        if (!origin) continue;
+        const material: Target = { kind: 'document', id, req: origin,
+          ...(origin !== req ? { recommendedFrom: req } : {}) };
+        offer({ target: material, anchor, task: task.id, label,
+          rank: expected === 'brief' ? 2 : 6, agent, reason,
           match: overlap(work, doc.title + ' ' + doc.text) });
       }
     }
@@ -101,7 +113,7 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
   const first = list[0];
   if (!first) return;
   const tied = list.filter(other => !better(first, other) && first.label === other.label);
-  if (tied.length > 1) return { ...first, alternative: tied.map(o => o.target), label: first.label + ' ' + tied.length };
+  if (tied.length > 1) return { ...first, alternative: tied, label: first.label + ' ' + tied.length };
   return first;
 }
 
@@ -146,8 +158,7 @@ export function attention(view: View) {
     const marks = new Map<string, Spotlight>();
     for (const row of view.rows) {
       const mark = infer(view, row, now, person);
-      if (mark) marks.set(row.r.id, person
-        ? { ...mark, reason: '由' + view.name(person) + '负责。' + mark.reason } : mark);
+      if (mark) marks.set(row.r.id, mark);
     }
     scopes.set(person, marks);
     return marks;
