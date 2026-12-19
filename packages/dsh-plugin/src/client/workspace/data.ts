@@ -177,6 +177,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   type Signal = Snapshot['events'][number];
   const eventsByTask = new Map<string, Signal>();
   const taskHistory = new Map<string, Signal[]>();
+  const inputs = group(snapshot.verification?.prerequisites ?? [], input => [input.taskId]);
   const checks = new Map(snapshot.verification?.checks.map(check => [check.taskId, check]));
   const releases = new Map(snapshot.verification?.releases.map(check => [check.phaseId, check]));
   const testRuns = new Map<string, Signal[]>();
@@ -311,7 +312,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
-    activity, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
+    activity, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, inputs, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }
 

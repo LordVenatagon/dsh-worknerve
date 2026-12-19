@@ -1,4 +1,4 @@
-import { type MineItem } from './personal.ts';
+import { prerequisiteHint, type MineItem } from './personal.ts';
 import { icon, type UI } from './ui.ts';
 
 export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () => void, reset: () => void) {
@@ -17,16 +17,18 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
     subjects.set(item.shortTitle, requests);
   }
   const row = (item: MineItem) => {
+    const hint = prerequisiteHint(v, item);
     const repeated = !mineReq && subjects.get(item.shortTitle)!.size > 1;
     const subject = repeated ? item.row.r.title : item.shortTitle;
     const context = repeated ? item.shortTitle : item.row.r.title;
     return h('button', { type: 'button', key: item.id, className: 'wn-mine-row tone-' + item.tone,
       'data-mine-task': item.id, 'data-mine-req': item.reqId, 'data-mine-tone': item.tone,
-      title: item.reqId + ' · ' + item.title + ' · ' + item.outcome + ' · ' + item.when,
+      title: [item.reqId, item.title, item.outcome, item.when, hint].filter(Boolean).join(' · '),
       onClick: () => ui.goTask(item) },
       h('i', { className: 'wn-mine-dot' }),
       h('span', { className: 'wn-mine-row-main' }, h('strong', null, subject),
-        h('small', null, item.reqId + ' · ' + context + (mineReq ? ' · ' + item.phaseTitle : ''))),
+        h('small', null, item.reqId + ' · ' + context + (mineReq ? ' · ' + item.phaseTitle : '')),
+        hint && h('small', { 'data-mine-input': item.id }, hint)),
       h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', { 'data-overdue': item.overdueDays > 0 }, item.when),
         item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
           title: item.pendingAgents.map(a => a.summary).join(' ') }, 'Agent 待确认 ', item.pendingAgents.length)));

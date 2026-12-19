@@ -403,6 +403,7 @@ export const styles = `
   & .wn-mine-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px }
   & .wn-mine-row-main strong { font-size: 15px; color: var(--text); font-weight: 600; white-space: normal; overflow-wrap: anywhere }
   & .wn-mine-row-main small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
+  & .wn-mine-row-main [data-mine-input] { color: var(--body); font-size: 13px; line-height: 1.45; margin-top: 2px }
   & .wn-mine-row-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; text-align: right }
   & .wn-mine-row-meta b { font-size: 13px; font-weight: 600; color: var(--mine-tone) }
   & .wn-mine-row-meta small { font-size: 12px; color: var(--muted); white-space: nowrap }

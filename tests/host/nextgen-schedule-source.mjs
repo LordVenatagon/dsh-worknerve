@@ -94,7 +94,10 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   assert.equal(await body.innerText(), original);
   await expect(close).toBeFocused();
   await assertRestored(originalView, 'a real revision preserves the prior edition');
+  const implementation = view => view.verification.prerequisites.find(input =>
+    input.taskId === 'T-101-3-1' && input.targetId === 'T-101-2-1');
   const revised = await workspace(page);
+  assert.equal(implementation(revised).status, 'open');
   assert.equal(revised.requirements[0].phases[1].tasks[0].state, 'active');
   assert.ok(revised.unread.some(n => n.id === 'DOC-101-DESIGN-R3'));
   await snap('source-revision');
@@ -134,6 +137,7 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await expect(edition).toBeFocused();
   assert.equal(await body.innerText(), original);
   const final = await workspace(page);
+  assert.equal(implementation(final).status, 'finished');
   assert.deepEqual(final.requirements[0].changes, at22.requirements[0].changes);
   assert.deepEqual(final.requirements.slice(1), at22.requirements.slice(1));
   assert.deepEqual(final.requirements[0].nextNode, row.nextNode);
@@ -171,6 +175,10 @@ export async function afterRestart({ page, app, attr, button, snap }) {
   const scope = await page.request.get(new URL('/__worknerve_next/workspace?requirementId=R-101', page.url()).href);
   const context = await scope.json();
   assert.equal(context.version, now.version);
+  const inputs = snapshot => snapshot.verification.prerequisites.filter(c => c.taskId === 'T-101-3-1');
+  assert.deepEqual(inputs(context), inputs(now));
+  assert.deepEqual(inputs(context).map(c => c.status), ['finished', 'finished']);
+  assert.deepEqual(inputs(prior).map(c => c.status), ['finished', 'open']);
   assert.ok(context.related.evidence.some(e => e.id === 'TRIAL-101-10' && e.taskId === 'T-101-2-1'));
   assert.ok(context.edges.some(e => e.from === 'DOC-101-DESIGN-R3' && e.to === 'IMPLEMENTED-101-10'));
   assert.equal(context.sourceRevision, now.sourceRevision);

@@ -1,5 +1,5 @@
 import type {
-  NextGenEvent, NextGenReleaseCheck, NextGenRequirement, NextGenSourceSnapshot,
+  NextGenEvent, NextGenPrerequisite, NextGenReleaseCheck, NextGenRequirement, NextGenSourceSnapshot,
   NextGenTask, NextGenTestCheck, NextGenTestOutcome, NextGenVerification
 } from '@worknerve/contracts/nextgen';
 
@@ -32,16 +32,40 @@ function checkTask(task: NextGenTask, events: NextGenEvent[]): NextGenTestCheck 
   return { taskId: task.id, observed, result: task.state === 'done' ? observed : task.state, scopes };
 }
 
+// The execution of a test and its result are independent. A cancelled,
+// conflicting or out-of-scope reference is never proof of completion.
+function inputStatus(task: NextGenTask | undefined, test?: NextGenTestCheck): NextGenPrerequisite['status'] {
+  if (!task || task.state === 'unknown' || task.state === 'cancelled') return 'unresolved';
+  if (task.state === 'blocked') return 'blocked';
+  if (task.state !== 'done') return 'open';
+  if (!test || test.result === 'passed') return 'finished';
+  return test.result === 'failed' ? 'failed' : 'unresolved';
+}
+
+function declaredInputs(task: NextGenTask, edges: ReadonlyMap<string, Set<string>>) {
+  return new Set([...task.dependsOn, ...(edges.get(task.id) ?? [])]);
+}
+
+function taskInputs(tasks: ReadonlyMap<string, NextGenTask>, edges: ReadonlyMap<string, Set<string>>,
+  checks: ReadonlyMap<string, NextGenTestCheck>) {
+  const inputs: NextGenPrerequisite[] = [];
+  for (const task of tasks.values()) {
+    const ids = declaredInputs(task, edges);
+    for (const id of [...ids].sort()) {
+      inputs.push({ taskId: task.id, targetId: id, status: inputStatus(tasks.get(id), checks.get(id)) });
+    }
+  }
+  return inputs;
+}
+
 function releaseChecks(r: NextGenRequirement, edges: ReadonlyMap<string, Set<string>>,
-  checks: ReadonlyMap<string, NextGenTestCheck>): NextGenReleaseCheck[] {
+  local: ReadonlyMap<string, NextGenTask>, checks: ReadonlyMap<string, NextGenTestCheck>): NextGenReleaseCheck[] {
   const phases = new Map(r.phases.map(p => [p.id, p]));
-  const tasks = r.phases.flatMap(p => p.tasks);
-  const local = new Map(tasks.map(t => [t.id, t]));
+  const tasks = [...local.values()];
   return r.phases.filter(p => p.kind === 'release').map(release => {
     const targets = new Set(edges.get(release.id));
     for (const step of release.tasks) {
-      for (const id of step.dependsOn) targets.add(id);
-      for (const id of edges.get(step.id) ?? []) targets.add(id);
+      for (const id of declaredInputs(step, edges)) targets.add(id);
     }
     const tests = new Set<string>(), other = new Set<string>(), unresolvedIds: string[] = [];
     for (const id of targets) {
@@ -79,7 +103,7 @@ export function nextGenVerification(input: Input): NextGenVerification {
     if (!edges.has(edge.from)) edges.set(edge.from, new Set());
     edges.get(edge.from)!.add(edge.to);
   }
-  const checks: NextGenTestCheck[] = [], releases: NextGenReleaseCheck[] = [];
+  const checks: NextGenTestCheck[] = [], releases: NextGenReleaseCheck[] = [], prerequisites: NextGenPrerequisite[] = [];
   for (const r of input.requirements) {
     const local = new Map<string, NextGenTestCheck>();
     for (const phase of r.phases) if (phase.kind === 'verification') {
@@ -89,7 +113,9 @@ export function nextGenVerification(input: Input): NextGenVerification {
       }
     }
     checks.push(...local.values());
-    releases.push(...releaseChecks(r, edges, local));
+    const tasks = new Map(r.phases.flatMap(phase => phase.tasks.map(task => [task.id, task] as const)));
+    prerequisites.push(...taskInputs(tasks, edges, local));
+    releases.push(...releaseChecks(r, edges, tasks, local));
   }
-  return { checks, releases };
+  return { checks, releases, prerequisites };
 }
