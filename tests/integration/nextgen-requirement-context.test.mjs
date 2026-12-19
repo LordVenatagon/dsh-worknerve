@@ -56,13 +56,26 @@ test('the requirement read preserves direct dependencies and internal material p
     { id: 'FOREIGN', type: 'review', label: '另一需求的记录', requirementId: 'R-102', objectId: target.id });
   updated.agentActivities.push({ id: 'PHASE-ONLY', agentId: 'OBSERVER', agentName: '进度助手', activity: 'observe',
     status: 'completed', objectId: row.phases[0].id, summary: '核实阶段' });
+  updated.events.push({ id: 'EDGE-EVENT', type: 'review', label: '联审结论' },
+    { id: 'OTHER-OBJECT', type: 'review', label: '其他任务记录', objectId: other.id });
+  const activity = { agentId: 'OBSERVER', agentName: '进度助手', activity: 'observe', status: 'completed', summary: '联审' };
+  updated.agentActivities.push({ ...activity, id: 'EDGE-ACTIVITY' },
+    { ...activity, id: 'OTHER-ACTIVITY', requirementId: 'R-102' });
+  add('EDGE-EVENT', target.id, 'about');
+  add(target.id, 'EDGE-ACTIVITY', 'about');
+  add('SHARED', 'EDGE-EVENT', 'evidence');
+  for (const id of ['FOREIGN', 'OTHER-OBJECT', 'OTHER-ACTIVITY']) add(id, target.id, 'about');
   assert.equal((await first.rt.ingest(updated)).status, 'ok');
   const scoped = verify(first, 'R-101');
   assert.ok(scoped.edges.some(e => e.from === target.id && e.to === other.id));
   assert.ok(!scoped.edges.some(e => e.from === sharedOwner && e.to === other.id));
   assert.ok(scoped.related.events.some(e => e.id === 'OWN'));
   assert.ok(scoped.related.agentActivities.some(a => a.id === 'PHASE-ONLY'));
-  assert.ok(!scoped.related.events.some(e => e.id === 'FOREIGN'));
+  assert.ok(scoped.related.events.some(e => e.id === 'EDGE-EVENT'));
+  assert.ok(scoped.related.agentActivities.some(a => a.id === 'EDGE-ACTIVITY'));
+  assert.ok(scoped.edges.some(e => e.from === 'SHARED' && e.to === 'EDGE-EVENT'));
+  assert.ok(!scoped.related.events.some(e => e.id === 'FOREIGN' || e.id === 'OTHER-OBJECT'));
+  assert.ok(!scoped.related.agentActivities.some(a => a.id === 'OTHER-ACTIVITY'));
   assert.ok(!scoped.related.documents.some(d => d.id === 'DOC-102-1'));
   assert.ok(scoped.related.documents.some(d => d.id === 'SHARED'));
   assert.ok(first.branch('R-102').related.documents.some(d => d.id === 'SHARED'));
@@ -80,6 +93,17 @@ test('all 22 branches match their authorized portfolio basis without copying pee
   const target = { kind: 'requirement', requirementId: 'R-104' };
   for (const extra of [{ version: 1 }, { objectId: 'R-101' }, { depth: 2 }])
     assert.equal(view.query({ ...target, ...extra }).reason, 'invalid-query');
+  for (const bad of [
+    { ...target, kind: 'workspace' }, { ...target, kind: 'workspace', version: 1 },
+    { ...target, kind: 'neighborhood', objectId: 'R-102' }, { kind: 'workspace', objectId: 'R-101' },
+    { kind: 'neighborhood', objectId: 'R-101', version: 1 }, { kind: 'workspace', depth: 2 },
+    { kind: 'workspace', requirementID: 'R-101' }, null
+  ]) {
+    assert.deepEqual(view.query(bad), { status: 'unavailable', reason: 'invalid-query' });
+    const frames = [];
+    view.observe(bad, { onEvent: e => frames.push(e) }).cancel();
+    assert.deepEqual(frames, [{ type: 'closed', reason: 'cancelled' }]);
+  }
   assert.equal(view.query({ ...target, requirementId: 'R-404' }).reason, 'not-found');
   assert.equal(env.rt.query('B', target).reason, 'grant-required');
   env.rt.revoke('A');

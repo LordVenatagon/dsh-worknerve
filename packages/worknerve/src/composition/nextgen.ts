@@ -14,6 +14,24 @@ import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domai
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
+// A mixed selector must never widen a request to the full portfolio. Use
+// the same exact shapes for a one-shot read and a live observation.
+function validSelector(selector: NextGenQuery): boolean {
+  if (!selector || typeof selector !== 'object' || !Object.hasOwn(selector, 'kind')) return false;
+  const prototype = Object.getPrototypeOf(selector);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const only = (...keys: string[]) => Reflect.ownKeys(selector).every(key =>
+    key === 'kind' || (typeof key === 'string' && keys.includes(key)));
+  switch (selector.kind) {
+    case 'workspace': return only('version');
+    case 'requirement': return only('requirementId') && typeof selector.requirementId === 'string'
+      && !!selector.requirementId.trim();
+    case 'neighborhood': return only('objectId', 'depth') && typeof selector.objectId === 'string'
+      && !!selector.objectId.trim();
+    default: return false;
+  }
+}
+
 async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
@@ -80,7 +98,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
-    if (!selector || typeof selector !== 'object') return { status: 'unavailable', reason: 'invalid-query' };
+    if (!validSelector(selector)) return { status: 'unavailable', reason: 'invalid-query' };
     if (selector.kind === 'workspace') {
       const m = store.meta();
       const version = selector.version === undefined ? m.version : selector.version;
@@ -92,8 +110,6 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       return { status: 'ok', snapshot: assess(snapshot, selector.version === undefined ? reader : undefined) };
     }
     if (selector.kind === 'requirement') {
-      if (typeof selector.requirementId !== 'string' || !selector.requirementId.trim() ||
-          Object.keys(selector).some(k => k !== 'kind' && k !== 'requirementId')) return { status: 'unavailable', reason: 'invalid-query' };
       const scoped = store.readRequirementScoped(selector.requirementId, reader.subject, reader.generation);
       if (scoped.status !== 'ok') return { status: 'unavailable', reason: scoped.status };
       const { observedAt, businessTimeZone, requirement } = scoped;
@@ -106,7 +122,6 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     }
     if (selector.kind === 'neighborhood') {
       const m = store.meta();
-      if (typeof selector.objectId !== 'string' || selector.objectId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
       const depth = selector.depth === undefined ? 1 : selector.depth;
       if (!Number.isInteger(depth) || depth < 1 || depth > 2) return { status: 'unavailable', reason: 'invalid-query' };
       const found = store.readNeighborhood(selector.objectId, depth);
@@ -157,7 +172,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
           };
           callbacks.onEvent({
             type: 'snapshot', snapshot: current.snapshot,
-            basis: { version: current.version, digest: current.digest, sourceRevision: current.sourceRevision, query: selector }
+            basis: { version: current.version, digest: current.digest, sourceRevision: current.sourceRevision, query: { kind: 'workspace' } }
           });
         };
         const finish = (reason: 'revoked' | 'cancelled' | 'closed') => {
@@ -189,7 +204,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         if (closed || !authorized()) { finish('revoked'); return { cancel: () => {}, reassess }; }
         // Only a live workspace observation has the same disclosure shape
         // as the current snapshot and its personal read receipts.
-        if (selector.kind !== 'workspace' || selector.version !== undefined) {
+        if (!validSelector(selector) || selector.kind !== 'workspace' || selector.version !== undefined) {
           finish('cancelled');
           return { cancel: () => {}, reassess };
         }

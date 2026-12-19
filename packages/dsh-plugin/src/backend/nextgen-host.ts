@@ -130,11 +130,12 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     const objectId = url.searchParams.get('objectId');
     if (objectId !== null) {
       const rawDepth = url.searchParams.get('depth');
+      if (url.searchParams.size !== (rawDepth === null ? 1 : 2)) return { kind: 'invalid' };
       return { kind: 'neighborhood', objectId, depth: rawDepth === null ? 1 : Number(rawDepth) };
     }
     const version = url.searchParams.get('version');
-    if (version !== null) return { kind: 'workspace', version: Number(version) };
-    return { kind: 'workspace' };
+    if (version !== null && url.searchParams.size === 1) return { kind: 'workspace', version: Number(version) };
+    return url.searchParams.size === 0 ? { kind: 'workspace' } : { kind: 'invalid' };
   }
   const statusFor = (reason: string) => reason === 'not-found' ? 404 : reason === 'invalid-query' ? 400 : 403;
 

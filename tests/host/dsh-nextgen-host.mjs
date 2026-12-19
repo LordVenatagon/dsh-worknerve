@@ -114,6 +114,13 @@ try {
     const ambiguous = await api.get(origin + '/__worknerve_next/workspace?requirementId=R-101' + extra);
     assert.equal(ambiguous.status(), 400);
   }
+  for (const query of ['?depth=2', '?requirementID=R-101', '?version=1&version=2',
+    '?objectId=R-101&version=1', '?objectId=R-101&depth=1&depth=2']) {
+    for (const route of ['workspace', 'events']) {
+      const ambiguous = await api.get(origin + '/__worknerve_next/' + route + query, { timeout: 4000 });
+      assert.equal(ambiguous.status(), 400);
+    }
+  }
   response = await api.get(origin + '/__worknerve_next/workspace?objectId=T-101-2-1&depth=1');
   const neighborhood = await response.json();
   assert.equal(neighborhood.status, 'ok'); assert.equal(neighborhood.root, 'T-101-2-1');
