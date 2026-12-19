@@ -159,3 +159,73 @@ test('malformed lists or failed reads cannot look like an empty work queue', () 
   assert.throws(() => projectReview(source({ pulls: [{ ...pull, head: 'old' }] })), /Invalid/);
   assert.throws(() => projectReview(() => { throw new Error('Unavailable'); }), /Unavailable/);
 });
+
+function inventorySnapshot() {
+  const repository = snapshot();
+  repository.issues.nodes[0].assignees = {
+    totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ login: 'person' }],
+  };
+  return { data: { repository } };
+}
+
+test('full snapshots bracket fresh file reads and match the REST report', () => {
+  const files = { 11: [{ filename: 'new', previous_filename: 'old' }] };
+  const expected = projectReview(source({ issues: [issue], pulls: [{ ...pull, draft: true }], files }));
+  const calls = [];
+  const report = projectReview(path => {
+    calls.push(path);
+    return files[11];
+  }, full => {
+    assert.equal(full, true);
+    calls.push('metadata');
+    return inventorySnapshot();
+  });
+  assert.deepEqual(calls, ['metadata', '/pulls/11/files?per_page=100', 'metadata']);
+  assert.deepEqual(report, expected);
+  assert.equal(JSON.stringify(report).includes('private'), false);
+});
+
+test('a changed owner, base or head invalidates the full observation', () => {
+  for (const change of [
+    repo => { repo.issues.nodes[0].assignees.nodes[0].login = 'other'; },
+    repo => { repo.ref.target.oid = 'd'.repeat(40); },
+    repo => { repo.pullRequests.nodes[0].headRefOid = 'c'.repeat(40); },
+  ]) {
+    const response = inventorySnapshot();
+    const report = projectReview(() => {
+      change(response.data.repository);
+      return [{ filename: 'file' }];
+    }, () => response);
+    assert.equal(report.observation, 'changed_during_read');
+  }
+});
+
+test('a broken combined inventory cannot silently certify an empty queue', () => {
+  for (const corrupt of [
+    r => { r.errors = [{}]; },
+    r => { r.data.repository.issues.nodes[0].assignees.totalCount++; },
+    r => { r.data.repository.issues.nodes[0].assignees.pageInfo.hasNextPage = true; },
+    r => { r.data.repository.issues.nodes[0].assignees.nodes[0].login = ''; },
+    r => { r.data.repository.pullRequests.nodes = []; },
+  ]) {
+    const response = inventorySnapshot();
+    corrupt(response);
+    assert.throws(() => projectReview(source(), () => response), /Invalid|Incomplete/);
+  }
+  assert.equal(projectReview(source(), inventorySnapshot).observation, 'partial');
+});
+
+test('large queues and unavailable GraphQL fall back to complete REST inventories', () => {
+  for (const read of [
+    () => { throw new Error('transport'); },
+    () => {
+      const response = inventorySnapshot();
+      response.data.repository.issues.totalCount = 101;
+      return response;
+    },
+  ]) {
+    const report = projectReview(source({ issues: [issue], after: { issues: [] } }), read);
+    assert.deepEqual(report.issues, [issue]);
+    assert.equal(report.observation, 'changed_during_read');
+  }
+});

@@ -76,17 +76,11 @@ AGENTS.md 保持必要约束与知识入口，不重复大段规范；长期知�
 
 ### 8.1 Symphony 研发编排（用户选定，2026-12-10）
 
-**Deferred（2026-12-10 用户确认暂缓）。** 此前 Symphony 选型及只读 P02 配置仅保留为可追溯参考，不再作为当前研发基础设施的必选项或开工前置，不启用 #33 的调度标签。P02 独立接手继续遵 J06，可由任一满足隔离和证据要求的工程 Agent/人工审查者完成，不要求 ChatGPT、Codex、DSH 或 Symphony。Symphony 不作为当前研发基础设施；产品级任务编排、续轮、验证与恢复思想在后续个人任务工作台专项中按实际业务需要重新评估，见 [产品路线](PRODUCT-ROADMAP.md)。当前研发协作方向见 §8.2。以下为历史候选方案与未验证的运行配置，恢复试点需重新确认。
-
-**历史选型记录（2026-12-10；未部署）。** 用户明确选择直接采用 [OpenAI Symphony](https://github.com/openai/symphony)，而非先建设双定时任务或自研 Orchestrator。它是项目研发基础设施（非 WorkNerve 产品运行时），GitHub 仍为任务、设计、证据和授权权威。采用官方 Apache-2.0 Elixir 实现，参考源码固定 [be10a1b](https://github.com/openai/symphony/tree/be10a1b79df723d6d7612b5651c8522704dafb2e)，首次在独立 WSL2/Linux 环境按官方 [安装说明](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/README.md) 构建；不把 Elixir/mise 引入产品 workspace，不默认引入付费 API。当前只静态审阅 upstream GitHub adapter/client/agent_tool、配置 schema 与 Issue.routable；未完成全部依赖安全审计或实际安装。官方实现仍是 trusted-environment engineering preview。
-
-**历史试点参考配置（暂停，不运行）：** 根 [WORKFLOW.md](../WORKFLOW.md) 是项目 Symphony 配置及执行提示词。第一轮只读 P02 独立接手（J06 §7 已登记的现有工作），不自动授予 M0/M1 或 #10 权限。明确 Github repo、open/closed、required_labels: [symphony-p02-approved]、单并发、4 turns per invocation、read-only、无模型侧网络，克隆独立 workspace；这不是累计调用/总时长硬上限。标签尚未创建或应用，需由可信 owner 确认仅对 P02 审查 Issue 应用，不能用普通 open/attention/enhancement 代替。验证未标记任务（包括 #2/#5/#10）与 PR 均不派发；撤销标签/停止进程应停止继续调度，实际取消竞态须验证。禁止读取 #10 隐藏 oracle。首轮运行建议前台、有外部进程时间上限，完成/阻塞立即停止及撤标签，防止重启重复派发。不能将运行日志当验收。
-
-**执行闭环目标（待实际准入）：** 可信授权及依赖满足 → 任务路由/独立 workspace → Builder 实施及独立确定性测试 → 绑定 head SHA 的 Verifier 审查 → L0/L1 自动修复并复验 → L2/L3 原 Issue/PR 反馈及独立审查/用户批准 → 依据新基准恢复 → 合流/验收 → 下一已授权任务。任务/PR/CI 不自动等同验收。GitHub adapter 只提供 open/closed、标签、公开 issue 数据，不内建完整依赖图（normalized blocked_by 为空），不能默认视所有 open/带标签 issue 为 Task Ready；所有权、依赖及授权基准须另核。Symphony 启动 Codex，不自动唤醒本 ChatGPT 会话；独立设计/审核可用新的 Codex 上下文，重大决策与用户交互仍遵 GOV-001 §4.1。持久化设计反馈、已审 SHA、下一动作和阻塞原因留在 GitHub，不依赖 Symphony 内存 blocked map；重启不得盲重试。
+**Deferred（2026-12-10 用户确认暂缓）。** Symphony 和 [P02 只读配置](../WORKFLOW.md) 暂停，不启用 #33 调度标签。P02 按 J06 由符合隔离和证据要求的独立审查者接手，不限定宿主。当前执行见 §8.2。未来个人任务工作台按[产品路线](PRODUCT-ROADMAP.md)另评估。恢复前须重新确认并核对[历史候选、授权和运行限制](https://github.com/LordVenatagon/dsh-worknerve/blob/ef97b3ed8647afec82b0a56badc190c8b2c022a7/docs/AGENT-ENGINEERING.md#L79-L89)。开放事项、标签和提示词均不能证明依赖、授权或隔离。
 
 **真实写入前门槛：** 上游 GitHub dynamic tool 支持 GET/POST/PATCH/PUT/DELETE，按配置 token 的权限调用 REST；虽移除 tracker token 环境变量，标签和提示词并非权限隔离。首轮 token 使用仅指定仓库的 fine-grained PAT（Metadata read、Issues read、Contents read、Pull requests read，按实际需要，不给写权限），Git 克隆公开代码，不让 Codex 继承既有广泛写凭据。首轮在 stdout/运行日志返回 P02 报告，人工/可信接手者归档；尚非无人值守写入闭环。后续启用写入前须明确独立 runner identity、main 与冻结资产保护、禁止自动合并/发布、授权标签不可由执行者自行取得（受控发放/必要的宿主侧工具范围限制，不能仅靠 prompt）、任务互斥及总预算/重启去重、反馈/PR 审查与 head SHA 校验；用合成负例和真实权限验证。未通过则继续只读或限定授权范围，不扩大权限。后续普通代码写入及真实工程授权仍由 GOV、获准 Issue 与用户决定；不得自动激活 #28/#29 或 #2/#10。
 
-**历史部署方案（WSL2/Linux，暂停）：** 安装并审查 Git、Codex CLI、mise；在独立 Linux 用户环境确认 `codex --version`、`codex login status`。从上游 clone 后 checkout 固定 SHA，检查 elixir/mise.toml 后按官方说明 `mise trust`、`mise install`、`mise exec -- mix setup`、`mise exec -- mix build`。另 clone 本仓库配置，使用本地环境变量 `GITHUB_TOKEN`（勿提交或粘贴到聊天）与 `SYMPHONY_WORKSPACE_ROOT`（独立 Linux 路径），从 upstream elixir 目录执行 `mise exec -- ./bin/symphony /absolute/path/to/worknerve/WORKFLOW.md`。先无标签启动确认零派发，停机后由 owner 给 P02 审查 issue 添加唯一标签，使用前台外部时间限制运行，结束或异常撤标签并停服务。Dashboard 如启用仅本地可信环境，避免外部暴露。真实部署、登录/额度、网络、sandbox、label 撤销及 restart 负例待验证；不宣称已启用。
+[历史部署方案](https://github.com/LordVenatagon/dsh-worknerve/blob/ef97b3ed8647afec82b0a56badc190c8b2c022a7/docs/AGENT-ENGINEERING.md#L89)仅供获准恢复试点时查阅。
 
 ### 8.2 阶段授权双循环与 PR 协作
 
@@ -100,7 +94,7 @@ AGENTS.md 保持必要约束与知识入口，不重复大段规范；长期知�
 
 **接班起点。** 按 [SELF-HOSTING §4](SELF-HOSTING.md#4-operating-loop--执行闭环) 读开放工作，用 [§8](SELF-HOSTING.md#8-engineering-control--工程状态与独立验收) 复核历史交付与快照。没有 GitHub CLI 的成员可从原 Issue、PR 和 Actions 读同样证据。已知外部等待且没有新事件时复用最近检查点。日常修复只核实受影响范围。
 
-**人员与设备。** 协调者把批量检索、设计对照和反例搜索分给只读参与者，约定各自的资料范围、基准、输出和预算，再按原文核对分歧。当前协作优先由 GPT-6.2 Sol 子 Agent 承担大批量检索。获准的本地 Ollama 可用于可复查的整理或第二意见；使用云推理须符合数据边界和已有额度。构建、测试及隔离实验使用具备相应环境的电脑。手机用于接收需处理的事项、查看证据和反馈决定。实际身份、可用性、外传许可和运行能力逐项核实。工具不可用时，保留原负责人及证据要求，换用可用的授权工具或人工完成。
+**人员与设备。** 常规定位直接检索。确需分担时给只读参与者划分互不重复的问题、资料范围及预算，用现有可用模型，按原文核对分歧。独立审查仍按原门槛执行。获准的本地 Ollama 可用于可复查的整理或第二意见；使用云推理须符合数据边界和已有额度。构建、测试及隔离实验使用具备相应环境的电脑。手机用于接收需处理的事项、查看证据和反馈决定。实际身份、可用性、外传许可和运行能力逐项核实。工具不可用时，保留原负责人及证据要求，换用可用的授权工具或人工完成。
 
 **一次有效交接示例。** 两个模块分别通过，组合后旧会话仍可读取已撤权数据。整合人把失败的组合 SHA、重现步骤和影响留在原 PR，暂停这一交付及其消费者，安排范围内修复和独立复验。协调者通知维护者原安全结论已失效。若修复只恢复原承诺，团队自行完成；若必须改变授权语义，连同选项请求维护者决定。重启后按已有记录继续，未受影响模块照常推进。
 
@@ -173,21 +167,13 @@ flowchart TD
 
 ##### 从设计到实际任务
 
-以当时暂停的 [#49](https://github.com/LordVenatagon/dsh-worknerve/issues/49) 做拆分演练。原任务总引 XCON-01–09。先查 [J03 原输入、预期及接口](architecture/software/STRUCTURE.md) 和 [J04/J05 阶段范围与实证](architecture/software/ENGINEERING.md)，再沿调用关系查到消费方的原文。下表示例可合并分工，[实际核对](reports/PROJECT-DESIGN-AUDIT.md) 还区分了独立采集、提交和消费。演练当时未启动 M2，后续见[维护者恢复决定](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7692762785)。
-
-| 可验证的交付 | 实现者沿哪段逻辑走 | 复核时故意找什么错 |
-| --- | --- | --- |
-| 一次改期被可靠接收（01、02） | 本机 HTTP 的有效读单元经当前授权，按命令键与摘要查回执，仅新写校验水位并原子提交事实、事件、回执、进度和日志 | 已提交但丢响应，携旧水位重试仍能取原回执且无第二次事件。异摘要冲突，已撤权拒绝。若先查水位，合法重试会被误拒 |
-| 变更触发正确重算，重启后可恢复（03、04、07） | 消费已提交日志，按事实与关系依赖判定失效，核对计算依据和待处理代次后再提交。丢唤醒后从同库恢复 | 18→20→22 时旧计算不能覆盖 22。18→20→18 仍有两次发生。原查询为空后新增符合条件的关系必须使旧结果失效。与独立全量预期比较，恢复不能倒退源进度 |
-| 只有相容且获权的结果到达使用方（05、06、08、09） | 以授权查询和实际合成客户端读取组合结果。各来源独立表示质量，交付前复核当前权限 | 隐藏提交不泄漏计数或版本。撤权后阻断旧视图交付，合法主体仍可读。新日期可搭配待计算状态，或使用整份仍获权的旧视图，禁止拼接旧风险。未知、部分与合法空集可区分 |
-| [DD09 §7.2.1](architecture/software/WORKBENCH.md) 最小消费（含 10 的精确已读） | 在 500 条合成需求中，由用户 A 与 D1 合成入口各自获权读取，明确查看仅确认已展示的事件 | 用户 B 能看到隐藏项、查看 E1 吞掉新到 E2 或已读清除持续风险，均须返工。真实 Agent 和完整 P2 另验 |
-| 整合人和独立验证者还原全程 | 用同一组输入、时序与独立预期，在实际组合提交走本机 HTTP、临时 SQLite、受支持查询与客户端，按原用例比对每一段 | 只验证最终日期会放过丢事件。只验证编解码会放过授权或重算错误。各模块测试通过仍需实际组合证据。真实 DSH 交付等后续实证保留原阶段归属 |
+[#49 拆分演练与原反例](https://github.com/LordVenatagon/dsh-worknerve/blob/ef97b3ed8647afec82b0a56badc190c8b2c022a7/docs/AGENT-ENGINEERING.md#L176-L184)覆盖 XCON-01–09 的采集、重算、授权消费、工作台与整合。按需查[原用例](architecture/software/STRUCTURE.md)、[阶段要求](architecture/software/ENGINEERING.md)和[历史核对](reports/PROJECT-DESIGN-AUDIT.md)。阶段状态查原事项最新决定。
 
 分工可合并，不能丢掉组合验证。把同一用例的输入、独立预期、实际结果、证据附在原任务或 PR。若下游拿到的结果错误，沿该用例找到最早偏离原设计的一步，修复后同时复验该步和最终消费结果。
 
 **换一条业务路径复核。** M3 的“个人已读”可以先用 `pnpm project:trace HEAD XCON-10 P05-03 P06-03` 查原文。对照 [DD06](architecture/software/BUSINESS-DOMAINS.md) 与 [PER](PERCEPTION-ARCHITECTURE.md)，前置交付应提供稳定事件和授权展示版本，个人观察命令仅持久确认本人明确查看的事件，呈现层消费同一状态。整合验证要让 E1 展示后到达 E2，再确认 E1。需求层与详情同步停止 E1 的未读强调，E2、其他用户状态及持续逾期风险保持。悬停、展开或收到传输回执均不触发已读。按钮反馈只能证明界面响应。此处仅演练拆分，未启动 M3。
 
-**历史回归实测，2026-12-13。** 在 [SIM04 历史工作树](../verification/legacy/sim03-04/README.md) `e8a00f1a1974cf487de151bd20bf9b2c45d79023` 用 Node 26.15.0 运行 `node --test tests/sim04/runtime.test.ts`，16 项通过。对照[原映射](reports/WB-TASK-004.md)，只在 Node 加载时把 `src/sim04/rules.ts` 中 Orchid 的 Resolved 从 `not-complete` 改为 `complete`，保持原预期不动，执行同一测试文件。状态映射和下游回填各一次失败，后者误发 `reopened` 而非 `state-changed`。这说明核对状态时还要追到事件消费。仅验证历史合成用例的判错能力。
+[历史 SIM-04 反例](https://github.com/LordVenatagon/dsh-worknerve/blob/ef97b3ed8647afec82b0a56badc190c8b2c022a7/docs/AGENT-ENGINEERING.md#L190)显示映射错误能改变下游事件，验证须追到实际消费方。
 
 #### 8.2.2 退出、停止与人工接入
 
@@ -239,7 +225,7 @@ flowchart TD
 | 日常维护与治理指标：授权内修复失效链接；展示源读取失败，另演练前置证据撤销 | 勘误在原 PR 留验证即可。展示读取失败标明受影响数据；关键结论被前置撤销推翻时，回退受影响下游并通知一次。重复催办、把未知算零或用普通 CI 宣称 Operational 均失败；真实运行按 V11/V14 取证。 [GOV-001](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转) · [运营自验 V11/V14](SELF-HOSTING.md) |
 | 多人协作：两个任务都要修改 contracts 或 lockfile，或前序合流使原审查基准失效 | 整合人只协调共享资产与受影响任务，复验实际组合及新候选，独立任务继续。凭不同 Issue 或旧审查直接合流即失败；局部冲突由责任人协调，重大契约分歧交维护者。 [§8.2.4 并发协作协议](#824-多人多-agent-并发协作协议) |
 
-**2026-12-12 规则演练。** 基于 `1630f193` 的治理修订，独立 GPT-6.2 Sol 会话先锁定判断再读表。八个桌面情境的处置符合预期：暂停遇到绿灯仍等明确恢复；已登记项全绿仍查漏项；缺真实授权只留合成证据；首次勘误失败直接返工；撤销先止损、重复唤醒不再催办；失联须先隔离旧写入；研究已有答案即收尾；两模块集成失败回到共享入口。演练暴露了无阶段事项的通知责任和撤销记录时差，两处已在 GOV §3.1 明确。这些结果仅验证规则可读性和判断一致性。宿主定时接续、持久停止、实际通知与权限隔离仍按上面的实跑条件验收。
+[历史规则演练](https://github.com/LordVenatagon/dsh-worknerve/blob/ef97b3ed8647afec82b0a56badc190c8b2c022a7/docs/AGENT-ENGINEERING.md#L242)只验证判断一致性。宿主定时接续、持久停止、实际通知与权限隔离仍须实跑。
 
 #### 8.2.4 多人、多 Agent 并发协作协议
 
