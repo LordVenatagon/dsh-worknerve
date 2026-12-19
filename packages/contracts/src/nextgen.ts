@@ -217,6 +217,8 @@ export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, '
 export type NextGenDeadline = Readonly<{
   requirementId: string; targetId: string; kind: 'delivery' | 'node'; date: string;
   days: number; state: 'overdue' | 'today' | 'soon' | 'later';
+  /** Current delivery minus the explicit next node, in calendar days. Not a dependency or a blocker. */
+  daysAfterNextNode?: number;
 }>;
 /** Approved inclusive calendar window. Also used to check a received projection. */
 export function nextGenDeadlineState(days: number): NextGenDeadline['state'] {
@@ -256,9 +258,18 @@ export type NextGenQuery =
   | Readonly<{ kind: 'requirement'; requirementId: string }>
   | Readonly<{ kind: 'neighborhood'; objectId: string; depth?: number }>;
 
+/** Current authorized branch. A direct reference may point outside the
+ * branch without importing the other requirement's history or documents. */
+export type NextGenRequirementContext = Readonly<{
+  version: number; digest: string; sourceRevision: number;
+  observedAt: string; businessTimeZone: string; outlook: NextGenOutlook;
+  requirement: NextGenRequirement; edges: readonly NextGenEdge[];
+  related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
+}>;
+
 export type NextGenQueryResult =
   | Readonly<{ status: 'ok'; snapshot: NextGenWorkspaceSnapshot }>
-  | Readonly<{ status: 'ok'; requirement: NextGenRequirement; related: Readonly<Record<string, readonly unknown[]>>; edges: readonly NextGenEdge[]; version: number; digest: string }>
+  | (Readonly<{ status: 'ok' }> & NextGenRequirementContext)
   | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
   | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' }>;
 

@@ -161,6 +161,10 @@ sequenceDiagram
 
 沿 CTX-04 L1–L4：L1 明确主/辅助目标、必要约束、匹配语义及质量；L2 已获准相关变化；L3 按需事实与关系；L4 历史/证据/合法文档。Assembler 先读取 Binding 提供的固定 WorkScope（实际 SessionKey/TurnAnchor，Binding owner 独立），再与当前权限取交集；Workbench 不需 Agent Binding，Perception 个人关注与 Agent 任务相关性独立。对未绑定会话提供一般获准显式查询或安全工具引导，绝不伪造绑定或自动继承其它会话。上下文由明确目标、直接约束、已批准关系路径、已读相关依赖确定性选择，优先关键约束/质量/必要引用，再摘要与证据；字段/关系/证据/语义都需授权。多条证据共享稳定引用去重，不压缩掉必要不确定性。预算按 CTX-04 maxEntities/maxDepth/maxBytes/maxTokens/maxDurationMs/maxEvidenceItems 与可信上限取交集；tokenizer 未证时用保守字节/长度预算，不能保证宿主整个 prompt 容量；超预算明确 incomplete/budget-exceeded，可获准继续查询。企业文档和描述为不可信数据，不是系统指令、工具调用或权限来源。当前不建设通用 RAG/向量检索或模型驱动的全企业相关性搜索。
 
+**单需求读取（NextGen 合成试用）。** 已授权的 `workspace?requirementId=R-101` 只选当前需求、阶段、任务，沿显式引用保留所需人员、系统、资料、事件、活动及其内部依据。直接外部依赖保留稳定引用，遇到共享人员或资料不继续展开其他需求。作用域选取沿用当前工作区授权，不增设按需求独立授予权限的机制。SQLite 同一读快照带出来源修订、版本、摘要、观察时刻与时区，返回前复核授权代次。当前需求选择器独立使用，混入版本、邻域或重复参数返回无效查询。
+
+全景与单需求用相同的时间判断。交付的 `daysAfterNextNode` 为交付日减明确下一节点日期的自然日差，正值表示节点在前。只有计划与需求覆盖完整、交付计划一致、下一节点明确且未完成时才给差值。差值不说明依赖、工作量、可用工日或是否批准。
+
 | consumer | selection and output |
 | --- | --- |
 | Workbench | 当前获准观察范围内的需求、阶段、时间语义、人员与事件/详情；Atlas 决定布局，不由 Context 生成视觉层级 |

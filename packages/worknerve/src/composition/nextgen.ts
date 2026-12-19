@@ -80,9 +80,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
-    const m = store.meta();
     if (!selector || typeof selector !== 'object') return { status: 'unavailable', reason: 'invalid-query' };
     if (selector.kind === 'workspace') {
+      const m = store.meta();
       const version = selector.version === undefined ? m.version : selector.version;
       if (!Number.isInteger(version)) return { status: 'unavailable', reason: 'invalid-query' };
       if (version === 0) return { status: 'unavailable', reason: 'not-found' };
@@ -92,12 +92,20 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       return { status: 'ok', snapshot: assess(snapshot, selector.version === undefined ? reader : undefined) };
     }
     if (selector.kind === 'requirement') {
-      if (typeof selector.requirementId !== 'string' || selector.requirementId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
-      const scoped = store.readRequirementScoped(selector.requirementId);
-      if (!scoped) return { status: 'unavailable', reason: 'not-found' };
-      return { status: 'ok', ...scoped, version: m.version, digest: m.digest };
+      if (typeof selector.requirementId !== 'string' || !selector.requirementId.trim() ||
+          Object.keys(selector).some(k => k !== 'kind' && k !== 'requirementId')) return { status: 'unavailable', reason: 'invalid-query' };
+      const scoped = store.readRequirementScoped(selector.requirementId, reader.subject, reader.generation);
+      if (scoped.status !== 'ok') return { status: 'unavailable', reason: scoped.status };
+      const { observedAt, businessTimeZone, requirement } = scoped;
+      const outlook = nextGenOutlook({ observedAt, businessTimeZone, requirements: [requirement] },
+        clock ? instant(observedAt) : observedAt, clock?.kind);
+      const grant = store.getGrant(reader.subject);
+      if (!grant?.active || grant.generation !== reader.generation)
+        return { status: 'unavailable', reason: 'grant-required' };
+      return { ...scoped, outlook };
     }
     if (selector.kind === 'neighborhood') {
+      const m = store.meta();
       if (typeof selector.objectId !== 'string' || selector.objectId.length === 0) return { status: 'unavailable', reason: 'invalid-query' };
       const depth = selector.depth === undefined ? 1 : selector.depth;
       if (!Number.isInteger(depth) || depth < 1 || depth > 2) return { status: 'unavailable', reason: 'invalid-query' };

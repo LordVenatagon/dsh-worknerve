@@ -107,6 +107,13 @@ try {
   const scoped = await response.json();
   assert.equal(scoped.status, 'ok'); assert.equal(scoped.requirement.id, 'R-101');
   assert.ok(scoped.related.evidence.every(e => e.requirementId === 'R-101'));
+  assert.equal(scoped.observedAt, initial.snapshot.observedAt);
+  assert.equal(scoped.businessTimeZone, initial.snapshot.businessTimeZone);
+  assert.deepEqual(scoped.outlook.deadlines, initial.snapshot.outlook.deadlines.filter(d => d.requirementId === 'R-101'));
+  for (const extra of ['&version=1', '&requirementId=R-104', '&objectId=R-104', '&depth=1']) {
+    const ambiguous = await api.get(origin + '/__worknerve_next/workspace?requirementId=R-101' + extra);
+    assert.equal(ambiguous.status(), 400);
+  }
   response = await api.get(origin + '/__worknerve_next/workspace?objectId=T-101-2-1&depth=1');
   const neighborhood = await response.json();
   assert.equal(neighborhood.status, 'ok'); assert.equal(neighborhood.root, 'T-101-2-1');

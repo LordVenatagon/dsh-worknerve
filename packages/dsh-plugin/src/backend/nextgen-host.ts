@@ -123,7 +123,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
   }
   function selectorFromUrl(url: URL): any {
     const requirementId = url.searchParams.get('requirementId');
-    if (requirementId !== null) return { kind: 'requirement', requirementId };
+    if (requirementId !== null) {
+      if (url.searchParams.size !== 1) return { kind: 'invalid' };
+      return { kind: 'requirement', requirementId };
+    }
     const objectId = url.searchParams.get('objectId');
     if (objectId !== null) {
       const rawDepth = url.searchParams.get('depth');
