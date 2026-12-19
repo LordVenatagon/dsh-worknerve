@@ -23,7 +23,9 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     const weekend = !exception && (dow === 0 || dow === 6);
     const tone = exception?.kind ?? (weekend ? 'weekend' : 'weekday');
     const off = exception?.kind === 'holiday' ? '休' : exception ? '班' : '';
-    const meta = date + ' 周' + '日一二三四五六'[dow] + (exception ? ' · ' + exception.label : '');
+    const appointments = v.agenda.get(date)?.length ?? 0;
+    const meta = date + ' 周' + '日一二三四五六'[dow] + (exception ? ' · ' + exception.label : '')
+      + (appointments ? ' · ' + appointments + ' 项订阅日程' : '');
     const pos = x((i + .5) * unit);
     const major = date.endsWith('-01') || dow === 1;
     const n = scope.deliveries.get(date)?.length ?? 0;
@@ -36,7 +38,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       const detail = meta + ' · ' + n + ' 项计划交付 · ' + milestones + ' 个下一节点 · ' + events + ' 条动态';
       const caption = n ? (px >= 46 ? '交付 ' : '') + n : off ||
         (current && events && px >= 46 ? '动态 ' + events
-          : milestones && px >= 46 ? '节点 ' + milestones : px >= 38 ? '周' + wd : wd);
+          : milestones && px >= 46 ? '节点 ' + milestones : appointments && px >= 46 ? '日程 ' + appointments : px >= 38 ? '周' + wd : wd);
       if (nav.handset && px >= 40) {
         // One finger-sized day target. The date panel also offers centering.
         const heading = current || date.endsWith('-01') ? md(date) : +date.slice(8);
@@ -45,7 +47,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
           'data-activity-count': events, 'aria-current': current ? 'date' : undefined, 'aria-label': detail + ' · 查看当日记录',
           style: { left: pos, width: Math.min(px, 104) }, onClick: () => summary({ kind: 'date', date }) },
           h('b', { 'data-date': date }, heading),
-          h('span', null, !!n && !off && icon(h, 'flag', 12), off ? off + (n ? ' · ' + n : '') : n || (current ? '今天' : '周' + wd))));
+          h('span', null, !!n && !off && icon(h, 'flag', 12), off ? off + (n ? ' · ' + n : '') : n || (current ? '今天' : appointments ? '日程 ' + appointments : '周' + wd))));
         continue;
       }
       ticks.push(h('button', { key: 'day/' + date, type: 'button', 'data-day-summary': date, 'data-calendar-kind': tone,

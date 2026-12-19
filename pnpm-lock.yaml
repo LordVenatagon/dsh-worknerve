@@ -207,6 +207,9 @@ catalogs:
     esbuild:
       specifier: 0.28.2
       version: 0.28.2
+    ical.js:
+      specifier: 2.2.1
+      version: 2.2.1
     nx:
       specifier: 24.1.1
       version: 24.1.1
@@ -234,6 +237,9 @@ catalogs:
 
 overrides:
   nx@24.1.1>minimatch: 11.0.10
+
+patchedDependencies:
+  ical.js@2.2.1: 078aa6c5ba2182922f53b2d58ad891f5936f77e069a3567df13d6cfa1aec54ee
 
 importers:
 
@@ -308,6 +314,9 @@ importers:
       effect:
         specifier: 'catalog:'
         version: 4.2.0
+      ical.js:
+        specifier: 'catalog:'
+        version: 2.2.1(patch_hash=078aa6c5ba2182922f53b2d58ad891f5936f77e069a3567df13d6cfa1aec54ee)
 
   packages/presentation:
     dependencies:
@@ -934,6 +943,9 @@ packages:
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
     engines: {node: '>=8'}
+
+  ical.js@2.2.1:
+    resolution: {integrity: sha512-yK/UlPbEs316igb/tjRgbFA8ZV75rCsBJp/hWOatpyaPNlgw0dGDmU+FoicOcwX4xXkeXOkYiOmCqNPFpNPkQg==}
 
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
@@ -1905,6 +1917,8 @@ snapshots:
   get-caller-file@2.0.5: {}
 
   has-flag@4.0.0: {}
+
+  ical.js@2.2.1(patch_hash=078aa6c5ba2182922f53b2d58ad891f5936f77e069a3567df13d6cfa1aec54ee): {}
 
   ieee754@1.2.1: {}
 

@@ -1,0 +1,19 @@
+diff --git a/dist/types/types.d.ts b/dist/types/types.d.ts
+--- a/dist/types/types.d.ts
++++ b/dist/types/types.d.ts
+@@ -213,4 +213,4 @@
+-import Timezone from "./timezone";
+-import Time from "./time";
+-import Event from "./event";
+-import Component from "./component";
++import Timezone from "./timezone.js";
++import Time from "./time.js";
++import Event from "./event.js";
++import Component from "./component.js";
+diff --git a/dist/types/vcard_time.d.ts b/dist/types/vcard_time.d.ts
+--- a/dist/types/vcard_time.d.ts
++++ b/dist/types/vcard_time.d.ts
+@@ -51,1 +51,2 @@
+-    icaltype: string;
++    get icaltype(): string;
++    set icaltype(value: string);

@@ -593,12 +593,6 @@ export function buildBuiltinNextGenRevision(revision: typeof builtinNextGenRevis
   let raw: any = {
     schema: 'worknerve.nextgen.source.v1', sourceRevision: revision, observedAt: observedBase,
     businessTimeZone: 'Asia/Singapore',
-    // Explicit exercise calendar, not a national calendar inferred from an IANA zone.
-    calendar: [
-      { date: '2026-12-19', kind: 'workday', label: '项目调休补班' },
-      { date: '2026-12-25', kind: 'holiday', label: '年末假期' },
-      { date: '2027-01-01', kind: 'holiday', label: '新年假期' }
-    ],
     requirements, people, documents, systems, events, evidence, agentActivities, edges
   };
   if (revision >= 2) raw = applyRevisionTwo(raw);

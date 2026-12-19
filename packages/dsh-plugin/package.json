@@ -21,6 +21,8 @@
   "dependencies": {
     "@worknerve/contracts": "workspace:*",
     "@worknerve/core": "workspace:*",
-    "@worknerve/presentation": "workspace:*", "effect": "catalog:"
+    "@worknerve/presentation": "workspace:*",
+    "effect": "catalog:",
+    "ical.js": "catalog:"
   }
 }

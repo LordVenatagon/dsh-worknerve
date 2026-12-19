@@ -30,6 +30,18 @@
       }
     }
   },
+  "dsh-plugin/./backend": {
+    "category": "node-runtime",
+    "source": "dsh-plugin/src/backend/index.ts",
+    "runtimeImports": {},
+    "assets": {},
+    "externalImports": {
+      "ical.js": {
+        "source": "dsh-plugin/src/backend/icalendar.ts",
+        "dependency": "ical.js"
+      }
+    }
+  },
   "worknerve/./structure": {
     "category": "node-runtime",
     "source": "worknerve/src/index.ts",

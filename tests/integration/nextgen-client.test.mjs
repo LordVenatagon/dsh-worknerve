@@ -440,3 +440,59 @@ test('an unconfirmed revocation stays closed to data and supports an explicit re
   assert.deepEqual(actions, ['revoke', 'revoke']);
   assert.equal(state().state, 'revoked');
 });
+
+const dayFeed = sequence => ({ state: 'current', sequence, revision: sequence, label: '测试工作日历',
+  businessTimeZone: 'Asia/Singapore', from: '2026-12-01', through: '2026-12-31', observedAt: '2026-12-16T07:00:00Z',
+  days: [{ date: '2026-12-17', label: '测试例外', kind: sequence === 1 ? 'workday' : 'holiday' }] });
+const calendarBase = (version = 1, sequence = 1) => {
+  const baseline = frame(version);
+  baseline.snapshot.workCalendar = dayFeed(sequence);
+  return baseline;
+};
+const changedCalendar = (version, sequence) => ({ type: 'calendar', basis: frame(version).basis, calendar: dayFeed(sequence) });
+
+test('an independent calendar receipt keeps business identity, seen state and a separate delivery floor', async t => {
+  const { client, streams, state } = harness(t, path => path === 'control' ? Response.json({ ok: true, sequence: 2 }) : undefined);
+  await turn();
+  const [stream] = streams;
+  stream.emit(calendarBase());
+  stream.emit({ type: 'seen', receipt: 'read-1' });
+  const { view, seen } = state();
+  await client.control('calendar-next');
+  assert.equal(state().refreshing, true);
+  stream.emit(changedCalendar(1, 2));
+  assert.equal(state().refreshing, false);
+  assert.equal(state().view.rows, view.rows);
+  assert.equal(state().view.tasks, view.tasks);
+  assert.equal(state().seen, seen);
+  assert.equal(state().view.calendar.get('2026-12-17').kind, 'holiday');
+  stream.emit(changedCalendar(1, 1));
+  assert.equal(state().view.calendar.get('2026-12-17').kind, 'holiday');
+  stream.emit({ type: 'invalidate', version: 2 });
+  stream.emit(changedCalendar(1, 3));
+  assert.equal(state().refreshing, true, 'a calendar cannot acknowledge a business update');
+  stream.emit(calendarBase(2, 3));
+  assert.equal(state().refreshing, false);
+  assert.equal(state().view.snapshot.version, 2);
+  stream.emit({ type: 'calendar', calendar: { state: 'unavailable', sequence: 4 }, basis: frame(2).basis });
+  assert.equal(state().view.calendar.size, 0);
+  assert.equal(state().view.snapshot.version, 2);
+  stream.emit(changedCalendar(1, 5));
+  assert.equal(state().state, 'error', 'cross-version update rejected');
+});
+
+test('a new business snapshot cannot acknowledge the wrong calendar or revive a previous grant', async t => {
+  const { client, streams, state } = harness(t, path => path === 'control' ? Response.json({ ok: true, sequence: 3 }) : undefined);
+  await turn();
+  const [stream] = streams;
+  stream.emit(calendarBase());
+  await client.control('calendar-next');
+  stream.emit(calendarBase(2, 2));
+  assert.equal(state().refreshing, true);
+  stream.emit(changedCalendar(2, 3));
+  assert.equal(state().refreshing, false);
+  await client.control('revoke');
+  stream.emit(changedCalendar(2, 4));
+  assert.equal(state().state, 'revoked');
+  assert.equal(state().view, undefined);
+});

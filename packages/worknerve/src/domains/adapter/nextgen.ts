@@ -83,6 +83,21 @@ function object(value: unknown): Record<string, any> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : undefined;
 }
 
+/** Shared by inline providers and independent subscriptions. A date may
+ * not be both a rest day and a make-up workday, even across duplicate rows. */
+export function parseCalendarDays(input: unknown): readonly NextGenCalendarDay[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const taken = new Set<string>(), days: NextGenCalendarDay[] = [];
+  for (const value of input) {
+    const item = object(value), date = parseNextGenDate(item?.date);
+    if (!item || !date || taken.has(date) || (item.kind !== 'holiday' && item.kind !== 'workday')
+      || typeof item.label !== 'string' || !item.label.trim()) return undefined;
+    taken.add(date);
+    days.push(Object.freeze({ date, label: item.label, kind: item.kind }));
+  }
+  return Object.freeze(days.sort((a, b) => a.date.localeCompare(b.date)));
+}
+
 export function validateAndMapNextGenObservation(input: unknown): NextGenValidation {
   const errors: string[] = [];
   const push = (path: string, problem: string) => { if (errors.length < 120) errors.push(path + ': ' + problem); };
@@ -127,24 +142,8 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
   };
   const uniqueStrings = (values: readonly string[]): readonly string[] => Object.freeze([...new Set(values)]);
 
-  // Exceptions belong to the provider's calendar, not the browser's locale.
-  // One date cannot simultaneously be a rest day and a make-up workday.
-  const calendar: NextGenCalendarDay[] = [];
-  if (raw.calendar !== undefined) {
-    const taken = new Set<string>();
-    if (!Array.isArray(raw.calendar)) push('calendar', 'expected array of day exceptions');
-    else raw.calendar.forEach((value: unknown, i: number) => {
-      const item = object(value), path = 'calendar[' + i + ']';
-      const date = parseNextGenDate(item?.date);
-      const label = str(item?.label, path + '.label');
-      if (!date || taken.has(date)) push(path + '.date', 'expected unique calendar date');
-      else if (item?.kind !== 'holiday' && item?.kind !== 'workday') push(path + '.kind', 'expected holiday or workday');
-      else if (label) {
-        taken.add(date);
-        calendar.push(Object.freeze({ date, label, kind: item.kind }));
-      }
-    });
-  }
+  const calendar = raw.calendar === undefined ? [] : parseCalendarDays(raw.calendar);
+  if (!calendar) push('calendar', 'expected unique real dates, a holiday or workday and a label');
   const ids = new Set<string>();
   const idTypes = new Map<string, string>();
   const register = (id: unknown, path: string, type: string): string => {
@@ -458,7 +457,7 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     sourceRevision: raw.sourceRevision,
     observedAt: observedAt as string,
     businessTimeZone: timeZone as string,
-    ...(calendar.length ? { calendar: Object.freeze(calendar.sort((a, b) => a.date.localeCompare(b.date))) } : {}),
+    ...(calendar?.length ? { calendar } : {}),
     requirements: normalizedRequirements,
     people: byId(people), documents: byId(documents), systems: byId(systems), events: byId(events),
     evidence: byId(evidence), agentActivities: byId(agentActivities), edges: byId(edges)

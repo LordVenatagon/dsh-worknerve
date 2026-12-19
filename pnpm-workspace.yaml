@@ -14,6 +14,7 @@ catalog:
   ajv: 8.18.0
   ajv-formats: 3.0.1
   effect: 4.2.0
+  ical.js: 2.2.1
   react: 19.3.1
   react-dom: 19.3.1
   vite: 8.2.4
@@ -23,6 +24,9 @@ catalog:
   syncpack: 15.5.0
   typescript: 6.0.3
   yaml: 2.9.0
+
+patchedDependencies:
+  ical.js@2.2.1: patches/ical.js@2.2.1.patch
 
 overrides:
   nx@24.1.1>minimatch: 11.0.10

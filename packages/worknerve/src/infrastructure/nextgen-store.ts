@@ -5,7 +5,7 @@
 // for requirement scope and bounded edge-neighborhood queries (never a single
 // JSON blob as the only store).
 import type {
-  NextGenAgentActivity, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
+  NextGenAgentActivity, NextGenCalendarReading, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSystem, NextGenTask,
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
@@ -155,6 +155,17 @@ export function createNextGenStore(database: Database) {
         if (!noticeColumns.has('visible')) run('ALTER TABLE nextgen_unread ADD COLUMN visible INTEGER NOT NULL DEFAULT 1 CHECK(visible IN (0,1))');
         if (!noticeColumns.has('arrived_in')) run('ALTER TABLE nextgen_unread ADD COLUMN arrived_in INTEGER NOT NULL DEFAULT 0');
       }
+    },
+    {
+      version: 4,
+      name: 'nextgen-work-calendar',
+      revision: 'nextgen-work-calendar-2026-12-19',
+      apply: db => db.exec(`
+        CREATE TABLE nextgen_calendar (
+          subject TEXT PRIMARY KEY REFERENCES nextgen_grant(subject),
+          generation INTEGER NOT NULL, binding TEXT NOT NULL,
+          revision INTEGER NOT NULL CHECK(revision > 0), reading TEXT NOT NULL
+        ) STRICT;`)
     }
   ]);
 
@@ -297,6 +308,44 @@ export function createNextGenStore(database: Database) {
     }
   }
 
+  // This checkpoint belongs to the calendar reader only. Never touch the
+  // workspace version, attention frontier, source receipts or business history.
+  type CalendarScope = Readonly<{ subject: string; generation: number; key: string }>;
+  const calendarRow = ({ subject, generation, key }: CalendarScope) =>
+    one('SELECT revision, reading FROM nextgen_calendar WHERE subject=? AND generation=? AND binding=?', subject, generation, key);
+  const calendarCheckpoint = (scope: CalendarScope): NextGenCalendarReading | undefined => {
+    const row = calendarRow(scope);
+    return row && JSON.parse(row.reading);
+  };
+  const forgetCalendar = ({ subject, generation, key }: CalendarScope) =>
+    run('DELETE FROM nextgen_calendar WHERE subject=? AND generation=? AND binding=?', subject, generation, key);
+  function commitCalendar(scope: CalendarScope, reading: NextGenCalendarReading) {
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      const grant = getGrant(scope.subject);
+      if (!grant?.active || grant.generation !== scope.generation) {
+        database.exec('ROLLBACK');
+        return 'revoked';
+      }
+      const previous = calendarRow(scope);
+      const content = json(reading);
+      if (previous && previous.revision >= reading.revision) {
+        database.exec('COMMIT');
+        if (previous.revision > reading.revision) return 'stale';
+        return previous.reading === content ? 'replayed' : 'conflict';
+      }
+      run(`INSERT INTO nextgen_calendar(subject,generation,binding,revision,reading) VALUES(?,?,?,?,?)
+           ON CONFLICT(subject) DO UPDATE SET generation=excluded.generation,binding=excluded.binding,
+             revision=excluded.revision,reading=excluded.reading`,
+        scope.subject, scope.generation, scope.key, reading.revision, content);
+      database.exec('COMMIT');
+      return 'ok';
+    } catch {
+      if (database.isTransaction !== false) try { database.exec('ROLLBACK'); } catch { /* already closed */ }
+      return 'unavailable';
+    }
+  }
+
   function revoke(subject: string): NextGenGrantResult {
     try {
       database.exec('BEGIN IMMEDIATE');
@@ -304,6 +353,7 @@ export function createNextGenStore(database: Database) {
       if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
       const generation = current.generation + 1;
       run('DELETE FROM nextgen_unread WHERE subject=?', subject);
+      run('DELETE FROM nextgen_calendar WHERE subject=?', subject);
       run('UPDATE nextgen_grant SET active = 0, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
       database.exec('COMMIT');
       for (const listener of [...listeners]) { try { listener({ type: 'revoke', subject, generation }); } catch { /* isolated */ } }
@@ -434,6 +484,6 @@ export function createNextGenStore(database: Database) {
   function subscribe(listener: (change: NextGenStoreChange) => void): () => void {
     listeners.add(listener); return () => { listeners.delete(listener); };
   }
-  return { meta, getGrant, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
+  return { meta, getGrant, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;
