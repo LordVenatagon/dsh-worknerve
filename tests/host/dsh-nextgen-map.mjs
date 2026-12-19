@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared or --history.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history or --personal.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -548,6 +548,9 @@ async function regression() {
   await button('返回上个位置').click();
   await delay(560);
   await assertRestored(mineHome, 'my task returns to personal home');
+  await expect(minePane.locator('[data-mine-task="T-113-3-1"]')).toBeFocused();
+  await key('Escape');
+  await expect(minePane).toHaveCount(0);
   await app().locator('[data-mine-req="R-101"][data-mine-task="T-101-2-1"]').click();
   await delay(620);
   assert.equal((await read()).task, 'T-101-2-1');
@@ -846,6 +849,11 @@ try {
     const { signalJourney } = await import('./nextgen-signals.mjs');
     await exercise('signals', signalJourney);
     evidence.events.push('deadline conflicts, exception dates, document history, off-screen rescheduling, unread persistence and live playback');
+  }
+  if (run('--personal')) {
+    const { personalJourney } = await import('./nextgen-personal.mjs');
+    await exercise('personal', personalJourney, { width: 1440, height: 900 }, { hasTouch: true });
+    evidence.events.push('assigned work and shared changes, scoped document return, filtered unread, paging and revocation');
   }
   if (run('--history')) {
     const { historyJourney } = await import('./nextgen-history.mjs');

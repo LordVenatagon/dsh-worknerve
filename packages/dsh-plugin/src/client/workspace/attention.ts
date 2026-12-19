@@ -1,3 +1,4 @@
+import { personalChanges } from './personalChanges.ts';
 import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
 import { collectReadings } from './signals.ts';
 import { personalWork } from './personal.ts';
@@ -176,5 +177,6 @@ export function attention(view: View) {
     ...lead.map(id => usual.find(entry => entry.row.r.id === id)).filter((entry): entry is DayEntry => !!entry),
     ...usual.filter(entry => !lead.includes(entry.row.r.id))
   ] : usual;
-  return { entries, marks: marksFor(), marksFor, centers, readings: collectReadings(view) };
+  const readings = collectReadings(view);
+  return { entries, marks: marksFor(), marksFor, centers, readings, personal: personalChanges(view, readings) };
 }

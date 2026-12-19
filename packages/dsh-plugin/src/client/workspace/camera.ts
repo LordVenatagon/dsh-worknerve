@@ -7,7 +7,7 @@ import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
 
 export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
-export type Bookmark = { c: Camera; focus?: string };
+export type Bookmark = { c: Camera; focus?: string; onReturn?: () => void };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
@@ -219,10 +219,10 @@ export class CameraDriver {
     this.motion = 0;
     this.destination = null;
   }
-  private remember() {
+  private remember(onReturn?: () => void) {
     const c = this.c;
-    if (this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
-    this.stack = [...this.stack.slice(-47), { c, focus: (document.activeElement as HTMLElement)?.dataset?.tick
+    if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
+    this.stack = [...this.stack.slice(-47), { c, onReturn, focus: (document.activeElement as HTMLElement)?.dataset?.tick
       ?? (document.activeElement as HTMLElement)?.dataset?.record ?? (document.activeElement as HTMLElement)?.dataset?.place }];
   }
   private focus(key?: string) {
@@ -353,11 +353,14 @@ export class CameraDriver {
     this.stack = [];
     this.move(this.zero, 380, () => this.focus(), undefined, true);
   }
-  back(all = false) {
+  back(all = false, restorePanel = true) {
     if (all) return this.reset();
     const prev = this.stack.pop();
     if (!prev) return this.reset();
-    this.move(prev.c, 370, () => this.focus(prev.c.event ?? prev.focus), undefined, true);
+    this.move(prev.c, 370, () => {
+      if (restorePanel && prev.onReturn) prev.onReturn();
+      else this.focus(prev.c.event ?? prev.focus);
+    }, undefined, true);
   }
   pan(dx: number, dy: number, ms = 0) {
     const c = this.c;
@@ -377,8 +380,8 @@ export class CameraDriver {
       : readings.byTarget.get(keyOf(item))?.[0];
     return record && timelineLocation(this.view, record, item.anchor);
   }
-  locate(n: number, req?: string, reading?: LocatedTarget) {
-    this.remember();
+  locate(n: number, req?: string, reading?: LocatedTarget, onReturn?: () => void) {
+    this.remember(onReturn);
     const at = req && this.world.byId.get(req);
     if (!at) { this.move({ ...this.c, located: undefined, x: n * unit }, 280); return; }
     // A notice can belong to an off-screen lane or to a different filter.
@@ -444,9 +447,9 @@ export class CameraDriver {
     this.c = { ...this.c, x: this.lens.x };
     this.go(next, false);
   }
-  go(node: Landmark, remember = true, event?: string): void {
+  go(node: Landmark, remember = true, event?: string, onReturn?: () => void): void {
     const route = this.world.byId.get(node.req)!;
-    if (remember) this.remember();
+    if (remember) this.remember(onReturn);
     const filter = this.visible.includes(route) ? this.c.filter : route.row.r.lifecycle;
     const focus = resolveFocus(this.world, node.key);
     if (focus) {
@@ -565,7 +568,7 @@ export class CameraDriver {
           this.go(local.stage, false);
           return;
         }
-        if (this.stack.length || this.c.key) this.back();
+        if (this.stack.length || this.c.key) this.back(false, false);
         else if (this.c.z >= this.origin.z) this.fit();
         return;
       }

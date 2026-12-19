@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { personalChanges, taskSubject } from '../../packages/dsh-plugin/src/client/workspace/personalChanges.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { personalWork } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
@@ -121,4 +123,46 @@ test('opening camera centres on a requirement where the viewer has current work'
   assert.ok(route);
   assert.equal(driver.zero.y, route.center.y - 4, 'zero view starts around the viewer current requirement');
   assert.equal(driver.c.y, driver.zero.y);
+});
+
+test('personal history explains completed work without claiming a teammate’s blockage or a different reschedule', () => {
+  const snapshot = structuredClone(buildBuiltinNextGenRevision(2)), v = make(snapshot);
+  const readings = collectReadings(v), changes = personalChanges(v, readings);
+  const at = id => readings.all.find(r => r.target.id === id);
+  const find = id => changes.get(at(id).key);
+  assert.ok(!personalWork(v).all.some(item => item.id === 'T-101-2-1'));
+  assert.match(find('EVT-REV2-R101-1').reason, /我负责 · 实现发布检查清单/);
+  assert.ok(find('EVD-REV2-R101-1').owned);
+  assert.ok(find('ACT-REV2-R101-1').owned);
+  assert.match(find('DOC-101-DESIGN-R3').reason, /「实现发布检查清单」的前置交付物/);
+  assert.equal(find('R-103/change/0'), undefined);
+  const blocked = 'BLOCKED-T-104-5-3-2026-12-16';
+  assert.equal(find(blocked), undefined);
+  assert.match(taskSubject(v, at(blocked)), /陈拓 · 确认回滚与值班安排/);
+  for (const actor of [null, { ...viewer, personId: 'unknown' }]) {
+    const without = make(snapshot, actor);
+    assert.equal(personalChanges(without, collectReadings(without)).size, 0);
+  }
+});
+
+test('shared documents prefer an owned task over an indirect reference and keep one reading key', () => {
+  const raw = structuredClone(buildBuiltinNextGenRevision(2));
+  const doc = raw.documents.find(d => d.id === 'DOC-101-DESIGN-R3');
+  doc.links.push('T-104-4-1');
+  const v = make(raw), readings = collectReadings(v);
+  const records = [...personalChanges(v, readings).values()].filter(e => e.reading.target.id === doc.id);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].reading.req, 'R-104');
+  assert.equal(records[0].reading.target.req, 'R-104');
+  assert.equal(records[0].reading.key, readings.byKey.get(records[0].reading.key).key);
+  assert.match(records[0].reason, /我负责 · 全量回归/);
+});
+
+test('a requirement reschedule concerns my open work without moving my task deadline', () => {
+  const v = make(), readings = collectReadings(v), related = personalChanges(v, readings);
+  const change = readings.byReq.get('R-101').find(r => r.target.kind === 'change');
+  assert.match(related.get(change.key).reason, /涉及我负责的「实现发布检查清单」/);
+  assert.equal(v.tasks.get('T-101-2-1').plannedDate, '2026-12-18');
+  const next = make(buildBuiltinNextGenRevision(2));
+  assert.ok(!personalChanges(next, collectReadings(next)).has(change.key));
 });

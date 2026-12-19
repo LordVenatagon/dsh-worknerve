@@ -134,6 +134,9 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(attr('located', 'DOC-101-DESIGN')).toContainText('15:40');
   await key('Escape');
   await assertRestored(origin, 'filtered version location');
+  await expect(filter).toHaveValue('R-101 设计文档 v1.2');
+  await expect(attr('locate-reading', 'DOC-101-DESIGN')).toBeFocused();
+  await key('Escape');
   await attr('label', 'R-104').click();
   await delay(480);
   const life = attr('lifecycle', 'R-104');
@@ -225,6 +228,9 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await attr('reading', 'EVT-REV2-R101-1').click();
   await pending(2);
   await key('Escape');
+  await expect(attr('reading', 'EVT-REV2-R101-1')).toBeFocused();
+  await key('Escape');
+  await expect(list).toHaveCount(0);
   await expect(app().locator('[data-attention=complete]')).toHaveCount(0);
   await expect(attr('due', 'R-104')).toHaveAttribute('data-attention-visible', '');
   await play.click();

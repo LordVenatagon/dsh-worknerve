@@ -1,3 +1,4 @@
+import { personalPanel } from './personalPanel.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { lifecycle } from './lifecycle.ts';
 import { focusSpotlight } from './focusSpotlight.ts';
@@ -21,8 +22,9 @@ import { bindReading, observation, readingIdentity, loadScene, saveScene, type S
 import { styles } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
-import { createRecordWindow } from './recordWindow.ts';
-import { headings, summaryList, summaryStrip } from './overviewSummary.ts';
+import { listCallback, rememberList, restoreList, type ListPlace, type ListTrip } from './listReturn.ts';
+import { createRecordWindow, type RecordPosition } from './recordWindow.ts';
+import { activityScope, headings, summaryList, summaryStrip } from './overviewSummary.ts';
 import { signalStyles } from './signalStyles.ts';
 import { readingStyles } from './readingStyles.ts';
 import { portraitStyles } from './portraitStyles.ts';
@@ -82,6 +84,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const origin = React.useRef<HTMLElement | null>(null);
     const [live, mark] = React.useState(new Set<string>());
     const [summary, choose] = React.useState<Summary>({ kind: 'activity' });
+    // Return paths belong to this mounted, authorized view only.
+    const range = React.useRef<RecordPosition>({});
+    const fromRecords = React.useRef<ListTrip | undefined>(undefined);
+    const resume = React.useRef<(trip: ListTrip) => void>(() => {});
+    const fromMine = React.useRef<ListPlace | undefined>(undefined);
+    const returning = React.useRef<ListPlace | undefined>(undefined);
     const [temporary, setUnread] = React.useState<Set<string>>(new Set());
     const [highlight, highlightBatch] = React.useState<string[]>([]);
     const [playing, play] = React.useState(false);
@@ -313,6 +321,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     }, []);
 
     const close = () => {
+      fromRecords.current = undefined;
+      fromMine.current = undefined;
+      range.current = {};
       menuSet(null);
       commit([]);
       const focus = origin.current;
@@ -341,7 +352,33 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         return next;
       });
     };
+    const listOrigin = (t: Target, locating = false): ListTrip | undefined => {
+      if (menu !== 'updates' && menu !== 'mine') return;
+      const place = rememberList(root.current, bindReading(v, t), locating);
+      if (!place) return;
+      if (menu === 'mine') return { menu, place, req: mineReq };
+      return { menu, place, summary, source: fromMine.current, window: { ...range.current } };
+    };
+    resume.current = trip => {
+      const { place } = trip;
+      const record = place.target && resolveReading(place.target);
+      const target = record?.revision === 'changed' ? undefined : record;
+      returning.current = { ...place, target };
+      if (trip.menu === 'updates') {
+        fromMine.current = trip.source;
+        range.current = { ...trip.window, anchor: target?.id };
+        choose(trip.summary);
+      } else {
+        fromMine.current = undefined;
+        range.current = {};
+        setMineReq(trip.req);
+      }
+      fromRecords.current = undefined;
+      commit([]);
+      menuSet(trip.menu);
+    };
     const open = (t: Target) => {
+      if (!details.length) fromRecords.current = listOrigin(t);
       viewRecord(t);
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
@@ -358,6 +395,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         commit(detailsRef.current.slice(0, -1));
         return;
       }
+      if (details.length && fromRecords.current) return resume.current(fromRecords.current);
+      if (menu === 'updates' && fromMine.current) return resume.current({ menu: 'mine', place: fromMine.current });
       if (menu || details.length) return close();
       if (nav.c.key || nav.stack.length) nav.back();
     };
@@ -379,7 +418,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const goMineItem = (item: MineItem) => {
       showTip(null); menuSet(null); commit([]);
       const node = nav.nodes.get(item.id);
-      if (node) nav.go(node);
+      const origin = listOrigin({ kind: 'task', id: item.id, req: item.reqId });
+      if (node) nav.go(node, true, undefined, listCallback(resume, origin));
     };
     const local = nav.local;
     const whole = nav.whole;
@@ -389,8 +429,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       else marks.delete(local.route.row.r.id);
     }
     const showSummary = (selection: Summary) => {
+      if (menu !== 'updates') fromMine.current = menu === 'mine' ? rememberList(root.current) : undefined;
+      const switching = menu === 'updates' && summary.kind === 'activity' && selection.kind === 'activity';
+      if (switching && !!summary.personal === !!selection.personal && summary.req === selection.req) return;
+      range.current = switching ? { filter: range.current.filter } : {};
       choose(selection);
       if (menu !== 'updates') toggle('updates');
+    };
+    const locateRecord = (t: Target, when: number) => {
+      const position = range.current;
+      const keepList = summary.kind === 'activity' || position.filter || position.group || position.start;
+      const source = keepList ? listOrigin(t, true) : undefined;
+      close();
+      nav.locate(when, t.req, t, listCallback(resume, source));
     };
     const ui: UI = { h, v, nav, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       showMine: req => toggle('mine', req),
@@ -507,7 +558,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         commit([]);
         menuSet(null);
         const node = nav.find(t);
-        if (node) nav.go(node);
+        if (node) nav.go(node, true, undefined, listCallback(resume, listOrigin(t)));
       } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
     const detail = details.flatMap(t => resolveReading(t) ?? []).at(-1);
@@ -627,11 +678,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     layout(() => {
       if (!menu && !detail) return;
       const box = root.current?.querySelector<HTMLElement>('[data-pane]');
+      const place = menu && returning.current;
+      returning.current = undefined;
+      const item = place && box && restoreList(box, place);
       const id = detail && returnTarget.current && CSS.escape(returnTarget.current);
       returnTarget.current = undefined;
       const trigger = id && box?.querySelector<HTMLElement>('[data-target="' + id + '"],[data-edition="' + id + '"]');
       const input = box?.querySelector<HTMLElement>('input,button');
-      (trigger || input || box)?.focus({ preventScroll: true });
+      (item || trigger || input || box)?.focus({ preventScroll: true });
     }, [menu, detail?.kind, detail?.kind === 'change' ? detail.revision : detail?.id,
       detail?.revision, !!detail?.cluster, details.length]);
     React.useEffect(() => {
@@ -774,7 +828,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         links: '关联需求', layers: '观察范围', traces: '沿关系探索', mine: '我的工作' }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
-        menu !== 'search' && h('div', { className: 'wn-pop-title' }, h('b', null, title), control(h, 'close', '关闭', close)),
+        menu !== 'search' && h('div', { className: 'wn-pop-title' },
+          menu === 'updates' && fromMine.current && control(h, 'chevron-left', '返回我的工作', previous),
+          (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', '关闭', close)),
         menu === 'digest' && summaryStrip(ui, scope, highlight, focus),
         menu === 'digest' && focus && marks.get(focus.r.id) && h('div', { className: 'wn-menu' },
           h('button', { type: 'button', onClick: () => { const mark = marks.get(focus.r.id); if (mark) ui.read(mark); } },
@@ -807,41 +863,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
           h('h3', null, '系统和上下游'),
           [...v.systems.values()].map(s => h('button', { type: 'button', key: s.id, 'data-system': s.id,
             onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
-        menu === 'mine' && mine && (() => {
-          const row = (item: MineItem) => h('button', { type: 'button', key: item.id, className: 'wn-mine-row tone-' + item.tone,
-            'data-mine-task': item.id, 'data-mine-req': item.reqId, 'data-mine-tone': item.tone,
-            title: item.reqId + ' · ' + item.title + ' · ' + item.outcome + ' · ' + item.when,
-            onClick: () => goMineItem(item) },
-            h('i', { className: 'wn-mine-dot' }),
-            h('span', { className: 'wn-mine-row-main' }, h('strong', null, item.title),
-              h('small', null, item.reqId + ' · ' + item.row.r.title)),
-            h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', null, item.when),
-              item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
-                title: item.pendingAgents.map(a => a.summary).join(' ') }, 'Agent 待确认 ', item.pendingAgents.length)));
-          if (mineReq) return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
-            h('h3', { className: 'wn-mine-heading' }, v.req.get(mineReq)?.title ?? '当前需求'),
-            h('div', { className: 'wn-mine-rows' }, mine.byReq.get(mineReq)?.map(row)
-              ?? h('p', { className: 'wn-mine-empty' }, '当前需求已没有分配给你的未完成工作。')),
-            h('button', { type: 'button', className: 'wn-mine-return', onClick: () => setMineReq(undefined) },
-              '我的全部任务', icon(h, 'chevron-right')));
-          return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
-            h('div', { className: 'wn-mine-who' },
-              h('span', { className: 'wn-face wn-mine-face', 'data-ink': mine.name.charCodeAt(0) % 5 }, mine.name.slice(0, 1)),
-              h('div', { className: 'wn-mine-who-main' }, h('b', null, mine.name),
-                h('small', null, [mine.title, mine.team].filter(Boolean).join(' · ')),
-                h('em', { 'data-mine-binding': mine.binding }, mine.label ?? '查看者绑定')),
-              h('button', { type: 'button', className: 'wn-primary wn-mine-return', 'data-mine-return': '',
-                onClick: () => { showTip(null); menuSet(null); commit([]); nav.reset(); } },
-                icon(h, 'today', 15), '回到我的工作')),
-            h('h3', { className: 'wn-mine-heading' }, '现在 ', h('b', null, mine.current.length), ' 项',
-              h('em', { className: 'wn-mine-total', 'data-mine-total': mine.all.length, 'data-mine-pending': mine.pendingAgents.length },
-                (mine.pendingAgents.length > 0 ? '待确认建议 ' + mine.pendingAgents.length + ' · ' : '') + '共 ' + mine.all.length + ' 项')),
-            mine.current.length ? h('div', { className: 'wn-mine-rows' }, mine.current.map(row))
-              : h('p', { className: 'wn-mine-empty' }, '当前没有明确分配给你的进行中工作。'),
-            mine.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, '接下来 ', h('b', null, mine.later.length), ' 项'),
-            mine.later.length > 0 && h('div', { className: 'wn-mine-rows' }, mine.later.map(row)),
-            h('p', { className: 'wn-mine-note' }, '仅汇总来源中明确由你负责且尚未完成的业务任务；与关注点推荐、正式计划和其他人的责任分开。“现在”按受阻、超期、今天优先，其余按计划日期排列。日期与状态来自同一授权快照。Agent 待确认建议不计入任务项或计划。'));
-        })(),
+        menu === 'mine' && personalPanel(ui, mineReq, () => setMineReq(undefined),
+          () => { close(); nav.reset(); }),
         menu === 'links' && row && h('div', { className: 'wn-menu' },
           h('h3', null, row.r.id + ' · ' + row.r.title),
           neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
@@ -863,7 +886,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             '动态提醒动效', h('span', null, motion ? '已开启' : '已关闭')),
           h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: pendingAction === 'revoke',
             onClick: () => send('revoke') }, icon(h, 'lock'), '撤销合成授权')),
-        menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow),
+        menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow, range.current, locateRecord),
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, '观察日取自合成来源的最近快照。索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
           mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),
@@ -912,7 +935,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
-      legend, detail && inspector(ui, detail, previous, close, details.length > 1, visit,
+      legend, detail && inspector(ui, detail, previous, close,
+        details.length > 1 ? '返回上个对象' : fromRecords.current ? '返回' + headings[summary.kind] : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
