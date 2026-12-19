@@ -216,6 +216,8 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await show('08-due');
   await key('Escape');
   await assertRestored(origin, 'revised commitment');
+  const rescheduled = app().locator('.wn-entry:has([data-current="R-103"])');
+  const y = await rescheduled.evaluate(el => el.getBoundingClientRect().y);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await delay(1100);
   if (!(await app().count())) await button('需求动态').click();
@@ -223,6 +225,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await pending(3);
   await expect(app().locator('[data-arrival=true]')).toHaveCount(0);
   await assertRestored(origin, 'read state on reopen');
+  assert.equal(await rescheduled.evaluate(el => el.getBoundingClientRect().y), y, 'same requirement on the same row');
   await expect(app().locator('[data-attention=complete]').first()).toBeInViewport();
   await unread.click();
   await attr('reading', 'EVT-REV2-R101-1').click();

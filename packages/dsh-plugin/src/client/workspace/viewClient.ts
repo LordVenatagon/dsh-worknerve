@@ -7,12 +7,12 @@ import { clearSceneStorage } from './scene.ts';
 const base = '/__worknerve_next';
 export type WorkspaceCommand = 'grant' | 'revoke' | 'next';
 type Action = WorkspaceCommand | 'seen';
-type Panel = 'loading' | 'recovering' | 'legacy' | 'revoked' | 'granted' | 'error';
+type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
   | Readonly<{ state: 'ready'; view: View; seen: ReadonlySet<string>; refreshing: boolean }>
 );
-const panel = (state: Panel): State => ({ state, pendingAction: null, failure: '' });
+const panel = (state: Panel): State => ({ state, pendingAction: state === 'revoking' ? 'revoke' : null, failure: '' });
 const denied = (response: Response) => response.status === 401 || response.status === 403;
 const validVersion = (n: number) => Number.isSafeInteger(n) && n > 0;
 function valid(snapshot: Snapshot) {
@@ -42,7 +42,7 @@ export function createWorkspaceClient() {
     command?.abort();
     command = undefined;
     lifetime = new AbortController();
-    if (state === 'revoked' || state === 'legacy') clearSceneStorage();
+    if (state === 'revoking' || state === 'revoked' || state === 'legacy') clearSceneStorage();
     publish(panel(state));
   }
 
@@ -61,7 +61,7 @@ export function createWorkspaceClient() {
     const watch = watchStream(signal, () => {
       if (signal.aborted) return;
       const current = getSnapshot();
-      if (!retry || current.state !== 'ready' || current.pendingAction === 'revoke') return fail();
+      if (!retry || current.state !== 'ready') return fail();
       // Discard the old view. Only a fresh authorized open can restore it.
       // A retry carries a lower bound, never business data or a command.
       const { version, digest, sourceRevision } = current.view.snapshot;
@@ -167,7 +167,8 @@ export function createWorkspaceClient() {
 
   async function send(action: Action, receipt?: string) {
     const current = getSnapshot();
-    if (action === 'grant' ? current.state !== 'revoked' : current.state !== 'ready') return;
+    const retryRevoke = action === 'revoke' && current.state === 'revoke-failed';
+    if (action === 'grant' ? current.state !== 'revoked' : current.state !== 'ready' && !retryRevoke) return;
     const reading = action === 'seen';
     let signal = lifetime.signal;
     if (!reading) {
@@ -175,16 +176,20 @@ export function createWorkspaceClient() {
       // The host may publish the change before replying to the command.
       // Revocation must never wait for that reply, even after the new view paints.
       if (current.pendingAction && !(action === 'revoke' && current.pendingAction === 'next')) return;
-      command?.abort();
+      // Clear the display and retire the entire stream (including all
+      // its timers) before issuing a revocation with its own deadline.
+      if (action === 'revoke') reset('revoking');
+      else command?.abort();
       command = new AbortController();
       signal = command.signal;
-      publish({ ...current, pendingAction: action, failure: '' });
+      if (action !== 'revoke') publish({ ...current, pendingAction: action, failure: '' });
     }
     // A lost reply must not leave the play control blocked indefinitely,
     // nor imply that an already accepted command is safe to repeat.
     const timeout = reading ? undefined : setTimeout(() => {
-      if (!signal.aborted) reset('error');
+      if (!signal.aborted) reset(action === 'revoke' ? 'revoke-failed' : 'error');
     }, responseTimeout);
+    if (timeout) signal.addEventListener('abort', () => clearTimeout(timeout), { once: true });
     try {
       const response = await fetch(base + '/control', {
         method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
@@ -208,6 +213,7 @@ export function createWorkspaceClient() {
       if (action === 'revoke') return reset('revoked');
       if (receipt) acknowledge(receipt);
     } catch {
+      if (!signal.aborted && action === 'revoke') return reset('revoke-failed');
       if (!signal.aborted && action === 'next') return reset('error');
       if (!signal.aborted) publish({ ...getSnapshot(), failure: reading
         ? '查看状态未保存，重新打开这条记录可重试。' : '操作未完成，请检查连接后重试。' });
@@ -227,7 +233,10 @@ export function createWorkspaceClient() {
       else void connect(true);
       return () => reset('loading');
     },
-    reconnect: () => connect(),
+    reconnect: async () => {
+      const state = getSnapshot().state;
+      if (state !== 'revoking' && state !== 'revoke-failed') await connect();
+    },
     control: (action: WorkspaceCommand) => send(action),
     markSeen: (receipt: string) => send('seen', receipt),
     canRemember: () => getSnapshot().state === 'ready'

@@ -382,3 +382,61 @@ test('a lost or malformed control acknowledgement never invites another blind ad
     assert.equal(state().view, undefined);
   }
 });
+
+test('late revoke owns its deadline, hides data at once and cannot be interrupted by the old version timeout', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = Promise.withResolvers();
+  let revoking;
+  const { client, streams, state } = harness(t, (path, init) => {
+    if (path !== 'control') return;
+    if (JSON.parse(init.body).action === 'next') return accepted(2);
+    revoking = init.signal;
+    return reply.promise;
+  });
+  await turn();
+  const stream = streams[0];
+  stream.emit({ type: 'keepalive' });
+  stream.emit(frame(1));
+  await client.control('next');
+  t.mock.timers.tick(7500);
+  const command = client.control('revoke');
+  assert.equal(state().state, 'revoking');
+  assert.equal(state().view, undefined);
+  assert.ok(stream.closed);
+  await client.reconnect();
+  t.mock.timers.tick(850);
+  stream.onerror();
+  stream.emit(frame(2));
+  assert.equal(state().state, 'revoking');
+  assert.equal(revoking.aborted, false);
+  reply.resolve(Response.json({ ok: true }));
+  await command;
+  assert.equal(state().state, 'revoked');
+  assert.equal(streams.length, 1);
+});
+
+test('an unconfirmed revocation stays closed to data and supports an explicit retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  const actions = [];
+  const { client, streams, state } = harness(t, (path, init) => {
+    if (path !== 'control') return;
+    actions.push(JSON.parse(init.body).action);
+    if (actions.length === 1) return pending.promise;
+  });
+  await turn();
+  streams[0].emit(frame(1));
+  const first = client.control('revoke');
+  t.mock.timers.tick(8000);
+  assert.equal(state().state, 'revoke-failed');
+  await client.reconnect();
+  await client.control('next');
+  await client.control('grant');
+  assert.equal(streams.length, 1);
+  assert.equal(state().view, undefined);
+  await client.control('revoke');
+  pending.resolve(new Response(null, { status: 500 }));
+  await first;
+  assert.deepEqual(actions, ['revoke', 'revoke']);
+  assert.equal(state().state, 'revoked');
+});

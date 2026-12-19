@@ -261,7 +261,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       if (sceneReady.current) return;
       sceneReady.current = true;
       const saved = loadScene(v);
-      if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack })) return;
+      if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots })) return;
       selection.current = nav.c.key;
       detailsRef.current = saved.details;
       inspect(saved.details);
@@ -273,7 +273,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     }, []);
     const currentScene = (): Scene => ({
       version: 1,
-      camera: { ...nav.c },
+      camera: { ...nav.c }, slots: nav.world.slots,
       stack: nav.stack.map(bookmark => ({ c: { ...bookmark.c }, ...(bookmark.focus !== undefined ? { focus: bookmark.focus } : {}) })),
       details: detailsRef.current,
       compare: comparedRef.current,

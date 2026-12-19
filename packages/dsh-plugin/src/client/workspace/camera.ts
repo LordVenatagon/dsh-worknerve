@@ -1,7 +1,7 @@
-import { bindReading, type LocatedTarget } from './scene.ts';
+import { bindReading, validSlots, type LocatedTarget } from './scene.ts';
 import { timelineLocation } from './signals.ts';
 import { day, keyOf, type Filter, type Target, type View } from './data.ts';
-import { anchored, buildWorld, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
+import { anchored, buildWorld, restoredLayout, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
 import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
@@ -110,7 +110,7 @@ export class CameraDriver {
   }
   /** Restore an observation saved in this browser. Only places and business
    * objects still present in the current authorized view are accepted. */
-  restore(state: { c: unknown; stack?: ReadonlyArray<{ c: unknown; focus?: unknown }> }): boolean {
+  restore(state: { c: unknown; slots?: number[]; stack?: ReadonlyArray<{ c: unknown; focus?: unknown }> }): boolean {
     const filters: Filter[] = ['active', 'completed', 'changed', 'late', 'blocked', 'all'];
     const saved = (raw: any): Camera | undefined => {
       if (!raw || typeof raw !== 'object') return;
@@ -131,9 +131,15 @@ export class CameraDriver {
         ...(key && this.view.taskHistory.get(key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
         ...(key && Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}) });
     };
-    const camera = saved(state?.c);
+    let camera = saved(state?.c);
     if (!camera) return false;
     this.stop();
+    const slots = state.slots;
+    if (validSlots(this.view, slots) && slots.some((index, i) => this.world.slots[i] !== index)) {
+      this.world = buildWorld(this.view, restoredLayout(this.view, slots));
+      this.zero = this.start();
+      camera = saved(state.c)!;
+    }
     this.initial = false;
     this.c = camera;
     this.stack = (Array.isArray(state.stack) ? state.stack : []).flatMap(entry => {
