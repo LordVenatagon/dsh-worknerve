@@ -73,7 +73,8 @@ try {
   expect(output).toContain('WORKNERVE_NEXTGEN_HOST_MODE nextgen');
   browser = await chromium.launch({ channel: 'chrome' });
   // Anonymous peer must be rejected before touching the NextGen runtime.
-  for (const path of ['/__worknerve_next/workspace', '/__worknerve_next/events', '/__worknerve_next/viewer']) {
+  for (const path of ['/__worknerve_next/workspace', '/__worknerve_next/workspace?taskId=T-104-4-4',
+    '/__worknerve_next/workspace?taskId=T-104-4-4&documentId=DOC-104-RETEST&digest=old', '/__worknerve_next/events', '/__worknerve_next/viewer']) {
     const response = await fetch(origin + path);
     assert.ok([401, 403].includes(response.status), path + ' anonymous access should be rejected, got ' + response.status);
     if (path.endsWith('/viewer')) {
@@ -114,7 +115,13 @@ try {
     const ambiguous = await api.get(origin + '/__worknerve_next/workspace?requirementId=R-101' + extra);
     assert.equal(ambiguous.status(), 400);
   }
-  for (const query of ['?depth=2', '?requirementID=R-101', '?version=1&version=2',
+  const focused = '/__worknerve_next/workspace?taskId=T-104-4-4';
+  const report = digest => focused + '&' + new URLSearchParams({ documentId: 'DOC-104-RETEST', digest });
+  assert.equal((await api.get(origin + focused.replace('T-104-4-4', 'PH-104-4'))).status(), 404);
+  for (const query of ['?taskId=', '?taskId=T-104-4-4&depth=1', '?taskId=T-104-4-4&version=1',
+    '?taskId=T-104-4-4&requirementId=R-104', '?taskId=T-104-4-4&taskId=T-104-4-4',
+    '?taskId=T-104-4-4&objectId=DOC-104-DESIGN', '?taskId=T-104-4-4&documentId=DOC-104-DESIGN',
+    '?taskId=T-104-4-4&documentId=A&documentId=B&digest=old', '?depth=2', '?requirementID=R-101', '?version=1&version=2',
     '?objectId=R-101&version=1', '?objectId=R-101&depth=1&depth=2']) {
     for (const route of ['workspace', 'events']) {
       const ambiguous = await api.get(origin + '/__worknerve_next/' + route + query, { timeout: 4000 });
@@ -146,7 +153,8 @@ try {
     assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'method-not-allowed' });
   }
 
-  for (const query of ['?version=1', '?requirementId=R-101', '?objectId=R-101']) {
+  for (const query of ['?version=1', '?requirementId=R-101', '?objectId=R-101', '?taskId=T-104-4-4',
+    '?taskId=T-104-4-4&documentId=DOC-104-DESIGN&digest=old']) {
     response = await api.get(origin + '/__worknerve_next/events' + query, { timeout: 4000 });
     assert.equal(response.status(), 400);
     assert.equal((await response.json()).reason, 'invalid-query');
@@ -229,6 +237,23 @@ try {
     assert.deepEqual(check, latest.verification.checks.find(c => c.taskId === check.taskId));
     assert.deepEqual(release, latest.verification.releases.find(c => c.phaseId === release.phaseId));
     assert.equal(check.result, revision === 4 ? 'mixed' : 'failed');
+    const task = await (await api.get(origin + focused)).json();
+    assert.equal(task.digest, latest.digest);
+    assert.equal(task.parent.requirement.id, 'R-104');
+    assert.deepEqual(task.check, check);
+    assert.ok(task.documents.every(doc => !('text' in doc)));
+    assert.ok(!('unread' in task) && !('workCalendar' in task));
+    const material = await api.get(origin + report(task.digest));
+    assert.equal(material.status(), revision === 4 ? 200 : 404);
+    if (revision === 4) {
+      const doc = await material.json();
+      assert.equal(doc.document.text, latest.documents.find(d => d.id === doc.document.id).text);
+      assert.equal(doc.digest, latest.digest);
+      const changed = await api.get(origin + report(initial.snapshot.digest));
+      assert.equal(changed.status(), 409);
+      assert.deepEqual(await changed.json(), { status: 'unavailable', reason: 'basis-changed' });
+      console.log('R-104 context bytes', Buffer.byteLength(JSON.stringify(branch)), Buffer.byteLength(JSON.stringify(task)));
+    }
     assert.equal(release.testIds.length, 4);
     assert.equal(release.passed, 1);
   }
@@ -265,6 +290,11 @@ try {
   assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'revoked' });
   response = await api.get(origin + '/__worknerve_next/viewer');
   assert.equal(response.status(), 403);
+  for (const path of [focused, report(latest.digest)]) {
+    const denied = await api.get(origin + path);
+    assert.equal(denied.status(), 403);
+    assert.deepEqual(await denied.json(), { status: 'unavailable', reason: 'revoked' });
+  }
   assert.equal((await mark(receipt)).status(), 403);
   assert.equal((await updateCalendar()).status(), 403);
   const revokedViewer = await response.text();
@@ -297,6 +327,10 @@ try {
   assert.equal(response.status(), 200);
   const restarted = await response.json();
   assert.equal(restarted.snapshot.version, 4);
+  const restoredTask = await (await page2.request.get(origin2 + focused)).json();
+  assert.equal(restoredTask.digest, restarted.snapshot.digest);
+  assert.equal(restoredTask.check.result, 'mixed');
+  assert.match((await (await page2.request.get(origin2 + report(restoredTask.digest))).json()).document.text, /1,280/);
   assert.equal(restarted.snapshot.workCalendar.revision, 2);
   assert.deepEqual(restarted.snapshot.workCalendar.days, calendarFrame.calendar.days);
   assert.deepEqual(restarted.snapshot.events, latest.events);

@@ -130,6 +130,29 @@ await workspace.calendarReady();
 已授权的 `GET /__worknerve_next/workspace?requirementId=R-104` 返回相同的 `verification`。其中 `checks` 区分每轮结果、不同环境和版本的结论以及任务状态，`releases` 列出实际依赖的测试、其他任务和待核引用。重读历史版本会以当时的来源重新计算。旧宿主没有提供此字段时，仍可查看各轮记录，已完成测试的结论保留为待核。
 7. 在“合成数据”撤销授权，确认索引、详情、共同观察和个人清单全部消失。恢复授权后显式重连，按最新快照重新读取。
 
+### 只查当前任务和指定报告
+
+在获准的 DSH Web 会话里，第四轮复测到达后，先读 `GET /__worknerve_next/workspace?taskId=T-104-4-4`。看 `check.scopes` 中的三个版本和四次运行，`prerequisites` 与 `linkedTasks` 指向回执映射和发布决策。按 `edges` 对照复测事件、报告和证据。返回的 `documents` 只含版本和引用。通过同一授权会话按需取得一份正文。
+
+```js
+const endpoint = '/__worknerve_next/workspace';
+const taskId = 'T-104-4-4';
+const result = await fetch(endpoint + '?' + new URLSearchParams({ taskId }));
+if (!result.ok) throw Error('无法读取当前任务');
+const task = await result.json();
+const report = task.documents.find(d => d.id === 'DOC-104-RETEST');
+if (report) {
+  const params = new URLSearchParams({ taskId, documentId: report.id, digest: task.digest });
+  const response = await fetch(endpoint + '?' + params);
+  if (response.status === 409) throw Error('业务观察已更新，请重新核对任务');
+  if (!response.ok) throw Error('当前无法取得报告');
+  const { document } = await response.json();
+  // document.text 为可选的非可信纯文本。
+}
+```
+
+此读取不改个人已读。任务或文档不在所选范围内返回 404，撤权后拒绝，两次查询之间业务摘要变化返回 409。任务摘要和文档分别限 32 KiB 和 128 KiB，超限返回 413。不能混入历史版本、其他选择器、重复字段或用来订阅实时流。实跑见 [DSH 宿主验证](../../tests/host/dsh-nextgen-host.mjs)。
+
 ### 找依据与对照
 
 从“需求动态”筛选 `EVD-104-RETEST`，打开证据后点“定位这轮测试”。核对第 4 轮的构建、结果和 17:12:00 的来源时间，证据本身晚 5 秒形成。按 `Esc` 回证据，点观察时间可单独定位 17:12:05。再按 `Esc` 回证据，继续返回可恢复原筛选。Agent 活动时间、设计文档的更新时间也可定位。复测报告也可直接定位。仅有任务归属或相同时间的交付物保留原信息，不自动匹配轮次。

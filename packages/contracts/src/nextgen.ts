@@ -299,6 +299,8 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
 export type NextGenQuery =
   | Readonly<{ kind: 'workspace'; version?: number }>
   | Readonly<{ kind: 'requirement'; requirementId: string }>
+  | Readonly<{ kind: 'task'; taskId: string }>
+  | Readonly<{ kind: 'task-document'; taskId: string; documentId: string; digest: string }>
   | Readonly<{ kind: 'neighborhood'; objectId: string; depth?: number }>;
 
 /** Current authorized branch. A direct reference may point outside the
@@ -311,11 +313,32 @@ export type NextGenRequirementContext = Readonly<{
   related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
 }>;
 
+type ReadBasis = Pick<NextGenRequirementContext, 'version' | 'digest' | 'sourceRevision' | 'observedAt' | 'businessTimeZone'>;
+type TaskRef = Omit<NextGenTask, 'dependsOn' | 'relatedDocumentIds' | 'evidenceIds' | 'agentActivityIds'>;
+type Material = Omit<NextGenDocument, 'links'>;
+
+/** Focused read on the current authorized observation. Only direct neighbors
+ * are described. A document body is selected separately against this digest. */
+export type NextGenTaskContext = ReadBasis & Readonly<{
+  parent: Readonly<{
+    requirement: Omit<NextGenRequirement, 'changes' | 'phases'>;
+    phase: Omit<NextGenPhase, 'tasks'>;
+  }>;
+  task: NextGenTask;
+  outlook: NextGenOutlook;
+  check?: NextGenTestCheck;
+  prerequisites: readonly NextGenPrerequisite[];
+  linkedTasks: readonly TaskRef[];
+  documents: readonly Omit<NextGenDocument, 'text'>[];
+}> & Pick<NextGenSourceSnapshot, 'people' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
+
+export type NextGenTaskDocument = ReadBasis & Readonly<{ taskId: string; document: Material }>;
+
 export type NextGenQueryResult =
   | Readonly<{ status: 'ok'; snapshot: NextGenWorkspaceSnapshot }>
-  | (Readonly<{ status: 'ok' }> & NextGenRequirementContext)
+  | (Readonly<{ status: 'ok' }> & (NextGenRequirementContext | NextGenTaskContext | NextGenTaskDocument))
   | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
-  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' }>;
+  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' | 'basis-changed' | 'budget-exceeded' }>;
 
 /** Authenticated demo viewer binding for the personal default view.
  * Only the built-in synthetic demonstration environment supplies this
