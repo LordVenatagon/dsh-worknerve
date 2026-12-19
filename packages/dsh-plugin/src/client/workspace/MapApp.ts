@@ -15,7 +15,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
     if (state === 'ready') return h(Surface, {
-      view: snapshot.view, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
+      view: snapshot.view, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
     });
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';

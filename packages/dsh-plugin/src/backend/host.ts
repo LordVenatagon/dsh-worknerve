@@ -61,6 +61,9 @@ async function readJson(request: any): Promise<JsonObject> {
 }
 
 export async function apply(ctx: any) {
+  if (process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen' &&
+      process.env.WORKNERVE_DSH_NEXTGEN_R101_URL !== undefined && externalSourceConfigured)
+    throw new Error('Choose one synthetic schedule reader');
   const dbPath = databasePath();
   let runtime: ManagedRuntime | undefined;
   let views = new Map<string, View>();

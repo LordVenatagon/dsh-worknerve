@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { scheduleFeed } from '../../packages/dsh-plugin/src/backend/nextgen-schedule.ts';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import {
+  buildBuiltinNextGenRevision, buildR101SourceBaseline, createNextGenWorkspaceRuntime,
+  createBuiltinSyntheticRequirementsSource, createHttpSyntheticRequirementsSource, readRequirementReadUnit
+} from '@worknerve/dsh-plugin/backend';
+
+function incoming(revision = 7, options = {}) {
+  const date = revision === 7 ? '2026-12-20' : '2026-12-22';
+  const occurredAt = revision === 7 ? '2026-12-15T02:30:00Z' : '2026-12-15T06:45:00Z';
+  return readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({ revision, date, occurredAt, ...options }));
+}
+async function setup(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'nextgen-source-'));
+  const options = { databasePath: join(dir, 'trial.sqlite'), r101Stream: 'case' };
+  let runtime = createNextGenWorkspaceRuntime(options);
+  t.after(() => {
+    runtime.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  assert.equal((await runtime.ingest(buildR101SourceBaseline())).status, 'ok');
+  return {
+    get runtime() { return runtime; }, options,
+    restart() { runtime.close(); runtime = createNextGenWorkspaceRuntime(options); },
+    read(version) { return runtime.query('A', { kind: 'workspace', version }).snapshot; },
+    receive: next => runtime.receiveR101(() => next)
+  };
+}
+
+test('two-page schedule updates the portfolio, both SQL reads, source evidence, receipts and replay across restart', async t => {
+  const env = await setup(t);
+  const view = env.runtime.openView('A');
+  const events = [];
+  view.observe({ kind: 'workspace' }, { onEvent: e => events.push(e.type) });
+  const initial = env.read();
+  assert.equal(initial.requirements.length, 22);
+  const row = initial.requirements[0];
+  assert.equal(row.currentPlan, '2026-12-18');
+  assert.deepEqual(row.changes, []);
+  assert.equal(initial.events.some(e => e.requirementId === row.id && e.type === 'rescheduled'), false);
+  for (const stamp of JSON.stringify(initial).match(/2026-\d\d-\d\dT[^"]+Z/g) ?? [])
+    assert.ok(Date.parse(stamp) <= Date.parse(initial.observedAt), stamp);
+  assert.equal(await env.runtime.receiveR101(after => { assert.equal(after, 6); return incoming(); }), 'ok');
+  const first = env.read();
+  assert.equal(first.requirements[0].currentPlan, '2026-12-20');
+  assert.deepEqual(first.unread.map(n => n.id), ['R-101/change/0']);
+  assert.equal(view.markSeen(first.unread[0].receipt), true);
+  assert.equal(await env.receive(incoming()), 'replayed');
+  assert.equal(await env.receive({ status: 'unchanged' }), 'replayed');
+  assert.equal(await env.receive(incoming(8)), 'ok');
+  assert.deepEqual(events, ['snapshot', 'invalidate', 'snapshot', 'seen', 'invalidate', 'snapshot']);
+  const last = env.read();
+  assert.equal(last.version, 3);
+  assert.equal(last.requirements[0].currentPlan, '2026-12-22');
+  assert.deepEqual(last.requirements[0].nextNode, row.nextNode);
+  assert.deepEqual(last.requirements[0].changes.map(c => c.basis.version), [7, 8]);
+  assert.deepEqual(last.requirements.slice(1), initial.requirements.slice(1));
+  for (const key of ['people', 'events', 'systems', 'documents', 'edges', 'evidence', 'agentActivities'])
+    assert.deepEqual(last[key], initial[key]);
+  assert.deepEqual(last.unread.map(n => n.id), ['R-101/change/1']);
+  env.restart();
+  assert.equal(await env.runtime.receiveR101(after => { assert.equal(after, 8); return incoming(8); }), 'replayed');
+  assert.equal(await env.receive(incoming(7)), 'stale');
+  assert.deepEqual(env.read(), last);
+  assert.equal(env.read(2).requirements[0].currentPlan, '2026-12-20');
+  assert.equal('unread' in env.read(2), false);
+  assert.deepEqual(env.runtime.query('A', { kind: 'requirement', requirementId: 'R-101' }).requirement, last.requirements[0]);
+  assert.equal((await env.runtime.ingest(buildBuiltinNextGenRevision(4))).status, 'conflict');
+  for (const r101Stream of [undefined, 'different']) {
+    assert.throws(() => createNextGenWorkspaceRuntime({ ...env.options, r101Stream }), /stream does not match/);
+  }
+});
+
+test('second-page mismatch, gap, malformed basis and conflicting repeat never advance or replace a portfolio', async t => {
+  const env = await setup(t);
+  const before = env.read();
+  for (const patch of [
+    { revision: 8 }, { requirementId: 'R-102' }, { items: [] }, { coverage: 'partial' },
+    { occurrence: { occurredAt: '2026-02-30T12:00:00Z' } },
+    { occurrence: { basis: { id: 'other', label: 'other' } } }
+  ]) {
+    const reading = structuredClone(await incoming());
+    Object.assign(reading.pages[1], patch);
+    assert.ok(['incomplete', 'invalid'].includes(await env.receive(reading)));
+  }
+  assert.equal(await env.receive(incoming(8)), 'gap');
+  assert.equal(await env.receive(incoming(7, { basis: { id: 'a', label: 'b' } })), 'invalid');
+  assert.equal(await env.receive(incoming(7, { basis: { id: 'a', label: 'b', observedAt: '2026-12-15T01:33:00Z' } })), 'invalid');
+  assert.equal(await env.receive(incoming(7, { date: '2026-12-18' })), 'invalid');
+  assert.equal(await env.receive({ status: 'unavailable' }), 'unavailable');
+  assert.deepEqual(env.read(), before);
+  const noTime = { occurredAt: undefined, basis: { id: 'ref', label: '来源未给出发生时刻', observedAt: '2026-12-15T02:31:00Z' } };
+  assert.equal(await env.receive(incoming(7, noTime)), 'ok');
+  assert.equal(await env.receive(incoming()), 'conflict');
+  const last = env.read();
+  assert.equal('occurredAt' in last.requirements[0].changes[0], false);
+  assert.equal(last.unread.length, 0);
+  assert.equal(last.version, 2);
+});
+
+test('abort inside the SQL transaction rolls back schedule, receipts, current rows and cursor together', async t => {
+  const env = await setup(t);
+  const db = new DatabaseSync(env.options.databasePath);
+  try {
+    db.exec("CREATE TRIGGER fail_cursor BEFORE UPDATE OF value ON nextgen_meta WHEN OLD.key='r101Source' BEGIN SELECT RAISE(ABORT, 'rollback'); END");
+    assert.equal(await env.receive(incoming()), 'unavailable');
+    assert.equal(db.prepare('SELECT count(*) n FROM nextgen_snapshot_version').get().n, 1);
+    assert.equal(db.prepare('SELECT count(*) n FROM nextgen_receipt').get().n, 1);
+    assert.equal(db.prepare('SELECT count(*) n FROM nextgen_unread').get().n, 0);
+    assert.equal(env.read().requirements[0].currentPlan, '2026-12-18');
+    db.exec('DROP TRIGGER fail_cursor');
+  } finally { db.close(); }
+  env.restart();
+  assert.equal(await env.receive(incoming()), 'ok');
+  assert.equal(env.read().version, 2);
+});
+
+test('a pending read cannot cross revocation, a racing writer or shutdown', async t => {
+  const env = await setup(t);
+  const unit = await incoming();
+  const old = env.runtime.openView('A');
+  const delayed = Promise.withResolvers();
+  const pending = env.receive(delayed.promise);
+  env.runtime.revoke('A');
+  let calls = 0;
+  assert.equal(await env.runtime.receiveR101(() => { calls++; return unit; }), 'revoked');
+  assert.equal(calls, 0);
+  env.runtime.grant('A');
+  delayed.resolve(unit);
+  assert.equal(await pending, 'revoked');
+  assert.equal(old.query({ kind: 'workspace' }).status, 'unavailable');
+  assert.equal(env.read().version, 1);
+  const results = await Promise.all([env.receive(unit), env.receive(unit)]);
+  assert.deepEqual(results.sort(), ['ok', 'stale']);
+  assert.equal(env.read().unread.length, 1);
+  const closing = env.receive(incoming(8));
+  env.restart();
+  assert.equal(await closing, 'revoked');
+  assert.equal(env.read().version, 2);
+});
+
+test('poll uses one granted two-page request, retries failed reads and cancels pending pages on revoke', { timeout: 12500 }, async t => {
+  const env = await setup(t);
+  const pages = (await incoming()).pages;
+  let reads = 0, mode = 'split';
+  const waiting = Promise.withResolvers(), ended = Promise.withResolvers();
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const page = Number(url.searchParams.get('page'));
+    reads++;
+    res.setHeader('Content-Type', 'application/json');
+    if (url.searchParams.get('after') === '7') {
+      res.once('close', () => ended.resolve());
+      waiting.resolve();
+      return;
+    }
+    const value = mode === 'split' && page === 2 ? { ...pages[1], revision: 8 } : pages[page - 1];
+    res.end(JSON.stringify(value));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = 'http://127.0.0.1:' + server.address().port + '/requirements/case';
+  const feed = scheduleFeed(url, false);
+  t.after(() => { feed.stop(); server.close(); server.closeAllConnections(); });
+  const statuses = [], versions = [];
+  feed.subscribe(status => {
+    statuses.push(status);
+    versions.push(env.read().version);
+    if (status === 'invalid') mode = 'complete';
+  });
+  feed.start(env.runtime);
+  feed.start(env.runtime);
+  await waiting.promise;
+  assert.deepEqual(statuses, ['connecting', 'invalid', 'current']);
+  assert.deepEqual(versions, [1, 1, 2]);
+  assert.equal(reads, 5);
+  assert.equal(env.read().version, 2);
+  env.runtime.revoke('A');
+  feed.stop();
+  await ended.promise;
+  assert.equal(env.runtime.meta().version, 2);
+  assert.equal(env.read(), undefined);
+});
+
+test('only an explicit loopback path is allowed, no redirect, truncated second page or oversized body advances', async t => {
+  for (const invalid of ['https://example.invalid:443/requirements/case','http://user@127.0.0.1:8181/requirements/case',
+    'http://localhost:8181/requirements/case', 'http://127.0.0.1:8123/requirements/case?token=t',
+    'http://127.0.0.1:8181/requirements/../elsewhere', 'http://127.0.0.1:65536/requirements/case']) {
+    assert.throws(() => scheduleFeed(invalid, false), /Invalid local/);
+  }
+  const pages = (await incoming()).pages;
+  const env = await setup(t);
+  let mode = 'redirect', redirected = false;
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/unexpected') { redirected = true; return res.writeHead(500).end(); }
+    if (mode === 'redirect') return res.writeHead(302, { Location: '/unexpected' }).end();
+    if (mode === 'empty') return res.writeHead(204).end();
+    if (mode === 'big') return res.end(' '.repeat(66000));
+    if (url.searchParams.get('page') === '1') return res.end(JSON.stringify(pages[0]));
+    if (mode === 'missing') return res.writeHead(204).end();
+    res.end('{"page":');
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const url = 'http://127.0.0.1:' + server.address().port + '/requirements/case';
+  for (const [kind, expected] of [['redirect', 'unavailable'], ['empty', 'replayed'], ['big', 'invalid'],
+    ['missing', 'unavailable'], ['truncated', 'invalid']]) {
+    mode = kind;
+    const result = await env.runtime.receiveR101(after => readRequirementReadUnit(
+      createHttpSyntheticRequirementsSource(url, { after, signal: AbortSignal.timeout(2000) })));
+    assert.equal(result, expected);
+    assert.equal(env.read().version, 1);
+  }
+  assert.equal(redirected, false);
+});

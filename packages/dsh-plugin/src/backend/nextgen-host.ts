@@ -4,7 +4,8 @@
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
 import type { NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
-import { buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
+import { scheduleFeed } from './nextgen-schedule.ts';
+import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -24,24 +25,32 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
   const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen';
   if (!mode) return;
   const trace = options.trace;
+  const url = process.env.WORKNERVE_DSH_NEXTGEN_R101_URL;
+  const source = url === undefined ? undefined : scheduleFeed(url, trace);
   const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
-    : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + '/worknerve-nextgen-workspace.sqlite';
-  const calendar = createBuiltinCalendarSource();
+    : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + (source ? '/worknerve-nextgen-source.sqlite' : '/worknerve-nextgen-workspace.sqlite');
+  const calendar = createBuiltinCalendarSource(source ? 'schedule' : 'demo');
   let runtime: ReturnType<typeof createNextGenWorkspaceRuntime> | undefined;
   let opening: Promise<ReturnType<typeof createNextGenWorkspaceRuntime>> | undefined;
   const streams = new Set<() => void>();
+  let stopping = false;
 
   async function ensureRuntime() {
+    if (stopping) throw new Error('NextGen stopped');
     if (runtime) return runtime;
     if (!opening) {
       opening = (async () => {
-        const created = createNextGenWorkspaceRuntime({ databasePath, calendar: (await calendar).subscription });
+        const created = createNextGenWorkspaceRuntime({
+          databasePath, calendar: (await calendar).subscription, ...(source ? { r101Stream: source.stream } : {})
+        });
         if (created.meta().version === 0) {
-          const initial = await created.ingest(buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
+          const initial = await created.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
           if (initial.status !== 'ok') { created.close(); throw new Error('NextGen initial observation failed: ' + initial.status); }
         }
+        if (stopping) { created.close(); throw new Error('NextGen stopped'); }
         runtime = created;
+        source?.start(created);
         if (trace) console.log('WORKNERVE_NEXTGEN_READY version=' + String(created.meta().version) + ' sourceRevision=' + String(created.meta().sourceRevision));
         return created;
       })().finally(() => { opening = undefined; });
@@ -50,6 +59,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
   }
 
   ctx.effect(() => async () => {
+    stopping = true;
+    source?.stop();
     for (const close of [...streams]) { try { close(); } catch { /* release observers */ } }
     streams.clear();
     if (opening) { try { await opening; } catch { /* startup failure already reported */ } }
@@ -151,12 +162,14 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     response.write(': connected\n\n');
     let ended = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let leaveSource: (() => unknown) | undefined;
     let handle: { cancel(): void } | undefined;
     const write = (event: string, data: object) => { if (!ended && !response.destroyed) response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
     const closeStream = () => {
       if (ended) return;
       ended = true; streams.delete(closeStream);
       clearInterval(heartbeat);
+      leaveSource?.();
       try { handle?.cancel(); } catch { /* already closed */ }
       if (!response.destroyed) response.end();
     };
@@ -173,6 +186,9 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     pulse();
     if (ended) return;
     try {
+      // Status is transport context only. Send it before the first snapshot
+      // so no manual demo control can flash on a live source connection.
+      leaveSource = source?.subscribe(status => write('schedule', { status }));
       handle = view.observe(selector, {
         onEvent(event: any) {
           if (ended || response.destroyed) return;
@@ -221,6 +237,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
         return send(response, { ok: current?.state === 'current', sequence: current?.sequence });
       }
       if (action === 'next') {
+        if (source) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
         const current = active.meta().sourceRevision;
         const target = builtinNextGenRevisions.find(revision => revision > current);
         if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
@@ -230,11 +247,13 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
       }
       if (action === 'revoke') {
         const result = active.revoke('A');
+        if (result.status === 'ok') source?.stop();
         if (trace) console.log('WORKNERVE_NEXTGEN_REVOKE ' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'grant') {
         const result = active.grant('A');
+        if (result.status === 'ok') source?.start(active);
         if (trace) console.log('WORKNERVE_NEXTGEN_GRANT ' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }

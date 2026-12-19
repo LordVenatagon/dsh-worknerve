@@ -12,7 +12,7 @@ import { projection, type Node as Landmark } from './geometry.ts';
 import { draw, colors } from './network.ts';
 import { traceInfo } from './connections.ts';
 import { calendar, routes } from './routes.ts';
-import type { WorkspaceCommand } from './viewClient.ts';
+import type { ScheduleHealth, WorkspaceCommand } from './viewClient.ts';
 import { control, icon, type UI } from './ui.ts';
 import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
@@ -40,6 +40,7 @@ interface Props {
   seen?: ReadonlySet<string>;
   pendingAction: WorkspaceCommand | null;
   refreshing: boolean;
+  schedule?: ScheduleHealth;
   failure: string;
 }
 type Menu = 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
@@ -58,7 +59,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, control: send, canRemember, pendingAction, refreshing, failure, seen, markSeen }: Props) {
+  return function Surface({ view: v, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -104,6 +105,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       return () => clearTimeout(timer);
     }, [syncing]);
     const updating = syncing && slow;
+    const blocked = !!schedule && schedule !== 'current' && schedule !== 'connecting';
+    const sourceNote = schedule && {
+      connecting: '正在核对 R-101 的两页来源，暂时显示上次确认的计划。',
+      current: 'R-101 改期由独立合成来源自动送达。其他需求保留原计划。',
+      gap: '缺少中间版本，正在补读。R-101 仍显示上次确认的计划。',
+      invalid: 'R-101 来源内容不一致，正在重试。仍显示上次确认的计划。',
+      unavailable: 'R-101 暂时连不上来源，正在重试。仍显示上次确认的计划。'
+    }[schedule];
     const syncNote = refreshing ? '正在更新，仍显示上次数据。' : '正在确认来源更新，请勿重复操作。';
     const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
@@ -462,7 +471,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       close();
       nav.locate(when, t.req, t, onCameraReturn(resume, source));
     };
-    const ui: UI = { h, v, nav, syncNote: updating ? syncNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+    const ui: UI = { h, v, nav, syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       locateTime: (target, when) => {
         const onReturn = readerReturn({ action: target.anchor ?? 'actual' });
         close();
@@ -731,16 +740,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     ];
     const activeFilter = filters.find(f => f[0] === c.filter);
     const [overview, toggleOverview] = React.useState(false);
-    const playButton = () => h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
+    const playButton = () => !schedule && h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
       'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
       onClick: simulate, title: '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
       icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
     const phone = nav.handset;
     const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating,
-      title: updating ? syncNote : '合成数据与连接' },
-      phone ? h('span', null, updating ? '更新中' : playing ? '演示中' : '演示') : h('i', null),
-      !phone && (updating ? '正在更新' : '合成数据'), !phone && icon(h, 'chevron-down', 14));
+      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked,
+      title: updating ? syncNote : sourceNote || '合成数据与连接' },
+      phone ? h('span', null, updating ? '更新中' : blocked ? '重试中' : schedule ? (schedule === 'connecting' ? '核对中' : '合成源') : playing ? '演示中' : '演示') : h('i', null),
+      !phone && (updating ? '正在更新' : blocked ? '来源重试中' : schedule ? '独立合成源' : '合成数据'), !phone && icon(h, 'chevron-down', 14));
     const switchTheme = () => {
       theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
     };
@@ -904,13 +913,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
         menu === 'data' && h('div', { className: 'wn-info wn-connection' },
-          h('strong', null, '演示数据 · 版本 ', v.snapshot.sourceRevision),
+          h('strong', null, schedule ? '独立合成源 · 工作区版本 ' : '演示数据 · 版本 ', schedule ? v.snapshot.version : v.snapshot.sourceRevision),
           h('time', { dateTime: v.snapshot.observedAt }, v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
-          h('p', null, syncing ? syncNote : [
+          h('p', null, syncing ? syncNote : sourceNote || [
             '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
             '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
           ][v.snapshot.sourceRevision - 1]),
-          h('div', { className: 'wn-source-actions' },
+          !schedule && h('div', { className: 'wn-source-actions' },
             h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
               onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
             v.snapshot.sourceRevision < 4 && playButton()),
@@ -975,6 +984,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
-      h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : arrival));
+      h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : arrival));
   };
 }

@@ -13,6 +13,10 @@ import { applySqliteMigrations } from './sqlite-migrations.ts';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
 type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
+export type ScheduleCursor = Readonly<{ stream: string; revision: number; digest: string }>;
+export type ScheduleCommit = Readonly<{
+  cursor: ScheduleCursor; expectedVersion: number; subject: string; generation: number;
+}>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
   | Readonly<{ type: 'seen'; subject: string; generation: number; receipt: string }>
@@ -219,9 +223,21 @@ export function createNextGenStore(database: Database) {
     return true;
   }
 
+  // This source owns only R-101's schedule. The portfolio has a different
+  // revision, and revoking a reader never rewinds a committed source cursor.
+  function scheduleCursor(): ScheduleCursor | undefined {
+    const text = getMetaValue('r101Source');
+    if (text === undefined) return;
+    const c = JSON.parse(text);
+    if (!c || typeof c.stream !== 'string' || !c.stream || !Number.isSafeInteger(c.revision) ||
+        c.revision < 0 || typeof c.digest !== 'string' || !c.digest) throw new Error('Invalid schedule checkpoint');
+    return c;
+  }
+
   function applyObservation(input: Readonly<{
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number;
+    schedule?: ScheduleCommit;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
       current: ReadonlyMap<string, Arrival>; enriched: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
     };
@@ -231,6 +247,21 @@ export function createNextGenStore(database: Database) {
       database.exec('BEGIN IMMEDIATE');
       const m = meta();
       if (!Number.isInteger(expectedEpoch) || expectedEpoch !== m.epoch) { database.exec('ROLLBACK'); return { status: 'stale-epoch' }; }
+      const schedule = input.schedule;
+      const checkpoint = scheduleCursor();
+      if (schedule) {
+        const grant = getGrant(schedule.subject);
+        if (!grant?.active || grant.generation !== schedule.generation) {
+          database.exec('ROLLBACK'); return { status: 'stale-epoch' };
+        }
+        if (m.version !== schedule.expectedVersion || (checkpoint
+          ? checkpoint.stream !== schedule.cursor.stream || checkpoint.revision + 1 !== schedule.cursor.revision
+          : m.version !== 0)) {
+          database.exec('ROLLBACK'); return { status: 'stale' };
+        }
+      } else if (checkpoint) {
+        database.exec('ROLLBACK'); return { status: 'conflict' };
+      }
       const prior = one('SELECT command, digest, version, token, source_revision FROM nextgen_receipt WHERE command = ?', command);
       if (prior) {
         database.exec('COMMIT');
@@ -295,6 +326,8 @@ export function createNextGenStore(database: Database) {
       for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
       run('INSERT INTO nextgen_receipt(command,digest,source_revision,version,token,committed_at) VALUES(?,?,?,?,?,?)', command, digest, sourceRevision, version, token, committedAt);
       run('INSERT INTO nextgen_snapshot_version(version,digest,source_revision,snapshot_json,created_at) VALUES(?,?,?,?,?)', version, digest, sourceRevision, json(snapshot), committedAt);
+      if (schedule) run("INSERT INTO nextgen_meta(key,value) VALUES('r101Source',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        json(schedule.cursor));
       for (const [key, value] of Object.entries({ version: String(version), sourceRevision: String(sourceRevision), digest, command, committedAt })) {
         run('UPDATE nextgen_meta SET value = ? WHERE key = ?', value, key);
       }
@@ -484,6 +517,6 @@ export function createNextGenStore(database: Database) {
   function subscribe(listener: (change: NextGenStoreChange) => void): () => void {
     listeners.add(listener); return () => { listeners.delete(listener); };
   }
-  return { meta, getGrant, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
+  return { meta, getGrant, scheduleCursor, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;
