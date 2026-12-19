@@ -155,7 +155,15 @@ function buildRoute(view: View, row: Row, lane: number, ordinal: number, left: n
 }
 
 export const rowPitch = 170;
-export function buildWorld(view: View, previous?: World, preferred?: string) {
+export type RowLayout = { byId: ReadonlyMap<string, Pick<Route, 'ordinal' | 'lane'>> };
+const slot = (lane: number) => lane < 0 ? -lane * 2 - 1 : lane * 2;
+const laneFor = (slot: number) => slot % 2 ? -(slot + 1) / 2 : slot / 2;
+export function restoredLayout(view: View, slots: readonly number[]): RowLayout {
+  const byId = new Map([...view.req.keys()].sort().map((id, i) =>
+    [id, { ordinal: slots[i], lane: laneFor(slots[i]) }]));
+  return { byId };
+}
+export function buildWorld(view: View, previous?: RowLayout, preferred?: string) {
   // Keep a stable row for each requirement, including off-screen dates.
   const occupied = new Set<number>();
   const routes: Route[] = [];
@@ -170,7 +178,7 @@ export function buildWorld(view: View, previous?: World, preferred?: string) {
   const deferred: Array<[number, Row, number, number]> = [];
   const place = (ordinal: number, row: Row, left: number, right: number, n: number) => {
     const old = previous?.byId.get(row.r.id);
-    const lane = n % 2 ? -(n + 1) / 2 : n / 2;
+    const lane = laneFor(n);
     occupied.add(n);
     const route = buildRoute(view, row, lane, old?.ordinal ?? ordinal, left, right);
     routes.push(route);
@@ -181,7 +189,7 @@ export function buildWorld(view: View, previous?: World, preferred?: string) {
     const dates = row.r.phases.map(dateOf).filter((s): s is string => !!s).map(projectDate);
     const left = Math.min(...dates, projectDate(row.r.originalPlan), projectDate(row.r.currentPlan));
     const right = Math.max(...dates, projectDate(row.r.originalPlan), projectDate(row.r.currentPlan));
-    const index = old ? (old.lane < 0 ? -old.lane * 2 - 1 : old.lane * 2) : -1;
+    const index = old ? slot(old.lane) : -1;
     if (index >= 0 && !occupied.has(index)) place(ordinal, row, left, right, index);
     else deferred.push([ordinal, row, left, right]);
   }
@@ -204,10 +212,14 @@ export function buildWorld(view: View, previous?: World, preferred?: string) {
   const xs = extents.map(n => n.x), ys = extents.map(n => n.y);
   const bounds = { l: Math.min(view.start * unit, ...xs), r: Math.max(view.end * unit, ...xs),
     t: Math.min(0, ...ys) - 90, b: Math.max(0, ...ys) + 90 };
-  return { routes, nodes, byId, bounds, today };
+  // Coordinates alone refer to the wrong row after a priority change.
+  // Encode only a permutation of the current scope, never row contents.
+  const slots = [...byId.keys()].sort().map(id => slot(byId.get(id)!.lane));
+  return { routes, nodes, byId, bounds, today, slots };
 }
 export interface World {
   today: ReturnType<typeof attention>;
+  slots: number[];
   routes: Route[]; nodes: Map<string, Node>; byId: Map<string, Route>;
   bounds: { l: number; r: number; t: number; b: number };
 }

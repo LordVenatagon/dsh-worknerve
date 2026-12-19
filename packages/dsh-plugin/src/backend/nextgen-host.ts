@@ -147,37 +147,50 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean }): vo
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     response.write(': connected\n\n');
     let ended = false;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
     let handle: { cancel(): void } | undefined;
     const write = (event: string, data: object) => { if (!ended && !response.destroyed) response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
     const closeStream = () => {
       if (ended) return;
       ended = true; streams.delete(closeStream);
+      clearInterval(heartbeat);
       try { handle?.cancel(); } catch { /* already closed */ }
       if (!response.destroyed) response.end();
     };
     streams.add(closeStream);
-    handle = view.observe(selector, {
-      onEvent(event: any) {
-        if (ended || response.destroyed) return;
-        if (event.type === 'snapshot') {
-          if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
-          write('snapshot', event as object);
-        } else if (event.type === 'seen') {
-          write('seen', event as object);
-        } else if (event.type === 'invalidate') {
-          if (trace) console.log('WORKNERVE_NEXTGEN_INVALIDATE version=' + String(event.version));
-          write('invalidate', event as object);
-        } else if (event.type === 'closed') {
-          if (trace) console.log('WORKNERVE_NEXTGEN_OBSERVER_CLOSED reason=' + event.reason);
-          if (!ended) {
+    response.once('close', closeStream);
+    // Transport liveness only. There is no revision, scope or business
+    // content in this event. It never advances a domain observation.
+    const pulse = () => {
+      if (response.destroyed || response.writableEnded) return closeStream();
+      if (!response.writableNeedDrain) write('keepalive', {});
+    };
+    heartbeat = setInterval(pulse, 4000);
+    heartbeat.unref();
+    pulse();
+    if (ended) return;
+    try {
+      handle = view.observe(selector, {
+        onEvent(event: any) {
+          if (ended || response.destroyed) return;
+          if (event.type === 'snapshot') {
+            if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
+            write('snapshot', event as object);
+          } else if (event.type === 'seen') {
+            write('seen', event as object);
+          } else if (event.type === 'invalidate') {
+            if (trace) console.log('WORKNERVE_NEXTGEN_INVALIDATE version=' + String(event.version));
+            write('invalidate', event as object);
+          } else if (event.type === 'closed') {
+            if (trace) console.log('WORKNERVE_NEXTGEN_OBSERVER_CLOSED reason=' + event.reason);
             write('closed', event as object);
-            ended = true; streams.delete(closeStream);
-            if (!response.destroyed) response.end();
+            closeStream();
           }
         }
-      }
-    });
-    response.once('close', () => { if (!ended) { ended = true; streams.delete(closeStream); try { handle?.cancel(); } catch { /* closed */ } } });
+      });
+    } catch {
+      closeStream();
+    }
   });
 
   register(base + '/control', async (request: any, response: any) => {

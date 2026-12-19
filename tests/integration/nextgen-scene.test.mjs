@@ -197,3 +197,26 @@ test('returning to corrected evidence keeps the old reading separate without per
   assert.equal(bindReading(updated, { ...item, req: 'R-101' }), undefined);
   assert.notEqual(bindReading(updated, item).revision, 'changed');
 });
+
+test('a fresh authorized baseline recovers the same rows as an uninterrupted update, with numeric slots only', () => {
+  const prior = make(1), next = make(2);
+  const uninterrupted = new CameraDriver(prior, () => {});
+  const before = uninterrupted.world.byId.get('R-103').center.y;
+  const saved = sanitizeScene(prior, { ...rawScene(), slots: uninterrupted.world.slots });
+  const fresh = new CameraDriver(next, () => {});
+  assert.notEqual(fresh.world.byId.get('R-103').center.y, before, 'the new urgency order would move the row');
+  uninterrupted.reconcile(next);
+  assert.ok(saved.slots.every(n => Number.isInteger(n)));
+  assert.equal(sceneKey(prior), sceneKey(next));
+  assert.equal(fresh.restore({ c: saved.camera, slots: saved.slots, stack: saved.stack }), true);
+  assert.equal(fresh.world.byId.get('R-103').center.y, before);
+  assert.equal(fresh.world.byId.get('R-103').row.r.currentPlan, '2026-12-30');
+  assert.deepEqual(fresh.world.slots, uninterrupted.world.slots);
+  for (const [id, route] of uninterrupted.world.byId) {
+    assert.equal(fresh.world.byId.get(id).center.y, route.center.y, id);
+  }
+  const slots = saved.slots;
+  for (const bad of [slots.slice(1), slots.with(0, slots[1]), slots.with(0, -1), slots.with(0, 'secret'), slots.with(0, 1e20)]) {
+    assert.equal(sanitizeScene(next, { ...saved, slots: bad }).slots, undefined);
+  }
+});

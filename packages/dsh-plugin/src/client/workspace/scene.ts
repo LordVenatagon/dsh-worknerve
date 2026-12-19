@@ -13,7 +13,7 @@ export type SceneCamera = {
 };
 export type SceneBookmark = { c: SceneCamera; focus?: string };
 export type Scene = {
-  version: 1; camera: SceneCamera; stack: SceneBookmark[];
+  version: 1; camera: SceneCamera; stack: SceneBookmark[]; slots?: number[];
   details: Target[]; compare: Target[]; fixed: Array<[string, Target]>;
   acknowledged: string[];
 };
@@ -164,6 +164,14 @@ function targets(v: View, list: any, limit: number, cluster: boolean) {
   }).slice(0, limit);
 }
 
+// The scene key is scoped to the exact set of authorized requirements.
+export function validSlots(v: View, slots: unknown): slots is number[] {
+  const n = v.rows.length;
+  if (!Array.isArray(slots) || slots.length !== n) return false;
+  for (const index of slots) if (!Number.isInteger(index) || index < 0 || index >= n) return false;
+  return new Set(slots).size === n;
+}
+
 /** Accept only state valid for this exact authorized workspace/viewer. */
 export function sanitizeScene(v: View, raw: any): Scene | undefined {
   if (!raw || raw.version !== 1) return;
@@ -184,7 +192,8 @@ export function sanitizeScene(v: View, raw: any): Scene | undefined {
   }).slice(0, 16);
   const acknowledged = (Array.isArray(raw.acknowledged) ? raw.acknowledged : [])
     .filter((id: any) => typeof id === 'string' && v.activity.get(id)?.status === 'pending-confirmation').slice(0, 32);
-  return { version: 1, camera: c, stack, details: targets(v, raw.details, 16, true),
+  return { version: 1, camera: c, stack, ...(validSlots(v, raw.slots) ? { slots: raw.slots } : {}),
+    details: targets(v, raw.details, 16, true),
     compare: targets(v, raw.compare, 16, false), fixed, acknowledged };
 }
 

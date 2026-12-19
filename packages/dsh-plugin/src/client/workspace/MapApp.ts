@@ -14,22 +14,32 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
-    if (snapshot.state === 'ready') return h(Surface, {
+    if (state === 'ready') return h(Surface, {
       view: snapshot.view, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
     });
-    const revoked = state === 'revoked';
+    const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
+    const busy = state === 'loading' || state === 'recovering' || state === 'revoking';
+    const [title, note] = {
+      revoked: ['当前没有访问权限', '已清空业务内容。'],
+      revoking: ['正在撤销授权…', '已清空业务内容，正在等待确认。'],
+      'revoke-failed': ['未能确认撤权结果', '业务内容保持隐藏。请检查连接后重试撤权。'],
+      granted: ['权限已恢复', '重新连接后将读取最新数据。'],
+      recovering: ['正在重新连接业务地图…', '暂时收不到最新进度，正在重新核对访问权限。'],
+      loading: ['正在读取业务地图…', ''],
+      error: ['无法确认当前授权或连接已中断', '']
+    }[state];
     return h('section', { className: 'wn', 'data-mp-state': state },
       h('style', null, styles),
       h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
         h('b', null, 'WorkNerve'),
-        h('h2', null, revoked ? '当前没有访问权限' : state === 'granted' ? '权限已恢复'
-          : state === 'loading' ? '正在读取业务地图…' : '无法确认当前授权或连接已中断'),
-        h('p', null, failure || (revoked ? '已清空业务内容。' : state === 'granted' ? '重新连接后将读取最新数据。' : '')),
-        state !== 'loading' && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
-          'data-mp-grant': revoked ? '' : undefined, 'data-mp-reconnect': revoked ? undefined : '',
+        h('h2', null, title),
+        h('p', null, failure || note),
+        !busy && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
+          'data-mp-grant': revoked ? '' : undefined, 'data-mp-reconnect': revoked || retryRevoke ? undefined : '',
           onClick: () => {
             if (revoked) void control('grant');
+            else if (retryRevoke) void control('revoke');
             else void client.reconnect();
-          } }, revoked ? '恢复合成授权' : '重新连接并读取')));
+          } }, revoked ? '恢复合成授权' : retryRevoke ? '重试撤权' : '重新连接并读取')));
   };
 }

@@ -134,8 +134,10 @@ try {
   // Real observe stream: baseline -> control next -> invalidate -> fresh v2 snapshot.
   await page.evaluate(() => {
     window.__nextEvents = [];
+    window.__keepalives = [];
     const es = new EventSource('/__worknerve_next/events');
     window.__nextStream = es;
+    es.addEventListener('keepalive', event => window.__keepalives.push(JSON.parse(event.data)));
     for (const type of ['snapshot', 'invalidate', 'seen', 'closed']) {
       es.addEventListener(type, event => {
         window.__nextEvents.push({ type, data: JSON.parse(event.data) });
@@ -208,6 +210,9 @@ try {
   // Invalid/unknown control does not mutate state.
   response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'malformed-provider-input' } });
   assert.equal((await response.json()).result.status, 'invalid');
+  // Transport-only pulses carry no workspace version or permission data.
+  await expect.poll(() => page.evaluate(() => window.__keepalives.length), { timeout: 6500 }).toBeGreaterThan(1);
+  assert.ok((await page.evaluate(() => window.__keepalives)).every(value => JSON.stringify(value) === '{}'));
   // Revoke closes the observer and denies further reads; grant needs a fresh handle/baseline.
   response = await api.post(origin + '/__worknerve_next/control', { headers: headers(origin), data: { action: 'revoke' } });
   assert.equal((await response.json()).ok, true);

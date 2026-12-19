@@ -71,6 +71,12 @@ export const styles = `
   & .wn-search kbd { font: 11px/18px 'Segoe UI',sans-serif; border: 1px solid var(--line); padding: 0 5px;
     border-radius: 4px; margin-left: auto; background: var(--paper); white-space: nowrap }
   & .wn-sync, & .wn-updated { color: var(--body); font-size: 13px; padding: 8px }
+  & .wn-sync-wait { flex: none; color: var(--warning); font-size: 13px; font-weight: 650 }
+  & .wn-head .wn-sync[data-delayed=true],
+  & .wn-head.wn-phone-head .wn-sync[data-delayed=true] span {
+    background: var(--warn-bg); color: var(--warning); font-weight: 650
+  }
+  & .wn-sync[data-delayed=true] i { background: var(--warning) }
   & .wn-sync i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 2px }
   & .wn-updated { color: var(--accent); background: var(--accent-bg) }
   & .wn-calendar { height: 42px; position: relative; overflow: hidden; cursor: ew-resize; background: var(--rail); touch-action: none }
