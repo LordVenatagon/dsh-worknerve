@@ -38,7 +38,12 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
       // Only the latest scoped outcomes are relevant. A completed repair
       // is a work log entry, never a passing test or a new test item.
       const scopes = v.testScopes.get(t.id) ?? [];
-      const mixed = scopes.some(s => s.outcome === '通过') && scopes.some(s => s.outcome === '未通过');
+      const mixed = v.testOutcome(t.id) === '结果不一致';
+      if (mixed) {
+        // A cross-build conclusion belongs to the test, never to an
+        // isolated old failure. A genuinely ambiguous scope still wins.
+        offer(9, 'task', t.id, '结果不一致', '在不同环境或版本的最近测试中有通过和未通过记录。', scopes[0].runs[0].at);
+      }
       for (const scope of scopes) {
         const run = scope.runs[0];
         if (scope.outcome === '结果待核') {
@@ -48,10 +53,9 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
           const why = incomplete ? '有通过和未通过记录，环境或版本缺失，无法确认是否为同一范围的复测。'
             : '在同一时刻有相互冲突的测试记录。';
           offer(10, 'task', t.id, '结果待核', why + info, run.at);
-        } else if (scope.outcome === '未通过') {
-          event(run, 9, mixed ? '结果不一致' : '未通过记录');
-        } else {
-          event(run, 5, '通过记录');
+        } else if (!mixed) {
+          if (scope.outcome === '未通过') event(run, 9, '未通过记录');
+          else event(run, 5, '通过记录');
         }
       }
     }

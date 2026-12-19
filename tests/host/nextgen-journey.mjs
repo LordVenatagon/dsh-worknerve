@@ -48,6 +48,39 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     await expect(entry).toBeFocused();
     assert.equal(await area.evaluate(el => el.scrollTop), before, 'return to the reading offset and the exact source');
   };
+  const compareBuilds = async (name, run) => {
+    const phase = await read();
+    const focus = attr('spot', 'T-104-4-4');
+    await expect(focus).toContainText('结果不一致');
+    await focus.click();
+    const panel = app().locator('#mp-inspector'), results = panel.locator('[data-results]');
+    await expect(results).toContainText('负责人 许澄');
+    await expect(results.locator('[data-visit-event]')).toHaveCount(3);
+    for (const [id, version, round, state] of [[passed, '16', '4', '通过'], [second, '15', '2', '未通过'], [first, '14', '1', '未通过']]) {
+      const row = results.locator('[data-visit-event="' + id + '"]');
+      await expect(row).toContainText('migration-2026.12.' + version);
+      await expect(row).toContainText('第 ' + round + ' 轮');
+      await expect(row.locator('b')).toHaveText(state);
+    }
+    await expect(panel).toContainText('测试记录 · 共 4 轮');
+    await expect(panel.locator('[data-target="' + failed + '"]')).toContainText('3 条回执缺失');
+    const decision = panel.locator('[data-target="T-104-5-1"]');
+    await expect(decision).toBeInViewport({ ratio: .95 });
+    assert.ok(await panel.locator('.wn-reading').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await snap(name);
+    const entry = results.locator('[data-visit-event="' + run + '"]');
+    await click(entry);
+    await select(run);
+    await key('Escape');
+    await expect(entry).toBeFocused();
+    await decision.click();
+    await expect(panel).toContainText('何川');
+    await expect(panel.locator('[data-target="T-104-4-2"]')).toContainText('受阻');
+    await key('Escape');
+    await expect(decision).toBeFocused();
+    await key('Escape');
+    await assertRestored(phase, 'builds, execution and release return to the same verification phase');
+  };
   const checkVisible = async el => {
     await expect(el).toBeInViewport({ ratio: .95 });
     assert.ok(await el.evaluate(n => {
@@ -253,6 +286,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await click(button('清空共同观察'), 240);
   await key('-');
   await assertRestored(test, 'zoom out to test workspace');
+  await compareBuilds('journey-builds', second);
   await key('Shift+ArrowRight');
   await expect(attr('readiness','PH-104-4')).toContainText('1 / 4 项通过');
   await expect(attr('ready-go','T-104-4-4')).toContainText('结果不一致');
@@ -333,6 +367,10 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   // A notification can be the first entry. Return via the proof to
   // the same filtered list, even when the pass is in another branch.
   const overview = await read();
+  await click(attr('inline', 'R-104').locator('.wn-inline-note'));
+  await compareBuilds('journey-phone-builds', passed);
+  await key('Escape');
+  await assertRestored(overview, 'return from the overview alert');
   await app().locator('.wn-updated').click();
   const query = app().locator('.pop-updates').getByRole('searchbox', { name: '筛选本清单' });
   await query.fill('EVD-104-RETEST');

@@ -22,7 +22,8 @@ import { bindReading, observation, readingIdentity, loadScene, saveScene, type S
 import { styles } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
-import { onCameraReturn, rememberList, restoreList, type ListPlace, type ListTrip, type ReaderPosition, type ReaderTrip } from './listReturn.ts';
+import { keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
+  type ListPlace, type ListTrip, type ReaderPosition, type ReaderTrigger, type ReaderTrip } from './listReturn.ts';
 import { createRecordWindow, type RecordPosition } from './recordWindow.ts';
 import { activityScope, headings, summaryList, summaryStrip } from './overviewSummary.ts';
 import { signalStyles } from './signalStyles.ts';
@@ -390,10 +391,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
         ...(t.match ? { match: t.match } : {}) }]);
     };
-    const returnTarget = React.useRef<string | undefined>(undefined);
+    const returnTarget = React.useRef<ReaderTrigger | undefined>(undefined);
+    // Keep references, reading progress and the list of origin only while
+    // this authorized view is mounted. Revalidate the path on every return.
+    const offsets = React.useRef(new Map<number, ReaderPosition>());
+    const resumeReader = React.useRef<(trip: ReaderTrip) => void>(() => {});
+    resumeReader.current = trip => {
+      selection.current = nav.c.key;
+      offsets.current = trip.offsets;
+      fromRecords.current = trip.list;
+      returnTarget.current = trip.trigger;
+      commit(trip.path);
+      if (!detailsRef.current.length && trip.list) resume.current(trip.list);
+    };
+    const readerReturn = (trigger: ReaderTrigger) => onCameraReturn(resumeReader,
+      rememberReader(detailsRef.current, offsets.current, fromRecords.current, trigger));
     const previous = () => {
       if (detailsRef.current.length > 1) {
-        returnTarget.current = detailsRef.current.at(-1)?.id;
+        returnTarget.current = { object: detailsRef.current.at(-1)!.id };
         commit(detailsRef.current.slice(0, -1));
         return;
       }
@@ -440,12 +455,17 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     };
     const locateRecord = (t: Target, when: number) => {
       const position = range.current;
-      const keepList = summary.kind === 'activity' || position.filter || position.group || position.start;
+      const keepList = keepWindow(summary, position);
       const source = keepList ? listOrigin(t, true) : undefined;
       close();
       nav.locate(when, t.req, t, onCameraReturn(resume, source));
     };
     const ui: UI = { h, v, nav, syncNote: updating ? syncNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+      locateTime: (target, when) => {
+        const onReturn = readerReturn({ action: target.anchor ?? 'actual' });
+        close();
+        nav.locate(when, target.req, target, onReturn);
+      },
       showMine: req => toggle('mine', req),
       compare: compared,
       acknowledged: new Set(acknowledged),
@@ -551,32 +571,18 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
     const results = menu === 'search' ? v.search(query) : [];
     const pick = results[cursor];
     const observing = pick && compared.some(t => keyOf(t) === keyOf(pick));
-    // Keep references, reading progress and the list of origin only while
-    // this authorized view is mounted. Revalidate the path on every return.
-    const offsets = React.useRef(new Map<number, ReaderPosition>());
-    const resumeReader = React.useRef<(trip: ReaderTrip) => void>(() => {});
-    resumeReader.current = trip => {
-      selection.current = nav.c.key;
-      offsets.current = trip.offsets;
-      fromRecords.current = trip.list;
-      returnTarget.current = trip.event;
-      commit(trip.path);
-      if (!detailsRef.current.length && trip.list) resume.current(trip.list);
-    };
     const visit = (t: Target & { snippet?: string }) => {
       const req = t.req ?? (t.kind === 'requirement' ? t.id : null);
       const task = t.kind === 'event' && v.events.get(t.id)?.objectId;
-      const source = task && detailsRef.current.length ? {
-        path: detailsRef.current, offsets: new Map(offsets.current), list: fromRecords.current, event: t.id
-      } : undefined;
-      if (task && nav.followEvent(task, t.id, onCameraReturn(resumeReader, source))) {
+      if (task && nav.followEvent(task, t.id, readerReturn({ event: t.id }))) {
         commit([]);
         menuSet(null);
       } else if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
+        const onReturn = readerReturn({ action: 'place' }) ?? onCameraReturn(resume, listOrigin(t));
         commit([]);
         menuSet(null);
         const node = nav.find(t);
-        if (node) nav.go(node, true, undefined, onCameraReturn(resume, listOrigin(t)));
+        if (node) nav.go(node, true, undefined, onReturn);
       } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
     const detail = details.flatMap(t => resolveReading(t) ?? []).at(-1);
@@ -696,9 +702,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       const place = menu && returning.current;
       returning.current = undefined;
       const item = place && box && restoreList(box, place);
-      const id = detail && returnTarget.current && CSS.escape(returnTarget.current);
+      const trigger = detail && box && returnTarget.current && readerButton(box, returnTarget.current);
       returnTarget.current = undefined;
-      const trigger = id && box?.querySelector<HTMLElement>('[data-target="' + id + '"],[data-edition="' + id + '"],[data-visit-event="' + id + '"]');
       const input = box?.querySelector<HTMLElement>('input,button');
       (item || trigger || input || box)?.focus({ preventScroll: true });
     }, [menu, detail?.kind, detail?.kind === 'change' ? detail.revision : detail?.id,

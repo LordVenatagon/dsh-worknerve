@@ -1,3 +1,4 @@
+import type { LocatedTarget } from './scene.ts';
 import type { Summary } from './signals.ts';
 import type { Spotlight } from './attention.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
@@ -44,6 +45,7 @@ export type UI = {
   v: View;
   nav: CameraDriver;
   open: (target: Target) => void;
+  locateTime: (target: LocatedTarget, when: number) => void;
   trace: (kind: 'person' | 'system', id: string) => void;
   live: Set<string>;
   unread: ReadonlySet<string>;
@@ -64,6 +66,18 @@ export type UI = {
   hot: string | null;
   hover: (id: string | null) => void;
 };
+// Use the same scoped, observed time for the action and the final pin.
+export function timeButton(ui: UI, target: LocatedTarget, label: string, text: 'full' | 'short' | 'stamp' = 'full') {
+  const location = ui.nav.locationOf(target);
+  if (!location || location.when == null || !Number.isFinite(location.when)) return null;
+  const when = location.when;
+  const stamp = text === 'stamp' ? ui.v.time(location.at) : undefined;
+  return ui.h('button', { type: 'button', className: stamp ? 'wn-time-link' : 'wn-locate',
+    'aria-label': stamp ? label + ' ' + stamp : label,
+    'data-reader-action': target.anchor ?? 'actual', title: location.hint,
+    onClick: () => ui.locateTime({ ...target, req: location.req }, when) },
+    stamp ?? (text === 'short' ? '定位' : label), icon(ui.h, 'today', 16));
+}
 export function avatar(ui: UI, id: string) {
   const name = ui.v.name(id);
   return ui.h('span', { className: 'wn-face', key: id, title: name, 'aria-label': name,

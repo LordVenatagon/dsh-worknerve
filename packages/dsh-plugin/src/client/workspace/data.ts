@@ -216,14 +216,17 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       };
     }));
   }
-  const result = (task: Task) => {
-    if (phases.get(task.phaseId)?.kind !== 'verification' || task.state !== 'done') return taskState[task.state];
-    const scopes = testScopes.get(task.id);
+  // Scope conclusions describe the observed runs. They must not complete
+  // an active or blocked task, even when every known version passed.
+  const testOutcome = (id: string) => {
+    const scopes = testScopes.get(id);
     if (!scopes?.length) return '结果待核';
     const outcomes = new Set(scopes.map(scope => scope.outcome));
     if (outcomes.size === 1) return scopes[0].outcome;
     return outcomes.has('通过') && outcomes.has('未通过') ? '结果不一致' : '结果待核';
   };
+  const result = (task: Task) => phases.get(task.phaseId)?.kind === 'verification' && task.state === 'done'
+    ? testOutcome(task.id) : taskState[task.state];
   const name = (id: string) => people.get(id)?.name ?? id;
   const places = new Map<string, Place>();
   function add(kind: Kind, id: string, title: string, subtitle: string, owner?: string, extra = '') {
@@ -312,7 +315,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
   return { snapshot, viewer: bound, today, calendar, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
-    activity, events, eventsByTask, taskHistory, testRuns, testScopes, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
+    activity, events, eventsByTask, taskHistory, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
 }
 

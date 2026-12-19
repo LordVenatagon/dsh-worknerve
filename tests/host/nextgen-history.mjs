@@ -43,6 +43,17 @@ export async function historyJourney({ page, app, attr, button, snap }) {
   await expect(panel.getByText('SYN-R101-2026-12-20', { exact: true })).toBeVisible();
   assert.deepEqual(await readState(), before);
   await snap('schedule-updated');
+  const plan = button('定位新计划');
+  await plan.focus();
+  const fromPlan = await readState();
+  await plan.press('Enter');
+  const pin = attr('located', 'R-101/change/0');
+  await expect(pin).toBeFocused();
+  await expect(pin).toContainText('当时计划');
+  await pin.press('Escape');
+  await expect(plan).toBeFocused();
+  assert.deepEqual(await readState(), fromPlan);
+  await snap('schedule-return-to-proof');
   const fourth = panel.locator('[data-target="R-101/change/3"]');
   await fourth.focus();
   await delay(160);

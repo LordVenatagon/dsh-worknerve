@@ -62,6 +62,14 @@ export async function personalJourney({ page, app, attr, button, key, read, snap
   await expect(pane.locator('.wn-version')).toContainText('v1.3');
   await attr('edition', 'DOC-101-DESIGN').tap();
   await expect(pane.locator('.wn-version')).toContainText('v1.2');
+  const location = button('定位更新时间');
+  await location.tap();
+  const pin = attr('located', 'DOC-101-DESIGN');
+  await expect(pin).toContainText('15:40');
+  await expect(pin).toBeFocused();
+  await key('Escape');
+  await expect(pane.locator('.wn-version')).toContainText('v1.2');
+  await expect(location).toBeFocused();
   await key('Escape');
   await expect(attr('edition', 'DOC-101-DESIGN')).toBeFocused();
   await button('返回业务动态').tap();
@@ -98,6 +106,22 @@ export async function personalJourney({ page, app, attr, button, key, read, snap
   await key('Escape');
   await expect(attr('reading', id)).toBeFocused();
   await expect(activity.getByRole('status')).toContainText('129–151 / 151');
+  for (const [record, time] of [['EVD-REV2-R101-1', '16:20:05'], ['ACT-REV2-R101-1', '16:20']]) {
+    await query.fill(record);
+    await attr('reading', record).tap();
+    const stamp = pane.locator('[data-reader-action=actual]');
+    await expect(stamp).toContainText(time);
+    assert.ok(await pane.locator('.wn-reading').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await snap('personal-time-' + record.slice(0, 3));
+    await stamp.tap();
+    await expect(attr('located', record)).toContainText(time);
+    await expect(attr('located', record)).toBeFocused();
+    await key('Escape');
+    await expect(stamp).toBeFocused();
+    await key('Escape');
+    await expect(query).toHaveValue(record);
+    await expect(attr('reading', record)).toBeFocused();
+  }
   await query.fill('R-101 实现发布检查清单');
   assert.ok(await control('revoke'));
   await page.locator('[data-mp-state-panel="revoked"]').waitFor();

@@ -59,7 +59,11 @@ export function timelineLocation(v: View, record: Reading, anchor?: 'plan') {
       hint: req + ' · ' + ordinal + ' · ' + (current ? '当前计划 ' : '当时计划 ') + planDate + live };
   }
   if (record.when == null || !at) return;
-  const label = v.time(at).slice(11, 16) + '  ' + (target.kind === 'change' ? detail : title);
+  // Preserve the observable difference between a run and its proof
+  // (e.g. 17:12:00 and 17:12:05) without adding :00 to every label.
+  const clock = v.time(at).slice(11, 19);
+  const stamp = clock.endsWith(':00') ? clock.slice(0, 5) : clock;
+  const label = stamp + '  ' + (target.kind === 'change' ? detail : title);
   return { ...record, planDate: undefined, label, compact: label,
     hint: req + ' · ' + v.time(at) + ' · ' + title + ' · ' + detail };
 }

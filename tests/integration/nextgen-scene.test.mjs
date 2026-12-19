@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { rememberReader } from '../../packages/dsh-plugin/src/client/workspace/listReturn.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 import { bindReading, sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 
@@ -219,4 +220,41 @@ test('a fresh authorized baseline recovers the same rows as an uninterrupted upd
   for (const bad of [slots.slice(1), slots.with(0, slots[1]), slots.with(0, -1), slots.with(0, 'secret'), slots.with(0, 1e20)]) {
     assert.equal(sanitizeScene(next, { ...saved, slots: bad }).slots, undefined);
   }
+});
+
+test('time pins resolve the authorized subject and its own observed instant, including proof seconds', () => {
+  const v = make(4), driver = new CameraDriver(v, () => {});
+  const proof = { req: 'R-104', kind: 'evidence', id: 'EVD-104-RETEST' };
+  const run = driver.locationOf({ req: 'R-104', kind: 'event', id: 'CHECK-T-104-4-4-passed' });
+  const anchor = driver.locationOf(proof);
+  assert.match(run.label, /^17:12 /);
+  assert.match(anchor.label, /^17:12:05 /);
+  assert.ok(Math.abs((anchor.when - run.when) * 86400 - 5) < .001);
+  assert.equal(driver.locationOf({ ...proof, req: 'R-101' }), undefined);
+  assert.equal(driver.locationOf({ ...proof, revision: 'changed' }), undefined);
+  assert.equal(driver.locationOf({ ...proof, cluster: [proof] }), undefined);
+  assert.equal(driver.locationOf({ req: 'R-101', kind: 'evidence', id: 'EVD-101-2' }), undefined);
+  assert.match(driver.locationOf({ req: 'R-101', kind: 'activity', id: 'ACT-REV2-R101-1' }).label, /^16:20 /);
+  const data = structuredClone(v.snapshot);
+  data.evidence.find(e => e.id === proof.id).observedAt = '2027-01-01T00:00:00Z';
+  driver.reconcile(project(data, viewer));
+  assert.equal(driver.locationOf(proof), undefined);
+});
+
+test('quick day checks return to the map but a version, selection or expanded proof retains its reading', () => {
+  const doc = { req: 'R-101', kind: 'document', id: 'DOC-101-DESIGN' };
+  const trigger = { action: 'actual' };
+  const list = { menu: 'updates', summary: { kind: 'day' }, window: {} };
+  const offsets = new Map();
+  assert.equal(rememberReader([doc], offsets, list, trigger), undefined);
+  assert.equal(rememberReader([doc], offsets, undefined, trigger), undefined);
+  assert.ok(rememberReader([{ ...doc, id: doc.id + '-R3' }, doc], offsets, list, trigger));
+  assert.ok(rememberReader([doc], offsets, { ...list, window: { filter: 'R-101' } }, trigger));
+  offsets.set(1, { top: 54, proofOpen: true });
+  const change = { kind: 'change', req: 'R-101', id: 'R-101/change/0' };
+  const trip = rememberReader([change], offsets, list, { action: 'plan' });
+  offsets.clear();
+  assert.equal(trip.offsets.get(1).proofOpen, true);
+  assert.equal(trip.offsets.get(1).top, 54);
+  assert.equal(trip.trigger.action, 'plan');
 });
