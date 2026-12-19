@@ -83,9 +83,9 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 <a id="review-signals"></a>
 
-**定时复查。** 已有可靠检查点可先运行 `pnpm project:review --brief`。一次 GitHub GraphQL 查询返回 main SHA、开放事项和 PR 的编号与更新时间、PR 的目标分支、baseSha、head 和草稿状态。与上次检查点比对新增、消失、变化项。输出 `signals_only` 仅帮助定位。未覆盖已关闭事项的变更、授权与停止、并行文件、CI、讨论及未投递的通知。另查有效决定和未完条件，不能据摘要推断无工作、独占或准入。任一列表超过 100 项、读取失败或缺页时退出非零，回到完整交接并核对遗漏。新接手及写入前仍须完整检查。
+**定时复查。** 已有可靠检查点可先运行 `pnpm project:review --brief`。一次 GitHub GraphQL 查询返回 main SHA、开放事项和 PR 的编号与更新时间、PR 的目标分支、baseSha、head 和草稿状态。与上次检查点比对新增、消失、变化项。输出 `signals_only` 仅帮助定位。未覆盖已关闭事项的变更、授权与停止、并行文件、CI、讨论及未投递的通知。另查有效决定和未完条件，不能据摘要推断无工作、独占或准入。任一列表超过 100 项、读取失败或缺页时退出非零，回到完整交接并核对遗漏。
 
-**当班交接。** 先看[项目运行规则](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转)。在仓库根目录运行 `pnpm project:review`（Node 26、pnpm 12.27、可读取本仓库的 GitHub CLI）。它只读开放事项、PR 的基准和提交、文件列表及重命名前路径。人工与各宿主 Agent 复用同一输出。多人共改同一文件时由整合人协调。同一任务占用、不同目录影响同一契约、未推送的工作及暂停仍须查原始记录。
+**当班交接。** 先看[项目运行规则](DEVELOPMENT-GOVERNANCE.md#项目如何持续运转)。在仓库根目录运行 `pnpm project:review`（Node 26、pnpm 12.27、可读取本仓库的 GitHub CLI）。它只读开放事项、PR 的基准和提交、文件列表及重命名前路径。新接手、认领及写入前完成全查。一次连续实施中，同一负责人、attempt、基准和写入范围内，确认原结果仍有效时共用一次完整读回，逐文件编辑、分步测试和只读协作者无需各跑一遍。换手、恢复写入、基准或范围变化、并行写入可能相交、结果不完整或无法确认有效性时重新全查。写入、恢复、推送和合流仍须实时核对授权、停止、归属、依赖、实际分支、环境及本地修改，摘要不能代替全查。多人共改同一文件时由整合人协调。同一任务占用、不同目录影响同一契约、未推送的工作及暂停仍须查原始记录。
 
 | 读回 | 如何处理 |
 | --- | --- |
@@ -95,7 +95,7 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 
 **核实完整业务。** `trace_business_flow_to_dsh` 提醒协调者沿[首个产品场景](PRODUCT-ROADMAP.md#dsh-first)核对来源、正式业务处理、持久化、授权及 DSH 消费。它替代原先从界面第一个受阻操作选工作的提示。观察结果不授权进入宿主。维护和独立研究沿用原目标。`recheck_pr_base_against_main` 表示指向 main 的 PR 返回的 `baseSha` 与本次读取的主线 `commit` 不同。只复核本次要送审或合入的组合及对应检查，不因无关旧 PR 触发同步或阻塞当前工作。相同也不能证明分支包含主线或 CI 已通过，仍需在合流前核实。
 
-**查设计原文。** 遇到 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。首个场景可直接运行完整读回中的 `firstScenario` 命令（`pnpm project:trace <main完整SHA> R-101`）。本地需有该提交。按同一版本读取路线、J06、J03、工程用例、DD-09 正文、相关 P2 条目和 Atlas 原件。按[设计意图](DEVELOPMENT-GOVERNANCE.md#design-intent)区分现行承诺与参考做法，核实原方案是否也有局限。引用原件时核对版本。缺失或重复时查回原文。此入口只定位资料，不判断实现合格，也不把完整 P2 提前到单项交付。
+**查设计原文。** 产品任务涉及 `trace_design_to_tasks_and_consumers` 时按[设计拆分与核对](DEVELOPMENT-GOVERNANCE.md#按设计拆分与核对)执行。首个场景可直接运行完整读回中的 `firstScenario` 命令（`pnpm project:trace <main完整SHA> R-101`）。本地需有该提交。按同一版本读取路线、J06、J03、工程用例、DD-09 正文、相关 P2 条目和 Atlas 原件。按[设计意图](DEVELOPMENT-GOVERNANCE.md#design-intent)区分现行承诺与参考做法，核实原方案是否也有局限。引用原件时核对版本。缺失或重复时查回原文。此入口只定位资料，不判断实现合格，也不把完整 P2 提前到单项交付。
 
 协调者和独立验证者可分别运行 `pnpm project:trace <设计提交完整SHA> XCON` 联读 J03 的 30 组输入预期与接口落点。日常只查相关项，如 `pnpm project:trace HEAD XCON-10 P05-03 P06-03`。HEAD 指本地已提交版本，核对输出 SHA 与已批准基准。回到上下文检查适用性、未编号条件和禁止行为，再核对任务。无需新增台账或让维护者逐条填写。
 
@@ -123,6 +123,8 @@ The repository owner approved this standing authorization on 2026-12-07 for [DSH
 Use a currently authorized owner channel. The signed-in GitHub web session is a fallback when the available API or credential lacks Projects access. GitHub CLI's [`project` OAuth scope](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps#available-scopes) grants read and write access to user and organization Projects. The default operational authorization here is restricted to Project #1 and the single field above. This historical narrow standing grant is not a blanket permission. A newer verified stage authorization may cover ordinary Task acceptance, dependent task activation, Issue closure and designated stage integration under GOV-001 §3.1; credential/grant changes, main merging, publishing and access changes retain separate authorization requirements.
 
 ### Activity comment format
+
+Reuse fields supplied by GitHub, the host and linked records. Add missing facts once when the state changes. The example lists fields to cover across these records. Use Unknown for unavailable session information.
 
 ```text
 Task ID: WB-TASK-002 / #4
