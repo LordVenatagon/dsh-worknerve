@@ -44,9 +44,13 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     let unwatch: (() => void) | undefined;
     let pending: Promise<void> | undefined;
     let dirty = false;
+    let retries = 0;
+    let recovery: { waiting: Promise<void>; cancel(): void } | undefined;
 
     function stop() {
       lifetime.abort();
+      recovery?.cancel();
+      recovery = undefined;
       const release = unwatch;
       unwatch = undefined;
       try { release?.(); } catch { /* the lifetime already fences queued hints */ }
@@ -59,15 +63,35 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       store.forgetCalendar(scope);
     }
 
+    // The watch and the initial read share a small recovery budget. Waiting
+    // holds no read slot. A long suspension fires one timer, never a backlog.
+    function recover() {
+      unavailable();
+      if (!live() || recovery || retries >= 3) return;
+      const delay = 1500 * 2 ** retries++ + Math.floor(Math.random() * 500);
+      let finish!: (value?: Promise<void>) => void;
+      const waiting = new Promise<void>(resolve => { finish = resolve; });
+      const timer = setTimeout(() => {
+        recovery = undefined;
+        finish(connect());
+      }, delay);
+      timer.unref();
+      recovery = { waiting, cancel() { clearTimeout(timer); finish(); } };
+    }
+
     async function drain() {
       try {
-        while (dirty && live()) {
+        // A hint supersedes an in-flight observation. Permit one immediate
+        // follow-up, then yield to the source's backoff even under a storm.
+        for (let pass = 0; pass < 2 && dirty && live(); pass++) {
           dirty = false;
           try {
             const previous = store.calendarCheckpoint(scope);
             const checkpoint = previous?.revision ?? 0;
             const raw = await boundedSourceRead(lifetime.signal, signal => source.read({ signal, checkpoint }));
-            if (!live() || dirty) continue;
+            if (!live()) return;
+            if (raw === undefined) return recover();
+            if (dirty) continue;
             let reading = target && mapCalendar(target, raw);
             if (!reading) { unavailable(); continue; }
             // An ICS file has no monotonic whole-feed revision. A refresh
@@ -77,32 +101,53 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
               reading = { ...reading, revision: previous.revision, observedAt: previous.observedAt };
             }
             const result = store.commitCalendar(scope, reading);
+            if (result === 'ok' || result === 'replayed') retries = 0;
             if (result === 'replayed' && current.state === 'current') continue;
             if (result !== 'ok' && result !== 'replayed') { unavailable(); continue; }
             publish({ ...reading, label, state: 'current', sequence: current.sequence + 1 });
-          } catch {
-            if (live() && !dirty) unavailable();
+          } catch (error) {
+            if (!live()) return;
+            if (!(error instanceof SyntaxError)) return recover();
+            unavailable();
           }
         }
+        if (dirty && live()) recover();
       } finally { pending = undefined; }
     }
 
-    function changed() {
-      if (!live()) return Promise.resolve();
+    function request() {
       dirty = true;
-      // Multiple notifications in one turn and hints during a read coalesce.
       pending ??= Promise.resolve().then(drain);
       return pending;
     }
 
+    function changed() {
+      if (!live() || !unwatch) return Promise.resolve();
+      if (recovery) return recovery.waiting;
+      if (!pending) retries = 0;
+      return request();
+    }
+
+    function connect(): Promise<void> {
+      if (!live()) return Promise.resolve();
+      if (!unwatch) {
+        // Ignore callbacks retained by a failed registration. A withdrawal
+        // inside watch() must still release its eventual handle exactly once.
+        let valid = true;
+        try {
+          unwatch = source.watch(() => valid ? changed() : Promise.resolve(), () => { if (valid) withdraw(); });
+        } catch {
+          valid = false;
+          if (live()) recover();
+          return Promise.resolve();
+        }
+        if (!live()) { stop(); return Promise.resolve(); }
+      }
+      return request();
+    }
+
     closeReader = stop;
-    try {
-      // Subscribe first, then read. A synchronous revocation inside watch()
-      // must also release the handle returned after that notification.
-      unwatch = source.watch(changed, withdraw);
-      if (!live()) stop();
-      else ready = changed();
-    } catch { stop(); unavailable(); }
+    ready = connect();
   }
 
   const off = store.subscribe(event => {

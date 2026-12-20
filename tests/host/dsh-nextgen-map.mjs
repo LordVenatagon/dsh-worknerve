@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--audit', '--rollover'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source, --audit or --rollover.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--audit', '--recovery', '--rollover'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source, --audit, --recovery or --rollover.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -829,7 +829,8 @@ try {
       const { seedShared } = await import('./nextgen-shared.mjs');
       await seedShared(db);
     }
-    await enter(await start(['source', 'rollover', 'audit'].includes(name), name === 'rollover', launcher, name === 'audit'),
+    const audit = name === 'audit' || name === 'recovery';
+    await enter(await start(audit || name === 'source' || name === 'rollover', name === 'rollover', launcher, audit),
       size, record ? { ...options, recordVideo: { dir, size } } : options);
     evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
     const video = page.video();
@@ -889,6 +890,13 @@ try {
     const { launcher, journey } = await subscriptionTrial(root, scratch);
     await exercise('subscription', journey, { width: 390, height: 844 }, { hasTouch: true }, launcher);
     evidence.events.push('trusted host calendar subscription, independent refresh without demo control, loss and recovery');
+  }
+  if (run('--recovery')) {
+    const { subscriptionTrial } = await import('./nextgen-subscription.mjs');
+    const { scheduleJourney } = await import('./nextgen-schedule-source.mjs');
+    const { launcher, recover } = await subscriptionTrial(root, scratch, 'recovery');
+    await exercise('recovery', input => scheduleJourney({ ...input, audit: true, recover }), undefined, {}, launcher);
+    evidence.events.push('calendar watch and silent read recovery between two Cedar changes without a page reload');
   }
   if (run('--activity')) {
     const { activityJourney } = await import('./nextgen-activity.mjs');

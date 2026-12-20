@@ -6,7 +6,7 @@ import { businessDateFormatter } from '../domains/perception/nextgen.ts';
 import { validateReadUnit } from '../infrastructure/r101-store.ts';
 import { releaseReadPort } from '../infrastructure/release-read.ts';
 import type { NextGenStore, ScheduleCommit } from '../infrastructure/nextgen-store.ts';
-import { boundedSourceRead } from './source-read.ts';
+import { boundedSourceRead, sharedSourceRead } from './source-read.ts';
 
 type Commit = (raw: NextGenSourceSnapshot, epoch: number, schedule: ScheduleCommit,
   authorized: () => boolean) => Promise<NextGenApplyResult>;
@@ -130,16 +130,9 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
     if (!legacyStream) return 'unavailable';
     return collect(async after => twoPageCandidate(await read(after)));
   }
-  let active: { controller: AbortController; lifetime: AbortSignal; result: Promise<Outcome> } | undefined;
-  async function poll(signal?: AbortSignal): Promise<Outcome> {
-    if (!release || closed() || signal?.aborted) return 'unavailable';
-    if (active && !active.lifetime.aborted) return active.result;
-    const controller = new AbortController();
-    const lifetime = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
-    const off = store.subscribe(event => {
-      if (event.type === 'revoke' && event.subject === release.target.subject) controller.abort();
-    });
-    const result = collect(async (after, authorized) => {
+  const poll = sharedSourceRead<Outcome>(async lifetime => {
+    if (!release || closed()) return 'unavailable';
+    return collect(async (after, authorized) => {
       const delayed = store.scheduleDelay(release.target.key);
       if (delayed) return { status: delayed };
       const reading = await boundedSourceRead(lifetime, deadline => readReleaseCandidate(release.target,
@@ -151,12 +144,10 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
       if (!reading) return { status: 'unavailable' };
       if (reading.status !== 'ok') return reading;
       return { ...reading.candidate, origin: reading.origin, native: reading.native };
-    }, lifetime).finally(() => {
-      off();
-      if (active?.controller === controller) active = undefined;
-    });
-    active = { controller, lifetime, result };
-    return result;
-  }
-  return { bootstrap, receive, poll, enabled: !!stream, close: () => active?.controller.abort() };
+    }, lifetime);
+  }, 'unavailable');
+  const off = store.subscribe(event => {
+    if (event.type === 'revoke' && event.subject === release?.target.subject) poll.abort();
+  });
+  return { bootstrap, receive, poll: poll.request, enabled: !!stream, close() { off(); poll.abort(); } };
 }

@@ -10,7 +10,7 @@ async function workspace(page, version) {
   return (await result.json()).snapshot;
 }
 
-export async function scheduleJourney({ page, app, attr, button, read, assertRestored, key, snap, audit = false }) {
+export async function scheduleJourney({ page, app, attr, button, read, assertRestored, key, snap, audit = false, recover }) {
   const prefix = audit ? 'CEDAR-' : 'TRIAL-101-';
   const capture = name => snap(audit ? name.replace('source-', 'audit-') : name);
   const initial = await workspace(page);
@@ -36,6 +36,16 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   const at20 = await workspace(page);
   assert.equal(at20.requirements[0].currentPlan, '2026-12-20');
   assert.equal(at20.unread.length, 1);
+  if (recover) {
+    assert.equal(at20.workCalendar.label, '研发值班日历');
+    assert.equal(at20.workCalendar.revision, 1);
+    await recover({ app, attr, key, snap });
+    const restored = await workspace(page);
+    assert.equal(restored.digest, at20.digest);
+    assert.deepEqual(restored.unread, at20.unread);
+    assert.equal(restored.workCalendar.revision, 2);
+    await assertRestored(camera, 'calendar recovered between Cedar publications');
+  }
   await attr('day-summary', '2026-12-15').click();
   await attr('reading', 'R-101/change/0').click();
   const panel = app().locator('#mp-inspector');

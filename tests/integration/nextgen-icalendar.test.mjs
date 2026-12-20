@@ -260,6 +260,107 @@ test('a change during an active read supersedes it and flushes only the last com
   assert.equal(frames[1].calendar.entries[0].time, '01:30');
 });
 
+test('a noisy watch cannot starve the calendar, hide a failed read or advance a superseded checkpoint', async t => {
+  const { path, open } = exercise(t);
+  let hint, mode = 'initial', reads = 0;
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed) { hint = changed; return () => {}; },
+    async read() {
+      reads++;
+      if (mode === 'initial') return ics(extra);
+      if (mode === 'quiet') return ics(standup);
+      // Continuous notifications arrive during each read, even when it fails.
+      if (reads < 66) void hint();
+      if (mode === 'drop') throw Error('disconnected');
+      return ics(closure);
+    }
+  });
+  const runtime = await open(feed.subscription);
+  const original = checkpoint(path), events = [];
+  runtime.openView('A').observe({ kind: 'workspace' }, { onEvent: e => events.push(e) });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mode = 'noisy';
+  await feed.refresh();
+  assert.equal(reads, 3, 'one in-flight and at most one immediate follow-up');
+  assert.deepEqual(checkpoint(path), original);
+  assert.equal(calendar(runtime).state, 'unavailable');
+  mode = 'drop';
+  for (let i = 0; i < 100; i++) void hint();
+  await turn();
+  assert.equal(reads, 3, 'notifications share the pending retry');
+  t.mock.timers.tick(2000);
+  await turn();
+  assert.equal(reads, 4);
+  assert.equal(calendar(runtime).state, 'unavailable');
+  assert.deepEqual(checkpoint(path), original);
+  mode = 'quiet';
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.equal(reads, 5);
+  assert.equal(checkpoint(path).revision, 2);
+  assert.equal(calendar(runtime).entries[0].time, '01:30');
+  assert.deepEqual(events.map(e => e.calendar?.state ?? e.type), ['snapshot', 'unavailable', 'current']);
+  assert.equal(current(runtime).unread.length, 0);
+});
+
+test('a failed watch and a silent transport outage have bounded retries and retired callbacks', async t => {
+  const { open } = exercise(t), attempts = [];
+  let reads = 0, online = false;
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed, withdrawn) {
+      attempts.push({ changed, withdrawn });
+      if (attempts.length === 1) { void changed(); throw Error('watch offline'); }
+      return () => {};
+    },
+    async read() { reads++; if (!online) throw Error('drop'); return ics(extra); }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runtime = await open(feed.subscription);
+  assert.equal(reads, 0);
+  for (let i = 0; i < 10; i++) { t.mock.timers.tick(60000); await turn(); }
+  assert.equal(attempts.length, 2);
+  assert.ok(reads > 1 && reads <= 4);
+  const stopped = reads;
+  await attempts[0].changed();
+  attempts[0].withdrawn();
+  assert.equal(reads, stopped);
+  assert.equal(calendar(runtime).state, 'unavailable');
+  online = true;
+  await feed.refresh();
+  assert.equal(calendar(runtime).state, 'current');
+  assert.equal(reads, stopped + 1);
+});
+
+test('after the watch retry budget an explicit refresh can reconnect, but old callbacks cannot', async t => {
+  const { open } = exercise(t);
+  const attempts = [];
+  let reads = 0, online = false, stops = 0;
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed, withdrawn) {
+      attempts.push({ changed, withdrawn });
+      if (!online) throw Error('offline');
+      return () => stops++;
+    },
+    async read() { reads++; return ics(standup); }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runtime = await open(feed.subscription);
+  for (let i = 0; i < 10; i++) { t.mock.timers.tick(60000); await turn(); }
+  assert.equal(attempts.length, 4);
+  assert.equal(reads, 0);
+  assert.equal(calendar(runtime).state, 'unavailable');
+  online = true;
+  for (const attempt of attempts.slice()) { await attempt.changed(); attempt.withdrawn(); }
+  assert.equal(attempts.length, 4);
+  await feed.refresh();
+  assert.equal(attempts.length, 5);
+  assert.equal(reads, 1);
+  assert.equal(calendar(runtime).revision, 1);
+  feed.unsubscribe();
+  assert.equal(stops, 1);
+  assert.equal(calendar(runtime).state, 'unavailable');
+});
+
 test('ambiguous access and date fields are rejected before lossy normalization', async t => {
   const { path, open } = exercise(t);
   let text = ics(extra);
