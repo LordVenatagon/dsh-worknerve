@@ -14,7 +14,9 @@ const short = (id: string) => id.replace(/^session-/, '').slice(0, 8);
 const plain = (t: BusinessTarget): BusinessTarget => ({ kind: t.kind, id: t.id, requirementId: t.requirementId });
 const same = (t: BusinessTarget, other: BusinessTarget) => t.kind === other.kind && t.id === other.id && t.requirementId === other.requirementId;
 const names = { focus: '设为主目标', attach: '只关联', clear: '取消主目标', detach: '解除关联', discard: '解除不可用关联' };
-const display = (label: BindingLabel) => label.reference ? label.reference.source + ' · ' + label.reference.number : label.id;
+const display = (label: BindingLabel) => label.reference ? label.reference.source + ' · ' + label.reference.number
+  + (label.reference.revision ? ' · 第 ' + label.reference.revision + ' 版' : '')
+  + (label.reference.stale ? ' · 来源断连，当前待核' : '') : label.id;
 const states = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '结果未知' };
 const base = '/__worknerve_next';
 
@@ -165,6 +167,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       note ? h('p', { role: 'status' }, note, button('重新核对', () => { say(''); refresh(n => n + 1); })) :
       !page ? h('p', { role: 'status' }, '正在核对会话…') : confirm ?? [
         h('p', { key: 'scope' }, primary ? '下一轮主目标 · ' + display(primary) + ' ' + primary.title : '尚未选择主目标。'),
+        page.taskSources?.some(s => s.coverage === 'missing') && h('p', { key: 'missing' },
+          '有来源本次未返回任务。暂缺任务暂停使用，原归属恢复后可再次查看。'),
+        page.taskSources?.some(s => s.coverage === 'withdrawn') && h('p', { key: 'withdrawn' },
+          '来源已撤回任务归属。原关联不再提供业务摘要。'),
         target && page.target ? h('div', { key: 'target' },
           commands(page.target),
           page.related.map(s => h('div', { className: 'wn-link-item', key: s.sessionId },

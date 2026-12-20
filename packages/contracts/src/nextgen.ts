@@ -20,14 +20,26 @@ export type NativeActivity = Readonly<{
   observedAt: string; readVersion?: number;
 }>;
 /** Approved display fields. Neither field is an object or permission key. */
-export type TaskReference = Readonly<{ source: string; number: string }>;
+export type TaskReference = Readonly<{ source: string; number: string; revision?: number;
+  stale?: true; lastState?: NextGenTaskState }>;
 export type BindingLabel = BusinessTarget & Readonly<{ title: string; requirement: string; reference?: TaskReference }>;
 
 // Internal to the isolated synthetic host. The two collection ports are
 // pinned by composition and never deserialized from a client or source page.
-export type TaskReaders = Readonly<{
-  harbour(revision: number): unknown;
-  meadow(revision: number): unknown;
+export type TaskSource = 'harbour' | 'meadow';
+export type TaskReadRequest = Readonly<{
+  after?: number; signal: AbortSignal;
+  /** Only a trusted port can report a transport outage. Data and cancellation cannot. */
+  unavailable(): never;
+}>;
+export type TaskReader = { read(request: TaskReadRequest): unknown };
+/** Keep the original synchronous sample fixtures usable during migration. */
+export type TaskReaders = Readonly<Record<TaskSource, TaskReader | ((sample: number) => unknown)>>;
+/** The source checkpoint and its first durable receipt survive a connection change. */
+export type TaskSourceStatus = Readonly<{
+  source: string; state: 'current' | 'unavailable'; changedIn: number;
+  revision?: number; receivedIn?: number;
+  coverage: 'observed' | 'missing' | 'withdrawn' | 'unknown';
 }>;
 export type TaskRead = Readonly<{
   unit: string; revision: number;
@@ -41,6 +53,7 @@ export type NativeLink = BindingLabel & Readonly<{
 }>;
 export type BindingPage = Readonly<{
   revision: number; generation: number; version: number;
+  taskSources?: readonly TaskSourceStatus[];
   links: readonly NativeLink[];
   related: readonly (NativeAddress & Pick<NativeLink, 'primary' | 'activities'>)[];
   target?: BindingLabel;
@@ -336,6 +349,9 @@ export type NextGenWorkspaceStats = Readonly<{
 
 /** Canonical validated observation (before trusted version/digest envelope). */
 export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, 'schema'> & {
+  taskSources?: readonly TaskSourceStatus[];
+  /** Digest of the unchanged requirement stream before task composition. */
+  taskBaseDigest?: string;
   repository?: RepositoryView;
   schema: 'worknerve.nextgen.observation.v1';
 }>;
@@ -451,6 +467,7 @@ export type NextGenQuery =
 /** Current authorized branch. A direct reference may point outside the
  * branch without importing the other requirement's history or documents. */
 export type NextGenRequirementContext = Readonly<{
+  taskSources?: readonly TaskSourceStatus[];
   scheduleReview?: ScheduleReview;
   version: number; digest: string; sourceRevision: number;
   observedAt: string; businessTimeZone: string; outlook: NextGenOutlook;
@@ -512,7 +529,7 @@ export type NextGenViewerResult =
   | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'unauthorized' | 'method-not-allowed' }>;
 
 export type NextGenApplyResult =
-  | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number }>
+  | Readonly<{ status: 'ok'; command: string; digest: string; token: string; replayed: boolean; version: number; sourceRevision: number; taskSources?: readonly TaskSourceStatus[] }>
   | Readonly<{ status: 'invalid'; errors?: readonly string[] }>
   | Readonly<{ status: 'stale-epoch' | 'stale' | 'conflict' | 'unavailable' }>;
 

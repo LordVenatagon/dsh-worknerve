@@ -291,6 +291,19 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
   const readCurrentSnapshot = (): NextGenWorkspaceSnapshot | undefined => {
     const m = meta(); return m.version > 0 ? readVersion(m.version) : undefined;
   };
+  // The immutable read row points to the receipt of its first commit.
+  // Connectivity changes publish views without moving that checkpoint.
+  function taskCheckpoint(unit: string) {
+    if (!taskTrial || !getGrant(principal)?.active) return;
+    const row = one('SELECT revision,version,observation FROM nextgen_task_read WHERE unit=? ORDER BY revision DESC LIMIT 1', unit);
+    if (row) return { version: Number(row.version),
+      read: { unit, revision: Number(row.revision), items: JSON.parse(row.observation) } as TaskRead };
+  }
+  function taskStatus(version: number): NextGenWorkspaceObservation['taskSources'] {
+    if (!taskTrial || !getGrant(principal)?.active) return;
+    const row = one("SELECT json_extract(snapshot_json,'$.taskSources') AS sources FROM nextgen_snapshot_version WHERE version=?", version);
+    if (row?.sources) return JSON.parse(row.sources);
+  }
 
   type Arrival = Pick<NextGenNotice, 'kind' | 'id'> & { identity: string; visible: boolean };
   const unread = (subject: string, generation: number): readonly NextGenNotice[] =>
@@ -410,7 +423,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number; generation: number;
     schedule?: ScheduleCommit;
-    taskReads?: readonly TaskRead[];
+    tasks?: { expectedVersion: number; reads: readonly TaskRead[] };
     repositoryCheck?: RepositoryCheck;
     continuesTestFeeds?: (prior: NextGenWorkspaceSnapshot, next: NextGenWorkspaceObservation) => boolean;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
@@ -427,6 +440,10 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       const grant = getGrant(principal);
       if (!grant?.active || grant.generation !== input.generation) {
         database.exec('ROLLBACK'); return { status: 'stale-epoch' };
+      }
+      if (!!input.tasks !== taskTrial) throw Error('Task source scope changed');
+      if (input.tasks && input.tasks.expectedVersion !== m.version) {
+        database.exec('ROLLBACK'); return { status: 'stale' };
       }
       const correction = schedule?.review?.action === 'correct';
       const caseBefore = review?.read();
@@ -464,7 +481,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
         return { status: 'ok', command, digest, token: prior.token, replayed: true, version: prior.version, sourceRevision: prior.source_revision };
       }
       if (sourceRevision < m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'stale' }; }
-      if (!correction && sourceRevision === m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'conflict' }; }
+      if (!correction && !input.tasks && sourceRevision === m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'conflict' }; }
       const version = m.version + 1;
       const token = 'nextgen:' + digest + ':' + String(version);
       const snapshot: NextGenWorkspaceSnapshot = Object.freeze({
@@ -498,8 +515,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       if (correction && notices.added.length) throw Error('Correction cannot add arrivals');
       for (const n of notices.added) run(`INSERT INTO nextgen_unread(subject,generation,identity,kind,target,arrived_in)
         SELECT subject,generation,?,?,?,? FROM nextgen_grant WHERE active=1`, n.identity, n.kind, n.id, version);
-      if (!!input.taskReads !== taskTrial) throw Error('Task source scope changed');
-      const assignments = input.taskReads && recordTaskReads(database, input.taskReads, version);
+      const assignments = input.tasks && recordTaskReads(database, input.tasks.reads, version);
       // Replace normalized current projection atomically (children first).
       for (const table of ['nextgen_edge', 'nextgen_agent_activity', 'nextgen_evidence', 'nextgen_event', 'nextgen_task', 'nextgen_phase', 'nextgen_change', 'nextgen_requirement', 'nextgen_person', 'nextgen_document_text', 'nextgen_document', 'nextgen_system']) {
         run('DELETE FROM ' + table);
@@ -808,6 +824,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       if (!record?.observedAt || !record.businessTimeZone) return { status: 'unavailable' } as const;
       return {
         status: 'ok', ...branch(requirement, selector), version: m.version, digest: m.digest, sourceRevision: m.sourceRevision,
+        ...(taskTrial && selector.kind === 'requirement' && id === 'R-101' && { taskSources: taskStatus(m.version) }),
         observedAt: String(record.observedAt), businessTimeZone: String(record.businessTimeZone)
       } as const;
     } finally { database.exec('ROLLBACK'); }
@@ -818,7 +835,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const phase = one('SELECT * FROM nextgen_phase WHERE id = ?', id);
     if (phase) return { objectType: 'phase', id: phase.id, requirementId: phase.requirement_id, title: phase.title, kind: phase.kind, state: phase.state, ...(phase.planned_date !== null ? { plannedDate: phase.planned_date } : {}), ...(phase.actual_date !== null ? { actualDate: phase.actual_date } : {}) };
     const task = one('SELECT * FROM nextgen_task WHERE id = ?', id);
-    if (task) return { objectType: 'task', id: task.id, phaseId: task.phase_id, requirementId: task.requirement_id, title: task.title, state: task.state, ...(task.planned_date !== null ? { plannedDate: task.planned_date } : {}), ...(task.actual_date !== null ? { actualDate: task.actual_date } : {}), ownerIds: parse(task.owner_ids_json, []), dependsOn: parse(task.depends_on_json, []), relatedDocumentIds: parse(task.related_document_ids_json, []), evidenceIds: parse(task.evidence_ids_json, []), agentActivityIds: parse(task.agent_activity_ids_json, []) };
+    if (task) return { objectType: 'task', id: task.id, phaseId: task.phase_id, requirementId: task.requirement_id, title: task.title, state: task.state, ...(task.reference_json && { reference: JSON.parse(task.reference_json) }), ...(task.planned_date !== null ? { plannedDate: task.planned_date } : {}), ...(task.actual_date !== null ? { actualDate: task.actual_date } : {}), ownerIds: parse(task.owner_ids_json, []), dependsOn: parse(task.depends_on_json, []), relatedDocumentIds: parse(task.related_document_ids_json, []), evidenceIds: parse(task.evidence_ids_json, []), agentActivityIds: parse(task.agent_activity_ids_json, []) };
     const person = one('SELECT * FROM nextgen_person WHERE id = ?', id); if (person) return { objectType: 'person', id: person.id, name: person.name, role: person.role, title: person.title, ...(person.team !== null ? { team: person.team } : {}) };
     const doc = one(documentRows + ' WHERE d.id = ?', id);
     if (doc) return { objectType: 'document', ...document(doc) };
@@ -880,6 +897,6 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const grant = getGrant(s.subject);
     return !!grant?.active && grant.generation === s.generation && (version === undefined || version === meta().version);
   });
-  return { principal, personalControl, review, repositoryVerification, confirmRepository, recordRepositoryClock, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
+  return { principal, personalControl, review, repositoryVerification, confirmRepository, recordRepositoryClock, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, taskCheckpoint, taskStatus, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

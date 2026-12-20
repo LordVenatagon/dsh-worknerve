@@ -13,6 +13,11 @@ function summary(facts) {
   const { target, currentPlan, change, version, scheduleCoverage } = facts;
   const label = target.reference ? target.reference.source + ' · ' + target.reference.number : target.id;
   const lines = ['本地演练 · 已读取业务版本 ' + version, label + '　' + target.title];
+  if (target.reference?.revision) {
+    const state = { ready: '待开始', active: '进行中', done: '已完成' }[target.reference.lastState ?? facts.state] ?? '未知';
+    lines.push((target.reference.stale ? '来源断连，当前待核。上次确认' : '任务来源') +
+      '第 ' + target.reference.revision + ' 版 · ' + state + '。');
+  }
   if (target.id !== target.requirementId) lines.push('所属需求　' + target.requirementId + '　' + target.requirement);
   if (facts.repository) {
     lines[0] = 'GitHub 只读 · 公开事项 #' + facts.repository.number + ' · ' + facts.state;

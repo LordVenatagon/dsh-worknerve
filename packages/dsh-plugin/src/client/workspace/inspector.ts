@@ -171,6 +171,9 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         run.environment, run.version].filter(Boolean).join(' · ');
       return item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
     })));
+    if (t.reference?.revision) contents.push(summary(
+      fact('任务来源', t.reference.source + ' · 第 ' + t.reference.revision + ' 版'),
+      t.reference.stale && fact('来源断连', '上次确认' + taskState[t.reference.lastState ?? 'unknown'] + '，当前待核')));
     contents.push(summary(fact(testing ? (concluded ? '测试结论' : '测试项状态') : '任务状态', outcome),
       testing && concluded && fact('执行状态', taskState[t.state]),
       fact('计划日期', t.plannedDate), fact('实际日期', t.actualDate)),

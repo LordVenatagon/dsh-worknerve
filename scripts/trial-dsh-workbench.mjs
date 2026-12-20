@@ -355,7 +355,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
     if (options.review) console.log('本机排期演练 · 在工作台「核对改期」中报告或输入 report，输入 status 查看进度。核实与批准各需单独确认。');
     if (options.cedar) console.log('upgrade 升级，rollback 回退。切换后请重新连接。可选日历另用 calendar-on 授权、calendar-off 撤权，仅 zhou 可用。');
   } else if (options.tasks) {
-    console.log('搜索 TASK-209，分别关联星港与青禾的任务。逐次模拟来源更新，核对改名、暂缺、重建与归属更正。');
+    console.log('搜索 TASK-209，分别关联星港与青禾的任务。在“合成数据与连接”里断开星港、更新青禾，再回同一会话核对。');
   } else if (options.verification) {
     console.log('在 R-101 打开「上线前验证」，核对回退检查。逐次模拟来源更新，查看其他检查通过、来源断连和原目标复测。');
   } else if (options.legacy) {
