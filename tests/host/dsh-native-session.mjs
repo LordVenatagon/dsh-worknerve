@@ -1,7 +1,7 @@
 // Run after pnpm build. Requires a locally approved Windows DSH installation.
 // Uses ordinary DSH controls and the same plugin build as the manual trial.
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,6 +12,7 @@ import { chromium, expect } from '@playwright/test';
 if (process.platform !== 'win32' || !process.env.WORKNERVE_DSH_DESKTOP_ROOT) throw Error('Set WORKNERVE_DSH_DESKTOP_ROOT');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const handoff = process.argv.includes('--package-trial');
+const workshop = process.argv.includes('--workshop');
 const review = process.argv.includes('--schedule-review');
 const verification = process.argv.includes('--verification-trial');
 const tasks = process.argv.includes('--task-trial');
@@ -23,7 +24,9 @@ const state = await mkdtemp(join(scratch, 'worknerve-native-test-'));
 let installed;
 
 async function trial(exercise, member, profile = member, human = false) {
-  const args = tasks ? ['--task-trial', '--state', profile ? join(state, profile) : state] : verification ? ['--verification-trial', '--state', state] : member ? [handoff ? '--package-trial' : '--adapter-trial', member,
+  const args = workshop && !member ? ['--workshop', '--state', join(state, 'engineering')] :
+    tasks ? ['--task-trial', '--state', profile ? join(state, profile) : state] : verification ? ['--verification-trial', '--state', state] : member ? [handoff || workshop ? '--package-trial' : '--adapter-trial', member,
+    ...(workshop ? ['--from-workshop', join(state, 'portable')] : []),
     ...(human ? [] : ['--adapter-json']), ...(review ? ['--schedule-review'] : []), '--state', join(state, profile)] :
     ['--agent', '--state', state, '--live-r101', '--audit', 'orchid'];
   const launcher = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', ...args],
@@ -797,8 +800,55 @@ async function taskCapacity({ page, map, detail, click, button }, hidden) {
   return preview;
 }
 
+async function engineering({ page, send }) {
+  let count = 0;
+  const ask = async (text, expected) => {
+    await send(text);
+    const replies = page.getByText(/接入演练 · 本机合成/);
+    await expect(replies).toHaveCount(++count, { timeout: 10000 });
+    await expect(replies.last()).toContainText(expected);
+    return replies.last();
+  };
+  await ask('核对 缺证', '部署的流程');
+  await ask('补证', '没有对应的企业字段定义');
+  await ask('冻结 shipOn', '已阻止冻结');
+  await ask('核对 冲突', '部署的流程');
+  await ask('补证', '定义与编辑字段冲突');
+  await ask('停止', '核对 linden');
+  for (const [deployment, evidence, mode, field] of [
+    ['linden', 'WORKSHOP-7', '新组合', 'shipOn'],
+    ['orchid', 'ORCHID-7', '复用', 'plannedDate'],
+    ['cedar', 'CEDAR-7', '复用', 'shipOn'],
+    ['orchid 对照', '完整的一版分页', '修订', 'shipOn'],
+    ['cedar 对照', '完整的一版分页', '修订', 'plannedDate'],
+    ['linden 对照', '完整的一版分页', '新组合', 'plannedDate']
+  ]) {
+    await ask('核对 ' + deployment, evidence);
+    const ready = await ask('补证', mode);
+    await expect(ready).toContainText('冻结 ' + field);
+    if (deployment === 'linden') {
+      await ask('冻结 plannedDate', '没有冻结');
+      await ask('批准并安装', '核对 linden');
+    }
+    const result = await ask('冻结 ' + field, '独立验证通过');
+    await expect(result).not.toContainText(/holdout|DECISION-8|reader|2026-12-24/);
+    if (deployment === 'linden') {
+      const out = (await result.innerText()).match(/exports\/([a-f0-9]{64})/)[1];
+      const folder = join(state, 'engineering', 'exports', out);
+      assert.deepEqual((await readdir(folder)).sort(), ['report.json', 'schedule.json']);
+      for (const file of ['report.json', 'schedule.json'])
+        assert.deepEqual(await readFile(join(folder, file)), await readFile(join(root, 'examples/change-desk', file)));
+      await cp(folder, join(state, 'portable'), { recursive: true });
+    }
+  }
+  console.log('PASS installed workshop: native first Turn, six assignments, missing/conflicting evidence, exact portable bytes');
+}
+
 try {
-  if (tasks) {
+  if (workshop) {
+    await trial(engineering);
+    for (const member of ['zhou', 'lin']) await trial(firstQuestion, member, 'import-' + member, true);
+  } else if (tasks) {
     await trial(ui => taskIdentity(ui, false));
     await trial(ui => taskIdentity(ui, true));
     let preview;

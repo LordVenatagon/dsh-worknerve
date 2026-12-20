@@ -80,4 +80,15 @@ await writeFile(resolve(out, 'graph.json'), JSON.stringify({
   client: Object.keys(client.metafile.inputs).length
 }, null, 2) + '\n');
 
+// Host-only native engineering tool, never copied into the workbench package.
+const workshop = resolve(plugin, 'dist/workshop');
+await build({
+  absWorkingDir: plugin, entryPoints: ['src/backend/native-workshop.ts'],
+  outfile: resolve(workshop, 'host.js'), bundle: true, format: 'esm', platform: 'node', target: 'es2022'
+});
+await writeFile(resolve(workshop, 'package.json'), JSON.stringify({
+  name: '@worknerve/dsh-plugin', version: '0.0.0', private: true, type: 'module',
+  exports: { '.': './host.js', './package.json': './package.json' }
+}, null, 2) + '\n');
+
 console.log('Built DSH workbench package at ' + out);

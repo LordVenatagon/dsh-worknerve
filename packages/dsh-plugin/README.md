@@ -134,6 +134,35 @@ node scripts/trial-dsh-workbench.mjs --adapter-trial zhou --schedule-review --st
 
 [维护测试](../../tests/integration/managed-adapter.test.mjs)从第 8 版离线生成仅改变日期字段的候选，核对固定制品摘要及独立业务预期。候选拒绝第 7 版验收编辑本身不足以证明交付日不变，还需核对原始卡片、审计和第 8 版修改前值。修正与正式改期各自在提交时复核持久化结果。用 `node tests/host/dsh-native-session.mjs --schedule-review` 复跑普通终端中断恢复及同一会话的读数。测试中的确认是模拟操作者选择，不签发真实企业批准，也不替代正式独立验收。
 
+<a id="workshop"></a>
+
+### 在原生会话核对已知平台的交付计划
+
+在已运行 `pnpm install --frozen-lockfile` 和 `pnpm build` 的仓库根目录启动。只使用公开合成数据。此独立 DSH Web 配置只向本机固定接收端提供一个原生工具，无外部模型、企业平台或个人接入权限。
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT='D:\tools\dsh'
+node scripts/trial-dsh-workbench.mjs --workshop --state .\.nx\change-desk-engineering
+```
+
+在本机打开终端给出的链接，点“继续”。在默认工作区的新会话里逐条发送下列文字，每次等本轮回复。
+
+1. 发送 `核对 linden`。对照 bay 项目 R-101 第 7 版的卡片、编辑和审计。三个记录都指向 `shipOn`，还要确认这个字段是否代表正式计划。
+2. 发送 `补证`。核对企业定义 LIN-7 的适用范围、流程、状态和生效动作。交付计划由 18 日改为 20 日，测试日期另列。检查新组合和候选摘要。有疑问可以发送 `依据` 重看或 `停止` 结束。
+3. 确认选择后发送 `冻结 shipOn`。工具按已展示的候选摘要提交精确字节，独立验证另一版原生记录和四种必须拒绝的输入。选择不符、批准文本和含糊答复不会提交候选。
+4. 验证通过后，只复制回复所列 `exports/<摘要>` 目录下的 `schedule.json` 和 `report.json`。保留原始字节。候选、工程记录、采样和会话留在本机。成员可将这两个文件单独放在本机空目录，在下节个人启动命令末尾增加 `--from-workshop <双文件目录>`。成员各用自己的状态目录并独立确认安装、授权和启用。
+
+| 发送 | 补证后如何判断 |
+| --- | --- |
+| `核对 orchid`、`核对 cedar` | 已有规则分别复用 `plannedDate` 和 `shipOn`。 |
+| `核对 orchid 对照`、`核对 cedar 对照` | 另一部署的首批分页缺审计。补证后对照原规则，分别改用 `shipOn` 和 `plannedDate`。 |
+| `核对 linden`、`核对 linden 对照` | 公共读取与映射组件按两份不同企业定义组合，分别使用 `shipOn` 和 `plannedDate`。只有前者已有独立演练许可。 |
+| `核对 缺证`、`核对 冲突` | 补证后仍缺定义，或定义与编辑不一致。保持未知并停止冻结。 |
+
+发送 `进度` 核对当前会话。输入 `q` 退出后，用同一命令重启并打开原会话，检查点不会自动发起验证。已验证的导出缺件时发送 `重试验证`，用原候选重验补齐。导出目录含意外内容时先单独保留并移走可疑文件。候选或依据已变、留出未通过时，应重新核对、补证和冻结。旧尝试不会被覆盖。其他会话不能继承这次选择。
+
+运行 `node tests/host/dsh-native-session.mjs --workshop` 在安装版 DSH 复跑六组核验、拒绝场景、复制交接和两名成员首次消费。运行 `node --test tests/integration/release-workshop.test.mjs` 检查替换、归属、过期提交及恢复。验证范围见 [DD-08](../../docs/architecture/software/INTEGRATION-EVOLUTION.md#change-desk-review)。
+
 <a id="package-trial"></a>
 
 ### 把一次新组合交给两名成员
