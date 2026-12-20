@@ -88,7 +88,8 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
         { version: 5, name: 'nextgen-schedule-origin' },
         { version: 6, name: 'nextgen-native-session' },
         { version: 7, name: 'nextgen-test-targets' },
-        { version: 8, name: 'nextgen-session-targets' }
+        { version: 8, name: 'nextgen-session-targets' },
+        { version: 9, name: 'nextgen-session-capacity' }
       ], 'NextGen schema migrations are recorded in order');
     } finally { db.close(); }
   }
@@ -586,14 +587,14 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
       assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       const rows = db.prepare('SELECT * FROM worknerve_schema_migration ORDER BY version').all();
-      assert.equal(rows.length, 8);
+      assert.equal(rows.length, 9);
       if (ledger) assert.deepEqual(rows, ledger);
       ledger = rows;
     });
   }
 });
 
-for (const step of [3, 4, 5, 6, 7, 8]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
+for (const step of [3, 4, 5, 6, 7, 8, 9]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
   const databasePath = scratch(t);
   const open = () => createNextGenWorkspaceRuntime({ databasePath });
   const initial = open();

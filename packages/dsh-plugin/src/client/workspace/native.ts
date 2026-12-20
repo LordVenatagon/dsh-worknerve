@@ -131,6 +131,15 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const primary = page?.links.find(link => link.primary);
     const commands = (item: BindingLabel) => {
       const active = page?.links.find(link => same(link, item));
+      if (!active && page?.additionLimit === 'full')
+        return h('p', null, '已关联 16 项。请回到会话，在「业务关联」中解除一项后再添加。');
+      if (!active && page?.additionLimit === 'release')
+        return h('div', null,
+          h('p', null, '添加前请先确认释放名额。', page.links.length
+            ? '如需保留暂时缺席的关联，可回到会话，在「业务关联」中解除一项可见关联。'
+            : '如需保留暂时缺席的关联，请等目标恢复后再处理。'),
+          h('div', { className: 'wn-link-actions' },
+            button(names.discard, () => void update('discard'), { disabled: busy })));
       const operation = (op: BindingAction, label: string = names[op]) => button(label, () => void update(op, item), {
         disabled: busy, 'data-binding-action': op, 'data-business-id': item.id
       });

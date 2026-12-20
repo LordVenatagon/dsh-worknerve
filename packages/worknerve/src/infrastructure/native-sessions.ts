@@ -35,6 +35,17 @@ export const sessionMigration = {
   `)
 };
 
+// Missing checkpoints (including upgrades) always take the conservative
+// public revision bound. Never initialize them from the number of live rows.
+export const sessionCapacityMigration = {
+  version: 9, name: 'nextgen-session-capacity', revision: 'nextgen-session-capacity-2026-12-20',
+  apply: (db: Database) => db.exec(`
+    ALTER TABLE nextgen_session_scope ADD COLUMN capacity_version INTEGER;
+    ALTER TABLE nextgen_session_scope ADD COLUMN reserved INTEGER CHECK(reserved BETWEEN 0 AND 16);
+  `)
+};
+
+const limit = 16;
 function partition(s: Scope) {
   // A compatible instance switch retires execution handles, not explicit
   // user choices. Legacy workspaces use a grant generation as before.
@@ -62,14 +73,22 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
     const owner = s.accessEpoch === undefined ? writer : writer + ':' + s.generation;
     const space = partition(s);
     const scope = JSON.stringify([space, s.sessionId, s.createdAt]);
-    function snapshot() {
-      const head = one('SELECT revision, primary_edge FROM nextgen_session_scope WHERE scope=?', scope);
-      const rows = all('SELECT edge,target,visible_since FROM nextgen_session_edge WHERE scope=? AND removed IS NULL ORDER BY added', scope);
-      const edges: Edge[] = rows.filter(row => row.visible_since !== null).map(row => {
+    function snapshot(version?: number) {
+      const head = one('SELECT revision,primary_edge,capacity_version,reserved FROM nextgen_session_scope WHERE scope=?', scope);
+      const rows = all(`SELECT edge,target,visible_since FROM nextgen_session_edge
+        WHERE scope=? AND removed IS NULL AND visible_since IS NOT NULL ORDER BY added`, scope);
+      const edges: Edge[] = rows.map(row => {
         const [requirementId, kind, id] = JSON.parse(row.target);
         return { edge: row.edge, target: { kind, requirementId, id }, since: row.visible_since };
       });
-      return { revision: Number(head?.revision ?? 0), primary: (head?.primary_edge ?? null) as string | null, edges, occupied: rows.length };
+      const revision = Number(head?.revision ?? 0);
+      // At most one link was added per confirmed revision. On a new
+      // projection, equal public revisions must start with the same bound.
+      // Within it only an explicit release can reset to the visible count.
+      const reserved = head && head.capacity_version === version && head.reserved !== null
+        ? Number(head.reserved) : Math.min(revision, limit);
+      const additionLimit = edges.length >= limit ? 'full' as const : reserved >= limit ? 'release' as const : undefined;
+      return { revision, primary: (head?.primary_edge ?? null) as string | null, edges, reserved, additionLimit };
     }
     const activities = (edge: string): NativeActivity[] => all(`SELECT start,turn,state,owner,observed_at,read_version
        FROM nextgen_native_turn WHERE edge=? AND verifiable=1 ORDER BY start DESC LIMIT 5`, edge).map(row => ({
@@ -100,16 +119,19 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
           if (!current(s)) return;
           if (prior) return prior.command === command ? { revision: Number(prior.revision), replayed: true } : undefined;
           if (!current(s, version)) return;
-          const state = snapshot();
+          const state = snapshot(version);
           if (state.revision !== revision) return;
           const edge = String(one('SELECT lower(hex(randomblob(16))) AS edge').edge);
           const update = decide(state, edge);
-          if (!update) return;
+          if (!update || (update.add && state.additionLimit)) return;
           const path = update.add && targetPath(db, update.add, version);
           if (update.add && (!path || JSON.parse(path)[0] !== update.add.requirementId)) return;
-          run(`INSERT INTO nextgen_session_scope(scope,partition,session_id,created,revision,primary_edge) VALUES(?,?,?,?,?,?)
-            ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision, primary_edge=excluded.primary_edge`,
-            scope, space, s.sessionId, s.createdAt, revision + 1, update.primary);
+          const reserved = update.discard ? state.edges.length :
+            state.reserved + Number(!!update.add) - Number(!!update.remove);
+          run(`INSERT INTO nextgen_session_scope(scope,partition,session_id,created,revision,primary_edge,capacity_version,reserved)
+            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision,
+            primary_edge=excluded.primary_edge, capacity_version=excluded.capacity_version, reserved=excluded.reserved`,
+            scope, space, s.sessionId, s.createdAt, revision + 1, update.primary, version, reserved);
           if (path) run('INSERT INTO nextgen_session_edge(edge,scope,target,added,path,visible_since) VALUES(?,?,?,?,?,?)',
             edge, scope, target, revision + 1, path, version);
           if (update.remove) run('UPDATE nextgen_session_edge SET removed=? WHERE scope=? AND edge=? AND removed IS NULL',
@@ -160,6 +182,8 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       return !!run(`UPDATE nextgen_native_turn SET state=? WHERE scope=? AND start=? AND owner=? AND state='running'`,
         outcome, scope, start, owner).changes;
     }
-    return { snapshot, reverse, activities, mutate, begin, active, read, end };
+    // Private host subscription eligibility is independent of admission.
+    const observing = () => !!one('SELECT 1 FROM nextgen_session_edge WHERE scope=? AND removed IS NULL LIMIT 1', scope);
+    return { snapshot, reverse, activities, mutate, begin, active, read, end, observing };
   };
 }

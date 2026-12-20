@@ -44,14 +44,15 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const version = store.meta().version;
     const selected = target && label(target);
     if (target && !selected) return;
-    const { revision, edges, primary } = records.snapshot();
+    const { revision, edges, primary, additionLimit } = records.snapshot(version);
     const links = edges.flatMap(({ edge, target: t }) => {
       const text = label(t);
       return text ? [{ ...text, primary: edge === primary, activities: records.activities(edge) }] : [];
     });
     const related = target ? records.reverse(targetKey(target)) : [];
     if (valid() && version === store.meta().version)
-      return { version, revision, generation, links, related, ...(selected ? { target: selected } : {}) };
+      return { version, revision, generation, links, related, ...(selected ? { target: selected } : {}),
+        ...(additionLimit && target && !edges.some(e => targetKey(e.target) === targetKey(target)) && { additionLimit }) };
   }
   function mutate(input: Command) {
     const { target, action, requestId, revision, version } = input;
@@ -60,7 +61,7 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     return records.mutate({ action, requestId, revision, version, target: key }, (state, id) => {
       const prior = state.edges.find(e => targetKey(e.target) === key);
       const operation = transition(action, !!prior, !!prior && prior.edge === state.primary);
-      if (!operation || (!prior && state.occupied >= 16)) return;
+      if (!operation) return;
       const add = operation === 'add' || operation === 'add-and-select';
       const remove = operation === 'remove' || operation === 'remove-and-unselect';
       const primary = operation === 'select' || operation === 'add-and-select' ? prior?.edge ?? id
@@ -121,5 +122,5 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
   }
   return { valid, page, mutate, discard, begin, admission, generation,
     revision: () => valid() ? records.snapshot().revision : undefined,
-    observing: () => valid() && records.snapshot().occupied > 0 };
+    observing: () => valid() && records.observing() };
 }

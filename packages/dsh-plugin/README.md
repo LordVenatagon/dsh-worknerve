@@ -208,7 +208,9 @@ node scripts/trial-dsh-workbench.mjs --task-trial --keep-state
 3. 再更新到第 3 版，星港同一任务改名后回归。打开“业务关联”，点星港回到任务，在详情核对原会话与既有轮次。缺席期间的输入不会补记。青禾同号新任务需要重新确认。可输入 `q` 退出，按终端提示带相同的 `--task-trial` 和 `--state` 重启。
 4. 第 4 版撤回星港关联，青禾任务更正到另一阶段。两者均不承接原主目标或旧工作。会话最多关联 16 项，在“业务关联”确认“解除不可用关联”即可释放名额。入口始终显示，保留其他可用关联，暂缺目标恢复后也需重新关联。已交付的会话文本仍在本机保留。
 
-安装版复跑用 `node tests/host/dsh-native-session.mjs --task-trial`。检查 SQLite 升级、入队、旧确认和两个来源独立修订用 `node --test tests/integration/nextgen-native-session.test.mjs tests/integration/nextgen-task-sources.test.mjs`。
+业务版本变化或旧库升级后，即使可见项少于 16 项，也可能提示先确认释放名额。这个提示依据公开的会话修订和本人已确认的操作，不表示存在隐藏关联。在详情确认“解除不可用关联”可在当前版本继续添加，直到 16 项。想保留暂缺目标时，可以先解除一项可见关联再替换，或等待目标恢复。切换已有主目标不另占名额。
+
+安装版复跑用 `node tests/host/dsh-native-session.mjs --task-trial`，含两份隔离状态的名额对照。检查 SQLite 升级、入队、旧确认和两个来源独立修订用 `node --test tests/integration/nextgen-native-session.test.mjs tests/integration/nextgen-task-sources.test.mjs`。
 
 ### 用另一种原生流程核对改期
 

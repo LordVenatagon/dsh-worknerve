@@ -286,6 +286,116 @@ test('16 unavailable tasks can be released without names, counts or inferred pro
   assert.deepEqual(resumed.openSession(host).page().links.map(l => [l.id, l.primary]), [[req.id, true]]);
 });
 
+function requirement(n) {
+  const id = 'R-' + (101 + n);
+  return { kind: 'requirement', id, requirementId: id };
+}
+const choice = (target, revision, action = 'attach', version = 2) =>
+  ({ ...cmd(revision, target, action), version });
+const dropCapacity = `ALTER TABLE nextgen_session_scope DROP COLUMN capacity_version;
+    ALTER TABLE nextgen_session_scope DROP COLUMN reserved;
+    DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=9;`;
+
+test('All 17 hidden populations have the same admission, release and refill trace after restart', async t => {
+  const env = await environment(t, r => {
+    const p = r.phases[0];
+    for (let i = 0; i < 16; ++i) p.tasks.push({ ...spare, id: spare.id + '-' + i,
+      title: 'Unavailable ' + i, phaseId: p.id, state: 'active', ownerIds: [],
+      dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: [] });
+  });
+  const addresses = Array.from({ length: 17 }, (_, i) => ({ ...host, workspaceId: 'space-' + i, sessionId: 's-' + i }));
+  for (const [hidden, address] of addresses.entries()) {
+    const s = env.runtime.openSession(address);
+    for (let i = 0; i < 16 - hidden; i++)
+      assert.ok(s.discard({ version: 1, revision: i, requestId: 'empty-' + i }));
+    for (let i = 0; i < hidden; i++)
+      assert.ok(s.mutate(choice({ ...spare, id: spare.id + '-' + i }, 16 - hidden + i, 'attach', 1)));
+  }
+  assert.equal((await env.runtime.ingest(withSpare(2))).status, 'ok');
+  const restored = env.restart();
+  let baseline;
+  for (const address of addresses) {
+    const s = restored.openSession(address);
+    const page = s.page(req);
+    baseline ??= page;
+    assert.deepEqual(page, baseline);
+    assert.equal(page.additionLimit, 'release');
+    assert.deepEqual(page.links, []);
+    // Probe each candidate with the live revision just as a caller can.
+    let revision = 16;
+    for (let i = 0; i < 16; i++)
+      if (s.mutate(choice(requirement(i), revision, i % 2 ? 'attach' : 'focus'))) revision++;
+    assert.equal(revision, 16);
+    const release = { version: 2, revision, requestId: 'release' };
+    assert.deepEqual(s.discard(release), { revision: 17, replayed: false });
+    assert.equal(s.page(req).additionLimit, undefined);
+    for (let i = 0; i < 16; i++) {
+      const add = choice(requirement(i), 17 + i, i ? 'attach' : 'focus');
+      assert.deepEqual(s.mutate(add), { revision: 18 + i, replayed: false });
+      assert.deepEqual(s.mutate(add), { revision: 18 + i, replayed: true });
+    }
+    assert.deepEqual(s.discard(release), { revision: 17, replayed: true });
+    assert.equal(s.page(requirement(16)).additionLimit, 'full');
+    assert.equal(s.mutate(choice(requirement(16), 33)), undefined);
+  }
+  const after = env.restart().openSession(addresses[16]);
+  assert.equal(after.page().links.length, 16);
+  assert.equal(after.page(requirement(16)).additionLimit, 'full');
+});
+
+test('Equal visible choices support replacement and keep a temporary primary, including v8 upgrade', async t => {
+  const env = await environment(t, r => {
+    const p = r.phases[0];
+    p.tasks.push({ ...spare, title: 'temporary', phaseId: p.id, state: 'active', ownerIds: [],
+      dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: [] });
+  });
+  const addresses = [host, { ...host, workspaceId: 'peer' }];
+  for (const [i, address] of addresses.entries()) {
+    const s = env.runtime.openSession(address);
+    if (i) assert.ok(s.discard({ version: 1, revision: 0, requestId: 'no-op' }));
+    else assert.ok(s.mutate(choice(spare, 0, 'focus', 1)));
+    for (let n = 0; n < 15; n++) assert.ok(s.mutate(choice(requirement(n), 1 + n, 'attach', 1)));
+  }
+  await env.runtime.ingest(withSpare(2));
+  env.runtime.close();
+  const db = new DatabaseSync(env.databasePath);
+  try { db.exec(dropCapacity); } finally { db.close(); }
+  const restored = env.restart();
+  for (const address of addresses) {
+    const s = restored.openSession(address);
+    assert.equal(s.page(requirement(15)).additionLimit, 'release');
+    assert.equal(s.mutate(choice(requirement(15), 16)), undefined);
+    const drop = choice(requirement(0), 16, 'detach');
+    assert.ok(s.mutate(drop));
+    assert.ok(s.mutate(drop).replayed);
+    assert.equal(s.page(requirement(15)).additionLimit, undefined);
+    assert.ok(s.mutate(choice(requirement(15), 17)));
+    assert.equal(s.page(requirement(16)).additionLimit, 'release');
+    assert.equal(s.mutate(choice(requirement(16), 18)), undefined);
+  }
+  const rebooted = env.restart();
+  assert.equal((await rebooted.ingest(withSpare(3, 'same identity'))).status, 'ok');
+  assert.equal(rebooted.openSession(host).page().links.find(l => l.primary).id, spare.id);
+  assert.equal(rebooted.openSession(addresses[1]).page().links.length, 15);
+});
+
+test('Changing the visible primary consumes no reservations and replacing one at the cap survives restart', async t => {
+  const env = await environment(t);
+  const s = env.session;
+  assert.ok(s.mutate(cmd(0, req, 'focus')));
+  for (let i = 1; i <= 20; i++) assert.ok(s.mutate(cmd(i, req, i % 2 ? 'clear' : 'focus')));
+  for (let i = 1; i < 16; i++) assert.ok(s.mutate(cmd(20 + i, requirement(i), 'attach')));
+  assert.equal(s.page(requirement(16)).additionLimit, 'full');
+  assert.equal(s.page(requirement(1)).additionLimit, undefined);
+  assert.ok(s.mutate(cmd(36, requirement(1), 'focus')));
+  assert.ok(s.mutate(cmd(37, req, 'detach')));
+  const next = env.restart().openSession(host);
+  assert.equal(next.page(requirement(16)).additionLimit, undefined);
+  assert.ok(next.mutate(cmd(38, requirement(16), 'focus')));
+  assert.equal(next.page().links.find(l => l.primary).id, requirement(16).id);
+  assert.equal(next.page(req).additionLimit, 'full');
+});
+
 // Restore the v7 layout with its original command, snapshot and Turn bytes.
 // The old owner could also record a new, unread Turn during a gap.
 function v7Layout(databasePath, gap) {
@@ -301,6 +411,7 @@ function v7Layout(databasePath, gap) {
       ALTER TABLE nextgen_session_edge DROP COLUMN visible_since;
       CREATE UNIQUE INDEX nextgen_active_link ON nextgen_session_edge(scope,target) WHERE removed IS NULL;
       ALTER TABLE nextgen_native_turn DROP COLUMN verifiable;
+      ${dropCapacity}
       DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=8;`);
     if (gap) db.exec(`INSERT INTO nextgen_native_turn(scope,start,turn,edge,revision,owner,state,observed_at)
       SELECT scope,3,3,edge,revision,owner,state,observed_at FROM nextgen_native_turn WHERE start=1`);

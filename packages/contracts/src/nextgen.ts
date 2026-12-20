@@ -44,6 +44,8 @@ export type BindingPage = Readonly<{
   links: readonly NativeLink[];
   related: readonly (NativeAddress & Pick<NativeLink, 'primary' | 'activities'>)[];
   target?: BindingLabel;
+  /** Only for a new target. Derived from visible choices and the public revision. */
+  additionLimit?: 'release' | 'full';
 }>;
 /** Authorized, local state of the bounded R-101 review. Never a source fact. */
 export type ScheduleReview = Readonly<{

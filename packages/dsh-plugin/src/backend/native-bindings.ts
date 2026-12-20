@@ -71,7 +71,7 @@ export function createNativeBindings(ctx: any, runtime: WorkspaceRuntime, trial:
         ['attach', 'focus', 'clear', 'detach'].includes(action) ? { action: action as BindingAction, target } : undefined;
       if (!operation || tickets.size >= 128) return;
       const page = scope.page(operation.action === 'discard' ? undefined : operation.target);
-      if (!page || page.revision !== body.revision || page.generation !== body.generation || page.version !== body.version) return;
+      if (!page || page.additionLimit || page.revision !== body.revision || page.generation !== body.generation || page.version !== body.version) return;
       const ticket = globalThis.crypto.randomUUID();
       tickets.set(ticket, { command: { requestId: ticket, ...operation, revision: page.revision, version: page.version },
         generation: page.generation, session: verified, until: now + 60_000 });
