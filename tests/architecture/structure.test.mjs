@@ -109,13 +109,22 @@ const sourceCases = [
     "export { owner } from '../binding/index.ts';", /Forbidden or unresolved import.*binding/]
 ];
 
-for (const [label, file, code, pattern] of sourceCases) {
-  test('source checker rejects ' + label, t => {
-    const workspace = scratchWorkspace(t);
-    writeFileSync(join(workspace, 'packages', file), code);
-    rejects(checker, [workspace, '--source-only'], workspace, pattern);
-  });
-}
+// Only these single-file probes share a fixture. Keep each checker in its own
+// process and remove the injected file before the next probe, even on failure.
+test('source checker probes', async t => {
+  const workspace = scratchWorkspace(t);
+  for (const [label, file, code, pattern] of sourceCases) {
+    await t.test('source checker rejects ' + label, () => {
+      const path = join(workspace, 'packages', file);
+      writeFileSync(path, code, { flag: 'wx' });
+      try {
+        rejects(checker, [workspace, '--source-only'], workspace, pattern);
+      } finally {
+        rmSync(path);
+      }
+    });
+  }
+});
 
 test('bundle checker independently rejects a reachable backend input in the client bundle', t => {
   const workspace = scratchWorkspace(t);
