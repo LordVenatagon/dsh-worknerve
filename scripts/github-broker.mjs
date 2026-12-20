@@ -49,8 +49,8 @@ async function request(input, lifetime) {
   });
 }
 
-export async function readCurrentProject(lifetime, tracked = [], baseline) {
+export async function readCurrentProject(lifetime, tracked = [], baseline, history = false) {
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(150000)]);
-  try { return await readGithub(request,signal,tracked,baseline); }
+  try { return await readGithub(request,signal,tracked,baseline,history); }
   catch { throw unavailable(); }
 }

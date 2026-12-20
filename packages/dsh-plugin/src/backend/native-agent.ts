@@ -43,7 +43,7 @@ function identity(ctx: any, trial: NativeTrial, agent: any): VerifiedSession | u
 type Active = {
   scope: Turn; turn: number; step?: number; call?: string; issued?: string;
   messageId: string; claimed?: boolean; entered?: boolean; ambiguous?: boolean; delivered?: boolean;
-  version?: number; resultStep?: number;
+  version?: number; resultStep?: number; requestedPull?: number;
 };
 type Registration = {
   address: VerifiedSession; session: Session; active?: Active; release(): void;
@@ -114,7 +114,18 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
         if (type === 'user/message' && !['runtime-context', 'skill-catalog', 'time-context'].includes(data.source?.kind)) {
           if (!active.claimed || active.entered || active.step === undefined || data.id !== active.messageId ||
               data.source?.kind !== 'user' || data.source.principal) active.ambiguous = true;
-          else active.entered = true;
+          else {
+            active.entered = true;
+            // The installed host may append context to the provider request.
+            // Only this admitted user/message can select a direct reference.
+            // Retain just the number for this turn, never the message body.
+            const blocks = data.content;
+            if (trial.github && Array.isArray(blocks) && blocks.length === 1 && blocks[0]?.type === 'text' &&
+                typeof blocks[0].text === 'string') {
+              const match = /^核对 PR #([1-9][0-9]{0,8})$/.exec(blocks[0].text);
+              if (match) active.requestedPull = Number(match[1]);
+            }
+          }
           return;
         }
         if (active.turn !== data.turn) return;
@@ -174,7 +185,7 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
     finalizeContent(exec: any, result: any) {
       if (result.isError || result.value !== true) return text(unavailable);
       const active = activeCall(exec);
-      const facts = active?.scope.context();
+      const facts = active?.scope.context(active.requestedPull);
       if (!active || !facts || active.issued) return text(unavailable);
       active.issued = '本轮只读凭单 ' + globalThis.crypto.randomUUID();
       active.version = facts.version;
@@ -192,8 +203,8 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
         active.delivered || active.ambiguous || !active.entered || active.resultStep === undefined ||
         active.step !== active.resultStep + 1 || agent.options.provider !== trial.provider ||
         agent.options.model !== trial.model || !active.issued || active.call !== callId || active.issued !== content) return;
-    const facts = active.scope.context();
-    if (!facts || facts.version !== active.version || !active.scope.read(facts.version)) return;
+    const facts = active.scope.context(active.requestedPull);
+    if (!facts || facts.version !== active.version || !active.scope.read(facts.version,active.requestedPull)) return;
     active.delivered = true;
     return facts;
   });

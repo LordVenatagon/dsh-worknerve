@@ -1,28 +1,74 @@
-import type { BusinessTarget, NextGenWorkspaceSnapshot, WorkSummary } from '@worknerve/contracts/nextgen';
+import type {
+  BusinessTarget, NextGenWorkspaceSnapshot, RepositoryRun, WorkSummary
+} from '@worknerve/contracts/nextgen';
 
-// Bound native sessions receive public evidence for the selected Issue only.
-// The authorized owner UI may inspect Project fields, the tool never can.
-export function githubSummary(snapshot: NextGenWorkspaceSnapshot | undefined, target:BusinessTarget): WorkSummary|undefined {
+// The target is an Issue, never a PR number or an unverified mention. Only
+// the already-authorized snapshot is read. Project values never enter a Turn.
+export function githubSummary(snapshot: NextGenWorkspaceSnapshot | undefined, target: BusinessTarget,
+  requested?: number): WorkSummary | undefined {
   const data = snapshot?.repository;
   if (!snapshot || !data || target.kind !== 'requirement' || target.id !== target.requirementId) return;
   const row = data.issues.find(i => 'gh:' + data.databaseId + ':' + i.id === target.id);
   if (!row) return;
-  const pulls = data.pulls.filter(p=>p.refs.includes(row.number)).sort((a,b)=>b.number-a.number).slice(0,3);
-  const result:WorkSummary = {
-    target:{ kind:'requirement', id:target.id, requirementId:target.id, title:row.title, requirement:row.title },
-    state:row.state, scheduleCoverage:'unknown', coverage:'partial',
-    repository:{ number:row.number, children:row.children.filter(c=>c.relation !== 'historical').map(c=>c.number),
-      pullRequests:pulls.map(p=>{
-        const head = data.runs.filter(r=>r.sha === p.head && r.event === 'pull_request');
-        const merge = data.runs.filter(r=>r.sha === p.merge && r.event === 'push');
-        const detail = (checks:typeof head,sha:string) => data.missingRuns.includes(sha)
-          ? data.pending ? '读取中' : '未知' : checks.length ?
-          checks.filter(r=>r.conclusion === 'success').length + '/' + checks.length + ' 成功' : '未观测';
-        return '#' + p.number + ' ' + (p.draft ? 'DRAFT ' : '') + p.state +
-          ' · head ' + p.head.slice(0,9) + ' ' + detail(head,p.head) +
-          (p.merge ? ' · push ' + p.merge.slice(0,9) + ' ' + detail(merge,p.merge) : '');
-      }) },
-    version:snapshot.version, sourceRevision:snapshot.sourceRevision, observedAt:snapshot.observedAt
+  const runs = new Map<string,RepositoryRun[]>();
+  for (const run of data.runs) {
+    if (!runs.has(run.sha)) runs.set(run.sha,[]);
+    runs.get(run.sha)!.push(run);
+  }
+  const missing = new Set(data.missingRuns);
+  const exact = requested !== undefined;
+  const inspect = (sha:string,event:string) => {
+    const matched = runs.get(sha)?.filter(r=>r.event === event) ?? [];
+    const successes = matched.filter(r=>r.status === 'completed' && r.conclusion === 'success').length;
+    const failures = matched.filter(r=>r.status === 'completed' &&
+      ['failure','timed_out','startup_failure'].includes(r.conclusion ?? ''));
+    const waiting = matched.filter(r=>!r.conclusion || r.status !== 'completed').length;
+    const other = matched.length - successes - failures.length - waiting;
+    const status = missing.has(sha) ? (data.pending ? '读取中' : '未知') : !matched.length ? '未观测' :
+      successes + '/' + matched.length + ' 成功' + (failures.length ? '，失败 ' + failures.length : '') +
+      (waiting ? '，待定 ' + waiting : '') + (other ? '，其他 ' + other : '');
+    return {
+      text:(exact ? sha : sha.slice(0,9)) + ' ' + status,
+      updated:Math.max(0,...matched.map(r=>Date.parse(r.updatedAt))),
+      failure:Math.max(0,...failures.map(r=>Date.parse(r.updatedAt))),
+      unknown:missing.has(sha)
+    };
   };
-  return new TextEncoder().encode(JSON.stringify(result)).length <= 2048 ? result : undefined;
+  const related = data.pulls.filter(p=>p.refs.includes(row.number) && (!exact || requested === p.number)).map(p=>{
+    const head = inspect(p.head,'pull_request'), merge = p.merge ? inspect(p.merge,'push') : undefined;
+    return {
+      updated:Math.max(Date.parse(p.updatedAt),head.updated,merge?.updated ?? 0),
+      failure:Math.max(head.failure,merge?.failure ?? 0), open:p.state === 'OPEN',
+      unknown:head.unknown || merge?.unknown,
+      text:'PR #' + p.number + ' ' + (p.draft ? 'DRAFT ' : '') + p.state +
+        (p.state === 'CLOSED' ? '（未合入）' : '') +
+        (exact ? ' · Refs #' + row.number + ' · head / pull_request ' : ' · head ') + head.text +
+        (merge ? (exact ? ' · merge / push ' : ' · push ') + merge.text : exact ? ' · 无合入提交' : '')
+    };
+  }).sort((a,b)=>b.updated-a.updated);
+  // A recent run can change the decision even when the PR itself is old.
+  // Reserve a place for the last observed open failure and a coverage gap.
+  const failed = related.filter(r=>r.failure).sort((a,b)=>Number(b.open)-Number(a.open) || b.failure-a.failure)[0];
+  const selected = [...new Set([related[0],failed,related.find(r=>r.unknown),...related])].filter(r=>r !== undefined).slice(0,3);
+  const children = exact ? [] : row.children.filter(c=>c.relation !== 'historical').map(c=>c.number);
+  const scope = (data.coverage.history ? '历史窗口' : '近期窗口') + ' ' + data.pulls.length + '/' + data.pullsTotal + ' 个 PR。' +
+    (exact ? related.length ? '已核实首行引用。' : '本次范围未核实到对所选事项的直接首行 Refs 引用。' :
+      '首行直接引用 ' + related.length + ' 个，列出 ' + selected.length + ' 个。') +
+    (data.coverage.excludedPulls.length ? '已跳过封存或暂停项。' : '') +
+    (data.pulls.length + data.coverage.excludedPulls.length < data.pullsTotal ? '其余未核实。' : '');
+  const reason = row.state === 'CLOSED' ? row.reason ?? '未知' : undefined;
+  // Preserve the native binding ID, source and check evidence before title
+  // text. Count UTF-8 bytes including escaping and never split a code point.
+  for (const size of [512,96,36,12]) {
+    const title = row.title.length <= size ? row.title : Array.from(row.title).slice(0,size).join('') + '…';
+    const clipped = size === 12 && children.length > 6;
+    const result:WorkSummary = {
+      target:{ kind:'requirement', id:target.id, requirementId:target.id, title, requirement:title },
+      state:row.state, scheduleCoverage:'unknown', coverage:'partial',
+      repository:{ number:row.number, children:clipped ? children.slice(0,6) : children, reason,
+        scope:scope + (clipped ? '仅列部分子项。' : ''), pullRequests:selected.map(r=>r.text) },
+      version:snapshot.version, sourceRevision:snapshot.sourceRevision, observedAt:snapshot.observedAt
+    };
+    if (new TextEncoder().encode(JSON.stringify(result)).length <= 2048) return result;
+  }
 }
