@@ -81,8 +81,10 @@ export class CameraDriver {
       : compact && mine && height >= 510
       ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
       : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, -4) : -4;
-    return { x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset, z, time, key: '',
-      filter: 'active', trace: null };
+    // The overview is a return destination too. A short list may not have
+    // the neighboring lanes assumed by the preferred opening offset.
+    return this.safe({ x, y: (this.world.byId.get(primary?.row.r.id ?? '')?.center.y ?? 0) + originOffset,
+      z, time, key: '', filter: 'active', trace: null });
   }
   resize(size: Size) {
     if (size.width < 1 || size.height < 1) return;

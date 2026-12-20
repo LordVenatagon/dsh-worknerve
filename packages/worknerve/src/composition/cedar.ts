@@ -84,7 +84,8 @@ export function cedarController(store: NextGenStore, catalog: ReturnType<typeof 
       proposal = undefined;
       return { status: store.revoke(store.principal).status, state: state() };
     }
-    if (busy) return { status: 'busy' };
+    const interrupted = busy;
+    if (busy && line !== 'disable') return { status: 'busy' };
     busy = true;
     try {
       if (line === 'status') return { status: 'ok', state: state() };
@@ -140,7 +141,7 @@ export function cedarController(store: NextGenStore, catalog: ReturnType<typeof 
       }
     } catch {
       return { status: 'unavailable' };
-    } finally { busy = false; }
+    } finally { if (!interrupted) busy = false; }
   }
   return { run, resume, calendarEnabled: store.calendarAllowed,
     linkedSessions: () => current() ? control.sessions(catalog.namespace) : [] };

@@ -42,7 +42,7 @@ export type CedarState = Readonly<{
 export function cedarAction(state: CedarState, command: string, canReadCalendar: boolean) {
   const { version, enabled, authorized, pending, calendar } = state;
   const profile = cedarProfile(version);
-  if (pending) return;
+  if (pending && command !== 'disable') return;
   switch (command) {
     case 'install': if (!version) return { target: cedarProfiles[0].version }; break;
     case 'uninstall': if (version && !enabled && !authorized) return { target: version, detach: true }; break;

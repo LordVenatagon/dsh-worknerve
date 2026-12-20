@@ -142,7 +142,9 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
 
   // Only the isolated launcher's inherited pipe can request lifecycle
   // operations. No Web route accepts a member, package, location or grant.
+  let terminalEpoch = 0;
   if (cedar) ctx.effect(() => {
+    let tail = Promise.resolve();
     async function control(line: string) {
       const active = runtime;
       if (stopping || !active?.adapter || !cedar?.available()) return { status: 'unavailable' };
@@ -154,19 +156,37 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         native?.reset();
         source?.stop();
         if (after !== undefined) {
-          const granted = active.beginControl();
-          await bootstrap(active, granted.current);
-          if (!granted.current()) return { status: 'unavailable' };
-          source?.start(active);
+          // The schedule belongs to this execution generation. Calendar
+          // consent has its own lifetime and must not cancel its baseline.
+          const current = () => !stopping && runtime === active &&
+            active.openView(active.subject)?.generation === after;
+          try {
+            await bootstrap(active, current);
+            if (!current()) return { status: 'stale' };
+            source?.start(active);
+          } catch {
+            if (current()) await active.adapter.run('disable');
+            return { status: 'unavailable' };
+          }
+          if (result.status === 'ok') return active.adapter.run('status');
         }
       }
       return result;
     }
     const listen = (message: unknown) => {
       if (typeof message !== 'string' || !message.startsWith('cedar:')) return;
-      void control(message.slice(6)).catch(() => ({ status: 'unavailable' })).then(result => {
-        if (process.connected) process.send?.({ cedar: result }, () => {});
-      });
+      const line = message.slice(6);
+      // Keep pasted lines ordered through bootstrap, not just the SQLite
+      // pointer change. A stop supersedes queued input immediately.
+      const interrupt = line === 'disable' || line === 'revoke';
+      const epoch = interrupt ? ++terminalEpoch : terminalEpoch;
+      const respond = async () => {
+        const result = epoch === terminalEpoch
+          ? await control(line).catch(() => ({ status: 'unavailable' })) : { status: 'stale' };
+        if (process.connected) process.send?.({ cedar: epoch === terminalEpoch ? result : { status: 'stale' } }, () => {});
+      };
+      if (interrupt) void respond();
+      else tail = tail.then(respond);
     };
     process.on('message', listen);
     return () => { process.off('message', listen); };
@@ -405,6 +425,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'revoke') {
+        terminalEpoch++;
         const result = active.revoke(active.subject);
         native?.reset();
         source?.stop();

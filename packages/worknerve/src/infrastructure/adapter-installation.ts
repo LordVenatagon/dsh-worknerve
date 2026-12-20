@@ -72,8 +72,9 @@ export function adapterInstallation(db: Database, identity: InstancePolicy, fres
       const old = read();
       const { revision, operation, id, stage, finish } = input;
       const revoke = operation === 'revoke';
+      const interrupt = revoke || (operation === 'disable' && input.enabled === false);
       const valid = revoke || (identity.live() && (!old.version || verified(old)) &&
-        (finish ? old.pending === id : !old.pending));
+        (finish ? old.pending === id : !old.pending || interrupt));
       if (!valid || old.revision !== revision) throw new Error('Stale instance');
       let version = old.version;
       let pending: string | null = null;
@@ -118,7 +119,7 @@ export function adapterInstallation(db: Database, identity: InstancePolicy, fres
       if (!calendar) run('DELETE FROM nextgen_calendar WHERE subject=?', subject);
       else if (generation !== old.generation) run('UPDATE nextgen_calendar SET generation=? WHERE subject=? AND generation=?',
         generation, subject, old.generation);
-      if (finish || (revoke && old.pending)) {
+      if (finish || (interrupt && old.pending)) {
         const result = run("UPDATE lifecycle_journal SET outcome=?, generation=? WHERE id=? AND outcome='quiesced'",
           finish ?? 'cancelled', generation, old.pending);
         if (result.changes !== 1) throw new Error('Missing pending operation');

@@ -279,6 +279,32 @@ test('a failed switch restores a new generation, rejects late HTTP, SSE, tool an
   assert.equal(await e.poll(), 'revoked');
 });
 
+for (const action of ['disable', 'revoke']) test(action + ' interrupts an in-flight switch before activation', async t => {
+  const e = await exercise(t);
+  await e.enable();
+  const before = e.query().snapshot;
+  const proposal = await e.run('upgrade');
+  let reads = 0, stop;
+  e.options.cedarTrial.read = version => {
+    // The second verification runs after quiescing the old instance.
+    if (++reads === 2) stop = e.run(action);
+    return read(version);
+  };
+  const switched = await e.run('confirm ' + proposal.ticket);
+  assert.equal(switched.status, 'stale');
+  assert.equal((await stop).status, 'ok');
+  const state = await e.ok('status');
+  assert.equal(state.pending, false);
+  assert.equal(state.version, 1);
+  assert.equal(state.running, false);
+  assert.equal(state.authorized, action === 'disable');
+  assert.equal(e.sql(db => db.prepare('SELECT outcome FROM lifecycle_journal WHERE id=?').get(proposal.ticket).outcome), 'cancelled');
+  assert.equal(e.query().status, 'unavailable');
+  if (action === 'revoke') await e.ok('authorize');
+  await e.ok('enable');
+  assert.equal(e.query().snapshot.digest, before.digest);
+});
+
 test('reject self-asserted or damaged packages and a mismatched source; never recover a revoked authorization', async t => {
   const e = await exercise(t, 'lin');
   e.options.cedarTrial.read = n => JSON.stringify({ ...JSON.parse(read(n)), approved: true });

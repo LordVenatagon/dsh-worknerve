@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
@@ -13,8 +14,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const scratch = await realpath(tmpdir());
 const state = await mkdtemp(join(scratch, 'worknerve-native-test-'));
 
-async function trial(exercise, member) {
-  const args = member ? ['--adapter-trial', member, '--adapter-json', '--state', join(state, member)] :
+async function trial(exercise, member, profile = member) {
+  const args = member ? ['--adapter-trial', member, '--adapter-json', '--state', join(state, profile)] :
     ['--agent', '--state', state, '--live-r101', '--audit', 'orchid'];
   const launcher = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', ...args],
     { cwd: root, windowsHide: true, stdio: 'pipe' });
@@ -37,7 +38,8 @@ async function trial(exercise, member) {
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-background-networking',
       '--disable-component-update', '--disable-sync', '--no-proxy-server', '--disable-default-apps', '--no-first-run'
     ] });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+    const viewport = profile === 'zhou' ? { width: 900, height: 780 } : { width: 1440, height: 900 };
+    const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
     const errors = [];
     await context.route('**/*', route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
@@ -66,8 +68,14 @@ async function trial(exercise, member) {
       });
       return res.status;
     }, body);
+    const openMap = async () => {
+      const sidebar = button('打开侧边栏'), entry = button('需求动态');
+      await entry.or(sidebar).first().waitFor();
+      if (!await entry.isVisible()) await sidebar.click();
+      await entry.click();
+    };
     const map = async () => {
-      await page.getByText('需求动态', { exact: true }).first().click();
+      await openMap();
       await page.locator('[data-mp-app]').waitFor();
     };
     const detail = async () => {
@@ -77,19 +85,20 @@ async function trial(exercise, member) {
     };
     const terminal = command => new Promise((resolve, reject) => {
       let text = '';
+      const count = command.split('\n').length;
       const timeout = setTimeout(() => reject(Error('No response to trial command')), 8000);
       const receive = chunk => {
         text += chunk;
-        const result = text.match(/^Cedar (\{.+\})\r?\n/m);
-        if (!result) return;
+        const replies = Array.from(text.matchAll(/^Cedar (\{.+\})\r?\n/gm), match => JSON.parse(match[1]));
+        if (replies.length < count) return;
         clearTimeout(timeout);
         launcher.stdout.off('data', receive);
-        resolve(JSON.parse(result[1]));
+        resolve(count === 1 ? replies[0] : replies);
       };
       launcher.stdout.on('data', receive);
       launcher.stdin.write(command + '\n');
     });
-    await exercise({ page, map, detail, button, click, send, control, terminal });
+    await exercise({ page, openMap, map, detail, button, click, send, control, terminal });
     assert.deepEqual(errors, []);
   } finally {
     clearTimeout(timeout);
@@ -103,7 +112,35 @@ const prompt = '核对本轮目标';
 const taskId = 'T-101-1-1';
 let address;
 
-async function managed({ page, map, detail, click, send, control, terminal }, member, restart = false) {
+async function singleRouteReturn(page) {
+  const app = page.locator('[data-mp-app]');
+  const pin = page.locator('[data-pin="PH-101-2"]');
+  const position = async () => {
+    const box = await pin.boundingBox();
+    assert.ok(box);
+    const camera = await app.evaluate(el => {
+      const { depth, center, scroll, timeScale, target, focus, task } = el.dataset;
+      return { depth, center, scroll, timeScale, target, focus, task };
+    });
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2, camera };
+  };
+  const wheel = async delta => {
+    for (let i = 0; i < 8; i++) { await page.mouse.wheel(0, delta); await delay(65); }
+    await delay(520);
+  };
+  await pin.waitFor();
+  await delay(350);
+  const before = await position();
+  await page.mouse.move(before.x, before.y);
+  await wheel(-95);
+  await expect(app).toHaveAttribute('data-target', 'PH-101-2');
+  await wheel(95);
+  const after = await position();
+  assert.deepEqual(after, before, 'reverse wheel returns to the same single requirement, pin and camera');
+  console.log('PASS single route reverse wheel', page.viewportSize(), before.x, before.y, after.x, after.y);
+}
+
+async function managed({ page, openMap, map, detail, click, send, control, terminal }, member, restart = false) {
   const read = async (path = 'workspace', status = 200) => {
     const result = await page.request.get(new URL('/__worknerve_next/' + path, page.url()).href);
     assert.equal(result.status(), status);
@@ -152,7 +189,7 @@ async function managed({ page, map, detail, click, send, control, terminal }, me
 
   const catalog = await terminal('inspect');
   assert.equal(catalog.profiles.length, 2);
-  await page.getByText('需求动态', { exact: true }).first().click();
+  await openMap();
   await page.locator('[data-mp-state=personal]').waitFor();
   assert.equal((await apply('install')).authorized, false);
   await read('workspace', 403);
@@ -180,6 +217,9 @@ async function managed({ page, map, detail, click, send, control, terminal }, me
     console.log('PASS second installed DSH profile, release read without restricted attachment or calendar');
     return;
   }
+  await singleRouteReturn(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await singleRouteReturn(page);
   await detail();
   await click('关联并设为主目标');
   await click('确认设为主目标');
@@ -228,8 +268,32 @@ async function managed({ page, map, detail, click, send, control, terminal }, me
   console.log('PASS installed DSH terminal, consent, v2 calendar, two audited changes, native delivery and rollback');
 }
 
+async function firstEnable({ terminal, page }) {
+  for (const action of ['install', 'upgrade']) {
+    const proposal = await terminal(action);
+    assert.equal(proposal.status, 'confirm');
+    assert.equal((await terminal('confirm ' + proposal.ticket)).status, 'ok');
+  }
+  assert.equal((await terminal('authorize')).status, 'ok');
+  const results = await terminal('enable\ncalendar-on');
+  assert.deepEqual(results.map(r => r.status), ['ok', 'ok']);
+  assert.deepEqual(results.map(r => [r.state.calendar, r.state.cursor]), [[false, 6], [true, 6]]);
+  const state = (await terminal('status')).state;
+  assert.deepEqual([state.running, state.calendar, state.cursor], [true, true, 6]);
+  const snapshot = async () => {
+    const response = await page.request.get(new URL('/__worknerve_next/workspace', page.url()).href);
+    assert.equal(response.status(), 200);
+    return (await response.json()).snapshot;
+  };
+  await expect.poll(async () => (await snapshot()).workCalendar?.state).toBe('current');
+  await expect.poll(async () => (await snapshot()).version, { timeout: 20000 }).toBeGreaterThan(1);
+  assert.equal((await terminal('status')).state.cursor, 7);
+  console.log('PASS pasted first enable and calendar-on started both independent readers');
+}
+
 try {
   if (process.argv.includes('--adapter-trial')) {
+    await trial(firstEnable, 'zhou', 'zhou-batch');
     await trial(ui => managed(ui, 'zhou'), 'zhou');
     await trial(ui => managed(ui, 'zhou', true), 'zhou');
     await trial(ui => managed(ui, 'lin'), 'lin');
