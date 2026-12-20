@@ -118,7 +118,7 @@ node scripts/trial-dsh-workbench.mjs --package-trial lin --state .\.nx\linden-li
 
 命令只输出 JSON。成功时 `material` 和 `report` 分别是[数据制品](../../examples/change-desk/schedule.json)和[验证回执](../../examples/change-desk/report.json)的 UTF-8 内容，保留末尾 LF。失败时退出码为 1。[独立预置的演练许可](../../scripts/trial-policy/change-desk.json)随受信启动器维护，固定候选、预期、制品和回执的摘要、操作、范围、有效期及成员映射。命令不会更新许可。安装时核对精确字节和兼容性，重启复核已安装副本，许可缺失、变化或到期时停止读取。该信任边界依赖本机受信启动器及其预置配置，未验证生产发布者身份、生产审批或不可信代码隔离。
 
-运行 `node --test tests/integration/release-handoff.test.mjs` 对照固定字节、权限、在途撤权、重启和更换合成企业的反例。运行 `node tests/host/dsh-native-session.mjs --package-trial` 复跑安装版 DSH Web 双成员流程。范围见 [DD-08](../../docs/architecture/software/INTEGRATION-EVOLUTION.md#change-desk-review)。
+运行 `node --test tests/integration/release-handoff.test.mjs` 对照固定字节、权限、在途撤权、重启和更换合成企业的反例。运行 `node tests/host/dsh-native-session.mjs --package-trial` 复跑安装版 DSH Web 双成员流程，含仓库内新目录、普通终端确认和关联后的首次提问。范围见 [DD-08](../../docs/architecture/software/INTEGRATION-EVOLUTION.md#change-desk-review)。
 
 ### 等一次独立来源改期
 
@@ -150,7 +150,7 @@ node scripts/trial-dsh-workbench.mjs --agent --live-r101 --audit orchid
 3. 点“回到会话”，在原生输入框发送任意一句合成文字。固定响应会调用只读工具，返回主目标和需求计划。首次读取约 12 秒后，查看 18 日到 20 日的改期及 ORCHID-7。约 27 秒后再次发送，核对 22 日及 ORCHID-8。用“业务关联”打开原目标，在“关联会话”查看已见轮次和实际读取版本。Agent 完成不改变业务状态。
 4. 在“业务关联”可取消主目标、改选或解除。撤权阻断新交付，重授不恢复旧关联。**已经发送的摘要留在本地 DSH 会话历史中**。仅输入合成内容，退出输入 `q`，默认临时目录随之清理。若用 `--keep-state` 保留历史，按终端提示带相同参数与 `--state` 重启。此目录独立于常规试用，勿混用其他来源或日常 profile。
 
-这里用真实 Web、Agent Loop、工具、会话和 SQLite。外部来源和模型均为合成，模型端仅有进程内固定响应，没有外部服务、自然语言理解、企业凭据、写操作或主动调度。只向本启动器的合成源开放回环读取。工具结果只含一次性凭单，受控接收端复核后才读取最小摘要。覆盖范围与限制见 [DD07](../../docs/architecture/software/BINDING.md#native-trial)。
+这里用真实 Web、Agent Loop、工具、会话和 SQLite。外部来源和模型均为合成，模型端仅有进程内固定响应，没有外部服务、自然语言理解、企业凭据、写操作或主动调度。隔离演练关闭了会话预设内的子插件，避免工作目录上层的 `AGENTS.md` 在首次提问时成为额外输入。日常 DSH 配置不变。只向本启动器的合成源开放回环读取。工具结果只含一次性凭单，受控接收端复核后才读取最小摘要。覆盖范围与限制见 [DD07](../../docs/architecture/software/BINDING.md#native-trial)。
 
 复跑安装版无头验收用 `node tests/host/dsh-native-session.mjs`，需要本机 Chrome。运行 `node --test tests/integration/nextgen-native-session.test.mjs` 可单独复核 SQLite、输入归因、断连与撤权反例。
 

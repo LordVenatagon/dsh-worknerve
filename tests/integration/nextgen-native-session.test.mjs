@@ -171,11 +171,12 @@ async function exerciseAgent(t) {
   };
   const exec = { agent, callId: 'call-1', rootCallId: 'call-1', signal: new AbortController().signal,
     definition: tool, toolStep: { agent, declares: definition => definition === tool } };
-  function start(message = user) {
+  function start(message = user, extra) {
     event('turn/start', { turn: 1 });
     event('agent/inbox/spliced', { target: 'next-turn', inserted: [], removedCount: 1 });
     event('step/start', { turn: 1, step: 1 });
     event('user/message', message);
+    if (extra) event('user/message', extra);
     event('tool/call', { turn: 1, step: 1, name: tool.name, callId: exec.callId });
   }
   function result(text) {
@@ -187,11 +188,13 @@ async function exerciseAgent(t) {
 }
 
 test('A queued input cannot move to a newer choice and a replaced entry is not a proven execution', async t => {
-  for (const mode of ['queued', 'replaced', 'steered', 'unobserved']) {
+  for (const mode of ['queued', 'replaced', 'steered', 'unobserved', 'injected', 'duplicate']) {
     const a = await exerciseAgent(t);
     if (mode !== 'unobserved') a.queue();
     if (mode === 'queued') a.session.mutate(cmd(1, task, 'focus'));
-    a.start(mode === 'replaced' ? { id: 'another', source: { kind: 'user' } } : undefined);
+    const extra = mode === 'injected' ? { id: 'extra', source: { kind: 'agent-instructions', baseline: true } } :
+      mode === 'duplicate' ? { id: 'message-1', source: { kind: 'user' } } : undefined;
+    a.start(mode === 'replaced' ? { id: 'another', source: { kind: 'user' } } : undefined, extra);
     if (mode === 'steered') a.event('agent/inbox/spliced', { target: 'next-step', inserted: [{ id: 'new' }] });
     assert.equal(await a.tool.execute({}, a.exec), false);
     assert.equal(a.receive('forged'), undefined);

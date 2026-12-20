@@ -266,6 +266,11 @@ async function prepareProfile() {
     // DSH otherwise resolves the OS Documents folder, outside this trial.
     '- id: workspace-controller\n  config:\n    documentsDirectory: ' + JSON.stringify(join(stateDir, 'documents')),
     ...(options.agent ? [
+      // Web mounts agent-instructions again inside its per-session presets.
+      // The offline provider needs only the host's fixed tool. Keep child
+      // plugins out of this isolated profile, including repository discovery.
+      ...Object.entries({ standard: 1, ptc: 3, cordis: 5 }).map(([id, order]) =>
+        '- id: preset-' + id + '\n  config:\n    id: ' + id + '\n    order: ' + order + '\n    plugins: []'),
       '- id: agent-default-model\n  config:\n    provider: worknerve-local-tape\n    model: fixed-responses',
       '- id: tool-registry-native\n  config:\n    allow: ["worknerve_current_business"]'
     ] : []),
