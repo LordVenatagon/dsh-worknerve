@@ -1,0 +1,14 @@
+{
+  "orchid-alternate": [
+    {"api":"change-desk/1","tenant":"orchid","project":"rollout","account":"orchid-reader","ticket":"R-101","sequence":17,"snapshot":"orchid-b-17","captured":"2026-12-15T02:30:05Z","total":3,"cursor":null,"next":"audit-17","offset":0,"records":[{"kind":"case","ticket":"R-101","process":"direct","state":30,"plannedDate":"2026-12-19","shipOn":"2026-12-21"},{"kind":"edit","ticket":"R-101","id":"ORC-EDIT-17","field":"shipOn","before":"2026-12-17","after":"2026-12-21"}]},
+    {"api":"change-desk/1","tenant":"orchid","project":"rollout","account":"orchid-reader","ticket":"R-101","sequence":17,"snapshot":"orchid-b-17","captured":"2026-12-15T02:30:05Z","total":3,"cursor":"audit-17","next":null,"offset":2,"records":[{"kind":"audit","ticket":"R-101","id":"ORC-LOG-17","edit":"ORC-EDIT-17","sequence":17,"field":"shipOn","before":"2026-12-17","after":"2026-12-21","action":"published","time":"2026-12-15T02:30:00Z","reason":"交付窗口顺延"}]}
+  ],
+  "cedar-alternate": [
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","sequence":27,"snapshot":"cedar-b-27","captured":"2026-12-15T02:30:05Z","total":3,"cursor":null,"next":"audit-27","offset":0,"records":[{"kind":"case","ticket":"R-101","process":"review","state":70,"plannedDate":"2026-12-22","shipOn":"2026-12-20"},{"kind":"edit","ticket":"R-101","id":"CED-EDIT-27","field":"plannedDate","before":"2026-12-18","after":"2026-12-22"}]},
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","sequence":27,"snapshot":"cedar-b-27","captured":"2026-12-15T02:30:05Z","total":3,"cursor":"audit-27","next":null,"offset":2,"records":[{"kind":"audit","ticket":"R-101","id":"CED-LOG-27","edit":"CED-EDIT-27","sequence":27,"field":"plannedDate","before":"2026-12-18","after":"2026-12-22","action":"ratified","time":"2026-12-15T02:30:00Z","reason":"交付窗口顺延"}]}
+  ],
+  "linden-alternate": [
+    {"api":"change-desk/1","tenant":"linden","project":"bay","account":"linden-reader","ticket":"R-101","sequence":37,"snapshot":"linden-b-37","captured":"2026-12-15T02:30:05Z","total":3,"cursor":null,"next":"audit-37","offset":0,"records":[{"kind":"case","ticket":"R-101","process":"review","state":70,"plannedDate":"2026-12-23","shipOn":"2026-12-19"},{"kind":"edit","ticket":"R-101","id":"LIN-EDIT-37","field":"plannedDate","before":"2026-12-20","after":"2026-12-23"}]},
+    {"api":"change-desk/1","tenant":"linden","project":"bay","account":"linden-reader","ticket":"R-101","sequence":37,"snapshot":"linden-b-37","captured":"2026-12-15T02:30:05Z","total":3,"cursor":"audit-37","next":null,"offset":2,"records":[{"kind":"audit","ticket":"R-101","id":"LIN-LOG-37","edit":"LIN-EDIT-37","sequence":37,"field":"plannedDate","before":"2026-12-20","after":"2026-12-23","action":"ratified","time":"2026-12-15T02:30:00Z","reason":"交付窗口顺延"}]}
+  ]
+}

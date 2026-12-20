@@ -148,7 +148,7 @@ export async function reviewRelease(command: Command, text: string) {
   const report = {
     mode: !baseline ? 'compose' : changes.length ? 'revision' : 'reuse',
     baseline: baseline?.id ?? null, rule: rule.id, changes, checks, ...reviewLimits(rule, history)
-  };
+  } as const;
   if (mode === 'replay') return { status: 'replayed', pin, ...report } as const;
   const artifact = candidate(binding, rule, history);
   return { status: 'candidate', pin: await digest(artifact), artifact, ...report } as const;

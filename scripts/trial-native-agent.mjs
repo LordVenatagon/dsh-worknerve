@@ -1,30 +1,13 @@
 // Copied into the isolated profile beside the unmodified host build. The
 // provider has no transport, credentials, shell or text generation. Only the
 // last message's role and the authorized result of this exact tool matter.
-import { createRequire } from 'node:module';
-import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync, readFileSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { withNativeSessions } from './worknerve.js';
+import { createTape, loadSdk } from './tape.js';
 
 const home = process.env.DSH_HOME;
-const archive = join(dirname(process.execPath), 'resources', 'app.asar', 'dsh');
-const fromHost = createRequire(join(archive, 'package.json'));
-const provider = 'worknerve-local-tape';
-const model = 'fixed-responses';
-const tool = 'worknerve_current_business';
-function namespace() {
-  if (!globalThis.worknerveOffline || !home || realpathSync(home) !== home) throw Error('Isolated launcher required');
-  const files = [home, join(home, 'sessions'), join(home, '.worknerve-dsh-trial.json')];
-  const identity = files.map((file, i) => {
-    const s = lstatSync(file, { bigint: true });
-    if (realpathSync(file) !== file || !s.ino || (i === 2 ? !s.isFile() : !s.isDirectory()))
-      throw Error('Unrecognized trial store');
-    return [s.dev, s.ino, s.birthtimeNs].join('-');
-  });
-  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
-}
 function summary(facts) {
   if (!facts) return '本地演练未取得业务摘要。请在「业务关联」核对主目标和授权。';
   const { target, currentPlan, change, version, scheduleCoverage } = facts;
@@ -84,43 +67,10 @@ function summary(facts) {
   return lines.map(line => line.replace(/[\r\n]/g, ' ').replace(/[\\`*_{}[\]()#+.!<>|~-]/g, '\\$&')).join('  \n');
 }
 
-function* recording(render) {
-  // The host may suspend this generator after opening a block. Redeem the
-  // live one-use receipt only when handing off its first and only text.
-  yield { type: 'block-start', index: 0, blockType: render ? 'text' : 'tool-call' };
-  const block = render === undefined
-    ? { type: 'tool-call', id: randomUUID(), name: tool, arguments: '{}' } : { type: 'text', text: render() };
-  yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
-    : { type: 'tool-call-delta', index: 0, id: block.id, name: tool, argumentsDelta: '{}' };
-  yield { type: 'block-end', index: 0, block };
-  yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
-  yield { type: 'finish', reason: { kind: block.type === 'text' ? 'stop' : 'tool-calls' } };
-}
-
 const trial = JSON.parse(readFileSync(join(home, '.worknerve-dsh-trial.json'), 'utf8'));
-const bridge = {
-  provider, model, namespace: namespace(),
-  verificationTrial: trial.verification === true, taskTrial: trial.tasks === true,
-  available() { try { return namespace() === bridge.namespace; } catch { return false; } },
-  install(ctx, receive) {
-    class Offline extends LlmAdapter {
-      async listModels(p) { return [{ id: model, name: '业务演练 · 固定响应', provider: p }]; }
-      async *stream(req) {
-        const last = req.messages?.at(-1);
-        if (req.provider === provider && req.model === model && !req.purpose && req.sessionId && bridge.available() &&
-            req.tools?.length === 1 && req.tools[0].name === tool) {
-          if (last?.role === 'user') return yield* recording();
-          if (last?.role === 'tool' && last.content?.length === 1 && last.content[0].type === 'text') {
-            return yield* recording(() => summary(receive(req.sessionId, last.toolCallId, last.content[0].text)));
-          }
-        }
-        yield* recording(() => summary());
-      }
-    }
-    if (ctx.llm.listProviders().length) throw Error('Isolated provider required');
-    ctx.llm.registerAdapter([provider], new Offline());
-  }
-};
+const bridge = createTape('worknerve_current_business', '业务演练 · 固定响应', summary);
+bridge.verificationTrial = trial.verification === true;
+bridge.taskTrial = trial.tasks === true;
 
 if (process.env.WORKNERVE_TRIAL_GITHUB === '1') {
   const isolated = () => process.connected && bridge.available() &&
@@ -199,13 +149,10 @@ if (member !== undefined) {
   });
 }
 
-let LlmAdapter;
 const plugin = withNativeSessions(bridge);
 export const { name, inject } = plugin;
 export async function apply(ctx) {
-  const sdk = fromHost.resolve('@deepseek-ai/dsh-llm');
-  if (!sdk.startsWith(join(archive, 'node_modules') + sep)) throw Error('Installed DSH SDK required');
-  ({ LlmAdapter } = await import(pathToFileURL(sdk).href));
+  await loadSdk();
   for (const dir of ['交付演练', '核对演练']) {
     const path = join(home, dir);
     if (!ctx.workspaceRegistry.list().some(space => space.path === path)) await ctx.workspaceRegistry.create(path);

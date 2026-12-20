@@ -16,7 +16,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const builtPackage = join(root, 'packages', 'dsh-plugin', 'dist', 'dsh');
 const markerName = '.worknerve-dsh-trial.json';
 const profileName = 'worknerve-trial';
 const packageName = '@worknerve/dsh-plugin';
@@ -41,7 +40,8 @@ function usage() {
     '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--schedule-review] [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --verification-trial [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --task-trial [--state <目录>]',
-    '  node scripts/trial-dsh-workbench.mjs --package-trial <成员> [--state <目录>]',
+    '  node scripts/trial-dsh-workbench.mjs --workshop [--state <目录>]',
+    '  node scripts/trial-dsh-workbench.mjs --package-trial <成员> [--from-workshop <导出目录>] [--state <目录>]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -55,6 +55,8 @@ function usage() {
     '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
     '  --adapter-trial  独立 Cedar 个人试用，含离线原生会话。启用前不读取业务。',
     '  --package-trial  安装预置的合成变更台制品，成员及范围取自本机独立演练许可。',
+    '  --workshop       在安装版 DSH 原生会话核对合成排期证据，冻结并交独立验证。',
+    '  --from-workshop  仅取导出的 schedule.json 和 report.json，仍须精确符合原有演练许可。',
     '  --schedule-review  独立 Cedar 流程变更演练，使用新的个人目录，保留原有试用。',
     '  --verification-trial  两条合成流水线分别验证 R-101，含离线原生会话。',
     '  --task-trial  在本机离线会话分别关联星港、青禾的 TASK-209。',
@@ -82,7 +84,7 @@ function parseArgs(argv) {
   let audit;
   let cedar, review = false;
   let verification = false, tasks = false;
-  let handoff;
+  let handoff, fromWorkshop, workshop = false;
   let github = false, history = false;
   let machine = false;
   let rollover = false;
@@ -96,6 +98,12 @@ function parseArgs(argv) {
     else if (arg === '--adapter-json') machine = true;
     else if (arg === '--schedule-review') review = true;
     else if (arg === '--task-trial') { tasks = true; agent = true; }
+    else if (arg === '--workshop') { workshop = true; agent = true; }
+    else if (arg === '--from-workshop') {
+      const value = argv[++index];
+      if (fromWorkshop || !value || value.startsWith('--')) throw Error('--from-workshop 需要一个导出目录');
+      fromWorkshop = resolve(value);
+    }
     else if (arg === '--verification-trial') { verification = true; agent = true; }
     else if (arg === '--package-trial') {
       if (handoff || !argv[index + 1] || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(argv[index + 1]))
@@ -130,6 +138,8 @@ function parseArgs(argv) {
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
   if (review && !cedar) throw Error('--schedule-review 需要 --adapter-trial');
   const personal = handoff ?? cedar;
+  if (fromWorkshop && !handoff) throw Error('--from-workshop 只适用于 --package-trial');
+  if (workshop && (personal || tasks || verification || live || github)) throw Error('接入工程仅可在独立的离线试用中运行');
   if (tasks && (verification || personal || live || github)) throw Error('同号任务演练需独立来源和状态目录');
   if (verification && (personal || live || github)) throw Error('验证演练需独立来源和状态目录');
   if (personal && (legacy || audit || live || rollover || (cedar && handoff))) throw Error('个人试用需独立来源和状态目录');
@@ -137,7 +147,7 @@ function parseArgs(argv) {
   if (github && (personal || live || audit || rollover || legacy || machine))
     throw Error('GitHub 只读模式必须使用单独的启动参数和状态目录');
   if (machine && !personal) throw Error('--adapter-json 只适用于个人接入');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, history, review, verification, tasks };
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, history, review, verification, tasks, workshop, fromWorkshop };
 }
 
 let options;
@@ -161,7 +171,8 @@ if (typeof desktopRoot !== 'string' || desktopRoot.trim() === '') {
   process.exit(1);
 }
 
-for (const file of ['host.js', 'client.js', 'package.json']) {
+const builtPackage = join(root, 'packages', 'dsh-plugin', 'dist', options.workshop ? 'workshop' : 'dsh');
+for (const file of options.workshop ? ['host.js', 'package.json'] : ['host.js', 'client.js', 'package.json']) {
   if (!existsSync(join(builtPackage, file))) {
     console.error('未找到正式产品构建产物: ' + join(builtPackage, file));
     console.error('请先在仓库根运行: pnpm install --frozen-lockfile; pnpm build');
@@ -174,6 +185,8 @@ let stateDir;
 let ephemeral = false;
 let source;
 let distribution;
+let workshop;
+let imported;
 let profileLease;
 let githubTerminal;
 let clockStart;
@@ -232,6 +245,7 @@ async function prepareState() {
   const marker = join(stateDir, markerName);
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
+    if (!!prior.workshop !== options.workshop) throw Error('接入工程须使用独立状态目录，重启时保留 --workshop');
     if (!!prior.github !== options.github || !!prior.history !== options.history) throw Error('GitHub 只读模式需要独立的本机状态目录');
     if (!!prior.tasks !== options.tasks) throw Error('同号任务演练需独立状态目录，重启时保留 --task-trial');
     if (!!prior.verification !== options.verification) throw Error('验证演练需独立状态目录，重启时保留 --verification-trial');
@@ -242,15 +256,15 @@ async function prepareState() {
   } else {
     await writeFile(marker, JSON.stringify({
       kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, scheduleReview: options.review,
-      handoff: options.handoff, github: options.github || undefined, history: options.history || undefined, verification: options.verification || undefined, tasks: options.tasks || undefined, createdAt: new Date().toISOString()
+      workshop: options.workshop || undefined, handoff: options.handoff, github: options.github || undefined, history: options.history || undefined, verification: options.verification || undefined, tasks: options.tasks || undefined, createdAt: new Date().toISOString()
     }, null, 2) + '\n', { flag: 'wx' });
     if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
       await writeFile(join(stateDir, name), await readFile(join(root, 'scripts', 'trial-assets', name)), { flag: 'wx' });
     }
     if (options.handoff)
-      await writeFile(join(stateDir, 'schedule.json'), distribution.distributed(), { flag: 'wx' });
+      await writeFile(join(stateDir, 'schedule.json'), imported ?? distribution.distributed(), { flag: 'wx' });
   }
-  if (options.personal || options.github || options.tasks) {
+  if (options.personal || options.github || options.tasks || options.workshop) {
     // Acquire before replacing the copied plugin, not just when the Host
     // eventually opens the business database. A crash releases the lock.
     const { DatabaseSync } = await import('node:sqlite');
@@ -269,9 +283,11 @@ async function prepareProfile() {
   await mkdir(plugin, { recursive: true });
   await cp(builtPackage, plugin, { recursive: true });
   if (options.agent) {
-    for (const dir of ['sessions', '交付演练', '核对演练', 'documents']) await mkdir(join(stateDir, dir), { recursive: true });
+    for (const dir of options.workshop ? ['sessions', 'documents'] : ['sessions', '交付演练', '核对演练', 'documents'])
+      await mkdir(join(stateDir, dir), { recursive: true });
     await rename(join(plugin, 'host.js'), join(plugin, 'worknerve.js'));
-    await cp(join(root, 'scripts', 'trial-native-agent.mjs'), join(plugin, 'host.js'));
+    await cp(join(root, 'scripts', 'trial-native-tape.mjs'), join(plugin, 'tape.js'));
+    await cp(join(root, 'scripts', options.workshop ? 'trial-workshop-host.mjs' : 'trial-native-agent.mjs'), join(plugin, 'host.js'));
   }
   await writeFile(join(profile, 'package.json'), JSON.stringify({
     name: 'worknerve-trial-profile', private: true,
@@ -289,7 +305,8 @@ async function prepareProfile() {
       ...Object.entries({ standard: 1, ptc: 3, cordis: 5 }).map(([id, order]) =>
         '- id: preset-' + id + '\n  config:\n    id: ' + id + '\n    order: ' + order + '\n    plugins: []'),
       '- id: agent-default-model\n  config:\n    provider: worknerve-local-tape\n    model: fixed-responses',
-      '- id: tool-registry-native\n  config:\n    allow: ["worknerve_current_business"]'
+      '- id: tool-registry-native\n  config:\n    allow: ' +
+        JSON.stringify([options.workshop ? 'worknerve_schedule_workshop' : 'worknerve_current_business'])
     ] : []),
     '- insert:\n    - id: worknerve-trial\n      name: ' + JSON.stringify(packageName)
   ].join('\n') + '\n');
@@ -298,6 +315,14 @@ async function prepareProfile() {
 
 function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('');
+  if (options.workshop) {
+    console.log('WorkNerve 试用 URL: ' + launchUrl);
+    console.log('仅在本机打开，请勿分享地址。点「继续」，在默认工作区新会话发「核对 linden」，按回复补证并选择冻结。');
+    console.log('试用状态目录: ' + stateDir);
+    console.log('验证通过后仅复制 exports 下对应目录的两个文件。工程记录、样本和会话不得交给成员。');
+    console.log(removeStateOnExit ? '输入 q 退出并清理，请先复制需要的导出目录。' : '输入 q 退出。重启请保留 --workshop 和同一 --state 目录。');
+    return;
+  }
   if (options.github) {
     console.log('GitHub 只读 · LordVenatagon/dsh-worknerve · 安装版 DSH 独立工作区');
     console.log('WorkNerve 试用 URL: ' + launchUrl);
@@ -359,6 +384,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 }
 
 function trialMode() {
+  if (options.workshop) return ' --workshop';
   if (options.tasks) return ' --task-trial';
   if (options.verification) return ' --verification-trial';
   if (options.github) return options.history ? ' --github --history' : ' --github';
@@ -445,6 +471,7 @@ async function shutdown(reason, code = 0) {
   stopping = true;
   shuttingDown = (async () => {
     githubTerminal?.close();
+    workshop?.close();
     source?.close();
     try { rl?.close(); } catch { /* already closed */ }
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -523,6 +550,7 @@ try {
   let binding;
   if (options.handoff) {
     distribution = (await import('./trial-handoff.cjs')).default;
+    if (options.fromWorkshop) imported = distribution.importCopy(options.fromWorkshop);
     const { parseStrictJson } = await import('@worknerve/contracts/delta');
     const { scope, members } = parseStrictJson(distribution.policy()).value;
     const selected = members.find(item => item.id === options.handoff);
@@ -531,6 +559,7 @@ try {
   }
   const terminal = options.personal && (await import('./trial-adapter-console.mjs')).adapterConsole(options.machine, binding);
   await prepareState();
+  if (options.workshop) workshop = (await import('./trial-workshop.mjs')).openWorkshop(stateDir);
   const prepared = await prepareProfile();
   if (binding) {
     const { startHandoffReleaseLog } = await import('./trial-release-log.mjs');
@@ -555,6 +584,7 @@ try {
     clockStart = Math.floor((await stat(path)).mtimeMs);
   }
   startHost({ executable, cli, temp: prepared.temp, dbPath: prepared.dbPath });
+  workshop?.connect(child);
   let timer;
   const timeout = new Promise((_, rejectPromise) => {
     timer = setTimeout(() => rejectPromise(Error('等待 DSH Web 启动超时（30 秒）')), 30000);
