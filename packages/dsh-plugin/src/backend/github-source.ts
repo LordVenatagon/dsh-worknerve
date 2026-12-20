@@ -3,6 +3,8 @@
 export type GithubRead = (request: { query: string; variables?: Record<string, unknown> } |
   { sha: string; page: number }, signal: AbortSignal) => Promise<any>;
 export const githubReadBudget = Object.freeze({ totalMs:150000, requestMs:20000 });
+// Distinguish an invalid reply from a transport with no response to inspect.
+export class GithubResponseError extends Error {}
 const owner = 'LordVenatagon', name = 'dsh-worknerve';
 const repo = owner + '/' + name;
 const databaseId = 1485374853;
@@ -95,7 +97,7 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
   baseline?: (value: unknown) => void, history = false) {
   const started = performance.now();
   let viewer: string | undefined, project: string | undefined, repository: string | undefined;
-  class ScopeMismatch extends Error {}
+  class ScopeMismatch extends GithubResponseError {}
   const request = async (query: string, variables: Record<string, unknown>, operation = signal) => {
     operation.throwIfAborted();
     const response = await read({ query, variables }, operation);
@@ -116,8 +118,8 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
       // A failure confined to Checks is eligible for operation-specific
       // fallback. Identity, item or field errors invalidate the whole grant.
       if (query.includes(' commits:') && Array.isArray(response.errors) && response.errors.length &&
-          response.errors.every((e:any)=>Array.isArray(e.path) && e.path[0] === 'commits' &&
-            /^c[0-9]+$/.test(e.path[1]) && Object.hasOwn(variables,'s'+e.path[1].slice(1)) &&
+          response.errors.every((e:any)=>Array.isArray(e?.path) && e.path[0] === 'commits' &&
+            typeof e.path[1] === 'string' && /^c[0-9]+$/.test(e.path[1]) && Object.hasOwn(variables,'s'+e.path[1].slice(1)) &&
             e.path[2] === 'checkSuites')) {
         // A partial response may still contain sound evidence for the other
         // aliases. Do not trust even a plausible suite returned with an error.
@@ -342,7 +344,7 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
       }
       return true;
     } catch (error) {
-      if (error instanceof ScopeMismatch) throw error;
+      if (error instanceof GithubResponseError) throw error;
       signal.throwIfAborted();
       return false;
     }

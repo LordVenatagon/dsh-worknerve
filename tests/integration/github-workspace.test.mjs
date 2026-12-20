@@ -1,10 +1,15 @@
-// Synthetic responses only. No gh import, account, process or network in CI.
+// Synthetic responses only. No actual gh process, account or network in CI.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import * as processes from 'node:child_process';
+import * as files from 'node:fs/promises';
+import { readCurrentProject } from '../../scripts/github-broker.mjs';
 import { createNextGenWorkspaceRuntime as create } from '@worknerve/dsh-plugin/backend';
 import { readGithub } from '../../packages/dsh-plugin/src/backend/github-source.ts';
 import { mapGithub } from '../../packages/worknerve/src/domains/adapter/github.ts';
@@ -244,6 +249,129 @@ test('an error in one suite cannot certify its SHA or hide unaffected peers',asy
   assert.deepEqual(rest,[head]);
   assert.deepEqual(wire.missingRuns,[head]);
   assert.ok(wire.runs.length && wire.runs.every(run=>run.sha===merge));
+});
+
+// Drive the real broker through synthetic child stdout and close events. The
+// fixed executable, isolated environment and operation whitelist stay intact.
+function mockGithubProcess(t) {
+  let respond;
+  const errors=[];
+  t.after(()=>{
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.deepEqual(errors,[]);
+  });
+  t.mock.property(process,'platform','win32');
+  t.mock.property(process,'env',{SystemRoot:'X:/isolated',APPDATA:'test',USERPROFILE:'test',LOCALAPPDATA:'test',
+    GH_TOKEN:'never-forward'});
+  t.mock.method(files.default,'realpath',async path=>path);
+  const fake=t.mock.method(processes.default,'spawn',(binary,args,options)=>{
+    const child=new EventEmitter();
+    child.stdin=new EventEmitter();
+    child.stdout=new EventEmitter();
+    child.kill=()=>{};
+    child.stdin.end=text=>{
+      Promise.resolve().then(async()=>{
+        assert.equal(binary,'C:\\Program Files\\GitHub CLI\\gh.exe');
+        assert.equal(options.shell,false);
+        assert.equal(options.windowsHide,true);
+        assert.equal(options.env.GH_TOKEN,undefined);
+        assert.equal(options.stdio[2],'ignore');
+        const input=text ? JSON.parse(text) : {sha:args.at(-1).match(/head_sha=([0-9a-f]{40})/)[1],page:1};
+        const {code,reply,bytes,termination}=await respond(input);
+        if (bytes) child.stdout.emit('data',bytes);
+        else if (reply) child.stdout.emit('data',Buffer.from(JSON.stringify(reply)));
+        child.emit('close',code,termination);
+      }).catch(error=>{errors.push(error);child.emit('error',error);});
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  // Refuse to enter the broker if the native spawn binding was not replaced.
+  assert.equal(processes.spawn,fake);
+  return (handler,lifetime=signal)=>{
+    respond=handler;
+    return readCurrentProject(lifetime,[],undefined,true);
+  };
+}
+
+test('gh GraphQL exits 0 and 1 isolate the same single alias through SQLite and a bound turn',async t=>{
+  const {runtime,read,run,snapshot}=await setup(t);
+  const launch=mockGithubProcess(t);
+  const source=provider(undefined,true,{...ordinaryWindow,emptyHeads:0});
+  let broken,turn;
+  for (const code of [0,1]) {
+    let suites=0,exact=0;
+    const wire=await launch(async input=>{
+      const reply=await source(input);
+      if (reply.data?.commits && ++suites===1) {
+        broken=input.variables.s0;
+        reply.errors=[{path:['commits','c0','checkSuites','nodes',0],message:'unavailable'}];
+        return {code,reply};
+      }
+      // A nonzero REST exit cannot certify an empty list, either.
+      if (input.sha && input.sha===broken) {exact++;return {code:1,reply};}
+      return {code:0,reply};
+    });
+    assert.equal(suites,5);
+    assert.equal(exact,1);
+    assert.deepEqual(wire.missingRuns,[broken]);
+    read(async()=>wire);
+    if (code===0) {
+      assert.equal(await run('authorize'),'updated');
+      const link=runtime.openSession(session);
+      link.mutate({target,revision:0,version:1,action:'focus',requestId:'broker'});
+      turn=link.begin(1,1,1,at);
+    } else assert.equal(await run('refresh'),'unchanged');
+    assert.deepEqual(snapshot().repository.missingRuns,[broken]);
+    assert.match(turn.context(1000).repository.pullRequests[0],/未知.*2\/2 成功/);
+    assert.match(turn.context(1001).repository.pullRequests[0],/1\/1 成功.*2\/2 成功/);
+  }
+});
+
+test('gh never retries away an observed scope contradiction or accepts an invalid process reply',async t=>{
+  const launch=mockGithubProcess(t);
+  const source=provider();
+  for (const mode of ['viewer','project','mixed','no-data','no-errors','empty-errors','malformed','encoding',
+    'oversize','terminated','exit','aborted']) {
+    const lifetime=new AbortController();
+    let suites=0;
+    await assert.rejects(launch(async input=>{
+      const reply=await source(input);
+      if (!reply.data.commits) return {code:0,reply};
+      suites++;
+      const local={path:['commits','c0','checkSuites']};
+      const denied={path:['user','projectV2']};
+      if (mode==='viewer') { reply.data.viewer.id='OTHER';reply.errors=[local]; }
+      if (mode==='project') reply.errors=[denied];
+      if (mode==='mixed') reply.errors=[local,denied];
+      if (mode==='no-data') return {code:1,reply:{errors:[denied]}};
+      if (mode==='empty-errors') reply.errors=[];
+      if (mode==='malformed') return {code:1,bytes:Buffer.from('{')};
+      if (mode==='encoding') return {code:1,bytes:Buffer.from([255])};
+      if (mode==='oversize') return {code:1,bytes:Buffer.alloc(3*1024*1024+1)};
+      if (mode==='terminated') return {code:null,termination:'SIGTERM',reply};
+      if (mode==='exit') return {code:4,reply};
+      if (mode==='aborted') {lifetime.abort();return {code:0,reply};}
+      return {code:1,reply};
+    },lifetime.signal),/^Error: unavailable$/);
+    assert.equal(suites,1,mode);
+  }
+});
+
+test('gh transport with no response body can only recover by verifying a fresh batch once',async t=>{
+  const launch=mockGithubProcess(t);
+  const source=provider();
+  for (const transient of [true,false]) {
+    let suites=0;
+    const wire=await launch(async input=>{
+      if (input.query?.includes(' commits:') && (++suites===1 || !transient)) return {code:1};
+      return {code:0,reply:await source(input)};
+    });
+    assert.equal(suites,2);
+    assert.deepEqual(wire.missingRuns,transient?[]:[head,merge]);
+    assert.equal(wire.runs.length,transient?5:0);
+  }
 });
 
 test('batch retries and exact pages share a hard recovery budget',async()=>{
