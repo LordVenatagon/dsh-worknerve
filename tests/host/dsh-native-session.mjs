@@ -641,6 +641,29 @@ async function verificationRestart({ page, click, send, control }) {
   console.log('PASS authorized history after restart and revocation blocking any new delivery');
 }
 
+async function taskOverlap({ page, map, control }) {
+  await map();
+  for (const revision of [14, 15, 16]) {
+    // Independent same-origin controls can overlap even though one map
+    // disables its own advance button until a reply arrives.
+    const { replies, snapshot } = await page.evaluate(async () => {
+      const post = async action => (await fetch('/__worknerve_next/control', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
+      })).json();
+      const replies = await Promise.all([post('task-harbour-disconnect'), post('next')]);
+      const { snapshot } = await (await fetch('/__worknerve_next/workspace', { cache: 'no-store' })).json();
+      return { replies, snapshot };
+    });
+    assert.deepEqual(replies.map(r => r.result?.status), ['ok', 'ok']);
+    assert.equal(snapshot.sourceRevision, 1);
+    assert.deepEqual(snapshot.taskSources.map(s => [s.state, s.revision]), [['unavailable', 81], ['current', revision]]);
+    assert.equal(snapshot.taskSources[1].receivedIn, replies[1].result.version);
+    await expect(page.locator('[data-mp-app]')).toHaveAttribute('data-version', String(snapshot.version));
+    if (revision < 16) assert.equal(await control({ action: 'task-harbour-reconnect' }), 200);
+  }
+  console.log('PASS installed DSH: concurrent disconnect and joint refresh preserve three independent source receipts');
+}
+
 async function taskRefresh({ page, map, button, click, send, control }, restarted) {
   const app = page.locator('[data-mp-app]');
   const panel = page.locator('#mp-inspector');
@@ -983,6 +1006,7 @@ try {
     await trial(ui => taskRefresh(ui, false));
     await trial(ui => taskRefresh(ui, true));
     await trial(taskRegrant);
+    await trial(taskOverlap, undefined, 'overlap');
   } else if (tasks) {
     await trial(ui => taskIdentity(ui, false));
     await trial(ui => taskIdentity(ui, true));
