@@ -39,6 +39,7 @@ function usage() {
     '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--agent] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
     '  node scripts/trial-dsh-workbench.mjs --github [--state <本机专用目录>]',
     '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--state <目录>]',
+    '  node scripts/trial-dsh-workbench.mjs --package-trial <成员> [--state <目录>]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -50,6 +51,7 @@ function usage() {
     '  --github        仅当前仓库和 Project #1 的指定字段，终端 authorize 后用本机 gh 读取。',
     '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
     '  --adapter-trial  独立 Cedar 个人试用，含离线原生会话。启用前不读取业务。',
+    '  --package-trial  安装预置的合成变更台制品，成员及范围取自本机独立演练许可。',
     '  --adapter-json   个人试用的终端命令返回机器可读结果，供自动复跑。',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
@@ -73,6 +75,7 @@ function parseArgs(argv) {
   let agent = false;
   let audit;
   let cedar;
+  let handoff;
   let github = false;
   let machine = false;
   let rollover = false;
@@ -83,6 +86,12 @@ function parseArgs(argv) {
     else if (arg === '--agent') agent = true;
     else if (arg === '--github') { github = true; agent = true; }
     else if (arg === '--adapter-json') machine = true;
+    else if (arg === '--package-trial') {
+      if (handoff || !argv[index + 1] || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(argv[index + 1]))
+        throw Error('--package-trial 需要指定演练成员');
+      handoff = argv[++index];
+      agent = true;
+    }
     else if (arg === '--adapter-trial') {
       if (cedar || !['zhou', 'lin'].includes(argv[index + 1])) throw Error('--adapter-trial 需要指定 zhou 或 lin');
       cedar = argv[++index];
@@ -108,11 +117,12 @@ function parseArgs(argv) {
   if (legacy && live) throw Error('--live-r101 只适用于业务地图');
   if (rollover && !live) throw Error('--rollover 需要 --live-r101');
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
-  if (cedar && (legacy || audit || live || rollover)) throw Error('个人试用需独立来源和状态目录');
-  if (github && (cedar || live || audit || rollover || legacy || machine))
+  const personal = handoff ?? cedar;
+  if (personal && (legacy || audit || live || rollover || (cedar && handoff))) throw Error('个人试用需独立来源和状态目录');
+  if (github && (personal || live || audit || rollover || legacy || machine))
     throw Error('GitHub 只读模式必须使用单独的启动参数和状态目录');
-  if (machine && !cedar) throw Error('--adapter-json 只适用于个人接入');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, machine, github };
+  if (machine && !personal) throw Error('--adapter-json 只适用于个人接入');
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github };
 }
 
 let options;
@@ -148,6 +158,7 @@ const trace = !options.github && process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '
 let stateDir;
 let ephemeral = false;
 let source;
+let distribution;
 let profileLease;
 let githubTerminal;
 let clockStart;
@@ -207,18 +218,22 @@ async function prepareState() {
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
     if (!!prior.github !== options.github) throw Error('GitHub 只读模式需要独立的本机状态目录');
-    if (prior.cedar !== options.cedar) throw Error('个人接入请使用该成员独立的试用状态目录');
+    if (prior.cedar !== options.cedar || prior.handoff !== options.handoff)
+      throw Error('个人接入请使用该成员独立的试用状态目录');
     if (prior.kind !== 'worknerve-dsh-trial-state' || !!prior.offlineNative !== options.agent)
       throw Error('原生会话演练请使用单独的试用状态目录，重启时保留 --agent');
   } else {
     await writeFile(marker, JSON.stringify({
-      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, github: options.github || undefined, createdAt: new Date().toISOString()
+      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar,
+      handoff: options.handoff, github: options.github || undefined, createdAt: new Date().toISOString()
     }, null, 2) + '\n', { flag: 'wx' });
     if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
       await writeFile(join(stateDir, name), await readFile(join(root, 'scripts', 'trial-assets', name)), { flag: 'wx' });
     }
+    if (options.handoff)
+      await writeFile(join(stateDir, 'schedule.json'), distribution.distributed(), { flag: 'wx' });
   }
-  if (options.cedar || options.github) {
+  if (options.personal || options.github) {
     // Acquire before replacing the copied plugin, not just when the Host
     // eventually opens the business database. A crash releases the lock.
     const { DatabaseSync } = await import('node:sqlite');
@@ -277,19 +292,19 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('试用 profile: ' + profile);
   console.log('合成数据库（SQLite/WAL）: ' + (options.legacy ? dbPath : mapDatabase()));
   console.log('WorkNerve 试用 URL: ' + launchUrl + (options.legacy ? '#wnw-r101' : ''));
-  console.log(options.cedar ? '本机 Cedar 合成接入 · ' + options.cedar + '。尚无企业发布批准，仅限隔离演练。'
+  console.log(options.personal ? '本机合成接入 · ' + source.audit.tenant + ' / ' + options.personal + '。仅限隔离演练，无企业发布批准。'
     : options.audit ? '本机合成变更台按版本读取 ' + options.audit + ' 的申请、字段变更和审计依据。'
     : options.live ? '来源模式为本机独立合成源，按版本读取 R-101 的两页数据。' : '来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
   console.log('请在 Chrome 或 Edge 打开上面的 URL，临时访问凭据请勿分享。');
   console.log('如果出现预览说明，点“继续”，再从 DSH 左侧栏进入“需求动态”。');
   if (options.agent) console.log('仅在本地固定响应演练。新建会话后，从需求、阶段或任务的「关联会话」设为主目标。返回会话发送一句话读取摘要。已交付内容保留在本机演练会话历史中。');
-  if (options.cedar) {
+  if (options.personal) {
     console.log('在本终端逐行输入命令。先 inspect 核对版本和范围，再 install 并按提示确认。');
     console.log('authorize 授权本人读取 R-101 及获准附件，enable 启用。打开需求动态或重新连接，核对两次改期。');
     console.log('status 查看状态，disable 暂停，enable 恢复。revoke 撤销个人授权并停用。');
     console.log('停用并撤销授权后，可用 uninstall 确认卸载。历史保留，重装需再次授权。');
-    console.log('upgrade 升级，rollback 回退。切换后请重新连接。可选日历另用 calendar-on 授权、calendar-off 撤权，仅 zhou 可用。');
+    if (options.cedar) console.log('upgrade 升级，rollback 回退。切换后请重新连接。可选日历另用 calendar-on 授权、calendar-off 撤权，仅 zhou 可用。');
   } else if (options.legacy) {
     console.log('旧版 Atlas 可查看 R-101 的计划、阶段和证据。打开“合成数据”，按顺序执行四次模拟改期。');
     console.log('重新使用同一状态目录和 --r101 可从上次的进度继续。');
@@ -317,13 +332,14 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 
 function trialMode() {
   if (options.github) return ' --github';
+  if (options.handoff) return ' --package-trial ' + options.handoff;
   if (options.cedar) return ' --adapter-trial ' + options.cedar;
   if (options.audit) return ' --live-r101 --audit ' + options.audit;
   return options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : '';
 }
 
 function mapDatabase() {
-  if (options.cedar) return join(stateDir, 'worknerve-personal.sqlite');
+  if (options.personal) return join(stateDir, 'worknerve-personal.sqlite');
   if (options.audit) return join(stateDir, 'worknerve-nextgen-' + options.audit + '.sqlite');
   if (options.live) return join(stateDir, 'worknerve-nextgen-source.sqlite');
   return (!options.agent && process.env.WORKNERVE_DSH_NEXTGEN_DB) || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
@@ -360,6 +376,7 @@ function startHost({ executable, cli, temp, dbPath }) {
   else if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
   if (options.github) env.WORKNERVE_TRIAL_GITHUB = '1';
   if (options.cedar) env.WORKNERVE_TRIAL_CEDAR = options.cedar;
+  if (options.handoff) env.WORKNERVE_TRIAL_HANDOFF = options.handoff;
   if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
@@ -473,10 +490,22 @@ try {
   } catch {
     throw Error('WORKNERVE_DSH_DESKTOP_ROOT 下未找到已验证的 DSH Desktop 安装（需要 DeepSeek Harness.exe）');
   }
-  const terminal = options.cedar && (await import('./trial-adapter-console.mjs')).adapterConsole(options.machine);
+  let binding;
+  if (options.handoff) {
+    distribution = (await import('./trial-handoff.cjs')).default;
+    const { parseStrictJson } = await import('@worknerve/contracts/delta');
+    const { scope, members } = parseStrictJson(distribution.policy()).value;
+    const selected = members.find(item => item.id === options.handoff);
+    if (!selected) throw Error('该试用成员未登记');
+    binding = { ...scope, ...selected, source: () => parseStrictJson(distribution.source()).value };
+  }
+  const terminal = options.personal && (await import('./trial-adapter-console.mjs')).adapterConsole(options.machine, binding);
   await prepareState();
   const prepared = await prepareProfile();
-  if (options.cedar) {
+  if (binding) {
+    const { startHandoffReleaseLog } = await import('./trial-release-log.mjs');
+    source = await startHandoffReleaseLog(binding);
+  } else if (options.cedar) {
     const { startTrialReleaseLog } = await import('./trial-release-log.mjs');
     source = await startTrialReleaseLog('cedar', options.cedar);
   } else if (options.audit) source = await (await import('./trial-release-log.mjs')).startTrialReleaseLog(options.audit);
@@ -500,11 +529,11 @@ try {
   }
   if (options.github) githubTerminal = (await import('./github-console.mjs')).githubConsole(child);
   rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  if (terminal) child.on('message', message => { if (message?.cedar) terminal.show(message.cedar); });
+  if (terminal) child.on('message', message => { if (message?.adapter) terminal.show(message.adapter); });
   rl.on('line', line => {
     if (['q', 'quit', 'exit'].includes(line.trim().toLowerCase())) void shutdown('user-quit', 0);
     else if (githubTerminal) githubTerminal.line(line.trim());
-    else if (terminal && child.connected && line.trim().length <= 80) child.send('cedar:' + terminal.line(line.trim()));
+    else if (terminal && child.connected && line.trim().length <= 80) child.send('adapter:' + terminal.line(line.trim()));
   });
   showReadyInstructions({ executable, desktop, dbPath: prepared.dbPath, temp: prepared.temp, profile: prepared.profile });
 } catch (error) {

@@ -25,33 +25,11 @@ export function cedarIdentity(trial: CedarTrial) {
   const partition = JSON.stringify([namespace, subject, accountBinding, 'cedar', 'gated/R-101', instanceId]);
   let retired = false;
   return Object.freeze({ subject, accountBinding, instanceId, partition, calendar: member === 'zhou',
+    personId: member === 'zhou' ? 'P-ZHOU' : 'P-LIN', design: member === 'zhou',
     permitsCalendar: (version: number) => cedarProfile(version)?.calendar === true,
     live() {
       try { retired ||= trial.member !== member || trial.namespace !== namespace || !trial.available(); }
       catch { retired = true; }
       return !retired;
     } });
-}
-
-export type CedarState = Readonly<{
-  version: number; revision: number; authorized: boolean; enabled: boolean; calendar: boolean; pending: string | null;
-}>;
-
-// Authorization changes the epoch. Enablement and version selection affect
-// execution. A new optional read is always a separate, personal decision.
-export function cedarAction(state: CedarState, command: string, canReadCalendar: boolean) {
-  const { version, enabled, authorized, pending, calendar } = state;
-  const profile = cedarProfile(version);
-  if (pending && command !== 'disable') return;
-  switch (command) {
-    case 'install': if (!version) return { target: cedarProfiles[0].version }; break;
-    case 'uninstall': if (version && !enabled && !authorized) return { target: version, detach: true }; break;
-    case 'authorize': if (version && !authorized) return { authorized: true }; break;
-    case 'enable': if (version && authorized && !enabled) return { enabled: true }; break;
-    case 'disable': if (enabled) return { enabled: false }; break;
-    case 'upgrade': if (profile?.upgrade) return { target: profile.upgrade }; break;
-    case 'rollback': if (profile?.rollback) return { target: profile.rollback }; break;
-    case 'calendar-on': if (enabled && profile?.calendar && canReadCalendar && !calendar) return { calendar: true }; break;
-    case 'calendar-off': if (calendar) return { calendar: false }; break;
-  }
 }

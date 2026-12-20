@@ -13,9 +13,11 @@ if (process.platform !== 'win32' || !process.env.WORKNERVE_DSH_DESKTOP_ROOT) thr
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const scratch = await realpath(tmpdir());
 const state = await mkdtemp(join(scratch, 'worknerve-native-test-'));
+const handoff = process.argv.includes('--package-trial');
+let installed;
 
 async function trial(exercise, member, profile = member) {
-  const args = member ? ['--adapter-trial', member, '--adapter-json', '--state', join(state, profile)] :
+  const args = member ? [handoff ? '--package-trial' : '--adapter-trial', member, '--adapter-json', '--state', join(state, profile)] :
     ['--agent', '--state', state, '--live-r101', '--audit', 'orchid'];
   const launcher = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', ...args],
     { cwd: root, windowsHide: true, stdio: 'pipe' });
@@ -89,7 +91,7 @@ async function trial(exercise, member, profile = member) {
       const timeout = setTimeout(() => reject(Error('No response to trial command')), 8000);
       const receive = chunk => {
         text += chunk;
-        const replies = Array.from(text.matchAll(/^Cedar (\{.+\})\r?\n/gm), match => JSON.parse(match[1]));
+        const replies = Array.from(text.matchAll(/^(?:Cedar|Package) (\{.+\})\r?\n/gm), match => JSON.parse(match[1]));
         if (replies.length < count) return;
         clearTimeout(timeout);
         launcher.stdout.off('data', receive);
@@ -160,7 +162,7 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
     assert.equal((await ok('status')).cursor, 8);
     await map();
     const current = (await read()).snapshot;
-    assert.equal(current.requirements[0].currentPlan, '2026-12-22');
+    assert.equal(current.requirements[0].currentPlan, handoff ? '2026-12-23' : '2026-12-22');
     assert.equal(current.workCalendar?.entries, undefined);
     await ok('disable');
     await page.locator('[data-mp-state=personal]').waitFor();
@@ -188,7 +190,7 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
   }
 
   const catalog = await terminal('inspect');
-  assert.equal(catalog.profiles.length, 2);
+  assert.equal(catalog.profiles.length, handoff ? 1 : 2);
   await openMap();
   await page.locator('[data-mp-state=personal]').waitFor();
   assert.equal((await apply('install')).authorized, false);
@@ -203,6 +205,61 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
   assert.equal(snapshot.requirements.length, 1);
   assert.equal(JSON.stringify(snapshot).includes('DOC-101-DESIGN'), member === 'zhou');
   assert.equal((await read('viewer')).viewer.personId, member === 'zhou' ? 'P-ZHOU' : 'P-LIN');
+  if (handoff) {
+    const [profile] = catalog.profiles;
+    assert.equal(profile.format, 'change-desk.trial/1');
+    const status = await ok('status');
+    assert.equal(status.account, 'linden-' + member);
+    assert.equal(status.activeDigest, profile.digest);
+    assert.equal(status.cursor, 6);
+    if (installed) {
+      assert.equal(status.activeDigest, installed.activeDigest);
+      assert.notEqual(status.instance, installed.instance);
+      assert.notEqual(status.account, installed.account);
+    }
+    installed = status;
+    assert.equal((await terminal('upgrade')).status, 'blocked');
+    assert.equal((await terminal('calendar-on')).status, 'blocked');
+    if (member === 'lin') await read('workspace?objectId=DOC-101-DESIGN', 404);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const app = page.locator('[data-mp-app]');
+    await page.locator('[data-label="R-101"]').click();
+    await expect(app).toHaveAttribute('data-version', '2', { timeout: 21000 });
+    await page.locator('[data-day-summary="2026-12-15"]').click();
+    await page.locator('[data-reading="R-101/change/0"]').click();
+    const panel = app.locator('#mp-inspector');
+    const chosen = panel.locator('.wn-record[data-chosen=true]');
+    await chosen.locator('summary').click();
+    await expect(chosen).toContainText('BAY-7');
+    await expect(chosen).toContainText('change-desk/linden/bay/R-101/shipOn');
+    await expect(chosen).toContainText('2026-12-18 → 2026-12-21');
+    await expect(app).toHaveAttribute('data-version', '3', { timeout: 23000 });
+    await expect(chosen).toContainText('当前交付计划 2026-12-23');
+    await panel.locator('[data-target="R-101/change/1"]').click();
+    await expect(chosen).toContainText('追加跨区复核');
+    const row = (await read()).snapshot.requirements[0];
+    assert.deepEqual(row.nextNode, snapshot.requirements[0].nextNode);
+    assert.deepEqual(row.changes.map(change => change.basis.id), ['BAY-7', 'BAY-8']);
+    assert.equal((await ok('status')).cursor, 8);
+    await panel.locator('[data-target="R-101"]').click();
+    await panel.locator('[data-associate="R-101"]').click();
+    await click('关联并设为主目标');
+    await click('确认设为主目标');
+    await page.getByRole('button', { name: '取消主目标' }).waitFor();
+    await click('回到会话');
+    await send('核对本次改期及发布依据');
+    const summary = page.getByText(/本地演练 · 已读取业务版本/).last();
+    await expect(summary).toContainText('2026-12-21 → 2026-12-23');
+    await expect(summary).toContainText('BAY-8');
+    if (member === 'lin') {
+      await ok('revoke');
+      await read('workspace?version=2', 403);
+      await send('撤权后不可读取');
+      await expect(page.locator('body')).toContainText('未取得业务摘要');
+    }
+    console.log('PASS installed DSH package, scope, two live changes, linked native Turn', member, profile.digest);
+    return;
+  }
   if (member === 'lin') {
     assert.equal((await apply('upgrade')).calendar, false);
     await page.locator('[data-mp-state=personal]').waitFor();
@@ -292,7 +349,11 @@ async function firstEnable({ terminal, page }) {
 }
 
 try {
-  if (process.argv.includes('--adapter-trial')) {
+  if (handoff) {
+    await trial(ui => managed(ui, 'zhou'), 'zhou');
+    await trial(ui => managed(ui, 'lin'), 'lin');
+    await trial(ui => managed(ui, 'zhou', true), 'zhou');
+  } else if (process.argv.includes('--adapter-trial')) {
     await trial(firstEnable, 'zhou', 'zhou-batch');
     await trial(ui => managed(ui, 'zhou'), 'zhou');
     await trial(ui => managed(ui, 'zhou', true), 'zhou');

@@ -6,27 +6,35 @@ import {
 } from './release-log.ts';
 import { releaseRules, type ReleaseTenant, type ReleaseTerms } from './release-rules.ts';
 
-// Both offline and live paths use this fixed read capability. Only the two
-// compiled enterprise interpretations can be bound to a live source.
+// Offline replay, bundled examples and verified data packages all use the
+// same compiled read operation. A source address never supplies its rule.
 export const releaseProfile = Object.freeze({
   platform: releaseApi, operation: 'release.audit.read', capability: 'schedule.read',
   cursorContract: '1', mapper: 'r101.release/1'
 } as const);
-export type ReleaseSource = Readonly<{ operation: typeof releaseProfile.operation; tenant: ReleaseTenant; port: number }>;
+export type ReleaseSource = Readonly<{ operation: typeof releaseProfile.operation; tenant: string; port: number }>;
 
-type PersonalSource = Readonly<{ subject: string; accountBinding: string; instanceId: string }>;
-function releaseTarget(tenant: ReleaseTenant, personal?: PersonalSource) {
-  if (tenant !== 'orchid' && tenant !== 'cedar') throw new Error('Unknown synthetic release workflow');
-  const rule = releaseRules[tenant];
-  const ticket = 'R-101', project = rule.project;
+type PersonalSource = Readonly<{
+  subject: string; accountBinding: string; instanceId: string;
+  release?: Readonly<{ tenant: string; project: string; digest: string;
+    rule(): ReleaseTerms & { id: string } }>;
+}>;
+function releaseTarget(tenant: string, personal?: PersonalSource) {
+  const bound = personal?.release;
+  const bundled = tenant === 'orchid' || tenant === 'cedar' ? releaseRules[tenant] : undefined;
+  if (bound ? bound.tenant !== tenant || bundled : !bundled) throw new Error('Unknown synthetic release workflow');
+  const ticket = 'R-101', project = bound?.project ?? bundled!.project;
   const scope = pinReadScope({
     subject: personal?.subject ?? 'A', accountBinding: personal?.accountBinding ?? tenant + '-reader',
     unit: { packageId: 'worknerve.synthetic.change-desk', packageVersion: '1',
       instanceId: personal?.instanceId ?? tenant + '-release', sourceInstanceId: tenant, stream: 'release-log',
       capability: releaseProfile.capability, scope: project + '/' + ticket, cursorContractVersion: releaseProfile.cursorContract }
-  }, [releaseProfile.operation, rule.id]);
+  }, [releaseProfile.operation, bound?.digest ?? bundled!.id]);
   if (!scope) throw new Error('Invalid release binding');
-  return Object.freeze({ ...scope, tenant, project, ticket, rule });
+  // Resolve only after the personal installation has been verified, including
+  // on restart. Never look up newly distributed bytes in the read path.
+  return Object.freeze({ ...scope, tenant, project, ticket,
+    get rule() { return bound ? bound.rule() : bundled!; } });
 }
 
 export function pinReleaseSource(config: ReleaseSource, personal?: PersonalSource) {

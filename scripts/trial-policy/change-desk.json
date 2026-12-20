@@ -1,0 +1,16 @@
+{
+  "format": "isolated-simulation/1",
+  "scope": { "tenant": "linden", "project": "bay", "ticket": "R-101" },
+  "version": 1,
+  "capability": "schedule.read",
+  "operation": "release.audit.read",
+  "candidate": "sha256:154a5818e2a1d5b018af5ca7f8f487848125f1fefbb6debc664b9a479a79fb01",
+  "oracle": "sha256:42cf330bbec2f6b85bda3c544ca69876f7a38eb82f70626d34db95d86cb6048f",
+  "artifact": "sha256:67eeb539a4260fa910fd2a4f3ba9cacd496597fc858f72eda4f3415758ab64b7",
+  "report": "sha256:f027af088e75e9bf57a32320cfd24b13cfb833a33cf81b5d6ff8efb37455853f",
+  "validUntil": "2027-12-31T00:00:00Z",
+  "members": [
+    { "id": "zhou", "account": "linden-zhou", "personId": "P-ZHOU", "design": true },
+    { "id": "lin", "account": "linden-lin", "personId": "P-LIN", "design": false }
+  ]
+}

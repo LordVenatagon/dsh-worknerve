@@ -4,8 +4,8 @@ const direct = Object.freeze({ process: 'direct', state: 30, action: 'published'
 const review = Object.freeze({ process: 'review', state: 70, action: 'ratified' } as const);
 export type ReleaseTerms = (typeof direct | typeof review) & Readonly<{ field: 'plannedDate' | 'shipOn' }>;
 
-// Only the offline builder may recombine a known workflow and a date field.
-// A state or action by itself never identifies a workflow.
+// The offline Builder selects terms. Installation can only verify an exact
+// selection against these compiled workflows, never infer one from a page.
 export function releaseWorkflow(process: unknown, state: unknown) {
   return [direct, review].find(rule => rule.process === process && rule.state === state);
 }

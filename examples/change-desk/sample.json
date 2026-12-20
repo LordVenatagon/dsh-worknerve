@@ -1,0 +1,6 @@
+[
+  [
+    {"api":"change-desk/1","tenant":"linden","project":"bay","account":"linden-reader","ticket":"R-101","captured":"2026-12-15T02:30:05Z","sequence":7,"snapshot":"workshop-7","cursor":null,"next":"tail-7","offset":0,"total":3,"records":[{"kind":"case","ticket":"R-101","process":"direct","state":30,"plannedDate":"2026-12-19","shipOn":"2026-12-20"},{"kind":"edit","ticket":"R-101","id":"EDIT-7","field":"shipOn","before":"2026-12-18","after":"2026-12-20"}]},
+    {"api":"change-desk/1","tenant":"linden","project":"bay","account":"linden-reader","ticket":"R-101","captured":"2026-12-15T02:30:05Z","sequence":7,"snapshot":"workshop-7","cursor":"tail-7","next":null,"offset":2,"total":3,"records":[{"kind":"audit","ticket":"R-101","id":"WORKSHOP-7","edit":"EDIT-7","sequence":7,"field":"shipOn","before":"2026-12-18","after":"2026-12-20","action":"published","time":"2026-12-15T02:30:00Z","reason":"工程采样，发布清单顺延"}]}
+  ]
+]

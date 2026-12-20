@@ -12,7 +12,9 @@ import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
 import { githubController, githubPolicy, type GithubReader } from './github.ts';
 import { scheduleSource } from './schedule-source.ts';
 import type { CedarTrial } from '../domains/integration/cedar.ts';
-import { prepareCedar, cedarController } from './cedar.ts';
+import { prepareCedar } from './cedar.ts';
+import { adapterController, allowedBaseline } from './personal-adapter.ts';
+import { prepareHandoff, type HandoffTrial } from './release-handoff.ts';
 import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import { bindNativeSession } from './native-sessions.ts';
 import { sha256Hex } from './digest.ts';
@@ -56,6 +58,7 @@ export interface NextGenWorkspaceRuntimeOptions {
   readonly r101Source?: ReleaseSource;
   /** Isolated installed-host exercise only. Never accepted from a browser. */
   readonly cedarTrial?: CedarTrial;
+  readonly handoffTrial?: HandoffTrial;
   readonly github?: GithubReader;
   readonly calendar?: NextGenCalendarSubscription;
   /** Only current granted projections use this trusted clock. Omit for fixed replay. */
@@ -68,15 +71,18 @@ export interface NextGenObserveCallbacks {
 export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRuntime>;
 
 export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
-  const cedar = options.cedarTrial && prepareCedar(options.cedarTrial, options.r101Source, options.calendar);
-  if (options.github && (cedar || options.r101Stream !== undefined || options.r101Source || options.calendar ||
+  if (options.handoffTrial && (options.cedarTrial || options.calendar || options.r101Stream !== undefined))
+    throw Error('Change Desk handoff requires a separate personal workspace');
+  const personal = options.handoffTrial ? prepareHandoff(options.handoffTrial, options.r101Source)
+    : options.cedarTrial && prepareCedar(options.cedarTrial, options.r101Source, options.calendar);
+  if (options.github && (personal || options.r101Stream !== undefined || options.r101Source || options.calendar ||
     options.evaluationClock)) throw Error('GitHub requires an isolated workspace');
   const policy = options.github && githubPolicy(options.github);
-  const store = openNextGenStore(options.databasePath, policy?.identity ?? cedar?.identity);
+  const store = openNextGenStore(options.databasePath, policy?.identity ?? personal?.identity);
   let closed = false;
   const github = policy && githubController(store,policy,()=>closed);
   let schedule: ReturnType<typeof scheduleSource>;
-  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source, cedar?.identity); }
+  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source, personal?.identity); }
   catch (error) { store.close(); throw error; }
   // A pending control may have started without any readable view. Even a
   // failed withdrawal retires it. This local guard is never serialized.
@@ -104,7 +110,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
     const observation = mapped.observation;
-    if (cedar && !cedar.allowed(observation)) return { status: 'unavailable' };
+    if (personal && !allowedBaseline(observation, personal.design)) return { status: 'unavailable' };
     const canonical = canonicalJsonText(observation);
     const hex = await sha256Hex(canonical);
     // After the final yield, cancel before entering the synchronous transaction.
@@ -130,7 +136,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       outlook: reader && clock
       ? nextGenOutlook(snapshot, instant(snapshot.observedAt), clock.kind) : nextGenOutlook(snapshot),
       ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
-      ...(reader && calendar && (!cedar || cedar.identity.permitsCalendar(store.personalControl!.read().version))
+      ...(reader && calendar && (!personal || personal.identity.permitsCalendar(store.personalControl!.read().version))
         ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
@@ -289,9 +295,19 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     };
   }
 
+  // Every read/commit checks live trust synchronously. Also invalidate idle
+  // observers without waiting for another publication or a normal sync.
+  let trustWatch: ReturnType<typeof setInterval> | undefined;
+  function checkTrust() {
+    if (!trustWatch || personal?.identity.live()) return;
+    clearInterval(trustWatch);
+    trustWatch = undefined;
+    store.revoke(store.principal);
+  }
+  if (options.handoffTrial) trustWatch = setInterval(checkTrust, 1000).unref();
   return {
     subject: store.principal, github,
-    adapter: cedar && cedarController(store, cedar, () => closed, calendar?.start),
+    adapter: personal && adapterController(store, personal, () => closed, calendar?.start),
     ingest,
     receiveR101: schedule.receive,
     pollR101: schedule.poll,
@@ -300,7 +316,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     openSession(session: VerifiedSession) {
       if (!session || !Number.isSafeInteger(session.createdAt) || session.createdAt < 0 ||
           ![session.namespace, session.workspaceId, session.sessionId].every(v => typeof v === 'string' && v.trim() && v.length <= 128)) return;
-      if (cedar && session.namespace !== cedar.namespace) return;
+      if (personal && session.namespace !== personal.namespace) return;
       if (policy && session.namespace !== policy.port.namespace) return;
       const view = openView(store.principal);
       if (view) return bindNativeSession(store, session, view.generation, () => closed || !!github && !github.visible(), !!github);
@@ -324,6 +340,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     close(): void {
       if (closed) return;
       closed = true;
+      // A known withdrawal must survive an exit before the next idle check.
+      checkTrust();
+      clearInterval(trustWatch);
       github?.shutdown();
       unbindAccess();
       for (const finish of [...observerClosers]) {
