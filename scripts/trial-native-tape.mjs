@@ -55,8 +55,18 @@ export function createTape(tool, label, summary, prepare) {
               req.tools?.length === 1 && req.tools[0].name === tool) {
             if (last?.role === 'user') return yield* recording(tool);
             if (last?.role === 'tool' && last.content?.length === 1 && last.content[0].type === 'text') {
-              const take = () => receive(req.sessionId, last.toolCallId, last.content[0].text);
-              const render = prepare ? await prepare(take()) : () => summary(take());
+              const take = accept => receive(req.sessionId, last.toolCallId, last.content[0].text, accept);
+              const render = prepare ? await prepare(take()) : () => {
+                // Rendering is synchronous and private to this receiver.
+                // Do not advance the cursor if formatting, delivery or
+                // the final authority check fails after block-start.
+                let text;
+                const accepted = take(facts => {
+                  text = summary(facts);
+                  return typeof text === 'string' && text.length > 0;
+                });
+                return accepted && text ? text : summary();
+              };
               return yield* recording(tool, render);
             }
           }

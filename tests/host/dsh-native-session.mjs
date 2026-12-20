@@ -684,6 +684,7 @@ async function taskRefresh({ page, map, button, click, send, control }, restarte
   };
   const stale = async () => {
     await expect(answers.last()).toContainText('来源断连，当前待核');
+    await expect(answers.last()).not.toContainText('无新增');
     await expect(answers.last()).toContainText('第 14 版');
     await expect(answers.last()).toContainText('核对交付边界');
     await expect(answers.last()).not.toContainText('星港');
@@ -716,6 +717,8 @@ async function taskRefresh({ page, map, button, click, send, control }, restarte
     await page.keyboard.press('Escape');
     await click('返回会话');
     await send('核对改名');
+    await expect(answers).toHaveCount(2);
+    await expect(answers.last()).toContainText('目标名称');
     await expect(answers.last()).toContainText('核对交付边界');
     await expect(answers.last()).not.toContainText('断连');
     await click('业务关联');
@@ -755,6 +758,7 @@ async function taskRefresh({ page, map, button, click, send, control }, restarte
   await click('返回会话');
   await send('恢复核对');
   await expect(answers).toHaveCount(5);
+  await expect(answers.last()).toContainText('有变化');
   await expect(answers.last()).toContainText('核对交付边界');
   await expect(answers.last()).toContainText('第 14 版');
   await expect(answers.last()).not.toContainText('断连');
@@ -998,8 +1002,61 @@ async function engineering({ page, send }) {
   console.log('PASS installed workshop: native first Turn, six assignments, missing/conflicting evidence, exact portable bytes');
 }
 
+// Stay on the same native conversation while the independently running
+// publisher advances. No map reads or synthetic Turn injection drive it.
+async function sessionChanges({ page, send, map, detail, click, button, terminal }, restart) {
+  const prompt = '核对这项工作的交付变动';
+  const responses = page.getByText(/本地演练 · 已读取业务版本|本地演练未取得业务摘要/);
+  async function ask(n) {
+    await send(n === 1 ? prompt : '第 ' + n + ' 次核对');
+    await expect(responses).toHaveCount(n, { timeout: 15000 });
+    return responses.last();
+  }
+  if (restart) {
+    if (await button('打开侧边栏').isVisible()) await click('打开侧边栏');
+    await page.getByText(prompt, { exact: true }).first().click();
+    const latest = await ask(4);
+    await expect(latest).toContainText('本次核对范围无新增变化');
+    await expect(latest).toContainText('2026-12-22');
+    await expect(latest).not.toContainText('CEDAR-');
+    assert.equal((await terminal('revoke')).status, 'ok');
+    const denied = await ask(5);
+    await expect(denied).toContainText('未取得业务摘要');
+    await expect(denied).not.toContainText(/CEDAR-|2026-12-/);
+    console.log('PASS installed delivery evidence survives restart, revocation blocks the next read');
+    return;
+  }
+  const install = await terminal('install');
+  assert.equal(install.status, 'confirm');
+  for (const command of ['confirm ' + install.ticket, 'authorize', 'enable'])
+    assert.equal((await terminal(command)).status, 'ok');
+  await map();
+  await detail();
+  await click('关联并设为主目标');
+  await click('确认设为主目标');
+  await button('取消主目标').waitFor();
+  await click('回到会话');
+  const first = await ask(1);
+  await expect(first).toContainText('首次核对');
+  await expect(first).toContainText('2026-12-18');
+  await expect.poll(async () => {
+    const response = await page.request.get(new URL('/__worknerve_next/workspace', page.url()).href);
+    return (await response.json()).snapshot?.version;
+  }, { timeout: 50000, intervals: [1000, 4000, 6000] }).toBe(3);
+  await expect(page.locator('[data-mp-app]')).not.toBeVisible();
+  const second = await ask(2);
+  await expect(second).toContainText(/2026-12-18 → 2026-12-20[\s\S]*CEDAR-7[\s\S]*2026-12-20 → 2026-12-22[\s\S]*CEDAR-8/);
+  const third = await ask(3);
+  await expect(third).toContainText('本次核对范围无新增变化');
+  await expect(third).not.toContainText('CEDAR-');
+  console.log('PASS installed session received both schedule changes while the workspace was closed, then no repeat');
+}
+
 try {
-  if (workshop) {
+  if (process.argv.includes('--session-changes')) {
+    await trial(ui => sessionChanges(ui, false), 'zhou');
+    await trial(ui => sessionChanges(ui, true), 'zhou');
+  } else if (workshop) {
     await trial(engineering);
     for (const member of ['zhou', 'lin']) await trial(firstQuestion, member, 'import-' + member, true);
   } else if (refresh) {

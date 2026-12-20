@@ -79,6 +79,7 @@ Atlas 是探索业务观察方式的原型。下一版要让人更容易识别�
 | M2 / M3 | [M2 的 R-101 合成切片](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)与 [M3 有界合成范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129)获验收，原后置项保留 |
 | 可用性 | [#111](https://github.com/LordVenatagon/dsh-worknerve/pull/111) 已提供临时 DSH Web 合成试用。侧栏月历能查看改期，仍未满足[共享时间轴的操作要求](docs/PRODUCT-ROADMAP.md#dsh-first)。[试用说明](packages/dsh-plugin/README.md) |
 | 当前项目实读 | [GitHub 本机只读入口](packages/dsh-plugin/README.md#github-local)在隔离的安装版 DSH 中核对事项与子项、看板日期和状态、PR 及提交上的 CI。加 `--history` 可查早期记录。已绑定事项的原生会话可核对直接引用该事项的公开 PR。 |
+| 会话中的业务变化 | [同一会话再次核对](packages/dsh-plugin/README.md#session-changes)时查看两次改期及依据，区分首次读取、有变化、无新增和证据不足。普通问题与精确 PR 核对分开记录。 |
 | 原生会话与同号任务 | 在[本机合成演练](packages/dsh-plugin/README.md#task-trial)里分别关联两个来源的 TASK-209。保持需求版本不变，独立刷新各来源，在地图与同一会话核对断连、恢复、暂缺、改名、换代和归属更正。 |
 | 已知平台接入工程 | 在安装版 DSH 的[离线原生会话](packages/dsh-plugin/README.md#workshop)核对三个合成组织的排期来源、流程和字段。补证并明确冻结后，用独立留出验证同一候选，导出制品与报告。只有已有许可覆盖的 Linden 版本可交给成员安装。 |
 | 个人接入试用 | 在安装版 DSH Web 的[独立合成环境](packages/dsh-plugin/README.md#cedar-trial)中查验、安装和授权同一份变更台配置，核对两名成员的改期、附件及可选日历，演练升级、回退与重装。 |

@@ -89,7 +89,9 @@ export type WorkSummary = Readonly<{
   change?: NextGenChange;
   /** Changes since the same native session/target delivery basis. */
   changes?: readonly NextGenChange[];
-  changeState?: 'new' | 'none' | 'unknown';
+  changeState?: 'initial' | 'new' | 'none' | 'unknown';
+  comparedWith?: number;
+  changedFields?: readonly string[];
   omittedChanges?: number;
   /** Public evidence only. Project fields never enter a native turn. */
   repository?: Readonly<{

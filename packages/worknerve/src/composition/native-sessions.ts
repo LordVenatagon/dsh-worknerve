@@ -1,3 +1,4 @@
+import { compareDelivered } from './session-changes.ts';
 import type {
   BindingAction, BindingLabel, BusinessTarget, NativeOutcome, VerifiedSession
 } from '@worknerve/contracts/nextgen';
@@ -27,10 +28,9 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const row = store.readRequirementScoped({ kind: 'requirement', requirementId: t.requirementId }, subject, generation);
     if (row.status === 'ok') return row;
   }
-  function repository(t: BusinessTarget, requested?: number, previous?: ReturnType<Store['readVersion']>, previousDelivery = false) {
+  function repository(t: BusinessTarget, requested?: number) {
     if (!valid()) return;
-    const current = store.readCurrentSnapshot();
-    const summary = githubSummary(current,t,requested,previous,previousDelivery);
+    const summary = githubSummary(store.readCurrentSnapshot(),t,requested);
     if (summary && valid() && store.meta().version === summary.version) return summary;
   }
   function label(t: BusinessTarget): BindingLabel | undefined {
@@ -99,33 +99,55 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
       expected.registration !== registration || expected.revision !== now.revision ||
       expected.edge !== now.edge || expected.since !== now.since) ||
       !records.begin(start, turn, now.revision, observedAt, now.edge, now.since, now.version)) return;
-    const since = now.since;
+    const { since, edge } = now;
+    const targetId = records.active(start, since)?.requirementId;
     const review = store.review?.projection();
     // The Turn's original edge stays fixed when the user changes the default.
     // Removing that edge or changing the grant invalidates its reads forever.
-    function context(requested?: number) {
+    function select(requested?: number) {
       if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
+      if (requested !== undefined && (!github || !Number.isSafeInteger(requested) || requested < 1 || requested > 999999999)) return;
       const target = records.active(start, since);
+      if (!target) return;
+      const meta = store.meta();
+      const selector = requested === undefined ? 'ordinary' : 'pr:' + requested;
+      const latest = records.prior(edge, since, selector);
+      if (latest && latest.start >= start) return;
+      const receipt = { version: meta.version, digest: meta.digest, selector, prior: latest?.start,
+        review: review?.revision ?? null };
+      const basis = latest?.version === meta.version && latest.digest !== meta.digest ? undefined : latest;
+      let facts;
       if (github) {
-        if (!target) return;
-        const delivered = records.prior(start, now.edge, requested);
-        const previous = delivered && store.readVersion(Number(delivered.basis_version));
-        return repository(target, requested, previous, !!delivered);
+        const snapshot = store.readCurrentSnapshot();
+        const current = snapshot && githubSummary(snapshot, target, requested);
+        facts = current && compareDelivered(current, target, snapshot, basis, receipt.review, store.readVersion, requested);
+      } else {
+        const record = branch(target);
+        if (!record || target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
+        const current = workSummary(record, target, branchVerification(record), review, store.review?.blocked());
+        facts = current && compareDelivered(current, target, record.requirement, basis, receipt.review, store.readVersion);
       }
-      const record = target && branch(target);
-      if (!target || !record || !valid() || store.meta().version !== record.version) return;
-      if (target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
-      const delivered = records.prior(start, now.edge, requested);
-      const priorSnapshot = delivered && store.readVersion(Number(delivered.basis_version));
-      const previousRequirement = priorSnapshot?.requirements.find(r => r.id === target.requirementId);
-      return workSummary({ ...record, previousRequirement, previousDelivery: !!delivered }, target,
-        branchVerification(record), review, store.review?.blocked());
+      if (facts && valid() && facts.version === meta.version && store.meta().version === meta.version)
+        return { facts, receipt };
+    }
+    function prepare(requested?: number) {
+      const selected = select(requested);
+      if (!selected) return;
+      const { facts, receipt } = selected;
+      return {
+        facts, stamp: JSON.stringify(receipt),
+        commit() {
+          if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return false;
+          if (targetId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return false;
+          return records.read(start, since, edge, receipt);
+        }
+      };
     }
     return {
-      context,
-      read(version: number, requested?: number, summary?: unknown) {
-        const facts = context(requested);
-        return facts?.version === version && records.read(start, version, since, requested, summary ?? facts);
+      context: (requested?: number) => select(requested)?.facts, prepare,
+      read(version: number, requested?: number) {
+        const current = prepare(requested);
+        return !!current && current.facts.version === version && current.commit();
       },
       end(outcome: Exclude<NativeOutcome, 'running'>) {
         return valid() && records.end(start, outcome);

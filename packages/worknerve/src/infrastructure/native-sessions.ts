@@ -45,6 +45,23 @@ export const sessionCapacityMigration = {
   `)
 };
 
+// Only a confirmed handoff can establish a comparison point. No business
+// text, project fields, or legacy UI activity are copied into this index.
+export const sessionDeliveryMigration = {
+  version: 10, name: 'nextgen-native-delivery', revision: 'nextgen-native-delivery-2026-12-21',
+  apply: (db: Database) => db.exec(`
+    CREATE TABLE nextgen_native_delivery (
+      scope TEXT NOT NULL, start INTEGER NOT NULL, edge TEXT NOT NULL, selector TEXT NOT NULL,
+      generation INTEGER NOT NULL, visible_since INTEGER NOT NULL, review_revision INTEGER,
+      basis_version INTEGER NOT NULL REFERENCES nextgen_snapshot_version(version),
+      basis_digest TEXT NOT NULL, received_at TEXT NOT NULL, PRIMARY KEY(scope,start),
+      FOREIGN KEY(scope,start) REFERENCES nextgen_native_turn(scope,start)
+    ) STRICT;
+    CREATE INDEX nextgen_delivery_lookup
+      ON nextgen_native_delivery(scope,edge,selector,generation,visible_since,start DESC);
+  `)
+};
+
 const limit = 16;
 function partition(s: Scope) {
   // A compatible instance switch retires execution handles, not explicit
@@ -67,14 +84,6 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
   const one = (sql: string, ...args: unknown[]) => db.prepare(sql).get(...args);
   const all = (sql: string, ...args: unknown[]) => db.prepare(sql).all(...args) as any[];
   const run = (sql: string, ...args: unknown[]) => db.prepare(sql).run(...args);
-  // Delivery evidence is private to the native binding. Keeping it separate
-  // lets old migration ledgers reopen without replaying an old host read.
-  db.exec(`CREATE TABLE IF NOT EXISTS nextgen_native_delivery (
-    scope TEXT NOT NULL, start INTEGER NOT NULL, edge TEXT NOT NULL, selector TEXT NOT NULL,
-    basis_version INTEGER NOT NULL, basis_digest TEXT NOT NULL, summary_digest TEXT NOT NULL,
-    received_at TEXT NOT NULL, PRIMARY KEY(scope,start)
-  ) STRICT; CREATE INDEX IF NOT EXISTS nextgen_delivery_lookup
-    ON nextgen_native_delivery(scope,edge,selector,start DESC);`);
   // Every operation is scoped to the authenticated actor, grant, trusted DSH
   // namespace, actual workspace and native session incarnation.
   return (s: Scope) => {
@@ -155,11 +164,12 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
 
-    function prior(start: number, edge: string, selector?: number) {
-      const key = selector === undefined ? 'ordinary' : 'pr:' + selector;
-      return one(`SELECT basis_version,basis_digest,summary_digest,received_at
-        FROM nextgen_native_delivery WHERE scope=? AND edge=? AND selector=? AND start<?
-        ORDER BY start DESC LIMIT 1`, scope, edge, key, start);
+    function prior(edge: string, since: number, selector: string) {
+      const row = one(`SELECT start,basis_version,basis_digest,review_revision
+        FROM nextgen_native_delivery WHERE scope=? AND edge=? AND selector=? AND generation=? AND visible_since=?
+        ORDER BY start DESC LIMIT 1`, scope, edge, selector, s.generation, since);
+      if (row) return { start: Number(row.start), version: Number(row.basis_version),
+        digest: String(row.basis_digest), review: row.review_revision as number | null };
     }
 
     function begin(start: number, turn: number, revision: number, observedAt: string, edge: string, since: number, version: number) {
@@ -184,24 +194,23 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       return { requirementId, kind, id } as BusinessTarget;
     }
 
-    function read(start: number, version: number, since: number, selector?: number, summary?: unknown) {
-      const key = selector === undefined ? 'ordinary' : 'pr:' + selector;
-      const text = JSON.stringify(summary ?? { version, selector: key });
-      let hash = 2166136261;
-      for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
-      const digest = (hash >>> 0).toString(16).padStart(8, '0');
+    function read(start: number, since: number, edge: string,
+      receipt: { version: number; digest: string; selector: string; prior?: number; review: number | null }) {
+      const { version, digest, selector, review } = receipt;
       db.exec('BEGIN IMMEDIATE');
       try {
-        const accepted = current(s, version) && !!active(start, since) && !!run(`UPDATE nextgen_native_turn SET read_version=?
-          WHERE scope=? AND start=? AND owner=? AND state='running' AND read_version IS NULL`, version, scope, start, owner).changes;
+        // An older pending Turn cannot acknowledge a later delivery. Both the
+        // reader's receipt and the visible activity must commit, or neither.
+        const latest = prior(edge, since, selector);
+        const accepted = current(s, version) && latest?.start === receipt.prior &&
+          (!latest || latest.start < start) && !!active(start, since) && !!run(`UPDATE nextgen_native_turn SET read_version=?
+          WHERE scope=? AND start=? AND edge=? AND owner=? AND state='running' AND read_version IS NULL
+            AND EXISTS(SELECT 1 FROM nextgen_snapshot_version WHERE version=? AND digest=?)`,
+          version, scope, start, edge, owner, version, digest).changes;
         if (!accepted) { db.exec('ROLLBACK'); return false; }
-        const turn = one('SELECT edge FROM nextgen_native_turn WHERE scope=? AND start=?', scope, start);
-        if (!turn?.edge) { db.exec('ROLLBACK'); return false; }
-        const basisDigest = summary && typeof summary === 'object' && summary !== null &&
-          typeof (summary as any).version === 'number' && typeof (summary as any).sourceRevision === 'number'
-          ? String((summary as any).version) + ':' + String((summary as any).sourceRevision) : '';
-        run(`INSERT INTO nextgen_native_delivery(scope,start,edge,selector,basis_version,basis_digest,summary_digest,received_at)
-          VALUES(?,?,?,?,?,?,?,?)`, scope, start, turn.edge, key, version, basisDigest, digest, new Date().toISOString());
+        run(`INSERT INTO nextgen_native_delivery(scope,start,edge,selector,generation,visible_since,
+          review_revision,basis_version,basis_digest,received_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          scope, start, edge, selector, s.generation, since, review, version, digest, new Date().toISOString());
         db.exec('COMMIT');
         return true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }

@@ -11,7 +11,7 @@ import type {
 } from '@worknerve/contracts/nextgen';
 import { applySqliteMigrations } from './sqlite-migrations.ts';
 import { scheduleReviewStore, type ReviewRecord } from './schedule-review.ts';
-import { sessionMigration, sessionCapacityMigration, sessionRecords, linkedSessions } from './native-sessions.ts';
+import { sessionMigration, sessionCapacityMigration, sessionDeliveryMigration, sessionRecords, linkedSessions } from './native-sessions.ts';
 import { reconcileTargets, recordTaskReads, sessionTargetMigration } from './session-targets.ts';
 import { adapterInstallation, type InstancePolicy } from './adapter-installation.ts';
 
@@ -218,7 +218,8 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
         ) STRICT;`)
     },
     sessionTargetMigration,
-    sessionCapacityMigration
+    sessionCapacityMigration,
+    sessionDeliveryMigration
   ]);
 
   // Optional projection. A pre-text workspace has no rows to backfill,
