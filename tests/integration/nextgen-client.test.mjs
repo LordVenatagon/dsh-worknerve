@@ -162,6 +162,49 @@ test('HTTP and each admitted live snapshot constrain source revisions even acros
   assert.equal(state().view.snapshot.sourceRevision, 12);
 });
 
+test('A fixed portfolio accepts task progress and same-revision recovery only on the pinned evidence', async t => {
+  const update = version => {
+    const f = frame(1);
+    f.snapshot.version = f.basis.version = version;
+    f.snapshot.digest = f.basis.digest = 'view-' + version;
+    f.snapshot.taskBaseDigest = 'a'.repeat(64);
+    f.snapshot.taskSources = [
+      { source: '星港', state: version === 2 ? 'unavailable' : 'current', changedIn: version,
+        revision: 81, receivedIn: 1, coverage: 'observed' },
+      { source: '青禾', state: 'current', changedIn: Math.min(2, version),
+        revision: version === 1 ? 13 : 14, receivedIn: Math.min(2, version), coverage: 'observed' }
+    ];
+    return f;
+  };
+  const { client, state, streams } = harness(t, path => path === 'workspace'
+    ? Response.json({ status: 'ok', snapshot: update(1).snapshot }) : undefined);
+  await turn();
+  for (const corrupt of [
+    s => { s.taskBaseDigest = 'b'.repeat(64); },
+    s => { s.taskSources[0].revision = 80; },
+    s => { s.taskSources[1].receivedIn = 1; },
+    s => { s.taskSources[1].coverage = 'withdrawn'; },
+    s => { s.taskSources[0].state = 'unavailable'; },
+    s => { s.taskSources[1].source = '星港'; },
+    s => { delete s.taskSources; delete s.taskBaseDigest; }
+  ]) {
+    const stream = streams.at(-1);
+    stream.emit(update(1));
+    stream.emit(update(2));
+    assert.equal(state().view.snapshot.taskSources[1].revision, 14);
+    const next = update(3);
+    corrupt(next.snapshot);
+    stream.emit(next);
+    assert.equal(state().state, 'error');
+    await client.reconnect();
+  }
+  const stream = streams.at(-1);
+  stream.emit(update(2));
+  stream.emit(update(3));
+  assert.equal(state().view.snapshot.taskSources[0].state, 'current');
+  assert.equal(state().view.snapshot.sourceRevision, 1);
+});
+
 test('late events, delayed reads and responses from the previous grant cannot revive or clear a new view', async t => {
   const pending = Promise.withResolvers();
   const { client, state, streams } = harness(t, (path, init) =>

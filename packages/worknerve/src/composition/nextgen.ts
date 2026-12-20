@@ -5,7 +5,7 @@
 // observers immediately and grant requires a fresh handle/baseline.
 import type {
   NextGenApplyResult, NextGenCalendarSubscription, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
-  NextGenSourceSnapshot, NextGenWorkspaceSnapshot, TaskReaders
+  NextGenSourceSnapshot, NextGenWorkspaceSnapshot, TaskReaders, TaskSource
 } from '@worknerve/contracts/nextgen';
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
@@ -18,7 +18,7 @@ import { prepareHandoff, type HandoffTrial } from './release-handoff.ts';
 import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import { bindNativeSession } from './native-sessions.ts';
 import { sha256Hex } from './digest.ts';
-import { pinTaskReaders } from '../domains/adapter/task-sources.ts';
+import { taskCollection, type RefreshOptions } from './task-collection.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { githubSummary } from '../domains/context/github.ts';
@@ -82,9 +82,11 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   const policy = options.github && githubPolicy(options.github);
   if (options.taskReaders && (personal || policy || options.r101Stream !== undefined || options.r101Source))
     throw Error('Task sources require an isolated synthetic workspace');
-  const taskSources = options.taskReaders && pinTaskReaders(options.taskReaders);
-  const store = openNextGenStore(options.databasePath, policy?.identity ?? personal?.identity, !!taskSources);
+  const store = openNextGenStore(options.databasePath, policy?.identity ?? personal?.identity, !!options.taskReaders);
   let closed = false;
+  let tasks: ReturnType<typeof taskCollection> | undefined;
+  try { if (options.taskReaders) tasks = taskCollection(store, options.taskReaders, () => closed); }
+  catch (error) { store.close(); throw error; }
   const github = policy && githubController(store,policy,()=>closed);
   let schedule: ReturnType<typeof scheduleSource>;
   try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source, personal?.identity); }
@@ -94,44 +96,36 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   let access = Symbol();
   const unbindAccess = store.subscribe(event => {
     if ((event.type === 'grant' || event.type === 'revoke' || event.type === 'calendar-access') &&
-        event.subject === store.principal) access = Symbol();
+        event.subject === store.principal) { access = Symbol(); tasks?.invalidate(); }
   });
   const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   const clock = options.evaluationClock;
   const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed' | 'schedule-quarantined') => void>();
 
-  async function ingest(raw: unknown, opts: { expectedEpoch?: number; stillCurrent?: () => boolean } = {}): Promise<NextGenApplyResult> {
+  async function ingest(raw: unknown, opts: RefreshOptions = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
     if (github) return { status: 'unavailable' };
     const bootstrap = schedule.bootstrap();
     if (schedule.enabled && !bootstrap) return { status: 'conflict' };
-    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap, opts.stillCurrent);
+    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap, opts.stillCurrent, opts.signal);
   }
 
   async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit,
-    authorized?: () => boolean): Promise<NextGenApplyResult> {
+    authorized?: () => boolean, signal?: AbortSignal): Promise<NextGenApplyResult> {
     const grant = store.getGrant(store.principal);
     if (!grant?.active) return { status: 'unavailable' };
-    let mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
+    const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
-    let taskReads;
-    if (taskSources) {
-      const joined = await taskSources({ ...mapped.observation, schema: 'worknerve.nextgen.source.v1' }, sha256Hex)
-        .catch(() => undefined);
-      if (!joined) return { status: 'invalid', errors: ['Unverified task source'] };
-      mapped = validateAndMapNextGenObservation(joined.snapshot, joined.references);
-      if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
-      taskReads = joined.reads;
-    }
+    if (tasks) return tasks.collect(mapped.observation, undefined, { expectedEpoch, stillCurrent: authorized, signal });
     const observation = mapped.observation;
     if (personal && !allowedBaseline(observation, personal.design)) return { status: 'unavailable' };
-    const canonical = canonicalJsonText(taskReads ? { observation, taskReads } : observation);
+    const canonical = canonicalJsonText(observation);
     const hex = await sha256Hex(canonical);
     // After the final yield, cancel before entering the synchronous transaction.
     // The store still checks the durable generation and predecessor under lock.
-    if (closed || (authorized && !authorized())) return { status: 'unavailable' };
+    if (closed || signal?.aborted || (authorized && !authorized())) return { status: 'unavailable' };
     return store.applyObservation({
-      observation, taskReads, arrivals: nextGenArrivals, continuesTestFeeds,
+      observation, arrivals: nextGenArrivals, continuesTestFeeds,
       command: (schedule?.review?.action === 'correct' ? 'nextgen-knowledge:' : 'nextgen-source:') + hex,
       digest: 'nextgen-observation:' + hex,
       expectedEpoch, generation: grant.generation, ...(schedule ? { schedule } : {}),
@@ -344,6 +338,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     subject: store.principal, github,
     adapter: personal && adapterController(store, personal, () => closed, calendar?.start, schedule.correction),
     ingest,
+    async refreshTasks(name?: TaskSource, options: RefreshOptions = {}): Promise<NextGenApplyResult> {
+      return tasks ? tasks.collect(undefined, name, options) : { status: 'unavailable' };
+    },
     receiveR101: schedule.receive,
     pollR101: schedule.poll,
     calendarReady: () => calendar?.ready() ?? Promise.resolve(),
@@ -375,6 +372,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     close(): void {
       if (closed) return;
       closed = true;
+      tasks?.invalidate();
       // A known withdrawal must survive an exit before the next idle check.
       checkTrust();
       clearInterval(trustWatch);

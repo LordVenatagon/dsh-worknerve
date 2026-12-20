@@ -44,7 +44,8 @@ export const changeLabel = (a: string, b: string) => {
   const n = daysBetween(a, b);
   return n === 0 ? '回到原计划' : `${n > 0 ? '推迟' : '提前'} ${Math.abs(n)} 天`;
 };
-const taskLabel = (t: Task) => t.reference ? t.reference.source + ' · ' + t.reference.number + ' · ' + t.title : t.title;
+const taskLabel = (t: Task) => t.reference ? t.reference.source + ' · ' + t.reference.number
+  + (t.reference.stale ? ' · 上次确认 · ' : ' · ') + t.title : t.title;
 export const taskName = (t: Task, phase: Phase) =>
   !t.reference && t.title.startsWith(phase.title + ' · ') ? t.title.slice(phase.title.length + 3) : taskLabel(t);
 const index = <T extends { id: string }>(list: readonly T[]) => new Map(list.map(item => [item.id, item]));
@@ -229,6 +230,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   // marked done without a verified outcome remains inconclusive.
   const testOutcome = (id: string) => testLabels[checks.get(id)?.observed ?? 'unresolved'];
   const result = (task: Task) => {
+    if (task.reference?.stale) return '当前待核';
     const check = checks.get(task.id);
     if (check) return resultLabels[check.result];
     return phases.get(task.phaseId)?.kind === 'verification' && task.state === 'done'

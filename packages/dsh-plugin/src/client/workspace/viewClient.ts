@@ -1,11 +1,12 @@
 import { createViewStore } from '@worknerve/presentation/structure';
-import { nextGenDeadlineState, type NextGenObserveEvent, type NextGenOutlook } from '@worknerve/contracts/nextgen';
+import { nextGenDeadlineState, type NextGenObserveEvent, type NextGenOutlook, type TaskSource } from '@worknerve/contracts/nextgen';
 import { day, iso, project, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
 import { responseTimeout, watchStream } from './streamWatch.ts';
 import { clearSceneStorage } from './scene.ts';
 
 const base = '/__worknerve_next';
-export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next' | 'report-schedule';
+type TaskCommand = `task-${TaskSource}-${'publish' | 'disconnect' | 'reconnect'}`;
+export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next' | 'report-schedule' | TaskCommand;
 export type ScheduleHealth = 'connecting' | 'current' | 'gap' | 'unavailable' | 'invalid';
 type Action = WorkspaceCommand | 'seen';
 type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error' | 'personal' | 'quarantined';
@@ -44,19 +45,43 @@ function validOutlook(value: NextGenOutlook, previous?: NextGenOutlook) {
   });
 }
 
+function validTaskProgress({ taskSources, taskBaseDigest, version }: Snapshot) {
+  if (!taskSources) return taskSources === undefined && taskBaseDigest === undefined;
+  return typeof taskBaseDigest === 'string' && /^[a-f0-9]{64}$/.test(taskBaseDigest)
+    && Array.isArray(taskSources) && taskSources.length === 2 && taskSources.every((s, i) =>
+      s?.source === (i ? '青禾' : '星港') && validVersion(s.changedIn) && s.changedIn <= version
+      && (s.state === 'current' || s.state === 'unavailable')
+      && (s.coverage === 'unknown' ? s.state === 'unavailable' && s.revision === undefined && s.receivedIn === undefined
+        : ['observed','missing','withdrawn'].includes(s.coverage) && validVersion(s.revision)
+          && validVersion(s.receivedIn) && s.receivedIn <= s.changedIn));
+}
 function valid(snapshot: Snapshot) {
   return snapshot?.schema === 'worknerve.nextgen.workspace.v1' && validVersion(snapshot.version)
+    && validTaskProgress(snapshot)
     && (snapshot.outlook?.clock === undefined || validOutlook(snapshot.outlook))
     && (snapshot.workCalendar === undefined || validCalendar(snapshot.workCalendar, snapshot.businessTimeZone))
     && validVersion(snapshot.sourceRevision) && typeof snapshot.digest === 'string' && !!snapshot.digest;
 }
 
-type Basis = Pick<Snapshot, 'version' | 'digest' | 'sourceRevision'>;
+type Basis = Pick<Snapshot, 'version' | 'digest' | 'sourceRevision' | 'taskSources' | 'taskBaseDigest'>;
 type Recovery = { prior: Basis; minimum: number };
 function consistent(next: Basis, prior: Basis) {
-  return next.version === prior.version
-    ? next.digest === prior.digest && next.sourceRevision === prior.sourceRevision
-    : next.version > prior.version && next.sourceRevision > prior.sourceRevision;
+  if (!!next.taskSources !== !!prior.taskSources || next.version < prior.version || next.sourceRevision < prior.sourceRevision)
+    return false;
+  if (next.taskSources?.some((s, i) => {
+    const old = prior.taskSources![i];
+    return s.changedIn < old.changedIn || (s.revision ?? 0) < (old.revision ?? 0)
+      || (s.revision === old.revision && (s.receivedIn !== old.receivedIn || s.coverage !== old.coverage))
+      || (s.revision !== old.revision && (s.receivedIn ?? 0) <= prior.version)
+      || (s.revision === old.revision && s.state === old.state && s.changedIn === prior.version + 1)
+      || (s.changedIn <= prior.version && (s.changedIn !== old.changedIn || s.state !== old.state));
+  })) return false;
+  if (next.version === prior.version)
+    return next.digest === prior.digest && next.sourceRevision === prior.sourceRevision && next.taskBaseDigest === prior.taskBaseDigest;
+  if (!next.taskSources) return next.sourceRevision > prior.sourceRevision;
+  if (next.digest === prior.digest) return false;
+  return next.sourceRevision > prior.sourceRevision || (next.taskBaseDigest === prior.taskBaseDigest
+    && next.taskSources.some(s => s.changedIn > prior.version));
 }
 
 // One connection owns the bootstrap, stream and commands. Aborting it also
@@ -100,8 +125,8 @@ export function createWorkspaceClient() {
       if (!retry || current.state !== 'ready') return fail();
       // Discard the old view. Only a fresh authorized open can restore it.
       // A retry carries a lower bound, never business data or a command.
-      const { version, digest, sourceRevision } = current.view.snapshot;
-      void connect(false, { prior: { version, digest, sourceRevision }, minimum: Math.max(expected, committed) });
+      const { version, digest, sourceRevision, taskSources, taskBaseDigest } = current.view.snapshot;
+      void connect(false, { prior: { version, digest, sourceRevision, taskSources, taskBaseDigest }, minimum: Math.max(expected, committed) });
     }, missingPulse => {
       if (signal.aborted) return;
       quiet = missingPulse;
@@ -132,7 +157,7 @@ export function createWorkspaceClient() {
       if (signal.aborted) return;
       if (result?.status !== 'ok' || !valid(result.snapshot)) return fail();
       if (recovery && (result.snapshot.version < recovery.minimum || !consistent(result.snapshot, recovery.prior))) return fail();
-      const { version, digest, sourceRevision } = result.snapshot as Snapshot;
+      const { version } = result.snapshot as Snapshot;
       let viewer: Viewer | undefined;
       try {
         const response = await read('/viewer');
@@ -228,9 +253,9 @@ export function createWorkspaceClient() {
           if (!valid(snapshot) || snapshot.version < expected || snapshot.digest !== basis.digest
             || snapshot.version !== basis.version || snapshot.sourceRevision !== basis.sourceRevision
             || basis.query.kind !== 'workspace' || basis.query.version !== undefined) return fail();
-          // As in the store, a new version requires a strictly newer source
-          // revision. Invalidations alone never advance this accepted basis.
-          const prior = current.state === 'ready' ? current.view.snapshot : { version, digest, sourceRevision };
+          // Invalidation is only a hint. Require either a newer portfolio
+          // or independent task progress on the same portfolio digest.
+          const prior = current.state === 'ready' ? current.view.snapshot : result.snapshot as Snapshot;
           if (!consistent(snapshot, prior)) return fail();
           if (current.state === 'ready' && snapshot.version === prior.version &&
               (snapshot.scheduleReview?.revision ?? 0) <= (current.view.snapshot.scheduleReview?.revision ?? 0)) return;
@@ -260,10 +285,11 @@ export function createWorkspaceClient() {
     const reading = action === 'seen';
     let signal = lifetime.signal;
     if (!reading) {
-      if ((action === 'next' || action === 'calendar-next') && current.state === 'ready' && current.refreshing) return;
+      if ((action === 'next' || action === 'calendar-next' || action.startsWith('task-')) && current.state === 'ready' && current.refreshing) return;
       // The host may publish the change before replying to the command.
       // Revocation must never wait for that reply, even after the new view paints.
-      if (current.pendingAction && !(action === 'revoke' && (current.pendingAction === 'next' || current.pendingAction === 'calendar-next'))) return;
+      if (current.pendingAction && !(action === 'revoke' && (current.pendingAction === 'next' || current.pendingAction === 'calendar-next'
+        || current.pendingAction.startsWith('task-')))) return;
       // Clear the display and retire the entire stream (including all
       // its timers) before issuing a revocation with its own deadline.
       if (action === 'revoke') reset('revoking');
@@ -290,10 +316,11 @@ export function createWorkspaceClient() {
       if (!response.ok) throw Error('Unavailable');
       const reply = await response.json();
       if (signal.aborted) return;
-      if (action === 'next' && current.state === 'ready') {
+      if ((action === 'next' || action.startsWith('task-')) && current.state === 'ready') {
         const result = reply?.result;
         const at = current.view.snapshot.version;
-        const success = reply?.ok === true && result?.status === 'ok' && result.version > at;
+        const success = reply?.ok === true && result?.status === 'ok' && (result.version > at
+          || (current.view.snapshot.taskSources && result.replayed === true && result.version === at));
         const latest = reply?.ok === false && result?.status === 'up-to-date' && result.version >= at;
         if (!expectCommit || !validVersion(result?.version) || (!success && !latest)) return reset('error');
         return expectCommit(result.version);

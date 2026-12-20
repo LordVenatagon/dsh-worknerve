@@ -97,7 +97,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [highlight, highlightBatch] = React.useState<string[]>([]);
     const [playing, play] = React.useState(false);
     const playingVersion = React.useRef(0);
-    const syncing = refreshing || pendingAction === 'next';
+    const syncing = refreshing || pendingAction === 'next' || !!pendingAction?.startsWith('task-');
     const [slow, setSlow] = React.useState(false);
     React.useEffect(() => {
       if (!syncing) { setSlow(false); return; }
@@ -115,7 +115,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }[review.phase];
     const blocked = review?.phase === 'pending' || !!schedule && schedule !== 'current' && schedule !== 'connecting';
     const tests = v.snapshot.testSources;
-    const sourceNote = tests ? tests.map(source => source.source + (source.state === 'current' ? ' 已观察至 ' : ' 断连，最后观察于 ')
+    const tasks = v.snapshot.taskSources;
+    const taskWarning = tasks?.some(s => s.state === 'unavailable') ? '任务源断连'
+      : tasks?.some(s => s.coverage === 'missing') ? '任务暂缺'
+      : tasks?.some(s => s.coverage === 'withdrawn') ? '归属已撤回' : undefined;
+    const sourceNote = tasks ? '需求第 ' + v.snapshot.sourceRevision + ' 版。两个任务来源可以分别更新。'
+      : tests ? tests.map(source => source.source + (source.state === 'current' ? ' 已观察至 ' : ' 断连，最后观察于 ')
       + v.time(source.observedAt)).join('。') : review ? {
       available: (reviewedChange?.basis ? 'R-101 改期依据为“' + reviewedChange.basis.label + '”。' : '') +
         '如验收日被当成交付日，请报告这条改期。',
@@ -776,16 +781,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     ];
     const activeFilter = filters.find(f => f[0] === c.filter);
     const [overview, toggleOverview] = React.useState(false);
-    const playButton = () => !schedule && h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
+    const playButton = () => !schedule && !tasks && h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
       'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
       onClick: simulate, title: tests ? '逐次查看独立验证、来源断连和同目标复测' : '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
       icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
     const phone = nav.handset;
     const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked,
+      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked || !!taskWarning,
       title: updating ? syncNote : sourceNote || '合成数据与连接' },
-      phone ? h('span', null, reviewLabel ?? (updating ? '更新中' : blocked ? '重试中' : schedule ? (schedule === 'connecting' ? '核对中' : '合成源') : playing ? '演示中' : '演示')) : h('i', null),
-      !phone && (reviewLabel ?? (updating ? '正在更新' : blocked ? '来源重试中' : schedule ? '独立合成源' : '合成数据')), !phone && icon(h, 'chevron-down', 14));
+      phone ? h('span', null, taskWarning ?? reviewLabel ?? (updating ? '更新中' : blocked ? '重试中' : schedule ? (schedule === 'connecting' ? '核对中' : '合成源') : playing ? '演示中' : '演示')) : h('i', null),
+      !phone && (taskWarning ?? reviewLabel ?? (updating ? '正在更新' : blocked ? '来源重试中' : schedule ? '独立合成源' : '合成数据')), !phone && icon(h, 'chevron-down', 14));
     const switchTheme = () => {
       theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
     };
@@ -953,20 +958,36 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
         menu === 'data' && h('div', { className: 'wn-info wn-connection' },
-          h('strong', null, schedule ? '独立合成源 · 工作区版本 ' : '演示数据 · 版本 ', schedule ? v.snapshot.version : v.snapshot.sourceRevision),
+          h('strong', null, schedule || tasks ? '独立合成源 · 工作区版本 ' : '演示数据 · 版本 ', schedule || tasks ? v.snapshot.version : v.snapshot.sourceRevision),
           clock && h('div', null, clock === 'trial' ? '模拟评估日 ' : '业务日 ', v.today),
-          h('time', { dateTime: v.snapshot.observedAt }, clock && '来源观察于 ', v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
+          h('time', { dateTime: v.snapshot.observedAt }, tasks ? '需求观察于 ' : clock && '来源观察于 ', v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
           h('p', null, syncing ? syncNote : sourceNote || [
             '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
             '下一次更新将收到同一目标的复测结果。', '演练结束，各来源、目标、环境和版本的结论均已保留。'
           ][v.snapshot.sourceRevision - 1]),
+          tasks?.map((s, i) => {
+            const unit = i ? 'meadow' : 'harbour';
+            const offline = s.state === 'unavailable';
+            const condition = { observed: '已读取', missing: '任务暂缺', withdrawn: '归属已撤回', unknown: '尚无记录' }[s.coverage];
+            return h('div', { className: 'wn-source-actions', key: s.source },
+              h('div', { style: { width: '100%' } }, h('strong', null, s.source), ' · ',
+                offline && '断连，当前待核 · ', offline && s.revision && '上次确认',
+                s.revision && '第 ' + s.revision + ' 版',
+                (!offline || s.coverage !== 'observed') && (s.revision ? ' · ' + condition : condition)),
+              h('button', { type: 'button', className: 'wn-primary', disabled: waiting || offline,
+                onClick: () => send(`task-${unit}-publish`) }, '更新' + s.source),
+              h('button', { type: 'button', disabled: waiting,
+                onClick: () => send(`task-${unit}-${offline ? 'reconnect' : 'disconnect'}`) },
+              (offline ? '恢复' : '断开') + s.source));
+          }),
           review?.reportReceipt && !review.reported && (review.phase === 'available' || review.phase === 'pending') &&
             h('div', { className: 'wn-source-actions' },
               h('button', { type: 'button', className: 'wn-primary', disabled: waiting,
                 onClick: () => send('report-schedule') }, '报告交付日与验收日混淆')),
           !schedule && h('div', { className: 'wn-source-actions' },
-            h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
-              onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
+            h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn',
+              disabled: waiting || (tasks ? tasks.every(s => s.state === 'unavailable') : v.snapshot.sourceRevision >= 4),
+              onClick: () => { send('next'); close(); } }, tasks ? '更新已连接的任务来源' : v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
             v.snapshot.sourceRevision < 4 && playButton()),
           calendarConnection(ui, scope, waiting, () => send('calendar-next')),
           h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
@@ -1005,6 +1026,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
+      'data-task-sources': tasks && '',
       'data-calendar-sequence': v.snapshot.workCalendar?.sequence,
       'data-evaluation-day': v.today, 'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
@@ -1029,6 +1051,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
-      h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : arrival));
+      h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : taskWarning ?? arrival));
   };
 }

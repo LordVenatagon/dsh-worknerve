@@ -50,8 +50,9 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
       return text ? [{ ...text, primary: edge === primary, activities: records.activities(edge) }] : [];
     });
     const related = target ? records.reverse(targetKey(target)) : [];
+    const taskSources = !target && store.taskStatus(version);
     if (valid() && version === store.meta().version)
-      return { version, revision, generation, links, related, ...(selected ? { target: selected } : {}),
+      return { version, revision, generation, links, related, ...(taskSources && { taskSources }), ...(selected ? { target: selected } : {}),
         ...(additionLimit && target && !edges.some(e => targetKey(e.target) === targetKey(target)) && { additionLimit }) };
   }
   function mutate(input: Command) {

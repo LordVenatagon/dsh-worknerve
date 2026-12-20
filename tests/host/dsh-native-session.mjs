@@ -15,7 +15,8 @@ const handoff = process.argv.includes('--package-trial');
 const workshop = process.argv.includes('--workshop');
 const review = process.argv.includes('--schedule-review');
 const verification = process.argv.includes('--verification-trial');
-const tasks = process.argv.includes('--task-trial');
+const refresh = process.argv.includes('--task-refresh');
+const tasks = refresh || process.argv.includes('--task-trial');
 // A system temp profile misses the repository's ancestor AGENTS.md. The
 // documented handoff runs inside this tree and must isolate that source.
 if (handoff) await mkdir(join(root, '.nx'), { recursive: true });
@@ -640,6 +641,136 @@ async function verificationRestart({ page, click, send, control }) {
   console.log('PASS authorized history after restart and revocation blocking any new delivery');
 }
 
+async function taskRefresh({ page, map, button, click, send, control }, restarted) {
+  const app = page.locator('[data-mp-app]');
+  const panel = page.locator('#mp-inspector');
+  const info = page.locator('.wn-connection');
+  const links = page.locator('[data-native-binding]');
+  const answers = page.getByText(/本地演练 · 已读取业务版本/);
+  const sample = async () => {
+    const url = new URL('/__worknerve_next/workspace', page.url());
+    return (await (await page.request.get(url.href)).json()).snapshot;
+  };
+  const step = async (label, version) => {
+    await click(label);
+    await expect(app).toHaveAttribute('data-version', String(version));
+    await expect(info).toContainText('需求第 1 版');
+    const current = await sample();
+    assert.equal(current.sourceRevision, 1);
+    return current;
+  };
+  const stale = async () => {
+    await expect(answers.last()).toContainText('来源断连，当前待核');
+    await expect(answers.last()).toContainText('第 14 版');
+    await expect(answers.last()).toContainText('核对交付边界');
+    await expect(answers.last()).not.toContainText('星港');
+  };
+  if (!restarted) {
+    await map();
+    await click('返回会话');
+    await map();
+    await app.getByRole('button', { name: '搜索', exact: true }).first().click();
+    await app.getByRole('combobox', { name: '搜索业务对象' }).fill('TASK-209');
+    await app.getByRole('option').filter({ hasText: '青禾' }).click();
+    await click('查看当前对象详情');
+    await panel.locator('[data-associate]').click();
+    await click('关联并设为主目标');
+    await click('确认设为主目标');
+    await button('取消主目标').waitFor();
+    await click('回到会话');
+    await send(prompt);
+    await expect(answers.last()).toContainText('核对交付范围');
+    await click('业务关联');
+    await links.locator('[data-open-business]').click();
+    await expect(panel).toContainText('第 13 版');
+    const original = await sample();
+    await click('合成数据与连接');
+    await step('断开星港', 2);
+    const renamed = await step('更新青禾', 3);
+    assert.equal(renamed.taskBaseDigest, original.taskBaseDigest);
+    assert.deepEqual(renamed.taskSources.map(s => [s.state, s.revision]), [['unavailable', 81], ['current', 14]]);
+    await expect(info).toContainText('断连，当前待核');
+    await page.keyboard.press('Escape');
+    await click('返回会话');
+    await send('核对改名');
+    await expect(answers.last()).toContainText('核对交付边界');
+    await expect(answers.last()).not.toContainText('断连');
+    await click('业务关联');
+    await links.locator('[data-open-business]').click();
+    await expect(panel).toContainText('核对交付边界');
+    const camera = () => app.evaluate(el => {
+      const { depth, center, scroll, timeScale, task, focus } = el.dataset;
+      return { depth, center, scroll, timeScale, task, focus };
+    });
+    const before = await camera();
+    assert.equal(await control({ action: 'task-meadow-disconnect' }), 200);
+    await expect(app).toHaveAttribute('data-version', '4');
+    await expect(panel).toContainText('上次确认待开始，当前待核');
+    assert.deepEqual(await camera(), before);
+    await click('返回会话');
+    await send('断连核对');
+    await expect(answers).toHaveCount(3);
+    await stale();
+    console.log('PASS installed DSH: rename and outage at fixed requirement revision, in-place map and same session target');
+    return;
+  }
+  await page.getByText(prompt, { exact: true }).first().click();
+  await send('重启后断连核对');
+  await expect(answers).toHaveCount(4);
+  await stale();
+  await click('业务关联');
+  await expect(links).toContainText('来源断连，当前待核');
+  await links.locator('[data-open-business]').click();
+  await click('合成数据与连接');
+  const restored = await step('恢复青禾', 5);
+  assert.deepEqual(restored.taskSources.map(s => [s.state, s.revision, s.receivedIn]),
+    [['unavailable', 81, 1], ['current', 14, 3]]);
+  await step('恢复星港', 6);
+  await step('更新星港', 7);
+  await expect(info).toContainText('任务暂缺');
+  await page.keyboard.press('Escape');
+  await click('返回会话');
+  await send('恢复核对');
+  await expect(answers).toHaveCount(5);
+  await expect(answers.last()).toContainText('核对交付边界');
+  await expect(answers.last()).toContainText('第 14 版');
+  await expect(answers.last()).not.toContainText('断连');
+  await click('业务关联');
+  await expect(links).toContainText('本次未返回任务');
+  await click('关闭');
+  await map();
+  await click('合成数据与连接');
+  await step('更新星港', 8);
+  await step('断开青禾', 9);
+  await page.keyboard.press('Escape');
+  await click('返回会话');
+  assert.equal(await control({ action: 'revoke' }), 200);
+  assert.equal(await control({ action: 'task-meadow-publish' }), 403);
+  await send('撤权核对');
+  await expect(page.getByText(/本地演练未取得业务摘要/)).toHaveCount(1);
+  await expect(answers).toHaveCount(5);
+  console.log('PASS installed DSH: durable outage, same-checkpoint recovery, independent omission and immediate revocation');
+}
+
+async function taskRegrant({ page, openMap, click, control }) {
+  await openMap();
+  const current = async () => page.request.get(new URL('/__worknerve_next/workspace', page.url()).href);
+  assert.equal((await current()).status(), 403);
+  assert.equal(await control({ action: 'task-harbour-publish' }), 403);
+  await click('恢复合成授权');
+  await click('重新连接并读取');
+  const app = page.locator('[data-mp-app]');
+  await expect(app).toHaveAttribute('data-version', '9');
+  await click('合成数据与连接');
+  await click('更新已连接的任务来源');
+  await expect(app).toHaveAttribute('data-version', '10');
+  const snapshot = (await (await current()).json()).snapshot;
+  assert.deepEqual(snapshot.taskSources.map(s => [s.state, s.revision, s.coverage]),
+    [['current', 84, 'withdrawn'], ['unavailable', 14, 'observed']]);
+  assert.equal(snapshot.sourceRevision, 1);
+  console.log('PASS installed DSH: inactive restart and explicit grant restore independent publisher positions and disconnection');
+}
+
 async function taskIdentity({ page, map, button, click, send, control }, restarted) {
   const app = page.locator('[data-mp-app]');
   const panel = page.locator('#mp-inspector');
@@ -848,6 +979,10 @@ try {
   if (workshop) {
     await trial(engineering);
     for (const member of ['zhou', 'lin']) await trial(firstQuestion, member, 'import-' + member, true);
+  } else if (refresh) {
+    await trial(ui => taskRefresh(ui, false));
+    await trial(ui => taskRefresh(ui, true));
+    await trial(taskRegrant);
   } else if (tasks) {
     await trial(ui => taskIdentity(ui, false));
     await trial(ui => taskIdentity(ui, true));

@@ -292,6 +292,7 @@ export const styles = `
     border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow); overflow: auto; overscroll-behavior: contain }
   & .wn-inspector { top: 0; bottom: 0; right: 0; max-height: 100%; width: min(410px,100%);
     display: flex; flex-direction: column; overflow: hidden; border-radius: 0; border: 0; border-left: 1px solid var(--line) }
+  &[data-task-sources] .wn-inspector:not(.wn-reader) { top: 61px }
   & .wn-pop-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 17px;
     border-bottom: 1px solid var(--line); color: var(--body) }
   & .wn-reading { overflow-y: auto; overscroll-behavior: contain; padding: 22px 24px; display: flex; flex-direction: column;

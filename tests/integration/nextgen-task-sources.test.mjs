@@ -10,11 +10,11 @@ import { taskTrial } from '../../packages/dsh-plugin/src/backend/task-trial.ts';
 const address = { namespace: 'demo', workspaceId: 'workspace', sessionId: 'release', createdAt: 12 };
 const at = '2026-12-20T10:00:00Z';
 const target = row => ({ kind: 'task', requirementId: 'R-101', id: row.id });
-function environment(t) {
+function environment(t, readers) {
   const dir = mkdtempSync(join(tmpdir(), 'worknerve-tasks-'));
   const databasePath = join(dir, 'workspace.sqlite');
   const ports = { harbour: taskTrial.harbour, meadow: taskTrial.meadow };
-  const open = () => createNextGenWorkspaceRuntime({ databasePath, taskReaders: {
+  const open = () => createNextGenWorkspaceRuntime({ databasePath, taskReaders: readers ?? {
     harbour: v => ports.harbour(v), meadow: v => ports.meadow(v)
   } });
   let runtime = open();
@@ -43,6 +43,232 @@ function environment(t) {
     }
   };
 }
+
+test('Task checkpoints move independently while the complete requirement basis stays pinned', async t => {
+  const samples = { harbour: 1, meadow: 1 };
+  const calls = [];
+  const reader = name => ({ read({ after }) {
+    calls.push([name, after]);
+    return taskTrial[name](samples[name]);
+  } });
+  const env = environment(t, { harbour: reader('harbour'), meadow: reader('meadow') });
+  const first = await env.apply(1);
+  const view = env.runtime.openView('A');
+  const frames = [];
+  const sub = view.observe({ kind: 'workspace' }, { onEvent(e) { if (e.type === 'snapshot') frames.push(e.snapshot); } });
+  const { events, taskBaseDigest, unread } = frames[0];
+  assert.ok(first.token);
+  assert.deepEqual(calls.splice(0), [['harbour', undefined], ['meadow', undefined]]);
+  const original = target(env.current().find(t => t.reference.source === '青禾'));
+  const s = env.session();
+  assert.ok(s.mutate({ version: 1, revision: 0, target: original, action: 'focus', requestId: 'choose' }));
+  samples.meadow = 2;
+  const renamed = await env.runtime.refreshTasks('meadow');
+  assert.deepEqual(calls.splice(0), [['meadow', 13]]);
+  assert.equal(renamed.sourceRevision, 1);
+  assert.equal(renamed.version, 2);
+  assert.equal(s.page(original).target.title, '核对交付边界');
+  assert.equal(s.page(original).target.reference.revision, 14);
+  assert.equal((await env.apply(1)).replayed, true);
+  assert.equal((await env.runtime.refreshTasks()).token, renamed.token);
+  const forged = structuredClone(buildBuiltinNextGenRevision(1));
+  forged.requirements[0].title += 'another portfolio';
+  assert.equal((await env.runtime.ingest(forged)).status, 'conflict');
+  samples.harbour = 2;
+  assert.equal((await env.apply(1)).version, 3);
+  assert.equal(env.current().length, 1);
+  samples.harbour = 3;
+  samples.meadow = 3;
+  assert.equal((await env.apply(1)).version, 4);
+  assert.equal(s.admission(), undefined);
+  samples.harbour = 4;
+  samples.meadow = 4;
+  assert.equal((await env.apply(1)).version, 5);
+  assert.equal(frames.at(-1).taskSources[0].coverage, 'withdrawn');
+  assert.deepEqual(frames.map(f => f.taskSources.map(s => s.revision)),
+    [[81, 13], [81, 14], [82, 14], [83, 15], [84, 16]]);
+  for (const f of frames) {
+    assert.equal(f.taskBaseDigest, taskBaseDigest);
+    assert.equal(f.sourceRevision, 1);
+    assert.deepEqual(f.unread, unread);
+    assert.deepEqual(f.events, events);
+  }
+  sub.cancel();
+  env.restart();
+  const prior = env.runtime.query('A', { kind: 'workspace', version: 2 }).snapshot;
+  assert.deepEqual(prior.taskSources, renamed.taskSources);
+  assert.equal((await env.runtime.refreshTasks()).replayed, true);
+  assert.equal(env.session().page(original), undefined);
+  assert.equal(env.runtime.meta().version, 5);
+});
+
+test('An explicit outage retains evidence, independently advances peers, and reconnects at the same revision after restart', async t => {
+  const calls = [];
+  const source = { harbour: 1, meadow: 1 };
+  const reader = name => ({ async read({ after, unavailable }) {
+    calls.push([name, after]);
+    if (!source[name]) unavailable();
+    return taskTrial[name](source[name]);
+  } });
+  const env = environment(t, { harbour: reader('harbour'), meadow: reader('meadow') });
+  await env.apply(1);
+  const task = target(env.current().find(t => t.reference.source === '星港'));
+  const s = env.session();
+  assert.ok(s.mutate({ version: 1, revision: 0, target: task, action: 'focus', requestId: 'choose' }));
+  source.harbour = 0;
+  source.meadow = 2;
+  calls.length = 0;
+  const outage = await env.apply(2);
+  assert.deepEqual(calls, [['harbour', 81], ['meadow', 13]]);
+  assert.equal(outage.version, 2);
+  assert.equal(outage.sourceRevision, 2);
+  assert.deepEqual(outage.taskSources, [
+    { source: '星港', state: 'unavailable', revision: 81, receivedIn: 1, changedIn: 2, coverage: 'observed' },
+    { source: '青禾', state: 'current', revision: 14, receivedIn: 2, changedIn: 2, coverage: 'observed' }
+  ]);
+  assert.equal(s.page().links[0].reference.stale, true);
+  assert.equal(env.current().find(t => t.reference.source === '青禾').title, '核对交付边界');
+  const read = s.begin(1, 1, s.admission(), at);
+  assert.equal(read.context().target.reference.stale, true);
+  assert.equal(read.context().state, 'unknown');
+  assert.equal(read.context().target.reference.lastState, 'active');
+  assert.equal(env.current().find(t => t.reference.source === '星港').state, 'unknown');
+  assert.ok(read.read(2) && read.end('completed'));
+  assert.equal((await env.runtime.refreshTasks('harbour')).token, outage.token);
+  env.restart();
+  assert.equal(env.session().page().links[0].reference.stale, true);
+  source.harbour = 1;
+  const restored = await env.runtime.refreshTasks('harbour');
+  assert.equal(restored.version, 3);
+  assert.equal(restored.taskSources[0].receivedIn, 1);
+  assert.equal(restored.taskSources[0].state, 'current');
+  assert.equal(restored.taskSources[0].changedIn, 3);
+  assert.equal(env.session().page().links[0].reference.stale, undefined);
+  assert.equal(env.session().page().links[0].activities.length, 1);
+  assert.equal((await env.runtime.refreshTasks('harbour')).token, restored.token);
+  source.harbour = 0;
+  assert.equal((await env.runtime.refreshTasks('harbour')).version, 4);
+  source.harbour = 1;
+  assert.equal((await env.runtime.refreshTasks()).version, 5);
+  env.inspect(db => {
+    const history = db.prepare('SELECT revision,version FROM nextgen_task_read ORDER BY revision').all();
+    assert.deepEqual(history.map(r => [r.revision, r.version]), [[13, 1], [14, 2], [81, 1]]);
+    assert.equal(db.prepare('SELECT count(*) n FROM nextgen_receipt').get().n, 5);
+  });
+});
+
+test('A cold outage has no checkpoint. Bad data, unknown exceptions and cancellations cannot impersonate it', async t => {
+  let read = ({ unavailable }) => unavailable();
+  let sample = 1;
+  const env = environment(t, { harbour: { read: req => read(req) }, meadow: { read: () => taskTrial.meadow(sample) } });
+  const first = await env.apply(1);
+  assert.deepEqual(first.taskSources[0], { source: '星港', coverage: 'unknown', state: 'unavailable', changedIn: 1 });
+  assert.equal(env.current().length, 1);
+  sample = 2;
+  for (read of [() => ({ state: 'unavailable' }), () => { throw Error('temporary'); },
+    () => { throw new DOMException('cancel', 'AbortError'); }, () => ({ ...taskTrial.harbour(1), owner: 'A' })]) {
+    assert.equal((await env.runtime.refreshTasks()).status, 'invalid');
+    assert.equal(env.runtime.meta().version, 1);
+  }
+  read = req => { assert.equal(req.after, undefined); return taskTrial.harbour(1); };
+  assert.equal((await env.runtime.refreshTasks()).version, 2);
+  assert.equal(env.current().length, 2);
+});
+
+test('Independent reads can finish in either order. Cancellation, revocation and late replies never publish', async t => {
+  let blocked;
+  let sample = 1, attempts = 0;
+  const env = environment(t, {
+    harbour: { read({ signal }) {
+      attempts++;
+      if (!blocked) return taskTrial.harbour(1);
+      blocked.started.resolve(signal);
+      return blocked.page.promise;
+    } },
+    meadow: { read: () => taskTrial.meadow(sample) }
+  });
+  await env.apply(1);
+  const hold = () => blocked = { started: Promise.withResolvers(), page: Promise.withResolvers() };
+  const pending = hold();
+  const controller = new AbortController();
+  const first = env.runtime.refreshTasks('harbour', { signal: controller.signal });
+  const reading = await pending.started.promise;
+  const second = env.runtime.refreshTasks('harbour');
+  const third = env.runtime.refreshTasks('harbour');
+  sample = 2;
+  assert.equal((await env.runtime.refreshTasks('meadow')).version, 2);
+  controller.abort();
+  assert.equal((await first).status, 'unavailable');
+  assert.equal(reading.aborted, false);
+  pending.page.resolve(taskTrial.harbour(2));
+  const committed = await Promise.all([second, third]);
+  assert.deepEqual(committed.map(r => r.version), [3, 3]);
+  assert.equal(committed[0].token, committed[1].token);
+  assert.deepEqual(committed.map(r => r.replayed).sort(), [false, true]);
+  assert.equal(attempts, 2);
+  assert.equal(env.current()[0].title, '核对交付边界');
+  const late = hold();
+  const operation = env.runtime.refreshTasks('harbour');
+  const signal = await late.started.promise;
+  const view = env.runtime.openView('A');
+  const session = env.session();
+  assert.equal(env.runtime.revoke('A').status, 'ok');
+  assert.equal((await operation).status, 'unavailable');
+  assert.equal(signal.aborted, true);
+  late.page.resolve(taskTrial.harbour(3));
+  assert.equal(view.query({ kind: 'workspace' }).status, 'unavailable');
+  assert.equal(session.page(), undefined);
+  env.restart();
+  assert.equal((await env.runtime.refreshTasks('harbour')).status, 'unavailable');
+  assert.equal(env.runtime.meta().version, 3);
+});
+
+test('A non-cooperating port can time out without losing its peer or applying a late reply', async t => {
+  const entered = Promise.withResolvers(), delayed = Promise.withResolvers();
+  let slow = false;
+  const env = environment(t, {
+    harbour: { read({ signal }) {
+      if (!slow) return taskTrial.harbour(1);
+      entered.resolve(signal);
+      return delayed.promise;
+    } },
+    meadow: { read: () => taskTrial.meadow(slow ? 2 : 1) }
+  });
+  await env.apply(1);
+  const deadlines = [];
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const timeout = new AbortController();
+    deadlines.push(timeout);
+    return timeout.signal;
+  });
+  slow = true;
+  const pending = env.runtime.refreshTasks();
+  const signal = await entered.promise;
+  deadlines[0].abort(new DOMException('read deadline', 'TimeoutError'));
+  const result = await pending;
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(result.taskSources.map(s => [s.state, s.revision]), [['unavailable', 81], ['current', 14]]);
+  delayed.resolve(taskTrial.harbour(2));
+  slow = false;
+  const restored = await env.runtime.refreshTasks('harbour');
+  assert.equal(restored.taskSources[0].revision, 81);
+  assert.equal(env.current().length, 2);
+});
+
+test('A pre-health snapshot retains both source receipts and no newer status leaks into its history', async t => {
+  const env = environment(t);
+  await env.apply(1);
+  env.inspect(db => db.exec(`UPDATE nextgen_snapshot_version SET snapshot_json=
+    json_remove(snapshot_json,'$.taskBaseDigest','$.taskSources') WHERE version=1`));
+  env.restart();
+  const before = env.runtime.query('A', { kind: 'workspace', version: 1 }).snapshot;
+  assert.equal(before.taskSources, undefined);
+  const upgraded = await env.runtime.refreshTasks();
+  assert.deepEqual(upgraded.taskSources.map(s => [s.revision, s.receivedIn]), [[81, 1], [13, 1]]);
+  assert.equal(upgraded.sourceRevision, 1);
+  assert.equal((await env.runtime.refreshTasks()).replayed, true);
+  assert.deepEqual(env.runtime.query('A', { kind: 'workspace', version: 1 }).snapshot, before);
+});
 
 test('Equal task numbers use independent source identities and assignment histories in both directions', async t => {
   const env = environment(t);

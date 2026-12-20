@@ -10,7 +10,7 @@ import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
 import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions, personalBaseline } from './nextgen-synthetic.ts';
 import { verificationTrial } from './verification-trial.ts';
-import { taskTrial } from './task-trial.ts';
+import { createTaskTrial } from './task-trial.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -83,6 +83,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     throw Error('Verification trial requires its own synthetic workspace');
   if (options.native?.taskTrial && (github || personal || source || options.native.verificationTrial || options.calendar))
     throw Error('Task trial requires its own synthetic workspace');
+  const tasks = options.native?.taskTrial ? createTaskTrial() : undefined;
   const portfolio = options.native?.verificationTrial ? verificationTrial : buildBuiltinNextGenRevision;
   if (github && (personal || options.calendar || source || github.namespace !== options.native?.namespace ||
       !process.send || !process.connected || process.env.WORKNERVE_DSH_TRIAL_IPC !== '1' ||
@@ -97,11 +98,24 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   let stopping = false;
 
   async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>, stillCurrent?: () => boolean) {
-    if (github || active.meta().version !== 0 || !active.openView(active.subject)) return;
-    const initial = await active.ingest(active.adapter ? personalBaseline(active.adapter.design) :
-      source ? buildR101SourceBaseline() : portfolio(1),
-      { expectedEpoch: active.meta().epoch, stillCurrent });
-    if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
+    if (github || !active.openView(active.subject)) return;
+    const options = { expectedEpoch: active.meta().epoch, stillCurrent };
+    if (active.meta().version === 0) {
+      const initial = await active.ingest(active.adapter ? personalBaseline(active.adapter.design) :
+        source ? buildR101SourceBaseline() : portfolio(1), options);
+      if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
+    } else if (tasks) {
+      // A revoked profile cannot be opened on startup. Its local publishers
+      // must resume from the authorized view on a later grant as well.
+      const saved = active.query(active.subject, { kind: 'workspace' });
+      if (saved.status !== 'ok' || !('snapshot' in saved)) throw Error('Task view unavailable');
+      if (saved.snapshot.taskSources) tasks.restore(saved.snapshot.taskSources);
+      else {
+        const upgraded = await active.refreshTasks(undefined, options);
+        if (upgraded.status !== 'ok') throw Error('Unverified task checkpoint');
+        tasks.restore(upgraded.taskSources);
+      }
+    }
   }
 
   async function ensureRuntime() {
@@ -110,7 +124,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     if (!opening) {
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
-          taskReaders: options.native?.taskTrial ? taskTrial : undefined,
+          taskReaders: tasks?.readers,
           databasePath, github, calendar: options.calendar ?? (await demoCalendar)?.subscription,
           cedarTrial: cedar, handoffTrial: handoff, ...(evaluationClock ? { evaluationClock } : {}),
           ...source?.binding
@@ -463,6 +477,16 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         if (result.status !== 'ok' || !('snapshot' in result)) return send(response, { ok: false }, 403);
         const calendar = result.snapshot.workCalendar;
         return send(response, { ok: calendar?.state === 'current', sequence: calendar?.sequence });
+      }
+      if (tasks && typeof action === 'string' && (action === 'next' || action.startsWith('task-'))) {
+        if (!view) return denied();
+        let unit;
+        try { unit = tasks.publish(action); }
+        catch { return send(response, { ok: false, result: { status: 'invalid' } }, 400); }
+        const result = await active.refreshTasks(unit, { expectedEpoch: active.meta().epoch, stillCurrent: current,
+          signal: request.signal });
+        if (!current()) return denied();
+        return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'next') {
         if (!view) return denied();
