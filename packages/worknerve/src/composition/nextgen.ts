@@ -10,6 +10,7 @@ import type {
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
 import { scheduleSource } from './schedule-source.ts';
+import { sha256Hex } from './digest.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { activityReferences } from '../domains/context/activity-references.ts';
@@ -39,12 +40,6 @@ function validSelector(selector: NextGenQuery): boolean {
       && !!selector.objectId.trim();
     default: return false;
   }
-}
-
-async function sha256Hex(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text);
-  const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export interface NextGenWorkspaceRuntimeOptions {

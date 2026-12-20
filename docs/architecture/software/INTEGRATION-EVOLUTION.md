@@ -76,6 +76,12 @@ packages/dsh-plugin/        # trusted user confirmation, native interaction
 
 ### 2. 首次接入及成员使用路径
 
+<a name="change-desk-review"></a>
+
+**已知合成平台的离线工程入口（2026-12-20）。** [Change Desk 操作示例](../../../packages/dsh-plugin/README.md#离线交接企业映射候选)只覆盖 R-101 排期读取。按 [DD-05 §1.1](BUSINESS-DOMAINS.md#dd-05) 分层，[工程入口](../../../packages/worknerve/src/composition/release-engineering.ts)将明确指定的合成范围交给现有 Connector。只有卡片、编辑与最终审计在同一完整修订内相互印证，才能复用精确的企业解释或把已知流程与日期字段重新组合。候选只携带固定 TypeScript Mapper 的有限参数、范围、平台与游标契约版本、基线以及证据引用。接手人另行给出预期摘要，核对候选和本地受信版本后，用同一 Mapper 对新样本并排回放，禁止从新输入改选规则。
+
+[Integration 的比较](../../../packages/worknerve/src/domains/integration/release-review.ts)按原生修订去重并检查相邻前后值、快照和分类型记录身份。发生与采集时刻分别按来源修订顺序核对，允许相同，不得倒退。摘要包含未用于排期的原生字段，忽略切页与等价时区差异。单样本、非连续样本和冲突分别说明限制。反馈可用同一入口分别重放原版本和新版本，以规则、修订、编辑、审计和内容摘要定位差异。候选不能更改历史事实、检查点、未读或正式企业规则。这里只验证公开合成样本的开发候选，人工语义核实、独立验收、ED06 分发批准、ED07 纠偏及 #10 的未知平台盲测仍按原边界执行。
+
 优先已有已批准公共/企业制品；未知平台才由获准维护者触发 ED02/04 Inspector/Builder，输出候选、独立 oracle、人工核实、不可变制品。没有可验证语义则 unknown/不支持，不猜测。沿 T05 §5.2 已有 GitLab 私有目录+Generic Packages 参考路径或 ED06 精确 locator/离线包，不强制 GitLab、不默认互联网安装、无中心服务。复用仓库已核实的官方产品对照：GitLab repository files/raw 支持精确 ref，Generic Packages 以 project/package/version/file 定位；GitHub Packages 资产许可可能独立于业务许可；ED06 pnpm deploy 仅候选构建方式，实际封闭依赖和签名/等价信任仍验。此轮复核已归档证据，不声称重新验证现行外部服务版本。
 
 ```mermaid
