@@ -30,7 +30,14 @@ function summary(facts) {
   const { target, currentPlan, change, version, scheduleCoverage } = facts;
   const lines = ['本地演练 · 已读取业务版本 ' + version, target.id + '　' + target.title];
   if (target.id !== target.requirementId) lines.push('所属需求　' + target.requirementId + '　' + target.requirement);
-  if (currentPlan) lines.push('需求计划交付　' + currentPlan);
+  if (facts.repository) {
+    lines[0] = 'GitHub 只读 · 公开事项 #' + facts.repository.number + ' · ' + facts.state;
+    lines[1] = target.title;
+    if (facts.repository.children.length) lines.push('原生子项　' + facts.repository.children.map(n=>'#' + n).join('、'));
+    lines.push(...facts.repository.pullRequests);
+    lines.push('仅含公开证据，私有计划与状态请在工作台核对。');
+  }
+  else if (currentPlan) lines.push('需求计划交付　' + currentPlan);
   else lines.push(scheduleCoverage === 'partial' ? '改期记录不完整，交付日待核。' : '交付日待核。');
   if (change) {
     lines.push('改期　' + change.prior + ' → ' + change.next);
@@ -73,6 +80,49 @@ const bridge = {
     ctx.llm.registerAdapter([provider], new Offline());
   }
 };
+
+if (process.env.WORKNERVE_TRIAL_GITHUB === '1') {
+  const isolated = () => process.connected && bridge.available() &&
+    JSON.parse(readFileSync(join(home,'.worknerve-dsh-trial.json'),'utf8')).github === true;
+  if (!isolated() || process.env.WORKNERVE_TRIAL_CEDAR !== undefined) throw Error('GitHub isolation required');
+  bridge.github = Object.freeze({
+    namespace:bridge.namespace,
+    available() { try { return !!isolated(); } catch { return false; } },
+    read(signal,tracked,baseline) {
+      signal.throwIfAborted();
+      if (!isolated()) throw Error('Unavailable');
+      return new Promise((resolve,reject) => {
+        const id = randomUUID();
+        const clear = () => {
+          process.off('message',reply);
+          process.off('disconnect',abort);
+          signal.removeEventListener('abort',abort);
+        };
+        const abort = () => {
+          clear();
+          if (process.connected) process.send({ type:'github-cancel', id },()=>{});
+          reject(Error('Unavailable'));
+        };
+        let commit = Promise.resolve();
+        const reply = message => {
+          if (message?.id !== id) return;
+          if (message.type === 'github-baseline') {
+            commit = commit.then(()=>baseline(message.value)).catch(abort);
+            return;
+          }
+          if (message.type !== 'github-batch') return;
+          clear();
+          if (signal.aborted || !message.value) reject(Error('Unavailable'));
+          else commit.then(()=>resolve(message.value),abort);
+        };
+        process.on('message',reply);
+        process.once('disconnect',abort);
+        signal.addEventListener('abort',abort,{ once:true });
+        process.send({ type:'github-read', id, tracked },error=>{ if (error) abort(); });
+      });
+    }
+  });
+}
 
 const member = process.env.WORKNERVE_TRIAL_CEDAR;
 if (member !== undefined) {

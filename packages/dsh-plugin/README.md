@@ -8,6 +8,32 @@ The host probes live in [`tests/host`](../../tests/host/). From the workspace ro
 
 The #50 record for DSH Web 0.2.2-rc.5 covers frontend and backend loading, authenticated fixture reads, anonymous denial and unload. Electron-specific validation was approved for deferral and has not run. Host identity binding, IPC, production registration, execution and delivery follow H1/H2 and J02-G. [Host verification record](../../docs/reports/WN-M01-FOUNDATION-COVERAGE.md)
 
+<a id="github-local"></a>
+## 在本机核对当前 GitHub 项目
+
+只适用于 [#5 本次已授权的账号和仓库](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7881530188)。Windows 上需要既有 GitHub CLI 登录，程序位于 `C:\Program Files\GitHub CLI\gh.exe`，当前用户须是 `LordVenatagon` 且能读取自己的 Project #1。无需输入凭据。请勿为试用提高账号权限。宿主与浏览器不接收账号凭据。
+
+从仓库根目录运行。安装目录按本机实际路径填写。首次使用请先执行 `pnpm.cmd install --frozen-lockfile`。
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+pnpm.cmd build
+node.exe scripts/trial-dsh-workbench.mjs --github
+```
+
+1. 在本机打开终端给出的 DSH Web 地址，点「继续」。地址含本机访问能力，请勿分享。只使用启动器创建的独立工作区。未授权时「需求动态」不显示业务内容。
+2. 确认读取范围后在启动终端输入 `authorize`。看到 `GitHub actions` 表示首批事项和字段已核对，随后还会核对运行记录。初次读取可以先打开「需求动态」，已在该页请点「重新连接并读取」。重启后的第一次读取请等 `updated` 或 `unchanged` 再重连。
+3. 搜索事项编号或标题。在详情中查看原生状态、Project 日期和执行状态、真实子项与首行明确引用。打开 PR，分别核对头提交的 pull_request、合入提交的 push 和同提交其他触发。点击返回可回到原事项。点击「来源与权限」核对范围，展开「核对来源标识」查看原生依据。
+4. 先在隔离的 DSH 选择一个会话。在事项详情点「关联会话」「关联并设为主目标」，核对后确认。回到会话输入一句话，离线接收器只返回所选事项的公开摘要。可从「业务关联」反向定位。它没有远程模型，不分析消息，不读取私有 Project 字段。
+5. 在终端输入 `refresh` 取最新观察，`status` 查看本机授权。读取串行执行，短时间重复请求会限流。工作台订阅已提交变化。看板首次日期或缺失日期不计算为改期。仅比较同一授权及字段的两个已知值，本机最多显示最近 128 条仍可读的变化，只能确认两次观察之间发生过变化。
+6. 输入 `revoke` 或点「撤销授权」会立即取消在途读取并关闭工作台与后续会话读取。距上一次成功核对满 10 分钟即锁定，退出和离线时间也计入。到期后返回的读取结果无效。内容相同的成功核对会延长授权并更新下次比较的起点，不新增业务版本。到期、撤权或发现本机时钟回退后，需要重新授权并绑定目标，改期比较从新的核对开始。远端权限变化在下一次核对时识别，没有远端实时撤销通知。已交付的本机会话历史不随撤权删除。输入 `q` 停止并清理本次自动创建的临时目录。
+
+**保留本地状态。** 如需重启对照，首次启动时在命令后追加 `--state "$env:LOCALAPPDATA\WorkNerve\github-review"`，选择仅自己能访问的空目录。重启时用同一命令和目录，再次输入 `authorize`。请保护此目录中的 SQLite、工作区和会话文件，它们可能包含私有内容。禁止上传、同步到网盘、存入仓库或把页面和日志传给外部服务。未指定状态目录时默认使用一次性临时状态。
+
+**已验证的读取窗口。** 使用本仓库公开 Issue 和 PR。最多 100 条开放事项、#2 最多 50 条原生子项，以及同一授权中原本可见并能在最近 100 个关闭事项中确认身份的记录。工作区事项总量上限为 151。看板只读取已匹配到这些 Issue 的计划与实际起止日期、Status、Execution、Stage、Health。归档记录单独标注。看板记录或日期缺失时保留未知。近期 12 个更新的 PR 只按首行 Refs 引用。按准确提交核对有工作流依据的检查套件，必要时按 SHA 读取最多两页工作流记录。检查套件显示核对时的工作流名称，REST 记录显示运行时记录的名称。工作流可能改名，核对同一工作流请用原生 ID。未匹配与未核实会分别提示，构建和合入均不能证明事项完成。读取窗口外的历史、所有引用形式、完整外部 ACL 与跨平台联合验收尚未覆盖。
+
+**本机复跑。** 先设置以上安装目录并构建。仅在已获授权的本机运行 `node.exe tests/host/dsh-github.mjs --confirm-read`。该命令明确同意同一范围内的真实读取，使用临时安装版 DSH、无头 Chrome 和本地离线会话。程序仅输出检查阶段、耗时和通过或失败。常规 `pnpm.cmd test` 使用独立构造的数据，不请求 GitHub。
+
 ## DSH Web requirements workbench (#106)
 
 `pnpm build` also emits a self-contained DSH Loader package at `packages/dsh-plugin/dist/dsh` from the formal product sources `src/backend/host.ts`, `src/backend/synthetic-source.ts` and `src/client/workbench.ts` (the existing `/backend` and `/client` exports stay unchanged). The Host entry starts the real managed R-101 runtime on a persistent synthetic SQLite/WAL database (`WORKNERVE_DSH_WORKBENCH_DB`, default under `DSH_HOME`) and exposes timeline query, real `ViewClient.observe()` Snapshot SSE and synthetic-source update/revoke/grant only behind `ctx.connection.admit` (`connection` + `connection.authentication` + `webServer` + `loader` injections). Only the authenticated DSH Web owner principal maps to synthetic subject A; anonymous, non-owner and client-asserted subjects are rejected with no fallback route.

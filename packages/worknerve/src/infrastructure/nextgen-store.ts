@@ -23,6 +23,10 @@ export type ScheduleCommit = Readonly<{
     snapshot: string; editId: string; auditId: string;
   }>;
 }>;
+export type RepositoryCheck = Readonly<{
+  prior?: string; checkedAt: number; seenAt: number;
+  epoch: number; generation: number; expectedVersion: number; current: () => boolean;
+}>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
   | Readonly<{ type: 'calendar-access'; subject: string }>
@@ -331,10 +335,53 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     return !!result.changes;
   }
 
+  // A successful authorization check can renew access without a business
+  // revision. The changed and unchanged paths share the same CAS and fence.
+  const repositoryVerification = () => getMetaValue('githubVerification');
+  function saveVerification(check: RepositoryCheck, predecessor: Meta, version: number, digest: string) {
+    const grant = getGrant(principal);
+    if (!installation || !grant?.active || grant.generation !== check.generation ||
+        predecessor.epoch !== check.epoch || predecessor.version !== check.expectedVersion ||
+        repositoryVerification() !== check.prior || !version || !digest ||
+        !Number.isSafeInteger(check.checkedAt) || !Number.isSafeInteger(check.seenAt) ||
+        check.seenAt < check.checkedAt) throw Error('Invalid repository verification');
+    const receipt = { epoch: check.epoch, generation: check.generation, version, digest,
+      checkedAt: check.checkedAt, seenAt: check.seenAt };
+    run("INSERT INTO nextgen_meta(key,value) VALUES('githubVerification',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      json(receipt));
+    // The write lock may have waited past expiry. Check again immediately
+    // before commit even if the expiry timer has not fired.
+    if (!check.current()) throw Error('Repository grant expired');
+  }
+  // A clean shutdown can happen before re-authorization. Only advance the
+  // local clock floor on the exact receipt. This cannot grant or renew access.
+  function recordRepositoryClock(prior: string, seenAt: number) {
+    try {
+      if (denied || !Number.isSafeInteger(seenAt)) return false;
+      return run(`UPDATE nextgen_meta SET value=json_set(value,'$.seenAt',?)
+        WHERE key='githubVerification' AND value=? AND json_extract(value,'$.seenAt')<=?
+          AND EXISTS (SELECT 1 FROM nextgen_meta WHERE key=? AND value=?)`,
+        seenAt, prior, seenAt, guard, owner).changes === 1;
+    } catch { return false; }
+  }
+  function confirmRepository(check: RepositoryCheck) {
+    try {
+      database.exec('BEGIN IMMEDIATE');
+      const m = meta();
+      saveVerification(check, m, m.version, m.digest);
+      database.exec('COMMIT');
+      return true;
+    } catch {
+      if (database.isTransaction !== false) try { database.exec('ROLLBACK'); } catch { /* already rolled back */ }
+      return false;
+    }
+  }
+
   function applyObservation(input: Readonly<{
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number; generation: number;
     schedule?: ScheduleCommit;
+    repositoryCheck?: RepositoryCheck;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
       current: ReadonlyMap<string, Arrival>; enriched: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
     };
@@ -447,6 +494,11 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       }
       for (const [key, value] of Object.entries({ version: String(version), sourceRevision: String(sourceRevision), digest, command, committedAt })) {
         run('UPDATE nextgen_meta SET value = ? WHERE key = ?', value, key);
+      }
+      if (observation.repository) {
+        if (!input.repositoryCheck || observation.repository.accessEpoch !== m.epoch)
+          throw Error('Missing repository check');
+        saveVerification(input.repositoryCheck, m, version, digest);
       }
       database.exec('COMMIT');
       const change: NextGenStoreChange = { type: 'commit', version, digest, sourceRevision };
@@ -735,6 +787,6 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const grant = getGrant(s.subject);
     return !!grant?.active && grant.generation === s.generation && (version === undefined || version === meta().version);
   });
-  return { principal, personalControl, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
+  return { principal, personalControl, repositoryVerification, confirmRepository, recordRepositoryClock, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

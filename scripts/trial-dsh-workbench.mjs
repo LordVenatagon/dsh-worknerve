@@ -37,6 +37,7 @@ function usage() {
     '',
     '用法:',
     '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--agent] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
+    '  node scripts/trial-dsh-workbench.mjs --github [--state <本机专用目录>]',
     '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--state <目录>]',
     '',
     '环境:',
@@ -46,6 +47,7 @@ function usage() {
     '选项:',
     '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
+    '  --github        仅当前仓库和 Project #1 的指定字段，终端 authorize 后用本机 gh 读取。',
     '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
     '  --adapter-trial  独立 Cedar 个人试用，含离线原生会话。启用前不读取业务。',
     '  --adapter-json   个人试用的终端命令返回机器可读结果，供自动复跑。',
@@ -71,6 +73,7 @@ function parseArgs(argv) {
   let agent = false;
   let audit;
   let cedar;
+  let github = false;
   let machine = false;
   let rollover = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -78,6 +81,7 @@ function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
     else if (arg === '--agent') agent = true;
+    else if (arg === '--github') { github = true; agent = true; }
     else if (arg === '--adapter-json') machine = true;
     else if (arg === '--adapter-trial') {
       if (cedar || !['zhou', 'lin'].includes(argv[index + 1])) throw Error('--adapter-trial 需要指定 zhou 或 lin');
@@ -105,8 +109,10 @@ function parseArgs(argv) {
   if (rollover && !live) throw Error('--rollover 需要 --live-r101');
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
   if (cedar && (legacy || audit || live || rollover)) throw Error('个人试用需独立来源和状态目录');
+  if (github && (cedar || live || audit || rollover || legacy || machine))
+    throw Error('GitHub 只读模式必须使用单独的启动参数和状态目录');
   if (machine && !cedar) throw Error('--adapter-json 只适用于个人接入');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, machine };
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, machine, github };
 }
 
 let options;
@@ -138,11 +144,12 @@ for (const file of ['host.js', 'client.js', 'package.json']) {
   }
 }
 
-const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+const trace = !options.github && process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
 let stateDir;
 let ephemeral = false;
 let source;
 let profileLease;
+let githubTerminal;
 let clockStart;
 let removeStateOnExit = false;
 let child;
@@ -199,18 +206,19 @@ async function prepareState() {
   const marker = join(stateDir, markerName);
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
+    if (!!prior.github !== options.github) throw Error('GitHub 只读模式需要独立的本机状态目录');
     if (prior.cedar !== options.cedar) throw Error('个人接入请使用该成员独立的试用状态目录');
     if (prior.kind !== 'worknerve-dsh-trial-state' || !!prior.offlineNative !== options.agent)
       throw Error('原生会话演练请使用单独的试用状态目录，重启时保留 --agent');
   } else {
     await writeFile(marker, JSON.stringify({
-      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, createdAt: new Date().toISOString()
+      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, github: options.github || undefined, createdAt: new Date().toISOString()
     }, null, 2) + '\n', { flag: 'wx' });
     if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
       await writeFile(join(stateDir, name), await readFile(join(root, 'scripts', 'trial-assets', name)), { flag: 'wx' });
     }
   }
-  if (options.cedar) {
+  if (options.cedar || options.github) {
     // Acquire before replacing the copied plugin, not just when the Host
     // eventually opens the business database. A crash releases the lock.
     const { DatabaseSync } = await import('node:sqlite');
@@ -253,6 +261,16 @@ async function prepareProfile() {
 
 function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('');
+  if (options.github) {
+    console.log('GitHub 只读 · LordVenatagon/dsh-worknerve · 安装版 DSH 独立工作区');
+    console.log('WorkNerve 试用 URL: ' + launchUrl);
+    console.log('请仅在本机打开，不要分享此地址。终端不会显示来源内容。');
+    console.log('输入 authorize 授权本机 gh 读取此仓库公开事项、原生子项、近期 PR 与运行，以及所属 Project #1 的计划、实际日期和状态。');
+    console.log('读取完成后在需求动态重新连接。refresh 重新核对，status 查授权，revoke 立即撤权，q 退出。10 分钟未刷新自动撤权。');
+    console.log('原生会话只使用离线接收器，返回所选事项的公开摘要。已交付的本机会话记录不随撤权消失。');
+    if (options.explicitState || options.keepState) console.log('本机保留含私有字段的状态，请勿同步或上传。目录 ' + stateDir);
+    return;
+  }
   console.log('WorkNerve 临时试用已启动（真实安装 DSH Web，临时 profile，仅合成数据）。');
   console.log('DSH 安装: ' + desktop);
   console.log('试用状态目录: ' + stateDir);
@@ -298,6 +316,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 }
 
 function trialMode() {
+  if (options.github) return ' --github';
   if (options.cedar) return ' --adapter-trial ' + options.cedar;
   if (options.audit) return ' --live-r101 --audit ' + options.audit;
   return options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : '';
@@ -339,6 +358,7 @@ function startHost({ executable, cli, temp, dbPath }) {
   }
   if (source?.audit) env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT = JSON.stringify(source.audit);
   else if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
+  if (options.github) env.WORKNERVE_TRIAL_GITHUB = '1';
   if (options.cedar) env.WORKNERVE_TRIAL_CEDAR = options.cedar;
   if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
@@ -377,6 +397,7 @@ async function shutdown(reason, code = 0) {
   if (shuttingDown) return shuttingDown;
   stopping = true;
   shuttingDown = (async () => {
+    githubTerminal?.close();
     source?.close();
     try { rl?.close(); } catch { /* already closed */ }
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -477,17 +498,19 @@ try {
   } finally {
     clearTimeout(timer);
   }
+  if (options.github) githubTerminal = (await import('./github-console.mjs')).githubConsole(child);
   rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   if (terminal) child.on('message', message => { if (message?.cedar) terminal.show(message.cedar); });
   rl.on('line', line => {
     if (['q', 'quit', 'exit'].includes(line.trim().toLowerCase())) void shutdown('user-quit', 0);
+    else if (githubTerminal) githubTerminal.line(line.trim());
     else if (terminal && child.connected && line.trim().length <= 80) child.send('cedar:' + terminal.line(line.trim()));
   });
   showReadyInstructions({ executable, desktop, dbPath: prepared.dbPath, temp: prepared.temp, profile: prepared.profile });
 } catch (error) {
   const safe = String(error?.message ?? error).replace(/https?:\/\/\S+/g, '[url omitted]');
-  console.error('WorkNerve 试用启动错误: ' + safe);
+  console.error('WorkNerve 试用启动错误: ' + (options.github ? '请检查安装、独立目录和配置。' : safe));
   const tail = stderrTail.trim().split(/\r?\n/).slice(-6).join('\n').replace(/https?:\/\/\S+/g, '[url omitted]');
-  if (tail) console.error('DSH Host stderr（末尾，已去除 URL）:\n' + tail);
+  if (tail && !options.github) console.error('DSH Host stderr（末尾，已去除 URL）:\n' + tail);
   await shutdown('error', 1);
 }

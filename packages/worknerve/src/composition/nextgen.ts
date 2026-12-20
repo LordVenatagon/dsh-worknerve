@@ -9,6 +9,7 @@ import type {
 } from '@worknerve/contracts/nextgen';
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
+import { githubController, githubPolicy, type GithubReader } from './github.ts';
 import { scheduleSource } from './schedule-source.ts';
 import type { CedarTrial } from '../domains/integration/cedar.ts';
 import { prepareCedar, cedarController } from './cedar.ts';
@@ -17,6 +18,7 @@ import { bindNativeSession } from './native-sessions.ts';
 import { sha256Hex } from './digest.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
+import { githubSummary } from '../domains/context/github.ts';
 import { activityReferences } from '../domains/context/activity-references.ts';
 import { taskContext } from '../domains/context/task-context.ts';
 import { nextGenVerification } from '../domains/perception/verification.ts';
@@ -54,6 +56,7 @@ export interface NextGenWorkspaceRuntimeOptions {
   readonly r101Source?: ReleaseSource;
   /** Isolated installed-host exercise only. Never accepted from a browser. */
   readonly cedarTrial?: CedarTrial;
+  readonly github?: GithubReader;
   readonly calendar?: NextGenCalendarSubscription;
   /** Only current granted projections use this trusted clock. Omit for fixed replay. */
   readonly evaluationClock?: Readonly<{ kind: 'system' | 'trial'; now(): number }>;
@@ -66,8 +69,12 @@ export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRu
 
 export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
   const cedar = options.cedarTrial && prepareCedar(options.cedarTrial, options.r101Source, options.calendar);
-  const store = openNextGenStore(options.databasePath, cedar?.identity);
+  if (options.github && (cedar || options.r101Stream !== undefined || options.r101Source || options.calendar ||
+    options.evaluationClock)) throw Error('GitHub requires an isolated workspace');
+  const policy = options.github && githubPolicy(options.github);
+  const store = openNextGenStore(options.databasePath, policy?.identity ?? cedar?.identity);
   let closed = false;
+  const github = policy && githubController(store,policy,()=>closed);
   let schedule: ReturnType<typeof scheduleSource>;
   try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source, cedar?.identity); }
   catch (error) { store.close(); throw error; }
@@ -84,6 +91,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   async function ingest(raw: unknown, opts: { expectedEpoch?: number; stillCurrent?: () => boolean } = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
+    if (github) return { status: 'unavailable' };
     const bootstrap = schedule.bootstrap();
     if (schedule.enabled && !bootstrap) return { status: 'conflict' };
     return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap, opts.stillCurrent);
@@ -127,6 +135,13 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
     if (!validSelector(selector)) return { status: 'unavailable', reason: 'invalid-query' };
+    if (github && selector.kind === 'requirement') {
+      const id = selector.requirementId;
+      const publicSummary = githubSummary(store.readCurrentSnapshot(), {kind:'requirement',id,requirementId:id});
+      return publicSummary ? { status:'ok',publicSummary } : { status:'unavailable',reason:'not-found' };
+    }
+    if (github && (selector.kind !== 'workspace' || selector.version !== undefined))
+      return { status:'unavailable', reason:'invalid-query' };
     if (selector.kind === 'workspace') {
       const m = store.meta();
       const version = selector.version === undefined ? m.version : selector.version;
@@ -169,11 +184,12 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   function openView(subject: string) {
     if (closed) return undefined;
+    if (github && !github.visible()) return;
     const first = store.getGrant(subject);
     if (!first || !first.active) return undefined;
     const generation = first.generation;
     const authorized = () => {
-      if (closed) return false;
+      if (closed || (github && !github.visible())) return false;
       const grant = store.getGrant(subject);
       return !!grant && grant.active && grant.generation === generation;
     };
@@ -274,7 +290,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   }
 
   return {
-    subject: store.principal,
+    subject: store.principal, github,
     adapter: cedar && cedarController(store, cedar, () => closed, calendar?.start),
     ingest,
     receiveR101: schedule.receive,
@@ -285,8 +301,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (!session || !Number.isSafeInteger(session.createdAt) || session.createdAt < 0 ||
           ![session.namespace, session.workspaceId, session.sessionId].every(v => typeof v === 'string' && v.trim() && v.length <= 128)) return;
       if (cedar && session.namespace !== cedar.namespace) return;
+      if (policy && session.namespace !== policy.port.namespace) return;
       const view = openView(store.principal);
-      if (view) return bindNativeSession(store, session, view.generation, () => closed);
+      if (view) return bindNativeSession(store, session, view.generation, () => closed || !!github && !github.visible(), !!github);
     },
     beginControl() {
       const start = access;
@@ -301,12 +318,13 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       }
       return view.query(selector);
     },
-    revoke(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : store.revoke(subject); },
+    revoke(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : github && subject === store.principal ? github.revoke() : store.revoke(subject); },
     grant(subject: string): NextGenGrantResult { return closed ? { status: 'unavailable' } : store.grant(subject); },
     meta: () => store.meta(),
     close(): void {
       if (closed) return;
       closed = true;
+      github?.shutdown();
       unbindAccess();
       for (const finish of [...observerClosers]) {
         try { finish('closed'); } catch { /* observer isolated */ }

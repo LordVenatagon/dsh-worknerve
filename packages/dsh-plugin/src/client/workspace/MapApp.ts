@@ -2,10 +2,12 @@ import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { createWorkspaceClient } from './viewClient.ts';
 import type { NativeUI } from './native.ts';
 import { createSurface } from './surface.ts';
+import { createGithubWorkspace } from './github.ts';
 import { styles } from './styles.ts';
 
 export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI) {
   const h = React.createElement;
+  const Github = createGithubWorkspace(React,theme,native);
   const Surface = createSurface(React, theme, native);
   return function MapApp() {
     const ref = React.useRef<ReturnType<typeof createWorkspaceClient> | null>(null);
@@ -15,6 +17,8 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
+    if (state === 'ready' && snapshot.view.snapshot.repository)
+      return h(Github,{snapshot:snapshot.view.snapshot,revoke:()=>void control('revoke')});
     if (state === 'ready') return h(Surface, {
       view: snapshot.view, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
     });

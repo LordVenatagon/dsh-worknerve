@@ -94,11 +94,11 @@ export function createNativeBindings(ctx: any, runtime: WorkspaceRuntime, trial:
     tools.reset();
     // Re-attaching starts with an empty pending-input map. No old Turn or
     // issued receipt can cross activation, even when the primary link stays.
-    for (const address of runtime.adapter?.linkedSessions() ?? []) {
+    for (const address of runtime.adapter?.linkedSessions() ?? runtime.github?.linkedSessions() ?? []) {
       const agent = verifiedLive(ctx, address);
       if (agent && agent.session.header.createdAt === address.createdAt) tools.attach(agent);
     }
   }
-  if (runtime.adapter) reset();
+  if (runtime.adapter || runtime.github) reset();
   return { handle, reset };
 }
