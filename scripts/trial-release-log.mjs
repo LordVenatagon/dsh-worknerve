@@ -31,13 +31,31 @@ export function trialReleasePages(tenant, sequence) {
   }));
 }
 
-export async function startTrialReleaseLog(tenant, member) {
-  const changes = [7, 8].map(sequence => trialReleasePages(tenant, sequence));
+// Separate upstream history for #150. Same schema and workflow, but the
+// acceptance environment and the release calendar have different owners.
+export function trialReviewPages(sequence) {
+  const pages = trialReleasePages('cedar', sequence);
+  const [card, edit, audit] = pages.flatMap(page => page.records);
+  if (sequence === 7) {
+    card.plannedDate = '2026-12-18';
+    audit.reason = '验收环境调整，正式发布时间不变';
+  } else {
+    card.shipOn = '2026-12-20';
+    card.plannedDate = '2026-12-22';
+    edit.field = audit.field = 'plannedDate';
+    edit.before = audit.before = '2026-12-18';
+  }
+  return pages;
+}
+
+export async function startTrialReleaseLog(tenant, member, review = false, published) {
+  if (review && (tenant !== 'cedar' || !member)) throw Error('Personal Cedar trial required');
+  const changes = [7, 8].map(sequence => review ? trialReviewPages(sequence) : trialReleasePages(tenant, sequence));
   if (member !== undefined) {
     if (tenant !== 'cedar' || !['zhou', 'lin'].includes(member)) throw Error('Unknown Cedar member');
     for (const page of changes.flat()) page.account = 'cedar-' + member;
   }
-  return publish(tenant, () => changes);
+  return publish(tenant, () => changes, review && published);
 }
 
 // Read the simulated enterprise's own publications on the first authorized
@@ -55,10 +73,13 @@ export function startHandoffReleaseLog({ tenant, project, account, source }) {
   });
 }
 
-async function publish(tenant, load) {
+async function publish(tenant, load, published) {
   const elapsedAt = [0, 12000, 27000];
   let changes;
   let start;
+  // The simulated publisher keeps its own release history. Re-reading
+  // earlier pages must not rewind editions it already served before exit.
+  let through = published ? published.through - 6 : 0;
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const since = url.searchParams.get('since');
@@ -68,10 +89,15 @@ async function publish(tenant, load) {
     try { changes ??= load(); }
     catch { return res.writeHead(503).end(); }
     if (!changes) return res.writeHead(403).end();
-    start ??= performance.now() - elapsedAt[index];
+    start ??= performance.now() - elapsedAt[Math.max(index, through)];
     if (!changes[index] || performance.now() - start < elapsedAt[index + 1]) return res.writeHead(204).end();
     const record = changes[index].find(page => page.cursor === url.searchParams.get('cursor'));
     if (!record) return res.writeHead(400).end();
+    if (published && index + 1 > through) {
+      try { published.mark(record.sequence); }
+      catch { return res.writeHead(503).end(); }
+      through = index + 1;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(record));
   });

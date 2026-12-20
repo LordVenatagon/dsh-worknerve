@@ -7,9 +7,9 @@ import { validateReadUnit } from '../infrastructure/r101-store.ts';
 import { releaseReadPort } from '../infrastructure/release-read.ts';
 import type { NextGenStore, ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import { boundedSourceRead, sharedSourceRead } from './source-read.ts';
+import { scheduleCorrection, type Commit } from './schedule-review.ts';
+import { nextReview } from '../domains/evolution/schedule-review.ts';
 
-type Commit = (raw: NextGenSourceSnapshot, epoch: number, schedule: ScheduleCommit,
-  authorized: () => boolean) => Promise<NextGenApplyResult>;
 type Outcome = NextGenApplyResult['status'] | 'incomplete' | 'replayed' | 'gap' | 'revoked' | 'rate-limited';
 
 type Candidate = Readonly<{
@@ -18,7 +18,8 @@ type Candidate = Readonly<{
   origin?: ScheduleCommit['origin']; native?: string;
 }>;
 type Reading = Candidate | Readonly<{ status: 'invalid' | 'unavailable' | 'rate-limited' | 'incomplete' | 'unchanged' }>;
-type Read = (after: number, authorized: () => boolean) => Promise<Reading>;
+type Read = (after: number, authorized: () => boolean,
+  target?: ReturnType<typeof pinReleaseSource>['target']) => Promise<Reading>;
 
 // Compatibility boundary only. Keep the exact digest of existing editions.
 function twoPageCandidate(pages: unknown): Reading {
@@ -44,6 +45,17 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
   if ((checkpoint || store.meta().version > 0) && checkpoint?.stream !== stream)
     throw new Error('Schedule stream does not match this workspace');
 
+  function port(after: number, authorized: () => boolean, signal: AbortSignal) {
+    if (!release) throw Error('Missing release source');
+    const { target } = release;
+    return releaseReadPort({
+      tenant: target.tenant, port: release.port, after, authorized, signal,
+      deny: () => { store.revoke(target.subject); },
+      defer: (status, until) => store.deferSchedule({ stream: target.key, status, until })
+    });
+  }
+  const correction = release && store.review && scheduleCorrection(store, release.target, port, commit, closed);
+
   function bootstrap(): ScheduleCommit | undefined {
     if (!stream) return;
     const grant = store.getGrant(store.principal);
@@ -59,13 +71,20 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
     if (!grant?.active) return 'revoked';
     if (!prior || prior.stream !== stream) return 'unavailable';
     const base = store.meta();
+    const review = store.review;
+    const row = review?.read();
+    if (review?.blocked() || row?.phase === 'restored') return 'replayed';
+    const revised = row && (row.phase === 'resuming' || row.phase === 'verified') ? row : undefined;
     const authorized = () => {
-      if (closed() || signal?.aborted) return false;
+      if (closed() || signal?.aborted || review?.blocked()) return false;
       const current = store.getGrant(store.principal);
       return current?.active === true && current.generation === grant.generation;
     };
     try {
-      const unit = await read(prior.revision, authorized);
+      if (revised && (!release || !correction)) return 'unavailable';
+      const activeTarget = revised && release && correction
+        ? { ...release.target, rule: correction.rule(revised) } : release?.target;
+      const unit = await read(prior.revision, authorized, activeTarget);
       if (!authorized()) return 'revoked';
       if (unit.status === 'unchanged') return 'replayed';
       if (unit.status !== 'ok') return unit.status;
@@ -76,11 +95,13 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
       const at = parseNextGenInstant(unit.occurredAt);
       if ((release || delivery) && (!at || !parseNextGenInstant(observedAt) || !unit.basis.source?.trim() ||
           unit.basis.version !== revision)) return 'invalid';
+      const rule = activeTarget?.rule;
       if (release && (!unit.native || !unit.origin || unit.origin.auditId !== unit.basis.id ||
-        unit.origin.rule !== release.target.rule.id || unit.origin.field !== release.target.rule.field)) return 'invalid';
+        !rule || unit.origin.rule !== rule.id || unit.origin.field !== rule.field)) return 'invalid';
       const digest = await hash(unit.native ?? canonicalJsonText(unit));
       if (!authorized()) return 'revoked';
       if (store.meta().version !== base.version) return 'stale';
+      if (revised && (revision !== 8 || digest !== revised.second)) return 'conflict';
       const cursor = { stream, revision, digest };
       // A conflicting edition must not even raise the durable gap watermark.
       if (unit.origin && store.hasScheduleConflict(cursor, unit.origin)) return 'conflict';
@@ -116,7 +137,10 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
           }]
         }) };
       if (!next) return 'invalid';
+      const validated = revised && nextReview(revised, 'validate');
+      if (revised && !validated) return 'conflict';
       const result = await commit(next, base.epoch, {
+        ...(validated && { review: { action: 'validate', record: { ...revised!, ...validated } } }),
         expectedVersion: base.version, subject: grant.subject, generation: grant.generation,
         cursor, origin: unit.origin
       }, authorized);
@@ -132,22 +156,25 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
   }
   const poll = sharedSourceRead<Outcome>(async lifetime => {
     if (!release || closed()) return 'unavailable';
-    return collect(async (after, authorized) => {
+    return collect(async (after, authorized, target) => {
+      if (!target) return { status: 'unavailable' };
       const delayed = store.scheduleDelay(release.target.key);
       if (delayed) return { status: delayed };
-      const reading = await boundedSourceRead(lifetime, deadline => readReleaseCandidate(release.target,
-        releaseReadPort({
-          tenant: release.target.tenant, port: release.port, after, authorized, signal: deadline,
-          deny: () => { store.revoke(release.target.subject); },
-          defer: (status, until) => store.deferSchedule({ stream: release.target.key, status, until })
-        })));
+      const reading = await boundedSourceRead(lifetime, deadline => readReleaseCandidate(target,
+        port(after, authorized, deadline), correction && (observation =>
+          correction.diagnose(observation, () => !deadline.aborted && authorized()))));
       if (!reading) return { status: 'unavailable' };
       if (reading.status !== 'ok') return reading;
       return { ...reading.candidate, origin: reading.origin, native: reading.native };
     }, lifetime);
   }, 'unavailable');
   const off = store.subscribe(event => {
-    if (event.type === 'revoke' && event.subject === release?.target.subject) poll.abort();
+    if (event.type === 'review' && store.review?.blocked()) poll.abort();
+    if ((event.type === 'revoke' || event.type === 'grant') && event.subject === release?.target.subject) {
+      poll.abort();
+      correction?.cancel();
+    }
   });
-  return { bootstrap, receive, poll: poll.request, enabled: !!stream, close() { off(); poll.abort(); } };
+  return { bootstrap, receive, correction, poll: poll.request, enabled: !!stream,
+    close() { off(); poll.abort(); correction?.cancel(); } };
 }

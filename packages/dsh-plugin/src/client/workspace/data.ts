@@ -161,7 +161,8 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .flatMap(id => activity.get(id) ?? [])]);
     const signals = signalsByReq.get(r.id) ?? [];
     const due = deadlines.get(r.id) ?? [];
-    const scheduleConflict = !!nextGenScheduleIssue(r);
+    const scheduleConflict = !!nextGenScheduleIssue(r) ||
+      (r.id === 'R-101' && snapshot.scheduleReview?.phase === 'pending');
     const delivery = scheduleConflict ? undefined : due.find(d => d.kind === 'delivery');
     const nodes = due.filter(d => d.kind === 'node');
     const blocked = all.filter(t => t.state === 'blocked');

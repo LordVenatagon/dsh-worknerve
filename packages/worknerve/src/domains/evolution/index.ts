@@ -1,6 +1,6 @@
 import type { Owner } from '@worknerve/contracts/structure';
 
-// feedback cases, verification and correction coordination. No business implementation yet.
+// The bounded Cedar exercise is assembled separately. General enterprise evolution remains unavailable.
 export const owner = { id: 'evolution', kind: 'domain', design: 'DD08' } as const satisfies Owner;
 
 export function checkAvailability() {

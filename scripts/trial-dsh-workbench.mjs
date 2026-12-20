@@ -7,7 +7,7 @@
 // created itself.
 
 import { spawn } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { access, cp, mkdir, mkdtemp, readdir, realpath, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -38,7 +38,7 @@ function usage() {
     '用法:',
     '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--agent] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
     '  node scripts/trial-dsh-workbench.mjs --github [--state <本机专用目录>]',
-    '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--state <目录>]',
+    '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--schedule-review] [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --package-trial <成员> [--state <目录>]',
     '',
     '环境:',
@@ -52,6 +52,7 @@ function usage() {
     '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
     '  --adapter-trial  独立 Cedar 个人试用，含离线原生会话。启用前不读取业务。',
     '  --package-trial  安装预置的合成变更台制品，成员及范围取自本机独立演练许可。',
+    '  --schedule-review  独立 Cedar 流程变更演练，使用新的个人目录，保留原有试用。',
     '  --adapter-json   个人试用的终端命令返回机器可读结果，供自动复跑。',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
@@ -74,7 +75,7 @@ function parseArgs(argv) {
   let live = false;
   let agent = false;
   let audit;
-  let cedar;
+  let cedar, review = false;
   let handoff;
   let github = false;
   let machine = false;
@@ -86,6 +87,7 @@ function parseArgs(argv) {
     else if (arg === '--agent') agent = true;
     else if (arg === '--github') { github = true; agent = true; }
     else if (arg === '--adapter-json') machine = true;
+    else if (arg === '--schedule-review') review = true;
     else if (arg === '--package-trial') {
       if (handoff || !argv[index + 1] || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(argv[index + 1]))
         throw Error('--package-trial 需要指定演练成员');
@@ -117,12 +119,13 @@ function parseArgs(argv) {
   if (legacy && live) throw Error('--live-r101 只适用于业务地图');
   if (rollover && !live) throw Error('--rollover 需要 --live-r101');
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
+  if (review && !cedar) throw Error('--schedule-review 需要 --adapter-trial');
   const personal = handoff ?? cedar;
   if (personal && (legacy || audit || live || rollover || (cedar && handoff))) throw Error('个人试用需独立来源和状态目录');
   if (github && (personal || live || audit || rollover || legacy || machine))
     throw Error('GitHub 只读模式必须使用单独的启动参数和状态目录');
   if (machine && !personal) throw Error('--adapter-json 只适用于个人接入');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github };
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, review };
 }
 
 let options;
@@ -218,13 +221,13 @@ async function prepareState() {
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
     if (!!prior.github !== options.github) throw Error('GitHub 只读模式需要独立的本机状态目录');
-    if (prior.cedar !== options.cedar || prior.handoff !== options.handoff)
+    if (prior.cedar !== options.cedar || !!prior.scheduleReview !== options.review || prior.handoff !== options.handoff)
       throw Error('个人接入请使用该成员独立的试用状态目录');
     if (prior.kind !== 'worknerve-dsh-trial-state' || !!prior.offlineNative !== options.agent)
       throw Error('原生会话演练请使用单独的试用状态目录，重启时保留 --agent');
   } else {
     await writeFile(marker, JSON.stringify({
-      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar,
+      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, scheduleReview: options.review,
       handoff: options.handoff, github: options.github || undefined, createdAt: new Date().toISOString()
     }, null, 2) + '\n', { flag: 'wx' });
     if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
@@ -306,9 +309,10 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   if (options.agent) console.log('仅在本地固定响应演练。新建会话后，从需求、阶段或任务的「关联会话」设为主目标。返回会话发送一句话读取摘要。已交付内容保留在本机演练会话历史中。');
   if (options.personal) {
     console.log('在本终端逐行输入命令。先 inspect 核对版本和范围，再 install 并按提示确认。');
-    console.log('authorize 授权本人读取 R-101 及获准附件，enable 启用。打开需求动态或重新连接，核对两次改期。');
+    console.log('authorize 授权本人读取 R-101 及获准附件，enable 启用。打开需求动态或重新连接，核对排期。');
     console.log('status 查看状态，disable 暂停，enable 恢复。revoke 撤销个人授权并停用。');
     console.log('停用并撤销授权后，可用 uninstall 确认卸载。历史保留，重装需再次授权。');
+    if (options.review) console.log('本机排期演练 · 在工作台「核对改期」中报告或输入 report，输入 status 查看进度。核实与批准各需单独确认。');
     if (options.cedar) console.log('upgrade 升级，rollback 回退。切换后请重新连接。可选日历另用 calendar-on 授权、calendar-off 撤权，仅 zhou 可用。');
   } else if (options.legacy) {
     console.log('旧版 Atlas 可查看 R-101 的计划、阶段和证据。打开“合成数据”，按顺序执行四次模拟改期。');
@@ -338,7 +342,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 function trialMode() {
   if (options.github) return ' --github';
   if (options.handoff) return ' --package-trial ' + options.handoff;
-  if (options.cedar) return ' --adapter-trial ' + options.cedar;
+  if (options.cedar) return ' --adapter-trial ' + options.cedar + (options.review ? ' --schedule-review' : '');
   if (options.audit) return ' --live-r101 --audit ' + options.audit;
   return options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : '';
 }
@@ -512,7 +516,14 @@ try {
     source = await startHandoffReleaseLog(binding);
   } else if (options.cedar) {
     const { startTrialReleaseLog } = await import('./trial-release-log.mjs');
-    source = await startTrialReleaseLog('cedar', options.cedar);
+    // Only the synthetic source advances these zero-byte release markers.
+    // They carry no business records, grants, read checkpoints or decisions.
+    const marker = sequence => join(stateDir, '.cedar-published-' + sequence);
+    const published = options.review && {
+      through: [8, 7].find(sequence => existsSync(marker(sequence))) ?? 6,
+      mark: sequence => writeFileSync(marker(sequence), '', { flag: 'wx' })
+    };
+    source = await startTrialReleaseLog('cedar', options.cedar, options.review, published);
   } else if (options.audit) source = await (await import('./trial-release-log.mjs')).startTrialReleaseLog(options.audit);
   else if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource({ rollover: options.rollover });
   if (options.rollover) {

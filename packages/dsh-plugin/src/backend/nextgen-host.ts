@@ -34,6 +34,8 @@ async function readControl(request: any, native: boolean): Promise<JsonObject | 
     const body = parsed.value as JsonObject;
     if (typeof body.action !== 'string' || !Object.hasOwn(body, 'action')) return;
     if (native && body.action === 'bindings') return body;
+    if (body.action === 'report-schedule' && Object.keys(body).length === 4 && typeof body.receipt === 'string' &&
+        Number.isSafeInteger(body.version) && typeof body.digest === 'string') return body;
     const seen = body.action === 'seen';
     if (seen && (!Object.hasOwn(body, 'receipt') || typeof body.receipt !== 'string')) return;
     if (Object.keys(body).length === (seen ? 2 : 1)) return body;
@@ -273,7 +275,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     return url.searchParams.size === 0 ? { kind: 'workspace' } : { kind: 'invalid' };
   }
   const statusFor = (reason: string) => reason === 'not-found' ? 404 : reason === 'invalid-query' ? 400
-    : reason === 'basis-changed' ? 409 : reason === 'budget-exceeded' ? 413 : 403;
+    : reason === 'basis-changed' || reason === 'schedule-quarantined' ? 409 : reason === 'budget-exceeded' ? 413 : 403;
 
   register(base + '/workspace', async (request: any, response: any) => {
     const allowed = admit(request);
@@ -374,7 +376,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       handle = view.observe(selector, {
         onEvent(event: any) {
           if (ended || response.destroyed) return;
-          if (github && event.type !== 'closed' &&
+          if ((personal || github) && event.type !== 'closed' &&
               (!admit(request).ok || active.openView(active.subject)?.generation !== view.generation)) {
             write('closed', { type:'closed', reason:'revoked' });
             return closeStream();
@@ -428,6 +430,14 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         return send(response, { ok: true, ...result });
       }
       if (github && action !== 'revoke') return denied();
+      if (cedar?.scheduleReview && action !== 'revoke' && action !== 'seen' && action !== 'report-schedule' &&
+          action !== 'calendar-next') return denied();
+      if (action === 'report-schedule') {
+        if (!view || !cedar?.scheduleReview) return denied();
+        const ok = typeof body.version === 'number' && typeof body.digest === 'string' &&
+          typeof body.receipt === 'string' && view.reportSchedule(body.version, body.digest, body.receipt);
+        return send(response, { ok }, ok ? 200 : 409);
+      }
       if (action === 'seen') {
         if (!view) return denied();
         if (typeof body.receipt !== 'string' || !view.markSeen(body.receipt)) return send(response, { ok: false }, 400);

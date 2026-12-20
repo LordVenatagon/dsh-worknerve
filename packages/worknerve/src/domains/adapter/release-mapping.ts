@@ -80,11 +80,15 @@ export function mapRelease(target: ReleaseScope & { rule: ReleaseTerms & { id: s
   return { status: 'ok', candidate, origin } as const;
 }
 
-export async function readReleaseCandidate(target: Target, read: ReleaseReader) {
+export async function readReleaseCandidate(target: Target, read: ReleaseReader,
+  onFieldMismatch?: (observation: ReleaseObservation) => Promise<void>) {
   const unit = await readReleaseLog(target, read);
   if (unit.status !== 'ok') return unit;
   const mapping = mapRelease(target, unit.observation);
-  if (mapping.status !== 'ok') return mapping;
+  if (mapping.status !== 'ok') {
+    if (mapping.reason === 'field') await onFieldMismatch?.(unit.observation);
+    return mapping;
+  }
   return { ...mapping, native: nativeReleaseText(target.key, unit.observation, mapping.candidate.occurredAt) };
 }
 

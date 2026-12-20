@@ -10,8 +10,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { createNextGenWorkspaceRuntime as create } from '@worknerve/dsh-plugin/backend';
 import { createBuiltinCalendarSource } from '../../packages/dsh-plugin/src/backend/nextgen-calendar.ts';
 import { cedarBaseline } from '../../packages/dsh-plugin/src/backend/nextgen-synthetic.ts';
-import { trialReleasePages } from '../../scripts/trial-release-log.mjs';
+import { trialReleasePages, trialReviewPages } from '../../scripts/trial-release-log.mjs';
 import { reviewRelease } from '../../packages/worknerve/src/composition/release-engineering.ts';
+import { digestText, packageText } from '../../packages/worknerve/src/composition/release-package.ts';
+import { cedarNotice } from '../../packages/worknerve/src/domains/evolution/schedule-review.ts';
 import { cedarEvidence } from '../../packages/worknerve/src/domains/integration/cedar.ts';
 
 const read = n => readFileSync(new URL('../../scripts/trial-assets/cedar-' + n + '.json', import.meta.url), 'utf8');
@@ -45,10 +47,10 @@ test('fixed Cedar materials match the offline engineering pin without promoting 
   }
 });
 
-async function exercise(t, member = 'zhou') {
+async function exercise(t, member = 'zhou', scheduleReview = false) {
   const dir = mkdtempSync(join(tmpdir(), 'wn-cedar-'));
   const databasePath = join(dir, 'personal.sqlite'), requests = [];
-  let runtime, defer, wrong = false, live = true;
+  let runtime, defer, wrong = false, live = true, mutation = false;
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const after = Number(url.searchParams.get('since'));
@@ -56,7 +58,10 @@ async function exercise(t, member = 'zhou') {
     assert.equal(req.headers.authorization, undefined);
     assert.equal(req.headers.cookie, undefined);
     if (after >= 8) return res.writeHead(204).end();
-    const page = trialReleasePages('cedar', after + 1).find(p => p.cursor === url.searchParams.get('cursor'));
+    const page = (scheduleReview ? trialReviewPages(after + 1) : trialReleasePages('cedar', after + 1)).find(p => p.cursor === url.searchParams.get('cursor'));
+    if (mutation && after === 7) for (const record of page.records) {
+      if (record.kind === 'audit') record.reason += '。';
+    }
     const send = () => res.writeHead(200, { 'Content-Type': 'application/json' }).end(
       JSON.stringify({ ...page, account: wrong ? 'other-reader' : 'cedar-' + member }));
     if (defer) { const resolve = defer; defer = undefined; resolve(send); } else send();
@@ -73,7 +78,7 @@ async function exercise(t, member = 'zhou') {
   const calendar = member === 'zhou' && await createBuiltinCalendarSource('schedule', namespace);
   const session = { namespace, workspaceId: 'one', sessionId: 'turn', createdAt: 1 };
   const options = {
-    databasePath, cedarTrial: { member, namespace, available: () => live, read },
+    databasePath, cedarTrial: { member, namespace, scheduleReview, available: () => live, read },
     r101Source: { operation: 'release.audit.read', tenant: 'cedar', port: server.address().port },
     calendar: calendar ? calendar.subscription : undefined
   };
@@ -109,8 +114,241 @@ async function exercise(t, member = 'zhou') {
   return { options, session, calendar, sql, requests, apply, run, ok, enable, restart,
     get runtime() { return runtime; }, query: selector => runtime.query('trial-' + member, selector ?? workspace),
     delay: () => new Promise(resolve => { defer = resolve; }), poll: () => runtime.pollR101(),
-    set wrong(value) { wrong = value; }, set live(value) { live = value; } };
+    set wrong(value) { wrong = value; }, set mutation(value) { mutation = value; }, set live(value) { live = value; } };
 }
+
+// The expected sequence comes from #150's published business description.
+// Neither the Builder nor the upstream publisher imports this check.
+test('Cedar correction candidate covers the release edit only, never accepts the environment edit as delivery', async () => {
+  const expected = Object.freeze({
+    release: '2026-12-18', environment: '2026-12-20', next: '2026-12-22', evidence: 'CEDAR-8'
+  });
+  const source = { tenant: 'cedar', project: 'gated' };
+  const seven = trialReviewPages(7), eight = trialReviewPages(8);
+  const build = await reviewRelease({ mode: 'build', ...source }, JSON.stringify([eight]));
+  assert.equal(build.status, 'candidate');
+  assert.equal(build.humanReview, 'pending');
+  assert.equal(build.independentValidation, 'not-run');
+  assert.deepEqual(build.changes, [{ key: 'field', before: 'shipOn', after: 'plannedDate' }]);
+  assert.equal(build.pin, cedarNotice.candidate);
+  const [change] = build.artifact.evidence;
+  assert.deepEqual([change.prior, change.date, change.auditId], [expected.release, expected.next, expected.evidence]);
+  const { process, state, action, field } = build.artifact.rule;
+  const bytes = packageText({ ...source, ticket: 'R-101' }, build.pin, { process, state, action, field });
+  assert.equal(await digestText(bytes), cedarNotice.artifact);
+  const replay = await reviewRelease({ mode: 'replay', ...source, pin: build.pin },
+    JSON.stringify({ artifact: build.artifact, samples: [seven] }));
+  assert.equal(replay.status, 'blocked');
+  assert.equal(replay.reason, 'field');
+  assert.equal(replay.comparison.baseline.date, expected.environment);
+  const [card, , audit] = seven.flatMap(page => page.records);
+  assert.equal(card.plannedDate, expected.release);
+  assert.equal(audit.reason, '验收环境调整，正式发布时间不变');
+  assert.equal(replay.comparison.proposed.status, 'invalid');
+});
+
+test('Cedar reports and diagnostics converge, isolate a verified error and correct only its interpretation', async t => {
+  const e = await exercise(t, 'zhou', true);
+  assert.equal((await e.run('report')).status, 'blocked');
+  await e.enable();
+  const baseline = e.query().snapshot;
+  assert.equal(await e.poll(), 'ok');
+  const old = e.query().snapshot;
+  assert.equal(old.requirements[0].currentPlan, '2026-12-20');
+  assert.equal(old.unread.length, 1);
+  const view = e.runtime.openView(e.runtime.subject);
+  const events = [];
+  view.observe(workspace, { onEvent: event => events.push(event) });
+  const session = e.runtime.openSession(e.session);
+  assert.equal(session.mutate({ action: 'focus', target: task, revision: 0, version: 2, requestId: 'first' }).revision, 1);
+  const turn = n => e.runtime.openSession(e.session).begin(n * 2, n, 1, '2026-12-20T03:30:00Z');
+  const started = turn(1);
+  assert.equal(started.context().currentPlan, '2026-12-20');
+  const token = old.scheduleReview.reportReceipt;
+  assert.equal(view.reportSchedule(1, baseline.digest, token), false);
+  assert.equal(view.reportSchedule(2, old.digest, token), true);
+  assert.equal(view.reportSchedule(2, old.digest, token), true);
+  assert.equal(started.context(), undefined);
+  const reported = turn(2).context();
+  assert.equal(reported.scheduleReview.phase, 'pending');
+  assert.equal(reported.currentPlan, undefined);
+  assert.equal(reported.change, undefined);
+  assert.equal((await e.run('verify')).status, 'blocked');
+  assert.equal(await e.poll(), 'invalid');
+  assert.equal(await e.poll(), 'invalid');
+  const row = await e.ok('status');
+  assert.deepEqual(row.review, { phase: 'pending', revision: 3, reported: true, diagnostic: true });
+  assert.deepEqual(events.map(x => x.snapshot.scheduleReview.revision), [1, 2, 3]);
+  assert.equal(row.cursor, 7);
+  assert.equal(e.query().snapshot.digest, old.digest);
+  assert.equal((await e.run('approve')).status, 'blocked');
+  assert.equal((await e.run('correct')).status, 'blocked');
+  const waiting = turn(3);
+  const verify = await e.run('verify');
+  assert.equal(verify.status, 'confirm');
+  assert.equal(verify.target.unchanged, '2026-12-18');
+  assert.equal(verify.target.next, '2026-12-22');
+  assert.equal(e.query().snapshot.scheduleReview.phase, 'pending');
+  const isolated = await e.ok('confirm ' + verify.ticket);
+  assert.equal(isolated.review.phase, 'quarantined');
+  assert.equal(waiting.context(), undefined);
+  assert.equal(turn(4).context().currentPlan, undefined);
+  assert.deepEqual(events.at(-1), { type: 'closed', reason: 'schedule-quarantined' });
+  for (const selector of [workspace, { ...workspace, version: 2 }, requirement, { kind: 'task', taskId: task.id },
+    { kind: 'neighborhood', objectId: attachment }]) {
+    assert.equal(e.query(selector).reason, 'schedule-quarantined');
+  }
+  assert.equal((await e.run('correct')).status, 'blocked');
+  await e.restart();
+  assert.equal(e.query().reason, 'schedule-quarantined');
+  assert.equal((await e.apply('approve')).review.phase, 'approved');
+  assert.equal((await e.ok('reject')).review.phase, 'quarantined');
+  await e.apply('approve');
+  e.sql(db => db.exec("CREATE TRIGGER abort_change BEFORE INSERT ON schedule_review WHEN NEW.operation='correct' BEGIN SELECT RAISE(ABORT,'fail'); END"));
+  assert.equal((await e.run('correct')).status, 'blocked');
+  assert.equal(e.query().reason, 'schedule-quarantined');
+  assert.equal((await e.ok('status')).cursor, 7);
+  e.sql(db => db.exec('DROP TRIGGER abort_change'));
+  assert.equal((await e.ok('correct')).review.phase, 'restored');
+  const fixed = e.query().snapshot;
+  assert.equal(fixed.requirements[0].currentPlan, '2026-12-18');
+  assert.deepEqual(fixed.requirements[0].changes, []);
+  assert.deepEqual(fixed.unread, []);
+  assert.deepEqual(fixed.events, old.events);
+  assert.equal(fixed.sourceRevision, old.sourceRevision);
+  assert.equal(fixed.observedAt, old.observedAt);
+  assert.equal(e.query({ ...workspace, version: 2 }).reason, 'version-unavailable');
+  assert.equal(turn(5).context().currentPlan, '2026-12-18');
+  assert.equal(await e.poll(), 'replayed');
+  await e.restart();
+  assert.equal(e.query().snapshot.digest, fixed.digest);
+  await e.ok('resume');
+  assert.equal(await e.poll(), 'ok');
+  const latest = e.query().snapshot;
+  assert.equal(latest.scheduleReview.phase, 'verified');
+  assert.equal(latest.requirements[0].currentPlan, '2026-12-22');
+  assert.deepEqual(latest.requirements[0].changes.map(c => [c.prior, c.next, c.basis.id]),
+    [['2026-12-18', '2026-12-22', 'CEDAR-8']]);
+  assert.deepEqual(latest.requirements[0].nextNode, baseline.requirements[0].nextNode);
+  assert.equal(latest.unread.length, 1);
+  assert.equal(turn(6).context().currentPlan, '2026-12-22');
+  assert.equal(await e.poll(), 'replayed');
+  assert.equal((await e.ok('status')).cursor, 8);
+  assert.equal(e.query().snapshot.digest, latest.digest);
+  assert.equal(e.sql(db => db.prepare('SELECT COUNT(*) n FROM nextgen_schedule_origin').get().n), 2);
+  assert.deepEqual(e.sql(db => db.prepare('SELECT operation FROM schedule_review ORDER BY revision').all()).map(r => r.operation),
+    ['observe', 'report', 'diagnostic', 'verify', 'approve', 'reject', 'approve', 'correct', 'resume', 'validate']);
+});
+
+for (const failure of ['record', 'barrier']) test('Cedar failed isolation stays closed across shutdown and reinstall: ' + failure, async t => {
+  const e = await exercise(t, 'lin', true);
+  await e.enable();
+  assert.equal(await e.poll(), 'ok');
+  assert.equal(await e.poll(), 'invalid');
+  const preview = await e.run('verify');
+  assert.equal(preview.status, 'confirm');
+  const insert = failure === 'record' ? "schedule_review WHEN NEW.operation='verify'" :
+    "nextgen_meta WHEN NEW.key='scheduleReviewFence'";
+  e.sql(db => db.exec("CREATE TRIGGER disk_error BEFORE INSERT ON " + insert + " BEGIN SELECT RAISE(ABORT,'fail'); END"));
+  assert.equal((await e.run('confirm ' + preview.ticket)).status, 'unavailable');
+  assert.equal(e.query().reason, 'schedule-quarantined');
+  assert.equal((await e.ok('status')).reviewRecovery, true);
+  e.sql(db => db.exec('DROP TRIGGER disk_error'));
+  await e.restart();
+  assert.equal((await e.ok('status')).authorized, false);
+  await e.apply('uninstall');
+  await e.apply('install');
+  await e.ok('authorize');
+  await e.ok('enable');
+  assert.equal(e.query().reason, 'schedule-quarantined');
+  assert.equal(e.query({ ...workspace, version: 2 }).reason, 'schedule-quarantined');
+  assert.equal((await e.ok('status')).reviewRecovery, true);
+  assert.equal((await e.run('approve')).status, 'blocked');
+  assert.equal((await e.run('correct')).status, 'blocked');
+  assert.equal((await e.apply('verify')).review.phase, 'quarantined');
+  await e.apply('approve');
+  await e.ok('correct');
+  const snapshot = e.query().snapshot;
+  assert.equal(snapshot.requirements[0].currentPlan, '2026-12-18');
+  assert.ok(!JSON.stringify(snapshot).includes(attachment));
+  assert.equal((await e.run('calendar-on')).status, 'blocked');
+});
+
+test('Cedar checks fresh evidence and permission for each decision, isolates only the affected installation', async t => {
+  const a = await exercise(t, 'zhou', true), b = await exercise(t, 'lin', true);
+  for (const e of [a, b]) {
+    await e.enable();
+    assert.equal(await e.poll(), 'ok');
+    assert.equal(await e.poll(), 'invalid');
+    const status = await e.ok('status');
+    assert.equal(status.review.reported, false);
+    assert.equal(status.review.diagnostic, true);
+    assert.equal(e.query(requirement).scheduleReview.phase, 'pending');
+    assert.equal(e.query({ kind: 'task', taskId: task.id }).scheduleReview.phase, 'pending');
+    assert.equal(e.query({ ...workspace, version: 2 }).snapshot.scheduleReview.phase, 'pending');
+  }
+  const old = a.query().snapshot;
+  await a.ok('revoke');
+  await a.ok('authorize');
+  await a.ok('enable');
+  const view = a.runtime.openView(a.runtime.subject);
+  assert.equal(view.reportSchedule(old.version, old.digest, old.scheduleReview.reportReceipt), false);
+  assert.equal(view.reportSchedule(old.version, old.digest, b.query().snapshot.scheduleReview.reportReceipt), false);
+  a.wrong = true;
+  assert.equal((await a.run('verify')).status, 'blocked');
+  a.wrong = false;
+  a.mutation = true;
+  assert.equal((await a.run('verify')).status, 'blocked');
+  a.mutation = false;
+  const plan = await a.run('verify');
+  assert.equal((await b.run('confirm ' + plan.ticket)).status, 'stale');
+  await a.ok('report');
+  assert.equal((await a.run('confirm ' + plan.ticket)).status, 'stale');
+  await a.apply('verify');
+  const pending = a.delay();
+  const approving = a.run('approve');
+  const send = await pending;
+  const revoked = await a.ok('revoke');
+  send();
+  assert.notEqual((await approving).status, 'confirm');
+  assert.equal(revoked.review, undefined);
+  assert.equal((await a.run('report')).status, 'blocked');
+  assert.equal((await a.run('approve')).status, 'blocked');
+  await a.ok('authorize');
+  await a.ok('enable');
+  assert.equal(a.query().reason, 'schedule-quarantined');
+  await a.apply('approve');
+  await a.ok('revoke');
+  await a.ok('authorize');
+  await a.ok('enable');
+  assert.equal((await a.ok('status')).review.phase, 'quarantined');
+  assert.equal((await a.run('correct')).status, 'blocked');
+  await a.apply('upgrade');
+  await a.ok('calendar-on');
+  await a.runtime.calendarReady();
+  await a.apply('approve');
+  a.mutation = true;
+  assert.equal((await a.run('correct')).status, 'blocked');
+  a.mutation = false;
+  await a.ok('correct');
+  assert.equal(a.query().snapshot.workCalendar.state, 'current');
+  await a.ok('resume');
+  a.mutation = true;
+  assert.equal(await a.poll(), 'conflict');
+  assert.equal(a.query().snapshot.requirements[0].currentPlan, '2026-12-18');
+  a.mutation = false;
+  await a.apply('rollback');
+  assert.equal((await a.ok('status')).review.phase, 'restored');
+  await a.ok('resume');
+  assert.equal(await a.poll(), 'ok');
+  await a.restart();
+  assert.equal(a.query().snapshot.scheduleReview.phase, 'verified');
+  assert.equal(a.query().snapshot.requirements[0].currentPlan, '2026-12-22');
+  assert.equal(a.query({ ...workspace, version: 2 }).reason, 'version-unavailable');
+  assert.equal(b.query().snapshot.scheduleReview.phase, 'pending');
+  assert.equal(b.query().snapshot.scheduleReview.reported, false);
+  assert.equal((await b.ok('status')).cursor, 7);
+});
 
 test('two personal installations use the same compiled profile, disjoint grants, documents, history and calendar', async t => {
   const a = await exercise(t), b = await exercise(t, 'lin');

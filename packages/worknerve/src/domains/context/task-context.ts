@@ -22,7 +22,8 @@ function reference({ id, title, state, requirementId, phaseId, ownerIds, planned
  * participant, document or neighboring task to discover more work. */
 export function taskContext(branch: NextGenRequirementContext, selector: Selector): NextGenQueryResult {
   const { version, digest, sourceRevision, observedAt, businessTimeZone, related, verification, outlook } = branch;
-  const basis = { version, digest, sourceRevision, observedAt, businessTimeZone };
+  const basis = { version, digest, sourceRevision, observedAt, businessTimeZone,
+    ...(branch.scheduleReview && { scheduleReview: branch.scheduleReview }) };
   const { taskId } = selector;
   const { phases, changes: _changes, ...requirement } = branch.requirement;
   const tasks = phases.flatMap(p => p.tasks);

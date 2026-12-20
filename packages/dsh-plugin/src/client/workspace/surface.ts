@@ -106,8 +106,26 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, [syncing]);
     const updating = syncing && slow;
     const clock = v.snapshot.outlook?.clock;
-    const blocked = !!schedule && schedule !== 'current' && schedule !== 'connecting';
-    const sourceNote = schedule && {
+    const review = v.snapshot.scheduleReview;
+    const reviewedRequirement = review && v.snapshot.requirements.find(r => r.id === 'R-101');
+    const reviewedChange = reviewedRequirement?.changes.at(-1);
+    const reviewLabel = review && {
+      available: '核对改期', pending: '交付待核', quarantined: '已隔离', approved: '已隔离',
+      restored: '已纠偏', resuming: '复验中', verified: '已复验'
+    }[review.phase];
+    const blocked = review?.phase === 'pending' || !!schedule && schedule !== 'current' && schedule !== 'connecting';
+    const sourceNote = review ? {
+      available: (reviewedChange?.basis ? 'R-101 改期依据为“' + reviewedChange.basis.label + '”。' : '') +
+        '如验收日被当成交付日，请报告这条改期。',
+      pending: 'R-101 交付待核。' + (review.reported ? '已收到你的报告。' : '') +
+        (review.diagnostic ? '来源字段异常已记录。' : '') + '当前仅显示上次记录，请勿据此安排交付。',
+      quarantined: '错误排期已隔离。', approved: '错误排期已隔离。',
+      restored: '已修正第 7 版的日期解释。' +
+        (reviewedRequirement ? '交付日仍为 ' + reviewedRequirement.currentPlan + '。' : '') + '等待恢复读取。',
+      resuming: '已恢复读取，正在核对第 8 版改期。',
+      verified: '已复验第 8 版。' + (reviewedChange
+        ? 'R-101 正式交付从 ' + reviewedChange.prior + ' 改到 ' + reviewedChange.next + '。' : '')
+    }[review.phase] : schedule && {
       connecting: '正在核对 R-101 的两页来源，暂时显示上次确认的计划。',
       current: clock === 'trial' ? 'R-101 改期由独立合成来源自动送达。跨日演练在两次改期后暂停来源更新。'
         : 'R-101 改期和交付物由独立合成来源自动送达。其他需求保留原计划。',
@@ -762,8 +780,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
       'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked,
       title: updating ? syncNote : sourceNote || '合成数据与连接' },
-      phone ? h('span', null, updating ? '更新中' : blocked ? '重试中' : schedule ? (schedule === 'connecting' ? '核对中' : '合成源') : playing ? '演示中' : '演示') : h('i', null),
-      !phone && (updating ? '正在更新' : blocked ? '来源重试中' : schedule ? '独立合成源' : '合成数据'), !phone && icon(h, 'chevron-down', 14));
+      phone ? h('span', null, reviewLabel ?? (updating ? '更新中' : blocked ? '重试中' : schedule ? (schedule === 'connecting' ? '核对中' : '合成源') : playing ? '演示中' : '演示')) : h('i', null),
+      !phone && (reviewLabel ?? (updating ? '正在更新' : blocked ? '来源重试中' : schedule ? '独立合成源' : '合成数据')), !phone && icon(h, 'chevron-down', 14));
     const switchTheme = () => {
       theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
     };
@@ -938,6 +956,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
             '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
             '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
           ][v.snapshot.sourceRevision - 1]),
+          review?.reportReceipt && !review.reported && (review.phase === 'available' || review.phase === 'pending') &&
+            h('div', { className: 'wn-source-actions' },
+              h('button', { type: 'button', className: 'wn-primary', disabled: waiting,
+                onClick: () => send('report-schedule') }, '报告交付日与验收日混淆')),
           !schedule && h('div', { className: 'wn-source-actions' },
             h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn', disabled: waiting || v.snapshot.sourceRevision >= 4,
               onClick: () => { send('next'); close(); } }, v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),

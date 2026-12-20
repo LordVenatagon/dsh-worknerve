@@ -5,10 +5,10 @@ import { responseTimeout, watchStream } from './streamWatch.ts';
 import { clearSceneStorage } from './scene.ts';
 
 const base = '/__worknerve_next';
-export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next';
+export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next' | 'report-schedule';
 export type ScheduleHealth = 'connecting' | 'current' | 'gap' | 'unavailable' | 'invalid';
 type Action = WorkspaceCommand | 'seen';
-type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error' | 'personal';
+type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error' | 'personal' | 'quarantined';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
   | Readonly<{ state: 'ready'; view: View; schedule?: ScheduleHealth; seen: ReadonlySet<string>; refreshing: boolean }>
@@ -76,7 +76,7 @@ export function createWorkspaceClient() {
     command?.abort();
     command = undefined;
     lifetime = new AbortController();
-    if (state === 'revoking' || state === 'revoked' || state === 'legacy') clearSceneStorage();
+    if (state === 'revoking' || state === 'revoked' || state === 'quarantined' || state === 'legacy') clearSceneStorage();
     publish(panel(terminal && state === 'revoked' ? 'personal' : state));
   }
 
@@ -122,6 +122,10 @@ export function createWorkspaceClient() {
       // A legacy DSH host may serve its HTML shell for an unknown route.
       if (allowLegacy && (res.status === 404 || (res.ok && res.headers.get('content-type')?.includes('text/html')))) {
         return reset('legacy');
+      }
+      if (res.status === 409 && terminal) {
+        const body = await res.json();
+        if (!signal.aborted && body?.reason === 'schedule-quarantined') return reset('quarantined');
       }
       if (!res.ok) return fail();
       const result = await res.json();
@@ -185,7 +189,8 @@ export function createWorkspaceClient() {
         try {
           const frame: NextGenObserveEvent = JSON.parse(event.data);
           if (frame.type !== event.type) return fail();
-          if (frame.type === 'closed') return reset(frame.reason === 'revoked' ? 'revoked' : 'error');
+          if (frame.type === 'closed') return reset(frame.reason === 'revoked' ? 'revoked'
+            : frame.reason === 'schedule-quarantined' ? 'quarantined' : 'error');
           const current = getSnapshot();
           if (frame.type === 'seen') {
             if (typeof frame.receipt !== 'string' || !frame.receipt || current.state !== 'ready') return fail();
@@ -227,7 +232,8 @@ export function createWorkspaceClient() {
           // revision. Invalidations alone never advance this accepted basis.
           const prior = current.state === 'ready' ? current.view.snapshot : { version, digest, sourceRevision };
           if (!consistent(snapshot, prior)) return fail();
-          if (current.state === 'ready' && snapshot.version === prior.version) return;
+          if (current.state === 'ready' && snapshot.version === prior.version &&
+              (snapshot.scheduleReview?.revision ?? 0) <= (current.view.snapshot.scheduleReview?.revision ?? 0)) return;
           const previous = current.state === 'ready' ? current.view.snapshot : result.snapshot as Snapshot;
           if (previous.outlook?.clock && (snapshot.outlook?.clock !== previous.outlook.clock
             || (snapshot.businessTimeZone === previous.businessTimeZone && snapshot.outlook.date < previous.outlook.date)))
@@ -275,7 +281,9 @@ export function createWorkspaceClient() {
     try {
       const response = await fetch(base + '/control', {
         method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, receipt })
+        body: JSON.stringify(action === 'report-schedule' && current.state === 'ready'
+          ? { action, version: current.view.snapshot.version, digest: current.view.snapshot.digest,
+              receipt: current.view.snapshot.scheduleReview?.reportReceipt } : { action, receipt })
       });
       if (signal.aborted) return;
       if (denied(response)) return reset('revoked');
