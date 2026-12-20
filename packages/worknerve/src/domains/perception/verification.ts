@@ -102,19 +102,55 @@ export function branchVerification(branch: Pick<NextGenRequirementContext, 'requ
     testSources: branch.related.testSources, events: branch.related.events });
 }
 
-/** Consumer-neutral read model. It has neither storage nor release authority. */
-export function nextGenVerification(input: Input): NextGenVerification {
+// Bind each eligible event to the verification task in its own observation.
+// Older publishers did not include phase IDs, native numbers or a feed list.
+function verificationRuns(input: Input) {
   const cutoff = Date.parse(input.observedAt);
   const cutoffs = new Map(input.testSources?.map(s => [s.source, Math.min(cutoff, Date.parse(s.observedAt))]));
-  const disconnected = new Set(input.testSources?.filter(s => s.state === 'disconnected').map(s => s.source));
-  const runs = new Map<string, NextGenEvent[]>();
-  const edges = new Map<string, Set<string>>();
+  const runs = new Map<string, { requirementId: string; phaseId: string; events: NextGenEvent[] }>();
+  for (const r of input.requirements) for (const phase of r.phases) if (phase.kind === 'verification') {
+    for (const task of phase.tasks) runs.set(task.id, { requirementId: r.id, phaseId: phase.id, events: [] });
+  }
   for (const e of input.events) {
     if (!e.objectId || !e.source?.trim() || !e.at || !(Date.parse(e.at) <= (cutoffs.get(e.source) ?? cutoff))
       || (e.type !== 'test-passed' && e.type !== 'test-failed')) continue;
-    if (!runs.has(e.objectId)) runs.set(e.objectId, []);
-    runs.get(e.objectId)!.push(e);
+    const task = runs.get(e.objectId);
+    if (task && task.requirementId === e.requirementId && (!e.phaseId || e.phaseId === task.phaseId)) task.events.push(e);
   }
+  return runs;
+}
+
+/** Complete observations retain the evidence behind prior verdicts. An
+ * optional native number can enrich a run but never replace its event ID. */
+export function continuesTestFeeds(prior: Input, next: Input) {
+  const feeds = new Map(next.testSources?.map(s => [s.source, s]));
+  for (const old of prior.testSources ?? []) {
+    const current = feeds.get(old.source);
+    if (!current || Date.parse(current.observedAt) < Date.parse(old.observedAt) ||
+        (old.state === 'disconnected' && current.state === 'current' &&
+          Date.parse(current.observedAt) === Date.parse(old.observedAt))) return false;
+  }
+  const runs = verificationRuns(next);
+  for (const [id, priorTask] of verificationRuns(prior)) {
+    if (!priorTask.events.length) continue;
+    const task = runs.get(id);
+    if (!task || task.phaseId !== priorTask.phaseId || task.requirementId !== priorTask.requirementId) return false;
+    const events = new Map(task.events.map(e => [e.id, e]));
+    for (const old of priorTask.events) {
+      const run = events.get(old.id);
+      if (!run || run.source !== old.source || run.type !== old.type || run.targetId !== old.targetId ||
+          (old.attemptId && run.attemptId !== old.attemptId) || Date.parse(run.at!) !== Date.parse(old.at!) ||
+          run.environment !== old.environment || run.version !== old.version) return false;
+    }
+  }
+  return true;
+}
+
+/** Consumer-neutral read model. It has neither storage nor release authority. */
+export function nextGenVerification(input: Input): NextGenVerification {
+  const runs = verificationRuns(input);
+  const disconnected = new Set(input.testSources?.filter(s => s.state === 'disconnected').map(s => s.source));
+  const edges = new Map<string, Set<string>>();
   for (const edge of input.edges) if (edge.kind === 'dependsOn') {
     if (!edges.has(edge.from)) edges.set(edge.from, new Set());
     edges.get(edge.from)!.add(edge.to);
@@ -124,8 +160,7 @@ export function nextGenVerification(input: Input): NextGenVerification {
     const local = new Map<string, NextGenTestCheck>();
     for (const phase of r.phases) if (phase.kind === 'verification') {
       for (const task of phase.tasks) {
-        const events = runs.get(task.id)?.filter(e => e.requirementId === r.id && (!e.phaseId || e.phaseId === phase.id)) ?? [];
-        local.set(task.id, checkTask(task, events, disconnected));
+        local.set(task.id, checkTask(task, runs.get(task.id)!.events, disconnected));
       }
     }
     checks.push(...local.values());

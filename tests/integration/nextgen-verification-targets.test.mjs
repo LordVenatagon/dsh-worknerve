@@ -156,6 +156,59 @@ test('unbound phase, invalid coverage and duplicate attempts cannot forge recove
   }
 });
 
+test('old and optional test identities retain the accepted failure across updates and restarts', async t => {
+  for (const [directory, omit] of [
+    [true, ['attemptId']], [true, ['attemptId', 'phaseId']], [true, ['attemptId', 'phaseId', 'targetId']],
+    [false, []], [false, ['attemptId']], [false, ['attemptId', 'phaseId', 'targetId']]
+  ]) {
+    const env = setup(t);
+    const revision = n => {
+      const raw = verificationTrial(n);
+      if (!directory) delete raw.testSources;
+      raw.events = raw.events.filter(e => e.targetId !== 'signature');
+      for (const e of raw.events) if (e.targetId) {
+        e.id = e.source + '-' + e.attemptId;
+        for (const field of omit) delete e[field];
+      }
+      return raw;
+    };
+    assert.equal((await env.runtime.ingest(revision(1))).status, 'ok');
+    const reject = async raw => assert.equal((await env.runtime.ingest(raw)).status, 'conflict');
+    const missing = revision(2);
+    missing.events = missing.events.filter(e => e.id !== 'pipeline-a-51');
+    await reject(missing);
+    if (directory) {
+      missing.testSources[0] = { ...revision(1).testSources[0], state: 'disconnected' };
+      await reject(missing);
+    }
+    for (const change of [{ type: 'test-passed' }, { at: '2026-12-15T10:28:00+08:00' },
+      { source: 'pipeline-b', attemptId: undefined }, { environment: 'prod' }, { version: 'K2' }, { targetId: 'other' }]) {
+      const rewritten = revision(2);
+      Object.assign(rewritten.events.find(e => e.id === 'pipeline-a-51'), change);
+      await reject(rewritten);
+    }
+    const moved = JSON.parse(JSON.stringify(revision(4), (_, value) => value === phaseId ? phaseId + '-redo' : value));
+    await reject(moved);
+    env.restart();
+    assert.deepEqual(env.check(), ['failed', 'failed', 0, 1]);
+    const mixed = revision(2);
+    mixed.events.find(e => e.id === 'pipeline-a-51').label = '更正显示名称';
+    assert.equal((await env.runtime.ingest(mixed)).version, 2);
+    assert.deepEqual(env.check(), ['mixed', 'unresolved', 0, 2]);
+    const recovered = revision(4);
+    recovered.testSources = verificationTrial(4).testSources;
+    const old = recovered.events.find(e => e.id === 'pipeline-a-51');
+    old.phaseId = phaseId;
+    if (old.targetId) old.attemptId = '51';
+    assert.equal((await env.runtime.ingest(recovered)).version, 3);
+    env.restart();
+    assert.deepEqual(env.check(), ['passed', 'finished', 1, 2]);
+    assert.equal(env.read(1).verification.checks[0].result, 'failed');
+    const recovery = env.read().verification.checks[0].scopes.find(s => s.recoveredBy);
+    assert.deepEqual(recovery.runIds, ['pipeline-a-52', 'pipeline-a-51']);
+  }
+});
+
 test('long histories and many targets preserve full test counts in a bounded native summary', async t => {
   const env = setup(t);
   const raw = structuredClone(buildBuiltinNextGenRevision(1));

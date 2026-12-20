@@ -504,30 +504,6 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
   return { status: 'ok', observation };
 }
 
-/** The explicit test feeds publish complete, cumulative attempt logs.
- * An unavailable feed may keep its last observation, never silently drop a
- * failure or replace it with a different outcome under the same number. */
-export function continuesTestFeeds(prior: Pick<NextGenWorkspaceObservation, 'testSources' | 'events'>, next: NextGenWorkspaceObservation) {
-  if (!prior.testSources?.length) return true;
-  const feeds = new Map(next.testSources?.map(s => [s.source, s]));
-  for (const old of prior.testSources) {
-    const current = feeds.get(old.source);
-    if (!current || Date.parse(current.observedAt) < Date.parse(old.observedAt) ||
-        (old.state === 'disconnected' && current.state === 'current' &&
-          Date.parse(current.observedAt) === Date.parse(old.observedAt))) return false;
-  }
-  const events = new Map(next.events.map(e => [e.id, e]));
-  for (const old of prior.events) {
-    if (!old.attemptId) continue;
-    const run = events.get(old.id);
-    if (!run || run.source !== old.source || run.attemptId !== old.attemptId || run.type !== old.type ||
-        run.phaseId !== old.phaseId || run.objectId !== old.objectId || run.requirementId !== old.requirementId ||
-        run.targetId !== old.targetId || run.at !== old.at || run.environment !== old.environment || run.version !== old.version)
-      return false;
-  }
-  return true;
-}
-
 export function computeNextGenStats(observation: Pick<NextGenSourceSnapshot, 'requirements' | 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>): NextGenWorkspaceStats {
   let phases = 0; let tasks = 0;
   for (const requirement of observation.requirements) {

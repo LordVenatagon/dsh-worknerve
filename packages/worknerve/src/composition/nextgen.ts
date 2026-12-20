@@ -23,9 +23,9 @@ import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domai
 import { githubSummary } from '../domains/context/github.ts';
 import { activityReferences } from '../domains/context/activity-references.ts';
 import { taskContext } from '../domains/context/task-context.ts';
-import { branchVerification, nextGenVerification } from '../domains/perception/verification.ts';
+import { branchVerification, continuesTestFeeds, nextGenVerification } from '../domains/perception/verification.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
-import { canonicalJsonText, continuesTestFeeds, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
+import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
 // A mixed selector must never widen a request to the full portfolio. Use
 // the same exact shapes for a one-shot read and a live observation.

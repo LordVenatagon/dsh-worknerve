@@ -579,16 +579,46 @@ async function verifyTargets({ page, map, click, send, button }) {
   console.log('PASS independent sources, same attempt number, distinct targets, disconnect and recovery on one native session');
 }
 
+// The trial host is stopped. Use the normal observation boundary to record
+// an unnumbered B failure and then try to omit it while B is disconnected.
+async function missingTestOnRestart() {
+  const { createNextGenWorkspaceRuntime } = await import('@worknerve/dsh-plugin/backend');
+  const { verificationTrial } = await import('../../packages/dsh-plugin/src/backend/verification-trial.ts');
+  const runtime = createNextGenWorkspaceRuntime({ databasePath: join(state, 'worknerve-nextgen-workspace.sqlite') });
+  try {
+    const next = verificationTrial(4);
+    next.sourceRevision = 5;
+    const failure = { ...next.events.find(e => e.source === 'pipeline-b'), id: 'failed-b',
+      at: '2026-12-15T11:18:00+08:00', type: 'test-failed', label: 'B 回退失败' };
+    delete failure.attemptId;
+    next.observedAt = next.testSources[1].observedAt = failure.at;
+    next.events.push(failure);
+    assert.equal((await runtime.ingest(next)).version, 5);
+    next.sourceRevision++;
+    next.events.pop();
+    next.observedAt = next.testSources[0].observedAt = '2026-12-15T11:20:00+08:00';
+    next.testSources[1].state = 'disconnected';
+    assert.equal((await runtime.ingest(next)).status, 'conflict');
+  } finally { runtime.close(); }
+}
+
 async function verificationRestart({ page, click, send, control }) {
   await page.getByText(prompt, { exact: true }).first().click();
   await send('重启后核对同一目标');
   const summary = page.getByText(/本地演练 · 已读取业务版本/);
   await expect(summary).toHaveCount(5);
   await expect(summary.last()).toContainText('尝试 51 未通过，尝试 52 复测通过');
+  await expect(summary.last()).toContainText('验证通过 0 / 1 项');
+  await expect(summary.last()).toContainText('pipeline-b / rollback');
+  await expect(summary.last()).toContainText('尚未恢复');
+  const response = await page.request.get(new URL('/__worknerve_next/workspace?requirementId=R-101', page.url()).href);
+  assert.equal((await response.json()).verification.releases[0].passed, 0);
   await click('业务关联');
   await page.locator('[data-open-business="T-101-3-1"]').click();
   const panel = page.locator('#mp-inspector');
-  await expect(panel).toContainText('测试记录 · 共 4 轮');
+  await expect(panel).toContainText('测试记录 · 共 5 轮');
+  await expect(panel).toContainText('B 回退失败');
+  await expect(panel).toContainText('尚未恢复');
   await panel.locator('[data-target]').filter({ hasText: '回退检查未通过' }).click();
   await expect(panel).toContainText('pipeline-a');
   await expect(panel).toContainText('rollback');
@@ -609,6 +639,7 @@ async function verificationRestart({ page, click, send, control }) {
 try {
   if (verification) {
     await trial(verifyTargets);
+    await missingTestOnRestart();
     await trial(verificationRestart);
   } else if (review) {
     await trial(reviewBeforeRestart, 'lin', 'lin', true);
