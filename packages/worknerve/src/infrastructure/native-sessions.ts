@@ -45,6 +45,23 @@ export const sessionCapacityMigration = {
   `)
 };
 
+// Only a confirmed handoff can establish a comparison point. No business
+// text, project fields, or legacy UI activity are copied into this index.
+export const sessionDeliveryMigration = {
+  version: 10, name: 'nextgen-native-delivery', revision: 'nextgen-native-delivery-2026-12-21',
+  apply: (db: Database) => db.exec(`
+    CREATE TABLE nextgen_native_delivery (
+      scope TEXT NOT NULL, start INTEGER NOT NULL, edge TEXT NOT NULL, selector TEXT NOT NULL,
+      generation INTEGER NOT NULL, visible_since INTEGER NOT NULL, review_revision INTEGER,
+      basis_version INTEGER NOT NULL REFERENCES nextgen_snapshot_version(version),
+      basis_digest TEXT NOT NULL, received_at TEXT NOT NULL, PRIMARY KEY(scope,start),
+      FOREIGN KEY(scope,start) REFERENCES nextgen_native_turn(scope,start)
+    ) STRICT;
+    CREATE INDEX nextgen_delivery_lookup
+      ON nextgen_native_delivery(scope,edge,selector,generation,visible_since,start DESC);
+  `)
+};
+
 const limit = 16;
 function partition(s: Scope) {
   // A compatible instance switch retires execution handles, not explicit
@@ -147,6 +164,14 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
 
+    function prior(edge: string, since: number, selector: string) {
+      const row = one(`SELECT start,basis_version,basis_digest,review_revision
+        FROM nextgen_native_delivery WHERE scope=? AND edge=? AND selector=? AND generation=? AND visible_since=?
+        ORDER BY start DESC LIMIT 1`, scope, edge, selector, s.generation, since);
+      if (row) return { start: Number(row.start), version: Number(row.basis_version),
+        digest: String(row.basis_digest), review: row.review_revision as number | null };
+    }
+
     function begin(start: number, turn: number, revision: number, observedAt: string, edge: string, since: number, version: number) {
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -169,13 +194,25 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       return { requirementId, kind, id } as BusinessTarget;
     }
 
-    function read(start: number, version: number, since: number) {
+    function read(start: number, since: number, edge: string,
+      receipt: { version: number; digest: string; selector: string; prior?: number; review: number | null }) {
+      const { version, digest, selector, review } = receipt;
       db.exec('BEGIN IMMEDIATE');
       try {
-        const accepted = current(s, version) && !!active(start, since) && !!run(`UPDATE nextgen_native_turn SET read_version=?
-          WHERE scope=? AND start=? AND owner=? AND state='running' AND read_version IS NULL`, version, scope, start, owner).changes;
+        // An older pending Turn cannot acknowledge a later delivery. Both the
+        // reader's receipt and the visible activity must commit, or neither.
+        const latest = prior(edge, since, selector);
+        const accepted = current(s, version) && latest?.start === receipt.prior &&
+          (!latest || latest.start < start) && !!active(start, since) && !!run(`UPDATE nextgen_native_turn SET read_version=?
+          WHERE scope=? AND start=? AND edge=? AND owner=? AND state='running' AND read_version IS NULL
+            AND EXISTS(SELECT 1 FROM nextgen_snapshot_version WHERE version=? AND digest=?)`,
+          version, scope, start, edge, owner, version, digest).changes;
+        if (!accepted) { db.exec('ROLLBACK'); return false; }
+        run(`INSERT INTO nextgen_native_delivery(scope,start,edge,selector,generation,visible_since,
+          review_revision,basis_version,basis_digest,received_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          scope, start, edge, selector, s.generation, since, review, version, digest, new Date().toISOString());
         db.exec('COMMIT');
-        return accepted;
+        return true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
     function end(start: number, outcome: Exclude<NativeOutcome, 'running'>) {
@@ -184,6 +221,6 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
     }
     // Private host subscription eligibility is independent of admission.
     const observing = () => !!one('SELECT 1 FROM nextgen_session_edge WHERE scope=? AND removed IS NULL LIMIT 1', scope);
-    return { snapshot, reverse, activities, mutate, begin, active, read, end, observing };
+    return { snapshot, reverse, activities, mutate, begin, active, prior, read, end, observing };
   };
 }

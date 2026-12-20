@@ -64,11 +64,39 @@ export function githubSummary(snapshot: NextGenWorkspaceSnapshot | undefined, ta
     const clipped = size === 12 && children.length > 6;
     const result:WorkSummary = {
       target:{ kind:'requirement', id:target.id, requirementId:target.id, title, requirement:title },
-      state:row.state, scheduleCoverage:'unknown', coverage:'partial',
+      state:row.state, changeState:'initial', scheduleCoverage:'unknown', coverage:'partial',
       repository:{ number:row.number, children:clipped ? children.slice(0,6) : children, reason,
         scope:scope + (clipped ? '仅列部分子项。' : ''), pullRequests:selected.map(r=>r.text) },
       version:snapshot.version, sourceRevision:snapshot.sourceRevision, observedAt:snapshot.observedAt
     };
-    if (new TextEncoder().encode(JSON.stringify(result)).length <= 2048) return result;
+    // Reserve room for comparison state without dropping the current PR checks.
+    const maxBytes = size === 12 ? 2048 : 1800;
+    if (new TextEncoder().encode(JSON.stringify(result)).length <= maxBytes) return result;
   }
+}
+
+// Compare only visible, directly referenced evidence. A selector cannot
+// inherit a baseline from a different issue, missing PR, or private plan.
+export function githubEvidence(snapshot: NextGenWorkspaceSnapshot, target: BusinessTarget, requested?: number) {
+  const data = snapshot.repository;
+  if (!data || data.pending) return;
+  const issue = data.issues.find(i => 'gh:' + data.databaseId + ':' + i.id === target.id);
+  if (!issue) return;
+  const pulls = data.pulls.filter(p => p.refs.includes(issue.number) &&
+    (requested === undefined || requested === p.number)).sort((a,b) => a.number - b.number);
+  if ((requested !== undefined && pulls.length !== 1) ||
+      pulls.some(p => data.missingRuns.includes(p.head) || p.merge && data.missingRuns.includes(p.merge))) return;
+  const checks = (sha: string | null, event: string) => data.runs.filter(r => r.sha === sha && r.event === event)
+    .map(r => [r.source,r.id,r.workflow,r.attempt,r.status,r.conclusion]).sort();
+  return {
+    '事项标题': issue.title, '事项状态': [issue.state,issue.reason],
+    ...(requested === undefined && {
+      '子项': issue.children.filter(c => c.relation !== 'historical').map(c => c.number).sort((a,b) => a-b)
+    }),
+    'PR 状态': pulls.map(p => [p.id,p.number,p.state,p.draft]),
+    '头提交': pulls.map(p => p.head),
+    '头提交检查': pulls.map(p => checks(p.head,'pull_request')),
+    '合入提交': pulls.map(p => p.merge),
+    '合入检查': pulls.map(p => checks(p.merge,'push'))
+  };
 }

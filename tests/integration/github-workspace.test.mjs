@@ -689,6 +689,70 @@ test('authorization, observed schedule delta, restart, native receipt and epoch 
   assert.equal(old.query(workspace).status,'unavailable');
 });
 
+test('an exact PR selector has its own native delivery cursor and does not infer a change from activity rows', async t => {
+  const { runtime, run } = await setup(t);
+  assert.equal(await run('authorize'), 'updated');
+  const binding = runtime.openSession(session);
+  assert.equal(binding.mutate({ target, revision: 0, version: 1, action: 'focus', requestId: 'exact-cursor' }).revision, 1);
+  const first = binding.begin(1, 1, 1, at);
+  const original = first.context(808);
+  assert.equal(original.changeState, 'initial');
+  assert.equal(first.read(original.version, 808), true);
+  assert.equal(first.end('completed'), true);
+  const second = binding.begin(2, 2, 1, at);
+  const repeated = second.context(808);
+  assert.equal(repeated.changeState, 'none');
+  assert.deepEqual(repeated.changes, []);
+  assert.equal(second.read(repeated.version, 808), true);
+  assert.equal(second.end('completed'), true);
+  const ordinary = binding.begin(3, 3, 1, at).context();
+  assert.equal(ordinary.changeState, 'initial');
+});
+
+test('native PR comparisons isolate public evidence, attempts, missing coverage and unrelated updates',async t=>{
+  const {runtime,wire,run}=await setup(t);
+  assert.equal(await run('authorize'),'updated');
+  const binding=runtime.openSession(session);
+  binding.mutate({target,revision:0,version:1,action:'focus',requestId:'compare'});
+  let turn=0;
+  const read=(number,expected)=>{
+    const active=binding.begin(++turn,turn,1,at);
+    const facts=active.context(number);
+    assert.equal(facts.changeState,expected);
+    assert.ok(Buffer.byteLength(JSON.stringify(facts))<=2048);
+    assert.doesNotMatch(JSON.stringify(facts),/private-example|FIELD|OPTION|Project|ITEM/);
+    assert.ok(active.read(facts.version,number));
+    assert.ok(active.end('completed'));
+    return facts;
+  };
+  read(808,'initial');
+  read(undefined,'initial');
+  read(999,'unknown');
+  read(999,'unknown');
+  const other={...wire.pulls[0],number:809,id:'OTHER-PULL',refs:[801]};
+  wire.pulls.push(other);
+  wire.pullsTotal++;
+  assert.equal(await run('refresh'),'updated');
+  read(808,'none');
+  read(undefined,'none');
+  wire.issues[0].title='Renamed issue';
+  assert.equal(await run('refresh'),'updated');
+  assert.deepEqual(read(undefined,'new').changedFields,['事项标题']);
+  assert.deepEqual(read(808,'new').changedFields,['事项标题']);
+  wire.runs.find(r=>r.sha===head && r.event==='pull_request').attempt++;
+  assert.equal(await run('refresh'),'updated');
+  assert.deepEqual(read(808,'new').changedFields,['头提交检查']);
+  read(808,'none');
+  wire.runs=wire.runs.filter(r=>r.sha!==merge);
+  wire.missingRuns=[merge];
+  assert.equal(await run('refresh'),'updated');
+  read(808,'unknown');
+  read(808,'unknown');
+  wire.pulls[0].refs=[801];
+  assert.equal(await run('refresh'),'updated');
+  assert.deepEqual(read(808,'unknown').repository.pullRequests,[]);
+});
+
 const t0 = Date.parse('2030-01-01T08:00:00Z');
 async function timed(t) {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:t0});

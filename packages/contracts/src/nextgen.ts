@@ -87,6 +87,12 @@ export type WorkSummary = Readonly<{
   target: BindingLabel; state: string; plannedDate?: string;
   currentPlan?: string; coverage: NextGenCoverage; scheduleCoverage: NextGenCoverage;
   change?: NextGenChange;
+  /** Changes since the same native session/target delivery basis. */
+  changes?: readonly NextGenChange[];
+  changeState?: 'initial' | 'new' | 'none' | 'unknown';
+  comparedWith?: number;
+  changedFields?: readonly string[];
+  omittedChanges?: number;
   /** Public evidence only. Project fields never enter a native turn. */
   repository?: Readonly<{
     number: number; pullRequests: readonly string[]; children: readonly number[];

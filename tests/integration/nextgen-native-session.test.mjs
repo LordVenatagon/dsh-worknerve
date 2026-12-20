@@ -130,6 +130,45 @@ test('Partial, unknown and contradictory legacy schedules keep the target withou
   }
 });
 
+test('A native session keeps a delivery cursor across related changes and reports no-new conservatively', async t => {
+  const { runtime, session, restart } = await environment(t, r => { r.currentPlan = '2026-12-18'; r.changes = []; });
+  session.mutate(cmd(0, req, 'focus'));
+  const first = session.begin(1, 1, 1, at);
+  assert.equal(first.context().currentPlan, '2026-12-18');
+  assert.equal(first.context().changeState, 'initial');
+  assert.equal(first.read(1), true);
+  assert.equal(first.end('completed'), true);
+
+  const next = structuredClone(buildBuiltinNextGenRevision(2));
+  const requirement = next.requirements.find(r => r.id === req.id);
+  requirement.currentPlan = '2026-12-22';
+  requirement.changes = [
+    { prior: '2026-12-18', next: '2026-12-20', occurredAt: '2026-12-20T01:00:00Z', basis: { id: 'CEDAR-7', label: '改期到 20 日', source: 'cedar', observedAt: '2026-12-20T01:00:01Z', version: 7 } },
+    { prior: '2026-12-20', next: '2026-12-22', occurredAt: '2026-12-20T02:00:00Z', basis: { id: 'CEDAR-8', label: '改期到 22 日', source: 'cedar', observedAt: '2026-12-20T02:00:01Z', version: 8 } }
+  ];
+  assert.equal((await runtime.ingest(next, { expectedEpoch: runtime.meta().epoch })).status, 'ok');
+  const second = session.begin(2, 2, 1, at);
+  const changed = second.context();
+  assert.equal(changed.currentPlan, '2026-12-22');
+  assert.equal(changed.changeState, 'new');
+  assert.deepEqual(changed.changes.map(c => c.basis.id), ['CEDAR-7', 'CEDAR-8']);
+  assert.equal(second.read(2), true);
+  assert.equal(second.end('completed'), true);
+
+  const third = session.begin(3, 3, 1, at);
+  const unchanged = third.context();
+  assert.equal(unchanged.changeState, 'none');
+  assert.deepEqual(unchanged.changes, []);
+  assert.equal(third.read(2), true);
+  assert.equal(third.end('completed'), true);
+  const resumed = restart().openSession(host);
+  const resumedTurn = resumed.begin(4, 4, 1, at);
+  const afterRestart = resumedTurn.context();
+  assert.equal(afterRestart.changeState, 'none');
+  assert.equal(resumedTurn.read(2), true);
+  assert.equal(resumedTurn.end('completed'), true);
+});
+
 import { createNativeBindings } from '../../packages/dsh-plugin/src/backend/native-bindings.ts';
 
 // Fault injection only. The separate installed-host journey proves the real
@@ -186,7 +225,7 @@ async function exerciseAgent(t) {
     event('step/start', { turn: 1, step: 2 });
   }
   return { queue, start, result, event, tool, exec, session, runtime, handle,
-    receive: text => receive(agent.id, exec.callId, text), drop: () => { allowed = false; } };
+    receive: (text, accept) => receive(agent.id, exec.callId, text, accept), drop: () => { allowed = false; } };
 }
 
 const spare = { ...task, id: 'TASK-209' };
@@ -292,7 +331,9 @@ function requirement(n) {
 }
 const choice = (target, revision, action = 'attach', version = 2) =>
   ({ ...cmd(revision, target, action), version });
-const dropCapacity = `ALTER TABLE nextgen_session_scope DROP COLUMN capacity_version;
+const dropCapacity = `DROP TABLE nextgen_native_delivery;
+    DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=10;
+    ALTER TABLE nextgen_session_scope DROP COLUMN capacity_version;
     ALTER TABLE nextgen_session_scope DROP COLUMN reserved;
     DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=9;`;
 
@@ -494,5 +535,121 @@ test('The irreversibility boundary is the verified next step, with one-use recei
     assert.equal(a.receive('forged'), undefined);
     assert.equal(a.receive(receipt)?.target.id, mode === 'ok' ? req.id : undefined);
     assert.equal(a.receive(receipt), undefined);
+  }
+});
+
+test('Accepted receipts outlive the activity window, not the selected edge or visibility interval', async t => {
+  const { session, runtime, restart } = await environment(t);
+  const another = { ...host, sessionId: 'other' };
+  session.mutate(cmd(0, req, 'focus'));
+  const first = session.begin(1, 1, 1, at);
+  assert.ok(first.read(1));
+  first.end('completed');
+  for (let n = 2; n < 9; n++) {
+    const attempt = session.begin(n, n, 1, at);
+    assert.ok(attempt.prepare());
+    attempt.end('failed');
+  }
+  assert.ok(session.page(req).links[0].activities.every(a => !a.readVersion));
+  assert.equal((await runtime.ingest(withSpare(2, 'first'))).status, 'ok');
+  const resumed = restart(), original = resumed.openSession(host), second = resumed.openSession(another);
+  const later = original.begin(9, 9, 1, at);
+  assert.equal(later.context().changeState, 'none');
+  assert.equal(later.context().comparedWith, 1);
+  assert.ok(later.read(2));
+  assert.ok(original.mutate({ ...cmd(1, req, 'detach'), version: 2 }));
+  assert.ok(original.mutate({ ...cmd(2, req, 'focus'), version: 2 }));
+  assert.equal(original.begin(10, 10, 3, at).context().changeState, 'initial');
+  assert.ok(second.mutate({ ...cmd(0, spare, 'focus'), version: 2 }));
+  assert.ok(second.begin(1, 1, 1, at).read(2));
+  for (const input of [withSpare(3), withSpare(4, 'again')]) assert.equal((await resumed.ingest(input)).status, 'ok');
+  const returned = second.begin(2, 2, 1, at).context();
+  assert.equal(returned.target.title, 'again');
+  assert.equal(returned.changeState, 'initial');
+  assert.equal(returned.comparedWith, undefined);
+});
+
+test('A receipt is single use and cannot jump a competing delivery or a failed transaction', async t => {
+  const { session, databasePath } = await environment(t);
+  session.mutate(cmd(0, req, 'focus'));
+  const first = session.begin(1, 1, 1, at).prepare();
+  const second = session.begin(2, 2, 1, at).prepare();
+  assert.ok(first.commit());
+  assert.equal(second.commit(), false);
+  assert.equal(first.commit(), false);
+  const late = session.begin(3, 3, 1, at).prepare();
+  assert.ok(session.begin(4, 4, 1, at).read(1));
+  assert.equal(late.commit(), false);
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec("CREATE TRIGGER stop_receipt BEFORE INSERT ON nextgen_native_delivery BEGIN SELECT RAISE(ABORT,'not delivered'); END");
+    const next = session.begin(5, 5, 1, at).prepare();
+    assert.throws(() => next.commit(), /not delivered/);
+    assert.equal(db.prepare('SELECT read_version FROM nextgen_native_turn WHERE start=5').get().read_version, null);
+    assert.equal(db.prepare('SELECT count(*) n FROM nextgen_native_delivery').get().n, 2);
+    db.exec('DROP TRIGGER stop_receipt');
+    assert.ok(next.commit());
+    assert.equal(db.prepare('SELECT count(*) n FROM nextgen_native_delivery').get().n, 3);
+  } finally { db.close(); }
+});
+
+test('Missing coverage, baseline correction and a gap beyond the comparison limit never claim no changes', async t => {
+  for (const kind of ['partial', 'correction', 'limit']) {
+    const { session, runtime } = await environment(t, r => { r.changes = []; r.currentPlan = r.originalPlan; });
+    session.mutate(cmd(0, req, 'focus'));
+    assert.ok(session.begin(1, 1, 1, at).read(1));
+    const last = kind === 'limit' ? 18 : 3;
+    for (let version = 2; version <= last; version++) {
+      const input = withSpare(version);
+      const r = input.requirements.find(r => r.id === req.id);
+      r.changes = [];
+      if (kind === 'correction') r.originalPlan = '2026-12-24';
+      r.currentPlan = r.originalPlan;
+      if (kind === 'partial' && version === 2) r.scheduleCoverage = 'partial';
+      assert.equal((await runtime.ingest(input)).status, 'ok');
+    }
+    const next = session.begin(2, 2, 1, at);
+    assert.equal(next.context().changeState, 'unknown', kind);
+    assert.equal(next.context().currentPlan, kind === 'correction' ? '2026-12-24' : '2026-12-18');
+    assert.ok(next.read(last));
+    assert.equal(session.begin(3, 3, 1, at).context().changeState, 'none');
+  }
+});
+
+test('Long evidence is omitted by encoded size without losing current facts or verification', async t => {
+  const { session, runtime } = await environment(t, r => { r.changes = []; r.currentPlan = r.originalPlan; });
+  session.mutate(cmd(0, req, 'focus'));
+  assert.ok(session.begin(1, 1, 1, at).read(1));
+  const next = withSpare(2);
+  for (const c of next.requirements.find(r => r.id === req.id).changes) c.basis.label = '证'.repeat(96);
+  assert.equal((await runtime.ingest(next)).status, 'ok');
+  const facts = session.begin(2, 2, 1, at).context();
+  assert.equal(facts.changeState, 'new');
+  assert.equal(facts.currentPlan, '2026-12-26');
+  assert.ok(facts.verification && facts.omittedChanges > 0);
+  assert.equal(facts.changes.length + facts.omittedChanges, 4);
+  assert.equal(facts.changes.at(-1).next, facts.currentPlan);
+  assert.ok(Buffer.byteLength(JSON.stringify(facts)) <= 2048);
+});
+
+test('A refused renderer and authority loss during acceptance cannot advance the installed tool', async t => {
+  for (const reason of ['format', 'route', 'detach']) {
+    const a = await exerciseAgent(t);
+    a.queue(); a.start();
+    const value = await a.tool.execute({}, a.exec);
+    const key = a.tool.finalizeContent(a.exec, { value })[0].text;
+    a.result(key);
+    let called = false;
+    const result = a.receive(key, facts => {
+      called = true;
+      assert.equal(facts.target.id, req.id);
+      if (reason === 'route') a.drop();
+      if (reason === 'detach') a.session.mutate(cmd(1, req, 'detach'));
+      return reason !== 'format';
+    });
+    assert.ok(called);
+    assert.equal(result, undefined);
+    assert.equal(a.receive(key), undefined);
+    assert.ok(!a.session.page().links.some(l => l.activities.some(turn => turn.readVersion)));
   }
 });

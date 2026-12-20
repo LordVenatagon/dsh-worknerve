@@ -76,6 +76,7 @@ test('two-page schedule updates the portfolio, both SQL reads, source evidence, 
       DROP TABLE nextgen_task_identity;
       ALTER TABLE nextgen_task DROP COLUMN assignment;
       ALTER TABLE nextgen_task DROP COLUMN reference_json;
+      DROP TABLE nextgen_native_delivery;
       DROP TABLE nextgen_native_turn;
       DROP TABLE nextgen_session_command;
       DROP TABLE nextgen_session_edge;

@@ -10,7 +10,7 @@ import { createTape, loadSdk } from './tape.js';
 const home = process.env.DSH_HOME;
 function summary(facts) {
   if (!facts) return '本地演练未取得业务摘要。请在「业务关联」核对主目标和授权。';
-  const { target, currentPlan, change, version, scheduleCoverage } = facts;
+  const { target, currentPlan, change, changes, changeState, omittedChanges, version, scheduleCoverage } = facts;
   const label = target.reference ? target.reference.source + ' · ' + target.reference.number : target.id;
   const lines = ['本地演练 · 已读取业务版本 ' + version, label + '　' + target.title];
   if (target.reference?.revision) {
@@ -39,10 +39,15 @@ function summary(facts) {
     if (facts.scheduleReview?.phase === 'verified') lines.push('第 8 版改期已复验。');
   }
   else lines.push(scheduleCoverage === 'partial' ? '改期记录不完整，交付日待核。' : '交付日待核。');
-  if (change) {
-    lines.push('改期　' + change.prior + ' → ' + change.next);
-    lines.push(change.basis ? '依据　' + change.basis.label + '（' + change.basis.id + '）' : '改期依据待核。');
+  if (changeState === 'initial') lines.push('首次核对，已记录当前事实供下次比较。');
+  if (changeState === 'unknown') lines.push('变化依据不完整，仅列出本次可核实的事实。');
+  if (changeState === 'none') lines.push('与上次收到的第 ' + facts.comparedWith + ' 版相比，本次核对范围无新增变化。');
+  if (changeState === 'new') lines.push('与上次收到的第 ' + facts.comparedWith + ' 版相比，以下内容有变化　' + facts.changedFields.join('、'));
+  for (const item of changes ?? (change ? [change] : [])) {
+    lines.push((changeState === 'unknown' ? '当前可核实的改期　' : '改期　') + item.prior + ' → ' + item.next);
+    lines.push(item.basis ? '依据　' + item.basis.label + '（' + item.basis.id + '）' : '改期依据待核。');
   }
+  if (omittedChanges) lines.push('另有 ' + omittedChanges + ' 条改期未列出，请在工作台核对。');
   if (facts.verification) {
     const { total, passed, omitted, items } = facts.verification;
     lines.push('验证通过 ' + passed + ' / ' + total + ' 项，仍需发布决策。');

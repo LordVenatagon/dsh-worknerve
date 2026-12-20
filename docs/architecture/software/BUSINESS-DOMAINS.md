@@ -192,6 +192,10 @@ sequenceDiagram
 
 ### 5. Context Change Index 与订阅可靠性
 
+**原生会话再次读取（本机试用）。** [安装版复跑步骤](../../../packages/dsh-plugin/README.md#session-changes)对应 CTX-04。原生接收器在唯一文本输出前完成排版并复核生效的授权、会话、执行轮次和已签发选择。SQLite 第 10 项迁移保留旧轮次，在同一事务写入本轮实际读取版本和交付凭据。凭据按主体、分区、会话实例、显式关联、连续可见起点、授权代次、普通或精确 PR 选择器隔离，只引用不可变工作区版本与摘要标识，不存原始业务内容。交付时再次核对预期的上次凭据，迟到或重复响应不能倒退进度。旧活动列表不能充当交付凭据。
+
+[按需比较](../../../packages/worknerve/src/composition/session-changes.ts)只在有效目标范围内处理至多 16 个版次间隔。逐版检查可证的排期前缀、目标和验证事实或 GitHub 直接引用及准确提交检查。旧的受限内容不得重新发出。只呈现仍有权使用的当前事实、变化类别及有据改期，标明不连续和剪裁。不能从本机接收推断用户已读、模型理解、业务完成或已授权其他目的地。
+
 ```mermaid
 flowchart LR
  J[Durable committed journal] --> C[Authorized change reader]

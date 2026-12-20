@@ -19,7 +19,7 @@ export interface NativeTrial {
   provider: string;
   model: string;
   available(): boolean;
-  install(ctx: any, receive: (sessionId: string, callId: string, text: string) => WorkSummary | undefined): void;
+  install(ctx: any, receive: (sessionId: string, callId: string, text: string, accept?: (value: WorkSummary) => boolean) => WorkSummary | undefined): void;
 }
 
 export function verifiedLive(ctx: any, address: NativeAddress) {
@@ -46,7 +46,7 @@ function identity(ctx: any, trial: { namespace: string }, agent: any): VerifiedS
 type ToolTurn<Result> = {
   select(text: string): void;
   issue(): boolean;
-  receive(live: () => boolean): Result | undefined;
+  receive(live: () => boolean, accept?: (value: Result) => boolean): Result | undefined;
   end(outcome: Exclude<NativeOutcome, 'running'>): void;
 };
 type ToolSession<Admission, Result> = {
@@ -56,7 +56,7 @@ type ToolSession<Admission, Result> = {
   begin(seq: number, turn: number, admission: Admission, at: string): ToolTurn<Result> | undefined;
 };
 export function registerTurnTool<Admission, Result>(ctx: any, trial: Pick<NativeTrial, 'namespace' | 'provider' | 'model' | 'available'> & {
-  install(ctx: any, receive: (sessionId: string, callId: string, text: string) => Result | undefined): void;
+  install(ctx: any, receive: (sessionId: string, callId: string, text: string, accept?: (value: Result) => boolean) => Result | undefined): void;
 }, tool: {
   name: string; description: string; receipt: string; unavailable: string;
   open(address: VerifiedSession): ToolSession<Admission, Result> | undefined;
@@ -208,7 +208,7 @@ export function registerTurnTool<Admission, Result>(ctx: any, trial: Pick<Native
 
   // This is the only authorized handoff. A read is recorded only at the
   // controlled, local receiver. Refuse replay, stale facts and detached edges.
-  trial.install(ctx, (sessionId, callId, content) => {
+  trial.install(ctx, (sessionId, callId, content, accept) => {
     const agent = ctx.agents.get(sessionId);
     const record = registrations.get(agent);
     const active = record?.active;
@@ -220,7 +220,7 @@ export function registerTurnTool<Admission, Result>(ctx: any, trial: Pick<Native
     return active.scope.receive(() => registrations.get(agent) === record && record.active === active &&
       !active.ambiguous && current(agent, record) && route() && agent.status === 'running' &&
       agent.options.provider === trial.provider && agent.options.model === trial.model &&
-      active.step === active.resultStep! + 1);
+      active.step === active.resultStep! + 1, accept);
   });
   return { attach, route, reset: () => { for (const agent of registrations.keys()) retire(agent); } };
 }
@@ -239,19 +239,23 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
           const scope = session.begin(seq, turn, admission, at);
           if (!scope) return;
           changed();
-          let requestedPull: number | undefined, version: number | undefined;
+          let requestedPull: number | undefined, stamp: string | undefined;
           return {
             select(text) {
               const match = trial.github && /^核对 PR #([1-9][0-9]{0,8})$/.exec(text);
               if (match) requestedPull = Number(match[1]);
             },
             issue() {
-              version = scope.context(requestedPull)?.version;
-              return version !== undefined;
+              // Persist no pending business payload. The opaque stamp includes
+              // the comparison cursor as well as the observed workspace.
+              stamp = scope.prepare(requestedPull)?.stamp;
+              return stamp !== undefined;
             },
-            receive() {
-              const facts = scope.context(requestedPull);
-              if (facts && facts.version === version && scope.read(facts.version, requestedPull)) return facts;
+            receive(live, accept) {
+              const selection = scope.prepare(requestedPull);
+              if (!selection || selection.stamp !== stamp || !live()) return;
+              if (accept && !accept(selection.facts)) return;
+              if (live() && selection.commit()) return selection.facts;
             },
             end(outcome) { scope.end(outcome); changed(); }
           };
