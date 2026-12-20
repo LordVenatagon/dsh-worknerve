@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readGithub } from '../packages/dsh-plugin/src/backend/github-source.ts';
+import { GithubResponseError, githubReadBudget, readGithub } from '../packages/dsh-plugin/src/backend/github-source.ts';
 
 const binary = 'C:\\Program Files\\GitHub CLI\\gh.exe';
 const unavailable = () => Error('unavailable');
@@ -13,7 +13,7 @@ async function request(input, lifetime) {
     throw unavailable();
   const { SystemRoot, APPDATA, USERPROFILE, LOCALAPPDATA } = process.env;
   if (!SystemRoot || !APPDATA || !USERPROFILE || !LOCALAPPDATA) throw unavailable();
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(20000)]);
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(githubReadBudget.requestMs)]);
   const args = ['api','--hostname','github.com','--method'];
   const graphql = typeof input.query === 'string';
   if (graphql) args.push('POST','graphql','--input','-');
@@ -30,7 +30,8 @@ async function request(input, lifetime) {
         GH_HOST:'github.com', GH_PROMPT_DISABLED:'1', GH_NO_UPDATE_NOTIFIER:'1', GH_NO_EXTENSION_UPDATE_NOTIFIER:'1',
         GH_PAGER:'', NO_COLOR:'1', GIT_TERMINAL_PROMPT:'0' }
     });
-    const fail = () => { child.kill(); reject(unavailable()); };
+    const invalid = () => reject(new GithubResponseError('unavailable'));
+    const fail = () => { invalid(); child.kill(); };
     const chunks = [];
     let bytes = 0;
     child.on('error', () => reject(unavailable()));
@@ -40,17 +41,26 @@ async function request(input, lifetime) {
       if ((bytes += chunk.length) > 3 * 1024 * 1024) return fail();
       chunks.push(chunk);
     });
-    child.on('close', code => {
-      if (code || signal.aborted || bytes === 0) return reject(unavailable());
-      try { resolve(JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(chunks)))); }
-      catch { reject(unavailable()); }
+    child.on('close', (code, killedBy) => {
+      if (signal.aborted) return reject(unavailable());
+      if (killedBy || (code !== 0 && code !== 1)) return invalid();
+      if (!bytes) return reject(unavailable());
+      try {
+        const response = JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(chunks)));
+        // gh may exit 1 for a GraphQL reply with both data and errors.
+        // The Connector must see the identity and every error path before
+        // deciding whether any of this batch can safely be used.
+        if (code === 1 && (!graphql || !Array.isArray(response?.errors) || !response.errors.length))
+          return invalid();
+        resolve(response);
+      } catch { invalid(); }
     });
     child.stdin.end(graphql ? JSON.stringify(input) : undefined);
   });
 }
 
 export async function readCurrentProject(lifetime, tracked = [], baseline, history = false) {
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(150000)]);
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(githubReadBudget.totalMs)]);
   try { return await readGithub(request,signal,tracked,baseline,history); }
   catch { throw unavailable(); }
 }
