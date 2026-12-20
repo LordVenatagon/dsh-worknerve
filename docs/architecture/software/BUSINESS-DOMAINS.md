@@ -362,6 +362,29 @@ flowchart TD
 
 控制面由 Integration/Authorization 持有，Adapter domain 管 acquisition、run、coverage/checkpoint 语义；共享 runtime 提供 Effect 候选的 Scope/Queue/Schedule/Fiber、预算租约和受控子进程监督。Connector 与 Mapper 均运行在已批准制品的受控执行环境，优先独立子进程，按真实隔离、资源和启动成本决定复用同信任范围进程还是按执行单元启动；不规定每实例常驻进程，不共享不同安全主体的可变状态。Connector 只能以 approved operationKey + validated params 请求 trusted ReadPort；Broker 在受信 transport 端注入凭据，secret 不入 executor 输入、日志或 checkpoint；Mapper 仅接收受信封装的 Observation 和最小授权 InputViews，无 ReadPort/DB/模型调用。普通子进程/worker/Node permission/lint 非恶意代码沙箱；未证明真实 OS 隔离则仅在 ED06 明确接受信任风险的已审代码模型下运行，不可信代码 blocked。UI/Agent 不直接调用 Connector、Mapper 或提供 endpoint/token；public adapters 与企业制品只依 SDK。图中反馈是授权候选，不在常规同步自动调用模型或自动发布规则。
 
+#### 1.1 已有接口怎样接入（2026-12-20）
+
+沿用 [ADP-001](../../ADAPTER-ARCHITECTURE.md#adp-001能力分层与资产组合accepted-direction2026-12-06) 和 [ED01](../../adapter/ED-01-SDK-AND-MODULES.md#2-模块及依赖约束)。先按需要证明的事实拆分读取能力。同一平台可以有多种读法。同一能力在一次运行中固定来源实例、账号、范围、获准操作集、映射版本和游标契约。更换读法时先证明身份、授权、覆盖和续读语义兼容，无法证明就停在原检查点，按新范围重新建立基线。鉴权失败不能改用本机其他登录。
+
+| 发生的变化 | 由谁承接 | 需要保住的结果 |
+| --- | --- | --- |
+| 新增订阅地址、接口版本或读取工具 | 可信后端把获准操作绑定到 ReadPort，处理目标、认证、时限、字节和取消。Connector 解释原生响应、分页、版本和覆盖 | 更换 HTTP 客户端不改变字段含义。只读授权不允许任意 URL、查询或命令 |
+| 两个团队对同名日期有不同解释 | 企业工程复用公共 Connector，在确定性 Mapper 中按经核实的流程选择字段。保留源对象、原始含义、规则与证据引用 | 映射只交候选。缺证据的能力给出具体待核实项，其他已证独立能力仍可用 |
+| 新成员接入、换账号或撤权 | Integration 管制品与实例，Authorization 管个人授权，Runtime 按 §2–3 固定执行依据并协调提交 | 复用制品不共享用户数据。只有当前授权下的合法读单元能推进对应检查点 |
+| 增加工作台或 Agent 消费 | 共享内核验证并提交，Context 按权限投影，Perception 判定相关变化，Binding 约束会话范围 | 消费者不持有源凭据，也不直接调用 Connector。回放映射差异交 [DD-08](INTEGRATION-EVOLUTION.md) 核实，不产生业务改期 |
+
+**三个输入验证边界**
+
+- **需求改期**按来源连续修订处理。页数和字段属于各自 Connector。页间版本不一致、缺版或上次提交回执丢失时，从已有检查点和内容摘要恢复，不能用新日期补造中间历史。
+- **订阅日历**复用 [iCalendar 读取入口](../../../packages/dsh-plugin/README.md#添加只读日历订阅)。受信读取器取得完整文件，`ical.js` 解释格式，显式分类规则才可指定调休。按账号、资源、时区和窗口核对整窗替换。[RFC 5545 §3.8.7.4](https://www.rfc-editor.org/rfc/rfc5545#section-3.8.7.4) 的 SEQUENCE 属于日历组件，不能充当全文件水位。完整空窗可以清空，读取失败保留检查点且当前状态不可用。日程变化不改需求承诺。
+- **GitHub** 仍是 [#5 的待验证选型](https://github.com/LordVenatagon/dsh-worknerve/issues/5)。[Issues](https://docs.github.com/en/rest/issues/issues) 列表可能包含 PR，必须区分类型与原生 ID。[Project Items REST](https://docs.github.com/en/rest/projects/items) 可按字段 ID 取值，漏选字段时不能推断计划已删除。需要关联多种对象时可选 [GraphQL](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)，逐层核对分页及 [部分错误](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)。项目日期是否代表交付须按企业规则核实。合并与构建成功各自保留依据，不推导需求完成。
+
+**选择实现。** 先核对部署版本和获准操作。小范围、固定的请求可由受信 ReadPort 直接调用官方 API。已有 SDK 能减少鉴权、分页和兼容维护，且能在 ReadPort 内控制重试、取消、出站目标和响应证据时，优先复用，例如 [Octokit](https://docs.github.com/en/rest/guides/scripting-with-the-rest-api-and-javascript)。统筹 [限流、条件请求和退避](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)，避免 SDK 和调度器重复重试。标准文件优先复用解析库。
+
+[gh api](https://cli.github.com/manual/gh_api) 适合人工核对和受控诊断。带参数时默认方法可能变成 POST，[环境变量与已有登录](https://cli.github.com/manual/gh_help_environment) 会影响目标和账号。若评估 CLI 作为长期读取途径，先证明可固定可执行文件、参数、方法、目标及身份，能隔离环境、禁交互、检查分页和错误、限时取消并脱敏，再评估在 ReadPort 内使用。无法证明时标明缺失能力。日常仓库协作中能运行 gh 不证明产品获准使用它。
+
+以上官方资料核对于 2026-12-20。选型说明不引入生产 SDK 或新审批机制，未知平台仍按 [ED02](../../adapter/ED-02-PLATFORM-INSPECTION.md) 与 [ED04](../../adapter/ED-04-BUILDER-AND-INDEPENDENT-VALIDATION.md) 处理。
+
 ### 2. 身份、采集策略与调度
 
 C08 区分 package identity(id/version/digest)、installation、personal instance、source deployment、account binding、authorization partition、ReadUnitKey、run/attempt、event occurrence。ReadUnitKey 依 C08 包含 p、instance 或已证等价实例、sourceInstanceId、stream、capability、scope、cursorContractVersion；补足 ED05 旧示意未显式包含 instance 的问题（不是新增协议）。accessEpoch/generation/guard、artifact/profile/rule digest、config/checkpoint version 是执行 basis，不进业务 identity；切换账号/来源/不兼容 scope 新基线，不能复用旧 cursor。默认同人同源不同实例不共享 checkpoint。用户批准精确能力并不代表整个平台授权。

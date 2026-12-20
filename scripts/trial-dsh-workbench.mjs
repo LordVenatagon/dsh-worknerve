@@ -30,7 +30,7 @@ function usage() {
     'WorkNerve 临时 DSH Web 手动试用启动器',
     '',
     '用法:',
-    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101 | --live-r101 [--rollover]]',
+    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -41,6 +41,7 @@ function usage() {
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
+    '  --audit <组织>   配合 --live-r101，从变更台读取两次改期，组织为 orchid 或 cedar',
     '  --rollover      配合 --live-r101，改期后暂停来源，约 45 秒和 60 秒自动跨日',
     '  --help, -h       显示帮助',
     '',
@@ -57,6 +58,7 @@ function parseArgs(argv) {
   let help = false;
   let legacy = false;
   let live = false;
+  let audit;
   let rollover = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -64,6 +66,10 @@ function parseArgs(argv) {
     else if (arg === '--keep-state') keepState = true;
     else if (arg === '--r101') legacy = true;
     else if (arg === '--live-r101') live = true;
+    else if (arg === '--audit') {
+      if (audit || !['orchid', 'cedar'].includes(argv[index + 1])) throw Error('--audit 需要指定 orchid 或 cedar');
+      audit = argv[++index];
+    }
     else if (arg === '--rollover') rollover = true;
     else if (arg === '--state') {
       const value = argv[index + 1];
@@ -76,7 +82,8 @@ function parseArgs(argv) {
   }
   if (legacy && live) throw Error('--live-r101 只适用于业务地图');
   if (rollover && !live) throw Error('--rollover 需要 --live-r101');
-  return { explicitState, keepState, help, legacy, live, rollover };
+  if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
+  return { explicitState, keepState, help, legacy, live, rollover, audit };
 }
 
 let options;
@@ -202,7 +209,8 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('试用 profile: ' + profile);
   console.log('合成数据库（SQLite/WAL）: ' + (options.legacy ? dbPath : mapDatabase()));
   console.log('WorkNerve 试用 URL: ' + launchUrl + (options.legacy ? '#wnw-r101' : ''));
-  console.log(options.live ? '来源模式为本机独立合成源，按版本读取 R-101 的两页数据。' : '来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
+  console.log(options.audit ? '本机合成变更台按版本读取 ' + options.audit + ' 的申请、字段变更和审计依据。'
+    : options.live ? '来源模式为本机独立合成源，按版本读取 R-101 的两页数据。' : '来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
   console.log('请在 Chrome 或 Edge 打开上面的 URL，临时访问凭据请勿分享。');
   console.log('如果出现预览说明，点“继续”，再从 DSH 左侧栏进入“需求动态”。');
@@ -213,7 +221,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
     console.log('打开 R-101，在首次读取后约 12 秒及 27 秒看到交付日从 18 日改到 20 日、22 日。点改期核对联调窗口和回退演练依据。');
     if (options.rollover)
       console.log('模拟业务日从 12/19 开始，在首次试用启动后约 45 秒和 60 秒进入 20、21 日。核对验证超期和交付临期。');
-    else
+    else if (!options.audit)
       console.log('打开原设计文档，约第 42 秒收到新版。点“新版本 v1.3”，约第 57 秒可定位到实施完成记录。');
     console.log('同一目录将接续上次已收的版本。重新演练请用新试用目录。');
   } else {
@@ -225,13 +233,19 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
       ? '将停止本脚本启动的 DSH Host 并清理自动创建的临时状态目录。'
       : '将停止本脚本启动的 DSH Host；保留状态目录（清理时请只删除该试用目录）。'));
   if (!(ephemeral && !options.keepState)) {
-    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : ''));
+    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + trialMode());
   }
   if (trace) console.log('（已启用 WORKNERVE_DSH_WORKBENCH_TRACE=1，仅打印固定 Host 状态标记。）');
   console.log('');
 }
 
+function trialMode() {
+  if (options.audit) return ' --live-r101 --audit ' + options.audit;
+  return options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : '';
+}
+
 function mapDatabase() {
+  if (options.audit) return join(stateDir, 'worknerve-nextgen-' + options.audit + '.sqlite');
   if (options.live) return join(stateDir, 'worknerve-nextgen-source.sqlite');
   return process.env.WORKNERVE_DSH_NEXTGEN_DB || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
 }
@@ -255,7 +269,8 @@ function startHost({ executable, cli, temp, dbPath }) {
   // The two modes are isolated by separate SQLite files under this trial state.
   env.WORKNERVE_DSH_WORKBENCH_MODE = options.legacy ? 'r101' : 'nextgen';
   if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = mapDatabase();
-  if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
+  if (source?.audit) env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT = JSON.stringify(source.audit);
+  else if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
   if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
@@ -317,7 +332,7 @@ async function shutdown(reason, code = 0) {
         console.log('继续试用: 使用同一 --state 路径重新运行本脚本；清理: 仅删除该试用目录。');
       } else if (options.keepState) {
         console.log('已保留临时试用目录: ' + stateDir);
-        console.log('继续试用: node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.legacy ? ' --r101' : ''));
+        console.log('继续试用: node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + trialMode());
       } else if (removed) {
         console.log('已清理自动创建的临时状态目录: ' + stateDir);
       }
@@ -358,7 +373,8 @@ try {
   }
   await prepareState();
   const prepared = await prepareProfile();
-  if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource({ rollover: options.rollover });
+  if (options.audit) source = await (await import('./trial-release-log.mjs')).startTrialReleaseLog(options.audit);
+  else if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource({ rollover: options.rollover });
   if (options.rollover) {
     // Preserve the simulation across restarts without writing the source DB.
     const path = join(stateDir, '.worknerve-rollover-start');

@@ -44,7 +44,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
   if (!mode) return;
   const trace = options.trace;
   const url = process.env.WORKNERVE_DSH_NEXTGEN_R101_URL;
-  const source = url === undefined ? undefined : scheduleFeed(url, trace);
+  const audit = process.env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT;
+  if (url !== undefined && audit !== undefined) throw new Error('Choose one synthetic schedule operation');
+  const source = audit !== undefined ? scheduleFeed({ audit: JSON.parse(audit) }, trace)
+    : url === undefined ? undefined : scheduleFeed(url, trace);
   const evaluationClock = source && deadlineClock(process.env.WORKNERVE_DSH_NEXTGEN_CLOCK);
   const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
@@ -62,7 +65,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
           databasePath, calendar: options.calendar ?? (await demoCalendar!).subscription, ...(evaluationClock ? { evaluationClock } : {}),
-          ...(source ? { r101Stream: source.stream } : {})
+          ...source?.binding
         });
         if (created.meta().version === 0) {
           const initial = await created.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });

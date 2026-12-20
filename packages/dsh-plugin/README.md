@@ -63,6 +63,25 @@ node scripts/trial-dsh-workbench.mjs
 
 可用 `node tests/host/dsh-nextgen-map.mjs --source` 复跑桌面和手机视口，故障注入见[独立来源回归](../../tests/integration/nextgen-schedule-source.test.mjs)。
 
+### 用另一种原生流程核对改期
+
+在已构建且已配置临时试用环境的仓库运行 `node scripts/trial-dsh-workbench.mjs --live-r101 --audit cedar`。进入“需求动态”，点 R-101，等第一次改期到达。点 12/15 的改期并展开“查看改期依据”。保持详情打开，到第二次改期时仍能看到所选记录，同时看到当前交付改为 12/22。验证节点仍为 12/20。原生编号是 `CEDAR-7` 和 `CEDAR-8`，来源末尾是 `shipOn`。用 `--state` 重启可接续，换成 `--audit orchid` 可走另一套流程。每个组织使用独立的试用库。
+
+| 合成变更台 | 可证明交付日的输入 | 不足以改期的输入 |
+| --- | --- | --- |
+| Orchid | 直接发布流程的状态 30，发布审计和 `plannedDate` 字段的前后值一致 | 仅看到编辑申请 |
+| Cedar | 评审流程的状态 70，核准审计和 `shipOn` 字段的前后值一致 | 状态 30 仍待核准。`plannedDate` 是测试日期，即使变更也不能当成交付日 |
+
+**后端装配。** 可信宿主在 `createNextGenWorkspaceRuntime` 的选项中传入 `r101Source: { operation: 'release.audit.read', tenant: 'cedar', port }`，端口由本次独立本机合成进程提供。首次仍提交 `buildR101SourceBaseline()`，之后使用 `runtime.pollR101(signal)`。该选项和原双页 `r101Stream` 互斥，两者均可搭配订阅日历。试用脚本只向安装版宿主传入自己创建的来源。浏览器不能配置来源或提供候选。
+
+1. [受信读取端口](../worknerve/src/infrastructure/release-read.ts)只读固定的本机路径，每页复核授权。一次读取共用 5 秒和 64 KiB 解码预算，禁止重定向。[平台 Connector](../worknerve/src/domains/adapter/release-log.ts)按原生游标取得同一快照中的工单、编辑和审计，核对范围、顺序、终页及记录数。
+2. [流程规则](../worknerve/src/domains/adapter/release-rules.ts)独立于平台分页。[确定性 Mapper](../worknerve/src/domains/adapter/release-mapping.ts)核对生效状态、字段、前后值、编辑引用及审计依据，只提出一条改期候选。新流程须另行核实并审查。未知流程、歧义和缺页都保留上次确认的计划。
+3. [可信装配](../worknerve/src/composition/schedule-source.ts)沿用两种来源共同的排期校验、缺版恢复和事务。工作区版本、来源修订和规则版本各自独立。SQLite 的 `nextgen_schedule_origin` 以审计编号和来源修订关联工作区版本，留存受保护的流程、规则、快照和编辑引用，供后续核实。没有原生依据的旧记录不补写。查询和 SSE 继续按原授权返回改期依据。日历共用账号绑定、取消和时限，仍按整窗独立替换。
+
+**离线验证。** 运行 `node scripts/replay-r101.mjs cedar` 或 `node scripts/replay-r101.mjs orchid` 可逐版重放合成样本。加 `--stdin` 可从标准输入读取一次合成修订的 UTF-8 JSON 页数组，格式见[独立发布器](../../scripts/trial-release-log.mjs)。结果包含规则、字段与候选证据，失败时只给出固定的原因和适用页码。退出码 0 表示映射通过，1 表示候选被拒，2 表示输入或参数无效。回放不联网、不打开工作区、不安装规则、不签发批准。当前只验证明确发生的两次 R-101 合成改期，不覆盖生产制品、通用同步或真实企业权限。
+
+用 `node --test tests/integration/nextgen-release-log.test.mjs` 验证两个组织及异常恢复，用 `node tests/host/dsh-nextgen-map.mjs --audit` 复跑 Cedar 在安装版 DSH Web 的桌面操作、手机视口重启和撤权。
+
 ### 只跨日，不改计划
 
 在新的试用目录运行 `node scripts/trial-dsh-workbench.mjs --live-r101 --rollover`。打开 R-101，等到交付改为 12/22，保持窗口开启。这个演练在两次改期后暂停交付物更新。工作区版本停在 3，验证节点和交付分别计时。

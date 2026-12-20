@@ -16,6 +16,10 @@ type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; d
 export type ScheduleCursor = Readonly<{ stream: string; revision: number; digest: string; pendingThrough?: number }>;
 export type ScheduleCommit = Readonly<{
   cursor: ScheduleCursor; expectedVersion: number; subject: string; generation: number;
+  origin?: Readonly<{
+    rule: string; field: string; process: string; state: number; action: string;
+    snapshot: string; editId: string; auditId: string;
+  }>;
 }>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
@@ -170,6 +174,19 @@ export function createNextGenStore(database: Database) {
           generation INTEGER NOT NULL, binding TEXT NOT NULL,
           revision INTEGER NOT NULL CHECK(revision > 0), reading TEXT NOT NULL
         ) STRICT;`)
+    },
+    {
+      version: 5,
+      name: 'nextgen-schedule-origin',
+      revision: 'nextgen-schedule-origin-2026-12-20',
+      // Private refs for evidence review. Never synthesize native bindings
+      // for previous workspaces or copy the source pages into a projection.
+      apply: db => db.exec(`
+        CREATE TABLE nextgen_schedule_origin (
+          workspace_version INTEGER PRIMARY KEY REFERENCES nextgen_snapshot_version(version),
+          source_revision INTEGER NOT NULL UNIQUE, audit_id TEXT NOT NULL UNIQUE,
+          binding TEXT NOT NULL, generation INTEGER NOT NULL, refs_json TEXT NOT NULL
+        ) STRICT;`)
     }
   ]);
 
@@ -236,7 +253,7 @@ export function createNextGenStore(database: Database) {
     return c;
   }
 
-  // Seeing a later two-page revision is not permission to apply it. Keep
+  // Seeing a later revision is not permission to apply it. Keep
   // just the missing upper bound across a 204, a restart or a partial catch-up.
   // The same statement fences the cursor and the grant. No business commit.
   function recordScheduleGap(prior: ScheduleCursor, through: number, subject: string, generation: number): boolean {
@@ -342,6 +359,12 @@ export function createNextGenStore(database: Database) {
       run('INSERT INTO nextgen_receipt(command,digest,source_revision,version,token,committed_at) VALUES(?,?,?,?,?,?)', command, digest, sourceRevision, version, token, committedAt);
       run('INSERT INTO nextgen_snapshot_version(version,digest,source_revision,snapshot_json,created_at) VALUES(?,?,?,?,?)', version, digest, sourceRevision, json(snapshot), committedAt);
       if (schedule) {
+        if (schedule.origin) {
+          const { auditId, ...refs } = schedule.origin;
+          run(`INSERT INTO nextgen_schedule_origin(workspace_version,source_revision,audit_id,binding,generation,refs_json)
+            VALUES(?,?,?,?,?,?)`, version, schedule.cursor.revision, auditId, schedule.cursor.stream,
+            schedule.generation, json({ format: 1, ...refs }));
+        }
         const pending = checkpoint?.pendingThrough;
         const cursor = pending && pending > schedule.cursor.revision
           ? { ...schedule.cursor, pendingThrough: pending } : schedule.cursor;

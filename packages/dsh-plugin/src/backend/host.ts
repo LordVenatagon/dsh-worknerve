@@ -76,7 +76,8 @@ async function install(ctx: any, calendar?: NextGenCalendarSubscription) {
     return Math.floor(parsed);
   })();
   if (process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen' &&
-      process.env.WORKNERVE_DSH_NEXTGEN_R101_URL !== undefined && externalSourceConfigured)
+      (process.env.WORKNERVE_DSH_NEXTGEN_R101_URL !== undefined ||
+       process.env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT !== undefined) && externalSourceConfigured)
     throw new Error('Choose one synthetic schedule reader');
   const dbPath = databasePath();
   let runtime: ManagedRuntime | undefined;

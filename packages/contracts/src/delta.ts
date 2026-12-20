@@ -571,7 +571,7 @@ type StrictJsonResult =
   | Readonly<{ ok: true; value: unknown }>
   | Readonly<{ ok: false; failure: 'invalid-unicode' | 'duplicate-property' | 'invalid-number' | 'invalid-json' }>;
 
-function parseStrictJson(text: string): StrictJsonResult {
+export function parseStrictJson(text: string): StrictJsonResult {
   try {
     return { ok: true, value: new StrictJsonParser(text).parse() };
   } catch (error) {

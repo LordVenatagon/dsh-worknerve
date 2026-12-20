@@ -2,13 +2,15 @@ import type { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
 import { createHttpSyntheticRequirementsSource, readRequirementReadUnit } from './synthetic-source.ts';
 
 type Runtime = ReturnType<typeof createNextGenWorkspaceRuntime>;
+type Source = NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['r101Source']>;
 type Health = 'connecting' | 'current' | 'gap' | 'unavailable' | 'invalid';
 
 // An explicit isolated synthetic provider only. The stable ID in the path
 // survives ephemeral ports. No hostnames, redirects, credentials or query.
-export function scheduleFeed(url: string, trace: boolean) {
-  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/requirements\/([a-zA-Z0-9_-]{1,64})$/.exec(url);
-  if (!match || Number(match[1]) > 65535 || new URL(url).href !== url)
+export function scheduleFeed(source: string | Readonly<{ audit: Source }>, trace: boolean) {
+  const url = typeof source === 'string' ? source : undefined;
+  const match = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/requirements\/([a-zA-Z0-9_-]{1,64})$/.exec(url);
+  if (url !== undefined && (!match || Number(match[1]) > 65535 || new URL(url).href !== url))
     throw new Error('Invalid local schedule provider');
   let state: Health = 'connecting';
   const listeners = new Set<(status: Health) => void>();
@@ -38,8 +40,8 @@ export function scheduleFeed(url: string, trace: boolean) {
     let failures = 0;
     async function poll() {
       if (signal.aborted) return;
-      const outcome = await runtime.receiveR101(after =>
-        readRequirementReadUnit(createHttpSyntheticRequirementsSource(url, { after, signal }), { acceptDelivery: true }))
+      const outcome = await (url === undefined ? runtime.pollR101(signal) : runtime.receiveR101(after =>
+        readRequirementReadUnit(createHttpSyntheticRequirementsSource(url, { after, signal }), { acceptDelivery: true })))
         .catch(() => 'unavailable' as const);
       if (signal.aborted) return;
       if (outcome === 'revoked') return stop();
@@ -58,7 +60,8 @@ export function scheduleFeed(url: string, trace: boolean) {
   }
 
   return {
-    stream: match[2], start, stop,
+    binding: typeof source === 'string' ? { r101Stream: match![2] } : { r101Source: source.audit },
+    start, stop,
     subscribe(listener: (status: Health) => void) {
       listener(state);
       listeners.add(listener);

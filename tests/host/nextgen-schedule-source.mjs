@@ -10,7 +10,9 @@ async function workspace(page, version) {
   return (await result.json()).snapshot;
 }
 
-export async function scheduleJourney({ page, app, attr, button, read, assertRestored, key, snap }) {
+export async function scheduleJourney({ page, app, attr, button, read, assertRestored, key, snap, audit = false }) {
+  const prefix = audit ? 'CEDAR-' : 'TRIAL-101-';
+  const capture = name => snap(audit ? name.replace('source-', 'audit-') : name);
   const initial = await workspace(page);
   assert.equal(initial.version, 1);
   assert.equal(initial.requirements.length, 22);
@@ -25,7 +27,7 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await attr('label', 'R-101').click();
   await delay(600);
   const camera = await read();
-  await snap('source-18');
+  await capture('source-18');
 
   // No control, reload, UI source step or injected frame. Open the first
   // record before the publisher releases its second independent read unit.
@@ -41,12 +43,13 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   const proof = chosen.locator('summary');
   await proof.click();
   await expect(proof).toBeFocused();
-  await expect(chosen).toContainText('TRIAL-101-7');
+  await expect(chosen).toContainText(prefix + '7');
+  if (audit) await expect(chosen).toContainText('change-desk/cedar/gated/R-101/shipOn');
   await expect(chosen).toContainText('联调窗口后移');
   await expect(panel.locator('[data-next-timing]')).toContainText('与当前交付同日');
   await delay(460);
   const reading = await read();
-  await snap('source-20');
+  await capture('source-20');
 
   await expect(app()).toHaveAttribute('data-version', '3', { timeout: 23000 });
   await expect(proof).toBeFocused();
@@ -59,12 +62,12 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   assert.equal(at22.requirements[0].currentPlan, '2026-12-22');
   assert.deepEqual(at22.requirements[0].nextNode, row.nextNode);
   assert.deepEqual(at22.requirements.slice(1), initial.requirements.slice(1));
-  assert.deepEqual(at22.requirements[0].changes.map(c => c.basis.id), ['TRIAL-101-7', 'TRIAL-101-8']);
-  await snap('source-22');
+  assert.deepEqual(at22.requirements[0].changes.map(c => c.basis.id), [prefix + '7', prefix + '8']);
+  await capture('source-22');
   await chosen.getByRole('button', { name: '定位新计划' }).click();
   const located = attr('located', 'R-101/change/0');
   await expect(located).toContainText('当时计划 12/20');
-  await snap('source-plan');
+  await capture('source-plan');
   await key('Escape');
   await expect(button('定位新计划')).toBeFocused();
   await assertRestored(reading, 'return to first proof');
@@ -72,7 +75,12 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await expect(chosen).toContainText('增加回退演练');
   await chosen.getByRole('button', { name: '定位发生时间' }).click();
   await expect(attr('located', 'R-101/change/1')).toContainText('14:45');
-  await snap('source-occurrence');
+  await capture('source-occurrence');
+  if (audit) {
+    assert.equal(at22.workCalendar.state, 'current');
+    assert.ok(at22.workCalendar.entries.some(e => e.label === '交付协调会'));
+    return { camera, reading, commitments: [18, 20, 22], node: row.nextNode.plannedDate };
+  }
 
   // Stay on the original edition through an independent revision. Then
   // leave that edition open when the implementation submits its evidence.
@@ -145,6 +153,27 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   assert.ok(!final.unread.some(n => n.id === 'DOC-101-DESIGN-R3'));
   await snap('source-return');
   return { camera, reading, commitments: [18, 20, 22], node: row.nextNode.plannedDate };
+}
+
+export async function auditRestart({ page, app, attr, button, snap }) {
+  await expect(app()).toHaveAttribute('data-version', '3');
+  const prior = await workspace(page, 2), current = await workspace(page);
+  assert.equal(prior.requirements[0].currentPlan, '2026-12-20');
+  assert.equal(current.requirements[0].currentPlan, '2026-12-22');
+  assert.deepEqual(current.requirements[0].changes.map(c => c.basis.id), ['CEDAR-7', 'CEDAR-8']);
+  await attr('day-summary', '2026-12-15').tap();
+  await attr('reading', 'R-101/change/1').tap();
+  const selected = app().locator('#mp-inspector .wn-record[data-chosen=true]');
+  await selected.locator('summary').tap();
+  await expect(selected).toContainText('CEDAR-8');
+  await expect(selected).toContainText('change-desk/cedar/gated/R-101/shipOn');
+  await snap('audit-mobile');
+  await button('关闭详情').tap();
+  await button('合成数据与连接').tap();
+  await button('撤销合成授权').tap();
+  await expect(app()).toHaveCount(0);
+  const denied = await page.request.get(new URL('/__worknerve_next/workspace?requirementId=R-101', page.url()).href);
+  assert.equal(denied.status(), 403);
 }
 
 export async function afterRestart({ page, app, attr, button, snap }) {

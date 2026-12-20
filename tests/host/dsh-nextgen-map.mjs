@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--rollover'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source or --rollover.');
+for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--audit', '--rollover'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source, --audit or --rollover.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -26,11 +26,12 @@ let db = join(state, 'map.sqlite');
 const record = process.env.WORKNERVE_MAP_RECORD === '1';
 const evidence = { started: new Date().toISOString(), screenshots: [], positions: [], events: [], errors: [] };
 let child, exited, browser, page;
-function start(live = false, rollover = false, launcher = 'scripts/trial-dsh-workbench.mjs') {
+function start(live = false, rollover = false, launcher = 'scripts/trial-dsh-workbench.mjs', audit = false) {
   const env = { ...process.env, WORKNERVE_DSH_NEXTGEN_DB: db, WORKNERVE_DSH_WORKBENCH_TRACE: '1' };
   delete env.WORKNERVE_DSH_WORKBENCH_MODE;
   delete env.WORKNERVE_DSH_WORKBENCH_DB;
-  child = spawn(process.execPath, [launcher, '--state', state, ...(live ? ['--live-r101'] : []), ...(rollover ? ['--rollover'] : [])],
+  child = spawn(process.execPath, [launcher, '--state', state, ...(live ? ['--live-r101'] : []),
+    ...(rollover ? ['--rollover'] : []), ...(audit ? ['--audit', 'cedar'] : [])],
     { env, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   exited = new Promise(resolve => child.once('close', resolve));
   child.stderr.resume();
@@ -828,7 +829,8 @@ try {
       const { seedShared } = await import('./nextgen-shared.mjs');
       await seedShared(db);
     }
-    await enter(await start(name === 'source' || name === 'rollover', name === 'rollover', launcher), size, record ? { ...options, recordVideo: { dir, size } } : options);
+    await enter(await start(['source', 'rollover', 'audit'].includes(name), name === 'rollover', launcher, name === 'audit'),
+      size, record ? { ...options, recordVideo: { dir, size } } : options);
     evidence[name] = await journey({ page, app, attr, button, read, assertRestored, key, point, snap, recording: record });
     const video = page.video();
     await page.close();
@@ -867,6 +869,15 @@ try {
     await page.close();
     await stop();
     evidence.events.push('two source reschedules, document revision, completion proof, exact timeline return, mobile restart and revoke');
+  }
+  if (run('--audit')) {
+    const { scheduleJourney, auditRestart } = await import('./nextgen-schedule-source.mjs');
+    await exercise('audit', input => scheduleJourney({ ...input, audit: true }));
+    await enter(await start(true, false, undefined, true), { width: 390, height: 844 }, { hasTouch: true });
+    await auditRestart({ page, app, attr, button, snap });
+    await page.close();
+    await stop();
+    evidence.events.push('change desk native audit, Cedar shipOn evidence, calendar, mobile restart and revoke');
   }
   if (run('--calendar')) {
     const { calendarJourney } = await import('./nextgen-calendar.mjs');

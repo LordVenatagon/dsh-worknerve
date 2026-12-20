@@ -83,7 +83,8 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
         { version: 1, name: 'nextgen-baseline' },
         { version: 2, name: 'nextgen-event-context' },
         { version: 3, name: 'nextgen-notice-arrival' },
-        { version: 4, name: 'nextgen-work-calendar' }
+        { version: 4, name: 'nextgen-work-calendar' },
+        { version: 5, name: 'nextgen-schedule-origin' }
       ], 'NextGen schema migrations are recorded in order');
     } finally { db.close(); }
   }
@@ -511,6 +512,7 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
   ].map(sql => db.prepare(sql).all());
   const before = inspectDatabase(databasePath, db => {
     db.exec(`DROP TABLE worknerve_schema_migration;
+      DROP TABLE nextgen_schedule_origin;
       DROP TABLE nextgen_calendar;
       ALTER TABLE nextgen_event DROP COLUMN environment;
       ALTER TABLE nextgen_event DROP COLUMN version;
@@ -533,14 +535,14 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
       assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       const rows = db.prepare('SELECT * FROM worknerve_schema_migration ORDER BY version').all();
-      assert.equal(rows.length, 4);
+      assert.equal(rows.length, 5);
       if (ledger) assert.deepEqual(rows, ledger);
       ledger = rows;
     });
   }
 });
 
-for (const step of [3, 4]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
+for (const step of [3, 4, 5]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
   const databasePath = scratch(t);
   const open = () => createNextGenWorkspaceRuntime({ databasePath });
   const initial = open();
@@ -548,6 +550,7 @@ for (const step of [3, 4]) test('a failed upgrade at step ' + step + ' rolls bac
   initial.close();
   inspectDatabase(databasePath, db => db.exec(`
     DELETE FROM worknerve_schema_migration WHERE version > 1;
+    DROP TABLE nextgen_schedule_origin;
     DROP TABLE nextgen_calendar;
     ALTER TABLE nextgen_event DROP COLUMN environment;
     ALTER TABLE nextgen_unread DROP COLUMN arrived_in;
@@ -559,6 +562,7 @@ for (const step of [3, 4]) test('a failed upgrade at step ' + step + ' rolls bac
     assert.ok(!db.prepare('PRAGMA table_info(nextgen_event)').all().some(r => r.name === 'environment'));
     assert.ok(!db.prepare('PRAGMA table_info(nextgen_unread)').all().some(r => r.name === 'arrived_in'));
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_calendar'").get(), undefined);
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_schedule_origin'").get(), undefined);
     db.exec('DROP TRIGGER fail_step');
   });
   const retry = open();

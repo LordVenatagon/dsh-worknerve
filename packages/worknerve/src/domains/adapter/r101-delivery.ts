@@ -6,7 +6,7 @@ import { canonicalJsonText } from './nextgen.ts';
 // A synthetic R-101 read may publish a new edition, or record a specific
 // implementation finishing against a known edition. It cannot submit a
 // partial workspace, free-form edges, test outcomes or a release decision.
-type Delivery = Readonly<{
+export type Delivery = Readonly<{
   taskId: string; eventId: string; summary: string; documentId: string; version: string;
 } & ({ kind: 'revision'; replaces: string; previousVersion: string; text: string }
   | { kind: 'implementation-completed' })>;
