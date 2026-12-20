@@ -10,6 +10,7 @@ import type {
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 import { applySqliteMigrations } from './sqlite-migrations.ts';
+import { sessionMigration, sessionRecords } from './native-sessions.ts';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
 type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
@@ -191,7 +192,8 @@ export function createNextGenStore(database: Database) {
           UNIQUE(binding,source_revision), UNIQUE(binding,audit_id),
           UNIQUE(binding,edit_id), UNIQUE(binding,snapshot_id)
         ) STRICT;`)
-    }
+    },
+    sessionMigration
   ]);
 
   // Optional projection. A pre-text workspace has no rows to backfill,
@@ -684,6 +686,10 @@ export function createNextGenStore(database: Database) {
       if (!denied) run('DELETE FROM nextgen_meta WHERE key=? AND value=?', guard, owner);
     } finally { database.close(); }
   }
-  return { meta, getGrant, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
+  const sessions = sessionRecords(database, owner, (s, version) => {
+    const grant = getGrant(s.subject);
+    return !!grant?.active && grant.generation === s.generation && (version === undefined || version === meta().version);
+  });
+  return { meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

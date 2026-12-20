@@ -59,6 +59,7 @@ export const styles = `
     border-bottom: 1px solid var(--line); user-select: none; font-size: 13px; white-space: nowrap;
   }
   & .wn-head { height: 61px; gap: 12px }
+  & .wn-head [data-exit-workspace] { color: var(--accent); font-weight: 600; min-height: 34px; padding-inline: 5px; border-radius: 7px; background: var(--accent-bg) }
   & .wn-logo { display: grid; place-items: center; width: 32px; height: 32px; color: #fff;
     background: #007867; border-radius: 10px; box-shadow: inset 0 1px 1px #ffffff44 }
   & .wn-brand { font-size: 18px; gap: 10px; letter-spacing: -.55px; padding-right: 4px }

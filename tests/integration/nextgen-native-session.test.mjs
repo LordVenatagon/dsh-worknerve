@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
+
+const host = { namespace: 'trial-1', workspaceId: 'workspace-1', sessionId: 'session-1', createdAt: 1 };
+const req = { kind: 'requirement', requirementId: 'R-101', id: 'R-101' };
+const phase = { ...req, kind: 'phase', id: 'PH-101-1' };
+const task = { ...req, kind: 'task', id: 'T-101-1-1' };
+const at = '2026-12-20T03:30:00Z';
+const cmd = (revision, target, action, requestId = 'command-' + revision) =>
+  ({ revision, target, action, requestId, version: 1 });
+
+async function environment(t, edit) {
+  const dir = mkdtempSync(join(tmpdir(), 'worknerve-native-'));
+  const databasePath = join(dir, 'workspace.sqlite');
+  let runtime = createNextGenWorkspaceRuntime({ databasePath });
+  t.after(() => { runtime.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 4 }); });
+  const observation = structuredClone(buildBuiltinNextGenRevision(1));
+  edit?.(observation.requirements.find(r => r.id === req.id));
+  const ingest = await runtime.ingest(observation, { expectedEpoch: 1 });
+  assert.equal(ingest.status, 'ok');
+  return {
+    runtime, databasePath, session: runtime.openSession(host),
+    restart() {
+      runtime.close();
+      runtime = createNextGenWorkspaceRuntime({ databasePath });
+      return runtime;
+    }
+  };
+}
+
+test('Explicit native links, future scope and witnessed Turn are independent and replay-safe', async t => {
+  const { runtime, session, restart } = await environment(t);
+  assert.equal(session.page({ ...task, requirementId: 'R-102' }), undefined);
+  assert.equal(session.mutate(cmd(0, { ...req, id: 'R-102' }, 'attach')), undefined);
+  assert.deepEqual(session.mutate(cmd(0, req, 'attach')), { revision: 1, replayed: false });
+  assert.deepEqual(session.mutate(cmd(0, req, 'attach')), { revision: 1, replayed: true });
+  assert.equal(session.mutate(cmd(0, phase, 'attach')), undefined);
+  assert.equal(session.mutate(cmd(0, phase, 'attach', 'stale')), undefined);
+  assert.equal(session.begin(1, 1, 1, at), undefined);
+  assert.equal(session.mutate(cmd(1, task, 'focus')).revision, 2);
+  const first = session.begin(2, 2, 2, at);
+  const facts = first.context();
+  assert.equal(facts.target.id, task.id);
+  assert.equal(facts.currentPlan, '2026-12-26');
+  assert.equal(facts.change.basis.id, 'SYN-R101-2026-12-26');
+  assert.ok(Buffer.byteLength(JSON.stringify(facts)) <= 2048);
+  for (const extra of ['documents', 'related', 'phases', 'people', 'agentActivities', 'evidence']) assert.ok(!(extra in facts));
+  assert.equal(session.begin(2, 2, 2, at), undefined);
+  assert.equal(session.mutate(cmd(2, phase, 'focus')).revision, 3);
+  assert.equal(session.begin(3, 3, 2, at), undefined); // queued before the switch
+  assert.equal(first.context().target.id, task.id);
+  assert.equal(first.read(2), false);
+  assert.equal(first.read(1), true);
+  assert.equal(first.end('completed'), true);
+  assert.equal(first.context(), undefined);
+  const selected = session.page(phase);
+  assert.equal(selected.links.length, 3);
+  assert.deepEqual(selected.links.filter(link => link.primary).map(link => link.id), [phase.id]);
+  assert.equal(session.page(task).related[0].activities[0].readVersion, 1);
+  assert.equal(runtime.query('A', { kind: 'requirement', requirementId: req.id }).requirement.lifecycle, 'active');
+  const pending = session.begin(4, 4, 3, at);
+  assert.equal(pending.context().target.id, phase.id);
+  const resumed = restart().openSession(host);
+  assert.equal(pending.context(), undefined);
+  assert.equal(resumed.page(phase).related[0].activities[0].state, 'unknown');
+  assert.equal(resumed.page(task).related[0].activities[0].state, 'completed');
+  assert.equal(resumed.begin(4, 4, 3, at), undefined);
+  assert.equal(resumed.mutate(cmd(3, phase, 'clear')).revision, 4);
+  assert.equal(resumed.begin(5, 5, 4, at), undefined);
+  assert.ok(!resumed.page().links.some(link => link.primary));
+});
+
+test('Revocation, unlink/relink, namespace changes and stale source commands never retarget a live turn', async t => {
+  const { runtime, session, restart } = await environment(t);
+  session.mutate(cmd(0, req, 'focus'));
+  const active = session.begin(10, 1, 1, at);
+  for (const replacement of [{ workspaceId: 'other' }, { namespace: 'clone' }, { sessionId: 'fork' }, { createdAt: 2 }]) {
+    const other = runtime.openSession({ ...host, ...replacement });
+    assert.equal(other.page().links.length, 0);
+    if (replacement.namespace || replacement.workspaceId) assert.equal(other.page(req).related.length, 0);
+    assert.equal(other.begin(10, 1, 1, at), undefined);
+  }
+  assert.equal(runtime.openSession({ ...host, sessionId: 'peer' }).page(req).related.length, 1);
+  assert.equal(session.mutate(cmd(1, req, 'detach')).revision, 2);
+  assert.equal(session.mutate(cmd(2, req, 'focus')).revision, 3);
+  assert.equal(active.context(), undefined);
+  assert.equal(active.read(1), false);
+  assert.deepEqual(session.page(req).related[0].activities, []);
+  const later = session.begin(20, 2, 3, at);
+  assert.equal((await runtime.ingest(buildBuiltinNextGenRevision(2), { expectedEpoch: runtime.meta().epoch })).status, 'ok');
+  assert.equal(later.context().version, 2);
+  assert.equal(later.read(1), false);
+  assert.equal(session.mutate(cmd(3, req, 'detach')), undefined);
+  runtime.revoke('A');
+  assert.equal(session.valid(), false);
+  assert.equal(session.page(), undefined);
+  assert.equal(later.context(), undefined);
+  runtime.grant('A');
+  assert.equal(later.context(), undefined);
+  assert.equal(session.mutate(cmd(0, req, 'focus')), undefined);
+  assert.deepEqual(runtime.openSession(host).page().links, []);
+  assert.deepEqual(restart().openSession(host).page(req).related, []);
+});
+
+test('Partial, unknown and contradictory legacy schedules keep the target without an asserted date or latest basis', async t => {
+  for (const coverage of ['unknown', 'partial', 'complete']) {
+    const { session, databasePath } = await environment(t, r => {
+      if (coverage !== 'complete') { r.scheduleCoverage = coverage; r.currentPlan = '2026-12-31'; }
+    });
+    if (coverage === 'complete') {
+      const db = new DatabaseSync(databasePath);
+      try {
+        db.prepare("UPDATE nextgen_change SET occurred_at='2026-12-16T06:50:00Z' WHERE requirement_id='R-101' AND prior='2026-12-18'").run();
+      } finally { db.close(); }
+    }
+    session.mutate(cmd(0, task, 'focus'));
+    const facts = session.begin(5, 1, 1, at).context();
+    assert.equal(facts.target.id, task.id);
+    assert.equal(facts.scheduleCoverage, coverage === 'complete' ? 'unknown' : coverage);
+    assert.equal(facts.change, undefined);
+    assert.equal(facts.currentPlan, undefined);
+    assert.equal(facts.plannedDate, undefined);
+  }
+});
+
+import { createNativeBindings } from '../../packages/dsh-plugin/src/backend/native-bindings.ts';
+
+// Fault injection only. The separate installed-host journey proves the real
+// service contracts, composer, queue, steps, tool, adapter and reverse route.
+async function exerciseAgent(t) {
+  const { runtime, session } = await environment(t);
+  const events = new Map();
+  const agent = {
+    id: host.sessionId, status: 'running', session: { id: host.sessionId, header: { id: host.sessionId, createdAt: 1 } },
+    inbox: { nextTurn: [], nextStep: [] }, options: { provider: 'tape', model: 'fixed' },
+    ctx: { on(type, fn) { events.set(type, fn); return () => events.delete(type); } }
+  };
+  let receive, tool, allowed = true;
+  const workspace = { id: host.workspaceId, sessionIds: [host.sessionId] };
+  const ctx = {
+    agents: { get: id => id === agent.id ? agent : undefined }, sessions: { get: () => agent.session },
+    workspaceRegistry: { list: () => [workspace], get: id => id === workspace.id ? workspace : undefined, archivedSessionIds: [] },
+    llm: { listProviders: () => [{ id: 'tape' }] },
+    tools: { register: definition => { tool = definition; } }, on() {}, effect() {}
+  };
+  const bridge = createNativeBindings(ctx, runtime, {
+    namespace: host.namespace, ...agent.options, available: () => allowed,
+    install: (_, handler) => { receive = handler; }
+  }, () => {});
+  const locator = { sessionId: agent.id, workspaceId: workspace.id, action: 'bindings' };
+  const handle = (body, current = () => true) => bridge.handle({ ...locator, ...body }, current);
+  const prepare = { mode: 'prepare', target: req, operation: 'focus', revision: 0, generation: 1, version: 1 };
+  const first = await handle(prepare);
+  const stale = await handle({ ...prepare, target: task });
+  const confirm = { mode: 'confirm', ticket: first.ticket };
+  assert.equal(await handle({ ...confirm, target: task }), undefined);
+  assert.equal(await handle(confirm, () => false), undefined);
+  assert.equal((await handle(confirm)).receipt.replayed, false);
+  assert.equal((await handle(confirm)).receipt.replayed, true);
+  assert.equal(await handle({ ...confirm, ticket: stale.ticket }), undefined);
+  const user = { id: 'message-1', source: { kind: 'user' } };
+  const event = (type, data) => events.get('session/event')?.(agent.session, { seq: 10, type, data });
+  const queue = () => {
+    agent.inbox.nextTurn = [user];
+    event('agent/inbox/spliced', { target: 'next-turn', inserted: [user] });
+  };
+  const exec = { agent, callId: 'call-1', rootCallId: 'call-1', signal: new AbortController().signal,
+    definition: tool, toolStep: { agent, declares: definition => definition === tool } };
+  function start(message = user) {
+    event('turn/start', { turn: 1 });
+    event('agent/inbox/spliced', { target: 'next-turn', inserted: [], removedCount: 1 });
+    event('step/start', { turn: 1, step: 1 });
+    event('user/message', message);
+    event('tool/call', { turn: 1, step: 1, name: tool.name, callId: exec.callId });
+  }
+  function result(text) {
+    event('tool/result', { turn: 1, step: 1, message: { toolCallId: exec.callId, content: [{ type: 'text', text }] } });
+    event('step/start', { turn: 1, step: 2 });
+  }
+  return { queue, start, result, event, tool, exec, session, runtime,
+    receive: text => receive(agent.id, exec.callId, text), drop: () => { allowed = false; } };
+}
+
+test('A queued input cannot move to a newer choice and a replaced entry is not a proven execution', async t => {
+  for (const mode of ['queued', 'replaced', 'steered', 'unobserved']) {
+    const a = await exerciseAgent(t);
+    if (mode !== 'unobserved') a.queue();
+    if (mode === 'queued') a.session.mutate(cmd(1, task, 'focus'));
+    a.start(mode === 'replaced' ? { id: 'another', source: { kind: 'user' } } : undefined);
+    if (mode === 'steered') a.event('agent/inbox/spliced', { target: 'next-step', inserted: [{ id: 'new' }] });
+    assert.equal(await a.tool.execute({}, a.exec), false);
+    assert.equal(a.receive('forged'), undefined);
+    assert.ok(!a.session.page().links.some(link => link.activities.some(item => item.readVersion)));
+  }
+});
+
+test('The irreversibility boundary is the verified next step, with one-use receipts and fresh authority', async t => {
+  for (const mode of ['revoke', 'route', 'detach', 'tamper', 'stale', 'ok']) {
+    const a = await exerciseAgent(t);
+    a.queue();
+    a.start();
+    assert.equal(await a.tool.execute({ subject: 'A' }, a.exec), false);
+    assert.equal(await a.tool.execute({}, { ...a.exec, parent: {} }), false);
+    assert.equal(await a.tool.execute({}, { ...a.exec, agent: { ...a.exec.agent } }), false);
+    const value = await a.tool.execute({}, a.exec);
+    assert.equal(value, true);
+    const receipt = a.tool.finalizeContent(a.exec, { value })[0].text;
+    assert.ok(!receipt.includes('R-101') && !receipt.includes('2026-12'));
+    assert.equal(a.receive(receipt), undefined);
+    a.result(mode === 'tamper' ? 'tampered' : receipt);
+    if (mode === 'route') a.drop();
+    if (mode === 'detach') a.session.mutate(cmd(1, req, 'detach'));
+    if (mode === 'revoke') a.runtime.revoke('A');
+    if (mode === 'stale') await a.runtime.ingest(buildBuiltinNextGenRevision(2));
+    assert.equal(a.receive('forged'), undefined);
+    assert.equal(a.receive(receipt)?.target.id, mode === 'ok' ? req.id : undefined);
+    assert.equal(a.receive(receipt), undefined);
+  }
+});

@@ -1,0 +1,128 @@
+import type { BusinessTarget, NativeActivity, NativeOutcome, VerifiedSession } from '@worknerve/contracts/nextgen';
+
+type Database = { exec(sql: string): void; prepare(sql: string): any };
+type Scope = VerifiedSession & { subject: string; generation: number };
+type Edge = { edge: string; target: BusinessTarget };
+type Mutation = { add: boolean; remove: boolean; primary: string | null };
+
+export const sessionMigration = {
+  version: 6, name: 'nextgen-native-session', revision: 'nextgen-native-session-2026-12-20',
+  apply: (db: Database) => db.exec(`
+    CREATE TABLE nextgen_session_scope (
+      scope TEXT PRIMARY KEY, partition TEXT NOT NULL, session_id TEXT NOT NULL, created INTEGER NOT NULL,
+      revision INTEGER NOT NULL, primary_edge TEXT
+    ) STRICT;
+    CREATE INDEX nextgen_session_reverse ON nextgen_session_scope(partition,session_id);
+    CREATE TABLE nextgen_session_edge (
+      edge TEXT PRIMARY KEY, scope TEXT NOT NULL REFERENCES nextgen_session_scope(scope),
+      target TEXT NOT NULL, added INTEGER NOT NULL, removed INTEGER
+    ) STRICT;
+    CREATE UNIQUE INDEX nextgen_active_link ON nextgen_session_edge(scope,target) WHERE removed IS NULL;
+    CREATE INDEX nextgen_subject_links ON nextgen_session_edge(target,scope) WHERE removed IS NULL;
+    CREATE TABLE nextgen_session_command (
+      scope TEXT NOT NULL, request_id TEXT NOT NULL, command TEXT NOT NULL, revision INTEGER NOT NULL,
+      confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(scope,request_id)
+    ) STRICT;
+    CREATE TABLE nextgen_native_turn (
+      scope TEXT NOT NULL, start INTEGER NOT NULL, turn INTEGER NOT NULL, edge TEXT NOT NULL REFERENCES nextgen_session_edge(edge),
+      revision INTEGER NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL, observed_at TEXT NOT NULL,
+      read_version INTEGER, PRIMARY KEY(scope,start)
+    ) STRICT;
+    CREATE INDEX nextgen_activity_edge ON nextgen_native_turn(edge,start DESC);
+  `)
+};
+
+function partition(s: Scope) {
+  return JSON.stringify([s.subject, s.generation, s.namespace, s.workspaceId]);
+}
+
+export function sessionRecords(db: Database, owner: string, current: (s: Scope, version?: number) => boolean) {
+  const one = (sql: string, ...args: unknown[]) => db.prepare(sql).get(...args);
+  const all = (sql: string, ...args: unknown[]) => db.prepare(sql).all(...args) as any[];
+  const run = (sql: string, ...args: unknown[]) => db.prepare(sql).run(...args);
+  // Every operation is scoped to the authenticated actor, grant, trusted DSH
+  // namespace, actual workspace and native session incarnation.
+  return (s: Scope) => {
+    const space = partition(s);
+    const scope = JSON.stringify([space, s.sessionId, s.createdAt]);
+    function snapshot() {
+      const head = one('SELECT revision, primary_edge FROM nextgen_session_scope WHERE scope=?', scope);
+      const edges: Edge[] = all('SELECT edge, target FROM nextgen_session_edge WHERE scope=? AND removed IS NULL ORDER BY added', scope)
+        .map(row => { const [requirementId, kind, id] = JSON.parse(row.target); return { edge: row.edge, target: { kind, requirementId, id } }; });
+      return { revision: Number(head?.revision ?? 0), primary: (head?.primary_edge ?? null) as string | null, edges };
+    }
+    const activities = (edge: string): NativeActivity[] => all(`SELECT start,turn,state,owner,observed_at,read_version
+       FROM nextgen_native_turn WHERE edge=? ORDER BY start DESC LIMIT 5`, edge).map(row => ({
+      start: row.start, turn: row.turn, observedAt: row.observed_at,
+      // No end event was witnessed before the trusted owner stopped.
+      state: row.state === 'running' && row.owner !== owner ? 'unknown' : row.state,
+      ...(row.read_version === null ? {} : { readVersion: row.read_version })
+    }));
+
+    function reverse(target: string) {
+      return all(`SELECT s.session_id, s.created, e.edge, e.edge=s.primary_edge AS chosen
+        FROM nextgen_session_edge e JOIN nextgen_session_scope s USING(scope)
+        WHERE s.partition=? AND e.target=? AND e.removed IS NULL ORDER BY e.rowid DESC LIMIT 32`, space, target)
+        .map(row => ({ sessionId: String(row.session_id), workspaceId: s.workspaceId, createdAt: Number(row.created),
+          primary: !!row.chosen, activities: activities(row.edge) }));
+    }
+
+    function mutate(input: { requestId: string; version: number; revision: number; action: string; target: string },
+      decide: (state: ReturnType<typeof snapshot>, newId: string) => Mutation | undefined) {
+      const { requestId, version, revision, action, target } = input;
+      const command = JSON.stringify([action, target, version, revision]);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const prior = one('SELECT command, revision FROM nextgen_session_command WHERE scope=? AND request_id=?', scope, requestId);
+        const apply = () => {
+          if (!current(s)) return;
+          if (prior) return prior.command === command ? { revision: Number(prior.revision), replayed: true } : undefined;
+          if (!current(s, version)) return;
+          const state = snapshot();
+          if (state.revision !== revision) return;
+          const edge = String(one('SELECT lower(hex(randomblob(16))) AS edge').edge);
+          const update = decide(state, edge);
+          if (!update) return;
+          run(`INSERT INTO nextgen_session_scope(scope,partition,session_id,created,revision,primary_edge) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision, primary_edge=excluded.primary_edge`,
+            scope, space, s.sessionId, s.createdAt, revision + 1, update.primary);
+          if (update.add) run('INSERT INTO nextgen_session_edge(edge,scope,target,added) VALUES(?,?,?,?)', edge, scope, target, revision + 1);
+          if (update.remove) run('UPDATE nextgen_session_edge SET removed=? WHERE scope=? AND target=? AND removed IS NULL', revision + 1, scope, target);
+          run('INSERT INTO nextgen_session_command(scope,request_id,command,revision) VALUES(?,?,?,?)', scope, requestId, command, revision + 1);
+          return { revision: revision + 1, replayed: false };
+        };
+        const result = apply();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
+
+    function begin(start: number, turn: number, revision: number, observedAt: string) {
+      // Single SQLite statement orders binding selection and Turn attribution.
+      return !!run(`INSERT INTO nextgen_native_turn(scope,start,turn,edge,revision,owner,state,observed_at)
+        SELECT s.scope,?,?,s.primary_edge,s.revision,?,'running',? FROM nextgen_session_scope s
+        JOIN nextgen_session_edge e ON e.edge=s.primary_edge AND e.scope=s.scope AND e.removed IS NULL
+        WHERE s.scope=? AND s.revision=? AND NOT EXISTS
+          (SELECT 1 FROM nextgen_native_turn WHERE scope=s.scope AND start>=?)`, start, turn, owner, observedAt, scope, revision, start).changes;
+    }
+
+    function active(start: number) {
+      const row = one(`SELECT e.target FROM nextgen_native_turn t JOIN nextgen_session_edge e ON e.edge=t.edge
+        WHERE t.scope=? AND t.start=? AND t.owner=? AND t.state='running' AND e.removed IS NULL`, scope, start, owner);
+      if (!row) return;
+      const [requirementId, kind, id] = JSON.parse(row.target);
+      return { requirementId, kind, id } as BusinessTarget;
+    }
+
+    function read(start: number, version: number) {
+      return !!run(`UPDATE nextgen_native_turn SET read_version=? WHERE scope=? AND start=? AND owner=? AND state='running' AND read_version IS NULL`,
+        version, scope, start, owner).changes;
+    }
+    function end(start: number, outcome: Exclude<NativeOutcome, 'running'>) {
+      return !!run(`UPDATE nextgen_native_turn SET state=? WHERE scope=? AND start=? AND owner=? AND state='running'`,
+        outcome, scope, start, owner).changes;
+    }
+    return { snapshot, reverse, activities, mutate, begin, active, read, end };
+  };
+}

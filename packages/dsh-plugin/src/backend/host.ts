@@ -7,6 +7,7 @@ import {
   readRequirementReadUnit,
   sourceCommandIdentity
 } from './synthetic-source.ts';
+import type { NativeTrial } from './native-agent.ts';
 import { registerNextGenRoutes } from './nextgen-host.ts';
 
 // Formal DSH Host entry for the WorkNerve synthetic requirements workbench.
@@ -56,11 +57,20 @@ export function withCalendarSubscription(calendar: NextGenCalendarSubscription) 
   return { name, inject: [...inject], apply: (ctx: any) => install(ctx, calendar) };
 }
 
+// Only the isolated trial launcher supplies this in-process controlled sink.
+export function withNativeSessions(native: NativeTrial) {
+  if (!native?.namespace || !native.available()) throw new TypeError('Missing native trial identity');
+  return {
+    name, inject: [...inject, 'agentLoop', 'agents', 'sessions', 'tools', 'sessionPersistence', 'workspaceRegistry', 'llm'],
+    apply: (ctx: any) => install(ctx, undefined, native)
+  };
+}
+
 export function apply(ctx: any) {
   return install(ctx);
 }
 
-async function install(ctx: any, calendar?: NextGenCalendarSubscription) {
+async function install(ctx: any, calendar?: NextGenCalendarSubscription, native?: NativeTrial) {
   const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
   const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
   const externalSourceConfigured = typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0;
@@ -415,7 +425,7 @@ async function install(ctx: any, calendar?: NextGenCalendarSubscription) {
   console.log('WORKNERVE_DSH_WORKBENCH_READY');
   // Additive NextGen Workspace Host API; registered only in nextgen mode so the
   // default R-101 workbench routes/state/DB remain byte-for-byte untouched.
-  registerNextGenRoutes(ctx, { trace, calendar });
+  await registerNextGenRoutes(ctx, { trace, calendar, native });
   if (trace) {
     console.log('WORKNERVE_DSH_SOURCE_POLL_CONFIG mode=' + sourceStatus.mode + ' pollMs=' + syntheticPollMs);
   }

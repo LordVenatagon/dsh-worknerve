@@ -54,7 +54,7 @@ function markTerms(h: any, text: string, query: string) {
     .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
 }
 
-export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
+export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('./native.ts').NativeUI) {
   const h = React.createElement;
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
@@ -474,7 +474,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       close();
       nav.locate(when, t.req, t, onCameraReturn(resume, source));
     };
-    const ui: UI = { h, v, nav, syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+    const ui: UI = { h, v, nav, native: v.viewer?.nativeSession ? native : undefined,
+      syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       locateTime: (target, when) => {
         const onReturn = readerReturn({ action: target.anchor ?? 'actual' });
         close();
@@ -599,6 +600,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         if (node) nav.go(node, true, undefined, onReturn);
       } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
+    layout(() => {
+      const destination = native?.destination();
+      if (!destination || !v.viewer?.nativeSession) return;
+      const { kind, id, requirementId: req } = destination;
+      const p = v.places.get(kind + '/' + id);
+      if (p && (kind === 'requirement' ? id : p.req) === req) {
+        visit({ kind, id, req });
+        commit([{ kind, id, req }]);
+      }
+    }, []);
     const detail = details.flatMap(t => resolveReading(t) ?? []).at(-1);
     const reading = detail?.kind === 'document' && (!detail.cluster || detail.cluster.every(t => t.kind === 'document'));
     const pageKey = detail && readingIdentity(detail);
@@ -757,7 +768,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
       theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
     };
     const hasBack = !!(nav.stack.length || c.key) && !local && !whole;
+    const toSession = native && h('button', { type: 'button', 'aria-label': '返回会话',
+      'data-exit-workspace': '', onClick: () => { flush(); native.exit(); } }, '会话');
     const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
+      toSession,
       hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': '返回上个位置',
           onClick: () => nav.back() }, icon(h, 'chevron-left', 18), '返回')
         : h('button', { type: 'button', className: 'wn-phone-title', onClick: () => toggle('index'),
@@ -776,6 +790,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge) {
         icon(h, 'activity', 20), !!unread.size && h('b', null, unread.size)),
       control(h, 'options', '地图工具', () => toggle('tools'), { 'aria-expanded': menu === 'tools' }));
     const primary = phoneHead || h('header', { className: 'wn-head' },
+      toSession,
       h('button', { type: 'button', className: 'wn-brand', 'aria-label': 'WorkNerve 返回当前进度', onClick: () => nav.reset() },
         h('span', { className: 'wn-logo' }, icon(h, 'map', 21)), h('b', null, 'WorkNerve')),
       h('span', { className: 'wn-separator' }, '/'),

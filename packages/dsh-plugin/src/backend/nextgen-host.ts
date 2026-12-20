@@ -5,6 +5,8 @@ import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
 import { parseStrictJson } from '@worknerve/contracts/delta';
 import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
+import type { NativeTrial } from './native-agent.ts';
+import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
 import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions } from './nextgen-synthetic.ts';
 
@@ -13,7 +15,7 @@ const base = '/__worknerve_next';
 
 // One small control envelope. Decode once, including across split UTF-8
 // sequences, and reject duplicates before a command can be selected.
-async function readControl(request: any): Promise<JsonObject | undefined> {
+async function readControl(request: any, native: boolean): Promise<JsonObject | undefined> {
   const bytes = Buffer.alloc(1024);
   let size = 0;
   try {
@@ -31,6 +33,7 @@ async function readControl(request: any): Promise<JsonObject | undefined> {
     if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) return;
     const body = parsed.value as JsonObject;
     if (typeof body.action !== 'string' || !Object.hasOwn(body, 'action')) return;
+    if (native && body.action === 'bindings') return body;
     const seen = body.action === 'seen';
     if (seen && (!Object.hasOwn(body, 'receipt') || typeof body.receipt !== 'string')) return;
     if (Object.keys(body).length === (seen ? 2 : 1)) return body;
@@ -55,7 +58,7 @@ function deadlineClock(mode?: string) {
   };
 }
 
-export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription }): void {
+export async function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription; native?: NativeTrial }) {
   const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen';
   if (!mode) return;
   const trace = options.trace;
@@ -126,6 +129,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
       await dispose();
     };
   });
+
+  const notifications = new Set<() => void>();
+  const native = options.native && createNativeBindings(ctx, await ensureRuntime(), options.native,
+    () => { for (const notify of notifications) notify(); });
 
   const register = (path: string, handler: (request: any, response: any) => Promise<void> | void) => {
     ctx.effect(() => ctx.webServer.register({
@@ -205,7 +212,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
   // same status/reason and never reveals an identity on its own.
   const demoViewer: NextGenViewer = {
     personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份',
-    ...(demoCalendar ? { calendarSimulation: true } : {})
+    ...(demoCalendar ? { calendarSimulation: true } : {}),
+    ...(native ? { nativeSession: true } : {})
   };
   register(base + '/viewer', async (request: any, response: any) => {
     const allowed = admit(request);
@@ -229,7 +237,8 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     const view = active.openView('A');
     if (!view) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    const selector = selectorFromUrl(url);
+    const bindingsOnly = native && url.searchParams.size === 1 && url.searchParams.get('bindings') === '1';
+    const selector = bindingsOnly ? { kind: 'workspace' } : selectorFromUrl(url);
     if (selector.kind !== 'workspace' || selector.version !== undefined)
       return send(response, { status: 'unavailable', reason: 'invalid-query' }, 400);
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -239,7 +248,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     let leaveSource: (() => unknown) | undefined;
     let handle: { cancel(): void; reassess(): void } | undefined;
     const write = (event: string, data: object) => { if (!ended && !response.destroyed) response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
+    const notify = () => write('changed', {});
+    if (bindingsOnly) notifications.add(notify);
     const closeStream = () => {
+      notifications.delete(notify);
       if (ended) return;
       ended = true; streams.delete(closeStream);
       clearInterval(heartbeat);
@@ -265,10 +277,14 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     try {
       // Status is transport context only. Send it before the first snapshot
       // so no manual demo control can flash on a live source connection.
-      leaveSource = source?.subscribe(status => write('schedule', { status }));
+      if (!bindingsOnly) leaveSource = source?.subscribe(status => write('schedule', { status }));
       handle = view.observe(selector, {
         onEvent(event: any) {
           if (ended || response.destroyed) return;
+          if (bindingsOnly && event.type !== 'closed') {
+            if (event.type === 'snapshot' || event.type === 'invalidate') notify();
+            return;
+          }
           if (event.type === 'snapshot') {
             if (trace) console.log('WORKNERVE_NEXTGEN_SNAPSHOT version=' + String(event.snapshot.version));
             write('snapshot', event as object);
@@ -301,12 +317,18 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
       && (!request.destroyed || request.complete === true)
       && !request.socket?.destroyed && !response.destroyed && !response.writableEnded
       && sameOrigin(request) && admit(request).ok;
-    const body = await readControl(request);
+    const body = await readControl(request, !!native);
     if (!current()) return denied();
     if (!body) return send(response, { ok: false, result: { status: 'invalid' } }, 400);
     const { action } = body;
     const { view } = command;
     try {
+      if (action === 'bindings' && native) {
+        if (!view) return denied();
+        const result = await native.handle(body, current);
+        if (!current() || !result) return denied();
+        return send(response, { ok: true, ...result });
+      }
       if (action === 'seen') {
         if (!view) return denied();
         if (typeof body.receipt !== 'string' || !view.markSeen(body.receipt)) return send(response, { ok: false }, 400);
@@ -338,6 +360,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
       }
       if (action === 'revoke') {
         const result = active.revoke('A');
+        native?.reset();
         source?.stop();
         if (trace) console.log('WORKNERVE_NEXTGEN_REVOKE ' + result.status);
         return send(response, { ok: result.status === 'ok', result });

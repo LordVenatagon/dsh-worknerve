@@ -40,6 +40,7 @@ export function icon(h: AtlasH, name: string, size = 16) {
     'aria-hidden': true }, h('path', { d: strokes[name] }));
 }
 export type UI = {
+  native?: { Inspector: (props: { target: import('@worknerve/contracts/nextgen').BusinessTarget }) => unknown };
   syncNote?: string;
   h: AtlasH;
   v: View;

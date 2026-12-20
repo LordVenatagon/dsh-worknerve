@@ -102,6 +102,14 @@ export const portraitStyles = `
   .wn .wn-inspector:not(.wn-reader) .wn-pop-title .wn-shortcut { font-size: 0; gap: 0; width: 36px; min-height: 38px }
   .wn .wn-inspector:not(.wn-reader) .wn-pop-title .wn-shortcut svg { width: 17px; height: 17px }
 }
+@container (max-width: 425px) {
+  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) { gap: 1px; padding-right: 4px; padding-left: 46px }
+  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) .wn-phone-title span { display: none }
+}
+@container (max-width: 350px) {
+  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) button { min-width: 34px; gap: 1px; padding-inline: 1px }
+  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) button b { padding-inline: 2px }
+}
 @container (max-width: 370px) {
   .wn .wn-head.wn-phone-head { gap: 1px; padding-right: 4px; padding-left: 46px }
   .wn .wn-head.wn-phone-head .wn-phone-title { font-size: 16px }

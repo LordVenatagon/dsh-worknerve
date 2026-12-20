@@ -98,6 +98,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (results) contents.push(results);
   if (!target.cluster && owner && (kind === 'requirement' || kind === 'phase' || kind === 'task')) {
     contents.push(h('button', { type: 'button', className: 'wn-locate', 'data-reader-action': 'place', onClick: () => visit(place) }, icon(h, 'map'), '在地图中定位'));
+    if (ui.native) contents.push(h(ui.native.Inspector, { key: kind + id, target: { kind, id, requirementId: owner } }));
   }
   if (!target.cluster && row && (kind === 'requirement' || kind === 'change')) {
     const { r } = row;
