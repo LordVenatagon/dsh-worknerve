@@ -324,7 +324,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     close(): void {
       if (closed) return;
       closed = true;
-      github?.cancel();
+      github?.shutdown();
       unbindAccess();
       for (const finish of [...observerClosers]) {
         try { finish('closed'); } catch { /* observer isolated */ }

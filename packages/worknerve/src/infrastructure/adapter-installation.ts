@@ -112,6 +112,7 @@ export function adapterInstallation(db: Database, identity: InstancePolicy, fres
       if ((enabled && !authorized) || (calendar && (!authorized || !identity.calendar || !identity.permitsCalendar(version)))) throw new Error('Missing authorization');
       if (revoke || input.authorized !== undefined) {
         run("UPDATE nextgen_meta SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='epoch'");
+        run("DELETE FROM nextgen_meta WHERE key='githubVerification'");
         run('DELETE FROM nextgen_unread WHERE subject=?', subject);
       } else if (generation !== old.generation) {
         run('UPDATE nextgen_unread SET generation=? WHERE subject=? AND generation=?', generation, subject, old.generation);

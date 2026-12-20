@@ -234,6 +234,211 @@ test('authorization, observed schedule delta, restart, native receipt and epoch 
   assert.equal(old.query(workspace).status,'unavailable');
 });
 
+const t0 = Date.parse('2030-01-01T08:00:00Z');
+async function timed(t) {
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:t0});
+  const env=await setup(t);
+  const end=env.wire.issues[0].project.fields['Planned End'];
+  end.value='2030-01-10';
+  assert.equal(await env.run('authorize'),'updated');
+  const edge=env.runtime.openSession(session);
+  assert.equal(edge.mutate({target,revision:0,version:1,action:'focus',requestId:'original'}).revision,1);
+  const turn=edge.begin(1,1,1,at);
+  assert.equal(turn.context().state,'OPEN');
+  return {...env,edge,turn,end,epoch:env.runtime.meta().epoch,move:seconds=>t.mock.timers.setTime(t0+seconds*1000)};
+}
+
+test('an expired clean restart cannot restore old GitHub bindings or infer changes across the gap',async t=>{
+  const {runtime,epoch,move,restart,end,snapshot,run}=await timed(t);
+  runtime.close();
+  move(40*60);
+  const next=restart();
+  assert.equal(snapshot(),undefined);
+  end.value='2030-01-12';
+  assert.equal(await run('authorize'),'updated');
+  assert.ok(next.meta().epoch>epoch);
+  assert.deepEqual(snapshot().repository.changes,[]);
+  assert.deepEqual(next.openSession(session).page().links,[]);
+});
+
+for (const action of ['authorize','refresh']) {
+  test('absolute expiry during '+action+' rejects the late response even without a timer callback',async t=>{
+    const {runtime,epoch,move,end,wire,read,snapshot,run,turn,edge}=await timed(t);
+    const old=runtime.openView(runtime.subject);
+    const notifications=[];
+    old.observe(workspace,{onEvent:e=>notifications.push(e.type)});
+    let finish,began;
+    const started=new Promise(resolve=>{began=resolve;});
+    read(async signal=>{began(signal);return new Promise(resolve=>{finish=resolve;});});
+    move(590);
+    const pending=run(action);
+    const signal=await started;
+    move(610);
+    if (action==='refresh') assert.equal(await run('status'),'locked');
+    end.value='2030-01-15';
+    finish(wire);
+    assert.ok(['stopped','unavailable','locked'].includes(await pending));
+    assert.equal(signal.aborted,true);
+    assert.equal(await run('status'),'locked');
+    assert.equal(runtime.meta().version,1);
+    assert.ok(runtime.meta().epoch>epoch);
+    assert.equal(snapshot(),undefined);
+    assert.equal(turn.context(),undefined);
+    assert.equal(edge.page(),undefined);
+    assert.deepEqual(notifications,['snapshot','closed']);
+    read(async()=>wire);
+    assert.equal(await run('authorize'),'updated');
+    assert.deepEqual(runtime.openSession(session).page().links,[]);
+    assert.deepEqual(snapshot().repository.changes,[]);
+    assert.equal(old.query(workspace).status,'unavailable');
+  });
+}
+
+test('a restart near expiry cannot accept re-authorization after the original deadline',async t=>{
+  const {runtime,epoch,move,restart,end,wire,read,run,snapshot}=await timed(t);
+  runtime.close();
+  move(590);
+  const next=restart();
+  assert.equal(await run('status'),'locked');
+  read(async()=>{
+    move(610);
+    end.value='2030-01-17';
+    return wire;
+  });
+  assert.equal(await run('authorize'),'unavailable');
+  assert.equal(await run('status'),'locked');
+  assert.equal(next.meta().version,1);
+  assert.ok(next.meta().epoch>epoch);
+  assert.equal(snapshot(),undefined);
+  assert.equal(await run('authorize'),'updated');
+  assert.deepEqual(next.openSession(session).page().links,[]);
+  assert.deepEqual(snapshot().repository.changes,[]);
+});
+
+test('unchanged read persists a verification time independent of the snapshot and resets the comparison window',async t=>{
+  const {runtime,epoch,move,restart,end,snapshot,run}=await timed(t);
+  const frames=[];
+  runtime.openView(runtime.subject).observe(workspace,{onEvent:e=>frames.push(e.type)});
+  const digest=snapshot().digest;
+  move(300);
+  assert.equal(await run('refresh'),'unchanged');
+  assert.equal(snapshot().version,1);
+  assert.equal(snapshot().digest,digest);
+  assert.deepEqual(frames,['snapshot']);
+  runtime.close();
+  move(540);
+  const next=restart();
+  assert.equal(snapshot(),undefined);
+  end.value='2030-01-15';
+  assert.equal(await run('authorize'),'updated');
+  assert.equal(next.meta().epoch,epoch);
+  assert.equal(next.openSession(session).page().links[0].primary,true);
+  const [change]=snapshot().repository.changes;
+  assert.equal(change.previousObservation,new Date(t0+300000).toISOString());
+  assert.equal(change.observation,new Date(t0+540000).toISOString());
+});
+
+test('observed clock rollback cannot restore an old handle or a prior comparison window',async t=>{
+  const {runtime,epoch,move,run,turn,edge}=await timed(t);
+  move(355);
+  assert.equal(await run('status'),'current');
+  move(350);
+  assert.equal(await run('status'),'locked');
+  move(360);
+  assert.equal(await run('status'),'locked');
+  assert.equal(turn.context(),undefined);
+  assert.equal(edge.page(),undefined);
+  assert.ok(runtime.meta().epoch>epoch);
+});
+
+test('authorization on the exact boundary starts a new epoch even without a previous status or timer wake',async t=>{
+  const {runtime,epoch,move,run,edge,turn,end,snapshot}=await timed(t);
+  end.value='2030-01-11';
+  move(600);
+  assert.equal(await run('authorize'),'updated');
+  assert.ok(runtime.meta().epoch>epoch);
+  assert.equal(turn.context(),undefined);
+  assert.equal(edge.page(),undefined);
+  assert.deepEqual(runtime.openSession(session).page().links,[]);
+  assert.deepEqual(snapshot().repository.changes,[]);
+});
+
+test('an unchanged check extends continuity past the original expiry, never past its own deadline',async t=>{
+  const {runtime,epoch,move,restart,run}=await timed(t);
+  move(300);
+  assert.equal(await run('refresh'),'unchanged');
+  runtime.close();
+  move(660);
+  const second=restart();
+  assert.equal(await run('refresh'),'locked');
+  assert.equal(await run('authorize'),'unchanged');
+  assert.equal(second.meta().epoch,epoch);
+  assert.equal(second.openSession(session).page().links[0].primary,true);
+  move(1110);
+  second.close();
+  move(1260);
+  const third=restart();
+  assert.equal(await run('authorize'),'updated');
+  assert.ok(third.meta().epoch>epoch);
+  assert.deepEqual(third.openSession(session).page().links,[]);
+});
+
+test('a rollback across a locked restart still invalidates the old verification',async t=>{
+  const {runtime,epoch,move,restart,run}=await timed(t);
+  runtime.close();
+  move(540);
+  const locked=restart();
+  assert.equal(await run('status'),'locked');
+  locked.close();
+  move(480);
+  const next=restart();
+  assert.ok(next.meta().epoch>epoch);
+  move(560);
+  assert.equal(await run('authorize'),'updated');
+  assert.deepEqual(next.openSession(session).page().links,[]);
+});
+
+for (const invalid of ['missing','future','malformed','foreign']) {
+  test('an invalid durable verification cannot renew a binding: '+invalid,async t=>{
+    const {runtime,path,restart,run,epoch}=await timed(t);
+    runtime.close();
+    const db=new DatabaseSync(path);
+    try {
+      const key="key='githubVerification'";
+      const saved=JSON.parse(db.prepare('SELECT value FROM nextgen_meta WHERE '+key).get().value);
+      if (invalid==='missing') db.exec('DELETE FROM nextgen_meta WHERE '+key);
+      else {
+        if (invalid==='future') saved.seenAt=saved.checkedAt=t0+1000;
+        if (invalid==='foreign') saved.generation++;
+        db.prepare('UPDATE nextgen_meta SET value=? WHERE '+key).run(invalid==='malformed'?'?':JSON.stringify(saved));
+      }
+    } finally {db.close();}
+    const next=restart();
+    assert.ok(next.meta().epoch>epoch);
+    assert.equal(await run('authorize'),'updated');
+    assert.deepEqual(next.openSession(session).page().links,[]);
+  });
+}
+
+for (const changed of [false,true]) {
+  test('failed verification rolls back the '+(changed?'new revision':'unchanged renewal')+' and fences access',async t=>{
+    const {runtime,path,run,move,end,snapshot,epoch,edge}=await timed(t);
+    const db=new DatabaseSync(path);
+    try {
+      db.exec("CREATE TRIGGER deny_check BEFORE UPDATE ON nextgen_meta WHEN NEW.key='githubVerification' BEGIN SELECT RAISE(ABORT,'forced'); END");
+      if (changed) end.value='2030-01-15';
+      move(300);
+      assert.equal(await run('refresh'),'unavailable');
+      assert.equal(runtime.meta().version,1);
+      assert.ok(runtime.meta().epoch>epoch);
+      assert.equal(snapshot(),undefined);
+      assert.equal(edge.page(),undefined);
+      assert.equal(db.prepare("SELECT value FROM nextgen_meta WHERE key='githubVerification'").get(),undefined);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM nextgen_receipt').get().n,1);
+    } finally {db.close();}
+  });
+}
+
 test('early issue availability is independent of CI, late evidence cannot escape withdrawal',async t=>{
   const {runtime,snapshot,run,read,wire}=await setup(t);
   let release,partial;
