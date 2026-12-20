@@ -190,20 +190,26 @@ export async function subscribeICalendar(options: ICalendarOptions) {
   let cancelled = false;
   const subscription: NextGenCalendarSubscription = {
     ...binding, subject, label, resourceKey, versioning,
-    watch(changed, withdrawn) {
+    watch(changed, withdrawn, manual = changed) {
       if (cancelled) { withdrawn(); return () => {}; }
       if (refresh) throw new Error('Calendar already subscribed');
       // Keep the local refresh and withdrawal handles alive even if the
       // upstream listener cannot attach. The runtime owns the retry clock.
-      refresh = changed;
+      refresh = manual;
       withdraw = withdrawn;
       let release: (() => void) | undefined;
       function attach() {
         if (!options.watch || release) return;
         let active = true;
         try {
-          const stop = options.watch(() => active ? changed() : Promise.resolve(), () => { if (active) withdrawn(); });
-          if (refresh !== changed) stop();
+          const stop = options.watch(() => active ? changed() : Promise.resolve(), () => {
+            if (!active || refresh !== manual) return;
+            // The upstream withdrew this subscription, not just this view.
+            // Binding the same object to a new runtime must not revive it.
+            cancelled = true;
+            withdrawn();
+          });
+          if (refresh !== manual) { active = false; stop(); }
           else release = () => { active = false; stop(); };
         } catch {
           active = false;

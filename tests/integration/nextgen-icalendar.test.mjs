@@ -195,6 +195,14 @@ test('withdrawal or revoke while reading aborts delivery, including after immedi
   await turn();
   assert.equal(calendar(r).state, 'unavailable');
   assert.equal(checkpoint(path), undefined);
+  // Reopening the workspace is not permission to revive a withdrawn feed.
+  const reads = signals.length;
+  const reopened = await open(feed.subscription);
+  await feed.refresh();
+  assert.equal(signals.length, reads);
+  assert.equal(hints.length, 2);
+  assert.equal(calendar(reopened).state, 'unavailable');
+  assert.equal(checkpoint(path), undefined);
 });
 
 test('changing address, account or scope never inherits a previous checkpoint', async t => {
@@ -301,6 +309,74 @@ test('a noisy watch cannot starve the calendar, hide a failed read or advance a 
   assert.equal(calendar(runtime).entries[0].time, '01:30');
   assert.deepEqual(events.map(e => e.calendar?.state ?? e.type), ['snapshot', 'unavailable', 'current']);
   assert.equal(current(runtime).unread.length, 0);
+});
+
+test('watch bursts across turns share a read, keep the last publication and stop on withdrawal', async t => {
+  const { open, path } = exercise(t);
+  let hint, withdraw, reads = 0, text = ics(extra);
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed, withdrawn) { hint = changed; withdraw = withdrawn; return () => {}; },
+    async read() { reads++; return text; }
+  });
+  const runtime = await open(feed.subscription);
+  const baseline = checkpoint(path);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const input of [text, 'BEGIN:VCALENDAR']) {
+    text = input;
+    const before = reads, tickets = [];
+    for (let i = 0; i < 100; i++) { tickets.push(hint()); await turn(); }
+    t.mock.timers.tick(1000);
+    await Promise.all(tickets);
+    assert.equal(reads, before + 1);
+    assert.deepEqual(checkpoint(path), baseline);
+  }
+  assert.equal(calendar(runtime).state, 'unavailable');
+  const recovery = hint();
+  await turn();
+  text = ics(standup);
+  const newer = hint();
+  t.mock.timers.tick(1000);
+  await Promise.all([recovery, newer]);
+  assert.equal(reads, 4);
+  assert.equal(calendar(runtime).entries[0].time, '01:30');
+  const queued = hint();
+  withdraw();
+  await queued;
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.equal(reads, 4);
+  assert.equal(checkpoint(path), undefined);
+});
+
+for (const resume of ['refresh', 'quiet']) test('a persistent push source cannot renew an exhausted recovery budget: ' + resume, async t => {
+  const { open } = exercise(t);
+  let hint, reads = 0, offline = true;
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed) { hint = changed; return () => {}; },
+    async read() { reads++; if (offline) throw Error('offline'); return ics(extra); }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runtime = await open(feed.subscription);
+  for (let i = 0; i < 240; i++) {
+    void hint();
+    t.mock.timers.tick(250);
+    await turn();
+  }
+  assert.equal(reads, 4);
+  assert.equal(calendar(runtime).state, 'unavailable');
+  offline = false;
+  if (resume === 'refresh') await feed.refresh();
+  else {
+    // The last hint is not lost if the storm ends without a manual refresh.
+    t.mock.timers.tick(1500);
+    await turn();
+    t.mock.timers.tick(1500);
+    await turn();
+  }
+  assert.equal(calendar(runtime).state, 'current');
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.equal(reads, 5);
 });
 
 test('a failed watch and a silent transport outage have bounded retries and retired callbacks', async t => {

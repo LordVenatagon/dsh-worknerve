@@ -206,7 +206,9 @@ export type NextGenCalendarSubscription = NextGenCalendarWindow & Readonly<{
   resourceKey?: string;
   versioning?: 'source' | 'content';
   read(request: Readonly<{ signal: AbortSignal; checkpoint: number }>): Promise<unknown>;
-  watch(changed: () => Promise<void>, withdrawn: () => void): () => void;
+  /** Keep upstream notifications separate from an explicit local refresh.
+   * Two-argument readers can continue to use the ordinary hint path. */
+  watch(changed: () => Promise<void>, withdrawn: () => void, refresh?: () => Promise<void>): () => void;
 }>;
 
 /** Only the current grant receives this projection. Its sequence can advance

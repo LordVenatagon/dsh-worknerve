@@ -45,12 +45,11 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     let pending: Promise<void> | undefined;
     let dirty = false;
     let retries = 0;
-    let recovery: { waiting: Promise<void>; cancel(): void } | undefined;
+    let scheduled: { waiting: Promise<void>; hint(): void; flush(): void; cancel(): void } | undefined;
 
     function stop() {
       lifetime.abort();
-      recovery?.cancel();
-      recovery = undefined;
+      scheduled?.cancel();
       const release = unwatch;
       unwatch = undefined;
       try { release?.(); } catch { /* the lifetime already fences queued hints */ }
@@ -63,20 +62,38 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       store.forgetCalendar(scope);
     }
 
-    // The watch and the initial read share a small recovery budget. Waiting
-    // holds no read slot. A long suspension fires one timer, never a backlog.
-    function recover() {
-      unavailable();
-      if (!live() || recovery || retries >= 3) return;
-      const delay = 1500 * 2 ** retries++ + Math.floor(Math.random() * 500);
+    // One slot for the whole subscription. Even fast, sequential hints from
+    // different event-loop turns share a read. Only a burst after retry
+    // exhaustion must go quiet before it can start another recovery cycle.
+    function defer(kind: 'retry' | 'batch' | 'quiet', delay: number) {
       let finish!: (value?: Promise<void>) => void;
       const waiting = new Promise<void>(resolve => { finish = resolve; });
-      const timer = setTimeout(() => {
-        recovery = undefined;
+      let busy = false;
+      function dispatch() {
+        scheduled = undefined;
+        if (kind !== 'retry') retries = 0;
         finish(connect());
-      }, delay);
-      timer.unref();
-      recovery = { waiting, cancel() { clearTimeout(timer); finish(); } };
+      }
+      function wake() {
+        if (!busy) return dispatch();
+        busy = false;
+        timer = setTimeout(wake, delay);
+      }
+      let timer = setTimeout(wake, delay);
+      if (kind === 'retry') timer.unref();
+      scheduled = {
+        waiting,
+        hint() { if (kind === 'quiet') busy = true; },
+        flush() { if (kind !== 'retry') { clearTimeout(timer); dispatch(); } },
+        cancel() { clearTimeout(timer); scheduled = undefined; finish(); }
+      };
+      return waiting;
+    }
+
+    function recover() {
+      unavailable();
+      if (live() && !scheduled && retries < 3)
+        defer('retry', 1500 * 2 ** retries++ + Math.floor(Math.random() * 500));
     }
 
     async function drain() {
@@ -121,9 +138,15 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       return pending;
     }
 
-    function changed() {
+    function changed(manual: boolean) {
       if (!live() || !unwatch) return Promise.resolve();
-      if (recovery) return recovery.waiting;
+      if (scheduled) {
+        const { waiting, flush, hint } = scheduled;
+        if (manual) flush();
+        else hint();
+        return waiting;
+      }
+      if (!pending && !manual) return retries >= 3 ? defer('quiet', 1500) : defer('batch', 250);
       if (!pending) retries = 0;
       return request();
     }
@@ -135,7 +158,8 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
         // inside watch() must still release its eventual handle exactly once.
         let valid = true;
         try {
-          unwatch = source.watch(() => valid ? changed() : Promise.resolve(), () => { if (valid) withdraw(); });
+          unwatch = source.watch(() => valid ? changed(false) : Promise.resolve(),
+            () => { if (valid) withdraw(); }, () => valid ? changed(true) : Promise.resolve());
         } catch {
           valid = false;
           if (live()) recover();
