@@ -181,7 +181,7 @@ export function validateRequirementReadUnit(
 export function validateDeploymentReadUnit(
   unit: SourceUnitIdentity,
   readUnit: unknown
-): ReadUnitPlanResult<DeploymentCommitPlan> {
+): ReadUnitPlanResult<DeploymentCommitPlan> & { readonly failedAfterMs?: number } {
   if (!isRecord(readUnit)) return invalid();
   const status = readUnit.status;
   if (status === 'invalid' || status === 'unavailable') return { status };
@@ -196,39 +196,42 @@ export function validateDeploymentReadUnit(
   let previousNextToken: string | undefined;
   let observedAt: string | undefined;
   const groups = new Map<string, DeploymentCandidate[]>();
+  let latestPageMs: number | undefined;
+  const failed = (status: 'invalid' | 'incomplete' = 'invalid') =>
+    latestPageMs === undefined ? { status } : { status, failedAfterMs: latestPageMs };
 
   for (let index = 0; index < pages.length; index += 1) {
     const page = pages[index];
-    if (!isRecord(page) || !hasOnlyKeys(page, deploymentPageKeys)) return invalid();
-    if (page.page !== index + 1) return invalid();
-    if (!isVersion(page.totalPages)) return invalid();
+    if (!isRecord(page) || !hasOnlyKeys(page, deploymentPageKeys)) return failed();
+    if (page.page !== index + 1) return failed();
+    if (!isVersion(page.totalPages)) return failed();
     if (totalPages === undefined) totalPages = page.totalPages;
-    else if (totalPages !== page.totalPages) return invalid();
-    if (pages.length > (totalPages as number)) return invalid();
-    if (!isNonEmptyString(page.pageToken) || !page.pageToken.startsWith(prefix)) return invalid();
-    if (tokens.has(page.pageToken)) return invalid();
+    else if (totalPages !== page.totalPages) return failed();
+    if (pages.length > (totalPages as number)) return failed();
+    if (!isNonEmptyString(page.pageToken) || !page.pageToken.startsWith(prefix)) return failed();
+    if (tokens.has(page.pageToken)) return failed();
     tokens.add(page.pageToken);
-    if (index > 0 && previousNextToken !== page.pageToken) return invalid();
+    if (index > 0 && previousNextToken !== page.pageToken) return failed();
     if (page.nextPageToken !== null &&
         (!isNonEmptyString(page.nextPageToken) || !page.nextPageToken.startsWith(prefix))) {
-      return invalid();
+      return failed();
     }
     if (page.terminalCursor !== null &&
         (!isNonEmptyString(page.terminalCursor) || !page.terminalCursor.startsWith(prefix))) {
-      return invalid();
+      return failed();
     }
-    if (!sameSourceIdentity(unit, page)) return invalid();
-    if (!isTimestamp(page.observedAt)) return invalid();
-    if (!Array.isArray(page.items)) return invalid();
+    if (!sameSourceIdentity(unit, page)) return failed();
+    if (!isTimestamp(page.observedAt)) return failed();
+    if (!Array.isArray(page.items)) return failed();
 
     for (const item of page.items) {
-      if (!isRecord(item)) return invalid();
+      if (!isRecord(item)) return failed();
       if (item.kind === 'deployment-run') {
-        if (!hasOnlyKeys(item, runItemKeys)) return invalid();
-        if (!isNonEmptyString(item.groupKey) || !isNonEmptyString(item.runId)) return invalid();
-        if (typeof item.status !== 'string' || !deploymentRunStatuses.has(item.status)) return invalid();
-        if (!isVersion(item.sourceVersion)) return invalid();
-        if (!isTimestamp(item.observedAt)) return invalid();
+        if (!hasOnlyKeys(item, runItemKeys)) return failed();
+        if (!isNonEmptyString(item.groupKey) || !isNonEmptyString(item.runId)) return failed();
+        if (typeof item.status !== 'string' || !deploymentRunStatuses.has(item.status)) return failed();
+        if (!isVersion(item.sourceVersion)) return failed();
+        if (!isTimestamp(item.observedAt)) return failed();
         const candidate: DeploymentCandidate = Object.freeze({
           runId: item.runId,
           status: item.status as DeploymentRunStatus,
@@ -240,48 +243,44 @@ export function validateDeploymentReadUnit(
         if (group) group.push(candidate);
         else groups.set(item.groupKey, [candidate]);
       } else if (item.kind === 'deployment-summary') {
-        if (!hasOnlyKeys(item, summaryItemKeys)) return invalid();
-        if (!isNonEmptyString(item.groupKey)) return invalid();
+        if (!hasOnlyKeys(item, summaryItemKeys)) return failed();
+        if (!isNonEmptyString(item.groupKey)) return failed();
         if (!isCount(item.totalRuns) || !isCount(item.failedRuns) || item.failedRuns > item.totalRuns) {
-          return invalid();
+          return failed();
         }
-        if (!isTimestamp(item.observedAt)) return invalid();
+        if (!isTimestamp(item.observedAt)) return failed();
         // Derived aggregate: never an independent positive group candidate.
       } else {
-        return invalid();
+        return failed();
       }
     }
+    // Only fully validated pages may set a lower bound for a later failure.
+    // A malformed item, foreign token or bad terminal marker on this page
+    // invalidates the entire page, including its apparent observation time.
+    if (index < pages.length - 1 || status === 'incomplete') {
+      if (page.nextPageToken === null || page.terminalCursor !== null) return failed();
+    } else if (pages.length !== totalPages || page.nextPageToken !== null || !isNonEmptyString(page.terminalCursor)) {
+      if (pages.length < totalPages && page.nextPageToken !== null && page.terminalCursor === null) {
+        latestPageMs = Math.max(latestPageMs ?? -Infinity, Date.parse(page.observedAt));
+      }
+      return failed('incomplete');
+    }
+    latestPageMs = Math.max(latestPageMs ?? -Infinity, Date.parse(page.observedAt));
     previousNextToken = page.nextPageToken ?? undefined;
     observedAt = page.observedAt;
   }
 
-  if (totalPages === undefined) return invalid();
-  const last = pages[pages.length - 1] as RecordValue;
-
-  // Terminal evidence is validated for every page in both branches: no
-  // non-final page may carry a terminal cursor (F5).
-  for (let index = 0; index < pages.length - 1; index += 1) {
-    const page = pages[index] as RecordValue;
-    if (page.nextPageToken === null || page.terminalCursor !== null) return invalid();
-  }
-
+  if (totalPages === undefined || latestPageMs === undefined) return failed();
   if (status === 'incomplete') {
     const failedPage = readUnit.failedPage;
-    if (typeof failedPage !== 'number' || !Number.isSafeInteger(failedPage)) return invalid();
-    if (failedPage !== pages.length + 1 || failedPage > totalPages) return invalid();
-    if (last.nextPageToken === null || last.nextPageToken === undefined) return invalid();
-    if (last.terminalCursor !== null) return invalid();
-  } else {
-    if (pages.length !== totalPages) return { status: 'incomplete' };
-    if (last.nextPageToken !== null) return { status: 'incomplete' };
-    if (!isNonEmptyString(last.terminalCursor)) return { status: 'incomplete' };
+    if (failedPage !== pages.length + 1 || failedPage > totalPages) return failed();
   }
 
   // Ordinary pagination (incomplete or all pages present) can only commit
   // positive run-observation groups selected by the trusted approval check.
   // Its terminalCursor marker is never promoted to a parent cursor or complete
   // coverage. Empty eligibility means nothing can be committed.
-  if (groups.size === 0) return { status: 'incomplete' };
+  if (groups.size === 0) return failed('incomplete');
   const frozenGroups: readonly DeploymentCandidateGroup[] = Object.freeze(
     [...groups.entries()].map(([groupKey, list]) => Object.freeze({
       groupKey,
@@ -304,5 +303,7 @@ export function validateDeploymentReadUnit(
       ])
     ])
   });
-  return { status: 'ok', plan };
+  // Valid pages bound the missing observation from below. This is not the
+  // failure time or evidence that every target was seen at the latest time.
+  return status === 'incomplete' ? { status: 'ok', plan, failedAfterMs: latestPageMs } : { status: 'ok', plan };
 }

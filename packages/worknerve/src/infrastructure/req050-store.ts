@@ -55,7 +55,7 @@ export type DeploymentCommitInput = Readonly<{
   command: string;
   digest: string;
   expectedCursor: string;
-  incomplete: boolean;
+  failedAfterMs: number | undefined;
   plan: DeploymentCommitPlan | Readonly<{ kind: 'read-failed'; status: 'invalid' | 'unavailable' | 'incomplete' }>;
 }>;
 
@@ -296,6 +296,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
   const selectGrant = database.prepare('SELECT 1 AS allowed FROM source_grant WHERE subject = ? AND partition_key = ?');
   const selectRecoveryFenceMarker = database.prepare('SELECT 1 AS present FROM recovery_fence LIMIT 1');
   const selectRecoveryFencedIntentMarker = database.prepare('SELECT 1 AS present FROM recovery_fenced_intent LIMIT 1');
+  const selectMissingAcceptanceMarker = database.prepare('SELECT 1 AS present FROM recovery_missing_acceptance LIMIT 1');
   const selectRecoveryIntentReasonMarker = database.prepare(
     "SELECT 1 AS present FROM risk_intent WHERE cancel_reason LIKE 'recovery-%' LIMIT 1"
   );
@@ -564,7 +565,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           // Failed acquisition affects the live risk proof only. Never let a
           // late request or a replay disturb an already committed observation.
           if (!prior && input.mode === 'live' && String(partition.parent_cursor) === input.expectedCursor) {
-            risk.interrupt();
+            risk.interrupt(input.failedAfterMs);
           }
           database.exec('COMMIT');
           return { status: plan.status };
@@ -588,7 +589,13 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
         // partial. Nothing else is ever persisted and the parent cursor never
         // advances here (F1).
         const eligible = plan.groups.filter(group => approved.has(group.groupKey));
-        if (eligible.length === 0) { rollback(database); return { status: 'not-approved' }; }
+        if (eligible.length === 0) {
+          // The failed read of this authorized partition is still real. No
+          // unapproved item is committed or used to confirm any target.
+          if (input.failedAfterMs !== undefined && input.mode === 'live') risk.interrupt(input.failedAfterMs);
+          database.exec('COMMIT');
+          return { status: 'not-approved' };
+        }
         const candidates = eligible.flatMap(group => [...group.candidates]);
         const token = globalThis.crypto.randomUUID();
         let events = 0;
@@ -648,7 +655,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           plan.observedAt, token, input.partitionKey, input.expectedCursor
         );
         if (Number(marked.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
-        risk.observe(candidates, input.generation, input.mode, input.incomplete);
+        risk.observe(candidates, input.generation, input.mode, input.failedAfterMs);
         const outcome = 'partial' as const;
         const committedCursor = String(partition.parent_cursor);
         insertReceipt.run(
@@ -878,6 +885,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
     // all previous grants are removed and both partitions move to a new
     // generation/basis so later explicit business events can be re-read live.
     applyRecoveryFence(request: Readonly<{
+      missingAcceptanceKeys: readonly string[];
       status: 'blocked' | 'fresh-baseline-only';
       recoveryIncarnation: number;
       continuity: 'verified' | 'unknown' | 'broken';
@@ -910,7 +918,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
       )].sort();
       database.exec('BEGIN IMMEDIATE');
       try {
-        fenceRiskForRecovery(database, request.updatedAt);
+        fenceRiskForRecovery(database, request.updatedAt, request.missingAcceptanceKeys);
         database.prepare(
           'INSERT INTO recovery_fence(id, status, recovery_incarnation, continuity, delivery, gate_json, updated_at) ' +
           "VALUES (1, ?, ?, ?, 'closed', ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, " +
@@ -951,6 +959,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
       try {
         return selectRecoveryFenceMarker.get() !== undefined ||
           selectRecoveryFencedIntentMarker.get() !== undefined ||
+          selectMissingAcceptanceMarker.get() !== undefined ||
           selectRecoveryIntentReasonMarker.get() !== undefined ||
           selectRecoveryDueReasonMarker.get() !== undefined;
       } catch {

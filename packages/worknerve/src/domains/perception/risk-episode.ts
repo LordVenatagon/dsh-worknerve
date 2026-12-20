@@ -301,6 +301,10 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     episode: RiskEpisodeState,
     targetId: string
   ): Pick<RiskEpisodeState, 'eligibility' | 'priority' | 'attentionReason'> => {
+    const key = intentKeyFor(subject, targetId, episode.episodeKey, policy.profileId, policy.trigger);
+    if (input.missingAcceptanceThrough.has(key)) {
+      return { eligibility: 'suppressed', priority: 'none', attentionReason: 'recovery-delivery-closed' };
+    }
     // Ingestion may cancel obsolete work in the source transaction. Only
     // the explicit personal evaluation clock may schedule, fire or restore it.
     if (input.sourceChange) {
@@ -505,6 +509,21 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       const openCycleStartMs = openCycle ? openCycle.startMs : null;
       const lastClosedCycle = cycleHistory.lastClosedCycle;
 
+      // The restored DB might predate even the episode. Preserve its reserved
+      // key until a later, live recovery and another failure are both proven.
+      // Older cycles already in the backup cannot free that key.
+      function sequenceForOpenCycle(seq: number) {
+        // Persisted episode sequences already consume their own closure.
+        if (prior || !input.missingAcceptanceThrough.size || !openCycle) return seq;
+        for (const event of evidence) {
+          if (event.status !== 'succeeded' || event.delivery !== 'live') continue;
+          const key = intentKeyFor(subject, targetId, episodeKeyFor(subject, targetId, seq), policy.profileId, policy.trigger);
+          const through = input.missingAcceptanceThrough.get(key);
+          if (through !== undefined && event.seq > through) seq++;
+        }
+        return seq;
+      }
+
       const pushClearedHistory = (seq: number, cycle: FailureCycle) => {
         const endedMs = cycle.endMs ?? nowMs;
         const endedIso = isoFromMs(endedMs);
@@ -550,7 +569,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
           interrupted = true;
         }
         const episode: RiskEpisodeState = Object.freeze({
-          ...baseEpisode(seq, startedAtMs),
+          ...baseEpisode(sequenceForOpenCycle(seq), startedAtMs),
           continuitySinceMs,
           continuitySince: isoFromMs(continuitySinceMs),
           continuityInterrupted: interrupted,
@@ -565,7 +584,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       // inherit the old cleared projection and do not count the unknown gap.
       const pushNewUncertain = (seq: number, startedAtMs: number, reason: string) => {
         pushEpisode(Object.freeze({
-          ...baseEpisode(seq, startedAtMs),
+          ...baseEpisode(sequenceForOpenCycle(seq), startedAtMs),
           status: 'uncertain',
           continuitySinceMs: null,
           continuitySince: null,

@@ -171,6 +171,64 @@ test('#67 missing deployment page pauses omitted targets, never the independent 
   }
 });
 
+test('#67 failed pages bound omitted and unseen targets across restart without borrowing the next page clock', async t => {
+  for (const scenario of ['known', 'unseen', 'repeat', 'empty', 'invalid', 'unapproved']) {
+    const { store, risk, runtime, open } = await setup(t);
+    if (scenario !== 'unseen') {
+      store.applyDeploymentReadUnit(command('both', fx.twoTargetFailureRead()));
+      for (const who of [A, T]) risk.evaluate({ ...who, evaluatedAt: fx.T.t1000 });
+    }
+    const missing = (id, observedAt, items = [fx.RUN.dep8Recovered2]) =>
+      store.applyDeploymentReadUnit(command(id, deploymentIncompleteReadUnit({ page1: { observedAt, items } })));
+    if (scenario === 'invalid') {
+      const invalid = fx.twoPageRead({
+        page1: { observedAt: fx.T.t1020, items: [fx.RUN.dep8Recovered2] },
+        page2: { observedAt: fx.T.t1130, items: [{ ...fx.RUN.dep9Succeeded1, status: 'waiting-for-review' }] }
+      });
+      const checkpoint = store.checkpoint(deployment);
+      assert.equal(store.applyDeploymentReadUnit(command('invalid', invalid)).status, 'invalid');
+      assert.deepEqual(store.checkpoint(deployment), checkpoint);
+      assert.equal(target(risk.projection(A), 'DEP-8').signal.truth, 'unknown');
+      assert.equal(target(risk.projection(A), 'DEP-8').signal.evidence.at(-1).status, 'failed');
+    } else if (scenario === 'unapproved') {
+      assert.equal(missing('unapproved', fx.T.t1020, [
+        { ...fx.RUN.dep8Recovered2, groupKey: 'not-approved' }
+      ]).status, 'not-approved');
+    } else if (scenario === 'empty') {
+      assert.equal(missing('empty', fx.T.t1020, []).status, 'incomplete');
+    } else {
+      assert.equal(missing('missing', fx.T.t1020).outcome, 'partial');
+    }
+    if (scenario === 'repeat') {
+      assert.equal(missing('again', fx.T.t1035).outcome, 'partial');
+      assert.equal(missing('delayed', fx.T.t1015).outcome, 'partial');
+    }
+    await runtime.close();
+    const live = await open();
+    const late = fx.twoPageRead({
+      page1: { observedAt: scenario === 'repeat' ? fx.T.t1025 : fx.T.t1005, items: [fx.RUN.dep7Failed7] },
+      page2: { observedAt: fx.T.t1040, items: [fx.RUN.dep9Succeeded1] }
+    });
+    assert.equal(live.store.applyDeploymentReadUnit(command('late', late)).status, 'ok');
+    for (const who of [A, T]) {
+      const evaluated = live.risk.evaluate({ ...who, evaluatedAt: fx.T.t1040 });
+      assert.equal(target(evaluated.projection).signal.truth, 'unknown', scenario);
+      assert.equal(target(evaluated.projection).attention.nextDueAt, null);
+      assert.deepEqual(evaluated.newCandidates, []);
+      assert.deepEqual(live.risk.candidates(who).candidates, []);
+    }
+    if (scenario === 'known') {
+      assert.equal(target(await live.view.query(query), 'DEP-8').signal.truth, 'false');
+      const old = live.risk.history(A).intents.find(item => item.targetId === 'DEP-7');
+      assert.equal(live.risk.claim({ ...A, intentKey: old.intentKey, at: fx.T.t1041 }).status, 'conflict');
+      assert.equal(live.risk.accept({ ...A, intentKey: old.intentKey, at: fx.T.t1041 }).status, 'conflict');
+    }
+    assert.equal(live.store.applyDeploymentReadUnit(command('new', fx.freshBaselineRead())).status, 'ok');
+    const fresh = live.risk.evaluate({ ...T, evaluatedAt: fx.T.t1041 });
+    assert.equal(target(fresh.projection).attention.nextDueAt, fx.fixedIso('11:11'));
+  }
+});
+
 test('#67 late first evaluation cannot count time before a new observation or restore a timer from a backfill', async t => {
   const { store, risk } = await setup(t);
   store.applyDeploymentReadUnit(command('failed', fx.firstFailureRead()));

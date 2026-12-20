@@ -213,6 +213,7 @@ export function seedRiskSchema(database: RiskDatabase, deploymentKey: string) {
     CREATE TABLE IF NOT EXISTS risk_source_interruption (
       partition_key TEXT PRIMARY KEY,
       reconnected_at_ms INTEGER,
+      failed_after_ms INTEGER,
       read_failed INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE TABLE IF NOT EXISTS recovery_fence (
@@ -234,7 +235,14 @@ export function seedRiskSchema(database: RiskDatabase, deploymentKey: string) {
       cancel_reason TEXT,
       fenced_at TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS recovery_missing_acceptance (
+      intent_key TEXT PRIMARY KEY,
+      through_seq INTEGER NOT NULL
+    ) STRICT;
   `);
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('risk_source_interruption') WHERE name='failed_after_ms'").get()) {
+    database.exec('ALTER TABLE risk_source_interruption ADD COLUMN failed_after_ms INTEGER');
+  }
   database.prepare(
     "INSERT OR IGNORE INTO risk_source_state(partition_key, connectivity, changed_at_ms, changed_at) VALUES (?, 'connected', NULL, NULL)"
   ).run(deploymentKey);
@@ -394,7 +402,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
     'SELECT coverage, authorization_generation, access_epoch FROM source_partition WHERE partition_key = ?'
   );
   const selectConnectivity = database.prepare(
-    'SELECT s.connectivity, s.changed_at_ms, i.read_failed, i.reconnected_at_ms ' +
+    'SELECT s.connectivity, s.changed_at_ms, i.read_failed, i.reconnected_at_ms, i.failed_after_ms ' +
     'FROM risk_source_state s LEFT JOIN risk_source_interruption i ON s.partition_key = i.partition_key ' +
     'WHERE s.partition_key = ?'
   );
@@ -416,6 +424,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   const selectDueByToken = database.prepare('SELECT * FROM risk_due WHERE due_token = ?');
   const selectIntentByKey = database.prepare('SELECT * FROM risk_intent WHERE intent_key = ?');
   const selectFencedIntents = database.prepare('SELECT intent_key FROM recovery_fenced_intent');
+  const selectMissingAcceptances = database.prepare('SELECT intent_key, through_seq FROM recovery_missing_acceptance');
   const selectFencedIntent = database.prepare(
     'SELECT disposition, prior_status, cancel_reason FROM recovery_fenced_intent WHERE intent_key = ?'
   );
@@ -624,6 +633,8 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
       evaluatedAtMs: fixed.ms,
       policies,
       sourceChange: !!changed,
+      missingAcceptanceThrough: new Map((selectMissingAcceptances.all() as Row[]).map(row =>
+        [String(row.intent_key), Number(row.through_seq)] as const)),
       condition: condition ?? loadCondition(),
       targets: loadTargets(policies),
       prior: Object.freeze({
@@ -696,23 +707,30 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
     }
   }
 
-  function interrupt(atMs?: number, observed?: ReadonlySet<string>) {
-    // Record the gap even if no target has been seen yet. An unavailable
-    // read supplies no timestamp and cannot establish a continuity anchor.
-    if (atMs === undefined) database.prepare(
-      'INSERT INTO risk_source_interruption(partition_key, read_failed) VALUES (?,1) ' +
-      'ON CONFLICT(partition_key) DO UPDATE SET read_failed = 1'
-    ).run(deploymentKey);
+  function interrupt(failedAfterMs?: number, observed?: ReadonlySet<string>) {
+    // Also fence a target that had no row when acquisition failed. A later
+    // incomplete read may advance this bound, never erase or rewind it.
+    database.prepare(
+      'INSERT INTO risk_source_interruption(partition_key, read_failed, failed_after_ms) VALUES (?,1,?) ' +
+      'ON CONFLICT(partition_key) DO UPDATE SET read_failed = 1, failed_after_ms = CASE ' +
+      'WHEN failed_after_ms IS NULL OR excluded.failed_after_ms > failed_after_ms ' +
+      'THEN excluded.failed_after_ms ELSE failed_after_ms END'
+    ).run(deploymentKey, failedAfterMs ?? null);
+    pauseTargets(failedAfterMs, observed);
+  }
+
+  function pauseTargets(atMs?: number, observed?: ReadonlySet<string>) {
     const changed = new Set<string>();
     const pause = database.prepare(
       'UPDATE risk_target_observation SET needs_confirmation = 1, unconfirmed_at_ms = ' +
-      '(SELECT MAX(last_evaluated_at_ms) FROM risk_episode WHERE target_id = ?) WHERE target_id = ?'
+      '(SELECT MAX(bound) FROM (SELECT ? AS bound UNION ALL SELECT unconfirmed_at_ms ' +
+      'UNION ALL SELECT last_evaluated_at_ms FROM risk_episode WHERE target_id = ?)) WHERE target_id = ?'
     );
-    for (const row of database.prepare('SELECT target_id FROM risk_target_observation WHERE needs_confirmation = 0').all() as Row[]) {
+    for (const row of database.prepare('SELECT target_id, needs_confirmation FROM risk_target_observation').all() as Row[]) {
       const target = String(row.target_id);
       if (observed?.has(target)) continue;
-      pause.run(target, target);
-      changed.add(target);
+      pause.run(atMs ?? null, target, target);
+      if (row.needs_confirmation === 0) changed.add(target);
     }
     refresh(changed, atMs);
   }
@@ -734,7 +752,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   }
 
   function observe(candidates: readonly DeploymentCandidate[], generation: number, mode: SourceCaptureMode,
-    incomplete: boolean) {
+    failedAfterMs?: number) {
     const source = selectConnectivity.get(deploymentKey) as Row;
     const seen = new Set<string>();
     const batches = new Map<number, Set<string>>();
@@ -749,12 +767,14 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
       // A late first page can refer to a failure from before the outage.
       // This applies even when no fact/episode existed at disconnect time.
       const gap = prior ? prior.needs_confirmation === 1 || prior.generation !== generation
-        : source.read_failed === 1 || (source.reconnected_at_ms != null &&
+        : source.read_failed === 1 || (source.failed_after_ms != null && page <= Number(source.failed_after_ms)) ||
+          (source.reconnected_at_ms != null &&
           Math.min(page, Date.parse(item.observedAt)) < Number(source.reconnected_at_ms));
       const connected = source.connectivity === 'connected';
       // A retry in progress cannot establish whether an exception is still
       // current across a missing interval. Wait for a verified outcome.
       const fresh = connected && mode === 'live' && item.status !== 'running' && page > previous &&
+        (source.failed_after_ms == null || page > Number(source.failed_after_ms)) &&
         (prior?.unconfirmed_at_ms == null || page >= Number(prior.unconfirmed_at_ms)) &&
         page >= Date.parse(item.observedAt) && (source.reconnected_at_ms == null || page >= Number(source.reconnected_at_ms));
       const pending = !connected || (gap && !fresh);
@@ -765,7 +785,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
       batches.set(page, batch);
     }
     for (const [page, targets] of batches) refresh(targets, page);
-    if (incomplete && mode === 'live') interrupt(undefined, seen);
+    if (failedAfterMs !== undefined && mode === 'live') interrupt(failedAfterMs, seen);
   }
 
   function intentViewAfterWrite(intentKey: string): RiskIntentView {
@@ -1054,7 +1074,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
             'INSERT INTO risk_source_state(partition_key, connectivity, changed_at_ms, changed_at) VALUES (?, ?, ?, ?)'
           ).run(deploymentKey, request.connectivity, fixed.ms, fixed.iso);
         }
-        if (request.connectivity === 'disconnected') interrupt(fixed.ms);
+        if (request.connectivity === 'disconnected') pauseTargets(fixed.ms);
         database.exec('COMMIT');
         return { status: 'ok', connectivity: request.connectivity, changedAt: fixed.iso };
       } catch (error) {
@@ -1104,7 +1124,17 @@ export function revokeRiskSubject(database: RiskDatabase, subject: string, at?: 
 // The evaluator only reactivates cancel_reason='continuity-uncertain', so a
 // later reconnect/evaluation cannot revive these rows. A new failure episode
 // under the new basis gets a new intent key and behaves normally.
-export function fenceRiskForRecovery(database: RiskDatabase, atIso: string) {
+export function fenceRiskForRecovery(database: RiskDatabase, atIso: string, missingAcceptanceKeys: readonly string[]) {
+  // A restored scheduled episode may already have reached delivery outside
+  // this snapshot. Retire its notice stage as well as its old timer token.
+  database.exec("UPDATE risk_episode SET notice_barred = 1 WHERE status IN ('active', 'uncertain')");
+  // An older snapshot may have neither an episode nor an intent. Retain
+  // exact missing keys across restarts without inventing acceptance history.
+  const cutoff = database.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM source_event').get() as Row;
+  const block = database.prepare(
+    'INSERT OR IGNORE INTO recovery_missing_acceptance(intent_key, through_seq) VALUES (?,?)'
+  );
+  for (const key of missingAcceptanceKeys) block.run(key, cutoff.seq);
   // A paused handoff can ordinarily resume, but never across restore. The
   // distinct pause reason records whether it was already in flight.
   database.prepare(

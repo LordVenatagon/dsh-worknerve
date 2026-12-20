@@ -160,6 +160,8 @@ export type RiskPriorState = Readonly<{
 export type RiskEvaluationInput = Readonly<{
   // A source transaction can withdraw obsolete work but never issue a prompt.
   sourceChange?: boolean;
+  // Missing external evidence is a delivery veto, never a local receipt.
+  missingAcceptanceThrough: ReadonlyMap<string, number>;
   subject: string;
   evaluatedAt: string;
   evaluatedAtMs: number;

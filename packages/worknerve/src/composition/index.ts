@@ -913,7 +913,8 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     continuity: 'verified' | 'unknown' | 'broken',
     reconfirmations: readonly RecoveryReconfirmation[],
     gateJson: string,
-    previousIncarnation: number
+    previousIncarnation: number,
+    missingAcceptanceKeys: readonly string[] = []
   ): RuntimeRecoveryState {
     const updatedAt = new Date().toISOString();
     const nextIncarnation = previousIncarnation + 1;
@@ -922,7 +923,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
     // on R-101 then leaves both SQLite files unchanged (no partial fence).
     if (!acquired.r101.probeRecoveryWriteLock()) throw new Error('Recovery R-101 write lock unavailable');
     const riskResult = acquired.req050.applyRecoveryFence({
-      status, recoveryIncarnation: nextIncarnation, continuity, reconfirmations, gateJson, updatedAt
+      status, recoveryIncarnation: nextIncarnation, continuity, reconfirmations, gateJson, updatedAt, missingAcceptanceKeys
     });
     if (riskResult.status !== 'ok') throw new Error('Recovery risk fence unavailable');
     const r101Result = acquired.r101.commitRecoveryDecision({
@@ -1193,7 +1194,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
               : Object.freeze([]);
             commitRecovery(
               current, status, gate.continuity, reconfirmations, JSON.stringify(gate),
-              recoveryState?.incarnation ?? 0
+              recoveryState?.incarnation ?? 0,
+              gate.missingEvidence.flatMap((item: { kind: unknown; reflectedInBackup: boolean; id: unknown }) =>
+                item.kind === 'risk-acceptance' && !item.reflectedInBackup && typeof item.id === 'string' && item.id
+                  ? [item.id] : [])
             );
             return Object.freeze({ ...gate, runtime: recoverySummary() });
           } catch {
@@ -1528,10 +1532,11 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             command: command.command,
             digest: command.digest,
             expectedCursor: command.expectedCursor,
-            incomplete: command.readUnit?.status === 'incomplete',
+            failedAfterMs: validation.failedAfterMs,
             plan: validation.status === 'ok' ? validation.plan : { kind: 'read-failed', status: validation.status }
           });
-          if (result.status === 'ok' || validation.status !== 'ok') notifyViewChange();
+          if (result.status === 'ok' || validation.status !== 'ok' ||
+            (result.status === 'not-approved' && validation.failedAfterMs !== undefined)) notifyViewChange();
           return result;
         },
         checkpoint(request: Readonly<{ subject: string; source: SourceRole }>) {
