@@ -60,8 +60,16 @@ function readPull(p:any) {
   // Keep numbers untyped until joined to a verified Issue or PullRequest.
   const firstLine = p.body.split(/[\r\n]/,1)[0];
   const refs = new Set<number>();
-  for (const match of firstLine.matchAll(/(?:^|[·,;])\s*Refs\s+#([1-9][0-9]{0,8})(?=\s*(?:[·,;]|$))/gi))
-    refs.add(Number(match[1]));
+  // A tab or four leading spaces starts an indented code block. For a
+  // normal line stop at the first non-declaration, including quoted text,
+  // prose, code or an implicit number. Never resume after another separator.
+  if (!/^(?: {4}| {0,3}\t)/.test(firstLine)) {
+    for (const part of firstLine.split(/[·,;]/)) {
+      const match = /^[ \t]*Refs[ \t]+#([1-9][0-9]{0,8})[ \t]*$/i.exec(part);
+      if (!match) break;
+      refs.add(Number(match[1]));
+    }
+  }
   return { id:p.id, number:p.number, title:p.title, state:p.pullState, draft:p.isDraft, head:p.headRefOid,
     merge:p.mergedAt ? p.mergeCommit?.oid : null, mergedAt:p.mergedAt, updatedAt:p.updatedAt, refs:[...refs] };
 }

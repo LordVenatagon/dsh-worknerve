@@ -61,8 +61,8 @@ function provider(edit=()=>{},history=false) {
         body:'Refs #2',updatedAt:number===1001?'2030-04-01T12:00:00Z':at};
       if (number===116) Object.assign(pr,{body:'Refs #2 · Refs #108',pullState:'CLOSED',mergedAt:null,mergeCommit:null});
       if (number===108) pr.body='Refs #801';
-      if (number===41) pr.body='\nRefs #2';
-      if (number===42) pr.body='> Refs #2';
+      if (number===41) pr.body='> Refs #801 · Refs #2';
+      if (number===42) pr.body='`Refs #801 · Refs #2 · Refs #37`';
       if (number===7) Object.assign(pr,{pullState:'OPEN',mergedAt:null,mergeCommit:null});
       const bad=[41,42,7].includes(number);
       const first=suite(number*4,'pull_request',bad?'FAILURE':'SUCCESS');
@@ -209,6 +209,32 @@ test('long titles remain bindable, numbered PR queries stay on the selected issu
   assert.equal(turn.read(exact.version,138),false);
   assert.equal(await run('revoke'),'revoked');
   assert.equal(turn.context(138),undefined);
+});
+
+test('only a contiguous first-line prefix of explicit Refs declarations qualifies for a bound turn',async()=>{
+  const cases=[
+    ['Refs #801 · Refs #2\r\nRefs #37',[801,2]],
+    ['   refs #801, Refs #2; REFS #37 · [说明](url) · Refs #4',[801,2,37]],
+    ['Refs #801, #2. 后续说明 · Refs #37',[801]],
+    ['Refs #801 · · Refs #2',[801]],
+    ['Refs #801 · Refs #2other ; Refs #37',[801]],
+    ['Refs #801 · Refs #2.1 · Refs #37',[801]],
+    ['Refs #801 · Refs #0002 · Refs #37',[801]],
+    ['Refs #801 · Refs #1234567890 · Refs #37',[801]],
+    ['Refs #801 · <!-- ignored · Refs #2 · -->',[801]],
+    ['\nRefs #2',[]],['· Refs #2',[]],['Refs another/repo#801 · Refs #2',[]],
+    ['> Refs #801 · Refs #2',[]],['> 引文 · Refs #2 · 说明',[]],
+    ['`Refs #801 · Refs #2 · Refs #37`',[]],
+    ['    Refs #801 · Refs #2',[]],['  \tRefs #801, Refs #2',[]],['\tRefs #2',[]],
+    ['<!-- Refs #801 · Refs #2 · -->',[]]
+  ];
+  for (const [body,expected] of cases) {
+    const raw=await readGithub(provider(({data})=>{
+      const row=data.nodes?.find(node=>node.id==='PULL');
+      if (row) row.body=body;
+    }),signal);
+    assert.deepEqual(raw.pulls[0].refs,expected,body);
+  }
 });
 
 test('native Issue identity, historical edge, field IDs and exact workflow trigger remain distinct',async()=>{
