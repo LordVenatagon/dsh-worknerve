@@ -301,6 +301,14 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     episode: RiskEpisodeState,
     targetId: string
   ): Pick<RiskEpisodeState, 'eligibility' | 'priority' | 'attentionReason'> => {
+    // Ingestion may cancel obsolete work in the source transaction. Only
+    // the explicit personal evaluation clock may schedule, fire or restore it.
+    if (input.sourceChange) {
+      const prior = episodes.find(item => item.episodeKey === episode.episodeKey);
+      return prior?.status === 'active'
+        ? { eligibility: prior.eligibility, priority: prior.priority, attentionReason: prior.attentionReason }
+        : { eligibility: 'deferred', priority: policy.priority, attentionReason: 'awaiting-evaluation' };
+    }
     const stageIntents = intents
       .filter(intent => intent.episodeKey === episode.episodeKey && intent.profileId === policy.profileId &&
         intent.triggerKind === policy.trigger && intent.channel === RISK_CHANNEL)
@@ -308,6 +316,9 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
     const existing = stageIntents[0];
     const scheduled = dues.find(due => due.episodeKey === episode.episodeKey && due.profileId === policy.profileId &&
       due.triggerKind === policy.trigger && due.state === 'scheduled');
+    if (existing?.status === 'cancelled' && existing.cancelReason?.startsWith('recovery-')) {
+      return { eligibility: 'suppressed', priority: 'none', attentionReason: 'recovery-delivery-closed' };
+    }
     if (episode.noticeBarred) {
       if (scheduled) cancelDue(scheduled.dueToken, 'reauthorization-baseline');
       for (const intent of stageIntents) {
@@ -416,6 +427,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       const facts = targets.get(targetId);
       const priorEpisodes = episodes.filter(episode => episode.targetId === targetId);
       const prior = priorEpisodes.sort((left, right) => left.episodeSeq - right.episodeSeq)[priorEpisodes.length - 1];
+      if (input.sourceChange && (!prior || prior.status === 'revoked')) continue;
       if (!facts && !prior) continue;
       const evidence = facts ? evidenceView(facts.events) : prior?.evidence ?? Object.freeze([]);
       const policyFields = {
@@ -473,6 +485,9 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       } else if (!facts) {
         proof = 'unknown';
         proofReason = 'target-facts-unavailable';
+      } else if (facts.needsConfirmation || (facts.reconfirmedAtMs !== null && facts.reconfirmedAtMs > nowMs)) {
+        proof = 'unknown';
+        proofReason = 'target-awaiting-confirmation';
       } else if (facts.status === 'failed') {
         proof = 'exception';
         proofReason = 'target-failed';
@@ -528,6 +543,12 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         continuitySinceMs: number,
         interrupted: boolean
       ) => {
+        // A first evaluation may have missed an entire disconnect/reconnect.
+        // Keep the original failure in history, never count the unseen gap.
+        if (facts?.reconfirmedAtMs != null && facts.reconfirmedAtMs > startedAtMs) {
+          continuitySinceMs = facts.reconfirmedAtMs;
+          interrupted = true;
+        }
         const episode: RiskEpisodeState = Object.freeze({
           ...baseEpisode(seq, startedAtMs),
           continuitySinceMs,
@@ -584,14 +605,12 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       if (prior.status === 'revoked') {
         if ((proof === 'exception' || (proof === 'running' && openCycleStartMs !== null)) &&
             condition.connectivity === 'connected') {
-          const runningAnchored = proof === 'running' && openCycleStartMs !== null;
-          const continuityAnchorMs = runningAnchored ? openCycleStartMs : nowMs;
           const resumed: RiskEpisodeState = Object.freeze({
             ...prior,
             ...policyFields,
             status: 'active',
-            continuitySinceMs: continuityAnchorMs,
-            continuitySince: isoFromMs(continuityAnchorMs),
+            continuitySinceMs: nowMs,
+            continuitySince: nowIso,
             continuityInterrupted: true,
             lastVerifiedAtMs: nowMs,
             lastVerifiedAt: nowIso,
@@ -695,7 +714,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
       const closedForPrior = cycleHistory.cycles.find(cycle =>
         cycle.endMs !== null && cycle.startMs === prior.startedAtMs
       ) ?? null;
-      if (closedForPrior !== null) {
+      if (closedForPrior !== null && proof !== 'unknown') {
         const endedMs = closedForPrior.endMs as number;
         const endedIso = isoFromMs(endedMs);
         const cleared: RiskEpisodeState = Object.freeze({
@@ -723,8 +742,7 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         pushEpisode(cleared);
         if (openCycleStartMs !== null && openCycleStartMs >= endedMs) {
           const seq = prior.episodeSeq + 1;
-          if (proof === 'unknown') pushNewUncertain(seq, openCycleStartMs, proofReason);
-          else if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', openCycleStartMs, false);
+          if (proof === 'running') pushNewActive(seq, openCycleStartMs, 'retry-not-verified-recovery', openCycleStartMs, false);
           else if (proof === 'exception') pushNewActive(seq, openCycleStartMs, 'target-failed', openCycleStartMs, false);
         } else if (lastClosedCycle && lastClosedCycle.startMs > closedForPrior.startMs) {
           pushClearedHistory(prior.episodeSeq + 1, lastClosedCycle);
@@ -759,7 +777,15 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         continue;
       }
 
-      if (proof === 'unknown' || (proof === 'running' && (prior.status !== 'active' || prior.continuitySinceMs === null))) {
+      // The source may have positively confirmed the failure long before
+      // the next clock tick. A generation change still requires a personal
+      // evaluation under the new grant, independently of source connectivity.
+      const sourceAnchor = prior.status === 'uncertain' &&
+        (prior.truthReason === 'source-disconnected' || prior.truthReason === 'target-awaiting-confirmation') &&
+        facts?.reconfirmedAtMs != null && facts.reconfirmedAtMs >= prior.lastEvaluatedAtMs
+        ? facts.reconfirmedAtMs : null;
+      if (proof === 'unknown' || (proof === 'running' && sourceAnchor === null &&
+          (prior.status !== 'active' || prior.continuitySinceMs === null))) {
         const truthReason = proof === 'unknown' ? proofReason : 'retry-continuity-uncertain';
         const uncertain: RiskEpisodeState = Object.freeze({
           ...prior,
@@ -788,15 +814,21 @@ export function evaluateRiskEpisode(input: RiskEvaluationInput): RiskReconcilePl
         continue;
       }
 
+      // Restoring an interrupted candidate is a personal policy decision.
+      // Keep the pause in force until the next explicit evaluation.
+      if (input.sourceChange && prior.status === 'uncertain') continue;
+
       // Current proof still supports the same unresolved target anomaly cycle.
-      const reestablished = proof === 'exception' && (prior.status === 'uncertain' || prior.continuitySinceMs === null);
+      const reestablished = sourceAnchor !== null ||
+        (proof === 'exception' && (prior.status === 'uncertain' || prior.continuitySinceMs === null));
+      const anchor = sourceAnchor ?? nowMs;
       const truthReason = proof === 'running' ? 'retry-not-verified-recovery' : 'target-failed';
       const active: RiskEpisodeState = Object.freeze({
         ...prior,
         ...policyFields,
         status: 'active',
-        continuitySinceMs: reestablished ? nowMs : prior.continuitySinceMs,
-        continuitySince: reestablished ? nowIso : prior.continuitySince,
+        continuitySinceMs: reestablished ? anchor : prior.continuitySinceMs,
+        continuitySince: reestablished ? isoFromMs(anchor) : prior.continuitySince,
         continuityInterrupted: reestablished ? true : prior.continuityInterrupted,
         lastVerifiedAtMs: nowMs,
         lastVerifiedAt: nowIso,

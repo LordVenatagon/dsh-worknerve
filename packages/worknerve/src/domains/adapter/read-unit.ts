@@ -233,7 +233,8 @@ export function validateDeploymentReadUnit(
           runId: item.runId,
           status: item.status as DeploymentRunStatus,
           sourceVersion: item.sourceVersion,
-          observedAt: item.observedAt
+          observedAt: item.observedAt,
+          pageObservedAt: page.observedAt
         });
         const group = groups.get(item.groupKey);
         if (group) group.push(candidate);
@@ -291,6 +292,7 @@ export function validateDeploymentReadUnit(
     kind: 'deployment-partial',
     groups: frozenGroups,
     observedAt: observedAt as string,
+    // Keep #66 receipt identity. A replay never renews a target observation.
     planDigest: JSON.stringify([
       'deployment-partial',
       observedAt,

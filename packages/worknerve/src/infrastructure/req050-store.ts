@@ -55,7 +55,8 @@ export type DeploymentCommitInput = Readonly<{
   command: string;
   digest: string;
   expectedCursor: string;
-  plan: DeploymentCommitPlan;
+  incomplete: boolean;
+  plan: DeploymentCommitPlan | Readonly<{ kind: 'read-failed'; status: 'invalid' | 'unavailable' | 'incomplete' }>;
 }>;
 
 export type Req050GateResult =
@@ -145,7 +146,7 @@ function parseApprovedGroups(value: unknown): string[] {
   }
 }
 
-function seed(database: Req050Database) {
+function seed(database: Req050Database, createRisk: () => ReturnType<typeof createRiskOwner>) {
   const initialized = database.prepare(
     "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'source_partition'"
   ).get() !== undefined;
@@ -238,7 +239,7 @@ function seed(database: Req050Database) {
       CHECK ((outcome = 'complete' AND coverage = 'complete') OR (outcome = 'partial' AND coverage = 'partial'))
     ) STRICT;
     `);
-    seedRiskSchema(database, deploymentKey);
+    const missing = seedRiskSchema(database, deploymentKey);
     if (!initialized) {
       const insertPartition = database.prepare(`
         INSERT INTO source_partition(
@@ -270,7 +271,10 @@ function seed(database: Req050Database) {
       insertGrant.run(initialSubject, requirementKey);
       insertGrant.run(initialSubject, deploymentKey);
     }
+    const risk = createRisk();
+    risk.refresh(missing);
     database.exec('COMMIT');
+    return risk;
   } catch (error) {
     rollback(database);
     throw error;
@@ -278,15 +282,14 @@ function seed(database: Req050Database) {
 }
 
 export function createReq050Store(database: Req050Database, riskDomain: RiskDomainPort) {
-  seed(database);
   let closed = false;
-  const risk = createRiskOwner({
+  const risk = seed(database, () => createRiskOwner({
     database,
     deploymentKey,
     requirementKey,
     isClosed: () => closed,
     domain: riskDomain
-  });
+  }));
 
   const selectPartitionByKey = database.prepare('SELECT * FROM source_partition WHERE partition_key = ?');
   const selectPartitionByRole = database.prepare('SELECT * FROM source_partition WHERE role = ?');
@@ -541,8 +544,8 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           !isNonEmptyString(input.account) || !isNonEmptyString(input.command) ||
           !isNonEmptyString(input.digest) || !isNonEmptyString(input.expectedCursor) ||
           !isPositiveInteger(input.generation) || !isMode(input.mode) || !input.plan ||
-          input.plan.kind !== 'deployment-partial' ||
-          !isNonEmptyString(input.plan.observedAt) || !isNonEmptyString(input.plan.planDigest)) {
+          (input.plan.kind !== 'read-failed' && (input.plan.kind !== 'deployment-partial' ||
+          !isNonEmptyString(input.plan.observedAt) || !isNonEmptyString(input.plan.planDigest)))) {
         return { status: 'invalid' };
       }
       const { plan } = input;
@@ -557,6 +560,15 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           return { status: 'stale-generation' };
         }
         const prior = selectReceipt.get(input.partitionKey, input.command) as Row | undefined;
+        if (plan.kind === 'read-failed') {
+          // Failed acquisition affects the live risk proof only. Never let a
+          // late request or a replay disturb an already committed observation.
+          if (!prior && input.mode === 'live' && String(partition.parent_cursor) === input.expectedCursor) {
+            risk.interrupt();
+          }
+          database.exec('COMMIT');
+          return { status: plan.status };
+        }
         if (prior) {
           database.exec('COMMIT');
           if (Number(prior.generation) !== input.generation ||
@@ -636,6 +648,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           plan.observedAt, token, input.partitionKey, input.expectedCursor
         );
         if (Number(marked.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
+        risk.observe(candidates, input.generation, input.mode, input.incomplete);
         const outcome = 'partial' as const;
         const committedCursor = String(partition.parent_cursor);
         insertReceipt.run(

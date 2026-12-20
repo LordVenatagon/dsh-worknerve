@@ -64,6 +64,22 @@ function riskItem(projection, targetId) {
   return found;
 }
 
+// Reconnect only restores transport. These scenarios include a fresh,
+// authorized observation of the same failed version at that exact time.
+function confirmFailure(store, observedAt, failure = fx.RUN.dep7Failed7) {
+  const result = store.applyDeploymentReadUnit(fx.deploymentCommandFor({
+    command: 'confirm-' + observedAt, digest: 'fresh-' + observedAt,
+    readUnit: fx.twoPageRead({
+      page1: { observedAt, items: [failure] },
+      page2: { observedAt, items: [] }
+    })
+  }));
+  assert.equal(result.status, 'ok');
+  assert.equal(result.replayed, false);
+  assert.equal(result.events, 0);
+  assert.equal(result.notifications, 0);
+}
+
 async function assertQueryMatches(runtime, subject, projection) {
   const queried = await runtime.openView(subject).query(riskQuery);
   assert.deepEqual(queried, projection);
@@ -788,6 +804,7 @@ test('#67 disconnect turns truth unknown with lastKnown, neither clears risk nor
     assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
       status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
     });
+    confirmFailure(store, fx.T.t1040);
     const a1040 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1040 });
     assert.equal(a1040.status, 'ok');
     assert.deepEqual(a1040.newCandidates, []);
@@ -1400,6 +1417,7 @@ test('#67 RE-02 first evaluation during disconnect persists uncertain unknown/la
     assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
       status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
     });
+    confirmFailure(store, fx.T.t1040);
     const t1040 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1040 });
     assert.equal(t1040.status, 'ok');
     assert.deepEqual(t1040.newCandidates, []);
@@ -1493,6 +1511,7 @@ test('#67 RE-03 transient disconnect preserves undelivered pending candidates fo
     assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
       status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
     });
+    confirmFailure(store, fx.T.t1040);
     const a1040 = risk.evaluate({ subject: 'A', evaluatedAt: fx.T.t1040 });
     assert.equal(a1040.status, 'ok');
     assert.equal(a1040.newCandidates.length, 1);
@@ -1585,6 +1604,7 @@ test('#67 RE-03 transient disconnect preserves undelivered pending candidates fo
     assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1040 }), {
       status: 'ok', connectivity: 'connected', changedAt: fx.T.t1040Iso
     });
+    confirmFailure(store, fx.T.t1040);
     const t1040 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1040 });
     assert.equal(t1040.status, 'ok');
     assert.equal(t1040.newCandidates.length, 1);
@@ -2158,6 +2178,7 @@ test('#67 RE-06 S12: cleared then new failure observed while disconnected persis
     assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1050 }), {
       status: 'ok', connectivity: 'connected', changedAt: fx.T.t1050Iso
     });
+    confirmFailure(store, fx.T.t1050, fx.newFailureAfterRecoveryRead().pages[0].items[0]);
     const t1050 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1050 });
     assert.equal(t1050.status, 'ok');
     assert.deepEqual(t1050.newCandidates, []);
@@ -2264,6 +2285,7 @@ test('#67 RE-06 S12: cleared then new failure observed while disconnected persis
     assert.deepEqual(risk.setConnectivity({ connectivity: 'connected', at: fx.T.t1130 }), {
       status: 'ok', connectivity: 'connected', changedAt: fx.T.t1130Iso
     });
+    confirmFailure(store, fx.T.t1130, fx.newFailureAfterRecoveryRead().pages[0].items[0]);
     const t1130 = risk.evaluate({ subject: 'T', evaluatedAt: fx.T.t1130 });
     assert.equal(t1130.status, 'ok');
     assert.equal(t1130.newCandidates.length, 1);

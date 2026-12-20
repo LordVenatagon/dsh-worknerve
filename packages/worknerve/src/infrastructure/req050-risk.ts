@@ -3,6 +3,7 @@ import type {
   RiskProjection,
   RiskEvidenceView
 } from '@worknerve/contracts/view';
+import type { DeploymentCandidate, SourceCaptureMode } from '@worknerve/contracts/sources';
 import {
   RISK_RULE_KEY,
   type ConfirmedRiskPolicy,
@@ -201,6 +202,19 @@ export function seedRiskSchema(database: RiskDatabase, deploymentKey: string) {
       changed_at_ms INTEGER,
       changed_at TEXT
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS risk_target_observation (
+      target_id TEXT PRIMARY KEY,
+      generation INTEGER NOT NULL,
+      last_page_ms INTEGER,
+      unconfirmed_at_ms INTEGER,
+      needs_confirmation INTEGER NOT NULL CHECK (needs_confirmation IN (0,1)),
+      reconfirmed_at_ms INTEGER
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS risk_source_interruption (
+      partition_key TEXT PRIMARY KEY,
+      reconnected_at_ms INTEGER,
+      read_failed INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS recovery_fence (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       status TEXT NOT NULL CHECK (status IN ('blocked', 'fresh-baseline-only')),
@@ -224,6 +238,21 @@ export function seedRiskSchema(database: RiskDatabase, deploymentKey: string) {
   database.prepare(
     "INSERT OR IGNORE INTO risk_source_state(partition_key, connectivity, changed_at_ms, changed_at) VALUES (?, 'connected', NULL, NULL)"
   ).run(deploymentKey);
+  // A pre-upgrade partition watermark cannot certify any particular target.
+  // Keep historical receipts and evidence, fence delivery until a fresh read.
+  const missing = database.prepare(
+    'SELECT f.run_id, f.observed_at, p.last_observed_at FROM deployment_run_fact f ' +
+    'JOIN source_partition p ON p.partition_key = f.partition_key ' +
+    'LEFT JOIN risk_target_observation o ON o.target_id = f.run_id ' +
+    'WHERE f.partition_key = ? AND o.target_id IS NULL'
+  ).all(deploymentKey) as Row[];
+  if (missing.length) {
+    const insert = database.prepare(
+      'INSERT INTO risk_target_observation(target_id, generation, last_page_ms, needs_confirmation) VALUES (?,0,?,1)'
+    );
+    for (const row of missing) insert.run(row.run_id, Date.parse(String(row.last_observed_at ?? row.observed_at)));
+  }
+  return new Set(missing.map(row => String(row.run_id)));
 }
 
 function mapEpisodeRow(row: Row): RiskEpisodeState {
@@ -364,7 +393,19 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   const selectPartition = database.prepare(
     'SELECT coverage, authorization_generation, access_epoch FROM source_partition WHERE partition_key = ?'
   );
-  const selectConnectivity = database.prepare('SELECT connectivity FROM risk_source_state WHERE partition_key = ?');
+  const selectConnectivity = database.prepare(
+    'SELECT s.connectivity, s.changed_at_ms, i.read_failed, i.reconnected_at_ms ' +
+    'FROM risk_source_state s LEFT JOIN risk_source_interruption i ON s.partition_key = i.partition_key ' +
+    'WHERE s.partition_key = ?'
+  );
+  const observation = database.prepare('SELECT * FROM risk_target_observation WHERE target_id = ?');
+  const record = database.prepare(
+    'INSERT INTO risk_target_observation(target_id, generation, last_page_ms, needs_confirmation, reconfirmed_at_ms) ' +
+    'VALUES (?, ?, ?, ?, ?) ON CONFLICT(target_id) DO UPDATE SET generation = excluded.generation, ' +
+    'last_page_ms = excluded.last_page_ms, needs_confirmation = excluded.needs_confirmation, ' +
+    'reconfirmed_at_ms = excluded.reconfirmed_at_ms, ' +
+    'unconfirmed_at_ms = CASE WHEN excluded.needs_confirmation = 0 THEN NULL ELSE unconfirmed_at_ms END'
+  );
   const selectSubjectState = database.prepare(
     'SELECT last_evaluated_at_ms, last_evaluated_at, revision, deployment_generation, deployment_access_epoch, ' +
     'basis_coverage FROM risk_subject_state WHERE subject = ?'
@@ -379,7 +420,10 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
     'SELECT disposition, prior_status, cancel_reason FROM recovery_fenced_intent WHERE intent_key = ?'
   );
   const selectDeploymentRuns = database.prepare(
-    'SELECT run_id, status, source_version, observed_at FROM deployment_run_fact WHERE partition_key = ? ORDER BY run_id'
+    'SELECT f.run_id, f.status, f.source_version, f.observed_at, o.needs_confirmation, o.reconfirmed_at_ms, ' +
+    'o.generation = p.authorization_generation AS current_generation FROM deployment_run_fact f ' +
+    'JOIN source_partition p ON f.partition_key = p.partition_key ' +
+    'LEFT JOIN risk_target_observation o ON o.target_id = f.run_id WHERE f.partition_key = ? ORDER BY f.run_id'
   );
   const selectDeploymentEvents = database.prepare(
     "SELECT seq, occurrence_key, entity_id, prior_state, next_state, observed_at, delivery FROM source_event " +
@@ -558,10 +602,170 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
         status: String(raw.status) as RiskTargetFacts['status'],
         sourceVersion: Number(raw.source_version),
         observedAt: String(raw.observed_at),
+        needsConfirmation: raw.current_generation !== 1 || raw.needs_confirmation !== 0,
+        reconfirmedAtMs: raw.reconfirmed_at_ms == null ? null : Number(raw.reconfirmed_at_ms),
         events: Object.freeze(eventsByTarget.get(targetId) ?? [])
       }));
     }
     return Object.freeze(targets);
+  }
+
+  // Called inside the same owner transaction for source safety transitions
+  // and explicit, fixed-clock personal evaluations.
+  function reconcile(subject: string, fixed: { iso: string; ms: number },
+    changed?: ReadonlySet<string>, condition?: RiskSourceCondition) {
+    const policies = domain.riskPoliciesForSubject(subject).map(policy => changed
+      ? { ...policy, targetIds: policy.targetIds.filter(target => changed.has(target)) }
+      : policy).filter(policy => policy.targetIds.length);
+
+    const input: RiskEvaluationInput = Object.freeze({
+      subject,
+      evaluatedAt: fixed.iso,
+      evaluatedAtMs: fixed.ms,
+      policies,
+      sourceChange: !!changed,
+      condition: condition ?? loadCondition(),
+      targets: loadTargets(policies),
+      prior: Object.freeze({
+        episodes: loadEpisodes(subject),
+        dues: loadDues(subject),
+        intents: loadIntents(subject)
+      })
+    });
+    const plan = domain.evaluateRiskEpisode(input);
+    for (const episode of plan.episodeUpserts) {
+      episodeInsert.run(...episodeParameters(episode));
+    }
+    for (const transition of plan.dueTransitions) {
+      if (transition.to === 'fired') {
+        const changed = fireDue.run(fixed.ms, fixed.iso, fixed.ms, fixed.iso, transition.dueToken, subject);
+        if (Number(changed.changes) !== 1) throw new Error('risk due fire transition conflict');
+      } else {
+        const changed = cancelDue.run(
+          transition.cancelReason ?? 'cancelled', fixed.ms, fixed.iso, transition.dueToken, subject
+        );
+        if (Number(changed.changes) !== 1) throw new Error('risk due cancel transition conflict');
+      }
+    }
+    for (const due of plan.newDues) {
+      const dueToken = globalThis.crypto.randomUUID();
+      insertDue.run(
+        dueToken, due.workKey, due.subject, due.episodeKey, due.profileId, due.triggerKind,
+        due.dueAtMs, due.dueAt, due.firedImmediately ? 'fired' : 'scheduled',
+        due.createdAtMs, due.createdAt, fixed.ms, fixed.iso, null,
+        due.firedImmediately ? fixed.ms : null, due.firedImmediately ? fixed.iso : null, 1
+      );
+    }
+    for (const intent of plan.newIntents) {
+      insertIntent.run(
+        intent.intentKey, intent.subject, intent.episodeKey, intent.targetId, intent.ruleKey,
+        intent.profileId, intent.profileVersion, intent.triggerKind, intent.channel,
+        intent.priority, intent.reasonCode, intent.createdAtMs, intent.createdAt, fixed.ms, fixed.iso
+      );
+    }
+    for (const cancellation of plan.intentCancellations) {
+      const changed = cancelIntent.run(
+        fixed.iso, cancellation.cancelReason, fixed.ms, fixed.iso, cancellation.intentKey, subject
+      );
+      if (Number(changed.changes) !== 1) throw new Error('risk intent cancel transition conflict');
+    }
+    for (const reactivation of plan.intentReactivations) {
+      const changed = reactivateIntent.run(fixed.ms, fixed.iso, reactivation.intentKey, subject);
+      if (Number(changed.changes) !== 1) throw new Error('risk intent reactivation conflict');
+    }
+    return plan;
+  }
+
+  // The source owns the write transaction. Never wait for a timer to notice
+  // a withdrawal, and never use another target's timestamp to renew a grant.
+  function refresh(changed: ReadonlySet<string>, atMs?: number) {
+    if (!changed.size) return;
+    const subjects = database.prepare('SELECT subject, last_evaluated_at_ms FROM risk_subject_state').all() as Row[];
+    for (const row of subjects) {
+      const subject = String(row.subject);
+      if (!authorized(subject) ||
+          !domain.riskPoliciesForSubject(subject).some(policy => policy.targetIds.some(target => changed.has(target)))) continue;
+      // A failed read carries no clock. Retain the last known evaluation
+      // time in that case instead of fabricating a source event timestamp.
+      const ms = Math.max(Number(row.last_evaluated_at_ms), atMs ?? -Infinity);
+      const iso = new Date(ms).toISOString();
+      const plan = reconcile(subject, { ms, iso }, changed);
+      if (plan.episodeUpserts.length) database.prepare(
+        'UPDATE risk_subject_state SET revision = revision + 1, last_evaluated_at_ms = ?, last_evaluated_at = ? WHERE subject = ?'
+      ).run(ms, iso, subject);
+    }
+  }
+
+  function interrupt(atMs?: number, observed?: ReadonlySet<string>) {
+    // Record the gap even if no target has been seen yet. An unavailable
+    // read supplies no timestamp and cannot establish a continuity anchor.
+    if (atMs === undefined) database.prepare(
+      'INSERT INTO risk_source_interruption(partition_key, read_failed) VALUES (?,1) ' +
+      'ON CONFLICT(partition_key) DO UPDATE SET read_failed = 1'
+    ).run(deploymentKey);
+    const changed = new Set<string>();
+    const pause = database.prepare(
+      'UPDATE risk_target_observation SET needs_confirmation = 1, unconfirmed_at_ms = ' +
+      '(SELECT MAX(last_evaluated_at_ms) FROM risk_episode WHERE target_id = ?) WHERE target_id = ?'
+    );
+    for (const row of database.prepare('SELECT target_id FROM risk_target_observation WHERE needs_confirmation = 0').all() as Row[]) {
+      const target = String(row.target_id);
+      if (observed?.has(target)) continue;
+      pause.run(target, target);
+      changed.add(target);
+    }
+    refresh(changed, atMs);
+  }
+
+  // A delayed page must not certify a period already assessed as unknown.
+  // Keep this bound separate from both event time and the last actual page.
+  function rememberUnconfirmed(subject: string, ms: number) {
+    const source = selectConnectivity.get(deploymentKey) as Row;
+    if (source.read_failed !== 1 && source.reconnected_at_ms == null && source.connectivity === 'connected') return;
+    const generation = loadPartitionBasis().generation;
+    const remember = database.prepare(
+      'INSERT INTO risk_target_observation(target_id, generation, needs_confirmation, unconfirmed_at_ms) VALUES (?, ?, 1, ?) ' +
+      'ON CONFLICT(target_id) DO UPDATE SET unconfirmed_at_ms = excluded.unconfirmed_at_ms WHERE needs_confirmation = 1 ' +
+      'AND (unconfirmed_at_ms IS NULL OR unconfirmed_at_ms < excluded.unconfirmed_at_ms)'
+    );
+    for (const policy of domain.riskPoliciesForSubject(subject)) {
+      for (const target of policy.targetIds) remember.run(target, generation, ms);
+    }
+  }
+
+  function observe(candidates: readonly DeploymentCandidate[], generation: number, mode: SourceCaptureMode,
+    incomplete: boolean) {
+    const source = selectConnectivity.get(deploymentKey) as Row;
+    const seen = new Set<string>();
+    const batches = new Map<number, Set<string>>();
+    // The transaction has validated monotonic versions. Only the last item
+    // for a run can confirm its current fact, including duplicate versions.
+    for (const item of [...candidates].reverse()) {
+      if (seen.has(item.runId)) continue;
+      seen.add(item.runId);
+      const prior = observation.get(item.runId) as Row | undefined;
+      const page = Date.parse(item.pageObservedAt);
+      const previous = prior?.last_page_ms == null ? -Infinity : Number(prior.last_page_ms);
+      // A late first page can refer to a failure from before the outage.
+      // This applies even when no fact/episode existed at disconnect time.
+      const gap = prior ? prior.needs_confirmation === 1 || prior.generation !== generation
+        : source.read_failed === 1 || (source.reconnected_at_ms != null &&
+          Math.min(page, Date.parse(item.observedAt)) < Number(source.reconnected_at_ms));
+      const connected = source.connectivity === 'connected';
+      // A retry in progress cannot establish whether an exception is still
+      // current across a missing interval. Wait for a verified outcome.
+      const fresh = connected && mode === 'live' && item.status !== 'running' && page > previous &&
+        (prior?.unconfirmed_at_ms == null || page >= Number(prior.unconfirmed_at_ms)) &&
+        page >= Date.parse(item.observedAt) && (source.reconnected_at_ms == null || page >= Number(source.reconnected_at_ms));
+      const pending = !connected || (gap && !fresh);
+      record.run(item.runId, generation, Math.max(page, previous), pending ? 1 : 0,
+        gap && fresh ? page : prior?.reconfirmed_at_ms ?? null);
+      const batch = batches.get(page) ?? new Set<string>();
+      batch.add(item.runId);
+      batches.set(page, batch);
+    }
+    for (const [page, targets] of batches) refresh(targets, page);
+    if (incomplete && mode === 'live') interrupt(undefined, seen);
   }
 
   function intentViewAfterWrite(intentKey: string): RiskIntentView {
@@ -571,6 +775,8 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
   }
 
   return {
+    // Internal #66 transaction hooks, not exposed on the runtime risk facade.
+    interrupt, observe, refresh,
     evaluate(request: Readonly<{ subject: string; evaluatedAt: string; dueToken?: string }>): RiskEvaluationResult {
       if (isClosed()) return { status: 'unavailable' };
       if (!request || !isNonEmptyString(request.subject)) return { status: 'invalid' };
@@ -603,61 +809,14 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
           }
         }
         const subject = request.subject;
-        const policies = domain.riskPoliciesForSubject(subject);
-        const input: RiskEvaluationInput = Object.freeze({
-          subject,
-          evaluatedAt: fixed.iso,
-          evaluatedAtMs: fixed.ms,
-          policies,
-          condition: loadCondition(),
-          targets: loadTargets(policies),
-          prior: Object.freeze({
-            episodes: loadEpisodes(subject),
-            dues: loadDues(subject),
-            intents: loadIntents(subject)
-          })
-        });
-        const plan = domain.evaluateRiskEpisode(input);
-        for (const episode of plan.episodeUpserts) {
-          episodeInsert.run(...episodeParameters(episode));
+        // A generation may have rolled and already regained partial coverage
+        // between evaluations. Break continuity before considering fresh facts.
+        if (isBasisStale(subject) && loadCondition().coverage === 'partial') {
+          const targets = new Set(loadEpisodes(subject).map(episode => episode.targetId));
+          reconcile(subject, fixed, targets, { coverage: 'unknown', connectivity: 'connected' });
         }
-        for (const transition of plan.dueTransitions) {
-          if (transition.to === 'fired') {
-            const changed = fireDue.run(fixed.ms, fixed.iso, fixed.ms, fixed.iso, transition.dueToken, subject);
-            if (Number(changed.changes) !== 1) throw new Error('risk due fire transition conflict');
-          } else {
-            const changed = cancelDue.run(
-              transition.cancelReason ?? 'cancelled', fixed.ms, fixed.iso, transition.dueToken, subject
-            );
-            if (Number(changed.changes) !== 1) throw new Error('risk due cancel transition conflict');
-          }
-        }
-        for (const due of plan.newDues) {
-          const dueToken = globalThis.crypto.randomUUID();
-          insertDue.run(
-            dueToken, due.workKey, due.subject, due.episodeKey, due.profileId, due.triggerKind,
-            due.dueAtMs, due.dueAt, due.firedImmediately ? 'fired' : 'scheduled',
-            due.createdAtMs, due.createdAt, fixed.ms, fixed.iso, null,
-            due.firedImmediately ? fixed.ms : null, due.firedImmediately ? fixed.iso : null, 1
-          );
-        }
-        for (const intent of plan.newIntents) {
-          insertIntent.run(
-            intent.intentKey, intent.subject, intent.episodeKey, intent.targetId, intent.ruleKey,
-            intent.profileId, intent.profileVersion, intent.triggerKind, intent.channel,
-            intent.priority, intent.reasonCode, intent.createdAtMs, intent.createdAt, fixed.ms, fixed.iso
-          );
-        }
-        for (const cancellation of plan.intentCancellations) {
-          const changed = cancelIntent.run(
-            fixed.iso, cancellation.cancelReason, fixed.ms, fixed.iso, cancellation.intentKey, subject
-          );
-          if (Number(changed.changes) !== 1) throw new Error('risk intent cancel transition conflict');
-        }
-        for (const reactivation of plan.intentReactivations) {
-          const changed = reactivateIntent.run(fixed.ms, fixed.iso, reactivation.intentKey, subject);
-          if (Number(changed.changes) !== 1) throw new Error('risk intent reactivation conflict');
-        }
+        rememberUnconfirmed(subject, fixed.ms);
+        const plan = reconcile(subject, fixed);
         const basis = loadPartitionBasis();
         upsertSubjectState.run(subject, fixed.ms, fixed.iso, basis.generation, basis.accessEpoch, basis.coverage);
         const projection = projectionFor(subject, 'REQ-050');
@@ -790,6 +949,10 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
           rollback(database);
           return { status: 'conflict', state: 'recovery-' + String(fenced.disposition) };
         }
+        if (isBasisStale(request.subject)) {
+          rollback(database);
+          return { status: 'conflict', state: 'basis-changed' };
+        }
         if (String(row.status) !== 'pending') {
           const state = String(row.status);
           rollback(database);
@@ -835,6 +998,10 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
           database.exec('COMMIT');
           return { status: 'ok', intent };
         }
+        if (isBasisStale(request.subject)) {
+          rollback(database);
+          return { status: 'conflict', state: 'basis-changed' };
+        }
         let changed: { changes: number | bigint };
         if (status === 'pending') {
           changed = acceptPendingIntent.run(fixed.iso, fixed.ms, fixed.iso, request.intentKey, request.subject);
@@ -866,6 +1033,18 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
       database.exec('BEGIN IMMEDIATE');
       try {
         const existing = selectConnectivity.get(deploymentKey) as Row | undefined;
+        if (existing?.changed_at_ms != null && fixed.ms < Number(existing.changed_at_ms)) {
+          rollback(database);
+          return { status: 'invalid' };
+        }
+        // Persist every transport heartbeat. Only a real transition back
+        // online establishes a lower bound for a post-outage observation.
+        if (existing?.connectivity === 'disconnected' && request.connectivity === 'connected') {
+          database.prepare(
+            'INSERT INTO risk_source_interruption(partition_key, reconnected_at_ms) VALUES (?, ?) ' +
+            'ON CONFLICT(partition_key) DO UPDATE SET reconnected_at_ms = excluded.reconnected_at_ms, read_failed = 0'
+          ).run(deploymentKey, fixed.ms);
+        }
         if (existing) {
           database.prepare(
             'UPDATE risk_source_state SET connectivity = ?, changed_at_ms = ?, changed_at = ? WHERE partition_key = ?'
@@ -875,6 +1054,7 @@ export function createRiskOwner(dependencies: RiskOwnerDependencies) {
             'INSERT INTO risk_source_state(partition_key, connectivity, changed_at_ms, changed_at) VALUES (?, ?, ?, ?)'
           ).run(deploymentKey, request.connectivity, fixed.ms, fixed.iso);
         }
+        if (request.connectivity === 'disconnected') interrupt(fixed.ms);
         database.exec('COMMIT');
         return { status: 'ok', connectivity: request.connectivity, changedAt: fixed.iso };
       } catch (error) {
@@ -925,6 +1105,19 @@ export function revokeRiskSubject(database: RiskDatabase, subject: string, at?: 
 // later reconnect/evaluation cannot revive these rows. A new failure episode
 // under the new basis gets a new intent key and behaves normally.
 export function fenceRiskForRecovery(database: RiskDatabase, atIso: string) {
+  // A paused handoff can ordinarily resume, but never across restore. The
+  // distinct pause reason records whether it was already in flight.
+  database.prepare(
+    "INSERT OR IGNORE INTO recovery_fenced_intent(intent_key, subject, prior_status, disposition, cancel_reason, fenced_at) " +
+    "SELECT intent_key, subject, CASE cancel_reason WHEN 'continuity-uncertain' THEN 'pending' ELSE 'claimed' END, " +
+    "CASE cancel_reason WHEN 'continuity-uncertain' THEN 'held-unknown-no-auto-resend' ELSE 'uncertain-no-replay' END, " +
+    "cancel_reason, ? FROM risk_intent WHERE status = 'cancelled' AND cancel_reason IN " +
+    "('continuity-uncertain', 'continuity-uncertain-claimed')"
+  ).run(atIso);
+  database.exec(
+    "UPDATE risk_intent SET cancel_reason = 'recovery-paused-no-auto-resend', version = version + 1 " +
+    "WHERE status = 'cancelled' AND cancel_reason IN ('continuity-uncertain', 'continuity-uncertain-claimed')"
+  );
   database.prepare(
     "INSERT OR IGNORE INTO recovery_fenced_intent(intent_key, subject, prior_status, disposition, cancel_reason, fenced_at) " +
     "SELECT intent_key, subject, status, CASE status " +

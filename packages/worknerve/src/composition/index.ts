@@ -1519,7 +1519,6 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           });
           if (gate.status !== 'ok') return gate;
           const validation = validateDeploymentReadUnit(resolved.unit, command.readUnit);
-          if (validation.status !== 'ok') return { status: validation.status };
           const result = activeStore.commitDeployment({
             partitionKey: resolved.key,
             subject: command.subject,
@@ -1529,9 +1528,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             command: command.command,
             digest: command.digest,
             expectedCursor: command.expectedCursor,
-            plan: validation.plan
+            incomplete: command.readUnit?.status === 'incomplete',
+            plan: validation.status === 'ok' ? validation.plan : { kind: 'read-failed', status: validation.status }
           });
-          if (result.status === 'ok') notifyViewChange();
+          if (result.status === 'ok' || validation.status !== 'ok') notifyViewChange();
           return result;
         },
         checkpoint(request: Readonly<{ subject: string; source: SourceRole }>) {
@@ -1564,6 +1564,10 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
         // additive `perception.risk.read` capability.
         risk() {
           const riskOwner = activeStore.risk;
+          function changed<T extends { status: string }>(result: T): T {
+            if (result.status === 'ok') notifyViewChange();
+            return result;
+          }
           const unavailable = { status: 'unavailable' as const };
           if (owner !== generation || fenced()) {
             const closed = (..._args: any[]) => ({ status: 'unavailable' as const });
@@ -1575,7 +1579,7 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
           return {
             evaluate(request: Readonly<{ subject: string; evaluatedAt: string; dueToken?: string }>) {
               if (owner !== generation || fenced() || recoverySubjectDenied(request?.subject)) return unavailable;
-              return riskOwner.evaluate(request);
+              return changed(riskOwner.evaluate(request));
             },
             projection(request: Readonly<{ subject: string }>) {
               if (owner !== generation || fenced() || recoverySubjectDenied(request?.subject)) return unavailable;
@@ -1611,15 +1615,15 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
             },
             claim(request: Readonly<{ subject: string; intentKey: string; at: string }>) {
               if (owner !== generation || fenced() || recoverySubjectDenied(request?.subject)) return unavailable;
-              return riskOwner.claim(request);
+              return changed(riskOwner.claim(request));
             },
             accept(request: Readonly<{ subject: string; intentKey: string; at: string }>) {
               if (owner !== generation || fenced() || recoverySubjectDenied(request?.subject)) return unavailable;
-              return riskOwner.accept(request);
+              return changed(riskOwner.accept(request));
             },
             setConnectivity(request: Readonly<{ connectivity: 'connected' | 'disconnected'; at: string }>) {
               if (owner !== generation || fenced()) return unavailable;
-              return riskOwner.setConnectivity(request);
+              return changed(riskOwner.setConnectivity(request));
             }
           };
         },

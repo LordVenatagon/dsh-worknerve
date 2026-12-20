@@ -768,6 +768,35 @@ test('DP-03 fresh baseline enforces reconfirmed subject and scope only; admitted
   }
 });
 
+test('DP-03 a candidate paused by an outage before restore remains history-only after fresh source confirmation', async t => {
+  const archive = await prepareArchive(t);
+  const restored = restoreCopy(archive.root, archive.backupDirs.pending, 'restored-paused');
+  const legacy = await openLegacy(restored.paths);
+  try {
+    const risk = legacy.req050().risk();
+    risk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 });
+    assert.equal(risk.history({ subject: 'A' }).intents[0].cancelReason, 'continuity-uncertain');
+  } finally { await legacy.close(); }
+  const runtime = await openRecovery(restored.paths);
+  try {
+    assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    const store = runtime.req050();
+    const risk = store.risk();
+    const checkpoint = store.checkpoint({ subject: 'A', source: 'deployments' });
+    assert.equal(risk.setConnectivity({ connectivity: 'connected', at: riskFx.T.t1040 }).status, 'ok');
+    const result = store.applyDeploymentReadUnit(riskFx.deploymentCommandFor({
+      command: 'confirmed', digest: 'fresh', generation: checkpoint.generation, expectedCursor: checkpoint.cursor,
+      readUnit: riskFx.freshBaselineRead()
+    }));
+    assert.equal(result.status, 'ok');
+    const current = risk.evaluate({ subject: 'A', evaluatedAt: riskFx.T.t1041 });
+    assert.deepEqual(current.newCandidates, []);
+    assert.deepEqual(current.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'A' }).candidates, []);
+    assert.equal(risk.accept({ subject: 'A', intentKey: archive.intentPendingA, at: riskFx.T.t1045 }).status, 'conflict');
+  } finally { await runtime.close(); }
+});
+
 test('DP-03 new explicit business event/evaluation under the new basis can create and accept a new reminder normally while old pending stays held', async t => {
   const archive = await prepareArchive(t);
   const restored = restoreCopy(archive.root, archive.backupDirs.pending, 'restored-new-business');
