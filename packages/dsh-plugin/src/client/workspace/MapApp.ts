@@ -1,11 +1,12 @@
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { createWorkspaceClient } from './viewClient.ts';
+import type { NativeUI } from './native.ts';
 import { createSurface } from './surface.ts';
 import { styles } from './styles.ts';
 
-export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge) {
+export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI) {
   const h = React.createElement;
-  const Surface = createSurface(React, theme);
+  const Surface = createSurface(React, theme, native);
   return function MapApp() {
     const ref = React.useRef<ReturnType<typeof createWorkspaceClient> | null>(null);
     const client = ref.current ??= createWorkspaceClient();
@@ -32,6 +33,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       h('style', null, styles),
       h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
         h('b', null, 'WorkNerve'),
+        native && h('button', { type: 'button', onClick: native.exit, 'data-exit-workspace': '' }, '返回会话'),
         h('h2', null, title),
         h('p', null, failure || note),
         !busy && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,

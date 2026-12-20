@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
-import { access, cp, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readdir, realpath, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -25,12 +25,18 @@ const disabledPlugins = [
   'llm-deepseek-account', 'llm-pi-ai', 'web-search-deepseek'
 ];
 
+const offlinePlugins = [
+  'desktop-product-telemetry', 'product-analytics', 'session-title-llm', 'upstream-skills', 'tool-bash',
+  'tool-pwsh', 'tool-web', 'tool-workflow', 'tool-subagent', 'tool-subagent-control', 'tool-agent-team',
+  'tool-skill', 'agent-instructions', 'deepseek-chat-import'
+];
+
 function usage() {
   return [
     'WorkNerve 临时 DSH Web 手动试用启动器',
     '',
     '用法:',
-    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
+    '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--agent] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -39,6 +45,7 @@ function usage() {
     '选项:',
     '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
+    '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
     '  --audit <组织>   配合 --live-r101，从变更台读取两次改期，组织为 orchid 或 cedar',
@@ -58,12 +65,14 @@ function parseArgs(argv) {
   let help = false;
   let legacy = false;
   let live = false;
+  let agent = false;
   let audit;
   let rollover = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
+    else if (arg === '--agent') agent = true;
     else if (arg === '--r101') legacy = true;
     else if (arg === '--live-r101') live = true;
     else if (arg === '--audit') {
@@ -80,10 +89,11 @@ function parseArgs(argv) {
       throw Error('未知参数: ' + arg);
     }
   }
+  if (legacy && agent) throw Error('--agent 只适用于业务地图');
   if (legacy && live) throw Error('--live-r101 只适用于业务地图');
   if (rollover && !live) throw Error('--rollover 需要 --live-r101');
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
-  return { explicitState, keepState, help, legacy, live, rollover, audit };
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent };
 }
 
 let options;
@@ -171,10 +181,15 @@ async function prepareState() {
     ephemeral = true;
   }
   removeStateOnExit = ephemeral && !options.keepState;
+  stateDir = await realpath(stateDir);
   const marker = join(stateDir, markerName);
-  if (!existsSync(marker)) {
+  if (existsSync(marker)) {
+    const prior = JSON.parse(await readFile(marker, 'utf8'));
+    if (prior.kind !== 'worknerve-dsh-trial-state' || !!prior.offlineNative !== options.agent)
+      throw Error('原生会话演练请使用单独的试用状态目录，重启时保留 --agent');
+  } else {
     await writeFile(marker, JSON.stringify({
-      kind: 'worknerve-dsh-trial-state', version: 1, createdAt: new Date().toISOString()
+      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, createdAt: new Date().toISOString()
     }, null, 2) + '\n');
   }
 }
@@ -187,15 +202,24 @@ async function prepareProfile() {
   await rm(plugin, { recursive: true, force: true });
   await mkdir(plugin, { recursive: true });
   await cp(builtPackage, plugin, { recursive: true });
+  if (options.agent) {
+    for (const dir of ['sessions', '交付演练', '核对演练', 'documents']) await mkdir(join(stateDir, dir), { recursive: true });
+    await rename(join(plugin, 'host.js'), join(plugin, 'worknerve.js'));
+    await cp(join(root, 'scripts', 'trial-native-agent.mjs'), join(plugin, 'host.js'));
+  }
   await writeFile(join(profile, 'package.json'), JSON.stringify({
     name: 'worknerve-trial-profile', private: true,
     dependencies: { [packageName]: '0.0.0' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } }
   }, null, 2) + '\n');
   await writeFile(join(profile, 'cordis.patch.yml'), [
-    ...disabledPlugins.map(id => '- id: ' + id + '\n  disabled: true'),
+    ...[...disabledPlugins, ...(options.agent ? offlinePlugins : [])].map(id => '- id: ' + id + '\n  disabled: true'),
     // DSH otherwise resolves the OS Documents folder, outside this trial.
     '- id: workspace-controller\n  config:\n    documentsDirectory: ' + JSON.stringify(join(stateDir, 'documents')),
+    ...(options.agent ? [
+      '- id: agent-default-model\n  config:\n    provider: worknerve-local-tape\n    model: fixed-responses',
+      '- id: tool-registry-native\n  config:\n    allow: ["worknerve_current_business"]'
+    ] : []),
     '- insert:\n    - id: worknerve-trial\n      name: ' + JSON.stringify(packageName)
   ].join('\n') + '\n');
   return { profile, temp, dbPath: join(stateDir, 'worknerve-trial-r101.sqlite') };
@@ -214,6 +238,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('');
   console.log('请在 Chrome 或 Edge 打开上面的 URL，临时访问凭据请勿分享。');
   console.log('如果出现预览说明，点“继续”，再从 DSH 左侧栏进入“需求动态”。');
+  if (options.agent) console.log('仅在本地固定响应演练。新建会话后，从需求、阶段或任务的「关联会话」设为主目标。返回会话发送一句话读取摘要。已交付内容保留在本机演练会话历史中。');
   if (options.legacy) {
     console.log('旧版 Atlas 可查看 R-101 的计划、阶段和证据。打开“合成数据”，按顺序执行四次模拟改期。');
     console.log('重新使用同一状态目录和 --r101 可从上次的进度继续。');
@@ -233,7 +258,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
       ? '将停止本脚本启动的 DSH Host 并清理自动创建的临时状态目录。'
       : '将停止本脚本启动的 DSH Host；保留状态目录（清理时请只删除该试用目录）。'));
   if (!(ephemeral && !options.keepState)) {
-    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + trialMode());
+    console.log('重启命令示例: $env:WORKNERVE_DSH_DESKTOP_ROOT="' + desktop + '"; node scripts/trial-dsh-workbench.mjs --state "' + stateDir + '"' + (options.agent ? ' --agent' : '') + trialMode());
   }
   if (trace) console.log('（已启用 WORKNERVE_DSH_WORKBENCH_TRACE=1，仅打印固定 Host 状态标记。）');
   console.log('');
@@ -247,7 +272,7 @@ function trialMode() {
 function mapDatabase() {
   if (options.audit) return join(stateDir, 'worknerve-nextgen-' + options.audit + '.sqlite');
   if (options.live) return join(stateDir, 'worknerve-nextgen-source.sqlite');
-  return process.env.WORKNERVE_DSH_NEXTGEN_DB || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
+  return (!options.agent && process.env.WORKNERVE_DSH_NEXTGEN_DB) || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
 }
 
 function startHost({ executable, cli, temp, dbPath }) {
@@ -264,6 +289,11 @@ function startHost({ executable, cli, temp, dbPath }) {
     ELECTRON_RUN_AS_NODE: '1',
     WORKNERVE_DSH_WORKBENCH_DB: dbPath
   };
+  if (options.agent) {
+    Object.assign(env, { USERPROFILE: stateDir, HOME: stateDir, APPDATA: stateDir, LOCALAPPDATA: stateDir,
+      WINDIR: process.env.SystemRoot, PATH: join(process.env.SystemRoot, 'System32') });
+    if (source) env.WORKNERVE_DSH_TRIAL_PORT = String(source.audit?.port ?? new URL(source.url).port);
+  }
   if (trace) env.WORKNERVE_DSH_WORKBENCH_TRACE = '1';
   // Trial defaults to the business map. Use --r101 for the legacy Atlas experience.
   // The two modes are isolated by separate SQLite files under this trial state.
@@ -277,7 +307,8 @@ function startHost({ executable, cli, temp, dbPath }) {
   if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
-    '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
+    '--expose-internals', ...(options.agent ? ['--require', join(root, 'scripts', 'trial-native-offline.cjs')] : []),
+    cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
   ], { cwd: stateDir, windowsHide: true, stdio: options.legacy ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'ipc'], env });
   childExit = new Promise(resolvePromise => {
     child.once('close', (code, signal) => resolvePromise({ code, signal }));

@@ -3,6 +3,38 @@
 // R-101 timeline DTO, capability, routes or database.
 
 import type { SourceUnitIdentity } from './sources.ts';
+// Narrow DTOs for the synthetic DSH integration. These types are local to
+// NextGen and do not extend rc.2, its authority model or its activity schema.
+
+export type BusinessTarget = Readonly<{
+  kind: 'requirement' | 'phase' | 'task';
+  requirementId: string;
+  id: string;
+}>;
+export type NativeAddress = Readonly<{ workspaceId: string; sessionId: string }>;
+export type VerifiedSession = NativeAddress & Readonly<{ namespace: string; createdAt: number }>;
+export type BindingAction = 'attach' | 'focus' | 'clear' | 'detach';
+export type NativeOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+export type NativeActivity = Readonly<{
+  start: number; turn: number; state: NativeOutcome;
+  observedAt: string; readVersion?: number;
+}>;
+export type BindingLabel = BusinessTarget & Readonly<{ title: string; requirement: string }>;
+export type NativeLink = BindingLabel & Readonly<{
+  primary: boolean; activities: readonly NativeActivity[];
+}>;
+export type BindingPage = Readonly<{
+  revision: number; generation: number; version: number;
+  links: readonly NativeLink[];
+  related: readonly (NativeAddress & Pick<NativeLink, 'primary' | 'activities'>)[];
+  target?: BindingLabel;
+}>;
+export type WorkSummary = Readonly<{
+  target: BindingLabel; state: string; plannedDate?: string;
+  currentPlan?: string; coverage: NextGenCoverage; scheduleCoverage: NextGenCoverage;
+  change?: NextGenChange;
+  observedAt: string; version: number; sourceRevision: number;
+}>;
 
 export type NextGenCoverage = 'complete' | 'partial' | 'unknown';
 export type NextGenLifecycle = 'active' | 'completed';
@@ -366,6 +398,7 @@ export type NextGenViewer = Readonly<{
   label: string;
   /** Presentation hint for the built-in calendar rehearsal only. */
   calendarSimulation?: true;
+  nativeSession?: true;
 }>;
 
 /** Result of the authenticated viewer read. `viewer: null` means the

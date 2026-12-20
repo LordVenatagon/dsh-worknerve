@@ -1,5 +1,6 @@
 import { createAtlasWorkbench, type WorkbenchReact } from './atlas/WorkbenchApp.ts';
 import { atlasIcon } from './atlas/icons.ts';
+import { createNativeUI } from './workspace/native.ts';
 import { createMapApp } from './workspace/MapApp.ts';
 
 // Formal DSH Web client entry for the WorkNerve Atlas workbench. The DSH module
@@ -20,7 +21,7 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
 
   return {
     name: 'worknerve-workbench',
-    inject: ['slots', 'layout', 'theme'],
+    inject: ['slots', 'layout', 'theme', 'sessions', 'workspaces', 'uiWorkspace'],
     apply(ctx: any) {
       // DSH Client theme service is the single owner of light/dark preference:
       // Atlas reads its snapshot, writes only through setTheme, and follows the
@@ -38,7 +39,7 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
       const AtlasWorkbench = createAtlasWorkbench(React, themeBridge);
       // The business map uses the DSH theme. A legacy R101 Host (no NextGen
       // route) falls back to the existing Atlas v1 workbench unchanged.
-      const WorkspaceSurface = createMapApp(React, AtlasWorkbench, themeBridge);
+      const WorkspaceSurface = createMapApp(React, AtlasWorkbench, themeBridge, createNativeUI(React, ctx));
       // Global main panel keyed by 'worknerve'. Native sidebar row selects this
       // panel through ctx.layout.selectPanel('worknerve'); switching back to a
       // conversation/session leaves this panel without touching its local state.

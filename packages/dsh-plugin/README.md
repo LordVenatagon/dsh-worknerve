@@ -63,6 +63,24 @@ node scripts/trial-dsh-workbench.mjs
 
 可用 `node tests/host/dsh-nextgen-map.mjs --source` 复跑桌面和手机视口，故障注入见[独立来源回归](../../tests/integration/nextgen-schedule-source.test.mjs)。
 
+### 在原生会话中核对交付依据
+
+在获准的 Windows DSH 0.3.0-rc.4 上，先用 `pnpm.cmd build` 构建。同一条合成改期既可从地图查看，也可关闭工作台后从原生会话读取。
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+node scripts/trial-dsh-workbench.mjs --agent --live-r101 --audit orchid
+```
+
+1. 打开终端里的临时地址，点“继续”。先在 DSH 选一个会话，再进“需求动态”。左上角“会话”可随时回到对话。首次进入可用自动创建的空会话。
+2. 点“Release preparation”，再点详情标题。展开“关联会话”，核对工作区、会话短号和业务对象。选“只关联”保留往返入口。也可点入阶段或任务，选择“关联并设为主目标”并确认。切换主目标只影响未来对话。
+3. 点“回到会话”，在原生输入框发送任意一句合成文字。固定响应会调用只读工具，返回主目标和需求计划。首次读取约 12 秒后，查看 18 日到 20 日的改期及 ORCHID-7。约 27 秒后再次发送，核对 22 日及 ORCHID-8。用“业务关联”打开原目标，在“关联会话”查看已见轮次和实际读取版本。Agent 完成不改变业务状态。
+4. 在“业务关联”可取消主目标、改选或解除。撤权阻断新交付，重授不恢复旧关联。**已经发送的摘要留在本地 DSH 会话历史中**。仅输入合成内容，退出输入 `q`，默认临时目录随之清理。若用 `--keep-state` 保留历史，按终端提示带相同参数与 `--state` 重启。此目录独立于常规试用，勿混用其他来源或日常 profile。
+
+这里用真实 Web、Agent Loop、工具、会话和 SQLite。外部来源和模型均为合成，模型端仅有进程内固定响应，没有外部服务、自然语言理解、企业凭据、写操作或主动调度。只向本启动器的合成源开放回环读取。工具结果只含一次性凭单，受控接收端复核后才读取最小摘要。覆盖范围与限制见 [DD07](../../docs/architecture/software/BINDING.md#native-trial)。
+
+复跑安装版无头验收用 `node tests/host/dsh-native-session.mjs`，需要本机 Chrome。运行 `node --test tests/integration/nextgen-native-session.test.mjs` 可单独复核 SQLite、输入归因、断连与撤权反例。
+
 ### 用另一种原生流程核对改期
 
 在已构建且已配置临时试用环境的仓库运行 `node scripts/trial-dsh-workbench.mjs --live-r101 --audit cedar`。进入“需求动态”，点 R-101，等第一次改期到达。点 12/15 的改期并展开“查看改期依据”。保持详情打开，到第二次改期时仍能看到所选记录，同时看到当前交付改为 12/22。验证节点仍为 12/20。原生编号是 `CEDAR-7` 和 `CEDAR-8`，来源末尾是 `shipOn`。用 `--state` 重启可接续，换成 `--audit orchid` 可走另一套流程。每个组织使用独立的试用库。

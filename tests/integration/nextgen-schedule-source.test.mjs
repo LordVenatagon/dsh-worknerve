@@ -71,7 +71,12 @@ test('two-page schedule updates the portfolio, both SQL reads, source evidence, 
   env.runtime.close();
   const old = new DatabaseSync(env.options.databasePath);
   try {
-    old.exec("DROP TABLE nextgen_schedule_origin; DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=5");
+    old.exec(`DROP TABLE nextgen_native_turn;
+      DROP TABLE nextgen_session_command;
+      DROP TABLE nextgen_session_edge;
+      DROP TABLE nextgen_session_scope;
+      DROP TABLE nextgen_schedule_origin;
+      DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version>=5`);
   } finally { old.close(); }
   env.restart();
   const upgraded = new DatabaseSync(env.options.databasePath, { readOnly: true });

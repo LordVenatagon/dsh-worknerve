@@ -10,6 +10,8 @@ import type {
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
 import { scheduleSource } from './schedule-source.ts';
+import type { VerifiedSession } from '@worknerve/contracts/nextgen';
+import { bindNativeSession } from './native-sessions.ts';
 import { sha256Hex } from './digest.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
@@ -269,6 +271,12 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     pollR101: schedule.poll,
     calendarReady: () => calendar?.ready() ?? Promise.resolve(),
     openView,
+    openSession(session: VerifiedSession) {
+      if (!session || !Number.isSafeInteger(session.createdAt) || session.createdAt < 0 ||
+          ![session.namespace, session.workspaceId, session.sessionId].every(v => typeof v === 'string' && v.trim() && v.length <= 128)) return;
+      const view = openView('A');
+      if (view) return bindNativeSession(store, session, view.generation, () => closed);
+    },
     beginControl() {
       const start = access;
       return { view: openView('A'), current: () => !closed && start === access };
