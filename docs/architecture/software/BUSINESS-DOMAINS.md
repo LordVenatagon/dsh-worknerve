@@ -391,6 +391,8 @@ flowchart TD
 
 [Connector](../../../packages/dsh-plugin/src/backend/github-source.ts) 先核对 viewer、owner、仓库 ID、Project ID 与每条 Issue 的原生关联，再按精确 item、content 和字段类型取值。Issue 状态、Project 执行与日期、子项、首行 Refs、PR 合入和 Actions 各有自己的身份和依据。按完整内容逐项比较。初次基线不产生变更。之后只比较同授权、同项目项与同字段的两个已知值，按相邻观察区间显示，未知、撤权或中断不补写事件。GitHub 工程日期没有经过交付承诺核实，禁止填入 R-101 或默认成今天。CI 批量查 [Checks](https://docs.github.com/en/graphql/reference/checks) 关联的 [Actions](https://docs.github.com/en/graphql/reference/actions) 工作流，按提交和事件分组，缺页、非终态或不支持的套件按精确 SHA 有界读取 REST。无匹配与未核实分开表达。查看[支持窗口、复跑及已知限制](../../../packages/dsh-plugin/README.md#github-local)。
 
+**[#5 历史核对](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7886117120)（2026-12-20）。** 最近 12 个 PR 不足以复查较早的合入或关闭。保留轻量入口，启动时可选择独立的历史窗口。两者先取本仓库的编号与原生 ID，去除封存、暂停项后分批核对类型、仓库和版本。只向已确认归属的 Project 项请求原有日期和状态字段。窗口外记录与未核实检查保持未知。按准确 SHA 和触发类型分别展示，按更新时间选择近期证据。任何一次刷新只使用本次查得的检查，缺失时不沿用上次成功结论。
+
 [Runtime](../../../packages/worknerve/src/composition/github.ts) 对已核实的事项先提交独立基线。完整刷新在事务内同时推进工作区、观察版本与回执，目标相同的重复读取不增版本。工作台从正式授权快照和 SSE 读取。原生会话保留会话实例、主目标和 Turn 准入，仅获[明确所选事项的公开摘要](../../../packages/worknerve/src/domains/context/github.ts)。私有值不得进入会话、日志、外部服务或公开证据。对照及共同边界见[自举规则](../../SELF-HOSTING.md#5-capability-discovery)。
 
 以上官方资料核对于 2026-12-20。选型说明不引入生产 SDK 或新审批机制，未知平台仍按 [ED02](../../adapter/ED-02-PLATFORM-INSPECTION.md) 与 [ED04](../../adapter/ED-04-BUILDER-AND-INDEPENDENT-VALIDATION.md) 处理。

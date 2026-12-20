@@ -37,7 +37,7 @@ function usage() {
     '',
     '用法:',
     '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--agent] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
-    '  node scripts/trial-dsh-workbench.mjs --github [--state <本机专用目录>]',
+    '  node scripts/trial-dsh-workbench.mjs --github [--history] [--state <本机专用目录>]',
     '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--schedule-review] [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --verification-trial [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --package-trial <成员> [--state <目录>]',
@@ -49,6 +49,7 @@ function usage() {
     '选项:',
     '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
+    '  --history       与 --github 同用，扩展为最近更新的 200 个事项和 240 个 PR。',
     '  --github        仅当前仓库和 Project #1 的指定字段，终端 authorize 后用本机 gh 读取。',
     '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
     '  --adapter-trial  独立 Cedar 个人试用，含离线原生会话。启用前不读取业务。',
@@ -80,7 +81,7 @@ function parseArgs(argv) {
   let cedar, review = false;
   let verification = false;
   let handoff;
-  let github = false;
+  let github = false, history = false;
   let machine = false;
   let rollover = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -88,6 +89,7 @@ function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
     else if (arg === '--agent') agent = true;
+    else if (arg === '--history') history = true;
     else if (arg === '--github') { github = true; agent = true; }
     else if (arg === '--adapter-json') machine = true;
     else if (arg === '--schedule-review') review = true;
@@ -127,10 +129,11 @@ function parseArgs(argv) {
   const personal = handoff ?? cedar;
   if (verification && (personal || live || github)) throw Error('验证演练需独立来源和状态目录');
   if (personal && (legacy || audit || live || rollover || (cedar && handoff))) throw Error('个人试用需独立来源和状态目录');
+  if (history && !github) throw Error('--history 只适用于 --github');
   if (github && (personal || live || audit || rollover || legacy || machine))
     throw Error('GitHub 只读模式必须使用单独的启动参数和状态目录');
   if (machine && !personal) throw Error('--adapter-json 只适用于个人接入');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, review, verification };
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, history, review, verification };
 }
 
 let options;
@@ -225,7 +228,7 @@ async function prepareState() {
   const marker = join(stateDir, markerName);
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
-    if (!!prior.github !== options.github) throw Error('GitHub 只读模式需要独立的本机状态目录');
+    if (!!prior.github !== options.github || !!prior.history !== options.history) throw Error('GitHub 只读模式需要独立的本机状态目录');
     if (!!prior.verification !== options.verification) throw Error('验证演练需独立状态目录，重启时保留 --verification-trial');
     if (prior.cedar !== options.cedar || !!prior.scheduleReview !== options.review || prior.handoff !== options.handoff)
       throw Error('个人接入请使用该成员独立的试用状态目录');
@@ -234,7 +237,7 @@ async function prepareState() {
   } else {
     await writeFile(marker, JSON.stringify({
       kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, scheduleReview: options.review,
-      handoff: options.handoff, github: options.github || undefined, verification: options.verification || undefined, createdAt: new Date().toISOString()
+      handoff: options.handoff, github: options.github || undefined, history: options.history || undefined, verification: options.verification || undefined, createdAt: new Date().toISOString()
     }, null, 2) + '\n', { flag: 'wx' });
     if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
       await writeFile(join(stateDir, name), await readFile(join(root, 'scripts', 'trial-assets', name)), { flag: 'wx' });
@@ -294,9 +297,10 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
     console.log('GitHub 只读 · LordVenatagon/dsh-worknerve · 安装版 DSH 独立工作区');
     console.log('WorkNerve 试用 URL: ' + launchUrl);
     console.log('请仅在本机打开，不要分享此地址。终端不会显示来源内容。');
-    console.log('输入 authorize 授权本机 gh 读取此仓库公开事项、原生子项、近期 PR 与运行，以及所属 Project #1 的计划、实际日期和状态。');
+    console.log(options.history ? '历史核对 · 最近更新的 200 个事项、240 个 PR 和 #2 原生子项。' : '轻量核对 · 开放与跟踪事项、#2 原生子项和最近 12 个 PR。');
+    console.log('输入 authorize 授权本机 gh 读取以上公开记录、检查及对应 Project #1 的计划、实际日期和状态。跳过封存和暂停项。');
     console.log('读取完成后在需求动态重新连接。refresh 重新核对，status 查授权，revoke 立即撤权，q 退出。10 分钟未刷新自动撤权。');
-    console.log('原生会话只使用离线接收器，返回所选事项的公开摘要。已交付的本机会话记录不随撤权消失。');
+    console.log('原生会话只使用离线接收器。绑定事项后可输入「核对 PR #138」核对直接引用。已交付的本机会话记录不随撤权消失。');
     if (options.explicitState || options.keepState) console.log('本机保留含私有字段的状态，请勿同步或上传。目录 ' + stateDir);
     return;
   }
@@ -349,7 +353,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 
 function trialMode() {
   if (options.verification) return ' --verification-trial';
-  if (options.github) return ' --github';
+  if (options.github) return options.history ? ' --github --history' : ' --github';
   if (options.handoff) return ' --package-trial ' + options.handoff;
   if (options.cedar) return ' --adapter-trial ' + options.cedar + (options.review ? ' --schedule-review' : '');
   if (options.audit) return ' --live-r101 --audit ' + options.audit;
@@ -552,7 +556,7 @@ try {
   } finally {
     clearTimeout(timer);
   }
-  if (options.github) githubTerminal = (await import('./github-console.mjs')).githubConsole(child);
+  if (options.github) githubTerminal = (await import('./github-console.mjs')).githubConsole(child, options.history);
   rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   if (terminal) child.on('message', message => { if (message?.adapter) terminal.show(message.adapter); });
   rl.on('line', line => {

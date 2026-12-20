@@ -57,7 +57,10 @@ export type WorkSummary = Readonly<{
   currentPlan?: string; coverage: NextGenCoverage; scheduleCoverage: NextGenCoverage;
   change?: NextGenChange;
   /** Public evidence only. Project fields never enter a native turn. */
-  repository?: Readonly<{ number: number; pullRequests: readonly string[]; children: readonly number[] }>;
+  repository?: Readonly<{
+    number: number; pullRequests: readonly string[]; children: readonly number[];
+    reason?: string; scope: string;
+  }>;
   observedAt: string; version: number; sourceRevision: number;
 }>;
 
@@ -273,6 +276,9 @@ export type RepositoryPull = Readonly<{
 export type RepositoryObservation = Readonly<{
   repo: 'LordVenatagon/dsh-worknerve'; databaseId: 1485374853;
   issues: readonly RepositoryIssue[]; pulls: readonly RepositoryPull[]; runs: readonly RepositoryRun[];
+  coverage: Readonly<{
+    history: boolean; issuesTotal: number; excludedIssues: readonly number[]; excludedPulls: readonly number[];
+  }>;
   openTotal: number; pullsTotal: number; missingRuns: readonly string[]; pending: boolean;
 }>;
 export type RepositoryChange = Readonly<{

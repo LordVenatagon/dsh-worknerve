@@ -8,7 +8,9 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-if (process.env.CI || process.argv[2] !== '--confirm-read' || !process.env.WORKNERVE_DSH_DESKTOP_ROOT) {
+const history = process.argv[3] === '--history';
+if (process.env.CI || process.argv[2] !== '--confirm-read' || process.argv.length !== (history ? 4 : 3) ||
+    !process.env.WORKNERVE_DSH_DESKTOP_ROOT) {
   console.error('Local GitHub read requires --confirm-read and an installed DSH profile.');
   process.exit(2);
 }
@@ -19,7 +21,7 @@ let stage = 'setup';
 function check(value) { if (!value) throw Error(); }
 const step = key => { stage = key; };
 async function trial(restart) {
-  const child = spawn(process.execPath,['scripts/trial-dsh-workbench.mjs','--github','--state',state],
+  const child = spawn(process.execPath,['scripts/trial-dsh-workbench.mjs','--github',...(history?['--history']:[]),'--state',state],
     {cwd:root,windowsHide:true,stdio:['pipe','pipe','ignore']});
   const exit = new Promise(resolve=>child.once('close',resolve));
   let browser;
@@ -133,7 +135,19 @@ async function trial(restart) {
     }
     step('no-synthetic');
     check(!await page.locator('[data-label="R-101"],[data-associate="R-101"],[data-github-item="R-101"]').count());
-    const target=data.pulls.find(p=>p.refs.includes(2) && p.merge);
+    check(data.coverage.history===history && ![...data.issues,...data.pulls].some(row=>[10,21,33].includes(row.number)));
+    const target=data.pulls.find(p=>p.refs.includes(2) && p.merge && (!history || p.number===138));
+    if (history) {
+      step('historical-references');
+      check(!data.issues.some(row=>row.number===108));
+      await details.locator('[data-related="116"]').click();
+      const closed=page.locator('[data-github-selected="116"]');
+      check((await closed.innerText()).includes('关闭未合入'));
+      await closed.locator('[data-related="108"]').click();
+      await page.locator('[data-github-selected="108"]').waitFor();
+      await click('← 返回 #116');
+      await click('← 返回 #2');
+    }
     step('link-target');
     check(target);
     await details.locator('[data-related="'+target.number+'"]').click();
@@ -157,6 +171,19 @@ async function trial(restart) {
     await page.keyboard.insertText('核对当前公开事项');
     await page.keyboard.press('Enter');
     await page.getByText(/GitHub 只读 · 公开事项 #2/).first().waitFor();
+    if (history) {
+      const ask=async (prompt,expected)=>{
+        await page.locator('[contenteditable=true]').first().click();
+        await page.keyboard.insertText(prompt);
+        await page.keyboard.press('Enter');
+        await page.getByText(expected).first().waitFor();
+      };
+      step('bound-public-head');
+      await ask('核对 PR #138',target.head);
+      await page.getByText(target.merge).first().waitFor();
+      step('outside-direct-references');
+      await ask('核对 PR #41','本次范围未核实到对所选事项的直接首行 Refs 引用');
+    }
     await click('业务关联');
     await page.locator('[data-open-business]').first().click();
     await details.waitFor();

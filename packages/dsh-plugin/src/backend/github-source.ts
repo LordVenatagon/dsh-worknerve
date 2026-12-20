@@ -23,27 +23,48 @@ const issueFields = `
     pageInfo { hasNextPage }
   }
 `;
-const inventory = `query($after:String) { ${scope}
+const locator = 'id number';
+const directoryFields = `totalCount nodes { ${locator} } pageInfo { hasNextPage endCursor }`;
+const order = 'orderBy:{field:UPDATED_AT,direction:DESC}';
+const catalog = `catalog:user(login:"LordVenatagon") { projectV2(number:1) {
+  id fields(first:100) { nodes { ... on ProjectV2FieldCommon { id name dataType } } pageInfo { hasNextPage } }
+} }`;
+const directory = (history:boolean) => `query { ${scope}
   records:repository(owner:"LordVenatagon", name:"dsh-worknerve") {
     id
-    issues(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}) {
-      totalCount nodes { ${issueFields} } pageInfo { hasNextPage endCursor }
-    }
-    recentClosed:issues(states:CLOSED,first:100,orderBy:{field:UPDATED_AT,direction:DESC}) {
-      nodes { id number } pageInfo { hasNextPage }
-    }
-    root:issue(number:2) {
-      ${issueFields}
-      subIssues(first:50) { totalCount nodes { ${issueFields} } pageInfo { hasNextPage } }
-    }
-    pullRequests(first:12,orderBy:{field:UPDATED_AT,direction:DESC}) {
-      totalCount nodes { id number title state isDraft headRefOid mergeCommit { oid } mergedAt updatedAt body }
+    issues(${history ? '' : 'states:OPEN,'}first:100,${order}) { ${directoryFields} }
+    ${history ? '' : 'recentClosed:issues(states:CLOSED,first:100,' + order + ') { ' + directoryFields + ' }'}
+    root:issue(number:2) { ${locator} subIssues(first:50) { ${directoryFields} } }
+    pullRequests(first:${history ? 100 : 12},${order}) { ${directoryFields} }
+  }
+  ${catalog}
+}`;
+const details = `query($ids:[ID!]!) { ${scope}
+  nodes(ids:$ids) {
+    __typename
+    ... on Issue { ${issueFields} }
+    ... on PullRequest {
+      id number title pullState:state isDraft headRefOid mergeCommit { oid } mergedAt updatedAt body
+      repository { id databaseId }
     }
   }
-  catalog:user(login:"LordVenatagon") { projectV2(number:1) {
-    id fields(first:100) { nodes { ... on ProjectV2FieldCommon { id name dataType } } pageInfo { hasNextPage } }
-  } }
 }`;
+const excluded = new Set([10,21,33]);
+type Locator = { id:string; number:number };
+function validLocator(entry:any): asserts entry is Locator {
+  check(isId(entry?.id) && Number.isSafeInteger(entry.number) && entry.number > 0);
+}
+function readPull(p:any) {
+  check(typeof p.body === 'string' && p.body.length <= 65536);
+  // Only the physical first line can declare a direct local reference.
+  // Keep numbers untyped until joined to a verified Issue or PullRequest.
+  const firstLine = p.body.split(/[\r\n]/,1)[0];
+  const refs = new Set<number>();
+  for (const match of firstLine.matchAll(/(?:^|[·,;])\s*Refs\s+#([1-9][0-9]{0,8})(?=\s*(?:[·,;]|$))/gi))
+    refs.add(Number(match[1]));
+  return { id:p.id, number:p.number, title:p.title, state:p.pullState, draft:p.isDraft, head:p.headRefOid,
+    merge:p.mergedAt ? p.mergeCommit?.oid : null, mergedAt:p.mergedAt, updatedAt:p.updatedAt, refs:[...refs] };
+}
 const fields = `query($ids:[ID!]!) { ${scope}
   nodes(ids:$ids) {
     ... on ProjectV2Item {
@@ -66,7 +87,7 @@ const verify = `query($ids:[ID!]!) { ${scope}
 }`;
 
 export async function readGithub(read: GithubRead, signal: AbortSignal, tracked: readonly string[] = [],
-  baseline?: (value: unknown) => void) {
+  baseline?: (value: unknown) => void, history = false) {
   let viewer: string | undefined, project: string | undefined, repository: string | undefined;
   class ScopeMismatch extends Error {}
   const request = async (query: string, variables: Record<string, unknown>) => {
@@ -94,95 +115,112 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
     }
     return d;
   };
-  const all = new Map<string,any>();
-  const pending = new Map<string,any>();
-  function add(raw: any) {
-    check(raw?.__typename === 'Issue' && isId(raw.id) && raw.repository?.id === repository &&
-      raw.repository.databaseId === databaseId && raw.projectItems?.pageInfo?.hasNextPage === false &&
-      Array.isArray(raw.projectItems.nodes));
-    const { id, number, title, state, stateReason: reason, createdAt, updatedAt, closedAt } = raw;
-    const matches = raw.projectItems.nodes.filter((entry:any) => entry.project.id === project);
-    check(matches.length <= 1);
-    const item = matches[0]?.id;
-    check(!matches.length || isId(item));
-    if (all.has(id)) {
-      const prev = all.get(id);
-      check(prev.updatedAt === updatedAt && prev.number === number && prev.item === item);
-      return prev;
-    }
-    const issue = { id, number, title, state, reason, createdAt, updatedAt, closedAt, item, children: [] as any[] };
-    if (item) {
-      check(!pending.has(item));
-      pending.set(item, issue);
-    }
-    all.set(id, issue);
-    return issue;
-  }
-  const first = await request(inventory, { after: null });
-  check(first.catalog?.projectV2?.id === project && first.catalog.projectV2.fields?.pageInfo?.hasNextPage === false);
+  // Directory entries are locators only. No title, body, Project association
+  // or commit is requested until this repository and the exclusions are known.
+  const first = await request(directory(history), {});
+  check(first.records?.id === repository && first.catalog?.projectV2?.id === project &&
+    first.catalog.projectV2.fields?.pageInfo?.hasNextPage === false);
   const definitions = names.map((field,i) => {
     const list = first.catalog.projectV2.fields.nodes.filter((entry:any) => entry.name === field);
     check(list.length === 1 && isId(list[0].id) && list[0].dataType === (i < 4 ? 'DATE' : 'SINGLE_SELECT'));
     return list[0].id;
   });
   check(new Set(definitions).size === names.length);
-  const { issues, root, pullRequests } = first.records;
-  let page = first, count = 0;
-  const visited = new Set();
-  for (;;) {
-    const current = page.records.issues;
-    check(page.records.id === repository && current.totalCount === issues.totalCount &&
-      Number.isSafeInteger(current.totalCount) && current.totalCount <= 100 && Array.isArray(current.nodes));
-    for (const row of current.nodes) {
-      check(row?.state === 'OPEN' && !all.has(row.id));
-      add(row);
-      count++;
-    }
-    if (current.pageInfo?.hasNextPage === false) break;
-    const cursor = current.pageInfo?.endCursor;
-    check(typeof cursor === 'string' && cursor.length > 0 && cursor.length <= 256 && !visited.has(cursor) && visited.size < 1);
-    visited.add(cursor);
-    page = await request(inventory, { after: cursor });
+  const { issues, recentClosed, root, pullRequests } = first.records;
+  check(root?.number === 2);
+  const byId = new Map<string,number>(), byNumber = new Map<number,string>();
+  function register(entry:Locator) {
+    validLocator(entry);
+    const { id,number } = entry;
+    check((byId.get(id) ?? number) === number && (byNumber.get(number) ?? id) === id);
+    byId.set(id,number);
+    byNumber.set(number,id);
   }
-  check(count === issues.totalCount && root?.number === 2);
-  const parent = add(root);
-  check(root.subIssues?.pageInfo?.hasNextPage === false && root.subIssues.nodes.length === root.subIssues.totalCount);
-  for (const row of root.subIssues.nodes) {
-    const child = add(row);
-    parent.children.push({ id: child.id, number: child.number });
-  }
-  // A disappearing open Issue is not evidence of completion. Verify only
-  // prior identities that are still listed in this repository's closed set.
-  // Never interpolate a locator from the host into an outbound query.
-  const pendingClosed = new Set(tracked.filter(id=>!all.has(id)));
-  if (pendingClosed.size) {
-    const ids = first.records.recentClosed.nodes.filter((r:any) =>
-      isId(r.id) && r.number !== 10 && pendingClosed.has(r.id)).map((r:any)=>r.id);
-    check(ids.length === pendingClosed.size);
-    for (let pos=0; pos<ids.length; pos+=20) {
-      const batch = ids.slice(pos,pos+20);
-      const d = await request(`query($ids:[ID!]!) { ${scope}
-        nodes(ids:$ids) { ... on Issue { ${issueFields} } }
-      }`, { ids:batch });
-      check(Array.isArray(d.nodes) && d.nodes.length === batch.length);
-      for (const [i,item] of d.nodes.entries()) {
-        check(item?.id === batch[i] && item.state === 'CLOSED');
-        add(item);
+  register(root);
+  async function collect(firstPage:any, limit:number, field?:'issues'|'pullRequests') {
+    const rows:Locator[] = [];
+    const cursors = new Set<string>();
+    const total = firstPage?.totalCount;
+    check(Number.isSafeInteger(total) && total >= 0);
+    let page = firstPage;
+    for (;;) {
+      check(page?.totalCount === total && Array.isArray(page.nodes) &&
+        page.nodes.length === Math.min(100, limit - rows.length, total - rows.length));
+      for (const row of page.nodes) {
+        register(row);
+        rows.push(row);
       }
+      check(page.pageInfo?.hasNextPage === (rows.length < total));
+      if (rows.length === total || rows.length === limit) break;
+      const after = page.pageInfo.endCursor;
+      check(history && field && typeof after === 'string' && after.length > 0 && after.length <= 256 &&
+        !cursors.has(after));
+      cursors.add(after);
+      const response = await request(`query($after:String!) { ${scope}
+        more:repository(owner:"LordVenatagon",name:"dsh-worknerve") {
+          id ${field}(first:${Math.min(100,limit - rows.length)},after:$after,${order}) { ${directoryFields} }
+        }
+      }`, { after });
+      check(response.more?.id === repository);
+      page = response.more[field];
+    }
+    check(new Set(rows.map(r=>r.id)).size === rows.length);
+    return rows;
+  }
+  const listed = await collect(issues,history ? 200 : 100,'issues');
+  const children = await collect(root.subIssues,50);
+  check(root.subIssues.totalCount <= 50 && !children.some(c=>c.id === root.id));
+  const requests = await collect(pullRequests,history ? 240 : 12,'pullRequests');
+  const known = new Map<string,Locator>();
+  for (const row of [...listed,root,...children]) known.set(row.id,row);
+  // A disappearing open Issue isn't completion. Use only locators confirmed
+  // here, never a host-supplied node ID as a request parameter.
+  const open = new Set(listed.map(row=>row.id)), closed = new Set<string>();
+  if (!history) {
+    check(issues.totalCount <= 100);
+    for (const row of await collect(recentClosed,100)) {
+      check(!open.has(row.id));
+      closed.add(row.id);
+      if (tracked.includes(row.id)) known.set(row.id,row);
     }
   }
-  check(Number.isSafeInteger(pullRequests.totalCount) && pullRequests.nodes.length === Math.min(pullRequests.totalCount, 12));
-  const pulls = pullRequests.nodes.map((p:any) => {
-    check(isId(p?.id) && typeof p.body === 'string' && p.body.length <= 65536);
-    // Refs is evidence of a reference only. Ignore ordinary mentions, quoted
-    // text, foreign repositories and code examples.
-    const firstLine = p.body.trimStart().split(/\r?\n/,1)[0];
-    const refs = new Set<number>();
-    for (const match of firstLine.matchAll(/(?:^|[·,;])\s*Refs\s+#([1-9][0-9]{0,8})(?=\s*(?:[·,;]|$))/gi))
-      refs.add(Number(match[1]));
-    return { id:p.id, number:p.number, title:p.title, state:p.state, draft:p.isDraft, head:p.headRefOid,
-      merge:p.mergedAt ? p.mergeCommit?.oid : null, mergedAt:p.mergedAt, updatedAt:p.updatedAt, refs:[...refs] };
-  });
+  check(tracked.every(id=>known.has(id)) && requests.every(p=>!known.has(p.id) && !closed.has(p.id)));
+  const selected = [...known.values(), ...requests].filter(r=>!excluded.has(r.number));
+  check(known.size <= (history ? 251 : 151));
+  const all = new Map<string,any>(), pending = new Map<string,any>();
+  const pulls:ReturnType<typeof readPull>[] = [];
+  for (let pos=0; pos<selected.length; pos+=32) {
+    const batch = selected.slice(pos,pos+32);
+    const d = await request(details,{ ids:batch.map(row=>row.id) });
+    check(Array.isArray(d.nodes) && d.nodes.length === batch.length);
+    for (const [i,raw] of d.nodes.entries()) {
+      const { id,number } = batch[i];
+      check(raw?.id === id && raw.number === number && raw.repository?.id === repository &&
+        raw.repository.databaseId === databaseId);
+      if (!known.has(id)) {
+        check(raw.__typename === 'PullRequest');
+        pulls.push(readPull(raw));
+        continue;
+      }
+      check(raw.__typename === 'Issue' && raw.projectItems?.pageInfo?.hasNextPage === false &&
+        Array.isArray(raw.projectItems.nodes));
+      if (!history) check(raw.state === (open.has(id) ? 'OPEN' : 'CLOSED'));
+      const matches = raw.projectItems.nodes.filter((entry:any) => entry.project.id === project);
+      check(matches.length <= 1);
+      const { title, state, stateReason: reason, createdAt, updatedAt, closedAt } = raw;
+      const issue = { id, number, title, state, reason, createdAt, updatedAt, closedAt,
+        children:number === 2 ? children.filter(c=>!excluded.has(c.number)).map(({id,number})=>({ id,number })) : [] };
+      if (matches.length) {
+        const item = matches[0]?.id;
+        check(isId(item) && !pending.has(item));
+        pending.set(item,issue);
+      }
+      all.set(id,issue);
+    }
+  }
+  const coverage = { history, issuesTotal:issues.totalCount + (history ? 0 : recentClosed.totalCount),
+    excludedIssues:[...known.values()].filter(i=>excluded.has(i.number)).map(i=>i.number).sort(),
+    excludedPulls:requests.filter(p=>excluded.has(p.number)).map(p=>p.number).sort() };
   async function verifyScope() {
     // Fetch private values only for nodes already joined to this project and
     // repository. Recheck content, viewer, fields and issue version in each batch.
@@ -221,20 +259,21 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
       }
     }
   }
-  const result = () => ({ repo, databaseId, openTotal:count, pullsTotal:pullRequests.totalCount,
-    issues:[...all.values()].map(({ item, ...rest })=>rest), pulls });
+  const result = () => ({ repo, databaseId, coverage, pullsTotal:pullRequests.totalCount,
+    openTotal:[...all.values()].filter(row=>row.state === 'OPEN').length, issues:[...all.values()], pulls });
   const runs:any[] = [];
   const shas = new Set<string>(pulls.flatMap((p:any) => p.merge ? [p.head,p.merge] : [p.head]));
   await verifyScope();
   baseline?.({ ...result(), runs:[], pending:true, missingRuns:[...shas] });
   const missingRuns = [];
-  const keys = [...shas];
-  for (const sha of keys) check(/^[0-9a-f]{40}$/.test(sha));
+  const commits = [...shas];
+  for (const sha of commits) check(/^[0-9a-f]{40}$/.test(sha));
   const verified = new Set<string>();
   // A named alias per pinned commit, never a repository or URL supplied by
   // source text. The suite conclusion is recorded as such. Unsupported or
   // incomplete suites require an independent read of that exact SHA.
-  if (keys.length) {
+  for (let pos=0; pos<commits.length; pos+=48) {
+    const keys = commits.slice(pos,pos+48);
     const vars = keys.map((_,i)=>'$s'+i+':GitObjectID!').join(',');
     const selections = keys.map((_,i)=>'c'+i+':object(oid:$s'+i+') { ... on Commit { oid '+
       'checkSuites(first:50) { totalCount pageInfo { hasNextPage } nodes { repository { databaseId } '+
@@ -243,7 +282,7 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
       const response = await request('query('+vars+') { '+scope+
         ' commits:repository(owner:"LordVenatagon",name:"dsh-worknerve") { id '+selections+' } }',
         Object.fromEntries(keys.map((sha,i)=>['s'+i,sha])));
-      check(response.commits?.id === repository);
+      if (response.commits?.id !== repository) throw new ScopeMismatch();
       for (const [i,sha] of keys.entries()) {
         try {
           const commit = response.commits['c'+i];
@@ -268,17 +307,20 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
       signal.throwIfAborted();
     }
   }
-  let failures = 0;
+  // Keep a platform outage from multiplying into hundreds of requests.
+  let failures = 0, remaining = 24;
   for (const sha of shas) {
     if (verified.has(sha)) continue;
     check(/^[0-9a-f]{40}$/.test(sha));
-    if (failures >= 2) { missingRuns.push(sha); continue; }
+    if (failures >= 2 || remaining <= 0) { missingRuns.push(sha); continue; }
     const batch = [];
     try {
       let total = -1, seen = 0;
       for (let pageNumber = 1; pageNumber <= 2; pageNumber++) {
         signal.throwIfAborted();
+        check(remaining-- > 0);
         const response = await read({ sha, page:pageNumber }, signal);
+        signal.throwIfAborted();
         check(Number.isSafeInteger(response?.total_count) && response.total_count >= 0 && response.total_count <= 200 &&
           Array.isArray(response.workflow_runs) && response.workflow_runs.length <= 100);
         if (total < 0) total = response.total_count;

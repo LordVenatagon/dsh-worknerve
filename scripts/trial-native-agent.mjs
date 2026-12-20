@@ -32,7 +32,9 @@ function summary(facts) {
   if (target.id !== target.requirementId) lines.push('所属需求　' + target.requirementId + '　' + target.requirement);
   if (facts.repository) {
     lines[0] = 'GitHub 只读 · 公开事项 #' + facts.repository.number + ' · ' + facts.state;
+    if (facts.repository.reason) lines[0] += ' · 关闭原因 ' + facts.repository.reason;
     lines[1] = target.title;
+    lines.push('观察于 ' + facts.observedAt + ' · v' + version + ' · ' + facts.repository.scope);
     if (facts.repository.children.length) lines.push('原生子项　' + facts.repository.children.map(n=>'#' + n).join('、'));
     lines.push(...facts.repository.pullRequests);
     lines.push('仅含公开证据，私有计划与状态请在工作台核对。');

@@ -14,7 +14,7 @@ const at = '2030-01-01T08:00:00Z';
 const fields = ['Planned Start','Planned End','Actual Start','Actual End','Status','Execution','Stage','Health'];
 const signal = new AbortController().signal;
 const head = 'a'.repeat(40), merge = 'b'.repeat(40);
-function provider(edit=()=>{}) {
+function provider(edit=()=>{},history=false) {
   const pageInfo = { hasNextPage:false };
   const viewer = { id:'OWNER', login:'LordVenatagon' };
   const project = { id:'PROJECT',number:1 };
@@ -25,7 +25,7 @@ function provider(edit=()=>{}) {
   const children = [4,37,801].map(number=>({...root, id:'C'+String(number).padStart(3,'0'),number,
     state:'CLOSED',stateReason:'COMPLETED',closedAt:at,projectItems:{pageInfo,nodes:[]}}));
   const defs = fields.map((name,i)=>({name,id:'FIELD'+i,dataType:i<4?'DATE':'SINGLE_SELECT'}));
-  const pull = { __typename:'PullRequest',id:'PULL',number:808,title:'Synthetic change',state:'MERGED',
+  const pull = { __typename:'PullRequest',id:'PULL',number:808,title:'Synthetic change',pullState:'MERGED',
     isDraft:false,headRefOid:head,mergeCommit:{oid:merge},mergedAt:at,updatedAt:at,repository,
     body:'Refs #801 · Refs #2\nDo not interpret Refs #402 or print source text' };
   const item = { id:'ITEM',project,isArchived:false,content:root,
@@ -39,30 +39,177 @@ function provider(edit=()=>{}) {
       updatedAt:at,workflow:{databaseId:40+n,name:'Workflow '+n}}
   });
   const commit = (oid,nodes)=>({oid,checkSuites:{totalCount:nodes.length,pageInfo,nodes}});
+  const page = (rows,start=0,size=100)=>{
+    const nodes=rows.slice(start,start+size).map(({id,number})=>({id,number}));
+    return {totalCount:rows.length,nodes,pageInfo:{hasNextPage:start+nodes.length<rows.length,endCursor:String(start+nodes.length)}};
+  };
+  const issues=[root], pulls=[pull], checks=new Map();
+  if (history) {
+    root.title='合成事项'.repeat(127);
+    const issue=number=>({...children[0],id:'I'+String(number).padStart(4,'0'),number,title:'Issue '+number,
+      stateReason:'NOT_PLANNED'});
+    children.push(...[152,156,10,33].map(issue));
+    issues.push(...children,...Array.from({length:103},(_,i)=>issue(2000+i)));
+    const oid=n=>n.toString(16).padStart(40,'0');
+    pulls.length=0;
+    // Keep old PRs outside the recent window. One failed rerun is much
+    // newer than its own PR update. Number and update orders disagree.
+    const numbers=[21,...Array.from({length:203},(_,i)=>1000+i),138,116,108,41,42,6,7,8];
+    for (const number of numbers) {
+      const head=oid(number*2),merged=oid(number*2+1);
+      const pr={...pull,id:'Pull'+number,number,title:'Change '+number,headRefOid:head,mergeCommit:{oid:merged},
+        body:'Refs #2',updatedAt:number===1001?'2030-04-01T12:00:00Z':at};
+      if (number===116) Object.assign(pr,{body:'Refs #2 · Refs #108',pullState:'CLOSED',mergedAt:null,mergeCommit:null});
+      if (number===108) pr.body='Refs #801';
+      if (number===41) pr.body='\nRefs #2';
+      if (number===42) pr.body='> Refs #2';
+      if (number===7) Object.assign(pr,{pullState:'OPEN',mergedAt:null,mergeCommit:null});
+      const bad=[41,42,7].includes(number);
+      const first=suite(number*4,'pull_request',bad?'FAILURE':'SUCCESS');
+      if (number===7) first.workflowRun.updatedAt='2030-03-01T13:00:00Z';
+      checks.set(head,commit(head,number===6?[]:number===138?[first,suite(number*4+1,'pull_request')]:[first]));
+      checks.set(merged,commit(merged,[suite(number*4+2,'push'),suite(number*4+3,'push')]));
+      pulls.push(pr);
+    }
+  }
+  const records=new Map([...issues,...children,...pulls].map(row=>[row.id,row]));
   return async input=>{
     calls++;
     const {query='',variables={}}=input;
     let data = structuredClone(base);
     if (query.includes('records:')) {
-      data.records={id:'REPO',issues:{totalCount:1,nodes:[root],pageInfo},recentClosed:{nodes:[],pageInfo},
-        root:{...root,subIssues:{totalCount:children.length,nodes:children,pageInfo}},
-        pullRequests:{totalCount:1,nodes:[pull]}};
+      data.records={id:'REPO',issues:page(issues),recentClosed:page(children),
+        root:{id:root.id,number:2,subIssues:page(children)},pullRequests:page(pulls)};
       data.catalog={projectV2:{id:project.id,fields:{nodes:defs,pageInfo}}};
+    } else if (query.includes('more:')) {
+      const field=query.includes('pullRequests(')?'pullRequests':'issues';
+      const size=Number(query.match(/first:(\d+),after/)[1]);
+      data.more={id:'REPO',[field]:page(field==='issues'?issues:pulls,Number(variables.after),size)};
     } else if (query.includes('fieldValueByName')) {
       assert.deepEqual(variables.ids,['ITEM']);
       data.nodes=[item];
     } else if (query.includes('commits:')) {
-      data.commits={id:'REPO',c0:commit(head,[suite(1,'pull_request')]),
+      if (history) data.commits={id:'REPO',...Object.fromEntries(Object.values(variables).map((sha,i)=>['c'+i,checks.get(sha)]))};
+      else data.commits={id:'REPO',c0:commit(head,[suite(1,'pull_request')]),
         c1:commit(merge,[suite(2,'push'),suite(3,'push'),suite(4,'schedule','CANCELLED'),suite(5,'issue_comment','SKIPPED')])};
     } else if (query.includes('nodes(ids:')) {
-      data.nodes=variables.ids.map(k=>[root,...children,pull].find(row=>row.id===k));
-    } else if (input.sha) throw Error('REST unavailable for synthetic scope');
+      data.nodes=variables.ids.map(k=>records.get(k));
+    } else if (history && input.sha) return {total_count:0,workflow_runs:[]};
+    else if (input.sha) throw Error('REST unavailable for synthetic scope');
     else throw Error('Unexpected operation');
     const response=structuredClone({data});
     edit(response,calls,input);
     return response;
   };
 }
+
+test('explicit history filters locators before details, batches exact commits and keeps direct references distinct',async()=>{
+  const calls=[];
+  const source=provider((_r,_n,request)=>calls.push(request),true);
+  let baseline;
+  const raw=await readGithub(source,signal,[],snapshot=>{baseline=snapshot;},true);
+  const result=mapGithub(raw,1,at);
+  assert.equal(result.status,'ok');
+  const r=result.repository;
+  assert.equal(mapGithub(baseline,1,at).repository.pending,true);
+  assert.ok(baseline.missingRuns.length>400);
+  assert.deepEqual(r.coverage,{history:true,issuesTotal:111,excludedIssues:[10,33],excludedPulls:[21]});
+  assert.equal(r.pulls.length,211);
+  assert.equal(r.issues.length,109);
+  assert.deepEqual(r.issues[0].children.map(c=>[c.number,c.relation]),
+    [[4,'historical'],[37,'current'],[152,'current'],[156,'current'],[801,'native']]);
+  assert.equal(r.issues.at(-1).reason,'NOT_PLANNED');
+  assert.deepEqual(r.pulls.find(p=>p.number===116).refs,[2,108]);
+  assert.ok(!r.issues.some(i=>i.number===108));
+  assert.ok(r.pulls.filter(p=>[41,42].includes(p.number)).every(p=>!p.refs.length));
+  assert.ok(!r.runs.some(run=>run.sha===r.pulls.find(p=>p.number===6).head));
+  assert.deepEqual(r.missingRuns,[]);
+  const suites=calls.filter(c=>c.query.includes(' commits:'));
+  assert.equal(suites.length,9);
+  assert.ok(suites.every(c=>Object.keys(c.variables).length<=48));
+  assert.equal(calls.filter(c=>c.query.includes('more:')).length,3);
+  for (const call of calls) {
+    if (call.query.includes('records:') || call.query.includes('more:'))
+      assert.doesNotMatch(call.query,/title|body|projectItems|headRefOid/);
+    assert.ok(!call.variables.ids?.some(id=>['I0010','I0033','Pull21'].includes(id)));
+  }
+  for (const mutate of [
+    r=>{r.pulls[0].number=21;},
+    r=>{r.issues[1].number=10;},
+    r=>{r.coverage.history=false;},
+    r=>{r.pulls.pop();},
+    r=>{r.issues.pop();}
+  ]) {
+    const invalid=structuredClone(raw);
+    mutate(invalid);
+    assert.equal(mapGithub(invalid,1,at).status,'invalid');
+  }
+});
+
+test('history rejects page drift, identity replacement and cancellation during a later suite batch',async()=>{
+  for (const mutate of [
+    page=>{page.nodes.pop();}, page=>{page.pageInfo.hasNextPage=false;},page=>{page.totalCount--;},
+    page=>{page.nodes[1]=page.nodes[0];}, page=>{page.nodes[1].id='ROOT';},
+    page=>{page.pageInfo.endCursor='100';}
+  ]) await assert.rejects(readGithub(provider(({data})=>{
+    if (data.more?.pullRequests?.pageInfo.hasNextPage) mutate(data.more.pullRequests);
+  },true),signal,[],undefined,true));
+  let count=0;
+  await assert.rejects(readGithub(provider(({data})=>{
+    if (data.commits && ++count===3) data.viewer.id='ANOTHER';
+  },true),signal,[],undefined,true));
+  assert.equal(count,3);
+  const stopped=new AbortController();
+  count=0;
+  await assert.rejects(readGithub(provider(({data})=>{
+    if (data.commits && ++count===2) stopped.abort();
+  },true),stopped.signal,[],undefined,true));
+  assert.equal(count,2);
+});
+
+test('long titles remain bindable, numbered PR queries stay on the selected issue and checks fit a 2 KiB turn',async t=>{
+  const {runtime,run,read,snapshot}=await setup(t);
+  const raw=await readGithub(provider(undefined,true),signal,[],undefined,true);
+  let reads=0;
+  read(async()=>{reads++;return raw;});
+  assert.equal(await run('authorize'),'updated');
+  const binding=runtime.openSession(session);
+  assert.equal(binding.mutate({target,revision:0,version:1,action:'focus',requestId:'history'}).revision,1);
+  const turn=binding.begin(1,1,1,at);
+  const ordinary=turn.context();
+  assert.ok(ordinary.target.title.endsWith('…'));
+  assert.equal(ordinary.repository.pullRequests.length,3);
+  assert.match(ordinary.repository.pullRequests[0],/^PR #1001 /);
+  assert.ok(ordinary.repository.pullRequests.some(row=>/^PR #7 .*失败/.test(row)));
+  const exact=turn.context(138);
+  assert.equal(exact.repository.pullRequests.length,1);
+  const pr=snapshot().repository.pulls.find(p=>p.number===138);
+  const line=exact.repository.pullRequests[0];
+  assert.match(line,/PR #138 MERGED · Refs #2/);
+  assert.ok(line.includes(pr.head+' 2/2 成功') && line.includes(pr.merge+' 2/2 成功'));
+  assert.match(turn.context(116).repository.pullRequests[0],/CLOSED.*未合入.*无合入提交/);
+  assert.match(turn.context(6).repository.pullRequests[0],/未观测.*2\/2 成功/);
+  for (const n of [41,42,108,21,9999]) {
+    assert.deepEqual(turn.context(n).repository.pullRequests,[]);
+    assert.match(turn.context(n).repository.scope,/未核实到/);
+  }
+  for (const facts of [ordinary,exact,turn.context(116),turn.context(41)]) {
+    assert.ok(Buffer.byteLength(JSON.stringify(facts))<=2048);
+    assert.doesNotMatch(JSON.stringify(facts),/private-example|FIELD|OPTION|Project|ITEM/);
+  }
+  const other='gh:1485374853:I2102';
+  const issue=runtime.query(runtime.subject,{kind:'requirement',requirementId:other});
+  assert.equal(issue.publicSummary.repository.reason,'NOT_PLANNED');
+  assert.equal(reads,1);
+  raw.runs=raw.runs.filter(r=>r.sha!==pr.head);
+  raw.missingRuns.push(pr.head);
+  assert.equal(await run('refresh'),'updated');
+  assert.match(turn.context().repository.pullRequests.join(' '),/PR #138 .*未知/);
+  assert.match(turn.context(138).repository.pullRequests[0],/未知.*2\/2 成功/);
+  assert.equal(turn.read(exact.version,138),false);
+  assert.equal(await run('revoke'),'revoked');
+  assert.equal(turn.context(138),undefined);
+});
 
 test('native Issue identity, historical edge, field IDs and exact workflow trigger remain distinct',async()=>{
   let baseline;
@@ -81,7 +228,8 @@ test('native Issue identity, historical edge, field IDs and exact workflow trigg
   assert.equal(r.changes.length,0);
   assert.ok(!JSON.stringify(r).includes('Do not interpret'));
   const draft=await readGithub(provider(({data})=>{
-    if (data.records) Object.assign(data.records.pullRequests.nodes[0],{state:'OPEN',mergedAt:null,isDraft:true});
+    const pr=data.nodes?.find(r=>r.id==='PULL');
+    if (pr) Object.assign(pr,{pullState:'OPEN',mergedAt:null,isDraft:true});
   }),signal);
   assert.equal(draft.pulls[0].merge,null);
   assert.equal(draft.pulls[0].draft,true);
@@ -94,9 +242,15 @@ test('partial GraphQL, pagination gaps, ambiguous identity, wrong Project or fie
     r=>{r.data.repository.databaseId=1;},
     r=>{r.data.records.root.subIssues.pageInfo.hasNextPage=true;},
     r=>{r.data.records.issues.totalCount=2;},
-    r=>{r.data.records.issues.nodes[0].projectItems.nodes.push({id:'WXYZ',project:{id:'PROJECT'}});},
+    r=>{r.data.records.issues.nodes[0].number=10;},
     r=>{r.data.catalog.projectV2.fields.nodes.push(r.data.catalog.projectV2.fields.nodes[0]);}
   ]) await assert.rejects(readGithub(provider((r,n)=>{if(n===1)mutate(r);}),signal));
+  for (const edit of [
+    row=>{row.projectItems.nodes.push({id:'WXYZ',project:{id:'PROJECT'}});},
+    row=>{row.repository.id='OTHER';},
+    row=>{row.number=10;},
+    row=>{row.__typename='PullRequest';}
+  ]) await assert.rejects(readGithub(provider((r,n)=>{if(n===2)edit(r.data.nodes[0]);}),signal));
   for (const mutate of [
     item=>{item.project.id='OTHER';},
     item=>{item.content.repository.id='OTHER';},
@@ -105,9 +259,9 @@ test('partial GraphQL, pagination gaps, ambiguous identity, wrong Project or fie
     item=>{delete item.f0;},
     item=>{item.f4.field.id='FIELD7';},
     item=>{item.f1=item.f4;}
-  ]) await assert.rejects(readGithub(provider((r,n)=>{if(n===2)mutate(r.data.nodes[0]);}),signal));
+  ]) await assert.rejects(readGithub(provider((r,n)=>{if(n===3)mutate(r.data.nodes[0]);}),signal));
   await assert.rejects(readGithub(provider(),signal,['MISSING']));
-  for (const changeDuring of [4,5]) {
+  for (const changeDuring of [2,3,4,5,6,7]) {
     await assert.rejects(readGithub(provider((r,n)=>{if(n===changeDuring) r.data.viewer.id='NEW-VIEWER';}),signal));
   }
 });
@@ -211,6 +365,7 @@ test('authorization, observed schedule delta, restart, native receipt and epoch 
   const observed = snapshot();
   const other = {...wire.issues.find(i=>i.number===801),id:'C149',number:149};
   wire.issues.push(other);
+  wire.coverage.issuesTotal++;
   const parent = wire.issues[0];
   parent.children.push({id:other.id,number:other.number});
   // An independently observed native edge can change without any bump to
@@ -247,6 +402,49 @@ async function timed(t) {
   assert.equal(turn.context().state,'OPEN');
   return {...env,edge,turn,end,epoch:env.runtime.meta().epoch,move:seconds=>t.mock.timers.setTime(t0+seconds*1000)};
 }
+
+test('a pre-history light snapshot stays hidden on restart, then upgrades without changing the primary issue',async t=>{
+  const {runtime,path,run,restart,snapshot,epoch}=await timed(t);
+  runtime.close();
+  const db=new DatabaseSync(path);
+  try {
+    db.exec("UPDATE nextgen_snapshot_version SET snapshot_json=json_remove(snapshot_json,'$.repository.coverage')");
+  } finally {db.close();}
+  const next=restart();
+  assert.equal(snapshot(),undefined);
+  assert.equal(await run('authorize'),'updated');
+  assert.equal(next.meta().epoch,epoch);
+  assert.equal(snapshot().repository.coverage.history,false);
+  assert.equal(snapshot().version,2);
+  const binding=next.openSession(session);
+  assert.equal(binding.page().links.find(link=>link.primary).id,id);
+  assert.equal(binding.begin(2,2,1,at).context(808).repository.pullRequests.length,1);
+  assert.equal(await run('refresh'),'unchanged');
+});
+
+test('a refresh never reuses an old success for a missing SHA, including a failed follow-up',async t=>{
+  const {runtime,wire,run,read,snapshot}=await setup(t);
+  assert.equal(await run('authorize'),'updated');
+  const binding=runtime.openSession(session);
+  binding.mutate({target,revision:0,version:1,action:'focus',requestId:'checks'});
+  const turn=binding.begin(1,1,1,at);
+  const original=turn.context(808);
+  assert.match(original.repository.pullRequests[0],/2\/2 成功/);
+  const incomplete={...wire,runs:wire.runs.filter(r=>r.sha!==merge),missingRuns:[merge]};
+  read(async(_signal,_tracked,baseline)=>{
+    await baseline({...wire,runs:[],pending:true,missingRuns:[head,merge]});
+    assert.equal(turn.context(808).version,original.version);
+    return incomplete;
+  });
+  assert.equal(await run('refresh'),'updated');
+  assert.equal(snapshot().repository.runs.length,1);
+  assert.match(turn.context(808).repository.pullRequests[0],/1\/1 成功.*未知/);
+  assert.equal(turn.read(original.version,808),false);
+  read(async()=>{throw Error();});
+  assert.equal(await run('refresh'),'unavailable');
+  assert.equal(turn.context(808),undefined);
+  assert.equal(snapshot(),undefined);
+});
 
 test('an expired clean restart cannot restore old GitHub bindings or infer changes across the gap',async t=>{
   const {runtime,epoch,move,restart,end,snapshot,run}=await timed(t);

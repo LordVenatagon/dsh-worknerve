@@ -56,14 +56,23 @@ export function mapGithub(raw: any, epoch:number, observedAt:string,
   try {
     check(raw?.repo === 'LordVenatagon/dsh-worknerve' && raw.databaseId === 1485374853);
     const definitions = new Map<string,string>();
-    const issues: RepositoryIssue[] = list(raw.issues,151).map(row => {
+    const { history, issuesTotal, excludedIssues, excludedPulls } = raw.coverage;
+    check(typeof history === 'boolean');
+    const exclusions = (ids:unknown) => list(ids,3).map(n=>{
+      check([10,21,33].includes(n));
+      return integer(n);
+    }).sort((a,b)=>a-b);
+    const coverage = { history, issuesTotal:integer(issuesTotal), excludedIssues:exclusions(excludedIssues),
+      excludedPulls:exclusions(excludedPulls) };
+    unique([...coverage.excludedIssues,...coverage.excludedPulls]);
+    const issues: RepositoryIssue[] = list(raw.issues,history ? 251 : 151).map(row => {
       const number = integer(row.number);
       check(row.state === 'OPEN' || row.state === 'CLOSED');
       check((row.state === 'OPEN') === (row.closedAt === null));
       const children = list(row.children,50).map(child => {
         const n = integer(child.number);
         check(number === 2 && n !== number);
-        return { id:token(child.id), number:n, relation:n === 4 ? 'historical' as const : [37,149,150].includes(n) ? 'current' as const : 'native' as const };
+        return { id:token(child.id), number:n, relation:n === 4 ? 'historical' as const : [37,149,150,152,156].includes(n) ? 'current' as const : 'native' as const };
       }).sort(order);
       unique(children.map(c=>c.id));
       return { id:token(row.id), number, title:text(row.title,512), state:row.state,
@@ -73,10 +82,12 @@ export function mapGithub(raw: any, epoch:number, observedAt:string,
         ...(row.project !== undefined ? { project:project(row.project,definitions) } : {}), children };
     }).sort(order);
     check(issues.some(r=>r.number === 2) && issues.filter(r=>r.state === 'OPEN').length === integer(raw.openTotal,0));
+    const issueCount = issues.length + coverage.excludedIssues.length;
+    check(issueCount <= issuesTotal && (!history || issueCount >= Math.min(200,issuesTotal)));
     unique(issues.flatMap(i=>i.project ? [i.project.id] : []));
     for (const issue of issues) for (const edge of issue.children)
       check(issues.some(r=>r.number === edge.number && r.id === edge.id));
-    const pulls: RepositoryPull[] = list(raw.pulls,12).map(p => {
+    const pulls: RepositoryPull[] = list(raw.pulls,history ? 240 : 12).map(p => {
       check(['OPEN','CLOSED','MERGED'].includes(p.state) && typeof p.draft === 'boolean' &&
         (p.state === 'MERGED') === (p.merge !== null) && (p.mergedAt !== null) === (p.merge !== null) &&
         !(p.draft && p.state === 'MERGED'));
@@ -86,7 +97,8 @@ export function mapGithub(raw: any, epoch:number, observedAt:string,
         head:sha(p.head), merge:p.merge === null ? null : sha(p.merge),
         mergedAt:p.mergedAt === null ? null : instant(p.mergedAt), updatedAt:instant(p.updatedAt), refs };
     }).sort(order);
-    check(pulls.length === Math.min(integer(raw.pullsTotal,0),12));
+    check(pulls.length + coverage.excludedPulls.length === Math.min(integer(raw.pullsTotal,0),history ? 240 : 12));
+    check([...issues,...pulls].every(row=>![10,21,33].includes(row.number)));
     unique([...issues,...pulls].map(r=>r.number));
     unique([...issues,...pulls].map(r=>r.id));
     const runs: RepositoryRun[] = list(raw.runs,4800).map(r => {
@@ -97,7 +109,7 @@ export function mapGithub(raw: any, epoch:number, observedAt:string,
         conclusion:r.conclusion === null ? null : token(r.conclusion), updatedAt:instant(r.updatedAt) };
     }).sort((a,b)=>a.id-b.id);
     unique(runs.map(r=>r.id));
-    const missingRuns = list(raw.missingRuns,24).map(sha).sort();
+    const missingRuns = list(raw.missingRuns,history ? 480 : 24).map(sha).sort();
     unique(missingRuns);
     const attempted = new Set(pulls.flatMap(p=>p.merge ? [p.head,p.merge] : [p.head]));
     check(typeof raw.pending === 'boolean' && (!raw.pending || missingRuns.length === attempted.size));
@@ -105,8 +117,9 @@ export function mapGithub(raw: any, epoch:number, observedAt:string,
     const prior = previous?.repository;
     const compatible = prior?.accessEpoch === epoch;
     const content = { repo:'LordVenatagon/dsh-worknerve', databaseId:1485374853, openTotal:raw.openTotal,
-      pullsTotal:raw.pullsTotal, issues,pulls,runs,missingRuns,pending:raw.pending,accessEpoch:integer(epoch) } as const;
+      pullsTotal:raw.pullsTotal, coverage, issues,pulls,runs,missingRuns,pending:raw.pending,accessEpoch:integer(epoch) } as const;
     if (compatible && prior) {
+      check((prior.coverage?.history ?? false) === history);
       check(prior.issues.every(before=>issues.some(now=>now.id === before.id && now.number === before.number)));
       const {changes:_, ...old} = prior;
       if (canonicalJsonText(old) === canonicalJsonText(content)) return { status:'unchanged' } as const;

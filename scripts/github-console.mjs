@@ -4,7 +4,7 @@ import { readCurrentProject } from './github-broker.mjs';
 // Authorization is initiated by the owner on the launcher's inherited
 // terminal. A Web request, page or tool cannot start a gh process. Only one
 // fixed plan can consume one read permit. No child-provided query is used.
-export function githubConsole(child) {
+export function githubConsole(child, history = false) {
   let permit, controller, earliest = 0;
   const commands = new Map();
   const messages = {
@@ -36,13 +36,13 @@ export function githubConsole(child) {
     const active = controller = new AbortController();
     let value;
     try {
-      if (!Array.isArray(message.tracked) || message.tracked.length > 151 ||
+      if (!Array.isArray(message.tracked) || message.tracked.length > (history ? 251 : 151) ||
           message.tracked.some(id=>typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id))) throw Error();
       value = await readCurrentProject(active.signal, message.tracked, first => {
         if (active.signal.aborted || !child.connected || permit?.read !== message.id) return;
         child.send({ type:'github-baseline', id:message.id, value:first },()=>{});
         console.log('GitHub actions　已核对事项和字段。首次连接可先打开需求动态，正在核对 CI。');
-      });
+      }, history);
     } catch {
       // No output, error body or service diagnostics are forwarded.
       earliest = Date.now() + 60000;

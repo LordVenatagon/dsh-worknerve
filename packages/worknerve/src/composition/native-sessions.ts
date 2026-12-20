@@ -27,9 +27,9 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const row = store.readRequirementScoped({ kind: 'requirement', requirementId: t.requirementId }, subject, generation);
     if (row.status === 'ok') return row;
   }
-  function repository(t: BusinessTarget) {
+  function repository(t: BusinessTarget, requested?: number) {
     if (!valid()) return;
-    const summary = githubSummary(store.readCurrentSnapshot(),t);
+    const summary = githubSummary(store.readCurrentSnapshot(),t,requested);
     if (summary && valid() && store.meta().version === summary.version) return summary;
   }
   function label(t: BusinessTarget): BindingLabel | undefined {
@@ -74,10 +74,10 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const review = store.review?.projection();
     // The Turn's original edge stays fixed when the user changes the default.
     // Removing that edge or changing the grant invalidates its reads forever.
-    function context() {
+    function context(requested?: number) {
       if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
       const target = records.active(start);
-      if (github) return target && repository(target);
+      if (github) return target && repository(target,requested);
       const record = target && branch(target);
       if (!target || !record || !valid() || store.meta().version !== record.version) return;
       if (target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
@@ -85,8 +85,8 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     }
     return {
       context,
-      read(version: number) {
-        return context()?.version === version && records.read(start, version);
+      read(version: number, requested?: number) {
+        return context(requested)?.version === version && records.read(start, version);
       },
       end(outcome: Exclude<NativeOutcome, 'running'>) {
         return valid() && records.end(start, outcome);

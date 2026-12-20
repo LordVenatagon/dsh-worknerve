@@ -182,6 +182,8 @@ A→B 旧排队输入不得归 B；同 Turn 中有冲突/未知 steering 时，�
 
 原生定位已读 [navigation.ts L309–310](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/client/ui-workspace/src/client/navigation.ts#L309-L310)、[replaceMain L567–601](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/client/ui-workspace/src/client/navigation.ts#L567-L601)。latest intent 在异步 resolve 后、真实 openSession 前复查当前权限与目标；void 仅调用结果，不是成功证明，须实际 selection 证据。未授权/不可用安全处理，打开不自动执行或切换范围。
 
+**GitHub 本机只读接续（2026-12-20）。** 按 [#5 本次授权](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7886117120)和 [DD-05 的固定窗口](BUSINESS-DOMAINS.md#dd-05)，原生会话只看明确选定 Issue 的公开证据。安装版宿主会追加运行上下文，不能从最后一条模型输入判断用户选择。[原生桥](../../../packages/dsh-plugin/src/backend/native-agent.ts)在唯一已准入的 `user/message` 上检查单个文本块的精确指令 `核对 PR #138`，仅在本轮留存正整数编号。WorkNerve 不保存消息正文。工具仍无参数，页端不能发起来源查询。兑换单次凭单时重查会话、授权、原绑定与版本。只在当前快照中按 PR 首行直接引用核对目标。跨层或间接引用、无证据和窗口外使用同一受限提示。其余输入只读 2 KiB 内的摘要。Project 字段仅在授权工作台可见。
+
 ### 3. 双向定位及真实 DSH 消费
 
 <a id="native-trial"></a>
