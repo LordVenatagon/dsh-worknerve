@@ -144,6 +144,8 @@ export type DeploymentCandidate = Readonly<{
   status: DeploymentRunStatus;
   sourceVersion: number;
   observedAt: string;
+  // Acquisition evidence for this item, independent of the source event time.
+  pageObservedAt: string;
 }>;
 
 export type DeploymentCandidateGroup = Readonly<{

@@ -768,6 +768,94 @@ test('DP-03 fresh baseline enforces reconfirmed subject and scope only; admitted
   }
 });
 
+test('DP-03 missed acceptance suppresses the exact reminder even before a due or episode existed in the backup', async t => {
+  const archive = await prepareArchive(t);
+  for (const snapshot of ['scheduled', 'pending', 'no-early-evaluation', 'next-already-accepted']) {
+    const later = snapshot === 'no-early-evaluation';
+    const nextAccepted = snapshot === 'next-already-accepted';
+    const backup = later ? 'pending' : nextAccepted ? 'scheduled' : snapshot;
+    const copy = restoreCopy(archive.root, archive.backupDirs[backup], 'missing-acceptance-' + snapshot);
+    const first = await openRecovery(copy.paths);
+    try {
+      const input = gateInput(archive, {
+        knownNewerEvidence: [{
+          id: nextAccepted ? archive.intentT.replace(':ep1:', ':ep2:') : archive.intentT,
+          kind: 'risk-acceptance', reflectedInBackup: false
+        }]
+      });
+      assert.equal(first.recovery().admit(input).decision, 'fresh-baseline-only');
+    } finally { await first.close(); }
+    // Losing the external evidence on the next restart cannot undo the fence.
+    const runtime = await openRecovery(copy.paths);
+    try {
+      assert.equal(runtime.recovery().admit(gateInput(archive, { knownNewerEvidence: [] })).decision, 'fresh-baseline-only');
+      const store = runtime.req050(), risk = store.risk(), who = { subject: 'T' };
+      const source = store.checkpoint({ ...who, source: 'deployments' });
+      const commit = (id, readUnit) => store.applyDeploymentReadUnit(riskFx.deploymentCommandFor({
+        ...who, generation: source.generation, expectedCursor: source.cursor,
+        command: id, digest: 'digest-' + id, readUnit
+      }));
+      assert.equal(commit('baseline', riskFx.freshBaselineRead()).events, 0);
+      for (const evaluatedAt of later ? [] : [riskFx.T.t1041, riskFx.fixedAt('11:11')]) {
+        const current = risk.evaluate({ ...who, evaluatedAt });
+        assert.deepEqual(current.newCandidates, [], snapshot);
+        assert.deepEqual((await readRisk(runtime, 'T')).notificationCandidates, []);
+        assert.equal(risk.due(who).dues.some(item => item.state === 'scheduled'), false);
+        assert.deepEqual(risk.history(who).intents, []);
+      }
+      assert.notEqual(risk.accept({ ...who, intentKey: archive.intentT, at: riskFx.fixedAt('11:12') }).status, 'ok');
+      const read = (status, sourceVersion, hhmm) => {
+        const observedAt = riskFx.fixedAt(hhmm);
+        return riskFx.twoPageRead({
+          page1: { observedAt, items: [{ ...riskFx.RUN.dep7Failed7, status, sourceVersion, observedAt }] },
+          page2: { observedAt, items: [] }
+        });
+      };
+      assert.equal(commit('success', read('succeeded', 8, '11:15')).status, 'ok');
+      assert.equal(commit('new-failure', read('failed', 9, '11:20')).status, 'ok');
+      const newCycle = risk.evaluate({ ...who, evaluatedAt: riskFx.fixedAt('11:50') });
+      if (nextAccepted) {
+        assert.deepEqual(newCycle.newCandidates, []);
+        assert.deepEqual(risk.history(who).intents, []);
+        continue;
+      }
+      assert.equal(newCycle.newCandidates.length, 1);
+      const { intentKey } = newCycle.newCandidates[0];
+      assert.notEqual(intentKey, archive.intentT);
+      assert.equal(risk.accept({ ...who, intentKey, at: riskFx.fixedAt('11:51') }).status, 'ok');
+    } finally { await runtime.close(); }
+  }
+});
+
+test('DP-03 a candidate paused by an outage before restore remains history-only after fresh source confirmation', async t => {
+  const archive = await prepareArchive(t);
+  const restored = restoreCopy(archive.root, archive.backupDirs.pending, 'restored-paused');
+  const legacy = await openLegacy(restored.paths);
+  try {
+    const risk = legacy.req050().risk();
+    risk.setConnectivity({ connectivity: 'disconnected', at: riskFx.T.t1010 });
+    assert.equal(risk.history({ subject: 'A' }).intents[0].cancelReason, 'continuity-uncertain');
+  } finally { await legacy.close(); }
+  const runtime = await openRecovery(restored.paths);
+  try {
+    assert.equal(runtime.recovery().admit(gateInput(archive)).decision, 'fresh-baseline-only');
+    const store = runtime.req050();
+    const risk = store.risk();
+    const checkpoint = store.checkpoint({ subject: 'A', source: 'deployments' });
+    assert.equal(risk.setConnectivity({ connectivity: 'connected', at: riskFx.T.t1040 }).status, 'ok');
+    const result = store.applyDeploymentReadUnit(riskFx.deploymentCommandFor({
+      command: 'confirmed', digest: 'fresh', generation: checkpoint.generation, expectedCursor: checkpoint.cursor,
+      readUnit: riskFx.freshBaselineRead()
+    }));
+    assert.equal(result.status, 'ok');
+    const current = risk.evaluate({ subject: 'A', evaluatedAt: riskFx.T.t1041 });
+    assert.deepEqual(current.newCandidates, []);
+    assert.deepEqual(current.projection.notificationCandidates, []);
+    assert.deepEqual(risk.candidates({ subject: 'A' }).candidates, []);
+    assert.equal(risk.accept({ subject: 'A', intentKey: archive.intentPendingA, at: riskFx.T.t1045 }).status, 'conflict');
+  } finally { await runtime.close(); }
+});
+
 test('DP-03 new explicit business event/evaluation under the new basis can create and accept a new reminder normally while old pending stays held', async t => {
   const archive = await prepareArchive(t);
   const restored = restoreCopy(archive.root, archive.backupDirs.pending, 'restored-new-business');

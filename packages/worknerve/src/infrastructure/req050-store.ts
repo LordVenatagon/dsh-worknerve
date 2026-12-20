@@ -55,7 +55,8 @@ export type DeploymentCommitInput = Readonly<{
   command: string;
   digest: string;
   expectedCursor: string;
-  plan: DeploymentCommitPlan;
+  failedAfterMs: number | undefined;
+  plan: DeploymentCommitPlan | Readonly<{ kind: 'read-failed'; status: 'invalid' | 'unavailable' | 'incomplete' }>;
 }>;
 
 export type Req050GateResult =
@@ -145,7 +146,7 @@ function parseApprovedGroups(value: unknown): string[] {
   }
 }
 
-function seed(database: Req050Database) {
+function seed(database: Req050Database, createRisk: () => ReturnType<typeof createRiskOwner>) {
   const initialized = database.prepare(
     "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'source_partition'"
   ).get() !== undefined;
@@ -238,7 +239,7 @@ function seed(database: Req050Database) {
       CHECK ((outcome = 'complete' AND coverage = 'complete') OR (outcome = 'partial' AND coverage = 'partial'))
     ) STRICT;
     `);
-    seedRiskSchema(database, deploymentKey);
+    const missing = seedRiskSchema(database, deploymentKey);
     if (!initialized) {
       const insertPartition = database.prepare(`
         INSERT INTO source_partition(
@@ -270,7 +271,10 @@ function seed(database: Req050Database) {
       insertGrant.run(initialSubject, requirementKey);
       insertGrant.run(initialSubject, deploymentKey);
     }
+    const risk = createRisk();
+    risk.refresh(missing);
     database.exec('COMMIT');
+    return risk;
   } catch (error) {
     rollback(database);
     throw error;
@@ -278,21 +282,21 @@ function seed(database: Req050Database) {
 }
 
 export function createReq050Store(database: Req050Database, riskDomain: RiskDomainPort) {
-  seed(database);
   let closed = false;
-  const risk = createRiskOwner({
+  const risk = seed(database, () => createRiskOwner({
     database,
     deploymentKey,
     requirementKey,
     isClosed: () => closed,
     domain: riskDomain
-  });
+  }));
 
   const selectPartitionByKey = database.prepare('SELECT * FROM source_partition WHERE partition_key = ?');
   const selectPartitionByRole = database.prepare('SELECT * FROM source_partition WHERE role = ?');
   const selectGrant = database.prepare('SELECT 1 AS allowed FROM source_grant WHERE subject = ? AND partition_key = ?');
   const selectRecoveryFenceMarker = database.prepare('SELECT 1 AS present FROM recovery_fence LIMIT 1');
   const selectRecoveryFencedIntentMarker = database.prepare('SELECT 1 AS present FROM recovery_fenced_intent LIMIT 1');
+  const selectMissingAcceptanceMarker = database.prepare('SELECT 1 AS present FROM recovery_missing_acceptance LIMIT 1');
   const selectRecoveryIntentReasonMarker = database.prepare(
     "SELECT 1 AS present FROM risk_intent WHERE cancel_reason LIKE 'recovery-%' LIMIT 1"
   );
@@ -541,8 +545,8 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           !isNonEmptyString(input.account) || !isNonEmptyString(input.command) ||
           !isNonEmptyString(input.digest) || !isNonEmptyString(input.expectedCursor) ||
           !isPositiveInteger(input.generation) || !isMode(input.mode) || !input.plan ||
-          input.plan.kind !== 'deployment-partial' ||
-          !isNonEmptyString(input.plan.observedAt) || !isNonEmptyString(input.plan.planDigest)) {
+          (input.plan.kind !== 'read-failed' && (input.plan.kind !== 'deployment-partial' ||
+          !isNonEmptyString(input.plan.observedAt) || !isNonEmptyString(input.plan.planDigest)))) {
         return { status: 'invalid' };
       }
       const { plan } = input;
@@ -557,6 +561,15 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           return { status: 'stale-generation' };
         }
         const prior = selectReceipt.get(input.partitionKey, input.command) as Row | undefined;
+        if (plan.kind === 'read-failed') {
+          // Failed acquisition affects the live risk proof only. Never let a
+          // late request or a replay disturb an already committed observation.
+          if (!prior && input.mode === 'live' && String(partition.parent_cursor) === input.expectedCursor) {
+            risk.interrupt(input.failedAfterMs);
+          }
+          database.exec('COMMIT');
+          return { status: plan.status };
+        }
         if (prior) {
           database.exec('COMMIT');
           if (Number(prior.generation) !== input.generation ||
@@ -576,7 +589,13 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
         // partial. Nothing else is ever persisted and the parent cursor never
         // advances here (F1).
         const eligible = plan.groups.filter(group => approved.has(group.groupKey));
-        if (eligible.length === 0) { rollback(database); return { status: 'not-approved' }; }
+        if (eligible.length === 0) {
+          // The failed read of this authorized partition is still real. No
+          // unapproved item is committed or used to confirm any target.
+          if (input.failedAfterMs !== undefined && input.mode === 'live') risk.interrupt(input.failedAfterMs);
+          database.exec('COMMIT');
+          return { status: 'not-approved' };
+        }
         const candidates = eligible.flatMap(group => [...group.candidates]);
         const token = globalThis.crypto.randomUUID();
         let events = 0;
@@ -636,6 +655,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
           plan.observedAt, token, input.partitionKey, input.expectedCursor
         );
         if (Number(marked.changes) !== 1) { rollback(database); return { status: 'stale-cursor' }; }
+        risk.observe(candidates, input.generation, input.mode, input.failedAfterMs);
         const outcome = 'partial' as const;
         const committedCursor = String(partition.parent_cursor);
         insertReceipt.run(
@@ -865,6 +885,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
     // all previous grants are removed and both partitions move to a new
     // generation/basis so later explicit business events can be re-read live.
     applyRecoveryFence(request: Readonly<{
+      missingAcceptanceKeys: readonly string[];
       status: 'blocked' | 'fresh-baseline-only';
       recoveryIncarnation: number;
       continuity: 'verified' | 'unknown' | 'broken';
@@ -897,7 +918,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
       )].sort();
       database.exec('BEGIN IMMEDIATE');
       try {
-        fenceRiskForRecovery(database, request.updatedAt);
+        fenceRiskForRecovery(database, request.updatedAt, request.missingAcceptanceKeys);
         database.prepare(
           'INSERT INTO recovery_fence(id, status, recovery_incarnation, continuity, delivery, gate_json, updated_at) ' +
           "VALUES (1, ?, ?, ?, 'closed', ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, " +
@@ -938,6 +959,7 @@ export function createReq050Store(database: Req050Database, riskDomain: RiskDoma
       try {
         return selectRecoveryFenceMarker.get() !== undefined ||
           selectRecoveryFencedIntentMarker.get() !== undefined ||
+          selectMissingAcceptanceMarker.get() !== undefined ||
           selectRecoveryIntentReasonMarker.get() !== undefined ||
           selectRecoveryDueReasonMarker.get() !== undefined;
       } catch {

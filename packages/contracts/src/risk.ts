@@ -60,6 +60,8 @@ export type RiskTargetFacts = Readonly<{
   sourceVersion: number;
   observedAt: string;
   events: readonly RiskEvidenceEvent[];
+  needsConfirmation: boolean;
+  reconfirmedAtMs: number | null;
 }>;
 
 export type RiskSourceCondition = Readonly<{
@@ -156,6 +158,10 @@ export type RiskPriorState = Readonly<{
 }>;
 
 export type RiskEvaluationInput = Readonly<{
+  // A source transaction can withdraw obsolete work but never issue a prompt.
+  sourceChange?: boolean;
+  // Missing external evidence is a delivery veto, never a local receipt.
+  missingAcceptanceThrough: ReadonlyMap<string, number>;
   subject: string;
   evaluatedAt: string;
   evaluatedAtMs: number;
