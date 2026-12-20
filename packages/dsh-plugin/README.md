@@ -229,7 +229,8 @@ export const { name, inject, apply } = withCalendarSubscription(feed.subscriptio
 
 示例中的绑定和读取器由调用方提供。使用 `https://` 或 `webcal://`，后者转成 HTTPS 交给读取器。由读取器限定获准的地址、重定向、凭据、时间及响应字节数。只返回完整文件，获取失败或缺页应抛错。地址可能带有私密参数，请勿写入标签、单元身份或错误信息。浏览器控制接口不接收任意 URL。
 
-- 启动先监听再读取。通知只触发重读。没有推送时可省略 `watch`，在获准的同步时机调用 `await feed.refresh()`。取消调用 `feed.unsubscribe()`。撤权和来源撤销会立即中止在途读取。
+- 启动先监听再读取。短时间内的通知合并读取，文件损坏时显示不可用，等待新通知或主动刷新。注册或读取暂时失败时，当前订阅最多自动重试三次。持续通知不会重置失败次数。重试用完后若仍有新通知，等通知平息再核对一次。若这次也断连，就暂停自动读取。调用 `await feed.refresh()` 可主动恢复。没有推送时可以省略 `watch`，在获准的同步时机主动刷新。
+- 调用 `feed.unsubscribe()` 或由来源发出撤销通知会立即中止读取，重用同一个订阅对象不会恢复。需要重新核实来源并建立新的订阅。个人撤权也会中止读取，重新授权后按新的授权范围重新获取。
 - 默认以规范化日历内容判断变化。来源有整份单调修订号时可设置 `versioning: 'source'`，由 `read` 返回 `{ text, observedAt, revision }`。单个事件的 SEQUENCE 不代表整份日历。旧数据、部分结果和同版冲突不推进检查点。
 - 支持 [iCalendar 2.0 VEVENT](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.6.1) 全天及跨天日期、UTC 时刻、业务时区的本地时间。结束日期不计入区间。普通活动列在“订阅日程”。只有明确映射的全天分类能标记放假和补班。私密及取消的活动不显示。日历不改变需求期限、历史或未读。
 - 提供一份带 `VERSION:2.0` 和非空 `PRODID` 的完整日历，使用公历。每项的 `CLASS`、`STATUS` 和起止时间放在对应的 `VEVENT` 内。事件字段散落在日历外层会拒收整次读取。外层只接收 [RFC 5545 的日历头](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.4)、[RFC 7986 的日历元数据](https://www.rfc-editor.org/rfc/rfc7986.html#section-4)和 `X-` 扩展，包括日历名称、UID 和分类。若确实已清空，读取器可以返回仅有完整日历头和结束标记的空文件，读取中断时请抛错。

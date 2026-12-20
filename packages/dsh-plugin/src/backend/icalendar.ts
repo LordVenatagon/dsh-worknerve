@@ -186,19 +186,48 @@ export async function subscribeICalendar(options: ICalendarOptions) {
   const hash = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   const resourceKey = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
   let refresh: (() => Promise<void>) | undefined, withdraw: (() => void) | undefined;
+  let ensureWatch: (() => void) | undefined;
   let cancelled = false;
   const subscription: NextGenCalendarSubscription = {
     ...binding, subject, label, resourceKey, versioning,
-    watch(changed, withdrawn) {
+    watch(changed, withdrawn, manual = changed) {
       if (cancelled) { withdrawn(); return () => {}; }
       if (refresh) throw new Error('Calendar already subscribed');
-      const release = options.watch?.(changed, withdrawn);
-      refresh = changed;
+      // Keep the local refresh and withdrawal handles alive even if the
+      // upstream listener cannot attach. The runtime owns the retry clock.
+      refresh = manual;
       withdraw = withdrawn;
-      if (cancelled) withdrawn();
-      return () => { refresh = undefined; withdraw = undefined; release?.(); };
+      let release: (() => void) | undefined;
+      function attach() {
+        if (!options.watch || release) return;
+        let active = true;
+        try {
+          const stop = options.watch(() => active ? changed() : Promise.resolve(), () => {
+            if (!active || refresh !== manual) return;
+            // The upstream withdrew this subscription, not just this view.
+            // Binding the same object to a new runtime must not revive it.
+            cancelled = true;
+            withdrawn();
+          });
+          if (refresh !== manual) { active = false; stop(); }
+          else release = () => { active = false; stop(); };
+        } catch {
+          active = false;
+          throw new Error('Calendar watch unavailable');
+        }
+      }
+      ensureWatch = attach;
+      try { attach(); }
+      catch (failure) {
+        // Count this failed registration as the initial attempt. A later
+        // explicit refresh can try again after automatic retries are spent.
+        ensureWatch = () => { ensureWatch = attach; throw failure; };
+      }
+      return () => { refresh = undefined; withdraw = undefined; ensureWatch = undefined; release?.(); };
     },
     async read(request): Promise<NextGenCalendarObservation> {
+      request.signal.throwIfAborted();
+      ensureWatch?.();
       request.signal.throwIfAborted();
       const response = await options.read(address.href, request);
       request.signal.throwIfAborted();
@@ -206,8 +235,12 @@ export async function subscribeICalendar(options: ICalendarOptions) {
       if (revision === undefined) return invalid();
       const text = typeof response === 'string' ? response : response.text;
       const observedAt = typeof response === 'string' ? new Date().toISOString() : response.observedAt;
-      return { ...binding, schema: 'worknerve.nextgen.calendar.v1', coverage: 'complete', mode: 'replace-window',
-        revision, observedAt, ...decodeCalendar(text, options) };
+      // A malformed file needs a new publication. Keep transport failures
+      // distinct, and never pass parser diagnostics containing private data.
+      try {
+        return { ...binding, schema: 'worknerve.nextgen.calendar.v1', coverage: 'complete', mode: 'replace-window',
+          revision, observedAt, ...decodeCalendar(text, options) };
+      } catch { throw new SyntaxError('Unsupported or incomplete iCalendar feed'); }
     }
   };
   return {

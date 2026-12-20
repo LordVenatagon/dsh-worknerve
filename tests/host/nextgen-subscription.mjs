@@ -14,13 +14,15 @@ const calendar = (title, dayOff = false) => [
 
 // Use the unmodified trial launcher in a private tree. Only the copied
 // Loader entry changes. No transport/configuration hook in the launcher.
-export async function subscriptionTrial(root, scratch) {
-  const wrapped = join(scratch, 'reader');
+export async function subscriptionTrial(root, scratch, name = 'subscription') {
+  const wrapped = join(scratch, name + '-reader');
   const launcher = join(wrapped, 'scripts', 'trial-dsh-workbench.mjs');
   const product = join('packages', 'dsh-plugin', 'dist', 'dsh');
   const plugin = join(wrapped, product);
   await mkdir(join(wrapped, 'scripts'), { recursive: true });
   await copyFile(join(root, 'scripts', 'trial-dsh-workbench.mjs'), launcher);
+  if (name === 'recovery') await copyFile(join(root, 'scripts', 'trial-release-log.mjs'),
+    join(wrapped, 'scripts', 'trial-release-log.mjs'));
   await cp(join(root, product), plugin, { recursive: true });
   await copyFile(new URL('./fixtures/dsh-calendar-entry.mjs', import.meta.url), join(plugin, 'entry.mjs'));
   const manifest = join(plugin, 'package.json');
@@ -28,7 +30,21 @@ export async function subscriptionTrial(root, scratch) {
   pkg.exports['.'] = './entry.mjs';
   await writeFile(manifest, JSON.stringify(pkg));
   await writeFile(join(plugin, 'team.ics'), calendar('早班交接'));
-  const file = join(scratch, 'subscription', 'profiles', 'worknerve-trial', 'node_modules', '@worknerve', 'dsh-plugin', 'team.ics');
+  const file = join(scratch, name, 'profiles', 'worknerve-trial', 'node_modules', '@worknerve', 'dsh-plugin', 'team.ics');
+
+  async function recover({ app, attr, key, snap }) {
+    await attr('day-summary', '2026-12-17').click();
+    const list = app().locator('.wn-signal-list');
+    await expect(list).toContainText('早班交接');
+    await writeFile(file, calendar('交付协调会', true));
+    await expect(list).toContainText('工作日历暂不可用');
+    await expect(list).not.toContainText('早班交接');
+    await snap('recovery-disconnected');
+    await expect(list).toContainText('交付协调会');
+    await expect(list).toContainText('轮休');
+    await snap('recovery-restored');
+    await key('Escape');
+  }
 
   async function journey({ page, app, attr, button, read, assertRestored, key, snap }) {
     const first = await read(), digest = await app().getAttribute('data-digest');
@@ -76,5 +92,5 @@ export async function subscriptionTrial(root, scratch) {
     await expect.poll(async () => (await current()).workCalendar?.entries?.[0]?.label).toBe('重获授权后');
     return { revisions: [1, 2, 3], sameBusinessDigest: true };
   }
-  return { launcher, journey };
+  return { launcher, journey, recover };
 }

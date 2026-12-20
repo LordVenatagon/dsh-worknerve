@@ -553,14 +553,104 @@ test('failed authorization persistence closes observers and active reads until a
   assert.deepEqual(events, ['snapshot', 'revoked', 'unavailable']);
 });
 
-test('revocation cancels both source readers, old grants cannot commit and a regrant reads its own calendar', { timeout: 8000 }, async t => {
-  const calendarStarted = Promise.withResolvers();
-  let reads = 0;
-  const feed = await subscribeICalendar({
+function calendarFeed(reader) {
+  return subscribeICalendar({
     unit: { packageId: 'fixture', packageVersion: '1', instanceId: 'cal', sourceInstanceId: 'cedar',
       stream: 'calendar', capability: 'calendar.read', scope: 'project', cursorContractVersion: '1' },
     accountBinding: 'cedar-reader', subject: 'A', label: '项目日历', businessTimeZone: 'Asia/Singapore',
     from: '2026-12-01', through: '2026-12-31', url: 'webcal://calendar.example.invalid/events.ics',
+    ...reader
+  });
+}
+
+test('one caller leaving a shared audit read cannot stop background delivery or a calendar recovery',
+  { timeout: 12000 }, async t => {
+  let watches = 0, reads = 0;
+  const entries = [];
+  const feed = await calendarFeed({
+    watch() {
+      if (++watches === 1) throw Error('temporary watch failure');
+      return () => {};
+    },
+    async read(_, { checkpoint }) {
+      entries.push(checkpoint);
+      if (++reads === 1) throw Error('disconnected');
+      return 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\nEND:VCALENDAR\r\n';
+    }
+  });
+  const env = await exercise(t, 'cedar', feed.subscription);
+  const background = scheduleFeed({ audit: env.options.r101Source }, false);
+  t.after(() => background.stop());
+  const health = [], ready = Promise.withResolvers(), calendar = Promise.withResolvers();
+  background.subscribe(state => { health.push(state); if (state === 'current') ready.resolve(); });
+  env.runtime.openView('A').observe({ kind: 'workspace' }, { onEvent(event) {
+    if (event.type === 'calendar' && event.calendar.state === 'current') calendar.resolve();
+  } });
+  await Promise.all(Array.from({ length: 10 }, () => feed.refresh()));
+  const started = Promise.withResolvers();
+  env.source = (_, response) => started.resolve(response);
+  const first = new AbortController(), last = new AbortController();
+  const pending = env.poll(first.signal);
+  const response = await started.promise;
+  background.start(env.runtime);
+  const shared = env.poll(), following = env.poll(last.signal);
+  first.abort();
+  last.abort();
+  assert.deepEqual(await Promise.all([pending, following]), ['unavailable', 'unavailable']);
+  assert.ok(env.runtime.openView('A'));
+  env.source = pages();
+  response.end(JSON.stringify(pages()[0]));
+  assert.equal(await shared, 'ok');
+  await ready.promise;
+  assert.deepEqual(env.requests, [[6, null], [6, 'part-b-7'], [6, 'part-c-7']]);
+  env.source = pages(8);
+  await calendar.promise;
+  assert.deepEqual(health, ['connecting', 'current']);
+  assert.equal(watches, 2);
+  assert.deepEqual(entries, [0, 0]);
+  assert.equal(env.read().workCalendar.revision, 1);
+  assert.deepEqual(row(env.read()).changes.map(c => c.basis.id), ['CEDAR-7', 'CEDAR-8']);
+  assert.equal(JSON.parse(env.state().checkpoint).revision, 8);
+  assert.equal(env.state().origins, 2);
+  assert.equal(env.state().unread, 2);
+  assert.equal(env.runtime.query('B', { kind: 'workspace' }).status, 'unavailable');
+  background.stop();
+  env.restart();
+  await env.runtime.calendarReady();
+  assert.deepEqual(entries, [0, 0, 1]);
+  assert.equal(row(env.read()).currentPlan, '2026-12-22');
+  assert.equal(env.read().workCalendar.revision, 1);
+});
+
+test('the last caller leaving aborts transport and a new caller never joins an abandoned read',
+  { timeout: 8000 }, async t => {
+  const env = await exercise(t), initial = env.state();
+  const started = Promise.withResolvers(), disconnected = Promise.withResolvers();
+  env.source = (_, response) => {
+    response.once('close', disconnected.resolve);
+    started.resolve();
+  };
+  const first = new AbortController(), last = new AbortController();
+  const pending = env.poll(first.signal), following = env.poll(last.signal);
+  await started.promise;
+  first.abort();
+  assert.equal(await pending, 'unavailable');
+  assert.equal(env.requests.length, 1);
+  last.abort();
+  env.source = pages();
+  const next = env.poll();
+  assert.equal(await following, 'unavailable');
+  assert.deepEqual(env.state(), initial);
+  await disconnected.promise;
+  assert.equal(await next, 'ok');
+  assert.equal(env.requests.length, 4);
+  assert.equal(env.state().changes, 1);
+});
+
+test('revocation cancels both source readers, old grants cannot commit and a regrant reads its own calendar', { timeout: 8000 }, async t => {
+  const calendarStarted = Promise.withResolvers();
+  let reads = 0;
+  const feed = await calendarFeed({
     async read(_, { signal, checkpoint }) {
       assert.equal(checkpoint, 0);
       if (++reads === 1) {

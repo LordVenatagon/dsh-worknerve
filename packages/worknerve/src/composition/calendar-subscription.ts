@@ -44,9 +44,13 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     let unwatch: (() => void) | undefined;
     let pending: Promise<void> | undefined;
     let dirty = false;
+    let retries = 0;
+    let recovery: 'automatic' | 'trailing' | 'paused' = 'automatic';
+    let scheduled: { waiting: Promise<void>; hint(): void; flush(): void; cancel(): void } | undefined;
 
     function stop() {
       lifetime.abort();
+      scheduled?.cancel();
       const release = unwatch;
       unwatch = undefined;
       try { release?.(); } catch { /* the lifetime already fences queued hints */ }
@@ -59,15 +63,59 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       store.forgetCalendar(scope);
     }
 
+    // One slot for the whole subscription. Even fast, sequential hints from
+    // different event-loop turns share a read. Only a burst after retry
+    // exhaustion must go quiet before it can start another recovery cycle.
+    function defer(kind: 'retry' | 'batch' | 'quiet', delay: number) {
+      let finish!: (value?: Promise<void>) => void;
+      const waiting = new Promise<void>(resolve => { finish = resolve; });
+      let busy = false;
+      function dispatch(manual = false) {
+        scheduled = undefined;
+        recovery = kind === 'quiet' && !manual ? 'trailing' : 'automatic';
+        if (kind !== 'retry' && recovery === 'automatic') retries = 0;
+        finish(connect());
+      }
+      function wake() {
+        if (!busy) return dispatch();
+        busy = false;
+        timer = setTimeout(wake, delay);
+      }
+      let timer = setTimeout(wake, delay);
+      if (kind === 'retry') timer.unref();
+      scheduled = {
+        waiting,
+        hint() { if (kind === 'quiet') busy = true; },
+        flush() { if (kind !== 'retry') { clearTimeout(timer); dispatch(true); } },
+        cancel() { clearTimeout(timer); scheduled = undefined; finish(); }
+      };
+      return waiting;
+    }
+
+    function recover() {
+      unavailable();
+      if (!live() || scheduled) return;
+      if (retries < 3) defer('retry', 1500 * 2 ** retries++ + Math.floor(Math.random() * 500));
+      // A publication may have arrived *during* the last failed attempt.
+      // Give it the same quiet read as a later hint, without letting a
+      // transport that echoes a notification on every failure re-arm itself.
+      else if (recovery === 'trailing') recovery = 'paused';
+      else if (dirty) defer('quiet', 1500);
+    }
+
     async function drain() {
       try {
-        while (dirty && live()) {
+        // A hint supersedes an in-flight observation. Permit one immediate
+        // follow-up, then yield to the source's backoff even under a storm.
+        for (let pass = 0; pass < 2 && dirty && live(); pass++) {
           dirty = false;
           try {
             const previous = store.calendarCheckpoint(scope);
             const checkpoint = previous?.revision ?? 0;
             const raw = await boundedSourceRead(lifetime.signal, signal => source.read({ signal, checkpoint }));
-            if (!live() || dirty) continue;
+            if (!live()) return;
+            if (raw === undefined) return recover();
+            if (dirty) continue;
             let reading = target && mapCalendar(target, raw);
             if (!reading) { unavailable(); continue; }
             // An ICS file has no monotonic whole-feed revision. A refresh
@@ -77,32 +125,65 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
               reading = { ...reading, revision: previous.revision, observedAt: previous.observedAt };
             }
             const result = store.commitCalendar(scope, reading);
+            if (result === 'ok' || result === 'replayed') retries = 0;
             if (result === 'replayed' && current.state === 'current') continue;
             if (result !== 'ok' && result !== 'replayed') { unavailable(); continue; }
             publish({ ...reading, label, state: 'current', sequence: current.sequence + 1 });
-          } catch {
-            if (live() && !dirty) unavailable();
+          } catch (error) {
+            if (!live()) return;
+            if (!(error instanceof SyntaxError)) return recover();
+            unavailable();
           }
         }
+        if (dirty && live()) recover();
       } finally { pending = undefined; }
     }
 
-    function changed() {
-      if (!live()) return Promise.resolve();
+    function request() {
       dirty = true;
-      // Multiple notifications in one turn and hints during a read coalesce.
       pending ??= Promise.resolve().then(drain);
       return pending;
     }
 
+    function changed(manual: boolean) {
+      if (!live() || !unwatch) return Promise.resolve();
+      if (scheduled) {
+        const { waiting, flush, hint } = scheduled;
+        if (manual) flush();
+        else hint();
+        return waiting;
+      }
+      if (!pending && !manual) {
+        // Transport echoes can arrive even after the failing read settles.
+        // A failed trailing read needs an explicit refresh or new session.
+        if (recovery === 'paused') return Promise.resolve();
+        return retries >= 3 ? defer('quiet', 1500) : defer('batch', 250);
+      }
+      if (!pending) { retries = 0; recovery = 'automatic'; }
+      return request();
+    }
+
+    function connect(): Promise<void> {
+      if (!live()) return Promise.resolve();
+      if (!unwatch) {
+        // Ignore callbacks retained by a failed registration. A withdrawal
+        // inside watch() must still release its eventual handle exactly once.
+        let valid = true;
+        try {
+          unwatch = source.watch(() => valid ? changed(false) : Promise.resolve(),
+            () => { if (valid) withdraw(); }, () => valid ? changed(true) : Promise.resolve());
+        } catch {
+          valid = false;
+          if (live()) recover();
+          return Promise.resolve();
+        }
+        if (!live()) { stop(); return Promise.resolve(); }
+      }
+      return request();
+    }
+
     closeReader = stop;
-    try {
-      // Subscribe first, then read. A synchronous revocation inside watch()
-      // must also release the handle returned after that notification.
-      unwatch = source.watch(changed, withdraw);
-      if (!live()) stop();
-      else ready = changed();
-    } catch { stop(); unavailable(); }
+    ready = connect();
   }
 
   const off = store.subscribe(event => {
