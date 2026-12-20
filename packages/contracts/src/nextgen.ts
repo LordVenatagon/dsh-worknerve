@@ -29,7 +29,16 @@ export type BindingPage = Readonly<{
   related: readonly (NativeAddress & Pick<NativeLink, 'primary' | 'activities'>)[];
   target?: BindingLabel;
 }>;
+/** Authorized, local state of the bounded R-101 review. Never a source fact. */
+export type ScheduleReview = Readonly<{
+  revision: number;
+  phase: 'available' | 'pending' | 'quarantined' | 'approved' | 'restored' | 'resuming' | 'verified';
+  reported: boolean; diagnostic: boolean;
+  /** Only the live workspace can submit a discrepancy against this consent period. */
+  reportReceipt?: string;
+}>;
 export type WorkSummary = Readonly<{
+  scheduleReview?: ScheduleReview;
   target: BindingLabel; state: string; plannedDate?: string;
   currentPlan?: string; coverage: NextGenCoverage; scheduleCoverage: NextGenCoverage;
   change?: NextGenChange;
@@ -374,6 +383,7 @@ export type NextGenWorkspaceSnapshot = Readonly<Omit<NextGenWorkspaceObservation
   activityReferences?: readonly NextGenActivityReferences[];
   /** Only on the current granted read. Never part of the source or a historical snapshot. */
   unread?: readonly NextGenNotice[];
+  scheduleReview?: ScheduleReview;
   /** Current authorized subscription only. Absence keeps legacy inline behavior. */
   workCalendar?: NextGenWorkCalendar;
 }>;
@@ -388,6 +398,7 @@ export type NextGenQuery =
 /** Current authorized branch. A direct reference may point outside the
  * branch without importing the other requirement's history or documents. */
 export type NextGenRequirementContext = Readonly<{
+  scheduleReview?: ScheduleReview;
   version: number; digest: string; sourceRevision: number;
   observedAt: string; businessTimeZone: string; outlook: NextGenOutlook;
   verification: NextGenVerification;
@@ -396,7 +407,7 @@ export type NextGenRequirementContext = Readonly<{
   related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
 }>;
 
-type ReadBasis = Pick<NextGenRequirementContext, 'version' | 'digest' | 'sourceRevision' | 'observedAt' | 'businessTimeZone'>;
+type ReadBasis = Pick<NextGenRequirementContext, 'scheduleReview' | 'version' | 'digest' | 'sourceRevision' | 'observedAt' | 'businessTimeZone'>;
 type TaskRef = Omit<NextGenTask, 'dependsOn' | 'relatedDocumentIds' | 'evidenceIds' | 'agentActivityIds'>;
 type Material = Omit<NextGenDocument, 'links'>;
 
@@ -422,8 +433,8 @@ export type NextGenQueryResult =
   | Readonly<{ status: 'ok'; publicSummary: WorkSummary }>
   | Readonly<{ status: 'ok'; snapshot: NextGenWorkspaceSnapshot }>
   | (Readonly<{ status: 'ok' }> & (NextGenRequirementContext | NextGenTaskContext | NextGenTaskDocument))
-  | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
-  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' | 'basis-changed' | 'budget-exceeded' }>;
+  | Readonly<{ status: 'ok'; scheduleReview?: ScheduleReview; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>
+  | Readonly<{ status: 'unavailable'; reason: 'unavailable' | 'revoked' | 'grant-required' | 'not-found' | 'version-unavailable' | 'invalid-query' | 'basis-changed' | 'budget-exceeded' | 'schedule-quarantined' }>;
 
 /** Authenticated demo viewer binding for the personal default view.
  * Only the built-in synthetic demonstration environment supplies this
@@ -464,4 +475,4 @@ export type NextGenObserveEvent =
   | Readonly<{ type: 'seen'; receipt: string }>
   | Readonly<{ type: 'snapshot'; snapshot: NextGenWorkspaceSnapshot; basis: Readonly<{ version: number; digest: string; sourceRevision: number; query: NextGenQuery }> }>
   | Readonly<{ type: 'invalidate'; reason: 'source-updated'; version: number }>
-  | Readonly<{ type: 'closed'; reason: 'revoked' | 'cancelled' | 'closed' }>;
+  | Readonly<{ type: 'closed'; reason: 'revoked' | 'cancelled' | 'closed' | 'schedule-quarantined' }>;

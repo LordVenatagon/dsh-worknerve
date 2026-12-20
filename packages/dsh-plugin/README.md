@@ -96,6 +96,27 @@ node scripts/trial-dsh-workbench.mjs --adapter-trial lin --state .\.nx\cedar-lin
 
 安装版复跑用 `node tests/host/dsh-native-session.mjs --adapter-trial`。构建后用 `node --test tests/integration/managed-adapter.test.mjs` 验证失败切换、迟到响应、崩溃和保留策略。
 
+<a id="schedule-review"></a>
+
+### 核对一次把验收日当成交付日的改期
+
+用新目录运行下面的命令。演练仅限本机 Cedar 的合成变体、当前成员、`gated` 项目的 R-101 和第 7、8 版。正常 Cedar 仍使用原有交付字段。要换成员，请换成 `lin` 并另选新目录。
+
+```powershell
+node scripts/trial-dsh-workbench.mjs --adapter-trial zhou --schedule-review --state .\.nx\cedar-review-zhou
+```
+
+1. 依次输入 `install`、本次 `confirm` 确认码、`authorize`、`enable`。在“需求动态”打开 R-101，选择“关联并设为主目标”并确认。回到同一会话询问交付日。
+2. 第 7 版把验收环境调整到 12 月 20 日，审计中写明正式发布时间不变。旧解释却显示从 18 日改到 20 日。点工作台“核对改期”中的“报告交付日与验收日混淆”。也可在终端输入 `report`。同一成员可在原处或用 `status` 查看进度。
+3. 第 8 版约在首次读取后 27 秒发布。即使没有人工报告，系统也会记下字段异常。重复读取只保留一次诊断。工作台标明交付待核，原会话再次询问时暂停提供日期。此时尚未核实错误，原记录仍可供比对。
+4. 在启动终端输入 `verify`，对照两版来源、[合成变更说明](../worknerve/src/domains/evolution/schedule-review.ts)和回放摘要。只有认定旧解释确实错误时，才按提示输入本次 `confirm` 确认码。工作台立即隐藏待纠正的排期，旧版本查询和在途摘要失效。原始依据和已经送达的本机会话历史保留。
+5. 输入 `approve` 查看这两版适用的修订。核准时单独输入新确认码。两次确认都限本次本地试用，两分钟内有效。尚未执行修正时可输入 `reject` 撤回修订，继续保持隔离。重新授权或切换版本后须重新核准未执行的修订。
+6. 输入 `correct`，重新连接工作台，在原会话中再问一次。交付仍为 18 日，错误改期和对应未读已撤回，没有新增改期。再输入 `resume`。工作台和原会话只应出现一次从 18 日到 22 日的改期，依据为 `CEDAR-8`。独立的下一验证节点仍为 20 日。
+
+输入 `q` 退出后，用原参数重启。发布器只记录已发布的合成版次，仍经获准的本机 HTTP 读取原始分页。中断后若提示核实未完成，重新授权、启用并执行 `verify`。隔离或重装不会让已核实错误重新成为当前计划。各成员分别核实，不能把本实例的复验结果用于其他安装。
+
+[维护测试](../../tests/integration/managed-adapter.test.mjs)从第 8 版离线生成仅改变日期字段的候选，核对固定制品摘要及独立业务预期。候选拒绝第 7 版验收编辑本身不足以证明交付日不变，还需核对原始卡片、审计和第 8 版修改前值。修正与正式改期各自在提交时复核持久化结果。用 `node tests/host/dsh-native-session.mjs --schedule-review` 复跑普通终端中断恢复及同一会话的读数。测试中的确认是模拟操作者选择，不签发真实企业批准，也不替代正式独立验收。
+
 <a id="package-trial"></a>
 
 ### 把一次新组合交给两名成员

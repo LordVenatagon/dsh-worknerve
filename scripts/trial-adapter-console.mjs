@@ -30,9 +30,34 @@ export function adapterConsole(machine, binding) {
       const progress = !state.running ? '已停止读取排期' : state.cursor ? '已接收修订 ' + state.cursor : '正在建立初始排期';
       console.log([who, version, state.authorized ? '本人已授权' : '本人未授权',
         state.running ? '已启用' : '未运行', calendar, progress].join(' · '));
+      if (state.review) {
+        const { phase, diagnostic, reported } = state.review;
+        const progress = {
+          available: '可在工作台报告日期混淆，也可输入 report。',
+          pending: (reported ? '已收到本人报告。' : '') + (diagnostic
+            ? '第 8 版来源异常，输入 verify 核对两次原始记录。' : '等待第 8 版来源记录。'),
+          quarantined: '已隔离。输入 approve 核对合成修订，未批准前不会修正。',
+          approved: '本次试用已确认修订。输入 correct 纠正解释，或用 reject 撤回修订，继续隔离。',
+          restored: '已纠正第 7 版排期。重新连接核对后，输入 resume 读取第 8 版。',
+          resuming: '正在等待第 8 版实际写入和复验。',
+          verified: '已复验第 8 版改期，可在工作台和原绑定会话中查看依据。'
+        };
+        console.log('R-101 · ' + (state.reviewRecovery
+          ? '上次核实被中断，旧视图保持隔离。输入 verify 重新核实。' : progress[phase]));
+      }
       if (state.pending) console.log('切换尚未提交，业务已停用。请退出后用原目录重启，核实授权。');
     }
-    if (status === 'confirm') {
+    if (status === 'confirm' && (operation === 'verify' || operation === 'approve')) {
+      console.log('仅限本人 Cedar / gated / R-101 合成试用 · 变更说明 ' + target.notice);
+      console.log('第 7 版验收环境调整到 ' + target.environment + '，正式交付仍为 ' + target.unchanged +
+        '。第 8 版正式交付调整到 ' + target.next + '。');
+      console.log('旧规则 ' + target.prior + ' 采用 shipOn。候选 ' + target.rule + ' 采用 plannedDate。');
+      for (const proof of target.evidence) console.log(proof.id + ' · ' + proof.source + ' · ' + proof.label);
+      console.log('回放摘要 ' + result.reportDigest + '\n修订摘要 ' + result.digest);
+      console.log(operation === 'verify' ? '请核实旧解释确有错误。确认后立即清空旧视图并隔离排期。'
+        : '请核准以上两次输入适用的本地修订。此操作不会直接改变业务记录。');
+      console.log('同意本次合成操作请在两分钟内输入 confirm ' + ticket.slice(0, 6));
+    } else if (status === 'confirm') {
       const text = {
         install: '安装后仍不读业务。请另行输入 authorize 授权读取 ' + scope + '，再用 enable 启用。',
         upgrade: '改期和已接收的记录不变。新版本增加可选日历，不自动订阅。',

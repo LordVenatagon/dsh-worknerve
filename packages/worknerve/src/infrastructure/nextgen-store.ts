@@ -10,6 +10,7 @@ import type {
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 import { applySqliteMigrations } from './sqlite-migrations.ts';
+import { scheduleReviewStore, type ReviewRecord } from './schedule-review.ts';
 import { sessionMigration, sessionRecords, linkedSessions } from './native-sessions.ts';
 import { adapterInstallation, type InstancePolicy } from './adapter-installation.ts';
 
@@ -18,6 +19,7 @@ type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; d
 export type ScheduleCursor = Readonly<{ stream: string; revision: number; digest: string; pendingThrough?: number }>;
 export type ScheduleCommit = Readonly<{
   cursor: ScheduleCursor; expectedVersion: number; subject: string; generation: number;
+  review?: Readonly<{ action: 'correct' | 'validate'; record: ReviewRecord }>;
   origin?: Readonly<{
     rule: string; field: string; process: string; state: number; action: string;
     snapshot: string; editId: string; auditId: string;
@@ -29,6 +31,7 @@ export type RepositoryCheck = Readonly<{
 }>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
+  | Readonly<{ type: 'review' }>
   | Readonly<{ type: 'calendar-access'; subject: string }>
   | Readonly<{ type: 'seen'; subject: string; generation: number; receipt: string }>
   | Readonly<{ type: 'commit'; version: number; digest: string; sourceRevision: number }>
@@ -236,6 +239,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
   const guard = 'pendingGrant:' + principal;
   const owner = one('SELECT lower(hex(randomblob(16))) AS id').id;
   let denied = run('INSERT OR IGNORE INTO nextgen_meta(key,value) VALUES(?,?)', guard, owner).changes !== 1;
+  const interrupted = denied;
   let revoking = false;
   let lastGeneration = one('SELECT generation FROM nextgen_grant WHERE subject=?', principal)?.generation ?? 0;
   if (installation && (denied || installation.read().pending)) {
@@ -255,6 +259,15 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const active = row.active === 1 && getMetaValue(guard) === owner && (!installation || installation.active());
     return Object.freeze({ subject: row.subject, active, generation: row.generation });
   };
+  const review = personal?.scheduleReview && installation ? scheduleReviewStore(database, personal.partition, () => {
+    const grant = getGrant(principal);
+    if (!grant?.active) return;
+    const { version, epoch, digest } = meta();
+    return { version, epoch, digest, generation: grant.generation, installation: installation.read().revision };
+  }, () => {
+    for (const listener of [...listeners]) { try { listener({ type: 'review' }); } catch { /* independent observers */ } }
+  }, interrupted) : undefined;
+
   const readVersion = (version: number): NextGenWorkspaceSnapshot | undefined => {
     const row = one('SELECT snapshot_json FROM nextgen_snapshot_version WHERE version = ?', version);
     return row ? JSON.parse(row.snapshot_json) as NextGenWorkspaceSnapshot : undefined;
@@ -397,12 +410,26 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       if (!grant?.active || grant.generation !== input.generation) {
         database.exec('ROLLBACK'); return { status: 'stale-epoch' };
       }
+      const correction = schedule?.review?.action === 'correct';
+      const caseBefore = review?.read();
+      if (schedule?.review && (!caseBefore || caseBefore.revision + 1 !== schedule.review.record.revision ||
+          caseBefore.first !== schedule.review.record.first || caseBefore.second !== schedule.review.record.second ||
+          caseBefore.replacement !== schedule.review.record.replacement || caseBefore.reportDigest !== schedule.review.record.reportDigest))
+        throw Error('Stale case');
+      if (review && review.blocked() !== correction) throw Error('Schedule isolated');
+      if (correction && (caseBefore?.phase !== 'approved' || caseBefore.approvalEpoch !== m.epoch ||
+          caseBefore.base !== m.version || !checkpoint || checkpoint.digest !== caseBefore.first ||
+          schedule?.cursor.digest !== checkpoint.digest || schedule.origin || sourceRevision !== m.sourceRevision))
+        throw Error('Invalid correction');
+      if (review && checkpoint?.revision === 7 && !correction &&
+          (caseBefore?.phase !== 'resuming' || schedule?.review?.action !== 'validate' ||
+           schedule.cursor.digest !== caseBefore.second)) throw Error('Unverified schedule');
       if (schedule) {
         if (grant.subject !== schedule.subject || grant.generation !== schedule.generation) {
           database.exec('ROLLBACK'); return { status: 'stale-epoch' };
         }
         if (m.version !== schedule.expectedVersion || (checkpoint
-          ? checkpoint.stream !== schedule.cursor.stream || checkpoint.revision + 1 !== schedule.cursor.revision
+          ? checkpoint.stream !== schedule.cursor.stream || checkpoint.revision + Number(!correction) !== schedule.cursor.revision
           : m.version !== 0)) {
           database.exec('ROLLBACK'); return { status: 'stale' };
         }
@@ -419,7 +446,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
         return { status: 'ok', command, digest, token: prior.token, replayed: true, version: prior.version, sourceRevision: prior.source_revision };
       }
       if (sourceRevision < m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'stale' }; }
-      if (sourceRevision === m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'conflict' }; }
+      if (!correction && sourceRevision === m.sourceRevision) { database.exec('ROLLBACK'); return { status: 'conflict' }; }
       const version = m.version + 1;
       const token = 'nextgen:' + digest + ':' + String(version);
       const snapshot: NextGenWorkspaceSnapshot = Object.freeze({
@@ -446,6 +473,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
             target.identity, target.id, Number(target.visible), row.receipt);
         }
       }
+      if (correction && notices.added.length) throw Error('Correction cannot add arrivals');
       for (const n of notices.added) run(`INSERT INTO nextgen_unread(subject,generation,identity,kind,target,arrived_in)
         SELECT subject,generation,?,?,?,? FROM nextgen_grant WHERE active=1`, n.identity, n.kind, n.id, version);
       // Replace normalized current projection atomically (children first).
@@ -476,7 +504,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
       run('INSERT INTO nextgen_receipt(command,digest,source_revision,version,token,committed_at) VALUES(?,?,?,?,?,?)', command, digest, sourceRevision, version, token, committedAt);
       run('INSERT INTO nextgen_snapshot_version(version,digest,source_revision,snapshot_json,created_at) VALUES(?,?,?,?,?)', version, digest, sourceRevision, json(snapshot), committedAt);
-      if (schedule) {
+      if (schedule && !correction) {
         if (schedule.origin) {
           const { auditId, ...refs } = schedule.origin;
           run(`INSERT INTO nextgen_schedule_origin(workspace_version,source_revision,source_digest,audit_id,binding,generation,refs_json)
@@ -494,6 +522,31 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       }
       for (const [key, value] of Object.entries({ version: String(version), sourceRevision: String(sourceRevision), digest, command, committedAt })) {
         run('UPDATE nextgen_meta SET value = ? WHERE key = ?', value, key);
+      }
+      if (review && schedule) {
+        const basis = review.basis();
+        if (!basis || basis.epoch !== expectedEpoch || basis.generation !== input.generation) throw Error('Lost access');
+        if (!caseBefore && schedule.origin && schedule.cursor.revision === 7) {
+          review.append('observe', { revision: 1, phase: 'available', base: version, first: schedule.cursor.digest,
+            reported: false, diagnostic: false }, basis, token);
+        } else if (schedule.review) {
+          // Read back both representations under the owner lock. A mismatch
+          // rolls back the new facts, guard, cursor, unread and receipt together.
+          const row = loadRequirement('R-101');
+          const saved = readCurrentSnapshot()?.requirements.find(r => r.id === 'R-101');
+          const prior = readVersion(m.version)?.requirements.find(r => r.id === 'R-101');
+          const count = correction ? 0 : 1;
+          const change = row?.changes[0];
+          if (!row || !saved || !prior || row.changes.length !== count || saved.changes.length !== count ||
+              row.currentPlan !== saved.currentPlan || row.originalPlan !== prior.originalPlan ||
+              (correction ? row.currentPlan !== prior.originalPlan || prior.changes.length !== 1 ||
+                !!one("SELECT 1 FROM nextgen_unread WHERE kind='change'") :
+                change?.prior !== prior.currentPlan || change?.next !== row.currentPlan ||
+                change?.basis?.id !== schedule.origin?.auditId || saved.changes[0].basis?.id !== change?.basis?.id ||
+                one("SELECT count(*) AS n FROM nextgen_unread WHERE kind='change'").n !== 1))
+            throw Error('Schedule projection mismatch');
+          review.append(schedule.review.action, schedule.review.record, basis, token);
+        }
       }
       if (observation.repository) {
         if (!input.repositoryCheck || observation.repository.accessEpoch !== m.epoch)
@@ -765,7 +818,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
   }
   function close() {
     try {
-      if (!denied) run('DELETE FROM nextgen_meta WHERE key=? AND value=?', guard, owner);
+      if (!denied && !review?.failed()) run('DELETE FROM nextgen_meta WHERE key=? AND value=?', guard, owner);
     } finally { try { database.close(); } finally { releaseLease?.(); } }
   }
   const personalControl = installation && {
@@ -787,6 +840,6 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const grant = getGrant(s.subject);
     return !!grant?.active && grant.generation === s.generation && (version === undefined || version === meta().version);
   });
-  return { principal, personalControl, repositoryVerification, confirmRepository, recordRepositoryClock, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
+  return { principal, personalControl, review, repositoryVerification, confirmRepository, recordRepositoryClock, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

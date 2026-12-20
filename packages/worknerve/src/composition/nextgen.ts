@@ -93,7 +93,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   });
   const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   const clock = options.evaluationClock;
-  const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
+  const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed' | 'schedule-quarantined') => void>();
 
   async function ingest(raw: unknown, opts: { expectedEpoch?: number; stillCurrent?: () => boolean } = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
@@ -117,9 +117,12 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     // The store still checks the durable generation and predecessor under lock.
     if (closed || (authorized && !authorized())) return { status: 'unavailable' };
     return store.applyObservation({
-      observation, arrivals: nextGenArrivals, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
+      observation, arrivals: nextGenArrivals,
+      command: (schedule?.review?.action === 'correct' ? 'nextgen-knowledge:' : 'nextgen-source:') + hex,
+      digest: 'nextgen-observation:' + hex,
       expectedEpoch, generation: grant.generation, ...(schedule ? { schedule } : {}),
-      committedAt: observation.observedAt, sourceRevision: observation.sourceRevision
+      committedAt: schedule?.review?.action === 'correct' ? new Date().toISOString() : observation.observedAt,
+      sourceRevision: observation.sourceRevision
     });
   }
 
@@ -135,11 +138,14 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     Object.freeze({ ...snapshot, verification: nextGenVerification(snapshot), activityReferences: activityReferences(snapshot),
       outlook: reader && clock
       ? nextGenOutlook(snapshot, instant(snapshot.observedAt), clock.kind) : nextGenOutlook(snapshot),
+      ...(reader && schedule.correction ? { scheduleReview: schedule.correction.projection() } : {}),
       ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
       ...(reader && calendar && (!personal || personal.identity.permitsCalendar(store.personalControl!.read().version))
         ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
+    const review = store.review;
+    if (review?.blocked()) return { status: 'unavailable', reason: 'schedule-quarantined' };
     if (!validSelector(selector)) return { status: 'unavailable', reason: 'invalid-query' };
     if (github && selector.kind === 'requirement') {
       const id = selector.requirementId;
@@ -154,8 +160,13 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (!Number.isInteger(version)) return { status: 'unavailable', reason: 'invalid-query' };
       if (version === 0) return { status: 'unavailable', reason: 'not-found' };
       if (version < 0) return { status: 'unavailable', reason: 'invalid-query' };
+      const caseRecord = review?.read();
+      if (caseRecord && caseRecord.replacement && version === caseRecord.base)
+        return { status: 'unavailable', reason: 'version-unavailable' };
       const snapshot = store.readVersion(version);
       if (!snapshot) return { status: 'unavailable', reason: version === 0 || version > m.version ? 'not-found' : 'version-unavailable' };
+      if (caseRecord?.phase === 'pending' && version === caseRecord.base && selector.version !== undefined)
+        return { status: 'ok', snapshot: { ...assess(snapshot), scheduleReview: review!.projection() } };
       return { status: 'ok', snapshot: assess(snapshot, selector.version === undefined ? reader : undefined) };
     }
     if (selector.kind === 'requirement' || selector.kind === 'task' || selector.kind === 'task-document') {
@@ -166,7 +177,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         clock ? instant(observedAt) : observedAt, clock?.kind);
       const verification = nextGenVerification({ observedAt, requirements: [requirement],
         events: scoped.related.events, edges: scoped.edges });
-      const branch = { ...scoped, outlook, verification, activityReferences: activityReferences({
+      const branch = { ...scoped, outlook, verification, ...(review && { scheduleReview: review.projection() }),
+        activityReferences: activityReferences({
         ...scoped.related, observedAt, requirements: [requirement], edges: scoped.edges
       }) };
       return selector.kind === 'requirement' ? branch : taskContext(branch, selector);
@@ -177,7 +189,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (!Number.isInteger(depth) || depth < 1 || depth > 2) return { status: 'unavailable', reason: 'invalid-query' };
       const found = store.readNeighborhood(selector.objectId, depth);
       if (!found) return { status: 'unavailable', reason: 'not-found' };
-      return { status: 'ok', ...found, version: m.version, digest: m.digest };
+      return { status: 'ok', ...found, version: m.version, digest: m.digest,
+        ...(review && { scheduleReview: review.projection() }) };
     }
     return { status: 'unavailable', reason: 'invalid-query' };
   }
@@ -194,8 +207,9 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     const first = store.getGrant(subject);
     if (!first || !first.active) return undefined;
     const generation = first.generation;
+    const fence = store.review?.fence();
     const authorized = () => {
-      if (closed || (github && !github.visible())) return false;
+      if (closed || (github && !github.visible()) || fence !== store.review?.fence()) return false;
       const grant = store.getGrant(subject);
       return !!grant && grant.active && grant.generation === generation;
     };
@@ -209,8 +223,12 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         const result = runQuery(selector, { subject, generation });
         return !closed && authorized() ? result : { status: 'unavailable', reason: 'grant-required' };
       },
+      reportSchedule(version: number, digest: string, receipt: string) {
+        return !closed && authorized() && !store.review?.blocked() &&
+          !!schedule.correction?.report(version, digest, receipt);
+      },
       markSeen(receipt: string) {
-        return !closed && authorized() && store.markSeen(subject, generation, receipt);
+        return !closed && authorized() && !store.review?.blocked() && store.markSeen(subject, generation, receipt);
       },
       observe(selector: NextGenQuery, callbacks: NextGenObserveCallbacks) {
         let cancelled = false;
@@ -232,7 +250,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
             basis: { version: current.version, digest: current.digest, sourceRevision: current.sourceRevision, query: { kind: 'workspace' } }
           });
         };
-        const finish = (reason: 'revoked' | 'cancelled' | 'closed') => {
+        const finish = (reason: 'revoked' | 'cancelled' | 'closed' | 'schedule-quarantined') => {
           if (cancelled) return;
           cancelled = true; unsubscribe?.(); unsubscribe = undefined;
           leaveCalendar?.(); leaveCalendar = undefined;
@@ -259,6 +277,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
           } catch { finish('closed'); }
         };
         if (closed || !authorized()) { finish('revoked'); return { cancel: () => {}, reassess }; }
+        if (store.review?.blocked()) { finish('schedule-quarantined'); return { cancel: () => {}, reassess }; }
         // Only a live workspace observation has the same disclosure shape
         // as the current snapshot and its personal read receipts.
         if (!validSelector(selector) || selector.kind !== 'workspace' || selector.version !== undefined) {
@@ -268,7 +287,10 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
         observerClosers.add(finish);
         unsubscribe = store.subscribe(change => {
           if (cancelled) return;
-          if (change.type === 'seen') {
+          if (change.type === 'review') {
+            if (store.review?.blocked()) finish('schedule-quarantined');
+            else if (authorized()) emitSnapshot();
+          } else if (change.type === 'seen') {
             if (change.subject === subject && change.generation === generation && authorized())
               callbacks.onEvent({ type: 'seen', receipt: change.receipt });
           } else if (change.type === 'commit') {
@@ -307,7 +329,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   if (options.handoffTrial) trustWatch = setInterval(checkTrust, 1000).unref();
   return {
     subject: store.principal, github,
-    adapter: personal && adapterController(store, personal, () => closed, calendar?.start),
+    adapter: personal && adapterController(store, personal, () => closed, calendar?.start, schedule.correction),
     ingest,
     receiveR101: schedule.receive,
     pollR101: schedule.poll,

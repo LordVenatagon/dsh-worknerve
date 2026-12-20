@@ -26,6 +26,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';
     const [title, note] = {
       personal: ['个人接入尚未连接', '请在试用终端用 status 核对版本、授权和启用状态，确认后重新连接。'],
+      quarantined: ['排期已隔离', '已隐藏待纠正的排期，保留原始依据。请在启动终端输入 status 核对进度，修正后重新连接。'],
       revoked: ['当前没有访问权限', '已清空业务内容。'],
       revoking: ['正在撤销授权…', '已清空业务内容，正在等待确认。'],
       'revoke-failed': ['未能确认撤权结果', '业务内容保持隐藏。请检查连接后重试撤权。'],

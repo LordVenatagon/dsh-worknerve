@@ -70,16 +70,23 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
   function begin(start: number, turn: number, expectedRevision: number, observedAt: string) {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(turn) || turn < 1 ||
         !valid() || !records.begin(start, turn, expectedRevision, observedAt)) return;
+    const review = store.review?.projection();
     // The Turn's original edge stays fixed when the user changes the default.
     // Removing that edge or changing the grant invalidates its reads forever.
     function context() {
-      if (!valid()) return;
+      if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
       const target = records.active(start);
       if (github) return target && repository(target);
       const record = target && branch(target);
       if (!target || !record || !valid() || store.meta().version !== record.version) return;
       if (target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
-      return workSummary(record, target);
+      const summary = workSummary(record, target);
+      if (!review || !summary) return summary;
+      if (review.phase === 'pending' || store.review?.blocked()) {
+        const { currentPlan, change, plannedDate, ...safe } = summary;
+        return { ...safe, scheduleCoverage: 'unknown' as const, scheduleReview: review };
+      }
+      return { ...summary, scheduleReview: review };
     }
     return {
       context,

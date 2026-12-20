@@ -10,25 +10,26 @@ export const cedarProfiles = Object.freeze([
 ]);
 export const cedarProfile = (version: number) => cedarProfiles.find(item => item.version === version);
 export type CedarTrial = Readonly<{
-  member: 'zhou' | 'lin'; namespace: string;
+  member: 'zhou' | 'lin'; namespace: string; scheduleReview?: boolean;
   available(): boolean;
   read(version: number): string;
 }>;
 
 export function cedarIdentity(trial: CedarTrial) {
-  const { member, namespace } = trial;
+  const { member, namespace, scheduleReview } = trial;
   if ((member !== 'zhou' && member !== 'lin') || !/^[a-f0-9]{64}$/.test(namespace) || !trial.available())
     throw new Error('Isolated Cedar profile required');
   const accountBinding = 'cedar-' + member;
   const instanceId = 'cedar-' + namespace;
   const subject = 'trial-' + member;
-  const partition = JSON.stringify([namespace, subject, accountBinding, 'cedar', 'gated/R-101', instanceId]);
+  const partition = JSON.stringify([namespace, subject, accountBinding, 'cedar', 'gated/R-101', instanceId,
+    ...(scheduleReview ? ['schedule-review'] : [])]);
   let retired = false;
-  return Object.freeze({ subject, accountBinding, instanceId, partition, calendar: member === 'zhou',
+  return Object.freeze({ subject, accountBinding, instanceId, partition, scheduleReview: scheduleReview === true, calendar: member === 'zhou',
     personId: member === 'zhou' ? 'P-ZHOU' : 'P-LIN', design: member === 'zhou',
     permitsCalendar: (version: number) => cedarProfile(version)?.calendar === true,
     live() {
-      try { retired ||= trial.member !== member || trial.namespace !== namespace || !trial.available(); }
+      try { retired ||= trial.member !== member || trial.namespace !== namespace || trial.scheduleReview !== scheduleReview || !trial.available(); }
       catch { retired = true; }
       return !retired;
     } });

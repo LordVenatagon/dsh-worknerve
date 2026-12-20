@@ -37,7 +37,16 @@ function summary(facts) {
     lines.push(...facts.repository.pullRequests);
     lines.push('仅含公开证据，私有计划与状态请在工作台核对。');
   }
-  else if (currentPlan) lines.push('需求计划交付　' + currentPlan);
+  else if (facts.scheduleReview?.phase === 'pending') {
+    lines.push('R-101 交付日待核。' + (facts.scheduleReview.reported ? '已收到你的报告。' : '') +
+      (facts.scheduleReview.diagnostic ? '来源字段异常已记录。' : ''));
+  } else if (['quarantined', 'approved'].includes(facts.scheduleReview?.phase))
+    lines.push('已隔离错误排期。修正前暂停提供交付日。');
+  else if (currentPlan) {
+    lines.push('需求计划交付　' + currentPlan);
+    if (facts.scheduleReview?.phase === 'restored') lines.push('第 7 版解释已修正，交付日未变。');
+    if (facts.scheduleReview?.phase === 'verified') lines.push('第 8 版改期已复验。');
+  }
   else lines.push(scheduleCoverage === 'partial' ? '改期记录不完整，交付日待核。' : '交付日待核。');
   if (change) {
     lines.push('改期　' + change.prior + ' → ' + change.next);
@@ -47,10 +56,12 @@ function summary(facts) {
   return lines.map(line => line.replace(/[\r\n]/g, ' ').replace(/[\\`*_{}[\]()#+.!<>|~-]/g, '\\$&')).join('  \n');
 }
 
-function* recording(message) {
-  const block = message === undefined
-    ? { type: 'tool-call', id: randomUUID(), name: tool, arguments: '{}' } : { type: 'text', text: message };
-  yield { type: 'block-start', index: 0, blockType: block.type };
+function* recording(render) {
+  // The host may suspend this generator after opening a block. Redeem the
+  // live one-use receipt only when handing off its first and only text.
+  yield { type: 'block-start', index: 0, blockType: render ? 'text' : 'tool-call' };
+  const block = render === undefined
+    ? { type: 'tool-call', id: randomUUID(), name: tool, arguments: '{}' } : { type: 'text', text: render() };
   yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
     : { type: 'tool-call-delta', index: 0, id: block.id, name: tool, argumentsDelta: '{}' };
   yield { type: 'block-end', index: 0, block };
@@ -70,10 +81,10 @@ const bridge = {
             req.tools?.length === 1 && req.tools[0].name === tool) {
           if (last?.role === 'user') return yield* recording();
           if (last?.role === 'tool' && last.content?.length === 1 && last.content[0].type === 'text') {
-            return yield* recording(summary(receive(req.sessionId, last.toolCallId, last.content[0].text)));
+            return yield* recording(() => summary(receive(req.sessionId, last.toolCallId, last.content[0].text)));
           }
         }
-        yield* recording(summary());
+        yield* recording(() => summary());
       }
     }
     if (ctx.llm.listProviders().length) throw Error('Isolated provider required');
@@ -138,10 +149,15 @@ if (handoff !== undefined) {
 }
 if (member !== undefined) {
   const marker = join(home, '.worknerve-dsh-trial.json');
-  const readMember = () => JSON.parse(readFileSync(marker, 'utf8')).cedar;
+  const readProfile = () => JSON.parse(readFileSync(marker, 'utf8'));
+  const scheduleReview = readProfile().scheduleReview === true;
+  const readMember = () => {
+    const profile = readProfile();
+    return (profile.scheduleReview === true) === scheduleReview ? profile.cedar : undefined;
+  };
   if (!['zhou', 'lin'].includes(member) || readMember() !== member) throw Error('Unknown Cedar member');
   bridge.cedar = Object.freeze({
-    member, namespace: bridge.namespace,
+    member, scheduleReview, namespace: bridge.namespace,
     available() { try { return bridge.available() && readMember() === member; } catch { return false; } },
     read(version) {
       if (version !== 1 && version !== 2) throw Error('Unknown profile version');

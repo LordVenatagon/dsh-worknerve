@@ -2,6 +2,7 @@ import type { NextGenWorkspaceObservation } from '@worknerve/contracts/nextgen';
 import { adapterAction, type TrialProfile } from '../domains/integration/personal-adapter.ts';
 import type { InstalledProfile, InstancePolicy } from '../infrastructure/adapter-installation.ts';
 import type { NextGenStore } from '../infrastructure/nextgen-store.ts';
+import type { scheduleCorrection } from './schedule-review.ts';
 
 type AdapterCatalog = {
   identity: InstancePolicy; profiles: readonly TrialProfile[]; namespace: string;
@@ -17,7 +18,7 @@ export function allowedBaseline(observation: NextGenWorkspaceObservation, design
 }
 
 export function adapterController(store: NextGenStore, catalog: AdapterCatalog,
-  closed: () => boolean, startCalendar?: () => void) {
+  closed: () => boolean, startCalendar?: () => void, correction?: ReturnType<typeof scheduleCorrection>) {
   const { identity, verify, profiles } = catalog;
   const control = store.personalControl!;
   let proposal: { id: string; command: string; revision: number; until: number } | undefined;
@@ -26,7 +27,9 @@ export function adapterController(store: NextGenStore, catalog: AdapterCatalog,
   const state = () => {
     const s = control.read();
     const running = !!store.getGrant(store.principal)?.active;
+    const review = running ? store.review?.projection() : undefined;
     return { ...s, pending: !!s.pending, epoch: store.meta().epoch, running,
+      ...(review && { review, ...(store.review?.failed() && { reviewRecovery: true }) }),
       account: identity.accountBinding, canSubscribe: identity.calendar, instance: identity.instanceId,
       activeDigest: profiles.find(item => item.version === s.version)?.digest ?? null, cursor: running ? store.scheduleCursor()?.revision ?? null : null };
   };
@@ -63,6 +66,14 @@ export function adapterController(store: NextGenStore, catalog: AdapterCatalog,
         }
         return { status: 'ok', profiles: entries, state: state() };
       }
+      if (correction && (['report', 'verify', 'approve', 'reject', 'correct', 'resume'].includes(line) ||
+          correction.confirming(line))) {
+        proposal = undefined;
+        const result = await correction.run(line);
+        if (!current()) return { status: 'unavailable' };
+        return { ...result, state: state() };
+      }
+      correction?.cancel();
       const confirming = line.startsWith('confirm ');
       const ticket = proposal;
       const before = control.read();

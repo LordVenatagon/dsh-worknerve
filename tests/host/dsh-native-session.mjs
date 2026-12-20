@@ -12,6 +12,7 @@ import { chromium, expect } from '@playwright/test';
 if (process.platform !== 'win32' || !process.env.WORKNERVE_DSH_DESKTOP_ROOT) throw Error('Set WORKNERVE_DSH_DESKTOP_ROOT');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const handoff = process.argv.includes('--package-trial');
+const review = process.argv.includes('--schedule-review');
 // A system temp profile misses the repository's ancestor AGENTS.md. The
 // documented handoff runs inside this tree and must isolate that source.
 if (handoff) await mkdir(join(root, '.nx'), { recursive: true });
@@ -21,7 +22,7 @@ let installed;
 
 async function trial(exercise, member, profile = member, human = false) {
   const args = member ? [handoff ? '--package-trial' : '--adapter-trial', member,
-    ...(human ? [] : ['--adapter-json']), '--state', join(state, profile)] :
+    ...(human ? [] : ['--adapter-json']), ...(review ? ['--schedule-review'] : []), '--state', join(state, profile)] :
     ['--agent', '--state', state, '--live-r101', '--audit', 'orchid'];
   const launcher = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', ...args],
     { cwd: root, windowsHide: true, stdio: 'pipe' });
@@ -216,6 +217,90 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
   assert.equal(snapshot.requirements.length, 1);
   assert.equal(JSON.stringify(snapshot).includes('DOC-101-DESIGN'), member === 'zhou');
   assert.equal((await read('viewer')).viewer.personId, member === 'zhou' ? 'P-ZHOU' : 'P-LIN');
+  if (review) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const app = page.locator('[data-mp-app]');
+    const connection = page.getByRole('button', { name: '合成数据与连接', exact: true });
+    const ask = async (text, count, expected) => {
+      await send(text);
+      const summary = page.getByText(/本地演练 · 已读取业务版本/);
+      await expect(summary).toHaveCount(count);
+      await expect(summary.last()).toContainText(expected);
+      return summary.last();
+    };
+    await detail();
+    await click('关联并设为主目标');
+    await click('确认设为主目标');
+    await page.getByRole('button', { name: '取消主目标' }).waitFor();
+    await click('回到会话');
+    await expect.poll(async () => (await read()).snapshot.version, { timeout: 21000 }).toBe(2);
+    const old = (await read()).snapshot;
+    assert.equal(old.unread.length, 1);
+    await ask('现在的正式交付日是哪一天？', 1, '2026-12-18 → 2026-12-20');
+    await map();
+    if (await page.locator('#mp-inspector').isVisible()) await click('关闭详情');
+    await click('合成数据与连接');
+    await click('报告交付日与验收日混淆');
+    await expect(app).toContainText('已收到你的报告');
+    await expect(connection).toContainText('交付待核');
+    const report = { action: 'report-schedule', version: 2, digest: old.digest, receipt: old.scheduleReview.reportReceipt };
+    assert.equal(await control(report), 200);
+    assert.equal(await control({ ...report, approved: true }), 400);
+    assert.equal(await control({ action: 'approve' }), 403);
+    await page.keyboard.press('Escape');
+    await click('返回会话');
+    const pending = await ask('反馈有没有收到？', 2, '交付日待核');
+    await expect(pending).not.toContainText('2026-12-20');
+    await map();
+    await click('合成数据与连接');
+    await expect(app).toContainText('来源字段异常已记录', { timeout: 22000 });
+    const queued = await ok('status');
+    assert.equal(queued.cursor, 7);
+    assert.equal(queued.review.revision, 3);
+    const decision = await terminal('verify');
+    assert.equal(decision.status, 'confirm');
+    assert.equal(decision.target.unchanged, '2026-12-18');
+    assert.equal((await read()).snapshot.digest, old.digest);
+    await ok('confirm ' + decision.ticket);
+    await page.locator('[data-mp-state=quarantined]').waitFor();
+    await expect(app).toHaveCount(0);
+    await read('workspace', 409);
+    await read('workspace?version=2', 409);
+    await click('返回会话');
+    const denied = await ask('核实错误后还能看到旧改期吗？', 3, '已隔离错误排期');
+    await expect(denied).not.toContainText('2026-12-20');
+    await openMap();
+    await page.locator('[data-mp-state=quarantined]').waitFor();
+    assert.equal((await terminal('correct')).status, 'blocked');
+    assert.equal((await apply('approve')).review.phase, 'approved');
+    await read('workspace', 409);
+    await ok('correct');
+    await click('重新连接并读取');
+    await expect(app).toHaveAttribute('data-version', '3');
+    await expect(connection).toContainText('已纠偏');
+    const fixed = (await read()).snapshot;
+    assert.equal(fixed.requirements[0].currentPlan, '2026-12-18');
+    assert.deepEqual(fixed.requirements[0].changes, []);
+    assert.deepEqual(fixed.unread, []);
+    await read('workspace?version=2', 403);
+    await click('返回会话');
+    const restored = await ask('重新核对第七版', 4, '2026-12-18');
+    await expect(restored).not.toContainText('→');
+    await map();
+    await ok('resume');
+    await expect(app).toHaveAttribute('data-version', '4', { timeout: 12000 });
+    await expect(connection).toContainText('已复验');
+    const latest = (await read()).snapshot;
+    assert.equal(latest.requirements[0].changes.length, 1);
+    assert.equal(latest.unread.length, 1);
+    assert.equal((await ok('status')).cursor, 8);
+    await click('返回会话');
+    const final = await ask('最近一次正式改期的依据是什么？', 5, '2026-12-18 → 2026-12-22');
+    await expect(final).toContainText('CEDAR-8');
+    await expect(final).not.toContainText('2026-12-20');
+    console.log('PASS installed Cedar review, pending and isolation, two decisions, corrected 18 and only 18 → 22 in the same session');
+    return;
+  }
   if (handoff) {
     const [profile] = catalog.profiles;
     assert.equal(profile.format, 'change-desk.trial/1');
@@ -360,6 +445,50 @@ async function firstQuestion({ terminal, map, detail, click, page, send }) {
   console.log('PASS first linked Turn with ordinary terminal inside repository');
 }
 
+async function reviewBeforeRestart(ui) {
+  const { page, map, click, send, terminal } = ui;
+  await firstQuestion(ui);
+  const messages = page.getByText(/本地演练 · 已读取业务版本/);
+  await expect(messages.last()).toContainText('2026-12-18');
+  const read = async () => (await (await page.request.get(new URL('/__worknerve_next/workspace', page.url()).href)).json()).snapshot;
+  await expect.poll(async () => (await read()).scheduleReview?.diagnostic, { timeout: 34000 }).toBe(true);
+  assert.equal((await read()).scheduleReview.reported, false);
+  await send('来源是否有异常？');
+  await expect(messages).toHaveCount(2);
+  await expect(messages.last()).toContainText('交付日待核');
+  await expect(messages.last()).not.toContainText('2026-12-20');
+  await map();
+  if (await page.locator('#mp-inspector').isVisible()) await click('关闭详情');
+  await click('合成数据与连接');
+  await click('报告交付日与验收日混淆');
+  await expect(page.locator('[data-mp-app]')).toContainText('已收到你的报告');
+  const verify = await terminal('verify', /同意本次合成操作请在两分钟内输入 confirm ([a-f0-9]{6})/);
+  await terminal('confirm ' + verify, /已隔离。输入 approve/);
+  await page.locator('[data-mp-state=quarantined]').waitFor();
+  const approve = await terminal('approve', /同意本次合成操作请在两分钟内输入 confirm ([a-f0-9]{6})/);
+  await terminal('confirm ' + approve, /输入 correct/);
+  await terminal('reject', /已隔离。输入 approve/);
+  console.log('PASS ordinary terminal, diagnostic while workspace closed, member report, isolated on rejected revision');
+}
+
+async function reviewAfterRestart({ page, openMap, click, terminal }) {
+  await terminal('status', /已隔离。输入 approve/);
+  // No polling, clock adjustment or grace period. Both HTTP rereads must
+  // work immediately, even though the first request now starts at since=6.
+  const approve = await terminal('approve', /同意本次合成操作请在两分钟内输入 confirm ([a-f0-9]{6})/);
+  await openMap();
+  await page.locator('[data-mp-state=quarantined]').waitFor();
+  await terminal('confirm ' + approve, /输入 correct/);
+  await terminal('correct', /已纠正第 7 版排期/);
+  await click('重新连接并读取');
+  const app = page.locator('[data-mp-app]');
+  await expect(app).toHaveAttribute('data-version', '3');
+  await terminal('resume', /等待第 8 版/);
+  await expect(app).toHaveAttribute('data-version', '4');
+  await terminal('status', /已复验第 8 版改期/);
+  console.log('PASS first approval preview immediately after quarantined restart, reread and recovery');
+}
+
 async function firstEnable({ terminal, page }) {
   for (const action of ['install', 'upgrade']) {
     const proposal = await terminal(action);
@@ -384,7 +513,11 @@ async function firstEnable({ terminal, page }) {
 }
 
 try {
-  if (handoff) {
+  if (review) {
+    await trial(reviewBeforeRestart, 'lin', 'lin', true);
+    await trial(reviewAfterRestart, 'lin', 'lin', true);
+    await trial(ui => managed(ui, 'zhou'), 'zhou');
+  } else if (handoff) {
     for (const member of ['zhou', 'lin']) await trial(firstQuestion, member, 'linden-' + member, true);
     await trial(ui => managed(ui, 'zhou'), 'zhou');
     await trial(ui => managed(ui, 'lin'), 'lin');

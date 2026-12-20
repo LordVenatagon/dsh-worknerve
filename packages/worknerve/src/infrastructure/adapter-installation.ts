@@ -4,6 +4,7 @@ type Database = { exec(sql: string): void; prepare(sql: string): any; isTransact
 export type InstalledProfile = Readonly<{ version: number; digest: string; material: string }>;
 export type InstancePolicy = Readonly<{
   subject: string; partition: string; accountBinding: string; instanceId: string; calendar: boolean;
+  scheduleReview?: boolean;
   permitsCalendar(version: number): boolean;
   live(): boolean; trusted(item: InstalledProfile): boolean;
 }>;
