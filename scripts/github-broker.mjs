@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readGithub } from '../packages/dsh-plugin/src/backend/github-source.ts';
+import { githubReadBudget, readGithub } from '../packages/dsh-plugin/src/backend/github-source.ts';
 
 const binary = 'C:\\Program Files\\GitHub CLI\\gh.exe';
 const unavailable = () => Error('unavailable');
@@ -13,7 +13,7 @@ async function request(input, lifetime) {
     throw unavailable();
   const { SystemRoot, APPDATA, USERPROFILE, LOCALAPPDATA } = process.env;
   if (!SystemRoot || !APPDATA || !USERPROFILE || !LOCALAPPDATA) throw unavailable();
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(20000)]);
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(githubReadBudget.requestMs)]);
   const args = ['api','--hostname','github.com','--method'];
   const graphql = typeof input.query === 'string';
   if (graphql) args.push('POST','graphql','--input','-');
@@ -50,7 +50,7 @@ async function request(input, lifetime) {
 }
 
 export async function readCurrentProject(lifetime, tracked = [], baseline, history = false) {
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(150000)]);
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(githubReadBudget.totalMs)]);
   try { return await readGithub(request,signal,tracked,baseline,history); }
   catch { throw unavailable(); }
 }

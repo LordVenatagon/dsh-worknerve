@@ -2,6 +2,7 @@
 // No caller controls a URL, repository, command, GraphQL field or page size.
 export type GithubRead = (request: { query: string; variables?: Record<string, unknown> } |
   { sha: string; page: number }, signal: AbortSignal) => Promise<any>;
+export const githubReadBudget = Object.freeze({ totalMs:150000, requestMs:20000 });
 const owner = 'LordVenatagon', name = 'dsh-worknerve';
 const repo = owner + '/' + name;
 const databaseId = 1485374853;
@@ -73,8 +74,7 @@ function readPull(p:any) {
   return { id:p.id, number:p.number, title:p.title, state:p.pullState, draft:p.isDraft, head:p.headRefOid,
     merge:p.mergedAt ? p.mergeCommit?.oid : null, mergedAt:p.mergedAt, updatedAt:p.updatedAt, refs:[...refs] };
 }
-const fields = `query($ids:[ID!]!) { ${scope}
-  nodes(ids:$ids) {
+const fields = `items:nodes(ids:$items) {
     ... on ProjectV2Item {
       id isArchived project { id }
       content { __typename ... on Issue { id number updatedAt repository { id databaseId } } }
@@ -84,23 +84,21 @@ const fields = `query($ids:[ID!]!) { ${scope}
         ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2FieldCommon { id } } }
       }`).join('\n')}
     }
-  }
-}`;
-const verify = `query($ids:[ID!]!) { ${scope}
-  nodes(ids:$ids) {
+  }`;
+const verify = `nodes(ids:$ids) {
     __typename
     ... on Issue { id number updatedAt repository { id } }
     ... on PullRequest { id number updatedAt headRefOid mergeCommit { oid } repository { id } }
-  }
-}`;
+  }`;
 
 export async function readGithub(read: GithubRead, signal: AbortSignal, tracked: readonly string[] = [],
   baseline?: (value: unknown) => void, history = false) {
+  const started = performance.now();
   let viewer: string | undefined, project: string | undefined, repository: string | undefined;
   class ScopeMismatch extends Error {}
-  const request = async (query: string, variables: Record<string, unknown>) => {
-    signal.throwIfAborted();
-    const response = await read({ query, variables }, signal);
+  const request = async (query: string, variables: Record<string, unknown>, operation = signal) => {
+    operation.throwIfAborted();
+    const response = await read({ query, variables }, operation);
     signal.throwIfAborted();
     const d = response?.data;
     if (!d) throw new ScopeMismatch();
@@ -113,12 +111,22 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
     repository ??= d.repository.id;
     if (d.viewer.id !== viewer || d.user.projectV2.id !== project || d.repository.id !== repository)
       throw new ScopeMismatch();
+    if (query.includes(' commits:') && d.commits?.id !== repository) throw new ScopeMismatch();
     if (response.errors) {
       // A failure confined to Checks is eligible for operation-specific
       // fallback. Identity, item or field errors invalidate the whole grant.
       if (query.includes(' commits:') && Array.isArray(response.errors) && response.errors.length &&
-          response.errors.every((e:any)=>e.path?.[0] === 'commits' && e.path?.includes('checkSuites')))
-        throw Error('Incomplete suite');
+          response.errors.every((e:any)=>Array.isArray(e.path) && e.path[0] === 'commits' &&
+            /^c[0-9]+$/.test(e.path[1]) && Object.hasOwn(variables,'s'+e.path[1].slice(1)) &&
+            e.path[2] === 'checkSuites')) {
+        // A partial response may still contain sound evidence for the other
+        // aliases. Do not trust even a plausible suite returned with an error.
+        const failed = new Set<string>(response.errors.map((e:any)=>e.path[1]));
+        if (failed.size === Object.keys(variables).length) throw Error('Incomplete suite batch');
+        const commits = { ...d.commits };
+        for (const alias of failed) commits[alias] = null;
+        return { ...d, commits };
+      }
       throw new ScopeMismatch();
     }
     return d;
@@ -197,8 +205,15 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
   check(known.size <= (history ? 251 : 151));
   const all = new Map<string,any>(), pending = new Map<string,any>();
   const pulls:ReturnType<typeof readPull>[] = [];
-  for (let pos=0; pos<selected.length; pos+=32) {
-    const batch = selected.slice(pos,pos+32);
+  // Combine lightweight Issue records with PRs, without increasing the
+  // number of full PR bodies sharing the broker's 3 MiB response limit.
+  for (let pos=0; pos<selected.length;) {
+    const batch:Locator[] = [];
+    let bodies = 0;
+    while (pos<selected.length && batch.length<80) {
+      if (!known.has(selected[pos].id) && ++bodies>32) break;
+      batch.push(selected[pos++]);
+    }
     const d = await request(details,{ ids:batch.map(row=>row.id) });
     check(Array.isArray(d.nodes) && d.nodes.length === batch.length);
     for (const [i,raw] of d.nodes.entries()) {
@@ -229,17 +244,26 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
   const coverage = { history, issuesTotal:issues.totalCount + (history ? 0 : recentClosed.totalCount),
     excludedIssues:[...known.values()].filter(i=>excluded.has(i.number)).map(i=>i.number).sort(),
     excludedPulls:requests.filter(p=>excluded.has(p.number)).map(p=>p.number).sort() };
+  const itemIds = [...pending.keys()];
+  const records = [...all.values(), ...pulls];
+  const batches = Math.max(Math.ceil(itemIds.length/50),Math.ceil(records.length/100));
   async function verifyScope() {
-    // Fetch private values only for nodes already joined to this project and
-    // repository. Recheck content, viewer, fields and issue version in each batch.
-    const ids = [...pending.keys()];
-    for (let pos=0; pos<ids.length; pos+=20) {
-      const batch = ids.slice(pos,pos+20);
-      const d = await request(fields, { ids:batch });
-      check(Array.isArray(d.nodes) && d.nodes.length === batch.length);
-      for (const [i,item] of d.nodes.entries()) {
-        const row = pending.get(batch[i]);
-        check(item?.id === batch[i] && item.project?.id === project && item.content?.__typename === 'Issue' &&
+    // Pair two independent, bounded node lists at each verification point.
+    // An empty side requests no fields and does not depend on nodes(ids:[]).
+    for (let index=0; index<batches; index++) {
+      const items = itemIds.slice(index*50,index*50+50);
+      const batch = records.slice(index*100,index*100+100);
+      const ids = batch.map(row=>row.id);
+      const variables = { ...(items.length ? { items } : {}), ...(ids.length ? { ids } : {}) };
+      const declarations = Object.keys(variables).map(k=>'$'+k+':[ID!]!').join(',');
+      const d = await request(`query(${declarations}) { ${scope}
+        ${items.length ? fields : ''} ${ids.length ? verify : ''}
+      }`,variables);
+      check(!items.length || Array.isArray(d.items) && d.items.length === items.length);
+      for (const [i,id] of items.entries()) {
+        const item = d.items[i];
+        const row = pending.get(id);
+        check(item?.id === id && item.project?.id === project && item.content?.__typename === 'Issue' &&
           item.content.repository?.id === repository && item.content.repository.databaseId === databaseId &&
           item.content.id === row.id && item.content.number === row.number && item.content.updatedAt === row.updatedAt &&
           typeof item.isArchived === 'boolean');
@@ -253,14 +277,9 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
         });
         row.project = { id:item.id, archived:item.isArchived, fields:Object.fromEntries(values) };
       }
-    }
-    const selected = [...all.values(), ...pulls];
-    for (let pos=0; pos<selected.length; pos+=50) {
-      const batch = selected.slice(pos,pos+50);
-      const d = await request(verify, { ids:batch.map(entry=>entry.id) });
-      check(Array.isArray(d.nodes) && d.nodes.length === batch.length);
-      for (const [i,item] of d.nodes.entries()) {
-        const row = batch[i];
+      check(!ids.length || Array.isArray(d.nodes) && d.nodes.length === batch.length);
+      for (const [i,row] of batch.entries()) {
+        const item = d.nodes[i];
         check(item?.id === row.id && item?.number === row.number && item?.repository?.id === repository &&
           item.updatedAt === row.updatedAt && (row.head ? item.__typename === 'PullRequest' && item.headRefOid === row.head &&
             (!row.merge || row.merge === item.mergeCommit?.oid) : item.__typename === 'Issue'));
@@ -271,17 +290,28 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
     openTotal:[...all.values()].filter(row=>row.state === 'OPEN').length, issues:[...all.values()], pulls });
   const runs:any[] = [];
   const shas = new Set<string>(pulls.flatMap((p:any) => p.merge ? [p.head,p.merge] : [p.head]));
+  const verifying = performance.now();
   await verifyScope();
+  const verificationMs = performance.now() - verifying;
   baseline?.({ ...result(), runs:[], pending:true, missingRuns:[...shas] });
-  const missingRuns = [];
+  // Always repeat the complete authorization/version check. Reserve two
+  // full request timeouts or 150% of the measured first pass, capped by
+  // the actual batch count. Reserving every worst-case timeout for larger
+  // windows would consume the whole CI window even on a healthy connection.
+  const reserve = Math.min(batches * githubReadBudget.requestMs,
+    Math.max(2 * githubReadBudget.requestMs,verificationMs * 1.5));
+  const cutoff = started + githubReadBudget.totalMs - reserve - 3000;
+  const remainingMs = Math.ceil(cutoff - performance.now());
+  const checks = remainingMs > 0
+    ? AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]) : AbortSignal.abort();
+  const available = () => !checks.aborted && performance.now() < cutoff;
   const commits = [...shas];
   for (const sha of commits) check(/^[0-9a-f]{40}$/.test(sha));
-  const verified = new Set<string>();
+  const verified = new Set<string>(), fallback = new Set<string>();
   // A named alias per pinned commit, never a repository or URL supplied by
   // source text. The suite conclusion is recorded as such. Unsupported or
   // incomplete suites require an independent read of that exact SHA.
-  for (let pos=0; pos<commits.length; pos+=48) {
-    const keys = commits.slice(pos,pos+48);
+  async function suitesFor(keys:string[]) {
     const vars = keys.map((_,i)=>'$s'+i+':GitObjectID!').join(',');
     const selections = keys.map((_,i)=>'c'+i+':object(oid:$s'+i+') { ... on Commit { oid '+
       'checkSuites(first:50) { totalCount pageInfo { hasNextPage } nodes { repository { databaseId } '+
@@ -289,8 +319,8 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
     try {
       const response = await request('query('+vars+') { '+scope+
         ' commits:repository(owner:"LordVenatagon",name:"dsh-worknerve") { id '+selections+' } }',
-        Object.fromEntries(keys.map((sha,i)=>['s'+i,sha])));
-      if (response.commits?.id !== repository) throw new ScopeMismatch();
+        Object.fromEntries(keys.map((sha,i)=>['s'+i,sha])), checks);
+      if (!available() || !keys.some((_,i)=>Object.hasOwn(response.commits,'c'+i))) return false;
       for (const [i,sha] of keys.entries()) {
         try {
           const commit = response.commits['c'+i];
@@ -308,27 +338,41 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
           check(new Set(batch.map((r:any)=>r.id)).size === batch.length);
           runs.push(...batch);
           verified.add(sha);
-        } catch { /* narrow REST fallback below */ }
+        } catch { fallback.add(sha); }
       }
+      return true;
     } catch (error) {
       if (error instanceof ScopeMismatch) throw error;
       signal.throwIfAborted();
+      return false;
     }
   }
-  // Keep a platform outage from multiplying into hundreds of requests.
-  let failures = 0, remaining = 24;
-  for (const sha of shas) {
-    if (verified.has(sha)) continue;
-    check(/^[0-9a-f]{40}$/.test(sha));
-    if (failures >= 2 || remaining <= 0) { missingRuns.push(sha); continue; }
+  // Protect other batches first. A failed request gets at most one retry,
+  // never a fan-out into 48 REST lookups. Retries consume the same 24-call
+  // recovery budget as exact REST pages. Unverified SHAs remain unknown.
+  const retry:string[][] = [];
+  let remaining = 24;
+  for (let pos=0; pos<commits.length && available(); pos+=48) {
+    const keys = commits.slice(pos,pos+48);
+    if (!await suitesFor(keys) && retry.length < 2) retry.push(keys);
+  }
+  for (const keys of retry) {
+    if (!available()) break;
+    remaining--;
+    await suitesFor(keys);
+  }
+  let failures = 0;
+  for (const sha of fallback) {
+    if (failures >= 2 || remaining <= 0 || !available()) break;
     const batch = [];
     try {
       let total = -1, seen = 0;
       for (let pageNumber = 1; pageNumber <= 2; pageNumber++) {
         signal.throwIfAborted();
-        check(remaining-- > 0);
-        const response = await read({ sha, page:pageNumber }, signal);
+        check(available() && remaining-- > 0);
+        const response = await read({ sha, page:pageNumber }, checks);
         signal.throwIfAborted();
+        check(available());
         check(Number.isSafeInteger(response?.total_count) && response.total_count >= 0 && response.total_count <= 200 &&
           Array.isArray(response.workflow_runs) && response.workflow_runs.length <= 100);
         if (total < 0) total = response.total_count;
@@ -345,13 +389,13 @@ export async function readGithub(read: GithubRead, signal: AbortSignal, tracked:
       check(seen === total);
       check(new Set(batch.map(r=>r.id)).size === batch.length);
       runs.push(...batch);
+      verified.add(sha);
       failures = 0;
     } catch {
       signal.throwIfAborted();
       failures++;
-      missingRuns.push(sha);
     }
   }
   await verifyScope();
-  return { ...result(), runs, missingRuns, pending:false };
+  return { ...result(), runs, missingRuns:commits.filter(sha=>!verified.has(sha)), pending:false };
 }

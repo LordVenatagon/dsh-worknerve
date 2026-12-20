@@ -14,7 +14,7 @@ const at = '2030-01-01T08:00:00Z';
 const fields = ['Planned Start','Planned End','Actual Start','Actual End','Status','Execution','Stage','Health'];
 const signal = new AbortController().signal;
 const head = 'a'.repeat(40), merge = 'b'.repeat(40);
-function provider(edit=()=>{},history=false) {
+function provider(edit=()=>{},history=false,{extraIssues=103,extraPulls=203,emptyHeads=0,members=1}={}) {
   const pageInfo = { hasNextPage:false };
   const viewer = { id:'OWNER', login:'LordVenatagon' };
   const project = { id:'PROJECT',number:1 };
@@ -49,12 +49,12 @@ function provider(edit=()=>{},history=false) {
     const issue=number=>({...children[0],id:'I'+String(number).padStart(4,'0'),number,title:'Issue '+number,
       stateReason:'NOT_PLANNED'});
     children.push(...[152,156,10,33].map(issue));
-    issues.push(...children,...Array.from({length:103},(_,i)=>issue(2000+i)));
+    issues.push(...children,...Array.from({length:extraIssues},(_,i)=>issue(2000+i)));
     const oid=n=>n.toString(16).padStart(40,'0');
     pulls.length=0;
     // Keep old PRs outside the recent window. One failed rerun is much
     // newer than its own PR update. Number and update orders disagree.
-    const numbers=[21,...Array.from({length:203},(_,i)=>1000+i),138,116,108,41,42,6,7,8];
+    const numbers=[21,...Array.from({length:extraPulls},(_,i)=>1000+i),138,116,108,41,42,6,7,8];
     for (const number of numbers) {
       const head=oid(number*2),merged=oid(number*2+1);
       const pr={...pull,id:'Pull'+number,number,title:'Change '+number,headRefOid:head,mergeCommit:{oid:merged},
@@ -67,9 +67,19 @@ function provider(edit=()=>{},history=false) {
       const bad=[41,42,7].includes(number);
       const first=suite(number*4,'pull_request',bad?'FAILURE':'SUCCESS');
       if (number===7) first.workflowRun.updatedAt='2030-03-01T13:00:00Z';
-      checks.set(head,commit(head,number===6?[]:number===138?[first,suite(number*4+1,'pull_request')]:[first]));
+      checks.set(head,commit(head,number===6||number>=1000&&number<1000+emptyHeads?[]:number===138?[first,suite(number*4+1,'pull_request')]:[first]));
       checks.set(merged,commit(merged,[suite(number*4+2,'push'),suite(number*4+3,'push')]));
       pulls.push(pr);
+    }
+  }
+  const items=new Map();
+  if (members===0) root.projectItems.nodes=[];
+  else {
+    items.set(item.id,item);
+    for (const row of issues.filter(r=>![2,10,33].includes(r.number)).slice(0,members-1)) {
+      const id='ITEM'+row.number;
+      row.projectItems={pageInfo,nodes:[{id,project}]};
+      items.set(id,{...item,id,content:row});
     }
   }
   const records=new Map([...issues,...children,...pulls].map(row=>[row.id,row]));
@@ -86,8 +96,8 @@ function provider(edit=()=>{},history=false) {
       const size=Number(query.match(/first:(\d+),after/)[1]);
       data.more={id:'REPO',[field]:page(field==='issues'?issues:pulls,Number(variables.after),size)};
     } else if (query.includes('fieldValueByName')) {
-      assert.deepEqual(variables.ids,['ITEM']);
-      data.nodes=[item];
+      data.items=variables.items.map(k=>items.get(k));
+      if (variables.ids) data.nodes=variables.ids.map(k=>records.get(k));
     } else if (query.includes('commits:')) {
       if (history) data.commits={id:'REPO',...Object.fromEntries(Object.values(variables).map((sha,i)=>['c'+i,checks.get(sha)]))};
       else data.commits={id:'REPO',c0:commit(head,[suite(1,'pull_request')]),
@@ -143,6 +153,142 @@ test('explicit history filters locators before details, batches exact commits an
     const invalid=structuredClone(raw);
     mutate(invalid);
     assert.equal(mapGithub(invalid,1,at).status,'invalid');
+  }
+});
+
+// Synthesized source shape and operation costs. Advance elapsed time without
+// any network or wall-clock wait, including a long final verification phase.
+const ordinaryWindow={extraIssues:36,extraPulls:104,emptyHeads:8,members:42};
+for (const mode of ['ordinary','transient','unresolved','slower','large']) {
+  test('bounded history verification and check recovery: '+mode,async t=>{
+    let elapsed=0;
+    t.mock.method(performance,'now',()=>elapsed);
+    const counts={directory:0,details:0,verification:0,suites:0,rest:0};
+    const cost={directory:4026,details:3601,verification:4260,suites:4797,rest:3049};
+    const large=mode==='large';
+    const read=provider(undefined,true,large?{extraIssues:190,extraPulls:231,members:196}:ordinaryWindow);
+    const broken=[];
+    let baseline,closing=0;
+    const wire=await readGithub(async (input,lifetime)=>{
+      const {query='',variables={}}=input;
+      const op=input.sha?'rest':query.includes(' commits:')?'suites':query.includes('pullState:')?'details':
+        query.includes('records:')||query.includes('more:')?'directory':'verification';
+      counts[op]++;
+      elapsed+=cost[op]*(mode==='slower'?1.25:1);
+      if (op==='verification') {
+        assert.equal(lifetime,signal);
+        if (baseline) closing++;
+        assert.ok((variables.ids?.length??0)<=100 && (variables.items?.length??0)<=50);
+      }
+      if (op==='details') {
+        assert.ok(variables.ids.length<=80);
+        assert.ok(variables.ids.filter(id=>id.startsWith('Pull')).length<=32);
+      }
+      if (op==='suites') {
+        if (counts.suites===2 && ['transient','unresolved'].includes(mode)) {
+          broken.push(...Object.values(variables));
+          throw Error('batch transport error');
+        }
+        if (broken.includes(variables.s0) && mode==='unresolved') throw Error('still offline');
+      }
+      return read(input);
+    },signal,[],value=>{baseline=value;},true);
+    assert.ok(baseline.pending && !wire.pending && elapsed<150000);
+    assert.equal(mapGithub(wire,1,at).status,'ok');
+    assert.equal(closing,large?5:2);
+    if (large) {
+      assert.equal(wire.issues.length,196);
+      assert.equal(wire.pulls.length,239);
+      assert.ok(wire.runs.length>0 && wire.missingRuns.length>0);
+      assert.ok(wire.missingRuns.length<baseline.missingRuns.length);
+      assert.equal(counts.verification,10);
+    } else {
+      assert.equal(wire.issues.length,42);
+      assert.equal(wire.pulls.length,112);
+      assert.deepEqual(counts,{directory:2,details:4,verification:4,suites:broken.length?6:5,rest:9});
+      assert.deepEqual(wire.missingRuns,mode==='unresolved'?broken:[]);
+      if (mode==='unresolved') assert.ok(wire.runs.every(run=>!broken.includes(run.sha)));
+    }
+  });
+}
+
+test('both verification passes check each side, with no empty Project or public-node operation',async()=>{
+  for (const members of [0,109]) {
+    const verified=[];
+    const read=provider((_response,_n,{query,variables})=>{
+      if (!query.includes('nodes(ids:') || query.includes('pullState:')) return;
+      assert.equal(query.includes('fieldValueByName'),!!variables.items?.length);
+      assert.equal(query.includes('nodes(ids:$ids)'),!!variables.ids?.length);
+      verified.push(variables);
+    },true,{extraPulls:0,members});
+    const wire=await readGithub(read,signal,[],undefined,true);
+    const n=verified.length/2;
+    assert.deepEqual(verified.slice(0,n),verified.slice(n));
+    assert.equal(n,members?3:2);
+    assert.equal(verified.slice(0,n).flatMap(v=>v.items??[]).length,members);
+    assert.equal(verified.slice(0,n).flatMap(v=>v.ids??[]).length,wire.issues.length+wire.pulls.length);
+    assert.equal(wire.issues.filter(row=>row.project).length,members);
+  }
+});
+
+test('an error in one suite cannot certify its SHA or hide unaffected peers',async()=>{
+  const rest=[];
+  const read=provider(response=>{
+    if (response.data.commits) response.errors=[{path:['commits','c0','checkSuites','nodes',0,'workflowRun']}];
+  });
+  const wire=await readGithub(async input=>{
+    if (!input.sha) return read(input);
+    rest.push(input.sha);
+    throw Error('limited');
+  },signal);
+  assert.deepEqual(rest,[head]);
+  assert.deepEqual(wire.missingRuns,[head]);
+  assert.ok(wire.runs.length && wire.runs.every(run=>run.sha===merge));
+});
+
+test('batch retries and exact pages share a hard recovery budget',async()=>{
+  let suites=0,rest=0;
+  const read=provider(undefined,true,{...ordinaryWindow,emptyHeads:100});
+  const wire=await readGithub(async input=>{
+    if (input.sha) rest++;
+    if (input.query?.includes(' commits:') && ++suites<=2) throw Error('transient');
+    return read(input);
+  },signal,[],undefined,true);
+  assert.equal(suites,7);
+  assert.equal(rest,22);
+  assert.equal(wire.missingRuns.length,101-rest);
+});
+
+test('a retry must still respect identity, withdrawal and the closing verification',async()=>{
+  for (const mode of ['withdraw','identity','changed','field','cancel-checks']) {
+    const controller=new AbortController();
+    let suites=0,closing=0,partial=false;
+    const read=provider(({data})=>{
+      if (data.commits && mode==='identity') data.viewer.id='CHANGED';
+      if (partial && data.items) {
+        closing++;
+        if (mode==='changed') data.nodes[0].updatedAt='2031-01-01T00:00:00Z';
+        if (mode==='field') data.items[0].project.id='OTHER';
+      }
+    });
+    const pending=readGithub(async (input,operation)=>{
+      if (input.query?.includes(' commits:')) {
+        if (++suites===1) throw Error('first request failed');
+        if (mode==='withdraw') {
+          controller.abort();
+          assert.equal(operation.aborted,true);
+        }
+        if (mode==='cancel-checks') throw Error('retry failed');
+      }
+      return read(input);
+    },controller.signal,[],()=>{partial=true;});
+    if (mode==='cancel-checks') {
+      const wire=await pending;
+      assert.deepEqual(wire.missingRuns,[head,merge]);
+      assert.equal(wire.runs.length,0);
+    } else await assert.rejects(pending);
+    assert.equal(suites,2);
+    assert.equal(closing,['withdraw','identity'].includes(mode)?0:1);
   }
 });
 
@@ -285,9 +431,9 @@ test('partial GraphQL, pagination gaps, ambiguous identity, wrong Project or fie
     item=>{delete item.f0;},
     item=>{item.f4.field.id='FIELD7';},
     item=>{item.f1=item.f4;}
-  ]) await assert.rejects(readGithub(provider((r,n)=>{if(n===3)mutate(r.data.nodes[0]);}),signal));
+  ]) await assert.rejects(readGithub(provider((r,n)=>{if(n===3)mutate(r.data.items[0]);}),signal));
   await assert.rejects(readGithub(provider(),signal,['MISSING']));
-  for (const changeDuring of [2,3,4,5,6,7]) {
+  for (const changeDuring of [2,3,4,5]) {
     await assert.rejects(readGithub(provider((r,n)=>{if(n===changeDuring) r.data.viewer.id='NEW-VIEWER';}),signal));
   }
 });
