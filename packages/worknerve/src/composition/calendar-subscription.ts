@@ -45,6 +45,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     let pending: Promise<void> | undefined;
     let dirty = false;
     let retries = 0;
+    let trailing = false;
     let scheduled: { waiting: Promise<void>; hint(): void; flush(): void; cancel(): void } | undefined;
 
     function stop() {
@@ -69,9 +70,10 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       let finish!: (value?: Promise<void>) => void;
       const waiting = new Promise<void>(resolve => { finish = resolve; });
       let busy = false;
-      function dispatch() {
+      function dispatch(manual = false) {
         scheduled = undefined;
-        if (kind !== 'retry') retries = 0;
+        trailing = kind === 'quiet' && !manual;
+        if (kind !== 'retry' && !trailing) retries = 0;
         finish(connect());
       }
       function wake() {
@@ -84,7 +86,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       scheduled = {
         waiting,
         hint() { if (kind === 'quiet') busy = true; },
-        flush() { if (kind !== 'retry') { clearTimeout(timer); dispatch(); } },
+        flush() { if (kind !== 'retry') { clearTimeout(timer); dispatch(true); } },
         cancel() { clearTimeout(timer); scheduled = undefined; finish(); }
       };
       return waiting;
@@ -92,8 +94,12 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
 
     function recover() {
       unavailable();
-      if (live() && !scheduled && retries < 3)
-        defer('retry', 1500 * 2 ** retries++ + Math.floor(Math.random() * 500));
+      if (!live() || scheduled) return;
+      if (retries < 3) defer('retry', 1500 * 2 ** retries++ + Math.floor(Math.random() * 500));
+      // A publication may have arrived *during* the last failed attempt.
+      // Give it the same quiet read as a later hint, without letting a
+      // transport that echoes a notification on every failure re-arm itself.
+      else if (dirty && !trailing) defer('quiet', 1500);
     }
 
     async function drain() {

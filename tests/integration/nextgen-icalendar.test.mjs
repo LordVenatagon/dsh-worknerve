@@ -379,6 +379,34 @@ for (const resume of ['refresh', 'quiet']) test('a persistent push source cannot
   assert.equal(reads, 5);
 });
 
+for (const mode of ['published', 'echo', 'withdrawn']) test('a hint during the final retry has one trailing opportunity: ' + mode, async t => {
+  const { path, open } = exercise(t);
+  const last = Promise.withResolvers();
+  let reads = 0, hint;
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed) { hint = changed; return () => {}; },
+    async read() {
+      reads++;
+      if (reads <= 3) throw Error('offline');
+      if (reads === 4) return last.promise;
+      if (mode === 'echo') { void hint(); throw Error('still offline'); }
+      return ics(standup);
+    }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runtime = await open(feed.subscription);
+  for (let i = 0; i < 3; i++) { t.mock.timers.tick(8000); await turn(); }
+  assert.equal(reads, 4);
+  for (let i = 0; i < 100; i++) { void hint(); await turn(); }
+  last.reject(Error('lost earlier response'));
+  await turn();
+  if (mode === 'withdrawn') feed.unsubscribe();
+  for (let i = 0; i < 12; i++) { t.mock.timers.tick(10000); await turn(); }
+  assert.equal(reads, mode === 'withdrawn' ? 4 : 5);
+  assert.equal(calendar(runtime).state, mode === 'published' ? 'current' : 'unavailable');
+  assert.equal(checkpoint(path)?.revision, mode === 'published' ? 1 : undefined);
+});
+
 test('a failed watch and a silent transport outage have bounded retries and retired callbacks', async t => {
   const { open } = exercise(t), attempts = [];
   let reads = 0, online = false;
