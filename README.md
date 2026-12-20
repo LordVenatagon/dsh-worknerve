@@ -78,6 +78,7 @@ Atlas 是探索业务观察方式的原型。下一版要让人更容易识别�
 | M1 | [阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，基准 `687653a` |
 | M2 / M3 | [M2 的 R-101 合成切片](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)与 [M3 有界合成范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129)获验收，原后置项保留 |
 | 可用性 | [#111](https://github.com/LordVenatagon/dsh-worknerve/pull/111) 已提供临时 DSH Web 合成试用。侧栏月历能查看改期，仍未满足[共享时间轴的操作要求](docs/PRODUCT-ROADMAP.md#dsh-first)。[试用说明](packages/dsh-plugin/README.md) |
+| 当前项目实读 | [GitHub 本机只读入口](packages/dsh-plugin/README.md#github-local)在隔离的安装版 DSH 中核对事项与子项、看板日期和状态、PR 及提交上的 CI。明确关联的原生会话只读公开摘要。 |
 | 个人接入试用 | 在安装版 DSH Web 的[独立合成环境](packages/dsh-plugin/README.md#cedar-trial)中查验、安装和授权同一份变更台配置，核对两名成员的改期、附件及可选日历，演练升级、回退与重装。 |
 | DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |

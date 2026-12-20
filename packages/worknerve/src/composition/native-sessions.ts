@@ -2,6 +2,7 @@ import type {
   BindingAction, BindingLabel, BusinessTarget, NativeOutcome, VerifiedSession
 } from '@worknerve/contracts/nextgen';
 import type { createNextGenStore } from '../infrastructure/nextgen-store.ts';
+import { githubSummary } from '../domains/context/github.ts';
 import { resolveTarget, targetKey, transition, workSummary } from '../domains/binding/index.ts';
 
 type Store = ReturnType<typeof createNextGenStore>;
@@ -11,7 +12,7 @@ type Command = {
 
 // Called only by the trusted host. No handle, host namespace, subject or
 // generation is accepted from a tool argument or deserialized by a ViewClient.
-export function bindNativeSession(store: Store, session: VerifiedSession, generation: number, closed: () => boolean) {
+export function bindNativeSession(store: Store, session: VerifiedSession, generation: number, closed: () => boolean, github = false) {
   const subject = store.principal;
   const scope = { ...session, subject, generation, accessEpoch: store.personalControl ? store.meta().epoch : undefined };
   const records = store.sessions(scope);
@@ -25,7 +26,13 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const row = store.readRequirementScoped({ kind: 'requirement', requirementId: t.requirementId }, subject, generation);
     if (row.status === 'ok') return row;
   }
+  function repository(t: BusinessTarget) {
+    if (!valid()) return;
+    const summary = githubSummary(store.readCurrentSnapshot(),t);
+    if (summary && valid() && store.meta().version === summary.version) return summary;
+  }
   function label(t: BusinessTarget): BindingLabel | undefined {
+    if (github) return repository(t)?.target;
     const r = branch(t)?.requirement;
     const selected = r && resolveTarget(r, t);
     if (r && selected) return { kind: t.kind, id: t.id, requirementId: r.id, title: selected.title, requirement: r.title };
@@ -68,6 +75,7 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     function context() {
       if (!valid()) return;
       const target = records.active(start);
+      if (github) return target && repository(target);
       const record = target && branch(target);
       if (!target || !record || !valid() || store.meta().version !== record.version) return;
       if (target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;

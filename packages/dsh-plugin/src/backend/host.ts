@@ -72,7 +72,7 @@ export function apply(ctx: any) {
 
 async function install(ctx: any, calendar?: NextGenCalendarSubscription, native?: NativeTrial) {
   const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
-  if (native?.cedar) {
+  if (native?.cedar || native?.github) {
     // This profile has one authenticated, managed reader. Do not install the
     // unrelated, auto-granted legacy demonstration or its control routes.
     await registerNextGenRoutes(ctx, { trace, native });

@@ -56,6 +56,6 @@
 - 协议 rc.2 尚未正式冻结；变更须记录 ADR、兼容性及回归。保留原始语义、事实证据、稳定身份、未知状态、正式时间线；本地辅助不得覆盖企业事实。模型不得逐次参与确定性同步。
 - 企业适配工程独立；公共 Adapter 组合扩展；凭据、企业私有样本、内部地址不进入公共仓库或外部模型。正式语义变更须人工核实，用户和系统均可反馈；不得伪造批准。
 - Adapter 和 Business Context 独立于 UI。Agent 显式绑定任意业务层级，授权最小上下文；Agent 完成不是需求完成。所有访问边界应 fail closed；撤权不能等待普通同步恢复。
-- 当前产品接入仅在模拟环境验证。不得尝试企业内网、扫描外部平台或虚构宿主 API。正式宿主与企业接入待本地验证。
+- 当前产品接入默认仅在模拟环境验证。唯一特例按 [#5 本次维护者授权](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7881530188)，仅可用本机已有 gh 登录只读本仓库以及 Project #1 里本仓库事项已授权的日期和状态。私有值限本机隔离工作区，不进入仓库、日志、聊天、普通 CI 或外部模型。不得尝试企业内网、扫描外部平台或虚构宿主 API。正式宿主与企业接入待本地验证。
 - 优先免费开源可审计依赖，兼顾 Windows、pnpm、内网 npm。现行方向为 TypeScript-first、Node26 LTS 首选、Node24 实证兼容备选、SQLite/node:sqlite、pnpm workspace + catalog 与 M1 轻量 Nx；Python 保留为独立参考验证。具体版本、Effect 等候选与依赖准入遵 [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) 和 H1–5 实证，不从技术方向推导阶段授权；获准任务内符合技术基线的项目级依赖安装无需逐包申请。依据实际仓库和依赖能力写 ADR。
 - 产品源码在 `packages/`，正式测试在 `tests/`。源资产只读，`reference/` 和 `verification/legacy/sim03-04/` 仅作参考，旧验证排除于根 workspace、typecheck 和 test，禁止生成竞争 SDK。#10/PR #21 与 #33 封存，不得直接合并 #21，保留原独立验证、P02 和 T-DoD 义务。历史证据按[导航](docs/README.md)查固定版本，不混入主线。

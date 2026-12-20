@@ -45,7 +45,7 @@ Use a single writer. The setup verifies the owner, private repository, private o
 | Planned Start / Planned End | Two date fields for confirmed planned bounds |
 | Actual Start / Actual End | Two date fields for evidenced actual bounds. Record the underlying event's timestamp and timezone in its activity. |
 
-Use GitHub's native assignees, milestones, sub-issues and dependencies. `Executor` describes the work role and grants no privileges. The current relationship is #2 → #37. The original links #1 → #3, #5 and #2 → #4 are historical, with #5 blocked by #3 and #4. Before correcting a difference, confirm the latest business decision and record the reason on the affected Issue. [Sub-issues API](https://docs.github.com/en/rest/issues/sub-issues) · [Dependencies API](https://docs.github.com/en/rest/issues/issue-dependencies)
+Use GitHub's native assignees, milestones, sub-issues and dependencies. `Executor` describes the work role and grants no privileges. Current relationships include #2 → #37 and the verified defect links [#149](https://github.com/LordVenatagon/dsh-worknerve/issues/149) and [#150](https://github.com/LordVenatagon/dsh-worknerve/issues/150) under #2. Keep #2 → #4 as a historical relationship even while GitHub retains the native edge. The original links #1 → #3 and #5 are historical, with #5 blocked by #3 and #4. Before correcting a difference, confirm the latest business decision and record the reason on the affected Issue. [Sub-issues API](https://docs.github.com/en/rest/issues/sub-issues) · [Dependencies API](https://docs.github.com/en/rest/issues/issue-dependencies)
 
 ### Native views
 
@@ -110,7 +110,7 @@ Keep custom automation in versioned scripts or GitHub Actions. CI should run tes
 3. Record substantive checkpoints, tested commits, environments, actual outcomes and limitations in the original Issue/PR. Repair and retest routine failures there within the grant and budget.
 4. The independent verifier derives expectations from the authoritative design, tries the supported entry from a clean environment and reconciles the results with the implementation report. Link the applicable positive and negative evidence. An ordinary delegated task can be accepted after its own gates pass.
 5. The stage owner returns to the parent objective even when the queue is empty. For stage acceptance, report what the next user can rely on, failures and approved deferrals, and the decision requested. Only the maintainer can confirm stage exit. Main integration, release and downstream execution have their own decisions. Record a material contradiction to a prior conclusion once, identify affected dependents and continue independent authorized work. See [GOV-001](DEVELOPMENT-GOVERNANCE.md#31-阶段授权双循环与有界-pr-协作gov-001).
-6. The future read-only GitHub Adapter in #5 captures available fields, relationships, PR/CI and supported history after separate authorization. Preserve source IDs, evidence and unknowns. File a defect with raw evidence, intended semantics and an independently verified correction when needed.
+6. The [local read-only adapter](../packages/dsh-plugin/README.md#github-local) in [#5](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7881530188) captures authorized fields, native relationships, PR/CI and supported observations. Preserve source IDs, evidence and unknowns. File a defect with raw evidence, intended semantics and an independently verified correction when needed.
 
 ### Concurrent collaboration / 并发协作
 
@@ -144,6 +144,12 @@ Record the actor and time of the observed event. GitHub separately records the c
 ## 5. Capability discovery
 
 Record host, channel, identity, grant, operation, observed response and prerequisites. Distinguish platform gaps, channel gaps, missing grants, available but unverified operations, and operations verified by actual input and readback. Record historical coverage limits separately. Repository administration and user Project grants are checked independently. Schema discovery establishes operation availability, with successful live readback establishing execution for the tested scope. Capture these findings for #5 in the governance record.
+
+### Current repository readback · 2026-12-20
+
+The [maintainer's decision](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7881530188) supersedes the December 10 deferral for this local read only. It uses the owner's existing GitHub CLI login on github.com. GraphQL checks the viewer, owner, public repository ID, User Project #1, native Issue and item join before reading the four date fields plus Status, Stage, Execution and Health. The private values remain in the isolated local workspace. They must not enter issue comments, chat, recordings, CI, repository fixtures or external providers. The product grants no GitHub write access.
+
+The [dedicated local check](../tests/host/dsh-github.mjs) exercises the installed host and explicitly bound offline session. [Synthetic tests](../tests/integration/github-workspace.test.mjs) cover otherwise unobservable failures and corrections. An observed change compares two complete readings within the same grant. Neither a sub-issue edit nor a Project edit has to advance the parent Issue timestamp. Keep the latest observed facts independent of the historical coverage limit. Neither a reference nor a merge nor a successful workflow closes the linked Issue. Existing acceptance, other real systems and M4 remain separately gated.
 
 ## 6. Acceptance / 验证
 

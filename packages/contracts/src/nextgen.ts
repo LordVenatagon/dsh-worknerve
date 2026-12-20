@@ -33,6 +33,8 @@ export type WorkSummary = Readonly<{
   target: BindingLabel; state: string; plannedDate?: string;
   currentPlan?: string; coverage: NextGenCoverage; scheduleCoverage: NextGenCoverage;
   change?: NextGenChange;
+  /** Public evidence only. Project fields never enter a native turn. */
+  repository?: Readonly<{ number: number; pullRequests: readonly string[]; children: readonly number[] }>;
   observedAt: string; version: number; sourceRevision: number;
 }>;
 
@@ -216,6 +218,39 @@ export type NextGenWorkCalendar =
 /** NextGen's requirement view uses nested records for local containment.
  * Shared objects keep their identity across typed edges. This shape does
  * not prescribe an enterprise hierarchy or the Canonical storage model. */
+/** A bounded observation of the maintained repository. Issue identity and
+ * official state do not depend on membership in the private Project. */
+export type ProjectValue = Readonly<{ field: string; value: string | null; option?: string }>;
+export type RepositoryIssue = Readonly<{
+  id: string; number: number; title: string; state: 'OPEN' | 'CLOSED'; reason: string | null;
+  updatedAt: string; createdAt: string; closedAt: string | null;
+  project?: Readonly<{ id: string; archived: boolean; fields: Readonly<Record<string, ProjectValue>> }>;
+  children: readonly Readonly<{ id: string; number: number; relation: 'native' | 'historical' | 'current' }>[];
+}>;
+export type RepositoryRun = Readonly<{
+  source: 'suite' | 'run'; id: number; attempt: number; workflow: number; name: string; sha: string;
+  event: string; status: string; conclusion: string | null; updatedAt: string;
+}>;
+export type RepositoryPull = Readonly<{
+  id: string; number: number; title: string; state: 'OPEN' | 'MERGED' | 'CLOSED';
+  draft: boolean; head: string; merge: string | null; mergedAt: string | null;
+  updatedAt: string; refs: readonly number[];
+}>;
+export type RepositoryObservation = Readonly<{
+  repo: 'LordVenatagon/dsh-worknerve'; databaseId: 1485374853;
+  issues: readonly RepositoryIssue[]; pulls: readonly RepositoryPull[]; runs: readonly RepositoryRun[];
+  openTotal: number; pullsTotal: number; missingRuns: readonly string[]; pending: boolean;
+}>;
+export type RepositoryChange = Readonly<{
+  issue: string; field: string; prior: string; next: string;
+  previousObservation: string; observation: string;
+}>;
+export type RepositoryView = RepositoryObservation & Readonly<{
+  changes: readonly RepositoryChange[];
+  /** A local authorization fence. It is independent of native source IDs. */
+  accessEpoch: number;
+}>;
+
 export type NextGenSourceSnapshot = Readonly<{
   schema: 'worknerve.nextgen.source.v1';
   sourceRevision: number;
@@ -241,6 +276,7 @@ export type NextGenWorkspaceStats = Readonly<{
 
 /** Canonical validated observation (before trusted version/digest envelope). */
 export type NextGenWorkspaceObservation = Readonly<Omit<NextGenSourceSnapshot, 'schema'> & {
+  repository?: RepositoryView;
   schema: 'worknerve.nextgen.observation.v1';
 }>;
 
@@ -381,6 +417,7 @@ export type NextGenTaskContext = ReadBasis & Readonly<{
 export type NextGenTaskDocument = ReadBasis & Readonly<{ taskId: string; document: Material }>;
 
 export type NextGenQueryResult =
+  | Readonly<{ status: 'ok'; publicSummary: WorkSummary }>
   | Readonly<{ status: 'ok'; snapshot: NextGenWorkspaceSnapshot }>
   | (Readonly<{ status: 'ok' }> & (NextGenRequirementContext | NextGenTaskContext | NextGenTaskDocument))
   | Readonly<{ status: 'ok'; root: string; depth: number; objects: readonly unknown[]; edges: readonly NextGenEdge[]; version: number; digest: string }>

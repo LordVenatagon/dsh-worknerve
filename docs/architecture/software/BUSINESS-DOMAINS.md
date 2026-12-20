@@ -377,11 +377,17 @@ flowchart TD
 
 - **需求改期**按来源连续修订处理。页数和字段属于各自 Connector。页间版本不一致、缺版或上次提交回执丢失时，从已有检查点和内容摘要恢复，不能用新日期补造中间历史。
 - **订阅日历**复用 [iCalendar 读取入口](../../../packages/dsh-plugin/README.md#添加只读日历订阅)。受信读取器取得完整文件，`ical.js` 解释格式，显式分类规则才可指定调休。按账号、资源、时区和窗口核对整窗替换。[RFC 5545 §3.8.7.4](https://www.rfc-editor.org/rfc/rfc5545#section-3.8.7.4) 的 SEQUENCE 属于日历组件，不能充当全文件水位。完整空窗可以清空，读取失败保留检查点且当前状态不可用。日程变化不改需求承诺。
-- **GitHub** 仍是 [#5 的待验证选型](https://github.com/LordVenatagon/dsh-worknerve/issues/5)。[Issues](https://docs.github.com/en/rest/issues/issues) 列表可能包含 PR，必须区分类型与原生 ID。[Project Items REST](https://docs.github.com/en/rest/projects/items) 可按字段 ID 取值，漏选字段时不能推断计划已删除。需要关联多种对象时可选 [GraphQL](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)，逐层核对分页及 [部分错误](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)。项目日期是否代表交付须按企业规则核实。合并与构建成功各自保留依据，不推导需求完成。
+- **GitHub** 按 [#5 本机只读决定](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7881530188)实证当前仓库，其他平台保持原门禁。[Issues](https://docs.github.com/en/rest/issues/issues) 列表可能包含 PR，必须区分类型与原生 ID。[Project Items REST](https://docs.github.com/en/rest/projects/items) 可按字段 ID 取值，漏选字段时不能推断计划已删除。需要关联多种对象时可选 [GraphQL](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)，逐层核对分页及 [部分错误](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)。项目日期是否代表交付须按企业规则核实。合并与构建成功各自保留依据，不推导需求完成。
 
 **选择实现。** 先核对部署版本和获准操作。小范围、固定的请求可由受信 ReadPort 直接调用官方 API。已有 SDK 能减少鉴权、分页和兼容维护，且能在 ReadPort 内控制重试、取消、出站目标和响应证据时，优先复用，例如 [Octokit](https://docs.github.com/en/rest/guides/scripting-with-the-rest-api-and-javascript)。统筹 [限流、条件请求和退避](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)，避免 SDK 和调度器重复重试。标准文件优先复用解析库。
 
 [gh api](https://cli.github.com/manual/gh_api) 适合人工核对和受控诊断。带参数时默认方法可能变成 POST，[环境变量与已有登录](https://cli.github.com/manual/gh_help_environment) 会影响目标和账号。若评估 CLI 作为长期读取途径，先证明可固定可执行文件、参数、方法、目标及身份，能隔离环境、禁交互、检查分页和错误、限时取消并脱敏，再评估在 ReadPort 内使用。无法证明时标明缺失能力。日常仓库协作中能运行 gh 不证明产品获准使用它。
+
+**#5 固定读法（2026-12-20）。** 维护者要求沿现有业务链使用本仓库实数据，并专门授权已登录的本机 gh 读取 User Project #1 里本仓库事项的指定字段。采用[独立启动器内的可信读取端](../../../scripts/github-broker.mjs)。这让已安装 DSH、浏览器与离线会话保持无凭据。固定 Windows 程序和 github.com，白名单环境和只读操作，通过继承管道传入受限观察。用户只在终端授权或刷新，每次许可用一次，用户撤权可打断读取。沿用 [DD-08](INTEGRATION-EVOLUTION.md#dd-08) 的实例与个人授权分离，持久主体、来源范围、配置摘要、epoch 和 generation 复用 NextGen 所有者。首读、重启和重新授权都需用当前身份复查。此决定局限于该仓库、本地授权和固定能力，未冻结通用 SDK 或执行器方案。
+
+[Connector](../../../packages/dsh-plugin/src/backend/github-source.ts) 先核对 viewer、owner、仓库 ID、Project ID 与每条 Issue 的原生关联，再按精确 item、content 和字段类型取值。Issue 状态、Project 执行与日期、子项、首行 Refs、PR 合入和 Actions 各有自己的身份和依据。按完整内容逐项比较。初次基线不产生变更。之后只比较同授权、同项目项与同字段的两个已知值，按相邻观察区间显示，未知、撤权或中断不补写事件。GitHub 工程日期没有经过交付承诺核实，禁止填入 R-101 或默认成今天。CI 批量查 [Checks](https://docs.github.com/en/graphql/reference/checks) 关联的 [Actions](https://docs.github.com/en/graphql/reference/actions) 工作流，按提交和事件分组，缺页、非终态或不支持的套件按精确 SHA 有界读取 REST。无匹配与未核实分开表达。查看[支持窗口、复跑及已知限制](../../../packages/dsh-plugin/README.md#github-local)。
+
+[Runtime](../../../packages/worknerve/src/composition/github.ts) 对已核实的事项先提交独立基线。完整刷新在事务内同时推进工作区、观察版本与回执，目标相同的重复读取不增版本。工作台从正式授权快照和 SSE 读取。原生会话保留会话实例、主目标和 Turn 准入，仅获[明确所选事项的公开摘要](../../../packages/worknerve/src/domains/context/github.ts)。私有值不得进入会话、日志、外部服务或公开证据。对照及共同边界见[自举规则](../../SELF-HOSTING.md#5-capability-discovery)。
 
 以上官方资料核对于 2026-12-20。选型说明不引入生产 SDK 或新审批机制，未知平台仍按 [ED02](../../adapter/ED-02-PLATFORM-INSPECTION.md) 与 [ED04](../../adapter/ED-04-BUILDER-AND-INDEPENDENT-VALIDATION.md) 处理。
 
