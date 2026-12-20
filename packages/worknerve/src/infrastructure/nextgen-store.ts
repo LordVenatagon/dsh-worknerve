@@ -16,6 +16,10 @@ type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; d
 export type ScheduleCursor = Readonly<{ stream: string; revision: number; digest: string; pendingThrough?: number }>;
 export type ScheduleCommit = Readonly<{
   cursor: ScheduleCursor; expectedVersion: number; subject: string; generation: number;
+  origin?: Readonly<{
+    rule: string; field: string; process: string; state: number; action: string;
+    snapshot: string; editId: string; auditId: string;
+  }>;
 }>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
@@ -170,6 +174,23 @@ export function createNextGenStore(database: Database) {
           generation INTEGER NOT NULL, binding TEXT NOT NULL,
           revision INTEGER NOT NULL CHECK(revision > 0), reading TEXT NOT NULL
         ) STRICT;`)
+    },
+    {
+      version: 5,
+      name: 'nextgen-schedule-origin',
+      revision: 'nextgen-schedule-origin-2026-12-20-2',
+      // Private refs for evidence review. Never synthesize native bindings
+      // for previous workspaces or copy the source pages into a projection.
+      apply: db => db.exec(`
+        CREATE TABLE nextgen_schedule_origin (
+          workspace_version INTEGER PRIMARY KEY REFERENCES nextgen_snapshot_version(version),
+          source_revision INTEGER NOT NULL, source_digest TEXT NOT NULL, audit_id TEXT NOT NULL,
+          binding TEXT NOT NULL, generation INTEGER NOT NULL, refs_json TEXT NOT NULL,
+          edit_id TEXT GENERATED ALWAYS AS (json_extract(refs_json,'$.editId')) NOT NULL,
+          snapshot_id TEXT GENERATED ALWAYS AS (json_extract(refs_json,'$.snapshot')) NOT NULL,
+          UNIQUE(binding,source_revision), UNIQUE(binding,audit_id),
+          UNIQUE(binding,edit_id), UNIQUE(binding,snapshot_id)
+        ) STRICT;`)
     }
   ]);
 
@@ -194,9 +215,20 @@ export function createNextGenStore(database: Database) {
     sourceRevision: Number(getMetaValue('sourceRevision') ?? 0), digest: getMetaValue('digest') ?? '',
     command: getMetaValue('command') ?? '', committedAt: getMetaValue('committedAt') ?? INITIAL_AT
   });
+  // Single synthetic writer. Arm the recovery fence *before* permitting any
+  // read. An interrupted process or failed revocation cannot leave a clean
+  // close behind. This is not protection against restoring an old database.
+  const guard = 'pendingGrant:A';
+  const owner = one('SELECT lower(hex(randomblob(16))) AS id').id;
+  let denied = run('INSERT OR IGNORE INTO nextgen_meta(key,value) VALUES(?,?)', guard, owner).changes !== 1;
+  let revoking = false;
+  let lastGeneration = one("SELECT generation FROM nextgen_grant WHERE subject='A'")?.generation ?? 0;
   const getGrant = (subject: string): Grant | undefined => {
+    if (subject === 'A' && denied) return { subject, active: false, generation: lastGeneration };
     const row = one('SELECT subject, active, generation FROM nextgen_grant WHERE subject = ?', subject);
-    return row ? Object.freeze({ subject: row.subject, active: row.active === 1, generation: row.generation }) : undefined;
+    if (!row) return;
+    const active = row.active === 1 && (subject !== 'A' || getMetaValue(guard) === owner);
+    return Object.freeze({ subject: row.subject, active, generation: row.generation });
   };
   const readVersion = (version: number): NextGenWorkspaceSnapshot | undefined => {
     const row = one('SELECT snapshot_json FROM nextgen_snapshot_version WHERE version = ?', version);
@@ -236,7 +268,36 @@ export function createNextGenStore(database: Database) {
     return c;
   }
 
-  // Seeing a later two-page revision is not permission to apply it. Keep
+  // Only the synthetic change desk promises one immutable edition per
+  // snapshot, edit and audit. These are separate namespaces within a binding.
+  // Compare every committed edition, not only the latest cursor.
+  function hasScheduleConflict(cursor: ScheduleCursor, origin: NonNullable<ScheduleCommit['origin']>) {
+    return !!one(`SELECT 1 FROM nextgen_schedule_origin
+      WHERE binding=? AND (source_revision<>? OR source_digest<>?)
+        AND (source_revision=? OR audit_id=? OR edit_id=? OR snapshot_id=?) LIMIT 1`,
+      cursor.stream, cursor.revision, cursor.digest, cursor.revision, origin.auditId, origin.editId, origin.snapshot);
+  }
+
+  // A server deadline is operational state. It survives a restart without
+  // changing the source cursor, workspace version or any personal receipts.
+  type ScheduleDelay = Readonly<{ stream: string; until: number; status: 'rate-limited' | 'unavailable' }>;
+  let delay: ScheduleDelay | undefined;
+  function scheduleDelay(stream: string) {
+    const text = getMetaValue('r101Retry');
+    if (!delay && text !== undefined) {
+      const saved = JSON.parse(text);
+      if (!saved || typeof saved.stream !== 'string' || !Number.isSafeInteger(saved.until) ||
+        !['rate-limited', 'unavailable'].includes(saved.status)) throw new Error('Invalid retry deadline');
+      delay = saved;
+    }
+    if (delay?.stream === stream && delay.until > Date.now()) return delay.status;
+  }
+  function deferSchedule(next: ScheduleDelay) {
+    delay = next;
+    run("INSERT INTO nextgen_meta(key,value) VALUES('r101Retry',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", json(next));
+  }
+
+  // Seeing a later revision is not permission to apply it. Keep
   // just the missing upper bound across a 204, a restart or a partial catch-up.
   // The same statement fences the cursor and the grant. No business commit.
   function recordScheduleGap(prior: ScheduleCursor, through: number, subject: string, generation: number): boolean {
@@ -251,7 +312,7 @@ export function createNextGenStore(database: Database) {
 
   function applyObservation(input: Readonly<{
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
-    committedAt: string; sourceRevision: number;
+    committedAt: string; sourceRevision: number; generation: number;
     schedule?: ScheduleCommit;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
       current: ReadonlyMap<string, Arrival>; enriched: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
@@ -264,15 +325,21 @@ export function createNextGenStore(database: Database) {
       if (!Number.isInteger(expectedEpoch) || expectedEpoch !== m.epoch) { database.exec('ROLLBACK'); return { status: 'stale-epoch' }; }
       const schedule = input.schedule;
       const checkpoint = scheduleCursor();
+      const grant = getGrant('A');
+      if (!grant?.active || grant.generation !== input.generation) {
+        database.exec('ROLLBACK'); return { status: 'stale-epoch' };
+      }
       if (schedule) {
-        const grant = getGrant(schedule.subject);
-        if (!grant?.active || grant.generation !== schedule.generation) {
+        if (grant.subject !== schedule.subject || grant.generation !== schedule.generation) {
           database.exec('ROLLBACK'); return { status: 'stale-epoch' };
         }
         if (m.version !== schedule.expectedVersion || (checkpoint
           ? checkpoint.stream !== schedule.cursor.stream || checkpoint.revision + 1 !== schedule.cursor.revision
           : m.version !== 0)) {
           database.exec('ROLLBACK'); return { status: 'stale' };
+        }
+        if (schedule.origin && hasScheduleConflict(schedule.cursor, schedule.origin)) {
+          database.exec('ROLLBACK'); return { status: 'conflict' };
         }
       } else if (checkpoint) {
         database.exec('ROLLBACK'); return { status: 'conflict' };
@@ -342,6 +409,12 @@ export function createNextGenStore(database: Database) {
       run('INSERT INTO nextgen_receipt(command,digest,source_revision,version,token,committed_at) VALUES(?,?,?,?,?,?)', command, digest, sourceRevision, version, token, committedAt);
       run('INSERT INTO nextgen_snapshot_version(version,digest,source_revision,snapshot_json,created_at) VALUES(?,?,?,?,?)', version, digest, sourceRevision, json(snapshot), committedAt);
       if (schedule) {
+        if (schedule.origin) {
+          const { auditId, ...refs } = schedule.origin;
+          run(`INSERT INTO nextgen_schedule_origin(workspace_version,source_revision,source_digest,audit_id,binding,generation,refs_json)
+            VALUES(?,?,?,?,?,?,?)`, version, schedule.cursor.revision, schedule.cursor.digest, auditId, schedule.cursor.stream,
+            schedule.generation, json({ format: 1, ...refs }));
+        }
         const pending = checkpoint?.pendingThrough;
         const cursor = pending && pending > schedule.cursor.revision
           ? { ...schedule.cursor, pendingThrough: pending } : schedule.cursor;
@@ -400,34 +473,48 @@ export function createNextGenStore(database: Database) {
   }
 
   function revoke(subject: string): NextGenGrantResult {
+    if (subject !== 'A') return { status: 'invalid' };
+    if (revoking) return { status: 'unavailable' };
+    // Fence every consumer and cancel outstanding reads synchronously, even
+    // if obtaining the write lock or persisting the revocation later fails.
+    denied = revoking = true;
+    const generation = lastGeneration + 1;
+    for (const listener of [...listeners]) { try { listener({ type: 'revoke', subject, generation }); } catch { /* isolated */ } }
     try {
       database.exec('BEGIN IMMEDIATE');
-      const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
-      if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
-      const generation = current.generation + 1;
       run('DELETE FROM nextgen_unread WHERE subject=?', subject);
       run('DELETE FROM nextgen_calendar WHERE subject=?', subject);
-      run('UPDATE nextgen_grant SET active = 0, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
+      const update = run('UPDATE nextgen_grant SET active = 0, generation = ?, updated_at = ? WHERE subject = ? AND generation=?',
+        generation, INITIAL_AT, subject, lastGeneration);
+      if (update.changes !== 1) throw new Error('Grant changed');
       database.exec('COMMIT');
-      for (const listener of [...listeners]) { try { listener({ type: 'revoke', subject, generation }); } catch { /* isolated */ } }
+      lastGeneration = generation;
       return { status: 'ok', authGeneration: generation };
     } catch { try { if (database.isTransaction !== false) database.exec('ROLLBACK'); } catch { /* ignore */ } return { status: 'unavailable' }; }
+    finally { revoking = false; }
   }
   function grant(subject: string): NextGenGrantResult {
+    if (subject !== 'A') return { status: 'invalid' };
+    if (revoking) return { status: 'unavailable' };
     try {
       database.exec('BEGIN IMMEDIATE');
       const current = one('SELECT active, generation FROM nextgen_grant WHERE subject = ?', subject);
       if (!current) { database.exec('ROLLBACK'); return { status: 'invalid' }; }
       // Another open DSH tab may have already restored this grant.
       // A delayed duplicate must not retire its observer or erase readings.
-      if (current.active === 1) {
+      if (current.active === 1 && !denied && getMetaValue(guard) === owner) {
         database.exec('COMMIT');
         return { status: 'ok', authGeneration: current.generation };
       }
       const generation = current.generation + 1;
       run('DELETE FROM nextgen_unread WHERE subject=?', subject);
-      run('UPDATE nextgen_grant SET active = 1, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
+      run('DELETE FROM nextgen_calendar WHERE subject=?', subject);
+      run('INSERT INTO nextgen_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', guard, owner);
+      const update = run('UPDATE nextgen_grant SET active = 1, generation = ?, updated_at = ? WHERE subject = ?', generation, INITIAL_AT, subject);
+      if (update.changes !== 1 || getMetaValue(guard) !== owner) throw new Error('Grant unavailable');
       database.exec('COMMIT');
+      lastGeneration = generation;
+      denied = false;
       for (const listener of [...listeners]) { try { listener({ type: 'grant', subject, generation }); } catch { /* isolated */ } }
       return { status: 'ok', authGeneration: generation };
     } catch { try { if (database.isTransaction !== false) database.exec('ROLLBACK'); } catch { /* ignore */ } return { status: 'unavailable' }; }
@@ -592,6 +679,11 @@ export function createNextGenStore(database: Database) {
   function subscribe(listener: (change: NextGenStoreChange) => void): () => void {
     listeners.add(listener); return () => { listeners.delete(listener); };
   }
-  return { meta, getGrant, scheduleCursor, recordScheduleGap, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close: () => database.close() };
+  function close() {
+    try {
+      if (!denied) run('DELETE FROM nextgen_meta WHERE key=? AND value=?', guard, owner);
+    } finally { database.close(); }
+  }
+  return { meta, getGrant, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

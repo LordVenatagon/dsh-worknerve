@@ -1,6 +1,7 @@
 import type { NextGenCalendarSubscription, NextGenWorkCalendar } from '@worknerve/contracts/nextgen';
 import { mapCalendar, pinCalendar } from '../domains/adapter/calendar.ts';
 import type { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
+import { boundedSourceRead } from './source-read.ts';
 
 type CalendarStore = Pick<ReturnType<typeof openNextGenStore>,
   'getGrant' | 'subscribe' | 'calendarCheckpoint' | 'commitCalendar' | 'forgetCalendar'>;
@@ -34,7 +35,11 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     if (!grant?.active) return;
     const scope = { subject, generation: grant.generation, key };
     const lifetime = new AbortController();
-    const live = () => !lifetime.signal.aborted && store.getGrant(subject)?.generation === scope.generation;
+    const live = () => {
+      if (lifetime.signal.aborted) return false;
+      const current = store.getGrant(subject);
+      return current?.active && current.generation === scope.generation;
+    };
     let unwatch: (() => void) | undefined;
     let pending: Promise<void> | undefined;
     let dirty = false;
@@ -57,18 +62,12 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       try {
         while (dirty && live()) {
           dirty = false;
-          const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]);
-          let cancel: (() => void) | undefined;
           try {
-            const deadline = new Promise<undefined>(resolve => {
-              cancel = () => resolve(undefined);
-              signal.addEventListener('abort', cancel, { once: true });
-            });
             const previous = store.calendarCheckpoint(scope);
             const checkpoint = previous?.revision ?? 0;
-            const raw = await Promise.race([source.read({ signal, checkpoint }), deadline]);
+            const raw = await boundedSourceRead(lifetime.signal, signal => source.read({ signal, checkpoint }));
             if (!live() || dirty) continue;
-            let reading = !signal.aborted && target && mapCalendar(target, raw);
+            let reading = target && mapCalendar(target, raw);
             if (!reading) { unavailable(); continue; }
             // An ICS file has no monotonic whole-feed revision. A refresh
             // with identical normalized content reuses the original basis.
@@ -82,8 +81,6 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
             publish({ ...reading, label, state: 'current', sequence: current.sequence + 1 });
           } catch {
             if (live() && !dirty) unavailable();
-          } finally {
-            if (cancel) signal.removeEventListener('abort', cancel);
           }
         }
       } finally { pending = undefined; }

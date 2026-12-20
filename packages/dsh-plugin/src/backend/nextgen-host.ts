@@ -2,6 +2,7 @@
 // The legacy R-101 workbench routes/mode stay untouched; authentication uses the
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
+import { parseStrictJson } from '@worknerve/contracts/delta';
 import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
@@ -10,15 +11,30 @@ import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRev
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
 
-function readJson(request: any): Promise<JsonObject> {
-  return new Promise(async resolve => {
-    const chunks: Buffer[] = [];
-    try {
-      for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-      resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as JsonObject : {});
-    } catch { resolve({}); }
-  });
+// One small control envelope. Decode once, including across split UTF-8
+// sequences, and reject duplicates before a command can be selected.
+async function readControl(request: any): Promise<JsonObject | undefined> {
+  const bytes = Buffer.alloc(1024);
+  let size = 0;
+  try {
+    const input = request.iterator?.({ destroyOnReturn: false }) ?? request;
+    for await (const chunk of input) {
+      if (Buffer.byteLength(chunk) > bytes.length - size) {
+        request.resume?.();
+        return;
+      }
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += value.copy(bytes, size);
+    }
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
+    const parsed = parseStrictJson(text);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) return;
+    const body = parsed.value as JsonObject;
+    if (typeof body.action !== 'string' || !Object.hasOwn(body, 'action')) return;
+    const seen = body.action === 'seen';
+    if (seen && (!Object.hasOwn(body, 'receipt') || typeof body.receipt !== 'string')) return;
+    if (Object.keys(body).length === (seen ? 2 : 1)) return body;
+  } catch { /* unreadable or interrupted */ }
 }
 
 // Ordinary replays stay pinned. Trusted hosts may opt into system time.
@@ -44,7 +60,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
   if (!mode) return;
   const trace = options.trace;
   const url = process.env.WORKNERVE_DSH_NEXTGEN_R101_URL;
-  const source = url === undefined ? undefined : scheduleFeed(url, trace);
+  const audit = process.env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT;
+  if (url !== undefined && audit !== undefined) throw new Error('Choose one synthetic schedule operation');
+  const source = audit !== undefined ? scheduleFeed({ audit: JSON.parse(audit) }, trace)
+    : url === undefined ? undefined : scheduleFeed(url, trace);
   const evaluationClock = source && deadlineClock(process.env.WORKNERVE_DSH_NEXTGEN_CLOCK);
   const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
@@ -55,6 +74,13 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
   const streams = new Set<() => void>();
   let stopping = false;
 
+  async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>, stillCurrent?: () => boolean) {
+    if (active.meta().version !== 0 || !active.openView('A')) return;
+    const initial = await active.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1),
+      { expectedEpoch: active.meta().epoch, stillCurrent });
+    if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
+  }
+
   async function ensureRuntime() {
     if (stopping) throw new Error('NextGen stopped');
     if (runtime) return runtime;
@@ -62,12 +88,9 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
           databasePath, calendar: options.calendar ?? (await demoCalendar!).subscription, ...(evaluationClock ? { evaluationClock } : {}),
-          ...(source ? { r101Stream: source.stream } : {})
+          ...source?.binding
         });
-        if (created.meta().version === 0) {
-          const initial = await created.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
-          if (initial.status !== 'ok') { created.close(); throw new Error('NextGen initial observation failed: ' + initial.status); }
-        }
+        try { await bootstrap(created); } catch (error) { created.close(); throw error; }
         if (stopping) { created.close(); throw new Error('NextGen stopped'); }
         runtime = created;
         source?.start(created);
@@ -78,7 +101,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     return opening;
   }
 
-  ctx.effect(() => async () => {
+  async function dispose() {
     stopping = true;
     source?.stop();
     for (const close of [...streams]) { try { close(); } catch { /* release observers */ } }
@@ -87,6 +110,21 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     const active = runtime; runtime = undefined;
     if (active) { try { active.close(); } catch { /* best-effort close */ } }
     if (trace) console.log('WORKNERVE_NEXTGEN_RELEASED');
+  }
+  ctx.effect(() => {
+    // Windows child.kill bypasses normal effect disposal. Only the isolated
+    // trial launcher supplies this parent channel. It can stop, never grant.
+    const onMessage = (message: unknown) => {
+      if (message !== 'WORKNERVE_TRIAL_CLOSE') return;
+      void dispose().then(() => {
+        if (process.connected) process.send?.('WORKNERVE_TRIAL_CLOSED', () => {});
+      });
+    };
+    if (process.env.WORKNERVE_DSH_TRIAL_IPC === '1' && process.send) process.on('message', onMessage);
+    return async () => {
+      process.off('message', onMessage);
+      await dispose();
+    };
   });
 
   const register = (path: string, handler: (request: any, response: any) => Promise<void> | void) => {
@@ -255,45 +293,64 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     const allowed = admit(request);
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
     if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { ok: false, result: { status: 'forbidden' } }, 403);
-    const active = await ensureRuntime();
-    const body = await readJson(request);
-    const action = typeof body.action === 'string' ? body.action : '';
+    const active = runtime ?? await ensureRuntime();
+    const command = active.beginControl();
+    const denied = () => { if (!response.writableEnded) send(response, { ok: false }, 403); };
+    const current = (guard = command) => !stopping && active === runtime && guard.current()
+      && !request.aborted && !request.signal?.aborted && request.complete !== false
+      && (!request.destroyed || request.complete === true)
+      && !request.socket?.destroyed && !response.destroyed && !response.writableEnded
+      && sameOrigin(request) && admit(request).ok;
+    const body = await readControl(request);
+    if (!current()) return denied();
+    if (!body) return send(response, { ok: false, result: { status: 'invalid' } }, 400);
+    const { action } = body;
+    const { view } = command;
     try {
       if (action === 'seen') {
-        const view = active.openView('A');
-        if (!view) return send(response, { ok: false }, 403);
+        if (!view) return denied();
         if (typeof body.receipt !== 'string' || !view.markSeen(body.receipt)) return send(response, { ok: false }, 400);
         return send(response, { ok: true });
       }
       if (action === 'calendar-next') {
-        const view = active.openView('A');
-        if (!view) return send(response, { ok: false }, 403);
-        if (Object.keys(body).some(k => k !== 'action')) return send(response, { ok: false }, 400);
+        if (!view) return denied();
         if (!demoCalendar) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
-        await (await demoCalendar).notify();
+        const demo = await demoCalendar;
+        if (!current()) return denied();
+        await demo.notify();
+        if (!current()) return denied();
         const result = view.query({ kind: 'workspace' });
         if (result.status !== 'ok' || !('snapshot' in result)) return send(response, { ok: false }, 403);
-        const current = result.snapshot.workCalendar;
-        return send(response, { ok: current?.state === 'current', sequence: current?.sequence });
+        const calendar = result.snapshot.workCalendar;
+        return send(response, { ok: calendar?.state === 'current', sequence: calendar?.sequence });
       }
       if (action === 'next') {
+        if (!view) return denied();
         if (source) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
-        const current = active.meta().sourceRevision;
-        const target = builtinNextGenRevisions.find(revision => revision > current);
+        const prior = active.meta().sourceRevision;
+        const target = builtinNextGenRevisions.find(revision => revision > prior);
         if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
-        const result = await active.ingest(buildBuiltinNextGenRevision(target), { expectedEpoch: active.meta().epoch });
+        const result = await active.ingest(buildBuiltinNextGenRevision(target),
+          { expectedEpoch: active.meta().epoch, stillCurrent: current });
+        if (!current()) return denied();
         if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'revoke') {
         const result = active.revoke('A');
-        if (result.status === 'ok') source?.stop();
+        source?.stop();
         if (trace) console.log('WORKNERVE_NEXTGEN_REVOKE ' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'grant') {
         const result = active.grant('A');
-        if (result.status === 'ok') source?.start(active);
+        if (result.status === 'ok') {
+          const granted = active.beginControl();
+          if (granted.view?.generation !== result.authGeneration || !current(granted)) return denied();
+          await bootstrap(active, () => current(granted));
+          if (!current(granted)) return denied();
+          source?.start(active);
+        }
         if (trace) console.log('WORKNERVE_NEXTGEN_GRANT ' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }

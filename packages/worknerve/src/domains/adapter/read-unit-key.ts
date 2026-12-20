@@ -11,3 +11,17 @@ export function resolveReadUnitKey(unit: unknown): ResolvedReadUnitKey {
   if (key === undefined) return { status: 'invalid' };
   return { status: 'ok', key, unit: unit as SourceUnitIdentity };
 }
+
+// A resource/window and a particular account are execution bindings, never
+// claims a page may change. Preserve the original calendar key on upgrade.
+export function pinReadScope(binding: Readonly<{
+  unit: SourceUnitIdentity; subject: string; accountBinding: string;
+}>, resource: readonly (string | boolean | undefined)[]) {
+  const unit = resolveReadUnitKey(binding.unit);
+  const { subject, accountBinding } = binding;
+  if (unit.status !== 'ok' || [subject, accountBinding].some(
+    value => typeof value !== 'string' || !value.trim() || value.length > 160
+  )) return;
+  return Object.freeze({ subject, accountBinding, unit: unit.key,
+    key: JSON.stringify([unit.key, accountBinding, ...resource]) });
+}

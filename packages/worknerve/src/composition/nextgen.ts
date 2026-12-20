@@ -8,6 +8,7 @@ import type {
   NextGenSourceSnapshot, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
+import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
 import { scheduleSource } from './schedule-source.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
@@ -50,6 +51,8 @@ export interface NextGenWorkspaceRuntimeOptions {
   readonly databasePath: string;
   /** Isolated two-page synthetic R-101 stream. Only the initial portfolio is ingested wholesale. */
   readonly r101Stream?: string;
+  /** A fixed synthetic audit operation, mutually exclusive with r101Stream. */
+  readonly r101Source?: ReleaseSource;
   readonly calendar?: NextGenCalendarSubscription;
   /** Only current granted projections use this trusted clock. Omit for fixed replay. */
   readonly evaluationClock?: Readonly<{ kind: 'system' | 'trial'; now(): number }>;
@@ -64,29 +67,40 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   const store = openNextGenStore(options.databasePath);
   let closed = false;
   let schedule: ReturnType<typeof scheduleSource>;
-  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit); }
+  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source); }
   catch (error) { store.close(); throw error; }
+  // A pending control may have started without any readable view. Even a
+  // failed withdrawal retires it. This local guard is never serialized.
+  let access = Symbol();
+  const unbindAccess = store.subscribe(event => {
+    if ((event.type === 'grant' || event.type === 'revoke') && event.subject === 'A') access = Symbol();
+  });
   const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   const clock = options.evaluationClock;
   const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
 
-  async function ingest(raw: unknown, opts: { expectedEpoch?: number } = {}): Promise<NextGenApplyResult> {
+  async function ingest(raw: unknown, opts: { expectedEpoch?: number; stillCurrent?: () => boolean } = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
     const bootstrap = schedule.bootstrap();
-    if (options.r101Stream && !bootstrap) return { status: 'conflict' };
-    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap);
+    if (schedule.enabled && !bootstrap) return { status: 'conflict' };
+    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap, opts.stillCurrent);
   }
 
-  async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit): Promise<NextGenApplyResult> {
+  async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit,
+    authorized?: () => boolean): Promise<NextGenApplyResult> {
+    const grant = store.getGrant('A');
+    if (!grant?.active) return { status: 'unavailable' };
     const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
     const observation = mapped.observation;
     const canonical = canonicalJsonText(observation);
     const hex = await sha256Hex(canonical);
-    if (closed) return { status: 'unavailable' };
+    // After the final yield, cancel before entering the synchronous transaction.
+    // The store still checks the durable generation and predecessor under lock.
+    if (closed || (authorized && !authorized())) return { status: 'unavailable' };
     return store.applyObservation({
       observation, arrivals: nextGenArrivals, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
-      expectedEpoch, ...(schedule ? { schedule } : {}),
+      expectedEpoch, generation: grant.generation, ...(schedule ? { schedule } : {}),
       committedAt: observation.observedAt, sourceRevision: observation.sourceRevision
     });
   }
@@ -154,13 +168,14 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     if (!first || !first.active) return undefined;
     const generation = first.generation;
     const authorized = () => {
+      if (closed) return false;
       const grant = store.getGrant(subject);
       return !!grant && grant.active && grant.generation === generation;
     };
     return {
       subject, generation,
       hasR101Gap() {
-        return !closed && !!options.r101Stream && authorized() && store.scheduleCursor()?.pendingThrough !== undefined;
+        return !closed && schedule.enabled && authorized() && store.scheduleCursor()?.pendingThrough !== undefined;
       },
       query(selector: NextGenQuery): NextGenQueryResult {
         if (closed || !authorized()) return { status: 'unavailable', reason: 'grant-required' };
@@ -256,9 +271,15 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   return {
     ingest,
     receiveR101: schedule.receive,
+    pollR101: schedule.poll,
     calendarReady: () => calendar?.ready() ?? Promise.resolve(),
     openView,
+    beginControl() {
+      const start = access;
+      return { view: openView('A'), current: () => !closed && start === access };
+    },
     query(subject: string, selector: NextGenQuery): NextGenQueryResult {
+      if (closed) return { status: 'unavailable', reason: 'grant-required' };
       const view = openView(subject);
       if (!view) {
         const existing = store.getGrant(subject);
@@ -271,11 +292,13 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     meta: () => store.meta(),
     close(): void {
       if (closed) return;
+      closed = true;
+      unbindAccess();
       for (const finish of [...observerClosers]) {
         try { finish('closed'); } catch { /* observer isolated */ }
       }
       observerClosers.clear();
-      closed = true;
+      schedule.close();
       calendar?.close();
       store.close();
     }

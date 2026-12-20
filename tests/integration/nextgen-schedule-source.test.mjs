@@ -66,7 +66,18 @@ test('two-page schedule updates the portfolio, both SQL reads, source evidence, 
   for (const key of ['people', 'events', 'systems', 'documents', 'edges', 'evidence', 'agentActivities'])
     assert.deepEqual(last[key], initial[key]);
   assert.deepEqual(last.unread.map(n => n.id), ['R-101/change/1']);
+  // An existing v4 database has no native audit reference to infer. Simulate
+  // that upgrade without modifying its snapshots, receipt or legacy cursor.
+  env.runtime.close();
+  const old = new DatabaseSync(env.options.databasePath);
+  try {
+    old.exec("DROP TABLE nextgen_schedule_origin; DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=5");
+  } finally { old.close(); }
   env.restart();
+  const upgraded = new DatabaseSync(env.options.databasePath, { readOnly: true });
+  try {
+    assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM nextgen_schedule_origin').get().n, 0);
+  } finally { upgraded.close(); }
   assert.equal(await env.runtime.receiveR101(after => { assert.equal(after, 8); return incoming(8); }), 'replayed');
   assert.equal(await env.receive(incoming(7)), 'stale');
   assert.deepEqual(env.read(), last);

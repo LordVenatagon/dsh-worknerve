@@ -1,5 +1,5 @@
 import type { NextGenCalendarEntry, NextGenCalendarObservation, NextGenCalendarReading, NextGenCalendarSubscription } from '@worknerve/contracts/nextgen';
-import { resolveReadUnitKey } from './read-unit-key.ts';
+import { pinReadScope, resolveReadUnitKey } from './read-unit-key.ts';
 import { isValidNextGenTimeZone, parseCalendarDays, parseNextGenDate, parseNextGenInstant } from './nextgen.ts';
 
 const bounded = (s: string) => typeof s === 'string' && s.trim().length > 0 && s.length <= 160;
@@ -7,17 +7,15 @@ const bounded = (s: string) => typeof s === 'string' && s.trim().length > 0 && s
 /** Freeze the approved read target before calling the adapter. Changing an
  * account or date window must never inherit another subscription's cursor. */
 export function pinCalendar(source: NextGenCalendarSubscription) {
-  const unit = resolveReadUnitKey(source.unit);
   const businessTimeZone = isValidNextGenTimeZone(source.businessTimeZone);
   const from = parseNextGenDate(source.from), through = parseNextGenDate(source.through);
-  const { subject, accountBinding, label } = source;
-  if (unit.status !== 'ok' || !bounded(subject) || !bounded(accountBinding) || !bounded(label)
-    || !businessTimeZone || !from || !through || from > through) return undefined;
+  const { label } = source;
+  if (!bounded(label) || !businessTimeZone || !from || !through || from > through) return undefined;
   const days = (Date.parse(through) - Date.parse(from)) / 86400000 + 1;
   if (days > 3 * 366) return undefined;
   const contentVersion = source.versioning === 'content';
-  const key = JSON.stringify([unit.key, accountBinding, businessTimeZone, from, through, source.resourceKey, contentVersion]);
-  return Object.freeze({ subject, accountBinding, label, key, contentVersion, unit: unit.key, businessTimeZone, from, through, days });
+  const scope = pinReadScope(source, [businessTimeZone, from, through, source.resourceKey, contentVersion]);
+  return scope && Object.freeze({ ...scope, label, contentVersion, businessTimeZone, from, through, days });
 }
 
 export type PinnedCalendar = NonNullable<ReturnType<typeof pinCalendar>>;
