@@ -223,6 +223,130 @@ test('Independent reads can finish in either order. Cancellation, revocation and
   assert.equal(env.runtime.meta().version, 3);
 });
 
+for (const harbour of ['offline', 'empty']) {
+  test('A shared ' + harbour + ' result cannot suppress the other source in a later joint commit', async t => {
+    const started = Promise.withResolvers(), other = Promise.withResolvers();
+    const release = Promise.withResolvers(), rename = Promise.withResolvers();
+    let active = false, attempts = 0;
+    const env = environment(t, {
+      harbour: { async read({ unavailable }) {
+        if (!active) return taskTrial.harbour(1);
+        attempts++;
+        started.resolve();
+        await release.promise;
+        return harbour === 'offline' ? unavailable() : taskTrial.harbour(2);
+      } },
+      meadow: { read() {
+        if (!active) return taskTrial.meadow(1);
+        other.resolve();
+        return rename.promise;
+      } }
+    });
+    await env.apply(1);
+    const selected = target(env.current().find(row => row.reference.source === '青禾'));
+    assert.ok(env.session().mutate({ version: 1, revision: 0, target: selected, action: 'focus', requestId: 'task' }));
+    active = true;
+    const one = env.runtime.refreshTasks('harbour');
+    await started.promise;
+    const both = env.runtime.refreshTasks();
+    await other.promise;
+    release.resolve();
+    const first = await one;
+    assert.equal(first.version, 2);
+    assert.equal(attempts, 1);
+    rename.resolve(taskTrial.meadow(2));
+    const second = await both;
+    assert.equal(second.status, 'ok');
+    assert.equal(second.version, 3);
+    assert.deepEqual(second.taskSources[0], first.taskSources[0]);
+    assert.equal(second.taskSources[1].receivedIn, 3);
+    assert.equal(second.sourceRevision, 1);
+    assert.equal(attempts, 1);
+    env.restart();
+    assert.equal(env.session().page().links[0].title, '核对交付边界');
+    assert.equal((await env.runtime.refreshTasks()).token, second.token);
+  });
+}
+
+for (const race of ['same', 'conflict', 'ABA', 'cancelled', 'bad phase']) {
+  test('A delayed joint read reconciles a matching rename only once — ' + race, async t => {
+    const entered = Promise.withResolvers(), delayed = Promise.withResolvers();
+    const controller = new AbortController();
+    let active = false, mode = 'rename';
+    const env = environment(t, {
+      harbour: { async read({ unavailable }) {
+        if (!active) return taskTrial.harbour(1);
+        entered.resolve();
+        await delayed.promise;
+        if (race !== 'bad phase') return unavailable();
+        const page = taskTrial.harbour(3);
+        return { revision: 82, items: [{ ...page.items[0], phase: 'PH-102-1' }] };
+      } },
+      meadow: { read({ unavailable }) {
+        if (!active) return taskTrial.meadow(1);
+        if (mode === 'down') return unavailable();
+        return taskTrial.meadow(mode === 'replacement' ? 3 : 2);
+      } }
+    });
+    await env.apply(1);
+    active = true;
+    const both = env.runtime.refreshTasks(undefined, { signal: controller.signal });
+    await entered.promise;
+    const first = await env.runtime.refreshTasks('meadow');
+    assert.equal(first.version, 2);
+    if (race === 'ABA' || race === 'conflict') {
+      mode = race === 'ABA' ? 'down' : 'replacement';
+      assert.equal((await env.runtime.refreshTasks('meadow')).version, 3);
+      if (race === 'ABA') {
+        mode = 'rename';
+        assert.equal((await env.runtime.refreshTasks('meadow')).version, 4);
+      }
+    }
+    const prior = env.runtime.meta();
+    if (race === 'cancelled') controller.abort();
+    delayed.resolve();
+    const result = await both;
+    if (race === 'same') {
+      assert.equal(result.status, 'ok');
+      assert.deepEqual(result.taskSources[1], first.taskSources[1]);
+      assert.equal(result.taskSources[0].state, 'unavailable');
+      assert.equal(result.version, 3);
+    } else {
+      assert.equal(result.status, race === 'cancelled' ? 'unavailable' : race === 'bad phase' ? 'invalid' : 'stale');
+      assert.deepEqual(env.runtime.meta(), prior);
+    }
+  });
+}
+
+for (const race of ['same revision with different evidence', 'changed portfolio']) {
+  test('Joint reads reject ' + race, async t => {
+    const env = environment(t);
+    await env.apply(1);
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const changedBase = race === 'changed portfolio';
+    const slow = changedBase ? 1 : 2;
+    env.ports.harbour = async sample => {
+      if (sample === slow) { entered.resolve(); await release.promise; }
+      return taskTrial.harbour(1);
+    };
+    env.ports.meadow = sample => {
+      if (sample === slow) return taskTrial.meadow(2);
+      if (changedBase) return taskTrial.meadow(1);
+      const page = taskTrial.meadow(2);
+      return { ...page, items: [{ ...page.items[0], title: 'different evidence' }] };
+    };
+    const pending = env.apply(slow);
+    await entered.promise;
+    const first = await (changedBase ? env.apply(2) : env.runtime.refreshTasks('meadow'));
+    assert.equal(first.version, 2);
+    release.resolve();
+    assert.equal((await pending).status, 'stale');
+    assert.equal(env.runtime.meta().digest, first.digest);
+    assert.equal(env.current().find(t => t.reference.source === '青禾').title,
+      changedBase ? '核对交付范围' : 'different evidence');
+  });
+}
+
 test('A non-cooperating port can time out without losing its peer or applying a late reply', async t => {
   const entered = Promise.withResolvers(), delayed = Promise.withResolvers();
   let slow = false;

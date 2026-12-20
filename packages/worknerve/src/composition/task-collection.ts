@@ -78,13 +78,28 @@ export function taskCollection(store: NextGenStore, ports: TaskReaders, closed: 
       if (!current()) return unavailable;
       const latest = store.meta();
       const prior = latest.version === version ? previous?.taskSources : store.taskStatus(latest.version);
-      const changed = latest.version !== version && (latest.sourceRevision !== previous?.sourceRevision ||
-        staged.some(({ unit }) => (prior?.find(p => p.source === unit.source)?.changedIn ?? 0) > version));
-      const joined = composeTasks(base, units.map(unit => ({
+      const changedBase = latest.version !== version && latest.sourceRevision !== previous?.sourceRevision;
+      const inputs = units.map(unit => ({
         source: unit.source, checkpoint: store.taskCheckpoint(unit.unit),
         prior: prior?.find(p => p.source === unit.source), result: staged.find(s => s.unit === unit)?.result
-      })), latest.version + 1);
+      }));
+      const joined = composeTasks(base, inputs, latest.version + 1);
       if (!joined) return invalid;
+      // An overlapping commit may already have published exactly one of
+      // our reads. Its immediate predecessor must still be the status we
+      // started from. Comparing just the latest value would miss an outage
+      // and recovery at the same revision. No history scan is necessary.
+      if (!changedBase) for (const { source, prior: status, result, checkpoint } of inputs) {
+        if (!result || !status || status.changedIn <= version) continue;
+        const start = previous?.taskSources?.find(s => s.source === source);
+        const before = status.changedIn === version + 1 ? start
+          : store.taskStatus(status.changedIn - 1)?.find(s => s.source === source);
+        if (!start || before?.changedIn !== start.changedIn) return { status: 'stale' };
+        const same = result === 'unavailable'
+          ? status.state === 'unavailable' && status.receivedIn === start.receivedIn
+          : status.state === 'current' && checkpoint && canonicalJsonText(result) === canonicalJsonText(checkpoint.read);
+        if (!same) return { status: 'stale' };
+      }
       const { reads } = joined;
       const observation = { ...joined.observation, taskBaseDigest };
       const hex = await sha256Hex(canonicalJsonText({ observation, reads }));
@@ -93,7 +108,7 @@ export function taskCollection(store: NextGenStore, ports: TaskReaders, closed: 
       // Two waiters for the same observation can recover the same receipt.
       // A different result on an obsolete dependency must never be installed.
       const digest = 'nextgen-observation:' + hex;
-      if (changed && latest.digest !== digest) return { status: 'stale' };
+      if (changedBase && latest.digest !== digest) return { status: 'stale' };
       const result = store.applyObservation({
         observation, tasks: { expectedVersion: latest.version, reads }, arrivals: nextGenArrivals, continuesTestFeeds,
         command: 'nextgen-source:' + hex, digest, expectedEpoch: epoch,
