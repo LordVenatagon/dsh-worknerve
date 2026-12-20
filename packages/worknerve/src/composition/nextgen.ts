@@ -82,6 +82,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit,
     authorized?: () => boolean): Promise<NextGenApplyResult> {
+    const grant = store.getGrant('A');
+    if (!grant?.active) return { status: 'unavailable' };
     const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
     const observation = mapped.observation;
@@ -92,7 +94,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     if (closed || (authorized && !authorized())) return { status: 'unavailable' };
     return store.applyObservation({
       observation, arrivals: nextGenArrivals, command: 'nextgen-source:' + hex, digest: 'nextgen-observation:' + hex,
-      expectedEpoch, ...(schedule ? { schedule } : {}),
+      expectedEpoch, generation: grant.generation, ...(schedule ? { schedule } : {}),
       committedAt: observation.observedAt, sourceRevision: observation.sourceRevision
     });
   }
@@ -160,6 +162,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     if (!first || !first.active) return undefined;
     const generation = first.generation;
     const authorized = () => {
+      if (closed) return false;
       const grant = store.getGrant(subject);
       return !!grant && grant.active && grant.generation === generation;
     };
@@ -266,6 +269,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     calendarReady: () => calendar?.ready() ?? Promise.resolve(),
     openView,
     query(subject: string, selector: NextGenQuery): NextGenQueryResult {
+      if (closed) return { status: 'unavailable', reason: 'grant-required' };
       const view = openView(subject);
       if (!view) {
         const existing = store.getGrant(subject);
@@ -278,11 +282,11 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     meta: () => store.meta(),
     close(): void {
       if (closed) return;
+      closed = true;
       for (const finish of [...observerClosers]) {
         try { finish('closed'); } catch { /* observer isolated */ }
       }
       observerClosers.clear();
-      closed = true;
       schedule.close();
       calendar?.close();
       store.close();

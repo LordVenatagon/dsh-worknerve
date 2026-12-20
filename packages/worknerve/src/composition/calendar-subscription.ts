@@ -35,7 +35,11 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     if (!grant?.active) return;
     const scope = { subject, generation: grant.generation, key };
     const lifetime = new AbortController();
-    const live = () => !lifetime.signal.aborted && store.getGrant(subject)?.generation === scope.generation;
+    const live = () => {
+      if (lifetime.signal.aborted) return false;
+      const current = store.getGrant(subject);
+      return current?.active && current.generation === scope.generation;
+    };
     let unwatch: (() => void) | undefined;
     let pending: Promise<void> | undefined;
     let dirty = false;

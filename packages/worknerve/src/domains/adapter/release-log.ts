@@ -5,7 +5,7 @@ import { parseNextGenInstant } from './nextgen.ts';
 
 export type ReleaseScope = Readonly<{ tenant: string; project: string; accountBinding: string; ticket: string }>;
 export type ReleasePage = Readonly<{ status: 'ok'; body: unknown }>
-  | Readonly<{ status: 'invalid' | 'unavailable' | 'unchanged' | 'incomplete' }>;
+  | Readonly<{ status: 'invalid' | 'unavailable' | 'rate-limited' | 'unchanged' | 'incomplete' }>;
 export type ReleaseReader = (cursor: string | null) => Promise<ReleasePage>;
 type NativeRecord = Readonly<{ page: number; data: Readonly<Record<string, unknown>> }>;
 export type ReleaseObservation = Readonly<{
@@ -33,7 +33,7 @@ export async function readReleaseLog(scope: ReleaseScope, read: ReleaseReader) {
   const records: NativeRecord[] = [];
   for (let page = 1; page <= layout.length; page++) {
     const fail = (reason: 'scope' | 'shape' | 'pagination' | 'edition' | 'coverage' | 'transport',
-      status: 'invalid' | 'unavailable' | 'incomplete' = 'invalid') => ({ status, reason, page } as const);
+      status: 'invalid' | 'unavailable' | 'rate-limited' | 'incomplete' = 'invalid') => ({ status, reason, page } as const);
     const response = await read(cursor);
     if (response.status === 'unchanged')
       return page === 1 ? { status: 'unchanged' } as const : fail('coverage', 'incomplete');

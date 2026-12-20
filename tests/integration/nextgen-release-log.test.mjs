@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { buildR101SourceBaseline, createNextGenWorkspaceRuntime, subscribeICalendar } from '@worknerve/dsh-plugin/backend';
 import { readReleaseLog } from '../../packages/worknerve/src/domains/adapter/release-log.ts';
 import { mapRelease, pinReleaseSource, previewReleaseMapping } from '../../packages/worknerve/src/domains/adapter/release-mapping.ts';
+import { scheduleFeed } from '../../packages/dsh-plugin/src/backend/nextgen-schedule.ts';
 import { trialReleasePages } from '../../scripts/trial-release-log.mjs';
 
 // ED01-A / SDK-01,03,08, DD05 §4 and FR-03/04. The raw publisher does
@@ -232,6 +233,66 @@ test('only a bound operation can read and commit. Native editions survive restar
   assert.throws(() => createNextGenWorkspaceRuntime({ ...env.options, r101Stream: 'orchid' }), /stream/);
 });
 
+test('native identity covers all normalized records and each committed edit, snapshot and audit before gap detection', async t => {
+  const env = await exercise(t);
+  assert.equal(await env.poll(), 'ok');
+  const reverse = row => Object.fromEntries(Object.entries(row).reverse());
+  const equivalent = compact(pages());
+  equivalent[0].records[2].time = '2026-12-15T10:30:00+08:00';
+  equivalent[0].captured = '2026-12-15T10:30:05+08:00';
+  equivalent[0].records = equivalent[0].records.map(reverse);
+  env.source = equivalent.map(reverse);
+  assert.equal(await env.poll(), 'replayed');
+
+  function edition(sequence) {
+    const raw = pages(8);
+    if (sequence === 8) return raw;
+    raw.forEach(page => Object.assign(page, { sequence, snapshot: 'snapshot-' + sequence }));
+    const edit = 'CHANGE-' + sequence;
+    const values = { before: '2026-12-22', after: '2026-12-24' };
+    change(raw, 0, { shipOn: values.after });
+    change(raw, 1, { ...values, id: edit });
+    change(raw, 2, { ...values, id: 'CEDAR-' + sequence, edit, sequence });
+    return raw;
+  }
+  function editId(raw, id) { change(raw, 1, { id }); change(raw, 2, { edit: id }); }
+  for (const next of [8, 9]) {
+    env.restart();
+    const before = env.state(), baseline = env.read(), events = [];
+    env.runtime.openView('A').observe({ kind: 'workspace' }, { onEvent: event => events.push(event.type) });
+    const changed = pages();
+    change(changed, 0, { plannedDate: '2026-12-21' }); // testing date is still part of the source edition
+    env.source = changed;
+    assert.equal(await env.poll(), 'conflict');
+    for (const sequence of [next, 11]) for (const reuse of [
+      raw => editId(raw, 'CHANGE-7'),
+      raw => change(raw, 2, { id: 'CEDAR-7' }),
+      raw => raw.forEach(page => { page.snapshot = 'snapshot-7'; })
+    ]) {
+      const raw = edition(sequence);
+      reuse(raw);
+      env.source = raw;
+      assert.equal(await env.poll(), 'conflict', String(reuse));
+    }
+    env.source = pages();
+    assert.equal(await env.poll(), next === 8 ? 'replayed' : 'stale');
+    assert.deepEqual(env.state(), before);
+    assert.deepEqual(env.read(), baseline);
+    assert.deepEqual(events, ['snapshot']);
+    assert.equal(env.runtime.openView('A').hasR101Gap(), false);
+    const valid = edition(next);
+    if (next === 9) {
+      // The same text can legitimately identify different kinds of record.
+      editId(valid, 'CEDAR-7');
+      change(valid, 2, { id: 'CHANGE-7' });
+    }
+    env.source = valid;
+    assert.equal(await env.poll(), 'ok');
+  }
+  assert.equal(env.state().origins, 3);
+  assert.equal(row(env.read()).currentPlan, '2026-12-24');
+});
+
 test('invalid and incomplete native observations have no business, receipt, unread, checkpoint or stream effects', async t => {
   const env = await exercise(t);
   const before = env.state(), events = [];
@@ -251,7 +312,7 @@ test('invalid and incomplete native observations have no business, receipt, unre
   assert.equal(await env.poll(), 'incomplete');
   for (const [reply, expected] of [
     [(_, res) => res.writeHead(302, { Location: '/different' }).end(), 'unavailable'],
-    [(_, res) => res.writeHead(429).end(), 'unavailable'],
+    [(_, res) => res.writeHead(429).end(), 'rate-limited'],
     [(_, res) => res.writeHead(200, { 'Content-Type': 'text/html' }).end('{}'), 'invalid'],
     [(_, res) => res.end('{'), 'invalid'],
     [(index, res) => res.end(' '.repeat(32000) + JSON.stringify(pages()[index])), 'invalid']
@@ -319,6 +380,132 @@ test('online and captured input reject duplicate keys, rounded numeric tokens an
     assert.equal(result.stdout, '');
   }
   assert.deepEqual(env.state(), initial);
+});
+
+for (const status of [401, 403]) test('authorization loss on a continuation requires explicit recovery (' + status + ')', async t => {
+  const env = await exercise(t);
+  assert.equal(await env.poll(), 'ok');
+  const original = env.read(), before = env.state();
+  const events = [], view = env.runtime.openView('A');
+  view.observe({ kind: 'workspace' }, { onEvent: e => events.push(e.reason ?? e.type) });
+  env.source = (index, res) => index
+    ? res.writeHead(status, { 'Retry-After': '45' }).end()
+    : res.end(JSON.stringify(pages(8)[0]));
+  assert.equal(await env.poll(), 'revoked');
+  assert.deepEqual(events, ['snapshot', 'revoked']);
+  assert.equal(view.query({ kind: 'workspace', version: 1 }).status, 'unavailable');
+  assert.equal(view.markSeen(original.unread[0].receipt), false);
+  env.source = pages(8);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(env.read(), undefined);
+    assert.equal(env.read(2), undefined);
+    assert.equal(env.runtime.openView('A'), undefined);
+    assert.equal(await env.poll(), 'revoked');
+    assert.equal(env.requests.length, 5);
+    assert.equal(env.state().checkpoint, before.checkpoint);
+    assert.equal(env.state().origins, 1);
+    env.restart();
+  }
+  assert.equal(env.runtime.grant('A').status, 'ok');
+  assert.equal(env.read().version, 2);
+  assert.deepEqual(env.read().unread, []);
+  assert.equal(await env.poll(), 'ok');
+  assert.equal(row(env.read()).currentPlan, '2026-12-22');
+  assert.equal(view.query({ kind: 'workspace' }).status, 'unavailable');
+  assert.deepEqual(events, ['snapshot', 'revoked']);
+});
+
+test('one retry deadline for manual and background reads, independent of authorized current and historical queries',
+  { timeout: 10000 }, async t => {
+  const env = await exercise(t);
+  let now = Math.floor(Date.now() / 1000) * 1000;
+  t.mock.method(Date, 'now', () => now);
+  assert.equal(await env.poll(), 'ok');
+  const before = env.state(), previous = env.read();
+  for (const [status, expected, after] of [
+    [429, 'rate-limited', '45'],
+    [503, 'unavailable', new Date(now + 90000).toUTCString()]
+  ]) {
+    env.source = (index, res) => index
+      ? res.writeHead(status, { 'Retry-After': after }).end() : res.end(JSON.stringify(pages(8)[0]));
+    assert.equal(await env.poll(), expected);
+    const count = env.requests.length;
+    env.source = pages(8);
+    assert.equal(await env.poll(), expected);
+    env.restart();
+    assert.equal(await env.poll(), expected);
+    assert.deepEqual(env.read(), previous);
+    assert.equal(env.read(1).version, 1);
+    const feed = scheduleFeed({ audit: env.options.r101Source }, false);
+    const notified = Promise.withResolvers();
+    feed.subscribe(state => { if (state !== 'connecting') notified.resolve(state); });
+    try {
+      feed.start(env.runtime);
+      assert.equal(await notified.promise, 'unavailable');
+    } finally { feed.stop(); }
+    now += 44999;
+    assert.equal(await env.poll(), expected);
+    assert.equal(env.requests.length, count);
+    assert.deepEqual(env.state(), before);
+    now++;
+  }
+  env.source = (_, res) => res.writeHead(503).end();
+  assert.equal(await env.poll(), 'unavailable');
+  assert.deepEqual(env.read(), previous);
+  env.source = pages(8);
+  assert.equal(await env.poll(), 'ok');
+  assert.equal(env.read().version, 3);
+});
+
+test('failed authorization persistence closes observers and active reads until a verified new grant', { timeout: 9000 }, async t => {
+  const env = await exercise(t);
+  assert.equal(await env.poll(), 'ok');
+  const initial = env.read(), events = [], view = env.runtime.openView('A');
+  const started = Promise.withResolvers(), disconnected = Promise.withResolvers();
+  env.source = (index, res) => {
+    if (!index) return res.end(JSON.stringify(pages(8)[0]));
+    res.once('close', disconnected.resolve);
+    started.resolve();
+  };
+  view.observe({ kind: 'workspace' }, { onEvent: e => {
+    events.push(e.reason ?? e.type);
+    if (e.type === 'closed') events.push(view.query({ kind: 'workspace' }).status);
+  } });
+  const pending = env.poll();
+  await started.promise;
+  env.sql(db => {
+    db.exec('BEGIN IMMEDIATE');
+    assert.equal(env.runtime.revoke('A').status, 'unavailable');
+    assert.deepEqual(events, ['snapshot', 'revoked', 'unavailable']);
+    assert.equal(env.read(1), undefined);
+    assert.equal(env.runtime.openView('A'), undefined);
+    assert.equal(view.markSeen(initial.unread[0].receipt), false);
+    assert.equal(env.runtime.grant('A').status, 'unavailable');
+    assert.equal(env.read(), undefined);
+    db.exec('ROLLBACK');
+  });
+  assert.equal(await pending, 'revoked');
+  await disconnected.promise;
+  env.source = pages(8);
+  for (let i = 0; i < 2; i++) {
+    env.restart();
+    assert.equal(env.read(), undefined);
+    assert.equal(env.read(2), undefined);
+    assert.equal(await env.poll(), 'revoked');
+    assert.equal(env.requests.length, 5);
+  }
+  assert.equal(env.runtime.grant('B').status, 'invalid');
+  assert.equal(env.read(), undefined);
+  const granted = env.runtime.grant('A');
+  assert.equal(granted.status, 'ok');
+  assert.ok(granted.authGeneration > view.generation);
+  assert.deepEqual(env.read().unread, []);
+  assert.deepEqual(row(env.read(2)), row(initial));
+  assert.equal(await env.poll(), 'ok');
+  env.restart();
+  assert.equal(env.read().version, 3);
+  assert.equal(env.read().unread.length, 1);
+  assert.deepEqual(events, ['snapshot', 'revoked', 'unavailable']);
 });
 
 test('revocation cancels both source readers, old grants cannot commit and a regrant reads its own calendar', { timeout: 8000 }, async t => {

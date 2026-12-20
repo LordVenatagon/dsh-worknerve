@@ -15,6 +15,7 @@ export function scheduleFeed(source: string | Readonly<{ audit: Source }>, trace
   let state: Health = 'connecting';
   const listeners = new Set<(status: Health) => void>();
   let lifetime: AbortController | undefined;
+  let generation: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function publish(status: Health) {
@@ -28,11 +29,14 @@ export function scheduleFeed(source: string | Readonly<{ audit: Source }>, trace
     clearTimeout(timer);
     lifetime?.abort();
     lifetime = undefined;
+    generation = undefined;
     state = 'connecting';
   }
   function start(runtime: Runtime) {
     const view = runtime.openView('A');
-    if (lifetime || !view) return;
+    if (!view || generation === view.generation) return;
+    if (lifetime) stop();
+    generation = view.generation;
     lifetime = new AbortController();
     const { signal } = lifetime;
     const pending = () => view.hasR101Gap();
@@ -49,11 +53,12 @@ export function scheduleFeed(source: string | Readonly<{ audit: Source }>, trace
       // "No change" and a successful intermediate commit both leave a
       // previously observed gap open. Keep polling from the durable cursor.
       publish(outcome === 'gap' || (ok && pending()) ? 'gap'
-        : ok ? 'current' : outcome === 'unavailable' ? 'unavailable' : 'invalid');
+        : ok ? 'current' : outcome === 'unavailable' || outcome === 'rate-limited' ? 'unavailable' : 'invalid');
       failures = ok ? 0 : Math.min(failures + 1, 3);
       if (trace && outcome !== 'replayed') console.log('WORKNERVE_NEXTGEN_R101 ' + outcome);
       if (signal.aborted) return;
-      timer = setTimeout(poll, 1500 * 2 ** failures);
+      const jitter = outcome === 'rate-limited' ? Math.floor(Math.random() * 500) : 0;
+      timer = setTimeout(poll, 1500 * 2 ** failures + jitter);
       timer.unref();
     }
     void poll();

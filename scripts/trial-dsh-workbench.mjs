@@ -268,14 +268,17 @@ function startHost({ executable, cli, temp, dbPath }) {
   // Trial defaults to the business map. Use --r101 for the legacy Atlas experience.
   // The two modes are isolated by separate SQLite files under this trial state.
   env.WORKNERVE_DSH_WORKBENCH_MODE = options.legacy ? 'r101' : 'nextgen';
-  if (!options.legacy) env.WORKNERVE_DSH_NEXTGEN_DB = mapDatabase();
+  if (!options.legacy) {
+    env.WORKNERVE_DSH_NEXTGEN_DB = mapDatabase();
+    env.WORKNERVE_DSH_TRIAL_IPC = '1';
+  }
   if (source?.audit) env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT = JSON.stringify(source.audit);
   else if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
   if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
     '--expose-internals', cli, '--profile', profileName, '--host', '127.0.0.1', '--port', '0', '--no-open'
-  ], { cwd: stateDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+  ], { cwd: stateDir, windowsHide: true, stdio: options.legacy ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'ipc'], env });
   childExit = new Promise(resolvePromise => {
     child.once('close', (code, signal) => resolvePromise({ code, signal }));
   });
@@ -310,6 +313,14 @@ async function shutdown(reason, code = 0) {
     source?.close();
     try { rl?.close(); } catch { /* already closed */ }
     if (child && child.exitCode === null && child.signalCode === null) {
+      if (child.connected) {
+        const closed = new Promise(resolve => {
+          child.on('message', message => { if (message === 'WORKNERVE_TRIAL_CLOSED') resolve(true); });
+          child.send('WORKNERVE_TRIAL_CLOSE', error => { if (error) resolve(false); });
+        });
+        if (!await Promise.race([closed, childExit.then(() => false), delay(3000, false, { ref: false })]))
+          console.warn('工作区未确认正常关闭，重启后可能需要重新确认合成授权。');
+      }
       try { child.kill(); } catch { /* own child already gone */ }
       const stopped = await Promise.race([childExit.then(() => true), delay(5000, false, { ref: false })]);
       if (!stopped) {

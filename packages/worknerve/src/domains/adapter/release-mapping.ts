@@ -1,4 +1,4 @@
-import { parseNextGenDate, parseNextGenInstant } from './nextgen.ts';
+import { canonicalJsonText, parseNextGenDate, parseNextGenInstant } from './nextgen.ts';
 import { pinReadScope } from './read-unit-key.ts';
 import { exactRecord, readReleaseLog, releaseId, type ReleaseObservation, type ReleaseReader } from './release-log.ts';
 import { releaseRules, type ReleaseTenant } from './release-rules.ts';
@@ -47,7 +47,7 @@ export function mapRelease(target: Target, observation: ReleaseObservation) {
   if (card.data[rule.field] !== date) return fail('conflict', card.page);
   const proof = audit.data;
   const occurredAt = parseNextGenInstant(proof.time);
-  if (!releaseId(edit.data.id) || !releaseId(proof.id) || proof.id === edit.data.id ||
+  if (!releaseId(edit.data.id) || !releaseId(proof.id) ||
     proof.edit !== edit.data.id || proof.action !== rule.action || proof.sequence !== sequence ||
     !occurredAt || Date.parse(occurredAt) > Date.parse(captured) ||
     typeof proof.reason !== 'string' || !proof.reason.trim() || proof.reason.length > 160 ||
@@ -66,7 +66,18 @@ export function mapRelease(target: Target, observation: ReleaseObservation) {
 
 export async function readReleaseCandidate(target: Target, read: ReleaseReader) {
   const unit = await readReleaseLog(target, read);
-  return unit.status === 'ok' ? mapRelease(target, unit.observation) : unit;
+  if (unit.status !== 'ok') return unit;
+  const mapping = mapRelease(target, unit.observation);
+  if (mapping.status !== 'ok') return mapping;
+  // Immutable change-desk edition. Retain even fields outside schedule.read
+  // in the comparison, but discard page cuts and transient continuation tokens.
+  // Timestamps denote instants, so equivalent offsets share one identity.
+  const { sequence, captured, snapshot, records } = unit.observation;
+  const native = canonicalJsonText({
+    api: 'change-desk/1', binding: target.key, sequence, captured, snapshot,
+    records: records.map(({ data }) => data.kind === 'audit' ? { ...data, time: mapping.candidate.occurredAt } : data)
+  });
+  return { ...mapping, native };
 }
 
 /** Offline replay of captured synthetic pages. No URL, clock, database,
@@ -80,5 +91,7 @@ export async function previewReleaseMapping(tenant: ReleaseTenant, pages: readon
     ? { status: 'ok', body: pages[index++] } : { status: 'incomplete' });
   if (result.status === 'ok' && index !== pages.length)
     return { ...trace, status: 'invalid', reason: 'coverage' } as const;
-  return { ...trace, ...result };
+  if (result.status !== 'ok') return { ...trace, ...result };
+  // Private native material is only used to compute the online digest.
+  return { ...trace, status: result.status, candidate: result.candidate, origin: result.origin };
 }

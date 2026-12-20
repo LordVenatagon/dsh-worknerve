@@ -10,13 +10,14 @@ import { boundedSourceRead } from './source-read.ts';
 
 type Commit = (raw: NextGenSourceSnapshot, epoch: number, schedule: ScheduleCommit,
   authorized: () => boolean) => Promise<NextGenApplyResult>;
-type Outcome = NextGenApplyResult['status'] | 'incomplete' | 'replayed' | 'gap' | 'revoked';
+type Outcome = NextGenApplyResult['status'] | 'incomplete' | 'replayed' | 'gap' | 'revoked' | 'rate-limited';
 
 type Candidate = Readonly<{
   status: 'ok'; sourceRevision: number; date: string; prior?: string;
-  basis: NextGenBasis; occurredAt?: string; delivery?: Delivery; origin?: ScheduleCommit['origin'];
+  basis: NextGenBasis; occurredAt?: string; delivery?: Delivery;
+  origin?: ScheduleCommit['origin']; native?: string;
 }>;
-type Reading = Candidate | Readonly<{ status: 'invalid' | 'unavailable' | 'incomplete' | 'unchanged' }>;
+type Reading = Candidate | Readonly<{ status: 'invalid' | 'unavailable' | 'rate-limited' | 'incomplete' | 'unchanged' }>;
 type Read = (after: number, authorized: () => boolean) => Promise<Reading>;
 
 // Compatibility boundary only. Keep the exact digest of existing editions.
@@ -71,20 +72,23 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
       const observedAt = unit.basis.observedAt;
       if (!observedAt ||
           (unit.occurredAt && Date.parse(unit.occurredAt) > Date.parse(observedAt))) return 'invalid';
-      if (revision < prior.revision) return 'stale';
       const at = parseNextGenInstant(unit.occurredAt);
       if ((release || delivery) && (!at || !parseNextGenInstant(observedAt) || !unit.basis.source?.trim() ||
           unit.basis.version !== revision)) return 'invalid';
-      if (release && (!unit.origin || unit.origin.auditId !== unit.basis.id ||
+      if (release && (!unit.native || !unit.origin || unit.origin.auditId !== unit.basis.id ||
         unit.origin.rule !== release.target.rule.id || unit.origin.field !== release.target.rule.field)) return 'invalid';
+      const digest = await hash(unit.native ?? canonicalJsonText(unit));
+      if (!authorized()) return 'revoked';
+      if (store.meta().version !== base.version) return 'stale';
+      const cursor = { stream, revision, digest };
+      // A conflicting edition must not even raise the durable gap watermark.
+      if (unit.origin && store.hasScheduleConflict(cursor, unit.origin)) return 'conflict';
+      if (revision < prior.revision) return 'stale';
+      if (revision === prior.revision) return digest === prior.digest ? 'replayed' : 'conflict';
       if (revision > prior.revision + 1) {
         if ((prior.pendingThrough ?? 0) >= revision) return 'gap';
         return store.recordScheduleGap(prior, revision, grant.subject, grant.generation) ? 'gap' : 'stale';
       }
-      const digest = await hash(canonicalJsonText(unit));
-      if (!authorized()) return 'revoked';
-      if (store.meta().version !== base.version) return 'stale';
-      if (revision === prior.revision) return digest === prior.digest ? 'replayed' : 'conflict';
 
       const previous = store.readCurrentSnapshot();
       if (!previous || previous.version !== base.version) return 'stale';
@@ -113,7 +117,7 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
       if (!next) return 'invalid';
       const result = await commit(next, base.epoch, {
         expectedVersion: base.version, subject: grant.subject, generation: grant.generation,
-        cursor: { stream, revision, digest }, origin: unit.origin
+        cursor, origin: unit.origin
       }, authorized);
       return result.status;
     } catch { return 'unavailable'; }
@@ -135,11 +139,17 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
       if (event.type === 'revoke' && event.subject === release.target.subject) controller.abort();
     });
     const result = collect(async (after, authorized) => {
+      const delayed = store.scheduleDelay(release.target.key);
+      if (delayed) return { status: delayed };
       const reading = await boundedSourceRead(lifetime, deadline => readReleaseCandidate(release.target,
-        releaseReadPort({ tenant: release.target.tenant, port: release.port, after, authorized, signal: deadline })));
+        releaseReadPort({
+          tenant: release.target.tenant, port: release.port, after, authorized, signal: deadline,
+          deny: () => { store.revoke(release.target.subject); },
+          defer: (status, until) => store.deferSchedule({ stream: release.target.key, status, until })
+        })));
       if (!reading) return { status: 'unavailable' };
       if (reading.status !== 'ok') return reading;
-      return { ...reading.candidate, origin: reading.origin };
+      return { ...reading.candidate, origin: reading.origin, native: reading.native };
     }, lifetime).finally(() => {
       off();
       if (active?.controller === controller) active = undefined;

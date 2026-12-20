@@ -78,6 +78,10 @@ node scripts/trial-dsh-workbench.mjs
 2. [流程规则](../worknerve/src/domains/adapter/release-rules.ts)独立于平台分页。[确定性 Mapper](../worknerve/src/domains/adapter/release-mapping.ts)核对生效状态、字段、前后值、编辑引用及审计依据，只提出一条改期候选。新流程须另行核实并审查。未知流程、歧义和缺页都保留上次确认的计划。
 3. [可信装配](../worknerve/src/composition/schedule-source.ts)沿用两种来源共同的排期校验、缺版恢复和事务。工作区版本、来源修订和规则版本各自独立。SQLite 的 `nextgen_schedule_origin` 以审计编号和来源修订关联工作区版本，留存受保护的流程、规则、快照和编辑引用，供后续核实。没有原生依据的旧记录不补写。查询和 SSE 继续按原授权返回改期依据。日历共用账号绑定、取消和时限，仍按整窗独立替换。
 
+合成变更台在同一来源绑定内分别保证编辑、审计和快照编号唯一。重放比对整版规范化原生内容，包括测试日期。分页切分、对象键顺序和同一时刻的时区写法不影响重放。冲突不会推进计划或缺版水位。
+
+**失效与恢复。** 此试用工作区只有合成主体 A。任一页返回 401 或无法核实权限的 403 时，旧观察立即关闭，历史和当前内容都停止展示。限流和临时故障期间，授权仍有效时可以查看已提交版本。后台和手动读取共同遵守来源的 `Retry-After` 期限。用 `q` 正常退出可接续。进程异常中断或撤权保存失败后，重启仍需主动点击“恢复合成授权”，再重新连接。单写者在读取前预留恢复标记，这只保护当前试用库的中断恢复，不保证识别整库回滚。
+
 **离线验证。** 运行 `node scripts/replay-r101.mjs cedar` 或 `node scripts/replay-r101.mjs orchid` 可逐版重放合成样本。加 `--stdin` 可从标准输入读取一次合成修订的 UTF-8 JSON 页数组，格式见[独立发布器](../../scripts/trial-release-log.mjs)。结果包含规则、字段与候选证据，失败时只给出固定的原因和适用页码。退出码 0 表示映射通过，1 表示候选被拒，2 表示输入或参数无效。回放不联网、不打开工作区、不安装规则、不签发批准。当前只验证明确发生的两次 R-101 合成改期，不覆盖生产制品、通用同步或真实企业权限。
 
 用 `node --test tests/integration/nextgen-release-log.test.mjs` 验证两个组织及异常恢复，用 `node tests/host/dsh-nextgen-map.mjs --audit` 复跑 Cedar 在安装版 DSH Web 的桌面操作、手机视口重启和撤权。

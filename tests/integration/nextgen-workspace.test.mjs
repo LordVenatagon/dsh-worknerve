@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -489,6 +490,40 @@ function inspectDatabase(path, inspect) {
   const db = new DatabaseSync(path);
   try { return inspect(db); } finally { db.close(); }
 }
+
+test('an interrupted synthetic writer needs a new grant before the previous workspace can be used again', async t => {
+  const databasePath = scratch(t);
+  const open = () => createNextGenWorkspaceRuntime({ databasePath });
+  const initial = open();
+  assert.equal((await initial.ingest(buildBuiltinNextGenRevision(1))).status, 'ok');
+  initial.close();
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import { createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
+    const runtime = createNextGenWorkspaceRuntime({ databasePath: process.argv[1] });
+    process.exit(runtime.openView('A') ? 0 : 1);
+  `, databasePath], { windowsHide: true, timeout: 10000 });
+  assert.equal(child.status, 0);
+  const denied = open();
+  unavailableReason(denied.query('A', { kind: 'workspace', version: 1 }), 'revoked');
+  assert.equal((await denied.ingest(buildBuiltinNextGenRevision(2))).status, 'unavailable');
+  denied.close();
+  const active = open();
+  assert.equal(active.openView('A'), undefined);
+  assert.equal(active.grant('A').status, 'ok');
+  const owner = active.openView('A');
+  assert.equal(owner.query({ kind: 'workspace' }).snapshot.version, 1);
+  const pending = active.ingest(buildBuiltinNextGenRevision(2));
+  active.revoke('A');
+  active.grant('A');
+  assert.equal((await pending).status, 'stale-epoch');
+  assert.equal(active.meta().version, 1);
+  assert.equal(owner.query({ kind: 'workspace' }).status, 'unavailable');
+  assert.equal((await active.ingest(buildBuiltinNextGenRevision(2))).status, 'ok');
+  active.close();
+  const restored = open();
+  assert.equal(restored.query('A', { kind: 'workspace' }).snapshot.version, 2);
+  restored.close();
+});
 
 test('pre-ledger upgrade keeps source history, grants, seen state and replay tokens intact across restarts', async t => {
   const databasePath = scratch(t);

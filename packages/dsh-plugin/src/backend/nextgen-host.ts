@@ -58,6 +58,13 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
   const streams = new Set<() => void>();
   let stopping = false;
 
+  async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>) {
+    if (active.meta().version !== 0 || !active.openView('A')) return;
+    const initial = await active.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1),
+      { expectedEpoch: active.meta().epoch });
+    if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
+  }
+
   async function ensureRuntime() {
     if (stopping) throw new Error('NextGen stopped');
     if (runtime) return runtime;
@@ -67,10 +74,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
           databasePath, calendar: options.calendar ?? (await demoCalendar!).subscription, ...(evaluationClock ? { evaluationClock } : {}),
           ...source?.binding
         });
-        if (created.meta().version === 0) {
-          const initial = await created.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1), { expectedEpoch: created.meta().epoch });
-          if (initial.status !== 'ok') { created.close(); throw new Error('NextGen initial observation failed: ' + initial.status); }
-        }
+        try { await bootstrap(created); } catch (error) { created.close(); throw error; }
         if (stopping) { created.close(); throw new Error('NextGen stopped'); }
         runtime = created;
         source?.start(created);
@@ -81,7 +85,7 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     return opening;
   }
 
-  ctx.effect(() => async () => {
+  async function dispose() {
     stopping = true;
     source?.stop();
     for (const close of [...streams]) { try { close(); } catch { /* release observers */ } }
@@ -90,6 +94,21 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     const active = runtime; runtime = undefined;
     if (active) { try { active.close(); } catch { /* best-effort close */ } }
     if (trace) console.log('WORKNERVE_NEXTGEN_RELEASED');
+  }
+  ctx.effect(() => {
+    // Windows child.kill bypasses normal effect disposal. Only the isolated
+    // trial launcher supplies this parent channel. It can stop, never grant.
+    const onMessage = (message: unknown) => {
+      if (message !== 'WORKNERVE_TRIAL_CLOSE') return;
+      void dispose().then(() => {
+        if (process.connected) process.send?.('WORKNERVE_TRIAL_CLOSED', () => {});
+      });
+    };
+    if (process.env.WORKNERVE_DSH_TRIAL_IPC === '1' && process.send) process.on('message', onMessage);
+    return async () => {
+      process.off('message', onMessage);
+      await dispose();
+    };
   });
 
   const register = (path: string, handler: (request: any, response: any) => Promise<void> | void) => {
@@ -259,8 +278,11 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
     if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { ok: false, result: { status: 'forbidden' } }, 403);
     const active = await ensureRuntime();
+    const original = active.openView('A');
     const body = await readJson(request);
     const action = typeof body.action === 'string' ? body.action : '';
+    if (original && original.generation !== active.openView('A')?.generation)
+      return send(response, { ok: false }, 403);
     try {
       if (action === 'seen') {
         const view = active.openView('A');
@@ -280,23 +302,28 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
         return send(response, { ok: current?.state === 'current', sequence: current?.sequence });
       }
       if (action === 'next') {
+        if (!original) return send(response, { ok: false }, 403);
         if (source) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
         const current = active.meta().sourceRevision;
         const target = builtinNextGenRevisions.find(revision => revision > current);
         if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
         const result = await active.ingest(buildBuiltinNextGenRevision(target), { expectedEpoch: active.meta().epoch });
+        if (original.generation !== active.openView('A')?.generation) return send(response, { ok: false }, 403);
         if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'revoke') {
         const result = active.revoke('A');
-        if (result.status === 'ok') source?.stop();
+        source?.stop();
         if (trace) console.log('WORKNERVE_NEXTGEN_REVOKE ' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'grant') {
         const result = active.grant('A');
-        if (result.status === 'ok') source?.start(active);
+        if (result.status === 'ok') {
+          await bootstrap(active);
+          source?.start(active);
+        }
         if (trace) console.log('WORKNERVE_NEXTGEN_GRANT ' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
