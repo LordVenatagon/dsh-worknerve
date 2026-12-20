@@ -295,6 +295,23 @@ export const { name, inject, apply } = withCalendarSubscription(feed.subscriptio
 已授权的 `GET /__worknerve_next/workspace?requirementId=R-104` 返回相同的 `verification`。其中 `checks` 区分每轮结果、不同环境和版本的结论以及任务状态，`releases` 列出实际依赖的测试、其他任务和待核引用。重读历史版本会以当时的来源重新计算。旧宿主没有提供此字段时，仍可查看各轮记录，已完成测试的结论保留为待核。
 7. 在“合成数据”撤销授权，确认索引、详情、共同观察和个人清单全部消失。恢复授权后显式重连，按最新快照重新读取。
 
+### 两条流水线都报告了第 51 次尝试
+
+在已安装 DSH 的 Windows 本机，从仓库根目录启动独立合成试用。复用同一目录可接续，重新演练请用新目录。
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+pnpm.cmd build
+node scripts/trial-dsh-workbench.mjs --verification-trial --state .\.nx\test-targets
+```
+
+1. 从“需求动态”进入 R-101，点需求名 Release preparation，打开 Release decision。发布前置验证显示 0 / 1 项通过。打开“上线前验证”，可以看到 pipeline-a 的 rollback 在 staging 测试 K1，尝试 51 未通过。执行已经结束。
+2. 点“关联会话”，确认设为主目标。点“回到会话”，发送一条合成消息，核对尚未恢复的目标。原生工具只向本机固定接收端交付当前获准摘要。已发送的内容保留在该试用目录内。
+3. 从“业务关联”返回同一任务。每点一次“模拟来源更新”，可回原会话发一条消息核对同一业务版本。第一次收到 pipeline-b 的 rollback 和 pipeline-a 的 signature，编号也都是 51，两项通过仍未解除原失败。第二次 pipeline-a 断连，当前结果待核。第三次收到 pipeline-a 的 rollback 尝试 52，复测通过。该验证项计入通过数，需求仍在进行中。
+4. 在“测试记录”打开原失败查看来源和尝试编号。输入 `q` 后按原命令重启可重读历史。用 `node tests/host/dsh-native-session.mjs --verification-trial` 复跑，包含重启和撤权。
+
+两份[本机原始记录](src/backend/verification-trial.ts)按固定作业映射生成完整合成观察，沿正式 Adapter、SQLite、授权读取和 SSE 到达工作台。断连在本机合成，未接企业流水线。此入口不使用排期 Adapter，不向浏览器开放输入来源或填写验证结论的接口。
+
 ### 只查当前任务和指定报告
 
 在获准的 DSH Web 会话里，第四轮复测到达后，先读 `GET /__worknerve_next/workspace?taskId=T-104-4-4`。看 `check.scopes` 中的三个版本和四次运行，`prerequisites` 与 `linkedTasks` 指向回执映射和发布决策。按 `edges` 对照复测事件、报告和证据。返回的 `documents` 只含版本和引用。通过同一授权会话按需取得一份正文。

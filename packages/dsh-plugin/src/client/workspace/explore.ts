@@ -169,7 +169,7 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
         onClick: () => open(b) }, icon(h, 'info', 15), '详情'),
       selected && h('span', { className: 'wn-fill' }), selected && adjacent(-1), selected && adjacent(1)),
     !!runs.length && !selected && h('button', { type: 'button', className: 'wn-run-summary',
-      onClick: () => nav.go(b) }, runs.length, ' 轮', scopes.length > 1 && ' · ' + scopes.length + ' 组环境与版本', icon(h, 'chevron-right', 13)),
+      onClick: () => nav.go(b) }, runs.length, ' 轮', scopes.length > 1 && ' · ' + scopes.length + ' 组验证', icon(h, 'chevron-right', 13)),
     !selected && next && downstream && h('button', { type: 'button', className: 'wn-handoff',
       'data-next-task': next.id, 'data-tone': tone(v.result(next)), onClick: () => { const to = nav.nodes.get(next.id); if (to) nav.go(to); },
       title: '后续依赖 · ' + next.title + ' · ' + v.result(next) },
@@ -202,14 +202,13 @@ function recordLinks(ui: UI, b: Branch) {
   const id = nav.c.event;
   if (!id || !v.taskHistory.get(b.id)?.some(e => e.id === id)) return null;
   const signal = v.events.get(id)!;
-  const runs = v.testRuns.get(b.id) ?? [];
+  const scope = v.testScopes.get(b.id)?.find(s => s.runs.includes(signal));
   const linked = eventLinks(v, id).filter(l => l.target.kind === 'event');
   const links = linked.filter(l => l.task !== b.id);
   // Only identify a retest when the source connects the runs and both
   // scope fields are known. Matching dates or a shared task do not suffice.
-  const relatedRun = signal.environment && signal.version && runs.includes(signal)
-    ? linked.find(l => runs.some(r => r.id === l.target.id && r.environment === signal.environment
-      && r.version === signal.version && Date.parse(r.at!) !== Date.parse(signal.at!))) : undefined;
+  const relatedRun = scope?.environment && scope.version && scope.outcome !== '结果待核'
+    ? linked.find(l => scope.runs.some(r => r.id === l.target.id && Date.parse(r.at!) !== Date.parse(signal.at!))) : undefined;
   const entry: Target = { kind: 'event', id, req: b.req };
   const selected = ui.compare.some(item => keyOf(item) === keyOf(entry));
   const info = eventText(v, b, signal);

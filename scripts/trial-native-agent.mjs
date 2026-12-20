@@ -52,6 +52,31 @@ function summary(facts) {
     lines.push('改期　' + change.prior + ' → ' + change.next);
     lines.push(change.basis ? '依据　' + change.basis.label + '（' + change.basis.id + '）' : '改期依据待核。');
   }
+  if (facts.verification) {
+    const { total, passed, omitted, items } = facts.verification;
+    lines.push('验证通过 ' + passed + ' / ' + total + ' 项，仍需发布决策。');
+    const status = { passed: '通过', failed: '未通过', mixed: '结果不一致', unresolved: '结果待核',
+      planned: '计划中', ready: '待开始', active: '执行中', blocked: '受阻', cancelled: '已取消', unknown: '状态未知' };
+    const seen = new Set();
+    for (const { taskId, result, observed, scope } of items) {
+      if (!seen.has(taskId)) {
+        seen.add(taskId);
+        lines.push(taskId + '　' + (result !== observed ? status[result] + '，已观察到' : '执行已结束，') +
+          status[observed] + (result === 'passed' ? '。' : '，验证前置未满足。'));
+      }
+      if (!scope) continue;
+      const identity = [scope.source, scope.targetId, scope.environment ?? '环境待核', scope.version ?? '版本待核'].filter(Boolean).join(' / ');
+      const attempt = scope.attempt ? '尝试 ' + scope.attempt + ' ' : '';
+      const failure = scope.lastFailure ? '尝试 ' + scope.lastFailure + ' 未通过，' : '';
+      const note = scope.reason === 'disconnected' ? failure + '来源断连，当前待核'
+        : scope.reason === 'conflict' ? '同一时刻的结果冲突，待核'
+        : scope.reason === 'incomplete' ? '环境或版本缺失，待核'
+        : scope.recovered ? failure + attempt + '复测通过'
+        : attempt + (scope.outcome === 'failed' ? '未通过，尚未恢复' : status[scope.outcome]);
+      lines.push(identity + '　' + note);
+    }
+    if (omitted) lines.push('另有 ' + omitted + ' 组详情未列出，请在工作台核对。');
+  }
   // Treat business text as literals in the native Markdown renderer.
   return lines.map(line => line.replace(/[\r\n]/g, ' ').replace(/[\\`*_{}[\]()#+.!<>|~-]/g, '\\$&')).join('  \n');
 }
@@ -71,6 +96,7 @@ function* recording(render) {
 
 const bridge = {
   provider, model, namespace: namespace(),
+  verificationTrial: JSON.parse(readFileSync(join(home, '.worknerve-dsh-trial.json'), 'utf8')).verification === true,
   available() { try { return namespace() === bridge.namespace; } catch { return false; } },
   install(ctx, receive) {
     class Offline extends LlmAdapter {

@@ -1,6 +1,7 @@
 import { choiceFor } from './attention.ts';
 import { activityDetails, activityLabel } from './activityDetails.ts';
 import { testResults } from './testResults.ts';
+import { releaseReadiness } from './progress.ts';
 import { sourceTrail } from './sourceTrail.ts';
 import { readingIdentity } from './scene.ts';
 import { countdown } from './signals.ts';
@@ -98,6 +99,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (results) contents.push(results);
   if (!target.cluster && owner && (kind === 'requirement' || kind === 'phase' || kind === 'task')) {
     contents.push(h('button', { type: 'button', className: 'wn-locate', 'data-reader-action': 'place', onClick: () => visit(place) }, icon(h, 'map'), '在地图中定位'));
+    if (results && ui.nextTestSample) contents.push(h('button', { type: 'button', className: 'wn-locate',
+      disabled: ui.nextTestSample.pending, onClick: ui.nextTestSample.advance }, icon(h, 'play'), '模拟来源更新'));
     if (ui.native) contents.push(h(ui.native.Inspector, { key: kind + id, target: { kind, id, requirementId: owner } }));
   }
   if (!target.cluster && row && (kind === 'requirement' || kind === 'change')) {
@@ -131,6 +134,20 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (kind === 'phase') {
     const phase = v.phases.get(id)!;
     const testing = phase.kind === 'verification';
+    const readiness = releaseReadiness(v, phase.requirementId, id);
+    if (readiness) {
+      const { passed, total, groups, coverage, other } = readiness;
+      contents.push(group('发布前置验证', [
+        h('p', null, total ? passed + ' / ' + total + ' 项通过，仍需发布决策。' : '未提供明确的验证前置。',
+          coverage !== 'complete' && total > 0 && '另有范围待核。'),
+        ...groups.flatMap(g => g.tasks.map(task => {
+          const risk = v.testScopes.get(task.id)?.find(s => s.outcome !== '通过');
+          return item('task', task.id, [v.result(task), risk?.source, risk?.targetId,
+            risk?.reason === 'disconnected' ? '断连待核' : risk?.outcome === '未通过' && '尚未恢复'].filter(Boolean).join(' · '));
+        })),
+        ...other.map(({ task, outcome }) => item('task', task.id, '其他前置 · ' + outcome))
+      ]));
+    }
     contents.push(summary(fact('阶段状态', phaseState[phase.state]), fact('计划日期', phase.plannedDate),
       fact('实际日期', phase.actualDate)), group(testing ? '测试项' : '分项进度',
       phase.tasks.map(t => item('task', t.id, [v.result(t), t.ownerIds.map(v.name).join('、'),
@@ -150,7 +167,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     const downstream = group('依赖此任务', [...v.dependents.get(id) ?? []].map(i => item('task', i)));
     if (results) contents.push(downstream);
     if (runs?.length) contents.push(group('测试记录 · 共 ' + runs.length + ' 轮', runs.map((run, i) => {
-      const context = [run.type === 'test-passed' ? '通过' : '未通过', run.environment, run.version].filter(Boolean).join(' · ');
+      const context = [run.targetId, run.attemptId && '尝试 ' + run.attemptId, run.type === 'test-passed' ? '通过' : '未通过',
+        run.environment, run.version].filter(Boolean).join(' · ');
       return item('event', run.id, '第 ' + (runs.length - i) + ' 轮 · ' + v.time(run.at) + ' · ' + run.source + (context ? ' · ' + context : ''));
     })));
     contents.push(summary(fact(testing ? (concluded ? '测试结论' : '测试项状态') : '任务状态', outcome),
@@ -244,6 +262,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (kind === 'event') {
     const e = v.events.get(id)!;
     contents.push(summary(fact('发生时间', v.time(e.at)), fact('来源', e.source), fact('事件类型', e.type),
+      e.targetId && fact('验证目标', e.targetId), e.attemptId && fact('尝试编号', e.attemptId),
+      e.phaseId && fact('阶段实例', e.phaseId),
       e.environment !== undefined && fact('环境', e.environment), e.version !== undefined && fact('版本', e.version)));
     if (e.objectId) contents.push(item(v.phases.has(e.objectId) ? 'phase' : 'task', e.objectId));
     if (e.objectId && v.taskHistory.get(e.objectId)?.some(o => o.id === id)) {

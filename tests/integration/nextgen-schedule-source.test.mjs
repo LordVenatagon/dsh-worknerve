@@ -76,6 +76,10 @@ test('two-page schedule updates the portfolio, both SQL reads, source evidence, 
       DROP TABLE nextgen_session_edge;
       DROP TABLE nextgen_session_scope;
       DROP TABLE nextgen_schedule_origin;
+      DROP TABLE nextgen_test_source;
+      ALTER TABLE nextgen_event DROP COLUMN phase_id;
+      ALTER TABLE nextgen_event DROP COLUMN target_id;
+      ALTER TABLE nextgen_event DROP COLUMN attempt_id;
       DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version>=5`);
   } finally { old.close(); }
   env.restart();

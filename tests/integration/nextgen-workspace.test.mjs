@@ -86,7 +86,8 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
         { version: 3, name: 'nextgen-notice-arrival' },
         { version: 4, name: 'nextgen-work-calendar' },
         { version: 5, name: 'nextgen-schedule-origin' },
-        { version: 6, name: 'nextgen-native-session' }
+        { version: 6, name: 'nextgen-native-session' },
+        { version: 7, name: 'nextgen-test-targets' }
       ], 'NextGen schema migrations are recorded in order');
     } finally { db.close(); }
   }
@@ -554,6 +555,10 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
       DROP TABLE nextgen_session_scope;
       DROP TABLE nextgen_schedule_origin;
       DROP TABLE nextgen_calendar;
+      DROP TABLE nextgen_test_source;
+      ALTER TABLE nextgen_event DROP COLUMN phase_id;
+      ALTER TABLE nextgen_event DROP COLUMN target_id;
+      ALTER TABLE nextgen_event DROP COLUMN attempt_id;
       ALTER TABLE nextgen_event DROP COLUMN environment;
       ALTER TABLE nextgen_event DROP COLUMN version;
       ALTER TABLE nextgen_event DROP COLUMN task_state_at_event;
@@ -575,14 +580,14 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
       assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       const rows = db.prepare('SELECT * FROM worknerve_schema_migration ORDER BY version').all();
-      assert.equal(rows.length, 6);
+      assert.equal(rows.length, 7);
       if (ledger) assert.deepEqual(rows, ledger);
       ledger = rows;
     });
   }
 });
 
-for (const step of [3, 4, 5, 6]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
+for (const step of [3, 4, 5, 6, 7]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
   const databasePath = scratch(t);
   const open = () => createNextGenWorkspaceRuntime({ databasePath });
   const initial = open();
@@ -596,6 +601,10 @@ for (const step of [3, 4, 5, 6]) test('a failed upgrade at step ' + step + ' rol
     DROP TABLE nextgen_session_scope;
     DROP TABLE nextgen_schedule_origin;
     DROP TABLE nextgen_calendar;
+    DROP TABLE nextgen_test_source;
+    ALTER TABLE nextgen_event DROP COLUMN phase_id;
+    ALTER TABLE nextgen_event DROP COLUMN target_id;
+    ALTER TABLE nextgen_event DROP COLUMN attempt_id;
     ALTER TABLE nextgen_event DROP COLUMN environment;
     ALTER TABLE nextgen_unread DROP COLUMN arrived_in;
     CREATE TRIGGER fail_step BEFORE INSERT ON worknerve_schema_migration WHEN NEW.version = ${step}
@@ -608,6 +617,7 @@ for (const step of [3, 4, 5, 6]) test('a failed upgrade at step ' + step + ' rol
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_calendar'").get(), undefined);
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_schedule_origin'").get(), undefined);
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_session_scope'").get(), undefined);
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_test_source'").get(), undefined);
     db.exec('DROP TRIGGER fail_step');
   });
   const retry = open();

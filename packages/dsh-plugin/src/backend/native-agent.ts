@@ -10,6 +10,7 @@ const unavailable = '当前没有可交付的业务信息。';
 // Only the isolated launcher supplies a destination. No provider fallback,
 // plugin-selected URL, UI flag, or model argument can opt into this bridge.
 export interface NativeTrial {
+  readonly verificationTrial?: boolean;
   readonly github?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['github']>;
   readonly cedar?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['cedarTrial']>;
   readonly handoff?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['handoffTrial']>;

@@ -21,12 +21,13 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
   const { title, tag, state } = eventText(v, b, e!);
   const run = e!.type === 'test-passed' || e!.type === 'test-failed';
   const latest = v.testRuns.get(b.id)?.[0];
-  const earlier = run && latest && e !== latest;
+  const unresolved = run && v.testScopes.get(b.id)?.some(s => s.lastFailureId === e!.id && !s.recoveredBy);
+  const earlier = run && latest && e !== latest && !unresolved;
   const active = nav.c.event === m.target.id;
   const caption = run ? tag + ' · ' + state : e!.type === 'repair' ? '修复' : title;
   const urgent = run && !earlier && state === '未通过';
   const text = !reading && urgent ? tag + ' · ' + title : caption;
-  const hint = [run && tag, v.time(m.at), title, e!.environment, e!.version].filter(Boolean).join(' · ');
+  const hint = [run && tag, v.time(m.at), title, e!.source, e!.targetId, e!.environment, e!.version].filter(Boolean).join(' · ');
   return { text, state, hint, priority: active ? 10 : urgent || e!.type === 'blocked' ? 8 : run && !earlier ? 7
     : run ? 4 : e!.type === 'repair' ? 2 : 3,
     quiet: !active && !!(earlier || e!.type === 'repair' && latest && Date.parse(m.at) < Date.parse(latest.at!)) };
@@ -73,7 +74,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
       info.priority = Math.max(info.priority, 6);
       info.quiet = false;
     }
-    const historyMatters = result === '未通过' || paired;
+    const historyMatters = result === '未通过' || paired || !info.quiet;
     const material = !!m.asset && (info.priority >= 4 || !runs.length && pointsAreSparse);
     const label = selected ? info.priority >= 7 || sequence || isCurrentRepair
       : material || (!m.asset && (sequence ? historyMatters || m.event === newest :

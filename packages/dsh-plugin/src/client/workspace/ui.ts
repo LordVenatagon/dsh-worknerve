@@ -42,6 +42,7 @@ export function icon(h: AtlasH, name: string, size = 16) {
 export type UI = {
   native?: { Inspector: (props: { target: import('@worknerve/contracts/nextgen').BusinessTarget }) => unknown };
   syncNote?: string;
+  nextTestSample?: { pending: boolean; advance(): void };
   h: AtlasH;
   v: View;
   nav: CameraDriver;

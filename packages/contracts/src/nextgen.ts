@@ -39,6 +39,20 @@ export type ScheduleReview = Readonly<{
 }>;
 export type WorkSummary = Readonly<{
   scheduleReview?: ScheduleReview;
+  /** Only the selected verification or its explicitly declared tests. */
+  verification?: Readonly<{
+    total: number; passed: number; omitted: number;
+    items: readonly Readonly<{
+      taskId: string; phaseId: string;
+      result: NextGenTestCheck['result']; observed: NextGenTestOutcome;
+      scope?: Readonly<{
+        source: string; targetId?: string; environment?: string; version?: string;
+        outcome: NextGenTestCheck['scopes'][number]['outcome'];
+        reason?: NextGenTestCheck['scopes'][number]['reason'];
+        attempt?: string; lastFailure?: string; recovered?: true;
+      }>;
+    }>[];
+  }>;
   target: BindingLabel; state: string; plannedDate?: string;
   currentPlan?: string; coverage: NextGenCoverage; scheduleCoverage: NextGenCoverage;
   change?: NextGenChange;
@@ -170,6 +184,15 @@ export type NextGenEvent = Readonly<{
   /** Optional test execution context. Runs in different environments or
    * versions must not be merged into one another's result. */
   environment?: string; version?: string;
+  /** Source-local test target and attempt. id remains the global event
+   * reference used by the graph, reading receipts and historical links. */
+  phaseId?: string; targetId?: string; attemptId?: string;
+}>;
+
+/** Last successful observation of this test source. A transport gap is
+ * coverage information, never an additional test or a business event. */
+export type NextGenTestSource = Readonly<{
+  source: string; observedAt: string; state: 'current' | 'disconnected';
 }>;
 
 export type NextGenEvidence = Readonly<{
@@ -273,6 +296,7 @@ export type NextGenSourceSnapshot = Readonly<{
   people: readonly NextGenPerson[];
   documents: readonly NextGenDocument[];
   systems: readonly NextGenSystem[];
+  testSources?: readonly NextGenTestSource[];
   events: readonly NextGenEvent[];
   evidence: readonly NextGenEvidence[];
   agentActivities: readonly NextGenAgentActivity[];
@@ -305,12 +329,16 @@ export type NextGenActivityReferences = Readonly<{
  * Keys refer to the same authorized read, never the live head of an old view. */
 export type NextGenTestOutcome = 'passed' | 'failed' | 'mixed' | 'unresolved';
 export type NextGenTestCheck = Readonly<{
-  taskId: string;
+  taskId: string; phaseId: string;
   observed: NextGenTestOutcome;
   result: Exclude<NextGenTaskState, 'done'> | NextGenTestOutcome;
   scopes: readonly Readonly<{
+    source: string; targetId?: string;
     environment?: string; version?: string;
     outcome: Exclude<NextGenTestOutcome, 'mixed'>;
+    reason?: 'disconnected' | 'incomplete' | 'conflict';
+    /** Exact evidence in this scope. No recovery is implied by task completion. */
+    lastFailureId?: string; recoveredBy?: string;
     /** Newest first. A tied or incomplete scope can remain unresolved. */
     runIds: readonly string[];
   }>[];
@@ -404,7 +432,7 @@ export type NextGenRequirementContext = Readonly<{
   verification: NextGenVerification;
   activityReferences: readonly NextGenActivityReferences[];
   requirement: NextGenRequirement; edges: readonly NextGenEdge[];
-  related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
+  related: Pick<NextGenSourceSnapshot, 'people' | 'documents' | 'systems' | 'testSources' | 'events' | 'evidence' | 'agentActivities' | 'edges'>;
 }>;
 
 type ReadBasis = Pick<NextGenRequirementContext, 'scheduleReview' | 'version' | 'digest' | 'sourceRevision' | 'observedAt' | 'businessTimeZone'>;
