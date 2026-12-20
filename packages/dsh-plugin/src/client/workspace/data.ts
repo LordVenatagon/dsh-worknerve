@@ -44,8 +44,9 @@ export const changeLabel = (a: string, b: string) => {
   const n = daysBetween(a, b);
   return n === 0 ? '回到原计划' : `${n > 0 ? '推迟' : '提前'} ${Math.abs(n)} 天`;
 };
+const taskLabel = (t: Task) => t.reference ? t.reference.source + ' · ' + t.reference.number + ' · ' + t.title : t.title;
 export const taskName = (t: Task, phase: Phase) =>
-  t.title.startsWith(phase.title + ' · ') ? t.title.slice(phase.title.length + 3) : t.title;
+  !t.reference && t.title.startsWith(phase.title + ' · ') ? t.title.slice(phase.title.length + 3) : taskLabel(t);
 const index = <T extends { id: string }>(list: readonly T[]) => new Map(list.map(item => [item.id, item]));
 const unique = <T>(list: T[]) => [...new Set(list)];
 export const dateOf = (p: Phase | Task) => p.actualDate ?? p.plannedDate;
@@ -252,7 +253,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
     for (const t of all) {
       // Verification items report their observed test outcome (failed runs,
       // awaiting result) instead of only the source task's execution state.
-      add('task', t.id, t.title, `${r.id} · ${result(t)} · ${t.ownerIds.map(name).join('、')}`, r.id,
+      add('task', t.id, taskLabel(t), [r.id, result(t), t.ownerIds.map(name).join('、')].filter(Boolean).join(' · '), r.id,
         [t.plannedDate, t.actualDate, ...t.ownerIds].join(' '));
     }
     for (const obj of [...r.phases, ...all]) {

@@ -10,6 +10,7 @@ import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
 import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions, personalBaseline } from './nextgen-synthetic.ts';
 import { verificationTrial } from './verification-trial.ts';
+import { taskTrial } from './task-trial.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -80,6 +81,8 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   const github = options.native?.github;
   if (options.native?.verificationTrial && (github || personal || source || options.calendar))
     throw Error('Verification trial requires its own synthetic workspace');
+  if (options.native?.taskTrial && (github || personal || source || options.native.verificationTrial || options.calendar))
+    throw Error('Task trial requires its own synthetic workspace');
   const portfolio = options.native?.verificationTrial ? verificationTrial : buildBuiltinNextGenRevision;
   if (github && (personal || options.calendar || source || github.namespace !== options.native?.namespace ||
       !process.send || !process.connected || process.env.WORKNERVE_DSH_TRIAL_IPC !== '1' ||
@@ -107,6 +110,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     if (!opening) {
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
+          taskReaders: options.native?.taskTrial ? taskTrial : undefined,
           databasePath, github, calendar: options.calendar ?? (await demoCalendar)?.subscription,
           cedarTrial: cedar, handoffTrial: handoff, ...(evaluationClock ? { evaluationClock } : {}),
           ...source?.binding

@@ -36,21 +36,23 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     if (github) return repository(t)?.target;
     const r = branch(t)?.requirement;
     const selected = r && resolveTarget(r, t);
-    if (r && selected) return { kind: t.kind, id: t.id, requirementId: r.id, title: selected.title, requirement: r.title };
+    if (r && selected) return { kind: t.kind, id: t.id, requirementId: r.id, title: selected.title, requirement: r.title,
+      ...('reference' in selected && selected.reference ? { reference: selected.reference } : {}) };
   }
   function page(target?: BusinessTarget) {
     if (!valid()) return;
     const version = store.meta().version;
     const selected = target && label(target);
     if (target && !selected) return;
-    const { revision, edges, primary } = records.snapshot();
+    const { revision, edges, primary, additionLimit } = records.snapshot(version);
     const links = edges.flatMap(({ edge, target: t }) => {
       const text = label(t);
       return text ? [{ ...text, primary: edge === primary, activities: records.activities(edge) }] : [];
     });
     const related = target ? records.reverse(targetKey(target)) : [];
     if (valid() && version === store.meta().version)
-      return { version, revision, generation, links, related, ...(selected ? { target: selected } : {}) };
+      return { version, revision, generation, links, related, ...(selected ? { target: selected } : {}),
+        ...(additionLimit && target && !edges.some(e => targetKey(e.target) === targetKey(target)) && { additionLimit }) };
   }
   function mutate(input: Command) {
     const { target, action, requestId, revision, version } = input;
@@ -59,24 +61,49 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     return records.mutate({ action, requestId, revision, version, target: key }, (state, id) => {
       const prior = state.edges.find(e => targetKey(e.target) === key);
       const operation = transition(action, !!prior, !!prior && prior.edge === state.primary);
-      if (!operation || (!prior && state.edges.length >= 16)) return;
+      if (!operation) return;
       const add = operation === 'add' || operation === 'add-and-select';
       const remove = operation === 'remove' || operation === 'remove-and-unselect';
       const primary = operation === 'select' || operation === 'add-and-select' ? prior?.edge ?? id
         : operation === 'unselect' || operation === 'remove-and-unselect' ? null : state.primary;
-      return { add, remove, primary };
+      return { add: add ? target : undefined, remove: remove ? prior?.edge : undefined, primary };
     });
   }
-  const revision = () => valid() ? records.snapshot().revision : undefined;
-  function begin(start: number, turn: number, expectedRevision: number, observedAt: string) {
-    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(turn) || turn < 1 ||
-        !valid() || !records.begin(start, turn, expectedRevision, observedAt)) return;
+  // Same confirmation, revision step and receipt even when nothing is
+  // unavailable. The caller cannot supply an id or learn a hidden count.
+  function discard(input: Pick<Command, 'requestId' | 'revision' | 'version'>) {
+    if (!valid() || !input.requestId) return;
+    return records.mutate({ ...input, action: 'discard', target: '' }, state => ({
+      discard: true, primary: state.edges.some(e => e.edge === state.primary) ? state.primary : null
+    }));
+  }
+  // A queued claim is local to one live registration. Even a durable
+  // primary that survives a compatible activation cannot restore a queue.
+  const registration = Symbol();
+  function admission() {
+    if (!valid()) return;
+    const version = store.meta().version;
+    const { revision, primary, edges } = records.snapshot();
+    const selected = edges.find(e => e.edge === primary);
+    if (!selected || !label(selected.target) || !valid() || store.meta().version !== version) return;
+    return { registration, revision, edge: selected.edge, since: selected.since, version };
+  }
+  // A numeric revision remains the trusted synchronous start API. The host
+  // inbox must carry the actual edge and uninterrupted visibility from enqueue.
+  function begin(start: number, turn: number, expected: number | NonNullable<ReturnType<typeof admission>>, observedAt: string) {
+    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(turn) || turn < 1) return;
+    const now = admission();
+    if (!now || (typeof expected === 'number' ? expected !== now.revision :
+      expected.registration !== registration || expected.revision !== now.revision ||
+      expected.edge !== now.edge || expected.since !== now.since) ||
+      !records.begin(start, turn, now.revision, observedAt, now.edge, now.since, now.version)) return;
+    const since = now.since;
     const review = store.review?.projection();
     // The Turn's original edge stays fixed when the user changes the default.
     // Removing that edge or changing the grant invalidates its reads forever.
     function context(requested?: number) {
       if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
-      const target = records.active(start);
+      const target = records.active(start, since);
       if (github) return target && repository(target,requested);
       const record = target && branch(target);
       if (!target || !record || !valid() || store.meta().version !== record.version) return;
@@ -86,12 +113,14 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     return {
       context,
       read(version: number, requested?: number) {
-        return context(requested)?.version === version && records.read(start, version);
+        return context(requested)?.version === version && records.read(start, version, since);
       },
       end(outcome: Exclude<NativeOutcome, 'running'>) {
         return valid() && records.end(start, outcome);
       }
     };
   }
-  return { valid, page, mutate, begin, revision, generation };
+  return { valid, page, mutate, discard, begin, admission, generation,
+    revision: () => valid() ? records.snapshot().revision : undefined,
+    observing: () => valid() && records.observing() };
 }

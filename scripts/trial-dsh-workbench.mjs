@@ -40,6 +40,7 @@ function usage() {
     '  node scripts/trial-dsh-workbench.mjs --github [--history] [--state <本机专用目录>]',
     '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--schedule-review] [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --verification-trial [--state <目录>]',
+    '  node scripts/trial-dsh-workbench.mjs --task-trial [--state <目录>]',
     '  node scripts/trial-dsh-workbench.mjs --package-trial <成员> [--state <目录>]',
     '',
     '环境:',
@@ -56,6 +57,7 @@ function usage() {
     '  --package-trial  安装预置的合成变更台制品，成员及范围取自本机独立演练许可。',
     '  --schedule-review  独立 Cedar 流程变更演练，使用新的个人目录，保留原有试用。',
     '  --verification-trial  两条合成流水线分别验证 R-101，含离线原生会话。',
+    '  --task-trial  在本机离线会话分别关联星港、青禾的 TASK-209。',
     '  --adapter-json   个人试用的终端命令返回机器可读结果，供自动复跑。',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
@@ -79,7 +81,7 @@ function parseArgs(argv) {
   let agent = false;
   let audit;
   let cedar, review = false;
-  let verification = false;
+  let verification = false, tasks = false;
   let handoff;
   let github = false, history = false;
   let machine = false;
@@ -93,6 +95,7 @@ function parseArgs(argv) {
     else if (arg === '--github') { github = true; agent = true; }
     else if (arg === '--adapter-json') machine = true;
     else if (arg === '--schedule-review') review = true;
+    else if (arg === '--task-trial') { tasks = true; agent = true; }
     else if (arg === '--verification-trial') { verification = true; agent = true; }
     else if (arg === '--package-trial') {
       if (handoff || !argv[index + 1] || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(argv[index + 1]))
@@ -127,13 +130,14 @@ function parseArgs(argv) {
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
   if (review && !cedar) throw Error('--schedule-review 需要 --adapter-trial');
   const personal = handoff ?? cedar;
+  if (tasks && (verification || personal || live || github)) throw Error('同号任务演练需独立来源和状态目录');
   if (verification && (personal || live || github)) throw Error('验证演练需独立来源和状态目录');
   if (personal && (legacy || audit || live || rollover || (cedar && handoff))) throw Error('个人试用需独立来源和状态目录');
   if (history && !github) throw Error('--history 只适用于 --github');
   if (github && (personal || live || audit || rollover || legacy || machine))
     throw Error('GitHub 只读模式必须使用单独的启动参数和状态目录');
   if (machine && !personal) throw Error('--adapter-json 只适用于个人接入');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, history, review, verification };
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, handoff, personal, machine, github, history, review, verification, tasks };
 }
 
 let options;
@@ -229,6 +233,7 @@ async function prepareState() {
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
     if (!!prior.github !== options.github || !!prior.history !== options.history) throw Error('GitHub 只读模式需要独立的本机状态目录');
+    if (!!prior.tasks !== options.tasks) throw Error('同号任务演练需独立状态目录，重启时保留 --task-trial');
     if (!!prior.verification !== options.verification) throw Error('验证演练需独立状态目录，重启时保留 --verification-trial');
     if (prior.cedar !== options.cedar || !!prior.scheduleReview !== options.review || prior.handoff !== options.handoff)
       throw Error('个人接入请使用该成员独立的试用状态目录');
@@ -237,7 +242,7 @@ async function prepareState() {
   } else {
     await writeFile(marker, JSON.stringify({
       kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, scheduleReview: options.review,
-      handoff: options.handoff, github: options.github || undefined, history: options.history || undefined, verification: options.verification || undefined, createdAt: new Date().toISOString()
+      handoff: options.handoff, github: options.github || undefined, history: options.history || undefined, verification: options.verification || undefined, tasks: options.tasks || undefined, createdAt: new Date().toISOString()
     }, null, 2) + '\n', { flag: 'wx' });
     if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
       await writeFile(join(stateDir, name), await readFile(join(root, 'scripts', 'trial-assets', name)), { flag: 'wx' });
@@ -245,7 +250,7 @@ async function prepareState() {
     if (options.handoff)
       await writeFile(join(stateDir, 'schedule.json'), distribution.distributed(), { flag: 'wx' });
   }
-  if (options.personal || options.github) {
+  if (options.personal || options.github || options.tasks) {
     // Acquire before replacing the copied plugin, not just when the Host
     // eventually opens the business database. A crash releases the lock.
     const { DatabaseSync } = await import('node:sqlite');
@@ -324,6 +329,8 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
     console.log('停用并撤销授权后，可用 uninstall 确认卸载。历史保留，重装需再次授权。');
     if (options.review) console.log('本机排期演练 · 在工作台「核对改期」中报告或输入 report，输入 status 查看进度。核实与批准各需单独确认。');
     if (options.cedar) console.log('upgrade 升级，rollback 回退。切换后请重新连接。可选日历另用 calendar-on 授权、calendar-off 撤权，仅 zhou 可用。');
+  } else if (options.tasks) {
+    console.log('搜索 TASK-209，分别关联星港与青禾的任务。逐次模拟来源更新，核对改名、暂缺、重建与归属更正。');
   } else if (options.verification) {
     console.log('在 R-101 打开「上线前验证」，核对回退检查。逐次模拟来源更新，查看其他检查通过、来源断连和原目标复测。');
   } else if (options.legacy) {
@@ -352,6 +359,7 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 }
 
 function trialMode() {
+  if (options.tasks) return ' --task-trial';
   if (options.verification) return ' --verification-trial';
   if (options.github) return options.history ? ' --github --history' : ' --github';
   if (options.handoff) return ' --package-trial ' + options.handoff;

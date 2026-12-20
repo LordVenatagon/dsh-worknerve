@@ -192,6 +192,26 @@ node scripts/trial-dsh-workbench.mjs --agent --live-r101 --audit orchid
 
 复跑安装版无头验收用 `node tests/host/dsh-native-session.mjs`，需要本机 Chrome。运行 `node --test tests/integration/nextgen-native-session.test.mjs` 可单独复核 SQLite、输入归因、断连与撤权反例。
 
+<a id="task-trial"></a>
+
+### 区分两个来源的 TASK-209
+
+沿用上面的 Windows 安装版和离线接收器，先构建再用独立目录启动。
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+node scripts/trial-dsh-workbench.mjs --task-trial --keep-state
+```
+
+1. 在隔离的 DSH 选择会话，进入“需求动态”，搜索 `TASK-209`。同一 R-101 下有“星港”和“青禾”两项。点星港任务，点“详情”再展开“关联会话”，确认“关联并设为主目标”。回会话发一条合成消息，核对摘要中的来源、编号与标题。对青禾任务选“只关联”。
+2. 关闭详情，从“合成数据”点“模拟来源更新”。第 2 版星港任务缺席，青禾任务改名。回会话发送消息，没有新的业务摘要，也不会把工作记到青禾。会话标题“业务关联”只列当前可用目标。
+3. 再更新到第 3 版，星港同一任务改名后回归。打开“业务关联”，点星港回到任务，在详情核对原会话与既有轮次。缺席期间的输入不会补记。青禾同号新任务需要重新确认。可输入 `q` 退出，按终端提示带相同的 `--task-trial` 和 `--state` 重启。
+4. 第 4 版撤回星港关联，青禾任务更正到另一阶段。两者均不承接原主目标或旧工作。会话最多关联 16 项，在“业务关联”确认“解除不可用关联”即可释放名额。入口始终显示，保留其他可用关联，暂缺目标恢复后也需重新关联。已交付的会话文本仍在本机保留。
+
+业务版本变化或旧库升级后，即使可见项少于 16 项，也可能提示先确认释放名额。这个提示依据公开的会话修订和本人已确认的操作，不表示存在隐藏关联。在详情确认“解除不可用关联”可在当前版本继续添加，直到 16 项。想保留暂缺目标时，可以先解除一项可见关联再替换，或等待目标恢复。切换已有主目标不另占名额。
+
+安装版复跑用 `node tests/host/dsh-native-session.mjs --task-trial`，含两份隔离状态的名额对照。检查 SQLite 升级、入队、旧确认和两个来源独立修订用 `node --test tests/integration/nextgen-native-session.test.mjs tests/integration/nextgen-task-sources.test.mjs`。
+
 ### 用另一种原生流程核对改期
 
 在已构建且已配置临时试用环境的仓库运行 `node scripts/trial-dsh-workbench.mjs --live-r101 --audit cedar`。进入“需求动态”，点 R-101，等第一次改期到达。点 12/15 的改期并展开“查看改期依据”。保持详情打开，到第二次改期时仍能看到所选记录，同时看到当前交付改为 12/22。验证节点仍为 12/20。原生编号是 `CEDAR-7` 和 `CEDAR-8`，来源末尾是 `shipOn`。用 `--state` 重启可接续，换成 `--audit orchid` 可走另一套流程。每个组织使用独立的试用库。

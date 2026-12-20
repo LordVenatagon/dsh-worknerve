@@ -19,7 +19,23 @@ export type NativeActivity = Readonly<{
   start: number; turn: number; state: NativeOutcome;
   observedAt: string; readVersion?: number;
 }>;
-export type BindingLabel = BusinessTarget & Readonly<{ title: string; requirement: string }>;
+/** Approved display fields. Neither field is an object or permission key. */
+export type TaskReference = Readonly<{ source: string; number: string }>;
+export type BindingLabel = BusinessTarget & Readonly<{ title: string; requirement: string; reference?: TaskReference }>;
+
+// Internal to the isolated synthetic host. The two collection ports are
+// pinned by composition and never deserialized from a client or source page.
+export type TaskReaders = Readonly<{
+  harbour(revision: number): unknown;
+  meadow(revision: number): unknown;
+}>;
+export type TaskRead = Readonly<{
+  unit: string; revision: number;
+  items: readonly Readonly<{
+    id: string; sourceKey: string; slot: string; relation: string; phase: string; withdrawn: boolean;
+    reference: TaskReference; title: string; state: NextGenTaskState;
+  }>[];
+}>;
 export type NativeLink = BindingLabel & Readonly<{
   primary: boolean; activities: readonly NativeActivity[];
 }>;
@@ -28,6 +44,8 @@ export type BindingPage = Readonly<{
   links: readonly NativeLink[];
   related: readonly (NativeAddress & Pick<NativeLink, 'primary' | 'activities'>)[];
   target?: BindingLabel;
+  /** Only for a new target. Derived from visible choices and the public revision. */
+  additionLimit?: 'release' | 'full';
 }>;
 /** Authorized, local state of the bounded R-101 review. Never a source fact. */
 export type ScheduleReview = Readonly<{
@@ -94,6 +112,7 @@ export type NextGenNextNode = Readonly<{
 
 export type NextGenTask = Readonly<{
   id: string;
+  reference?: TaskReference;
   phaseId: string;
   requirementId: string;
   title: string;
