@@ -11,6 +11,7 @@ const unavailable = '当前没有可交付的业务信息。';
 // plugin-selected URL, UI flag, or model argument can opt into this bridge.
 export interface NativeTrial {
   readonly verificationTrial?: boolean;
+  readonly taskTrial?: boolean;
   readonly github?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['github']>;
   readonly cedar?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['cedarTrial']>;
   readonly handoff?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['handoffTrial']>;
@@ -68,21 +69,20 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
     const existing = registrations.get(agent);
     const address = identity(ctx, trial, agent);
     const session = address && runtime.openSession(address);
-    if (existing && current(agent, existing) && session?.page()?.links.length) return;
+    if (existing && current(agent, existing) && session?.observing()) return;
     retire(agent);
-    if (!address || !session?.page()?.links.length) return;
+    if (!address || !session?.observing()) return;
 
-    // Remember only the admission revision, keyed by the native pending input.
-    // Restored, steered or ambiguous inputs cannot select a target by accident.
-    const pending = new Map<string, number>();
+    // No admission during a gap. A later observation must never backfill a
+    // missing inbox claim or move an older claim across a break in visibility.
+    const pending = new Map<string, NonNullable<ReturnType<Session['admission']>>>();
     const off = agent.ctx.on('session/event', (source: any, event: any) => {
       if (source !== agent.session || registrations.get(agent) !== record) return;
       try {
         if (!current(agent, record)) return retire(agent);
         const { type, data, seq } = event;
         if (type === 'agent/inbox/spliced') {
-          const revision = session.revision();
-          if (revision === undefined) return;
+          const admission = data.inserted.length ? session.admission() : undefined;
           if (pending.size > 64) pending.clear();
           if (record.active && data.removedCount && !data.outcome) {
             if (data.removedCount !== 1 || record.active.claimed) record.active.ambiguous = true;
@@ -91,7 +91,8 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
           for (const message of data.inserted) {
             if (message.source?.kind === 'user' && !message.source.principal && !data.removedCount &&
                 typeof message.id === 'string' && message.id && message.id !== record.active?.messageId) {
-              pending.set(message.id, revision);
+              pending.delete(message.id);
+              if (admission) pending.set(message.id, admission);
             }
             if (record.active && data.target === 'next-step') record.active.ambiguous = true;
           }
@@ -100,10 +101,10 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
           record.active?.scope.end('unknown');
           record.active = undefined;
           const queue = [...agent.inbox.nextStep, ...agent.inbox.nextTurn.slice(0, 1)];
-          const revision = queue.length === 1 ? pending.get(queue[0].id) : undefined;
+          const admission = queue.length === 1 ? pending.get(queue[0].id) : undefined;
           for (const m of queue) pending.delete(m.id);
-          if (revision === undefined) return;
-          const scope = session.begin(seq, data.turn, revision, new Date().toISOString());
+          if (!admission) return;
+          const scope = session.begin(seq, data.turn, admission, new Date().toISOString());
           if (scope) { record.active = { scope, turn: data.turn, messageId: queue[0].id }; changed(); }
           return;
         }

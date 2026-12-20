@@ -98,7 +98,8 @@ export function parseCalendarDays(input: unknown): readonly NextGenCalendarDay[]
   return Object.freeze(days.sort((a, b) => a.date.localeCompare(b.date)));
 }
 
-export function validateAndMapNextGenObservation(input: unknown): NextGenValidation {
+export function validateAndMapNextGenObservation(input: unknown,
+  references?: ReadonlyMap<string, NonNullable<NextGenTask['reference']>>): NextGenValidation {
   const errors: string[] = [];
   const push = (path: string, problem: string) => { if (errors.length < 120) errors.push(path + ': ' + problem); };
   const raw = object(input);
@@ -260,6 +261,7 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
   for (const seed of taskSeed) {
     const t = seed.raw; const tp = seed.path; const id = register(t.id, tp, 'task');
     const title = str(t.title, tp + '.title');
+    const reference = references?.get(id);
     if (!TASK_STATE.has(t.state)) push(tp + '.state', 'invalid task state enum');
     const planned = dateOpt(t.plannedDate, tp + '.plannedDate'); const actual = dateOpt(t.actualDate, tp + '.actualDate');
     const ownerIds = stringArray(t.ownerIds, tp + '.ownerIds');
@@ -268,7 +270,10 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const evidenceIds = stringArray(t.evidenceIds, tp + '.evidenceIds');
     const agentActivityIds = stringArray(t.agentActivityIds, tp + '.agentActivityIds');
     taskRows.push({ reqId: seed.reqId, phaseId: seed.phaseId, path: tp, raw: t,
-      task: Object.freeze({ id, phaseId: seed.phaseId, requirementId: seed.reqId, title: title ?? '', state: t.state, ...(planned !== undefined ? { plannedDate: planned } : {}), ...(actual !== undefined ? { actualDate: actual } : {}), ownerIds: uniqueStrings(ownerIds), dependsOn: uniqueStrings(dependsOn), relatedDocumentIds: uniqueStrings(relatedDocumentIds), evidenceIds: uniqueStrings(evidenceIds), agentActivityIds: uniqueStrings(agentActivityIds) }) });
+      task: Object.freeze({ id, phaseId: seed.phaseId, requirementId: seed.reqId, title: title ?? '', state: t.state,
+        ...(reference && { reference: Object.freeze(reference) }), ...(planned !== undefined ? { plannedDate: planned } : {}),
+        ...(actual !== undefined ? { actualDate: actual } : {}), ownerIds: uniqueStrings(ownerIds), dependsOn: uniqueStrings(dependsOn),
+        relatedDocumentIds: uniqueStrings(relatedDocumentIds), evidenceIds: uniqueStrings(evidenceIds), agentActivityIds: uniqueStrings(agentActivityIds) }) });
   }
   const testSources = new Map<string, NextGenTestSource>();
   if (raw.testSources !== undefined) {

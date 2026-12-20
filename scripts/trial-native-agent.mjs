@@ -28,7 +28,8 @@ function namespace() {
 function summary(facts) {
   if (!facts) return '本地演练未取得业务摘要。请在「业务关联」核对主目标和授权。';
   const { target, currentPlan, change, version, scheduleCoverage } = facts;
-  const lines = ['本地演练 · 已读取业务版本 ' + version, target.id + '　' + target.title];
+  const label = target.reference ? target.reference.source + ' · ' + target.reference.number : target.id;
+  const lines = ['本地演练 · 已读取业务版本 ' + version, label + '　' + target.title];
   if (target.id !== target.requirementId) lines.push('所属需求　' + target.requirementId + '　' + target.requirement);
   if (facts.repository) {
     lines[0] = 'GitHub 只读 · 公开事项 #' + facts.repository.number + ' · ' + facts.state;
@@ -96,9 +97,10 @@ function* recording(render) {
   yield { type: 'finish', reason: { kind: block.type === 'text' ? 'stop' : 'tool-calls' } };
 }
 
+const trial = JSON.parse(readFileSync(join(home, '.worknerve-dsh-trial.json'), 'utf8'));
 const bridge = {
   provider, model, namespace: namespace(),
-  verificationTrial: JSON.parse(readFileSync(join(home, '.worknerve-dsh-trial.json'), 'utf8')).verification === true,
+  verificationTrial: trial.verification === true, taskTrial: trial.tasks === true,
   available() { try { return namespace() === bridge.namespace; } catch { return false; } },
   install(ctx, receive) {
     class Offline extends LlmAdapter {

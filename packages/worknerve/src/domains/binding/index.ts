@@ -20,7 +20,8 @@ export function resolveTarget(r: NextGenRequirement, t: BusinessTarget) {
   const node = t.kind === 'phase' ? r.phases.find(p => p.id === t.id) :
     t.kind === 'task' ? r.phases.flatMap(p => p.tasks).find(item => item.id === t.id) : undefined;
   if (node?.requirementId !== r.id) return;
-  return { title: node.title, state: node.state, plannedDate: node.plannedDate };
+  return { title: node.title, state: node.state, plannedDate: node.plannedDate,
+    ...('reference' in node && node.reference ? { reference: node.reference } : {}) };
 }
 
 // Relating is not selecting. Revoking the primary never promotes a peer.
@@ -101,7 +102,8 @@ export function workSummary(
   const verification = target.kind === 'requirement' ? assessment.checks : assessment.checks.filter(check =>
     inputs.has(check.taskId) || (target.kind === 'phase' ? check.phaseId : check.taskId) === target.id);
   const result: WorkSummary = {
-    target: { kind: target.kind, id: target.id, requirementId: r.id, title: selected.title, requirement: r.title },
+    target: { kind: target.kind, id: target.id, requirementId: r.id, title: selected.title, requirement: r.title,
+      ...('reference' in selected && selected.reference ? { reference: selected.reference } : {}) },
     state: selected.state, ...(complete && 'plannedDate' in selected && selected.plannedDate ? { plannedDate: selected.plannedDate } : {}),
     ...(complete ? { currentPlan: r.currentPlan } : {}), coverage: r.coverage, scheduleCoverage,
     ...(review && { scheduleReview: review }),

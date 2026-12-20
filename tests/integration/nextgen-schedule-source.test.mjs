@@ -71,7 +71,12 @@ test('two-page schedule updates the portfolio, both SQL reads, source evidence, 
   env.runtime.close();
   const old = new DatabaseSync(env.options.databasePath);
   try {
-    old.exec(`DROP TABLE nextgen_native_turn;
+    old.exec(`DROP TABLE nextgen_task_read;
+      DROP TABLE nextgen_task_assignment;
+      DROP TABLE nextgen_task_identity;
+      ALTER TABLE nextgen_task DROP COLUMN assignment;
+      ALTER TABLE nextgen_task DROP COLUMN reference_json;
+      DROP TABLE nextgen_native_turn;
       DROP TABLE nextgen_session_command;
       DROP TABLE nextgen_session_edge;
       DROP TABLE nextgen_session_scope;

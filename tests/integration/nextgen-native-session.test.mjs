@@ -65,7 +65,9 @@ test('Explicit native links, future scope and witnessed Turn are independent and
   assert.equal(runtime.query('A', { kind: 'requirement', requirementId: req.id }).requirement.lifecycle, 'active');
   const pending = session.begin(4, 4, 3, at);
   assert.equal(pending.context().target.id, phase.id);
+  const claim = session.admission();
   const resumed = restart().openSession(host);
+  assert.equal(resumed.begin(5, 5, claim, at), undefined);
   assert.equal(pending.context(), undefined);
   assert.equal(resumed.page(phase).related[0].activities[0].state, 'unknown');
   assert.equal(resumed.page(task).related[0].activities[0].state, 'completed');
@@ -183,9 +185,167 @@ async function exerciseAgent(t) {
     event('tool/result', { turn: 1, step: 1, message: { toolCallId: exec.callId, content: [{ type: 'text', text }] } });
     event('step/start', { turn: 1, step: 2 });
   }
-  return { queue, start, result, event, tool, exec, session, runtime,
+  return { queue, start, result, event, tool, exec, session, runtime, handle,
     receive: text => receive(agent.id, exec.callId, text), drop: () => { allowed = false; } };
 }
+
+const spare = { ...task, id: 'TASK-209' };
+function withSpare(revision, label, phase = 0) {
+  const next = structuredClone(buildBuiltinNextGenRevision(1));
+  next.sourceRevision = revision;
+  const r = next.requirements.find(r => r.id === req.id);
+  const p = r.phases[phase];
+  if (label) p.tasks.push({ ...spare, title: label, phaseId: p.id, state: 'active', ownerIds: [],
+    dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: [] });
+  return next;
+}
+
+test('An inbox entry and its real start both require a continuously verifiable primary', async t => {
+  for (const when of ['queue', 'between', 'start', 'before-tool', 'rename']) {
+    const a = await exerciseAgent(t);
+    let revision = 1;
+    const observe = async title => assert.equal((await a.runtime.ingest(withSpare(++revision, title))).status, 'ok');
+    await observe('original');
+    assert.equal(a.session.mutate({ ...cmd(1, spare, 'focus'), version: 2 }).revision, 2);
+    if (when === 'queue') await observe();
+    a.queue();
+    if (when === 'start' || when === 'between') await observe();
+    if (when !== 'start') await observe('renamed');
+    a.start();
+    if (when === 'before-tool') await observe();
+    await observe('returned');
+    const accepted = await a.tool.execute({}, a.exec);
+    const [{ text }] = a.tool.finalizeContent(a.exec, { value: accepted, isError: false });
+    a.result(text);
+    assert.equal(a.receive(text)?.target.title, when === 'rename' ? 'returned' : undefined, when);
+    const actual = a.session.page(spare);
+    const count = Number(when === 'rename' || when === 'before-tool');
+    assert.equal(actual.links.find(l => l.primary).activities.length, count, when);
+    assert.equal(actual.related[0].activities.length, count, when);
+    assert.equal(actual.related[0].activities[0]?.readVersion, when === 'rename' ? revision : undefined);
+  }
+});
+
+test('Cleanup always has the same shape, is scoped to this session, and cannot remove a restored target', async t => {
+  const a = await exerciseAgent(t);
+  const prepare = { mode: 'prepare', operation: 'discard', generation: 1 };
+  const confirm = ticket => a.handle({ mode: 'confirm', ticket });
+  const empty = await a.handle({ ...prepare, revision: 1, version: 1 });
+  assert.deepEqual(Object.keys(empty).sort(), ['operation', 'ticket']);
+  assert.deepEqual((await confirm(empty.ticket)).receipt, { revision: 2, replayed: false });
+  await a.runtime.ingest(withSpare(2, 'private title'));
+  const link = { ...cmd(2, spare, 'focus'), version: 2 };
+  assert.ok(a.session.mutate(link));
+  const peer = a.runtime.openSession({ ...host, sessionId: 'peer' });
+  assert.ok(peer.mutate({ ...link, revision: 0 }));
+  const work = a.session.begin(1, 1, 3, at);
+  const before = await a.handle({ ...prepare, operation: 'detach', revision: 3, version: 2, target: spare });
+  await a.runtime.ingest(withSpare(3));
+  assert.equal(work.context(), undefined);
+  assert.equal(await confirm(before.ticket), undefined);
+  assert.equal(await a.handle({ ...prepare, revision: 3, version: 3, target: spare }), undefined);
+  const stale = await a.handle({ ...prepare, revision: 3, version: 3 });
+  assert.deepEqual(Object.keys(stale).sort(), Object.keys(empty).sort());
+  await a.runtime.ingest(withSpare(4, 'visible again'));
+  assert.equal(await confirm(stale.ticket), undefined);
+  assert.equal(work.read(4), false);
+  assert.equal(a.session.page(spare).related.length, 2);
+  await a.runtime.ingest(withSpare(5));
+  const eligible = await a.handle({ ...prepare, revision: 3, version: 5 });
+  assert.deepEqual((await confirm(eligible.ticket)).receipt, { revision: 4, replayed: false });
+  assert.deepEqual((await confirm(eligible.ticket)).receipt, { revision: 4, replayed: true });
+  await a.runtime.ingest(withSpare(6, 'returned again'));
+  assert.deepEqual(a.session.page(spare).links.map(l => [l.id, l.primary]), [[req.id, false]]);
+  assert.deepEqual(a.session.page(spare).related.map(s => s.sessionId), ['peer']);
+  assert.equal(peer.page().links[0].primary, true);
+  assert.equal(a.session.begin(2, 2, 4, at), undefined);
+  const revoked = await a.handle({ ...prepare, revision: 4, version: 6 });
+  a.runtime.revoke('A');
+  assert.equal(await confirm(revoked.ticket), undefined);
+});
+
+test('16 unavailable tasks can be released without names, counts or inferred promotion', async t => {
+  const { session, runtime, restart } = await environment(t);
+  const pack = revision => {
+    const next = withSpare(revision, 'confidential');
+    const p = next.requirements.find(r => r.id === req.id).phases[0];
+    const row = p.tasks.pop();
+    for (let i = 0; i < 16; ++i) p.tasks.push({ ...row, id: spare.id + '-' + i });
+    return next;
+  };
+  await runtime.ingest(pack(2));
+  for (let i = 0; i < 16; i++)
+    assert.ok(session.mutate({ ...cmd(i, { ...spare, id: spare.id + '-' + i }, i ? 'attach' : 'focus'), version: 2 }));
+  assert.equal(session.mutate({ ...cmd(16, req, 'focus'), version: 2 }), undefined);
+  await runtime.ingest(withSpare(3));
+  assert.deepEqual(session.page(), { revision: 16, version: 3, generation: 1, links: [], related: [] });
+  assert.deepEqual(session.discard({ requestId: 'release', revision: 16, version: 3 }), { revision: 17, replayed: false });
+  assert.ok(session.mutate({ ...cmd(17, req, 'focus'), version: 3 }));
+  const resumed = restart();
+  assert.equal((await resumed.ingest(pack(4))).status, 'ok');
+  assert.deepEqual(resumed.openSession(host).page().links.map(l => [l.id, l.primary]), [[req.id, true]]);
+});
+
+// Restore the v7 layout with its original command, snapshot and Turn bytes.
+// The old owner could also record a new, unread Turn during a gap.
+function v7Layout(databasePath, gap) {
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.exec(`DROP TABLE nextgen_task_read;
+      DROP TABLE nextgen_task_assignment;
+      DROP TABLE nextgen_task_identity;
+      ALTER TABLE nextgen_task DROP COLUMN assignment;
+      ALTER TABLE nextgen_task DROP COLUMN reference_json;
+      DROP INDEX nextgen_active_link;
+      ALTER TABLE nextgen_session_edge DROP COLUMN path;
+      ALTER TABLE nextgen_session_edge DROP COLUMN visible_since;
+      CREATE UNIQUE INDEX nextgen_active_link ON nextgen_session_edge(scope,target) WHERE removed IS NULL;
+      ALTER TABLE nextgen_native_turn DROP COLUMN verifiable;
+      DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=8;`);
+    if (gap) db.exec(`INSERT INTO nextgen_native_turn(scope,start,turn,edge,revision,owner,state,observed_at)
+      SELECT scope,3,3,edge,revision,owner,state,observed_at FROM nextgen_native_turn WHERE start=1`);
+  } finally { db.close(); }
+}
+
+test('v7 migration distinguishes continuous evidence, an ambiguous old start, and a changed-then-restored path', async t => {
+  for (const mode of ['renamed', 'gap', 'moved', 'absent']) {
+    const env = await environment(t);
+    const { runtime, session, databasePath } = env;
+    await runtime.ingest(withSpare(2, 'initial'));
+    assert.ok(session.mutate({ ...cmd(0, spare, 'focus'), version: 2 }));
+    const turn = session.begin(1, 1, 1, at);
+    assert.equal(turn.read(2), true);
+    assert.ok(turn.end('completed'));
+    const unread = session.begin(2, 2, 1, at);
+    assert.ok(unread.end('completed'));
+    await runtime.ingest(withSpare(3, ['gap', 'absent'].includes(mode) ? undefined : 'changed', mode === 'moved' ? 1 : 0));
+    if (mode !== 'absent') await runtime.ingest(withSpare(4, 'reappeared'));
+    runtime.close();
+    v7Layout(databasePath, mode === 'gap');
+    const upgraded = env.restart();
+    const next = upgraded.openSession(host);
+    if (mode === 'absent') {
+      assert.equal(next.begin(4, 4, 1, at), undefined);
+      await upgraded.ingest(withSpare(4, 'reappeared'));
+    }
+    const page = next.page(spare);
+    if (mode === 'moved') {
+      assert.deepEqual(page.links, []);
+      assert.deepEqual(page.related, []);
+      assert.equal(next.begin(4, 4, 1, at), undefined);
+      assert.ok(next.mutate({ ...cmd(1, spare, 'focus'), version: 4 }));
+      assert.deepEqual(next.page(spare).related[0].activities, []);
+    } else {
+      assert.equal(page.links[0].primary, true);
+      assert.deepEqual(page.related[0].activities.map(a => a.start), mode === 'renamed' ? [2, 1] : [1]);
+      assert.equal(next.begin(4, 4, 1, at).context().target.title, 'reappeared');
+    }
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT count(*) n FROM nextgen_native_turn WHERE start<4').get().n, mode === 'gap' ? 3 : 2);
+    } finally { db.close(); }
+  }
+});
 
 test('A queued input cannot move to a newer choice and a replaced entry is not a proven execution', async t => {
   for (const mode of ['queued', 'replaced', 'steered', 'unobserved', 'injected', 'duplicate']) {

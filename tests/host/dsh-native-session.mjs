@@ -14,6 +14,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const handoff = process.argv.includes('--package-trial');
 const review = process.argv.includes('--schedule-review');
 const verification = process.argv.includes('--verification-trial');
+const tasks = process.argv.includes('--task-trial');
 // A system temp profile misses the repository's ancestor AGENTS.md. The
 // documented handoff runs inside this tree and must isolate that source.
 if (handoff) await mkdir(join(root, '.nx'), { recursive: true });
@@ -22,7 +23,7 @@ const state = await mkdtemp(join(scratch, 'worknerve-native-test-'));
 let installed;
 
 async function trial(exercise, member, profile = member, human = false) {
-  const args = verification ? ['--verification-trial', '--state', state] : member ? [handoff ? '--package-trial' : '--adapter-trial', member,
+  const args = tasks ? ['--task-trial', '--state', state] : verification ? ['--verification-trial', '--state', state] : member ? [handoff ? '--package-trial' : '--adapter-trial', member,
     ...(human ? [] : ['--adapter-json']), ...(review ? ['--schedule-review'] : []), '--state', join(state, profile)] :
     ['--agent', '--state', state, '--live-r101', '--audit', 'orchid'];
   const launcher = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', ...args],
@@ -636,8 +637,108 @@ async function verificationRestart({ page, click, send, control }) {
   console.log('PASS authorized history after restart and revocation blocking any new delivery');
 }
 
+async function taskIdentity({ page, map, button, click, send, control }, restarted) {
+  const app = page.locator('[data-mp-app]');
+  const panel = page.locator('#mp-inspector');
+  const links = page.locator('[data-native-binding]');
+  const answers = page.getByText(/本地演练 · 已读取业务版本/);
+  const locate = async (source, title) => {
+    await app.getByRole('button', { name: '搜索', exact: true }).first().click();
+    await app.getByRole('combobox', { name: '搜索业务对象' }).fill('TASK-209');
+    await expect(app.getByRole('option')).toHaveCount(2);
+    await app.getByRole('option').filter({ hasText: source }).click();
+    await click('查看当前对象详情');
+    await expect(panel).toContainText(title);
+    await panel.locator('[data-associate]').click();
+    await button('回到会话').waitFor();
+    await expect(links.locator('[data-native-turn]')).toHaveCount(0);
+  };
+  const focus = async source => {
+    await click('关联并设为主目标');
+    await expect(links).toContainText(source + ' · TASK-209');
+    await click('确认设为主目标');
+    await button('取消主目标').waitFor();
+  };
+  const next = async version => {
+    if (await panel.isVisible()) await page.keyboard.press('Escape');
+    await click('合成数据与连接');
+    await page.locator('#mp-next-btn').click();
+    await expect(app).toHaveAttribute('data-version', String(version));
+  };
+  if (!restarted) {
+    await map();
+    await click('返回会话');
+    await map();
+    await locate('星港', '核对回退步骤');
+    await focus('星港');
+    await panel.locator('[data-related-session]').click();
+    await send(prompt);
+    await expect(answers.last()).toContainText('星港 · TASK-209');
+    await expect(answers.last()).not.toContainText('青禾');
+    await map();
+    await locate('青禾', '核对交付范围');
+    await click('只关联');
+    await click('确认只关联');
+    await button('设为主目标').waitFor();
+    await next(2);
+    await click('返回会话');
+    await send('缺席时核对');
+    await expect(page.getByText(/本地演练未取得业务摘要/)).toHaveCount(1);
+    await click('业务关联');
+    await expect(links).toContainText('青禾 · TASK-209');
+    await expect(links).toContainText('核对交付边界');
+    await expect(links).not.toContainText('星港');
+    await links.locator('[data-open-business]').click();
+    await expect(panel).toContainText('核对交付边界');
+    await next(3);
+    await click('返回会话');
+    await click('业务关联');
+    await expect(links.locator('[data-native-turn]')).toHaveCount(1);
+    await expect(links).toContainText('复核回退清单');
+    await expect(links).not.toContainText('青禾');
+    await links.locator('[data-open-business]').click();
+    await expect(panel).toContainText('复核回退清单');
+    await panel.locator('[data-associate]').click();
+    await expect(links.locator('[data-native-turn]')).toHaveCount(1);
+    await links.locator('[data-related-session]').click();
+    console.log('PASS installed DSH: distinguish same-number tasks, temporary gap, exact return and original activities');
+    return;
+  }
+  await page.getByText(prompt, { exact: true }).first().click();
+  await send('重启后核对');
+  await expect(answers).toHaveCount(2);
+  await expect(answers.last()).toContainText('星港 · TASK-209');
+  await expect(answers.last()).toContainText('复核回退清单');
+  await map();
+  await locate('青禾', '复核分批策略');
+  await focus('青禾');
+  await click('回到会话');
+  await send('核对新的关联');
+  await expect(answers).toHaveCount(3);
+  await expect(answers.last()).toContainText('青禾 · TASK-209');
+  await expect(answers.last()).not.toContainText('星港');
+  await map();
+  await next(4);
+  await click('返回会话');
+  await click('业务关联');
+  await expect(links.locator('[data-open-business]')).toHaveCount(0);
+  await click('解除不可用关联');
+  await expect(links).not.toContainText('TASK-209');
+  await click('确认解除不可用关联');
+  await button('解除不可用关联').waitFor();
+  await click('关闭');
+  assert.equal(await control({ action: 'revoke' }), 200);
+  await send('撤权后核对');
+  await expect(page.getByText(/本地演练未取得业务摘要/)).toHaveCount(2);
+  await expect(answers).toHaveCount(3);
+  console.log('PASS installed DSH: restart, new incarnation, assignment change, withdrawal, private cleanup and revocation');
+}
+
 try {
-  if (verification) {
+  if (tasks) {
+    await trial(ui => taskIdentity(ui, false));
+    await trial(ui => taskIdentity(ui, true));
+  } else if (verification) {
     await trial(verifyTargets);
     await missingTestOnRestart();
     await trial(verificationRestart);

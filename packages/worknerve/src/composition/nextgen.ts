@@ -5,7 +5,7 @@
 // observers immediately and grant requires a fresh handle/baseline.
 import type {
   NextGenApplyResult, NextGenCalendarSubscription, NextGenGrantResult, NextGenObserveEvent, NextGenQuery, NextGenQueryResult,
-  NextGenSourceSnapshot, NextGenWorkspaceSnapshot
+  NextGenSourceSnapshot, NextGenWorkspaceSnapshot, TaskReaders
 } from '@worknerve/contracts/nextgen';
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
@@ -18,6 +18,7 @@ import { prepareHandoff, type HandoffTrial } from './release-handoff.ts';
 import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import { bindNativeSession } from './native-sessions.ts';
 import { sha256Hex } from './digest.ts';
+import { pinTaskReaders } from '../domains/adapter/task-sources.ts';
 import { subscribeCalendar } from './calendar-subscription.ts';
 import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domains/perception/nextgen.ts';
 import { githubSummary } from '../domains/context/github.ts';
@@ -52,6 +53,7 @@ function validSelector(selector: NextGenQuery): boolean {
 
 export interface NextGenWorkspaceRuntimeOptions {
   readonly databasePath: string;
+  readonly taskReaders?: TaskReaders;
   /** Isolated two-page synthetic R-101 stream. Only the initial portfolio is ingested wholesale. */
   readonly r101Stream?: string;
   /** A fixed synthetic audit operation, mutually exclusive with r101Stream. */
@@ -78,7 +80,10 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   if (options.github && (personal || options.r101Stream !== undefined || options.r101Source || options.calendar ||
     options.evaluationClock)) throw Error('GitHub requires an isolated workspace');
   const policy = options.github && githubPolicy(options.github);
-  const store = openNextGenStore(options.databasePath, policy?.identity ?? personal?.identity);
+  if (options.taskReaders && (personal || policy || options.r101Stream !== undefined || options.r101Source))
+    throw Error('Task sources require an isolated synthetic workspace');
+  const taskSources = options.taskReaders && pinTaskReaders(options.taskReaders);
+  const store = openNextGenStore(options.databasePath, policy?.identity ?? personal?.identity, !!taskSources);
   let closed = false;
   const github = policy && githubController(store,policy,()=>closed);
   let schedule: ReturnType<typeof scheduleSource>;
@@ -107,17 +112,26 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     authorized?: () => boolean): Promise<NextGenApplyResult> {
     const grant = store.getGrant(store.principal);
     if (!grant?.active) return { status: 'unavailable' };
-    const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
+    let mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
+    let taskReads;
+    if (taskSources) {
+      const joined = await taskSources({ ...mapped.observation, schema: 'worknerve.nextgen.source.v1' }, sha256Hex)
+        .catch(() => undefined);
+      if (!joined) return { status: 'invalid', errors: ['Unverified task source'] };
+      mapped = validateAndMapNextGenObservation(joined.snapshot, joined.references);
+      if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
+      taskReads = joined.reads;
+    }
     const observation = mapped.observation;
     if (personal && !allowedBaseline(observation, personal.design)) return { status: 'unavailable' };
-    const canonical = canonicalJsonText(observation);
+    const canonical = canonicalJsonText(taskReads ? { observation, taskReads } : observation);
     const hex = await sha256Hex(canonical);
     // After the final yield, cancel before entering the synchronous transaction.
     // The store still checks the durable generation and predecessor under lock.
     if (closed || (authorized && !authorized())) return { status: 'unavailable' };
     return store.applyObservation({
-      observation, arrivals: nextGenArrivals, continuesTestFeeds,
+      observation, taskReads, arrivals: nextGenArrivals, continuesTestFeeds,
       command: (schedule?.review?.action === 'correct' ? 'nextgen-knowledge:' : 'nextgen-source:') + hex,
       digest: 'nextgen-observation:' + hex,
       expectedEpoch, generation: grant.generation, ...(schedule ? { schedule } : {}),

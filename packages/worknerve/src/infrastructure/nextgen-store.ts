@@ -7,11 +7,12 @@
 import type {
   NextGenAgentActivity, NextGenCalendarReading, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenGrantResult, NextGenNotice, NextGenPerson, NextGenPhase, NextGenQuery, NextGenRequirement, NextGenSystem, NextGenTask,
-  NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
+  NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats, TaskRead
 } from '@worknerve/contracts/nextgen';
 import { applySqliteMigrations } from './sqlite-migrations.ts';
 import { scheduleReviewStore, type ReviewRecord } from './schedule-review.ts';
 import { sessionMigration, sessionRecords, linkedSessions } from './native-sessions.ts';
+import { reconcileTargets, recordTaskReads, sessionTargetMigration } from './session-targets.ts';
 import { adapterInstallation, type InstancePolicy } from './adapter-installation.ts';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
@@ -55,7 +56,7 @@ const optional = (value: string | undefined) => value === undefined ? null : val
 const json = (value: unknown) => JSON.stringify(value);
 const parse = <T>(value: string | null, fallback: T): T => value === null || value === undefined ? fallback : JSON.parse(value) as T;
 
-export function createNextGenStore(database: Database, personal?: InstancePolicy, releaseLease?: () => void) {
+export function createNextGenStore(database: Database, personal?: InstancePolicy, releaseLease?: () => void, taskTrial = false) {
   const principal = personal?.subject ?? 'A';
   const listeners = new Set<(change: NextGenStoreChange) => void>();
   // A separate optional projection keeps pre-existing databases and older
@@ -215,7 +216,8 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
           source TEXT PRIMARY KEY, observed_at TEXT NOT NULL,
           state TEXT NOT NULL CHECK(state IN ('current','disconnected'))
         ) STRICT;`)
-    }
+    },
+    sessionTargetMigration
   ]);
 
   // Optional projection. A pre-text workspace has no rows to backfill,
@@ -224,7 +226,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
 
   const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
   const fresh = getMetaValue('initialized') !== '1';
-  if (!fresh && getMetaValue('personalScope') !== personal?.partition)
+  if (!fresh && (getMetaValue('personalScope') !== personal?.partition || (getMetaValue('taskTrial') === '1') !== taskTrial))
     throw new Error('Workspace belongs to another profile');
   if (fresh) {
     database.exec('BEGIN IMMEDIATE');
@@ -233,6 +235,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
         run('INSERT OR IGNORE INTO nextgen_meta(key, value) VALUES(?, ?)', key, value);
       }
       if (personal) run("INSERT INTO nextgen_meta VALUES('personalScope',?)", personal.partition);
+      if (taskTrial) run("INSERT INTO nextgen_meta VALUES('taskTrial','1')");
       run('INSERT INTO nextgen_grant(subject, active, generation, updated_at) VALUES(?, ?, 1, ?)',
         principal, personal ? 0 : 1, INITIAL_AT);
       database.exec('COMMIT');
@@ -406,6 +409,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     observation: NextGenWorkspaceObservation; command: string; digest: string; expectedEpoch: number;
     committedAt: string; sourceRevision: number; generation: number;
     schedule?: ScheduleCommit;
+    taskReads?: readonly TaskRead[];
     repositoryCheck?: RepositoryCheck;
     continuesTestFeeds?: (prior: NextGenWorkspaceSnapshot, next: NextGenWorkspaceObservation) => boolean;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
@@ -493,6 +497,8 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       if (correction && notices.added.length) throw Error('Correction cannot add arrivals');
       for (const n of notices.added) run(`INSERT INTO nextgen_unread(subject,generation,identity,kind,target,arrived_in)
         SELECT subject,generation,?,?,?,? FROM nextgen_grant WHERE active=1`, n.identity, n.kind, n.id, version);
+      if (!!input.taskReads !== taskTrial) throw Error('Task source scope changed');
+      const assignments = input.taskReads && recordTaskReads(database, input.taskReads, version);
       // Replace normalized current projection atomically (children first).
       for (const table of ['nextgen_edge', 'nextgen_agent_activity', 'nextgen_evidence', 'nextgen_event', 'nextgen_task', 'nextgen_phase', 'nextgen_change', 'nextgen_requirement', 'nextgen_person', 'nextgen_document_text', 'nextgen_document', 'nextgen_system']) {
         run('DELETE FROM ' + table);
@@ -511,8 +517,9 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
         r.phases.forEach((phase, phaseOrd) => {
           run('INSERT INTO nextgen_phase(id,requirement_id,ord,title,kind,state,planned_date,actual_date) VALUES(?,?,?,?,?,?,?,?)',
             phase.id, r.id, phaseOrd, phase.title, phase.kind, phase.state, optional(phase.plannedDate), optional(phase.actualDate));
-          phase.tasks.forEach((task, taskOrd) => run('INSERT INTO nextgen_task(id,phase_id,requirement_id,ord,title,state,planned_date,actual_date,owner_ids_json,depends_on_json,related_document_ids_json,evidence_ids_json,agent_activity_ids_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds)));
+          phase.tasks.forEach((task, taskOrd) => run('INSERT INTO nextgen_task(id,phase_id,requirement_id,ord,title,state,planned_date,actual_date,owner_ids_json,depends_on_json,related_document_ids_json,evidence_ids_json,agent_activity_ids_json,assignment,reference_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds),
+            optional(assignments?.get(task.id)), task.reference ? json(task.reference) : null));
         });
       }
       run('DELETE FROM nextgen_test_source');
@@ -527,6 +534,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
       run('INSERT INTO nextgen_receipt(command,digest,source_revision,version,token,committed_at) VALUES(?,?,?,?,?,?)', command, digest, sourceRevision, version, token, committedAt);
       run('INSERT INTO nextgen_snapshot_version(version,digest,source_revision,snapshot_json,created_at) VALUES(?,?,?,?,?)', version, digest, sourceRevision, json(snapshot), committedAt);
+      reconcileTargets(database, version);
       if (schedule && !correction) {
         if (schedule.origin) {
           const { auditId, ...refs } = schedule.origin;
@@ -704,6 +712,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     for (const row of all('SELECT * FROM nextgen_task WHERE requirement_id = ? ORDER BY phase_id, ord', requirementId)) {
       const task: NextGenTask = Object.freeze({
         id: row.id, phaseId: row.phase_id, requirementId: row.requirement_id, title: row.title, state: row.state,
+        ...(row.reference_json !== null && { reference: Object.freeze(JSON.parse(row.reference_json)) }),
         ...(row.planned_date !== null ? { plannedDate: row.planned_date } : {}), ...(row.actual_date !== null ? { actualDate: row.actual_date } : {}),
         ownerIds: parse(row.owner_ids_json, []), dependsOn: parse(row.depends_on_json, []), relatedDocumentIds: parse(row.related_document_ids_json, []),
         evidenceIds: parse(row.evidence_ids_json, []), agentActivityIds: parse(row.agent_activity_ids_json, [])

@@ -5,7 +5,7 @@ import type { WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { icon } from './ui.ts';
 
 type Choice = NativeAddress & { title: string };
-type Preview = { operation: BindingAction; ticket: string; target: BindingLabel };
+type Preview = { operation: BindingAction | 'discard'; ticket: string; target?: BindingLabel };
 type BindingReply = { ok: boolean; page?: BindingPage; ticket?: string; receipt?: object };
 export type NativeUI = ReturnType<typeof createNativeUI>;
 
@@ -13,7 +13,8 @@ const key = (a: NativeAddress) => JSON.stringify([a.workspaceId, a.sessionId]);
 const short = (id: string) => id.replace(/^session-/, '').slice(0, 8);
 const plain = (t: BusinessTarget): BusinessTarget => ({ kind: t.kind, id: t.id, requirementId: t.requirementId });
 const same = (t: BusinessTarget, other: BusinessTarget) => t.kind === other.kind && t.id === other.id && t.requirementId === other.requirementId;
-const names = { focus: '设为主目标', attach: '只关联', clear: '取消主目标', detach: '解除关联' };
+const names = { focus: '设为主目标', attach: '只关联', clear: '取消主目标', detach: '解除关联', discard: '解除不可用关联' };
+const display = (label: BindingLabel) => label.reference ? label.reference.source + ' · ' + label.reference.number : label.id;
 const states = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '结果未知' };
 const base = '/__worknerve_next';
 
@@ -84,14 +85,14 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       return close;
     }, [retry]);
 
-    async function update(operation: BindingAction, business: BindingLabel, ticket?: string) {
+    async function update(operation: Preview['operation'], business?: BindingLabel, ticket?: string) {
       if (!page || busy || current() !== selected) return;
       const attempt = ++lifecycle.current;
       setBusy(true);
       try {
         const { revision, generation, version } = page;
         const result = await request(ticket ? { mode: 'confirm', ticket } :
-          { mode: 'prepare', operation, target: plain(business), revision, generation, version });
+          { mode: 'prepare', operation, ...(business && { target: plain(business) }), revision, generation, version });
         if (attempt !== lifecycle.current) return;
         if (result.ticket) propose({ ticket: result.ticket, target: business, operation });
         else if (result.receipt) { show(null); propose(null); refresh(n => n + 1); }
@@ -138,10 +139,11 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         active ? operation('detach') : operation('attach'));
     };
     const confirm = preview && h('div', { className: 'wn-link-confirm', role: 'group', 'aria-label': '确认业务关联' },
-      h('strong', null, names[preview.operation] + ' · ' + preview.target.id + ' ' + preview.target.title),
+      h('strong', null, names[preview.operation] + (preview.target ? ' · ' + display(preview.target) + ' ' + preview.target.title : '')),
       h('p', null, ({
         attach: '只保留往返入口，不改变之后的工作范围。',
-        focus: (primary ? '替换 ' + primary.id + '。' : '') + '从下一轮开始读取该目标的业务摘要。已发出的摘要会留在本地会话记录。',
+        focus: (primary ? '替换 ' + display(primary) + '。' : '') + '从下一轮开始读取该目标的业务摘要。已发出的摘要会留在本地会话记录。',
+        discard: '只解除本会话中当前无法核实的关联，释放名额。暂时缺席的目标恢复后也需重新关联。保留可用关联和会话历史。',
         clear: '保留关联，之后的对话不再默认读取业务摘要。',
         detach: '停止从这项关联读取摘要，移除往返入口。已交付的会话记录会保留。'
       })[preview.operation]),
@@ -153,16 +155,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         target && button('回到会话', exit)),
       note ? h('p', { role: 'status' }, note, button('重新核对', () => { say(''); refresh(n => n + 1); })) :
       !page ? h('p', { role: 'status' }, '正在核对会话…') : confirm ?? [
-        h('p', { key: 'scope' }, primary ? '下一轮主目标 · ' + primary.id + ' ' + primary.title : '尚未选择主目标。'),
+        h('p', { key: 'scope' }, primary ? '下一轮主目标 · ' + display(primary) + ' ' + primary.title : '尚未选择主目标。'),
         target && page.target ? h('div', { key: 'target' },
           commands(page.target),
           page.related.map(s => h('div', { className: 'wn-link-item', key: s.sessionId },
             button('打开会话 ' + short(s.sessionId) + (s.primary ? ' · 主目标' : ''), () => void navigate(s), { 'data-related-session': '' }),
             ...activities(s.activities)))) :
         page.links.length ? page.links.map(link => h('div', { className: 'wn-link-item', key: JSON.stringify(plain(link)) },
-          button(link.id + '　' + link.title, () => void navigate(link), { 'data-open-business': link.id }),
+          button(display(link) + '　' + link.title, () => void navigate(link), { 'data-open-business': link.id }),
           ...activities(link.activities), commands(link))) :
-        h('p', { key: 'hint' }, '从需求、阶段或任务详情选择「关联会话」。')
+        h('p', { key: 'hint' }, '从需求、阶段或任务详情选择「关联会话」。'),
+        !target && h('div', { key: 'discard', className: 'wn-link-actions' },
+          button(names.discard, () => void update('discard'), { disabled: busy }))
       ]);
   }
 

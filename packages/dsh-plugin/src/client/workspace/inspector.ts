@@ -312,7 +312,8 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         row.r.id, ' · ', context, icon(h, 'chevron-right', 14)),
       ...contents, h('small', null, '时间按 ', v.snapshot.businessTimeZone, ' 显示'))
     : h('div', { className: 'wn-reading' },
-      h('small', null, proofLabel && h('strong', { className: 'wn-proof-label' }, proofLabel), target.cluster || kind === 'change' ? owner : id),
+      h('small', null, proofLabel && h('strong', { className: 'wn-proof-label' }, proofLabel),
+        target.cluster || kind === 'change' || (kind === 'task' && v.tasks.get(id)?.reference) ? owner : id),
       h('h2', null, target.cluster ? row?.r.title ?? '相关记录' : kind === 'change' ? row?.r.title : title),
       ...contents, h('small', null, '时间均按 ', v.snapshot.businessTimeZone, ' 显示')));
   return reader || picker ? h('div', { className: 'wn-reading-space', 'data-native': '',
