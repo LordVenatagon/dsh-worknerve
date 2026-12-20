@@ -9,11 +9,13 @@ export function runContext(v: View, task: Task, event: Signal) {
   const scopes = v.testScopes.get(task.id);
   const scope = scopes?.find(s => s.runs.includes(event));
   if (!scope || !scopes) return;
-  const scopeLabel = (scope.environment ?? '环境未注明') + ' · ' + (scope.version ?? '构建未注明');
+  const scopeLabel = [scope.targetId, scope.environment ?? '环境未注明', scope.version ?? '构建未注明'].filter(Boolean).join(' · ');
   const failures = scopes.filter(s => s !== scope && s.outcome === '未通过');
-  const versions = !!scope.environment && failures.every(s => s.environment === scope.environment && !!s.version);
+  const versions = !!scope.environment && failures.every(s => s.source === scope.source && s.targetId === scope.targetId
+    && s.environment === scope.environment && !!s.version);
   const notes = [];
-  if (scope.outcome === '结果待核') notes.push('该组结果待核');
+  if (scope.reason === 'disconnected') notes.push('来源断连，当前结果待核');
+  else if (scope.outcome === '结果待核') notes.push('该组结果待核');
   else if (scope.runs[0] !== event && scope.environment && scope.version)
     notes.push('该构建后续运行' + scope.outcome);
   if (failures.length) notes.push('另有 ' + failures.length + (versions ? ' 个版本未通过' : ' 组测试未通过'));

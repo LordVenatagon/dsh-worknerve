@@ -203,7 +203,19 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
           UNIQUE(binding,edit_id), UNIQUE(binding,snapshot_id)
         ) STRICT;`)
     },
-    sessionMigration
+    sessionMigration,
+    {
+      version: 7, name: 'nextgen-test-targets', revision: 'nextgen-test-targets-2026-12-20',
+      // Preserve pre-existing event references, historical bytes and receipts.
+      apply: db => db.exec(`
+        ALTER TABLE nextgen_event ADD COLUMN phase_id TEXT;
+        ALTER TABLE nextgen_event ADD COLUMN target_id TEXT;
+        ALTER TABLE nextgen_event ADD COLUMN attempt_id TEXT;
+        CREATE TABLE nextgen_test_source (
+          source TEXT PRIMARY KEY, observed_at TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN ('current','disconnected'))
+        ) STRICT;`)
+    }
   ]);
 
   // Optional projection. A pre-text workspace has no rows to backfill,
@@ -395,6 +407,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     committedAt: string; sourceRevision: number; generation: number;
     schedule?: ScheduleCommit;
     repositoryCheck?: RepositoryCheck;
+    continuesTestFeeds?: (prior: NextGenWorkspaceSnapshot, next: NextGenWorkspaceObservation) => boolean;
     arrivals: (old: NextGenWorkspaceSnapshot | undefined, now: NextGenWorkspaceSnapshot, through: number) => {
       current: ReadonlyMap<string, Arrival>; enriched: ReadonlyMap<string, Arrival>; added: readonly Arrival[];
     };
@@ -461,7 +474,11 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       const through = saved === undefined
         ? all('SELECT created_at FROM nextgen_snapshot_version').reduce((n, r) => Math.max(n, Date.parse(r.created_at)), -Infinity)
         : Number(saved);
-      const notices = input.arrivals(readCurrentSnapshot(), snapshot, through);
+      const previous = readCurrentSnapshot();
+      if (previous && input.continuesTestFeeds && !input.continuesTestFeeds(previous, observation)) {
+        database.exec('ROLLBACK'); return { status: 'conflict' };
+      }
+      const notices = input.arrivals(previous, snapshot, through);
       const upper = Math.max(through, Date.parse(snapshot.observedAt));
       run("INSERT INTO nextgen_meta(key,value) VALUES('attentionThrough',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         String(upper));
@@ -498,7 +515,13 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
             task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds)));
         });
       }
-      for (const e of observation.events) run('INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source,environment,version,task_state_at_event) VALUES(?,?,?,?,?,?,?,?,?,?)', e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source), optional(e.environment), optional(e.version), optional(e.taskStateAtEvent));
+      run('DELETE FROM nextgen_test_source');
+      for (const s of observation.testSources ?? []) run('INSERT INTO nextgen_test_source VALUES(?,?,?)', s.source, s.observedAt, s.state);
+      for (const e of observation.events) run(`INSERT INTO nextgen_event(id,type,at,label,requirement_id,object_id,source,
+        environment,version,task_state_at_event,phase_id,target_id,attempt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        e.id, e.type, optional(e.at), e.label, optional(e.requirementId), optional(e.objectId), optional(e.source),
+        optional(e.environment), optional(e.version), optional(e.taskStateAtEvent), optional(e.phaseId),
+        optional(e.targetId), optional(e.attemptId));
       for (const e of observation.evidence) run('INSERT INTO nextgen_evidence(id,requirement_id,node_id,task_id,label,observed_at,source,version) VALUES(?,?,?,?,?,?,?,?)', e.id, e.requirementId, optional(e.nodeId), optional(e.taskId), e.label, optional(e.observedAt), optional(e.source), e.version === undefined ? null : e.version);
       for (const a of observation.agentActivities) run('INSERT INTO nextgen_agent_activity(id,agent_id,agent_name,activity,at,requirement_id,object_id,status,summary) VALUES(?,?,?,?,?,?,?,?,?)', a.id, a.agentId, a.agentName, a.activity, optional(a.at), optional(a.requirementId), optional(a.objectId), a.status, a.summary);
       for (const e of observation.edges) run('INSERT INTO nextgen_edge(id,from_id,to_id,kind,label) VALUES(?,?,?,?,?)', e.id, e.from, e.to, e.kind, optional(e.label));
@@ -664,6 +687,9 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       ...(row.requirement_id != null ? { requirementId: row.requirement_id } : {}),
       ...(row.object_id != null ? { objectId: row.object_id } : {}),
       ...(row.source != null ? { source: row.source } : {}),
+      ...(row.phase_id != null ? { phaseId: row.phase_id } : {}),
+      ...(row.target_id != null ? { targetId: row.target_id } : {}),
+      ...(row.attempt_id != null ? { attemptId: row.attempt_id } : {}),
       ...(row.task_state_at_event != null ? { taskStateAtEvent: row.task_state_at_event } : {}),
       ...(row.environment != null ? { environment: row.environment } : {}),
       ...(row.version != null ? { version: row.version } : {}) };
@@ -745,7 +771,11 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
       ORDER BY rowid`, json(materials), json(materials))
       .filter(e => local.has(e.from_id) && local.has(e.to_id)) : [];
     const edges: NextGenEdge[] = [...direct, ...evidenceLinks].map(readEdge);
-    return { requirement, related: { people, documents, systems, events, evidence, agentActivities, edges }, edges };
+    const testSources = all(`SELECT source, observed_at AS observedAt, state FROM nextgen_test_source
+      WHERE source IN (SELECT source FROM nextgen_event WHERE requirement_id=? AND type IN ('test-failed','test-passed'))`,
+      requirementId);
+    return { requirement, related: { people, documents, systems, events, evidence, agentActivities, edges,
+      ...(testSources.length && { testSources }) }, edges };
   }
   // All normalized rows and the source time must come from one SQLite read
   // snapshot even if another trusted handle advances the portfolio.

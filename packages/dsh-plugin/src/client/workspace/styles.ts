@@ -327,7 +327,7 @@ export const styles = `
   & .wn-version-results p { margin: 10px 0 4px; color: var(--muted); font-size: 13px }
   & .wn-version-results > :is(button,div) { display: flex; width: 100%; align-items: center; gap: 6px;
     border-top: 1px solid var(--line); padding: 10px 3px; min-height: 58px; text-align: left; font-size: 14px }
-  & .wn-version-results > :is(button,div) span { min-width: 0; flex: 1; font-weight: 600 }
+  & .wn-version-results > :is(button,div) span { min-width: 0; flex: 1; font-weight: 600; overflow-wrap: anywhere }
   & .wn-version-results small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums }
   & .wn-version-results :is(b,svg) { flex: none }
   & .wn-version-results svg { color: var(--muted) }

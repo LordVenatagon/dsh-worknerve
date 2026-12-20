@@ -27,7 +27,8 @@ function material(ui: UI, item: Leaf, historical: boolean, inline = false) {
 
 function scope(m: Moment) {
   const e = m.event;
-  return [e?.environment, e?.version].filter(Boolean).join(' · ');
+  return [e?.targetId && e.source, e?.targetId, e?.attemptId && '尝试 ' + e.attemptId,
+    e?.environment, e?.version].filter(Boolean).join(' · ');
 }
 
 export function chronology(ui: UI, stage: Stop, b: Branch) {

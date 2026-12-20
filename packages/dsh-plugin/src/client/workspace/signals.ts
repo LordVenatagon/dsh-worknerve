@@ -110,12 +110,11 @@ export function collectReadings(v: View) {
     }
     for (const e of row.signals) {
       const complete = e.type === 'task-progress' && e.taskStateAtEvent === 'done';
-      const retest = e.type === 'test-passed' && e.at && e.environment?.trim() && e.version?.trim()
-        && v.testRuns.get(e.objectId ?? '')?.some(run => run.type === 'test-failed' && run.at &&
-          run.version === e.version && run.environment === e.environment && Date.parse(run.at) < Date.parse(e.at!));
+      const retest = e.type === 'test-passed' && v.testScopes.get(e.objectId ?? '')?.some(s => s.recoveredBy === e.id);
       const title = complete ? '任务完成' : e.type === 'test-passed' ? (retest ? '复测通过' : '测试通过')
         : e.type === 'test-failed' ? '测试未通过' : e.type === 'blocked' ? '任务受阻' : '工作记录';
-      put(r.id, { kind: 'event', id: e.id }, 'event/' + e.id, e.at, title, e.label,
+      const detail = e.targetId ? [e.source, e.targetId, e.label].join(' · ') : e.label;
+      put(r.id, { kind: 'event', id: e.id }, 'event/' + e.id, e.at, title, detail,
         complete || e.type.startsWith('test-') ? 6 : 4, complete);
     }
     for (const e of row.evs) put(r.id, { kind: 'evidence', id: e.id },

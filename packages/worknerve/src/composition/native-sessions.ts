@@ -3,6 +3,7 @@ import type {
 } from '@worknerve/contracts/nextgen';
 import type { createNextGenStore } from '../infrastructure/nextgen-store.ts';
 import { githubSummary } from '../domains/context/github.ts';
+import { branchVerification } from '../domains/perception/verification.ts';
 import { resolveTarget, targetKey, transition, workSummary } from '../domains/binding/index.ts';
 
 type Store = ReturnType<typeof createNextGenStore>;
@@ -80,13 +81,7 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
       const record = target && branch(target);
       if (!target || !record || !valid() || store.meta().version !== record.version) return;
       if (target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
-      const summary = workSummary(record, target);
-      if (!review || !summary) return summary;
-      if (review.phase === 'pending' || store.review?.blocked()) {
-        const { currentPlan, change, plannedDate, ...safe } = summary;
-        return { ...safe, scheduleCoverage: 'unknown' as const, scheduleReview: review };
-      }
-      return { ...summary, scheduleReview: review };
+      return workSummary(record, target, branchVerification(record), review, store.review?.blocked());
     }
     return {
       context,

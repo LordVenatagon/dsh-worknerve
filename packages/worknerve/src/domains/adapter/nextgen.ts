@@ -7,7 +7,7 @@ import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenAgentActivity, NextGenBasis, NextGenCalendarDay, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
   NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
-  NextGenWorkspaceObservation, NextGenWorkspaceStats
+  NextGenTestSource, NextGenWorkspaceObservation, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 
 export type NextGenValidation =
@@ -270,6 +270,20 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     taskRows.push({ reqId: seed.reqId, phaseId: seed.phaseId, path: tp, raw: t,
       task: Object.freeze({ id, phaseId: seed.phaseId, requirementId: seed.reqId, title: title ?? '', state: t.state, ...(planned !== undefined ? { plannedDate: planned } : {}), ...(actual !== undefined ? { actualDate: actual } : {}), ownerIds: uniqueStrings(ownerIds), dependsOn: uniqueStrings(dependsOn), relatedDocumentIds: uniqueStrings(relatedDocumentIds), evidenceIds: uniqueStrings(evidenceIds), agentActivityIds: uniqueStrings(agentActivityIds) }) });
   }
+  const testSources = new Map<string, NextGenTestSource>();
+  if (raw.testSources !== undefined) {
+    if (!Array.isArray(raw.testSources)) push('testSources', 'expected array');
+    else for (const [index, value] of raw.testSources.entries()) {
+      const path = 'testSources[' + index + ']';
+      const item = object(value);
+      const source = str(item?.source, path + '.source');
+      const seen = parseNextGenInstant(item?.observedAt);
+      if (!source || testSources.has(source) || !seen || Date.parse(seen) > Date.parse(observedAt!)
+          || (item?.state !== 'current' && item?.state !== 'disconnected')) {
+        push(path, 'expected unique source with known coverage and observation time');
+      } else testSources.set(source, Object.freeze({ source, observedAt: seen, state: item.state }));
+    }
+  }
   const events: NextGenEvent[] = raw.events.map((item: any, i: number) => {
     const e = object(item); const at = `events[${i}]`; if (!e) { push(at, 'expected object'); return undefined as any; }
     const id = register(e.id, at, 'event');
@@ -280,9 +294,13 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     const source = str(e.source, at + '.source', true);
     const environment = str(e.environment, at + '.environment', true);
     const version = str(e.version, at + '.version', true);
+    const phaseId = str(e.phaseId, at + '.phaseId', true);
+    const targetId = str(e.targetId, at + '.targetId', true);
+    const attemptId = str(e.attemptId, at + '.attemptId', true);
     if (e.taskStateAtEvent !== undefined && (type !== 'task-progress' || !TASK_STATE.has(e.taskStateAtEvent)))
       push(at + '.taskStateAtEvent', 'expected a reported state on a task progress event');
     return Object.freeze({ id, type: type ?? '', label: label ?? '',
+      ...(phaseId && { phaseId }), ...(targetId && { targetId }), ...(attemptId && { attemptId }),
       ...(e.taskStateAtEvent !== undefined ? { taskStateAtEvent: e.taskStateAtEvent } : {}), ...(time !== undefined ? { at: time } : {}), ...(requirementId !== undefined ? { requirementId } : {}), ...(objectId !== undefined ? { objectId } : {}), ...(source !== undefined ? { source } : {}), ...(environment !== undefined ? { environment } : {}), ...(version !== undefined ? { version } : {}) });
   });
   const evidence: NextGenEvidence[] = raw.evidence.map((item: any, i: number) => {
@@ -411,8 +429,28 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
       // must reference that task; that reciprocal check is enforced in the task loop.
     }
   }
+  const attempts = new Set<string>();
   for (const event of events) {
     if (event.requirementId !== undefined && !requirementIds.has(event.requirementId)) push('event ' + event.id, 'unknown requirement ' + event.requirementId);
+    const feed = event.source && testSources.get(event.source);
+    if (feed && event.at && (event.type === 'test-passed' || event.type === 'test-failed') &&
+        Date.parse(event.at) > Date.parse(feed.observedAt)) push('event ' + event.id, 'test exceeds its source observation');
+    if (event.phaseId || event.targetId || event.attemptId) {
+      const task = event.objectId && taskById.get(event.objectId);
+      if (!task || task.requirementId !== event.requirementId || !event.at || !event.source ||
+          (event.type !== 'test-passed' && event.type !== 'test-failed') ||
+          phaseById.get(task.phaseId)?.kind !== 'verification' || (event.phaseId && event.phaseId !== task.phaseId)) {
+        push('event ' + event.id, 'test identity must match the observed test, phase and requirement');
+      } else if (event.attemptId) {
+        if (!event.targetId || !event.phaseId || (testSources.size && !feed))
+          push('event ' + event.id, 'source attempt needs a bound phase, target and source');
+        // The upstream number is local to its source and target. A second
+        // global event cannot turn the same attempt into a successful retry.
+        const key = JSON.stringify([event.source, task.phaseId, task.id, event.targetId, event.attemptId]);
+        if (attempts.has(key)) push('event ' + event.id, 'duplicate test attempt');
+        attempts.add(key);
+      }
+    }
     if (event.taskStateAtEvent !== undefined) {
       const own = event.objectId && taskById.get(event.objectId);
       if (!own || own.requirementId !== event.requirementId || !event.at)
@@ -457,6 +495,7 @@ export function validateAndMapNextGenObservation(input: unknown): NextGenValidat
     sourceRevision: raw.sourceRevision,
     observedAt: observedAt as string,
     businessTimeZone: timeZone as string,
+    ...(testSources.size && { testSources: Object.freeze([...testSources.values()].sort((a, b) => a.source.localeCompare(b.source))) }),
     ...(calendar?.length ? { calendar } : {}),
     requirements: normalizedRequirements,
     people: byId(people), documents: byId(documents), systems: byId(systems), events: byId(events),

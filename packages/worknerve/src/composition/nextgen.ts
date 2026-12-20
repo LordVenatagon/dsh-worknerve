@@ -23,7 +23,7 @@ import { businessDateFormatter, nextGenArrivals, nextGenOutlook } from '../domai
 import { githubSummary } from '../domains/context/github.ts';
 import { activityReferences } from '../domains/context/activity-references.ts';
 import { taskContext } from '../domains/context/task-context.ts';
-import { nextGenVerification } from '../domains/perception/verification.ts';
+import { branchVerification, continuesTestFeeds, nextGenVerification } from '../domains/perception/verification.ts';
 import { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { canonicalJsonText, validateAndMapNextGenObservation } from '../domains/adapter/nextgen.ts';
 
@@ -117,7 +117,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     // The store still checks the durable generation and predecessor under lock.
     if (closed || (authorized && !authorized())) return { status: 'unavailable' };
     return store.applyObservation({
-      observation, arrivals: nextGenArrivals,
+      observation, arrivals: nextGenArrivals, continuesTestFeeds,
       command: (schedule?.review?.action === 'correct' ? 'nextgen-knowledge:' : 'nextgen-source:') + hex,
       digest: 'nextgen-observation:' + hex,
       expectedEpoch, generation: grant.generation, ...(schedule ? { schedule } : {}),
@@ -175,8 +175,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       const { observedAt, businessTimeZone, requirement } = scoped;
       const outlook = nextGenOutlook({ observedAt, businessTimeZone, requirements: [requirement] },
         clock ? instant(observedAt) : observedAt, clock?.kind);
-      const verification = nextGenVerification({ observedAt, requirements: [requirement],
-        events: scoped.related.events, edges: scoped.edges });
+      const verification = branchVerification(scoped);
       const branch = { ...scoped, outlook, verification, ...(review && { scheduleReview: review.projection() }),
         activityReferences: activityReferences({
         ...scoped.related, observedAt, requirements: [requirement], edges: scoped.edges

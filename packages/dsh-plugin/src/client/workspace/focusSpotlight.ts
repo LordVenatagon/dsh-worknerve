@@ -31,7 +31,7 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
     };
     const history = v.taskHistory.get(t.id) ?? [];
     const event = (e: Signal, priority: number, label: string) => {
-      const info = [e.environment, e.version, e.source, v.time(e.at)].filter(Boolean).join(' · ');
+      const info = [e.environment, e.version, e.source, e.targetId, v.time(e.at)].filter(Boolean).join(' · ');
       offer(priority, 'event', e.id, label, '的记录为“' + e.label + '”。' + info, e.at);
     };
     if (p.kind === 'verification') {
@@ -42,15 +42,17 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
       if (mixed) {
         // A cross-build conclusion belongs to the test, never to an
         // isolated old failure. A genuinely ambiguous scope still wins.
-        offer(9, 'task', t.id, '结果不一致', '在不同环境或版本的最近测试中有通过和未通过记录。', scopes[0].runs[0].at);
+        const failed = scopes.find(s => s.outcome === '未通过')!;
+        const name = [failed.source, failed.targetId, failed.environment, failed.version].filter(Boolean).join(' / ');
+        offer(9, 'task', t.id, '结果不一致', '仍有未恢复的验证。' + name + ' 未通过，其他验证通过不能解除这一项。', failed.runs[0].at);
       }
       for (const scope of scopes) {
         const run = scope.runs[0];
         if (scope.outcome === '结果待核') {
           const incomplete = !scope.environment || !scope.version;
-          const origins = new Set(scope.runs.filter(e => incomplete || Date.parse(e.at!) === Date.parse(run.at!)).map(e => e.source));
-          const info = [scope.environment, scope.version, ...origins, v.time(run.at)].filter(Boolean).join(' · ');
-          const why = incomplete ? '有通过和未通过记录，环境或版本缺失，无法确认是否为同一范围的复测。'
+          const info = [scope.environment, scope.version, scope.source, scope.targetId, v.time(run.at)].filter(Boolean).join(' · ');
+          const why = scope.reason === 'disconnected' ? '的验证来源断连，无法确认当前结果。'
+            : incomplete ? '的环境或版本缺失，无法确认是否为同一范围的复测。'
             : '在同一时刻有相互冲突的测试记录。';
           offer(10, 'task', t.id, '结果待核', why + info, run.at);
         } else if (!mixed) {

@@ -1,16 +1,19 @@
 import type {
-  NextGenEvent, NextGenPrerequisite, NextGenReleaseCheck, NextGenRequirement, NextGenSourceSnapshot,
+  NextGenEvent, NextGenPrerequisite, NextGenReleaseCheck, NextGenRequirement, NextGenRequirementContext, NextGenSourceSnapshot,
   NextGenTask, NextGenTestCheck, NextGenTestOutcome, NextGenVerification
 } from '@worknerve/contracts/nextgen';
 
-type Input = Pick<NextGenSourceSnapshot, 'requirements' | 'edges' | 'events' | 'observedAt'>;
+type Input = Pick<NextGenSourceSnapshot, 'requirements' | 'edges' | 'events' | 'observedAt' | 'testSources'>;
 
-function checkTask(task: NextGenTask, events: NextGenEvent[]): NextGenTestCheck {
+function checkTask(task: NextGenTask, events: NextGenEvent[], disconnected: ReadonlySet<string>): NextGenTestCheck {
   // Only the source observation is a cutoff. A later wall clock, a repair
   // or an Agent comment cannot make a run current or change its outcome.
   const groups = new Map<string, NextGenEvent[]>();
   for (const run of events.sort((a, b) => Date.parse(b.at!) - Date.parse(a.at!) || b.id.localeCompare(a.id))) {
-    const key = JSON.stringify([run.environment?.trim() ? run.environment : null, run.version?.trim() ? run.version : null]);
+    // Old single-target observations use the task itself. An explicit
+    // target is never equal to that implicit scope, even with the same ID.
+    const key = JSON.stringify([run.source, run.targetId, run.environment?.trim() ? run.environment : null,
+      run.version?.trim() ? run.version : null]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(run);
   }
@@ -20,16 +23,22 @@ function checkTask(task: NextGenTask, events: NextGenEvent[]): NextGenTestCheck 
     const version = latest.version?.trim() ? latest.version : undefined;
     // Missing fields cannot prove that a later run superseded a failure.
     // Tied instants may have different UTC offsets. IDs never break a verdict tie.
-    const conflict = runs.some(run => run.type !== latest.type &&
-      (!environment || !version || Date.parse(run.at!) === Date.parse(latest.at!)));
-    const outcome = conflict ? 'unresolved' : latest.type === 'test-passed' ? 'passed' : 'failed';
-    return { ...(environment ? { environment } : {}), ...(version ? { version } : {}),
+    const failure = runs.find(run => run.type === 'test-failed');
+    const reason: NextGenTestCheck['scopes'][number]['reason'] = disconnected.has(latest.source!) ? 'disconnected'
+      : (!environment || !version) && runs.some(run => run.type === 'test-passed') ? 'incomplete'
+      : runs.some(run => run.type !== latest.type && Date.parse(run.at!) === Date.parse(latest.at!)) ? 'conflict'
+      : undefined;
+    const outcome = reason ? 'unresolved' : latest.type === 'test-passed' ? 'passed' : 'failed';
+    return { source: latest.source!, ...(latest.targetId && { targetId: latest.targetId }),
+      ...(environment ? { environment } : {}), ...(version ? { version } : {}),
+      ...(reason && { reason }), ...(failure && { lastFailureId: failure.id }),
+      ...(failure && outcome === 'passed' && { recoveredBy: latest.id }),
       outcome, runIds: runs.map(run => run.id) } as const;
   });
   const results = new Set(scopes.map(scope => scope.outcome));
   const observed: NextGenTestOutcome = results.size === 1 ? scopes[0].outcome
     : results.has('passed') && results.has('failed') ? 'mixed' : 'unresolved';
-  return { taskId: task.id, observed, result: task.state === 'done' ? observed : task.state, scopes };
+  return { taskId: task.id, phaseId: task.phaseId, observed, result: task.state === 'done' ? observed : task.state, scopes };
 }
 
 // The execution of a test and its result are independent. A cancelled,
@@ -88,17 +97,60 @@ function releaseChecks(r: NextGenRequirement, edges: ReadonlyMap<string, Set<str
   });
 }
 
+export function branchVerification(branch: Pick<NextGenRequirementContext, 'requirement' | 'observedAt' | 'edges' | 'related'>) {
+  return nextGenVerification({ observedAt: branch.observedAt, requirements: [branch.requirement], edges: branch.edges,
+    testSources: branch.related.testSources, events: branch.related.events });
+}
+
+// Bind each eligible event to the verification task in its own observation.
+// Older publishers did not include phase IDs, native numbers or a feed list.
+function verificationRuns(input: Input) {
+  const cutoff = Date.parse(input.observedAt);
+  const cutoffs = new Map(input.testSources?.map(s => [s.source, Math.min(cutoff, Date.parse(s.observedAt))]));
+  const runs = new Map<string, { requirementId: string; phaseId: string; events: NextGenEvent[] }>();
+  for (const r of input.requirements) for (const phase of r.phases) if (phase.kind === 'verification') {
+    for (const task of phase.tasks) runs.set(task.id, { requirementId: r.id, phaseId: phase.id, events: [] });
+  }
+  for (const e of input.events) {
+    if (!e.objectId || !e.source?.trim() || !e.at || !(Date.parse(e.at) <= (cutoffs.get(e.source) ?? cutoff))
+      || (e.type !== 'test-passed' && e.type !== 'test-failed')) continue;
+    const task = runs.get(e.objectId);
+    if (task && task.requirementId === e.requirementId && (!e.phaseId || e.phaseId === task.phaseId)) task.events.push(e);
+  }
+  return runs;
+}
+
+/** Complete observations retain the evidence behind prior verdicts. An
+ * optional native number can enrich a run but never replace its event ID. */
+export function continuesTestFeeds(prior: Input, next: Input) {
+  const feeds = new Map(next.testSources?.map(s => [s.source, s]));
+  for (const old of prior.testSources ?? []) {
+    const current = feeds.get(old.source);
+    if (!current || Date.parse(current.observedAt) < Date.parse(old.observedAt) ||
+        (old.state === 'disconnected' && current.state === 'current' &&
+          Date.parse(current.observedAt) === Date.parse(old.observedAt))) return false;
+  }
+  const runs = verificationRuns(next);
+  for (const [id, priorTask] of verificationRuns(prior)) {
+    if (!priorTask.events.length) continue;
+    const task = runs.get(id);
+    if (!task || task.phaseId !== priorTask.phaseId || task.requirementId !== priorTask.requirementId) return false;
+    const events = new Map(task.events.map(e => [e.id, e]));
+    for (const old of priorTask.events) {
+      const run = events.get(old.id);
+      if (!run || run.source !== old.source || run.type !== old.type || run.targetId !== old.targetId ||
+          (old.attemptId && run.attemptId !== old.attemptId) || Date.parse(run.at!) !== Date.parse(old.at!) ||
+          run.environment !== old.environment || run.version !== old.version) return false;
+    }
+  }
+  return true;
+}
+
 /** Consumer-neutral read model. It has neither storage nor release authority. */
 export function nextGenVerification(input: Input): NextGenVerification {
-  const cutoff = Date.parse(input.observedAt);
-  const runs = new Map<string, NextGenEvent[]>();
+  const runs = verificationRuns(input);
+  const disconnected = new Set(input.testSources?.filter(s => s.state === 'disconnected').map(s => s.source));
   const edges = new Map<string, Set<string>>();
-  for (const e of input.events) {
-    if (!e.objectId || !e.source?.trim() || !e.at || !(Date.parse(e.at) <= cutoff)
-      || (e.type !== 'test-passed' && e.type !== 'test-failed')) continue;
-    if (!runs.has(e.objectId)) runs.set(e.objectId, []);
-    runs.get(e.objectId)!.push(e);
-  }
   for (const edge of input.edges) if (edge.kind === 'dependsOn') {
     if (!edges.has(edge.from)) edges.set(edge.from, new Set());
     edges.get(edge.from)!.add(edge.to);
@@ -108,8 +160,7 @@ export function nextGenVerification(input: Input): NextGenVerification {
     const local = new Map<string, NextGenTestCheck>();
     for (const phase of r.phases) if (phase.kind === 'verification') {
       for (const task of phase.tasks) {
-        const events = runs.get(task.id)?.filter(e => e.requirementId === r.id) ?? [];
-        local.set(task.id, checkTask(task, events));
+        local.set(task.id, checkTask(task, runs.get(task.id)!.events, disconnected));
       }
     }
     checks.push(...local.values());

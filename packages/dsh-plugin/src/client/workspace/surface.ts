@@ -114,7 +114,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       restored: '已纠偏', resuming: '复验中', verified: '已复验'
     }[review.phase];
     const blocked = review?.phase === 'pending' || !!schedule && schedule !== 'current' && schedule !== 'connecting';
-    const sourceNote = review ? {
+    const tests = v.snapshot.testSources;
+    const sourceNote = tests ? tests.map(source => source.source + (source.state === 'current' ? ' 已观察至 ' : ' 断连，最后观察于 ')
+      + v.time(source.observedAt)).join('。') : review ? {
       available: (reviewedChange?.basis ? 'R-101 改期依据为“' + reviewedChange.basis.label + '”。' : '') +
         '如验收日被当成交付日，请报告这条改期。',
       pending: 'R-101 交付待核。' + (review.reported ? '已收到你的报告。' : '') +
@@ -493,6 +495,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       nav.locate(when, t.req, t, onCameraReturn(resume, source));
     };
     const ui: UI = { h, v, nav, native: v.viewer?.nativeSession ? native : undefined,
+      nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
+        ? { pending: waiting || playing, advance: () => send('next') } : undefined,
       syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       locateTime: (target, when) => {
         const onReturn = readerReturn({ action: target.anchor ?? 'actual' });
@@ -774,7 +778,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [overview, toggleOverview] = React.useState(false);
     const playButton = () => !schedule && h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
       'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
-      onClick: simulate, title: '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
+      onClick: simulate, title: tests ? '逐次查看独立验证、来源断连和同目标复测' : '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
       icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
     const phone = nav.handset;
     const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
@@ -954,7 +958,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('time', { dateTime: v.snapshot.observedAt }, clock && '来源观察于 ', v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
           h('p', null, syncing ? syncNote : sourceNote || [
             '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
-            '下一次更新将收到同一环境和版本的复测结果。', '演练结束，历史结论仍按环境和版本保留。'
+            '下一次更新将收到同一目标的复测结果。', '演练结束，各来源、目标、环境和版本的结论均已保留。'
           ][v.snapshot.sourceRevision - 1]),
           review?.reportReceipt && !review.reported && (review.phase === 'available' || review.phase === 'pending') &&
             h('div', { className: 'wn-source-actions' },

@@ -1,6 +1,6 @@
 import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
-  NextGenCalendarEntry, NextGenRequirement, NextGenPhase, NextGenTask, NextGenWorkspaceSnapshot
+  NextGenCalendarEntry, NextGenRequirement, NextGenPhase, NextGenTask, NextGenTestCheck, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 
 export type Snapshot = NextGenWorkspaceSnapshot;
@@ -187,7 +187,10 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   const checks = new Map(snapshot.verification?.checks.map(check => [check.taskId, check]));
   const releases = new Map(snapshot.verification?.releases.map(check => [check.phaseId, check]));
   const testRuns = new Map<string, Signal[]>();
-  const testScopes = new Map<string, Array<{ environment?: string; version?: string; outcome: '通过' | '未通过' | '结果待核'; runs: Signal[] }>>();
+  type TestScope = Omit<NextGenTestCheck['scopes'][number], 'outcome' | 'runIds'> & {
+    outcome: '通过' | '未通过' | '结果待核'; runs: Signal[];
+  };
+  const testScopes = new Map<string, TestScope[]>();
   for (const e of events.values()) {
     if (!e.objectId || !e.at || !e.source?.trim() || !(Date.parse(e.at) <= Date.parse(snapshot.observedAt))) continue;
     const task = tasks.get(e.objectId);
@@ -217,8 +220,8 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
         if (!run) throw Error('Unmatched test evidence');
         return run;
       });
-      return { environment: scope.environment, version: scope.version,
-        outcome: testLabels[scope.outcome], runs: matched };
+      const { runIds, outcome, ...context } = scope;
+      return { ...context, outcome: testLabels[outcome], runs: matched };
     }));
   }
   // A pre-projection host can still show the execution history. A task

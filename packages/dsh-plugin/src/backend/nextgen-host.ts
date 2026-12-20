@@ -9,6 +9,7 @@ import type { NativeTrial } from './native-agent.ts';
 import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
 import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions, personalBaseline } from './nextgen-synthetic.ts';
+import { verificationTrial } from './verification-trial.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -77,6 +78,9 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   const handoff = options.native?.handoff;
   const personal = handoff ?? cedar;
   const github = options.native?.github;
+  if (options.native?.verificationTrial && (github || personal || source || options.calendar))
+    throw Error('Verification trial requires its own synthetic workspace');
+  const portfolio = options.native?.verificationTrial ? verificationTrial : buildBuiltinNextGenRevision;
   if (github && (personal || options.calendar || source || github.namespace !== options.native?.namespace ||
       !process.send || !process.connected || process.env.WORKNERVE_DSH_TRIAL_IPC !== '1' ||
       !process.env.WORKNERVE_DSH_NEXTGEN_DB)) throw Error('Isolated GitHub session required');
@@ -92,7 +96,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>, stillCurrent?: () => boolean) {
     if (github || active.meta().version !== 0 || !active.openView(active.subject)) return;
     const initial = await active.ingest(active.adapter ? personalBaseline(active.adapter.design) :
-      source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1),
+      source ? buildR101SourceBaseline() : portfolio(1),
       { expectedEpoch: active.meta().epoch, stillCurrent });
     if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
   }
@@ -462,7 +466,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         const prior = active.meta().sourceRevision;
         const target = builtinNextGenRevisions.find(revision => revision > prior);
         if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
-        const result = await active.ingest(buildBuiltinNextGenRevision(target),
+        const result = await active.ingest(portfolio(target),
           { expectedEpoch: active.meta().epoch, stillCurrent: current });
         if (!current()) return denied();
         if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
