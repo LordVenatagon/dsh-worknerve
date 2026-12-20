@@ -2,6 +2,7 @@
 import { parseStrictJson } from '@worknerve/contracts/delta';
 import { previewReleaseMapping } from '../packages/worknerve/src/domains/adapter/release-mapping.ts';
 import { trialReleasePages } from './trial-release-log.mjs';
+import { readCaptureText } from './read-r101-input.mjs';
 
 const [tenant, mode, ...extra] = process.argv.slice(2);
 if (!['orchid', 'cedar'].includes(tenant) || (mode !== undefined && mode !== '--stdin') || extra.length) {
@@ -11,14 +12,7 @@ if (!['orchid', 'cedar'].includes(tenant) || (mode !== undefined && mode !== '--
   try {
     let pages;
     if (mode === '--stdin') {
-      const chunks = [];
-      let bytes = 0;
-      for await (const chunk of process.stdin) {
-        if ((bytes += chunk.length) > 64 * 1024) throw Error();
-        chunks.push(chunk);
-      }
-      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
-      const parsed = parseStrictJson(text);
+      const parsed = parseStrictJson(await readCaptureText(64 * 1024));
       if (!parsed.ok) throw Error();
       pages = parsed.value;
     }

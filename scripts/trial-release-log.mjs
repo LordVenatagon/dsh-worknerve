@@ -57,3 +57,14 @@ export async function startTrialReleaseLog(tenant) {
     close() { server.close(); server.closeAllConnections(); }
   };
 }
+
+// Export raw synthetic pages for offline engineering without starting HTTP.
+if (import.meta.main) {
+  const [tenant, ...sequences] = process.argv.slice(2);
+  if (!['orchid', 'cedar'].includes(tenant) || !sequences.length || sequences.some(v => v !== '7' && v !== '8')) {
+    console.error('node scripts/trial-release-log.mjs orchid|cedar 7|8 [7|8]');
+    process.exitCode = 2;
+  } else {
+    console.log(JSON.stringify(sequences.map(sequence => trialReleasePages(tenant, Number(sequence)))));
+  }
+}

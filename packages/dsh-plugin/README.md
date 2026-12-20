@@ -86,6 +86,32 @@ node scripts/trial-dsh-workbench.mjs
 
 用 `node --test tests/integration/nextgen-release-log.test.mjs` 验证两个组织及异常恢复，用 `node tests/host/dsh-nextgen-map.mjs --audit` 复跑 Cedar 在安装版 DSH Web 的桌面操作、手机视口重启和撤权。
 
+### 离线交接企业映射候选
+
+在已构建的仓库根目录，用 PowerShell 从 Cedar 第 7 版原始分页生成候选，再开一个进程核对第 8 版。只用公开合成数据，无需启动 DSH 或 HTTP 服务。
+
+```powershell
+$draft = node scripts/trial-release-log.mjs cedar 7 | node scripts/build-r101.mjs build cedar gated | ConvertFrom-Json
+$draft.mode
+$pin = $draft.pin
+$artifact = $draft.artifact | ConvertTo-Json -Depth 16 -Compress
+$samples = node scripts/trial-release-log.mjs cedar 8
+$inputText = '{"artifact":' + $artifact + ',"samples":' + $samples + '}'
+$inputText | node scripts/build-r101.mjs replay cedar gated $pin
+```
+
+第 7 版会命中 `cedar.window.v1`，显示 `reuse`。第 8 版的 `checks` 应显示旧规则和候选都按 `shipOn` 从 12 月 20 日改到 22 日。交接时单独保存 `artifact` 和可信渠道记录的 `pin`，接手人使用同版受信工具和新样本。摘要覆盖规范化 JSON 内容，不能证明发布者身份或授权。不要用待核对输入自带的摘要代替原记录。
+
+换一组获准合成样本时，命令参数依次为 `build`、组织和项目，或 `replay`、组织、项目和原摘要。账号固定为 `<组织>-reader`，对象固定为 R-101。生成时输入为修订数组，每项是[原生分页数组](../../scripts/trial-release-log.mjs)。回放时输入为 `artifact` 和 `samples` 两个字段。标准输入须为 UTF-8 严格 JSON，最多 256 KiB、1 至 32 份修订。退出码 0 表示生成或回放成功，1 表示证据需要核实，2 表示参数、输入或候选无效。
+
+| 观察结果 | 如何核对 |
+| --- | --- |
+| 新组织使用 `direct/30`、`published`，编辑和审计都指向 `shipOn` | `compose` 会复用已知流程，单独生成该组织的候选。仅观察一版时仍可交接，`coverage` 为 `single` |
+| Cedar 从第 8 版才改用 `plannedDate` | 单独用第 8 版生成 `revision`，查看 `changes` 和两套映射结果。再回放第 7 版，旧规则仍能解释当时的 `shipOn`，新规则会报字段冲突。应核实变更从哪一版生效 |
+| 卡片、编辑与审计不一致，同一修订出现不同原生内容，或新修订的发生或采集时刻倒退 | `blocked` 给出样本序号、适用页码和核实问题。重复分页或等价时区不会增加证据份数 |
+
+回放不会修改候选或业务记录。所有结果仍待人工核实和独立验证。适用边界见 [DD-08](../../docs/architecture/software/INTEGRATION-EVOLUTION.md#change-desk-review)。复跑 `node --test tests/integration/release-engineering.test.mjs tests/integration/nextgen-release-log.test.mjs` 可核对新组合、旧版本差异、篡改拒绝和正式游标隔离。
+
 ### 只跨日，不改计划
 
 在新的试用目录运行 `node scripts/trial-dsh-workbench.mjs --live-r101 --rollover`。打开 R-101，等到交付改为 12/22，保持窗口开启。这个演练在两次改期后暂停交付物更新。工作区版本停在 3，验证节点和交付分别计时。

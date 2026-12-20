@@ -3,6 +3,7 @@
 // The connector knows no enterprise workflow or authoritative date field.
 import { parseNextGenInstant } from './nextgen.ts';
 
+export const releaseApi = 'change-desk/1';
 export type ReleaseScope = Readonly<{ tenant: string; project: string; accountBinding: string; ticket: string }>;
 export type ReleasePage = Readonly<{ status: 'ok'; body: unknown }>
   | Readonly<{ status: 'invalid' | 'unavailable' | 'rate-limited' | 'unchanged' | 'incomplete' }>;
@@ -26,6 +27,17 @@ export function exactRecord(value: unknown, keys: readonly string[]): value is R
 }
 export const releaseId = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(s);
 
+// A captured unit must end exactly at the last supplied page. Use the same
+// scope, cursor, shape and completeness checks as the live reader.
+export async function readCapturedRelease(scope: ReleaseScope, pages: unknown) {
+  const excess = { status: 'invalid', reason: 'coverage' } as const;
+  if (!Array.isArray(pages) || pages.length > layout.length) return excess;
+  let index = 0;
+  const unit = await readReleaseLog(scope, async () => index < pages.length
+    ? { status: 'ok', body: pages[index++] } : { status: 'incomplete' });
+  return unit.status === 'ok' && index !== pages.length ? excess : unit;
+}
+
 export async function readReleaseLog(scope: ReleaseScope, read: ReleaseReader) {
   let cursor: string | null = null;
   const visited = new Set<string>();
@@ -39,7 +51,7 @@ export async function readReleaseLog(scope: ReleaseScope, read: ReleaseReader) {
       return page === 1 ? { status: 'unchanged' } as const : fail('coverage', 'incomplete');
     if (response.status !== 'ok') return fail('transport', response.status);
     const body = response.body;
-    if (!exactRecord(body, envelope) || body.api !== 'change-desk/1') return fail('shape');
+    if (!exactRecord(body, envelope) || body.api !== releaseApi) return fail('shape');
     if (body.tenant !== scope.tenant || body.project !== scope.project || body.account !== scope.accountBinding ||
       body.ticket !== scope.ticket) return fail('scope');
     const { sequence, snapshot, next } = body;

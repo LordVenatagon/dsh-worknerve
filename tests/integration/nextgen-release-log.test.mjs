@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { buildR101SourceBaseline, createNextGenWorkspaceRuntime, subscribeICalendar } from '@worknerve/dsh-plugin/backend';
 import { readReleaseLog } from '../../packages/worknerve/src/domains/adapter/release-log.ts';
 import { mapRelease, pinReleaseSource, previewReleaseMapping } from '../../packages/worknerve/src/domains/adapter/release-mapping.ts';
+import { reviewRelease } from '../../packages/worknerve/src/composition/release-engineering.ts';
 import { scheduleFeed } from '../../packages/dsh-plugin/src/backend/nextgen-schedule.ts';
 import { trialReleasePages } from '../../scripts/trial-release-log.mjs';
 
@@ -169,6 +170,50 @@ async function exercise(t, tenant = 'cedar', calendar) {
     restart() { runtime.close(); runtime = createNextGenWorkspaceRuntime(options); }
   };
 }
+
+test('a changed Cedar interpretation is reviewable without changing the live rule, checkpoint or plan', async t => {
+  const env = await exercise(t);
+  assert.equal(await env.poll(), 'ok');
+  const state = env.state(), snapshot = env.read(), requests = env.requests.length, events = [];
+  env.runtime.openView('A').observe({ kind: 'workspace' }, { onEvent: event => events.push(event.type) });
+  const changed = pages(8);
+  change(changed, 0, { plannedDate: '2026-12-22', shipOn: '2026-12-19' });
+  change(changed, 1, { field: 'plannedDate' });
+  change(changed, 2, { field: 'plannedDate' });
+  const scope = { tenant: 'cedar', project: 'gated' };
+  const draft = await reviewRelease({ mode: 'build', ...scope }, JSON.stringify([changed]));
+  assert.equal(draft.status, 'candidate');
+  assert.equal(draft.mode, 'revision');
+  assert.deepEqual(draft.changes, [{ key: 'field', before: 'shipOn', after: 'plannedDate' }]);
+  assert.deepEqual(draft.checks[0].baseline, { status: 'invalid', reason: 'field', page: 2 });
+  assert.equal(draft.checks[0].proposed.date, '2026-12-22');
+  assert.equal(draft.artifact.baseline.id, 'cedar.window.v1');
+  assert.notEqual(draft.rule, 'cedar.window.v1');
+  const historical = await reviewRelease({ mode: 'replay', ...scope, pin: draft.pin },
+    JSON.stringify({ artifact: draft.artifact, samples: [pages()] }));
+  assert.equal(historical.status, 'blocked');
+  assert.equal(historical.sequence, 7);
+  assert.equal(historical.comparison.baseline.date, '2026-12-20');
+  assert.equal(historical.comparison.proposed.reason, 'field');
+  assert.equal(historical.expectedField, 'plannedDate');
+  assert.equal(historical.observedField, 'shipOn');
+  assert.equal(env.requests.length, requests);
+  assert.deepEqual(env.state(), state);
+  assert.deepEqual(env.read(), snapshot);
+  assert.deepEqual(events, ['snapshot']);
+  assert.throws(() => pinReleaseSource({ ...env.options.r101Source, rule: draft.artifact.rule }));
+  env.source = changed;
+  assert.equal(await env.poll(), 'invalid');
+  assert.deepEqual(env.state(), state);
+  assert.deepEqual(env.read(), snapshot);
+  assert.deepEqual(events, ['snapshot']);
+  env.restart();
+  assert.deepEqual(env.state(), state);
+  env.source = pages(8);
+  assert.equal(await env.poll(), 'ok');
+  assert.equal(row(env.read()).currentPlan, '2026-12-22');
+  assert.equal(env.state().origins, 2);
+});
 
 test('only a bound operation can read and commit. Native editions survive restart and do not inherit a different cursor', async t => {
   const env = await exercise(t, 'orchid');
