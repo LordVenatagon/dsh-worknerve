@@ -689,6 +689,26 @@ test('authorization, observed schedule delta, restart, native receipt and epoch 
   assert.equal(old.query(workspace).status,'unavailable');
 });
 
+test('an exact PR selector has its own native delivery cursor and does not infer a change from activity rows', async t => {
+  const { runtime, run } = await setup(t);
+  assert.equal(await run('authorize'), 'updated');
+  const binding = runtime.openSession(session);
+  assert.equal(binding.mutate({ target, revision: 0, version: 1, action: 'focus', requestId: 'exact-cursor' }).revision, 1);
+  const first = binding.begin(1, 1, 1, at);
+  const original = first.context(808);
+  assert.equal(original.changeState, 'new');
+  assert.equal(first.read(original.version, 808), true);
+  assert.equal(first.end('completed'), true);
+  const second = binding.begin(2, 2, 1, at);
+  const repeated = second.context(808);
+  assert.equal(repeated.changeState, 'none');
+  assert.deepEqual(repeated.changes, []);
+  assert.equal(second.read(repeated.version, 808), true);
+  assert.equal(second.end('completed'), true);
+  const ordinary = binding.begin(3, 3, 1, at).context();
+  assert.equal(ordinary.changeState, 'new');
+});
+
 const t0 = Date.parse('2030-01-01T08:00:00Z');
 async function timed(t) {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:t0});

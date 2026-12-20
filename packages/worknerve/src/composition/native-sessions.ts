@@ -27,9 +27,10 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const row = store.readRequirementScoped({ kind: 'requirement', requirementId: t.requirementId }, subject, generation);
     if (row.status === 'ok') return row;
   }
-  function repository(t: BusinessTarget, requested?: number) {
+  function repository(t: BusinessTarget, requested?: number, previous?: ReturnType<Store['readVersion']>, previousDelivery = false) {
     if (!valid()) return;
-    const summary = githubSummary(store.readCurrentSnapshot(),t,requested);
+    const current = store.readCurrentSnapshot();
+    const summary = githubSummary(current,t,requested,previous,previousDelivery);
     if (summary && valid() && store.meta().version === summary.version) return summary;
   }
   function label(t: BusinessTarget): BindingLabel | undefined {
@@ -105,16 +106,26 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     function context(requested?: number) {
       if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
       const target = records.active(start, since);
-      if (github) return target && repository(target,requested);
+      if (github) {
+        if (!target) return;
+        const delivered = records.prior(start, now.edge, requested);
+        const previous = delivered && store.readVersion(Number(delivered.basis_version));
+        return repository(target, requested, previous, !!delivered);
+      }
       const record = target && branch(target);
       if (!target || !record || !valid() || store.meta().version !== record.version) return;
       if (target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
-      return workSummary(record, target, branchVerification(record), review, store.review?.blocked());
+      const delivered = records.prior(start, now.edge, requested);
+      const priorSnapshot = delivered && store.readVersion(Number(delivered.basis_version));
+      const previousRequirement = priorSnapshot?.requirements.find(r => r.id === target.requirementId);
+      return workSummary({ ...record, previousRequirement, previousDelivery: !!delivered }, target,
+        branchVerification(record), review, store.review?.blocked());
     }
     return {
       context,
-      read(version: number, requested?: number) {
-        return context(requested)?.version === version && records.read(start, version, since);
+      read(version: number, requested?: number, summary?: unknown) {
+        const facts = context(requested);
+        return facts?.version === version && records.read(start, version, since, requested, summary ?? facts);
       },
       end(outcome: Exclude<NativeOutcome, 'running'>) {
         return valid() && records.end(start, outcome);

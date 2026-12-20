@@ -5,7 +5,7 @@ import type {
 // The target is an Issue, never a PR number or an unverified mention. Only
 // the already-authorized snapshot is read. Project values never enter a Turn.
 export function githubSummary(snapshot: NextGenWorkspaceSnapshot | undefined, target: BusinessTarget,
-  requested?: number): WorkSummary | undefined {
+  requested?: number, previous?: NextGenWorkspaceSnapshot, previousDelivery = false): WorkSummary | undefined {
   const data = snapshot?.repository;
   if (!snapshot || !data || target.kind !== 'requirement' || target.id !== target.requirementId) return;
   const row = data.issues.find(i => 'gh:' + data.databaseId + ':' + i.id === target.id);
@@ -59,6 +59,7 @@ export function githubSummary(snapshot: NextGenWorkspaceSnapshot | undefined, ta
   const reason = row.state === 'CLOSED' ? row.reason ?? '未知' : undefined;
   // Preserve the native binding ID, source and check evidence before title
   // text. Count UTF-8 bytes including escaping and never split a code point.
+  const previousSummary = previous && githubSummary(previous, target, requested);
   for (const size of [512,96,36,12]) {
     const title = row.title.length <= size ? row.title : Array.from(row.title).slice(0,size).join('') + '…';
     const clipped = size === 12 && children.length > 6;
@@ -69,6 +70,10 @@ export function githubSummary(snapshot: NextGenWorkspaceSnapshot | undefined, ta
         scope:scope + (clipped ? '仅列部分子项。' : ''), pullRequests:selected.map(r=>r.text) },
       version:snapshot.version, sourceRevision:snapshot.sourceRevision, observedAt:snapshot.observedAt
     };
-    if (new TextEncoder().encode(JSON.stringify(result)).length <= 2048) return result;
+    const changeState = !previousDelivery ? 'new' as const : !previousSummary ? 'unknown' as const
+      : JSON.stringify({ state: previousSummary.state, repository: previousSummary.repository }) ===
+        JSON.stringify({ state: result.state, repository: result.repository }) ? 'none' as const : 'new' as const;
+    const withState = { ...result, changeState, ...(changeState === 'none' ? { changes: [] } : {}) };
+    if (new TextEncoder().encode(JSON.stringify(withState)).length <= 2048) return withState;
   }
 }

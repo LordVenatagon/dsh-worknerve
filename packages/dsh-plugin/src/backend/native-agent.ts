@@ -251,7 +251,7 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
             },
             receive() {
               const facts = scope.context(requestedPull);
-              if (facts && facts.version === version && scope.read(facts.version, requestedPull)) return facts;
+              if (facts && facts.version === version && scope.read(facts.version, requestedPull, facts)) return facts;
             },
             end(outcome) { scope.end(outcome); changed(); }
           };

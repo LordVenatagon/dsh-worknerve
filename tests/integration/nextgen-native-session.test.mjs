@@ -130,6 +130,45 @@ test('Partial, unknown and contradictory legacy schedules keep the target withou
   }
 });
 
+test('A native session keeps a delivery cursor across related changes and reports no-new conservatively', async t => {
+  const { runtime, session, restart } = await environment(t, r => { r.currentPlan = '2026-12-18'; r.changes = []; });
+  session.mutate(cmd(0, req, 'focus'));
+  const first = session.begin(1, 1, 1, at);
+  assert.equal(first.context().currentPlan, '2026-12-18');
+  assert.equal(first.context().changeState, 'new');
+  assert.equal(first.read(1), true);
+  assert.equal(first.end('completed'), true);
+
+  const next = structuredClone(buildBuiltinNextGenRevision(2));
+  const requirement = next.requirements.find(r => r.id === req.id);
+  requirement.currentPlan = '2026-12-22';
+  requirement.changes = [
+    { prior: '2026-12-18', next: '2026-12-20', occurredAt: '2026-12-20T01:00:00Z', basis: { id: 'CEDAR-7', label: '改期到 20 日', source: 'cedar', observedAt: '2026-12-20T01:00:01Z', version: 7 } },
+    { prior: '2026-12-20', next: '2026-12-22', occurredAt: '2026-12-20T02:00:00Z', basis: { id: 'CEDAR-8', label: '改期到 22 日', source: 'cedar', observedAt: '2026-12-20T02:00:01Z', version: 8 } }
+  ];
+  assert.equal((await runtime.ingest(next, { expectedEpoch: runtime.meta().epoch })).status, 'ok');
+  const second = session.begin(2, 2, 1, at);
+  const changed = second.context();
+  assert.equal(changed.currentPlan, '2026-12-22');
+  assert.equal(changed.changeState, 'new');
+  assert.deepEqual(changed.changes.map(c => c.basis.id), ['CEDAR-7', 'CEDAR-8']);
+  assert.equal(second.read(2), true);
+  assert.equal(second.end('completed'), true);
+
+  const third = session.begin(3, 3, 1, at);
+  const unchanged = third.context();
+  assert.equal(unchanged.changeState, 'none');
+  assert.deepEqual(unchanged.changes, []);
+  assert.equal(third.read(2), true);
+  assert.equal(third.end('completed'), true);
+  const resumed = restart().openSession(host);
+  const resumedTurn = resumed.begin(4, 4, 1, at);
+  const afterRestart = resumedTurn.context();
+  assert.equal(afterRestart.changeState, 'none');
+  assert.equal(resumedTurn.read(2), true);
+  assert.equal(resumedTurn.end('completed'), true);
+});
+
 import { createNativeBindings } from '../../packages/dsh-plugin/src/backend/native-bindings.ts';
 
 // Fault injection only. The separate installed-host journey proves the real

@@ -67,6 +67,14 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
   const one = (sql: string, ...args: unknown[]) => db.prepare(sql).get(...args);
   const all = (sql: string, ...args: unknown[]) => db.prepare(sql).all(...args) as any[];
   const run = (sql: string, ...args: unknown[]) => db.prepare(sql).run(...args);
+  // Delivery evidence is private to the native binding. Keeping it separate
+  // lets old migration ledgers reopen without replaying an old host read.
+  db.exec(`CREATE TABLE IF NOT EXISTS nextgen_native_delivery (
+    scope TEXT NOT NULL, start INTEGER NOT NULL, edge TEXT NOT NULL, selector TEXT NOT NULL,
+    basis_version INTEGER NOT NULL, basis_digest TEXT NOT NULL, summary_digest TEXT NOT NULL,
+    received_at TEXT NOT NULL, PRIMARY KEY(scope,start)
+  ) STRICT; CREATE INDEX IF NOT EXISTS nextgen_delivery_lookup
+    ON nextgen_native_delivery(scope,edge,selector,start DESC);`);
   // Every operation is scoped to the authenticated actor, grant, trusted DSH
   // namespace, actual workspace and native session incarnation.
   return (s: Scope) => {
@@ -147,6 +155,13 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
 
+    function prior(start: number, edge: string, selector?: number) {
+      const key = selector === undefined ? 'ordinary' : 'pr:' + selector;
+      return one(`SELECT basis_version,basis_digest,summary_digest,received_at
+        FROM nextgen_native_delivery WHERE scope=? AND edge=? AND selector=? AND start<?
+        ORDER BY start DESC LIMIT 1`, scope, edge, key, start);
+    }
+
     function begin(start: number, turn: number, revision: number, observedAt: string, edge: string, since: number, version: number) {
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -169,13 +184,26 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       return { requirementId, kind, id } as BusinessTarget;
     }
 
-    function read(start: number, version: number, since: number) {
+    function read(start: number, version: number, since: number, selector?: number, summary?: unknown) {
+      const key = selector === undefined ? 'ordinary' : 'pr:' + selector;
+      const text = JSON.stringify(summary ?? { version, selector: key });
+      let hash = 2166136261;
+      for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+      const digest = (hash >>> 0).toString(16).padStart(8, '0');
       db.exec('BEGIN IMMEDIATE');
       try {
         const accepted = current(s, version) && !!active(start, since) && !!run(`UPDATE nextgen_native_turn SET read_version=?
           WHERE scope=? AND start=? AND owner=? AND state='running' AND read_version IS NULL`, version, scope, start, owner).changes;
+        if (!accepted) { db.exec('ROLLBACK'); return false; }
+        const turn = one('SELECT edge FROM nextgen_native_turn WHERE scope=? AND start=?', scope, start);
+        if (!turn?.edge) { db.exec('ROLLBACK'); return false; }
+        const basisDigest = summary && typeof summary === 'object' && summary !== null &&
+          typeof (summary as any).version === 'number' && typeof (summary as any).sourceRevision === 'number'
+          ? String((summary as any).version) + ':' + String((summary as any).sourceRevision) : '';
+        run(`INSERT INTO nextgen_native_delivery(scope,start,edge,selector,basis_version,basis_digest,summary_digest,received_at)
+          VALUES(?,?,?,?,?,?,?,?)`, scope, start, turn.edge, key, version, basisDigest, digest, new Date().toISOString());
         db.exec('COMMIT');
-        return accepted;
+        return true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
     function end(start: number, outcome: Exclude<NativeOutcome, 'running'>) {
@@ -184,6 +212,6 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
     }
     // Private host subscription eligibility is independent of admission.
     const observing = () => !!one('SELECT 1 FROM nextgen_session_edge WHERE scope=? AND removed IS NULL LIMIT 1', scope);
-    return { snapshot, reverse, activities, mutate, begin, active, read, end, observing };
+    return { snapshot, reverse, activities, mutate, begin, active, prior, read, end, observing };
   };
 }
