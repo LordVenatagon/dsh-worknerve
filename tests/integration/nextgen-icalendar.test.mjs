@@ -407,6 +407,36 @@ for (const mode of ['published', 'echo', 'withdrawn']) test('a hint during the f
   assert.equal(checkpoint(path)?.revision, mode === 'published' ? 1 : undefined);
 });
 
+test('a watch echo after a rejected read stops until a local refresh', async t => {
+  const { open } = exercise(t);
+  let hint, reads = 0, offline = true;
+  const feed = await subscribeICalendar({ ...options,
+    watch(changed) { hint = changed; return () => {}; },
+    async read() {
+      reads++;
+      if (!offline) return ics(extra);
+      setImmediate(() => void hint());
+      throw Error('failed with asynchronous echo');
+    }
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runtime = await open(feed.subscription);
+  for (let i = 0; i < 24; i++) {
+    await turn();
+    t.mock.timers.tick(8000);
+    await turn();
+  }
+  assert.equal(reads, 5);
+  assert.equal(calendar(runtime).state, 'unavailable');
+  offline = false;
+  await feed.refresh();
+  assert.equal(calendar(runtime).state, 'current');
+  const next = hint();
+  t.mock.timers.tick(1000);
+  await next;
+  assert.equal(reads, 7);
+});
+
 test('a failed watch and a silent transport outage have bounded retries and retired callbacks', async t => {
   const { open } = exercise(t), attempts = [];
   let reads = 0, online = false;

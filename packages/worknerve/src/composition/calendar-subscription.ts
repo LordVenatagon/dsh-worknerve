@@ -45,7 +45,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     let pending: Promise<void> | undefined;
     let dirty = false;
     let retries = 0;
-    let trailing = false;
+    let recovery: 'automatic' | 'trailing' | 'paused' = 'automatic';
     let scheduled: { waiting: Promise<void>; hint(): void; flush(): void; cancel(): void } | undefined;
 
     function stop() {
@@ -72,8 +72,8 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       let busy = false;
       function dispatch(manual = false) {
         scheduled = undefined;
-        trailing = kind === 'quiet' && !manual;
-        if (kind !== 'retry' && !trailing) retries = 0;
+        recovery = kind === 'quiet' && !manual ? 'trailing' : 'automatic';
+        if (kind !== 'retry' && recovery === 'automatic') retries = 0;
         finish(connect());
       }
       function wake() {
@@ -99,7 +99,8 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
       // A publication may have arrived *during* the last failed attempt.
       // Give it the same quiet read as a later hint, without letting a
       // transport that echoes a notification on every failure re-arm itself.
-      else if (dirty && !trailing) defer('quiet', 1500);
+      else if (recovery === 'trailing') recovery = 'paused';
+      else if (dirty) defer('quiet', 1500);
     }
 
     async function drain() {
@@ -152,8 +153,13 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
         else hint();
         return waiting;
       }
-      if (!pending && !manual) return retries >= 3 ? defer('quiet', 1500) : defer('batch', 250);
-      if (!pending) retries = 0;
+      if (!pending && !manual) {
+        // Transport echoes can arrive even after the failing read settles.
+        // A failed trailing read needs an explicit refresh or new session.
+        if (recovery === 'paused') return Promise.resolve();
+        return retries >= 3 ? defer('quiet', 1500) : defer('batch', 250);
+      }
+      if (!pending) { retries = 0; recovery = 'automatic'; }
       return request();
     }
 
