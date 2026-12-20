@@ -72,6 +72,13 @@ export function apply(ctx: any) {
 
 async function install(ctx: any, calendar?: NextGenCalendarSubscription, native?: NativeTrial) {
   const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+  if (native?.cedar) {
+    // This profile has one authenticated, managed reader. Do not install the
+    // unrelated, auto-granted legacy demonstration or its control routes.
+    await registerNextGenRoutes(ctx, { trace, native });
+    console.log('WORKNERVE_DSH_WORKBENCH_READY');
+    return;
+  }
   const syntheticSourceUrl = process.env.WORKNERVE_DSH_SYNTHETIC_SOURCE_URL;
   const externalSourceConfigured = typeof syntheticSourceUrl === 'string' && syntheticSourceUrl.length > 0;
   const syntheticPollMs = (() => {

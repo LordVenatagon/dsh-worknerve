@@ -34,10 +34,11 @@ function twoPageCandidate(pages: unknown): Reading {
 
 // Both fixed sources yield one transition. No incoming page is a workspace.
 export function scheduleSource(store: NextGenStore, legacyStream: string | undefined, closed: () => boolean,
-  hash: (text: string) => Promise<string>, commit: Commit, source?: ReleaseSource) {
+  hash: (text: string) => Promise<string>, commit: Commit, source?: ReleaseSource,
+  personal?: Parameters<typeof pinReleaseSource>[1]) {
   if (legacyStream !== undefined && (source !== undefined || typeof legacyStream !== 'string'
     || !/^[a-zA-Z0-9._-]{1,80}$/.test(legacyStream))) throw new Error('Invalid R-101 stream');
-  const release = source === undefined ? undefined : pinReleaseSource(source);
+  const release = source === undefined ? undefined : pinReleaseSource(source, personal);
   const stream = release?.target.key ?? legacyStream;
   const checkpoint = store.scheduleCursor();
   if ((checkpoint || store.meta().version > 0) && checkpoint?.stream !== stream)
@@ -45,7 +46,7 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
 
   function bootstrap(): ScheduleCommit | undefined {
     if (!stream) return;
-    const grant = store.getGrant('A');
+    const grant = store.getGrant(store.principal);
     if (!grant?.active || store.meta().version !== 0) return;
     return { expectedVersion: 0, subject: grant.subject, generation: grant.generation,
       cursor: { stream, revision: 6, digest: 'initial' } };
@@ -54,13 +55,13 @@ export function scheduleSource(store: NextGenStore, legacyStream: string | undef
   async function collect(read: Read, signal?: AbortSignal): Promise<Outcome> {
     if (!stream || closed()) return 'unavailable';
     const prior = store.scheduleCursor();
-    const grant = store.getGrant('A');
+    const grant = store.getGrant(store.principal);
     if (!grant?.active) return 'revoked';
     if (!prior || prior.stream !== stream) return 'unavailable';
     const base = store.meta();
     const authorized = () => {
       if (closed() || signal?.aborted) return false;
-      const current = store.getGrant('A');
+      const current = store.getGrant(store.principal);
       return current?.active === true && current.generation === grant.generation;
     };
     try {

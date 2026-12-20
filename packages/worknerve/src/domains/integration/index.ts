@@ -1,7 +1,7 @@
 import type { Owner } from '@worknerve/contracts/structure';
 
-// Installation and activation remain unavailable. The separate offline
-// release review produces only candidate evidence.
+// General installation remains unavailable. The isolated Cedar exercise
+// selects compiled capabilities only. Offline reviews remain candidates.
 export const owner = { id: 'integration', kind: 'domain', design: 'DD08' } as const satisfies Owner;
 
 export function checkAvailability() {

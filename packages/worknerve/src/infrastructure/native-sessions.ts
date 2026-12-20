@@ -1,7 +1,7 @@
 import type { BusinessTarget, NativeActivity, NativeOutcome, VerifiedSession } from '@worknerve/contracts/nextgen';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any };
-type Scope = VerifiedSession & { subject: string; generation: number };
+type Scope = VerifiedSession & { subject: string; generation: number; accessEpoch?: number };
 type Edge = { edge: string; target: BusinessTarget };
 type Mutation = { add: boolean; remove: boolean; primary: string | null };
 
@@ -34,16 +34,30 @@ export const sessionMigration = {
 };
 
 function partition(s: Scope) {
-  return JSON.stringify([s.subject, s.generation, s.namespace, s.workspaceId]);
+  // A compatible instance switch retires execution handles, not explicit
+  // user choices. Legacy workspaces use a grant generation as before.
+  return JSON.stringify([s.subject, s.accessEpoch ?? s.generation, s.namespace, s.workspaceId]);
 }
 
-export function sessionRecords(db: Database, owner: string, current: (s: Scope, version?: number) => boolean) {
+// Recover only already-linked addresses, never enumerate host conversations.
+export function linkedSessions(db: Database, subject: string, epoch: number, namespace: string): VerifiedSession[] {
+  const rows = db.prepare(`SELECT s.partition, s.session_id, s.created FROM nextgen_session_scope s
+    WHERE json_extract(s.partition,'$[0]')=? AND json_extract(s.partition,'$[1]')=?
+      AND json_extract(s.partition,'$[2]')=? AND EXISTS
+      (SELECT 1 FROM nextgen_session_edge e WHERE e.scope=s.scope AND e.removed IS NULL)`)
+    .all(subject, epoch, namespace);
+  return rows.map((row: any) => ({ namespace, workspaceId: JSON.parse(row.partition)[3],
+    sessionId: row.session_id, createdAt: row.created }));
+}
+
+export function sessionRecords(db: Database, writer: string, current: (s: Scope, version?: number) => boolean) {
   const one = (sql: string, ...args: unknown[]) => db.prepare(sql).get(...args);
   const all = (sql: string, ...args: unknown[]) => db.prepare(sql).all(...args) as any[];
   const run = (sql: string, ...args: unknown[]) => db.prepare(sql).run(...args);
   // Every operation is scoped to the authenticated actor, grant, trusted DSH
   // namespace, actual workspace and native session incarnation.
   return (s: Scope) => {
+    const owner = s.accessEpoch === undefined ? writer : writer + ':' + s.generation;
     const space = partition(s);
     const scope = JSON.stringify([space, s.sessionId, s.createdAt]);
     function snapshot() {
@@ -71,7 +85,8 @@ export function sessionRecords(db: Database, owner: string, current: (s: Scope, 
     function mutate(input: { requestId: string; version: number; revision: number; action: string; target: string },
       decide: (state: ReturnType<typeof snapshot>, newId: string) => Mutation | undefined) {
       const { requestId, version, revision, action, target } = input;
-      const command = JSON.stringify([action, target, version, revision]);
+      const command = JSON.stringify([action, target, version, revision,
+        ...(s.accessEpoch === undefined ? [] : [s.generation])]);
       db.exec('BEGIN IMMEDIATE');
       try {
         const prior = one('SELECT command, revision FROM nextgen_session_command WHERE scope=? AND request_id=?', scope, requestId);

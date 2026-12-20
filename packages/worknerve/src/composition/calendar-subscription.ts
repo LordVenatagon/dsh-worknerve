@@ -4,7 +4,8 @@ import type { openNextGenStore } from '../infrastructure/sqlite-foundation.ts';
 import { boundedSourceRead } from './source-read.ts';
 
 type CalendarStore = Pick<ReturnType<typeof openNextGenStore>,
-  'getGrant' | 'subscribe' | 'calendarCheckpoint' | 'commitCalendar' | 'forgetCalendar'>;
+  'getGrant' | 'subscribe' | 'calendarCheckpoint' | 'commitCalendar' | 'forgetCalendar'> &
+  { calendarAllowed?: () => boolean };
 
 /** One owner per configured source, not one upstream reader per open tab.
  * Sequence orders projections on this live stream. Only the provider's
@@ -29,7 +30,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
   }
 
   function start() {
-    if (stopped || !target || closeReader) return;
+    if (stopped || !target || closeReader || store.calendarAllowed?.() === false) return;
     const { subject, key, label } = target;
     const grant = store.getGrant(subject);
     if (!grant?.active) return;
@@ -38,7 +39,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
     const live = () => {
       if (lifetime.signal.aborted) return false;
       const current = store.getGrant(subject);
-      return current?.active && current.generation === scope.generation;
+      return current?.active && current.generation === scope.generation && store.calendarAllowed?.() !== false;
     };
     let unwatch: (() => void) | undefined;
     let pending: Promise<void> | undefined;
@@ -105,8 +106,9 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
   }
 
   const off = store.subscribe(event => {
-    if ((event.type !== 'revoke' && event.type !== 'grant') || event.subject !== target?.subject) return;
-    if (event.type === 'revoke') {
+    if ((event.type !== 'revoke' && event.type !== 'grant' && event.type !== 'calendar-access') ||
+      event.subject !== target?.subject) return;
+    if (event.type === 'revoke' || store.calendarAllowed?.() === false) {
       closeReader?.();
       closeReader = undefined;
       unavailable();
@@ -115,6 +117,7 @@ export function subscribeCalendar(store: CalendarStore, source: NextGenCalendarS
   start();
 
   return {
+    start,
     ready: () => ready,
     projection(subject: string, businessTimeZone: string): NextGenWorkCalendar | undefined {
       if (subject !== owner) return undefined;

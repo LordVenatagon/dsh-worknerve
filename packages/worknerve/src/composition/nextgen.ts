@@ -10,6 +10,8 @@ import type {
 import type { ScheduleCommit } from '../infrastructure/nextgen-store.ts';
 import type { ReleaseSource } from '../domains/adapter/release-mapping.ts';
 import { scheduleSource } from './schedule-source.ts';
+import type { CedarTrial } from '../domains/integration/cedar.ts';
+import { prepareCedar, cedarController } from './cedar.ts';
 import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import { bindNativeSession } from './native-sessions.ts';
 import { sha256Hex } from './digest.ts';
@@ -50,6 +52,8 @@ export interface NextGenWorkspaceRuntimeOptions {
   readonly r101Stream?: string;
   /** A fixed synthetic audit operation, mutually exclusive with r101Stream. */
   readonly r101Source?: ReleaseSource;
+  /** Isolated installed-host exercise only. Never accepted from a browser. */
+  readonly cedarTrial?: CedarTrial;
   readonly calendar?: NextGenCalendarSubscription;
   /** Only current granted projections use this trusted clock. Omit for fixed replay. */
   readonly evaluationClock?: Readonly<{ kind: 'system' | 'trial'; now(): number }>;
@@ -61,16 +65,18 @@ export interface NextGenObserveCallbacks {
 export type NextGenWorkspaceRuntime = ReturnType<typeof createNextGenWorkspaceRuntime>;
 
 export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOptions) {
-  const store = openNextGenStore(options.databasePath);
+  const cedar = options.cedarTrial && prepareCedar(options.cedarTrial, options.r101Source, options.calendar);
+  const store = openNextGenStore(options.databasePath, cedar?.identity);
   let closed = false;
   let schedule: ReturnType<typeof scheduleSource>;
-  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source); }
+  try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source, cedar?.identity); }
   catch (error) { store.close(); throw error; }
   // A pending control may have started without any readable view. Even a
   // failed withdrawal retires it. This local guard is never serialized.
   let access = Symbol();
   const unbindAccess = store.subscribe(event => {
-    if ((event.type === 'grant' || event.type === 'revoke') && event.subject === 'A') access = Symbol();
+    if ((event.type === 'grant' || event.type === 'revoke' || event.type === 'calendar-access') &&
+        event.subject === store.principal) access = Symbol();
   });
   const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   const clock = options.evaluationClock;
@@ -85,11 +91,12 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
 
   async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit,
     authorized?: () => boolean): Promise<NextGenApplyResult> {
-    const grant = store.getGrant('A');
+    const grant = store.getGrant(store.principal);
     if (!grant?.active) return { status: 'unavailable' };
     const mapped = validateAndMapNextGenObservation(raw as NextGenSourceSnapshot);
     if (mapped.status !== 'ok') return { status: 'invalid', errors: mapped.errors };
     const observation = mapped.observation;
+    if (cedar && !cedar.allowed(observation)) return { status: 'unavailable' };
     const canonical = canonicalJsonText(observation);
     const hex = await sha256Hex(canonical);
     // After the final yield, cancel before entering the synchronous transaction.
@@ -115,7 +122,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       outlook: reader && clock
       ? nextGenOutlook(snapshot, instant(snapshot.observedAt), clock.kind) : nextGenOutlook(snapshot),
       ...(reader ? { unread: store.unread(reader.subject, reader.generation) } : {}),
-      ...(reader && calendar ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
+      ...(reader && calendar && (!cedar || cedar.identity.permitsCalendar(store.personalControl!.read().version))
+        ? { workCalendar: calendar.projection(reader.subject, snapshot.businessTimeZone) } : {}) });
 
   function runQuery(selector: NextGenQuery, reader: { subject: string; generation: number }): NextGenQueryResult {
     if (!validSelector(selector)) return { status: 'unavailable', reason: 'invalid-query' };
@@ -266,6 +274,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   }
 
   return {
+    subject: store.principal,
+    adapter: cedar && cedarController(store, cedar, () => closed, calendar?.start),
     ingest,
     receiveR101: schedule.receive,
     pollR101: schedule.poll,
@@ -274,12 +284,13 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     openSession(session: VerifiedSession) {
       if (!session || !Number.isSafeInteger(session.createdAt) || session.createdAt < 0 ||
           ![session.namespace, session.workspaceId, session.sessionId].every(v => typeof v === 'string' && v.trim() && v.length <= 128)) return;
-      const view = openView('A');
+      if (cedar && session.namespace !== cedar.namespace) return;
+      const view = openView(store.principal);
       if (view) return bindNativeSession(store, session, view.generation, () => closed);
     },
     beginControl() {
       const start = access;
-      return { view: openView('A'), current: () => !closed && start === access };
+      return { view: openView(store.principal), current: () => !closed && start === access };
     },
     query(subject: string, selector: NextGenQuery): NextGenQueryResult {
       if (closed) return { status: 'unavailable', reason: 'grant-required' };

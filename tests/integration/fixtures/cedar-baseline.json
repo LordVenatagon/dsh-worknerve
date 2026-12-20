@@ -1,0 +1,12 @@
+[
+  [
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","captured":"2026-12-15T02:30:05Z","sequence":7,"snapshot":"snapshot-7","cursor":null,"next":"part-b-7","offset":0,"total":3,"records":[{"kind":"case","ticket":"R-101","process":"review","state":70,"plannedDate":"2026-12-19","shipOn":"2026-12-20"}]},
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","captured":"2026-12-15T02:30:05Z","sequence":7,"snapshot":"snapshot-7","cursor":"part-b-7","next":"part-c-7","offset":1,"total":3,"records":[{"kind":"edit","ticket":"R-101","id":"CHANGE-7","field":"shipOn","before":"2026-12-18","after":"2026-12-20"}]},
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","captured":"2026-12-15T02:30:05Z","sequence":7,"snapshot":"snapshot-7","cursor":"part-c-7","next":null,"offset":2,"total":3,"records":[{"kind":"audit","ticket":"R-101","id":"CEDAR-7","edit":"CHANGE-7","sequence":7,"field":"shipOn","before":"2026-12-18","after":"2026-12-20","action":"ratified","time":"2026-12-15T02:30:00Z","reason":"联调窗口后移，发布清单改到 20 日"}]}
+  ],
+  [
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","captured":"2026-12-15T06:45:05Z","sequence":8,"snapshot":"snapshot-8","cursor":null,"next":"part-b-8","offset":0,"total":3,"records":[{"kind":"case","ticket":"R-101","process":"review","state":70,"plannedDate":"2026-12-19","shipOn":"2026-12-22"}]},
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","captured":"2026-12-15T06:45:05Z","sequence":8,"snapshot":"snapshot-8","cursor":"part-b-8","next":"part-c-8","offset":1,"total":3,"records":[{"kind":"edit","ticket":"R-101","id":"CHANGE-8","field":"shipOn","before":"2026-12-20","after":"2026-12-22"}]},
+    {"api":"change-desk/1","tenant":"cedar","project":"gated","account":"cedar-reader","ticket":"R-101","captured":"2026-12-15T06:45:05Z","sequence":8,"snapshot":"snapshot-8","cursor":"part-c-8","next":null,"offset":2,"total":3,"records":[{"kind":"audit","ticket":"R-101","id":"CEDAR-8","edit":"CHANGE-8","sequence":8,"field":"shipOn","before":"2026-12-20","after":"2026-12-22","action":"ratified","time":"2026-12-15T06:45:00Z","reason":"增加回退演练，发布清单改到 22 日"}]}
+  ]
+]
