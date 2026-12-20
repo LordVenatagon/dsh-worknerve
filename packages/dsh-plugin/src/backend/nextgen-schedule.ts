@@ -33,7 +33,7 @@ export function scheduleFeed(source: string | Readonly<{ audit: Source }>, trace
     state = 'connecting';
   }
   function start(runtime: Runtime) {
-    const view = runtime.openView('A');
+    const view = runtime.openView(runtime.subject);
     if (!view || generation === view.generation) return;
     if (lifetime) stop();
     generation = view.generation;

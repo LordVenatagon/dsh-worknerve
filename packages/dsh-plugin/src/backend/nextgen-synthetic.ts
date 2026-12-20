@@ -61,6 +61,28 @@ export function buildR101SourceBaseline(): NextGenSourceSnapshot {
   return buildPortfolio(1, true);
 }
 
+// The isolated publisher grants both readers the release case. Only Zhou
+// may receive the design attachment. Cut links before the first persistence,
+// so a historical, graph, document or session read sees the same scope.
+export function cedarBaseline(member: 'zhou' | 'lin'): NextGenSourceSnapshot {
+  const all = buildR101SourceBaseline();
+  const release = all.requirements.find(r => r.id === 'R-101')!;
+  const phases = release.phases.map(p => ({ ...p, tasks: p.tasks.map(t => ({ ...t,
+    relatedDocumentIds: t.relatedDocumentIds.filter(id => member === 'zhou' || id !== 'DOC-101-DESIGN')
+  })) }));
+  const tasks = phases.flatMap(p => p.tasks);
+  const documents = all.documents.filter(d => tasks.some(t => t.relatedDocumentIds.includes(d.id)));
+  const people = all.people.filter(p => tasks.some(t => t.ownerIds.includes(p.id)));
+  const systems = all.systems.filter(s => s.id === 'SYS-ATLAS');
+  const events = all.events.filter(e => e.requirementId === release.id);
+  const evidence = all.evidence.filter(e => e.requirementId === release.id);
+  const agentActivities = all.agentActivities.filter(a => a.requirementId === release.id);
+  const ids = new Set([release, ...phases, ...tasks, ...documents, ...people, ...systems, ...events,
+    ...evidence, ...agentActivities].map(item => item.id));
+  const edges = all.edges.filter(e => ids.has(e.from) && ids.has(e.to));
+  return { ...all, requirements: [{ ...release, phases }], documents, people, systems, events, evidence, agentActivities, edges };
+}
+
 function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiving: boolean): NextGenSourceSnapshot {
   const requirements: any[] = [];
   const documents: any[] = [];

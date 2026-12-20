@@ -47,6 +47,29 @@ node scripts/trial-dsh-workbench.mjs
 
 桌面左栏可以从标题进入整条需求，从阶段名进入当前工作。交付时限、未解决的风险、待排期与新变化优先显示。将鼠标移到需求行或用键盘聚焦可见交付物入口，触屏直接显示。用户主动保留的对象持续可见。
 
+<a id="cedar-trial"></a>
+
+### 两名成员使用同一份变更台配置
+
+在已构建的 Windows 仓库中用两个终端分别运行下面的命令。两边都按上文设置 `WORKNERVE_DSH_DESKTOP_ROOT`。各自用新目录和独立浏览器配置文件，避免本机 DSH 登录状态互相覆盖。演练只用本机合成账号、固定规则和离线会话，不能导入其他制品、模型、凭据或网络地址。
+
+```powershell
+node scripts/trial-dsh-workbench.mjs --adapter-trial zhou --state .\.nx\cedar-zhou
+node scripts/trial-dsh-workbench.mjs --adapter-trial lin --state .\.nx\cedar-lin
+```
+
+1. 在各自的终端输入 `inspect`，核对版本、摘要和范围。输入 `install`，按提示输入本次确认码。打开“需求动态”，此时还不能读取业务。输入 `authorize` 只授予本人读取 R-101 及获准附件的权限，输入 `enable` 后点“重新连接并读取”。用 `status` 查看实际状态。
+2. 在地图查看交付日由 12 月 18 日改为 20 日和 22 日，核对 CEDAR-7 和 CEDAR-8。周岚能打开设计附件，林晓只能读获准材料。可在“关联会话”设为主目标，回到原生会话发送合成文字，核对同一业务版本和依据。
+3. 输入 `upgrade` 并确认。原有排期和主目标保留，工作台需要重新连接。周岚可输入 `calendar-on` 另行授权只读项目日历，再在“合成数据与连接”里点“模拟调休通知”。日历窗口为新加坡时间 2026-11-01 到 2027-01-31。`calendar-off` 单独撤销日历权限。林晓无法开启该订阅。
+4. 输入 `rollback` 并确认回到第一版，核对最新改期仍在，日历读取和缓存已移除。短暂 `disable` 再 `enable` 保留关联。可直接在原会话发新消息，旧轮次无法继续读取。
+5. `revoke` 撤销个人授权并停用，网页不能自行恢复。重新授权不会恢复旧会话关联。需要卸载时先停用并撤权，再输入 `uninstall` 并确认。重装同一来源必须再次授权和启用，保留原业务标识、已提交事实和来源进度。另一成员不受影响。
+
+输入 `q` 正常退出，按相同参数重启。异常中断后先核对状态并重新授权和启用。已经送达的摘要保留在该试用目录的 DSH 会话历史中。不要将这两个目录用于日常 DSH 或其他试用。命令行加 `--adapter-json` 可获得复验用的结构化结果和完整确认票据。
+
+两个[固定数据文件](../../scripts/trial-assets)只选择内置合成能力。[受信目录](../worknerve/src/domains/integration/cedar.ts)独立固定其摘要。[维护测试](../../tests/integration/managed-adapter.test.mjs)用[离线工程入口](../worknerve/src/composition/release-engineering.ts)对固定样本构建和回放，核对规则及摘要。个人运行只读取固定材料，不执行 Builder。回放没有安装或批准权限。仅覆盖受控合成演练，真实身份、企业目录与审批、生产发布和不可信代码隔离均未验证。
+
+安装版复跑用 `node tests/host/dsh-native-session.mjs --adapter-trial`。构建后用 `node --test tests/integration/managed-adapter.test.mjs` 验证失败切换、迟到响应、崩溃和保留策略。
+
 ### 等一次独立来源改期
 
 构建后运行 `node scripts/trial-dsh-workbench.mjs --live-r101`，从“需求动态”打开 R-101。独立合成源从 12 月 15 日上午开始，交付日是 18 日，下一验证节点是 20 日。其余 21 条需求和日历仍然可以观察。

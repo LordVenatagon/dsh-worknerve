@@ -10,7 +10,8 @@ import type {
   NextGenWorkspaceObservation, NextGenWorkspaceSnapshot, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 import { applySqliteMigrations } from './sqlite-migrations.ts';
-import { sessionMigration, sessionRecords } from './native-sessions.ts';
+import { sessionMigration, sessionRecords, linkedSessions } from './native-sessions.ts';
+import { adapterInstallation, type InstancePolicy } from './adapter-installation.ts';
 
 type Database = { exec(sql: string): void; prepare(sql: string): any; close(): void; isTransaction?: boolean };
 type Meta = Readonly<{ version: number; epoch: number; sourceRevision: number; digest: string; command: string; committedAt: string }>;
@@ -24,6 +25,7 @@ export type ScheduleCommit = Readonly<{
 }>;
 type Grant = Readonly<{ subject: string; active: boolean; generation: number }>;
 export type NextGenStoreChange =
+  | Readonly<{ type: 'calendar-access'; subject: string }>
   | Readonly<{ type: 'seen'; subject: string; generation: number; receipt: string }>
   | Readonly<{ type: 'commit'; version: number; digest: string; sourceRevision: number }>
   | Readonly<{ type: 'revoke'; subject: string; generation: number }>
@@ -46,7 +48,8 @@ const optional = (value: string | undefined) => value === undefined ? null : val
 const json = (value: unknown) => JSON.stringify(value);
 const parse = <T>(value: string | null, fallback: T): T => value === null || value === undefined ? fallback : JSON.parse(value) as T;
 
-export function createNextGenStore(database: Database) {
+export function createNextGenStore(database: Database, personal?: InstancePolicy, releaseLease?: () => void) {
+  const principal = personal?.subject ?? 'A';
   const listeners = new Set<(change: NextGenStoreChange) => void>();
   // A separate optional projection keeps pre-existing databases and older
   // document versions readable without backfilling text they never contained.
@@ -201,13 +204,18 @@ export function createNextGenStore(database: Database) {
   database.exec('CREATE TABLE IF NOT EXISTS nextgen_document_text (document_id TEXT PRIMARY KEY, version TEXT NOT NULL, content TEXT NOT NULL) STRICT;');
 
   const getMetaValue = (key: string): string | undefined => one('SELECT value FROM nextgen_meta WHERE key = ?', key)?.value;
-  if (getMetaValue('initialized') !== '1') {
+  const fresh = getMetaValue('initialized') !== '1';
+  if (!fresh && getMetaValue('personalScope') !== personal?.partition)
+    throw new Error('Workspace belongs to another profile');
+  if (fresh) {
     database.exec('BEGIN IMMEDIATE');
     try {
       for (const [key, value] of Object.entries({ initialized: '1', version: '0', epoch: '1', sourceRevision: '0', digest: '', command: '', committedAt: INITIAL_AT })) {
         run('INSERT OR IGNORE INTO nextgen_meta(key, value) VALUES(?, ?)', key, value);
       }
-      run('INSERT OR IGNORE INTO nextgen_grant(subject, active, generation, updated_at) VALUES(?, 1, 1, ?)', 'A', INITIAL_AT);
+      if (personal) run("INSERT INTO nextgen_meta VALUES('personalScope',?)", personal.partition);
+      run('INSERT INTO nextgen_grant(subject, active, generation, updated_at) VALUES(?, ?, 1, ?)',
+        principal, personal ? 0 : 1, INITIAL_AT);
       database.exec('COMMIT');
     } catch (error) { if (database.isTransaction !== false) try { database.exec('ROLLBACK'); } catch { /* ignore */ } throw error; }
   }
@@ -220,16 +228,27 @@ export function createNextGenStore(database: Database) {
   // Single synthetic writer. Arm the recovery fence *before* permitting any
   // read. An interrupted process or failed revocation cannot leave a clean
   // close behind. This is not protection against restoring an old database.
-  const guard = 'pendingGrant:A';
+  const installation = personal && adapterInstallation(database, personal, fresh);
+  const guard = 'pendingGrant:' + principal;
   const owner = one('SELECT lower(hex(randomblob(16))) AS id').id;
   let denied = run('INSERT OR IGNORE INTO nextgen_meta(key,value) VALUES(?,?)', guard, owner).changes !== 1;
   let revoking = false;
-  let lastGeneration = one("SELECT generation FROM nextgen_grant WHERE subject='A'")?.generation ?? 0;
+  let lastGeneration = one('SELECT generation FROM nextgen_grant WHERE subject=?', principal)?.generation ?? 0;
+  if (installation && (denied || installation.read().pending)) {
+    // Interrupted shutdown, failed withdrawal or pre-activation crash. The
+    // last committed pointer stays put. Require fresh consent before reuse.
+    const state = installation.change({ operation: 'revoke', id: globalThis.crypto.randomUUID(),
+      revision: installation.read().revision });
+    lastGeneration = state.generation;
+    run('UPDATE nextgen_meta SET value=? WHERE key=?', owner, guard);
+    denied = false;
+  }
   const getGrant = (subject: string): Grant | undefined => {
-    if (subject === 'A' && denied) return { subject, active: false, generation: lastGeneration };
+    if (subject !== principal) return;
+    if (denied) return { subject, active: false, generation: lastGeneration };
     const row = one('SELECT subject, active, generation FROM nextgen_grant WHERE subject = ?', subject);
     if (!row) return;
-    const active = row.active === 1 && (subject !== 'A' || getMetaValue(guard) === owner);
+    const active = row.active === 1 && getMetaValue(guard) === owner && (!installation || installation.active());
     return Object.freeze({ subject: row.subject, active, generation: row.generation });
   };
   const readVersion = (version: number): NextGenWorkspaceSnapshot | undefined => {
@@ -327,7 +346,7 @@ export function createNextGenStore(database: Database) {
       if (!Number.isInteger(expectedEpoch) || expectedEpoch !== m.epoch) { database.exec('ROLLBACK'); return { status: 'stale-epoch' }; }
       const schedule = input.schedule;
       const checkpoint = scheduleCursor();
-      const grant = getGrant('A');
+      const grant = getGrant(principal);
       if (!grant?.active || grant.generation !== input.generation) {
         database.exec('ROLLBACK'); return { status: 'stale-epoch' };
       }
@@ -415,7 +434,10 @@ export function createNextGenStore(database: Database) {
           const { auditId, ...refs } = schedule.origin;
           run(`INSERT INTO nextgen_schedule_origin(workspace_version,source_revision,source_digest,audit_id,binding,generation,refs_json)
             VALUES(?,?,?,?,?,?,?)`, version, schedule.cursor.revision, schedule.cursor.digest, auditId, schedule.cursor.stream,
-            schedule.generation, json({ format: 1, ...refs }));
+            schedule.generation, json({ format: 1, ...refs, ...(installation && {
+              instanceId: personal!.instanceId, epoch: m.epoch, version: installation.read().version,
+              profileDigest: installation.installed(installation.read().version)!.digest
+            }) }));
         }
         const pending = checkpoint?.pendingThrough;
         const cursor = pending && pending > schedule.cursor.revision
@@ -447,11 +469,12 @@ export function createNextGenStore(database: Database) {
   };
   const forgetCalendar = ({ subject, generation, key }: CalendarScope) =>
     run('DELETE FROM nextgen_calendar WHERE subject=? AND generation=? AND binding=?', subject, generation, key);
+  const calendarAllowed = () => !installation || (installation.active() && installation.read().calendar);
   function commitCalendar(scope: CalendarScope, reading: NextGenCalendarReading) {
     try {
       database.exec('BEGIN IMMEDIATE');
       const grant = getGrant(scope.subject);
-      if (!grant?.active || grant.generation !== scope.generation) {
+      if (!grant?.active || grant.generation !== scope.generation || !calendarAllowed()) {
         database.exec('ROLLBACK');
         return 'revoked';
       }
@@ -475,7 +498,7 @@ export function createNextGenStore(database: Database) {
   }
 
   function revoke(subject: string): NextGenGrantResult {
-    if (subject !== 'A') return { status: 'invalid' };
+    if (subject !== principal) return { status: 'invalid' };
     if (revoking) return { status: 'unavailable' };
     // Fence every consumer and cancel outstanding reads synchronously, even
     // if obtaining the write lock or persisting the revocation later fails.
@@ -483,6 +506,13 @@ export function createNextGenStore(database: Database) {
     const generation = lastGeneration + 1;
     for (const listener of [...listeners]) { try { listener({ type: 'revoke', subject, generation }); } catch { /* isolated */ } }
     try {
+      if (installation) {
+        const state = installation.change({ operation: 'revoke', id: globalThis.crypto.randomUUID(),
+          revision: installation.read().revision });
+        lastGeneration = state.generation;
+        denied = false;
+        return { status: 'ok', authGeneration: state.generation };
+      }
       database.exec('BEGIN IMMEDIATE');
       run('DELETE FROM nextgen_unread WHERE subject=?', subject);
       run('DELETE FROM nextgen_calendar WHERE subject=?', subject);
@@ -496,7 +526,7 @@ export function createNextGenStore(database: Database) {
     finally { revoking = false; }
   }
   function grant(subject: string): NextGenGrantResult {
-    if (subject !== 'A') return { status: 'invalid' };
+    if (installation || subject !== 'A') return { status: 'invalid' };
     if (revoking) return { status: 'unavailable' };
     try {
       database.exec('BEGIN IMMEDIATE');
@@ -684,12 +714,27 @@ export function createNextGenStore(database: Database) {
   function close() {
     try {
       if (!denied) run('DELETE FROM nextgen_meta WHERE key=? AND value=?', guard, owner);
-    } finally { database.close(); }
+    } finally { try { database.close(); } finally { releaseLease?.(); } }
   }
+  const personalControl = installation && {
+    read: installation.read, installed: installation.installed,
+    sessions: (namespace: string) => getGrant(principal)?.active
+      ? linkedSessions(database, principal, meta().epoch, namespace) : [],
+    change(input: Parameters<typeof installation.change>[0]) {
+      if (denied || revoking || getMetaValue(guard) !== owner) throw new Error('Grant unavailable');
+      const state = installation.change(input);
+      lastGeneration = state.generation;
+      const event: NextGenStoreChange = input.calendar !== undefined
+        ? { type: 'calendar-access', subject: principal }
+        : { type: getGrant(principal)?.active ? 'grant' : 'revoke', subject: principal, generation: state.generation };
+      for (const listener of [...listeners]) { try { listener(event); } catch { /* independent consumers */ } }
+      return state;
+    }
+  };
   const sessions = sessionRecords(database, owner, (s, version) => {
     const grant = getGrant(s.subject);
     return !!grant?.active && grant.generation === s.generation && (version === undefined || version === meta().version);
   });
-  return { meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
+  return { principal, personalControl, calendarAllowed, meta, getGrant, sessions, scheduleCursor, hasScheduleConflict, recordScheduleGap, scheduleDelay, deferSchedule, calendarCheckpoint, commitCalendar, forgetCalendar, unread, markSeen, readVersion, readCurrentSnapshot, applyObservation, revoke, grant, readRequirementScoped, readNeighborhood, subscribe, close };
 }
 export type NextGenStore = ReturnType<typeof createNextGenStore>;

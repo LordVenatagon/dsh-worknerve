@@ -226,12 +226,25 @@ try {
 
   browser = await chromium.launch({ channel: 'chrome' });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.clock.setFixedTime(new Date('2026-12-16T07:00:00Z'));
   const opened = await openAtlas(page, launch.href);
   const app = opened.app;
   const initialDetail = await openRequirementInspector(app);
   await expect(initialDetail.locator('[data-atlas-original]')).toContainText('2026-12-18');
   await expect(initialDetail.locator('[data-atlas-current]')).toContainText('2026-12-18');
-  await expect(initialDetail.locator('[data-atlas-inspector-next]')).toContainText(/剩 \d+ 天/);
+  await expect(initialDetail.locator('[data-atlas-inspector-next]')).toContainText('剩 4 天');
+  // The next milestone uses the business day in Asia/Singapore, independent
+  // of the wall clock on the machine running the external-source exercise.
+  for (const [now, label] of [
+    ['2026-12-19T15:59:59Z', '剩 1 天'],
+    ['2026-12-19T16:00:00Z', '今天'],
+    ['2026-12-20T16:00:00Z', '逾期 1 天']
+  ]) {
+    await initialDetail.locator('[data-atlas-close-inspector]').click();
+    await page.clock.setFixedTime(new Date(now));
+    const reopened = await openRequirementInspector(app);
+    await expect(reopened.locator('[data-atlas-inspector-next]')).toContainText(label);
+  }
   await expect(initialDetail).toContainText('2026-12-20');
   await expect(initialDetail.locator('[data-atlas-evidence="R-101-V1"]')).toContainText('Implementation checkpoint accepted');
   await expect(initialDetail.locator('[data-atlas-evidence="R-101-V1"]')).toContainText('2026-12-18 09:00:00');

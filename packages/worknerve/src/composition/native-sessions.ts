@@ -12,8 +12,8 @@ type Command = {
 // Called only by the trusted host. No handle, host namespace, subject or
 // generation is accepted from a tool argument or deserialized by a ViewClient.
 export function bindNativeSession(store: Store, session: VerifiedSession, generation: number, closed: () => boolean) {
-  const subject = 'A';
-  const scope = { ...session, subject, generation };
+  const subject = store.principal;
+  const scope = { ...session, subject, generation, accessEpoch: store.personalControl ? store.meta().epoch : undefined };
   const records = store.sessions(scope);
   const valid = () => {
     if (closed()) return false;

@@ -30,10 +30,15 @@ function demoFile(changed: boolean, observedAt: string) {
 
 /** The sandbox simulates an approved connector. A notification never
  * carries calendar content. A real connector owns its own upstream cursor. */
-export async function createBuiltinCalendarSource(scenario: 'demo' | 'schedule' = 'demo') {
+export async function createBuiltinCalendarSource(scenario: 'demo' | 'schedule' = 'demo', cedarNamespace?: string) {
   let changed = false;
   const feed = await subscribeICalendar({
     ...binding, subject: 'A', label: '项目工作日历',
+    ...(cedarNamespace ? {
+      subject: 'trial-zhou', accountBinding: 'cedar-zhou',
+      unit: { ...unit, packageId: 'worknerve.synthetic.cedar', packageVersion: '2',
+        instanceId: 'cedar-' + cedarNamespace, sourceInstanceId: 'cedar' }
+    } : {}),
     url: 'webcal://calendar.example.invalid/project.ics',
     versioning: 'source', dayKinds: { HOLIDAY: 'holiday', WORKDAY: 'workday' },
     async read(url, { checkpoint }) {

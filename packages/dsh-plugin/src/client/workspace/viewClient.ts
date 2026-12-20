@@ -8,7 +8,7 @@ const base = '/__worknerve_next';
 export type WorkspaceCommand = 'grant' | 'revoke' | 'next' | 'calendar-next';
 export type ScheduleHealth = 'connecting' | 'current' | 'gap' | 'unavailable' | 'invalid';
 type Action = WorkspaceCommand | 'seen';
-type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error';
+type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error' | 'personal';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
   | Readonly<{ state: 'ready'; view: View; schedule?: ScheduleHealth; seen: ReadonlySet<string>; refreshing: boolean }>
@@ -64,6 +64,7 @@ function consistent(next: Basis, prior: Basis) {
 export function createWorkspaceClient() {
   const { getSnapshot, subscribe, publish } = createViewStore<State>(panel('loading'));
   let lifetime = new AbortController();
+  let terminal = false;
   let command: AbortController | undefined;
   let expectCommit: ((version: number) => void) | undefined;
   let expectCalendar: ((sequence: number) => void) | undefined;
@@ -76,7 +77,7 @@ export function createWorkspaceClient() {
     command = undefined;
     lifetime = new AbortController();
     if (state === 'revoking' || state === 'revoked' || state === 'legacy') clearSceneStorage();
-    publish(panel(state));
+    publish(panel(terminal && state === 'revoked' ? 'personal' : state));
   }
 
   function acknowledge(receipt: string) {
@@ -116,6 +117,7 @@ export function createWorkspaceClient() {
     try {
       const res = await read('/workspace');
       if (signal.aborted) return;
+      terminal = res.headers.get('X-WorkNerve-Control') === 'terminal';
       if (denied(res)) return reset('revoked');
       // A legacy DSH host may serve its HTML shell for an unknown route.
       if (allowLegacy && (res.status === 404 || (res.ok && res.headers.get('content-type')?.includes('text/html')))) {

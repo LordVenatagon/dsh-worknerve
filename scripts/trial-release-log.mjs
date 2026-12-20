@@ -31,8 +31,12 @@ export function trialReleasePages(tenant, sequence) {
   }));
 }
 
-export async function startTrialReleaseLog(tenant) {
+export async function startTrialReleaseLog(tenant, member) {
   const changes = [7, 8].map(sequence => trialReleasePages(tenant, sequence));
+  if (member !== undefined) {
+    if (tenant !== 'cedar' || !['zhou', 'lin'].includes(member)) throw Error('Unknown Cedar member');
+    for (const page of changes.flat()) page.account = 'cedar-' + member;
+  }
   const elapsedAt = [0, 12000, 27000];
   let start;
   const server = createServer((req, res) => {

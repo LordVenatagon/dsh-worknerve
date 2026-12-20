@@ -37,6 +37,7 @@ function usage() {
     '',
     '用法:',
     '  node scripts/trial-dsh-workbench.mjs [--state <目录>] [--keep-state] [--agent] [--r101 | --live-r101 [--rollover | --audit orchid|cedar]]',
+    '  node scripts/trial-dsh-workbench.mjs --adapter-trial zhou|lin [--state <目录>]',
     '',
     '环境:',
     '  WORKNERVE_DSH_DESKTOP_ROOT  已授权安装的 DSH Desktop 目录（已验证 D:\\tools\\dsh）',
@@ -46,6 +47,8 @@ function usage() {
     '  --state <目录>   使用指定隔离状态目录（首次可为空/不存在；退出后保留，便于重启继续）',
     '  --keep-state     默认自动临时目录在退出时保留（重启时用打印的 --state 路径继续）',
     '  --agent         在独立试用目录启用原生会话及离线固定响应，只读关联业务',
+    '  --adapter-trial  独立 Cedar 个人试用，含离线原生会话。启用前不读取业务。',
+    '  --adapter-json   个人试用的终端命令返回机器可读结果，供自动复跑。',
     '  --r101          试用旧版单需求 Atlas，默认打开多需求业务地图',
     '  --live-r101     从 18 日开始，独立合成源自动发布两次改期、文档新版和实施记录',
     '  --audit <组织>   配合 --live-r101，从变更台读取两次改期，组织为 orchid 或 cedar',
@@ -54,7 +57,7 @@ function usage() {
     '',
     '默认不指定 --state 时，脚本在系统临时目录创建独立 DSH_HOME/profile；',
     '退出（输入 q 回车或 Ctrl+C）会停止自己启动的 Host 并清理该临时目录。',
-    '脚本不会读写日常 DSH_HOME/profile。只有 --live-r101 启动本机合成源并自动读取。',
+    '脚本不会读写日常 DSH_HOME/profile。--live-r101 和个人试用均只启动自己的本机合成源。',
     '需要先在仓库根运行 pnpm install --frozen-lockfile 和 pnpm build。'
   ].join('\n');
 }
@@ -67,12 +70,20 @@ function parseArgs(argv) {
   let live = false;
   let agent = false;
   let audit;
+  let cedar;
+  let machine = false;
   let rollover = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--keep-state') keepState = true;
     else if (arg === '--agent') agent = true;
+    else if (arg === '--adapter-json') machine = true;
+    else if (arg === '--adapter-trial') {
+      if (cedar || !['zhou', 'lin'].includes(argv[index + 1])) throw Error('--adapter-trial 需要指定 zhou 或 lin');
+      cedar = argv[++index];
+      agent = true;
+    }
     else if (arg === '--r101') legacy = true;
     else if (arg === '--live-r101') live = true;
     else if (arg === '--audit') {
@@ -93,7 +104,9 @@ function parseArgs(argv) {
   if (legacy && live) throw Error('--live-r101 只适用于业务地图');
   if (rollover && !live) throw Error('--rollover 需要 --live-r101');
   if (audit && (!live || rollover)) throw Error('--audit 仅可与 --live-r101 组合使用');
-  return { explicitState, keepState, help, legacy, live, rollover, audit, agent };
+  if (cedar && (legacy || audit || live || rollover)) throw Error('个人试用需独立来源和状态目录');
+  if (machine && !cedar) throw Error('--adapter-json 只适用于个人接入');
+  return { explicitState, keepState, help, legacy, live, rollover, audit, agent, cedar, machine };
 }
 
 let options;
@@ -129,6 +142,7 @@ const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
 let stateDir;
 let ephemeral = false;
 let source;
+let profileLease;
 let clockStart;
 let removeStateOnExit = false;
 let child;
@@ -185,12 +199,24 @@ async function prepareState() {
   const marker = join(stateDir, markerName);
   if (existsSync(marker)) {
     const prior = JSON.parse(await readFile(marker, 'utf8'));
+    if (prior.cedar !== options.cedar) throw Error('个人接入请使用该成员独立的试用状态目录');
     if (prior.kind !== 'worknerve-dsh-trial-state' || !!prior.offlineNative !== options.agent)
       throw Error('原生会话演练请使用单独的试用状态目录，重启时保留 --agent');
   } else {
     await writeFile(marker, JSON.stringify({
-      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, createdAt: new Date().toISOString()
-    }, null, 2) + '\n');
+      kind: 'worknerve-dsh-trial-state', version: 1, offlineNative: options.agent, cedar: options.cedar, createdAt: new Date().toISOString()
+    }, null, 2) + '\n', { flag: 'wx' });
+    if (options.cedar) for (const name of ['cedar-1.json', 'cedar-2.json']) {
+      await writeFile(join(stateDir, name), await readFile(join(root, 'scripts', 'trial-assets', name)), { flag: 'wx' });
+    }
+  }
+  if (options.cedar) {
+    // Acquire before replacing the copied plugin, not just when the Host
+    // eventually opens the business database. A crash releases the lock.
+    const { DatabaseSync } = await import('node:sqlite');
+    profileLease = new DatabaseSync(join(stateDir, '.cedar-launch.sqlite'), { allowExtension: false });
+    try { profileLease.exec('BEGIN EXCLUSIVE'); }
+    catch { throw Error('该成员的试用目录已在使用中'); }
   }
 }
 
@@ -233,13 +259,20 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
   console.log('试用 profile: ' + profile);
   console.log('合成数据库（SQLite/WAL）: ' + (options.legacy ? dbPath : mapDatabase()));
   console.log('WorkNerve 试用 URL: ' + launchUrl + (options.legacy ? '#wnw-r101' : ''));
-  console.log(options.audit ? '本机合成变更台按版本读取 ' + options.audit + ' 的申请、字段变更和审计依据。'
+  console.log(options.cedar ? '本机 Cedar 合成接入 · ' + options.cedar + '。尚无企业发布批准，仅限隔离演练。'
+    : options.audit ? '本机合成变更台按版本读取 ' + options.audit + ' 的申请、字段变更和审计依据。'
     : options.live ? '来源模式为本机独立合成源，按版本读取 R-101 的两页数据。' : '来源模式: 默认内建手动合成来源（未连接外部来源，不自动轮询）。');
   console.log('');
   console.log('请在 Chrome 或 Edge 打开上面的 URL，临时访问凭据请勿分享。');
   console.log('如果出现预览说明，点“继续”，再从 DSH 左侧栏进入“需求动态”。');
   if (options.agent) console.log('仅在本地固定响应演练。新建会话后，从需求、阶段或任务的「关联会话」设为主目标。返回会话发送一句话读取摘要。已交付内容保留在本机演练会话历史中。');
-  if (options.legacy) {
+  if (options.cedar) {
+    console.log('在本终端逐行输入命令。先 inspect 核对版本和范围，再 install 并按提示确认。');
+    console.log('authorize 授权本人读取 R-101 及获准附件，enable 启用。打开需求动态或重新连接，核对两次改期。');
+    console.log('status 查看状态，disable 暂停，enable 恢复。revoke 撤销个人授权并停用。');
+    console.log('停用并撤销授权后，可用 uninstall 确认卸载。历史保留，重装需再次授权。');
+    console.log('upgrade 升级，rollback 回退。切换后请重新连接。可选日历另用 calendar-on 授权、calendar-off 撤权，仅 zhou 可用。');
+  } else if (options.legacy) {
     console.log('旧版 Atlas 可查看 R-101 的计划、阶段和证据。打开“合成数据”，按顺序执行四次模拟改期。');
     console.log('重新使用同一状态目录和 --r101 可从上次的进度继续。');
   } else if (options.live) {
@@ -265,11 +298,13 @@ function showReadyInstructions({ executable, desktop, dbPath, temp, profile }) {
 }
 
 function trialMode() {
+  if (options.cedar) return ' --adapter-trial ' + options.cedar;
   if (options.audit) return ' --live-r101 --audit ' + options.audit;
   return options.legacy ? ' --r101' : options.rollover ? ' --live-r101 --rollover' : options.live ? ' --live-r101' : '';
 }
 
 function mapDatabase() {
+  if (options.cedar) return join(stateDir, 'worknerve-personal.sqlite');
   if (options.audit) return join(stateDir, 'worknerve-nextgen-' + options.audit + '.sqlite');
   if (options.live) return join(stateDir, 'worknerve-nextgen-source.sqlite');
   return (!options.agent && process.env.WORKNERVE_DSH_NEXTGEN_DB) || join(stateDir, 'worknerve-nextgen-workspace.sqlite');
@@ -304,6 +339,7 @@ function startHost({ executable, cli, temp, dbPath }) {
   }
   if (source?.audit) env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT = JSON.stringify(source.audit);
   else if (source) env.WORKNERVE_DSH_NEXTGEN_R101_URL = source.url;
+  if (options.cedar) env.WORKNERVE_TRIAL_CEDAR = options.cedar;
   if (options.rollover) env.WORKNERVE_DSH_NEXTGEN_CLOCK = String(clockStart);
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
   child = spawn(executable, [
@@ -358,6 +394,8 @@ async function shutdown(reason, code = 0) {
         try { child.kill('SIGKILL'); } catch { /* best effort for own child */ }
       }
     }
+    profileLease?.close();
+    profileLease = undefined;
     let removed = false;
     if (removeStateOnExit && stateDir && existsSync(stateDir)) {
       try {
@@ -391,6 +429,7 @@ async function shutdown(reason, code = 0) {
 process.on('SIGINT', () => { void shutdown('SIGINT', 0); });
 process.on('SIGTERM', () => { void shutdown('SIGTERM', 0); });
 process.on('exit', () => {
+  profileLease?.close();
   if (child && child.exitCode === null && child.signalCode === null) {
     try { child.kill(); } catch { /* own child */ }
   }
@@ -413,9 +452,13 @@ try {
   } catch {
     throw Error('WORKNERVE_DSH_DESKTOP_ROOT 下未找到已验证的 DSH Desktop 安装（需要 DeepSeek Harness.exe）');
   }
+  const terminal = options.cedar && (await import('./trial-adapter-console.mjs')).adapterConsole(options.machine);
   await prepareState();
   const prepared = await prepareProfile();
-  if (options.audit) source = await (await import('./trial-release-log.mjs')).startTrialReleaseLog(options.audit);
+  if (options.cedar) {
+    const { startTrialReleaseLog } = await import('./trial-release-log.mjs');
+    source = await startTrialReleaseLog('cedar', options.cedar);
+  } else if (options.audit) source = await (await import('./trial-release-log.mjs')).startTrialReleaseLog(options.audit);
   else if (options.live) source = await (await import('./trial-r101-source.mjs')).startTrialSource({ rollover: options.rollover });
   if (options.rollover) {
     // Preserve the simulation across restarts without writing the source DB.
@@ -435,8 +478,10 @@ try {
     clearTimeout(timer);
   }
   rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  if (terminal) child.on('message', message => { if (message?.cedar) terminal.show(message.cedar); });
   rl.on('line', line => {
     if (['q', 'quit', 'exit'].includes(line.trim().toLowerCase())) void shutdown('user-quit', 0);
+    else if (terminal && child.connected && line.trim().length <= 80) child.send('cedar:' + terminal.line(line.trim()));
   });
   showReadyInstructions({ executable, desktop, dbPath: prepared.dbPath, temp: prepared.temp, profile: prepared.profile });
 } catch (error) {

@@ -3,6 +3,7 @@ import { createR101Store } from './r101-store.ts';
 import { createDeltaStore } from './delta-store.ts';
 import { createReq050Store } from './req050-store.ts';
 import { createNextGenStore } from './nextgen-store.ts';
+import type { InstancePolicy } from './adapter-installation.ts';
 import type { RiskDomainPort } from '@worknerve/contracts/risk';
 
 export type SQLiteInfo = Readonly<{
@@ -163,7 +164,7 @@ export function openDeltaStore(path: string) {
 
 // Additive NextGen Workspace store: separate SQLite file, same single-owner
 // connection policy (WAL, FULL synchronous writes, enforced FKs, busy wait).
-export function openNextGenStore(path: string) {
+export function openNextGenStore(path: string, personal?: InstancePolicy) {
   const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
   const Database = native.Database ?? native.DatabaseSync;
   const database = new Database(path, {
@@ -185,7 +186,14 @@ export function openNextGenStore(path: string) {
         checks.synchronous !== 2 || checks.busyTimeout !== 1000) {
       throw new Error('NextGen store requires WAL, FULL synchronous writes, enforced foreign keys and busy timeout');
     }
-    return createNextGenStore(database);
+    if (!personal) return createNextGenStore(database);
+    // The isolated owner holds an OS-released writer lease. A second live
+    // launch cannot take over a grant or perform crash recovery on its peer.
+    const lease = new Database(path + '.writer', { allowExtension: false });
+    try {
+      lease.exec('BEGIN EXCLUSIVE');
+      return createNextGenStore(database, personal, () => lease.close());
+    } catch (error) { lease.close(); throw error; }
   } catch (error) {
     database.close();
     throw error;

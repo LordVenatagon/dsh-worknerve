@@ -14,26 +14,27 @@ export const releaseProfile = Object.freeze({
 } as const);
 export type ReleaseSource = Readonly<{ operation: typeof releaseProfile.operation; tenant: ReleaseTenant; port: number }>;
 
-function releaseTarget(tenant: ReleaseTenant) {
+type PersonalSource = Readonly<{ subject: string; accountBinding: string; instanceId: string }>;
+function releaseTarget(tenant: ReleaseTenant, personal?: PersonalSource) {
   if (tenant !== 'orchid' && tenant !== 'cedar') throw new Error('Unknown synthetic release workflow');
   const rule = releaseRules[tenant];
   const ticket = 'R-101', project = rule.project;
   const scope = pinReadScope({
-    subject: 'A', accountBinding: tenant + '-reader',
+    subject: personal?.subject ?? 'A', accountBinding: personal?.accountBinding ?? tenant + '-reader',
     unit: { packageId: 'worknerve.synthetic.change-desk', packageVersion: '1',
-      instanceId: tenant + '-release', sourceInstanceId: tenant, stream: 'release-log',
+      instanceId: personal?.instanceId ?? tenant + '-release', sourceInstanceId: tenant, stream: 'release-log',
       capability: releaseProfile.capability, scope: project + '/' + ticket, cursorContractVersion: releaseProfile.cursorContract }
   }, [releaseProfile.operation, rule.id]);
   if (!scope) throw new Error('Invalid release binding');
   return Object.freeze({ ...scope, tenant, project, ticket, rule });
 }
 
-export function pinReleaseSource(config: ReleaseSource) {
+export function pinReleaseSource(config: ReleaseSource, personal?: PersonalSource) {
   if (!exactRecord(config, ['operation', 'tenant', 'port']) || config.operation !== releaseProfile.operation ||
     !Number.isSafeInteger(config.port) || config.port < 1 || config.port > 65535)
     throw new Error('Invalid local release operation');
   // The loopback port changes on restart. It is not part of source identity.
-  return Object.freeze({ target: releaseTarget(config.tenant), port: config.port });
+  return Object.freeze({ target: releaseTarget(config.tenant, personal), port: config.port });
 }
 
 type Target = ReturnType<typeof releaseTarget>;

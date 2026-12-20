@@ -1,0 +1,15 @@
+{
+  "id": "worknerve.synthetic.cedar",
+  "version": 2,
+  "kind": "compiled-trial-profile/1",
+  "source": "cedar/gated/R-101",
+  "operation": "release.audit.read",
+  "rule": "cedar.window.v1",
+  "field": "shipOn",
+  "component": "worknerve.synthetic.change-desk@1",
+  "cursor": "1",
+  "evidence": "sha256:3907197b9616227c1f5155c2ebcba21d29a61e33552e022d5fd087dc44797c0d",
+  "optional": [
+    "calendar.read/project-calendar/2026-11-01/2027-01-31/Asia/Singapore"
+  ]
+}

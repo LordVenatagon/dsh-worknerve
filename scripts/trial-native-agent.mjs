@@ -3,7 +3,7 @@
 // last message's role and the authorized result of this exact tool matter.
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, readFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { withNativeSessions } from './worknerve.js';
@@ -73,6 +73,24 @@ const bridge = {
     ctx.llm.registerAdapter([provider], new Offline());
   }
 };
+
+const member = process.env.WORKNERVE_TRIAL_CEDAR;
+if (member !== undefined) {
+  const marker = join(home, '.worknerve-dsh-trial.json');
+  const readMember = () => JSON.parse(readFileSync(marker, 'utf8')).cedar;
+  if (!['zhou', 'lin'].includes(member) || readMember() !== member) throw Error('Unknown Cedar member');
+  bridge.cedar = Object.freeze({
+    member, namespace: bridge.namespace,
+    available() { try { return bridge.available() && readMember() === member; } catch { return false; } },
+    read(version) {
+      if (version !== 1 && version !== 2) throw Error('Unknown profile version');
+      const file = join(home, 'cedar-' + version + '.json');
+      const s = lstatSync(file);
+      if (!s.isFile() || s.size > 2048 || realpathSync(file) !== file) throw Error('Invalid Cedar profile');
+      return readFileSync(file, 'utf8');
+    }
+  });
+}
 
 let LlmAdapter;
 const plugin = withNativeSessions(bridge);

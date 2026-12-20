@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
+import { cedarBaseline } from '../../packages/dsh-plugin/src/backend/nextgen-synthetic.ts';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { rememberReader } from '../../packages/dsh-plugin/src/client/workspace/listReturn.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
@@ -13,6 +14,21 @@ const make = (rev = 1, bound = viewer) => {
   const obj = buildBuiltinNextGenRevision(rev);
   return project({ ...obj, schema: 'worknerve.nextgen.workspace.v1', version: obj.sourceRevision, digest: 'scene-' + rev }, bound);
 };
+
+test('automatic opening frames are exact return destinations across single and multiple lanes and resizes', () => {
+  const single = project({ ...cedarBaseline('zhou'), schema: 'worknerve.nextgen.workspace.v1',
+    version: 1, digest: 'personal-scene' }, viewer);
+  for (const view of [single, make()]) {
+    const driver = new CameraDriver(view, () => {});
+    for (const [width, height] of [[900, 582], [390, 744], [1440, 714], [900, 582]]) {
+      driver.resize({ width, height });
+      const initial = driver.c;
+      assert.equal(driver.restore({ c: initial }), true);
+      for (const k of ['x', 'y', 'z', 'time']) assert.equal(driver.c[k], initial[k], width + ' ' + k);
+      if (view === single) assert.equal(initial.y, driver.world.byId.get('R-101').center.y);
+    }
+  }
+});
 const camera = { x: 998621, y: 68, z: 4.66221793635487, time: 1.3115547539464538, key: 'T-101-2-1',
   filter: 'active', trace: null };
 const rawScene = () => ({
