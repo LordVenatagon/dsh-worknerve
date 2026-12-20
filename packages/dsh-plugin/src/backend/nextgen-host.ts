@@ -2,6 +2,7 @@
 // The legacy R-101 workbench routes/mode stay untouched; authentication uses the
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
 import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
+import { parseStrictJson } from '@worknerve/contracts/delta';
 import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
@@ -10,15 +11,30 @@ import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRev
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
 
-function readJson(request: any): Promise<JsonObject> {
-  return new Promise(async resolve => {
-    const chunks: Buffer[] = [];
-    try {
-      for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-      resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as JsonObject : {});
-    } catch { resolve({}); }
-  });
+// One small control envelope. Decode once, including across split UTF-8
+// sequences, and reject duplicates before a command can be selected.
+async function readControl(request: any): Promise<JsonObject | undefined> {
+  const bytes = Buffer.alloc(1024);
+  let size = 0;
+  try {
+    const input = request.iterator?.({ destroyOnReturn: false }) ?? request;
+    for await (const chunk of input) {
+      if (Buffer.byteLength(chunk) > bytes.length - size) {
+        request.resume?.();
+        return;
+      }
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += value.copy(bytes, size);
+    }
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
+    const parsed = parseStrictJson(text);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) return;
+    const body = parsed.value as JsonObject;
+    if (typeof body.action !== 'string' || !Object.hasOwn(body, 'action')) return;
+    const seen = body.action === 'seen';
+    if (seen && (!Object.hasOwn(body, 'receipt') || typeof body.receipt !== 'string')) return;
+    if (Object.keys(body).length === (seen ? 2 : 1)) return body;
+  } catch { /* unreadable or interrupted */ }
 }
 
 // Ordinary replays stay pinned. Trusted hosts may opt into system time.
@@ -58,10 +74,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
   const streams = new Set<() => void>();
   let stopping = false;
 
-  async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>) {
+  async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>, stillCurrent?: () => boolean) {
     if (active.meta().version !== 0 || !active.openView('A')) return;
     const initial = await active.ingest(source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1),
-      { expectedEpoch: active.meta().epoch });
+      { expectedEpoch: active.meta().epoch, stillCurrent });
     if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
   }
 
@@ -277,38 +293,46 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
     const allowed = admit(request);
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
     if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { ok: false, result: { status: 'forbidden' } }, 403);
-    const active = await ensureRuntime();
-    const original = active.openView('A');
-    const body = await readJson(request);
-    const action = typeof body.action === 'string' ? body.action : '';
-    if (original && original.generation !== active.openView('A')?.generation)
-      return send(response, { ok: false }, 403);
+    const active = runtime ?? await ensureRuntime();
+    const command = active.beginControl();
+    const denied = () => { if (!response.writableEnded) send(response, { ok: false }, 403); };
+    const current = (guard = command) => !stopping && active === runtime && guard.current()
+      && !request.aborted && !request.signal?.aborted && request.complete !== false
+      && (!request.destroyed || request.complete === true)
+      && !request.socket?.destroyed && !response.destroyed && !response.writableEnded
+      && sameOrigin(request) && admit(request).ok;
+    const body = await readControl(request);
+    if (!current()) return denied();
+    if (!body) return send(response, { ok: false, result: { status: 'invalid' } }, 400);
+    const { action } = body;
+    const { view } = command;
     try {
       if (action === 'seen') {
-        const view = active.openView('A');
-        if (!view) return send(response, { ok: false }, 403);
+        if (!view) return denied();
         if (typeof body.receipt !== 'string' || !view.markSeen(body.receipt)) return send(response, { ok: false }, 400);
         return send(response, { ok: true });
       }
       if (action === 'calendar-next') {
-        const view = active.openView('A');
-        if (!view) return send(response, { ok: false }, 403);
-        if (Object.keys(body).some(k => k !== 'action')) return send(response, { ok: false }, 400);
+        if (!view) return denied();
         if (!demoCalendar) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
-        await (await demoCalendar).notify();
+        const demo = await demoCalendar;
+        if (!current()) return denied();
+        await demo.notify();
+        if (!current()) return denied();
         const result = view.query({ kind: 'workspace' });
         if (result.status !== 'ok' || !('snapshot' in result)) return send(response, { ok: false }, 403);
-        const current = result.snapshot.workCalendar;
-        return send(response, { ok: current?.state === 'current', sequence: current?.sequence });
+        const calendar = result.snapshot.workCalendar;
+        return send(response, { ok: calendar?.state === 'current', sequence: calendar?.sequence });
       }
       if (action === 'next') {
-        if (!original) return send(response, { ok: false }, 403);
+        if (!view) return denied();
         if (source) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
-        const current = active.meta().sourceRevision;
-        const target = builtinNextGenRevisions.find(revision => revision > current);
+        const prior = active.meta().sourceRevision;
+        const target = builtinNextGenRevisions.find(revision => revision > prior);
         if (target === undefined) return send(response, { ok: false, result: { status: 'up-to-date', version: active.meta().version } });
-        const result = await active.ingest(buildBuiltinNextGenRevision(target), { expectedEpoch: active.meta().epoch });
-        if (original.generation !== active.openView('A')?.generation) return send(response, { ok: false }, 403);
+        const result = await active.ingest(buildBuiltinNextGenRevision(target),
+          { expectedEpoch: active.meta().epoch, stillCurrent: current });
+        if (!current()) return denied();
         if (trace) console.log('WORKNERVE_NEXTGEN_SOURCE_APPLY revision=' + String(target) + ' status=' + result.status);
         return send(response, { ok: result.status === 'ok', result });
       }
@@ -321,7 +345,10 @@ export function registerNextGenRoutes(ctx: any, options: { trace: boolean; calen
       if (action === 'grant') {
         const result = active.grant('A');
         if (result.status === 'ok') {
-          await bootstrap(active);
+          const granted = active.beginControl();
+          if (granted.view?.generation !== result.authGeneration || !current(granted)) return denied();
+          await bootstrap(active, () => current(granted));
+          if (!current(granted)) return denied();
           source?.start(active);
         }
         if (trace) console.log('WORKNERVE_NEXTGEN_GRANT ' + result.status);

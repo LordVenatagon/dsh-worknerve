@@ -69,15 +69,21 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
   let schedule: ReturnType<typeof scheduleSource>;
   try { schedule = scheduleSource(store, options.r101Stream, () => closed, sha256Hex, commit, options.r101Source); }
   catch (error) { store.close(); throw error; }
+  // A pending control may have started without any readable view. Even a
+  // failed withdrawal retires it. This local guard is never serialized.
+  let access = Symbol();
+  const unbindAccess = store.subscribe(event => {
+    if ((event.type === 'grant' || event.type === 'revoke') && event.subject === 'A') access = Symbol();
+  });
   const calendar = options.calendar && subscribeCalendar(store, options.calendar);
   const clock = options.evaluationClock;
   const observerClosers = new Set<(reason: 'revoked' | 'cancelled' | 'closed') => void>();
 
-  async function ingest(raw: unknown, opts: { expectedEpoch?: number } = {}): Promise<NextGenApplyResult> {
+  async function ingest(raw: unknown, opts: { expectedEpoch?: number; stillCurrent?: () => boolean } = {}): Promise<NextGenApplyResult> {
     if (closed) return { status: 'unavailable' };
     const bootstrap = schedule.bootstrap();
     if (schedule.enabled && !bootstrap) return { status: 'conflict' };
-    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap);
+    return commit(raw, opts.expectedEpoch ?? store.meta().epoch, bootstrap, opts.stillCurrent);
   }
 
   async function commit(raw: unknown, expectedEpoch: number, schedule?: ScheduleCommit,
@@ -268,6 +274,10 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     pollR101: schedule.poll,
     calendarReady: () => calendar?.ready() ?? Promise.resolve(),
     openView,
+    beginControl() {
+      const start = access;
+      return { view: openView('A'), current: () => !closed && start === access };
+    },
     query(subject: string, selector: NextGenQuery): NextGenQueryResult {
       if (closed) return { status: 'unavailable', reason: 'grant-required' };
       const view = openView(subject);
@@ -283,6 +293,7 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
     close(): void {
       if (closed) return;
       closed = true;
+      unbindAccess();
       for (const finish of [...observerClosers]) {
         try { finish('closed'); } catch { /* observer isolated */ }
       }
