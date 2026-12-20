@@ -8,7 +8,7 @@ import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
-import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions, cedarBaseline } from './nextgen-synthetic.ts';
+import { buildR101SourceBaseline, buildBuiltinNextGenRevision, builtinNextGenRevisions, personalBaseline } from './nextgen-synthetic.ts';
 
 type JsonObject = Record<string, unknown>;
 const base = '/__worknerve_next';
@@ -72,13 +72,15 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     ? process.env.WORKNERVE_DSH_NEXTGEN_DB
     : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + (source ? '/worknerve-nextgen-source.sqlite' : '/worknerve-nextgen-workspace.sqlite');
   const cedar = options.native?.cedar;
+  const handoff = options.native?.handoff;
+  const personal = handoff ?? cedar;
   const github = options.native?.github;
-  if (github && (cedar || options.calendar || source || github.namespace !== options.native?.namespace ||
+  if (github && (personal || options.calendar || source || github.namespace !== options.native?.namespace ||
       !process.send || !process.connected || process.env.WORKNERVE_DSH_TRIAL_IPC !== '1' ||
       !process.env.WORKNERVE_DSH_NEXTGEN_DB)) throw Error('Isolated GitHub session required');
-  if (cedar && (!audit || options.calendar || cedar.namespace !== options.native?.namespace ||
+  if (personal && (!audit || options.calendar || (cedar && handoff) || personal.namespace !== options.native?.namespace ||
       !process.send || process.env.WORKNERVE_DSH_TRIAL_IPC !== '1')) throw new Error('Isolated trial required');
-  const demoCalendar = github || options.calendar || cedar?.member === 'lin' ? undefined :
+  const demoCalendar = github || handoff || options.calendar || cedar?.member === 'lin' ? undefined :
     createBuiltinCalendarSource(source ? 'schedule' : 'demo', cedar?.namespace);
   let runtime: ReturnType<typeof createNextGenWorkspaceRuntime> | undefined;
   let opening: Promise<ReturnType<typeof createNextGenWorkspaceRuntime>> | undefined;
@@ -87,7 +89,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
 
   async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>, stillCurrent?: () => boolean) {
     if (github || active.meta().version !== 0 || !active.openView(active.subject)) return;
-    const initial = await active.ingest(cedar ? cedarBaseline(cedar.member) :
+    const initial = await active.ingest(active.adapter ? personalBaseline(active.adapter.design) :
       source ? buildR101SourceBaseline() : buildBuiltinNextGenRevision(1),
       { expectedEpoch: active.meta().epoch, stillCurrent });
     if (initial.status !== 'ok') throw new Error('NextGen initial observation failed: ' + initial.status);
@@ -100,7 +102,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       opening = (async () => {
         const created = createNextGenWorkspaceRuntime({
           databasePath, github, calendar: options.calendar ?? (await demoCalendar)?.subscription,
-          ...(cedar ? { cedarTrial: cedar } : {}), ...(evaluationClock ? { evaluationClock } : {}),
+          cedarTrial: cedar, handoffTrial: handoff, ...(evaluationClock ? { evaluationClock } : {}),
           ...source?.binding
         });
         try { await created.adapter?.resume(); await bootstrap(created); } catch (error) { created.close(); throw error; }
@@ -164,11 +166,11 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   // Only the isolated launcher's inherited pipe can request lifecycle
   // operations. No Web route accepts a member, package, location or grant.
   let terminalEpoch = 0;
-  if (cedar) ctx.effect(() => {
+  if (personal) ctx.effect(() => {
     let tail = Promise.resolve();
     async function control(line: string) {
       const active = runtime;
-      if (stopping || !active?.adapter || !cedar?.available()) return { status: 'unavailable' };
+      if (stopping || !active?.adapter || !personal?.available()) return { status: 'unavailable' };
       const before = active.openView(active.subject)?.generation;
       const result = await active.adapter.run(line);
       if (stopping || runtime !== active) return { status: 'unavailable' };
@@ -195,8 +197,8 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       return result;
     }
     const listen = (message: unknown) => {
-      if (typeof message !== 'string' || !message.startsWith('cedar:')) return;
-      const line = message.slice(6);
+      if (typeof message !== 'string' || !message.startsWith('adapter:')) return;
+      const line = message.slice(8);
       // Keep pasted lines ordered through bootstrap, not just the SQLite
       // pointer change. A stop supersedes queued input immediately.
       const interrupt = line === 'disable' || line === 'revoke';
@@ -204,7 +206,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       const respond = async () => {
         const result = epoch === terminalEpoch
           ? await control(line).catch(() => ({ status: 'unavailable' })) : { status: 'stale' };
-        if (process.connected) process.send?.({ cedar: epoch === terminalEpoch ? result : { status: 'stale' } }, () => {});
+        if (process.connected) process.send?.({ adapter: epoch === terminalEpoch ? result : { status: 'stale' } }, () => {});
       };
       if (interrupt) void respond();
       else tail = tail.then(respond);
@@ -243,7 +245,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   function send(response: any, data: object, status = 200) {
     if (response.destroyed) return;
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-      ...(cedar || github ? { 'X-WorkNerve-Control': 'terminal' } : {}) });
+      ...(personal || github ? { 'X-WorkNerve-Control': 'terminal' } : {}) });
     response.end(JSON.stringify(data));
   }
   function selectorFromUrl(url: URL): any {
@@ -292,8 +294,8 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   // read is unavailable (no grant, revoked, ...) the route answers with the
   // same status/reason and never reveals an identity on its own.
   const demoViewer: NextGenViewer = {
-    personId: cedar?.member === 'lin' ? 'P-LIN' : 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份',
-    ...(demoCalendar && !cedar ? { calendarSimulation: true } : {}),
+    personId: runtime?.adapter?.personId ?? 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份',
+    ...(demoCalendar && !personal ? { calendarSimulation: true } : {}),
     ...(native ? { nativeSession: true } : {})
   };
   register(base + '/viewer', async (request: any, response: any) => {
@@ -352,7 +354,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     // business basis. Keepalive alone never advances the map.
     const pulse = () => {
       if (response.destroyed || response.writableEnded) return closeStream();
-      if ((cedar || github) && (!admit(request).ok || active.openView(active.subject)?.generation !== view.generation)) {
+      if ((personal || github) && (!admit(request).ok || active.openView(active.subject)?.generation !== view.generation)) {
         write('closed', { type: 'closed', reason: 'revoked' });
         return closeStream();
       }
@@ -465,7 +467,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         return send(response, { ok: result.status === 'ok', result });
       }
       if (action === 'grant') {
-        if (cedar) return denied();
+        if (personal) return denied();
         const result = active.grant('A');
         if (result.status === 'ok') {
           const granted = active.beginControl();

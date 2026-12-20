@@ -1,0 +1,13 @@
+{
+  "scope": {"tenant":"linden","project":"bay","ticket":"R-101"},
+  "rule": {"process":"direct","state":30,"action":"published","field":"shipOn"},
+  "expected": {
+    "sequence":8, "snapshot":"holdout-8", "editId":"PROPOSAL-8", "auditId":"DECISION-8",
+    "prior":"2026-12-20", "date":"2026-12-24", "occurredAt":"2026-12-15T06:45:00Z",
+    "observedAt":"2026-12-15T06:45:05Z", "source":"change-desk/linden/bay/R-101/shipOn"
+  },
+  "pages": [
+    {"api":"change-desk/1","tenant":"linden","project":"bay","account":"linden-reader","ticket":"R-101","captured":"2026-12-15T06:45:05Z","sequence":8,"snapshot":"holdout-8","cursor":null,"next":"verify-8","offset":0,"total":3,"records":[{"kind":"case","ticket":"R-101","process":"direct","state":30,"plannedDate":"2026-12-17","shipOn":"2026-12-24"}]},
+    {"api":"change-desk/1","tenant":"linden","project":"bay","account":"linden-reader","ticket":"R-101","captured":"2026-12-15T06:45:05Z","sequence":8,"snapshot":"holdout-8","cursor":"verify-8","next":null,"offset":1,"total":3,"records":[{"kind":"edit","ticket":"R-101","id":"PROPOSAL-8","field":"shipOn","before":"2026-12-20","after":"2026-12-24"},{"kind":"audit","ticket":"R-101","id":"DECISION-8","edit":"PROPOSAL-8","sequence":8,"field":"shipOn","before":"2026-12-20","after":"2026-12-24","action":"published","time":"2026-12-15T06:45:00Z","reason":"留出修订，核对正式发布审计"}]}
+  ]
+}

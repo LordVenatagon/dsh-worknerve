@@ -96,6 +96,30 @@ node scripts/trial-dsh-workbench.mjs --adapter-trial lin --state .\.nx\cedar-lin
 
 安装版复跑用 `node tests/host/dsh-native-session.mjs --adapter-trial`。构建后用 `node --test tests/integration/managed-adapter.test.mjs` 验证失败切换、迟到响应、崩溃和保留策略。
 
+<a id="package-trial"></a>
+
+### 把一次新组合交给两名成员
+
+Linden 的 bay 项目采用直接发布流程。状态 30 下，只有 `published` 审计、编辑和当前卡片都指向 `shipOn` 时才更新交付日。`plannedDate` 是其他日期。该组合复用已有的变更台读取和映射组件。公共插件只构建一次，个人安装不运行 Builder 或验证工程。
+
+**成员操作。** 在构建好的仓库根目录用两个 PowerShell 终端分别运行。每个终端都设置 `$env:WORKNERVE_DSH_DESKTOP_ROOT='D:\tools\dsh'`。用独立的浏览器配置打开各自的本机试用链接，保留访问凭据在本机。
+
+```powershell
+node scripts/trial-dsh-workbench.mjs --package-trial zhou --state .\.nx\linden-zhou
+node scripts/trial-dsh-workbench.mjs --package-trial lin --state .\.nx\linden-lin
+```
+
+1. 分别输入 `inspect`，确认项目、字段和内容摘要相同。输入 `install` 后按各自的提示确认。此时“需求动态”仍不可读。输入 `authorize` 只授权本人，再用 `enable` 启用，回到工作台点“重新连接并读取”。
+2. 进入 R-101。约 12 秒后，点 12 月 15 日的日期汇总，打开第一条改期依据 BAY-7。约 27 秒后再看 BAY-8。交付日从 18 日改到 21 日，再到 23 日，下一验证节点仍是 20 日。周岚可以查看设计附件，林晓没有这项权限。两边的 `status` 分别显示本人账号、实例和已接收的修订。
+3. 从改期详情的“所属需求”进入 R-101，点“关联会话”并确认设为主目标。回到原生会话发送合成文字，核对 21 日到 23 日和 BAY-8。这条路径使用本机固定响应，不调用外部模型。用 `revoke` 撤销其中一人的授权，再发消息应取不到新摘要。已经送达的会话历史仍保留在对应试用目录。
+4. 输入 `q` 退出，复用相同参数重启。该组合只有一个版本，不带日历、升级或回退。可按上述个人流程停用、撤权、卸载和重装。更换成员或企业范围需另用空的试用目录。
+
+**维护者复验。** 构建后运行 `node verification/change-desk/verify.mjs`。它用[工程采样](../../examples/change-desk/sample.json)生成离线候选，再用[独立预期和留出分页](../../verification/change-desk/expected.json)核对修订、日期、来源和审计。错字段、待发布、错账号、缺页都必须被拒。采样得到 20 日，留出样本得到 24 日，成员实际读取[独立合成发布器的数据](../../examples/change-desk/source.json)。这三组日期分别验证工程、回放和运行路径。
+
+命令只输出 JSON。成功时 `material` 和 `report` 分别是[数据制品](../../examples/change-desk/schedule.json)和[验证回执](../../examples/change-desk/report.json)的 UTF-8 内容，保留末尾 LF。失败时退出码为 1。[独立预置的演练许可](../../scripts/trial-policy/change-desk.json)随受信启动器维护，固定候选、预期、制品和回执的摘要、操作、范围、有效期及成员映射。命令不会更新许可。安装时核对精确字节和兼容性，重启复核已安装副本，许可缺失、变化或到期时停止读取。该信任边界依赖本机受信启动器及其预置配置，未验证生产发布者身份、生产审批或不可信代码隔离。
+
+运行 `node --test tests/integration/release-handoff.test.mjs` 对照固定字节、权限、在途撤权、重启和更换合成企业的反例。运行 `node tests/host/dsh-native-session.mjs --package-trial` 复跑安装版 DSH Web 双成员流程，含仓库内新目录、普通终端确认和关联后的首次提问。范围见 [DD-08](../../docs/architecture/software/INTEGRATION-EVOLUTION.md#change-desk-review)。
+
 ### 等一次独立来源改期
 
 构建后运行 `node scripts/trial-dsh-workbench.mjs --live-r101`，从“需求动态”打开 R-101。独立合成源从 12 月 15 日上午开始，交付日是 18 日，下一验证节点是 20 日。其余 21 条需求和日历仍然可以观察。
@@ -126,7 +150,7 @@ node scripts/trial-dsh-workbench.mjs --agent --live-r101 --audit orchid
 3. 点“回到会话”，在原生输入框发送任意一句合成文字。固定响应会调用只读工具，返回主目标和需求计划。首次读取约 12 秒后，查看 18 日到 20 日的改期及 ORCHID-7。约 27 秒后再次发送，核对 22 日及 ORCHID-8。用“业务关联”打开原目标，在“关联会话”查看已见轮次和实际读取版本。Agent 完成不改变业务状态。
 4. 在“业务关联”可取消主目标、改选或解除。撤权阻断新交付，重授不恢复旧关联。**已经发送的摘要留在本地 DSH 会话历史中**。仅输入合成内容，退出输入 `q`，默认临时目录随之清理。若用 `--keep-state` 保留历史，按终端提示带相同参数与 `--state` 重启。此目录独立于常规试用，勿混用其他来源或日常 profile。
 
-这里用真实 Web、Agent Loop、工具、会话和 SQLite。外部来源和模型均为合成，模型端仅有进程内固定响应，没有外部服务、自然语言理解、企业凭据、写操作或主动调度。只向本启动器的合成源开放回环读取。工具结果只含一次性凭单，受控接收端复核后才读取最小摘要。覆盖范围与限制见 [DD07](../../docs/architecture/software/BINDING.md#native-trial)。
+这里用真实 Web、Agent Loop、工具、会话和 SQLite。外部来源和模型均为合成，模型端仅有进程内固定响应，没有外部服务、自然语言理解、企业凭据、写操作或主动调度。隔离演练关闭了会话预设内的子插件，避免工作目录上层的 `AGENTS.md` 在首次提问时成为额外输入。日常 DSH 配置不变。只向本启动器的合成源开放回环读取。工具结果只含一次性凭单，受控接收端复核后才读取最小摘要。覆盖范围与限制见 [DD07](../../docs/architecture/software/BINDING.md#native-trial)。
 
 复跑安装版无头验收用 `node tests/host/dsh-native-session.mjs`，需要本机 Chrome。运行 `node --test tests/integration/nextgen-native-session.test.mjs` 可单独复核 SQLite、输入归因、断连与撤权反例。
 

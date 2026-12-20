@@ -1,7 +1,7 @@
 // Run after pnpm build. Requires a locally approved Windows DSH installation.
 // Uses ordinary DSH controls and the same plugin build as the manual trial.
 import { spawn } from 'node:child_process';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,11 +11,17 @@ import { chromium, expect } from '@playwright/test';
 
 if (process.platform !== 'win32' || !process.env.WORKNERVE_DSH_DESKTOP_ROOT) throw Error('Set WORKNERVE_DSH_DESKTOP_ROOT');
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const scratch = await realpath(tmpdir());
+const handoff = process.argv.includes('--package-trial');
+// A system temp profile misses the repository's ancestor AGENTS.md. The
+// documented handoff runs inside this tree and must isolate that source.
+if (handoff) await mkdir(join(root, '.nx'), { recursive: true });
+const scratch = await realpath(handoff ? join(root, '.nx') : tmpdir());
 const state = await mkdtemp(join(scratch, 'worknerve-native-test-'));
+let installed;
 
-async function trial(exercise, member, profile = member) {
-  const args = member ? ['--adapter-trial', member, '--adapter-json', '--state', join(state, profile)] :
+async function trial(exercise, member, profile = member, human = false) {
+  const args = member ? [handoff ? '--package-trial' : '--adapter-trial', member,
+    ...(human ? [] : ['--adapter-json']), '--state', join(state, profile)] :
     ['--agent', '--state', state, '--live-r101', '--audit', 'orchid'];
   const launcher = spawn(process.execPath, ['scripts/trial-dsh-workbench.mjs', ...args],
     { cwd: root, windowsHide: true, stdio: 'pipe' });
@@ -83,13 +89,20 @@ async function trial(exercise, member, profile = member) {
       await page.getByText('Release preparation', { exact: true }).first().click();
       await page.locator('[data-associate="R-101"]').click();
     };
-    const terminal = command => new Promise((resolve, reject) => {
+    const terminal = (command, expected) => new Promise((resolve, reject) => {
       let text = '';
       const count = command.split('\n').length;
       const timeout = setTimeout(() => reject(Error('No response to trial command')), 8000);
       const receive = chunk => {
         text += chunk;
-        const replies = Array.from(text.matchAll(/^Cedar (\{.+\})\r?\n/gm), match => JSON.parse(match[1]));
+        if (expected) {
+          const response = text.match(expected);
+          if (!response) return;
+          clearTimeout(timeout);
+          launcher.stdout.off('data', receive);
+          return resolve(response[1]);
+        }
+        const replies = Array.from(text.matchAll(/^(?:Cedar|Package) (\{.+\})\r?\n/gm), match => JSON.parse(match[1]));
         if (replies.length < count) return;
         clearTimeout(timeout);
         launcher.stdout.off('data', receive);
@@ -160,7 +173,7 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
     assert.equal((await ok('status')).cursor, 8);
     await map();
     const current = (await read()).snapshot;
-    assert.equal(current.requirements[0].currentPlan, '2026-12-22');
+    assert.equal(current.requirements[0].currentPlan, handoff ? '2026-12-23' : '2026-12-22');
     assert.equal(current.workCalendar?.entries, undefined);
     await ok('disable');
     await page.locator('[data-mp-state=personal]').waitFor();
@@ -188,7 +201,7 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
   }
 
   const catalog = await terminal('inspect');
-  assert.equal(catalog.profiles.length, 2);
+  assert.equal(catalog.profiles.length, handoff ? 1 : 2);
   await openMap();
   await page.locator('[data-mp-state=personal]').waitFor();
   assert.equal((await apply('install')).authorized, false);
@@ -203,6 +216,63 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
   assert.equal(snapshot.requirements.length, 1);
   assert.equal(JSON.stringify(snapshot).includes('DOC-101-DESIGN'), member === 'zhou');
   assert.equal((await read('viewer')).viewer.personId, member === 'zhou' ? 'P-ZHOU' : 'P-LIN');
+  if (handoff) {
+    const [profile] = catalog.profiles;
+    assert.equal(profile.format, 'change-desk.trial/1');
+    const status = await ok('status');
+    assert.equal(status.account, 'linden-' + member);
+    assert.equal(status.activeDigest, profile.digest);
+    assert.equal(status.cursor, 6);
+    if (installed) {
+      assert.equal(status.activeDigest, installed.activeDigest);
+      assert.notEqual(status.instance, installed.instance);
+      assert.notEqual(status.account, installed.account);
+    }
+    installed = status;
+    assert.equal((await terminal('upgrade')).status, 'blocked');
+    assert.equal((await terminal('calendar-on')).status, 'blocked');
+    if (member === 'lin') await read('workspace?objectId=DOC-101-DESIGN', 404);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const app = page.locator('[data-mp-app]');
+    await page.locator('[data-label="R-101"]').click();
+    await expect(app).toHaveAttribute('data-version', '2', { timeout: 21000 });
+    await page.locator('[data-day-summary="2026-12-15"]').click();
+    await page.locator('[data-reading="R-101/change/0"]').click();
+    const panel = app.locator('#mp-inspector');
+    const chosen = panel.locator('.wn-record[data-chosen=true]');
+    await chosen.locator('summary').click();
+    await expect(chosen).toContainText('BAY-7');
+    await expect(chosen).toContainText('change-desk/linden/bay/R-101/shipOn');
+    await expect(chosen).toContainText('2026-12-18 → 2026-12-21');
+    await expect(app).toHaveAttribute('data-version', '3', { timeout: 23000 });
+    await expect(chosen).toContainText('当前交付计划 2026-12-23');
+    await panel.locator('[data-target="R-101/change/1"]').click();
+    await expect(chosen).toContainText('追加跨区复核');
+    const row = (await read()).snapshot.requirements[0];
+    assert.deepEqual(row.nextNode, snapshot.requirements[0].nextNode);
+    assert.deepEqual(row.changes.map(change => change.basis.id), ['BAY-7', 'BAY-8']);
+    assert.equal((await ok('status')).cursor, 8);
+    await panel.locator('[data-target="R-101"]').click();
+    await panel.locator('[data-associate="R-101"]').click();
+    await click('关联并设为主目标');
+    await click('确认设为主目标');
+    await page.getByRole('button', { name: '取消主目标' }).waitFor();
+    await click('回到会话');
+    await send('核对本次改期及发布依据');
+    const summary = page.getByText(/本地演练 · 已读取业务版本/);
+    await expect(summary).toHaveCount(1);
+    await expect(page.getByText(/本地演练未取得业务摘要/)).toHaveCount(0);
+    await expect(summary).toContainText('2026-12-21 → 2026-12-23');
+    await expect(summary).toContainText('BAY-8');
+    if (member === 'lin') {
+      await ok('revoke');
+      await read('workspace?version=2', 403);
+      await send('撤权后不可读取');
+      await expect(page.locator('body')).toContainText('未取得业务摘要');
+    }
+    console.log('PASS installed DSH package, scope, two live changes, linked native Turn', member, profile.digest);
+    return;
+  }
   if (member === 'lin') {
     assert.equal((await apply('upgrade')).calendar, false);
     await page.locator('[data-mp-state=personal]').waitFor();
@@ -268,6 +338,28 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
   console.log('PASS installed DSH terminal, consent, v2 calendar, two audited changes, native delivery and rollback');
 }
 
+// Also ask before the first publication, with the ordinary terminal and
+// short confirmation code. No earlier Turn may warm up the session.
+async function firstQuestion({ terminal, map, detail, click, page, send }) {
+  await terminal('inspect', /输入 install 查看安装范围/);
+  const ticket = await terminal('install', /确认本地操作请在两分钟内输入 confirm ([a-f0-9]{6})/);
+  await terminal('confirm ' + ticket, /请输入 authorize/);
+  await terminal('authorize', /输入 enable 开始读取/);
+  await terminal('enable', /已启用/);
+  await map();
+  await detail();
+  await click('关联并设为主目标');
+  await click('确认设为主目标');
+  await page.getByRole('button', { name: '取消主目标' }).waitFor();
+  await click('回到会话');
+  await send('核对第一次交付');
+  const summary = page.getByText(/本地演练 · 已读取业务版本/);
+  await expect(summary).toHaveCount(1);
+  await expect(summary).toContainText('R-101');
+  await expect(page.getByText(/本地演练未取得业务摘要/)).toHaveCount(0);
+  console.log('PASS first linked Turn with ordinary terminal inside repository');
+}
+
 async function firstEnable({ terminal, page }) {
   for (const action of ['install', 'upgrade']) {
     const proposal = await terminal(action);
@@ -292,7 +384,12 @@ async function firstEnable({ terminal, page }) {
 }
 
 try {
-  if (process.argv.includes('--adapter-trial')) {
+  if (handoff) {
+    for (const member of ['zhou', 'lin']) await trial(firstQuestion, member, 'linden-' + member, true);
+    await trial(ui => managed(ui, 'zhou'), 'zhou');
+    await trial(ui => managed(ui, 'lin'), 'lin');
+    await trial(ui => managed(ui, 'zhou', true), 'zhou');
+  } else if (process.argv.includes('--adapter-trial')) {
     await trial(firstEnable, 'zhou', 'zhou-batch');
     await trial(ui => managed(ui, 'zhou'), 'zhou');
     await trial(ui => managed(ui, 'zhou', true), 'zhou');

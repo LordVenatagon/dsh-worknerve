@@ -65,10 +65,14 @@ export function buildR101SourceBaseline(): NextGenSourceSnapshot {
 // may receive the design attachment. Cut links before the first persistence,
 // so a historical, graph, document or session read sees the same scope.
 export function cedarBaseline(member: 'zhou' | 'lin'): NextGenSourceSnapshot {
+  return personalBaseline(member === 'zhou');
+}
+
+export function personalBaseline(design: boolean): NextGenSourceSnapshot {
   const all = buildR101SourceBaseline();
   const release = all.requirements.find(r => r.id === 'R-101')!;
   const phases = release.phases.map(p => ({ ...p, tasks: p.tasks.map(t => ({ ...t,
-    relatedDocumentIds: t.relatedDocumentIds.filter(id => member === 'zhou' || id !== 'DOC-101-DESIGN')
+    relatedDocumentIds: t.relatedDocumentIds.filter(id => design || id !== 'DOC-101-DESIGN')
   })) }));
   const tasks = phases.flatMap(p => p.tasks);
   const documents = all.documents.filter(d => tasks.some(t => t.relatedDocumentIds.includes(d.id)));

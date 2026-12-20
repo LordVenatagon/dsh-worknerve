@@ -37,7 +37,27 @@ export async function startTrialReleaseLog(tenant, member) {
     if (tenant !== 'cedar' || !['zhou', 'lin'].includes(member)) throw Error('Unknown Cedar member');
     for (const page of changes.flat()) page.account = 'cedar-' + member;
   }
+  return publish(tenant, () => changes);
+}
+
+// Read the simulated enterprise's own publications on the first authorized
+// request. There is no access to Builder samples, expected dates or rules.
+export function startHandoffReleaseLog({ tenant, project, account, source }) {
+  return publish(tenant, () => {
+    const data = source();
+    if (data.tenant !== tenant || data.project !== project || !Array.isArray(data.accounts) ||
+        !data.accounts.includes(account) || data.editions.length !== 2) return;
+    return data.editions.map(({ sequence, snapshot, captured, records }) => records.map((record, offset) => ({
+      api: 'change-desk/1', tenant, project, account, ticket: 'R-101', sequence, snapshot, captured,
+      cursor: offset ? 'page-' + offset : null, next: offset + 1 === records.length ? null : 'page-' + (offset + 1),
+      offset, total: records.length, records: [record]
+    })));
+  });
+}
+
+async function publish(tenant, load) {
   const elapsedAt = [0, 12000, 27000];
+  let changes;
   let start;
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -45,6 +65,9 @@ export async function startTrialReleaseLog(tenant, member) {
     if (req.method !== 'GET' || url.pathname !== '/change-desk/' + tenant + '/R-101/audit' ||
         !['6', '7', '8'].includes(since)) return res.writeHead(400).end();
     const index = Number(since) - 6;
+    try { changes ??= load(); }
+    catch { return res.writeHead(503).end(); }
+    if (!changes) return res.writeHead(403).end();
     start ??= performance.now() - elapsedAt[index];
     if (!changes[index] || performance.now() - start < elapsedAt[index + 1]) return res.writeHead(204).end();
     const record = changes[index].find(page => page.cursor === url.searchParams.get('cursor'));

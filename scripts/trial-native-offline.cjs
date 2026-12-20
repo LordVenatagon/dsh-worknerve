@@ -39,3 +39,7 @@ globalThis.fetch = (path, options) => {
 globalThis.WebSocket = deny;
 syncBuiltinESMExports();
 Object.defineProperty(globalThis, 'worknerveOffline', { value: true });
+if (process.env.WORKNERVE_TRIAL_HANDOFF !== undefined) {
+  const { policy, report, personal } = require('./trial-handoff.cjs');
+  Object.defineProperty(globalThis, 'worknerveHandoff', { value: Object.freeze({ policy, report, read: personal }) });
+}

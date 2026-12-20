@@ -13,7 +13,7 @@ function retryAt(value: string | null) {
 // token is data, never a URL. A single decoded-byte budget and abort signal
 // cover the whole attempt, including compressed/chunked continuation pages.
 export function releaseReadPort(binding: Readonly<{
-  port: number; tenant: 'orchid' | 'cedar'; after: number; signal: AbortSignal; authorized(): boolean;
+  port: number; tenant: string; after: number; signal: AbortSignal; authorized(): boolean;
   deny(): void;
   defer(status: 'unavailable' | 'rate-limited', until: number): void;
 }>) {
@@ -24,7 +24,7 @@ export function releaseReadPort(binding: Readonly<{
     const unavailable = { status: 'unavailable' } as const;
     const invalid = { status: 'invalid' } as const;
     if (signal.aborted || !binding.authorized()) return unavailable;
-    if ((tenant !== 'cedar' && tenant !== 'orchid') || !Number.isSafeInteger(port) || port < 1 || port > 65535 ||
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(tenant) || !Number.isSafeInteger(port) || port < 1 || port > 65535 ||
       !Number.isSafeInteger(after) || after < 0 || (cursor !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(cursor))) return invalid;
     try {
       const response = await fetch(path + (cursor === null ? '' : '&cursor=' + encodeURIComponent(cursor)), {

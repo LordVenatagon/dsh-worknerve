@@ -1,27 +1,30 @@
 // The terminal exposes a fixed vocabulary. A short confirmation identifies
 // the exact live preview. The Host retains the full, expiring plan token.
-export function adapterConsole(machine) {
+export function adapterConsole(machine, binding) {
   let ticket;
   function line(input) {
     if (machine) return input;
     if (ticket && input === 'confirm ' + ticket.slice(0, 6)) return 'confirm ' + ticket;
     return input;
   }
-  const scope = 'Cedar 项目 gated 的 R-101 改期、阶段及获准附件';
+  const scope = (binding ? binding.tenant + ' 项目 ' + binding.project : 'Cedar 项目 gated') + ' 的 R-101 改期、阶段及获准附件';
   function show(result) {
-    if (machine) return console.log('Cedar ' + JSON.stringify(result));
+    if (machine) return console.log((binding ? 'Package ' : 'Cedar ') + JSON.stringify(result));
     const { status, state, operation, target } = result;
     if (status === 'confirm') ticket = result.ticket;
     if (result.profiles) {
       console.log('本机隔离试用目录 · 仅匹配内置规则和固定内容，不执行安装脚本。');
       for (const p of result.profiles) {
-        console.log('第 ' + p.version + ' 版 · ' + scope + (p.optional.length ? '，可单独订阅项目日历' : ''));
+        console.log('第 ' + p.version + ' 版 · ' + scope + (p.optional?.length ? '，可单独订阅项目日历' : ''));
+        if (binding) console.log('  ' + p.terms.process + '/' + p.terms.state + ' · ' + p.terms.action +
+          ' · 交付日期字段 ' + p.terms.field + '\n  离线候选 ' + p.candidate);
         console.log('  内容摘要 ' + p.digest);
       }
-      console.log('两版均用 cedar.window.v1，依据合成变更台最终审计记录中的 shipOn 变更读取交付日期。回放结果仅供核实。');
+      if (!binding) console.log('两版均用 cedar.window.v1，依据合成变更台最终审计记录中的 shipOn 变更读取交付日期。回放结果仅供核实。');
     }
     if (state) {
-      const who = state.canSubscribe ? '周岚（可读设计附件）' : '林晓（不含设计附件）';
+      const who = binding ? state.account + (binding.design ? '（可读设计附件）' : '（不含设计附件）') :
+        state.canSubscribe ? '周岚（可读设计附件）' : '林晓（不含设计附件）';
       const version = state.version ? '已安装第 ' + state.version + ' 版' : '尚未安装';
       const calendar = !state.canSubscribe ? '无项目日历权限' : state.calendar ? '日历已授权' : '日历未授权';
       const progress = !state.running ? '已停止读取排期' : state.cursor ? '已接收修订 ' + state.cursor : '正在建立初始排期';

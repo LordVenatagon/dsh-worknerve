@@ -78,6 +78,10 @@ packages/dsh-plugin/        # trusted user confirmation, native interaction
 
 <a name="change-desk-review"></a>
 
+**已知平台的新组合交接（本机合成演练，2026-12-20）。** [Linden 操作路径](../../../packages/dsh-plugin/README.md#package-trial)将[合成企业工程](../../../examples/change-desk/)和[公开留出验证](../../../verification/change-desk/verify.mjs)置于公共构建之外。沿用下文离线候选入口，冻结组合后用另一版原生分页和固定预期核对日期与依据。验证器对实际制品字节重开同一编译映射器，并要求错账号、缺页、错字段和非生效审计均被拒绝。回执和候选均无激活权限。[演练许可](../../../scripts/trial-policy/change-desk.json)属于受信启动器，独立固定候选、预期、回执与制品摘要，只授权指定合成范围和读取操作。数据制品不携带账号、原生样本、代码或信任根。
+
+[个人装配](../../../packages/worknerve/src/composition/release-handoff.ts)复用安装、授权、启用和恢复流程。账号、实例、业务范围、制品和个人可见性隔离持久状态。实际读取使用原变更台 Connector、Mapper、SQLite 提交、授权投影、SSE 和显式绑定的原生会话。每次准入复核当前许可，空闲订阅也检查失信，不依赖下一次业务同步。仅在受信启动器和预置许可完整的本地模拟中使用。此演练没有生产批准或发布能力，不覆盖任意代码装载、未知平台盲测或 FR-04/05/06/08 整体验收。
+
 **个人接入的本地合成演练（2026-12-20）。** [安装版 DSH 操作路径](../../../packages/dsh-plugin/README.md#cedar-trial)只允许固定摘要的数据文件选择内置的合成变更台和可选日历。维护测试独立复建、回放固定样本并核对摘要，成员端不运行 Builder。安装、个人授权和启用分开，日历另有授权、窗口和水位。同一授权期、业务解释和来源内的切换保留已确认关联和进度，旧轮次及视图失效。撤权后重新授权不恢复此前关联。停用并撤权后可确认卸载，保留已提交事实和稳定来源标识。此路径没有企业批准、外部发布或执行任意代码的权限。
 
 **已知合成平台的离线工程入口（2026-12-20）。** [Change Desk 操作示例](../../../packages/dsh-plugin/README.md#离线交接企业映射候选)只覆盖 R-101 排期读取。按 [DD-05 §1.1](BUSINESS-DOMAINS.md#dd-05) 分层，[工程入口](../../../packages/worknerve/src/composition/release-engineering.ts)将明确指定的合成范围交给现有 Connector。只有卡片、编辑与最终审计在同一完整修订内相互印证，才能复用精确的企业解释或把已知流程与日期字段重新组合。候选只携带固定 TypeScript Mapper 的有限参数、范围、平台与游标契约版本、基线以及证据引用。接手人另行给出预期摘要，核对候选和本地受信版本后，用同一 Mapper 对新样本并排回放，禁止从新输入改选规则。

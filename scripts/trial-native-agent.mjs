@@ -125,6 +125,17 @@ if (process.env.WORKNERVE_TRIAL_GITHUB === '1') {
 }
 
 const member = process.env.WORKNERVE_TRIAL_CEDAR;
+const handoff = process.env.WORKNERVE_TRIAL_HANDOFF;
+if (handoff !== undefined) {
+  const marker = join(home, '.worknerve-dsh-trial.json');
+  const current = () => process.connected && bridge.available() &&
+    JSON.parse(readFileSync(marker, 'utf8')).handoff === handoff;
+  if (bridge.github || member !== undefined || !globalThis.worknerveHandoff || !current())
+    throw Error('Isolated handoff required');
+  bridge.handoff = Object.freeze({ ...globalThis.worknerveHandoff, member: handoff, namespace: bridge.namespace,
+    available() { try { return !!current(); } catch { return false; } }
+  });
+}
 if (member !== undefined) {
   const marker = join(home, '.worknerve-dsh-trial.json');
   const readMember = () => JSON.parse(readFileSync(marker, 'utf8')).cedar;

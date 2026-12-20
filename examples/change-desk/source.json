@@ -1,0 +1,15 @@
+{
+  "tenant":"linden","project":"bay","accounts":["linden-zhou","linden-lin"],
+  "editions":[
+    {"snapshot":"bay-7","sequence":7,"captured":"2026-12-15T03:05:14Z","records":[
+      {"kind":"case","ticket":"R-101","process":"direct","state":30,"plannedDate":"2026-12-19","shipOn":"2026-12-21"},
+      {"kind":"edit","ticket":"R-101","id":"BAY-EDIT-7","field":"shipOn","before":"2026-12-18","after":"2026-12-21"},
+      {"kind":"audit","ticket":"R-101","id":"BAY-7","edit":"BAY-EDIT-7","sequence":7,"field":"shipOn","before":"2026-12-18","after":"2026-12-21","action":"published","time":"2026-12-15T03:05:00Z","reason":"联调环境调整，发布清单顺延到 21 日"}
+    ]},
+    {"snapshot":"bay-8","sequence":8,"captured":"2026-12-15T07:00:15Z","records":[
+      {"kind":"case","ticket":"R-101","process":"direct","state":30,"plannedDate":"2026-12-19","shipOn":"2026-12-23"},
+      {"kind":"edit","ticket":"R-101","id":"BAY-EDIT-8","field":"shipOn","before":"2026-12-21","after":"2026-12-23"},
+      {"kind":"audit","ticket":"R-101","id":"BAY-8","edit":"BAY-EDIT-8","sequence":8,"field":"shipOn","before":"2026-12-21","after":"2026-12-23","action":"published","time":"2026-12-15T07:00:00Z","reason":"追加跨区复核，正式发布改到 23 日"}
+    ]}
+  ]
+}

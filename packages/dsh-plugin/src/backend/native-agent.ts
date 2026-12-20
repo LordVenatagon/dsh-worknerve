@@ -12,6 +12,7 @@ const unavailable = '当前没有可交付的业务信息。';
 export interface NativeTrial {
   readonly github?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['github']>;
   readonly cedar?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['cedarTrial']>;
+  readonly handoff?: NonNullable<Parameters<typeof createNextGenWorkspaceRuntime>[0]['handoffTrial']>;
   namespace: string;
   provider: string;
   model: string;
