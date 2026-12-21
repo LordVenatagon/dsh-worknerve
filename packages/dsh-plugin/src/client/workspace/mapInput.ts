@@ -125,6 +125,9 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     const [a, b] = [...points.values()];
     return { span: distance(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
   };
+  // Touch adjustment can target a larger adjacent button and even change
+  // click coordinates. Only pointerdown retains the physical contact point.
+  let touchedBand: HTMLButtonElement | undefined;
   let touch = false, ruler = false, paired = false, nativeScroll = false;
   let moved = false, suppress = false, horizontalDrag = false;
   let pinchStart: ReturnType<typeof pair> | undefined;
@@ -137,6 +140,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   };
   let pressed = { x: 0, y: 0 }, vx = 0, vy = 0, at = 0;
   root.addEventListener('pointerdown', e => {
+    touchedBand = undefined;
     suppress = false;
     intent.reset();
     const el = e.target as Element;
@@ -153,6 +157,11 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       ruler = !!el.closest('[data-ruler]');
       at = performance.now();
       if (nativeScroll) return;
+      if (touch && !ruler) {
+        const tree = root.getRootNode() as Document | ShadowRoot;
+        const hit = tree.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLButtonElement>('button[data-stage-span]');
+        if (hit && board.contains(hit)) touchedBand = hit;
+      }
     }
     const animating = nav.moving || !!nav.preview;
     nav.stop();
@@ -217,6 +226,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (e.type !== 'pointerup') clearPinch();
     if (points.size) return;
     suppress = moved;
+    if (moved || paired || e.type !== 'pointerup') touchedBand = undefined;
     if (e.type !== 'pointerup' || paired) {
       cancel();
       if (paired && collapse && nav.atFrame) nav.returnToMap();
@@ -233,10 +243,19 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     root.addEventListener(type, finish, { signal });
   root.addEventListener('click', e => {
     const el = e.target as Element;
+    const band = touchedBand;
+    touchedBand = undefined;
     if (suppress && e.detail && (map(el) || reading(el) || el === root)) {
       suppress = false;
       e.preventDefault();
       e.stopPropagation();
+    } else if (band && e.detail && !band.contains(el) && board.contains(band) && board.contains(el)) {
+      // Route a completed tap through the original button, including its
+      // focus bookmark. Drags, cancelled taps and pinches never enter here.
+      e.preventDefault();
+      e.stopPropagation();
+      band.focus({ preventScroll: true });
+      band.click();
     }
   }, { capture: true, signal });
   return () => { ctrl.abort(); clearTimeout(timer); clearPinch(); };
