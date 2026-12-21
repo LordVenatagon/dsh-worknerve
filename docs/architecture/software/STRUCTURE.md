@@ -631,7 +631,7 @@ sequenceDiagram
  A->>P: Verified domain update + basis
  P->>T: Declared atomic operation group
  T->>T: Admission / current authorization / receipt lookup
- T->>S: Begin; recheck fence / relevant CAS; apply group
+ T->>S: Begin, recheck fence / relevant CAS, apply group
  alt all valid
  S->>S: Facts or owned state + checkpoint/receipt/journal as applicable
  T->>S: Commit
@@ -681,7 +681,7 @@ sequenceDiagram
  participant I as Integration lifecycle owner
  participant A as Adapter Runtime
  participant D as Data / Transaction
- E->>G: Verified defect; authorized affected guard
+ E->>G: Verified defect, authorized affected guard
  G-->>A: Block affected old admission / delivery
  E->>V: Candidate + exact artifact / independent validation
  V-->>E: Verified report and exact approval reference
@@ -769,7 +769,7 @@ sequenceDiagram
  participant U as Atlas
  participant H as DSH Host Bridge
  A->>T: verified read unit U-A / cp40 / exact basis
- T->>T: recheck fence, idempotency, CAS; atomic commit
+ T->>T: recheck fence, idempotency, CAS, atomic commit
  T-->>A: durable receipt C81 and cp41
  T-->>R: wake (durable J81 is authority)
  R->>C: read authorized current facts and relevant change cut
@@ -860,8 +860,8 @@ sequenceDiagram
  I->>T: CAS active pointer / config / fresh generation / receipt
  T-->>I: activation receipt (guard retained)
  I->>R: admit only currently permitted correction
- R->>T: replay or reread; correction basis / authorized evidence
- T-->>R: durable correction receipt; group remains quarantined
+ R->>T: replay or reread, correction basis / authorized evidence
+ T-->>R: durable correction receipt, group remains quarantined
  R->>A: current runtime verification and dependency closure
  alt exact current basis, trust and authorization still valid
  A->>T: verify + clear guard by CAS / invalidate old view
@@ -1141,6 +1141,81 @@ interface AuthorizedGateInput {
 | XCON-28 | Context→Presentation · `subscribe/apply/reset` | 同 stream incarnation/epoch/base/commit digest；原子应用 | 重复去重；gap/overflow/旧回调重取；不丢后台义务 | C08/DD04/DD09 |
 | XCON-29 | Authorization→Context/Host · `assertCurrent; admit` | cache/cursor/receipt/prepared/frame 皆当前许可 | 撤权拒绝；重授权不复活旧 handle；H1/2/3 | C08/T05/CTX |
 | XCON-30 | Perception/Binding/Context · `markSeen; recordAcceptance; readJoint` | 回执按 owner/type/target/版本独立；实际基准相容 | UI ack 非 seen；宿主接受非模型理解；旧 receipt 不清新 dirty | PER005/CTX04/DD10 |
+
+<a id="xcon-lost-response"></a>
+
+**XCON-02、23、24、28、30 联合反例：任务来源已推进，客户端没有收到响应。** 适用范围为 [#161](https://github.com/LordVenatagon/dsh-worknerve/issues/161) 的双来源合成试用。下表解释各层证据能回答的问题，沿用上表契约。来源修订、工作区版本和用户已读各自独立。
+
+| 观察到的证据 | 可以确认 | 仍需核对 |
+| --- | --- | --- |
+| [合成发布器](../../../packages/dsh-plugin/src/backend/task-trial.ts)处理一次更新，青禾从 13 推进至 14 | 来源可读到新的任务页 | 工作区是否已成功采集、提交或展示这一页 |
+| 读单元提交返回原回执 | 同一份读取已处理过 | 再次执行“更新青禾”可能发布下一份输入，不能靠读取去重阻止 |
+| 客户端收到提交版本或失效通知 | 后续工作区快照至少应到达该版本 | 是否已呈现对应任务。核对当前授权下的来源身份、修订、连接状态和工作区依据，其他来源也能使工作区版本增加 |
+| 当前视图已展示青禾 14 | 这份任务已在视图中可见 | 个人已读、会话接收和其他来源的状态仍分别核对 |
+
+[宿主](../../../packages/dsh-plugin/src/backend/nextgen-host.ts)先调用 `tasks.publish(action)`，再执行 `refreshTasks`。两步之间或提交后都可能失去响应。即使工作区仍显示第 13 版，也无法据此证明发布没有发生。
+
+```mermaid
+sequenceDiagram
+    participant U as 工作台
+    participant H as 试用宿主
+    participant P as 青禾合成来源
+    participant D as 工作区
+    U->>H: 更新青禾
+    H->>P: 发布下一份任务页
+    P-->>H: 第 14 版可读
+    H->>D: 尝试采集并提交
+    H--xU: 控制响应丢失
+    alt 错误地再次发布
+        U->>H: 重发更新青禾
+        H->>P: 发布下一份任务页
+        Note over P: 第 15 版已经是另一任务实例
+    else 按当前权限核对
+        U->>H: 重新获取获准基线
+        H->>D: 查来源进度和提交依据
+        Note over H,D: 必要时只读补采，不再发布
+        H-->>U: 已核实的当前结果或仍待核
+    end
+```
+
+**恢复判据。** [客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)在未能确认发布结果时应停止以“重试”名义再次发布，保留撤权及只读核对路径。获得新基线不代表找到了原命令的回执。只能证实当前数据时，就只说明当前数据。来源已前进而工作区落后时，由获准读端补采；来源不明时保留未知。只有可信证据证明未执行、原请求可安全幂等重放，或用户核对后明确要求下一次独立发布，才可再发。这里不要求为合成演练新增通用命令平台。
+
+**复验。** 在[客户端故障注入用例](../../../tests/integration/nextgen-client.test.mjs)中使用相同的双源基线和真实合成发布器。分别测试 `next` 与 `task-meadow-publish`。每组从青禾 13 开始，发布成功后让控制请求立即抛出网络错误，暂不送达新快照，再模拟一次相同操作。两组均应只观察到第 14 版。若在结果未知时提示发布重试且第二次调用能推进到第 15 版，则该路径不满足 XCON-24。另验响应前已送达新快照、撤权、重连时仍为旧版以及重连后已追平四种情况。不能用超时用例代替立即断开的用例，也不能用此处的发布器试验证明 SQLite、真实宿主或企业写入行为。
+
+**XCON-24、28、29 联合反例：报告待确认时撤权，以及重连后排期判断倒退。** 沿用 [#150](https://github.com/LordVenatagon/dsh-worknerve/issues/150) 的 Cedar 演练。以下两条路径独立验证。前者检查用户请求能否发出，后者检查客户端能否识别不相容的输入。
+
+1. **撤权优先于报告回包。** [工作台](../../../packages/dsh-plugin/src/client/workspace/surface.ts)提供“报告交付日与验收日混淆”和“撤销合成授权”。报告控制请求未返回时，无论是否已收到待核快照，[客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)都应立即清除当前视图、停止旧订阅，向宿主发出一次撤权请求。不能让普通命令的忙碌状态静默丢弃撤权。中止本地等待不撤销已受理的报告。迟到的报告成功、失败或旧帧都不能恢复显示。撤权本身未确认时保留不可见状态与明确的撤权重试入口。
+2. **同一业务版本仍可发生审查变化。** [审查记录](../../../packages/worknerve/src/infrastructure/schedule-review.ts)独立推进。对同一获准范围、同一工作区版本，建立订阅时先核对 GET 已知的审查修订；静默断线自动恢复时，先核对断开前已确认的修订，再核对新 GET 和订阅首帧。已知待核时，相同的工作区版本、摘要和来源修订不足以接受较旧或缺失的审查依据。不能证明相容则停止展示并重新核对，不得把争议日期恢复为确定交付。恢复仅需保留必要的比较依据，不携带旧报告凭单或旧业务正文；不能跨主体、授权或安装实例比较局部修订号。
+
+| 受控顺序 | 独立判据 |
+| --- | --- |
+| 报告先回包再撤权；或先收到待核帧，撤权后报告才返回；或撤权后报告返回冲突 | 三种顺序都发出撤权。点击时旧视图消失、旧流关闭。不能只看最终界面，须核对实际发送的命令 |
+| GET 已知审查修订 2 为待核，首帧仍为 2、退到 1 或缺失；另以 1→2 为正例 | 同版待核及正常前进可展示。后退和缺失不能解除待核 |
+| 已展示修订 2，连接静默后自动重开，新 GET 与首帧同时为 1、2 或 3 | 即使新 GET 与首帧彼此一致，仍不能丢掉原先已知的待核约束。相容的 2、3 应恢复可用 |
+
+这组反例使用[客户端协议测试](../../../tests/integration/nextgen-client.test.mjs)模拟控制响应顺序和订阅帧。正常[宿主](../../../packages/dsh-plugin/src/backend/nextgen-host.ts)从当前授权视图注册观察，未证实其实际发送倒退帧。撤权命令未发出与服务端已撤权后仍交付应分开判定。正式复验须另查安装版点击、宿主收件和授权状态，不能从客户端状态推定服务端已撤权。
+
+**XCON-25～27 联验。** 以同一获准集合区分查询、续页与持续观察。沿用 [#61](https://github.com/LordVenatagon/dsh-worknerve/issues/61)、[#62](https://github.com/LordVenatagon/dsh-worknerve/issues/62)、[#64](https://github.com/LordVenatagon/dsh-worknerve/issues/64) 的验收范围。
+
+| 操作 | 独立预期与失败判据 |
+| --- | --- |
+| 同一主体仅获准 A、B、C，按日期和稳定键排序。两份输入仅隐藏桥接节点、隐藏排序值或证据不同 | 可见结果、顺序、计数和错误等价，隐藏变化不触发可观察刷新。另测获准空集与来源不全。撤权后查已有与不存在对象同样被拒，只覆盖整体拒绝 |
+| 首版顺序 A、B、C，第一页 A、B。C 改期到 A 前，或只更新无关来源 | 保得住原授权切点则续得原 C，否则丢弃旧页重取 C、A、B。用新顺序从偏移 2 取 B 会重复 B 且漏 C。无关更新可证相容时应续读。并发消费同一令牌的总支出不得超过剩余额度。拒绝未知参数或界面分段渲染均不能证明续页成立 |
+| 观察者收到 v1 后提交 v2，分别丢掉整个通知、仅丢快照，之后无 v3 且连接保持活跃 | 前者没有失效提示，不能依赖客户端已知版本超时。后者已知缺帧，心跳不得延长等待。两者都须在声明的恢复周期内追平或明确退出当前态并重建。另在注册、取切点、复核授权各处插入提交，检查首帧或后续重取覆盖更新 |
+
+**丢通知反例（e6b2a45，故障注入）。** [存储](../../../packages/worknerve/src/infrastructure/nextgen-store.ts)提交成功后抑制一次通知，或单独令一个观察者在处理失效前抛错。[运行时](../../../packages/worknerve/src/composition/nextgen.ts)同日三次 `reassess()` 后受影响的观察者仍只有 v1，新查询和新订阅均为 v2。独立模拟[客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)连续收到 15 次心跳，仍展示 v1。该试验未证明安装版会自然丢通知，观察时长也不定义产品时限。
+
+**恢复责任。** [宿主](../../../packages/dsh-plugin/src/backend/nextgen-host.ts)可复用已有周期调度，由可信观察端复核授权代际和获准查询的持久依据，独立于是否启用业务时钟。失权先关闭，相容且未变时不发业务帧，有变化时在交付前复核并重取完整授权视图，无法判断时显式失效。比较依据以最后成功交付到订阅回调的切点为准，不能在回调抛错时提前推进。传输交付另验。全局版本只能用于内部筛查，不能直接向客户端暴露隐藏变化，也不能覆盖同版本的审查修订。连续复查不得重复产生未读或消费读凭单。
+
+**XCON-30 联验：同一需求有两次变化时，四种回执各能证明什么。** 复用 XCON-08/10 的 R-101。甲已看到原日期 18 的 E1，宿主收到对应上下文 G1。暂停 E1 的已读提交与 G1 接受回执。正常来源把日期改到 20，产生另一条可见变化 E2 和待更新的上下文 G2。这里 E1、E2 是不同业务变化，不把同一条变化的证据补全算成第二次到达。
+
+| 恢复顺序与对照 | 分别核对的结果 |
+| --- | --- |
+| 仅恢复界面交付确认，再单独放行甲的 E1 已读并重放一次 | 交付不产生已读。若 E1 仍可见且获准，只有甲的 E1 消失且只通知一次。E2 与乙的记录保持。另在发送前撤权，旧代次不得产生新已读 |
+| 交换 G1 接受回执、旧制品校验回执与 E1 已读的先后 | 宿主接受只证明对应交付。校验只证明对应制品与依据。任一顺序都不能清 G2、解除持续风险、替代个人已读或启动模型。另以相容的 G2 接受作正对照，按 Binding 自身规则收敛 |
+| 读取日期 20 时只提供日期 18 的派生风险，再交付相容的新结果 | 先展示当前事实并标记派生待定，或使用仍获准且标明过期的整份旧视图。禁止把旧风险作为日期 20 的当前判断。新结果到达后按相容依据展示，保留 E2 的独立已读状态 |
+
+**判定依据。** [存储侧 markSeen](../../../packages/worknerve/src/infrastructure/nextgen-store.ts) 对格式合法的重复、缺失和命中凭单均可返回 true。验收须查实际剩余记录、通知次数和主体代次。[客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)本地去重不能代替持久化证据。以 e6b2a45 的原函数在 Node 24.24.0 内存 SQLite 最小两表上隔离复核，依次提交 E1、重复 E1、乙、另一代次、不可见、缺失凭单，撤权后再提交 E2。仅删除 E1 且只通知一次。该试验以不同凭单为前提，未覆盖凭单生成、同一变化补全、宿主交付、Binding 和校验流程。跨域复验须另留各 owner 的前后状态、实际交付依据和模型调用次数。
 
 **6. 贯穿业务控制流（原 R-101/REQ-050 合成反例复用）**：R-101 在源已证连续改期 18→20，U-A/cp40、E7/G3/K5 → Runtime 受控采集/校验 → commit C81/cp41/J81 与 occurrence EV-1 → Reactive capture B1/D9 → Context 取合法当前 20 → Perception 纯求值与原子观察提交 → joint view 当前事实与相容派生；未完成求值先 current facts+pending，Atlas 原位呈现合法变化。源再改期 20→22 后，C82/EV-2 独立；B1/D9 迟到不能覆盖 D10，seen EV-1 不吞 EV-2，Agent receipt A9 不清 D10。断线后基线取最新 22，不补造 live；已知撤权拒绝旧 scope/frame/delivery，若重启只证明当前授权及基线则不声称全历史连续。随后核实 D1 门槛映射错误：设置 affected guard→D2 独立批准/安装 fresh generation→合法 correction CAS（不推进父水位、不覆盖较新真实 22）→独立验证当前 proof→guard release→合法重取/重算；若验证前新源输入/guard/epoch 到达，旧 proof 拒绝、仍隔离；独立可证 L 与其他成员继续。业务事实、知识纠偏、观察提醒、Agent 执行与 UI 状态分别保留身份与回执。该链不运行模型，不要求新的工作流服务。
 

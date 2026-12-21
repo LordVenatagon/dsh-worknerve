@@ -1,6 +1,6 @@
 # WorkNerve — 软件详细设计（现行阅读版）
 
-**设计状态：Accepted baseline / 2026-12-10；理论退出仍 Open。** 用户明确整体接受 F1–F5，以本 J06 和 DD-01～12 为正式工程设计基线（批准所依据的 main：`b2f11870e54c0eb91c27f57963d0d3be81fb80b4`）。批准范围仅为 §5 所列设计原则及有界实证出口，不冻结具体依赖/ABI、未证宿主能力或渲染器，不授权 M0/M1、真实接入或发布。原领域权威、验收和 #10 独立边界不变。后续重大修订遵 GOV-003。
+**设计状态：Accepted baseline / 2026-12-10；理论退出结论及生效条件见 §7。** 用户明确整体接受 F1–F5，以本 J06 和 DD-01～12 为正式工程设计基线（批准所依据的 main：`b2f11870e54c0eb91c27f57963d0d3be81fb80b4`）。批准范围仅为 §5 所列设计原则及有界实证出口，不冻结具体依赖/ABI、未证宿主能力或渲染器，不授权 M0/M1、真实接入或发布。原领域权威、验收和 #10 独立边界不变。后续重大修订遵 GOV-003。
 
 [项目文档导航](../../README.md) · [产品路线](../../PRODUCT-ROADMAP.md) · [完整历史讨论、审计和图表](https://github.com/LordVenatagon/dsh-worknerve/blob/806401e6f3f2e77822ce752bfed970e695c59962/docs/research/SOFTWARE-ARCHITECTURE.md#j06)
 

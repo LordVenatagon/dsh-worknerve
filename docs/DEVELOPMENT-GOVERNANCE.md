@@ -355,7 +355,7 @@ flowchart TD
 | T04 | Theory Complete（2026-12-07） | [CTX-06](BUSINESS-CONTEXT.md#ctx-06最终理论审查成果索引与工程交接final--theory-complete) |
 | T05 | A01–09 逻辑已确认；正式退出 Open | [T05-05](INTEGRATION-LIFECYCLE.md) |
 | T06 | E01–04 逻辑已确认；正式退出 Open | [T06 §5](INTELLIGENT-EVOLUTION.md) |
-| 软件联合设计 | J06 正式设计基线 Accepted（2026-12-10，F1–F5 已批准）；P01 DP01 设计准入已批准，TD03/07/08 待 P02 反证及退出复核，M0/M1 授权仍独立 | [现行软件详细设计](architecture/software/README.md#j06) |
+| 软件联合设计 | J06 正式设计基线 Accepted（2026-12-10，F1–F5 已批准）；P02 已独立复核，维护者已确认详细设计收尾，生效条件见 J06 §7。工程授权与验收独立 | [现行软件详细设计](architecture/software/README.md#j06) |
 
 各专项原退出证据、确认记录、限制及未决项以所有者为准；不重开 T02–04，不将后续软件候选自动视为已批准，也不由理论退出推定工程授权。任务状态以 GitHub Issue 为准。此前完整状态沿革见[固定历史版本](https://github.com/LordVenatagon/dsh-worknerve/blob/806401e6f3f2e77822ce752bfed970e695c59962/docs/DEVELOPMENT-GOVERNANCE.md#85-当前落地)。
 

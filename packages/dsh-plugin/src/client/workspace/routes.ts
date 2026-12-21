@@ -25,7 +25,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     const exception = calendarMark(v, date);
     const weekend = !exception && (dow === 0 || dow === 6);
     const tone = exception?.kind ?? (weekend ? 'weekend' : 'weekday');
-    const off = exception ? (exception.project ? msg('项') : '') + (exception.kind === 'holiday' ? msg('休') : msg('班')) : '';
+    const off = exception ? (exception.kind === 'holiday' ? msg('休') : msg('班')) : '';
     const appointments = v.agenda.get(date)?.length ?? 0;
     const meta = date + ' ' + weekday(dow) + (exception ? ' · ' + exception.label : '')
       + (appointments ? ' · ' + appointments + msg(' 项订阅日程') : '');
@@ -195,7 +195,7 @@ export function routes(ui: UI, overviewOpen = false) {
     const name = r.title;
     const middle = point(route.center);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
-    const { targets, grouped, short, groupCenters } = stageMarks(ui, route, middle.y);
+    const { targets, named, grouped, short, groupCenters } = stageMarks(ui, route, middle.y);
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
       buttons.push(...targets);
       for (const x of groupCenters) pins.push({ x, y: middle.y, w: 38, h: 23, reserved: true });
@@ -451,11 +451,13 @@ export function routes(ui: UI, overviewOpen = false) {
         const deep = near && z > 2.35 && !selected?.task;
         const w = Math.max(deep ? 162 : urgent(nodeDue) ? 108 : detail ? 82 : 46, measure(a.title, isCurrent ? 15 : 13) + 11);
         const offset = z < 1.6 ? 1 : (isCurrent || s.branches[0]?.y > s.y) ? -1 : 1;
-        const dy = deep ? 66 : nav.aligned ? (detail ? (grouped.has(s) ? 37 : 31) : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
+        const onBand = !deep && anchor && nav.aligned && !nav.backdrop && named.has(s);
+        if (onBand && !detail) continue;
+        const dy = onBand ? 27 : deep ? 66 : nav.aligned ? (detail ? (grouped.has(s) ? 37 : 31) : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
         const pad = Math.max(0, (112 - 2 * unit * nav.c.z * nav.c.time) / 2);
         const packed = alignedStops?.get(s.id);
         const push = packed != null ? packed - p.x : z < 1.55 ? (isCurrent ? -1 : isNext ? 1 : 0) * pad : 0;
-        labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : detail ? 44 : 25,
+        labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : onBand ? 23 : detail ? 44 : 25,
           priority: (focus && isCurrent ? 55 : 0) + (isCurrent ? 97 : isNext ? 96 : !anchor ? 91 : 63) + (near ? 22 : 0),
           alpha: strength * smooth(isCurrent || isNext ? .32 : .48, isCurrent || isNext ? .56 : .7, z),
           offsets: packed != null ? [[push,dy],[push + 10,dy],[push - 10,dy],[push,dy + 8],[push,-dy - 10]]
@@ -464,8 +466,8 @@ export function routes(ui: UI, overviewOpen = false) {
             [[push, offset * dy], [0, offset * dy], [-w * .23, offset * dy], [w * .23, offset * dy], [0, -offset * dy],
             [w * .5 + 18, 0], [-w * .5 - 18, 0]],
           className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
-          hint, onClick: choose, props: { 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
-          content: h('span', null, h('b', null, a.title),
+          hint, onClick: choose, props: { 'aria-label': hint, 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
+          content: h('span', null, !onBand && h('b', null, a.title),
             detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? msg('同日 ') + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? msg('已超期 ') : nodeDue?.state === 'today' ? nav.today === v.today ? msg('今天到期 ') : msg('到期 ') : msg('下一步 ')) + md(s.date)
               : isCurrent ? msg('当前 · ') + md(s.date) : dateText),
             deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,

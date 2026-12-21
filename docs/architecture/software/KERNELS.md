@@ -143,7 +143,7 @@ sequenceDiagram
  T->>D: BEGIN IMMEDIATE, verify current epoch/generation/guard and checkpoint
  T->>D: Check exact receipt and all input versions
  alt same committed id and digest, currently allowed
- D-->>T: Existing receipt; no new write/event
+ D-->>T: Existing receipt, no new write/event
  else valid new unit and current basis
  T->>D: Apply facts/relations/evidence/resolution/events/checkpoint/coverage/journal/receipt atomically
  T->>D: COMMIT
@@ -153,15 +153,17 @@ sequenceDiagram
  C->>P: Eligible events and affected dependencies
  P->>T: CAS personal state + intent/receipt + cursor
  else stale/conflict/invalid
- T->>D: Rollback; do not advance cursor
+ T->>D: Rollback, do not advance cursor
  end
  Note over T,D: Uncertain commit outcome: reconcile durable receipt before retry
- Note over C,P: Final fence recheck before delivery; old views invalidated
+ Note over C,P: Final fence recheck before delivery, old views invalidated
 ```
 
 Commit steps: trusted admission→bounded network/map→validation→single owner transaction admission→durable fence, exact receipt identity and digest, checkpoint & version comparisons→reconcile safe qualified records/closed references→write all required authoritative changes & internal journal and receipt→commit→notify outside txn. Duplicate replay of same digest returns authorized prior outcome, not a new event; mismatching digest integrity failure. Reject stale basis/epoch/generation/guard before write, no partial watermarks. No network/model/long worker wait inside transaction. Known revoke closes local admission/delivery immediately; writer and persistent revoke are serialized in one trusted boundary; already-linearized commit may complete privately, cannot be newly served under old permission. Ack revoke only on proven durable update, persistence failure fail closed across restart. Cancel is not rollback evidence; unknown outcome lookup receipt, if no receipt and state recovery proven safe, retry same unit key/digest/current authorization; no blind advance. Source failure doesn't invalidate independent others; no unauthorized replay. Corruption/failing rollback isolate owner, no silent reset of authority; derived index rebuild only from safe input, not clearing seen/receipt.
 
 Internal journal sequence not public revision. Initial authorized baseline + durable delta only if compatible current scope/fence/semantic lineage and continuity verified; rc.2 baseRevision must match, revision monotonic not necessarily +1. Initial implementation may use snapshot invalidation fallback where reliable delta not yet proven, but final PER/CTX requirements and FR not waived. Internal journal wakeups may coalesce; business occurrence/receipt durable. Consumer cursor, due work and attention intent atomically persisted; compaction only after relevant durable obligations and retention policy, gap -> authorized resnapshot/recovery (history only when live continuity unproven). Restore from backup reverify current guard/epoch and cannot resurrect old permissions or claim all missing notifications were sent.
+
+**NextGen 工作区事务。** [存储实现](../../../packages/worknerve/src/infrastructure/nextgen-store.ts)在 `BEGIN IMMEDIATE` 内复核工作区 epoch、当前授权代次及任务组合所依赖的前版。新观察的业务数据、任务读取记录、命令回执和历史快照在同一事务内提交。只有提交成功后才向进程内订阅者发送本次变化。重放命中已有回执时不再发布一次业务变化。调用者还可能在提交后失去读取资格，故不能用调用返回值反推事务结局。见[两种不可用结果的对照](#nextgen-observe)。
 
 ### 5. Example and test gates (same C08/PER/FR/P2/EP)
 
@@ -637,6 +639,8 @@ stateDiagram-v2
 
 固定 DSH 源码证据：[pipeline.ts finalizer/observer](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/tools/src/pipeline.ts#L527-L546)、[post-execute](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/tools/src/pipeline.ts#L611-L648)、[batch.ts Session append](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/tools/src/batch.ts#L255-L258)、[agent.ts pre-step modelSelection](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/core/agent-loop/src/agent.ts#L298-L301)。同步 finalizeContent 是探针候选，非已证 B1；tools/result 是观察而非撤权拦截。未验证实际安装 DSH/IPC/最终 handoff。
 
+**NextGen 订阅与重新授权。** [工作区视图](../../../packages/worknerve/src/composition/nextgen.ts)固定打开时的主体和授权代次。撤权终止旧订阅；重新授权后必须创建新视图，旧查询、订阅及在途采集不能沿用新授权。若在收到 `invalidate` 的回调内撤权，旧订阅可以已经知道版本变化，但不得再收到该版业务快照。已提交的版本仍由 DD-01 管理。后续仅按当前权限读取，不能为确认上次操作而向旧调用者补发结果。见[交错复验](#nextgen-observe)。
+
 ### 5. 文件结构（承接 §13，不新增包）
 
 ```text
@@ -920,6 +924,52 @@ commitOwnedBatchIfCurrent 是内部伪代码的流程名，不新增通用事务
 **D. 净收益与退出。** 首代使用 SQLite 现有正反向索引 + 范围保守失效，不默认自建差分集合引擎、通用状态机、持久队列或每对象 timer。性能证据复用 H3/H5/DP04 和原 P2/FR：同 fixture 对比独立全量求值与对象级，记录实际被评估根数、查询计划、per-scope backlog/延迟、P95/P99、CPU/RSS、长任务、实际授权/事件恢复及维护复杂度；先排除无界查询/粗失效/重复采集等结构性问题。只在纯集合重算确为瓶颈且减少资源或代码维护成本足以抵消额外依赖、复制/订阅/版本一致性负担时，评估 TanStack DB 稳定版本的只读授权投影；无明显净收益则跳过，不使其成为 M1/M2 前置。Effect stable core 仍承接生命周期与调度，原生对照按已有 H3；不再逐框架开新理论专项。
 
 本轮另做本地 Python SQLite 3.46.1 临时合成库实际检查（500 req、1 dep、change_log、progress、obs、occurrence、basis；无 Effect/Node、无真实权限、无性能测量，非生产 schema/独立 oracle）：初始 dep root1 ok，写 seq1 failed/seq2 ok，在更新 obs/occurrence 后、progress 前抛异常回滚，结果 (obs count, occurrence count, cut)=(0,0,0)；重试影响根 [1]、当前 failed=0 且两个 occurrence ID 均保留；关闭重开同 prefix 不重复消费，cut=2/count=2；seq3 root1 failed、seq4 移至 root2，旧新根 [1,2]，结果 [(1,0),(2,1)]；捕获 material/dirty/epoch 后先写新 material、dirty 未更新的 CAS 拒绝；捕获后增加 epoch 的 CAS 拒绝。8/8 手工明确断言通过（含受影响根固定预期比较，未对全部500需求独立求值、无真实 crash/并发/权限证明）；临时库已清理，未归档独立脚本，不把此处当可复现正式验收报告或性能跑分。原 RK-R01–04、H2–5/DP01–04、XCON、FR/P2/EP 保持；完整实际 evaluator、真实 Effect、Node26/Windows/DSH、可靠性/性能、独立接手及用户最终设计确认仍开放。未改代码/依赖/任务/协议/发布标准。下一步回归 J06 已有主线的 Host Bridge / Context / Presentation 组合交付接缝，按真实宿主 gate 与 P2 而非扩展更多技术候选收敛。
+
+<a id="nextgen-observe"></a>
+
+#### NextGen 工作区订阅的提交、失效与重连
+
+[DD-01](#dd-01) 决定已提交的事实，[DD-02](#dd-02) 决定此刻谁可读取。当前本机试用通过 [observe](../../../packages/worknerve/src/composition/nextgen.ts) 订阅当前工作区，先注册监听，再发获准基线。显式历史版本只能查询。重连时从当前完整快照恢复视图，不能由此推定断开期间每个事件均已投递。
+
+```mermaid
+sequenceDiagram
+    participant C as 采集调用
+    participant S as SQLite 事务
+    participant V as 授权视图
+    participant U as 订阅者
+    C->>S: 复核授权、前版并写入观察
+    alt 写入历史快照前发生错误
+        S->>S: 回滚
+        S-->>C: unavailable
+        Note over V,U: 没有本次失效通知或快照
+    else 提交成功
+        S->>S: COMMIT
+        S->>V: 通知已提交版本
+        V->>U: invalidate
+        alt 回调内立即撤权
+            U->>V: 撤销当前主体授权
+            V-->>U: closed revoked
+            Note over C,V: 本次调用可返回 unavailable，提交仍有效
+        else 授权仍有效
+            V->>S: 重读当前快照并复核
+            V-->>U: snapshot 与版本依据
+        end
+    end
+```
+
+[客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)把失效版本作为后续快照的最低版本，不能拿通知局部改写旧数据。接收快照要核对当前工作区选择器、版本、摘要及来源修订。跨日 `outlook` 只更新同一依据上的日期投影，不能替代新快照。依据冲突时关闭出错的读取路径；同一依据上日期未推进，或旧依据仍落后于待收版本时，不采用该派生更新。回执不明时先按当前授权对账，不据 `unavailable` 自动重复推进来源。
+
+**可独立复验的交错顺序。** 在一次性 SQLite 库用 R-101 验证样本 1 和星港、青禾任务样本 1 建立 v1，保持需求修订为 1。全程记录订阅顺序，另查持久化结果。星港返回可控等待，青禾允许独立刷新。
+
+| 步骤 | 操作 | 独立判据 |
+| --- | --- | --- |
+| 事务内失败 | 仅在临时库为 `nextgen_snapshot_version` 插入前设置中止触发器，刷新青禾到样本 2，随后移除触发器 | 返回 `unavailable`，当前快照及命令回执、历史快照、任务读取和未读行数不变。订阅仍只有 v1 基线 |
+| 并发与重连 | 双源刷新等星港时，单独提交青禾第 14 版形成 v2。取消订阅，再断开青禾形成 v3，同修订恢复形成 v4，重新订阅 | 旧流依次收到 v1、失效 v2、快照 v2、取消关闭。新流首帧为 v4，无需先收到 v3 |
+| 迟到与重放 | 释放旧双源读取，让星港返回断连。再单独重复读取青禾第 14 版 | 前者为 `stale`，不得以相同修订覆盖中间断连与恢复。后者为重放。快照保持 v4，两次均不产生新帧 |
+| 读中撤权 | 再次挂起双源读取，撤权后立即重授，再释放旧读取 | 旧调用不可用，旧视图拒绝查询，原订阅因撤权关闭，仍为 v4 |
+| 提交后撤权 | 新视图订阅，青禾第 15 版提交为 v5，在失效回调中立即撤权 | 调用返回 `unavailable`。该流只有 v4、失效 v5、撤权关闭。重启仍无权限，显式重授并新建视图首帧为 v5。重复读取命中原回执，不产生 v6 |
+
+另跑[客户端帧测试](../../../tests/integration/nextgen-client.test.mjs)核对迟到、冲突及断线恢复。上述试验覆盖单进程工作区、受控交错和协议帧。不能据此关闭通用求值器的旧计算提交、持久消费进度、崩溃恢复及真实宿主传输验证。
 
 ### 4. 时间驱动、持久化和反例
 

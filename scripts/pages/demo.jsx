@@ -155,7 +155,7 @@ function Demo({ mode, reset }) {
     {dialog && <Dialog onClose={() => setDialog('')}>
       {dialog === 'session' ? <Session reads={reads} /> : <>
         <h2 id="dialog-title">{msg('WorkNerve 交互演示')}</h2>
-        <p>{msg('点需求名看全程，点时间条看阶段，点事件读记录。滚轮浏览，Ctrl + 滚轮缩放。日期栏滚轮只调时间。滑到阶段边缘后继续长滑，松手切到相邻阶段。按 Esc 返回。')}</p>
+        <p>{msg('点需求名看全程，点时间条进入阶段，点阶段序号切换。Ctrl + 滚轮缩放，在详情初始视野向下滚一格回总览。日期栏滚轮只调时间。长滑到边缘可切换阶段，Esc 逐级返回。')}</p>
         <p>{msg('「两次改期」从 12 月 15 日的独立来源开始。「共享日历」和「迁移复测」使用 12 月 16 日的另一组合成记录。')}</p>
         <p>{msg('今天线跟随设备本地时间。交付判断按演练日期计算，点左上角观察日或使用地图工具可定位。页面回放构建时生成的公开合成数据。已读和授权操作只影响本次演示。这里没有接入 DSH 会话、企业系统或在线模型。')}</p>
         <a href="https://github.com/LordVenatagon/dsh-worknerve">{msg('查看项目与本机试用说明')}</a>
