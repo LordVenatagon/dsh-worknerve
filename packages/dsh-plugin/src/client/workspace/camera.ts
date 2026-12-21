@@ -25,6 +25,8 @@ export class CameraDriver {
   stack: Bookmark[] = [];
   root: HTMLElement | null = null;
   private motion = 0;
+  private focusRevision = 0;
+  retainFocus() { this.focusRevision++; }
   // Transient animation coordinates are never saved as a separate map level.
   private flight?: { key: string; y: number; reveal: number; slide: number; outside?: Camera };
   private recoil = 0;
@@ -190,7 +192,9 @@ export class CameraDriver {
     if (!focus) return this.c;
     const { stage, route } = focus;
     const neighbor = route.stops[route.stops.indexOf(stage) + Math.sign(this.preview)];
-    const dx = !this.reduced && this.preview && neighbor?.date && stage.date ? neighbor.x - stage.x : 0;
+    const anchor = (s: typeof stage) => s.timing.center != null ? s.timing.center * unit : s.x;
+    const dx = !this.reduced && this.preview && neighbor && (neighbor.date || neighbor.timing.center != null)
+      && (stage.date || stage.timing.center != null) ? anchor(neighbor) - anchor(stage) : 0;
     const span = this.d.width / (this.c.z * this.c.time);
     return { ...this.c, x: this.c.x + clamp(dx, -span, span) * maxPreviewShift * Math.abs(this.preview) / readyProgress,
       y: route.center.y + (this.middle.y - this.dock.y) / this.c.z };
@@ -262,7 +266,7 @@ export class CameraDriver {
     let opener = group ? 'button[data-stage-group]' + attr('place', group)
       : data?.returnList ? 'button' + attr('stage-list', data.returnList) : undefined;
     if (!opener && data && active) {
-      for (const name of ['record-group', 'stage-start', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
+      for (const name of ['record-group', 'stage-start', 'phase-field', 'stage-open', 'stage-time', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
         const value = active.getAttribute('data-' + name);
         if (!value) continue;
         opener = 'button' + attr(name, value) + (data.place ? attr('place', data.place) : '');
@@ -278,8 +282,9 @@ export class CameraDriver {
     this.stack = [...history, { c, onReturn, focus, opener }];
   }
   private focus(key?: string, marker?: string, opener?: string) {
+    const revision = this.focusRevision;
     requestAnimationFrame(() => {
-      if (!this.root) return;
+      if (!this.root || revision !== this.focusRevision) return;
       const id = key && CSS.escape(key);
       const located = marker && this.root.querySelector<HTMLElement>('button[data-located="' + CSS.escape(marker) + '"]');
       const el = opener && this.root.querySelector<HTMLElement>(opener) || located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
@@ -351,12 +356,13 @@ export class CameraDriver {
     this.zooming = false;
     this.stop();
     this.zooming = !!anchor;
+    // A later user action wins. Closing the previous panel may itself
+    // move focus during this animation and must not cancel the transfer.
+    const revision = ++this.focusRevision;
     if (!anchor) this.zoomPath = undefined;
     this.initial = false;
     const c = this.c, goal = this.safe(dest);
     if (!goal.key || !this.view.taskHistory.get(goal.key)?.some(e => e.id === goal.event)) delete goal.event;
-    const a = projection(c, this.d).point(goal);
-    const span = length(a, this.middle) / Math.max(1, Math.min(this.d.width, this.d.height));
     const entering = resolveFocus(this.world, goal.key);
     const focus = entering ?? leaving;
     const sameRoute = entering && leaving && entering.route === leaving.route;
@@ -365,7 +371,6 @@ export class CameraDriver {
       - leaving.route.stops.indexOf(leaving.stage)) : 0;
     const startY = focus && !leaving ? this.railY(c, focus.route.row.r.id) : dock.y;
     const endY = focus && !entering ? this.railY(goal, focus.route.row.r.id) : 48;
-    const hump = fly && !sameRoute ? clamp(Math.log(Math.max(1, span * 1.3)), 0, 2.1) : 0;
     if (!ms || this.reduced) {
       this.c = goal;
       this.notify();
@@ -385,7 +390,7 @@ export class CameraDriver {
         lens.y += (goal.y - end.y) * p;
       } else {
         lens = { x: mix(c.x, goal.x, p), y: mix(c.y, goal.y, p),
-          z: clamp(c.z * Math.exp(Math.log(goal.z / c.z) * p - Math.sin(p * Math.PI) * hump), minZoom, maxZoom),
+          z: c.z * Math.pow(goal.z / c.z, p),
           time: c.time * Math.pow(goal.time / c.time, p) };
       }
       if (t >= 1) {
@@ -393,7 +398,7 @@ export class CameraDriver {
         this.c = goal;
         this.destination = null;
         this.motion = 0;
-        done?.();
+        if (revision === this.focusRevision) done?.();
       } else {
         if (focus && !anchor) {
           const moving = !!entering !== !!leaving || crossing || entering?.branch !== leaving?.branch;
@@ -401,10 +406,10 @@ export class CameraDriver {
             outside: !entering ? goal : !leaving ? c : undefined,
             reveal: !moving ? 1 : !entering ? 1 - p : leaving ? .28 + .72 * p : p,
             slide: direction * (1 - p) };
-          // Keep the selected milestone on a smooth screen-space path when
+          // Keep the selected interval on a smooth screen-space path when
           // its time window changes, including entry from a distant overview.
-          if (moving && focus.stage.date) {
-            const at = focus.stage.x;
+          if (moving && (focus.stage.date || focus.stage.timing.center != null)) {
+            const at = focus.stage.timing.center != null ? focus.stage.timing.center * unit : focus.stage.x;
             const sx = mix(projection(c, this.d).x(at), projection(goal, this.d).x(at), p);
             lens.x = at + (this.middle.x - sx) / (lens.z * lens.time);
           }

@@ -78,20 +78,17 @@ export class ZoomIntent {
   private previous = -Infinity;
   private sign = 0;
   private locked = false;
-  private outward = 0;
   reset() {
     this.locked = false;
-    this.outward = 0;
     this.previous = -Infinity;
   }
-  wheel(delta: number, now: number, atOverview: boolean, atFrame: boolean) {
+  wheel(delta: number, now: number, atOverview: boolean) {
     if (now - this.previous > 240 || Math.sign(delta) !== this.sign) this.reset();
     this.sign = Math.sign(delta);
     this.previous = now;
     if (this.locked) return 'hold';
-    if (delta > 0 && !atOverview && atFrame) {
-      this.outward += delta;
-      if (this.outward < 32) return 'hold';
+    // A detail is a navigation choice, independent of its current scale.
+    if (delta > 0 && !atOverview) {
       this.locked = true;
       return 'return';
     }

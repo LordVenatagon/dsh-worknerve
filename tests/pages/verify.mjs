@@ -60,9 +60,28 @@ try {
     const closeMenu = async () => { if (width === 390) await page.keyboard.press('Escape'); };
     const band = app.locator('[data-stage-span="PH-104-4"]');
     await expect(band).toBeVisible();
+    const interval = async (mode, id, from, to, kind) => {
+      const selector = '[data-ribbon="' + mode + '"][data-stage-span="' + id + '"]';
+      const range = app.locator(selector);
+      await expect(range).toHaveAttribute('data-source', kind);
+      const endpoints = await range.evaluate(el => [+el.dataset.stageStart, +el.dataset.stageEnd]);
+      assert.deepEqual(endpoints, [Date.parse(from) / 86400000, Date.parse(to) / 86400000 + 1]);
+      return range;
+    };
+    const migration = mode => interval(mode, 'PH-104-4', '2026-12-13', '2026-12-16', 'plan');
+    await migration('map');
     if (width === 1440) {
       await expect(band.locator('strong')).toHaveText('迁移测试');
       await expect(band.locator('[data-band-tick="PH-104-4"]')).toBeVisible();
+      // A two-hour run and the earlier date supplied for its stage remain separate.
+      const work = app.locator('[data-stage-span="PH-108-1"][data-source=tasks]');
+      const duration = await work.evaluate(el => (+el.dataset.stageEnd - +el.dataset.stageStart) * 24);
+      assert.ok(Math.abs(duration - 2) < .001);
+      const paint = await work.locator(':scope > span').boundingBox();
+      const date = await app.locator('[data-pin="PH-108-1"]').boundingBox();
+      assert.ok(date.x + date.width < paint.x && paint.width < (await work.boundingBox()).width);
+      await work.click({ trial: true });
+      await app.locator('[data-pin="PH-108-1"]').click({ trial: true });
     }
     await band.click();
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
@@ -105,9 +124,20 @@ try {
     await opener.click();
     await expect(app).toHaveAttribute('data-target', 'R-104');
     await page.waitForTimeout(400);
-    await app.locator('[data-life-stage="PH-104-4"] [data-label="PH-104-4"]').click();
+    await migration('requirement');
+    await interval('requirement','PH-104-5','2026-12-17','2026-12-17','plan');
+    await expect(app.locator('[data-stage-span="PH-104-6"]')).toHaveCount(0);
+    await expect(app.locator('[data-life-stage="PH-104-4"] [data-label="PH-104-4"]')).toContainText('12/13 – 12/16');
+    // Click the interior of the time field between the tasks.
+    await app.locator('[data-phase-field="PH-104-4"]').click();
     await page.waitForTimeout(450);
     await expect(app.locator('[data-stage-list]')).toContainText('4/6');
+    const selected = await migration('focus');
+    await expect(selected).toHaveAccessibleName(/迁移测试.*阶段计划 12\/13 – 12\/16.*实际开始.*结束未知.*任务覆盖/);
+    await expect(app.locator('[data-stage-open="PH-104-4"][data-source=actual]')).toBeVisible();
+    const painted = await selected.locator(':scope > span').boundingBox();
+    const pixels = await app.evaluate(el => +el.dataset.depth * +el.dataset.timeScale * 48);
+    assert.ok(Math.abs(painted.width - 4 * pixels) < 1, 'paint all four days under the same ruler');
     const box = await app.locator('[data-task-line="T-104-4-1"]').boundingBox();
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
     if (width === 390) {
@@ -129,11 +159,44 @@ try {
     } else {
       await page.mouse.move(x, y);
       await page.keyboard.down('Control');
-      await page.mouse.wheel(0, 120);
+      await page.mouse.wheel(0, -180);
+      await page.waitForTimeout(170);
+      const zoomed = await app.evaluate(el => +el.dataset.depth * +el.dataset.timeScale * 48);
+      assert.ok(zoomed > pixels * 1.5);
+      await page.mouse.wheel(0, 8);
       await page.keyboard.up('Control');
       await page.waitForTimeout(480);
     }
     assert.deepEqual(await view(), before, 'restore original overview from a nested stage');
+    // Use the painted center, including when the hit target extends beyond
+    // a narrow band. No invisible flag or nearby chooser may steal the tap.
+    const openBand = async (id, offset) => {
+      const from = await view();
+      const rect = await app.locator('[data-stage-span="' + id + '"] > span').boundingBox();
+      const cx = rect.x + (offset ?? rect.width / 2), cy = rect.y + rect.height / 2;
+      if (width === 390) await page.touchscreen.tap(cx, cy);
+      else await page.mouse.click(cx, cy);
+      await expect(app).toHaveAttribute('data-target', id);
+      await page.waitForTimeout(440);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(440);
+      assert.deepEqual(await view(), from, 'return to the same timeline');
+    };
+    await page.keyboard.press('0');
+    await page.waitForTimeout(460);
+    await openBand(width === 390 ? 'PH-104-3' : 'PH-104-5');
+    if (width === 390) await openBand('PH-108-1'); // Two hours amid longer stages.
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(440);
+    // The ruler compresses dates without reducing row height.
+    const ruler = await app.locator('[data-ruler]').first().boundingBox();
+    await page.mouse.move(ruler.x + ruler.width / 2, ruler.y + ruler.height / 2);
+    for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(45); }
+    await page.waitForTimeout(460);
+    const day = await app.locator('[data-stage-span="PH-104-5"] > span').boundingBox();
+    assert.ok(day.width > 1 && day.width < 20, 'one narrow day');
+    await openBand('PH-104-5');
+    if (width === 390) await openBand('PH-104-4', 2); // Just inside the stage boundary.
     await app.locator('[data-mine-toggle]').click();
     await expect(app.locator('[data-mine-pane]')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -142,6 +205,7 @@ try {
 
     await open('两次改期');
     await expect(app).toHaveAttribute('data-target', 'R-101');
+    await interval('requirement','PH-101-2','2026-12-11','2026-12-18','plan');
     await click('接收第一次改期');
     await click('接收第二次改期');
     await click('核对会话');

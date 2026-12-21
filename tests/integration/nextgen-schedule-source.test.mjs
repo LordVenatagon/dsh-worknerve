@@ -1,3 +1,4 @@
+import { beforePhaseWindows, dropPhaseWindows } from './fixtures/legacy-phase-windows.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,7 @@ function incoming(revision = 7, options = {}) {
   const occurredAt = revision === 7 ? '2026-12-15T02:30:00Z' : '2026-12-15T06:45:00Z';
   return readRequirementReadUnit(createBuiltinSyntheticRequirementsSource({ revision, date, occurredAt, ...options }));
 }
-async function setup(t) {
+async function setup(t, source = buildR101SourceBaseline()) {
   const dir = mkdtempSync(join(tmpdir(), 'nextgen-source-'));
   const options = { databasePath: join(dir, 'trial.sqlite'), r101Stream: 'case' };
   let runtime = createNextGenWorkspaceRuntime(options);
@@ -26,7 +27,7 @@ async function setup(t) {
     runtime.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   });
-  assert.equal((await runtime.ingest(buildR101SourceBaseline())).status, 'ok');
+  assert.equal((await runtime.ingest(source)).status, 'ok');
   return {
     get runtime() { return runtime; }, options,
     restart() { runtime.close(); runtime = createNextGenWorkspaceRuntime(options); },
@@ -35,8 +36,21 @@ async function setup(t) {
   };
 }
 
-test('two-page schedule updates the portfolio, both SQL reads, source evidence, receipts and replay across restart', async t => {
+test('delivery changes preserve separately supplied stage time across SQL reads and restarts', async t => {
   const env = await setup(t);
+  const original = env.read().requirements[0].phases;
+  assert.equal(original[1].plannedWindow.start, '2026-12-11');
+  for (const version of [7, 8]) {
+    assert.equal(await env.receive(incoming(version)), 'ok');
+    env.restart();
+    const scoped = env.runtime.query('A', { kind: 'requirement', requirementId: 'R-101' });
+    assert.deepEqual(scoped.requirement.phases, original);
+    assert.deepEqual(env.read().requirements[0].phases, original);
+  }
+});
+
+test('two-page schedule updates the portfolio, both SQL reads, source evidence, receipts and replay across restart', async t => {
+  const env = await setup(t, beforePhaseWindows(buildR101SourceBaseline()));
   const view = env.runtime.openView('A');
   const events = [];
   view.observe({ kind: 'workspace' }, { onEvent: e => events.push(e.type) });
@@ -71,7 +85,8 @@ test('two-page schedule updates the portfolio, both SQL reads, source evidence, 
   env.runtime.close();
   const old = new DatabaseSync(env.options.databasePath);
   try {
-    old.exec(`DROP TABLE nextgen_task_read;
+    old.exec(`${dropPhaseWindows}
+      DROP TABLE nextgen_task_read;
       DROP TABLE nextgen_task_assignment;
       DROP TABLE nextgen_task_identity;
       ALTER TABLE nextgen_task DROP COLUMN assignment;

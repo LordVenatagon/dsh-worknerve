@@ -152,13 +152,16 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   const interval = await attr('duration', 'T-104-4-1').boundingBox();
   assert.ok(interval.x < calendar.x + calendar.width && interval.x + interval.width > calendar.x,
     'linked zoom at the left margin keeps work visible');
-  await burst(120, 4, edge);
-  await assertRestored(opening, 'reverse an edge zoom');
+  assert.ok(px(await read()) > px(opening) * 2);
+  await burst(8, 1, edge);
+  await assertRestored(settled, 'a single fine wheel delta returns even after zooming into a stage');
+  await req.click();
+  await delay(450);
+  await entry.click();
+  await delay(450);
   await burst(-120, 2, stagePoint);
   assert.ok(px(await read()) > px(opening) * 2);
   await burst(120, 6, stagePoint);
-  await assertRestored(opening, 'a single gesture stops at fitted detail despite its inertial tail');
-  await burst(120, 1, stagePoint);
   await assertRestored(settled, 'Ctrl+wheel leaves the entire requirement and restores intermediate zoom');
   await expect(req).toBeFocused();
   await snap('viewport-wheel-return');

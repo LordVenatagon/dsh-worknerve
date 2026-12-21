@@ -1,4 +1,5 @@
 import { msg } from './locale.ts';
+import { savedTime } from './viewport.ts';
 import { readyProgress } from './stageSwipe.ts';
 import { taskInterval } from './workIntervals.ts';
 import { day, type Phase, type Task, type View } from './data.ts';
@@ -36,6 +37,7 @@ export function phaseExtent(v: View, focus: Focus) {
   const { route, stage, branch } = focus;
   const tasks = branch ? [branch] : stage.branches;
   const times = tasks.flatMap(b => schedule(v, b.source).points);
+  if (!branch) times.push(...stage.timing.limits);
   if (stage.date) times.push(day(stage.date));
   // A nearby design revision, work result or advisory belongs on this same
   // clock. A years-old reference must not flatten a week of current work.
@@ -56,15 +58,21 @@ export function phaseExtent(v: View, focus: Focus) {
 
 export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number) {
   const { route, branch } = focus;
-  const { first, last } = phaseExtent(v, focus);
+  const extent = phaseExtent(v, focus);
+  // A brief source window deserves an hour-level view. The milestone
+  // and distant materials remain reachable through the full pan extent.
+  const period = focus.stage.timing.actual?.band ?? focus.stage.timing.plan?.band;
+  const brief = !branch && period?.precision === 'minute' && period.to - period.from < 1;
+  const first = brief ? period.from : extent.first, last = brief ? period.to : extent.last;
   const margin = size.width < 600 ? 56 : 122;
   const usable = Math.max(size.width * .6, size.width - margin * 2);
-  const px = Math.min(branch ? 298 : 187, usable / Math.max(branch ? 2 : 3.4, last - first));
+  const px = brief ? usable / Math.max(1 / 48, last - first)
+    : Math.min(branch ? 298 : 187, usable / Math.max(branch ? 2 : 3.4, last - first));
   // Preserve the independent ruler setting across business gestures.
   // Adjust its multiplier only if the spatial lens reaches its limits.
   const natural = px / (unit * timeScale);
   const z = clamp(natural, .7, 7.2);
-  const time = z === natural ? timeScale : clamp(px / (unit * z), .5, 3.5);
+  const time = savedTime(z === natural ? timeScale : px / (unit * z), z);
   return { x: (first + last) / 2 * unit, y: route.center.y, z, time };
 }
 
