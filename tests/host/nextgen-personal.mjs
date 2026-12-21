@@ -73,7 +73,7 @@ export async function personalJourney({ page, app, attr, button, key, read, snap
   await query.fill('R-101');
   await button('所有动态').tap();
   await expect(query).toHaveValue('R-101');
-  await expect(activity.getByRole('status')).toContainText('16 条');
+  await expect(activity.getByRole('status')).toContainText('18 条');
   await button('与我相关').tap();
   const locate = attr('locate-reading', 'DOC-101-DESIGN-R3');
   await locate.tap();
@@ -130,7 +130,7 @@ export async function personalJourney({ page, app, attr, button, key, read, snap
   await last.tap();
   await key('Escape');
   await expect(attr('reading', id)).toBeFocused();
-  await expect(activity.getByRole('status')).toContainText('129–151 / 151');
+  await expect(activity.getByRole('status')).toContainText('129–157 / 157');
   for (const [record, time] of [['EVD-REV2-R101-1', '16:20:05'], ['ACT-REV2-R101-1', '16:20']]) {
     await query.fill(record);
     await attr('reading', record).tap();

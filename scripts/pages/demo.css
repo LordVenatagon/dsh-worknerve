@@ -77,3 +77,14 @@ body { font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-ser
   .guide a { padding-inline: 5px; }
   .extras button { min-width: 32px; }
 }
+
+/* Standalone help and access notices share the workbench palette. */
+#demo:has(.wn[data-theme=dark]) { color-scheme:dark; color:#e6edf4; background:#151e28; }
+#demo:has(.wn[data-theme=dark]) .demo-info { background:#202c39; }
+#demo:has(.wn[data-theme=dark]) .demo-info :is(p,small) { color:#c0cedc; }
+#demo:has(.wn[data-theme=dark]) .demo-info :is(a,strong) { color:#85decf; }
+#demo:has(.wn[data-theme=dark]) .demo-info .dismiss:hover { background:#304153; }
+@media (prefers-color-scheme:dark) {
+  #demo:has(.blocked) { color-scheme:dark; color:#e6edf4; background:#151e28; }
+  .blocked p { color:#c0cedc; }
+}

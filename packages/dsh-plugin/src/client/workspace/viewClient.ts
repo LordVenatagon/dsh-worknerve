@@ -1,6 +1,7 @@
+import { msg } from './locale.ts';
 import { createViewStore } from '@worknerve/presentation/structure';
 import { nextGenDeadlineState, type NextGenObserveEvent, type NextGenOutlook, type TaskSource } from '@worknerve/contracts/nextgen';
-import { day, iso, project, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
+import { day, iso, projectLocal, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
 import { responseTimeout, watchStream } from './streamWatch.ts';
 import { clearSceneStorage } from './scene.ts';
 
@@ -235,7 +236,7 @@ export function createWorkspaceClient() {
               || basis.digest !== snapshot.digest || basis.sourceRevision !== snapshot.sourceRevision
               || !validOutlook(outlook, snapshot.outlook)) return fail();
             if (outlook.date <= snapshot.outlook.date || basis.version < expected) return;
-            const view = project({ ...snapshot, outlook }, viewer);
+            const view = projectLocal({ ...snapshot, outlook }, viewer);
             return publish({ ...current, view });
           }
           if (frame.type === 'calendar') {
@@ -263,7 +264,7 @@ export function createWorkspaceClient() {
           if (previous.outlook?.clock && (snapshot.outlook?.clock !== previous.outlook.clock
             || (snapshot.businessTimeZone === previous.businessTimeZone && snapshot.outlook.date < previous.outlook.date)))
             return fail();
-          const view = project(snapshot, viewer);
+          const view = projectLocal(snapshot, viewer);
           expected = snapshot.version;
           if (current.state === 'ready' && current.view.snapshot.workCalendar &&
             (!snapshot.workCalendar || snapshot.workCalendar.sequence < current.view.snapshot.workCalendar.sequence)) return fail();
@@ -337,7 +338,7 @@ export function createWorkspaceClient() {
       if (!signal.aborted && action === 'revoke') return reset('revoke-failed');
       if (!signal.aborted && action === 'next') return reset('error');
       if (!signal.aborted) publish({ ...getSnapshot(), failure: reading
-        ? '查看状态未保存，重新打开这条记录可重试。' : '操作未完成，请检查连接后重试。' });
+        ? msg('查看状态未保存，重新打开这条记录可重试。') : msg('操作未完成，请检查连接后重试。') });
     } finally {
       clearTimeout(timeout);
       if (!reading && !signal.aborted) {

@@ -626,6 +626,28 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
     addEdge(pendingPlan.id, 'R-101', 'about', 'Agent 规划建议关联需求');
   }
 
+  // Explicit work logs for the shared calendar. Date-only commitments and
+  // timed completions stay distinct in every revision of the exercise.
+  const samples = [
+    ['T-101-2-2', '11T01:00'],
+    ['T-106-1-1', '15T02:00'],
+    ['T-108-2-1', '14T01:30'],
+    ['T-108-1-2', '15T02:00', '15T04:00'],
+    ['T-101-2-3', '15T01:00']
+  ];
+  for (const [taskId, began, finished] of samples) {
+    const task = requirements.flatMap((r: any) => r.phases).flatMap((p: any) => p.tasks)
+      .find((t: any) => t.id === taskId);
+    if (!task) continue;
+    for (const [type, stamp, label] of [['task-started', began, '开始'], ['completed', finished, '完成']]) {
+      if (!stamp) continue;
+      const id = 'LOG-' + type + '-' + taskId;
+      events.push({ id, type, at: '2026-12-' + stamp + ':00Z', label: task.title + ' ' + label,
+        requirementId: task.requirementId, objectId: task.id, source: 'synthetic-worklog' });
+      addEdge(id, task.id, 'about');
+    }
+  }
+
   // The demo source identifies what the analyst examined at 12:10.
   // Later work is recorded against the task and is not part of this input.
   for (const id of ['TEST-FAILED-T-104-4-4-2026-12-14', 'TEST-FAILED-T-104-4-4-2026-12-15',

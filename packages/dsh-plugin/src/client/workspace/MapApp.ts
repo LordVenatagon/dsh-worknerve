@@ -1,4 +1,7 @@
+import { createLanguagePicker } from './languagePicker.ts';
+import { msg, useLanguage } from './locale.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
+import { useColorScheme } from './colorScheme.ts';
 import { createWorkspaceClient } from './viewClient.ts';
 import type { NativeUI } from './native.ts';
 import { createSurface } from './surface.ts';
@@ -7,10 +10,13 @@ import { styles } from './styles.ts';
 
 export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI) {
   const h = React.createElement;
+  const LanguagePicker = createLanguagePicker(React);
   const Github = createGithubWorkspace(React,theme,native);
   const Surface = createSurface(React, theme, native);
   return function MapApp() {
     const ref = React.useRef<ReturnType<typeof createWorkspaceClient> | null>(null);
+    const { choice, language } = useLanguage(React);
+    const { dark } = useColorScheme(React, theme);
     const client = ref.current ??= createWorkspaceClient();
     const snapshot = React.useSyncExternalStore(client.subscribe, client.getSnapshot);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
@@ -25,21 +31,21 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';
     const [title, note] = {
-      personal: ['个人接入尚未连接', '请在试用终端用 status 核对版本、授权和启用状态，确认后重新连接。'],
-      quarantined: ['排期已隔离', '已隐藏待纠正的排期，保留原始依据。请在启动终端输入 status 核对进度，修正后重新连接。'],
-      revoked: ['当前没有访问权限', '已清空业务内容。'],
-      revoking: ['正在撤销授权…', '已清空业务内容，正在等待确认。'],
-      'revoke-failed': ['未能确认撤权结果', '业务内容保持隐藏。请检查连接后重试撤权。'],
-      granted: ['权限已恢复', '重新连接后将读取最新数据。'],
-      recovering: ['正在重新连接业务地图…', '暂时收不到最新进度，正在重新核对访问权限。'],
-      loading: ['正在读取业务地图…', ''],
-      error: ['无法确认当前授权或连接已中断', '']
+      personal: [msg('个人接入尚未连接'), msg('请在试用终端用 status 核对版本、授权和启用状态，确认后重新连接。')],
+      quarantined: [msg('排期已隔离'), msg('已隐藏待纠正的排期，保留原始依据。请在启动终端输入 status 核对进度，修正后重新连接。')],
+      revoked: [msg('当前没有访问权限'), msg('已清空业务内容。')],
+      revoking: [msg('正在撤销授权…'), msg('已清空业务内容，正在等待确认。')],
+      'revoke-failed': [msg('未能确认撤权结果'), msg('业务内容保持隐藏。请检查连接后重试撤权。')],
+      granted: [msg('权限已恢复'), msg('重新连接后将读取最新数据。')],
+      recovering: [msg('正在重新连接业务地图…'), msg('暂时收不到最新进度，正在重新核对访问权限。')],
+      loading: [msg('正在读取业务地图…'), ''],
+      error: [msg('无法确认当前授权或连接已中断'), '']
     }[state];
-    return h('section', { className: 'wn', 'data-mp-state': state },
+    return h('section', { className: 'wn', lang: language, 'data-theme': dark ? 'dark' : 'light', 'data-mp-state': state },
       h('style', null, styles),
       h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
-        h('b', null, 'WorkNerve'),
-        native && h('button', { type: 'button', onClick: native.exit, 'data-exit-workspace': '' }, '返回会话'),
+        h('b', null, 'WorkNerve'), h(LanguagePicker, { choice }),
+        native && h('button', { type: 'button', onClick: native.exit, 'data-exit-workspace': '' }, msg('返回会话')),
         h('h2', null, title),
         h('p', null, failure || note),
         !busy && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
@@ -48,6 +54,6 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             if (revoked) void control('grant');
             else if (retryRevoke) void control('revoke');
             else void client.reconnect();
-          } }, revoked ? '恢复合成授权' : retryRevoke ? '重试撤权' : '重新连接并读取')));
+          } }, revoked ? msg('恢复合成授权') : retryRevoke ? msg('重试撤权') : msg('重新连接并读取'))));
   };
 }

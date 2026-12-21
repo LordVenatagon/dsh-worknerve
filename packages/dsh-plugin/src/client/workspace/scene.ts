@@ -98,7 +98,7 @@ export const readingIdentity = (t: Target) => JSON.stringify([
 export function sceneKey(v: View) {
   const ids = v.rows.map(row => row.r.id).sort().join('|');
   const who = v.viewer ? v.viewer.binding + ':' + v.viewer.personId : 'general';
-  return scenePrefix + digest(who + '|' + v.snapshot.businessTimeZone + '|' + ids);
+  return scenePrefix + digest(who + '|' + v.snapshot.businessTimeZone + '|' + v.displayZone + '|' + ids);
 }
 const idsByView = new WeakMap<View, Set<string>>();
 function visibleId(v: View, raw: unknown): raw is string {

@@ -1,3 +1,5 @@
+import { msg, term } from './locale.ts';
+import { phaseIntervals, type WorkInterval } from './workIntervals.ts';
 import { attention } from './attention.ts';
 import { activityState, dateOf, day, type Phase, type Row, type Target, type Task, type View } from './data.ts';
 
@@ -17,7 +19,7 @@ export type Lens = Point & { z: number; time: number };
 export type Node = Point & Target & { req: string; key: string; phase?: string; task?: string };
 export type Leaf = Node & { detail: string; title: string; source?: string };
 export type Branch = Node & { startX?: number; source: Task; leaves: Leaf[] };
-export type Stop = Node & { source: Phase; branches: Branch[]; date?: string; dateAnchor?: string };
+export type Stop = Node & { source: Phase; spans: WorkInterval[]; branches: Branch[]; date?: string; dateAnchor?: string };
 /** Same date, same x. Only one phase owns the point. All its siblings can
  * still be reached by name. A docked phase keeps its own point in focus. */
 export function ownsDate(stop: Stop, focused?: Stop) {
@@ -29,8 +31,6 @@ export type Route = {
   changes: Node[]; events: Leaf[]; outline: Point[]; center: Point; left: number; right: number; lane: number; ordinal: number;
 };
 export const projectDate = (s: string) => day(s) * unit;
-export const midpoint = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
 
 function branches(view: View, p: Phase, center: Point, index: number): Branch[] {
   const req = p.requirementId;
@@ -50,18 +50,18 @@ function branches(view: View, p: Phase, center: Point, index: number): Branch[] 
     };
     for (const id of view.documentsFor(task)) {
       const doc = view.documents.get(id);
-      if (doc) add('document', id, doc.title.replace(view.req.get(req)!.title + ' · ', ''), doc.version, '更新于 ' + view.time(doc.updatedAt));
+      if (doc) add('document', id, doc.title.replace(view.req.get(req)!.title + ' · ', ''), doc.version, msg('更新于 ') + view.time(doc.updatedAt));
     }
     for (const id of task.evidenceIds) {
       const evidence = view.evidence.get(id);
       if (evidence) add('evidence', id, evidence.label.replace(p.title + ' · ', ''),
-        evidence.source ?? '来源未知', view.time(evidence.observedAt) + ' · ' + (evidence.version != null ? 'v' + evidence.version : '版本未知'));
+        evidence.source ?? msg('来源未知'), view.time(evidence.observedAt) + ' · ' + (evidence.version != null ? 'v' + evidence.version : msg('版本未知')));
     }
     for (const id of task.agentActivityIds) {
       const a = view.activity.get(id);
-      if (a) add('activity', id, a.agentName, activityState[a.status] + ' · ' + a.activity, view.time(a.at));
+      if (a) add('activity', id, a.agentName, term(activityState[a.status]) + ' · ' + a.activity, view.time(a.at));
     }
-    for (const id of task.ownerIds) add('person', id, view.name(id), view.people.get(id)?.title ?? '负责人', view.people.get(id)?.team);
+    for (const id of task.ownerIds) add('person', id, view.name(id), view.people.get(id)?.title ?? msg('负责人'), view.people.get(id)?.team);
     // New evidence must not rearrange the people or documents someone is
     // reading. Each kind grows in its own direction from the task.
     const seen = new Map<string, number>();
@@ -111,8 +111,12 @@ function buildRoute(view: View, row: Row, lane: number, ordinal: number, left: n
     // Undated stages are outside the dated line and carry a question mark.
     const x = date ? projectDate(date) : left + 36 + (i % 4) * 110;
     const node = make('phase', p.id, x, date ? baseY : baseY + 107);
-    return { ...node, date, phase: p.id, source: p, branches: branches(view, p, node, i) };
+    return { ...node, date, phase: p.id, source: p, spans: phaseIntervals(view, p), branches: branches(view, p, node, i) };
   });
+  for (const { spans } of stops) for (const span of spans) {
+    left = Math.min(left, span.from * unit);
+    right = Math.max(right, span.to * unit);
+  }
   const dated = stops.filter(p => p.date);
   const sameDay = new Map<string, Stop[]>();
   for (const stop of dated) {
@@ -210,7 +214,8 @@ export function buildWorld(view: View, previous?: RowLayout, preferred?: string)
   }
   const extents = [...nodes.values()];
   const xs = extents.map(n => n.x), ys = extents.map(n => n.y);
-  const bounds = { l: Math.min(view.start * unit, ...xs), r: Math.max(view.end * unit, ...xs),
+  const bounds = { l: Math.min(view.start * unit, ...xs, ...routes.map(r => r.left)),
+    r: Math.max(view.end * unit, ...xs, ...routes.map(r => r.right)),
     t: Math.min(0, ...ys) - 90, b: Math.max(0, ...ys) + 90 };
   // Coordinates alone refer to the wrong row after a priority change.
   // Encode only a permutation of the current scope, never row contents.
@@ -224,21 +229,8 @@ export interface World {
   bounds: { l: number; r: number; t: number; b: number };
 }
 
-// Interior and corner hits use the same convex envelope and round stroke as
-// the visible region. Distance is measured in CSS pixels, even with a time lens.
+// The envelope is a visual highlight. Only explicit controls can navigate.
 export const regionPad = (z: number) => clamp(30 * z, 7, 94);
-export function containsRegion(outline: Point[], at: Point, pad: number) {
-  let inside = true;
-  for (let i = 0; i < outline.length; i++) {
-    const p = outline[i], q = outline[(i + 1) % outline.length];
-    const dx = q.x - p.x, dy = q.y - p.y;
-    const u = at.x - p.x, v = at.y - p.y;
-    if (dx * v < dy * u) inside = false;
-    const t = clamp((dx * u + dy * v) / (dx * dx + dy * dy || 1), 0, 1);
-    if (Math.hypot(u - dx * t, v - dy * t) <= pad) return true;
-  }
-  return outline.length >= 3 && inside;
-}
 
 // The same transform is used for drawing, labels, pointer hits, the minimap,
 // and every nesting level. No layer swap, integer zoom, or DOM-scale text.
@@ -249,15 +241,4 @@ export function projection(c: Lens, d: Size) {
   const point = (p: Point) => ({ x: x(p.x), y: y(p.y) });
   const inverse = (p: Point) => ({ x: c.x + (p.x - d.width / 2) / sx, y: c.y + (p.y - d.height / 2) / sy });
   return { x, y, point, inverse, px: sx * unit };
-}
-export function anchored(c: Lens, d: Size, p: Point, factor: number, axis = false): Lens {
-  const before = projection(c, d).inverse(p);
-  const next = { ...c };
-  if (axis) next.time = clamp(c.time * factor, .5, 3.5);
-  else next.z = clamp(c.z * factor, minZoom, maxZoom);
-  const after = projection(next, d).inverse(p);
-  return { ...next, x: next.x + before.x - after.x, y: next.y + before.y - after.y };
-}
-export function nearest(list: readonly Node[], p: Point) {
-  return list.reduce<Node | undefined>((best, node) => !best || distance(p, node) < distance(p, best) ? node : best, undefined);
 }

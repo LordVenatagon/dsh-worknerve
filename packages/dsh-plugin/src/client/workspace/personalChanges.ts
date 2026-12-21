@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import { taskName, type Task, type View } from './data.ts';
 import type { Reading, Readings } from './signals.ts';
 
@@ -43,15 +44,15 @@ export function personalChanges(v: View, readings: Readings) {
       const docs = kind === 'document' ? (v.documentTasks.get(id) ?? []).filter(t => t.requirementId === r.id) : [];
       const owned = subject ? (owns(subject) ? [subject] : []) : docs.filter(owns);
       const ownerTask = owned.length ? names(owned) : undefined;
-      let reason = ownerTask ? '我负责 · ' + ownerTask : '';
+      let reason = ownerTask ? msg('我负责 · ') + ownerTask : '';
       if (!ownerTask && kind === 'document') {
         const linked = docs.flatMap(t => linkedTo(t.id));
-        if (linked.length) reason = '「' + names(linked) + '」的前置交付物';
+        if (linked.length) reason = '「' + names(linked) + msg('」的前置交付物');
       } else if (!ownerTask && subject && kind === 'event') {
         const linked = linkedTo(subject.id).filter(t => t.state !== 'done');
-        if (linked.length) reason = '「' + names(linked) + '」的前置任务';
+        if (linked.length) reason = '「' + names(linked) + msg('」的前置任务');
       } else if (kind === 'change' && open.length) {
-        reason = '涉及我负责的「' + names(open) + '」';
+        reason = msg('涉及我负责的「') + names(open) + '」';
       }
       if (!reason) continue;
       const prior = byKey.get(reading.key);
