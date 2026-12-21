@@ -19,7 +19,7 @@ import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
 import { bindReading, observation, readingIdentity, loadScene, saveScene, type Scene } from './scene.ts';
-import { styles } from './styles.ts';
+import { reducedQuery, styles, stylesForMotion } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
 import { activityAnchor, keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
@@ -34,12 +34,11 @@ import { indexStyles } from './indexStyles.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
-const reducedQuery = '(prefers-reduced-motion: reduce)';
-const sheet = (full: string, reduced: string) => styles(reduced) + exploreStyles + compareStyles
+const sheet = (base: string, full: string) => base + exploreStyles + compareStyles
   + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles;
-const nativeSheet = sheet('(prefers-reduced-motion: no-preference)', reducedQuery);
-const replaySheet = sheet('all', 'not all');
-const stillSheet = sheet('not all', 'all');
+const nativeSheet = sheet(styles, '(prefers-reduced-motion: no-preference)');
+const replaySheet = sheet(stylesForMotion('not all'), 'all');
+const stillSheet = sheet(stylesForMotion('all'), 'not all');
 
 interface Props {
   view: View;

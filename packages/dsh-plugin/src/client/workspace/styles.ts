@@ -1,5 +1,6 @@
 // All selectors live inside the native WorkNerve panel.
-export const styles = (reducedMotion: string) => `
+export const reducedQuery = '(prefers-reduced-motion: reduce)';
+export const stylesForMotion = (reducedMotion: string) => `
 .wn {
   --paper: #fff; --canvas: #fbfcfe; --rail: #fbfcfd; --wash: #f1f5f8;
   --line: #dae2e9; --fine: #e9eef3; --grid: #edf1f5; --weekend: #f6f8fb;
@@ -564,3 +565,5 @@ export const styles = (reducedMotion: string) => `
 }
 
 `;
+
+export const styles = stylesForMotion(reducedQuery);
