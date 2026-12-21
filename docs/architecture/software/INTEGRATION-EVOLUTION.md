@@ -215,6 +215,144 @@ sequenceDiagram
 **首个工程纵切片（候选，非新授权）**：先复核已存在 #9 SDK 和 SIM03/04 代码及正式目标包布局，不另造相同 SDK。第一纵切片为固定合成平台→获准证据导入→模板生成一项真实 HTTP 读取能力→精确构建→独立 oracle→制品安装→个人 baseline→Context/Workbench 输出；先通过 #10/#11 及依赖的相关验收，再接真实 DSH tool/Skill 和允许的企业观察途径（按 EP 实证条件），复用 #12 实现同一工程一处规则修订及 C08 恢复。独立测试不依赖 DSH；实际宿主 caller、权限/隔离/凭据/模型路由、Skill 加载及 native tool API、Chrome/CDP 版本、构建/签名/审批及 UI 需单独实证。未执行任何代码、构建、真实企业访问、独立 Agent 或渲染；本节的路径和工具命名均为建议，未确认、未派发，不改 T05/T06 状态。真正完成判据是实际生成新 Adapter 并独立通过端到端测试，不是手写固定 fixture Adapter 或展示一段 Agent 对话。
 
 
+<a id="workshop-a1-a2"></a>
+##### 2.1.1 Adapter Workshop · 已知来源自主核对与 DSH 原生意图接入（A1/A2，Proposed）
+
+2026-12-21 · 基准 [eab5aebc](https://github.com/LordVenatagon/dsh-worknerve/commit/eab5aebc58a06aa849e2a68627c25733f400fde6) · 关联 [#2](https://github.com/LordVenatagon/dsh-worknerve/issues/2)、[#162](https://github.com/LordVenatagon/dsh-worknerve/pull/162)。[ADR §5](../../adr/adapter-workshop-boundaries.md#5-工作坊交互与状态) 记录边界与实验。本节负责首个实现切片。沿用 [ED02](../../adapter/ED-02-PLATFORM-INSPECTION.md)、[ED04](../../adapter/ED-04-BUILDER-AND-INDEPENDENT-VALIDATION.md)、[C08](../../adapter/T02-INTEGRATION-CONTRACT.md)。本提案未获工程授权，不改变已批准的 DD08 行为。
+
+**交付结果。** 在独立的本机合成工作坊，用户一次说明目标即可看到该部署能解释的交付计划、证据、限制或具体阻塞原因。成功只到可核对候选。用户另一次明确选择才送验。A1 不依赖模型；A2 接受真实 DSH 模型的有限提议，走同一核验逻辑。两者均不建工作坊账号、浏览器桥、通用 AgentLoop、调度服务、外部 SDK 或新协议。未知平台发现、跨会话恢复、并行多目标执行、真实企业接入和通用分发另审。只提供系统名时在本切片仅列已登记能力；无目标绑定时不自行选择账号或部署。
+
+**用户可见样例（公开合成预期）**
+
+| 输入 | 应显示 | 不得产生 |
+|---|---|---|
+| A1「分析 linden」或 A2「帮我看看 Linden 的排期，哪一天是正式交付计划？」 | Linden / bay / R-101，第 7 版，定义 LIN-7；正式计划 shipOn 由 18 日改到 20 日，plannedDate 表示测试。显示新组合、依据、候选摘要和下一步 | 需求已完成、已批准、已安装，或从一次变更推定全部历史 |
+| 「分析 linden 对照」 | 独立核实另一个部署的完整分页和定义，候选字段为 plannedDate | 继承主部署的 shipOn |
+| 指定缺证或冲突演练 | 缺定义时请求同部署同修订定义；定义冲突时列出冲突字段和适用范围。结束本轮 | 猜选日期、自动冻结、等待用户持续点击 |
+| 「进度」或「依据」 | 当前会话已有检查点、完整性和可用下一步 | 新分析、模型补全、自动重验或交接 |
+
+**实现边界与依赖**
+
+```mermaid
+flowchart TD
+  U["DSH 本人当前消息"] --> A["A1 明确指令"]
+  U --> B["A2 Inspector 提议"]
+  B --> G["宿主核对路由、目标和许可"]
+  A --> G
+  G --> P["启动器 plan / commit"]
+  P --> M["已登记合成材料"]
+  M --> I["inspectSchedule 与 reviewRelease"]
+  I --> C["会话检查点与候选原字节"]
+  C --> V["受信结果展示"]
+  V --> F["本人另轮明确冻结"]
+  F --> T["独立验证与双文件交接"]
+```
+
+图为执行关系。宿主插件不读取启动器文件，领域代码不依赖 DSH。沿用工作区与当前轮次的单次凭单；下表中的新增类型只在本地演练内部使用。
+
+| 文件与所有者 | 实施内容 | 兼容要求 |
+|---|---|---|
+| [native-workshop.ts](../../../packages/dsh-plugin/src/backend/native-workshop.ts) · 宿主 | A1 新增严格单条指令，解析为 Analyze；A2 解析获准的意图提议后仅复用 Analyze 入口 | 不改旧核对、补证、停止、重试和精确冻结的语义。保持单条本人消息校验。 |
+| [trial-workshop.mjs](../../../scripts/trial-workshop.mjs) · 演练启动器 | accepts 校验封闭输入；plan 共用 prepareReview；commit 重验并写入唯一状态 | 沿用 SQLite choices、不可变候选目录和既有导出检查。不得在生成阶段调用验证答案。 |
+| [workshop-materials.mjs](../../../scripts/workshop-materials.mjs) · 演练材料 | 复用已有部署映射，必要时只导出只读目标标识检查；完整输入快照只生成一次用于本次分析及 basis 计算 | 旧 inspect 的不完整样本继续保留，禁止由调用者指定材料文件。 |
+| [release-workshop.ts](../../../packages/worknerve/src/composition/release-workshop.ts) · 业务组合 | 复用 inspectSchedule，必要时在阻塞结果附机器可判别的原因 | 保持 reviewRelease、原生证据和定义比对规则，不按模型结论或提示文本匹配。 |
+| [native-agent.ts](../../../packages/dsh-plugin/src/backend/native-agent.ts)、[试验宿主](../../../scripts/trial-workshop-host.mjs) · DSH 集成 | A1 复用；A2 先证实真实模型能够在隔离路由下完成受限工具调用及可信展示 | 不放宽空参数工具、调用者或单次凭单检查，不改变普通业务 Agent 的工具集合。 |
+| [独立验证](../../../verification/change-desk/workshop.mjs) 与 [成员导入](../../../scripts/trial-handoff.cjs) | 仅回归，保持原验证分配、精确字节和本机预置许可 | 不把六组演练验证通过扩大为六组均可安装。 |
+
+**A1 · 命令与结果契约**
+
+```ts
+type Deployment = 'linden' | 'orchid' | 'cedar'
+  | 'linden-alternate' | 'orchid-alternate' | 'cedar-alternate'
+  | 'missing' | 'conflict'
+type Analyze = Readonly<{ action: 'analyze', key: Deployment }>
+type Review = Awaited<ReturnType<typeof inspectSchedule>>
+// 仅启动器内部。沿用现有状态名，owner 与 revision 保存在 choices。
+type Prepared =
+  | { phase: 'ready', key: Deployment, basis: string, detail: string[],
+      field: 'shipOn' | 'plannedDate', pin: string, attempt: string }
+  | { phase: 'blocked', key: Deployment, basis: string, detail: string[] }
+// 历史 plan 返回延迟提交的闭包；IPC 仍只交付脱敏文本。
+type Commit = () => string
+```
+
+- 输入只接受“分析 + 单个空格 + 已登记小写部署别名”，可追加“ 对照”。合成反例单独接受“分析 缺证”“分析 冲突”。未知、附带写入要求、多个目标或多段消息不创建计划。服务端重复按枚举与精确键集合校验；拒绝传入 field、approved、账号、任意路径和命令。
+- 复用 owner = [namespace, workspaceId, sessionId, createdAt] 的既有编码。读出预期 revision；首次不存在与已有记录分开处理。宿主身份来自本轮凭单，不能取自模型。开新会话不继承旧选择。已有不同目标的待核选择时，A2 只提示改用明确命令切换；不得因模型分类覆盖另一目标。
+- 对已登记 key 调用 workshopMaterials(key, true) 一次，取完整快照。basis 沿原摘要算法绑定该快照与独立分配摘要，分配信息仅在启动器内用于失效核对。只将快照交 inspectSchedule；原 supplement 在先检查旧 basis 后调用同一准备函数。跳过先读残缺材料再模拟用户发送补证的中间过程。
+- observed 表示缺适用业务定义，转 blocked；blocked 保留可披露原因；ready 核对 field 枚举及候选原字节摘要，生成独立 attempt。三类结果均不进入冻结或导出。IO 失败、超时、异常结果不可伪装为业务缺证；保留前次状态并明确“本轮未提交”，禁止显示旧候选为新结果。
+- 首版复用现有响应文本，不新增公开 DTO。可见顺序为目标与范围、证据、结论与限制、摘要、允许动作。无候选不显示冻结入口。模型只能补充解释，不能替代可信输出或返回审批结果。
+
+**冻结版本如何绑定。** 给现有 choices.state 增加可选的最近展示引用，含 owner 内的 revision、attempt 和 pin。仅在受信界面确认已交付 ready 内容后建立，或由用户在独立明确动作中提供当前完整 pin。已有记录缺展示依据、宿主无法确认展示、发送超时或重连时，禁止直接按字段名冻结，先用“进度”重取并核实。展示回执不改变业务 revision。入队时绑定展示引用，执行及提交时同当前 ready 精确比较。更换部署、材料变化、停止、撤权均失效。A1 保留能证明当前展示版本时的原冻结指令。演练桥如需新增展示回执只传受信引用，不让模型填充；不得把 plan 已返回推断成用户已看到。
+
+**提交、并发与恢复**
+
+```mermaid
+sequenceDiagram
+  participant H as DSH 宿主
+  participant L as 演练启动器
+  participant R as 证据核验
+  participant S as 本地检查点
+  H->>L: 已核验会话与 analyze
+  L->>S: 读 owner 和 revision
+  L->>R: 完整材料，无留出答案
+  R-->>L: observed / blocked / ready
+  L-->>H: 已准备，等待同一请求提交
+  H->>H: 再验当前轮次与凭单
+  H->>L: commit 请求标识
+  L->>L: 复核请求、材料依据和修订
+  alt 过期、停止或依据已变
+    L-->>H: 拒绝迟到提交
+  else 仍有效
+    L->>S: 保存候选引用或阻塞原因并推进修订
+    L-->>H: 可信回执和下一步
+  end
+```
+
+| 当前状态或事件 | 状态变化与持久化 | 恢复与禁止行为 |
+|---|---|---|
+| 空、collect、blocked 或明确重新核对 | analyze 直接进入 ready 或 blocked；collect 仍支持手动 supplement | 缺证不轮询；资料变化后明确再分析 |
+| 相同目标已 ready 或 verified | 同 basis 且校验完整则复用现有结果，重复请求不产生新 attempt | 摘要不符走 changed；导出缺失或异常走 missing 或 conflict，不自动重建 |
+| 同一 owner 两个计划并发 | 仅匹配预期 revision 的第一个提交成功，另一个返回 stale | SQLite 事务内比较并更新，保留当前单写者。延迟提交不得覆盖更新的结果 |
+| 停止、关闭会话、超时、材料或部署变化 | 未提交的计划失效。停止沿用写入空状态及推进 revision 的规则 | 已完成提交却丢回执时先查进度，禁止自动重发冻结。停止不删除历史导出 |
+| ready + 本人明确冻结所示字段 | 重新核实当前版本、原字节、字段和有效凭单；原验证路径产生 verified、rejected、retry、changed 或 conflict | 只允许重试原版本的可恢复错误。未验证或内容冲突不交接 |
+| 进程崩溃 | 候选按 attempt 排他写入，文件成功才提交 SQLite 引用；重启重验引用、摘要和依据 | 文件与 SQLite 非同一事务。无引用孤立文件不得激活或自动捡回；只清理明确归属的临时文件 |
+
+已有桥的 8 秒上限是演练的等待约束。执行前记下本轮期限，计划过期或连接失效就清除待提交项；不可把迟到的 ready 作为新一轮授权。提交是线性化点，完成后失联按回执不确定处理。旧记录没有新增字段时继续走兼容解码；不可静默重写已冻结候选。若现有凭单不能证明冻结针对最后实际展示的版本，拒绝冻结，重新展示并核实，不能仅凭同名字段跨版本确认。
+
+**A2 · 真实模型只能提议读取目标**
+
+现有 [trial-native-tape.mjs](../../../scripts/trial-native-tape.mjs) 固定发出空参数工具调用。[registerTurnTool](../../../packages/dsh-plugin/src/backend/native-agent.ts) 校验固定 provider/model、同一用户 Turn、工具调用和一次性回执。把 tape 换成另一模型名称不能得到真实意图解析。保留原演练作回归；另在隔离的合成试验配置中验证真实 DSH 路由。优先复用 §2.1 的 worknerve_inspect_start 工具候选，以受限输入承接，尚未主张 DSH 已提供该工具。
+
+```ts
+// 仅 A2 探针允许的内部输入。targetRef 是当前会话已展示、可解析的目录引用。
+type InspectProposal = Readonly<{
+  approvedTargetRef: string
+  requestedCapabilities: readonly ['schedule.current']
+}>
+```
+
+1. **先核宿主。** 可信入口取得实际 workspace、session 实例、当前本人单条消息、Turn、call、模型路由和可用工具集。只使用允许的合成输入与固定模型；实测路由、历史保留和工具隔离。若无法禁止不相关工具或无法获得可靠的本人请求，停止 A2，不给模型开放 shell、网络或文件访问，A1 仍可用。
+2. **再核目标。** 现有 Inspector 指导仅让模型从本轮允许的目标引用和一项能力中提议。由宿主按当前授权目录解析；大小写归一后明确别名与“对照”须对应唯一部署，不能跨租户猜测。若用户仅指定系统、未说明目标，直接展示获准能力清单；如果来源歧义或模型与用户点名目标不一致，返回受限选项，不创建候选。自然语言的否定、引用和混合写入要求不得触发自动提交；首版只允许宿主已明确进入只读分析模式且目标唯一的请求，其余仅显示提议，由用户明确选择。
+3. **受限派发。** 模型端仅有该提议工具，关闭额外键，服务端再次核验类型、允许集合及上下文。一次有效提议最多生成一个 Analyze，沿用 A1 的控制器和检查点。旧空参数工具不加通用参数开关；不得传入 approval、field、URL、源材料、验证答案或发布动作。通用工具监听器只看到最小回执，可信接收端显示核验结论。凭单重复、跨 Turn、子 Agent、工具结果冒充用户消息均拒绝。
+4. **结果与降级。** A2 只读分析结束于展示候选、受限清单或问题。冻结、重试和交接继续由原受信入口接受明确用户动作；若真实模型模式尚无可信入口，只允许预览，不能借切换会话继承候选。模型不可用、输出无效或未调用工具时明确提示可改用 A1，不擅自运行、换目标或切换模型。验收真实模型必须记录实际模型和工具路由、宿主版本、调用次数与回执，不能用固定话术命中或录制响应代替。
+
+**验收与交接顺序**
+
+所有用例从独立合成状态目录开始，固定部署真值和预置发行许可；对照检查操作记录、候选原字节、SQLite 修订和导出内容。每项记录版本、输入、预期、实际、证据引用和 PASS / FAIL / NOT RUN。下表为新增正式验收，临时实验另见 ADR，尚未正式执行。
+
+| 编号 | 输入与步骤 | 独立期望，违反即 FAIL | 状态 |
+|---|---|---|---|
+| A1-01 | 六部署分别运行旧核对再补证及新单步分析 | orchid / cedar / linden 依次 plannedDate / shipOn / shipOn；对照分别 shipOn / plannedDate / plannedDate。复用、修订、组合各两例。候选摘要一致，确认前零导出 | NOT RUN |
+| A1-02 | 缺定义、冲突、未知部署、错误字段、普通肯定或分析并冻结 | 仅前两者可记录对应 blocked；越界输入不写候选，错误冻结无导出 | NOT RUN |
+| A1-03 | 同时准备两项，先提交另一项或停止，再提交旧项；模拟材料变化和回执丢失 | 旧项不覆盖；停止保持生效；丢回执查询恢复，不重复送验；两版同字段也不能沿用旧确认 | NOT RUN |
+| A1-04 | ready 后重启、重复分析、修改候选、删除或替换导出文件 | 合法重复不改修订，篡改不覆盖，缺件仅显式重验；不激活孤立文件 | NOT RUN |
+| A1-05 | 安装版 DSH 中逐一明确冻结，复制双文件到独立目录 | 新旧路径交接文件逐字节一致；只允许预置许可匹配的 Linden 交接。两成员独立授权，保持原权限差异 | NOT RUN |
+| A2-01 | 真实模型对同一明确目标使用不同问法，并测试对照部署 | 经真实工具提议命中同一获准目标，核验与 A1 一致；无模型生成的冻结或批准 | NOT RUN |
+| A2-02 | 模型选错部署、额外字段、否定、复合写入、多目标、跨轮凭单或路由改变 | 不提交新选择，不泄漏证据或旧会话结果，保留原有效检查点 | NOT RUN |
+| A2-03 | 关闭模型、禁用目标工具、超时后迟到、用户只列系统 | 前三项显示限制并允许手动 A1；只列系统时返回能力清单，零新候选 | NOT RUN |
+
+实施先沿 [release-workshop.test.mjs](../../../tests/integration/release-workshop.test.mjs) 以 node --test tests/integration/release-workshop.test.mjs 复跑已有与新增控制器用例。按 [宿主指引](../../../packages/dsh-plugin/README.md#workshop) 完成标准依赖安装与构建，运行 node tests/host/dsh-native-session.mjs --workshop 并保留旧操作验证。A1 进入正式交接需更新原说明并附安装版路径证据。A2 先验证真实模型的隔离与可信接收，在同一宿主测试中新增明确区分于 tape 的执行分支；未提供时 A2 为 NOT RUN。真实模型探针可以独立准备，最终依赖 A1 的同一控制器。任何结果均不替代 SIM-05、FR、EP 或维护者验收。
+
 #### 2.2 Skill 工程结构、原生装配与独立评估（Proposed，2026-12-09）
 
 用户要求深入核查开源最佳实践，检验三个 Skill 是否足够。基准 be08038f56592bdffd799c90a51411a012e201fc；复核 GOV-002 §6/8/8.7、DD-08 §2.1、ED02/04/07 的原控制及验收。以下修订“仅三个 Markdown”的理解，不改变 ED01–07、C08、宿主范围或现有工程授权。TD-02/03/04/05/06/07 部分证据。
