@@ -19,7 +19,7 @@ import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
 import { personalWork, type MineItem } from './personal.ts';
 import { bindReading, observation, readingIdentity, loadScene, saveScene, type Scene } from './scene.ts';
-import { styles } from './styles.ts';
+import { reducedQuery, styles, stylesForMotion } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
 import { activityAnchor, keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
@@ -31,6 +31,14 @@ import { signalStyles } from './signalStyles.ts';
 import { readingStyles } from './readingStyles.ts';
 import { portraitStyles } from './portraitStyles.ts';
 import { indexStyles } from './indexStyles.ts';
+
+// The public demo uses its own switch for both CSS and camera motion.
+// Native panels keep the OS preference and the separate reminder switch.
+const sheet = (base: string, full: string) => base + exploreStyles + compareStyles
+  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles;
+const nativeSheet = sheet(styles, '(prefers-reduced-motion: no-preference)');
+const replaySheet = sheet(stylesForMotion('not all'), 'all');
+const stillSheet = sheet(stylesForMotion('all'), 'not all');
 
 interface Props {
   view: View;
@@ -147,6 +155,18 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
+    const replayMotion = replay ? motion : undefined;
+    layout(() => {
+      if (replayMotion !== undefined) {
+        nav.reduceMotion = !replayMotion;
+        return;
+      }
+      const media = matchMedia(reducedQuery);
+      const sync = () => { nav.reduceMotion = media.matches; };
+      sync();
+      media.addEventListener('change', sync);
+      return () => media.removeEventListener('change', sync);
+    }, [nav, replayMotion]);
     const simulate = () => {
       if (menu === 'data') close();
       if (playing) { play(false); return; }
@@ -1040,7 +1060,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-motion': motion && foreground },
-      h('style', null, styles + exploreStyles + compareStyles + signalStyles + readingStyles + portraitStyles + indexStyles), primary,
+      h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary,
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
