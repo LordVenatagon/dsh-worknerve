@@ -1,13 +1,16 @@
+import { maxPreviewShift, readyProgress, recoilMs } from './stageSwipe.ts';
+import { overviewDensity, panWindow, restoredDensity, savedTime, scaleAt, zoomLens, type ZoomAxis } from './viewport.ts';
+import { datedCaption, localClock } from './calendarReference.ts';
 import { bindReading, validSlots, type LocatedTarget } from './scene.ts';
 import { timelineLocation } from './signals.ts';
 import { day, keyOf, type Filter, type Target, type View } from './data.ts';
-import { anchored, buildWorld, restoredLayout, clamp, containsRegion, ownsDate, regionPad, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
+import { buildWorld, restoredLayout, clamp, mix, minZoom, maxZoom, projection, rowPitch, smooth, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
 import { personalWork } from './personal.ts';
-import { phaseWindow, PhaseGesture, resolveFocus } from './progress.ts';
+import { phaseWindow, phaseExtent, resolveFocus } from './progress.ts';
 
 export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
-export type Bookmark = { c: Camera; focus?: string; onReturn?: () => void };
+export type Bookmark = { c: Camera; focus?: string; opener?: string; onReturn?: () => void };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
@@ -20,38 +23,44 @@ export class CameraDriver {
   world: World;
   stack: Bookmark[] = [];
   root: HTMLElement | null = null;
-  canvas: HTMLElement | null = null;
   private motion = 0;
   // Transient animation coordinates are never saved as a separate map level.
   private flight?: { key: string; y: number; reveal: number; slide: number; outside?: Camera };
   private recoil = 0;
-  private gesture = new PhaseGesture();
   preview = 0;
   private reduced = false;
   private initial = true;
   private destination: Camera | null = null;
-  private burst = -Infinity;
-  private direction = 0;
   private wheelTime = -Infinity;
-  private previousAxis = false;
-  private lastHit = '';
+  private previousAxis: ZoomAxis = 'both';
   private lastPoint: Point | null = null;
   private lastSign = 0;
-  private holdPin = false;
   view: View;
   notify: () => void;
   private zero: Camera;
-  constructor(view: View, notify: () => void) {
+  clock: ReturnType<typeof localClock>;
+  constructor(view: View, notify: () => void, clock = localClock()) {
+    this.clock = clock;
     this.view = view;
     this.notify = notify;
     this.world = buildWorld(view);
     this.c = this.start();
     this.zero = this.c;
   }
+  get today() { return this.clock.date; }
+  caption(text: string) { return datedCaption(text, this.view.today, this.today); }
+  setClock(clock: ReturnType<typeof localClock>) {
+    if (this.today === clock.date && this.clock.time === clock.time) return;
+    const midnight = this.today !== clock.date;
+    this.clock = clock;
+    if (midnight) {
+      this.zero = this.start();
+      this.initial = false;
+    }
+    this.notify();
+  }
   start(): Camera {
     const { width, height } = this.d;
-    // Leave more room for upcoming milestones than for elapsed days. Keep
-    // progress legible, irrespective of how many other routes are in scope.
     const compact = (this.root?.clientWidth || width) < 960;
     // Portrait uses a week at reading size. Keep time precision independent
     // of lane spacing even on short screens and after rotating the device.
@@ -67,7 +76,7 @@ export class CameraDriver {
       : compact
       ? Math.max(26.5 / (unit * z), width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
       : clamp(width / (20.5 * unit * z), 1.06, 1.94);
-    const x = day(this.view.today) * unit + width * (phone || (compact && past) ? 0 : .082) / (z * time);
+    const x = day(this.today) * unit;
     // Start around the most urgent requirement where the viewer has current
     // work; other requirements remain part of the same map around it.
     const centers = this.world.today.centers;
@@ -128,7 +137,7 @@ export class CameraDriver {
         const visible = new Set(this.view.filtered(filter));
         if (!route || !visible.has(route.row)) key = '';
       }
-      return this.safe({ ...this.c, x, y, z: clamp(z, minZoom, maxZoom), time: clamp(time, .5, 3.5), key, filter, trace,
+      return this.safe({ ...this.c, x, y, z: restoredDensity(z), time: savedTime(time, restoredDensity(z)), key, filter, trace,
         located: !key && raw.located && this.view.places.has(keyOf(raw.located)) ? raw.located : undefined,
         ...(key && this.view.taskHistory.get(key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
         ...(key && Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}) });
@@ -180,9 +189,9 @@ export class CameraDriver {
     if (!focus) return this.c;
     const { stage, route } = focus;
     const neighbor = route.stops[route.stops.indexOf(stage) + Math.sign(this.preview)];
-    const dx = this.preview && neighbor?.date && stage.date ? neighbor.x - stage.x : 0;
+    const dx = !this.reduced && this.preview && neighbor?.date && stage.date ? neighbor.x - stage.x : 0;
     const span = this.d.width / (this.c.z * this.c.time);
-    return { ...this.c, x: this.c.x + clamp(dx, -span, span) * Math.abs(this.preview),
+    return { ...this.c, x: this.c.x + clamp(dx, -span, span) * maxPreviewShift * Math.abs(this.preview) / readyProgress,
       y: route.center.y + (this.middle.y - this.dock.y) / this.c.z };
   }
   get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
@@ -240,15 +249,30 @@ export class CameraDriver {
   private remember(onReturn?: () => void) {
     const c = this.c;
     if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
-    this.stack = [...this.stack.slice(-47), { c, onReturn, focus: (document.activeElement as HTMLElement)?.dataset?.tick
-      ?? (document.activeElement as HTMLElement)?.dataset?.record ?? (document.activeElement as HTMLElement)?.dataset?.place }];
+    const active = document.activeElement as HTMLElement | null;
+    const data = active && this.root?.contains(active) ? active.dataset : undefined;
+    // Multiple controls can lead to the same object. Keep its exact opener
+    // only in this live view. Persist just the validated object id.
+    const focus = data?.tick ?? data?.record ?? data?.place ?? data?.returnGroup;
+    const group = data?.returnGroup ?? (data?.stageGroup && data.place);
+    const attr = (name: string, value: string) => '[data-' + name + '="' + CSS.escape(value) + '"]';
+    let opener = group ? 'button[data-stage-group]' + attr('place', group) : undefined;
+    if (!opener && data && active) {
+      for (const name of ['record-group', 'stage-start', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
+        const value = active.getAttribute('data-' + name);
+        if (!value) continue;
+        opener = 'button' + attr(name, value) + (data.place ? attr('place', data.place) : '');
+        break;
+      }
+    }
+    this.stack = [...this.stack.slice(-47), { c, onReturn, focus, opener }];
   }
-  private focus(key?: string, marker?: string) {
+  private focus(key?: string, marker?: string, opener?: string) {
     requestAnimationFrame(() => {
       if (!this.root) return;
       const id = key && CSS.escape(key);
       const located = marker && this.root.querySelector<HTMLElement>('button[data-located="' + CSS.escape(marker) + '"]');
-      const el = located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
+      const el = opener && this.root.querySelector<HTMLElement>(opener) || located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-tick="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]:not([tabindex="-1"])')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]'));
@@ -293,7 +317,7 @@ export class CameraDriver {
         y = clamp(y, lo + inset, hi - inset);
       }
     }
-    return { ...c, x: clamp(c.x, l - padX, r + padX), y };
+    return { ...c, x: clamp(c.x, Math.min(l, day(this.today) * unit) - padX, Math.max(r, day(this.today) * unit) + padX), y };
   }
   private railY(c: Camera, id: string) {
     return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.world.byId.get(id)!.center.y);
@@ -331,8 +355,7 @@ export class CameraDriver {
       const p = fly ? t * t * (3 - 2 * t) : ease(t);
       let lens: Lens;
       if (anchor) {
-        lens = anchored(c, this.d, anchor, Math.pow(goal.z / c.z, p));
-        lens = anchored(lens, this.d, anchor, Math.pow(goal.time / c.time, p), true);
+        lens = scaleAt(c, this.d, anchor, c.z * Math.pow(goal.z / c.z, p), c.time * Math.pow(goal.time / c.time, p));
       } else {
         lens = { x: mix(c.x, goal.x, p), y: mix(c.y, goal.y, p),
           z: clamp(c.z * Math.exp(Math.log(goal.z / c.z) * p - Math.sin(p * Math.PI) * hump), minZoom, maxZoom),
@@ -359,14 +382,22 @@ export class CameraDriver {
             lens.x = at + (this.middle.x - sx) / (lens.z * lens.time);
           }
         }
-        // anchored() receives a Camera at runtime. Copy only its continuous
-        // coordinates so the old key cannot shadow the new hit for one frame.
+        // Copy continuous coordinates only. A zoom never changes the target.
         this.c = this.safe({ ...goal, x: lens.x, y: lens.y, z: lens.z, time: lens.time });
         this.motion = requestAnimationFrame(step);
       }
       this.notify();
     };
     this.motion = requestAnimationFrame(step);
+  }
+  now() {
+    this.remember();
+    // Leave a focused phase explicitly. Preserve reading precision when
+    // already close, or show the surrounding day for a coarse overview.
+    const base = this.local || this.whole ? this.zero : this.c;
+    const width = Math.max(310, Math.min(1550, this.d.width * .8));
+    const time = Math.max(base.time, width / (base.z * unit));
+    this.move({ ...base, x: this.clock.at * unit, time, located: undefined }, 290, undefined, undefined, true);
   }
   reset() {
     this.stack = [];
@@ -378,17 +409,29 @@ export class CameraDriver {
     if (!prev) return this.reset();
     this.move(prev.c, 370, () => {
       if (restorePanel && prev.onReturn) prev.onReturn();
-      else this.focus(prev.c.event ?? prev.focus);
+      else this.focus(prev.c.event ?? prev.focus, undefined, prev.opener);
     }, undefined, true);
   }
   pan(dx: number, dy: number, ms = 0) {
     const c = this.c;
-    if (this.local || this.whole) {
+    const focus = this.local, route = this.whole;
+    if (focus || route) {
       if (dy) this.root?.querySelector('[data-work-scroll]')?.scrollBy({ top: dy });
-      if (!dx) return;
-      dy = 0;
+      if (!dx) return 0;
+      const extent = focus ? phaseExtent(this.view, focus) : null;
+      const { x, excess } = panWindow(c, this.d.width, extent ? extent.first * unit : route!.left,
+        extent ? extent.last * unit : route!.right, dx);
+      if (Math.abs(x - c.x) > 1e-7) this.move({ ...c, x }, ms);
+      return excess;
     }
     this.move({ ...c, x: c.x + dx / (c.z * c.time), y: c.y + dy / c.z }, ms);
+    return 0;
+  }
+  returnToPhase() {
+    const stage = this.local?.stage;
+    if (!stage) return;
+    if (this.stack.at(-1)?.c.key === stage.key) this.back(false, false);
+    else this.go(stage);
   }
   get located() {
     if (!this.c.key && this.c.located) return this.locationOf(this.c.located);
@@ -484,7 +527,7 @@ export class CameraDriver {
     let z: number, point: Point;
     if (node.kind === 'requirement' && node.key === node.id) {
       const margin = Math.min(96, width * .14);
-      const fit = (width - 2 * margin) / (Math.max(unit, route.right - route.left) * this.c.time);
+      const fit = (width - 2 * margin) / Math.max(unit, route.right - route.left);
       z = clamp(fit, minZoom, 3.6);
       point = route.center;
     } else {
@@ -492,7 +535,7 @@ export class CameraDriver {
         : clamp(Math.min(width / (310 * this.c.time), h / 227), 2.2, 4.5);
       point = node;
     }
-    const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, filter, scroll: 0, event: undefined,
+    const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, time: node.kind === 'requirement' ? 1 : this.c.time, filter, scroll: 0, event: undefined,
       trace: node.kind === 'requirement' ? null : this.c.trace };
     this.move(next, 290, () => this.focus(node.key), undefined, true);
   }
@@ -528,352 +571,41 @@ export class CameraDriver {
     const time = clamp((this.d.width - 88) / ((r - l) * z), .5, 3.5);
     this.move({ ...this.c, located: undefined, x: (l + r) / 2, y: (t + b) / 2, time, key: '', event: undefined, scroll: 0, z }, 340);
   }
-  private region(point: Point) {
-    const pr = projection(this.c, this.d);
-    if (this.aligned || this.inlineRows) {
-      const mid = point.y + (this.inlineRows ? this.inlineLift : 0);
-      const radius = rowPitch * .5 * this.c.z;
-      return this.visible.find(r => {
-        const dy = mid - pr.y(r.center.y);
-        return dy >= -radius && dy < radius;
-      });
-    }
-    return this.visible.find(r => containsRegion(r.outline.map(pr.point), point, regionPad(this.c.z)));
-  }
-  private near(point: Point) {
-    // A pinch has no single event target. Resolve the visible label at its
-    // initial midpoint before capture, including labels packed away from a pin.
-    const rect = this.canvas?.getBoundingClientRect();
-    const element = rect && document.elementFromPoint(rect.left + point.x, rect.top + point.y)
-      ?.closest<HTMLElement>('[data-place]');
-    const hit = element?.dataset.place;
-    if (hit && this.canvas?.contains(element) && this.nodes.has(hit)) return hit;
-    const local = this.local;
-    if (local || this.whole) return local?.branch?.key ?? local?.stage.key ?? this.c.key;
-    const pr = projection(this.c, this.d);
-    let key = '', dist = Infinity;
-    const test = (node: Landmark) => {
-      const d = length(point, pr.point(node));
-      if (d < dist) { key = node.key; dist = d; }
-    };
-    const home = this.region(point);
-    if (home && (this.inlineRows || this.c.z <= 1.18)) {
-      const pin = home.stops.filter(s => s.date && ownsDate(s) && length(point, pr.point(s)) < 15)
-        .sort((a, b) => length(point, pr.point(a)) - length(point, pr.point(b)))[0];
-      return pin?.key ?? home.title.key;
-    }
-    for (const route of home ? [home] : this.visible) {
-      test(route.title);
-      for (const stop of route.stops) {
-        if (ownsDate(stop)) test(stop);
-        if (this.c.z > 1.23) for (const task of stop.branches) test(task);
-      }
-    }
-    return key;
-  }
-  zoom(point: Point, factor: number, axis = false, hit?: string, direct = false) {
-    if (!axis) {
-      if (factor < 1) {
-        // Zoom out skips sibling visits. Esc still retraces each visit.
-        const kind = this.nodes.get(this.c.key)?.kind;
-        if (kind === 'phase' || kind === 'task') {
-          while (this.stack.length) {
-            const prior = this.nodes.get(this.stack[this.stack.length - 1].c.key)?.kind;
-            if (prior !== 'task' && !(kind === 'phase' && prior === 'phase')) break;
-            this.stack.pop();
-          }
-        }
-        // A task reached directly from search, personal work or a dependency
-        // still belongs to its own phase. Escape retraces visits instead.
-        const local = this.local;
-        if (local?.branch && this.stack.at(-1)?.c.key !== local.stage.key) {
-          this.go(local.stage, false);
-          return;
-        }
-        if (this.stack.length || this.c.key) this.back(false, false);
-        else if (this.c.z >= this.origin.z) this.fit();
-        return;
-      }
-      const target = this.nodes.get(hit || this.near(point));
-      if (!target) return;
-      if (target.kind === 'task' || target.kind === 'phase' || target.kind === 'requirement') {
-        if (target.key === this.c.key && this.whole) {
-          this.current(target.req);
-        } else if (target.key === this.c.key) {
-          const branches = this.world.byId.get(target.req)?.stops.find(s => s.id === target.id)?.branches;
-          const pr = projection(this.c,this.d);
-          const closest = this.local ? branches?.[0]
-            : branches?.slice().sort((a,b) => length(pr.point(a),point) - length(pr.point(b),point))[0];
-          if (closest) this.go(closest);
-        } else this.go(target);
-      }
-      return;
+  zoom(point: Point, factor: number, axis: ZoomAxis = 'both', direct = false) {
+    if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return;
+    if (this.local || this.whole) {
+      if (axis === 'density') return;
+      axis = 'time';
     }
     const now = performance.now(), sign = Math.sign(factor - 1);
-    const steady = this.lastPoint && length(this.lastPoint, point) < 6 && axis === this.previousAxis;
-    const grouped = steady && now - this.wheelTime < 285;
-    // A label may slide to avoid another one as the view grows. Keep the
-    // geographic point behind the original hit, even if the DOM target changes.
-    if (!direct && !grouped) this.remember();
-    if (!direct && (!steady || (!grouped && hit))) {
-      this.lastHit = hit || this.near(point);
-      this.holdPin = !!hit;
-    }
-    const picked = this.nodes.get(this.lastHit);
-    const pr = projection(this.c, this.d);
-    // Requirement names live above their route. At reading distance their
-    // vertical offset stays in screen pixels, so zooming a name on the lower
-    // edge keeps both the name and the stage line within reach.
-    const titleRoute = picked && this.world.byId.get(picked.key);
-    const at = picked && pr.point(titleRoute ? { x: picked.x, y: titleRoute.center.y } : picked);
-    const snap = !axis && !direct && this.holdPin && at && length(at, point) <= 180;
-    // Only snap to visible map features. Directional shortcuts may refer to
-    // a place several screens away.
-    const anchor = snap ? at : point;
-    // Accumulate only outstanding scale. When reversing, interrupt from the
-    // displayed transform instead of completing a stale pan or fly-to.
-    const start = this.destination && grouped && sign === this.lastSign ? this.destination : this.c;
-    const scale = (axis ? start.time / this.c.time : start.z / this.c.z) * factor;
-    const z = anchored(this.c, this.d, anchor, scale, axis);
-    const key = axis ? this.c.key : this.lastHit;
-    const target = { ...this.c, ...z, key };
-    // The inverse may be a second, slower gesture. Restore identity as well
-    // as coordinates, skipping only bookmarks along the retraced path.
-    let index = this.stack.length - 1;
-    while (index >= 0 && !same(this.stack[index].c, target)) index--;
-    const restored = index < 0 ? null : this.stack.splice(index)[0];
+    const grouped = !direct && this.lastPoint && length(this.lastPoint, point) < 6 && axis === this.previousAxis
+      && now - this.wheelTime < 285 && sign === this.lastSign;
+    // A reversal starts from the current frame. Accumulate only scale, never
+    // the target of an interrupted visit. A zoom never pushes a bookmark.
+    const start = grouped && this.destination ? this.destination : this.c;
+    const scale = zoomLens(start, this.d, point, factor, axis, overviewDensity(this.handset));
+    const lens = scaleAt(this.c, this.d, point, scale.z, scale.time);
     this.wheelTime = now;
     this.lastPoint = point;
     this.lastSign = sign;
     this.previousAxis = axis;
-    this.move(restored?.c ?? target, direct ? 0 : 100, undefined, anchor);
+    this.move({ ...this.c, ...lens }, direct ? 0 : 105, undefined, point);
   }
-
-  bind(root: HTMLElement, board: HTMLElement) {
-    this.root = root;
-    this.canvas = board;
-    const ctrl = new AbortController(), signal = ctrl.signal;
-    const local = (e: MouseEvent) => {
-      const rect = board.getBoundingClientRect();
-      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  previewStage(progress: number) {
+    cancelAnimationFrame(this.recoil);
+    if (this.reduced) { this.preview = progress; this.notify(); return; }
+    if (progress || !this.preview) {
+      this.preview = progress;
+      this.notify();
+      return;
+    }
+    const start = performance.now(), initial = this.preview;
+    const release = (now: number) => {
+      const t = clamp((now - start) / recoilMs, 0, 1);
+      this.preview = initial * (1 - ease(t));
+      if (t < 1) this.recoil = requestAnimationFrame(release);
+      this.notify();
     };
-    const key = (el: Element) => el.closest<HTMLElement>('[data-place]')?.dataset.place;
-    const eligible = (el: Element) => el.closest('[data-plane],[data-ruler]') && !el.closest('[data-native]');
-    // Task history and its sources replace the stage under the user's
-    // fingers. A second touch can still zoom out at that same position.
-    const taskReading = (el: Element) => el.closest<HTMLElement>('[data-native]')?.dataset.native === 'task'
-      && !el.closest('input,textarea,select,[contenteditable]');
-    let previewTimer = 0;
-    const clearGesture = () => {
-      clearTimeout(previewTimer);
-      this.gesture.clear();
-      if (!this.preview) return;
-      const start = performance.now(), initial = this.preview;
-      cancelAnimationFrame(this.recoil);
-      const release = (now: number) => {
-        const t = clamp((now - start) / 150, 0, 1);
-        this.preview = initial * (1 - ease(t));
-        if (t < 1) this.recoil = requestAnimationFrame(release);
-        this.notify();
-      };
-      this.recoil = requestAnimationFrame(release);
-    };
-    root.addEventListener('keyup', e => { if (e.key === 'Shift') clearGesture(); }, { signal });
-    window.addEventListener('blur', clearGesture, { signal });
-    root.addEventListener('wheel', e => {
-      const el = e.target as Element;
-      if (this.aligned && el.closest('.wn-aligned .wn-index-list') && !e.altKey && !e.ctrlKey) {
-        e.preventDefault();
-        this.pan(0, e.deltaY * ([1, 16, this.d.height][e.deltaMode] ?? 1));
-        return;
-      }
-      const indexZoom = (e.altKey || e.ctrlKey) && el.closest<HTMLElement>('.wn-index:not(.compact) button[data-place]');
-      // Shift-wheel inside a focused phase switches adjacent stages even when
-      // the pointer rests over the reading surface (activity, links, notes),
-      // but not over floating controls or temporary observation tools.
-      const shiftLocal = e.shiftKey && !!this.local && !!el.closest('[data-plane]')
-        && !el.closest('.wn-compare, .wn-zoom, .wn-minimap, input, textarea, [contenteditable]');
-      const readingZoom = (e.altKey || e.ctrlKey) && taskReading(el);
-      if (!eligible(el) && !indexZoom && !shiftLocal && !readingZoom) {
-        // A reverse flight can replace the reading pane with the gap
-        // between two index buttons under a stationary pointer. Those
-        // intermediate ticks still belong to the ongoing modified gesture.
-        if ((e.altKey || e.ctrlKey) && !e.shiftKey && el.closest('.wn-index:not(.compact) .wn-index-list')
-          && Math.sign(e.deltaY) === this.direction && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-          const now = performance.now();
-          if (this.destination || now - this.burst < 320) {
-            e.preventDefault();
-            this.burst = now;
-          }
-        }
-        return;
-      }
-      const scroll = el.closest<HTMLElement>('[data-work-scroll]');
-      if (!e.shiftKey && !e.altKey && !e.ctrlKey && scroll && scroll.scrollHeight > scroll.clientHeight
-        && Math.abs(e.deltaY) > Math.abs(e.deltaX)) return;
-      e.preventDefault();
-      const ratio = [1, 16, this.d.height * .8][e.deltaMode] ?? 1;
-      const dx = e.deltaX * ratio, dy = e.deltaY * ratio;
-      if (e.shiftKey && this.local && !el.closest('[data-ruler]')) {
-        const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
-        const { step, progress } = this.gesture.feed(delta, this.d.width, performance.now());
-        cancelAnimationFrame(this.recoil);
-        if (step) this.adjacent(step);
-        else {
-          this.preview = this.reduced ? 0 : progress;
-          this.notify();
-        }
-        clearTimeout(previewTimer);
-        previewTimer = window.setTimeout(clearGesture, 250);
-        return;
-      }
-      clearGesture();
-      if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) {
-        this.pan(e.shiftKey ? dy || dx : dx, e.shiftKey ? 0 : dy);
-        return;
-      }
-      if (!el.closest('[data-ruler]')) {
-        const time = performance.now();
-        // A burst that already started a direct zoom-in/navigation must not
-        // stack another gesture while its 340ms flight is still settling;
-        // otherwise five fast wheel ticks could jump overview -> phase -> task.
-        // Reversing direction is still allowed to interrupt the flight.
-        const sign = Math.sign(dy);
-        if (this.destination && sign === this.direction) {
-          // Keep the burst alive while the flight settles so a continued
-          // scroll after arrival is still the same gesture, not a new zoom.
-          this.burst = time;
-          this.direction = sign;
-          return;
-        }
-        // Keep a burst together across jittery trackpad/USB tick delivery and
-        // the end of a flight; a deliberate pause (>320ms) starts a new zoom.
-        const repeated = time - this.burst < 320 && sign === this.direction;
-        this.burst = time;
-        this.direction = sign;
-        if (repeated || !dy) return;
-      }
-      const tick = el.closest<HTMLElement>('[data-tick]');
-      if (dy < 0 && tick?.dataset.tick && this.followEvent(tick.closest<HTMLElement>('[data-task-line]')?.dataset.taskLine ?? '', tick.dataset.tick)) return;
-      this.zoom(local(e), Math.exp(clamp(-dy * (e.ctrlKey ? .006 : .0023), -2, 2)),
-        !!el.closest('[data-ruler]'), key(el));
-    }, { passive: false, signal });
-    const points = new Map<number, Point>();
-    const pair = () => {
-      const [a, b] = [...points.values()];
-      return { span: length(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
-    };
-    let pinchStart = 0, stepped = false, pairOnly = false, touch = false;
-    let pressed = { x: 0, y: 0 };
-    let moved = false, axis = false, suppress = false, vx = 0, vy = 0, at = 0;
-    root.addEventListener('pointerdown', e => {
-      suppress = false;
-      const el = e.target as Element;
-      const reading = e.pointerType === 'touch' && taskReading(el);
-      if (e.button !== 0 || (!reading && !eligible(el)) || points.size >= 2) return;
-      if (points.size && (!touch || e.pointerType !== 'touch')) return;
-      pressed = local(e);
-      points.set(e.pointerId, pressed);
-      vx = vy = 0;
-      if (points.size === 1) {
-        touch = e.pointerType === 'touch';
-        pairOnly = reading;
-        stepped = moved = false;
-        axis = !!el.closest('[data-ruler]');
-        at = performance.now();
-        // Observe the first finger without capturing it, stopping a flight,
-        // saving a bookmark, or disturbing native scrolling and activation.
-        if (reading) return;
-      }
-      clearGesture();
-      this.stop();
-      this.lastPoint = null;
-      if (points.size === 2) {
-        pairOnly = true;
-        if (axis) this.remember();
-        pinchStart = pair().span;
-        stepped = false;
-        this.lastHit = this.near(pair().mid);
-        for (const id of points.keys()) root.setPointerCapture(id);
-        moved = true;
-      }
-    }, { signal });
-    root.addEventListener('pointermove', e => {
-      if (!points.has(e.pointerId)) return;
-      const p = local(e);
-      if (points.size === 2) {
-        const before = pair();
-        points.set(e.pointerId, p);
-        const after = pair();
-        if (!axis) {
-          if (!stepped && Math.abs(after.span - pinchStart) > 14) {
-            stepped = true;
-            this.zoom(after.mid, after.span / pinchStart, false, this.lastHit);
-          }
-          return;
-        }
-        if (before.span > 1 && after.span > 1) {
-          this.zoom(before.mid, after.span / before.span, axis, this.lastHit, true);
-          this.pan(before.mid.x - after.mid.x, axis ? 0 : before.mid.y - after.mid.y);
-        }
-        return;
-      }
-      // After a pair, lifting one finger must not turn the remainder into a drag.
-      if (pairOnly) {
-        points.set(e.pointerId, p);
-        return;
-      }
-      if (!moved && length(pressed, p) < 4) return;
-      if (!moved) {
-        moved = true;
-        this.remember();
-        root.setPointerCapture(e.pointerId);
-      }
-      const dx = pressed.x - p.x, dy = axis ? 0 : pressed.y - p.y;
-      const now = performance.now(), elapsed = clamp(now - at, 8, 90);
-      vx = mix(vx, dx / elapsed, .55);
-      vy = mix(vy, dy / elapsed, .55);
-      at = now;
-      points.set(e.pointerId, p);
-      pressed = p;
-      this.pan(dx, dy);
-    }, { signal });
-    const finish = (e: PointerEvent) => {
-      // Touch implicitly captures the child under the finger. Moving capture
-      // to the surface emits a bubbling loss on that child, not a release.
-      if (e.type === 'lostpointercapture' && e.target !== root && root.hasPointerCapture(e.pointerId)) return;
-      if (!points.delete(e.pointerId)) return;
-      if (points.size) { pressed = [...points.values()][0]; return; }
-      suppress = moved;
-      if (moved && e.type === 'pointerup' && !this.reduced && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
-        const gain = Math.min(125, 340 / Math.hypot(vx, vy));
-        this.pan(gain * vx, gain * vy, 320);
-      }
-    };
-    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
-      root.addEventListener(type, finish, { signal });
-    root.addEventListener('click', e => {
-      const el = e.target as Element;
-      if (suppress && e.detail && (eligible(el) || taskReading(el))) {
-        suppress = false;
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    }, { capture: true, signal });
-    board.addEventListener('click', e => {
-      if (e.defaultPrevented || moved || e.target !== board || this.local) return;
-      const region = this.region(local(e));
-      if (region) this.go(region.title);
-    }, { signal });
-    board.addEventListener('dblclick', e => {
-      if (e.target === board && (this.c.z > 1.28 || !this.region(local(e)))) this.zoom(local(e), e.shiftKey ? .5 : 2);
-    }, { signal });
-    return () => {
-      ctrl.abort();
-      clearTimeout(previewTimer);
-      this.stop();
-      this.root = null;
-      this.canvas = null;
-    };
+    this.recoil = requestAnimationFrame(release);
   }
 }

@@ -10,7 +10,7 @@ const blobs = {
   ENGINEERING: '77665d8cbcff3a733f426901768302a51e80c04c',
   KERNELS: '62b209b976d585af0475f9b9df5e453a378ee0a6',
   STRUCTURE: '8e3553fd660784cdb046535739047a130196ee83',
-  WORKBENCH: '5c41feeb6fe8c5ae1d00735994e7dbaa133c1590',
+  WORKBENCH: '0971f63b79ed472f477fc816096ed698dd188793',
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
@@ -61,7 +61,7 @@ const groups = [
   [supplement, 50, 'connection', {
     accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
     scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
-    destination: 'WORKBENCH:785', connectionGeneration: 'WORKBENCH:785', boundedQueue: 'WORKBENCH:785',
+    destination: 'WORKBENCH:804', connectionGeneration: 'WORKBENCH:804', boundedQueue: 'WORKBENCH:804',
     unsupportedVsEmpty: 169,
   }],
   [supplement, 50, 'dependencies', {

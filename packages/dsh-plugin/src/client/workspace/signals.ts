@@ -1,3 +1,4 @@
+import { dayCount, language, msg, term } from './locale.ts';
 import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
 import {
   activityState, changeId, changeLabel, day, iso, keyOf, md, type Row, type Target, type View
@@ -6,20 +7,21 @@ import {
 export type Due = NonNullable<Row['delivery']>;
 export const urgent = (d?: Due) => !!d && d.days <= 2;
 export function countdown(d: Due) {
-  return d.days < 0 ? '超期 ' + -d.days + ' 天' : d.days === 0 ? '今天到期'
-    : d.days === 1 ? '明天到期' : d.days === 2 ? '后天到期' : md(d.date);
+  return d.days < 0 ? (language() === 'en' ? 'Overdue by ' : '超期 ') + dayCount(-d.days) : d.days === 0 ? msg('今天到期')
+    : d.days === 1 ? msg('明天到期') : d.days === 2 ? msg('后天到期') : md(d.date);
 }
 export function finishLabel(r: Row) {
   const d = r.delivery;
-  if (!d || !urgent(d)) return (r.scheduleConflict || r.r.scheduleCoverage === 'unknown' ? '待核 ' : '交付 ') + md(r.r.currentPlan);
-  return d.days < 0 ? '交付' + countdown(d) : ['今天', '明天', '后天'][d.days] + '交付';
+  if (!d || !urgent(d)) return (r.scheduleConflict || r.r.scheduleCoverage === 'unknown' ? msg('待核 ') : msg('交付 ')) + md(r.r.currentPlan);
+  if (language() === 'en') return countdown(d);
+  return d.days < 0 ? msg('交付') + countdown(d) : [msg('今天'), msg('明天'), msg('后天')][d.days] + msg('交付');
 }
 export function shortDocument(title: string, kind: string) {
   const subject = title.split(' · ').at(-1) ?? title;
   if (subject.length <= 9) return subject;
-  if (kind === 'design') return '设计文档';
-  if (subject.includes('检查单')) return '检查单';
-  return kind === 'brief' ? '需求说明' : kind === 'report' ? '报告' : '交付物';
+  if (kind === 'design') return msg('设计文档');
+  if (subject.includes('检查单')) return msg('检查单');
+  return kind === 'brief' ? msg('需求说明') : kind === 'report' ? msg('报告') : msg('交付物');
 }
 
 export type Reading = {
@@ -30,15 +32,16 @@ export type Reading = {
 // Only a complete history supports an ordinal or a count of later changes.
 export function changeCount(row: Row) {
   const n = row.r.changes.length;
-  return !row.scheduleConflict && row.r.scheduleCoverage === 'complete' ? '改期 ' + n + ' 次' : '已知改期 ' + n + ' 条';
+  if (language() === 'en') return (row.scheduleConflict || row.r.scheduleCoverage !== 'complete' ? 'Known · ' : '') + n + (n === 1 ? ' change' : ' changes');
+  return !row.scheduleConflict && row.r.scheduleCoverage === 'complete' ? msg('改期 ') + n + msg(' 次') : msg('已知改期 ') + n + msg(' 条');
 }
 export function describeChange({ r, scheduleConflict }: Row, index: number) {
   const complete = !scheduleConflict && r.scheduleCoverage === 'complete';
   const after = r.changes.length - index - 1;
   const current = complete && after === 0 && r.changes[index].next === r.currentPlan;
-  const ordinal = complete ? '第 ' + (index + 1) + ' 次改期' : '已记录的改期';
-  const context = scheduleConflict ? '排期记录有冲突' : !complete ? '排期记录不完整' : after > 0 ? '此后又改期 ' + after + ' 次' : '最近一次改期';
-  const commitment = scheduleConflict || r.scheduleCoverage === 'unknown' ? '交付待核' : '当前交付计划';
+  const ordinal = !complete ? msg('已记录的改期') : language() === 'en' ? 'Change ' + (index + 1) : '第 ' + (index + 1) + ' 次改期';
+  const context = scheduleConflict ? msg('排期记录有冲突') : !complete ? msg('排期记录不完整') : after > 0 ? msg('此后又改期 ') + after + msg(' 次') : msg('最近一次改期');
+  const commitment = scheduleConflict || r.scheduleCoverage === 'unknown' ? msg('交付待核') : msg('当前交付计划');
   return { complete, current, ordinal, context, commitment };
 }
 
@@ -53,10 +56,10 @@ export function timelineLocation(v: View, record: Reading, anchor?: 'plan') {
     const planDate = r.changes[index]?.next;
     if (!planDate) return;
     const { current, ordinal, commitment } = describeChange(row, index);
-    const label = (current ? '当前计划 ' : '当时计划 ') + md(planDate);
+    const label = (current ? msg('当前计划 ') : msg('当时计划 ')) + md(planDate);
     const live = current ? '' : ' · ' + commitment + ' ' + r.currentPlan;
     return { ...record, planDate, when: day(planDate), label: ordinal + ' · ' + label, compact: label,
-      hint: req + ' · ' + ordinal + ' · ' + (current ? '当前计划 ' : '当时计划 ') + planDate + live };
+      hint: req + ' · ' + ordinal + ' · ' + (current ? msg('当前计划 ') : msg('当时计划 ')) + planDate + live };
   }
   if (record.when == null || !at) return;
   // Preserve the observable difference between a run and its proof
@@ -97,7 +100,7 @@ export function collectReadings(v: View) {
     r.changes.forEach((c, i) => {
       const key = JSON.stringify(['change', ...keys[i].exact]);
       put(r.id, { kind: 'change', id: changeId(r, i) }, key, c.occurredAt,
-        '交付' + changeLabel(c.prior, c.next), md(c.prior) + ' → ' + md(c.next), 8);
+        (language() === 'en' ? 'Delivery · ' : msg('交付')) + changeLabel(c.prior, c.next), md(c.prior) + ' → ' + md(c.next), 8);
     });
     for (const id of row.docs) {
       const d = v.documents.get(id);
@@ -106,21 +109,21 @@ export function collectReadings(v: View) {
       const old = prior && v.documents.get(prior.to);
       put(r.id, { kind: 'document', id }, JSON.stringify(['doc', id, d.version, d.updatedAt]), d.updatedAt,
         shortDocument(d.title, d.kind) + ' ' + (old ? old.version + ' → ' : '') + d.version,
-        d.title + (d.text ? '' : ' · 仅版本信息'), old ? 7 : d.text ? 5 : 2);
+        d.title + (d.text ? '' : msg(' · 仅版本信息')), old ? 7 : d.text ? 5 : 2);
     }
     for (const e of row.signals) {
       const complete = e.type === 'task-progress' && e.taskStateAtEvent === 'done';
       const retest = e.type === 'test-passed' && v.testScopes.get(e.objectId ?? '')?.some(s => s.recoveredBy === e.id);
-      const title = complete ? '任务完成' : e.type === 'test-passed' ? (retest ? '复测通过' : '测试通过')
-        : e.type === 'test-failed' ? '测试未通过' : e.type === 'blocked' ? '任务受阻' : '工作记录';
+      const title = complete ? msg('任务完成') : e.type === 'test-passed' ? (retest ? msg('复测通过') : msg('测试通过'))
+        : e.type === 'test-failed' ? msg('测试未通过') : e.type === 'blocked' ? msg('任务受阻') : msg('工作记录');
       const detail = e.targetId ? [e.source, e.targetId, e.label].join(' · ') : e.label;
       put(r.id, { kind: 'event', id: e.id }, 'event/' + e.id, e.at, title, detail,
         complete || e.type.startsWith('test-') ? 6 : 4, complete);
     }
     for (const e of row.evs) put(r.id, { kind: 'evidence', id: e.id },
-      JSON.stringify(['evidence', e.id, e.version, e.observedAt]), e.observedAt, '验证证据', e.label, 3);
+      JSON.stringify(['evidence', e.id, e.version, e.observedAt]), e.observedAt, msg('验证证据'), e.label, 3);
     for (const a of row.acts) put(r.id, { kind: 'activity', id: a.id },
-      JSON.stringify(['activity', a.id, a.status, a.at]), a.at, a.agentName + ' · ' + activityState[a.status], a.summary, 1);
+      JSON.stringify(['activity', a.id, a.status, a.at]), a.at, a.agentName + ' · ' + term(activityState[a.status]), a.summary, 1);
   }
   const latest = (a: Reading, b: Reading) => (b.when ?? -Infinity) - (a.when ?? -Infinity)
     || b.priority - a.priority || a.key.localeCompare(b.key);

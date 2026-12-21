@@ -1,3 +1,4 @@
+import { stageStyles } from './stageStyles.ts';
 // All selectors live inside the native WorkNerve panel.
 export const reducedQuery = '(prefers-reduced-motion: reduce)';
 export const stylesForMotion = (reducedMotion: string) => `
@@ -14,6 +15,13 @@ export const stylesForMotion = (reducedMotion: string) => `
   font: 14px/1.45 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
   font-variant-numeric: tabular-nums; color: var(--text); background: var(--paper);
   overflow: hidden; text-align: left; container-type: inline-size; color-scheme: light;
+  & .wn-language { display:inline-flex; align-items:center; position:relative; flex:none; color:var(--body); font-size:13px; font-weight:600; }
+  & .wn-language select { font:inherit; color:var(--text); background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:5px; cursor:pointer; }
+  & header .wn-language { width:34px; height:34px; border-radius:6px; justify-content:center; }
+  & header .wn-language:hover { background:var(--wash); }
+  & header .wn-language:focus-within { outline:2px solid var(--accent); }
+  & header .wn-language select { position:absolute; inset:0; width:100%; height:100%; opacity:0; }
+  & .wn-menu .wn-language { display:flex; justify-content:space-between; gap:8px; margin:4px 10px; }
   &[data-theme=dark] {
     color-scheme: dark; --paper: #1b242d; --canvas: #19222b; --rail: #202b35; --wash: #2a3845;
     --line: #3d4a55; --fine: #313f4c; --grid: #2b3743; --weekend: #202b36;
@@ -273,6 +281,9 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-match > span :is(b,svg) { color: var(--accent) }
   & .wn-leaf.obj-document svg { color: var(--purple) }
   & .wn-leaf.obj-activity svg { color: var(--blue) }
+  & .wn-axis { border: 1px solid var(--line); font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px;
+    background: var(--paper); color: var(--body); cursor: pointer }
+  & .wn-phone-menu .wn-axis { padding: 9px 12px; width: 100%; font-size: 14px }
   & .wn-legend output { font-weight: 600; width: 54px; text-align: right }
   & .wn-legend { height: 36px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 12px }
   & .wn-legend div, & .wn-legend span { display: flex; align-items: center; gap: 5px }
@@ -431,6 +442,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-task.is-live > span { outline: 2px solid var(--accent); background: var(--accent-bg) }
   & .wn-location em { border-radius: 4px; padding: 1px 4px; background: var(--soft) }
   & .wn-location em.wn-danger { background: transparent }
+  &:lang(en) .wn-place.is-live .wn-location:after { content:'Updated' }
   & .wn-place.is-live .wn-location:after { content: '新变化'; color: var(--accent); font-size: 12px }
   & .wn-stage.selected b { font-size: 16px }
   & .wn-stage.selected > span { padding: 8px 13px; background: var(--paper); border-radius: 8px; box-shadow: 0 0 0 1px var(--line) }
@@ -500,10 +512,12 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-legend div span:nth-child(4) { display: none }
   }
 }
+@container (min-width: 601px) and (max-width: 959px) {
+  .wn .wn-head .wn-brand, .wn .wn-head .wn-separator, .wn .wn-head .wn-mine-word { display: none }
+}
 @container (min-width: 601px) and (max-width: 767px) {
   /* The native DSH sidebar trigger overlays the first 40px at these widths. */
   .wn .wn-head:not(.wn-phone-head) { padding-left: 48px }
-  .wn .wn-head .wn-brand, .wn .wn-head .wn-mine-word { display: none }
 }
 @container (max-width: 710px) {
   .wn {
@@ -564,6 +578,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head { gap: 1px; padding-inline: 3px }
 }
 
+${stageStyles}
 `;
 
 export const styles = stylesForMotion(reducedQuery);
