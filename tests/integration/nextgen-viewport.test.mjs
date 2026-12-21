@@ -5,7 +5,8 @@ import { projectSource } from './nextgen-project-source.mjs';
 import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { localClock, minuteStep, calendarMark, datedCaption, timeLabel } from '../../packages/dsh-plugin/src/client/workspace/calendarReference.ts';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { panWindow, zoomLens } from '../../packages/dsh-plugin/src/client/workspace/viewport.ts';
+import { keepSubjectVisible, panWindow } from '../../packages/dsh-plugin/src/client/workspace/viewport.ts';
+import { ZoomPath, ZoomIntent, pixels } from '../../packages/dsh-plugin/src/client/workspace/zoomPath.ts';
 import { StageSwipe } from '../../packages/dsh-plugin/src/client/workspace/stageSwipe.ts';
 import { closeStages } from '../../packages/dsh-plugin/src/client/workspace/stageMarks.ts';
 import { taskInterval, phaseIntervals, intervalLabel, durationLabel } from '../../packages/dsh-plugin/src/client/workspace/workIntervals.ts';
@@ -58,7 +59,7 @@ test('zoom keeps the indicated time and lane, either axis can stop freely at any
   for (const p of [{ x: 33, y: 579 }, { x: 350, y: 221 }, { x: 860, y: 55 }]) {
     const where = projection(c, size).inverse(p);
     for (const axis of ['both', 'time', 'density']) for (const f of [.03, .8, 1.3, 7500]) {
-      const next = zoomLens(c, size, p, f, axis, 1.23);
+      const next = new ZoomPath(axis, c, p).advance(c, size, p, f, 1.23);
       const projected = projection(next, size);
       const cursor = projected.point(where);
       near(cursor.x, p.x); near(cursor.y, p.y);
@@ -129,4 +130,66 @@ test('compressed labels group only close siblings. Zooming never moves original 
   assert.deepEqual(far.flat().map(s => s.id), stops.map(s => s.id));
   assert.deepEqual(near.map(g => g.map(s => s.id)), [['PH-104-5', 'PH-104-6']]);
   assert.deepEqual(stops.map(s => s.x), before);
+});
+
+test('linked zoom reverses each detent across both axis limits, without building up extra input', () => {
+  const size = { width: 1120, height: 602 };
+  const origin = { x: 998402, y: 313, z: .738, time: 1.541 };
+  const anchor = { x: 340, y: 223 }, floor = { px: 6, z: .18 };
+  const eq = (a,b) => { for (const key of ['x','y','z','time']) near(a[key], b[key]); };
+  for (const axis of ['both', 'time', 'density']) {
+    const path = new ZoomPath(axis, origin, anchor);
+    let lens = origin;
+    const step = factor => (lens = path.advance(lens, size, anchor, factor, 1.23, floor));
+    const factor = Math.exp(.48);
+    for (let i = 0; i < 4; i++) step(factor);
+    if (axis !== 'time') near(lens.z, 1.23);
+    if (axis !== 'density') assert.ok(pixels(lens) > pixels(origin) * 6);
+    for (let i = 0; i < 4 && !path.returned; i++) step(1 / factor);
+    eq(lens, origin);
+    for (let i = 0; i < 20; i++) step(1 / factor);
+    const stopped = lens;
+    eq(step(1 / factor), stopped);
+    assert.notDeepEqual(step(factor), stopped);
+    for (let i = 0; i < 10 && !path.returned; i++) step(factor);
+    eq(lens, origin);
+  }
+});
+
+test('a moving pinch centre translates and zooms in a single transform, then reverses', () => {
+  const size = { width: 390, height: 560 };
+  const c = { x: 998440, y: 111, z: 1.29, time: .9 };
+  const a = { x: 130, y: 217 }, b = { x: 173, y: 250 };
+  const path = new ZoomPath('both', c, a);
+  const zoomed = path.advance(c, size, a, 2, 1.41, undefined, b);
+  const start = projection(c, size).inverse(a);
+  const moved = projection(zoomed, size).point(start);
+  near(moved.x, b.x); near(moved.y, b.y);
+  const returned = path.advance(zoomed, size, b, .5, 1.41, undefined, a);
+  for (const key of ['x','y','z','time']) near(returned[key], c[key]);
+});
+
+test('a wheel burst stops at the fitted view. A distinct outward gesture returns once', () => {
+  const zoom = new ZoomIntent();
+  assert.equal(zoom.wheel(120, 0, false, false), 'zoom');
+  zoom.settle();
+  assert.equal(zoom.wheel(120, 32, false, true), 'hold');
+  assert.equal(zoom.wheel(4, 310, false, true), 'hold');
+  assert.equal(zoom.wheel(11, 332, false, true), 'hold');
+  assert.equal(zoom.wheel(20, 354, false, true), 'return');
+  assert.equal(zoom.wheel(110, 380, true, false), 'hold');
+  assert.equal(zoom.wheel(-10, 400, true, false), 'zoom');
+  assert.equal(zoom.wheel(120, 450, false, true), 'return');
+  zoom.reset();
+  assert.equal(zoom.wheel(120, 455, true, false), 'zoom');
+});
+
+test('detail zoom keeps a visible edge of the work, without moving an anchor inside it', () => {
+  for (const width of [340, 1024]) for (const time of [4, 85]) {
+    const lens = { x: 300, y: 0, z: 1, time };
+    near(keepSubjectVisible(lens, width, 200, 350), 300);
+    const left = keepSubjectVisible({ ...lens, x: -500 }, width, 200, 350);
+    const right = keepSubjectVisible({ ...lens, x: 1000 }, width, 200, 350);
+    assert.ok((200 - left) * time < width / 10 && (right - 350) * time < width / 10);
+  }
 });

@@ -16,17 +16,18 @@
 
 ## Explore a shared timeline
 
-The workbench follows your system’s light or dark appearance and starts in Chinese or English based on browser language. Use **文/A** in the header or **Map tools** on a phone to switch. Requirement names, tasks and evidence keep the language supplied by their source.
+The workbench follows your system’s light or dark appearance and starts in Chinese or English based on browser language. Use the language icon in the header or **Map tools** on a phone to switch. Requirement names, tasks and evidence keep the language supplied by their source.
 
 The calendar opens on your device’s local date. Select the clock in the footer to center on the current minute. At the closest zoom, ticks are five minutes apart. The demo uses synthetic records from December 2026. Select **As of 12/16** at the left of the date ruler to find the example, or use **Map tools** on a phone.
 
-- **Follow a work interval.** Select the Dec 13–16 band on R-104 to see migration testing. Solid bands show recorded work. Stripes indicate a plan. The width represents the dates covered or the precise interval available in the source. A standalone tick marks only a milestone date.
+- **Follow a work interval.** Select the Dec 13–16 migration testing (迁移测试) band on R-104. The index shows `4/6` for the current stage. Inside a stage, select its number to see all six stages and switch directly. Solid bands show recorded work. Stripes indicate a plan. The width represents the dates covered or the precise interval available in the source. A standalone tick marks only a milestone date.
 - **Open one record.** Select the third failed run to see the three missing receipts. Use `Esc` to retrace your steps. Select the count on Dec 17 to choose the release decision (发布决策) or the operational review (运行与复盘).
-- **Adjust the view.** Scroll to browse. Pinch or use `Ctrl` and the wheel to zoom. Scroll over the ruler to adjust time alone or hold `Alt` to change row density. Select a requirement name for its lifecycle. Inside a stage, drag past the time boundary and release when **Release to switch** appears to move one stage.
+- **Adjust the view.** Scroll to browse. Pinch or use `Ctrl` and the wheel to zoom. Reverse the gesture to restore the previous scale. Scroll over the ruler or press `[` and `]` for time only. Hold `Alt` while scrolling to change row density.
+- **Return to the map.** Select a requirement name, then a stage. Hold `Ctrl` and scroll down one notch, or pinch in on the map until **Release for map** appears and let go. If you zoomed in, zoom back to the initial scale first. Press `Esc` to go back one level. To move to a neighboring stage, drag past the time boundary and release at **Release to switch**.
 
 ## Try three scenarios
 
-Times below use UTC+8. Event times follow your device’s time zone. Planned dates and delivery assessments use the source calendar. **Off** and **Work** mark mainland Chinese holidays and adjusted workdays for 2026 and 2027. **P·Off** and **P·Work** identify project-specific exceptions. Open a scenario below and use the bottom bar to advance. Switch scenarios or select the replay icon at the bottom right to start over.
+Times below use UTC+8. Event times follow your device’s time zone. Planned dates and delivery assessments use the source calendar. The ruler uses **Work** and **Off**. Project calendar entries take precedence over the mainland China holiday and adjusted workday schedule for 2026 and 2027. Select a date to check the source. Open a scenario below and use the bottom bar to advance. Switch scenarios or select the replay icon at the bottom right to start over.
 
 | Scenario | Try this | What to look for |
 | --- | --- | --- |
