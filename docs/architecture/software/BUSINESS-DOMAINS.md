@@ -847,7 +847,7 @@ sequenceDiagram
  D->>T: Cancel or defer
  end
  else stale or failed
- T-->>R: Retry latest basis or block; no cursor advance
+ T-->>R: Retry latest basis or block, no cursor advance
  end
 ```
 
