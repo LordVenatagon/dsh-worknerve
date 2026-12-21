@@ -50,7 +50,7 @@ async function trial(restart) {
       args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-background-networking',
         '--disable-component-update','--disable-sync','--no-proxy-server','--disable-default-apps','--no-first-run']});
     step('context');
-    const context = await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
+    const context = await browser.newContext({ locale: 'zh-CN', viewport:{width:1440,height:900},serviceWorkers:'block'});
     let errors=0;
     await context.route('**/*',route=>{
       if (new URL(route.request().url()).origin===origin) return route.continue();

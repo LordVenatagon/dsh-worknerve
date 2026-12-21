@@ -26,7 +26,7 @@ export async function seedShared(databasePath) {
 
 export async function sharedJourney({ page, app, attr, button, read, assertRestored, key, snap }) {
   await key('Control+k');
-  await page.getByRole('combobox').fill(task);
+  await page.getByRole('combobox', { name: '搜索业务对象' }).fill(task);
   await key('Enter');
   await expect(app()).toHaveAttribute('data-target', task);
   await button('查看当前对象详情').click();
@@ -67,7 +67,7 @@ export async function sharedJourney({ page, app, attr, button, read, assertResto
   await expect(app()).toHaveAttribute('data-viewer', 'P-ZHOU');
   await expect(pane).toHaveCount(0);
   await key('Control+k');
-  await page.getByRole('combobox').fill('EVD-101-1');
+  await page.getByRole('combobox', { name: '搜索业务对象' }).fill('EVD-101-1');
   await key('Enter');
   await expect(pane).toContainText('设计校核 · 首次记录');
   assert.ok(await page.evaluate(() => fetch('/__worknerve_next/control', { method: 'POST',
