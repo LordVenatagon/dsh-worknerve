@@ -1,6 +1,6 @@
 import { msg, term } from './locale.ts';
 import { phaseState } from './data.ts';
-import { clamp, ownsDate, unit, type Route, type Stop } from './geometry.ts';
+import { calendarMarksFit, clamp, ownsDate, unit, type Route, type Stop } from './geometry.ts';
 import { phaseSummary, type PhaseBand } from './phaseTime.ts';
 import { captionWidth } from './rail.ts';
 import { durationLabel, intervalLabel } from './workIntervals.ts';
@@ -12,51 +12,58 @@ type Band = {
   origin: number; hit: number; lane: number; lanes: number;
 };
 
-// Only the transparent button may grow. Partition overlapping buttons into
-// tracks within each connected group. Even at a coarse scale a two-hour
-// phase must never consume the neighboring four days on the calendar.
+// Assign lanes from time alone. A larger touch target must never turn two
+// consecutive stages into what looks like parallel work.
 export function projectBands(stages: Stop[], x: Project, width: number, target: number): Band[] {
   const bands = stages.flatMap(stage => stage.timing.bands.flatMap(span => {
     const start = x(span.from * unit), end = x(span.to * unit);
     const left = Math.max(0, start), right = Math.min(width, end);
-    if (right <= left) return [];
-    const hit = Math.min(width, Math.max(right - left, target));
-    const origin = clamp((left + right - hit) / 2, 0, width - hit);
-    return [{ stage, span, start, end, left, right, origin, hit, lane: 0, lanes: 1 }];
+    // Do not leave a phantom target for a clipped sliver past the last
+    // addressable pixel. Keep complete subpixel intervals on the map.
+    if (right <= left || (start < 0 || end > width) && right - left < 1) return [];
+    return [{ stage, span, start, end, left, right, origin: left, hit: right - left, lane: 0, lanes: 1 }];
   })).sort((a,b) => a.start - b.start);
-  // Prefer the free side of a narrow phase. A one-day release following
-  // testing should not appear parallel just to accommodate a thumb target.
-  let occupied = 0;
-  for (const [i, b] of bands.entries()) {
-    const low = Math.max(occupied, b.right - b.hit);
-    const high = Math.min(b.left, (bands[i + 1]?.left ?? width) - b.hit);
-    if (low <= high) b.origin = clamp(b.origin, low, high);
-    occupied = Math.max(occupied, b.origin + b.hit);
-  }
-  bands.sort((a,b) => a.origin - b.origin || a.start - b.start);
-  let first = 0, right = -Infinity;
+  let first = 0, right = -Infinity, low = 0;
   const ends: number[] = [];
   const flush = (end: number) => {
-    // Keep the current stage aligned with the requirement index while
-    // parallel work occupies a neighboring track.
+    if (first === end) return;
+    // Outside this set of parallel intervals, the next item may use the
+    // entire row height. Share the gap across all lanes before expanding.
+    const high = end === bands.length ? width : (right + bands[end].left) / 2;
+    const tracks: Band[][] = [];
     const now = bands.slice(first, end).find(b => b.stage.source.state === 'current')?.lane ?? 0;
     for (; first < end; first++) {
       const b = bands[first];
       b.lanes = ends.length;
       if (b.lane === now) b.lane = 0;
       else if (!b.lane) b.lane = now;
+      (tracks[b.lane] ??= []).push(b);
     }
+    for (const track of tracks) expandHits(track, target, low, high);
+    low = high;
     ends.length = 0;
   };
   for (const [index, band] of bands.entries()) {
-    if (band.origin >= right - .01) flush(index);
-    const free = ends.findIndex(edge => edge <= band.origin + .01);
+    if (band.left >= right) flush(index);
+    const free = ends.findIndex(edge => edge <= band.left);
     band.lane = free < 0 ? ends.length : free;
-    ends[band.lane] = band.origin + band.hit;
-    right = Math.max(right, ends[band.lane]);
+    ends[band.lane] = band.right;
+    right = Math.max(right, band.right);
   }
   flush(bands.length);
   return bands;
+}
+
+// Only transparent targets grow. Share the space between close neighbors.
+function expandHits(track: Band[], target: number, start: number, end: number) {
+  for (const [i, b] of track.entries()) {
+    if (b.hit >= target) continue;
+    const prev = track[i - 1], next = track[i + 1];
+    const low = prev ? (prev.right + b.left) / 2 : start;
+    const high = next ? (next.left + b.right) / 2 : end;
+    b.hit = Math.min(target, high - low);
+    b.origin = clamp((b.left + b.right - b.hit) / 2, Math.max(low, b.right - b.hit), Math.min(high - b.hit, b.left));
+  }
 }
 
 export function phaseHint(route: Route, stage: Stop) {
@@ -77,9 +84,10 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
   const targets = bands.map(({ stage: s, span, start, end, left, right, origin, hit, lane, lanes }) => {
     const hint = phaseHint(route, s);
     const length = right - left;
-    const available = compact ? 12 : overview ? 44 : focus ? 36 : 56;
+    const inline = overview && nav.inlineRows;
+    const available = compact ? 12 : inline ? 28 : overview ? 44 : focus ? 36 : 56;
     const height = Math.min(compact ? 8 : overview ? 29 : 32, available / lanes);
-    const offset = overview ? (lane % 2 ? 1 : -1) * Math.ceil(lane / 2) : lane - (lanes - 1) / 2;
+    const offset = overview && !inline ? (lane % 2 ? 1 : -1) * Math.ceil(lane / 2) : lane - (lanes - 1) / 2;
     const top = y + offset * height;
     const at = x(s.x);
     reserved.push({ x: origin + hit / 2, y: top, w: hit, h: height - 3, reserved: true });
@@ -121,7 +129,7 @@ export function phaseReferences(ui: UI, route: Route, stages: Stop[], x: Project
   const width = nav.d.width;
   return stages.flatMap(s => {
     if (startsOnly && ![s.timing.plan, s.timing.actual].some(t => t && !t.end)) return [];
-    if (startsOnly && nav.c.z < .52 && s.timing.bands.length) return [];
+    if (startsOnly && !calendarMarksFit(nav.c) && s.timing.bands.length) return [];
     const hint = phaseHint(route, s);
     const entry = (left: number, kind: 'actual' | 'plan' | 'date') => {
       if (left < 0 || left > width) return null;

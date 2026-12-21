@@ -10,7 +10,8 @@ export const stageStyles = `
     position: absolute; transform: translateY(-50%); color: var(--route);
     touch-action: none; cursor: pointer; z-index: 1;
   }
-  & button.wn-interval { padding: 0; background: transparent; overflow: visible }
+  /* Keep the next button's pixel rounding out of a neighboring one-day span. */
+  & button.wn-interval { padding: 0; background: transparent; clip-path: inset(-3px 0) }
   & .wn-interval > span, & .wn-legend .sample-span {
     background: color-mix(in srgb,var(--route,var(--accent)) 16%,var(--paper));
     border-radius: 5px; border: 0; box-shadow: inset 0 -2px currentColor, inset 0 0 0 1px var(--paper);

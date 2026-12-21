@@ -168,24 +168,33 @@ try {
       await page.waitForTimeout(480);
     }
     assert.deepEqual(await view(), before, 'restore original overview from a nested stage');
-    // At fit, an invisible flag from the next row or a cluster on this
-    // row used to steal the painted center of these stages.
+    // Use the painted center, including when the hit target extends beyond
+    // a narrow band. No invisible flag or nearby chooser may steal the tap.
+    const openBand = async id => {
+      const from = await view();
+      const rect = await app.locator('[data-stage-span="' + id + '"] > span').boundingBox();
+      const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+      if (width === 390) await page.touchscreen.tap(cx, cy);
+      else await page.mouse.click(cx, cy);
+      await expect(app).toHaveAttribute('data-target', id);
+      await page.waitForTimeout(440);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(440);
+      assert.deepEqual(await view(), from, 'return to the same timeline');
+    };
     await page.keyboard.press('0');
     await page.waitForTimeout(460);
-    const fitted = await view();
-    const id = width === 390 ? 'PH-104-3' : 'PH-104-5';
-    const stripe = app.locator('[data-stage-span="' + id + '"] > span');
-    const rect = await stripe.boundingBox();
-    const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
-    if (width === 390) await page.touchscreen.tap(cx, cy);
-    else await page.mouse.click(cx, cy);
-    await expect(app).toHaveAttribute('data-target', id);
-    await page.waitForTimeout(440);
+    await openBand(width === 390 ? 'PH-104-3' : 'PH-104-5');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(440);
-    assert.deepEqual(await view(), fitted, 'open and return to the fitted map');
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(440);
+    // The ruler compresses dates without reducing row height.
+    const ruler = await app.locator('[data-ruler]').first().boundingBox();
+    await page.mouse.move(ruler.x + ruler.width / 2, ruler.y + ruler.height / 2);
+    for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(45); }
+    await page.waitForTimeout(460);
+    const day = await app.locator('[data-stage-span="PH-104-5"] > span').boundingBox();
+    assert.ok(day.width > 1 && day.width < 20, 'one narrow day');
+    await openBand('PH-104-5');
     await app.locator('[data-mine-toggle]').click();
     await expect(app.locator('[data-mine-pane]')).toBeVisible();
     await page.keyboard.press('Escape');

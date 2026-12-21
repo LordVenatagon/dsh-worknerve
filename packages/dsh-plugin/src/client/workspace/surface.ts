@@ -961,10 +961,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       control(h, 'map', msg('全景导航'), () => toggleOverview(!overview), { 'aria-pressed': overview }));
     const localClockButton = h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
       title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => nav.now() }, nav.clock.time);
+    const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
       localClockButton, axes, zoom, h('output', { 'aria-live': 'off' }, ratio))
       : h('footer', { className: 'wn-legend' },
+      zoom, axes, h('output', { 'aria-live': 'off' }, ratio), localClockButton,
+      h('span', { className: 'wn-fill' }),
       local?.branch ? h('div', null,
         h('span', null, icon(h, 'today', 14), v.displayZone),
         h('span', null, msg('横向按时间刻度，纵向按发生顺序')))
@@ -978,8 +981,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         h('span', null, h('i', { className: 'sample-tick' }), msg('阶段日期')),
         h('span', null, icon(h, 'flag', 14), msg('计划交付'))),
       h('span', { className: 'wn-fill' }),
-      h('button', { type: 'button', onClick: () => toggle('help') }, scoped ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回')),
-      localClockButton, axes, h('output', { 'aria-live': 'off' }, ratio));
+      h('button', { type: 'button', className: 'wn-gestures', title: gestures, 'aria-label': gestures,
+        onClick: () => toggle('help') }, icon(h, 'help', 15), h('span', null, gestures)));
     const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
       h('button', { type: 'button', 'aria-label': label, 'aria-pressed': pressed,
         onClick: () => { close(); run(); } }, icon(h, glyph, 20), caption);
@@ -1125,7 +1128,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
-        !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
+        !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },

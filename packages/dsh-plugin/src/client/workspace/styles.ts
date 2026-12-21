@@ -191,7 +191,7 @@ export const stylesForMotion = (reducedMotion: string) => `
     background: light-dark(#fcfdfd,#162028); user-select: none; contain: layout paint }
   & .wn-plane:active { cursor: grabbing }
   & .wn-plane canvas { width: 100%; height: 100%; pointer-events: none }
-  & .wn-map-tools, & .wn-zoom, & .wn-minimap { position: absolute; display: flex; align-items: center;
+  & .wn-map-tools, & .wn-minimap { position: absolute; display: flex; align-items: center;
     background: color-mix(in srgb,var(--paper) 96%,transparent); border-radius: 13px; padding: 5px;
     border: 1px solid var(--line); box-shadow: 0 3px 14px #153e5010, 0 1px 3px #183b5010; cursor: default; z-index: 8 }
   & .wn-map-tools { top: 16px; left: 19px; white-space: nowrap; gap: 4px; font-size: 13px; max-width: calc(100% - 38px) }
@@ -203,12 +203,11 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-path .wn-crumb + .wn-crumb:before { content: '›'; color: var(--subtle); margin-right: 4px }
   & .wn-minimap { width: 166px; height: 108px; right: 68px; bottom: 18px; cursor: crosshair; padding: 6px; border-radius: 12px }
   & .wn-minimap svg { width: 100%; height: auto; overflow: hidden }
-  & .wn-zoom { bottom: 18px; right: 17px; flex-direction: column; padding: 4px; gap: 1px; border-radius: 11px }
-  & .wn-zoom .wn-ctl { color: var(--body) }
-  & .wn-zoom .wn-ctl:nth-child(3) { border-top: 1px solid var(--line) }
+  & .wn-zoom .wn-ctl { color: var(--body); width: 32px; height: 32px }
+  & .wn-gestures { gap: 6px; color: var(--muted) }
   & .wn-zoom .wn-ctl[aria-pressed=true] { background: var(--accent-bg); color: var(--accent) }
-  & .wn-zoom, & .wn-minimap { transition: right 140ms ease }
-  &:has(.wn-inspector) .wn-zoom, &:has(.wn-inspector) .wn-minimap { right: 422px }
+  & .wn-minimap { transition: right 140ms ease }
+  &:has(.wn-inspector) .wn-minimap { right: 422px }
   & .wn-hit, & .wn-label { position: absolute; top: 0; left: 0; border-radius: 7px; cursor: zoom-in; touch-action: none }
   & .wn-hit { border-radius: 50%; z-index: 2 }
   & .wn-plane .wn-hit:focus-visible { background: var(--accent-bg) }
@@ -555,7 +554,6 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-mode, & .wn-path button { gap: 3px; font-size: 12px; padding: 0 6px }
     & .wn-path { border-left: 0; padding: 0 }
     & .wn-minimap { width: 133px; height: 88px; right: 58px }
-    & .wn-zoom { right: 8px; bottom: 12px }
     & .wn-legend { font-size: 11px; height: 31px; padding: 0 7px; gap: 4px }
     & .wn-legend button { white-space: normal }
     & .wn-legend output { width: 44px }
@@ -577,8 +575,12 @@ export const stylesForMotion = (reducedMotion: string) => `
 
 .wn .wn-mobile-legend { flex: none; height: 45px; display: flex; align-items: center; justify-content: space-between;
   font-size: 12px; background: var(--paper); padding: 0 9px }
-.wn .wn-mobile-legend .wn-zoom { position: static; display: flex; flex-direction: row; gap: 1px; padding: 0;
-  box-shadow: none; border: none; background: transparent; transform: none }
+.wn .wn-legend .wn-zoom { display: flex; flex: none; gap: 1px }
+@container (max-width: 1259px) {
+  .wn .wn-legend .wn-gestures span { display: none }
+  .wn .wn-legend .wn-gestures { width: 30px; height: 32px }
+  .wn .wn-legend:not(.wn-mobile-legend) { gap: 6px; padding-inline: 10px }
+}
 .wn .wn-mobile-legend .wn-zoom .wn-ctl { width: clamp(33px,9cqw,40px); height: 39px; border: none }
 .wn .wn-mobile-legend > button { height: 39px; gap: 4px; color: var(--body) }
 @container (max-width: 510px) {

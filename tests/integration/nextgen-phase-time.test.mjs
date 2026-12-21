@@ -90,6 +90,29 @@ test('short and concurrent spans keep their time, only the hit area grows, and t
   }
 });
 
+test('consecutive short stages share a single lane at every scale and do not steal each other’s clicks', () => {
+  const world = buildWorld(make());
+  const stages = ['PH-104-3', 'PH-104-4', 'PH-104-5'].map(id => resolveFocus(world, id).stage);
+  const start = stages[0].timing.bands[0].from;
+  for (const px of [2, 8, 10.5, 24.3, 56]) {
+    const spans = projectBands(stages, at => 50 + (at / unit - start) * px, 900, 38);
+    assert.equal(spans.length, 3);
+    for (const [i, s] of spans.entries()) {
+      assert.equal(s.lanes, 1);
+      assert.ok(s.origin <= s.left && s.origin + s.hit >= s.right - 1e-8);
+      if (i) assert.ok(spans[i - 1].origin + spans[i - 1].hit <= s.origin + 1e-8);
+    }
+    near(spans[2].right - spans[2].left, px);
+    near(spans[2].hit, Math.max(38, px));
+    const parallel = resolveFocus(world, 'PH-101-2').route.stops;
+    const bars = projectBands(parallel, at => 180 + (at / unit - start) * px, 1300, 38);
+    const check = bars.find(b => b.stage.id === 'PH-101-3');
+    const release = bars.find(b => b.stage.id === 'PH-101-4');
+    assert.equal(check.lanes, 2);
+    assert.ok(check.origin + check.hit <= release.origin + 1e-8);
+  }
+});
+
 test('a source instant follows the display zone while civil dates stay fixed', () => {
   const data = make().snapshot;
   const shanghai = project(data, undefined, 'Asia/Shanghai'), ny = project(data, undefined, 'America/New_York');

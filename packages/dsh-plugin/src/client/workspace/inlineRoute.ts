@@ -1,6 +1,6 @@
 import { msg, term } from './locale.ts';
 import { md, phaseState, taskName } from './data.ts';
-import { clamp, ownsDate, projection, rowPitch, unit, type Route } from './geometry.ts';
+import { calendarMarksFit, clamp, ownsDate, projection, rowPitch, unit, type Route } from './geometry.ts';
 import { stageMarks } from './stageMarks.ts';
 import { phaseSummary } from './phaseTime.ts';
 import { captionWidth, packCaptions } from './rail.ts';
@@ -65,7 +65,8 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const doc = lead && v.documents.get(lead.target.id);
   const at = lead ? x(lead.when! * unit) : 0;
   const flag = x(finish.x);
-  const space = pin(flag) ? (flag > w / 2 ? [6, flag - 14] : [flag + 25, w - 6]) : [6, w - 6];
+  const showFlag = pin(flag) && calendarMarksFit(nav.c);
+  const space = showFlag ? (flag > w / 2 ? [6, flag - 14] : [flag + 25, w - 6]) : [6, w - 6];
   const extra = (docs.length > 1 ? 44 + Math.max(0, String(docs.length - 1).length - 1) * 7 : 18) + (phone ? 19 : 0);
   const room = space[1] - space[0];
   const name = doc ? shortDocument(doc.title, doc.kind) : '';
@@ -128,7 +129,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         return h('g', { key: d.key }, h('path', { d: 'M' + clamp(offset,-docWidth/2,docWidth/2) + ' 9 L' + offset + ' ' + stem,
           fill: 'none', stroke: 'currentColor' }), h('circle', { cx: offset, cy: stem, r: 2.2, fill: 'currentColor' }));
       }))),
-    pin(x(finish.x)) && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
+    showFlag && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
       title: due, 'aria-label': r.title + ' · ' + due, style: { left: x(finish.x) + 6 }, onClick: () => ui.open(title) }),
     y > -12 && y < nav.d.height + 12 && targets,
     stops.map(s => {

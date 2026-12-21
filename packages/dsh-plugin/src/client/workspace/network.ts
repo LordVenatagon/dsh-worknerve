@@ -2,7 +2,7 @@ import { calendarMark } from './calendarReference.ts';
 import { day, iso } from './data.ts';
 import { inFrame, linked, traceInfo } from './connections.ts';
 import type { CameraDriver } from './camera.ts';
-import { clamp, mix, ownsDate, projection, rowPitch, regionPad, showsDeliveryFlag, smooth, unit, type Point } from './geometry.ts';
+import { clamp, mix, ownsDate, projection, rowPitch, regionPad, calendarMarksFit, smooth, unit, type Point } from './geometry.ts';
 
 export const colors = ['#087f75', '#4d70a3', '#7367a7', '#99714b', '#397d9b', '#607888'];
 const night = ['#46dac0', '#8faeff', '#c9a5ff', '#ffae75', '#5cc9ee', '#c7d6e3'];
@@ -250,7 +250,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       const size = clamp(10 * z, 3, 11);
       line({ x: pt.x, y: pt.y - size }, { x: pt.x, y: pt.y + size }, color, 2);
     }
-    if (on(end) && showsDeliveryFlag(z)) {
+    if (on(end) && calendarMarksFit(c)) {
       const top = end.y - (nav.inlineRows ? 21 : 29);
       line({ x: end.x, y: end.y }, { x: end.x, y: top }, r.row.late ? late : color, 1.7);
       ctx.beginPath(); ctx.moveTo(end.x, top); ctx.lineTo(end.x + 13, top + 4);

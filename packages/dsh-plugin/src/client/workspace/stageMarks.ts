@@ -1,6 +1,6 @@
 import { msg, term } from './locale.ts';
 import { iso, md, phaseState } from './data.ts';
-import { clamp, ownsDate, projection, unit, type Route, type Stop } from './geometry.ts';
+import { calendarMarksFit, clamp, ownsDate, projection, unit, type Route, type Stop } from './geometry.ts';
 import { phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { icon, type UI } from './ui.ts';
 import { phaseSummary } from './phaseTime.ts';
@@ -71,19 +71,17 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   ]).filter(at => at >= 0 && at <= width);
   const left = Math.min(width, ...dates, ...reserved.map(b => b.x - b.w / 2));
   const right = Math.max(0, ...dates, ...reserved.map(b => b.x + b.w / 2));
-  const side = small && groups.length > 0 && (left >= 43 || right <= width - 43);
-  const before = left >= 43 && (right > width - 43 || !nav.aligned && left < width - right);
-  for (const group of side ? [stops] : groups) {
+  const side = (phone || !calendarMarksFit(nav.c)) && groups.length > 0 && (left >= 43 || right <= width - 43);
+  const before = left >= 43 && (right > width - 43 || small && !nav.aligned && left < width - right);
+  for (const group of side && (small || groups.length > 1) ? [stops] : groups) {
     const ids = group.map(s => s.id);
     const problem = group.some(s => risk(ui, s));
     const anchor = (x(group[0].x) + x(group.at(-1)!.x)) / 2;
-    const edge = Math.max(...group.flatMap(s => s.timing.bands.map(span => x(span.to * unit))));
-    const beside = phone && edge > anchor && edge + 40 < width && edge - anchor < 38
-      && reserved.every(b => b.x - b.w / 2 > edge + 38 || b.x + b.w / 2 < edge + 1);
-    const center = side ? (before ? left - 22 : right + 22)
-      : clamp(beside ? edge + 21 : anchor, 16, width - 16);
-    const covered = group.some(s => marked.has(s));
-    const top = y - (covered && !phone && !small ? 29 : 0);
+    const center = side ? (before ? left - 22 : right + 22) : clamp(anchor, 19, width - 19);
+    // Account for the expanded touch area as well as the paint. If a row
+    // reaches both viewport edges, place the chooser above its top lane.
+    const top = side ? y : Math.min(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
+      .map(b => b.y - b.h / 2 - 16));
     reserved.push({ x: center, y: top, w: 38, h: 23, reserved: true });
     const label = group.map(s => s.source.title + (s.date ? ' ' + md(s.date) : '')).join('、');
     targets.push(h('button', { ...attrs, key: 'group/' + group[0].id, className: 'wn-stage-group',

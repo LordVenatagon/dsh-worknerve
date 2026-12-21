@@ -4,8 +4,6 @@ import { attention } from './attention.ts';
 import { activityState, dateOf, day, type Phase, type Row, type Target, type Task, type View } from './data.ts';
 
 export const unit = 48;
-// The canvas flag and its interactive target must disappear together.
-export const showsDeliveryFlag = (zoom: number) => zoom > .45;
 export const minZoom = .105;
 export const maxZoom = 7.2;
 export const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
@@ -18,6 +16,9 @@ export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
 export type Trace = { kind: 'person' | 'system'; id: string };
 export type Lens = Point & { z: number; time: number };
+// The 13px flag, its hit area and secondary marks must yield together
+// whether the user compresses the rows or only the independent time axis.
+export const calendarMarksFit = (c: Lens) => c.z >= .52 && c.z * c.time * unit >= 16;
 export type Node = Point & Target & { req: string; key: string; phase?: string; task?: string };
 export type Leaf = Node & { detail: string; title: string; source?: string };
 export type Branch = Node & { startX?: number; source: Task; leaves: Leaf[] };

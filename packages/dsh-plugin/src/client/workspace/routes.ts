@@ -2,7 +2,7 @@ import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
-import { clamp, ownsDate, projection, rowPitch, showsDeliveryFlag, smooth, unit, type Node, type Point } from './geometry.ts';
+import { clamp, ownsDate, projection, rowPitch, calendarMarksFit, smooth, unit, type Node, type Point } from './geometry.ts';
 import { changeCount, finishLabel, shortDocument, urgent, type Scope } from './signals.ts';
 import { inlineRoute } from './inlineRoute.ts';
 import { guide, traceInfo, ways } from './connections.ts';
@@ -133,7 +133,6 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
       const box = { x: center, y: y + dy, w: width, h: l.h };
       if (!nav.handset && nav.stack.length && box.y - box.h / 2 < 64 && box.x - box.w / 2 < (nav.selected ? (compact ? 320 : 448) : 64)) continue;
       if (nav.c.trace && box.y - box.h / 2 < (w > 880 ? 66 : 133) && box.x + box.w / 2 > w - 386) continue;
-      if (!nav.handset && box.x + box.w / 2 > w - 66 && box.y + box.h / 2 > height - 199) continue;
       if (overviewOpen && box.x + box.w / 2 > w - 239 && box.y + box.h / 2 > height - 140) continue;
       if (taken.some(other => collision(box, other))) continue;
       if ((l.priority < 96 || l.className.startsWith('wn-spot') || l.className.startsWith('wn-leaf')) && pins.some(other => collision(box, other))) continue;
@@ -246,7 +245,7 @@ export function routes(ui: UI, overviewOpen = false) {
       const positions = packCaptions(points, width, 5, 12);
       const last = Math.max(point(finish).x, ...reserved.map(b => b.x + b.w / 2), ...points.map(p => Math.max(p.x, (positions.get(p.id) ?? p.x) + p.width / 2)));
       const first = Math.min(point(finish).x, ...reserved.map(b => b.x - b.w / 2), ...points.map(p => Math.min(p.x, (positions.get(p.id) ?? p.x) - p.width / 2)));
-      const amount = Math.max(0, width - last - (middle.y > height - 200 ? 78 : 12));
+      const amount = Math.max(0, width - last - 12);
       const lead = first - (middle.y < 68 ? 70 : 15);
       const after = amount >= 186 || amount >= lead;
       const room = (after ? amount : lead) - 25;
@@ -300,16 +299,14 @@ export function routes(ui: UI, overviewOpen = false) {
     // A growing caption must not move its map anchor. Only clamp at a
     // viewport edge when the route is still visible but its title would vanish.
     if (quiet && !tiny && left.x < width - 28 && point(finish).x > 24) {
-      const edge = middle.y > height - 135 ? 73 : 14;
-      pt.x = clamp(root.x, tw / 2 + (width < 710 ? 8 : 23), width - edge - tw / 2);
+      pt.x = clamp(root.x, tw / 2 + (width < 710 ? 8 : 23), width - 14 - tw / 2);
     }
     // On narrow maps there is no index. Keep each title beside its own
     // intervals, even when neighboring rows have more room.
-    const freeRight = rightRoom - (middle.y > height - 199 && !nav.handset ? 67 : 0);
-    const room = Math.max(leftRoom, freeRight);
+    const room = Math.max(leftRoom, rightRoom);
     const titleWidth = tiny ? Math.min(tw, Math.max(45, room - 16)) : tw;
     if (tiny) {
-      pt.x = leftRoom >= titleWidth + 16 || leftRoom >= freeRight
+      pt.x = leftRoom >= titleWidth + 16 || leftRoom >= rightRoom
         ? leftRoom - 8 - titleWidth / 2 : width - rightRoom + 8 + titleWidth / 2;
       pt.y = middle.y;
     }
@@ -359,7 +356,7 @@ export function routes(ui: UI, overviewOpen = false) {
     if (on(end, 18)) {
       const label = r.id + msg(' 计划交付 ') + r.currentPlan;
       const click = () => open({ kind: 'requirement', id: r.id });
-      if (showsDeliveryFlag(z)) hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
+      if (calendarMarksFit(nav.c)) hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
       if (!nav.aligned || focus || z >= 1.15) labels.push({ key: finish.key, node: finish, pt: end, hue, priority: 95, alpha: smooth(.29, .65, z) * strength,
         className: 'wn-delivery' + (row.late ? ' wn-danger' : closeDue ? ' wn-soon' : ''), w: closeDue ? 118 : 100, h: 28,
         offsets: nav.aligned ? [[-42,-44],[-70,-31],[0,-47]] : quiet ? [[-42, plan.y - end.y - (r.changes.length ? 12 : 0)], [-40, -53], [0, -47], [-55, -30]] :
