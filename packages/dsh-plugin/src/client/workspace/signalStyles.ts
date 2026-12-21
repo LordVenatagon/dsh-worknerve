@@ -1,4 +1,4 @@
-export const signalStyles = `
+export const signalStyles = (fullMotion: string) => `
 .wn {
   --date-height: 57px;
   --doc: light-dark(#415f9e,#aac3ff);
@@ -120,7 +120,7 @@ export const signalStyles = `
   23%,39% { box-shadow: 0 0 0 1px color-mix(in srgb,var(--notice) 45%,transparent),
     0 0 0 5px color-mix(in srgb,var(--notice) 18%,transparent) }
 }
-@media (prefers-reduced-motion:no-preference) {
+@media ${fullMotion} {
   .wn .wn-entry[data-arrival=true], .wn .wn-inline[data-arrival=true] .wn-inline-head { animation: wn-arrived 1700ms ease-out 2 }
   .wn .wn-label[data-arrival=true] > span { animation: wn-follow 1100ms ease-in-out 3 }
   .wn[data-motion=true] [data-attention-visible] { animation: wn-attention 3600ms ease-in-out infinite }
@@ -217,7 +217,7 @@ export const signalStyles = `
   0%,65%,100% { background-color: transparent }
   23%,39% { background-color: color-mix(in srgb,var(--notice) 16%,transparent) }
 }
-@media (prefers-reduced-motion: no-preference) {
+@media ${fullMotion} {
   .wn[data-motion=true] .wn-totals[data-scoped=true] [data-attention-visible] { animation-name: wn-inline-attention }
 }
 .wn .wn-entry-main .wn-test-alert { display: inline-block; color: var(--warning); font-weight: 600; text-wrap: balance }

@@ -1,5 +1,5 @@
 // A document is a reading destination. The calendar stays mounted below it.
-export const readingStyles = `
+export const readingStyles = (fullMotion: string) => `
 .wn .wn-reading-space {
   position: absolute; inset: 0; z-index: 17; background: rgb(15 34 50 / .36);
   display: grid; place-items: center; padding: clamp(16px,4vh,54px) 32px;
@@ -101,7 +101,7 @@ export const readingStyles = `
   .wn .wn-reader.wn-inspector .wn-paper h2 { font-size: 22px }
   .wn .wn-reader.wn-inspector .wn-version .wn-locate { font-size: 0; gap: 0; width: 30px }
 }
-@media (prefers-reduced-motion: no-preference) {
+@media ${fullMotion} {
   .wn[data-motion=true] .wn-reading-space { animation: wn-read-in 150ms ease-out }
 }
 @keyframes wn-read-in { from { opacity: 0 } to { opacity: 1 } }

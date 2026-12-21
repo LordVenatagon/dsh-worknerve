@@ -32,6 +32,15 @@ import { readingStyles } from './readingStyles.ts';
 import { portraitStyles } from './portraitStyles.ts';
 import { indexStyles } from './indexStyles.ts';
 
+// The public demo uses its own switch for both CSS and camera motion.
+// Native panels keep the OS preference and the separate reminder switch.
+const reducedQuery = '(prefers-reduced-motion: reduce)';
+const sheet = (full: string, reduced: string) => styles(reduced) + exploreStyles + compareStyles
+  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles;
+const nativeSheet = sheet('(prefers-reduced-motion: no-preference)', reducedQuery);
+const replaySheet = sheet('all', 'not all');
+const stillSheet = sheet('not all', 'all');
+
 interface Props {
   view: View;
   // A public replay starts at an object in the supplied view, never at a
@@ -147,6 +156,18 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
+    const replayMotion = replay ? motion : undefined;
+    layout(() => {
+      if (replayMotion !== undefined) {
+        nav.reduceMotion = !replayMotion;
+        return;
+      }
+      const media = matchMedia(reducedQuery);
+      const sync = () => { nav.reduceMotion = media.matches; };
+      sync();
+      media.addEventListener('change', sync);
+      return () => media.removeEventListener('change', sync);
+    }, [nav, replayMotion]);
     const simulate = () => {
       if (menu === 'data') close();
       if (playing) { play(false); return; }
@@ -1040,7 +1061,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-motion': motion && foreground },
-      h('style', null, styles + exploreStyles + compareStyles + signalStyles + readingStyles + portraitStyles + indexStyles), primary,
+      h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary,
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))

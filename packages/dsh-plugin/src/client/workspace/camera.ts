@@ -166,6 +166,10 @@ export class CameraDriver {
     return this.visible.find(r => Math.abs(r.center.y - t) <= rowPitch / 2)?.row.r.id;
   }
   get reduceMotion() { return this.reduced; }
+  set reduceMotion(value: boolean) {
+    this.reduced = value;
+    if (value) this.preview = 0;
+  }
   get dock() { return this.flight ?? { y: 48, reveal: 1, slide: 0 }; }
   get backdrop() { return this.flight?.outside; }
   get fade() { return this.backdrop ? 1 - clamp(this.dock.reveal / .78, 0, 1) : 0; }
@@ -649,10 +653,6 @@ export class CameraDriver {
     this.root = root;
     this.canvas = board;
     const ctrl = new AbortController(), signal = ctrl.signal;
-    const media = matchMedia('(prefers-reduced-motion: reduce)');
-    const prefs = () => { this.reduced = media.matches; if (this.reduced) this.preview = 0; };
-    prefs();
-    media.addEventListener('change', prefs, { signal });
     const local = (e: MouseEvent) => {
       const rect = board.getBoundingClientRect();
       return { x: e.clientX - rect.left, y: e.clientY - rect.top };
