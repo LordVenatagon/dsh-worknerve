@@ -1142,6 +1142,46 @@ interface AuthorizedGateInput {
 | XCON-29 | Authorization→Context/Host · `assertCurrent; admit` | cache/cursor/receipt/prepared/frame 皆当前许可 | 撤权拒绝；重授权不复活旧 handle；H1/2/3 | C08/T05/CTX |
 | XCON-30 | Perception/Binding/Context · `markSeen; recordAcceptance; readJoint` | 回执按 owner/type/target/版本独立；实际基准相容 | UI ack 非 seen；宿主接受非模型理解；旧 receipt 不清新 dirty | PER005/CTX04/DD10 |
 
+<a id="xcon-lost-response"></a>
+
+**XCON-02、23、24、28、30 联合反例：任务来源已推进，客户端没有收到响应。** 适用范围为 [#161](https://github.com/LordVenatagon/dsh-worknerve/issues/161) 的双来源合成试用。下表解释各层证据能回答的问题，沿用上表契约。来源修订、工作区版本和用户已读各自独立。
+
+| 观察到的证据 | 可以确认 | 仍需核对 |
+| --- | --- | --- |
+| [合成发布器](../../../packages/dsh-plugin/src/backend/task-trial.ts)处理一次更新，青禾从 13 推进至 14 | 来源可读到新的任务页 | 工作区是否已成功采集、提交或展示这一页 |
+| 读单元提交返回原回执 | 同一份读取已处理过 | 再次执行“更新青禾”可能发布下一份输入，不能靠读取去重阻止 |
+| 客户端收到提交版本或失效通知 | 后续工作区快照至少应到达该版本 | 是否已呈现对应任务。核对当前授权下的来源身份、修订、连接状态和工作区依据，其他来源也能使工作区版本增加 |
+| 当前视图已展示青禾 14 | 这份任务已在视图中可见 | 个人已读、会话接收和其他来源的状态仍分别核对 |
+
+[宿主](../../../packages/dsh-plugin/src/backend/nextgen-host.ts)先调用 `tasks.publish(action)`，再执行 `refreshTasks`。两步之间或提交后都可能失去响应。即使工作区仍显示第 13 版，也无法据此证明发布没有发生。
+
+```mermaid
+sequenceDiagram
+    participant U as 工作台
+    participant H as 试用宿主
+    participant P as 青禾合成来源
+    participant D as 工作区
+    U->>H: 更新青禾
+    H->>P: 发布下一份任务页
+    P-->>H: 第 14 版可读
+    H->>D: 尝试采集并提交
+    H--xU: 控制响应丢失
+    alt 错误地再次发布
+        U->>H: 重发更新青禾
+        H->>P: 发布下一份任务页
+        Note over P: 第 15 版已经是另一任务实例
+    else 按当前权限核对
+        U->>H: 重新获取获准基线
+        H->>D: 查来源进度和提交依据
+        Note over H,D: 必要时只读补采，不再发布
+        H-->>U: 已核实的当前结果或仍待核
+    end
+```
+
+**恢复判据。** [客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)在未能确认发布结果时应停止以“重试”名义再次发布，保留撤权及只读核对路径。获得新基线不代表找到了原命令的回执。只能证实当前数据时，就只说明当前数据。来源已前进而工作区落后时，由获准读端补采；来源不明时保留未知。只有可信证据证明未执行、原请求可安全幂等重放，或用户核对后明确要求下一次独立发布，才可再发。这里不要求为合成演练新增通用命令平台。
+
+**复验。** 在[客户端故障注入用例](../../../tests/integration/nextgen-client.test.mjs)中使用相同的双源基线和真实合成发布器。分别测试 `next` 与 `task-meadow-publish`。每组从青禾 13 开始，发布成功后让控制请求立即抛出网络错误，暂不送达新快照，再模拟一次相同操作。两组均应只观察到第 14 版。若在结果未知时提示发布重试且第二次调用能推进到第 15 版，则该路径不满足 XCON-24。另验响应前已送达新快照、撤权、重连时仍为旧版以及重连后已追平四种情况。不能用超时用例代替立即断开的用例，也不能用此处的发布器试验证明 SQLite、真实宿主或企业写入行为。
+
 **6. 贯穿业务控制流（原 R-101/REQ-050 合成反例复用）**：R-101 在源已证连续改期 18→20，U-A/cp40、E7/G3/K5 → Runtime 受控采集/校验 → commit C81/cp41/J81 与 occurrence EV-1 → Reactive capture B1/D9 → Context 取合法当前 20 → Perception 纯求值与原子观察提交 → joint view 当前事实与相容派生；未完成求值先 current facts+pending，Atlas 原位呈现合法变化。源再改期 20→22 后，C82/EV-2 独立；B1/D9 迟到不能覆盖 D10，seen EV-1 不吞 EV-2，Agent receipt A9 不清 D10。断线后基线取最新 22，不补造 live；已知撤权拒绝旧 scope/frame/delivery，若重启只证明当前授权及基线则不声称全历史连续。随后核实 D1 门槛映射错误：设置 affected guard→D2 独立批准/安装 fresh generation→合法 correction CAS（不推进父水位、不覆盖较新真实 22）→独立验证当前 proof→guard release→合法重取/重算；若验证前新源输入/guard/epoch 到达，旧 proof 拒绝、仍隔离；独立可证 L 与其他成员继续。业务事实、知识纠偏、观察提醒、Agent 执行与 UI 状态分别保留身份与回执。该链不运行模型，不要求新的工作流服务。
 
 **7. 退出判定与证据。** 本轮逐条复读 XCON01–30 并核对原 C08/PER/CTX/软件端口，明确共享 owner、事务、basis、错误、有限门槛与恢复；以手写 JS 真值函数与 11 项明确预期执行有限 AND/OR/空/unknown/N/A 对照（11/11），仅为桌面逻辑检查，不是独立 oracle 或实际 XCON 运行。TD03/04 有进一步静态设计证据，TD05/06 有原场景/负例覆盖但未执行，TD07/08 仍开放：J02 A–G、J03 私有结构与重大契约待明确批准，H1/H2 实际可信交付线性化及 H3 同 owner 事务/H4 ABI 隔离/H5 性能待实证；完整历史图表、引用及独立接手仍开放。未运行仓库 tests、真实宿主/企业/DB、图渲染；未改正式领域协议、发布门槛或工程任务，未接触 #10 隐藏 oracle。J04 按已确认骨架先行方向重排工程建设建议，受阻路径单独 gate，不复活 #17–20/#24–26。J05 复核原 FR/P2/EP/H/XCON 和 T-DoD；本次不宣称整体 Theory Complete、Task Ready 或验收通过。
