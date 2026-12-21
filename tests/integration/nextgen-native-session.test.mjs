@@ -53,6 +53,7 @@ test('Explicit native links, future scope and witnessed Turn are independent and
   const context = first.businessContext();
   assert.equal(context.status, 'ok');
   assert.equal(context.context.task.id, task.id);
+  assert.ok(!Object.hasOwn(context.context, 'status'));
   assert.ok(context.context.documents.every(document => !Object.hasOwn(document, 'text')));
   assert.equal(first.businessContext().context.version, facts.version);
   assert.equal(session.begin(2, 2, 2, at), undefined);

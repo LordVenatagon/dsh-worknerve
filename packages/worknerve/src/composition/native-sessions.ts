@@ -51,7 +51,8 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
           ? 'basis-changed' : 'not-found';
       return { status: 'unavailable', reason };
     }
-    return { status: 'ok', context: projected };
+    const { status: _status, ...context } = projected;
+    return { status: 'ok', context };
   }
   function repository(t: BusinessTarget, requested?: number) {
     if (!valid()) return;
