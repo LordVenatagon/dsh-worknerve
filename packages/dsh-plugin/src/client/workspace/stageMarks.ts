@@ -1,9 +1,9 @@
 import { msg, term } from './locale.ts';
 import { iso, md, phaseState } from './data.ts';
-import { clamp, ownsDate, projection, unit, type Route, type Stop } from './geometry.ts';
-import { captionWidth } from './rail.ts';
+import { clamp, projection, unit, type Route, type Stop } from './geometry.ts';
+import { phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { icon, type UI } from './ui.ts';
-import { durationLabel, intervalLabel } from './workIntervals.ts';
+import { phaseSummary } from './phaseTime.ts';
 
 // Coalesce only the hit targets. Every deadline retains its own x on the
 // canvas and every name in the chooser keeps the original object identity.
@@ -32,8 +32,7 @@ export function stageChoices(ui: UI, keys: string[], close: () => void) {
       onClick: () => { close(); if (nav.c.key !== s.key) nav.go(s); } },
       focused && h('b', null, i + 1),
       h('span', null, s.source.title,
-        h('small', null, term(phaseState[s.source.state]), ' · ', !s.date ? msg('日期未知') : s.source.actualDate ? msg('实际 ') : msg('计划 '), s.date,
-          s.spans.map(span => ' · ' + intervalLabel(span)))),
+        h('small', null, term(phaseState[s.source.state]), ' · ', phaseSummary(s.source, s.timing).detail)),
       risk(ui, s) && h('strong', null, msg('需关注')), icon(h, 'chevron-right'))));
 }
 
@@ -45,70 +44,26 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   const phone = nav.inlineRows;
   const groups = closeStages(stops, x, width, phone ? 42 : 30);
   const grouped = new Set(groups.flat());
-  const named = new Set<Stop>();
-  const targets = [];
-  const groupCenters: number[] = [];
-  const short: { s: Stop; x: number; y: number; duration: string; hint: string }[] = [];
-  const small = nav.c.z < .48;
+  const { targets, named, marked, short, reserved } = phaseRibbon(ui, route, stops, 'map', x, y, s => nav.go(s));
+  targets.push(...phaseReferences(ui, route, stops, x, y, marked, false, s => nav.go(s), true));
+  const small = nav.c.z < .52;
   const attrs = { type: 'button', 'data-ink': row.hue };
-  const bands = stops.flatMap(s => s.spans.map(span => ({ s, span }))).sort((a, b) => a.span.from - b.span.from);
-  const pins = stops.filter(s => s.date && ownsDate(s)).map(s => ({ s, at: x(s.x) })).sort((a,b) => a.at - b.at);
-  const last: number[] = [];
-  for (const { s, span } of bands) {
-    const a = x(span.from * unit), b = x(span.to * unit);
-    if (b < 0 || a > width) continue;
-    const left = Math.max(0, a), right = Math.min(width, b), length = right - left;
-    const lane = last.findIndex(end => end <= a);
-    const n = lane < 0 ? last.length : lane;
-    last[n] = b;
-    const label = intervalLabel(span);
-    const hint = [row.r.title, s.source.title, span.precision === 'day' ? msg('任务覆盖日期') : msg('实际工作时段'), label].join(' · ');
-    // Expand only the button. The inner ink is never widened to fit text.
-    const hit = Math.max(length, phone ? 36 : 28);
-    const origin = clamp((left + right - hit) / 2, 0, width - hit);
-    // Keep captions clear of the actual date pin. Never extend a short
-    // span or infer phase dates from its tasks to make a name fit.
-    const inside = n ? [] : pins.filter(p => p.at >= left && p.at < right);
-    let cursor = left, inset = 0, room = 0;
-    for (const { at } of inside) {
-      const gap = at - 17 - cursor;
-      if (gap > room) { inset = cursor - left; room = gap; }
-      cursor = at + 17;
-    }
-    if (right - cursor > room) { inset = cursor - left; room = right - cursor; }
-    const duration = durationLabel(span) ?? '';
-    const title = s.source.title;
-    const nameWidth = captionWidth(title, 14);
-    const showName = !small && !phone && !named.has(s) && room >= nameWidth;
-    if (showName) named.add(s);
-    const free = room - (showName ? nameWidth : 0);
-    const caption = span.precision === 'minute' && free >= captionWidth(label) ? label
-      : free >= Math.max(58, captionWidth(duration)) ? duration : '';
-    const top = y - (small ? 5 : 15) * n;
-    if (!showName && !caption && duration && b - a < 65 && !phone && !small) {
-      short.push({ s, x: (left + right) / 2, y: top, duration, hint });
-    }
-    targets.push(h('button', { ...attrs, key: s.id + '/' + span.from, className: 'wn-interval',
-      title: hint, 'aria-label': hint, 'data-stage-span': s.id, 'data-stage-start': span.from, 'data-place': s.id,
-      'data-precision': span.precision, 'data-planned': span.planned, 'data-small': small, 'data-state': s.source.state,
-      'data-left': a < 0, 'data-right': b > width, style: { top, left: origin, width: hit },
-      onClick: () => nav.go(s) },
-      h('span', { style: { left: left - origin, width: length } },
-        inside.map(p => h('i', { key: p.s.id, 'data-band-tick': p.s.id, 'aria-hidden': true,
-          'data-symbol': p.s.id === row.r.nextNode?.id ? 'next' : p.s.source.state, style: { left: p.at - left } })),
-        !small && !phone && (showName || caption) && h('b', { style: { left: inset, width: room } },
-          showName && h('strong', null, title), caption && h('small', null, caption)))));
-  }
   for (const group of groups) {
     const ids = group.map(s => s.id);
     const problem = group.some(s => risk(ui, s));
-    const center = clamp((x(group[0].x) + x(group.at(-1)!.x)) / 2, 16, width - 16);
-    groupCenters.push(center);
+    const anchor = (x(group[0].x) + x(group.at(-1)!.x)) / 2;
+    const edge = Math.max(...group.flatMap(s => s.timing.bands.map(span => x(span.to * unit))));
+    const beside = phone && edge > anchor && edge + 40 < width && edge - anchor < 38
+      && reserved.every(b => b.x - b.w / 2 > edge + 38 || b.x + b.w / 2 < edge + 1);
+    const center = clamp(beside ? edge + 21 : anchor, 16, width - 16);
+    const covered = group.some(s => marked.has(s));
+    const top = y - (covered && !phone && !small ? 29 : 0);
+    reserved.push({ x: center, y: top, w: 38, h: 23, reserved: true });
     const label = group.map(s => md(s.date) + ' ' + s.source.title).join('、');
     targets.push(h('button', { ...attrs, key: 'group/' + group[0].id, className: 'wn-stage-group',
       'data-stage-group': row.r.id, 'data-risk': problem, 'data-place': group[0].id,
       'data-small': small, title: label, 'aria-label': row.r.title + msg(' · 选择阶段 · ') + label + (problem ? msg(' · 需关注') : ''),
-      style: { top: y, left: center },
+      style: { top, left: center },
       onClick: () => ui.chooseStage(ids) }, problem && icon(h, 'alert', 12), group.length));
   }
   if (nav.aligned && !phone && !small && (x(route.left) > width || x(route.right) < 0)) {
@@ -119,5 +74,5 @@ export function stageMarks(ui: UI, route: Route, y: number) {
       onClick: () => nav.locate(edge / unit) },
       before && icon(h, 'chevron-left', 14), msg('定位进度 '), md(iso(edge / unit)), !before && icon(h, 'chevron-right', 14)));
   }
-  return { targets, named, grouped, short, groupCenters };
+  return { targets, named, marked, grouped, short, reserved };
 }

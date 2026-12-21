@@ -6,7 +6,7 @@
 import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenAgentActivity, NextGenBasis, NextGenCalendarDay, NextGenChange, NextGenDocument, NextGenEdge, NextGenEvent, NextGenEvidence,
-  NextGenPerson, NextGenPhase, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
+  NextGenPerson, NextGenPhase, NextGenPhaseWindow, NextGenRequirement, NextGenSourceSnapshot, NextGenSystem, NextGenTask,
   NextGenTestSource, NextGenWorkspaceObservation, NextGenWorkspaceStats
 } from '@worknerve/contracts/nextgen';
 
@@ -131,6 +131,22 @@ export function validateAndMapNextGenObservation(input: unknown,
     const parsed = parseNextGenInstant(value); if (!parsed) push(path, 'expected real ISO instant with valid date/time/offset');
     return parsed;
   };
+  const phaseWindow = (value: unknown, path: string): NextGenPhaseWindow | undefined => {
+    if (value === undefined) return;
+    const input = object(value);
+    if (!input || Object.keys(input).some(key => key !== 'start' && key !== 'end')) {
+      push(path, 'expected a start and optional end'); return;
+    }
+    const date = parseNextGenDate(input.start);
+    const start = date ?? parseNextGenInstant(input.start);
+    if (!start) { push(path + '.start', 'expected civil date or instant'); return; }
+    if (input.end === undefined) return Object.freeze({ start });
+    const end = date ? parseNextGenDate(input.end) : parseNextGenInstant(input.end);
+    if (!end || (date ? end < start : Date.parse(end) <= Date.parse(start))) {
+      push(path + '.end', 'expected ordered endpoints with matching precision'); return;
+    }
+    return Object.freeze({ start, end });
+  };
   const stringArray = (value: unknown, path: string, allowEmpty = true): string[] => {
     if (!Array.isArray(value)) { push(path, 'expected array of non-empty strings'); return []; }
     if (!allowEmpty && value.length === 0) push(path, 'expected at least one non-empty string');
@@ -244,6 +260,8 @@ export function validateAndMapNextGenObservation(input: unknown,
       if (pid) phaseIds.add(pid);
       const ptitle = str(p.title, pp + '.title'); const pkind = str(p.kind, pp + '.kind');
       if (!PHASE_STATE.has(p.state)) push(pp + '.state', 'invalid phase state enum');
+      const plannedWindow = phaseWindow(p.plannedWindow, pp + '.plannedWindow');
+      const actualWindow = phaseWindow(p.actualWindow, pp + '.actualWindow');
       const pplanned = dateOpt(p.plannedDate, pp + '.plannedDate'); const pactual = dateOpt(p.actualDate, pp + '.actualDate');
       if (!Array.isArray(p.tasks)) push(pp + '.tasks', 'expected array');
       const tasks = (Array.isArray(p.tasks) ? p.tasks : []).map((rawTask: any, ti: number) => {
@@ -251,7 +269,9 @@ export function validateAndMapNextGenObservation(input: unknown,
         taskSeed.push({ reqId: id, phaseId: pid || '', raw: t, path: tp });
         return undefined;
       }).filter(Boolean) as any[];
-      return { phase: { id: pid || '', requirementId: id, title: ptitle ?? '', kind: pkind ?? '', state: p.state, ...(pplanned !== undefined ? { plannedDate: pplanned } : {}), ...(pactual !== undefined ? { actualDate: pactual } : {}), tasks: [] as NextGenTask[] }, path: pp, raw: p };
+      return { phase: { id: pid || '', requirementId: id, title: ptitle ?? '', kind: pkind ?? '', state: p.state,
+        ...(plannedWindow && { plannedWindow }), ...(actualWindow && { actualWindow }),
+        ...(pplanned !== undefined ? { plannedDate: pplanned } : {}), ...(pactual !== undefined ? { actualDate: pactual } : {}), tasks: [] as NextGenTask[] }, path: pp, raw: p };
     });
     return { rawObject: { id, title: title ?? '', lifecycle: r.lifecycle, coverage: r.coverage, limitations: Object.freeze(limitations), ...(originalPlan !== undefined ? { originalPlan } : {}), ...(currentPlan !== undefined ? { currentPlan } : {}), scheduleCoverage: r.scheduleCoverage, changes: Object.freeze(changes), nextNode, phases }, phaseRows: phases } as any;
   });

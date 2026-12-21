@@ -19,6 +19,10 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   };
   const swipe = new StageSwipe(), shortcut = new PhaseGesture();
   const intent = new ZoomIntent();
+  root.ownerDocument.addEventListener('pointerdown', () => nav.retainFocus(), { capture: true, signal });
+  root.ownerDocument.addEventListener('keydown', event => {
+    if (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ') nav.retainFocus();
+  }, { capture: true, signal });
   let timer = 0, locked = false, ignoreTailUntil = 0;
   const cancel = () => {
     clearTimeout(timer);
@@ -83,7 +87,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       if (ruler) point.y = nav.middle.y;
       const delta = vertical ? dy : dx;
       if (linked) {
-        const action = intent.wheel(delta, performance.now(), !nav.local && !nav.whole, nav.atFrame);
+        const action = intent.wheel(delta, performance.now(), !nav.local && !nav.whole);
         if (action === 'return') nav.returnToMap();
         if (action !== 'zoom') return;
         if (nav.zoom(point, Math.exp(clamp(-delta * .004, -1, 1)))) intent.settle();

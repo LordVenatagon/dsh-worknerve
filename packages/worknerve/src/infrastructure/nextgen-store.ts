@@ -52,6 +52,14 @@ function statsOf(observation: NextGenWorkspaceObservation): NextGenWorkspaceStat
     events: observation.events.length, evidence: observation.evidence.length, agentActivities: observation.agentActivities.length, edges: observation.edges.length
   });
 }
+function phaseWindows(row: Record<string, string | null>) {
+  const window = (start: string, end: string | null) => Object.freeze({ start, ...(end != null && { end }) });
+  return {
+    ...(row.planned_start != null && { plannedWindow: window(row.planned_start, row.planned_end) }),
+    ...(row.actual_start != null && { actualWindow: window(row.actual_start, row.actual_end) })
+  };
+}
+
 const optional = (value: string | undefined) => value === undefined ? null : value;
 const json = (value: unknown) => JSON.stringify(value);
 const parse = <T>(value: string | null, fallback: T): T => value === null || value === undefined ? fallback : JSON.parse(value) as T;
@@ -220,7 +228,16 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     sessionTargetMigration,
     sessionCapacityMigration,
     sessionDeliveryMigration,
-    sessionObservationMigration
+    sessionObservationMigration,
+    {
+      version: 12, name: 'nextgen-phase-windows', revision: 'nextgen-phase-windows-2026-12-21',
+      // Never backfill durations from milestones, task dates or adjacent phases.
+      apply: db => db.exec(`
+        ALTER TABLE nextgen_phase ADD COLUMN planned_start TEXT;
+        ALTER TABLE nextgen_phase ADD COLUMN planned_end TEXT;
+        ALTER TABLE nextgen_phase ADD COLUMN actual_start TEXT;
+        ALTER TABLE nextgen_phase ADD COLUMN actual_end TEXT;`)
+    }
   ]);
 
   // Optional projection. A pre-text workspace has no rows to backfill,
@@ -534,8 +551,10 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
         r.changes.forEach((c, index) => run('INSERT INTO nextgen_change(requirement_id,seq,prior,next,occurred_at,basis_json) VALUES(?,?,?,?,?,?)',
           r.id, index, c.prior, c.next, optional(c.occurredAt), c.basis === undefined ? null : json(c.basis)));
         r.phases.forEach((phase, phaseOrd) => {
-          run('INSERT INTO nextgen_phase(id,requirement_id,ord,title,kind,state,planned_date,actual_date) VALUES(?,?,?,?,?,?,?,?)',
-            phase.id, r.id, phaseOrd, phase.title, phase.kind, phase.state, optional(phase.plannedDate), optional(phase.actualDate));
+          run('INSERT INTO nextgen_phase(id,requirement_id,ord,title,kind,state,planned_date,actual_date,planned_start,planned_end,actual_start,actual_end) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+            phase.id, r.id, phaseOrd, phase.title, phase.kind, phase.state, optional(phase.plannedDate), optional(phase.actualDate),
+            optional(phase.plannedWindow?.start), optional(phase.plannedWindow?.end),
+            optional(phase.actualWindow?.start), optional(phase.actualWindow?.end));
           phase.tasks.forEach((task, taskOrd) => run('INSERT INTO nextgen_task(id,phase_id,requirement_id,ord,title,state,planned_date,actual_date,owner_ids_json,depends_on_json,related_document_ids_json,evidence_ids_json,agent_activity_ids_json,assignment,reference_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             task.id, phase.id, r.id, taskOrd, task.title, task.state, optional(task.plannedDate), optional(task.actualDate), json(task.ownerIds), json(task.dependsOn), json(task.relatedDocumentIds), json(task.evidenceIds), json(task.agentActivityIds),
             optional(assignments?.get(task.id)), task.reference ? json(task.reference) : null));
@@ -741,6 +760,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const phases: NextGenPhase[] = all('SELECT * FROM nextgen_phase WHERE requirement_id = ? ORDER BY ord', requirementId).map(row => Object.freeze({
       id: row.id, requirementId: row.requirement_id, title: row.title, kind: row.kind, state: row.state,
       ...(row.planned_date !== null ? { plannedDate: row.planned_date } : {}), ...(row.actual_date !== null ? { actualDate: row.actual_date } : {}),
+      ...phaseWindows(row),
       tasks: Object.freeze(tasksByPhase.get(row.id) ?? [])
     }));
     const requirement: NextGenRequirement = Object.freeze({
@@ -835,7 +855,7 @@ export function createNextGenStore(database: Database, personal?: InstancePolicy
     const req = loadRequirement(id);
     if (req) return req;
     const phase = one('SELECT * FROM nextgen_phase WHERE id = ?', id);
-    if (phase) return { objectType: 'phase', id: phase.id, requirementId: phase.requirement_id, title: phase.title, kind: phase.kind, state: phase.state, ...(phase.planned_date !== null ? { plannedDate: phase.planned_date } : {}), ...(phase.actual_date !== null ? { actualDate: phase.actual_date } : {}) };
+    if (phase) return { objectType: 'phase', id: phase.id, requirementId: phase.requirement_id, title: phase.title, kind: phase.kind, state: phase.state, ...phaseWindows(phase), ...(phase.planned_date !== null ? { plannedDate: phase.planned_date } : {}), ...(phase.actual_date !== null ? { actualDate: phase.actual_date } : {}) };
     const task = one('SELECT * FROM nextgen_task WHERE id = ?', id);
     if (task) return { objectType: 'task', id: task.id, phaseId: task.phase_id, requirementId: task.requirement_id, title: task.title, state: task.state, ...(task.reference_json && { reference: JSON.parse(task.reference_json) }), ...(task.planned_date !== null ? { plannedDate: task.planned_date } : {}), ...(task.actual_date !== null ? { actualDate: task.actual_date } : {}), ownerIds: parse(task.owner_ids_json, []), dependsOn: parse(task.depends_on_json, []), relatedDocumentIds: parse(task.related_document_ids_json, []), evidenceIds: parse(task.evidence_ids_json, []), agentActivityIds: parse(task.agent_activity_ids_json, []) };
     const person = one('SELECT * FROM nextgen_person WHERE id = ?', id); if (person) return { objectType: 'person', id: person.id, name: person.name, role: person.role, title: person.title, ...(person.team !== null ? { team: person.team } : {}) };

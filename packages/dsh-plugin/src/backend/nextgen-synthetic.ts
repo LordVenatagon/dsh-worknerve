@@ -87,6 +87,32 @@ export function personalBaseline(design: boolean): NextGenSourceSnapshot {
   return { ...all, requirements: [{ ...release, phases }], documents, people, systems, events, evidence, agentActivities, edges };
 }
 
+// The two sample publishers own these schedules. The reader never estimates
+// a phase duration from task dates, neighboring milestones or workflow state.
+const plannedDays: Record<string, number> = {
+  discovery: 4, design: 4, implementation: 5, verification: 3, release: 1, operations: 4
+};
+function samplePhaseTimes(id: string, kind: string, due: string, completed?: string) {
+  const days = (start: string, end: string) => ({ start, end });
+  switch (id) {
+    case 'PH-101-1': return { plannedWindow: days('2026-12-06', due), actualWindow: days('2026-12-07', due) };
+    case 'PH-101-2': return { plannedWindow: days('2026-12-11', due), actualWindow: { start: '2026-12-11T09:00:00+08:00' } };
+    case 'PH-101-3': return { plannedWindow: days('2026-12-18', due) };
+    case 'PH-101-4': return { plannedWindow: days(due, due) };
+    case 'PH-106-1': return { plannedWindow: days('2026-12-04', due), actualWindow: { start: '2026-12-15' } };
+    // A due date only, a recorded two-hour window and an open start.
+    case 'PH-108-1':
+    case 'PH-109-3': return {};
+    case 'PH-103-5': return { plannedWindow: days(due + 'T10:00:00+08:00', due + 'T12:00:00+08:00') };
+    case 'PH-112-2': return { actualWindow: { start: '2026-12-11' } };
+  }
+  const duration = plannedDays[kind];
+  return {
+    plannedWindow: days(addDays(due, 1 - duration), due),
+    ...(completed && { actualWindow: days(addDays(completed, 1 - duration), completed) })
+  };
+}
+
 function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiving: boolean): NextGenSourceSnapshot {
   const requirements: any[] = [];
   const documents: any[] = [];
@@ -214,6 +240,10 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
         phase.actualDate = actualDate;
         if (phase.tasks[0]?.state === 'done') phase.tasks[0].actualDate = actualDate;
       }
+    }
+    for (const phase of phases) {
+      if (phase.plannedDate && phase.state !== 'unknown')
+        Object.assign(phase, samplePhaseTimes(phase.id, phase.kind, phase.plannedDate, phase.actualDate));
     }
     // Structured documents / evidence / agent activity / events per requirement.
     const doc1Id = 'DOC-' + num + '-1';
@@ -410,6 +440,13 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
   for (const [index, p] of migration.phases.entries()) {
     p.state = ['done', 'done', 'done', 'current', 'next', 'later'][index];
     p.plannedDate = ['2026-12-03', '2026-12-07', '2026-12-12', '2026-12-16', '2026-12-17', '2026-12-17'][index];
+    const start = ['2026-12-01', '2026-12-04', '2026-12-08', '2026-12-13', '2026-12-17'][index];
+    // Operations has a handoff milestone only. It shares its date with
+    // the one-day release decision, but has no known duration.
+    if (start) p.plannedWindow = { start, end: p.plannedDate };
+    else delete p.plannedWindow;
+    if (index < 3) p.actualWindow = { start, end: p.plannedDate };
+    if (index === 3) p.actualWindow = { start: '2026-12-13T09:00:00+08:00' };
     for (const task of p.tasks) {
       task.state = index < 3 ? 'done' : index === 3 ? 'active' : index === 4 ? 'ready' : 'planned';
       task.plannedDate = p.plannedDate;

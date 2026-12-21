@@ -1,4 +1,6 @@
 import { msg, runCount, term } from './locale.ts';
+import { phaseSummary, phaseTime, windowLabel } from './phaseTime.ts';
+import { intervalLabel } from './workIntervals.ts';
 import { choiceFor } from './attention.ts';
 import { activityDetails, activityLabel } from './activityDetails.ts';
 import { testResults } from './testResults.ts';
@@ -124,7 +126,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     contents.push(...r.limitations.map(t => h('p', { className: 'wn-gap' }, t)));
     contents.push(group(history.others, history.records),
       group(msg('阶段与里程碑'), r.phases.map(p => item('phase', p.id,
-        term(phaseState[p.state]) + ' · ' + (p.actualDate ? msg('实际 ') + p.actualDate : msg('计划 ') + (p.plannedDate ?? msg('未知')))))),
+        term(phaseState[p.state]) + ' · ' + phaseSummary(p, phaseTime(v, p)).caption))),
       group(msg('关联任务'), row.relatedTasks.map(id => item('task', id))),
       group(msg('所属系统'), row.system ? [item('system', row.system.id)] : []),
       group(msg('参与人员'), row.peopleIds.map(pid => item('person', pid))),
@@ -149,7 +151,12 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         ...other.map(({ task, outcome }) => item('task', task.id, msg('其他前置 · ') + term(outcome)))
       ]));
     }
-    contents.push(summary(fact(msg('阶段状态'), term(phaseState[phase.state])), fact(msg('计划日期'), phase.plannedDate),
+    const timing = phaseTime(v, phase);
+    contents.push(summary(fact(msg('阶段状态'), term(phaseState[phase.state])),
+      timing.plan && fact(timing.plan.end ? msg('阶段计划') : msg('计划开始'), windowLabel(timing.plan)),
+      timing.actual && fact(timing.actual.end ? msg('实际执行') : msg('实际开始'), windowLabel(timing.actual)),
+      !!timing.coverage.length && fact(msg('任务覆盖'), timing.coverage.map(intervalLabel).join(' / ')),
+      fact(msg('计划日期'), phase.plannedDate),
       fact(msg('实际日期'), phase.actualDate)), group(testing ? msg('测试项') : msg('分项进度'),
       phase.tasks.map(t => item('task', t.id, [term(v.result(t)), t.ownerIds.map(v.name).join('、'),
         t.actualDate ? msg('实际 ') + t.actualDate : t.plannedDate ? msg('计划 ') + t.plannedDate : msg('尚未排期')].filter(Boolean).join(' · ')))));

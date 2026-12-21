@@ -1,7 +1,9 @@
 import { msg, runCount, term } from './locale.ts';
 import { readyProgress } from './stageSwipe.ts';
 import { day, keyOf, md, phaseState, taskName, type Target } from './data.ts';
-import { clamp, ownsDate, projection, unit, type Branch, type Stop } from './geometry.ts';
+import { phaseLabels, phaseSummary } from './phaseTime.ts';
+import { comparisons, phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
+import { clamp, projection, unit, type Branch } from './geometry.ts';
 import { eventLinks } from './eventLinks.ts';
 import { eventText, observedAt, relevance, tone } from './moments.ts';
 import { captionWidth, packCaptions } from './rail.ts';
@@ -75,7 +77,7 @@ function parentLine(ui: UI, focus: Focus) {
     const title = to.source.title;
     const hint = (direction < 0 ? msg('上一阶段') : msg('下一阶段')) + ' · ' + title;
     const progress = clamp(nav.preview * direction / readyProgress, 0, 1);
-    const anchor = to.date ? x(to.x) : direction < 0 ? 0 : w;
+    const anchor = to.timing.center != null ? x(to.timing.center * unit) : to.date ? x(to.x) : direction < 0 ? 0 : w;
     const center = Math.min(w * .24, w >= 600 ? 86 : 68);
     const position = direction < 0 ? clamp(anchor, center, w * .5 - center) : clamp(anchor, w * .5 + center, w - center);
     return h('button', { type: 'button', className: 'wn-adjacent ' + (direction < 0 ? 'prior' : 'after'),
@@ -85,10 +87,18 @@ function parentLine(ui: UI, focus: Focus) {
       to.date && w >= 600 && h('small', null, md(to.date)), direction > 0 && icon(h, 'arrow', 15));
   };
   const phase = stage.source;
-  const cap = stage.date ? (phase.actualDate ? msg('实际 ') : msg('计划 ')) + md(stage.date) : msg('尚未排期');
-  const current = route.row.current;
-  const at = stage.date ? x(stage.x) : w / 2;
-  const pos = clamp(at, Math.min(106, w / 2), Math.max(w / 2, w - 106));
+  const summary = phaseSummary(phase, stage.timing);
+  const truth = phaseLabels(stage.timing);
+  const center = stage.timing.center;
+  const at = center != null ? x(center * unit) : stage.date ? x(stage.x) : w / 2;
+  const activate = () => branch ? nav.returnToPhase() : open(stage);
+  const ribbon = phaseRibbon(ui, route, [stage], 'focus', x, 48, activate);
+  const extra = truth.actual && truth.actual !== summary.caption ? truth.actual
+    : truth.plan && truth.plan !== summary.caption ? truth.plan : undefined;
+  const info = extra && captionWidth(summary.caption + extra) + 95 < w ? summary.caption + '　' + extra : summary.caption;
+  const label = term(phaseState[phase.state]) + ' · ' + info;
+  const size = Math.min(captionWidth(label, 13), w - 14);
+  const pos = clamp(at, size / 2 + 6, w - size / 2 - 6);
   const delivery = x(day(route.row.r.currentPlan) * unit);
   const shared = new Map(stage.branches.flatMap(b => b.leaves.filter(l => relevance(v, stage, b, l) === 'shared')
     .map(l => [l.id, l] as const)));
@@ -99,28 +109,19 @@ function parentLine(ui: UI, focus: Focus) {
     const caption = item.title + ' ' + item.detail;
     return [{ item, date, caption, x: point, id: item.id, width: Math.min(330, captionWidth(caption, 13) + 22), priority: 4 }];
   });
-  const titles = packCaptions([{ id: 'stage/' + stage.id, width: 152, x: pos, priority: 6 },
-    ...(Math.abs(delivery - pos) > 118 ? [{ id: 'plan/' + route.row.r.id, width: 94, x: delivery, priority: 5 }] : []),
+  const titles = packCaptions([{ id: 'stage/' + stage.id, width: size, x: pos, priority: 6 },
+    ...(Math.abs(delivery - pos) > size / 2 + 53 ? [{ id: 'plan/' + route.row.r.id, width: 94, x: delivery, priority: 5 }] : []),
     ...anchors], w, 12);
   const capAt = titles.get('stage/' + stage.id) ?? pos;
   const planAt = titles.get('plan/' + route.row.r.id);
-  const start = x(route.left), end = x(route.right);
-  const solid = current && route.stops.find(s => s.id === current.id && s.date);
-  const pin = (s: Stop) => {
-    if (!s.date || !ownsDate(s, stage) || x(s.x) < -16 || x(s.x) > w + 16) return null;
-    const here = s.id === stage.id;
-    return h('button', { type: 'button', key: s.key, 'data-place': s.key, 'data-pin': s.key, 'data-phase': s.id,
-      className: 'wn-station ' + s.source.state + (here ? ' here' : ''),
-      'aria-label': s.source.title + ' · ' + term(phaseState[s.source.state]) + ' · ' + md(s.date),
-      style: { left: x(s.x) }, title: s.source.title + ' · ' + md(s.date),
-      onClick: () => !here ? nav.go(s) : branch ? nav.returnToPhase() : open(s) }, h('i', null));
-  };
+  const hint = phaseHint(route, stage);
   return h('div', { className: 'wn-parent-axis', 'data-parent-line': route.row.r.id },
-    h('i', { className: 'wn-span', style: { left: start, width: Math.max(0, end - start) } }),
-    solid && h('i', { className: 'wn-span solid', style: { left: start, width: Math.max(0, x(solid.x) - start) } }),
-    route.stops.map(pin),
-    h('button', { className: 'wn-milestone', type: 'button', style: { left: capAt }, title: phase.title + ' · ' + cap,
-      onClick: () => nav.go(stage) }, at < 0 ? '← ' : '', term(phaseState[phase.state]), ' · ', cap, at > w ? ' →' : ''),
+    ribbon.targets, phaseReferences(ui, route, [stage], x, 48, ribbon.marked, true, activate),
+    comparisons(ui, stage, x, 66),
+    h('button', { className: 'wn-stage-time', type: 'button', 'data-stage-time': stage.id,
+      'data-place': stage.id, style: { left: capAt, maxWidth: size }, title: hint, 'aria-label': hint,
+      onClick: activate }, h('span', null, at < 0 && !ribbon.targets.length ? '← ' : '', label,
+      at > w && !ribbon.targets.length ? ' →' : '')),
     planAt != null &&
       h('button', { type: 'button', className: 'wn-parent-delivery', style: { left: planAt },
         onClick: () => open(route.title) }, icon(h, 'flag', 14), msg('交付 '), md(route.row.r.currentPlan)),

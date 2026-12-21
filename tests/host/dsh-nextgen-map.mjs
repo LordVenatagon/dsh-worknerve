@@ -93,9 +93,12 @@ async function enter(url, size, options = {}) {
   page.on('console', msg => {
     if (['error', 'warning'].includes(msg.type()) && !/Failed to load resource:.*403/.test(msg.text())) error(msg.text());
   });
+  // On a fresh trial profile the host can show its preview notice after
+  // the plugin opens. Let Playwright catch that specific interruption.
+  await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), async () => {
+    await page.getByRole('button', { name: '继续', exact: true }).click();
+  }, { times: 1 });
   await page.goto(url, { timeout: 25000, waitUntil: 'domcontentloaded' });
-  await delay(1100);
-  if (await button('继续').isVisible()) await button('继续').click();
   if (size.width <= 600) {
     const sidebar = button('打开侧边栏'), entry = button('需求动态');
     await entry.or(sidebar).first().waitFor();

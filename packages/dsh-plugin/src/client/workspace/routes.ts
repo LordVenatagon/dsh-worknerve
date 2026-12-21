@@ -195,19 +195,19 @@ export function routes(ui: UI, overviewOpen = false) {
     const name = r.title;
     const middle = point(route.center);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
-    const { targets, named, grouped, short, groupCenters } = stageMarks(ui, route, middle.y);
+    if (nav.inlineRows && !nav.backdrop) {
+      buttons.push(inlineRoute(ui, route, middle.y));
+      continue;
+    }
+    const { targets, named, marked, grouped, short, reserved } = stageMarks(ui, route, middle.y);
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
       buttons.push(...targets);
-      for (const x of groupCenters) pins.push({ x, y: middle.y, w: 38, h: 23, reserved: true });
-    }
-    if (nav.inlineRows && !nav.backdrop) {
-      buttons.push(inlineRoute(ui, route, middle.y, grouped));
-      continue;
+      pins.push(...reserved);
     }
     if (!nav.backdrop && nav.aligned) for (const item of short) {
       const { s, x, y, duration, hint } = item;
       labels.push({ key: 'duration/' + s.id + '/' + x, node: s, pt: { x, y }, hue, priority: 94,
-        alpha: 1, w: measure(duration, 12) + 23, h: 22, offsets: [[0,-25],[-43,-25],[43,-25],[0,34]],
+        alpha: 1, w: measure(duration, 12) + 23, h: 22, offsets: [[0,29],[-43,29],[43,29],[0,-30],[-43,-30],[43,-30]],
         className: 'wn-short-interval', hint, anchors: [x], props: { title: hint, 'data-short-span': s.id },
         onClick: () => nav.go(s), content: duration });
     }
@@ -236,14 +236,16 @@ export function routes(ui: UI, overviewOpen = false) {
     const tiny = z < .52;
     const expanded = nav.overviewHover && (ui.hot === r.id || nav.nodes.get(ui.hot ?? '')?.req === r.id);
     if (nav.overviewHover && middle.y > 10 && middle.y < height - 10) {
-      const points = stops.filter(s => s.date).map(s => ({ id: s.id, x: point(s).x,
+      const positioned = (s: typeof stops[number]) => s.timing.center != null
+        ? point({ x: s.timing.center * unit, y: s.y }).x : point(s).x;
+      const points = stops.filter(s => s.date || s.timing.center != null).map(s => ({ id: s.id, x: positioned(s),
         width: Math.max(s.id === next?.id ? 90 : 78, captionWidth(s.source.title, 13)), priority: s.id === next?.id || s.source.state === 'current' ? 2 : 1 }));
       const pen = row.current && stops.find(s => s.id === row.current?.id);
       // Reserve the real width of the names before positioning the delivery
       // note. Hovering a row must not move the note from under the pointer.
       const positions = packCaptions(points, width, 5, 12);
-      const last = Math.max(point(finish).x, ...points.map(p => Math.max(p.x, (positions.get(p.id) ?? p.x) + p.width / 2)));
-      const first = Math.min(point(finish).x, ...points.map(p => Math.min(p.x, (positions.get(p.id) ?? p.x) - p.width / 2)));
+      const last = Math.max(point(finish).x, ...reserved.map(b => b.x + b.w / 2), ...points.map(p => Math.max(p.x, (positions.get(p.id) ?? p.x) + p.width / 2)));
+      const first = Math.min(point(finish).x, ...reserved.map(b => b.x - b.w / 2), ...points.map(p => Math.min(p.x, (positions.get(p.id) ?? p.x) - p.width / 2)));
       const amount = Math.max(0, width - last - (middle.y > height - 200 ? 78 : 12));
       const lead = first - (middle.y < 68 ? 70 : 15);
       const after = amount >= 186 || amount >= lead;
@@ -269,7 +271,7 @@ export function routes(ui: UI, overviewOpen = false) {
           stops.map(s => {
             const center = positions.get(s.id);
             if (center == null) return null;
-            const px = point(s).x;
+            const px = positioned(s);
             return h('button', { type: 'button', key: s.id, 'data-place': s.key, 'data-overview-stage': s.id,
               className: 'wn-far-phase ' + s.source.state,
               title: [s.source.title, term(phaseState[s.source.state]), s.date && md(s.date)].filter(Boolean).join(' · '),
@@ -355,7 +357,7 @@ export function routes(ui: UI, overviewOpen = false) {
       const label = r.id + msg(' 计划交付 ') + r.currentPlan;
       const click = () => open({ kind: 'requirement', id: r.id });
       hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
-      labels.push({ key: finish.key, node: finish, pt: end, hue, priority: 95, alpha: smooth(.29, .65, z) * strength,
+      if (!nav.aligned || focus || z >= 1.15) labels.push({ key: finish.key, node: finish, pt: end, hue, priority: 95, alpha: smooth(.29, .65, z) * strength,
         className: 'wn-delivery' + (row.late ? ' wn-danger' : closeDue ? ' wn-soon' : ''), w: closeDue ? 118 : 100, h: 28,
         offsets: nav.aligned ? [[-42,-44],[-70,-31],[0,-47]] : quiet ? [[-42, plan.y - end.y - (r.changes.length ? 12 : 0)], [-40, -53], [0, -47], [-55, -30]] :
           [[-29, -52], [-42, -45], [0, -49], [-62, -24], [0, -81]],
@@ -369,6 +371,15 @@ export function routes(ui: UI, overviewOpen = false) {
         .filter(f => f.target.kind === 'document' && f.when != null && !(locatedHere && f.key === chosen?.key))
         .map(f => ({ f, x: point({ x: f.when! * unit, y: route.center.y }).x }))
         .filter(d => d.x >= 2 && d.x <= width - 2).sort((a, b) => a.x - b.x);
+      // The complete set is available on the requirement timeline. At
+      // working scale surface the active stage's source, the latest material
+      // and unread updates. These can be different versions of one document.
+      const brief = z < 1.12 && !focus && !reason;
+      const latest = docs.at(-1);
+      const reference = ui.marks.get(r.id)?.target;
+      const important = (d: typeof docs[number]) => d === latest || ui.unread.has(d.f.key)
+        || (reference?.kind === 'document' && d.f.target.id === reference.id)
+        || v.documents.get(d.f.target.id)?.kind === 'design' && row.current?.kind === 'implementation';
       const groups: (typeof docs)[] = [];
       for (const d of docs) {
         const last = groups.at(-1);
@@ -378,12 +389,13 @@ export function routes(ui: UI, overviewOpen = false) {
       for (const group of groups) {
         group.sort((a,b) => b.x - a.x || b.f.priority - a.f.priority);
         const { f, x } = group[0];
+        if (brief && !group.some(important)) continue;
         const doc = v.documents.get(f.target.id)!;
         const text = shortDocument(doc.title, doc.kind);
         const count = group.length;
         const hint = group.map(d => v.time(d.f.at) + ' · ' + d.f.title + ' · ' + d.f.detail).join('；');
         const w = 68 + measure(text, 13) + (count > 1 ? 29 : 0);
-        const lane = Math.min(43, rowPitch * z / 2 - 17);
+        const lane = Math.min(47, rowPitch * z / 2 - 15);
         const rise = Math.max(19, lane - 18);
         const gap = .53 * w + 20;
         const isNew = group.some(d => ui.unread.has(d.f.key));
@@ -401,7 +413,8 @@ export function routes(ui: UI, overviewOpen = false) {
       }
     }
     const mark = ui.marks.get(r.id);
-    if (mark && (!trace || reason)) {
+    if (mark && (!trace || reason) && (mark.fixed || focus || !nav.aligned || mark.target.kind !== 'document'
+        || mark.label === msg('设计文档') || z >= 1.12)) {
       const phase = nav.nodes.get(mark.anchor);
       const task = mark.task ? nav.nodes.get(mark.task) : undefined;
       const n = z >= 2.55 && task && on(point(task)) ? task : phase;
@@ -444,20 +457,21 @@ export function routes(ui: UI, overviewOpen = false) {
       const hint = [r.id, a.title, status, dateText, a.tasks.length + msg(' 项任务'),
         others.length && msg('同日还有') + others.map(it => it.source.title).join('、')].filter(Boolean).join(' · ');
       const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : nav.go(s);
-      if (on(p, 15) && (s.date || z >= .55)) {
-        if (anchor && !grouped.has(s)) hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
-        const detail = !anchor || isCurrent || isNext || z >= 1.17 || !s.date;
+      // A named interval can have a separate deadline outside the band.
+      if (on(p, 15) && s.date && anchor && !marked.has(s) && !grouped.has(s)) {
+        hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
+      }
+      if (on(p, 15) && s.date && !named.has(s)) {
+        const detail = !anchor || isCurrent || isNext || z >= 1.17;
         const near = selected?.phase === s.id;
         const deep = near && z > 2.35 && !selected?.task;
         const w = Math.max(deep ? 162 : urgent(nodeDue) ? 108 : detail ? 82 : 46, measure(a.title, isCurrent ? 15 : 13) + 11);
         const offset = z < 1.6 ? 1 : (isCurrent || s.branches[0]?.y > s.y) ? -1 : 1;
-        const onBand = !deep && anchor && nav.aligned && !nav.backdrop && named.has(s);
-        if (onBand && !detail) continue;
-        const dy = onBand ? 27 : deep ? 66 : nav.aligned ? (detail ? (grouped.has(s) ? 37 : 31) : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
+        const dy = deep ? 66 : nav.aligned ? (detail ? (grouped.has(s) ? 40 : 43) : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
         const pad = Math.max(0, (112 - 2 * unit * nav.c.z * nav.c.time) / 2);
         const packed = alignedStops?.get(s.id);
         const push = packed != null ? packed - p.x : z < 1.55 ? (isCurrent ? -1 : isNext ? 1 : 0) * pad : 0;
-        labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : onBand ? 23 : detail ? 44 : 25,
+        labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : detail ? 44 : 25,
           priority: (focus && isCurrent ? 55 : 0) + (isCurrent ? 97 : isNext ? 96 : !anchor ? 91 : 63) + (near ? 22 : 0),
           alpha: strength * smooth(isCurrent || isNext ? .32 : .48, isCurrent || isNext ? .56 : .7, z),
           offsets: packed != null ? [[push,dy],[push + 10,dy],[push - 10,dy],[push,dy + 8],[push,-dy - 10]]
@@ -467,7 +481,7 @@ export function routes(ui: UI, overviewOpen = false) {
             [w * .5 + 18, 0], [-w * .5 - 18, 0]],
           className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
           hint, onClick: choose, props: { 'aria-label': hint, 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
-          content: h('span', null, !onBand && h('b', null, a.title),
+          content: h('span', null, h('b', null, a.title),
             detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? msg('同日 ') + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? msg('已超期 ') : nodeDue?.state === 'today' ? nav.today === v.today ? msg('今天到期 ') : msg('到期 ') : msg('下一步 ')) + md(s.date)
               : isCurrent ? msg('当前 · ') + md(s.date) : dateText),
             deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,

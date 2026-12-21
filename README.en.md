@@ -20,10 +20,10 @@ The workbench follows your system’s light or dark appearance and starts in Chi
 
 The calendar opens on your device’s local date. Select the clock in the footer to center on the current minute. At the closest zoom, ticks are five minutes apart. The demo uses synthetic records from December 2026. Select **As of 12/16** at the left of the date ruler to find the example, or use **Map tools** on a phone.
 
-- **Follow a work interval.** Select the Dec 13–16 migration testing (迁移测试) band on R-104. The index shows `4/6` for the current stage. Inside a stage, select its number to see all six stages and switch directly. Solid bands show recorded work. Stripes indicate a plan. The width represents the dates covered or the precise interval available in the source. A standalone tick marks only a milestone date.
-- **Open one record.** Select the third failed run to see the three missing receipts. Use `Esc` to retrace your steps. Select the count on Dec 17 to choose the release decision (发布决策) or the operational review (运行与复盘).
-- **Adjust the view.** Scroll to browse. Pinch or use `Ctrl` and the wheel to zoom. Reverse the gesture to restore the previous scale. Scroll over the ruler or press `[` and `]` for time only. Hold `Alt` while scrolling to change row density.
-- **Return to the map.** Select a requirement name, then a stage. Hold `Ctrl` and scroll down one notch, or pinch in on the map until **Release for map** appears and let go. If you zoomed in, zoom back to the initial scale first. Press `Esc` to go back one level. To move to a neighboring stage, drag past the time boundary and release at **Release to switch**.
+- **Open a requirement.** Select R-104 (客户数据迁移演练) for its full timeline. The stage bars and the tasks below share one time scale. Select the 迁移测试 bar or the shaded space between its tasks to explore Dec 13–16. You can also open that stage directly from the overview.
+- **Read the evidence.** Migration testing was planned for four days. It started on Dec 13 and has no recorded end. Solid lines show execution, dashed lines show plans and stripes show task coverage. Select the third failed run for the three missing receipts. Select `4/6` to switch stages. The number on Dec 17 in the overview opens both stages scheduled for that day.
+- **Adjust the view.** Scroll to browse. In the overview, pinch or use `Ctrl` and the wheel to zoom. Reverse the gesture to restore the previous scale. Scroll on the ruler or press `[` and `]` to adjust time alone. Hold `Alt` while scrolling to change row density.
+- **Return to the same place.** In a requirement, stage or task, hold `Ctrl` and scroll down once at any zoom level to restore the previous overview. Press `Esc` to go back one level. On a touch screen, pinch in until **Release for map** appears. To switch stages, drag horizontally past the time boundary until **Release to switch** appears.
 
 ## Try three scenarios
 

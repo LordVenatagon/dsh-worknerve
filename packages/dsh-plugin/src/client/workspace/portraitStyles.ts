@@ -70,6 +70,8 @@ export const portraitStyles = `
   & button.wn-inline-doc { top: -32px; height: 29px; font-size: 13px; font-weight: 550; border-radius: 6px; gap: 5px }
   & .wn-inline-phase { top: 15px; min-height: 46px; gap: 4px; font-size: 15px }
   & .wn-inline-phase small { font-size: 13px }
+  & .wn-inline-phase[data-named=true] { background: none; min-height: 32px; box-shadow: none; top: 17px }
+  & .wn-inline-phase[data-named=true] small { font-size: 12px; text-align: center; white-space: normal; color: var(--muted) }
   & .wn-inline-phase b { white-space: normal; text-align: center; line-height: 1.3 }
   & .wn-inline-pin { height: 32px }
   & button.wn-out-of-time { position: absolute; display: inline-flex; padding-inline: 8px; height: 35px; top: -27px;
@@ -89,8 +91,6 @@ export const portraitStyles = `
   .wn .wn-life.narrow .wn-life-heading small { flex: none }
   .wn .wn-life.narrow .wn-life-heading strong { font-size: 16px }
   .wn .wn-life.narrow .wn-parent-axis { min-height: 112px }
-  .wn .wn-life.narrow .wn-span { top: 61px }
-  .wn .wn-life.narrow .wn-station { top: 62px }
   .wn .wn-life.narrow .wn-life-finish { top: 76px }
   .wn .wn-life.narrow .wn-life-material { top: 76px; min-height: 29px; font-size: 13px }
   .wn .wn-life.narrow .wn-life-run { min-height: 43px }

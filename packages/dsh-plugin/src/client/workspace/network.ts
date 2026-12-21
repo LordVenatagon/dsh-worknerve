@@ -163,16 +163,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       : chosen && !highlighted ? 1 - smooth(1.16, 1.63, z) * .72 : 1;
     ctx.save();
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
-    const track = r.path.map(point);
-    const next = r.stops.find(p => p.id === req.nextNode?.id);
-    const selected = r.stops.find(s => s.id === chosen?.phase);
     const end = point(r.finish);
-    if (track.length > 1) {
-      // A dashed route relates stages. Only a sourced interval gets a band.
-      ctx.setLineDash([4, 5]);
-      connect(ctx, track, color + '79', 1.25);
-      ctx.setLineDash([]);
-    }
     if (r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
       ctx.globalAlpha = alpha * smooth(1.06, 1.66, z);
       const history = r.changes.map(point);
@@ -253,36 +244,11 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       if (!ownsDate(stop)) continue;
       const pt = point(stop);
       if (!on(pt, 60)) continue;
-      const active = stop.source.state === 'current';
-      const done = stop.source.state === 'done';
-      const rr = clamp((active ? 8 : 4.6) * z ** .36, 2, 12);
-      if (!stop.date) {
-        if (z < .55) continue;
-        ctx.fillStyle = paper; ctx.strokeStyle = color; ctx.lineWidth = 1.7;
-        ctx.beginPath(); ctx.roundRect(pt.x - 10, pt.y - 10, 20, 20, 6); ctx.fill(); ctx.stroke();
-        ctx.font = 'bold 15px Segoe UI'; ctx.fillStyle = color; ctx.fillText('?', pt.x - 3.7, pt.y + 5);
-        continue;
-      }
-      // Clear terminal ticks even at overview zoom. The check and diamond
-      // denote completion and the next milestone, never a start time.
-      const wide = active || stop === selected || hot === stop.key;
-      const tick = Math.max(3, rr * (wide ? 1.1 : 1.32));
-      ctx.save();
-      ctx.translate(pt.x, pt.y);
-      if (stop === next && rr > 4) {
-        ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = paper; ctx.strokeStyle = color; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.roundRect(-rr, -rr, 2 * rr, 2 * rr, 1); ctx.fill(); ctx.stroke();
-      } else if (done && rr > 3.5) {
-        ctx.strokeStyle = color; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(-rr, 0); ctx.lineTo(-rr * .33, rr * .66);
-        ctx.lineTo(rr, -rr * .75); ctx.stroke();
-      } else {
-        ctx.fillStyle = color;
-        ctx.beginPath(); ctx.roundRect(wide ? -2 : -1.2, -tick, wide ? 4 : 2.4, 2 * tick, 1.2); ctx.fill();
-        if (wide) ctx.fillRect(-5, -tick, 10, 2.5);
-      }
-      ctx.restore();
+      // Intervals own their own ticks. A lone date is just a fine
+      // calendar mark. An undated stage belongs in the named stage list.
+      if (!stop.date || stop.timing.bands.some(span => stop.x >= span.from * unit && stop.x < span.to * unit)) continue;
+      const size = clamp(10 * z, 3, 11);
+      line({ x: pt.x, y: pt.y - size }, { x: pt.x, y: pt.y + size }, color, 2);
     }
     if (on(end) && z > .45) {
       const top = end.y - (nav.inlineRows ? 21 : 29);

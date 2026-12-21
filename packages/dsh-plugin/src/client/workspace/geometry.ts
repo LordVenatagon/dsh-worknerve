@@ -1,5 +1,5 @@
 import { msg, term } from './locale.ts';
-import { phaseIntervals, type WorkInterval } from './workIntervals.ts';
+import { phaseTime, type PhaseTime } from './phaseTime.ts';
 import { attention } from './attention.ts';
 import { activityState, dateOf, day, type Phase, type Row, type Target, type Task, type View } from './data.ts';
 
@@ -19,7 +19,7 @@ export type Lens = Point & { z: number; time: number };
 export type Node = Point & Target & { req: string; key: string; phase?: string; task?: string };
 export type Leaf = Node & { detail: string; title: string; source?: string };
 export type Branch = Node & { startX?: number; source: Task; leaves: Leaf[] };
-export type Stop = Node & { source: Phase; spans: WorkInterval[]; branches: Branch[]; date?: string; dateAnchor?: string };
+export type Stop = Node & { source: Phase; timing: PhaseTime; branches: Branch[]; date?: string; dateAnchor?: string };
 /** Same date, same x. Only one phase owns the point. All its siblings can
  * still be reached by name. A docked phase keeps its own point in focus. */
 export function ownsDate(stop: Stop, focused?: Stop) {
@@ -107,15 +107,15 @@ function buildRoute(view: View, row: Row, lane: number, ordinal: number, left: n
   const make = (kind: Target['kind'], id: string, x: number, y: number): Node =>
     ({ kind, key: id, id, req, x, y });
   const stops = r.phases.map((p, i): Stop => {
-    const date = dateOf(p);
+    const date = dateOf(p), timing = phaseTime(view, p);
     // Undated stages are outside the dated line and carry a question mark.
-    const x = date ? projectDate(date) : left + 36 + (i % 4) * 110;
-    const node = make('phase', p.id, x, date ? baseY : baseY + 107);
-    return { ...node, date, phase: p.id, source: p, spans: phaseIntervals(view, p), branches: branches(view, p, node, i) };
+    const x = date ? projectDate(date) : timing.center != null ? timing.center * unit : left + 36 + (i % 4) * 110;
+    const node = make('phase', p.id, x, date || timing.center != null ? baseY : baseY + 107);
+    return { ...node, date, phase: p.id, source: p, timing, branches: branches(view, p, node, i) };
   });
-  for (const { spans } of stops) for (const span of spans) {
-    left = Math.min(left, span.from * unit);
-    right = Math.max(right, span.to * unit);
+  for (const { timing } of stops) for (const n of timing.limits) {
+    left = Math.min(left, n * unit);
+    right = Math.max(right, n * unit);
   }
   const dated = stops.filter(p => p.date);
   const sameDay = new Map<string, Stop[]>();

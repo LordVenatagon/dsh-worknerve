@@ -1,6 +1,8 @@
 import { msg, term } from './locale.ts';
 import { md, phaseState, taskName } from './data.ts';
 import { clamp, ownsDate, projection, rowPitch, unit, type Route } from './geometry.ts';
+import { stageMarks } from './stageMarks.ts';
+import { phaseSummary } from './phaseTime.ts';
 import { captionWidth, packCaptions } from './rail.ts';
 import { verificationRisk } from './progress.ts';
 import { finishLabel, shortDocument, urgent } from './signals.ts';
@@ -9,7 +11,8 @@ import { icon, type UI } from './ui.ts';
 /** On a tablet or phone the index is a drawer. Keep the same rows and
  * calendar as desktop. Put the name and the work that needs attention
  * above its line, even if every date on that line is outside the viewport. */
-export function inlineRoute(ui: UI, route: Route, y: number, grouped: ReadonlySet<Route['stops'][number]>) {
+export function inlineRoute(ui: UI, route: Route, y: number) {
+  const { targets, named, marked, grouped } = stageMarks(ui, route, 0);
   const { h, nav, v, mine } = ui;
   const { row, stops, title, finish } = route;
   const { r, current, late } = row;
@@ -36,12 +39,12 @@ export function inlineRoute(ui: UI, route: Route, y: number, grouped: ReadonlySe
     const at = x(s.x), now = s.source.state === 'current', next = s.id === r.nextNode?.id;
     if ((phone || !s.date || !pin(at)) && !now && !next) return [];
     const priority = now ? 5 : next ? 4 : s.dateAnchor ? 3 : 1;
-    const caption = !s.date ? msg('日期未知') : (now ? msg('当前 ') : next ? msg('下一步 ') : !ownsDate(s) ? msg('同日 ')
+    const caption = named.has(s) ? phaseSummary(s.source, s.timing).caption : !s.date ? msg('日期未知') : (now ? msg('当前 ') : next ? msg('下一步 ') : !ownsDate(s) ? msg('同日 ')
       : s.source.actualDate ? msg('实际 ') : msg('计划 ')) + md(s.date);
-    const boundary = !s.date ? '' : at < 0 ? '← ' : at > w ? ' →' : '';
+    const boundary = !s.date || named.has(s) ? '' : at < 0 ? '← ' : at > w ? ' →' : '';
     return [{ id: s.id, priority, width: phone ? Math.min(w / 2 - 13, Math.max(96, captionWidth(s.source.title, 15), captionWidth(boundary + caption, 13)))
       : Math.max(77, captionWidth(s.source.title, 13), captionWidth(boundary + caption, 11)),
-      x: clamp(at, 0, w), at, s, caption, boundary }];
+      x: clamp(named.has(s) && s.timing.center != null ? x(s.timing.center * unit) : at, 0, w), at, s, caption, boundary }];
   });
   const positions = packCaptions(captions, w, 3, 6);
   const pair = captions.filter(c => c.s.id === r.nextNode?.id || c.s.id === current?.id);
@@ -127,8 +130,9 @@ export function inlineRoute(ui: UI, route: Route, y: number, grouped: ReadonlySe
       }))),
     pin(x(finish.x)) && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
       title: due, 'aria-label': r.title + ' · ' + due, style: { left: x(finish.x) + 6 }, onClick: () => ui.open(title) }),
+    y > -12 && y < nav.d.height + 12 && targets,
     stops.map(s => {
-      if (!s.date || !pin(x(s.x)) || !ownsDate(s) || grouped.has(s)) return null;
+      if (!s.date || !pin(x(s.x)) || !ownsDate(s) || grouped.has(s) || marked.has(s)) return null;
       return h('button', { key: 'pin/' + s.id, type: 'button', className: 'wn-inline-pin',
         'data-pin': s.id, 'data-phase': s.id, 'data-place': s.id, title: s.source.title,
         'aria-label': [r.title, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · '),
@@ -141,10 +145,11 @@ export function inlineRoute(ui: UI, route: Route, y: number, grouped: ReadonlySe
       return h('button', { key: 'name/' + s.id, type: 'button', 'data-place': s.id, 'data-label': s.id,
         'data-same-day': !ownsDate(s) ? s.dateAnchor : undefined,
         'data-due-node': node?.state,
-        className: 'wn-inline-phase ' + s.source.state,
+        className: 'wn-inline-phase ' + s.source.state, 'data-named': named.has(s),
+        'aria-label': [s.source.title, term(phaseState[s.source.state]), phaseSummary(s.source, s.timing).detail].join(' · '),
         style: { left: center, width }, onClick: () => nav.go(s) },
-        s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },
+        !named.has(s) && s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },
           h('path', { d: 'M' + (at - center) + ' -7 L0 2', fill: 'none', stroke: 'currentColor' })),
-        h('b', null, s.source.title), h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
+        !named.has(s) && h('b', null, s.source.title), h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
     }));
 }

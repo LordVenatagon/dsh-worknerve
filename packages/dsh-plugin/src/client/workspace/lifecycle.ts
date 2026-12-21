@@ -1,4 +1,6 @@
 import { msg, runCount, term } from './locale.ts';
+import { phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
+import { phaseSummary } from './phaseTime.ts';
 import { intervalLabel } from './workIntervals.ts';
 import { changeCount, shortDocument, urgent, type Reading } from './signals.ts';
 import { day, md, phaseState, taskName } from './data.ts';
@@ -80,34 +82,28 @@ export function lifecycle(ui: UI, route: Route) {
   const { r } = row;
   const { x } = projection(nav.lens, nav.d);
   const w = nav.d.width, compact = !nav.gutter;
-  const label = (s: Stop) => s.date ? (s.source.actualDate ? msg('实际 ') : msg('计划 ')) + md(s.date) : msg('日期未知');
-  const dates = stops.filter(s => s.date);
-  const captions = packCaptions(dates.map(s => ({ id: s.id, x: x(s.x),
-    width: Math.max(80, captionWidth(s.source.title, 14)), priority: s.source.state === 'current' ? 3 : s.source.state === 'next' ? 2 : 1
-  })), w);
-  const pin = (s: Stop) => {
-    const at = x(s.x);
-    if (at < 0 || at > w) return null;
-    const text = captions.get(s.id);
-    const node = row.nodes.find(d => d.targetId === s.id);
-    const emphasis = { 'data-attention': urgent(node) ? node?.state : undefined };
-    const isCurrent = s.source.state === 'current';
-    const anchor = ownsDate(s);
-    const action = { type: 'button', key: s.id, 'data-place': s.id, 'data-phase': s.id,
-      'aria-label': s.source.title + ' · ' + term(phaseState[s.source.state]) + ' · ' + label(s), onClick: () => nav.go(s) };
-    if (!anchor) return text == null ? null : h('button', { ...action, 'data-same-day': s.dateAnchor,
-      className: 'wn-station day-peer', style: { left: text } },
+  const center = compact ? (nav.handset ? 51 : 43) : 58;
+  const enter = (s: Stop) => nav.go(s);
+  const ribbon = phaseRibbon(ui, route, stops, 'requirement', x, center, enter);
+  // Keep the label of a narrow stage outside its true time interval.
+  const callouts = stops.flatMap(s => {
+    if (ribbon.named.has(s) || (!s.date && s.timing.center == null)) return [];
+    const anchor = s.timing.center != null ? x(s.timing.center * unit) : x(s.x);
+    return [{ id: s.id, s, x: anchor, width: captionWidth(s.source.title, 13),
+      priority: s.source.state === 'current' ? 4 : s.source.state === 'next' ? 3 : 1 }];
+  });
+  const captions = packCaptions(callouts, w, 5, 6);
+  function caption({ s, x: anchor }: typeof callouts[number]) {
+    const left = captions.get(s.id);
+    if (left == null) return null;
+    const hint = phaseHint(route, s);
+    return h('button', { type: 'button', key: s.id, 'data-place': s.id,
+      'data-phase': !ownsDate(s) ? s.id : undefined, 'data-same-day': !ownsDate(s) ? s.dateAnchor : undefined,
+      title: hint, 'aria-label': hint, className: 'wn-stage-caption', style: { left }, onClick: () => enter(s) },
+      h('span', null, s.source.title),
       h('svg', { className: 'wn-leader', 'aria-hidden': true },
-        h('path', { d: 'M' + (at - text) + ' 26 L0 16', stroke: 'currentColor', fill: 'none' })),
-      h('span', null, h('b', null, s.source.title), h('small', emphasis, label(s))));
-    return h('button', { ...action, 'data-pin': s.id,
-      className: 'wn-station ' + s.source.state + (isCurrent ? ' here' : ''),
-      style: { left: at } }, h('i', null),
-      text != null && Math.abs(text - at) > 5 && h('svg', { className: 'wn-leader', 'aria-hidden': true },
-        h('path', { d: 'M0 -6 L' + (text - at) + ' -15', stroke: 'currentColor', fill: 'none' })),
-      text != null && h('span', { style: { left: text - at + 15 } }, h('b', null, s.source.title),
-        h('small', emphasis, label(s))));
-  };
+        h('path', { d: 'M0 0 L' + (anchor - left) + ' ' + (center - 38), stroke: 'currentColor', fill: 'none' })));
+  }
   function task(s: Stop, b: Branch) {
     const t = b.source;
     const status = v.result(t);
@@ -159,20 +155,29 @@ export function lifecycle(ui: UI, route: Route) {
   }
   const work = (s: Stop, i: number) => {
     const p = s.source;
+    const time = phaseSummary(p, s.timing);
+    const hint = phaseHint(route, s);
     const hasClock = (b: Branch) => !!(b.source.actualDate || b.source.plannedDate || v.taskHistory.get(b.id)?.length);
     return h('section', { key: s.id, className: 'wn-life-stage', 'data-life-stage': s.id, 'data-place': s.id,
       'data-state': p.state },
       h('div', { className: 'wn-life-name' },
-        h('button', { className: 'wn-life-caption', type: 'button', 'data-label': s.id, 'data-place': s.id, onClick: () => nav.go(s) },
+        h('button', { className: 'wn-life-caption', type: 'button', title: hint, 'data-label': s.id, 'data-place': s.id, onClick: () => nav.go(s) },
           h('strong', null, h('span', { className: 'wn-order' }, i + 1), p.title, icon(h, 'chevron-right', 15)),
-          h('small', null, term(phaseState[p.state]), ' · ', label(s), p.tasks.length > 1 && '　' + completion(v, p))),
+          h('small', null, term(phaseState[p.state]), ' · ', time.caption),
+          p.tasks.length > 1 && h('small', null, completion(v, p))),
         s.branches.filter(b => !hasClock(b)).map(b => task(s, b))),
       h('div', { className: 'wn-life-branches' },
+        s.timing.bands.map(span => {
+          const left = Math.max(0, x(span.from * unit)), right = Math.min(w, x(span.to * unit));
+          return right > left && h('button', { className: 'wn-life-field', key: span.from, type: 'button',
+            'data-phase-field': s.id, 'data-place': s.id, 'data-source': span.kind,
+            title: hint, 'aria-label': hint, tabIndex: -1, onClick: () => enter(s),
+            style: { left, width: right - left } });
+        }),
         s.branches.filter(hasClock).map(b => task(s, b)),
         !s.branches.length && h('small', null, msg('暂无可见分项'))));
   };
   const changes = r.changes.length;
-  const current = dates.find(s => s.id === row.current?.id);
   const final = x(day(r.currentPlan) * unit);
   const mark = ui.marks.get(r.id);
   return h('section', { className: 'wn-explore wn-life' + (compact ? ' narrow' : ''),
@@ -192,9 +197,8 @@ export function lifecycle(ui: UI, route: Route) {
           mark && h('button', { type: 'button', 'data-spot': mark.target.id, title: mark.reason,
             onClick: () => ui.read(mark) }, icon(h, mark.target.kind, 14), mark.label))),
       h('div', { className: 'wn-parent-axis', 'data-parent-line': r.id },
-        h('i', { className: 'wn-span', style: { left: x(route.left), width: x(route.right) - x(route.left) } }),
-        current && h('i', { className: 'wn-span solid', style: { left: x(route.left), width: x(current.x) - x(route.left) } }),
-        dates.map(pin), datedMaterial(ui, route, final), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
+        ribbon.targets, phaseReferences(ui, route, stops, x, center, ribbon.marked, false, enter),
+        callouts.map(caption), datedMaterial(ui, route, final), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
           onClick: () => open(route.title), title: msg('计划交付 ') + r.currentPlan, style: { left: final } }, icon(h, 'flag', 16)))),
     h('div', { className: 'wn-work-scroll', 'data-work-scroll': r.id },
       stops.map(work), !stops.length && h('p', { className: 'wn-no-activities' }, msg('暂无正式阶段记录'))));
