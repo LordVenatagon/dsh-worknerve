@@ -1,6 +1,6 @@
 # WN Native Context Read
 
-状态：实现候选，等待独立审查
+适用于安装版 DSH 的本地离线试用，沿用 [#150 的纠偏边界](https://github.com/LordVenatagon/dsh-worknerve/issues/150)。
 
 ## 目的
 
@@ -14,6 +14,8 @@
 - 读取复用 `taskContext` 投影，包含任务、父级阶段、相关人员、事件、证据、Agent 活动、交付物、关系和版本依据。
 - 交付物只返回元数据和受控链接，正文仍需在工作台按当前授权单独读取。
 - 凭单签发和兑现之间若发生撤权、目标变化、来源版本变化、审查失败或超出编码预算，读取失败并返回受控不可用结果。
+- 投影经过与工作台相同的授权查询。待核时保留人工比对，暂停向 Agent 交付含争议日期的完整上下文。排期缺口和隔离同样阻断交付。原始事实及已送达的会话记录保留。
+- 接收后使用既有 SQLite 事务记录本轮已读版本和独立的 `task-context` 回执。普通摘要及各 PR 的比较进度保持独立。
 
 ## 设计边界
 
@@ -22,9 +24,5 @@
 ## 验证
 
 - `pnpm typecheck`
-- Native Session 集成测试 20/20
-- 受影响集成测试 103/103，覆盖 Adapter registry、GitHub 只读来源、Managed Adapter、Context 投影、来源隔离和 Native Session
-
-## 后续
-
-独立审查需要从撤权、版本变化、跨目标、非任务目标和过大投影等反例复跑。通过后再进入主线合并和下一项 Agent 业务融合能力。
+- `node --conditions=worknerve-source --test tests/integration/nextgen-native-session.test.mjs tests/integration/nextgen-schedule-source.test.mjs tests/integration/managed-adapter.test.mjs`
+- 设置[试用安装目录](../../packages/dsh-plugin/README.md#schedule-review)并构建后，运行 `node tests/host/dsh-native-session.mjs` 核对两种已读版本、已观测到的完成事件、重启及撤权。再加 `--schedule-review`，在待核和隔离时拒绝上下文，纠正后恢复。先读取第 4 版任务上下文，普通问答仍能核对 18 日到 22 日的唯一正式改期。

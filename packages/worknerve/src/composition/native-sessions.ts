@@ -1,14 +1,13 @@
 import { compareDelivered } from './session-changes.ts';
 import type {
-  BindingAction, BindingLabel, BusinessTarget, NativeContextResult, NativeObservation, NativeOutcome, VerifiedSession
+  BindingAction, BindingLabel, BusinessTarget, NativeContextResult, NativeObservation, NativeOutcome,
+  NextGenQueryResult, VerifiedSession
 } from '@worknerve/contracts/nextgen';
 import type { createNextGenStore } from '../infrastructure/nextgen-store.ts';
 import { githubSummary } from '../domains/context/github.ts';
 import { branchVerification } from '../domains/perception/verification.ts';
-import { resolveTarget, targetKey, transition, workSummary } from '../domains/binding/index.ts';
+import { resolveTarget, targetKey, transition, turnScheduleCoverage, workSummary } from '../domains/binding/index.ts';
 import { taskContext } from '../domains/context/task-context.ts';
-import { activityReferences } from '../domains/context/activity-references.ts';
-import { nextGenOutlook } from '../domains/perception/nextgen.ts';
 
 type Store = ReturnType<typeof createNextGenStore>;
 type Command = {
@@ -17,7 +16,8 @@ type Command = {
 
 // Called only by the trusted host. No handle, host namespace, subject or
 // generation is accepted from a tool argument or deserialized by a ViewClient.
-export function bindNativeSession(store: Store, session: VerifiedSession, generation: number, closed: () => boolean, github = false) {
+export function bindNativeSession(store: Store, session: VerifiedSession, generation: number, closed: () => boolean,
+  queryBranch: (requirementId: string) => NextGenQueryResult | undefined, github = false) {
   const subject = store.principal;
   const scope = { ...session, subject, generation, accessEpoch: store.personalControl ? store.meta().epoch : undefined };
   const records = store.sessions(scope);
@@ -33,24 +33,24 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
   }
   function nativeContext(t: BusinessTarget): NativeContextResult {
     if (t.kind !== 'task') return { status: 'unavailable', reason: 'target-not-task' };
-    const row = branch(t);
-    if (!row) return { status: 'unavailable', reason: 'not-found' };
-    const contextBranch = {
-      ...row,
-      outlook: nextGenOutlook({ observedAt: row.observedAt, businessTimeZone: row.businessTimeZone,
-        requirements: [row.requirement] }),
-      verification: branchVerification(row),
-      activityReferences: activityReferences({ ...row.related, observedAt: row.observedAt,
-        requirements: [row.requirement], edges: row.edges }),
-      ...(store.review && { scheduleReview: store.review.projection() })
-    };
-    const projected = taskContext(contextBranch, { kind: 'task', taskId: t.id });
+    // Use the same granted query as the workbench, including its review
+    // fence, clock, task ownership, document filtering and byte budget.
+    const row = queryBranch(t.requirementId);
+    if (!row || row.status !== 'ok' || !('requirement' in row))
+      return { status: 'unavailable', reason: 'revoked' };
+    // People may compare pending evidence. The full task projection
+    // includes derived dates, so only deliver it with a verified plan.
+    if (turnScheduleCoverage(row.requirement, row.scheduleReview, store.review?.blocked()) !== 'complete')
+      return { status: 'unavailable', reason: 'basis-changed' };
+    const projected = taskContext(row, { kind: 'task', taskId: t.id });
     if (projected.status !== 'ok' || !('task' in projected)) {
       const reason = projected.status === 'unavailable' && projected.reason === 'budget-exceeded'
         ? 'budget-exceeded' : projected.status === 'unavailable' && projected.reason === 'basis-changed'
           ? 'basis-changed' : 'not-found';
       return { status: 'unavailable', reason };
     }
+    if (projected.parent.requirement.id !== t.requirementId || projected.task.id !== t.id)
+      return { status: 'unavailable', reason: 'basis-changed' };
     const { status: _status, ...context } = projected;
     return { status: 'ok', context };
   }
@@ -131,18 +131,27 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     const review = store.review?.projection();
     // The Turn's original edge stays fixed when the user changes the default.
     // Removing that edge or changing the grant invalidates its reads forever.
-    function select(requested?: number) {
-      if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
-      if (requested !== undefined && (!github || !Number.isSafeInteger(requested) || requested < 1 || requested > 999999999)) return;
-      const target = records.active(start, since);
-      if (!target) return;
+    function canDeliver() {
+      return valid() && store.review?.projection()?.revision === review?.revision && !store.review?.failed() &&
+        (targetId !== 'R-101' || store.scheduleCursor()?.pendingThrough === undefined);
+    }
+    function cursor(selector: string) {
       const meta = store.meta();
-      const selector = requested === undefined ? 'ordinary' : 'pr:' + requested;
       const latest = records.prior(edge, since, selector);
       if (latest && latest.start >= start) return;
       const receipt = { version: meta.version, digest: meta.digest, selector, prior: latest?.start,
         review: review?.revision ?? null };
       const basis = latest?.version === meta.version && latest.digest !== meta.digest ? undefined : latest;
+      return { receipt, basis };
+    }
+    function select(requested?: number) {
+      if (!canDeliver()) return;
+      if (requested !== undefined && (!github || !Number.isSafeInteger(requested) || requested < 1 || requested > 999999999)) return;
+      const target = records.active(start, since);
+      if (!target) return;
+      const next = cursor(requested === undefined ? 'ordinary' : 'pr:' + requested);
+      if (!next) return;
+      const { receipt, basis } = next;
       let facts;
       if (github) {
         const snapshot = store.readCurrentSnapshot();
@@ -150,37 +159,40 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
         facts = current && compareDelivered(current, target, snapshot, basis, receipt.review, store.readVersion, requested);
       } else {
         const record = branch(target);
-        if (!record || target.requirementId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return;
+        if (!record) return;
         const current = workSummary(record, target, branchVerification(record), review, store.review?.blocked());
         facts = current && compareDelivered(current, target, record.requirement, basis, receipt.review, store.readVersion);
       }
-      if (facts && valid() && facts.version === meta.version && store.meta().version === meta.version)
+      if (facts && canDeliver() && facts.version === receipt.version && store.meta().version === receipt.version)
         return { facts, receipt };
+    }
+    function businessContext(): NativeContextResult | undefined {
+      if (!canDeliver() || !activeTarget) return;
+      const target = records.active(start, since);
+      if (!target || targetKey(target) !== targetKey(activeTarget))
+        return { status: 'unavailable', reason: 'revoked' };
+      const result = nativeContext(target);
+      if (canDeliver() && records.active(start, since)) return result;
+    }
+    function delivery<T>(facts: T, receipt: NonNullable<ReturnType<typeof cursor>>['receipt']) {
+      return { facts, stamp: JSON.stringify(receipt),
+        commit: () => canDeliver() && records.read(start, since, edge, receipt) };
     }
     function prepare(requested?: number) {
       const selected = select(requested);
-      if (!selected) return;
-      const { facts, receipt } = selected;
-      return {
-        facts, stamp: JSON.stringify(receipt),
-        commit() {
-          if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return false;
-          if (targetId === 'R-101' && store.scheduleCursor()?.pendingThrough !== undefined) return false;
-          return records.read(start, since, edge, receipt);
-        }
-      };
+      return selected && delivery(selected.facts, selected.receipt);
+    }
+    function prepareContext() {
+      const facts = businessContext();
+      if (facts?.status !== 'ok') return;
+      // A task projection does not deliver the ordinary change history.
+      const next = cursor('task-context');
+      if (!next || next.receipt.version !== facts.context.version || next.receipt.digest !== facts.context.digest) return;
+      return delivery(facts, next.receipt);
     }
     return {
       context: (requested?: number) => select(requested)?.facts,
-      businessContext: () => {
-        if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
-        if (!activeTarget) return;
-        const currentTarget = records.active(start, since);
-        if (!currentTarget || targetKey(currentTarget) !== targetKey(activeTarget))
-          return { status: 'unavailable', reason: 'revoked' } as const;
-        return nativeContext(activeTarget);
-      },
-      prepare,
+      businessContext, prepareContext, prepare,
       read(version: number, requested?: number) {
         const current = prepare(requested);
         return !!current && current.facts.version === version && current.commit();

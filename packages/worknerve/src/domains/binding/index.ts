@@ -136,6 +136,11 @@ export function deliveredSummary(current: WorkSummary, state: NonNullable<WorkSu
   return latest && fits(latest) ? latest : summary;
 }
 
+// Validate the complete history before a task projection drops changes.
+export function turnScheduleCoverage(r: NextGenRequirement, review?: ScheduleReview, blocked = false) {
+  return blocked || review?.phase === 'pending' || nextGenScheduleIssue(r) ? 'unknown' : r.scheduleCoverage;
+}
+
 // One selected object and its requirement's latest schedule evidence.
 export function workSummary(
   row: { requirement: NextGenRequirement; version: number; sourceRevision: number; observedAt: string;
@@ -145,7 +150,7 @@ export function workSummary(
   const r = row.requirement;
   const selected = resolveTarget(r, target);
   if (!selected) return;
-  const scheduleCoverage = blocked || review?.phase === 'pending' || nextGenScheduleIssue(r) ? 'unknown' : r.scheduleCoverage;
+  const scheduleCoverage = turnScheduleCoverage(r, review, blocked);
   const complete = scheduleCoverage === 'complete';
   const change = complete && r.changes.at(-1);
   const inputs = new Set(target.kind === 'phase'

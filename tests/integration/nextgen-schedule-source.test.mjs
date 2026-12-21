@@ -320,13 +320,23 @@ test('a revision remains a separate delivery until its implementation is observe
 test('known gap survives 204, old replay, restart, partial catch-up, revoke and a failed final transaction', async t => {
   const { env, second, design, completion } = await afterReschedules(t);
   const before = env.read(), gap = () => env.runtime.openView('A').hasR101Gap();
+  const host = { namespace: 'gap', sessionId: 'context', workspaceId: 'demo', createdAt: 1 };
+  const session = env.runtime.openSession(host);
+  const target = { kind: 'task', id: 'T-101-1-1', requirementId: 'R-101' };
+  const selected = session.mutate({ action: 'focus', target, revision: 0, requestId: 'focus', version: env.runtime.meta().version });
+  const begin = n => env.runtime.openSession(host).begin(n, n, selected.revision, before.observedAt);
+  const inFlight = begin(1).prepareContext();
+  assert.ok(inFlight);
   assert.equal(await env.receive(completion), 'gap');
+  assert.equal(inFlight.commit(), false);
+  assert.equal(begin(2).businessContext(), undefined);
   assert.deepEqual(env.read(), before);
   assert.equal(gap(), true);
   assert.equal(await env.receive({ status: 'unchanged' }), 'replayed');
   assert.equal(await env.receive(second), 'replayed');
   env.restart();
   assert.equal(gap(), true);
+  assert.equal(begin(3).prepareContext(), undefined);
   assert.equal(await env.receive(design), 'ok');
   assert.equal(gap(), true);
   const old = env.runtime.openView('A');

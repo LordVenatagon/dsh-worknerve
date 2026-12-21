@@ -141,9 +141,13 @@ test('Partial, unknown and contradictory legacy schedules keep the target withou
       } finally { db.close(); }
     }
     session.mutate(cmd(0, task, 'focus'));
-    const facts = session.begin(5, 1, 1, at).context();
+    const turn = session.begin(5, 1, 1, at);
+    const facts = turn.context();
     assert.equal(facts.target.id, task.id);
     assert.equal(facts.scheduleCoverage, coverage === 'complete' ? 'unknown' : coverage);
+    assert.deepEqual(turn.businessContext(), { status: 'unavailable', reason: 'basis-changed' });
+    assert.equal(turn.prepareContext(), undefined);
+    assert.equal(session.page().links[0].activities[0].readVersion, undefined);
     assert.equal(facts.change, undefined);
     assert.equal(facts.currentPlan, undefined);
     assert.equal(facts.plannedDate, undefined);
@@ -303,6 +307,56 @@ test('A bound native Turn can request its authorized task Context through the sa
   assert.equal(result.context.task.id, task.id);
   assert.ok(result.context.events.every(event => event.requirementId === req.requirementId));
   assert.ok(result.context.documents.every(document => !Object.hasOwn(document, 'text')));
+  assert.equal(a.receive(receipt), undefined);
+  assert.equal(a.session.page().links.find(l => l.primary).activities[0].readVersion, result.context.version);
+});
+
+test('A delivered task Context acknowledges only its own basis and never consumes schedule changes', async t => {
+  const { session, runtime, restart } = await environment(t, r => { r.currentPlan = r.originalPlan; r.changes = []; });
+  session.mutate(cmd(0, task, 'focus'));
+  const first = session.begin(1, 1, 1, at);
+  assert.equal(first.read(1), true);
+  first.end('completed');
+  const stale = session.begin(2, 2, 1, at).prepareContext();
+  assert.equal((await runtime.ingest(buildBuiltinNextGenRevision(2))).status, 'ok');
+  assert.equal(stale.commit(), false);
+  const second = session.begin(3, 3, 1, at);
+  const context = second.prepareContext();
+  const { status, ...expected } = runtime.query('A', { kind: 'task', taskId: task.id });
+  assert.equal(status, 'ok');
+  assert.deepEqual(context.facts, { status, context: expected });
+  assert.equal(context.commit(), true);
+  assert.equal(context.commit(), false);
+  second.end('completed');
+  const fresh = restart().openSession(host);
+  assert.deepEqual(fresh.page().links[0].activities.map(a => a.readVersion), [2, undefined, 1]);
+  const summary = fresh.begin(4, 4, 1, at).context();
+  assert.equal(summary.comparedWith, 1);
+  assert.equal(summary.changeState, 'new');
+  assert.equal(summary.changes.at(-1).next, expected.parent.requirement.currentPlan);
+});
+
+test('An unverified plan cannot issue a task Context receipt or reach the native receiver', async t => {
+  for (const coverage of ['unknown', 'partial']) {
+    const a = await exerciseAgent(t);
+    const plan = await a.handle({ mode: 'prepare', target: task, operation: 'focus', revision: 1, generation: 1, version: 1 });
+    await a.handle({ mode: 'confirm', ticket: plan.ticket });
+    const next = structuredClone(buildBuiltinNextGenRevision(2));
+    const r = next.requirements.find(r => r.id === task.requirementId);
+    r.scheduleCoverage = coverage;
+    r.currentPlan = '2026-12-31';
+    assert.equal((await a.runtime.ingest(next)).status, 'ok');
+    const message = { id: 'context', source: { kind: 'user' }, content: [{ type: 'text', text: 'read business context' }] };
+    a.queue(message);
+    a.start(message);
+    const accepted = await a.tool.execute({}, a.exec);
+    assert.equal(accepted, true); // The caller is valid. Issuance still requires a reliable plan.
+    const receipt = a.tool.finalizeContent(a.exec, { value: accepted, isError: false })[0].text;
+    assert.equal(receipt, '当前没有可交付的业务信息。');
+    a.result(receipt);
+    assert.equal(a.receive(receipt, () => assert.fail('unexpected task disclosure')), undefined);
+    assert.equal(a.session.page().links.find(l => l.primary).activities[0].readVersion, undefined);
+  }
 });
 
 test('A Context renderer cannot return a projection after authority changes during acceptance', async t => {
