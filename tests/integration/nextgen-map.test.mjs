@@ -9,7 +9,7 @@ import { project, day } from '../../packages/dsh-plugin/src/client/workspace/dat
 import { bindReading } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 import { projectSource } from './nextgen-project-source.mjs';
 import { attention, choiceFor } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
-import { zoomLens } from '../../packages/dsh-plugin/src/client/workspace/viewport.ts';
+import { ZoomPath } from '../../packages/dsh-plugin/src/client/workspace/zoomPath.ts';
 import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
@@ -255,7 +255,7 @@ test('opening lens centers the local day and preserves business state, independe
     assert.ok(Math.abs(center.y - height / 2) < 24 && center.x < width);
     const before = pr.inverse(center);
     for (const axis of ['time', 'density']) {
-      const c = zoomLens(nav.c, nav.d, center, 1.55, axis, 1.4);
+      const c = new ZoomPath(axis, nav.c, center).advance(nav.c, nav.d, center, 1.55, 1.4);
       const after = projection(c, nav.d).inverse(center);
       closeTo(after.x, before.x); closeTo(after.y, before.y);
       if (axis === 'time') assert.equal(c.z, nav.c.z);

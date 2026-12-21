@@ -1,4 +1,5 @@
-import { languagePicker, msg, useLanguage } from './locale.ts';
+import { createLanguagePicker } from './languagePicker.ts';
+import { msg, useLanguage } from './locale.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { useColorScheme } from './colorScheme.ts';
 import { createWorkspaceClient } from './viewClient.ts';
@@ -9,6 +10,7 @@ import { styles } from './styles.ts';
 
 export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI) {
   const h = React.createElement;
+  const LanguagePicker = createLanguagePicker(React);
   const Github = createGithubWorkspace(React,theme,native);
   const Surface = createSurface(React, theme, native);
   return function MapApp() {
@@ -42,7 +44,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     return h('section', { className: 'wn', lang: language, 'data-theme': dark ? 'dark' : 'light', 'data-mp-state': state },
       h('style', null, styles),
       h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
-        h('b', null, 'WorkNerve'), languagePicker(h, choice),
+        h('b', null, 'WorkNerve'), h(LanguagePicker, { choice }),
         native && h('button', { type: 'button', onClick: native.exit, 'data-exit-workspace': '' }, msg('返回会话')),
         h('h2', null, title),
         h('p', null, failure || note),

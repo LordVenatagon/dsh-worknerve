@@ -1,5 +1,6 @@
 import type { CameraDriver } from './camera.ts';
 import { clamp, mix, type Point } from './geometry.ts';
+import { ZoomIntent } from './zoomPath.ts';
 import { PhaseGesture } from './progress.ts';
 import { coastMs, readyProgress, StageSwipe } from './stageSwipe.ts';
 
@@ -17,6 +18,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   };
   const swipe = new StageSwipe(), shortcut = new PhaseGesture();
+  const intent = new ZoomIntent();
   let timer = 0, locked = false, ignoreTailUntil = 0;
   const cancel = () => {
     clearTimeout(timer);
@@ -52,15 +54,20 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     clearTimeout(timer);
     timer = window.setTimeout(() => release(true), coastMs);
   };
-  window.addEventListener('blur', () => { points.clear(); cancel(); }, { signal });
-  root.addEventListener('keyup', e => { if (e.key === 'Shift') cancel(); }, { signal });
+  window.addEventListener('blur', () => { points.clear(); cancel(); intent.reset(); clearPinch(); }, { signal });
+  root.addEventListener('keyup', e => {
+    if (e.key === 'Shift') cancel();
+    if (e.key === 'Control' || e.key === 'Meta') intent.reset();
+  }, { signal });
   root.addEventListener('wheel', e => {
     const el = e.target as Element;
     if (el.closest(block)) return;
     const index = nav.aligned && el.closest('.wn-aligned .wn-index-list');
     const ruler = !!el.closest('[data-ruler]');
     const phase = nav.local && el.closest('[data-plane]');
-    if (!index && !map(el) && !reading(el) && !(phase && e.shiftKey)) return;
+    const linked = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const onBoard = linked && el.closest('.wn-content') && !el.closest('[data-pane],.wn-compare');
+    if (!onBoard && !index && !map(el) && !reading(el) && !(phase && e.shiftKey)) return;
     const ratio = [1, 16, nav.d.height * .8][e.deltaMode] ?? 1;
     const dx = e.deltaX * ratio, dy = e.deltaY * ratio;
     const modified = e.ctrlKey || e.metaKey || e.altKey;
@@ -72,10 +79,18 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (modified || (ruler && vertical && !e.shiftKey)) {
       cancel();
       const point = local(e);
-      if (index) point.x = nav.middle.x;
+      if (index || point.x < 0) point.x = nav.middle.x;
       if (ruler) point.y = nav.middle.y;
-      nav.zoom(point, Math.exp(clamp(-(dy || dx) * (e.ctrlKey ? .004 : .0023), -1, 1)),
-        index || e.altKey ? 'density' : ruler ? 'time' : 'both');
+      const delta = vertical ? dy : dx;
+      if (linked) {
+        const action = intent.wheel(delta, performance.now(), !nav.local && !nav.whole, nav.atFrame);
+        if (action === 'return') nav.returnToMap();
+        if (action !== 'zoom') return;
+        if (nav.zoom(point, Math.exp(clamp(-delta * .004, -1, 1)))) intent.settle();
+      } else {
+        intent.reset();
+        nav.zoom(point, Math.exp(clamp(-delta * .0023, -1, 1)), e.altKey ? 'density' : 'time');
+      }
       return;
     }
     if (phase && !ruler && (e.shiftKey || !vertical) && performance.now() < ignoreTailUntil) {
@@ -108,9 +123,18 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   };
   let touch = false, ruler = false, paired = false, nativeScroll = false;
   let moved = false, suppress = false, horizontalDrag = false;
+  let pinchStart: ReturnType<typeof pair> | undefined;
+  let collapse = false, settledDirection = 0;
+  const clearPinch = () => {
+    pinchStart = undefined;
+    collapse = false;
+    settledDirection = 0;
+    delete root.dataset.mapReturn;
+  };
   let pressed = { x: 0, y: 0 }, vx = 0, vy = 0, at = 0;
   root.addEventListener('pointerdown', e => {
     suppress = false;
+    intent.reset();
     const el = e.target as Element;
     if (e.button !== 0 || el.closest(block) || (!map(el) && !reading(el)) || points.size >= 2) return;
     if (points.size && (!touch || e.pointerType !== 'touch')) return;
@@ -131,6 +155,10 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (animating) nav.previewStage(0);
     if (points.size === 2) {
       paired = moved = true;
+      // A native text reader never exits on pinch. Over the actual map
+      // a deliberate inward pinch can release to the saved overview.
+      clearPinch();
+      if (!ruler && !nativeScroll && nav.atFrame) pinchStart = pair();
       for (const id of points.keys()) root.setPointerCapture(id);
     }
   }, { signal });
@@ -138,12 +166,27 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (!points.has(e.pointerId)) return;
     const p = local(e);
     if (points.size === 2) {
-      const before = pair();
+      const before = pinchStart ?? pair();
       points.set(e.pointerId, p);
       const after = pair();
       if (before.span > 1 && after.span > 1) {
-        nav.zoom(before.mid, after.span / before.span, ruler ? 'time' : 'both', true);
-        nav.pan(before.mid.x - after.mid.x, ruler || nav.local || nav.whole ? 0 : before.mid.y - after.mid.y);
+        const factor = after.span / before.span;
+        if (pinchStart) {
+          // Until the direction is clear, compare to the original span.
+          // An inward pull cancelled by opening back to 100% is a no-op.
+          if (factor <= 1.04) {
+            collapse = factor < .76;
+            if (factor < .91) root.dataset.mapReturn = collapse ? 'ready' : 'pull';
+            else delete root.dataset.mapReturn;
+            return;
+          }
+          clearPinch();
+        }
+        const direction = Math.sign(factor - 1);
+        if (settledDirection && (!direction || direction === settledDirection)) return;
+        const settled = nav.zoom(before.mid, factor,
+          ruler || nativeScroll ? 'time' : 'both', true, after.mid);
+        settledDirection = settled ? direction : 0;
       }
       return;
     }
@@ -166,9 +209,16 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   }, { signal });
   const finish = (e: PointerEvent) => {
     if (e.type === 'lostpointercapture' && e.target !== root && root.hasPointerCapture(e.pointerId)) return;
-    if (!points.delete(e.pointerId) || points.size) return;
+    if (!points.delete(e.pointerId)) return;
+    if (e.type !== 'pointerup') clearPinch();
+    if (points.size) return;
     suppress = moved;
-    if (e.type !== 'pointerup' || paired) { cancel(); return; }
+    if (e.type !== 'pointerup' || paired) {
+      cancel();
+      if (paired && collapse && nav.atFrame) nav.returnToMap();
+      clearPinch();
+      return;
+    }
     if (swipe.active) { release(); return; }
     if (moved && !nav.reduceMotion && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
       const gain = Math.min(125, 340 / Math.hypot(vx, vy));
@@ -185,5 +235,5 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       e.stopPropagation();
     }
   }, { capture: true, signal });
-  return () => { ctrl.abort(); clearTimeout(timer); };
+  return () => { ctrl.abort(); clearTimeout(timer); clearPinch(); };
 }

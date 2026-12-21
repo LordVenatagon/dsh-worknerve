@@ -43,17 +43,32 @@ try {
       await click('定位观察日 12/16');
     } else await app.locator('[data-source-day]').click();
     await expect(app).toHaveAttribute('lang', 'zh-CN');
-    const language = app.locator('[data-language]');
+    const language = async value => {
+      if (width !== 390) await app.locator('[data-language]').click();
+      const options = app.locator('[data-language-option]');
+      await expect(options).toHaveCount(3);
+      assert.ok(await options.evaluateAll(items => items.every(el => {
+        const r = el.getBoundingClientRect(), p = el.parentElement.getBoundingClientRect();
+        return r.left >= p.left - 1 && r.right <= p.right + 1 && r.top >= p.top - 1 && r.bottom <= p.bottom + 1
+          && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      })), 'language options fit the themed control and remain clickable');
+      await app.locator('[data-language-option="' + value + '"]').click();
+    };
     const menu = async () => {
       if (width === 390) await app.locator('.wn-phone-head .wn-ctl').last().click();
     };
     const closeMenu = async () => { if (width === 390) await page.keyboard.press('Escape'); };
     const band = app.locator('[data-stage-span="PH-104-4"]');
+    await expect(band).toBeVisible();
+    if (width === 1440) {
+      await expect(band.locator('strong')).toHaveText('迁移测试');
+      await expect(band.locator('[data-band-tick="PH-104-4"]')).toBeVisible();
+    }
     await band.click();
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     const digest = await app.getAttribute('data-digest');
     await menu();
-    await language.selectOption('en');
+    await language('en');
     await closeMenu();
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(app).toHaveAttribute('data-theme', 'dark');
@@ -62,7 +77,7 @@ try {
     await expect(app).toContainText('Failed');
     await expect(guide.getByRole('link', { name: 'Retest' })).toBeVisible();
     await menu();
-    await language.selectOption('auto');
+    await language('auto');
     await closeMenu();
     await page.emulateMedia({ colorScheme: 'light' });
     await expect(app).toHaveAttribute('data-theme', 'light');
@@ -83,6 +98,42 @@ try {
     await expect(app).toHaveAttribute('data-target', 'PH-104-6');
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', '');
+    await page.waitForTimeout(450);
+    const view = () => app.evaluate(el => ['center', 'scroll', 'depth', 'timeScale', 'target', 'filter'].map(k => el.dataset[k]));
+    const before = await view();
+    const opener = app.locator('[data-label="R-104"]').first();
+    await opener.click();
+    await expect(app).toHaveAttribute('data-target', 'R-104');
+    await page.waitForTimeout(400);
+    await app.locator('[data-life-stage="PH-104-4"] [data-label="PH-104-4"]').click();
+    await page.waitForTimeout(450);
+    await expect(app.locator('[data-stage-list]')).toContainText('4/6');
+    const box = await app.locator('[data-task-line="T-104-4-1"]').boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    if (width === 390) {
+      const touch = await page.context().newCDPSession(page);
+      const dispatch = (type, span) => touch.send('Input.dispatchTouchEvent', { type,
+        touchPoints: span ? [{ x: x - span, y, id: 1 }, { x: x + span, y, id: 2 }] : [] });
+      for (const mode of ['cancel', 'reverse', 'commit']) {
+        await dispatch('touchStart', 105);
+        await dispatch('touchMove', 89);
+        await dispatch('touchMove', 65);
+        await expect(app).toHaveAttribute('data-map-return', 'ready');
+        await expect(app.locator('.wn-pinch-return b')).toBeVisible();
+        if (mode === 'reverse') await dispatch('touchMove', 105);
+        await dispatch(mode === 'cancel' ? 'touchCancel' : 'touchEnd');
+        await page.waitForTimeout(440);
+        if (mode !== 'commit') await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+      }
+      await touch.detach();
+    } else {
+      await page.mouse.move(x, y);
+      await page.keyboard.down('Control');
+      await page.mouse.wheel(0, 120);
+      await page.keyboard.up('Control');
+      await page.waitForTimeout(480);
+    }
+    assert.deepEqual(await view(), before, 'restore original overview from a nested stage');
     await app.locator('[data-mine-toggle]').click();
     await expect(app.locator('[data-mine-pane]')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -107,9 +158,18 @@ try {
     await open('共享日历');
     await expect(app).toHaveAttribute('data-version', '1');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (width === 1440) {
+      // Between phone and desktop the header hides a help icon, not
+      // the language button nested in its own control.
+      await page.setViewportSize({ width: 610, height: 860 });
+      await language('en');
+      await expect(app).toHaveAttribute('lang', 'en');
+      await language('auto');
+      await expect(app).toHaveAttribute('lang', 'zh-CN');
+    }
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(`PASS ${width}x${height} local today, live color scheme, interface language, interval, grouped stages, rescheduling and retest controls`);
+    console.log(`PASS ${width}x${height} local today, theme, language menu, named intervals, grouped stages, nested return, rescheduling and retest controls`);
   }
 } finally {
   await browser.close();

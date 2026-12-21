@@ -3,19 +3,12 @@ import { clamp, maxZoom, minZoom, projection, unit, type Lens, type Point, type 
 // The scene still serializes z and time for compatibility. Here we work in
 // pixels per day and vertical density, so changing one axis cannot move the other.
 export type ZoomAxis = 'time' | 'density' | 'both';
-const minPixels = 2;
-const maxPixels = 16_000;
+export const minPixels = 2;
+export const maxPixels = 16_000;
 export function scaleAt(c: Lens, size: Size, point: Point, z: number, time: number): Lens {
   const before = projection(c, size).inverse(point);
   const after = projection({ ...c, z, time }, size).inverse(point);
   return { x: c.x + (before.x - after.x), y: c.y + (before.y - after.y), z, time };
-}
-
-export function zoomLens(c: Lens, size: Size, point: Point, factor: number, axis: ZoomAxis, maxDensity: number): Lens {
-  const density = axis === 'time' ? c.z : clamp(c.z * factor, minZoom, maxDensity);
-  const px = c.z * c.time * unit;
-  const pixels = axis === 'density' ? px : clamp(px * factor, minPixels, maxPixels);
-  return scaleAt(c, size, point, density, pixels / (unit * density));
 }
 
 export function savedTime(time: number, z: number) {
@@ -32,6 +25,14 @@ export function panWindow(c: Lens, width: number, left: number, right: number, d
   // Respect an intentionally off-center zoom until the user pans back in.
   const x = clamp(c.x + dx / scale, Math.min(min, c.x), Math.max(max, c.x));
   return { x, excess: dx - (x - c.x) * scale };
+}
+
+// A pointer in the padding of a fitted detail must not zoom every
+// task off the screen. Keep the nearer edge inside the viewport without
+// moving the anchor when it already points at the work.
+export function keepSubjectVisible(c: Lens, width: number, left: number, right: number) {
+  const margin = width * .08 / (c.z * c.time);
+  return clamp(c.x, left - margin, right + margin);
 }
 
 export const overviewDensity = (handset: boolean) => handset ? 1.41 : 1.23;

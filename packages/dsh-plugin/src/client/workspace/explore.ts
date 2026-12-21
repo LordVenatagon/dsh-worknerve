@@ -46,12 +46,16 @@ function heading(ui: UI, focus: Focus, links: () => void) {
     coverage.mixed && coverage.mixed + msg(' 结果不一致'), coverage.unresolved && coverage.unresolved + msg(' 待核')
   ].filter(Boolean).join(' · ');
   const small = !nav.gutter;
+  const position = (route.stops.indexOf(stage) + 1) + '/' + route.stops.length;
   return h('div', { className: 'wn-parent-name', 'data-native': '' },
     h('div', null, small && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       h('button', { type: 'button', className: 'wn-req-name', 'data-current': r.id, title: r.id + ' · ' + r.title,
         onClick: () => nav.go(route.title) }, r.title),
       h('small', null, r.id), control(h, 'link', msg('关联需求'), links)),
     h('div', null,
+      h('button', { type: 'button', className: 'wn-step-position', 'data-stage-list': r.id, 'aria-haspopup': 'dialog',
+        title: msg('选择阶段'), 'aria-label': [msg('选择阶段'), position, phase.title].join(' · '),
+        onClick: () => ui.chooseStage(route.stops.map(s => s.id)) }, position, icon(h, 'chevron-down', 13)),
       h('button', { type: 'button', className: 'wn-phase-name', 'data-label': phase.id, 'data-place': phase.id,
         onClick: () => branch ? nav.returnToPhase() : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
       h('button', { type: 'button', className: 'wn-phase-total', 'aria-label': label, title: info || label, 'data-coverage': coverage?.phaseId,

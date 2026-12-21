@@ -21,8 +21,8 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(unread).toHaveAccessibleName('业务动态');
   await expect(app().locator('[data-arrival=true]')).toHaveCount(0);
   const day = d => attr('day-summary', '2026-12-' + d);
-  await expect(day(19)).toHaveText('项班');
-  await expect(day(25)).toHaveText('项休');
+  await expect(day(19)).toHaveText('班');
+  await expect(day(25)).toHaveText('休');
   const colors = await app().locator('.wn-day-shade').evaluateAll(els =>
     Object.fromEntries(els.map(el => [el.dataset.calendarKind, getComputedStyle(el).backgroundColor])));
   assert.equal(new Set([colors.holiday, colors.workday, colors.weekend].filter(Boolean)).size, 3);
