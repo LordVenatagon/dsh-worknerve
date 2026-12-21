@@ -56,7 +56,7 @@ async function stop() {
   child = undefined;
 }
 async function startPage(url) {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1000, height: 700 } });
   const boot = await page.goto(url, { timeout: 20000 });
   assert.ok(boot?.ok());
   await delay(1600);

@@ -1,3 +1,6 @@
+import { msg } from './locale.ts';
+import { readyProgress } from './stageSwipe.ts';
+import { taskInterval } from './workIntervals.ts';
 import { day, type Phase, type Task, type View } from './data.ts';
 import { observedAt, relevance } from './moments.ts';
 import { clamp, unit, type Route, type Stop, type Branch, type World, type Size } from './geometry.ts';
@@ -23,12 +26,13 @@ export function schedule(v: View, t: Task) {
   const plan = t.plannedDate ? day(t.plannedDate) : undefined;
   const actual = t.actualDate ? day(t.actualDate) : undefined;
   const end = actual ?? plan;
-  const points = [start, plan, actual, ...history.map(e => v.atDay(e.at))]
+  const interval = taskInterval(v, t);
+  const points = [start, plan, actual, interval?.from, interval?.to, ...history.map(e => v.atDay(e.at))]
     .filter((n): n is number => n !== undefined && Number.isFinite(n));
-  return { start, plan, actual, end, history, runs, points };
+  return { start, plan, actual, end, history, runs, points, interval };
 }
 
-export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number) {
+export function phaseExtent(v: View, focus: Focus) {
   const { route, stage, branch } = focus;
   const tasks = branch ? [branch] : stage.branches;
   const times = tasks.flatMap(b => schedule(v, b.source).points);
@@ -47,7 +51,12 @@ export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number
   // Keep an undated branch in the context of its parent. Do not place it
   // at a synthetic start, the observation date or a neighbour's deadline.
   if (!times.length) times.push(route.center.x / unit);
-  const first = Math.min(...times), last = Math.max(...times);
+  return { first: Math.min(...times), last: Math.max(...times) };
+}
+
+export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number) {
+  const { route, branch } = focus;
+  const { first, last } = phaseExtent(v, focus);
   const margin = size.width < 600 ? 56 : 122;
   const usable = Math.max(size.width * .6, size.width - margin * 2);
   const px = Math.min(branch ? 298 : 187, usable / Math.max(branch ? 2 : 3.4, last - first));
@@ -62,10 +71,10 @@ export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number
 export function completion(v: View, p: Phase) {
   const count = p.tasks.length;
   const finished = p.tasks.filter(t => t.state === 'done').length;
-  if (!count) return '暂无分项';
-  if (p.kind !== 'verification') return finished + ' / ' + count + ' 项完成';
+  if (!count) return msg('暂无分项');
+  if (p.kind !== 'verification') return finished + ' / ' + count + msg(' 项完成');
   const passed = p.tasks.filter(t => v.checks.get(t.id)?.result === 'passed').length;
-  return passed + ' / ' + count + ' 项通过';
+  return passed + ' / ' + count + msg(' 项通过');
 }
 
 function verificationSummary(v: View, tasks: readonly Task[]) {
@@ -98,8 +107,8 @@ export function verificationCoverage(v: View, requirementId: string, phaseId: st
 export function verificationRisk(v: View, requirement: string, phase?: Phase) {
   const summary = phase && verificationCoverage(v, requirement, phase.id);
   if (!summary) return '';
-  return [summary.failed && summary.failed + ' 未通过', summary.mixed && '结果不一致',
-    summary.unresolved && '结果待核', summary.blocked && summary.blocked + ' 受阻'].filter(Boolean).join(' · ');
+  return [summary.failed && summary.failed + msg(' 未通过'), summary.mixed && msg('结果不一致'),
+    summary.unresolved && msg('结果待核'), summary.blocked && summary.blocked + msg(' 受阻')].filter(Boolean).join(' · ');
 }
 
 /** A verification phase can be parallel, after the release in source order
@@ -139,7 +148,7 @@ export class PhaseGesture {
     if (this.committed) return { progress: 0, step: 0 };
     this.distance += delta;
     const progress = this.distance / clamp(width * .38, 220, 420);
-    if (Math.abs(progress) < .6) return { progress, step: 0 };
+    if (Math.abs(progress) < readyProgress) return { progress, step: 0 };
     this.committed = true;
     return { progress: 0, step: Math.sign(progress) };
   }

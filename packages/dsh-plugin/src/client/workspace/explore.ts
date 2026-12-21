@@ -1,3 +1,5 @@
+import { msg, runCount, term } from './locale.ts';
+import { readyProgress } from './stageSwipe.ts';
 import { day, keyOf, md, phaseState, taskName, type Target } from './data.ts';
 import { clamp, ownsDate, projection, unit, type Branch, type Stop } from './geometry.ts';
 import { eventLinks } from './eventLinks.ts';
@@ -24,10 +26,10 @@ function spot(ui: UI, focus: Focus) {
 export function phaseRail(ui: UI, showAll: () => void, hide: () => void) {
   const { h, nav } = ui;
   return h('div', { className: 'wn-index wn-focus-rail', 'data-native': '' },
-    h('div', { className: 'wn-index-title' }, control(h, 'undo', '返回上个位置', () => nav.back()),
+    h('div', { className: 'wn-index-title' }, control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       h('button', { type: 'button', onClick: showAll, className: 'wn-all' },
-        '全部需求', icon(h, 'chevron-down', 14)), h('span', { className: 'wn-fill' }),
-      control(h, 'collapse', '收起需求索引', hide)));
+        msg('全部需求'), icon(h, 'chevron-down', 14)), h('span', { className: 'wn-fill' }),
+      control(h, 'collapse', msg('收起需求索引'), hide)));
 }
 
 function heading(ui: UI, focus: Focus, links: () => void) {
@@ -36,22 +38,26 @@ function heading(ui: UI, focus: Focus, links: () => void) {
   const { r } = route.row;
   const phase = stage.source;
   const coverage = phase.kind === 'verification' ? verificationCoverage(v, r.id, phase.id) : undefined;
-  const label = coverage ? '测试明细' : '分项进度';
+  const label = coverage ? msg('测试明细') : msg('分项进度');
   const info = coverage && [
-    '已形成结论 ' + (coverage.passed + coverage.failed) + ' / ' + coverage.total + ' 项',
-    coverage.passed + ' 通过', coverage.failed + ' 未通过', coverage.blocked + ' 受阻',
-    coverage.active + ' 进行中', coverage.pending && coverage.pending + ' 待完成',
-    coverage.mixed && coverage.mixed + ' 结果不一致', coverage.unresolved && coverage.unresolved + ' 待核'
+    msg('已形成结论 ') + (coverage.passed + coverage.failed) + ' / ' + coverage.total + msg(' 项'),
+    coverage.passed + msg(' 通过'), coverage.failed + msg(' 未通过'), coverage.blocked + msg(' 受阻'),
+    coverage.active + msg(' 进行中'), coverage.pending && coverage.pending + msg(' 待完成'),
+    coverage.mixed && coverage.mixed + msg(' 结果不一致'), coverage.unresolved && coverage.unresolved + msg(' 待核')
   ].filter(Boolean).join(' · ');
   const small = !nav.gutter;
+  const position = (route.stops.indexOf(stage) + 1) + '/' + route.stops.length;
   return h('div', { className: 'wn-parent-name', 'data-native': '' },
-    h('div', null, small && control(h, 'undo', '返回上个位置', () => nav.back()),
+    h('div', null, small && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       h('button', { type: 'button', className: 'wn-req-name', 'data-current': r.id, title: r.id + ' · ' + r.title,
         onClick: () => nav.go(route.title) }, r.title),
-      h('small', null, r.id), control(h, 'link', '关联需求', links)),
+      h('small', null, r.id), control(h, 'link', msg('关联需求'), links)),
     h('div', null,
+      h('button', { type: 'button', className: 'wn-step-position', 'data-stage-list': r.id, 'aria-haspopup': 'dialog',
+        title: msg('选择阶段'), 'aria-label': [msg('选择阶段'), position, phase.title].join(' · '),
+        onClick: () => ui.chooseStage(route.stops.map(s => s.id)) }, position, icon(h, 'chevron-down', 13)),
       h('button', { type: 'button', className: 'wn-phase-name', 'data-label': phase.id, 'data-place': phase.id,
-        onClick: () => branch ? nav.zoom(nav.middle, .8) : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
+        onClick: () => branch ? nav.returnToPhase() : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
       h('button', { type: 'button', className: 'wn-phase-total', 'aria-label': label, title: info || label, 'data-coverage': coverage?.phaseId,
         onClick: () => open(stage) }, completion(v, phase), icon(h, 'chevron-right', 14))),
     spot(ui, focus));
@@ -67,19 +73,19 @@ function parentLine(ui: UI, focus: Focus) {
     const to = route.stops[i + direction];
     if (!to) return null;
     const title = to.source.title;
-    const hint = (direction < 0 ? '上一阶段' : '下一阶段') + ' · ' + title;
-    const progress = clamp(nav.preview * direction / .6, 0, 1);
+    const hint = (direction < 0 ? msg('上一阶段') : msg('下一阶段')) + ' · ' + title;
+    const progress = clamp(nav.preview * direction / readyProgress, 0, 1);
     const anchor = to.date ? x(to.x) : direction < 0 ? 0 : w;
     const center = Math.min(w * .24, w >= 600 ? 86 : 68);
     const position = direction < 0 ? clamp(anchor, center, w * .5 - center) : clamp(anchor, w * .5 + center, w - center);
     return h('button', { type: 'button', className: 'wn-adjacent ' + (direction < 0 ? 'prior' : 'after'),
-      'data-go': to.id, 'data-place': to.id, 'data-filling': progress > 0 ? '' : undefined, 'aria-label': hint, title: hint + ' · Shift + 滚轮',
+      'data-go': to.id, 'data-place': to.id, 'data-filling': progress > 0 ? '' : undefined, 'aria-label': hint, title: hint + msg(' · Shift + 滚轮'),
       style: { '--fill': progress * 100 + '%', left: position, right: 'auto', transform: 'translateX(-50%)', maxWidth: center * 2 - 4 }, onClick: () => nav.go(to) },
       direction < 0 && icon(h, 'arrow', 15), h('span', null, title),
       to.date && w >= 600 && h('small', null, md(to.date)), direction > 0 && icon(h, 'arrow', 15));
   };
   const phase = stage.source;
-  const cap = stage.date ? (phase.actualDate ? '实际 ' : '计划 ') + md(stage.date) : '尚未排期';
+  const cap = stage.date ? (phase.actualDate ? msg('实际 ') : msg('计划 ')) + md(stage.date) : msg('尚未排期');
   const current = route.row.current;
   const at = stage.date ? x(stage.x) : w / 2;
   const pos = clamp(at, Math.min(106, w / 2), Math.max(w / 2, w - 106));
@@ -105,24 +111,24 @@ function parentLine(ui: UI, focus: Focus) {
     const here = s.id === stage.id;
     return h('button', { type: 'button', key: s.key, 'data-place': s.key, 'data-pin': s.key, 'data-phase': s.id,
       className: 'wn-station ' + s.source.state + (here ? ' here' : ''),
-      'aria-label': s.source.title + ' · ' + phaseState[s.source.state] + ' · ' + md(s.date),
+      'aria-label': s.source.title + ' · ' + term(phaseState[s.source.state]) + ' · ' + md(s.date),
       style: { left: x(s.x) }, title: s.source.title + ' · ' + md(s.date),
-      onClick: () => !here ? nav.go(s) : branch ? nav.zoom(nav.middle, .8) : open(s) }, h('i', null));
+      onClick: () => !here ? nav.go(s) : branch ? nav.returnToPhase() : open(s) }, h('i', null));
   };
   return h('div', { className: 'wn-parent-axis', 'data-parent-line': route.row.r.id },
     h('i', { className: 'wn-span', style: { left: start, width: Math.max(0, end - start) } }),
     solid && h('i', { className: 'wn-span solid', style: { left: start, width: Math.max(0, x(solid.x) - start) } }),
     route.stops.map(pin),
     h('button', { className: 'wn-milestone', type: 'button', style: { left: capAt }, title: phase.title + ' · ' + cap,
-      onClick: () => nav.go(stage) }, at < 0 ? '← ' : '', phaseState[phase.state], ' · ', cap, at > w ? ' →' : ''),
+      onClick: () => nav.go(stage) }, at < 0 ? '← ' : '', term(phaseState[phase.state]), ' · ', cap, at > w ? ' →' : ''),
     planAt != null &&
       h('button', { type: 'button', className: 'wn-parent-delivery', style: { left: planAt },
-        onClick: () => open(route.title) }, icon(h, 'flag', 14), '交付 ', md(route.row.r.currentPlan)),
+        onClick: () => open(route.title) }, icon(h, 'flag', 14), msg('交付 '), md(route.row.r.currentPlan)),
     anchors.map(({ id, date, caption, x: point, item }) => {
       const center = titles.get(id);
       if (point < 0 || point > w) return null;
       return h('button', { key: id, type: 'button', className: 'wn-shared-doc', 'data-shared': id,
-        title: caption + ' · 更新于 ' + v.time(date), 'aria-label': '共用资料 · ' + caption,
+        title: caption + msg(' · 更新于 ') + v.time(date), 'aria-label': msg('共用资料 · ') + caption,
         style: { left: point }, onClick: () => open(item) },
         center != null ? h('i', null) : icon(h, 'document', 14),
         center != null && h('svg', { className: 'wn-leader', 'aria-hidden': true },
@@ -149,34 +155,34 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
   const adjacent = (delta: number) => {
     const to = stage.branches[stage.branches.indexOf(b) + delta];
     return to && control(h, delta < 0 ? 'chevron-left' : 'chevron-right',
-      (delta < 0 ? '上一项 · ' : '下一项 · ') + taskName(to.source, stage.source), () => nav.go(to), { 'data-sibling': to.id });
+      (delta < 0 ? msg('上一项 · ') : msg('下一项 · ')) + taskName(to.source, stage.source), () => nav.go(to), { 'data-sibling': to.id });
   };
   return h('div', { className: 'wn-work-name', 'data-live': ui.live.has(t.id), 'data-place': t.id },
     selected && h('div', { className: 'wn-trail' },
-      !nav.gutter && control(h, 'undo', '返回上个位置', () => nav.back()),
+      !nav.gutter && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       h('button', { type: 'button', 'data-current': route.row.r.id, title: route.row.r.title, onClick: () => nav.go(route.title) },
         route.row.r.title), icon(h, 'chevron-right', 13),
-      h('button', { type: 'button', 'data-label': stage.id, 'data-place': stage.id, onClick: () => nav.zoom(nav.middle, .8) },
-        stage.source.title), control(h, 'link', '关联需求', links)),
+      h('button', { type: 'button', 'data-label': stage.id, 'data-place': stage.id, onClick: () => nav.returnToPhase() },
+        stage.source.title), control(h, 'link', msg('关联需求'), links)),
     h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
       className: 'wn-work-caption', onClick: () => selected ? open(b) : nav.go(b), title: t.title },
-      h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, status)),
-    h('div', { className: 'wn-owners' }, !t.ownerIds.length && h('small', null, '负责人未知'),
+      h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, term(status))),
+    h('div', { className: 'wn-owners' }, !t.ownerIds.length && h('small', null, msg('负责人未知')),
       ...t.ownerIds.map(id => h('button', { type: 'button', key: id, 'data-object': selected ? id : undefined,
         onClick: () => open({ kind: 'person', id, req: b.req }) }, avatar(ui, id), v.name(id))),
-      mine && h('small', { className: 'wn-self' }, '我'),
-      selected && h('button', { type: 'button', className: 'wn-more-info', 'aria-label': '查看当前对象详情',
-        onClick: () => open(b) }, icon(h, 'info', 15), '详情'),
+      mine && h('small', { className: 'wn-self' }, msg('我')),
+      selected && h('button', { type: 'button', className: 'wn-more-info', 'aria-label': msg('查看当前对象详情'),
+        onClick: () => open(b) }, icon(h, 'info', 15), msg('详情')),
       selected && h('span', { className: 'wn-fill' }), selected && adjacent(-1), selected && adjacent(1)),
     !!runs.length && !selected && h('button', { type: 'button', className: 'wn-run-summary',
-      onClick: () => nav.go(b) }, runs.length, ' 轮', scopes.length > 1 && ' · ' + scopes.length + ' 组验证', icon(h, 'chevron-right', 13)),
+      onClick: () => nav.go(b) }, runCount(runs.length), scopes.length > 1 && ' · ' + scopes.length + msg(' 组验证'), icon(h, 'chevron-right', 13)),
     !selected && next && downstream && h('button', { type: 'button', className: 'wn-handoff',
       'data-next-task': next.id, 'data-tone': tone(v.result(next)), onClick: () => { const to = nav.nodes.get(next.id); if (to) nav.go(to); },
-      title: '后续依赖 · ' + next.title + ' · ' + v.result(next) },
-      icon(h, 'arrow', 13), taskName(next, downstream), h('b', null, v.result(next))),
+      title: msg('后续依赖 · ') + next.title + ' · ' + term(v.result(next)) },
+      icon(h, 'arrow', 13), taskName(next, downstream), h('b', null, term(v.result(next)))),
     selected && h('small', { className: 'wn-execution' },
-      [runs.length ? runs.length + ' 轮' : '', t.actualDate ? '实际 ' + md(t.actualDate) : t.plannedDate ? '计划 ' + md(t.plannedDate) : '',
-        t.plannedDate && t.actualDate && t.plannedDate !== t.actualDate ? '原计划 ' + md(t.plannedDate) : ''].filter(Boolean).join('  ·  ')));
+      [runs.length ? runCount(runs.length) : '', t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '',
+        t.plannedDate && t.actualDate && t.plannedDate !== t.actualDate ? msg('原计划 ') + md(t.plannedDate) : ''].filter(Boolean).join('  ·  ')));
 }
 
 function connections(ui: UI, b: Branch) {
@@ -187,11 +193,11 @@ function connections(ui: UI, b: Branch) {
     if (!node || !task || !p) return null;
     const status = v.result(task);
     return h('button', { key: id, type: 'button', 'data-go': id, className: 'wn-work-link',
-      onClick: () => nav.go(node), title: task.title + ' · ' + status },
+      onClick: () => nav.go(node), title: task.title + ' · ' + term(status) },
       icon(h, from ? 'chevron-left' : 'arrow', 16), h('span', null,
-        h('small', null, from ? '依赖' : '影响', ' · ', p.title, task.requirementId !== b.req ? ' · ' + task.requirementId : ''),
+        h('small', null, from ? msg('依赖') : msg('影响'), ' · ', p.title, task.requirementId !== b.req ? ' · ' + task.requirementId : ''),
         h('b', null, taskName(task, p)),
-        h('small', { className: 'wn-link-state', 'data-tone': tone(status) }, status)));
+        h('small', { className: 'wn-link-state', 'data-tone': tone(status) }, term(status))));
   });
   const rows = [...links(true), ...links(false)].filter(Boolean);
   return rows.length ? h('div', { className: 'wn-work-links' }, rows) : null;
@@ -215,13 +221,13 @@ function recordLinks(ui: UI, b: Branch) {
   return h('div', { className: 'wn-follow', 'data-story': id },
     h('div', { className: 'wn-follow-title' }, h('b', null, info.tag, ' · ', v.time(signal.at).slice(5, 16).replace('-', '/')),
       h('button', { type: 'button', 'data-add-event': id, 'aria-pressed': selected, onClick: () => ui.toggleCompare(entry) },
-        icon(h, 'layers', 14), selected ? '移出观察' : '加入观察')),
+        icon(h, 'layers', 14), selected ? msg('移出观察') : msg('加入观察'))),
     h('button', { type: 'button', 'data-source-event': id, title: info.title, className: 'wn-follow-entry', onClick: () => open(entry) },
-      icon(h, 'event', 14), '查看来源', h('small', null, v.events.get(id)?.source), icon(h, 'chevron-right', 14)),
+      icon(h, 'event', 14), msg('查看来源'), h('small', null, v.events.get(id)?.source), icon(h, 'chevron-right', 14)),
     relatedRun && h('button', { type: 'button', 'data-same-version': relatedRun.target.id,
       className: 'wn-counterpart', onClick: () => nav.followEvent(b.id, relatedRun.target.id),
       title: [signal.environment, signal.version, v.time(relatedRun.at), relatedRun.title].join(' · ') },
-      icon(h, 'arrow', 14), Date.parse(relatedRun.at!) > Date.parse(signal.at!) ? '同版本复测' : '同版本前次执行',
+      icon(h, 'arrow', 14), Date.parse(relatedRun.at!) > Date.parse(signal.at!) ? msg('同版本复测') : msg('同版本前次执行'),
       h('b', null, relatedRun.caption)),
     links.map(({ target, caption, title, task, source }) => h('button', { type: 'button', key: keyOf(target),
       'data-related': target.id, title: [title, source].filter(Boolean).join(' · '),
@@ -239,21 +245,21 @@ function releasePanel({ v, h, nav }: UI, check: NonNullable<ReturnType<typeof re
     if (node) nav.go(node);
   };
   return h('section', { className: 'wn-readiness', 'data-readiness': check.phaseId,
-    'data-check-coverage': check.coverage, 'aria-label': '发布前验证检查' },
+    'data-check-coverage': check.coverage, 'aria-label': msg('发布前验证检查') },
     h('div', null, check.groups.length ? check.groups.map(({ phase, tasks, passed }) =>
       h('button', { type: 'button', key: phase.id, className: 'wn-verification',
         'data-check-phase': phase.id, onClick: () => go(phase.id) },
-        h('b', null, phase.title, '　', passed, ' / ', tasks.length, ' 项通过'),
-        h('small', null, tasks.length < phase.tasks.length ? '仅统计直接依赖项，仍需发布决策' : '根据已观察的测试结果，仍需发布决策')))
-      : h('p', { className: 'wn-no-activities' }, '未提供明确的验证前置')),
+        h('b', null, phase.title, '　', passed, ' / ', tasks.length, msg(' 项通过')),
+        h('small', null, tasks.length < phase.tasks.length ? msg('仅统计直接依赖项，仍需发布决策') : msg('根据已观察的测试结果，仍需发布决策'))))
+      : h('p', { className: 'wn-no-activities' }, msg('未提供明确的验证前置'))),
     h('div', { className: 'wn-ready-blockers' },
       gap && h('span', { className: 'wn-check-gap' }, check.unresolvedIds.length
-        ? '另有 ' + check.unresolvedIds.length + ' 项前置待核' : '验证范围待核'),
+        ? msg('另有 ') + check.unresolvedIds.length + msg(' 项前置待核') : msg('验证范围待核')),
       pending.map(({ task, outcome }) =>
         h('button', { key: task.id, type: 'button', className: 'wn-ready-blocker', 'data-ready-go': task.id,
-          'data-tone': tone(outcome), title: task.title + ' · ' + outcome, onClick: () => go(task.id) },
-          h('span', null, taskName(task, v.phases.get(task.phaseId)!)), h('b', null, outcome), icon(h, 'chevron-right', 14))),
-      !gap && !pending.length && h('span', { className: 'wn-ready-clear' }, '已列出的验证项均已通过')));
+          'data-tone': tone(outcome), title: task.title + ' · ' + term(outcome), onClick: () => go(task.id) },
+          h('span', null, taskName(task, v.phases.get(task.phaseId)!)), h('b', null, term(outcome)), icon(h, 'chevron-right', 14))),
+      !gap && !pending.length && h('span', { className: 'wn-ready-clear' }, msg('已列出的验证项均已通过'))));
 }
 
 export function explore(ui: UI, focus: Focus, links: () => void) {
@@ -267,7 +273,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
   const height = clamp((nav.d.height - 100 - (readiness ? 72 : 0)) / Math.max(4, list.length), 108, 152);
   const key = branch?.key ?? stage.key;
   const neighbor = nav.preview && route.stops[route.stops.indexOf(stage) + Math.sign(nav.preview)];
-  const progress = Math.min(1, Math.abs(nav.preview) / .6);
+  const progress = Math.min(1, Math.abs(nav.preview) / readyProgress);
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
     'data-ink': route.row.hue, 'data-explore': stage.key, 'data-name': stage.source.title,
     'aria-label': route.row.r.title + ' · ' + stage.source.title,
@@ -275,17 +281,20 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     small && branch && taskNameplate(ui, focus, branch, links),
     !branch && h('div', { className: 'wn-parent', style: { transform: 'translateY(' + (y - 48) + 'px)' } },
       heading(ui, focus, links), parentLine(ui, focus)),
+    !!progress && !neighbor && h('div', { className: 'wn-phase-preview wn-phase-edge', 'aria-hidden': true,
+      style: { [nav.preview > 0 ? 'right' : 'left']: 0, opacity: Math.min(1, progress * 2) } },
+      nav.preview > 0 ? msg('已到最后一个阶段') : msg('已到第一个阶段')),
     !!neighbor && h('div', { className: 'wn-phase-preview', 'aria-hidden': true, 'data-preview-stage': neighbor.id,
       style: { [nav.preview > 0 ? 'right' : 'left']: 0, opacity: Math.min(1, progress * 2.3),
         transform: 'translateX(' + Math.sign(nav.preview) * (1 - progress) * 52 + '%)' } },
-      h('strong', null, neighbor.source.title), h('small', null, completion(v, neighbor.source)),
+      h('i', { style: { width: 100 * progress + '%' } }), h('strong', null, neighbor.source.title), h('b', null, progress >= 1 ? msg('松开切换') : msg('继续滑动切换')), h('small', null, completion(v, neighbor.source)),
       neighbor.branches.slice(0, 4).map(b => h('span', { key: b.id }, taskName(b.source, neighbor.source),
-        h('small', null, v.result(b.source))))),
+        h('small', null, term(v.result(b.source)))))),
     h('div', { key, className: 'wn-work-scroll', 'data-work-scroll': key,
       style: { opacity: clamp((reveal - .22) / .78, 0, 1), transform: 'translate(' +
         50 * slide + 'px,' + (1 - reveal) * -18 + 'px)', pointerEvents: reveal < .65 ? 'none' : undefined } },
       readiness && releasePanel(ui, readiness),
-      !list.length && h('p', { className: 'wn-no-activities' }, '此阶段暂无可见分项'),
+      !list.length && h('p', { className: 'wn-no-activities' }, msg('此阶段暂无可见分项')),
       list.map(b => h('article', { key: b.key, className: 'wn-work-row', 'data-place': b.key, 'data-work-row': b.key,
         'data-state': v.result(b.source) },
         !(small && branch) && taskNameplate(ui, focus, b, links), track(ui, stage, b, !!branch))),

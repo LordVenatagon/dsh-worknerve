@@ -1,3 +1,4 @@
+import { msg } from './workspace/locale.ts';
 import { createAtlasWorkbench, type WorkbenchReact } from './atlas/WorkbenchApp.ts';
 import { atlasIcon } from './atlas/icons.ts';
 import { createNativeUI } from './workspace/native.ts';
@@ -47,7 +48,7 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
         name: 'main', key: WORKNERVE_PANEL_ID
       }, WorkspaceSurface));
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-        name: 'sidebar.panellist', id: WORKNERVE_PANEL_ID, order: 20, label: () => '需求动态'
+        name: 'sidebar.panellist', id: WORKNERVE_PANEL_ID, order: 20, label: () => msg('需求动态')
       }, WorkbenchIcon));
     }
   };

@@ -35,7 +35,7 @@ const trials = new Set();
 // The expected visible date ranges below are the Dec 16 scenario in the
 // business timezone. Fix Date only, leaving real animation frames and SSE live.
 async function legacyPage(options) {
-  const page = await browser.newPage(options);
+  const page = await browser.newPage({ locale: 'zh-CN', ...options });
   await page.clock.setFixedTime(new Date('2026-12-16T07:00:00Z'));
   return page;
 }
