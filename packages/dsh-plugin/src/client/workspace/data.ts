@@ -55,13 +55,21 @@ export const keyOf = (o: Target) => o.kind + '/' + o.id;
 export const changeId = (r: Req, i: number) => r.id + '/change/' + i;
 export const rowHasGap = (r: Req) => r.coverage !== 'complete' || r.scheduleCoverage !== 'complete' || !!nextGenScheduleIssue(r);
 
-export function project(snapshot: Snapshot, viewer?: Viewer) {
+export function projectLocal(snapshot: Snapshot, viewer?: Viewer) {
+  return project(snapshot, viewer, Intl.DateTimeFormat().resolvedOptions().timeZone);
+}
+
+export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snapshot.businessTimeZone) {
   if (snapshot.schema !== 'worknerve.nextgen.workspace.v1' || !Number.isSafeInteger(snapshot.version)
     || !snapshot.digest || !snapshot.businessTimeZone) throw Error('Invalid workspace');
-  const clock = new Intl.DateTimeFormat('sv-SE', {
+  const sourceClock = new Intl.DateTimeFormat('sv-SE', {
     timeZone: snapshot.businessTimeZone, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
   });
+  const clock = displayZone === snapshot.businessTimeZone ? sourceClock
+    : new Intl.DateTimeFormat('sv-SE', { timeZone: displayZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  const businessDate = (at: string) => sourceClock.format(new Date(at)).slice(0, 10);
   const time = (at?: string) => at ? clock.format(new Date(at)) : '时间未知';
   const atDay = (at?: string) => {
     if (!at) return;
@@ -71,7 +79,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
   // Only date-based judgments move. Evidence and occurrence eligibility
   // below continue to use the precise, immutable source observation.
   const todayLabel = snapshot.outlook?.clock === 'trial' ? '模拟日' : snapshot.outlook?.clock ? '业务日' : '观察日';
-  const today = snapshot.outlook?.clock ? snapshot.outlook.date : time(snapshot.observedAt).slice(0, 10);
+  const today = snapshot.outlook?.clock ? snapshot.outlook.date : businessDate(snapshot.observedAt);
   const { calendar, agenda } = calendarIndex(snapshot);
   const req = index(snapshot.requirements);
   const phases = index(snapshot.requirements.flatMap(r => r.phases));
@@ -322,7 +330,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer) {
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
-  return { snapshot, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  return { snapshot, displayZone, businessDate, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
     activity, referencesFor, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, inputs, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };

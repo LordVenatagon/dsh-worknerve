@@ -117,7 +117,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       fact('最初交付计划', r.originalPlan), !history.chosen && fact(row.scheduleConflict ? '交付待核' : '当前交付计划', r.currentPlan),
       fact('资料 / 排期', coverage[r.coverage] + ' / ' + (row.scheduleConflict ? '记录冲突' : coverage[r.scheduleCoverage]))));
     for (const d of [row.delivery, ...row.nodes]) if (d && d.days <= 2) {
-      const text = (d.kind === 'node' ? v.phases.get(d.targetId)?.title ?? '下一节点' : '交付') + ' · ' + countdown(d);
+      const text = (d.kind === 'node' ? v.phases.get(d.targetId)?.title ?? '下一节点' : '交付') + ' · ' + ui.nav.caption(countdown(d));
       contents.push(h('b', { className: d.days < 0 ? 'wn-danger' : 'wn-urgent' }, text));
     }
     contents.push(...r.limitations.map(t => h('p', { className: 'wn-gap' }, t)));
@@ -308,17 +308,17 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
           row.r.id, ' · ', context, icon(h, 'chevron-right', 14)),
         h('h2', null, withoutContext(title)), version, ...contents,
         h('footer', { className: 'wn-doc-references' }, ...references,
-          h('small', null, id, '　时间按 ', v.snapshot.businessTimeZone, ' 显示'))))
+          h('small', null, id, '　时间按 ', v.displayZone, ' 显示'))))
     : picker ? h('div', { className: 'wn-reading', key: 'picker/' + keyOf(target) },
       row && h('button', { type: 'button', className: 'wn-doc-origin', 'data-target': row.r.id,
         onClick: () => open({ kind: 'requirement', id: row.r.id, req: row.r.id }) },
         row.r.id, ' · ', context, icon(h, 'chevron-right', 14)),
-      ...contents, h('small', null, '时间按 ', v.snapshot.businessTimeZone, ' 显示'))
+      ...contents, h('small', null, '时间按 ', v.displayZone, ' 显示'))
     : h('div', { className: 'wn-reading' },
       h('small', null, proofLabel && h('strong', { className: 'wn-proof-label' }, proofLabel),
         target.cluster || kind === 'change' || (kind === 'task' && v.tasks.get(id)?.reference) ? owner : id),
       h('h2', null, target.cluster ? row?.r.title ?? '相关记录' : kind === 'change' ? row?.r.title : title),
-      ...contents, h('small', null, '时间均按 ', v.snapshot.businessTimeZone, ' 显示')));
+      ...contents, h('small', null, '时间均按 ', v.displayZone, ' 显示')));
   return reader || picker ? h('div', { className: 'wn-reading-space', 'data-native': '',
     onClick: (e: MouseEvent) => { if (e.target === e.currentTarget) back(); } }, panel) : panel;
 }

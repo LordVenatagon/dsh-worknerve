@@ -43,7 +43,9 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   const swipe = async (from, distance) => {
     const [x, y] = await point(from), origin = await read();
     const moved = await drag(x, y, distance);
-    await back(origin, 'return after drag');
+    await expect(app()).toHaveAttribute('data-target', '');
+    await key('Home');
+    await assertRestored(origin, 'recenter after a drag without history');
     return moved;
   };
   const pinch = async (x, y, start, end, vertical = false) => {
@@ -63,10 +65,16 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
       document.elementFromPoint(at, y)?.closest('[data-place]')?.dataset.place), [x, y, spread]);
     assert.deepEqual(hits, [target, target, target], 'the initial contacts and midpoint belong to the same label');
     await pinch(x, y, spread, spread + 40);
-    assert.equal((await read()).target, target, 'zoom into the label, even when its pin is elsewhere');
+    const after = await read();
+    assert.equal(after.target, origin.target, 'zoom over a label does not enter it');
+    assert.ok(after.z * after.time > origin.z * origin.time);
     await show('pinch-' + target);
-    await key('Escape');
-    await assertRestored(origin, 'back from ' + target);
+    await key('Home');
+    await assertRestored(origin, 'recenter from ' + target);
+    await label.tap();
+    await expect(app()).toHaveAttribute('data-target', target);
+    await delay(460);
+    await back(origin, 'explicit selection of ' + target);
   };
   const phoneHome = async count => {
     const days = app().locator('.wn-calendar-day');
@@ -90,17 +98,17 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   await show('01-week');
   await pinchLabel(lane('R-113').locator('.wn-inline-title'), 'R-113', true);
   await pinchLabel(lane('R-104').locator('.wn-inline-phase.next'), 'PH-104-5');
-  // On a phone the task journal replaces the title under the fingers.
-  // Reversing there must return without seeking a strip of empty canvas.
+  // The same pinch must remain on the active layer on a narrow display.
   await drag(213, 817, 621);
   const moved = await read();
-  const [cx, cy] = await point(lane('R-106').locator('.wn-inline-phase').first());
-  await pinch(cx, cy, 26, 82);
+  await lane('R-106').locator('.wn-inline-phase').first().tap();
+  await delay(460);
   await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
   const phase = await read();
   for (const id of ['T-106-1-3', 'T-106-1-2']) {
     const [x, y] = await point(attr('map-task', id));
-    await pinch(x, y, 26, 82);
+    await attr('map-task', id).tap();
+    await delay(460);
     await expect(app()).toHaveAttribute('data-task', id);
     assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.wn-journal'), [x, y]));
     if (id === 'T-106-1-3') {
@@ -117,13 +125,15 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
     }
     await show('reverse-' + id);
     await pinch(x, y, 82, 26, id.endsWith('-2'));
-    await assertRestored(phase, 'pinch back at the same task position');
+    await expect(app()).toHaveAttribute('data-task', id);
+    await key('Escape');
+    await assertRestored(phase, 'return after a pinch at the task position');
     await expect(pane).toHaveCount(0);
   }
   await key('Escape');
   await assertRestored(moved, 'back from the phase without a stray journal bookmark');
-  await key('Escape');
-  await assertRestored(home, 'back from the original drag');
+  await key('Home');
+  await assertRestored(home, 'recenter after the original drag');
   const docDrag = await swipe(lane('R-101').locator('.wn-inline-doc'), 170);
   await lane('R-113').locator('[data-outside]').tap();
   await delay(455);

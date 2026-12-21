@@ -102,7 +102,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
           'data-highlight': active ? 'selected' : related ? 'linked' : undefined },
           (!i || items[i - 1].date !== m.date) && label(m),
           h('div', { className: 'wn-moment-content' },
-            h('time', { dateTime: m.at, title: v.time(m.at) + ' · ' + v.snapshot.businessTimeZone },
+            h('time', { dateTime: m.at, title: v.time(m.at) + ' · ' + v.displayZone },
               v.time(m.at).slice(11, 16)),
             m.asset ? material(ui, m.asset, historical) :
               place(m, detail !== contexts.get(m.date) ? detail : '')));
@@ -110,7 +110,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
   };
   const testing = stage.source.kind === 'verification';
   return h('div', { className: 'wn-journal', 'data-activity': b.id, 'data-native': 'task',
-    'aria-label': (testing ? '测试经过' : '任务活动') + ' · ' + v.snapshot.businessTimeZone },
+    'aria-label': (testing ? '测试经过' : '任务活动') + ' · ' + v.displayZone },
     rows.length > 0 && h('div', { className: 'wn-strands' }, rows.map(group)),
     !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, '暂无任务执行记录'),
     !!references.length && h('div', { className: 'wn-references' },

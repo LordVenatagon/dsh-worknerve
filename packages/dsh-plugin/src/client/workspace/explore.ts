@@ -1,3 +1,4 @@
+import { readyProgress } from './stageSwipe.ts';
 import { day, keyOf, md, phaseState, taskName, type Target } from './data.ts';
 import { clamp, ownsDate, projection, unit, type Branch, type Stop } from './geometry.ts';
 import { eventLinks } from './eventLinks.ts';
@@ -51,7 +52,7 @@ function heading(ui: UI, focus: Focus, links: () => void) {
       h('small', null, r.id), control(h, 'link', '关联需求', links)),
     h('div', null,
       h('button', { type: 'button', className: 'wn-phase-name', 'data-label': phase.id, 'data-place': phase.id,
-        onClick: () => branch ? nav.zoom(nav.middle, .8) : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
+        onClick: () => branch ? nav.returnToPhase() : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
       h('button', { type: 'button', className: 'wn-phase-total', 'aria-label': label, title: info || label, 'data-coverage': coverage?.phaseId,
         onClick: () => open(stage) }, completion(v, phase), icon(h, 'chevron-right', 14))),
     spot(ui, focus));
@@ -68,7 +69,7 @@ function parentLine(ui: UI, focus: Focus) {
     if (!to) return null;
     const title = to.source.title;
     const hint = (direction < 0 ? '上一阶段' : '下一阶段') + ' · ' + title;
-    const progress = clamp(nav.preview * direction / .6, 0, 1);
+    const progress = clamp(nav.preview * direction / readyProgress, 0, 1);
     const anchor = to.date ? x(to.x) : direction < 0 ? 0 : w;
     const center = Math.min(w * .24, w >= 600 ? 86 : 68);
     const position = direction < 0 ? clamp(anchor, center, w * .5 - center) : clamp(anchor, w * .5 + center, w - center);
@@ -107,7 +108,7 @@ function parentLine(ui: UI, focus: Focus) {
       className: 'wn-station ' + s.source.state + (here ? ' here' : ''),
       'aria-label': s.source.title + ' · ' + phaseState[s.source.state] + ' · ' + md(s.date),
       style: { left: x(s.x) }, title: s.source.title + ' · ' + md(s.date),
-      onClick: () => !here ? nav.go(s) : branch ? nav.zoom(nav.middle, .8) : open(s) }, h('i', null));
+      onClick: () => !here ? nav.go(s) : branch ? nav.returnToPhase() : open(s) }, h('i', null));
   };
   return h('div', { className: 'wn-parent-axis', 'data-parent-line': route.row.r.id },
     h('i', { className: 'wn-span', style: { left: start, width: Math.max(0, end - start) } }),
@@ -156,7 +157,7 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
       !nav.gutter && control(h, 'undo', '返回上个位置', () => nav.back()),
       h('button', { type: 'button', 'data-current': route.row.r.id, title: route.row.r.title, onClick: () => nav.go(route.title) },
         route.row.r.title), icon(h, 'chevron-right', 13),
-      h('button', { type: 'button', 'data-label': stage.id, 'data-place': stage.id, onClick: () => nav.zoom(nav.middle, .8) },
+      h('button', { type: 'button', 'data-label': stage.id, 'data-place': stage.id, onClick: () => nav.returnToPhase() },
         stage.source.title), control(h, 'link', '关联需求', links)),
     h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
       className: 'wn-work-caption', onClick: () => selected ? open(b) : nav.go(b), title: t.title },
@@ -267,7 +268,7 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
   const height = clamp((nav.d.height - 100 - (readiness ? 72 : 0)) / Math.max(4, list.length), 108, 152);
   const key = branch?.key ?? stage.key;
   const neighbor = nav.preview && route.stops[route.stops.indexOf(stage) + Math.sign(nav.preview)];
-  const progress = Math.min(1, Math.abs(nav.preview) / .6);
+  const progress = Math.min(1, Math.abs(nav.preview) / readyProgress);
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
     'data-ink': route.row.hue, 'data-explore': stage.key, 'data-name': stage.source.title,
     'aria-label': route.row.r.title + ' · ' + stage.source.title,
@@ -275,10 +276,13 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     small && branch && taskNameplate(ui, focus, branch, links),
     !branch && h('div', { className: 'wn-parent', style: { transform: 'translateY(' + (y - 48) + 'px)' } },
       heading(ui, focus, links), parentLine(ui, focus)),
+    !!progress && !neighbor && h('div', { className: 'wn-phase-preview wn-phase-edge', 'aria-hidden': true,
+      style: { [nav.preview > 0 ? 'right' : 'left']: 0, opacity: Math.min(1, progress * 2) } },
+      nav.preview > 0 ? '已到最后一个阶段' : '已到第一个阶段'),
     !!neighbor && h('div', { className: 'wn-phase-preview', 'aria-hidden': true, 'data-preview-stage': neighbor.id,
       style: { [nav.preview > 0 ? 'right' : 'left']: 0, opacity: Math.min(1, progress * 2.3),
         transform: 'translateX(' + Math.sign(nav.preview) * (1 - progress) * 52 + '%)' } },
-      h('strong', null, neighbor.source.title), h('small', null, completion(v, neighbor.source)),
+      h('i', { style: { width: 100 * progress + '%' } }), h('strong', null, neighbor.source.title), h('b', null, progress >= 1 ? '松开切换' : '继续滑动切换'), h('small', null, completion(v, neighbor.source)),
       neighbor.branches.slice(0, 4).map(b => h('span', { key: b.id }, taskName(b.source, neighbor.source),
         h('small', null, v.result(b.source))))),
     h('div', { key, className: 'wn-work-scroll', 'data-work-scroll': key,

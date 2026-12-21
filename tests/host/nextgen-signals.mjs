@@ -21,8 +21,8 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(unread).toHaveAccessibleName('业务动态');
   await expect(app().locator('[data-arrival=true]')).toHaveCount(0);
   const day = d => attr('day-summary', '2026-12-' + d);
-  await expect(day(19)).toHaveText('班');
-  await expect(day(25)).toHaveText('休');
+  await expect(day(19)).toHaveText('项班');
+  await expect(day(25)).toHaveText('项休');
   const colors = await app().locator('.wn-day-shade').evaluateAll(els =>
     Object.fromEntries(els.map(el => [el.dataset.calendarKind, getComputedStyle(el).backgroundColor])));
   assert.equal(new Set([colors.holiday, colors.workday, colors.weekend].filter(Boolean)).size, 3);
@@ -125,7 +125,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   const filter = list.getByRole('searchbox', { name: '筛选本清单' });
   await expect(list.locator('.wn-signal-row')).toHaveCount(32);
   await button('最后一组').click();
-  await expect(list.getByRole('status')).toContainText('129–146 / 146');
+  await expect(list.getByRole('status')).toContainText('129–152 / 152');
   await filter.fill('R-101 设计文档 v1.2');
   await expect(list.locator('h3')).toHaveText('来源记录 · 1 条匹配');
   await expect(list.locator('.wn-signal-row')).toHaveCount(1);

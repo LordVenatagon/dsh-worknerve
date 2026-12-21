@@ -10,13 +10,21 @@
 
 </div>
 
-**The customer data migration is due tomorrow. Can it ship?** Find R-104 on the shared calendar. Follow the third failed run to the fix, the retest report and the checks still blocking release. Or open R-101 to see what the workbench and its linked session remember after two schedule changes in one day.
+**The customer data migration is due on December 17. Is it safe to ship on the 16th?** Find R-104 on the shared calendar. Follow the third failed run to the fix, the retest report and the checks still blocking release. Or open R-101 to see what the workbench and its linked session remember after two schedule changes in one day.
 
-[![WorkNerve shared calendar on December 16. R-104 is due tomorrow with one failed check and one blocked check.](docs/images/worknerve-calendar.png)](https://lordvenatagon.github.io/dsh-worknerve/)
+[![Shared time map on Dec 16. R-104 has one failed check, one blocked check and two stages on Dec 17.](docs/images/worknerve-calendar.png)](https://lordvenatagon.github.io/dsh-worknerve/)
+
+## Explore a shared timeline
+
+The calendar opens on your device’s local date. Select the clock in the footer to center on the current minute. At the closest zoom, ticks are five minutes apart. The demo uses synthetic records from December 2026. Select 观察日 12/16 at the left of the date ruler to find the example, or use 地图工具 on a phone.
+
+- **Follow a work interval.** Select the Dec 13–16 band on R-104 to see migration testing. Solid bands show recorded work. Stripes indicate a plan. The width represents the dates covered or the precise interval available in the source. A standalone tick marks only a milestone date.
+- **Open one record.** Select the third failed run to see the three missing receipts. Use `Esc` to retrace your steps. Select the count on Dec 17 to choose the release decision (发布决策) or the operational review (运行与复盘).
+- **Adjust the view.** Scroll to browse. Pinch or use `Ctrl` and the wheel to zoom. Scroll over the ruler to adjust time alone or hold `Alt` to change row density. Select a requirement name for its lifecycle. Inside a stage, drag past the time boundary and release when 松开切换 appears to move one stage.
 
 ## Try three scenarios
 
-The demo UI is in Chinese. Open a scenario below and use the bottom bar to advance. Switch scenarios or select the replay icon at the bottom right to start over.
+The demo UI is in Chinese. Times below use UTC+8. Event times follow your device’s time zone. Planned dates and delivery assessments use the source calendar. 休 and 班 mark mainland Chinese holidays and adjusted workdays for 2026 and 2027. 项休 and 项班 identify project-specific exceptions. Open a scenario below and use the bottom bar to advance. Switch scenarios or select the replay icon at the bottom right to start over.
 
 | Scenario | Try this | What to look for |
 | --- | --- | --- |

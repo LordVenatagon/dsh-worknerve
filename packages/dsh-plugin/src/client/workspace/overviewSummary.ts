@@ -1,3 +1,4 @@
+import { calendarMark } from './calendarReference.ts';
 import { dateSource } from './workCalendar.ts';
 import { taskSubject } from './personalChanges.ts';
 import { changeId, changeLabel, day, iso, md, type Row, type Target } from './data.ts';
@@ -7,7 +8,7 @@ import { groupRows, type RecordPosition, type createRecordWindow } from './recor
 import { icon, type UI } from './ui.ts';
 
 export const headings: Record<SummaryKind, string> = {
-  overdue: '交付已超期', near: '今天到后天交付', nodes: '下一节点临期或超期',
+  overdue: '交付已超期', near: '三日内交付', nodes: '下一节点临期或超期',
   shift: '交付改期', assets: '交付物', activity: '业务动态', date: '日期汇总', away: '视野外的新变化', period: '时段汇总'
 };
 
@@ -59,11 +60,11 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
         h('button', { type: 'button', onClick: () => ui.open({ kind: 'requirement', id: focus.r.id }),
           'data-attention': urgent(focus.delivery) ? focus.delivery?.state : undefined,
           className: focus.late ? 'is-late' : urgent(focus.delivery) ? 'is-due' : '' },
-          icon(h, 'flag', 14), finishLabel(focus), urgent(focus.delivery) && md(focus.r.currentPlan)),
+          icon(h, 'flag', 14), ui.nav.caption(finishLabel(focus)), (ui.nav.today === ui.v.today || focus.late) && urgent(focus.delivery) && md(focus.r.currentPlan)),
         due && !sameDay && urgent(due) && h('button', { type: 'button',
           'data-attention': due.state, className: due.days < 0 ? 'is-late' : 'is-due',
           onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.nav.go(node); } },
-          '节点' + countdown(due)),
+          '节点' + ui.nav.caption(countdown(due))),
         actions('assets', '交付物', scope.assets.length)),
       h('button', { type: 'button', className: 'wn-open-summary', 'aria-label': '完整汇总', onClick: expand },
         '汇总', icon(h, 'chevron-down', 14)));
@@ -87,10 +88,10 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
       !focus && actions('nodes', '节点临期或超期', scope.nodes.length),
       focus && h('button', { type: 'button', 'data-attention': urgent(focus.delivery) ? focus.delivery?.state : undefined, className: focus.late ? 'is-late' : urgent(focus.delivery) ? 'is-due' : '',
         onClick: () => ui.open({ kind: 'requirement', id: focus.r.id }) },
-        h('b', null, focus.r.id), finishLabel(focus), urgent(focus.delivery) && ' ' + md(focus.r.currentPlan)),
+        h('b', null, focus.r.id), ui.nav.caption(finishLabel(focus)), (ui.nav.today === ui.v.today || focus.late) && urgent(focus.delivery) && ' ' + md(focus.r.currentPlan)),
       focus && due && h('button', { type: 'button', 'data-attention': urgent(due) ? due.state : undefined, className: due.days < 0 ? 'is-late' : urgent(due) ? 'is-due' : '',
         onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.nav.go(node); } },
-        ui.v.phases.get(due.targetId)?.title, countdown(due)),
+        ui.v.phases.get(due.targetId)?.title, ui.nav.caption(countdown(due))),
       (!focus || scope.shifts.length > 0) && actions('shift', '改期', focus ? focus.r.changes.length : scope.shifts.length),
       actions('assets', '交付物', scope.assets.length)),
     directions.size > 0 && h('button', { type: 'button', className: 'wn-away', 'data-away': directions.size,
@@ -121,7 +122,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
   const personal = nav.world.today.personal;
   const canChoose = kind === 'activity' && !req && !!ui.mine;
   const relevant = canChoose && selection.personal;
-  const current = date && v.calendar.get(date);
+  const current = date && calendarMark(v, date);
   const directions = outside(ui, scope);
   const where = (row: Row) => row.r.id + ' · ' + row.r.title;
   const task = (row: Row, title: string, text: unknown, target: Target, tone?: string) =>
@@ -150,25 +151,25 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
 
   };
   const title = (text: string) => h('h3', null, text);
-  const plan = (row: Row) => task(row, finishLabel(row), h('span', null, '交付计划 ' + row.r.currentPlan,
+  const plan = (row: Row) => task(row, ui.nav.caption(finishLabel(row)), h('span', null, '交付计划 ' + row.r.currentPlan,
     v.calendar.get(row.r.currentPlan)?.kind === 'holiday' && h('b', { className: 'wn-urgent' }, '　休息日交付'),
     row.nodes.filter(urgent).map(node => h('b', { key: node.targetId, className: node.days < 0 ? 'wn-danger' : 'wn-urgent' },
-      '　', v.phases.get(node.targetId)?.title ?? '下一节点', countdown(node)))),
+      '　', v.phases.get(node.targetId)?.title ?? '下一节点', ui.nav.caption(countdown(node))))),
     { kind: 'requirement', id: row.r.id, req: row.r.id }, row.delivery?.state);
   const ordered = (list: Row[]) => list.slice().sort((a, b) => a.r.currentPlan.localeCompare(b.r.currentPlan));
   const children: unknown[] = [];
   const groups: ReturnType<typeof groupRows>[] = [];
-  const planTerms = (row: Row) => [where(row), finishLabel(row), row.r.currentPlan,
+  const planTerms = (row: Row) => [where(row), ui.nav.caption(finishLabel(row)), row.r.currentPlan,
     ...row.nodes.map(n => v.phases.get(n.targetId)?.title)].join(' ');
   const recordTerms = (r: Reading) => [where(v.byId.get(r.req)!), r.title, r.detail, r.target.id, taskSubject(v, r),
     relevant ? personal.get(r.key)?.reason : '',
     r.at ? v.time(r.at) : '更新时间未知', unread.has(r.key) ? '未读' : ''].join(' ');
   const milestone = ({ row, d }: { row: Row; d: Row['nodes'][number] }) =>
-    task(row, (v.phases.get(d.targetId)?.title ?? '下一节点') + ' · ' + countdown(d),
+    task(row, (v.phases.get(d.targetId)?.title ?? '下一节点') + ' · ' + ui.nav.caption(countdown(d)),
       '节点计划 ' + d.date + '　交付 ' + row.r.currentPlan,
       { kind: 'phase', id: d.targetId, req: row.r.id }, d.state);
   const milestoneTerms = ({ row, d }: { row: Row; d: Row['nodes'][number] }) =>
-    [where(row), d.date, v.phases.get(d.targetId)?.title, countdown(d), row.r.currentPlan].join(' ');
+    [where(row), d.date, v.phases.get(d.targetId)?.title, ui.nav.caption(countdown(d)), row.r.currentPlan].join(' ');
   if (kind === 'period' && date && selection.period) {
     const period = scope[selection.period].get(date);
     if (period) {
@@ -179,7 +180,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
         const plans = scope.deliveries.get(when) ?? [];
         const nodes = scope.milestones.get(when) ?? 0;
         const activity = scope.daily.get(when)?.length ?? 0;
-        const calendar = v.calendar.get(when);
+        const calendar = calendarMark(v, when);
         const entries = [plans.length && '交付 ' + plans.length, nodes && '下一节点 ' + nodes,
           activity && '动态 ' + activity, v.agenda.has(when) && '订阅日程 ' + v.agenda.get(when)!.length].filter(Boolean).join(' · ');
         children.push(h('button', { type: 'button', key: when, className: 'wn-signal-row', 'data-period-date': when,
@@ -217,7 +218,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     const agenda = v.agenda.get(date);
     if (agenda) groups.push(groupRows(agenda,
       e => h('div', { className: 'wn-signal-row', 'data-subscribed-date': date },
-        h('b', null, e.time ?? '全天'), h('span', null, e.label)),
+        h('b', null, e.time ?? '全天'), h('span', null, e.label, e.time && v.displayZone !== v.snapshot.businessTimeZone && h('small', null, ' · ', v.snapshot.businessTimeZone))),
       e => [e.time, e.label].join(' '), '订阅日程 · ' + agenda.length, '日程'));
   } else if (kind === 'near' || kind === 'overdue') {
     groups.push(groupRows(ordered(scope[kind]), plan, planTerms));
@@ -255,5 +256,5 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     h('p', null, kind === 'assets' ? '按交付物的版本更新时间标注。缺少时间的资料保留在清单中。'
       : kind === 'activity' || kind === 'away' ? '只查看具体记录才会标为已读。定位保留未读状态，仍然超期或受阻的工作会继续提示。'
       : kind === 'shift' ? '按需求比较最初与当前交付计划。点开查看每次发生时间和改期依据。'
-      : '按' + v.todayLabel + ' ' + v.today + ' 计算。今天、明天和后天到期均计入临期，节假日不自动改变承诺。'));
+      : '按' + v.todayLabel + ' ' + v.today + ' 计算。当日及随后的两天计入临期，节假日不自动改变承诺。'));
 }

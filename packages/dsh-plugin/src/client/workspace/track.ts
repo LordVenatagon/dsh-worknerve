@@ -1,3 +1,4 @@
+import { intervalLabel } from './workIntervals.ts';
 import { md, taskName } from './data.ts';
 import { eventLinks } from './eventLinks.ts';
 import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
@@ -38,11 +39,10 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const { x } = projection(nav.lens, nav.d);
   const w = nav.d.width;
   const t = branch.source;
-  const { start, end, actual, plan } = schedule(v, t);
+  const { start, end, actual, plan, interval } = schedule(v, t);
   const left = start != null ? x(start * unit) : undefined;
   const right = end != null ? x(end * unit) : undefined;
-  const line = left != null && right != null && right > left;
-  const span = line ? right - left : 0;
+  const span = interval ? x(interval.to * unit) - x(interval.from * unit) : 0;
   const chosen = () => selected ? open(branch) : nav.go(branch);
   const datum = t.actualDate ? '实际 ' + md(t.actualDate) : t.plannedDate ? '计划 ' + md(t.plannedDate) : '尚未排期';
   const opened = (m: Moment) => {
@@ -70,8 +70,8 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
     const sequence = m.event && runs.includes(m.event);
     const isCurrentRepair = m.event?.type === 'repair' && (!newest || Date.parse(m.at) > Date.parse(newest.at!));
     const paired = sequence && related.has(m.target.id);
-    if (paired) {
-      info.priority = Math.max(info.priority, 6);
+    if (paired || sequence && m.event === comparing) {
+      info.priority = Math.max(info.priority, 9);
       info.quiet = false;
     }
     const historyMatters = result === '未通过' || paired || !info.quiet;
@@ -108,8 +108,8 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const lastObserved = lastEvent && x(lastEvent.n * unit);
   const after = right != null && lastObserved != null && lastObserved > right ? lastObserved : undefined;
   return h('div', { className: 'wn-track', 'data-place': t.id, 'data-task-line': t.id, 'data-tone': tone(observed) },
-    line && h('button', { type: 'button', className: 'wn-duration' + (actual == null ? ' planned' : ''),
-      style: { left, width: span }, title: label + ' · ' + datum, onClick: chosen }, h('i', null)),
+    interval && h('button', { type: 'button', className: 'wn-duration' + (interval.planned ? ' planned' : ''),
+      style: { left: x(interval.from * unit), width: span }, title: label + ' · ' + intervalLabel(interval), onClick: chosen }, h('i', null)),
     right != null && after != null && h('i', { className: 'wn-after-plan',
       style: { left: Math.max(0, right), width: Math.max(0, Math.min(after, w) - Math.max(0, right)) } }),
     left != null && startEvent && h('button', { type: 'button', className: 'wn-start-pin', style: { left },
@@ -127,6 +127,6 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
       right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
     !selected && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
       style: { left: center }, onClick: chosen }, datum),
-    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), '尚未排期'),
+    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? '结束未知' : '尚未排期'),
     marks);
 }

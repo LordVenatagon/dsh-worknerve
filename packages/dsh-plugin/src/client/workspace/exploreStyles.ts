@@ -80,7 +80,8 @@ export const exploreStyles = `
   & .wn-duration:hover i { background: color-mix(in srgb,currentColor 25%,transparent) }
   & .wn-start-pin::before, & .wn-end-pin i, & .wn-plan-pin:before, & .wn-occurrence i {
     content: ''; background: var(--paper); border-radius: 50%; width: 11px; height: 11px; border: 2px solid }
-  & .wn-end-pin i { width: 15px; height: 15px; background: currentColor; box-shadow: inset 0 0 0 2px var(--paper) }
+  & .wn-start-pin::before { border-radius: 1px; width: 7px; border-right: none; background: transparent; height: 15px }
+  & .wn-end-pin i { border-radius: 2px; width: 9px; height: 15px; background: currentColor; box-shadow: inset 0 0 0 2px var(--paper) }
   & .wn-end-pin.planned i { background: var(--paper) }
   & .wn-plan-pin:before { border-radius: 2px; transform: rotate(45deg); color: var(--muted) }
   & .wn-occurrence { color: var(--tone); width: 18px }
@@ -225,6 +226,9 @@ export const exploreStyles = `
   & .wn-phase-preview { position: absolute; top: 102px; z-index: 4; border: 1px solid var(--line);
     border-radius: 10px; background: var(--paper); padding: 16px; box-shadow: var(--shadow); width: min(75%,300px);
     display: flex; flex-direction: column; align-items: stretch; gap: 7px; pointer-events: none }
+  & .wn-phase-preview.wn-phase-edge { width: auto; height: auto; color: var(--muted) }
+  & .wn-phase-preview > i { height: 3px; background: var(--route); border-radius: 3px }
+  & .wn-phase-preview > b { color: var(--route) }
   & .wn-phase-preview strong { color: var(--route); font-size: 16px }
   & .wn-phase-preview span { display: flex; justify-content: space-between; align-items: center; gap: 8px }
   &.narrow .wn-phase-preview { top: 159px }

@@ -32,6 +32,26 @@ try {
     const open = name => guide.getByRole('link', { name }).click();
     const click = name => page.getByRole('button', { name, exact: true }).click();
     await expect(page).toHaveTitle(/DSH WorkNerve/);
+    const today = await app.evaluate(el => {
+      const d = new Date();
+      const date = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+      return el.dataset.today === date && Math.abs(+el.dataset.center / 48 - Date.parse(date) / 86400000 - .5) < .001;
+    });
+    assert.ok(today, 'open at local today');
+    if (width === 390) {
+      await click('地图工具');
+      await click('定位观察日 12/16');
+    } else await app.locator('[data-source-day]').click();
+    const band = app.locator('[data-stage-span="PH-104-4"]');
+    await band.click();
+    await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    await page.keyboard.press('Escape');
+    await expect(app).toHaveAttribute('data-target', '');
+    await app.locator('[data-stage-group="R-104"]').click();
+    await app.locator('[data-phase-choice="PH-104-6"]').click();
+    await expect(app).toHaveAttribute('data-target', 'PH-104-6');
+    await page.keyboard.press('Escape');
+    await expect(app).toHaveAttribute('data-target', '');
     await app.locator('[data-mine-toggle]').click();
     await expect(app.locator('[data-mine-pane]')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -58,7 +78,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(`PASS ${width}x${height} calendar, rescheduling and retest controls`);
+    console.log(`PASS ${width}x${height} local today, interval, grouped stages, rescheduling and retest controls`);
   }
 } finally {
   await browser.close();

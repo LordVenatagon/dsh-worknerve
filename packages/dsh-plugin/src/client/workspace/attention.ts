@@ -71,7 +71,7 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
     for (const id of task.evidenceIds) {
       const e = view.evidence.get(id);
       if (!e || !e.source || view.taskForEvidence(e)?.id !== task.id || !valid(e.observedAt)) continue;
-      const recent = view.time(e.observedAt).slice(0, 10) === view.today;
+      const recent = !!e.observedAt && view.businessDate(e.observedAt) === view.today;
       if (!recent && current.kind !== 'verification' && current.kind !== 'release') continue;
       offer({ target: target('evidence', id), anchor, task: task.id, label: recent ? '新增证据' : '验证证据',
         reason: '「' + work + '」的证据由 ' + e.source + ' 提供，观察于 ' + view.time(e.observedAt) + '。',
@@ -125,7 +125,7 @@ export function readDay(v: View, row: Row) {
   const offset = at ? day(at) - today : Infinity;
   const next = milestone ? day(milestone) - today : Infinity;
   const changed = r.changes.findIndex(c => c.occurredAt !== undefined
-    && Date.parse(c.occurredAt) <= Date.parse(v.snapshot.observedAt) && v.time(c.occurredAt).slice(0, 10) === v.today);
+    && Date.parse(c.occurredAt) <= Date.parse(v.snapshot.observedAt) && v.businessDate(c.occurredAt) === v.today);
   const blocked = row.activePhases.some(p => p.tasks.some(t => t.state === 'blocked'));
   const open = r.lifecycle === 'active';
   const known = r.scheduleCoverage !== 'unknown';

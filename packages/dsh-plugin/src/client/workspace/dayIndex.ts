@@ -58,8 +58,8 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const pending = (nav.world.today.readings.byReq.get(r.id) ?? []).filter(a => ui.unread.has(a.key));
         const live = ui.live.has(r.id);
         const dayText = r.lifecycle === 'completed' ? '已完成' : row.r.scheduleCoverage === 'unknown' ? '排期待核'
-          : critical ? finishLabel(row) : atRisk ? '节点' + countdown(node)
-          : signal.startsWith('交付 ') && onAxis ? '' : signal;
+          : critical ? ui.nav.caption(finishLabel(row)) : atRisk ? '节点' + ui.nav.caption(countdown(node))
+          : signal.startsWith('交付 ') && onAxis ? '' : nav.caption(signal);
         const context = r.lifecycle === 'completed' ? '' : r.scheduleCoverage === 'unknown' || critical || atRisk
           || change || (!blocked && near <= 2) ? dayText : !onAxis ? '交付 ' + md(r.currentPlan) : '';
         // Allow the heading to wrap before reserving another line for a personal task.
@@ -114,7 +114,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 'data-mine-task': priorityWork.id, 'data-urgent': !!needsMe, 'data-mine-tone': priorityWork.tone,
                 onClick: mine.length > 1 ? personal : destination }, icon(h, 'person', 14),
                 mine.length > 1 ? mine.length + ' 项' : needsMe ? (priorityWork.at == null ? '待排期' :
-                  priorityWork.tone === 'overdue' ? '已超期' : priorityWork.tone === 'blocked' ? '受阻' : '今天') : '我')),
+                  priorityWork.tone === 'overdue' ? '已超期' : priorityWork.tone === 'blocked' ? '受阻' : nav.caption('今天')) : '我')),
             h('div', { className: 'wn-commitments' },
               !!context && h('button', { type: 'button', className: 'wn-deadline', 'data-due': r.id,
                 'data-attention': critical ? deadline?.state : atRisk ? node?.state : undefined,
@@ -127,7 +127,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 title: v.phases.get(node.targetId)?.title + ' · ' + node.date, onClick: () => {
                   const target = nav.nodes.get(node.targetId);
                   if (target) { if (mobile) hide(); nav.go(target); }
-                } }, '节点' + countdown(node)),
+                } }, '节点' + ui.nav.caption(countdown(node))),
               pending.length > 0 && h('button', { type: 'button', 'data-row-news': r.id,
                 onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 14),
                 pending.some(p => p.complete) && h('span', { 'data-attention': 'complete' }, '任务完成'), pending.length, ' 条新变化')),
@@ -135,7 +135,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
               h('button', { type: 'button', className: 'wn-personal-action',
                 'data-mine-task': priorityWork.id, 'data-mine-req': r.id, 'data-mine-tone': priorityWork.tone,
                 title: workHint, onClick: destination },
-                icon(h, 'person', 14), priorityWork.shortTitle, h('span', null, priorityWork.when)),
+                icon(h, 'person', 14), priorityWork.shortTitle, h('span', null, ui.nav.caption(priorityWork.when))),
               mine.length > 1 && h('button', { type: 'button', title: workHint,
                 'aria-label': '查看' + r.title + '中我的所有任务', onClick: personal }, '+' + (mine.length - 1))))
           : h('div', { className: 'wn-seek' },

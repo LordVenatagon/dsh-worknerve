@@ -107,8 +107,8 @@ export const portraitStyles = `
   .wn .wn-head.wn-phone-head:has([data-exit-workspace]) .wn-phone-title span { display: none }
 }
 @container (max-width: 350px) {
-  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) button { min-width: 34px; gap: 1px; padding-inline: 1px }
-  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) button b { padding-inline: 2px }
+  .wn .wn-head.wn-phone-head button:not(.wn-phone-title) { min-width: 34px; gap: 1px; padding-inline: 1px }
+  .wn .wn-head.wn-phone-head button b { padding-inline: 2px }
 }
 @container (max-width: 370px) {
   .wn .wn-head.wn-phone-head { gap: 1px; padding-right: 4px; padding-left: 46px }

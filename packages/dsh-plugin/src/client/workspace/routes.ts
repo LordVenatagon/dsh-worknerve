@@ -1,3 +1,5 @@
+import { stageMarks } from './stageMarks.ts';
+import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
 import { clamp, ownsDate, projection, rowPitch, smooth, unit, type Node, type Point } from './geometry.ts';
 import { changeCount, finishLabel, shortDocument, urgent, type Scope } from './signals.ts';
@@ -12,17 +14,17 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
   const start = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
   const end = Math.ceil(inverse({ x: w, y: 0 }).x / unit);
   const ticks = [];
-  const mid = iso((start + end) / 2);
+  const mid = iso(nav.lens.x / unit);
   const margin = w >= 710 ? 116 : 0;
-  const step = px < 8 ? 7 : px < 14 ? 4 : px < 25 ? 2 : 1;
-  const u = x(day(v.today) * unit);
+  const step = px < 3 ? 30 : px < 8 ? 7 : px < 14 ? 4 : px < 25 ? 2 : 1;
+  const u = x(day(nav.today) * unit);
   for (let i = start; i < end; i++) {
-    const date = iso(i), current = date === v.today;
+    const date = iso(i), current = date === nav.today;
     const dow = ((i + 4) % 7 + 7) % 7;
-    const exception = v.calendar.get(date);
+    const exception = calendarMark(v, date);
     const weekend = !exception && (dow === 0 || dow === 6);
     const tone = exception?.kind ?? (weekend ? 'weekend' : 'weekday');
-    const off = exception?.kind === 'holiday' ? '休' : exception ? '班' : '';
+    const off = exception ? (exception.project ? '项' : '') + (exception.kind === 'holiday' ? '休' : '班') : '';
     const appointments = v.agenda.get(date)?.length ?? 0;
     const meta = date + ' 周' + '日一二三四五六'[dow] + (exception ? ' · ' + exception.label : '')
       + (appointments ? ' · ' + appointments + ' 项订阅日程' : '');
@@ -36,9 +38,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       const milestones = scope.milestones.get(date) ?? 0;
       const events = scope.daily.get(date)?.length ?? 0;
       const detail = meta + ' · ' + n + ' 项计划交付 · ' + milestones + ' 个下一节点 · ' + events + ' 条动态';
-      const caption = n ? (px >= 46 ? '交付 ' : '') + n : off ||
-        (current && events && px >= 46 ? '动态 ' + events
-          : milestones && px >= 46 ? '节点 ' + milestones : appointments && px >= 46 ? '日程 ' + appointments : px >= 38 ? '周' + wd : wd);
+      const caption = off || (current ? '今天' : px >= 38 ? '周' + wd : wd);
       if (nav.handset && px >= 40) {
         // One finger-sized day target. The date panel also offers centering.
         const heading = current || date.endsWith('-01') ? md(date) : +date.slice(8);
@@ -47,33 +47,38 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
           'data-activity-count': events, 'aria-current': current ? 'date' : undefined, 'aria-label': detail + ' · 查看当日记录',
           style: { left: pos, width: Math.min(px, 104) }, onClick: () => summary({ kind: 'date', date }) },
           h('b', { 'data-date': date }, heading),
-          h('span', null, !!n && !off && icon(h, 'flag', 12), off ? off + (n ? ' · ' + n : '') : n || (current ? '今天' : appointments ? '日程 ' + appointments : '周' + wd))));
+          h('span', null, caption)));
         continue;
       }
       ticks.push(h('button', { key: 'day/' + date, type: 'button', 'data-day-summary': date, 'data-calendar-kind': tone,
         'data-has-plans': n > 0, className: 'wn-day-value', style: { left: pos, width: Math.min(108, px - 1) },
         'data-activity-count': events, title: detail, 'aria-label': detail + ' · 查看当日记录',
-        onClick: () => summary({ kind: 'date', date }) }, n && !off && px < 46 ? icon(h, 'flag', 11) : null,
-        n && off ? (px >= 59 ? off + ' ' + caption : off + ' ' + n) : caption));
+        onClick: () => summary({ kind: 'date', date }) }, caption));
     }
     if (px > 117) {
-      const interval = px > 440 ? 2 : px > 212 ? 4 : 6;
-      for (let j = 0; j < 24; j += interval) {
-        const tx = x((i + j / 24) * unit);
-        if (tx > margin + 12 && tx < w - 12) ticks.push(h('span', { key: date + j,
-          className: 'wn-hour', style: { left: tx } }, (j < 10 ? '0' : '') + j));
+      const interval = minuteStep(px);
+      const now = x(nav.clock.at * unit);
+      for (let j = 0; j < 1440; j += interval) {
+        const tx = x((i + j / 1440) * unit);
+        const pad = interval < 60 ? 24 : 13;
+        if (tx > margin + pad && tx < w - pad && Math.abs(tx - now) > pad + 28) ticks.push(h('span', { key: date + j,
+          className: 'wn-hour', style: { left: tx } }, interval < 60 ? timeLabel(j) : timeLabel(j).slice(0, 2)));
       }
+      if (current && now > margin + 24 && now < w - 24) ticks.push(h('time', { key: 'now', className: 'wn-hour wn-now',
+        dateTime: date + 'T' + nav.clock.time, style: { left: now }, title: '本地时间 · ' + v.displayZone }, nav.clock.time));
     }
     const pad = current ? (px > 80 ? 44 : px < 39 ? 12 : 19) : px > 117 ? 48 : date.endsWith('-01') || step >= 4 ? 20 : 13;
-    if (pos < margin + pad || pos > w - pad || (!current && (i % step !== 0 || Math.abs(pos - u) < (px > 80 ? 47 : px < 39 ? 12 : 20) + pad))) continue;
-    const text = current ? px > 80 ? v.todayLabel + ' ' + md(date) : px < 39 ? date.slice(8) : md(date)
+    // Keep the date in view when a single day extends beyond both edges.
+    const anchor = px > 117 ? (Math.max(margin, pos - px/2) + Math.min(w, pos + px/2)) / 2 : pos;
+    if (anchor < margin + pad || anchor > w - pad || (!current && (i % step !== 0 || px <= 117 && Math.abs(pos - u) < (px > 80 ? 47 : px < 39 ? 12 : 20) + pad))) continue;
+    const text = current ? px > 80 ? '今天 ' + md(date) : px < 39 ? date.slice(8) : md(date)
       : px > 117 ? md(date) + ' 周' + '日一二三四五六'[dow] + (off ? ' · ' + off : '')
       : date.endsWith('-01') || step >= 4 ? md(date) : date.slice(8);
     ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: '定位 ' + meta,
       'aria-label': '定位 ' + meta, 'data-calendar-kind': tone,
       onClick: () => nav.locate(i + .5), 'aria-current': current ? 'date' : undefined,
       className: 'wn-date' + (current ? ' current' : major ? ' major' : weekend ? ' weekend' : ''),
-      style: { left: pos } }, text));
+      style: { left: anchor } }, text));
   }
   if (px < 26) {
     const period = px >= 11 ? 'week' : 'month';
@@ -93,8 +98,8 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     }
   }
   return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': '日期标尺，滚轮调整时间精度' },
-    h('span', { className: 'wn-period' }, h('b', null, mid.slice(0, 4), ' 年 ', +mid.slice(5, 7), ' 月'),
-      h('small', null, px > 117 ? v.snapshot.businessTimeZone : v.todayLabel + ' ' + md(v.today))), ticks);
+    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: '定位' + v.todayLabel + ' ' + v.today + ' · 交付状态按此日计算', onClick: () => nav.locate(day(v.today)) }, h('b', null, mid.slice(0, 4), ' 年 ', +mid.slice(5, 7), ' 月'),
+      h('small', null, v.todayLabel + ' ' + md(v.today))), ticks);
 }
 
 const measure = (s: string, px: number) => Math.ceil([...s].reduce((n, c) =>
@@ -187,9 +192,21 @@ export function routes(ui: UI, overviewOpen = false) {
     const name = r.title;
     const middle = point(route.center);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
+    const { targets, grouped, short } = stageMarks(ui, route, middle.y);
+    if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
+      buttons.push(...targets);
+      for (const s of grouped) pins.push({ ...point(s), w: 37, h: 23 });
+    }
     if (nav.inlineRows && !nav.backdrop) {
-      buttons.push(inlineRoute(ui, route, middle.y));
+      buttons.push(inlineRoute(ui, route, middle.y, grouped));
       continue;
+    }
+    if (!nav.backdrop && nav.aligned) for (const item of short) {
+      const { s, x, y, duration, hint } = item;
+      labels.push({ key: 'duration/' + s.id + '/' + x, node: s, pt: { x, y }, hue, priority: 94,
+        alpha: 1, w: measure(duration, 12) + 23, h: 22, offsets: [[0,-25],[-43,-25],[43,-25],[0,34]],
+        className: 'wn-short-interval', hint, anchors: [x], props: { title: hint, 'data-short-span': s.id },
+        onClick: () => nav.go(s), content: duration });
     }
     const chosen = located?.req === r.id ? located : undefined;
     const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
@@ -312,7 +329,7 @@ export function routes(ui: UI, overviewOpen = false) {
         if (!task || item.at == null) continue;
         const pt = point({ x: item.at * unit, y: route.center.y });
         if (!on(pt)) continue;
-        const detail = item.outcome + ' · ' + item.when;
+        const detail = item.outcome + ' · ' + ui.nav.caption(item.when);
         const w = Math.max(132, measure(item.shortTitle, 13) + 46, measure(detail, 12) + 44);
         if (w > width * .4) continue; // Keep a long title in the index.
         const side = w * .5 + 52;
@@ -387,7 +404,7 @@ export function routes(ui: UI, overviewOpen = false) {
       const n = z >= 2.55 && task && on(point(task)) ? task : phase;
       const nearby = task && nav.nodes.get(task.id + '/' + mark.target.kind + '/' + mark.target.id);
       const atSource = nearby && selected?.task === task?.id && z >= 3.25 && on(point(nearby), -30) && !mark.alternative;
-      if (!atSource && n && on(point(n), 12) && (focus || !selected || z < 1.5)) {
+      if (!(tiny && grouped.size && mark.target.kind === 'task' && !mark.fixed) && !atSource && n && on(point(n), 12) && (focus || !selected || z < 1.5)) {
         const target = mark.target;
         const isBlock = target.kind === 'task' && !mark.fixed;
         const dot = tiny || (isBlock && z > 2.35) || (!mark.fixed && !focus && !trace && (mark.label === '需求说明' || isBlock));
@@ -425,7 +442,7 @@ export function routes(ui: UI, overviewOpen = false) {
         others.length && '同日还有' + others.map(it => it.source.title).join('、')].filter(Boolean).join(' · ');
       const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : nav.go(s);
       if (on(p, 15) && (s.date || z >= .55)) {
-        if (anchor) hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
+        if (anchor && !grouped.has(s)) hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
         const detail = !anchor || isCurrent || isNext || z >= 1.17 || !s.date;
         const near = selected?.phase === s.id;
         const deep = near && z > 2.35 && !selected?.task;
@@ -446,7 +463,7 @@ export function routes(ui: UI, overviewOpen = false) {
           className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
           hint, onClick: choose, props: { 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
           content: h('span', null, h('b', null, a.title),
-            detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? '同日 ' + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? '已超期 ' : nodeDue?.state === 'today' ? '今天到期 ' : '下一步 ') + md(s.date)
+            detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? '同日 ' + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? '已超期 ' : nodeDue?.state === 'today' ? nav.today === v.today ? '今天到期 ' : '到期 ' : '下一步 ') + md(s.date)
               : isCurrent ? '当前 · ' + md(s.date) : dateText),
             deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,
               a.kind === 'verification' ? ' 已执行 · 测试明细' : ' 已完成 · 分项进度')) });

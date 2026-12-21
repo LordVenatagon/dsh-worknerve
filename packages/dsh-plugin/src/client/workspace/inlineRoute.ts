@@ -8,7 +8,7 @@ import { icon, type UI } from './ui.ts';
 /** On a tablet or phone the index is a drawer. Keep the same rows and
  * calendar as desktop. Put the name and the work that needs attention
  * above its line, even if every date on that line is outside the viewport. */
-export function inlineRoute(ui: UI, route: Route, y: number) {
+export function inlineRoute(ui: UI, route: Route, y: number, grouped: ReadonlySet<Route['stops'][number]>) {
   const { h, nav, v, mine } = ui;
   const { row, stops, title, finish } = route;
   const { r, current, late } = row;
@@ -19,12 +19,12 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const item = mine?.byReq.get(r.id)?.[0];
   const mark = ui.marks.get(r.id);
   const risks = verificationRisk(v, r.id, current);
-  const due = finishLabel(row);
+  const due = ui.nav.caption(finishLabel(row));
   const pending = nav.world.today.readings.byReq.get(r.id)?.filter(a => ui.unread.has(a.key)) ?? [];
   const changed = r.changes.at(-1);
   const redundant = phone && item && item.plannedDate &&
     (item.plannedDate === row.delivery?.date || row.nodes.some(n => n.date === item.plannedDate));
-  const reminder = item ? redundant ? item.shortTitle : [item.shortTitle, item.when].join(' · ') : changed
+  const reminder = item ? redundant ? item.shortTitle : [item.shortTitle, ui.nav.caption(item.when)].join(' · ') : changed
     ? '改期 ' + md(changed.prior) + ' → ' + md(changed.next) : r.id;
   const blocked = !mark?.fixed && mark?.target.kind === 'task' && current?.tasks.find(t => t.id === mark.target.id);
   const notice = mark?.fixed ? mark.label : risks || (blocked && current && w > 540
@@ -57,7 +57,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const alert = !!risks || mark?.target.kind === 'task' && !mark.fixed;
   const showMark = showNotice && !(phone && mark && !alert && !mark.fixed &&
     (lead?.target.id === mark.target.id || mark.target.kind === 'evidence' && !pending.length));
-  const showReminder = !phone || item || (changed && !late && (changed.occurredAt && v.time(changed.occurredAt).startsWith(v.today)));
+  const showReminder = !phone || item || (changed && !late && (changed.occurredAt && v.businessDate(changed.occurredAt) === v.today));
   const doc = lead && v.documents.get(lead.target.id);
   const at = lead ? x(lead.when! * unit) : 0;
   const flag = x(finish.x);
@@ -105,7 +105,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
           ? (other.s.x + anchorPhase.s.x) / 2 : anchorPhase.s.x;
         nav.locate(center / unit);
       } },
-      outside === 'before' && icon(h, 'chevron-left', 15), '定位进度', outside === 'after' && icon(h, 'chevron-right', 15)),
+      outside === 'before' && icon(h, 'chevron-left', 15), '定位进度 ', md(anchorPhase.s.date), outside === 'after' && icon(h, 'chevron-right', 15)),
     located && h('button', { type: 'button', className: 'wn-inline-doc wn-located', 'data-located': located.target.id,
       'data-place': r.id, title: located.hint, 'aria-label': located.hint, 'data-plan-date': located.planDate,
       style: { left: focusAt, width: focusWidth }, onClick: () => ui.open(located.target) },
@@ -127,7 +127,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     pin(x(finish.x)) && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
       title: due, 'aria-label': r.title + ' · ' + due, style: { left: x(finish.x) + 6 }, onClick: () => ui.open(title) }),
     stops.map(s => {
-      if (!s.date || !pin(x(s.x)) || !ownsDate(s)) return null;
+      if (!s.date || !pin(x(s.x)) || !ownsDate(s) || grouped.has(s)) return null;
       return h('button', { key: 'pin/' + s.id, type: 'button', className: 'wn-inline-pin',
         'data-pin': s.id, 'data-phase': s.id, 'data-place': s.id, title: s.source.title,
         'aria-label': [r.title, s.source.title, phaseState[s.source.state], md(s.date)].join(' · '),
@@ -144,6 +144,6 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         style: { left: center, width }, onClick: () => nav.go(s) },
         s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },
           h('path', { d: 'M' + (at - center) + ' -7 L0 2', fill: 'none', stroke: 'currentColor' })),
-        h('b', null, s.source.title), h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 && !outside ? boundary : '', caption, at > w && !outside ? boundary : ''));
+        h('b', null, s.source.title), h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
     }));
 }

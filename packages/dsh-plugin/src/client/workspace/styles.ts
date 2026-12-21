@@ -1,3 +1,4 @@
+import { stageStyles } from './stageStyles.ts';
 // All selectors live inside the native WorkNerve panel.
 export const reducedQuery = '(prefers-reduced-motion: reduce)';
 export const stylesForMotion = (reducedMotion: string) => `
@@ -273,6 +274,9 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-match > span :is(b,svg) { color: var(--accent) }
   & .wn-leaf.obj-document svg { color: var(--purple) }
   & .wn-leaf.obj-activity svg { color: var(--blue) }
+  & .wn-axis { border: 1px solid var(--line); font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px;
+    background: var(--paper); color: var(--body); cursor: pointer }
+  & .wn-phone-menu .wn-axis { padding: 9px 12px; width: 100%; font-size: 14px }
   & .wn-legend output { font-weight: 600; width: 54px; text-align: right }
   & .wn-legend { height: 36px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 12px }
   & .wn-legend div, & .wn-legend span { display: flex; align-items: center; gap: 5px }
@@ -500,10 +504,12 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-legend div span:nth-child(4) { display: none }
   }
 }
+@container (min-width: 601px) and (max-width: 959px) {
+  .wn .wn-head .wn-brand, .wn .wn-head .wn-separator, .wn .wn-head .wn-mine-word { display: none }
+}
 @container (min-width: 601px) and (max-width: 767px) {
   /* The native DSH sidebar trigger overlays the first 40px at these widths. */
   .wn .wn-head:not(.wn-phone-head) { padding-left: 48px }
-  .wn .wn-head .wn-brand, .wn .wn-head .wn-mine-word { display: none }
 }
 @container (max-width: 710px) {
   .wn {
@@ -564,6 +570,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head { gap: 1px; padding-inline: 3px }
 }
 
+${stageStyles}
 `;
 
 export const styles = stylesForMotion(reducedQuery);

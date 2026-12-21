@@ -1,3 +1,4 @@
+import { intervalLabel } from './workIntervals.ts';
 import { changeCount, shortDocument, urgent, type Reading } from './signals.ts';
 import { day, md, phaseState, taskName } from './data.ts';
 import { clamp, ownsDate, projection, unit, type Branch, type Route, type Stop } from './geometry.ts';
@@ -110,14 +111,14 @@ export function lifecycle(ui: UI, route: Route) {
     const t = b.source;
     const status = v.result(t);
     const mine = v.viewer && t.ownerIds.includes(v.viewer.personId);
-    const { start, end, history, runs, actual } = schedule(v, t);
+    const { interval, end, history, runs, actual } = schedule(v, t);
     const event = history.at(-1);
     const observed = v.atDay(event?.at);
     const n = end ?? observed;
     const stamp = end != null ? (actual == null ? '计划 ' + md(t.plannedDate) : '实际 ' + md(t.actualDate))
       : event ? '记录 ' + v.time(event.at) : '尚未排期';
     const name = taskName(t, s.source);
-    const hint = [name, status, stamp, t.ownerIds.map(v.name).join('、')].filter(Boolean).join(' · ');
+    const hint = [name, status, interval && intervalLabel(interval), stamp, t.ownerIds.map(v.name).join('、')].filter(Boolean).join(' · ');
     const action = { type: 'button', 'data-life-task': b.id, 'data-place': b.id, 'data-tone': tone(status),
       title: hint, 'aria-label': hint, onClick: () => nav.go(b) };
     const content = [
@@ -131,7 +132,7 @@ export function lifecycle(ui: UI, route: Route) {
     if (n == null) return h('button', { key: b.id, ...action, className: 'wn-life-unscheduled' },
       ...content, h('small', null, '尚未排期'));
     const at = x(n * unit);
-    const from = start != null && end != null && start < end ? x(start * unit) : at;
+    const from = interval ? x(interval.from * unit) : at;
     const safe = w - (compact ? 8 : 62);
     const before = from > safe - at;
     const room = before ? from : safe - at;
@@ -142,8 +143,8 @@ export function lifecycle(ui: UI, route: Route) {
     const later = afterHours ? x(observed * unit) : undefined;
     return h('div', { key: b.id, className: 'wn-life-run', 'data-tone': tone(status), 'data-place': b.id,
       'data-planned': actual == null && end != null, 'data-before': before },
-      from < at && h('button', { type: 'button', className: 'wn-life-duration', 'data-place': b.id, title: hint,
-        style: { left: from, width: at - from }, onClick: action.onClick, 'aria-label': hint, tabIndex: -1 }),
+      interval && h('button', { type: 'button', className: 'wn-life-duration', 'data-place': b.id, title: hint,
+        style: { left: from, width: x(interval.to * unit) - from }, onClick: action.onClick, 'aria-label': hint, tabIndex: -1 }),
       !off && h('i', { 'data-life-pin': b.id, 'data-date': n, style: { left: at } }),
       h('button', { ...action, className: 'wn-life-work', style: {
         [before ? 'right' : 'left']: room < 145 || off ? 8 : before ? w - anchor + 9 : anchor + 9,

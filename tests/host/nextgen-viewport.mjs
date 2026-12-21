@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect } from '@playwright/test';
+
+const px = lens => lens.z * lens.time * 48;
+const near = (a, b, tolerance = .001) => assert.ok(Math.abs(a - b) < tolerance, a + ' versus ' + b);
+export async function viewportJourney({ page, app, attr, read, point, assertRestored, key, snap }) {
+  const root = app(), plane = root.locator('[data-plane]');
+  const calendar = await plane.boundingBox();
+  const initial = await read();
+  const device = await page.evaluate(() => {
+    const d = new Date();
+    const two = n => ('0' + n).slice(-2);
+    return [d.getFullYear(), two(d.getMonth() + 1), two(d.getDate())].join('-');
+  });
+  await expect(root).toHaveAttribute('data-today', device);
+  near(initial.x / 48, Date.parse(device) / 86400000 + .5);
+  const observation = await root.getAttribute('data-evaluation-day');
+  const digest = await root.getAttribute('data-digest');
+  async function clock(day, hour, minute) {
+    const epoch = await page.evaluate(([d, h, m]) => +new Date(2026, 11, d, h, m), [day, hour, minute]);
+    await page.clock.setFixedTime(new Date(epoch));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(root).toHaveAttribute('data-local-time', [hour, minute].map(n => String(n).padStart(2,'0')).join(':'));
+  }
+  await clock(15, 23, 59);
+  await root.locator('[data-now]').first().click();
+  await delay(490);
+  const atMidnight = await read();
+  const timestamp = root.locator('.wn-now');
+  await expect(timestamp).toHaveText('23:59');
+  const nowX = () => timestamp.evaluate(el => parseFloat(el.style.left));
+  const left = await nowX();
+  await clock(16, 0, 0);
+  await expect(root).toHaveAttribute('data-today', '2026-12-16');
+  await expect(timestamp).toHaveText('00:00');
+  near((await nowX()) - left, px(atMidnight) / 1440, .1);
+  await assertRestored(atMidnight, 'clock tick keeps the reading position');
+  await expect(root).toHaveAttribute('data-evaluation-day', observation);
+  await expect(root).toHaveAttribute('data-digest', digest);
+  await snap('viewport-midnight');
+  await key('Home');
+  const home = await read();
+  near(home.x / 48, Date.parse('2026-12-16') / 86400000 + .5);
+  const location = attr('pin', 'PH-104-4');
+  const anchor = await point(location);
+  const wheel = async (xy, delta, modifier) => {
+    await page.mouse.move(...xy);
+    if (modifier) await page.keyboard.down(modifier);
+    await page.mouse.wheel(0, delta);
+    if (modifier) await page.keyboard.up(modifier);
+    await delay(245);
+  };
+  await wheel(anchor, -103);
+  const scrolled = await read();
+  assert.equal(scrolled.target, '');
+  assert.equal(px(scrolled), px(home));
+  assert.notEqual(scrolled.y, home.y);
+  await key('Home');
+  await wheel(anchor, -120, 'Alt');
+  const dense = await read();
+  near(px(dense), px(home));
+  assert.ok(dense.z > home.z);
+  near((await point(location))[1], anchor[1], 1.5);
+  await key('Home');
+  const ruler = await point(attr('date', '2026-12-17'));
+  await wheel(ruler, -145);
+  const wide = await read();
+  assert.ok(px(wide) > px(home));
+  assert.equal(wide.z, home.z);
+  near((await point(attr('date', '2026-12-17')))[0], ruler[0], 1.5);
+  await key('0');
+  const all = await read();
+  const xy = await point(attr('pin', 'PH-104-3'));
+  const measure = root.evaluate(el => new Promise(resolve => {
+    const frames = [], inputs = [];
+    const at = performance.now();
+    const listen = () => inputs.push(performance.now() - at);
+    el.addEventListener('wheel', listen, true);
+    function sample(t) {
+      const mark = el.querySelector('[data-pin="PH-104-3"]')?.getBoundingClientRect();
+      const { depth, timeScale, target } = el.dataset;
+      frames.push({ t: t - at, z: +depth, time: +timeScale, target,
+        x: mark && mark.x + mark.width / 2, y: mark && mark.y + mark.height / 2 });
+      if (t - at < 920) requestAnimationFrame(sample);
+      else { el.removeEventListener('wheel', listen, true); resolve({ frames, inputs }); }
+    }
+    requestAnimationFrame(sample);
+  }));
+  await page.mouse.move(...xy);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, -48); await delay(58); }
+  await page.keyboard.up('Control');
+  const { frames, inputs } = await measure;
+  assert.equal(inputs.length, 5);
+  const changing = frames.filter(f => f.z > all.z + .001);
+  assert.ok(new Set(changing.map(f => f.z)).size > 5);
+  const drift = Math.max(...changing.map(f => Math.hypot(f.x - xy[0], f.y - xy[1])));
+  assert.ok(drift < 2, 'anchor drift was ' + drift);
+  assert.ok(frames.every(f => !f.target), 'zoom alone never lands on a phase');
+  const settled = await read();
+  await snap('viewport-zoom');
+  await attr('stage-span', 'PH-104-4').click();
+  await delay(490);
+  await expect(root).toHaveAttribute('data-target', 'PH-104-4');
+  await key('Escape');
+  await assertRestored(settled, 'time band returns to the intermediate scale');
+  await key('Home');
+  await attr('stage-group', 'R-104').click();
+  await attr('phase-choice', 'PH-104-6').click();
+  await delay(490);
+  await expect(root).toHaveAttribute('data-target', 'PH-104-6');
+  await key('Escape');
+  await assertRestored(home, 'same-day detail');
+  await root.getByLabel('缩放方式').selectOption('density');
+  await attr('current', 'R-104').click();
+  await delay(450);
+  const stage = await read();
+  await key('=');
+  const magnified = await read();
+  assert.ok(px(magnified) > px(stage));
+  assert.equal(magnified.target, stage.target);
+  await key('-');
+  await assertRestored(stage, 'a hidden density selector cannot disable the local time controls');
+  const [x, y] = await point(attr('task-line', 'T-104-4-1'));
+  async function pull(distance) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - distance, y, { steps: 10 });
+  }
+  await pull(55);
+  await expect(attr('preview-stage', 'PH-104-5')).toContainText('继续滑动');
+  await page.mouse.up();
+  await delay(280);
+  await assertRestored(stage, 'short pull recoils');
+  await pull(244);
+  await expect(attr('preview-stage', 'PH-104-5')).toContainText('松开切换');
+  await page.mouse.move(x - 186, y);
+  await page.mouse.up();
+  await delay(350);
+  await assertRestored(stage, 'reversal does not visit');
+  await pull(320);
+  await expect(attr('preview-stage', 'PH-104-5')).toContainText('松开切换');
+  await snap('viewport-pull');
+  await page.mouse.up();
+  await delay(460);
+  assert.equal((await read()).target, 'PH-104-5');
+  await key('Escape');
+  await assertRestored(stage, 'one swipe, one visit');
+  await key('Escape');
+  await assertRestored(home, 'exit without a phantom bookmark');
+  // Two-finger input on a phase should only adjust the view.
+  const touch = await page.context().newCDPSession(page);
+  const send = (type, d) => touch.send('Input.dispatchTouchEvent', {
+    type, touchPoints: d ? [1, -1].map((sign, i) => ({ x: anchor[0] + d * sign, y: anchor[1], id: i + 1 })) : []
+  });
+  await send('touchStart', 32);
+  for (const d of [39, 49, 55, 63, 73]) { await send('touchMove', d); await delay(40); }
+  await send('touchEnd', 0);
+  await touch.detach();
+  await delay(340);
+  const pinched = await read();
+  assert.equal(pinched.target, '');
+  assert.ok(px(pinched) > px(home) * 1.9);
+  await key('Home');
+  await assertRestored(home, 'reset pinch');
+  const delays = frames.slice(1).map((f, i) => f.t - frames[i].t).sort((a,b) => a - b);
+  return { device, calendar, drift, firstResponse: changing[0].t - inputs[0],
+    p95: delays[Math.floor(delays.length * .95)], frames, home, settled, pinched };
+}

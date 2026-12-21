@@ -1,0 +1,189 @@
+import type { CameraDriver } from './camera.ts';
+import { clamp, mix, type Point } from './geometry.ts';
+import { PhaseGesture } from './progress.ts';
+import { coastMs, readyProgress, StageSwipe } from './stageSwipe.ts';
+
+const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
+const reading = (el: Element) => el.closest('[data-native="task"]') && !el.closest('input,textarea,select,[contenteditable]');
+const map = (el: Element) => el.closest('[data-plane],[data-ruler]') && !el.closest('[data-native]');
+const block = '.wn-compare,.wn-zoom,.wn-minimap,input,textarea,select,[contenteditable]';
+
+// Normalize browser input here. Object selection belongs to the actual
+// button/interval clicked, never to the closest node under a zoom gesture.
+export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLElement) {
+  const ctrl = new AbortController(), signal = ctrl.signal;
+  const local = (e: MouseEvent): Point => {
+    const rect = board.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const swipe = new StageSwipe(), shortcut = new PhaseGesture();
+  let timer = 0, locked = false, ignoreTailUntil = 0;
+  const cancel = () => {
+    clearTimeout(timer);
+    swipe.clear();
+    shortcut.clear();
+    locked = false;
+    if (nav.preview) nav.previewStage(0);
+  };
+  const commit = (step: number) => {
+    const focus = nav.local;
+    if (step && focus && focus.route.stops[focus.route.stops.indexOf(focus.stage) + step]) nav.adjacent(step);
+    else if (nav.preview) nav.previewStage(0);
+  };
+  const release = (wheel = false) => {
+    clearTimeout(timer);
+    const step = swipe.finish(nav.c.key);
+    if (wheel && (step || locked)) ignoreTailUntil = performance.now() + 350;
+    commit(step);
+    shortcut.clear();
+    locked = false;
+  };
+  const horizontal = (delta: number, wheel: boolean) => {
+    const excess = nav.pan(delta, 0);
+    if (!nav.local) return;
+    // A deliberate reversal cancels the pull even if the return motion
+    // is fully consumed by the calendar and has no remaining excess.
+    if (nav.preview * delta < 0) { cancel(); return; }
+    if (Math.abs(excess) < .01) return;
+    const amount = swipe.pull(nav.c.key, excess, nav.d.width, performance.now(), wheel);
+    nav.previewStage(amount * readyProgress);
+  };
+  const settle = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => release(true), coastMs);
+  };
+  window.addEventListener('blur', () => { points.clear(); cancel(); }, { signal });
+  root.addEventListener('keyup', e => { if (e.key === 'Shift') cancel(); }, { signal });
+  root.addEventListener('wheel', e => {
+    const el = e.target as Element;
+    if (el.closest(block)) return;
+    const index = nav.aligned && el.closest('.wn-aligned .wn-index-list');
+    const ruler = !!el.closest('[data-ruler]');
+    const phase = nav.local && el.closest('[data-plane]');
+    if (!index && !map(el) && !reading(el) && !(phase && e.shiftKey)) return;
+    const ratio = [1, 16, nav.d.height * .8][e.deltaMode] ?? 1;
+    const dx = e.deltaX * ratio, dy = e.deltaY * ratio;
+    const modified = e.ctrlKey || e.metaKey || e.altKey;
+    const vertical = Math.abs(dy) >= Math.abs(dx);
+    const scroll = el.closest<HTMLElement>('[data-work-scroll]');
+    if (!e.shiftKey && !modified && vertical && (reading(el) || (scroll && scroll.scrollHeight > scroll.clientHeight))) return;
+    e.preventDefault();
+    if (!dx && !dy) return;
+    if (modified || (ruler && vertical && !e.shiftKey)) {
+      cancel();
+      const point = local(e);
+      if (index) point.x = nav.middle.x;
+      if (ruler) point.y = nav.middle.y;
+      nav.zoom(point, Math.exp(clamp(-(dy || dx) * (e.ctrlKey ? .004 : .0023), -1, 1)),
+        index || e.altKey ? 'density' : ruler ? 'time' : 'both');
+      return;
+    }
+    if (phase && !ruler && (e.shiftKey || !vertical) && performance.now() < ignoreTailUntil) {
+      ignoreTailUntil = performance.now() + coastMs;
+      return;
+    }
+    if (e.shiftKey && phase && !ruler) {
+      if (!locked) {
+        const { step, progress } = shortcut.feed(vertical ? dy : dx, nav.d.width, performance.now());
+        if (step) { locked = true; commit(step); }
+        else nav.previewStage(progress);
+      }
+      settle();
+      return;
+    }
+    if (!vertical && phase && !ruler) {
+      horizontal(dx, true);
+      settle();
+      return;
+    }
+    cancel();
+    if (e.shiftKey || ruler) nav.pan(vertical ? dy : dx, 0);
+    else nav.pan(index ? 0 : dx, dy);
+  }, { passive: false, signal });
+
+  const points = new Map<number, Point>();
+  const pair = () => {
+    const [a, b] = [...points.values()];
+    return { span: distance(a, b), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+  };
+  let touch = false, ruler = false, paired = false, nativeScroll = false;
+  let moved = false, suppress = false, horizontalDrag = false;
+  let pressed = { x: 0, y: 0 }, vx = 0, vy = 0, at = 0;
+  root.addEventListener('pointerdown', e => {
+    suppress = false;
+    const el = e.target as Element;
+    if (e.button !== 0 || el.closest(block) || (!map(el) && !reading(el)) || points.size >= 2) return;
+    if (points.size && (!touch || e.pointerType !== 'touch')) return;
+    cancel();
+    pressed = local(e);
+    points.set(e.pointerId, pressed);
+    vx = vy = 0;
+    if (points.size === 1) {
+      touch = e.pointerType === 'touch';
+      nativeScroll = !!reading(el);
+      moved = paired = horizontalDrag = false;
+      ruler = !!el.closest('[data-ruler]');
+      at = performance.now();
+      if (nativeScroll) return;
+    }
+    const animating = nav.moving || !!nav.preview;
+    nav.stop();
+    if (animating) nav.previewStage(0);
+    if (points.size === 2) {
+      paired = moved = true;
+      for (const id of points.keys()) root.setPointerCapture(id);
+    }
+  }, { signal });
+  root.addEventListener('pointermove', e => {
+    if (!points.has(e.pointerId)) return;
+    const p = local(e);
+    if (points.size === 2) {
+      const before = pair();
+      points.set(e.pointerId, p);
+      const after = pair();
+      if (before.span > 1 && after.span > 1) {
+        nav.zoom(before.mid, after.span / before.span, ruler ? 'time' : 'both', true);
+        nav.pan(before.mid.x - after.mid.x, ruler || nav.local || nav.whole ? 0 : before.mid.y - after.mid.y);
+      }
+      return;
+    }
+    if (paired || (!moved && distance(pressed, p) < 5)) return;
+    if (!moved) {
+      horizontalDrag = Math.abs(pressed.x - p.x) > Math.abs(pressed.y - p.y) * 1.3;
+      if (nativeScroll && !horizontalDrag) { points.set(e.pointerId, p); return; }
+      moved = true;
+      root.setPointerCapture(e.pointerId);
+    }
+    const dx = pressed.x - p.x, dy = ruler ? 0 : pressed.y - p.y;
+    const now = performance.now(), elapsed = clamp(now - at, 8, 90);
+    vx = mix(vx, dx / elapsed, .55);
+    vy = mix(vy, dy / elapsed, .55);
+    at = now;
+    points.set(e.pointerId, p);
+    pressed = p;
+    if (nav.local && !ruler && horizontalDrag) horizontal(dx, false);
+    else nav.pan(!ruler && nav.local ? 0 : dx, dy);
+  }, { signal });
+  const finish = (e: PointerEvent) => {
+    if (e.type === 'lostpointercapture' && e.target !== root && root.hasPointerCapture(e.pointerId)) return;
+    if (!points.delete(e.pointerId) || points.size) return;
+    suppress = moved;
+    if (e.type !== 'pointerup' || paired) { cancel(); return; }
+    if (swipe.active) { release(); return; }
+    if (moved && !nav.reduceMotion && performance.now() - at < 77 && Math.hypot(vx, vy) > .08) {
+      const gain = Math.min(125, 340 / Math.hypot(vx, vy));
+      nav.pan(nav.local && !horizontalDrag && !ruler ? 0 : gain * vx, nav.local && horizontalDrag ? 0 : gain * vy, 320);
+    }
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
+    root.addEventListener(type, finish, { signal });
+  root.addEventListener('click', e => {
+    const el = e.target as Element;
+    if (suppress && e.detail && (map(el) || reading(el) || el === root)) {
+      suppress = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, { capture: true, signal });
+  return () => { ctrl.abort(); clearTimeout(timer); };
+}

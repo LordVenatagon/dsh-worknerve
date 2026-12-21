@@ -46,6 +46,7 @@ export type UI = {
   h: AtlasH;
   v: View;
   nav: CameraDriver;
+  chooseStage: (keys: string[]) => void;
   open: (target: Target) => void;
   locateTime: (target: LocatedTarget, when: number) => void;
   trace: (kind: 'person' | 'system', id: string) => void;

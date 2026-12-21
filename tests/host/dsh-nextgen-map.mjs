@@ -12,8 +12,8 @@ import { chromium, expect } from '@playwright/test';
 import { migrationJourney } from './nextgen-journey.mjs';
 
 const selected = process.argv.slice(2).filter(flag => flag !== '--');
-for (const flag of selected) assert.ok(['--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--audit', '--recovery', '--rollover'].includes(flag),
-  'Unknown map exercise ' + flag + '. Choose --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source, --audit, --recovery or --rollover.');
+for (const flag of selected) assert.ok(['--regression', '--viewport', '--journey', '--signals', '--reading', '--shared', '--history', '--personal', '--activity', '--calendar', '--subscription', '--source', '--audit', '--recovery', '--rollover'].includes(flag),
+  'Unknown map exercise ' + flag + '. Choose --regression, --viewport, --journey, --signals, --reading, --shared, --history, --personal, --activity, --calendar, --subscription, --source, --audit, --recovery or --rollover.');
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const desktop = process.env.WORKNERVE_DSH_DESKTOP_ROOT;
 assert.ok(process.platform === 'win32' && desktop && existsSync(join(desktop, 'DeepSeek Harness.exe')),
@@ -79,7 +79,11 @@ async function snap(name) {
   evidence.screenshots.push(name);
 }
 async function enter(url, size, options = {}) {
-  page = await browser.newPage({ viewport: size, ...options });
+  const { exerciseDay = true, ...context } = options;
+  page = await browser.newPage({ viewport: size, ...context });
+  // Reproducible 12/16 synthetic case. The viewport and rollover exercises
+  // separately cover the device clock and the source business-day clock.
+  if (exerciseDay) await page.clock.setFixedTime(new Date('2026-12-16T07:00:00Z'));
   page.setDefaultTimeout(6500);
   const error = msg => evidence.errors.push(String(msg).replaceAll(/https?:\/\/\S+/gu, '[address]').slice(0, 200));
   page.on('pageerror', error);
@@ -130,7 +134,7 @@ async function checkIndex(count) {
   await expect(attr('spot', 'DOC-101-DESIGN')).toBeVisible();
   const board = await app().locator('[data-plane]').boundingBox();
   const [x] = await point(attr('date', '2026-12-16'));
-  assert.ok(Math.abs((x - board.x) / board.width - .418) < .01);
+  assert.ok(Math.abs((x - board.x) / board.width - .5) < .01);
   assert.ok(+((await read()).z) > .6);
 }
 async function readDesign(type) {
@@ -169,23 +173,24 @@ async function measureZoom() {
     sample();
   }));
   await delay(78);
-  await wheel(original, -95, 8);
+  await wheel(original, -35, 3, 'Control');
   const { values, inputs, long } = await samples;
   const frames = values.slice(1).map((f, i) => f.now - values[i].now).sort((a, b) => a - b);
   const changing = values.filter(o => o.z > before.z + .001);
   const drift = Math.max(...changing.map(o => Math.hypot(o.x - original[0], o.y - original[1])));
   assert.ok(changing.length > 5 && new Set(changing.map(f => f.z)).size > 5);
-  assert.ok(changing.every(o => o.focus === 'R-106'), JSON.stringify({ before, original, first: changing[0],
-    wrong: changing.find(o => o.focus !== 'R-106'), after: await read() }));
+  assert.ok(changing.every(o => !o.focus), JSON.stringify({ before, original, first: changing[0],
+    wrong: changing.find(o => o.focus), after: await read() }));
   const settled = changing.at(-1);
   assert.ok(Number.isFinite(drift) && changing.slice(-5).every(o =>
     o.z === settled.z && Math.hypot(o.x - settled.x, o.y - settled.y) < 1.5), 'stage did not settle');
-  assert.equal((await read()).target, 'PH-106-1');
+  assert.equal((await read()).target, before.target);
+  assert.ok(drift < 2, 'zoom stays on the indicated milestone');
   evidence.motion = { frames: frames.length, unique: new Set(changing.map(f => f.z)).size, drift,
     firstResponseMs: changing[0].now - inputs[0], medianMs: frames[Math.floor(.5 * frames.length)],
     p95Ms: frames[Math.floor(.95 * frames.length)], long, values };
   await snap('05-zoom');
-  await wheel(original, 95, 8);
+  await wheel(original, 35, 3, 'Control');
   await assertRestored(before, 'reverse wheel');
 }
 
@@ -201,11 +206,10 @@ async function touch() {
   await send('touchEnd', 0);
   await delay(350);
   const after = await read();
-  assert.equal(after.focus, 'R-101');
-  assert.ok(after.z > before.z * 2);
-  assert.equal(after.time, before.time);
+  assert.equal(after.target, before.target);
+  assert.ok(after.z * after.time > before.z * before.time * 2);
   await snap('16-pinch');
-  await key('Escape');
+  await key('Home');
   await assertRestored(before, 'after pinch');
   await client.detach();
 }
@@ -256,18 +260,23 @@ async function regression() {
   await wheel(date, 180, 2);
   await assertRestored(home, 'reverse ruler');
   const label = await point(attr('label', 'R-106'));
-  await wheel(label, -100, 5, 'Alt');
-  assert.equal((await read()).target, 'R-106');
+  await wheel(label, -65, 2, 'Alt');
+  const dense = await read();
+  assert.ok(dense.z > home.z);
+  assert.ok(Math.abs(dense.time * dense.z - home.time * home.z) < .0001);
+  assert.equal(dense.target, home.target);
+  await wheel(label, 65, 2, 'Alt');
+  await assertRestored(home, 'reverse density');
+  await go('R-106');
   await expect(attr('lifecycle','R-106')).toBeVisible();
   await expect(attr('life-task','T-106-1-3')).toContainText('尚未排期');
   await expect(attr('pin', 'PH-106-1')).toBeInViewport();
   await snap('04-neighborhood');
-  await wheel(label, 100, 5, 'Alt');
+  await key('Escape');
   await assertRestored(home, 'reverse title');
-  const stageLabel = await point(attr('current', 'R-106'));
-  await wheel(stageLabel, -100, 5, 'Alt');
-  assert.equal((await read()).target, 'PH-106-1');
-  await wheel(stageLabel, 100, 5, 'Alt');
+  await attr('current', 'R-106').click();
+  await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
+  await key('Escape');
   await assertRestored(home, 'reverse current stage');
   await measureZoom();
 
@@ -380,7 +389,7 @@ async function regression() {
   for (const id of ['T-101-3-1', 'T-101-4-1', 'T-101-2-1', 'T-101-3-1', 'T-101-2-1']) await go(id, 'go');
   await assertRestored(selected, 'five directed dependencies');
   await key('Control+k');
-  await page.getByRole('combobox').fill('DOC-101-DESIGN');
+  await page.getByRole('combobox', { name: '搜索业务对象' }).fill('DOC-101-DESIGN');
   await key('Enter');
   await expect(app().locator('.wn-doc')).toContainText('切换候选版本');
   await close();
@@ -669,7 +678,7 @@ async function regression() {
   const inspectorBox = await app().locator('#mp-inspector').boundingBox();
   assert.ok(zoomBox && inspectorBox && zoomBox.x + zoomBox.width <= inspectorBox.x,
     'map zoom controls stay clear of the Inspector');
-  await button('回到初始位置').click();
+  await button('回到今天').click();
   await delay(480);
   await assertRestored(pathHome, 'map control returns to overview while Inspector open');
   await expect(app().locator('#mp-inspector')).toHaveCount(0);
@@ -700,7 +709,7 @@ async function regression() {
   await assertRestored(compareHome, 'compare document add');
   const searchVisit = async (query, id, type, toggle) => {
     await key('Control+k');
-    await page.getByRole('combobox').fill(query);
+    await page.getByRole('combobox', { name: '搜索业务对象' }).fill(query);
     await delay(170);
     await key('Enter');
     await expect(app()).toHaveAttribute('data-target', id);
@@ -766,7 +775,7 @@ async function regression() {
   await delay(560);
   await expect(app()).toHaveAttribute('data-filter', 'all');
   await key('Control+k');
-  await page.getByRole('combobox').fill('T-104-4-4');
+  await page.getByRole('combobox', { name: '搜索业务对象' }).fill('T-104-4-4');
   await delay(180);
   await key('Enter');
   await delay(620);
@@ -838,7 +847,12 @@ try {
     if (video) { await video.saveAs(join(dir, name + '.webm')); await video.delete(); }
     await stop();
   }
-  if (!selected.length) await regression();
+  if (run('--regression')) await regression();
+  if (run('--viewport')) {
+    const { viewportJourney } = await import('./nextgen-viewport.mjs');
+    await exercise('viewport', viewportJourney, { width: 1440, height: 900 }, { exerciseDay: false, hasTouch: true });
+    evidence.events.push('local minute, independent axes, precise return, interval selection and one phase per long swipe');
+  }
   if (run('--journey')) {
     await exercise('migration', migrationJourney);
     evidence.events.push('personal calendar, complete lifecycle, phase lens, handoff, scoped retest, review evidence and release blockers');

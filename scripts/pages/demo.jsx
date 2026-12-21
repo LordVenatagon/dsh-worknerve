@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createSurface } from '../../packages/dsh-plugin/src/client/workspace/surface.ts';
-import { md, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { md, projectLocal } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { icon } from '../../packages/dsh-plugin/src/client/workspace/ui.ts';
 
 const runs = JSON.parse(document.getElementById('runs').textContent);
@@ -16,21 +16,21 @@ const routes = [
 const route = () => routes.find(([id]) => location.hash === '#' + id)?.[0] ?? 'calendar';
 const steps = {
   calendar: [
-    ['周岚今天要跟进哪些需求？点人像查看「我的工作」。', '接收新动态'],
+    ['点时间条看一段工作，点数字选阶段。时钟按设备本地时间走。', '接收新动态'],
     ['R-103 从 12/14 改到 12/30。点「动态」查改期依据。', '接收修复'],
     ['回执映射已修复，数据一致性检查仍未通过。', '接收复测'],
     ['打开「迁移复测」，跟着第三轮失败看发布条件。', '进入复测']
   ],
   schedule: [
     ['R-101 原定 12/18 交付。会话已读过这版计划。', '接收第一次改期'],
-    ['10:30 联调窗口后移。点「动态」查看 12/20 的依据。', '接收第二次改期'],
-    ['14:45 增加回退演练。交付改到 12/22，验证仍在 12/20。', '核对会话']
+    ['联调窗口后移。点「动态」查看 12/20 的依据。', '接收第二次改期'],
+    ['增加回退演练。交付改到 12/22，验证仍在 12/20。', '核对会话']
   ],
   migration: [
     ['R-104 第三轮还缺 3 条回执。保持选中，跟进修复。', '接收新动态'],
     ['R-103 改期、R-101 清单修订。当前测试仍未通过。', '接收修复'],
-    ['16:47 回执映射已修复。复测前仍以第三轮结果为准。', '接收复测'],
-    ['17:12 第四轮通过，另两个版本未通过。能发布吗？', '看发布决策']
+    ['回执映射已修复。复测前仍以第三轮结果为准。', '接收复测'],
+    ['第四轮通过，另两个版本未通过。能发布吗？', '看发布决策']
   ]
 };
 
@@ -85,7 +85,7 @@ function Demo({ mode, reset }) {
   const [destination, setDestination] = useState(mode);
   const view = useMemo(() => {
     const frame = frames[step];
-    return project(adjusted ? { ...frame, workCalendar: nextCalendar } : frame, viewer);
+    return projectLocal(adjusted ? { ...frame, workCalendar: nextCalendar } : frame, viewer);
   }, [step, adjusted, frames, nextCalendar]);
 
   const control = action => {
@@ -145,9 +145,9 @@ function Demo({ mode, reset }) {
     {dialog && <Dialog onClose={() => setDialog('')}>
       {dialog === 'session' ? <Session reads={reads} /> : <>
         <h2 id="dialog-title">WorkNerve 交互演示</h2>
-        <p>在共享日历里点需求名看全程，点阶段看任务。滚轮缩放，拖动平移，按 Esc 返回。切换场景从头开始。</p>
+        <p>点需求名看全程，点时间条看阶段，点事件读记录。滚轮浏览，Ctrl + 滚轮缩放。日期栏滚轮只调时间。滑到阶段边缘后继续长滑，松手切到相邻阶段。按 Esc 返回。</p>
         <p>「两次改期」从 12 月 15 日的独立来源开始。「共享日历」和「迁移复测」使用 12 月 16 日的另一组合成记录。</p>
-        <p>页面回放构建时生成的公开合成数据。已读和授权操作只影响本次演示。这里没有接入 DSH 会话、企业系统或在线模型。</p>
+        <p>今天线跟随设备本地时间。交付判断按演练日期计算，点左上角观察日或使用地图工具可定位。页面回放构建时生成的公开合成数据。已读和授权操作只影响本次演示。这里没有接入 DSH 会话、企业系统或在线模型。</p>
         <a href="https://github.com/LordVenatagon/dsh-worknerve">查看项目与本机试用说明</a>
       </>}
     </Dialog>}

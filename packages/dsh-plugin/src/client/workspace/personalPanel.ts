@@ -23,13 +23,13 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
     const context = repeated ? item.shortTitle : item.row.r.title;
     return h('button', { type: 'button', key: item.id, className: 'wn-mine-row tone-' + item.tone,
       'data-mine-task': item.id, 'data-mine-req': item.reqId, 'data-mine-tone': item.tone,
-      title: [item.reqId, item.title, item.outcome, item.when, hint].filter(Boolean).join(' · '),
+      title: [item.reqId, item.title, item.outcome, ui.nav.caption(item.when), hint].filter(Boolean).join(' · '),
       onClick: () => ui.goTask(item) },
       h('i', { className: 'wn-mine-dot' }),
       h('span', { className: 'wn-mine-row-main' }, h('strong', null, subject),
         h('small', null, item.reqId + ' · ' + context + (mineReq ? ' · ' + item.phaseTitle : '')),
         hint && h('small', { 'data-mine-input': item.id }, hint)),
-      h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', { 'data-overdue': item.overdueDays > 0 }, item.when),
+      h('span', { className: 'wn-mine-row-meta' }, h('b', null, item.outcome), h('small', { 'data-overdue': item.overdueDays > 0 }, ui.nav.caption(item.when)),
         item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
           title: item.pendingAgents.map(a => a.summary).join(' ') }, 'Agent 待确认 ', item.pendingAgents.length)));
   };
