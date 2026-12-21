@@ -1,11 +1,14 @@
 import { compareDelivered } from './session-changes.ts';
 import type {
-  BindingAction, BindingLabel, BusinessTarget, NativeOutcome, VerifiedSession
+  BindingAction, BindingLabel, BusinessTarget, NativeContextResult, NativeOutcome, VerifiedSession
 } from '@worknerve/contracts/nextgen';
 import type { createNextGenStore } from '../infrastructure/nextgen-store.ts';
 import { githubSummary } from '../domains/context/github.ts';
 import { branchVerification } from '../domains/perception/verification.ts';
 import { resolveTarget, targetKey, transition, workSummary } from '../domains/binding/index.ts';
+import { taskContext } from '../domains/context/task-context.ts';
+import { activityReferences } from '../domains/context/activity-references.ts';
+import { nextGenOutlook } from '../domains/perception/nextgen.ts';
 
 type Store = ReturnType<typeof createNextGenStore>;
 type Command = {
@@ -27,6 +30,28 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     if (!valid()) return;
     const row = store.readRequirementScoped({ kind: 'requirement', requirementId: t.requirementId }, subject, generation);
     if (row.status === 'ok') return row;
+  }
+  function nativeContext(t: BusinessTarget): NativeContextResult {
+    if (t.kind !== 'task') return { status: 'unavailable', reason: 'target-not-task' };
+    const row = branch(t);
+    if (!row) return { status: 'unavailable', reason: 'not-found' };
+    const contextBranch = {
+      ...row,
+      outlook: nextGenOutlook({ observedAt: row.observedAt, businessTimeZone: row.businessTimeZone,
+        requirements: [row.requirement] }),
+      verification: branchVerification(row),
+      activityReferences: activityReferences({ ...row.related, observedAt: row.observedAt,
+        requirements: [row.requirement], edges: row.edges }),
+      ...(store.review && { scheduleReview: store.review.projection() })
+    };
+    const projected = taskContext(contextBranch, { kind: 'task', taskId: t.id });
+    if (projected.status !== 'ok' || !('task' in projected)) {
+      const reason = projected.status === 'unavailable' && projected.reason === 'budget-exceeded'
+        ? 'budget-exceeded' : projected.status === 'unavailable' && projected.reason === 'basis-changed'
+          ? 'basis-changed' : 'not-found';
+      return { status: 'unavailable', reason };
+    }
+    return { status: 'ok', context: projected };
   }
   function repository(t: BusinessTarget, requested?: number) {
     if (!valid()) return;
@@ -100,7 +125,8 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
       expected.edge !== now.edge || expected.since !== now.since) ||
       !records.begin(start, turn, now.revision, observedAt, now.edge, now.since, now.version)) return;
     const { since, edge } = now;
-    const targetId = records.active(start, since)?.requirementId;
+    const activeTarget = records.active(start, since);
+    const targetId = activeTarget?.requirementId;
     const review = store.review?.projection();
     // The Turn's original edge stays fixed when the user changes the default.
     // Removing that edge or changing the grant invalidates its reads forever.
@@ -144,7 +170,16 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
       };
     }
     return {
-      context: (requested?: number) => select(requested)?.facts, prepare,
+      context: (requested?: number) => select(requested)?.facts,
+      businessContext: () => {
+        if (!valid() || store.review?.projection()?.revision !== review?.revision || store.review?.failed()) return;
+        if (!activeTarget) return;
+        const currentTarget = records.active(start, since);
+        if (!currentTarget || targetKey(currentTarget) !== targetKey(activeTarget))
+          return { status: 'unavailable', reason: 'revoked' } as const;
+        return nativeContext(activeTarget);
+      },
+      prepare,
       read(version: number, requested?: number) {
         const current = prepare(requested);
         return !!current && current.facts.version === version && current.commit();
