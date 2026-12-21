@@ -768,6 +768,43 @@ AuthorizedPerceptionInput 包含一致授权事实、必要关系及语义、已
 
 **P01-01 在组合工作台的实现。** [跨日演练](../../../packages/dsh-plugin/README.md#只跨日不改计划)将业务评估日与来源观察时刻分开。获准的当前读取可注入时钟，宿主的连接心跳唤醒同一授权观察。跨日后按业务时区、原始计划和未完成节点重算，不改变来源版本或收据。派生帧绑定版本、摘要和来源修订。历史查询、事实可见边界和新发生资格继续使用来源观察时间。沿用含今天三个自然日的合成口径，日历例外不自动顺延。范围限于当前已授权视图，未扩展到后台通知策略或企业停计规则。
 
+#### 3.1 多来源复测怎样影响上线前置
+
+[反例 #152](https://github.com/LordVenatagon/dsh-worknerve/issues/152)中，流水线 B 的通过曾掩盖流水线 A 的失败。沿用 [DD-04 §4](#dd-04) 的“前置验证”归属、分组与历史保留规则。本节说明[判定函数](../../../packages/worknerve/src/domains/perception/verification.ts)如何把多组观察汇总到任务和上线前置，范围限于 [#157](https://github.com/LordVenatagon/dsh-worknerve/pull/157) 的 NextGen 合成试用。
+
+**先核对证据，再汇总。** 每个来源的有效截止时刻取工作区观察时刻和该来源观察时刻中较早者。无独立来源时刻的旧数据用工作区观察时刻。断连后要有严格更新的来源观察才能确认重连。重连只恢复判断资格，解除失败仍要有同一目标的有效复测。若新一版遗漏原失败，按 DD-04 拒绝矛盾更新，不能先删历史再算通过。
+
+```mermaid
+flowchart TD
+    F["获准的验证事件与来源状态"] --> S["各目标独立判定 scopes"]
+    S --> O["任务观察结论 observed"]
+    O --> R["结合执行状态得到 result"]
+    R --> P["直接依赖该任务的前置状态"]
+    R --> C["上线阶段按任务去重统计通过数"]
+    S --> E["每轮依据与恢复引用"]
+    E --> V["工作台和绑定会话按权限展示"]
+    P --> V
+    C --> V
+```
+
+| 判定层 | 计算与反例 |
+| --- | --- |
+| 单个目标 | 断连、含通过记录但缺环境或版本、最新时刻结果冲突，依次标记 `disconnected`、`incomplete`、`conflict`，结论均为 `unresolved`。按同一时间点比较，不能靠输入顺序或编号打破平局。明确失败即使缺版本，也不能仅凭缺字段抹掉 |
+| 任务观察 `observed` | 有分组且结论一致时取共同结论。只要同时有通过和失败就为 `mixed`，即便另有待核组也保留两种已知结果。其余组合及无有效记录均为 `unresolved` |
+| 任务结果 `result` | 仅执行状态为 `done` 时采用观察结论。否则保留执行状态。即使所有目标复测通过，受阻任务仍是 `blocked` |
+| 上线前置 | 对已结束的验证任务，`passed` 对应 `finished`，`failed` 对应 `failed`，混合或待核对应 `unresolved`。上线阶段仅统计实际引用且结果为 `passed` 的不同验证任务，另列覆盖范围和未解析引用。通过数不能决定上线许可、需求完成或个人提醒是否解除 |
+
+**独立复验。** 使用[两条流水线的固定输入](../../../packages/dsh-plugin/src/backend/verification-trial.ts)，选择 R-101 的 T-101-3-1，执行状态为 `done`。A、B 都在 staging 验证 K1。下面的编号指来源内的尝试，前置列取 T-101-4-1 对该任务的直接依赖。
+
+| 版本 | 本轮新增证据 | 目标组数 | 任务结果 | 前置 | 通过任务数 |
+| --- | --- | ---: | --- | --- | ---: |
+| 1 | A 回退检查 51 失败 | 1 | failed | failed | 0 |
+| 2 | A 签名检查 51 和 B 回退检查 51 通过 | 3 | mixed | unresolved | 0 |
+| 3 | A 断连，B 保持通过 | 3 | unresolved | unresolved | 0 |
+| 4 | A 恢复，原回退目标 52 通过 | 3 | passed | finished | 1 |
+
+在仓库根运行 `node --conditions=worknerve-source --test tests/integration/nextgen-verification-targets.test.mjs`，再按[安装版试用说明](../../../packages/dsh-plugin/README.md#两条流水线都报告了第-51-次尝试)从地图和绑定会话核对同一任务。第 2 版三个 51 必须能分别追溯。第 3 版保留 A 的失败依据，断连本身不新增未读，不能再确认第 2 版的在途读取。第 4 版仅 A 回退组以 `lastFailureId`、`recoveredBy` 关联 51 和 52 的事件引用。重启后查第 2 版仍应是混合结果。任一处把 B 的通过称为 A 的恢复、把三组计成三个通过任务，或让已撤权会话继续读取，都判失败。此例不替代 §6 的部署持续风险与个人策略验收。
+
 ### 4. 三类观察生命周期及持久身份
 
 Activity（source attempt/target）、Event Attention（canonical Event.id）、Condition Attention（stable signal subject/rule/target + episode）分别计算；running/seen/true/eligible/accepted 是独立维度，任何一个不替代另一个。稳定身份包含可信个人观察域 o、必要安全分区及业务逻辑键，不含 UI 路径、profileVersion、accessEpoch、重试次数或标签。多角色同目标合并理由，不重复通知；不同目标/门槛独立保留。跨视图同 event 共用 observation identity。Condition episode 只在可证解除后再次成立时新建；true→unknown 保留旧 episode/合法 lastKnown、暂停依赖持续证明的提醒；重新获准/重启/新规则/重试不自动制造新周期。结束原因 cleared/not-applicable/scope-exit/excluded/revoked/corrected/expired 按 PER 分开，抑制不等业务恢复。显式 seen 只接受实际已展示且当前获准的 observation/event IDs 与 evidenceVersion；版本变化后只确认相符已见内容，新事件不被批量吞掉。hover、挂载、滚动、关闭弹窗、投递成功均不算已读。查看持续风险不解除真值。聚合只决定呈现，+N 不是未读或风险总数。
