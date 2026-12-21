@@ -6,3 +6,5 @@ export const owner = { id: 'adapter', kind: 'domain', design: 'DD05' } as const 
 export function checkAvailability() {
   return { status: 'unavailable' } as const;
 }
+
+export * from './registry.ts';
