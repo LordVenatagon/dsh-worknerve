@@ -27,7 +27,7 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-recent[data-unread=true] b { border-radius: 4px; padding: 2px 5px; background: var(--accent-bg) }
   & .wn-calendar, & .wn-index-title { height: var(--date-height) }
   & .wn-calendar { isolation: isolate; container-type: inline-size }
-  & .wn-period { display: grid; padding: 0 9px; gap: 4px; height: 100%; align-content: center; font-weight: 600 }
+  & .wn-period { display: grid; pointer-events: auto; text-align: left; cursor: pointer; padding: 0 9px; gap: 4px; height: 100%; align-content: center; font-weight: 600 }
   & .wn-period small { font-size: 12px; font-weight: 500 }
   & .wn-day-shade { position: absolute; pointer-events: none; inset-block: 0; z-index: -1; background: var(--rest) }
   & .wn-day-shade[data-calendar-kind=holiday] { background: var(--off) }
@@ -36,7 +36,7 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-date.current { color: var(--paper); border-radius: 6px; font-size: 13px; padding-inline: 4px }
   & .wn-day-value { position: absolute; top: 30px; transform: translateX(-50%); height: 23px; font-size: 12px;
     color: var(--muted); gap: 1px; border-radius: 4px; line-height: 1 }
-  & .wn-day-value[data-has-plans=true] { color: var(--accent); font-weight: 650 }
+  & .wn-day-value[data-has-plans=true]:hover { color: var(--accent) }
   & .wn-day-value[data-calendar-kind=holiday] { color: var(--purple); font-weight: 700 }
   & .wn-day-value[data-calendar-kind=workday] { color: var(--shift); font-weight: 650 }
   & .wn-range-value { position: absolute; top: 30px; height: 23px; gap: 4px; border-radius: 4px;
@@ -44,6 +44,8 @@ export const signalStyles = (fullMotion: string) => `
     font-size: 12px; white-space: nowrap; line-height: 1; padding: 2px }
   & .wn-range-value b { color: var(--accent); font-weight: 650 }
   & .wn-period-back { align-self: flex-start; color: var(--accent); font-size: 13px; padding: 7px }
+  & .wn-local-clock { font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 5px 7px }
+  & .wn-hour.wn-now { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums }
   & .wn-hour { top: 33px; font-size: 12px }
   & .wn-calendar:has(.wn-hour) .wn-date { top: 6px; height: 24px }
   & .wn-calendar:not(:has(.wn-day-value,.wn-hour,.wn-range-value)) .wn-date { top: 14px }

@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import type { Spotlight } from './attention.ts';
 import { taskName, type Phase, type Snapshot, type Target, type Task, type View } from './data.ts';
 
@@ -32,7 +33,7 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
     const history = v.taskHistory.get(t.id) ?? [];
     const event = (e: Signal, priority: number, label: string) => {
       const info = [e.environment, e.version, e.source, e.targetId, v.time(e.at)].filter(Boolean).join(' · ');
-      offer(priority, 'event', e.id, label, '的记录为“' + e.label + '”。' + info, e.at);
+      offer(priority, 'event', e.id, label, msg('的记录为“') + e.label + '”。' + info, e.at);
     };
     if (p.kind === 'verification') {
       // Only the latest scoped outcomes are relevant. A completed repair
@@ -44,37 +45,37 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
         // isolated old failure. A genuinely ambiguous scope still wins.
         const failed = scopes.find(s => s.outcome === '未通过')!;
         const name = [failed.source, failed.targetId, failed.environment, failed.version].filter(Boolean).join(' / ');
-        offer(9, 'task', t.id, '结果不一致', '仍有未恢复的验证。' + name + ' 未通过，其他验证通过不能解除这一项。', failed.runs[0].at);
+        offer(9, 'task', t.id, msg('结果不一致'), msg('仍有未恢复的验证。') + name + msg(' 未通过，其他验证通过不能解除这一项。'), failed.runs[0].at);
       }
       for (const scope of scopes) {
         const run = scope.runs[0];
         if (scope.outcome === '结果待核') {
           const incomplete = !scope.environment || !scope.version;
           const info = [scope.environment, scope.version, scope.source, scope.targetId, v.time(run.at)].filter(Boolean).join(' · ');
-          const why = scope.reason === 'disconnected' ? '的验证来源断连，无法确认当前结果。'
-            : incomplete ? '的环境或版本缺失，无法确认是否为同一范围的复测。'
-            : '在同一时刻有相互冲突的测试记录。';
-          offer(10, 'task', t.id, '结果待核', why + info, run.at);
+          const why = scope.reason === 'disconnected' ? msg('的验证来源断连，无法确认当前结果。')
+            : incomplete ? msg('的环境或版本缺失，无法确认是否为同一范围的复测。')
+            : msg('在同一时刻有相互冲突的测试记录。');
+          offer(10, 'task', t.id, msg('结果待核'), why + info, run.at);
         } else if (!mixed) {
-          if (scope.outcome === '未通过') event(run, 9, '未通过记录');
-          else event(run, 5, '通过记录');
+          if (scope.outcome === '未通过') event(run, 9, msg('未通过记录'));
+          else event(run, 5, msg('通过记录'));
         }
       }
     }
     if (t.state === 'blocked') {
       const block = history.slice().reverse().find(e => e.type === 'blocked');
-      if (block) event(block, 8, '受阻原因');
-      else offer(8, 'task', t.id, '受阻任务', '在' + p.title + '阶段仍受阻。');
+      if (block) event(block, 8, msg('受阻原因'));
+      else offer(8, 'task', t.id, msg('受阻任务'), msg('在') + p.title + msg('阶段仍受阻。'));
     }
     for (const e of history) {
-      if (e.type === 'repair' && e === history.at(-1)) event(e, 7, '修复记录');
-      else if (e.type === 'checkpoint') event(e, 3, '工作进展');
-      else if (e.type === 'task-started') event(e, 1, '开始记录');
+      if (e.type === 'repair' && e === history.at(-1)) event(e, 7, msg('修复记录'));
+      else if (e.type === 'checkpoint') event(e, 3, msg('工作进展'));
+      else if (e.type === 'task-started') event(e, 1, msg('开始记录'));
     }
     for (const id of t.evidenceIds) {
       const e = v.evidence.get(id);
       if (!e || v.taskForEvidence(e)?.id !== t.id || !e.source || !known(e.observedAt)) continue;
-      offer(t.state === 'done' && p.kind !== 'verification' ? 8 : 6, 'evidence', id, '任务证据', '的证据来自 ' + e.source + '，观察于 ' + v.time(e.observedAt) + '。', e.observedAt);
+      offer(t.state === 'done' && p.kind !== 'verification' ? 8 : 6, 'evidence', id, msg('任务证据'), msg('的证据来自 ') + e.source + msg('，观察于 ') + v.time(e.observedAt) + '。', e.observedAt);
     }
     const sources = [t];
     if (p.kind === 'implementation') {
@@ -94,10 +95,10 @@ export function focusSpotlight(v: View, phase: Phase, task?: Task): Spotlight | 
         const report = d.kind === 'report' && ['verification', 'release', 'operations'].includes(p.kind);
         const brief = d.kind === 'brief' && ['discovery', 'design'].includes(p.kind);
         if (!(design || report || brief) || (source !== t && !design)) continue;
-        const via = source === t ? '直接关联' : '依赖的「' + source.title + '」关联';
-        const label = design ? '设计文档' : report ? '相关资料' : '需求说明';
+        const via = source === t ? msg('直接关联') : msg('依赖的「') + source.title + msg('」关联');
+        const label = design ? msg('设计文档') : report ? msg('相关资料') : msg('需求说明');
         offer(design && source === t ? 8 : report ? 5 : 7, 'document', id, label,
-          via + '《' + d.title + '》' + d.version + '，更新于 ' + v.time(d.updatedAt) + '。', d.updatedAt);
+          via + '《' + d.title + '》' + d.version + msg('，更新于 ') + v.time(d.updatedAt) + '。', d.updatedAt);
       }
     }
   }

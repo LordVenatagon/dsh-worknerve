@@ -14,9 +14,9 @@ export const indexStyles = `
   & [data-requirement] { color: var(--text); line-height: 1.36 }
   & [data-requirement] strong { font-size: 16px; font-weight: 650; text-wrap: pretty }
   & .wn-ref { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; letter-spacing: .02em }
-  & [data-current] { color: var(--body); font-size: 14px; gap: 4px; min-width: 0; min-height: 22px }
-  & [data-current] i { box-sizing: border-box; width: 8px; height: 8px; border: 2px solid var(--route); border-radius: 50%;
-    flex: none; margin-right: 3px; box-shadow: 0 0 0 2px var(--soft) }
+  & [data-current] { color: var(--route); font-size: 14px; font-weight: 600; gap: 4px; min-width: 0; min-height: 22px }
+  & [data-current] .wn-rank { flex: none; font-size: 12px; font-weight: 650; padding: 1px 5px; margin-right: 2px;
+    color: var(--route); border-radius: 5px; background: color-mix(in srgb,var(--route) 11%,var(--paper)) }
   & [data-current] svg { color: var(--muted); flex: none }
   & .wn-entry-stage { gap: 7px; flex-wrap: wrap }
   & .wn-entry-stage .wn-stage-risk { color: var(--warning); font-size: 13px; font-weight: 580 }

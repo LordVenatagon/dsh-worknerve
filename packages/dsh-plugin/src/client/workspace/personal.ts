@@ -1,3 +1,4 @@
+import { dayCount, language, msg, term } from './locale.ts';
 import { day, md, taskName, type Row, type Task, type View } from './data.ts';
 
 // Personal work comes only from explicit ownership in the authorized source
@@ -29,14 +30,14 @@ export function prerequisiteHint(v: View, item: MineItem) {
   if (item.group !== 'current') return;
   const pending = v.inputs.get(item.id)?.filter(input => input.status !== 'finished');
   if (!pending?.length) return;
-  if (pending.length > 1) return pending.length + ' 项前置需核对';
+  if (pending.length > 1) return pending.length + msg(' 项前置需核对');
   const input = pending[0];
   const upstream = v.tasks.get(input.targetId);
-  if (!upstream || upstream.requirementId !== item.reqId) return '前置范围待核';
+  if (!upstream || upstream.requirementId !== item.reqId) return msg('前置范围待核');
   const phase = v.phases.get(upstream.phaseId);
-  const status = input.status === 'unresolved' ? '待核' : v.result(upstream);
-  const owners = upstream.ownerIds.map(v.name).join('、') || '负责人未知';
-  return ['前置', (phase?.title ?? '任务') + status, owners].join(' · ');
+  const status = input.status === 'unresolved' ? msg('待核') : term(v.result(upstream));
+  const owners = upstream.ownerIds.map(v.name).join('、') || msg('负责人未知');
+  return [msg('前置'), (phase?.title ?? msg('任务')) + (language() === 'en' ? ' · ' : '') + status, owners].join(' · ');
 }
 
 const openStates = new Set(['active', 'blocked', 'ready', 'unknown']);
@@ -61,10 +62,10 @@ export function personalWork(v: View, acknowledged?: ReadonlySet<string>): Perso
         const tone: MineTone = task.state === 'blocked' ? 'blocked' : overdueDays > 0 ? 'overdue'
           : task.state === 'active' ? 'active' : task.state === 'ready' ? 'ready'
           : task.state === 'planned' ? 'planned' : task.state === 'unknown' ? 'unknown' : 'waiting';
-        const when = overdueDays > 0 ? `已超期 ${overdueDays} 天`
-          : plannedDate === v.today ? '今天'
-          : due != null && Math.round(due - today) === 1 ? '明天'
-          : plannedDate ? '计划 ' + md(plannedDate) : '日期未知';
+        const when = overdueDays > 0 ? (language() === 'en' ? 'Overdue by ' : '已超期 ') + dayCount(overdueDays)
+          : plannedDate === v.today ? msg('今天')
+          : due != null && Math.round(due - today) === 1 ? msg('明天')
+          : plannedDate ? msg('计划 ') + md(plannedDate) : msg('日期未知');
         const pendingAgents = task.agentActivityIds.map(id => v.activity.get(id))
           .filter((a): a is PendingAgentAdvice => !!a && a.status === 'pending-confirmation'
             && a.requirementId === row.r.id && a.objectId === task.id

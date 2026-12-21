@@ -1,3 +1,4 @@
+import { msg, term } from './locale.ts';
 import {
   activityState, changeLabel, dateOf, day, keyOf, kinds, md, phaseState, taskName, type Kind, type Target, type View
 } from './data.ts';
@@ -22,7 +23,7 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
   if (!place || !canCompare(kind)) return null;
   let req = raw.req ?? place.req;
   let title = place.title, detail = '', at: number | null = null, tone: CompareTone = 'waiting';
-  let origin = req ?? '未归属需求';
+  let origin = req ?? msg('未归属需求');
   const observed = (iso?: string) => iso ? v.atDay(iso) ?? null : null;
   const shortMoment = (iso?: string) => iso ? v.time(iso).slice(5, 16) : '';
   const taskTone = (outcome: string): CompareTone => outcome === '未通过' ? 'fail'
@@ -34,8 +35,8 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
     const outcome = v.result(t), date = t.actualDate ?? t.plannedDate;
     req = t.requirementId ?? req;
     title = taskName(t, p);
-    const when = t.actualDate ? '实际 ' + md(t.actualDate) : t.plannedDate ? '计划 ' + md(t.plannedDate) : '日期未知';
-    detail = outcome + ' · ' + when;
+    const when = t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : msg('日期未知');
+    detail = term(outcome) + ' · ' + when;
     tone = taskTone(outcome);
     at = date ? day(date) : null;
     origin = req + ' · ' + p.title;
@@ -45,20 +46,20 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
     const date = dateOf(p);
     req = p.requirementId ?? req;
     title = p.title;
-    const when = p.actualDate ? '实际 ' + md(p.actualDate) : p.plannedDate ? '计划 ' + md(p.plannedDate) : '日期未知';
-    detail = phaseState[p.state] + ' · ' + when;
+    const when = p.actualDate ? msg('实际 ') + md(p.actualDate) : p.plannedDate ? msg('计划 ') + md(p.plannedDate) : msg('日期未知');
+    detail = term(phaseState[p.state]) + ' · ' + when;
     tone = p.state === 'done' ? 'done' : p.state === 'current' ? 'active' : 'waiting';
     at = date ? day(date) : null;
-    origin = req + ' · 阶段';
+    origin = req + msg(' · 阶段');
   } else if (kind === 'requirement') {
     const r = v.req.get(id);
     if (!r) return null;
     req = r.id;
     title = r.title;
-    detail = (r.lifecycle === 'completed' ? '已完成' : '进行中') + ' · 交付 ' + md(r.currentPlan);
+    detail = (r.lifecycle === 'completed' ? msg('已完成') : msg('进行中')) + msg(' · 交付 ') + md(r.currentPlan);
     tone = r.lifecycle === 'completed' ? 'done' : r.currentPlan < v.today ? 'fail' : 'active';
     at = day(r.currentPlan);
-    origin = r.id + ' · 需求';
+    origin = r.id + msg(' · 需求');
   } else if (kind === 'change') {
     const owner = req ?? id.split('/change/')[0];
     const row = v.byId.get(owner);
@@ -67,46 +68,46 @@ export function compareFact(v: View, raw: Target): CompareFact | null {
     if (!row || !c) return null;
     req = owner;
     title = md(c.prior) + ' → ' + md(c.next);
-    detail = changeLabel(c.prior, c.next) + ' · ' + (c.occurredAt ? shortMoment(c.occurredAt) : '时间未知');
+    detail = changeLabel(c.prior, c.next) + ' · ' + (c.occurredAt ? shortMoment(c.occurredAt) : msg('时间未知'));
     tone = 'change';
     at = observed(c.occurredAt);
-    origin = owner + ' · 改期';
+    origin = owner + msg(' · 改期');
   } else if (kind === 'document') {
     const d = v.documents.get(id);
     if (!d) return null;
     title = d.title;
-    detail = d.version + ' · ' + (d.updatedAt ? shortMoment(d.updatedAt) : '更新时间未知') + (d.text ? '' : ' · 无正文');
+    detail = d.version + ' · ' + (d.updatedAt ? shortMoment(d.updatedAt) : msg('更新时间未知')) + (d.text ? '' : msg(' · 无正文'));
     tone = d.text ? 'done' : 'waiting';
     at = observed(d.updatedAt);
-    origin = (req ?? '未归属') + ' · 交付物';
+    origin = (req ?? msg('未归属')) + msg(' · 交付物');
   } else if (kind === 'evidence') {
     const e = v.evidence.get(id);
     if (!e) return null;
     req = e.requirementId ?? req;
     title = e.label;
-    detail = (e.source ?? '来源未知') + ' · ' + (e.observedAt ? shortMoment(e.observedAt) : '观察时间未知');
+    detail = (e.source ?? msg('来源未知')) + ' · ' + (e.observedAt ? shortMoment(e.observedAt) : msg('观察时间未知'));
     tone = e.source ? 'done' : 'waiting';
     at = observed(e.observedAt);
-    origin = (req ?? '未归属') + ' · 证据';
+    origin = (req ?? msg('未归属')) + msg(' · 证据');
   } else if (kind === 'activity') {
     const a = v.activity.get(id);
     if (!a) return null;
     req = a.requirementId ?? req;
     title = a.agentName + ' · ' + a.activity;
-    detail = 'Agent 活动 · 执行' + activityState[a.status] + '（仅供参考） · ' + (a.at ? shortMoment(a.at) : '时间未知');
+    detail = msg('Agent 活动 · 执行') + term(activityState[a.status]) + msg('（仅供参考） · ') + (a.at ? shortMoment(a.at) : msg('时间未知'));
     tone = a.status === 'failed' ? 'fail' : a.status === 'active' ? 'active' : a.status === 'completed' ? 'done' : 'waiting';
     at = observed(a.at);
-    origin = (req ?? '未归属') + ' · Agent 活动';
+    origin = (req ?? msg('未归属')) + msg(' · Agent 活动');
   } else if (kind === 'event') {
     const e = v.events.get(id);
     if (!e) return null;
     req = e.requirementId ?? req;
     title = e.label;
     const scope = [e.environment, e.version].filter(Boolean).join(' · ');
-    detail = (e.source ?? '来源未知') + ' · ' + (e.at ? shortMoment(e.at) : '时间未知') + (scope ? ' · ' + scope : '');
+    detail = (e.source ?? msg('来源未知')) + ' · ' + (e.at ? shortMoment(e.at) : msg('时间未知')) + (scope ? ' · ' + scope : '');
     tone = e.type.includes('failed') ? 'fail' : e.type.includes('passed') ? 'done' : 'waiting';
     at = observed(e.at);
-    origin = (req ?? '未归属') + ' · 事件';
+    origin = (req ?? msg('未归属')) + msg(' · 事件');
   } else return null;
   const hue = req ? v.byId.get(req)?.hue ?? 5 : 5;
   return { key: keyOf(raw), target: { kind, id, req }, kind, title, detail, req, origin, hue, at, tone };
@@ -132,14 +133,14 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
   // the chip can hide it, and the time coordinate stays exact in between.
   const track = Math.max(120, width - left - right - 34);
   return h('section', { className: 'wn-compare' + (compact ? ' compact' : ''), 'data-native': '', 'data-compare-bar': '',
-    role: 'region', 'aria-label': '共同观察',
-    title: 'Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。',
+    role: 'region', 'aria-label': msg('共同观察'),
+    title: msg('Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。'),
     style: { left, right, bottom } },
     h('header', { className: 'wn-compare-head' },
-      icon(h, 'layers', 16), h('b', null, '共同观察'),
-      h('span', null, rows.length + ' 项 · 共享时间坐标，保留原归属与返回位置'),
-      h('button', { type: 'button', className: 'wn-compare-clear', 'aria-label': '清空共同观察',
-        onClick: ui.clearCompare }, icon(h, 'close', 13), '清空')),
+      icon(h, 'layers', 16), h('b', null, msg('共同观察')),
+      h('span', null, rows.length + msg(' 项 · 共享时间坐标，保留原归属与返回位置')),
+      h('button', { type: 'button', className: 'wn-compare-clear', 'aria-label': msg('清空共同观察'),
+        onClick: ui.clearCompare }, icon(h, 'close', 13), msg('清空'))),
     h('div', { className: 'wn-compare-rows' }, rows.map(f => {
       const exact = f.at == null ? null : x(f.at * unit) - left;
       const outside = exact == null ? 'unknown' : exact < 6 ? 'left' : exact > track - 6 ? 'right' : '';
@@ -152,16 +153,16 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       const flip = leftSpace > rightSpace;
       const space = Math.max(96, Math.min(compact ? rowWidth * .72 : 560, flip ? leftSpace : rightSpace));
       const direction = outside === 'left' ? '← ' : outside === 'right' ? '→ ' : '';
-      const hint = outside === 'unknown' ? '没有可用的日期；保留原归属与正文，不虚构排期。'
-        : outside ? '该对象的日期在当前时间视野之外；可调整时间范围后对齐查看。' : '';
+      const hint = outside === 'unknown' ? msg('没有可用的日期；保留原归属与正文，不虚构排期。')
+        : outside ? msg('该对象的日期在当前时间视野之外；可调整时间范围后对齐查看。') : '';
       const text = (direction || '') + f.title;
       // On narrow screens an activity title can consume the whole chip while
       // its status qualifier is what matters most. Keep the full title in the
       // accessible label and lead the visible chip with the advisory status.
       const compactActivity = compact && f.kind === 'activity';
       const compactEvent = compact && f.kind === 'event';
-      const chipTitle = compactActivity ? 'Agent 分析' : text;
-      const chipDetail = compactActivity ? f.detail.replace('Agent 活动 · ', '').split(' · ')[0]
+      const chipTitle = compactActivity ? msg('Agent 分析') : text;
+      const chipDetail = compactActivity ? f.detail.replace(msg('Agent 活动 · '), '').split(' · ')[0]
         : compactEvent ? (f.detail.split(' · ')[1] ?? f.detail) : f.detail;
       return h('div', { key: f.key, className: 'wn-compare-row tone-' + f.tone, 'data-compare': f.key,
         'data-compare-req': f.req ?? '', 'data-compare-origin': f.origin, 'data-compare-off': outside,
@@ -169,12 +170,12 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
         title: hint || undefined },
         h('i', { className: 'wn-compare-dot', style: { left: anchor } }),
         h('button', { type: 'button', className: 'wn-compare-chip', 'data-compare-open': f.key,
-          'aria-label': '查看原对象：' + kinds[f.kind] + '，' + f.title + '，' + f.origin + '，' + f.detail,
+          'aria-label': msg('查看原对象：') + term(kinds[f.kind]) + '，' + f.title + '，' + f.origin + '，' + f.detail,
           style: { left: anchor, transform: flip ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)', maxWidth: space },
           onClick: () => ui.open(f.target) },
           icon(h, f.kind, 15), h('strong', null, chipTitle), h('small', null, chipDetail)),
         h('button', { type: 'button', className: 'wn-compare-x', 'data-compare-remove': f.key,
-          'aria-label': '移出共同观察：' + f.title, title: '移出共同观察', onClick: () => ui.toggleCompare(f.target) },
+          'aria-label': msg('移出共同观察：') + f.title, title: msg('移出共同观察'), onClick: () => ui.toggleCompare(f.target) },
           icon(h, 'close', 13)));
     })));
 }
