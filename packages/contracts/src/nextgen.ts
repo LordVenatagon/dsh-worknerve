@@ -101,6 +101,12 @@ export type WorkSummary = Readonly<{
   observedAt: string; version: number; sourceRevision: number;
 }>;
 
+/** Bounded task context handed to an already-bound native Turn. The query
+ * projection is owned by Business Context and carries no document body. */
+export type NativeContextResult =
+  | Readonly<{ status: 'ok'; context: NextGenTaskContext }>
+  | Readonly<{ status: 'unavailable'; reason: 'target-not-task' | 'not-found' | 'basis-changed' | 'budget-exceeded' | 'revoked' }>;
+
 export type NextGenCoverage = 'complete' | 'partial' | 'unknown';
 export type NextGenLifecycle = 'active' | 'completed';
 export type NextGenPhaseState = 'done' | 'current' | 'next' | 'later' | 'planned' | 'unknown';

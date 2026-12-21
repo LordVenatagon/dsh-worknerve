@@ -78,7 +78,25 @@ function summary(facts) {
 }
 
 const trial = JSON.parse(readFileSync(join(home, '.worknerve-dsh-trial.json'), 'utf8'));
-const bridge = createTape('worknerve_current_business', '业务演练 · 固定响应', summary);
+function contextSummary(result) {
+  if (!result || result.status !== 'ok') return '当前没有可交付的业务上下文。';
+  const context = result.context;
+  const lines = [
+    '业务上下文 · 已授权当前任务 ' + context.task.id,
+    '需求　' + context.parent.requirement.title + ' · 阶段　' + context.parent.phase.title,
+    '任务　' + context.task.title + ' · 状态　' + context.task.state,
+    '观察版本　' + context.version + ' · 来源版本　' + context.sourceRevision + ' · ' + context.observedAt
+  ];
+  if (context.people.length) lines.push('相关人员　' + context.people.map(person => person.name ?? person.id).join('、'));
+  if (context.events.length) lines.push('相关事件　' + context.events.map(event => event.label).join('、'));
+  if (context.evidence.length) lines.push('证据　' + context.evidence.map(item => item.label).join('、'));
+  if (context.agentActivities.length) lines.push('Agent 活动　' + context.agentActivities.map(item => item.summary).join('、'));
+  if (context.documents.length) lines.push('交付物　' + context.documents.map(item => item.title).join('、'));
+  lines.push('关系　' + context.edges.length + ' 条，正文需在工作台按当前授权单独读取。');
+  return lines.map(line => line.replace(/[\r\n]/g, ' ').replace(/[\\`*_{}[\]()#+.!<>|~-]/g, '\\$&')).join('  \n');
+}
+const bridge = createTape('worknerve_current_business', '业务演练 · 固定响应', value =>
+  value?.context ? contextSummary(value) : summary(value));
 bridge.verificationTrial = trial.verification === true;
 bridge.taskTrial = trial.tasks === true;
 

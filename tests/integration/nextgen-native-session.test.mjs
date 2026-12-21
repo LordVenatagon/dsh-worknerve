@@ -50,6 +50,12 @@ test('Explicit native links, future scope and witnessed Turn are independent and
   assert.equal(facts.change.basis.id, 'SYN-R101-2026-12-26');
   assert.ok(Buffer.byteLength(JSON.stringify(facts)) <= 2048);
   for (const extra of ['documents', 'related', 'phases', 'people', 'agentActivities', 'evidence']) assert.ok(!(extra in facts));
+  const context = first.businessContext();
+  assert.equal(context.status, 'ok');
+  assert.equal(context.context.task.id, task.id);
+  assert.ok(!Object.hasOwn(context.context, 'status'));
+  assert.ok(context.context.documents.every(document => !Object.hasOwn(document, 'text')));
+  assert.equal(first.businessContext().context.version, facts.version);
   assert.equal(session.begin(2, 2, 2, at), undefined);
   assert.equal(session.mutate(cmd(2, phase, 'focus')).revision, 3);
   assert.equal(session.begin(3, 3, 2, at), undefined); // queued before the switch
@@ -65,6 +71,7 @@ test('Explicit native links, future scope and witnessed Turn are independent and
   assert.equal(runtime.query('A', { kind: 'requirement', requirementId: req.id }).requirement.lifecycle, 'active');
   const pending = session.begin(4, 4, 3, at);
   assert.equal(pending.context().target.id, phase.id);
+  assert.equal(pending.businessContext().reason, 'target-not-task');
   const claim = session.admission();
   const resumed = restart().openSession(host);
   assert.equal(resumed.begin(5, 5, claim, at), undefined);
@@ -107,6 +114,16 @@ test('Revocation, unlink/relink, namespace changes and stale source commands nev
   assert.equal(session.mutate(cmd(0, req, 'focus')), undefined);
   assert.deepEqual(runtime.openSession(host).page().links, []);
   assert.deepEqual(restart().openSession(host).page(req).related, []);
+});
+
+test('Business Context loses the original task edge before a removed Turn can read it', async t => {
+  const { session } = await environment(t);
+  assert.deepEqual(session.mutate(cmd(0, req, 'attach')), { revision: 1, replayed: false });
+  assert.equal(session.mutate(cmd(1, task, 'focus')).revision, 2);
+  const active = session.begin(1, 1, 2, at);
+  assert.equal(active.businessContext().status, 'ok');
+  assert.equal(session.mutate(cmd(2, task, 'detach')).revision, 3);
+  assert.deepEqual(active.businessContext(), { status: 'unavailable', reason: 'revoked' });
 });
 
 test('Partial, unknown and contradictory legacy schedules keep the target without an asserted date or latest basis', async t => {
@@ -193,6 +210,7 @@ async function exerciseAgent(t) {
     namespace: host.namespace, ...agent.options, available: () => allowed,
     install: (_, handler) => { receive = handler; }
   }, () => {});
+  assert.equal(tool.name, 'worknerve_current_business');
   const locator = { sessionId: agent.id, workspaceId: workspace.id, action: 'bindings' };
   const handle = (body, current = () => true) => bridge.handle({ ...locator, ...body }, current);
   const prepare = { mode: 'prepare', target: req, operation: 'focus', revision: 0, generation: 1, version: 1 };
@@ -206,9 +224,9 @@ async function exerciseAgent(t) {
   assert.equal(await handle({ ...confirm, ticket: stale.ticket }), undefined);
   const user = { id: 'message-1', source: { kind: 'user' } };
   const event = (type, data) => events.get('session/event')?.(agent.session, { seq: 10, type, data });
-  const queue = () => {
-    agent.inbox.nextTurn = [user];
-    event('agent/inbox/spliced', { target: 'next-turn', inserted: [user] });
+  const queue = (message = user) => {
+    agent.inbox.nextTurn = [message];
+    event('agent/inbox/spliced', { target: 'next-turn', inserted: [message] });
   };
   const exec = { agent, callId: 'call-1', rootCallId: 'call-1', signal: new AbortController().signal,
     definition: tool, toolStep: { agent, declares: definition => definition === tool } };
@@ -263,6 +281,40 @@ test('An inbox entry and its real start both require a continuously verifiable p
     assert.equal(actual.related[0].activities.length, count, when);
     assert.equal(actual.related[0].activities[0]?.readVersion, when === 'rename' ? revision : undefined);
   }
+});
+
+test('A bound native Turn can request its authorized task Context through the same receipt fence', async t => {
+  const a = await exerciseAgent(t);
+  const contextMessage = { id: 'message-context', source: { kind: 'user' },
+    content: [{ type: 'text', text: '读取上下文' }] };
+  const plan = await a.handle({ mode: 'prepare', target: task, operation: 'focus', revision: 1, generation: 1, version: 1 });
+  assert.equal((await a.handle({ mode: 'confirm', ticket: plan.ticket })).receipt.replayed, false);
+  a.queue(contextMessage);
+  a.start(contextMessage);
+  const accepted = await a.tool.execute({}, a.exec);
+  assert.equal(accepted, true);
+  const receipt = a.tool.finalizeContent(a.exec, { value: accepted, isError: false })[0].text;
+  a.result(receipt);
+  const result = a.receive(receipt);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.context.task.id, task.id);
+  assert.ok(result.context.events.every(event => event.requirementId === req.requirementId));
+  assert.ok(result.context.documents.every(document => !Object.hasOwn(document, 'text')));
+});
+
+test('A Context renderer cannot return a projection after authority changes during acceptance', async t => {
+  const a = await exerciseAgent(t);
+  const contextMessage = { id: 'message-context-revoke', source: { kind: 'user' },
+    content: [{ type: 'text', text: '读取上下文' }] };
+  const plan = await a.handle({ mode: 'prepare', target: task, operation: 'focus', revision: 1, generation: 1, version: 1 });
+  assert.equal((await a.handle({ mode: 'confirm', ticket: plan.ticket })).receipt.replayed, false);
+  a.queue(contextMessage);
+  a.start(contextMessage);
+  const accepted = await a.tool.execute({}, a.exec);
+  assert.equal(accepted, true);
+  const receipt = a.tool.finalizeContent(a.exec, { value: accepted, isError: false })[0].text;
+  a.result(receipt);
+  assert.equal(a.receive(receipt, () => { a.runtime.revoke('A'); return true; }), undefined);
 });
 
 test('Cleanup always has the same shape, is scoped to this session, and cannot remove a restored target', async t => {
