@@ -143,7 +143,7 @@ sequenceDiagram
  T->>D: BEGIN IMMEDIATE, verify current epoch/generation/guard and checkpoint
  T->>D: Check exact receipt and all input versions
  alt same committed id and digest, currently allowed
- D-->>T: Existing receipt; no new write/event
+ D-->>T: Existing receipt, no new write/event
  else valid new unit and current basis
  T->>D: Apply facts/relations/evidence/resolution/events/checkpoint/coverage/journal/receipt atomically
  T->>D: COMMIT
@@ -153,10 +153,10 @@ sequenceDiagram
  C->>P: Eligible events and affected dependencies
  P->>T: CAS personal state + intent/receipt + cursor
  else stale/conflict/invalid
- T->>D: Rollback; do not advance cursor
+ T->>D: Rollback, do not advance cursor
  end
  Note over T,D: Uncertain commit outcome: reconcile durable receipt before retry
- Note over C,P: Final fence recheck before delivery; old views invalidated
+ Note over C,P: Final fence recheck before delivery, old views invalidated
 ```
 
 Commit steps: trusted admission→bounded network/map→validation→single owner transaction admission→durable fence, exact receipt identity and digest, checkpoint & version comparisons→reconcile safe qualified records/closed references→write all required authoritative changes & internal journal and receipt→commit→notify outside txn. Duplicate replay of same digest returns authorized prior outcome, not a new event; mismatching digest integrity failure. Reject stale basis/epoch/generation/guard before write, no partial watermarks. No network/model/long worker wait inside transaction. Known revoke closes local admission/delivery immediately; writer and persistent revoke are serialized in one trusted boundary; already-linearized commit may complete privately, cannot be newly served under old permission. Ack revoke only on proven durable update, persistence failure fail closed across restart. Cancel is not rollback evidence; unknown outcome lookup receipt, if no receipt and state recovery proven safe, retry same unit key/digest/current authorization; no blind advance. Source failure doesn't invalidate independent others; no unauthorized replay. Corruption/failing rollback isolate owner, no silent reset of authority; derived index rebuild only from safe input, not clearing seen/receipt.
