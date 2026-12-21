@@ -150,7 +150,7 @@ sequenceDiagram
  B->>T: Attribute using immutable T1/v1, never v2
  H->>B: Actual new turn/start T2
  B->>T: Capture T2 to v2
- Note over B,C: Revoke A blocks new A delivery even for T1; history attribution unchanged
+ Note over B,C: Revoke A blocks new A delivery even for T1, history attribution unchanged
 ```
 
 TurnAnchor 以实际可信 turn/start seq 捕获，不能把排队输入、自然语言、UI 当前选择当开始证据；同一真实事件与 scope 变更须有可证顺序（可信 host callback 捕获/序列化或等价验证）。如果先后不确定，记录 unknown，提供获准会话级观察及静态显式 query；禁止猜历史 scope。已有 A 关联与权限仍有效时 T1 可继续按 A 固定范围查询；T2 才用 B，不能将 B 事实自动注入 T1。子 Agent 只有可证父因果及当前允许时继承收窄范围；同会话多个 Turn 不互相继承执行归因。无可信锚点不能宣称精确归因验收通过。
@@ -174,7 +174,7 @@ sequenceDiagram
  alt Exact evidence for A or B
  C->>C: Persist proven attribution
  else Mixed or incomplete ordering
- C->>C: Unknown; suppress ambiguous automatic context
+ C->>C: Unknown, suppress ambiguous automatic context
  end
 ```
 
@@ -308,9 +308,9 @@ sequenceDiagram
  H->>J: Register J1 with original owner and tool evidence
  J-->>O: job registered
  H-->>O: turn end
- Note over O: Turn ended; J1 remains independently observed
+ Note over O: Turn ended, J1 remains independently observed
  J-->>O: job settled
- O->>O: Lifecycle ended; outcome only from exact evidence
+ O->>O: Lifecycle ended, outcome only from exact evidence
 ```
 
 Job key=(verified host namespace, original owner SessionKey, jobId)，registration/settlement 各自 occurrence；job/settled 可迟于 turn/end。缺 settlement 不造结束时间，producerReported 不独立证明资源释放；job completed 可 exit!=0，JobOutcome 有 exitCode 但 JobSettledData 没有独立结构化 exitCode；不能靠任意 stdout 或 detail 文本推断测试通过，实际可用结构化来源需验证。Activation key qualified runId，child Session 与 activation 分离；parentSessionId 只是 creator，不是具体父 Turn，冷恢复新 activation 不继承旧执行；迟到旧结算不覆盖当前 run。普通 fork/inherited history/repair 不生成新活动。Todo whole-list 无跨版本 item ID，列表下标只在当前 snapshot 有意义；不自动算业务进度或唤醒 Agent。fs/observed 携 provider FsVersion 与 ToolExecution，是操作证据候选；版本不自动等于内容 hash/Git SHA，须核实 provider/环境及版本语义；不扫描 FS、不复制 diff/source/stdout/推理或任意 tool meta。
