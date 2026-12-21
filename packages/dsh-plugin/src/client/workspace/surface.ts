@@ -34,6 +34,9 @@ import { indexStyles } from './indexStyles.ts';
 
 interface Props {
   view: View;
+  // A public replay starts at an object in the supplied view, never at a
+  // previous tab bookmark. The DSH client does not set this option.
+  replay?: { destination?: Target; sourceNote?: string };
   control: (action: Exclude<WorkspaceCommand, 'grant'>) => void;
   canRemember: () => boolean;
   markSeen?: (receipt: string) => void;
@@ -59,7 +62,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
+  return function Surface({ view: v, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -134,8 +137,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         ? 'R-101 正式交付从 ' + reviewedChange.prior + ' 改到 ' + reviewedChange.next + '。' : '')
     }[review.phase] : schedule && {
       connecting: '正在核对 R-101 的两页来源，暂时显示上次确认的计划。',
-      current: clock === 'trial' ? 'R-101 改期由独立合成来源自动送达。跨日演练在两次改期后暂停来源更新。'
-        : 'R-101 改期和交付物由独立合成来源自动送达。其他需求保留原计划。',
+      current: replay?.sourceNote ?? (clock === 'trial' ? 'R-101 改期由独立合成来源自动送达。跨日演练在两次改期后暂停来源更新。'
+        : 'R-101 改期和交付物由独立合成来源自动送达。其他需求保留原计划。'),
       gap: 'R-101 缺少中间版本，正在补读。当前显示上次确认的计划和交付物。',
       invalid: 'R-101 来源内容不一致，正在重试。仍显示上次确认的计划。',
       unavailable: 'R-101 暂时连不上来源，正在重试。仍显示上次确认的计划。'
@@ -297,7 +300,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     // measured the map. Only objects still present in this exact authorized
     // workspace/viewer survive; reset/Home still returns to personal default.
     layout(() => {
-      if (sceneReady.current) return;
+      if (replay || sceneReady.current) return;
       sceneReady.current = true;
       const saved = loadScene(v);
       if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots })) return;
@@ -627,6 +630,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         if (node) nav.go(node, true, undefined, onReturn);
       } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
     };
+    layout(() => {
+      const target = replay?.destination;
+      if (target && v.places.has(keyOf(target))) visit(target);
+    }, [replay?.destination]);
     layout(() => {
       const destination = native?.destination();
       if (!destination || !v.viewer?.nativeSession) return;

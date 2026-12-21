@@ -1,0 +1,65 @@
+// Run the same user journeys against the single file before upload and the
+// deployed project URL afterwards. A public demo has no API or remote assets.
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { chromium, expect } from '@playwright/test';
+
+const input = process.argv[2] ?? 'dist/pages/index.html';
+const url = /^https?:\/\//.test(input) ? new URL(input) : pathToFileURL(input);
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+try {
+  for (const [width, height, reducedMotion] of [[1440, 900, 'no-preference'], [390, 844, 'reduce']]) {
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion, serviceWorkers: 'block' });
+    if (width === 390) await page.addInitScript(() => {
+      Object.defineProperty(window, 'sessionStorage', {
+        get() { throw new DOMException('Storage disabled', 'SecurityError'); }
+      });
+    });
+    const errors = [];
+    page.setDefaultTimeout(8000);
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.route('**/*', route => {
+      const request = route.request();
+      if (request.isNavigationRequest() && request.url() === url.href && request.method() === 'GET') return route.continue();
+      errors.push('unexpected request ' + request.url());
+      return route.abort();
+    });
+    const response = await page.goto(url.href);
+    if (url.protocol !== 'file:') assert.equal(response.status(), 200);
+    const app = page.locator('[data-mp-app]');
+    const guide = page.locator('footer.guide');
+    const open = name => guide.getByRole('link', { name }).click();
+    const click = name => page.getByRole('button', { name, exact: true }).click();
+    await expect(page).toHaveTitle(/DSH WorkNerve/);
+    await app.locator('[data-mine-toggle]').click();
+    await expect(app.locator('[data-mine-pane]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await click('接收新动态');
+    await expect(app).toHaveAttribute('data-version', '2');
+
+    await open('两次改期');
+    await expect(app).toHaveAttribute('data-target', 'R-101');
+    await click('接收第一次改期');
+    await click('接收第二次改期');
+    await click('核对会话');
+    const session = page.getByRole('dialog', { name: /R-101/ });
+    await expect(session).toContainText('TRIAL-101-7');
+    await expect(session).toContainText('TRIAL-101-8');
+    await click('再读一次');
+    await click('返回地图');
+
+    await open('迁移复测');
+    await expect(app).toHaveAttribute('data-event', 'CHECK-T-104-4-4-failed');
+    for (const action of ['接收新动态', '接收修复', '接收复测', '看发布决策']) await click(action);
+    await expect(app.locator('[data-check-phase="PH-104-4"]')).toContainText('1 / 4 项通过');
+    await open('共享日历');
+    await expect(app).toHaveAttribute('data-version', '1');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log(`PASS ${width}x${height} calendar, rescheduling and retest controls`);
+  }
+} finally {
+  await browser.close();
+}

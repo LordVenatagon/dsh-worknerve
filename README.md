@@ -4,15 +4,42 @@
 
 **面向人与智能体的开放式、自适应业务感知基础设施。**
 
-Connect. Understand. Perceive. Collaborate.
-
 中文 | [English](README.en.md)
 
-[产品愿景](docs/PRODUCT-VISION.md) · [现行软件设计](docs/architecture/software/README.md#j06) · [工程路线](docs/architecture/software/ENGINEERING.md) · [文档导航](docs/README.md) · [Atlas 原型演示](https://lordvenatagon.github.io/dsh-worknerve/)
+**[打开在线工作台](https://lordvenatagon.github.io/dsh-worknerve/)** · [在 DSH 中试用](packages/dsh-plugin/README.md#业务地图试用) · [产品愿景](docs/PRODUCT-VISION.md) · [现行软件设计](docs/architecture/software/README.md#j06) · [工程路线](docs/architecture/software/ENGINEERING.md) · [文档导航](docs/README.md)
 
 </div>
 
-> **首个目标是让一次需求改期从业务来源完整传到 DSH。** 正式内核处理并保存计划与历史，获准用户能在共享日历和详情中核对变化与依据。按业务依赖开发，可以先做后端。[使用场景与验收边界](docs/PRODUCT-ROADMAP.md#dsh-first)
+**明天要交付的客户数据迁移，今天能放行吗？** 在共享日历上找到 R-104，沿着第三轮失败记录查看修复、复测报告和发布前还缺的验证。也可以切到 R-101，看看同一天改了两次交付日，工作台和绑定会话分别记住了什么。
+
+[![WorkNerve 共享日历。12 月 16 日，R-104 明天交付，有 1 项测试未通过、1 项受阻。](docs/images/worknerve-calendar.png)](https://lordvenatagon.github.io/dsh-worknerve/)
+
+## 试试这三个场景
+
+点场景名直接进入，用页面底部的按钮逐步接收更新。切换场景或点右下角的重放按钮可以从头开始。
+
+| 场景 | 试着操作 | 核对结果 |
+| --- | --- | --- |
+| [共享日历](https://lordvenatagon.github.io/dsh-worknerve/#calendar) | 打开周岚的「我的工作」，找到「全量回归」。回到日历，点「接收新动态」，在「动态」里打开 R-103。 | 22 条需求中有 16 条进行中。第一批 5 条未读涉及 2 条需求。R-103 交付日从 12/14 推迟到 12/30，已超期的实施节点仍要跟进。 |
+| [两次改期](https://lordvenatagon.github.io/dsh-worknerve/#schedule) | 点「接收第一次改期」，从「动态」打开 R-101，展开「查看改期依据」。保持详情打开，接收第二次改期，再点「核对会话」和「再读一次」。 | 10:30 联调窗口后移，交付从 12/18 改到 12/20。14:45 增加回退演练，交付改到 12/22，验证节点仍在 12/20。会话一次列出两条依据，再读时显示无新增。 |
+| [迁移复测](https://lordvenatagon.github.io/dsh-worknerve/#migration) | 从 R-104 第三轮失败开始，依次接收新动态、修复和复测。点「看发布决策」，再打开「异常回退演练」。 | 三次测试分别缺 128、12、3 条回执。第四轮通过的只有 12/16 版本，另两个版本仍未通过。发布前 4 项验证只通过了 1 项，回退环境还缺全量快照。 |
+
+<details>
+<summary>对照改期依据和复测记录</summary>
+
+第一条依据 `TRIAL-101-7` 仍指向当时的 12/20。第二条依据 `TRIAL-101-8` 把当前交付日改到 12/22。点「定位发生时间」和「定位新计划」可以分别查看事件和计划日期。
+
+[![R-101 第一条改期记录保持展开，当前交付计划已更新到 12 月 22 日](docs/images/worknerve-change.png)](https://lordvenatagon.github.io/dsh-worknerve/#schedule)
+
+在第三轮失败记录旁，可以看到同版本的第四轮复测。点「一致性复测报告」查阅结果，按 `Esc` 回到原处。
+
+[![R-104 第三轮缺 3 条回执，第四轮通过，三个版本的结果仍不一致](docs/images/worknerve-retest.png)](https://lordvenatagon.github.io/dsh-worknerve/#migration)
+
+</details>
+
+**演示数据**均为合成。两次改期从 12 月 15 日的独立来源开始。共享日历和迁移复测使用 12 月 16 日的另一组记录，其中 R-101 已改期四次，交付日为 12/26。
+
+在线页用当前 NextGen 工作台回放构建时经业务内核和 SQLite 生成的授权视图与会话摘要。已读、撤权和重新连接只在页面内演练。要观察来源自动送达、重启后保留历史和原生会话读取，请在获准的 Windows 安装版 DSH Web 中打开「需求动态」，按[独立来源试用](packages/dsh-plugin/README.md#等一次独立来源改期)和[会话复验](packages/dsh-plugin/README.md#session-changes)操作。[使用场景与验收边界](docs/PRODUCT-ROADMAP.md#dsh-first)
 
 ## WorkNerve 是什么
 
@@ -58,16 +85,6 @@ Connect. Understand. Perceive. Collaborate.
 
 具体版本、状态、替代条件见 [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) 和 [J04](docs/architecture/software/ENGINEERING.md)。
 
-## Workbench · Atlas
-
-[在线体验历史 Atlas 4.5.6 原型（完整动效）](https://lordvenatagon.github.io/dsh-worknerve/)
-
-![Atlas 4.5.6 合成数据交互原型](baseline/DSH-Handoff-4.5.6/references/DSH-Atlas456-Baseline.png)
-
-Atlas 是探索业务观察方式的原型。下一版要让人更容易识别变化、判断影响和找到依据。演示使用合成数据，默认开启持续提醒；正式产品允许重做视觉、布局、手势、动效及渲染技术，但须保留地图式观察空间、时间维度、业务层级、原位变化感知及空间连续性，不能缩减能力或降低体验。
-
-[现行体验替代原则](docs/PRODUCT-ROADMAP.md#atlas-产品体验基线的替代原则accepted2026-12-09) · [DD-09](docs/architecture/software/WORKBENCH.md#dd-09) · [原 P2 验收](docs/FIRST-RELEASE-GATES.md)。冻结原件保持只读。
-
 ## 当前进展
 
 | 事项 | 状态 |
@@ -77,7 +94,7 @@ Atlas 是探索业务观察方式的原型。下一版要让人更容易识别�
 | 正式源码目录 | main 已落位；四个私有 workspace 包、六域四内核 |
 | M1 | [阶段验收通过](https://github.com/LordVenatagon/dsh-worknerve/issues/50#issuecomment-7692754908)，基准 `687653a` |
 | M2 / M3 | [M2 的 R-101 合成切片](https://github.com/LordVenatagon/dsh-worknerve/issues/49#issuecomment-7719768586)与 [M3 有界合成范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7733292129)获验收，原后置项保留 |
-| 可用性 | [#111](https://github.com/LordVenatagon/dsh-worknerve/pull/111) 已提供临时 DSH Web 合成试用。侧栏月历能查看改期，仍未满足[共享时间轴的操作要求](docs/PRODUCT-ROADMAP.md#dsh-first)。[试用说明](packages/dsh-plugin/README.md) |
+| 需求工作台 | 在安装版 DSH Web 的[业务地图](packages/dsh-plugin/README.md#业务地图试用)中，按同一日历查看生命周期、下一节点和交付计划，进入阶段和任务核对证据。可从[迁移复测](packages/dsh-plugin/README.md#从今天的工作判断能否发布)追到修复、交付物和发布依赖。[体验原则](docs/PRODUCT-ROADMAP.md#nextgen-product-principles) · [DD-09](docs/architecture/software/WORKBENCH.md#dd-09) · [P2 验收](docs/FIRST-RELEASE-GATES.md) |
 | 当前项目实读 | [GitHub 本机只读入口](packages/dsh-plugin/README.md#github-local)在隔离的安装版 DSH 中核对事项与子项、看板日期和状态、PR 及提交上的 CI。加 `--history` 可查早期记录。已绑定事项的原生会话可核对直接引用该事项的公开 PR。 |
 | 会话中的业务变化 | [同一会话再次核对](packages/dsh-plugin/README.md#session-changes)时查看两次改期及依据，区分首次读取、有变化、无新增和证据不足。普通问题与精确 PR 核对分开记录。 |
 | 原生会话与同号任务 | 在[本机合成演练](packages/dsh-plugin/README.md#task-trial)里分别关联两个来源的 TASK-209。保持需求版本不变，独立刷新各来源，在地图与同一会话核对断连、恢复、暂缺、改名、换代和归属更正。 |
@@ -142,7 +159,14 @@ pnpm test
 node tests/harness/main.mjs
 ```
 
-构建后可运行 `pnpm dev:browser`，打开 `http://127.0.0.1:4177/`，选择“读取需求”，在 R-101 查看两次改期并展开依据。这只验证独立合成页面。
+构建后用下列命令生成与线上同源的单文件演示，并用已安装的 Chrome 无头复验桌面和手机操作。输出目录须为空或尚未创建。可直接打开生成的 `index.html`。
+
+```sh
+node scripts/pages/build.mjs dist/pages
+node tests/pages/verify.mjs dist/pages/index.html
+```
+
+[Pages 工作流](.github/workflows/pages.yml)在演示或相关产品源码合入 main 后重新构建，浏览器复验通过才部署到同一地址。`pnpm dev:browser` 仍用于独立的 R-101 基础验证。
 
 上述检查覆盖仓库内合成基础场景。真实 DSH 宿主探针按单独授权与环境条件运行。正式发布、生产接入与 #10 封存验收各依原有门禁。[DSH 探针入口](packages/dsh-plugin/README.md)
 

@@ -5,9 +5,19 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/pages.yml'
-      - 'scripts/build_pages.py'
-      - 'baseline/DSH-Handoff-4.5.6/baseline/DSH-Workbench-Scope-Atlas-4.5.6.html'
-      - 'baseline/DSH-Handoff-4.5.6/SHA256SUMS.txt'
+      - 'scripts/pages/**'
+      - 'scripts/trial-r101-source.mjs'
+      - 'scripts/build.mjs'
+      - 'scripts/build-dsh-plugin.mjs'
+      - 'scripts/architecture-inputs.json'
+      - 'tests/pages/**'
+      - 'packages/*/src/**'
+      - 'packages/*/package.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'patches/**'
+      - 'nx.json'
   workflow_dispatch:
 
 permissions: {}
@@ -20,7 +30,10 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    env:
+      NX_DAEMON: 'false'
+      NX_NO_CLOUD: 'true'
     permissions:
       contents: read
     steps:
@@ -30,8 +43,19 @@ jobs:
           persist-credentials: false
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      - name: Build the public demo
-        run: python3 scripts/build_pages.py "$RUNNER_TEMP/worknerve-pages"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 26.15.0
+          package-manager-cache: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build --skip-nx-cache
+      - name: Build the synthetic WorkNerve demo
+        run: node scripts/pages/build.mjs "$RUNNER_TEMP/worknerve-pages"
+      - name: Exercise the artifact in headless Chrome
+        run: node tests/pages/verify.mjs "$RUNNER_TEMP/worknerve-pages/index.html"
       - name: Upload the demo artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
