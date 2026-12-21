@@ -162,7 +162,7 @@ sequenceDiagram
  C-->>U: Snapshot B + subscription
  R-->>C: Committed changed authorized view
  C-->>U: Delta B to B1 or invalidation
- U->>U: Validate basis; atomic store publish; affected selectors
+ U->>U: Validate basis, atomic store publish, affected selectors
  alt gap / late generation / overflow
  U->>U: Stop stale live updates
  U->>G: Fresh authorized baseline
