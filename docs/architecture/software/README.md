@@ -79,7 +79,9 @@ flowchart TD
 
 已确认 TS-first、现代稳定/LTS 版本、Node26 LTS 首选 / Node24 兼容备选、SQLite/node:sqlite、pnpm workspace + catalog、M1 轻量 Nx、必要时才增加额外复杂度。Effect 4.2.x stable core 优先验证内部运行编排，窄 typed repository 首选候选；Effect SQL 只在显著净收益后采用。React/宿主原生装配与授权 ViewClient，DOM/SVG/Motion 和 PixiJS 对照，Canvas2D 比较。完整技术清单、状态、替代条件及 H1–5 实证见 [STRUCTURE §12](STRUCTURE.md)。不锁定未经实证的 ABI 或 renderer。
 
-main 已物理落位 contracts/worknerve/presentation/dsh-plugin 四个私有包和各模块源码；SDK/executor/public-adapters 暂为受控目录。当前代码仅有限结构探针，业务 unavailable；新 lock、目标版本、Nx/Syncpack、实际构建和业务实现尚未完成。旧 SIM03/04 已退出根构建链路，固定历史 checkout 可复现。实际工程顺序、M0–4 与验证由 [ENGINEERING / J04–05](ENGINEERING.md) 唯一维护。
+工程接手从现有四个工作区包开始。[根构建](../../../package.json)已用 Nx 编排，[工作区](../../../pnpm-workspace.yaml)管理 contracts、worknerve、presentation 和 dsh-plugin。先用 `pnpm architecture-check` 检查依赖边界，用 `pnpm dev:harness` 复现插件装配与授权读取。独立预期是甲只见 R-101，乙只见 R-102，两者都看不到 internalNote。该夹具不代表真实企业授权。
+
+M1 技术基础和 M2 单写入者合成链已获阶段验收。范围、证据与后续门槛由 [J04/J05](ENGINEERING.md) 维护。多写入者、实际撤权交付和生产迁移仍需各自实证。旧 SIM03/04 按[历史验证说明](../../../verification/legacy/sim03-04/README.md)隔离复现，禁止以旧根配置替换当前工作区。
 
 ### 4. 贯穿业务及联合契约
 
@@ -131,7 +133,7 @@ main 已物理落位 contracts/worknerve/presentation/dsh-plugin 四个私有包
 | Probe / Architecture Risk | H3/DP03 SQLite/Windows、WAL/实际驱动、持久 fence/receipt、迁移与恢复；K/B | 真实事务故障/恢复与 single writer，失败阻断生产写入/更换驱动或拓扑 |
 | Probe / Trust | H4 #10 exact ABI 与 ED06 真实 executor/制品信任、R2/R3；B/K | 独立结果、真实权限与隔离；未证 R3 禁止；不能拿普通子进程当安全沙箱 |
 | Probe | H5/DP04 Render Lab 及真实 DSH 并发/P2/长期资源；X/B/K | 真实同场景旧/新证据，用户确认体验/预算；未达不删能力 |
-| Handoff evidence | 独立接手、图渲染/fragment 校验、DD09 先前会话完整图源是否全部归档 | 由现有设计所有者核实、补齐且不新建重复资产；未核实则披露，不称 TD08 完成 |
+| Handoff evidence | §7 所列组合候选与最终合入版本可能不同 | 设计所有者按变更复核受影响的契约、图和引用。可追溯范围以仓库图源为限，未核实的历史会话内容不计入覆盖 |
 | Deferred | 未来任务/系统 Adapter/动态工作流/多宿主，实际企业授权与发布 | 按原产品阶段、真实环境与独立权限，非本轮增加的理论前置 |
 
 H/DP 只阻断受影响的真实能力，不应阻断已获授权且不依赖它的独立合成工作。2026-12-10 用户确认 [GOV-001 §4.1](../../DEVELOPMENT-GOVERNANCE.md#41-工程反向反馈与分级设计变更gov-001) 和 GOV-002 §8.4 的工程反向反馈及局部重开机制；F1–F5 是现行基线而非永久冻结，工程证据可触发分级修订。此治理修订不自动关闭本节风险、TD03/07/08 或授权 M0/M1。未证真实 ABI、权限、隔离、持久性与交付不得降级为假成功。
@@ -141,13 +143,18 @@ H/DP 只阻断受影响的真实能力，不应阻断已获授权且不依赖它
 | TD | J06 审阅状态 | 证据及剩余动作 |
 | --- | --- | --- |
 | TD-01 | Pass（静态范围审查） | 产品路线、当前/后续/非目标明确，无范围扩大 |
-| TD-02 | Pass（静态设计与决策） | J02 F1–3、原六域/DAG/运行图与 J03 所有权；F1–F3 已确认，实际依赖门禁仍待 M1 |
-| TD-03 | Open（设计已批准，待 P02） | C08、DD01–10/J03；DD01 P01 DP01 已明确九集合键、摘要/重放、generatedAt、原子消费、迁移与独立预期；已获用户确认，待 P02 反证审查；未证真实 Delta/ABI/敏感交付仍 blocked |
+| TD-02 | Pass（静态设计与决策） | J02 F1–3、原六域/DAG/运行图与 J03 所有权。M1 依赖门禁证据见 J04，新增路径仍须复验 |
+| TD-03 | 设计层建议通过，待确认 | C08、DD01–10/J03。P02 独立复核了 DP01 的授权、同流回执、写入基准与迁移顺序，见下方反例。生产迁移、跨消费者 ABI 和敏感交付仍按原门槛验证 |
 | TD-04 | Pass（静态行为设计） | DD01–10 时序/状态机、XCON、R-101 及撤权/纠偏反例；实际 H/DP 风险仍开放，不是工程 Pass |
 | TD-05 | Pass（静态样例与对照） | R-101/REQ-050、异构/权限/ABA/纠偏、§1–12/Phase II/J02 固定上游对照，未声称运行上游 |
 | TD-06 | Pass（静态验收设计） | L1–6、XCON30、FR13/EP8/H5、原 P2 37逐项及独立 oracle 已有设计；F5 已批准，实际试验按工程授权，不代表测试通过 |
-| TD-07 | Open（设计决策已批准，待 P02） | F1–F5 与双向治理已批准；DP01 最终设计准入已批准及 H/DP 有界出口已列；待 P02 复核是否有遗漏重大决策，不把实际 H/DP 验证当理论前置或假通过 |
-| TD-08 | Open | 本索引/图/任务/边界/验收已提供；独立 Agent、完整图渲染/fragment 与历史归档核验未完成，本次已确认设计基线，仍须记录实际独立接手或诚实的静态限定 |
+| TD-07 | 设计层建议通过，待确认 | F1–F5 与 DP01 准入已批准。P02 在首版感知范围内未发现新的重大决策。H/DP 实证仍约束对应能力，禁止由有限试用推断真实平台或发布通过 |
+| TD-08 | Open | 已完成独立接手审查和候选图源、引用核对。接手发现的工程状态冲突由本入口 §3 与 J04 同步修正。最终版本须核对候选差异并由维护者确认退出 |
+
+**P02 独立接手复核（2026-12-21）。** 基准 [9ea99ee](https://github.com/LordVenatagon/dsh-worknerve/tree/9ea99ee09c37a5319bd8987487c0763e16241048)。[候选版本与复核证据](https://github.com/LordVenatagon/dsh-worknerve/pull/181)记录各卷来源及合成方法。未参与起草的审查者只读核对原契约、实际实现和公开验收记录。复查结果仅适用于当前详细设计与有界验证路径。
+
+- **命令与 Delta 重试分别验证。** 按 [DD01](KERNELS.md)，同流 7→10 提交后已推进至 12，获准的原字节重试返回原回执，当前版本仍为 12，原生成时间不变。同 ID 改有效内容冲突，新 ID 仍以 7 为基准需重取，撤权后即使字节相同也拒绝。先校验新写基准会误拒重试，先回放回执会泄露撤权前结果。另在合成发布器模拟提交后丢响应，按提示再次发布会从 14 进入 15。按 [J03](STRUCTURE.md) 验证命令恢复，不能借用读取去重证明通过。
+- **封存与真实接入。** #21 的旧构建、锁和检查配置与当前四包冲突，保留 #10 隔离，FR05/EP03 仍由原验证者承接。[#5 的有限试用](https://github.com/LordVenatagon/dsh-worknerve/issues/5#issuecomment-7887324890)不覆盖 EP01/02 或 FR12/13。此次没有运行真实平台、生产迁移或完整工程验收。
 
 **历史证据：Final Repository & Engineering Readiness 静态核查（2026-12-09；当时状态，现行决策与 TD 状态以上表为准）**：起点 `c73547aceadbed59e019b9c476e2af447e558a54`，迁移与开源基础提交 `526daed2931f9508cec350126287d71aa93a6fb3` / `add26e7d32ec58f4f8f1d3e0e9e6305d192206ac`。J06 已迁至正式架构目录；八个软件设计卷的 98 个 Mermaid 图源逐块原样对照，DD01–12 显式 ID 均在，原路径保留 205 个兼容锚点。对 add26e7 的 17 个导航/设计/贡献/安全 Markdown 文件静态核验 513 个本地目标、其中 233 个可在同一批解析标题/显式锚点的 fragment，无缺失；另 16 个 Adapter/契约/交接历史与现行 Markdown 文件的 249 个相对目标无缺失。此前 14 个领域/路线相关文件的相对目标检查亦无缺失。上述是限定正则、Git tree、GitHub 风格标题近似解析的静态证据，不等于浏览器跳转、所有相对/外部链接、Mermaid 渲染或独立 Agent 验收；历史图全覆盖尚需核实。F1–F5 保持待用户联合确认，TD02/03/06/07/08 保持 Open。M0/M1 与正式开工边界见 [J04 B](ENGINEERING.md)；本轮没有安装依赖、运行构建或实测目标宿主。
 
