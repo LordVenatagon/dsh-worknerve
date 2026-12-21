@@ -1002,19 +1002,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         menu === 'tools' && h('div', { className: 'wn-menu wn-phone-menu' },
           h('button', { type: 'button', onClick: () => toggle('index') }, icon(h, 'expand'), msg('需求索引'), h('b', null, nav.visible.length)),
           h('button', { type: 'button', onClick: () => toggle('layers') }, icon(h, 'layers'), msg('观察范围'), h('b', null, activeFilter?.[1])),
-          h('button', { type: 'button', onClick: () => toggle('digest') }, icon(h, 'flag'), msg('完整汇总')),
-          h('button', { type: 'button', onClick: () => {
-            if (c.trace) { close(); nav.trace(null); } else toggle('traces');
-          } }, icon(h, 'branch'), c.trace ? msg('退出关系追踪') : msg('追踪关系')),
           axes, h('div', { className: 'wn-tool-row' },
             mapTool('minus', zoomOut, zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
             mapTool('plus', msg('拉近'), msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
             mapTool('fit', msg('查看全部范围'), msg('看全图'), () => nav.fit()),
             mapTool('map', msg('全景导航'), msg('小地图'), () => toggleOverview(!overview), overview)),
+          h(LanguagePicker, { choice, inline: true }),
+          h('button', { type: 'button', onClick: () => toggle('digest') }, icon(h, 'flag'), msg('完整汇总')),
+          h('button', { type: 'button', onClick: () => {
+            if (c.trace) { close(); nav.trace(null); } else toggle('traces');
+          } }, icon(h, 'branch'), c.trace ? msg('退出关系追踪') : msg('追踪关系')),
           h('button', { type: 'button', onClick: () => { close(); nav.reset(); } }, icon(h, 'today'), msg('回到今天')),
           h('button', { type: 'button', 'data-now': '', onClick: () => { close(); nav.now(); } }, icon(h, 'today'), msg('定位现在'), h('b', null, nav.clock.time)),
           h('button', { type: 'button', onClick: () => { close(); nav.locate(day(v.today)); } }, icon(h, 'today'), (language === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + md(v.today)),
-          h(LanguagePicker, { choice, inline: true }),
           h('button', { type: 'button', onClick: switchTheme }, icon(h, dark ? 'sun' : 'moon'), dark ? msg('浅色模式') : msg('深色模式')),
           h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help'), msg('地图操作'))),
         menu === 'layers' && h('div', { className: 'wn-menu' },

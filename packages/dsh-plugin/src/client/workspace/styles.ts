@@ -538,7 +538,7 @@ export const stylesForMotion = (reducedMotion: string) => `
 @container (max-width: 710px) {
   .wn {
     & .wn-head { height: 51px; padding-inline: 9px; gap: 3px }
-    & .wn-brand b, & .wn-separator, & .wn-legend div, & .wn-sync i, & .wn-head .wn-ctl:last-child { display: none }
+    & .wn-brand b, & .wn-separator, & .wn-legend div, & .wn-sync i, & .wn-head > .wn-ctl:last-child { display: none }
     & .wn-logo { width: 29px; height: 29px }
     & .wn-breadcrumb { font-size: 15px; padding: 4px 0 }
     & .wn-sync, & .wn-updated { padding: 4px; font-size: 12px; gap: 2px }

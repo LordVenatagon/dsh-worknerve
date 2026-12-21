@@ -658,6 +658,7 @@ export class CameraDriver {
     }
     if (sameScale(from, lens) && length(from, lens) < 1e-7) return false;
     const settled = this.zoomPath.returned;
+    if (settled) this.zoomPath = undefined;
     this.move({ ...this.c, ...lens }, direct ? 0 : 105, undefined, point);
     return settled;
   }

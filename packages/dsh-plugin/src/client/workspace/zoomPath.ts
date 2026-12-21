@@ -15,11 +15,13 @@ export class ZoomPath {
   returned = false;
   private anchor: Point;
   private start: Lens;
+  private readonly origin: Lens;
 
   readonly axis: ZoomAxis;
   constructor(axis: ZoomAxis, base: Lens, point: Point) {
     this.axis = axis;
     this.start = { x: base.x, y: base.y, z: base.z, time: base.time };
+    this.origin = this.start;
     this.anchor = point;
   }
 
@@ -41,6 +43,13 @@ export class ZoomPath {
       this.offset = 0;
       this.saturated = false;
     } else if (this.offset !== intent) this.saturated = true;
+    if (this.returned) {
+      // A clamped pinch may cross the starting scale on just one finger's
+      // move. Restore the original centre too, not that transient midpoint.
+      this.anchor = to;
+      this.start = this.origin;
+      return { ...this.origin };
+    }
     const ratio = Math.exp(this.offset);
     const density = vertical ? clamp(z * ratio, sparse, high) : z;
     const width = horizontal ? clamp(px * ratio, low, maxPixels) : px;

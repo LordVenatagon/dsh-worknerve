@@ -262,6 +262,39 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   assert.ok(await originalSurface.evaluate(el => el.isConnected), 'the live workspace stayed mounted through the clock change');
   await originalSurface.dispose();
 
+  await page.setViewportSize({ width: 390, height: 844 });
+  await delay(300);
+  await key('Home');
+  const pinch = await page.context().newCDPSession(page);
+  async function reversePinch(x, y, spans, outward) {
+    const initial = await read();
+    const move = async (type, radius) => {
+      const touchPoints = radius ? [-1, 1].map((sign,i) => ({ x: x + radius * sign, y, id: i + 1 })) : [];
+      await pinch.send('Input.dispatchTouchEvent', { type, touchPoints });
+      await delay(55);
+    };
+    for (const [index, path] of [spans, [...spans].reverse()].entries()) {
+      await move('touchStart', path[0]);
+      for (const radius of path.slice(1)) await move('touchMove', radius);
+      await move('touchEnd');
+      if (index === 0) {
+        const ratio = px(await read()) / px(initial);
+        assert.ok(outward ? ratio < .2 : ratio > 1.1, 'the forward pinch actually zoomed');
+      }
+    }
+    await assertRestored(initial, 'reverse the complete pinch including opposite finger updates');
+  }
+  const [cx, cy] = await point(plane);
+  await reversePinch(cx, cy + 90, [120,110,100,80,60,40,25,10], true);
+  await reversePinch(cx - 16, cy - 90, [166,148,120,98,75,60,45,30,15], true);
+  await band.press('Enter');
+  await delay(500);
+  const [tx, ty] = await point(attr('task-line', 'T-104-4-1'));
+  await reversePinch(tx, ty, [90,95,98,102,110,124], false);
+  await reversePinch(tx, ty, [80,84,87,90], false);
+  await pinch.detach();
+  await key('Escape');
+
   // A caption click can pass even while a neighbouring hit box covers
   // the visible event. Check the glyph centres, then use real mouse/touch.
   const markerHits = [];

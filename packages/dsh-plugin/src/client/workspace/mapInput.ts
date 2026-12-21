@@ -19,11 +19,6 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   };
   const swipe = new StageSwipe(), shortcut = new PhaseGesture();
   const intent = new ZoomIntent();
-  const clearPinch = () => {
-    pinchStart = 0;
-    collapse = pinchSettled = false;
-    delete root.dataset.mapReturn;
-  };
   let timer = 0, locked = false, ignoreTailUntil = 0;
   const cancel = () => {
     clearTimeout(timer);
@@ -128,7 +123,14 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   };
   let touch = false, ruler = false, paired = false, nativeScroll = false;
   let moved = false, suppress = false, horizontalDrag = false;
-  let pinchStart = 0, collapse = false, pinchSettled = false;
+  let pinchStart: ReturnType<typeof pair> | undefined;
+  let collapse = false, settledDirection = 0;
+  const clearPinch = () => {
+    pinchStart = undefined;
+    collapse = false;
+    settledDirection = 0;
+    delete root.dataset.mapReturn;
+  };
   let pressed = { x: 0, y: 0 }, vx = 0, vy = 0, at = 0;
   root.addEventListener('pointerdown', e => {
     suppress = false;
@@ -156,7 +158,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       // A native text reader never exits on pinch. Over the actual map
       // a deliberate inward pinch can release to the saved overview.
       clearPinch();
-      if (!ruler && !nativeScroll && nav.atFrame) pinchStart = pair().span;
+      if (!ruler && !nativeScroll && nav.atFrame) pinchStart = pair();
       for (const id of points.keys()) root.setPointerCapture(id);
     }
   }, { signal });
@@ -164,15 +166,14 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (!points.has(e.pointerId)) return;
     const p = local(e);
     if (points.size === 2) {
-      const before = pair();
+      const before = pinchStart ?? pair();
       points.set(e.pointerId, p);
       const after = pair();
       if (before.span > 1 && after.span > 1) {
-        let factor = after.span / before.span;
+        const factor = after.span / before.span;
         if (pinchStart) {
           // Until the direction is clear, compare to the original span.
           // An inward pull cancelled by opening back to 100% is a no-op.
-          factor = after.span / pinchStart;
           if (factor <= 1.04) {
             collapse = factor < .76;
             if (factor < .91) root.dataset.mapReturn = collapse ? 'ready' : 'pull';
@@ -181,9 +182,11 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
           }
           clearPinch();
         }
-        if (pinchSettled && factor < 1) return;
-        pinchSettled = nav.zoom(before.mid, factor,
+        const direction = Math.sign(factor - 1);
+        if (settledDirection && (!direction || direction === settledDirection)) return;
+        const settled = nav.zoom(before.mid, factor,
           ruler || nativeScroll ? 'time' : 'both', true, after.mid);
+        settledDirection = settled ? direction : 0;
       }
       return;
     }

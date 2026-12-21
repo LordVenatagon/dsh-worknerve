@@ -158,6 +158,15 @@ try {
     await open('共享日历');
     await expect(app).toHaveAttribute('data-version', '1');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (width === 1440) {
+      // Between phone and desktop the header hides a help icon, not
+      // the language button nested in its own control.
+      await page.setViewportSize({ width: 610, height: 860 });
+      await language('en');
+      await expect(app).toHaveAttribute('lang', 'en');
+      await language('auto');
+      await expect(app).toHaveAttribute('lang', 'zh-CN');
+    }
     assert.deepEqual(errors, []);
     await page.close();
     console.log(`PASS ${width}x${height} local today, theme, language menu, named intervals, grouped stages, nested return, rescheduling and retest controls`);

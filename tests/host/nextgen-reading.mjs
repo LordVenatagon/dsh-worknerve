@@ -151,6 +151,9 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   const tools = app().locator('.wn-tool-row button');
   await expect(tools).toHaveCount(4);
   await reachable(tools);
+  const languages = app().locator('[data-language-option]');
+  await expect(languages).toHaveCount(3);
+  await reachable(languages);
   await show('04-tools');
   await button('关闭').tap();
   await lane('R-104').locator('.wn-inline-doc').tap();
