@@ -1,4 +1,5 @@
-import { languagePicker, msg, term as fieldCaption, useLanguage } from './locale.ts';
+import { createLanguagePicker } from './languagePicker.ts';
+import { msg, term as fieldCaption, useLanguage } from './locale.ts';
 import type {
   NextGenWorkspaceSnapshot, RepositoryIssue, RepositoryPull, RepositoryRun
 } from '@worknerve/contracts/nextgen';
@@ -27,6 +28,7 @@ type Entry = { number:number; scroll:number };
 
 export function createGithubWorkspace(React:WorkbenchReact,theme?:ThemeBridge,native?:NativeUI) {
   const h = React.createElement;
+  const LanguagePicker = createLanguagePicker(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   const label = (value:string) => h('small',null,value);
   const link = (path:string,title:string) => h('a',{href:'https://github.com/LordVenatagon/dsh-worknerve/'+path,
@@ -192,7 +194,7 @@ export function createGithubWorkspace(React:WorkbenchReact,theme?:ThemeBridge,na
       h('style',null,styles+githubStyles),
       h('header',null,native && button(msg('返回会话'),native.exit,{'data-exit-workspace':''}),
         h('strong',null,'dsh-worknerve'),label(coverage.history ? msg('GitHub 只读 · 历史核对') : msg('GitHub 只读')),h('span',{className:'wn-fill'}),
-        languagePicker(h, choice),
+        h(LanguagePicker, { choice }),
         button(msg('来源与权限'),()=>toggle(!access),{'aria-expanded':access}),
         button(msg('撤销授权'),revoke,{'data-github-revoke':''})),
       access && h('div',{className:'gh-access'},

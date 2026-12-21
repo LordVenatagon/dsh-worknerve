@@ -157,14 +157,14 @@ export function lifecycle(ui: UI, route: Route) {
         'data-life-update': event.id, onClick: () => nav.followEvent(b.id, event.id) },
         icon(h, 'event', 14), w - later > 131 && msg('后续记录 ') + md(v.time(event.at).slice(0, 10))));
   }
-  const work = (s: Stop) => {
+  const work = (s: Stop, i: number) => {
     const p = s.source;
     const hasClock = (b: Branch) => !!(b.source.actualDate || b.source.plannedDate || v.taskHistory.get(b.id)?.length);
     return h('section', { key: s.id, className: 'wn-life-stage', 'data-life-stage': s.id, 'data-place': s.id,
       'data-state': p.state },
       h('div', { className: 'wn-life-name' },
         h('button', { className: 'wn-life-caption', type: 'button', 'data-label': s.id, 'data-place': s.id, onClick: () => nav.go(s) },
-          h('strong', null, p.title, icon(h, 'chevron-right', 15)),
+          h('strong', null, h('span', { className: 'wn-order' }, i + 1), p.title, icon(h, 'chevron-right', 15)),
           h('small', null, term(phaseState[p.state]), ' · ', label(s), p.tasks.length > 1 && '　' + completion(v, p))),
         s.branches.filter(b => !hasClock(b)).map(b => task(s, b))),
       h('div', { className: 'wn-life-branches' },

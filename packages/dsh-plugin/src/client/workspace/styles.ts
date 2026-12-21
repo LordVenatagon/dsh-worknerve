@@ -15,13 +15,29 @@ export const stylesForMotion = (reducedMotion: string) => `
   font: 14px/1.45 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
   font-variant-numeric: tabular-nums; color: var(--text); background: var(--paper);
   overflow: hidden; text-align: left; container-type: inline-size; color-scheme: light;
-  & .wn-language { display:inline-flex; align-items:center; position:relative; flex:none; color:var(--body); font-size:13px; font-weight:600; }
-  & .wn-language select { font:inherit; color:var(--text); background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:5px; cursor:pointer; }
-  & header .wn-language { width:34px; height:34px; border-radius:6px; justify-content:center; }
-  & header .wn-language:hover { background:var(--wash); }
-  & header .wn-language:focus-within { outline:2px solid var(--accent); }
-  & header .wn-language select { position:absolute; inset:0; width:100%; height:100%; opacity:0; }
-  & .wn-menu .wn-language { display:flex; justify-content:space-between; gap:8px; margin:4px 10px; }
+  & .wn-language { display: inline-flex; position: relative; flex: none; vertical-align: middle }
+  & .wn-language:has([aria-expanded=true]) { z-index: 21 }
+  & .wn-language button[aria-expanded=true] { color: var(--accent); background: var(--accent-bg) }
+  & .wn-language-options {
+    display: grid; grid-template-columns: minmax(0,1fr); gap: 2px;
+    position: absolute; right: -6px; top: calc(100% + 9px); width: 216px; padding: 7px;
+    border-radius: 11px; border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow);
+    color: var(--body); font-size: 14px; text-align: left; white-space: nowrap;
+  }
+  & .wn-status .wn-language-options { right: 50%; transform: translateX(50%) }
+  & .wn-language-options strong { display: block; padding: 6px 10px 9px; margin-bottom: 4px; font-size: 12px;
+    color: var(--muted); border-bottom: 1px solid var(--fine) }
+  & .wn-language-options button { justify-content: flex-start; gap: 8px; padding: 0 10px; width: 100%; min-height: 38px }
+  & .wn-language-options small { font-size: 12px; color: var(--muted) }
+  & .wn-language-options button svg { margin-left: auto }
+  & .wn-language-options button[aria-checked=true] { background: var(--accent-bg); color: var(--accent); font-weight: 600 }
+  & .wn-language-options button:focus-visible { outline-offset: -2px; outline-color: var(--accent) }
+  & .wn-language-row { margin: 10px 7px 12px }
+  & .wn-language-row > span { display: flex; align-items: center; gap: 8px; color: var(--body); margin-bottom: 8px }
+  & .wn-language-row > div { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 3px; border-radius: 9px; background: var(--wash) }
+  & .wn-menu .wn-language-row button { padding: 0 4px; min-height: 38px; font-size: 13px; justify-content: center }
+  & .wn-menu .wn-language-row button[aria-pressed=true] { background: var(--paper); color: var(--accent); font-weight: 600;
+    box-shadow: 0 1px 3px #0f233425, inset 0 0 0 1px var(--accent-line) }
   &[data-theme=dark] {
     color-scheme: dark; --paper: #1b242d; --canvas: #19222b; --rail: #202b35; --wash: #2a3845;
     --line: #3d4a55; --fine: #313f4c; --grid: #2b3743; --weekend: #202b36;

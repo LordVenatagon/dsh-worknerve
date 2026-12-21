@@ -1,4 +1,5 @@
-import { languagePicker, msg, term, useLanguage } from './locale.ts';
+import { createLanguagePicker } from './languagePicker.ts';
+import { msg, term, useLanguage } from './locale.ts';
 import { bindMapInput } from './mapInput.ts';
 import { stageChoices } from './stageMarks.ts';
 import { recordChoices } from './track.ts';
@@ -74,6 +75,7 @@ function markTerms(h: any, text: string, query: string) {
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('./native.ts').NativeUI) {
   const h = React.createElement;
+  const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   return function Surface({ view: sourceView, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
@@ -530,7 +532,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const local = nav.local;
     const whole = nav.whole;
-    const activeAxis = local || whole ? 'time' : zoomAxis;
+    const scoped = !!local || !!whole;
+    const activeAxis = scoped ? 'time' : zoomAxis;
+    const atFrame = scoped && nav.atFrame;
+    const zoomOut = atFrame ? msg('返回总览') : msg('拉远');
     if (local) {
       const mark = focusSpotlight(v, local.stage.source, local.branch?.source);
       if (mark) marks.set(local.route.row.r.id, mark);
@@ -758,6 +763,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, [reading]);
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
+      const picker = (e.target as Element).closest('.wn-language');
+      if (picker && (picker.querySelector('[role=menu]') || ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key))) return;
       const input = (e.target as Element).closest('input,textarea,select,[contenteditable]');
       if (input && key !== 'Tab' && menu !== 'search' && !(key === 'Escape' && menu)) return;
       if (key === 'Tab' && (menu || detail)) {
@@ -795,7 +802,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       else if (key === '?') toggle('help');
       else if (key === '0') nav.fit();
       else if (key === '[' || key === ']') nav.zoom(nav.middle, key === ']' ? 1.25 : .8, 'time');
-      else if (key === '+' || key === '=' || key === '-') nav.zoom(nav.middle, key === '-' ? .8 : 1.25, activeAxis);
+      else if (key === '+' || key === '=' || key === '-') nav.zoomStep(key === '-' ? .8 : 1.25, activeAxis);
       else if (e.shiftKey && local && (key === 'ArrowLeft' || key === 'ArrowRight')) {
         if (!e.repeat) nav.adjacent(key === 'ArrowLeft' ? -1 : 1);
       }
@@ -882,7 +889,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         if ((root.current?.clientWidth ?? 0) < 960) toggle('index');
         else setIndex(true);
       }, { className: 'wn-ctl wn-expand' + (indexOpen ? ' mobile' : '') }),
-      h('button', { type: 'button', className: 'wn-breadcrumb', onClick: () => nav.reset() }, msg('业务地图')),
+      h('button', { type: 'button', className: 'wn-breadcrumb',
+        onClick: () => scoped ? nav.returnToMap() : nav.reset() },
+        scoped ? msg('返回总览') : msg('业务地图')),
       h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('layers'), 'aria-expanded': menu === 'layers' },
         icon(h, 'layers'), activeFilter?.[1] ?? msg('全部需求'), h('b', null, nav.visible.length), icon(h, 'chevron-down', 14)),
       c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => nav.trace(null) },
@@ -904,7 +913,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('span', null, msg(' 条未读')))),
       v.snapshot.sourceRevision < 4 && playButton(),
       connection,
-      languagePicker(h, choice),
+      h(LanguagePicker, { choice }),
       control(h, dark ? 'sun' : 'moon', dark ? msg('浅色模式') : msg('深色模式'), switchTheme),
       control(h, 'help', msg('地图操作'), () => toggle('help')));
     const linkedTo = row && selected && (c.z > 1.03 || c.trace);
@@ -945,8 +954,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const ratio = (activeAxis === 'density' ? c.z / nav.origin.z
       : c.z * c.time / (nav.origin.z * nav.origin.time)).toFixed(2) + '×';
     const zoom = h('div', { className: 'wn-zoom', 'data-native': '' },
-      control(h, 'plus', msg('拉近'), () => nav.zoom(nav.middle, 1.5, activeAxis)),
-      control(h, 'minus', msg('拉远'), () => nav.zoom(nav.middle, 1 / 1.5, activeAxis)),
+      control(h, 'plus', msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
+      control(h, 'minus', zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
       control(h, 'fit', msg('查看全部范围'), () => nav.fit()),
       control(h, 'today', msg('回到今天'), () => nav.reset()),
       control(h, 'map', msg('全景导航'), () => toggleOverview(!overview), { 'aria-pressed': overview }));
@@ -968,7 +977,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         h('span', null, h('i', { className: 'sample-tick' }), msg('阶段日期')),
         h('span', null, icon(h, 'flag', 14), msg('计划交付'))),
       h('span', { className: 'wn-fill' }),
-      h('button', { type: 'button', onClick: () => toggle('help') }, local ? msg('长滑切阶段　日期栏调时间　Esc 返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回')),
+      h('button', { type: 'button', onClick: () => toggle('help') }, scoped ? (atFrame ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('Ctrl + 滚轮 ↓ 缩小　Esc 逐级返回')) : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回')),
       localClockButton, axes, h('output', { 'aria-live': 'off' }, ratio));
     const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
       h('button', { type: 'button', 'aria-label': label, 'aria-pressed': pressed,
@@ -998,14 +1007,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
             if (c.trace) { close(); nav.trace(null); } else toggle('traces');
           } }, icon(h, 'branch'), c.trace ? msg('退出关系追踪') : msg('追踪关系')),
           axes, h('div', { className: 'wn-tool-row' },
-            mapTool('minus', msg('拉远'), msg('拉远'), () => nav.zoom(nav.middle, 1 / 1.5, activeAxis)),
-            mapTool('plus', msg('拉近'), msg('拉近'), () => nav.zoom(nav.middle, 1.5, activeAxis)),
+            mapTool('minus', zoomOut, zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
+            mapTool('plus', msg('拉近'), msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
             mapTool('fit', msg('查看全部范围'), msg('看全图'), () => nav.fit()),
             mapTool('map', msg('全景导航'), msg('小地图'), () => toggleOverview(!overview), overview)),
           h('button', { type: 'button', onClick: () => { close(); nav.reset(); } }, icon(h, 'today'), msg('回到今天')),
           h('button', { type: 'button', 'data-now': '', onClick: () => { close(); nav.now(); } }, icon(h, 'today'), msg('定位现在'), h('b', null, nav.clock.time)),
           h('button', { type: 'button', onClick: () => { close(); nav.locate(day(v.today)); } }, icon(h, 'today'), (language === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + md(v.today)),
-          languagePicker(h, choice),
+          h(LanguagePicker, { choice, inline: true }),
           h('button', { type: 'button', onClick: switchTheme }, icon(h, dark ? 'sun' : 'moon'), dark ? msg('浅色模式') : msg('深色模式')),
           h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help'), msg('地图操作'))),
         menu === 'layers' && h('div', { className: 'wn-menu' },
@@ -1074,10 +1083,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('p', null, msg('地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。')),
           h('p', null, msg('滚动或拖动浏览，Shift + 滚轮横移。点需求、阶段或事件直接进入，Esc 按来路返回。')),
           h('p', null, msg('Ctrl + 滚轮或双指捏合联动缩放。日期栏滚轮、[ / ] 键只调时间，Alt + 滚轮只调行密度。+ / − 使用所选缩放方式。0 查看全图，Home 回到今天。')),
+          h('p', null, msg('在需求或阶段的初始视野，Ctrl + 滚轮向下、按 − 或在图上双指捏拢松开，可直接回到原来的总览。已放大时先缩回初始视野。点阶段序号可切换阶段。')),
           h('p', null, msg('独立进入后，横向拖到阶段边界再继续长滑，松开时切换相邻阶段。反向拉回可取消。也可以点阶段名、按 Shift + 左右键或 Shift + 滚轮切换。')),
           h('p', null, msg('有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。')),
           h('p', null, msg('搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。')),
-          h('p', null, msg('按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。今天和时刻按设备本地时间（'), v.displayZone, msg('）显示，计划日期和业务判断沿用来源（'), v.snapshot.businessTimeZone, msg('）。休、班按中国大陆 2026、2027 年安排。项休、项班为项目日历单独指定的日期。'))),
+          h('p', null, msg('按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。今天和时刻按设备本地时间（'), v.displayZone, msg('）显示，计划日期和业务判断沿用来源（'), v.snapshot.businessTimeZone, msg('）。休、班优先显示项目日历安排。点日期可查看来源和中国大陆放假调休安排。'))),
         menu === 'search' && h('div', { className: 'wn-finder' },
           h('div', { className: 'wn-input' }, icon(h, 'search', 22),
             h('input', { type: 'text', role: 'combobox', placeholder: msg('输入名称、编号或人员'), 'aria-label': msg('搜索业务对象'),
@@ -1117,6 +1127,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
+        scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
+          icon(h, 'map', 17), h('span', null, msg('继续捏拢回总览')), h('b', null, msg('松开回总览'))),
         !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords.current ? msg('返回') + term(headings[summary.kind]) : undefined, visit,

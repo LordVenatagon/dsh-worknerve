@@ -80,13 +80,3 @@ export function calendarMonth(iso: string, year = false) {
   const name = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][month - 1];
   return name + (year ? ' ' + iso.slice(0, 4) : '');
 }
-export function languagePicker(h: WorkbenchReact['createElement'], choice: LanguageChoice) {
-  const label = language() === 'en' ? 'Language' : '界面语言';
-  return h('label', { className: 'wn-language', title: label },
-    h('span', { 'aria-hidden': true }, '文/A'),
-    h('select', { 'aria-label': label, value: choice, 'data-language': '',
-      onChange: (event: Event) => chooseLanguage((event.target as HTMLSelectElement).value as LanguageChoice) },
-      h('option', { value: 'auto' }, language() === 'en' ? 'System' : '跟随系统'),
-      h('option', { value: 'zh-CN', lang: 'zh-CN' }, '中文'),
-      h('option', { value: 'en', lang: 'en' }, 'English')));
-}

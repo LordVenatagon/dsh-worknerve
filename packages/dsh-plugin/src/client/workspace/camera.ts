@@ -1,5 +1,6 @@
 import { maxPreviewShift, readyProgress, recoilMs } from './stageSwipe.ts';
-import { overviewDensity, panWindow, restoredDensity, savedTime, scaleAt, zoomLens, type ZoomAxis } from './viewport.ts';
+import { keepSubjectVisible, overviewDensity, panWindow, restoredDensity, savedTime, scaleAt, type ZoomAxis } from './viewport.ts';
+import { pixels, sameScale, ZoomPath } from './zoomPath.ts';
 import { datedCaption, localClock } from './calendarReference.ts';
 import { bindReading, validSlots, type LocatedTarget } from './scene.ts';
 import { timelineLocation } from './signals.ts';
@@ -31,10 +32,8 @@ export class CameraDriver {
   private reduced = false;
   private initial = true;
   private destination: Camera | null = null;
-  private wheelTime = -Infinity;
-  private previousAxis: ZoomAxis = 'both';
-  private lastPoint: Point | null = null;
-  private lastSign = 0;
+  private zoomPath?: ZoomPath;
+  private zooming = false;
   view: View;
   notify: () => void;
   private zero: Camera;
@@ -98,6 +97,7 @@ export class CameraDriver {
   resize(size: Size) {
     if (size.width < 1 || size.height < 1) return;
     const before = this.d, home = this.zero;
+    if (size.width !== before.width || size.height !== before.height) this.zoomPath = undefined;
     this.d = size;
     this.zero = this.start();
     // Refit only views that still match automatic framing. Do not undo a
@@ -145,6 +145,7 @@ export class CameraDriver {
     let camera = saved(state?.c);
     if (!camera) return false;
     this.stop();
+    this.zoomPath = undefined;
     const slots = state.slots;
     if (validSlots(this.view, slots) && slots.some((index, i) => this.world.slots[i] !== index)) {
       this.world = buildWorld(this.view, restoredLayout(this.view, slots));
@@ -235,6 +236,7 @@ export class CameraDriver {
     if (this.destination && checked(this.destination) !== this.destination) this.stop();
     if (!safe(this.c) || (this.destination && !safe(this.destination))) {
       this.stop();
+      this.zoomPath = undefined;
       this.c = { ...this.c, key: '', event: undefined, scroll: 0, trace: null };
     }
   }
@@ -243,6 +245,7 @@ export class CameraDriver {
     cancelAnimationFrame(this.recoil);
     this.flight = undefined;
     this.preview = 0;
+    if (this.motion && this.zooming) this.zoomPath = undefined;
     this.motion = 0;
     this.destination = null;
   }
@@ -256,7 +259,8 @@ export class CameraDriver {
     const focus = data?.tick ?? data?.record ?? data?.place ?? data?.returnGroup;
     const group = data?.returnGroup ?? (data?.stageGroup && data.place);
     const attr = (name: string, value: string) => '[data-' + name + '="' + CSS.escape(value) + '"]';
-    let opener = group ? 'button[data-stage-group]' + attr('place', group) : undefined;
+    let opener = group ? 'button[data-stage-group]' + attr('place', group)
+      : data?.returnList ? 'button' + attr('stage-list', data.returnList) : undefined;
     if (!opener && data && active) {
       for (const name of ['record-group', 'stage-start', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
         const value = active.getAttribute('data-' + name);
@@ -265,7 +269,13 @@ export class CameraDriver {
         break;
       }
     }
-    this.stack = [...this.stack.slice(-47), { c, onReturn, focus, opener }];
+    const history = this.stack.slice(-47);
+    // Long sessions can exceed the bookmark budget. Preserve the launch
+    // view while moving through stages, even after the first 48 stops.
+    const first = this.stack[0];
+    if (this.stack.length > 47 && c.key && !first.c.key && !first.c.trace
+        && !history.some(entry => !entry.c.key && !entry.c.trace)) history[0] = first;
+    this.stack = [...history, { c, onReturn, focus, opener }];
   }
   private focus(key?: string, marker?: string, opener?: string) {
     requestAnimationFrame(() => {
@@ -290,6 +300,16 @@ export class CameraDriver {
       }
       (el || this.root).focus({ preventScroll: true });
     });
+  }
+  // Return directly to the overview that actually launched this visit.
+  // Skip intermediate detail callbacks: Escape still retraces them one by one.
+  returnToMap() {
+    while (this.stack.length) {
+      const { c } = this.stack[this.stack.length - 1];
+      if (!c.key && !c.trace) return this.back(false, false);
+      this.stack.pop();
+    }
+    this.reset();
   }
   private laneRange?: { world: World; filter: Filter; lo: number; hi: number };
   private safe(c: Camera): Camera {
@@ -326,8 +346,12 @@ export class CameraDriver {
   private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false) {
     const dock = this.dock;
     const leaving = this.local;
+    // Retargeting a wheel flight carries its intended scale through
+    // the next event. A separate interrupted gesture starts afresh.
+    this.zooming = false;
     this.stop();
-    if (!anchor) this.lastPoint = null;
+    this.zooming = !!anchor;
+    if (!anchor) this.zoomPath = undefined;
     this.initial = false;
     const c = this.c, goal = this.safe(dest);
     if (!goal.key || !this.view.taskHistory.get(goal.key)?.some(e => e.id === goal.event)) delete goal.event;
@@ -349,13 +373,16 @@ export class CameraDriver {
       return;
     }
     this.destination = goal;
+    const end = anchor && scaleAt(c, this.d, anchor, goal.z, goal.time);
     const start = performance.now();
     const step = (now: number) => {
       const t = clamp((now - start) / ms, 0, 1);
       const p = fly ? t * t * (3 - 2 * t) : ease(t);
       let lens: Lens;
-      if (anchor) {
+      if (anchor && end) {
         lens = scaleAt(c, this.d, anchor, c.z * Math.pow(goal.z / c.z, p), c.time * Math.pow(goal.time / c.time, p));
+        lens.x += (goal.x - end.x) * p;
+        lens.y += (goal.y - end.y) * p;
       } else {
         lens = { x: mix(c.x, goal.x, p), y: mix(c.y, goal.y, p),
           z: clamp(c.z * Math.exp(Math.log(goal.z / c.z) * p - Math.sin(p * Math.PI) * hump), minZoom, maxZoom),
@@ -526,9 +553,7 @@ export class CameraDriver {
     const width = this.d.width, h = this.d.height;
     let z: number, point: Point;
     if (node.kind === 'requirement' && node.key === node.id) {
-      const margin = Math.min(96, width * .14);
-      const fit = (width - 2 * margin) / Math.max(unit, route.right - route.left);
-      z = clamp(fit, minZoom, 3.6);
+      z = this.routeScale(route);
       point = route.center;
     } else {
       z = node.kind === 'task' ? clamp(Math.min(width / (183 * this.c.time), h / 152), 3.25, maxZoom)
@@ -561,35 +586,86 @@ export class CameraDriver {
       key: at.title.key, filter: this.c.filter } : this.c;
     this.move({ ...goal, trace }, 385, () => this.focus(), undefined, true);
   }
-  fit() {
+  private routeScale(route: { left: number; right: number }) {
+    const width = this.d.width;
+    const margin = Math.min(96, width * .14);
+    return clamp((width - 2 * margin) / Math.max(unit, route.right - route.left), minZoom, 3.6);
+  }
+  private overviewFrame(): Lens | undefined {
     const rows = this.visible;
     if (!rows.length) return;
-    this.remember();
     const l = Math.min(...rows.map(r => r.left)) - 60, r = Math.max(...rows.map(r => r.right)) + 60;
     const t = Math.min(...rows.map(r => r.center.y)) - 140, b = Math.max(...rows.map(r => r.center.y)) + 140;
     const z = clamp(Math.min(this.d.width / (r - l), (this.d.height - 32) / (b - t)), minZoom, 1.3);
-    const time = clamp((this.d.width - 88) / ((r - l) * z), .5, 3.5);
-    this.move({ ...this.c, located: undefined, x: (l + r) / 2, y: (t + b) / 2, time, key: '', event: undefined, scroll: 0, z }, 340);
+    const time = savedTime((this.d.width - 88) / ((r - l) * z), z);
+    return { x: (l + r) / 2, y: (t + b) / 2, time, z };
   }
-  zoom(point: Point, factor: number, axis: ZoomAxis = 'both', direct = false) {
-    if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return;
-    if (this.local || this.whole) {
-      if (axis === 'density') return;
+  fit() {
+    const frame = this.overviewFrame();
+    if (!frame) return;
+    this.remember();
+    this.move({ ...this.c, ...frame, located: undefined, key: '', event: undefined, scroll: 0 }, 340);
+  }
+  private get frame(): Lens | undefined {
+    const focus = this.local, route = this.whole;
+    if (focus) return phaseWindow(this.view, this.d, focus, this.c.time);
+    if (route) return { ...route.center, z: this.routeScale(route), time: 1 };
+  }
+  get atFrame() {
+    const frame = this.frame;
+    return !!frame && pixels(this.destination ?? this.c) <= pixels(frame) + .01;
+  }
+  // Linked zoom stops at the useful extent of a single subject. Fine
+  // adjustments on the date ruler can still compare a wider range.
+  zoom(point: Point, factor: number, axis: ZoomAxis = 'both', direct = false, to?: Point): boolean {
+    if (!Number.isFinite(factor) || factor <= 0 || (factor === 1 && !to)) return false;
+    const frame = this.frame;
+    const linked = axis === 'both';
+    if (frame) {
+      if (axis === 'density') return false;
       axis = 'time';
+      point = { x: point.x < 0 ? this.middle.x : clamp(point.x, 0, this.d.width), y: this.middle.y };
+      if (to) to = { x: to.x, y: this.middle.y };
     }
-    const now = performance.now(), sign = Math.sign(factor - 1);
-    const grouped = !direct && this.lastPoint && length(this.lastPoint, point) < 6 && axis === this.previousAxis
-      && now - this.wheelTime < 285 && sign === this.lastSign;
-    // A reversal starts from the current frame. Accumulate only scale, never
-    // the target of an interrupted visit. A zoom never pushes a bookmark.
-    const start = grouped && this.destination ? this.destination : this.c;
-    const scale = zoomLens(start, this.d, point, factor, axis, overviewDensity(this.handset));
-    const lens = scaleAt(this.c, this.d, point, scale.z, scale.time);
-    this.wheelTime = now;
-    this.lastPoint = point;
-    this.lastSign = sign;
-    this.previousAxis = axis;
+    const from = this.zooming && this.destination ? this.destination : this.c;
+    // The fit limit applies only to the linked map. A user deliberately
+    // widening the date ruler can still reach monthly summaries.
+    const floor = linked && !frame && !from.trace && !from.key ? this.overviewFrame() : undefined;
+    if (!this.zoomPath || this.zoomPath.axis !== axis) this.zoomPath = new ZoomPath(axis, from, point);
+    const lens = this.zoomPath.advance(from, this.d, point, factor, overviewDensity(this.handset),
+      floor ? { z: floor.z, px: pixels(floor) } : undefined, to);
+    if (linked && frame && factor < 1 && pixels(lens) <= pixels(frame) + .01) {
+      if (pixels(from) > pixels(frame) + .01) {
+        const target = Math.abs(pixels(lens) - pixels(frame)) < .01
+          ? lens : { ...frame, z: from.z, time: pixels(frame) / (from.z * unit) };
+        this.move({ ...this.c, ...target }, direct ? 0 : 150, undefined, point);
+        this.zoomPath = undefined;
+      }
+      return true;
+    }
+    if (linked && frame && pixels(lens) > pixels(frame) + .01) {
+      const scope = this.local;
+      const extent = scope && phaseExtent(this.view, scope);
+      const route = this.whole;
+      lens.x = keepSubjectVisible(lens, this.d.width, extent ? extent.first * unit : route!.left,
+        extent ? extent.last * unit : route!.right);
+    }
+    // When all rows and all days fit, leave a readable centred map. Do
+    // not let extra detents shrink data into an empty corner.
+    if (linked && floor && factor < 1 && sameScale(lens, floor)) {
+      lens.x = floor.x;
+      lens.y = floor.y;
+    }
+    if (sameScale(from, lens) && length(from, lens) < 1e-7) return false;
+    const settled = this.zoomPath.returned;
     this.move({ ...this.c, ...lens }, direct ? 0 : 105, undefined, point);
+    return settled;
+  }
+  zoomStep(factor: number, axis: ZoomAxis) {
+    if (this.local || this.whole) {
+      if (factor < 1 && this.atFrame) this.returnToMap();
+      else this.zoom(this.middle, factor);
+    } else this.zoom(this.middle, factor, axis);
   }
   previewStage(progress: number) {
     cancelAnimationFrame(this.recoil);

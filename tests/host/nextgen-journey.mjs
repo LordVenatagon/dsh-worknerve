@@ -287,7 +287,9 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await select(failed);
   await snap('journey-11-compare');
   await click(button('清空共同观察'), 240);
-  await key('-');
+  // Widen only the timeline without leaving this task. Linked zoom-out
+  // at the fitted scale now deliberately restores the saved overview.
+  await key('[');
   await expect(app()).toHaveAttribute('data-task', 'T-104-4-4');
   await click(attr('label', 'PH-104-4').first());
   await assertRestored(test, 'return to the test workspace explicitly');
@@ -358,7 +360,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   assert.ok(content.y + content.height <= phone.height + 1, 'the last line stays in the viewport');
   await checkVisible(button('地图工具'));
   await button('地图工具').click();
-  for (const name of ['拉近', '拉远', '查看全部范围', '全景导航']) await checkVisible(button(name));
+  for (const name of ['拉近', '返回总览', '查看全部范围', '全景导航']) await checkVisible(button(name));
   await key('Escape');
   await select(failed);
   await checkVisible(attr('map-task', 'T-104-4-4'));
