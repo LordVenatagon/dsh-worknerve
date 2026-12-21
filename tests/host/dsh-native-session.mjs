@@ -234,7 +234,14 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
       await expect(summary.last()).toContainText(expected);
       return summary.last();
     };
-    await detail();
+    // Lin exercises the parent requirement across restart. On Zhou's
+    // installation, ask for the full task projection as well as the plan.
+    await page.locator('[data-label="R-101"]').click();
+    await page.getByText('Release preparation', { exact: true }).first().click();
+    const inspector = page.locator('#mp-inspector');
+    await inspector.locator('[data-target="PH-101-1"]').click();
+    await inspector.locator('[data-target="' + taskId + '"]').click();
+    await inspector.locator('[data-associate="' + taskId + '"]').click();
     await click('关联并设为主目标');
     await click('确认设为主目标');
     await page.getByRole('button', { name: '取消主目标' }).waitFor();
@@ -257,6 +264,11 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
     await click('返回会话');
     const pending = await ask('反馈有没有收到？', 2, '交付日待核');
     await expect(pending).not.toContainText('2026-12-20');
+    const unavailable = page.getByText(/本地演练未取得业务摘要/);
+    const contexts = page.getByText(/业务上下文 · 已授权当前任务/);
+    await send('读取业务上下文');
+    await expect(unavailable).toHaveCount(1);
+    await expect(contexts).toHaveCount(0);
     await map();
     await click('合成数据与连接');
     await expect(app).toContainText('来源字段异常已记录', { timeout: 22000 });
@@ -275,6 +287,9 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
     await click('返回会话');
     const denied = await ask('核实错误后还能看到旧改期吗？', 3, '已隔离错误排期');
     await expect(denied).not.toContainText('2026-12-20');
+    await send('读取业务上下文');
+    await expect(unavailable).toHaveCount(2);
+    await expect(contexts).toHaveCount(0);
     await openMap();
     await page.locator('[data-mp-state=quarantined]').waitFor();
     assert.equal((await terminal('correct')).status, 'blocked');
@@ -292,6 +307,10 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
     await click('返回会话');
     const restored = await ask('重新核对第七版', 4, '2026-12-18');
     await expect(restored).not.toContainText('→');
+    await send('读取业务上下文');
+    await expect(contexts).toHaveCount(1);
+    await expect(contexts.first()).toContainText(taskId);
+    await expect(contexts.first()).toContainText('观察版本　3');
     await map();
     await ok('resume');
     await expect(app).toHaveAttribute('data-version', '4', { timeout: 12000 });
@@ -301,6 +320,9 @@ async function managed({ page, openMap, map, detail, click, send, control, termi
     assert.equal(latest.unread.length, 1);
     assert.equal((await ok('status')).cursor, 8);
     await click('返回会话');
+    await send('读取业务上下文');
+    await expect(contexts).toHaveCount(2);
+    await expect(contexts.last()).toContainText('观察版本　4');
     const final = await ask('最近一次正式改期的依据是什么？', 5, '2026-12-18 → 2026-12-22');
     await expect(final).toContainText('CEDAR-8');
     await expect(final).not.toContainText('2026-12-20');
@@ -1135,27 +1157,43 @@ try {
     await expect(page.locator('body')).toContainText(legacy.changes.at(-1).basis.id);
     await expect(page.locator('body')).toContainText(legacy.currentPlan);
     await expect(page.locator('body')).toContainText(taskId);
+    const receipts = () => page.evaluate(async args => {
+      const response = await fetch('/__worknerve_next/control', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args)
+      });
+      if (!response.ok) return [];
+      const { page: bindings } = await response.json();
+      return bindings.links.find(link => link.primary)?.activities.map(a =>
+        [a.state, a.observation, a.endReason, Number.isSafeInteger(a.readVersion)]) ?? [];
+    }, list);
+    const completed = ['completed', 'observed', 'completed', true];
+    await expect.poll(receipts).toEqual([completed]);
+    await send('读取业务上下文');
+    await expect(page.locator('body')).toContainText('业务上下文 · 已授权当前任务 ' + taskId);
+    await expect(page.locator('body')).toContainText('正文需在工作台按当前授权单独读取');
+    await expect.poll(receipts).toEqual([completed, completed]);
     await click('业务关联');
     await expect(page.locator('[data-open-business]')).toHaveCount(3);
-    await expect(page.locator('[data-native-turn]')).toHaveCount(1);
+    await expect(page.locator('[data-native-turn]')).toHaveCount(2);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('[data-open-business="' + taskId + '"]').click();
     await panel.locator('[data-associate="' + taskId + '"]').click();
-    await expect(panel.locator('[data-native-turn]')).toContainText('已完成 · 已读版本');
+    await expect(panel.locator('[data-native-turn]')).toContainText(['已完成 · 已读版本', '已完成 · 已读版本']);
     await click('回到会话');
     await click('业务关联');
     await click('返回需求动态');
     await panel.locator('[data-associate="' + taskId + '"]').waitFor();
     await page.keyboard.press('Escape');
     await click('返回会话');
-    console.log('PASS native links at three levels, isolated Turn, real schedule basis, mobile round trip');
+    console.log('PASS native links at three levels, task context and summary receipts, observed Turn ends, mobile round trip');
   });
   await trial(async ({ page, click, button, send, control }) => {
     await page.getByText(prompt, { exact: true }).first().click();
     await send('重启后核对目标');
     await expect(page.getByText(/本地演练 · 已读取业务版本/)).toHaveCount(2);
     await click('业务关联');
-    await expect(page.locator('[data-native-turn]')).toHaveCount(2);
+    await expect(page.locator('[data-native-turn]')).toHaveCount(3);
+    await expect(page.locator('[data-native-turn]')).toContainText(Array(3).fill('已完成 · 已读版本'));
     await page.locator('[data-binding-action="detach"][data-business-id="' + taskId + '"]').click();
     await click('确认解除关联');
     await expect(page.locator('[data-open-business]')).toHaveCount(2);

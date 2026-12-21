@@ -351,7 +351,8 @@ export function createNextGenWorkspaceRuntime(options: NextGenWorkspaceRuntimeOp
       if (personal && session.namespace !== personal.namespace) return;
       if (policy && session.namespace !== policy.port.namespace) return;
       const view = openView(store.principal);
-      if (view) return bindNativeSession(store, session, view.generation, () => closed || !!github && !github.visible(), !!github);
+      if (view) return bindNativeSession(store, session, view.generation, () => closed || !!github && !github.visible(),
+        taskId => openView(view.subject)?.query({ kind: 'task', taskId }), !!github);
     },
     beginControl() {
       const start = access;

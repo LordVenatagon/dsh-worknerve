@@ -164,12 +164,20 @@ test('Cedar reports and diagnostics converge, isolate a verified error and corre
   const turn = n => e.runtime.openSession(e.session).begin(n * 2, n, 1, '2026-12-20T03:30:00Z');
   const started = turn(1);
   assert.equal(started.context().currentPlan, '2026-12-20');
+  const offered = started.prepareContext();
+  assert.equal(offered.facts.context.parent.requirement.currentPlan, '2026-12-20');
   const token = old.scheduleReview.reportReceipt;
   assert.equal(view.reportSchedule(1, baseline.digest, token), false);
   assert.equal(view.reportSchedule(2, old.digest, token), true);
   assert.equal(view.reportSchedule(2, old.digest, token), true);
   assert.equal(started.context(), undefined);
-  const reported = turn(2).context();
+  assert.equal(started.businessContext(), undefined);
+  assert.equal(offered.commit(), false);
+  assert.equal(session.page().links[0].activities[0].readVersion, undefined);
+  const reportTurn = turn(2);
+  const reported = reportTurn.context();
+  assert.equal(reportTurn.businessContext().status, 'unavailable');
+  assert.equal(reportTurn.prepareContext(), undefined);
   assert.equal(reported.scheduleReview.phase, 'pending');
   assert.equal(reported.currentPlan, undefined);
   assert.equal(reported.change, undefined);
@@ -184,6 +192,7 @@ test('Cedar reports and diagnostics converge, isolate a verified error and corre
   assert.equal((await e.run('approve')).status, 'blocked');
   assert.equal((await e.run('correct')).status, 'blocked');
   const waiting = turn(3);
+  assert.equal(waiting.prepareContext(), undefined);
   const verify = await e.run('verify');
   assert.equal(verify.status, 'confirm');
   assert.equal(verify.target.unchanged, '2026-12-18');
@@ -192,7 +201,10 @@ test('Cedar reports and diagnostics converge, isolate a verified error and corre
   const isolated = await e.ok('confirm ' + verify.ticket);
   assert.equal(isolated.review.phase, 'quarantined');
   assert.equal(waiting.context(), undefined);
-  assert.equal(turn(4).context().currentPlan, undefined);
+  const quarantined = turn(4);
+  assert.equal(quarantined.context().currentPlan, undefined);
+  assert.equal(quarantined.businessContext().status, 'unavailable');
+  assert.equal(quarantined.prepareContext(), undefined);
   assert.deepEqual(events.at(-1), { type: 'closed', reason: 'schedule-quarantined' });
   for (const selector of [workspace, { ...workspace, version: 2 }, requirement, { kind: 'task', taskId: task.id },
     { kind: 'neighborhood', objectId: attachment }]) {
@@ -201,8 +213,11 @@ test('Cedar reports and diagnostics converge, isolate a verified error and corre
   assert.equal((await e.run('correct')).status, 'blocked');
   await e.restart();
   assert.equal(e.query().reason, 'schedule-quarantined');
+  assert.equal(turn(5).prepareContext(), undefined);
   assert.equal((await e.apply('approve')).review.phase, 'approved');
+  assert.equal(turn(6).prepareContext(), undefined);
   assert.equal((await e.ok('reject')).review.phase, 'quarantined');
+  assert.equal(turn(7).prepareContext(), undefined);
   await e.apply('approve');
   e.sql(db => db.exec("CREATE TRIGGER abort_change BEFORE INSERT ON schedule_review WHEN NEW.operation='correct' BEGIN SELECT RAISE(ABORT,'fail'); END"));
   assert.equal((await e.run('correct')).status, 'blocked');
@@ -218,7 +233,9 @@ test('Cedar reports and diagnostics converge, isolate a verified error and corre
   assert.equal(fixed.sourceRevision, old.sourceRevision);
   assert.equal(fixed.observedAt, old.observedAt);
   assert.equal(e.query({ ...workspace, version: 2 }).reason, 'version-unavailable');
-  assert.equal(turn(5).context().currentPlan, '2026-12-18');
+  const restored = turn(8);
+  assert.equal(restored.context().currentPlan, '2026-12-18');
+  assert.equal(restored.businessContext().context.parent.requirement.currentPlan, '2026-12-18');
   assert.equal(await e.poll(), 'replayed');
   await e.restart();
   assert.equal(e.query().snapshot.digest, fixed.digest);
@@ -231,7 +248,11 @@ test('Cedar reports and diagnostics converge, isolate a verified error and corre
     [['2026-12-18', '2026-12-22', 'CEDAR-8']]);
   assert.deepEqual(latest.requirements[0].nextNode, baseline.requirements[0].nextNode);
   assert.equal(latest.unread.length, 1);
-  assert.equal(turn(6).context().currentPlan, '2026-12-22');
+  const verified = turn(9);
+  assert.equal(verified.context().currentPlan, '2026-12-22');
+  const received = verified.prepareContext();
+  assert.equal(received.facts.context.parent.requirement.currentPlan, '2026-12-22');
+  assert.equal(received.commit(), true);
   assert.equal(await e.poll(), 'replayed');
   assert.equal((await e.ok('status')).cursor, 8);
   assert.equal(e.query().snapshot.digest, latest.digest);

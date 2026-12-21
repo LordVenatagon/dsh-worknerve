@@ -303,6 +303,33 @@ test('A bound native Turn can request its authorized task Context through the sa
   assert.equal(result.context.task.id, task.id);
   assert.ok(result.context.events.every(event => event.requirementId === req.requirementId));
   assert.ok(result.context.documents.every(document => !Object.hasOwn(document, 'text')));
+  assert.equal(a.receive(receipt), undefined);
+  assert.equal(a.session.page().links.find(l => l.primary).activities[0].readVersion, result.context.version);
+});
+
+test('A delivered task Context acknowledges only its own basis and never consumes schedule changes', async t => {
+  const { session, runtime, restart } = await environment(t, r => { r.currentPlan = r.originalPlan; r.changes = []; });
+  session.mutate(cmd(0, task, 'focus'));
+  const first = session.begin(1, 1, 1, at);
+  assert.equal(first.read(1), true);
+  first.end('completed');
+  const stale = session.begin(2, 2, 1, at).prepareContext();
+  assert.equal((await runtime.ingest(buildBuiltinNextGenRevision(2))).status, 'ok');
+  assert.equal(stale.commit(), false);
+  const second = session.begin(3, 3, 1, at);
+  const context = second.prepareContext();
+  const { status, ...expected } = runtime.query('A', { kind: 'task', taskId: task.id });
+  assert.equal(status, 'ok');
+  assert.deepEqual(context.facts, { status, context: expected });
+  assert.equal(context.commit(), true);
+  assert.equal(context.commit(), false);
+  second.end('completed');
+  const fresh = restart().openSession(host);
+  assert.deepEqual(fresh.page().links[0].activities.map(a => a.readVersion), [2, undefined, 1]);
+  const summary = fresh.begin(4, 4, 1, at).context();
+  assert.equal(summary.comparedWith, 1);
+  assert.equal(summary.changeState, 'new');
+  assert.equal(summary.changes.at(-1).next, expected.parent.requirement.currentPlan);
 });
 
 test('A Context renderer cannot return a projection after authority changes during acceptance', async t => {

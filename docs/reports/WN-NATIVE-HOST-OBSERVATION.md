@@ -1,6 +1,6 @@
 # WN Native Host Observation
 
-状态：实现候选，等待独立审查
+本机试用范围及证据见 [#167](https://github.com/LordVenatagon/dsh-worknerve/pull/167) 和[任务上下文](WN-NATIVE-CONTEXT-READ.md)。
 
 ## 目的
 
@@ -21,9 +21,8 @@
 ## 验证
 
 - `pnpm typecheck`
-- Native Session 集成测试 22/22
-- migration 重启、旧布局恢复和未知 reason 反例
-- 真实安装版 `tests/host/dsh-native-session.mjs` 的基础 Native binding/restart/revoke 路径，使用 `$env:WORKNERVE_DSH_DESKTOP_ROOT='D:\tools\dsh'`。该宿主脚本未直接断言新增 observation/endReason 字段，因此新增语义以合成集成反例为准。
+- `tests/integration/nextgen-native-session.test.mjs` 核对迁移、重启、旧布局恢复和未知 reason 反例。
+- 构建后设置 `WORKNERVE_DSH_DESKTOP_ROOT` 指向获准的本机安装目录。`node tests/host/dsh-native-session.mjs` 直接核对普通摘要和任务上下文两轮的 `observation`、`endReason`、已读版本以及重启和撤权。宿主实测覆盖正常完成。缺失结束和未知 reason 由合成集成测试验证。
 - 真实安装版 `tests/host/dsh-github.mjs --confirm-read` 的当前仓库 GitHub/Project #1 只读路径，使用同一根路径。该路径验证现有真实数据链路，不扩大企业接入授权。
 
 宿主命令依赖上述本机安装路径。未设置该环境变量的隔离审查环境将保持未运行，不作为宿主 PASS 证据。

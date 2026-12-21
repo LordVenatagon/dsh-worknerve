@@ -244,8 +244,7 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
           changed();
           let requestedPull: number | undefined, stamp: string | undefined;
           let contextMode = false;
-          const contextStamp = (result: NativeContextResult | undefined) => result?.status === 'ok'
-            ? 'context:' + JSON.stringify([result.context.version, result.context.digest, result.context.sourceRevision]) : undefined;
+          const prepare = () => contextMode ? scope.prepareContext() : scope.prepare(requestedPull);
           return {
             select(text) {
               const intent = text.trim().toLocaleLowerCase();
@@ -254,31 +253,19 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
               if (match) requestedPull = Number(match[1]);
             },
             issue() {
-              if (contextMode) {
-                const result = scope.businessContext();
-                if (!result || result.status !== 'ok') return false;
-                stamp = contextStamp(result);
-                return true;
-              }
               // Persist no pending business payload. The opaque stamp includes
               // the comparison cursor as well as the observed workspace.
-              stamp = scope.prepare(requestedPull)?.stamp;
+              stamp = prepare()?.stamp;
               return stamp !== undefined;
             },
             receive(live, accept) {
-              if (contextMode) {
-                const result = scope.businessContext();
-                const currentStamp = contextStamp(result);
-                if (!result || !stamp || currentStamp !== stamp || !live()) return;
-                if (accept && !accept(result)) return;
-                const verified = scope.businessContext();
-                if (!verified || contextStamp(verified) !== stamp || !live()) return;
-                return verified;
-              }
-              const selection = scope.prepare(requestedPull);
+              const selection = prepare();
               if (!selection || selection.stamp !== stamp || !live()) return;
               if (accept && !accept(selection.facts)) return;
-              if (live() && selection.commit()) return selection.facts;
+              // The receiver can change authority synchronously. Reopen
+              // the authorized projection before acknowledging its version.
+              const verified = contextMode && accept ? prepare() : selection;
+              if (verified?.stamp === stamp && live() && verified.commit()) return verified.facts;
             },
             end(outcome, observation) { scope.end(outcome, observation); changed(); }
           };
