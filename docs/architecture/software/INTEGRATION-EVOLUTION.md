@@ -793,7 +793,7 @@ sequenceDiagram
  participant X as Reactive / Context
  F->>G: Verified invalid group + exact evidence
  G->>G: Fence invalidate / quarantine
- G->>X: Block affected reads / delivery; cancel stale basis
+ G->>X: Block affected reads / delivery, cancel stale basis
  F->>M: Independently verified and approved D2
  M->>R: Activate exact D2 / new generation
  R->>D: Correct authorized source evidence with CAS
@@ -801,7 +801,7 @@ sequenceDiagram
  alt same current basis and independent output verified
  G->>X: Release verified groups / rebuild lawful projection
  else failed / conflicting / revoked / missing evidence
- G->>X: Retain unknown / quarantine; reopen case
+ G->>X: Retain unknown / quarantine, reopen case
  end
 ```
 
