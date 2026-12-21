@@ -44,7 +44,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function activities(items: readonly NativeActivity[]) {
     return items.map(a => h('small', { key: a.start, 'data-native-turn': a.turn },
-      '第 ' + a.turn + ' 轮 · ' + states[a.state] + (a.readVersion ? ' · 已读版本 ' + a.readVersion : ' · 未确认读取')));
+      '第 ' + a.turn + ' 轮 · ' + states[a.state] + (a.observation === 'unknown' ? ' · 观测不完整' : '') +
+      (a.readVersion ? ' · 已读版本 ' + a.readVersion : ' · 未确认读取')));
   }
 
   function Links({ address, target }: { address: Choice; target?: BusinessTarget }) {

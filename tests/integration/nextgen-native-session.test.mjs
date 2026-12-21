@@ -77,7 +77,10 @@ test('Explicit native links, future scope and witnessed Turn are independent and
   assert.equal(resumed.begin(5, 5, claim, at), undefined);
   assert.equal(pending.context(), undefined);
   assert.equal(resumed.page(phase).related[0].activities[0].state, 'unknown');
+  assert.equal(resumed.page(phase).related[0].activities[0].observation, 'unknown');
   assert.equal(resumed.page(task).related[0].activities[0].state, 'completed');
+  assert.equal(resumed.page(task).related[0].activities[0].observation, 'observed');
+  assert.equal(resumed.page(task).related[0].activities[0].endReason, 'completed');
   assert.equal(resumed.begin(4, 4, 3, at), undefined);
   assert.equal(resumed.mutate(cmd(3, phase, 'clear')).revision, 4);
   assert.equal(resumed.begin(5, 5, 4, at), undefined);
@@ -317,6 +320,17 @@ test('A Context renderer cannot return a projection after authority changes duri
   assert.equal(a.receive(receipt, () => { a.runtime.revoke('A'); return true; }), undefined);
 });
 
+test('An unrecognized host Turn end reason stays an observed unknown outcome', async t => {
+  const a = await exerciseAgent(t);
+  a.queue();
+  a.start();
+  a.event('turn/end', { turn: 1, reason: { kind: 'max-tokens' } });
+  const activity = a.session.page(req).links[0].activities[0];
+  assert.equal(activity.state, 'unknown');
+  assert.equal(activity.observation, 'observed');
+  assert.equal(activity.endReason, 'unknown');
+});
+
 test('Cleanup always has the same shape, is scoped to this session, and cannot remove a restored target', async t => {
   const a = await exerciseAgent(t);
   const prepare = { mode: 'prepare', operation: 'discard', generation: 1 };
@@ -385,6 +399,9 @@ const choice = (target, revision, action = 'attach', version = 2) =>
   ({ ...cmd(revision, target, action), version });
 const dropCapacity = `DROP TABLE nextgen_native_delivery;
     DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=10;
+    ALTER TABLE nextgen_native_turn DROP COLUMN end_reason;
+    ALTER TABLE nextgen_native_turn DROP COLUMN observation;
+    DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=11;
     ALTER TABLE nextgen_session_scope DROP COLUMN capacity_version;
     ALTER TABLE nextgen_session_scope DROP COLUMN reserved;
     DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=9;`;

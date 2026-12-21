@@ -1,4 +1,4 @@
-import type { BusinessTarget, NativeActivity, NativeOutcome, VerifiedSession } from '@worknerve/contracts/nextgen';
+import type { BusinessTarget, NativeActivity, NativeObservation, NativeOutcome, VerifiedSession } from '@worknerve/contracts/nextgen';
 
 import { targetPath } from './session-targets.ts';
 
@@ -62,6 +62,14 @@ export const sessionDeliveryMigration = {
   `)
 };
 
+export const sessionObservationMigration = {
+  version: 11, name: 'nextgen-native-observation', revision: 'nextgen-native-observation-2026-12-21',
+  apply: (db: Database) => db.exec(`
+    ALTER TABLE nextgen_native_turn ADD COLUMN end_reason TEXT CHECK(end_reason IN ('completed','failed','cancelled','unknown'));
+    ALTER TABLE nextgen_native_turn ADD COLUMN observation TEXT NOT NULL DEFAULT 'unknown' CHECK(observation IN ('observed','unknown'));
+  `)
+};
+
 const limit = 16;
 function partition(s: Scope) {
   // A compatible instance switch retires execution handles, not explicit
@@ -107,11 +115,13 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
       const additionLimit = edges.length >= limit ? 'full' as const : reserved >= limit ? 'release' as const : undefined;
       return { revision, primary: (head?.primary_edge ?? null) as string | null, edges, reserved, additionLimit };
     }
-    const activities = (edge: string): NativeActivity[] => all(`SELECT start,turn,state,owner,observed_at,read_version
+    const activities = (edge: string): NativeActivity[] => all(`SELECT start,turn,state,owner,observed_at,end_reason,observation,read_version
        FROM nextgen_native_turn WHERE edge=? AND verifiable=1 ORDER BY start DESC LIMIT 5`, edge).map(row => ({
       start: row.start, turn: row.turn, observedAt: row.observed_at,
       // No end event was witnessed before the trusted owner stopped.
       state: row.state === 'running' && row.owner !== owner ? 'unknown' : row.state,
+      observation: row.state === 'running' && row.owner !== owner ? 'unknown' : row.observation,
+      ...(row.end_reason === null ? {} : { endReason: row.end_reason }),
       ...(row.read_version === null ? {} : { readVersion: row.read_version })
     }));
 
@@ -175,8 +185,8 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
     function begin(start: number, turn: number, revision: number, observedAt: string, edge: string, since: number, version: number) {
       db.exec('BEGIN IMMEDIATE');
       try {
-        const added = current(s, version) && !!run(`INSERT INTO nextgen_native_turn(scope,start,turn,edge,revision,owner,state,observed_at)
-          SELECT s.scope,?,?,s.primary_edge,s.revision,?,'running',? FROM nextgen_session_scope s
+        const added = current(s, version) && !!run(`INSERT INTO nextgen_native_turn(scope,start,turn,edge,revision,owner,state,observed_at,observation)
+          SELECT s.scope,?,?,s.primary_edge,s.revision,?,'running',?,'unknown' FROM nextgen_session_scope s
           JOIN nextgen_session_edge e ON e.edge=s.primary_edge AND e.scope=s.scope AND e.removed IS NULL
           WHERE s.scope=? AND s.revision=? AND e.edge=? AND e.visible_since=? AND NOT EXISTS
             (SELECT 1 FROM nextgen_native_turn WHERE scope=s.scope AND start>=?)`,
@@ -215,9 +225,9 @@ export function sessionRecords(db: Database, writer: string, current: (s: Scope,
         return true;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
     }
-    function end(start: number, outcome: Exclude<NativeOutcome, 'running'>) {
-      return !!run(`UPDATE nextgen_native_turn SET state=? WHERE scope=? AND start=? AND owner=? AND state='running'`,
-        outcome, scope, start, owner).changes;
+    function end(start: number, outcome: Exclude<NativeOutcome, 'running'>, observation: NativeObservation = outcome === 'unknown' ? 'unknown' : 'observed') {
+      return !!run(`UPDATE nextgen_native_turn SET state=?, end_reason=?, observation=? WHERE scope=? AND start=? AND owner=? AND state='running'`,
+        outcome, outcome, observation, scope, start, owner).changes;
     }
     // Private host subscription eligibility is independent of admission.
     const observing = () => !!one('SELECT 1 FROM nextgen_session_edge WHERE scope=? AND removed IS NULL LIMIT 1', scope);

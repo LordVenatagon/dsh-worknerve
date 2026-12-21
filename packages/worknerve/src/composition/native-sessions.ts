@@ -1,6 +1,6 @@
 import { compareDelivered } from './session-changes.ts';
 import type {
-  BindingAction, BindingLabel, BusinessTarget, NativeContextResult, NativeOutcome, VerifiedSession
+  BindingAction, BindingLabel, BusinessTarget, NativeContextResult, NativeObservation, NativeOutcome, VerifiedSession
 } from '@worknerve/contracts/nextgen';
 import type { createNextGenStore } from '../infrastructure/nextgen-store.ts';
 import { githubSummary } from '../domains/context/github.ts';
@@ -185,8 +185,8 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
         const current = prepare(requested);
         return !!current && current.facts.version === version && current.commit();
       },
-      end(outcome: Exclude<NativeOutcome, 'running'>) {
-        return valid() && records.end(start, outcome);
+      end(outcome: Exclude<NativeOutcome, 'running'>, observation?: NativeObservation) {
+        return valid() && records.end(start, outcome, observation);
       }
     };
   }

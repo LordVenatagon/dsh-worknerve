@@ -48,7 +48,7 @@ type ToolTurn<Result> = {
   select(text: string): void;
   issue(): boolean;
   receive(live: () => boolean, accept?: (value: Result) => boolean): Result | undefined;
-  end(outcome: Exclude<NativeOutcome, 'running'>): void;
+  end(outcome: Exclude<NativeOutcome, 'running'>, observation?: 'observed' | 'unknown'): void;
 };
 type ToolSession<Admission, Result> = {
   valid(): boolean;
@@ -157,8 +157,9 @@ export function registerTurnTool<Admission, Result>(ctx: any, trial: Pick<Native
         if (type === 'turn/end') {
           const reason = data.reason?.kind;
           record.active = undefined;
-          active.scope.end(active.ambiguous || !active.entered ? 'unknown' : reason === 'completed' ? 'completed' :
-            reason === 'error' ? 'failed' : reason === 'cancelled' || reason === 'aborted' ? 'cancelled' : 'unknown');
+          const outcome = active.ambiguous || !active.entered ? 'unknown' : reason === 'completed' ? 'completed' :
+            reason === 'error' ? 'failed' : reason === 'cancelled' || reason === 'aborted' ? 'cancelled' : 'unknown';
+          active.scope.end(outcome, 'observed');
         }
       } catch { record.active = undefined; }
     };
@@ -279,7 +280,7 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
               if (accept && !accept(selection.facts)) return;
               if (live() && selection.commit()) return selection.facts;
             },
-            end(outcome) { scope.end(outcome); changed(); }
+            end(outcome, observation) { scope.end(outcome, observation); changed(); }
           };
         }
       };

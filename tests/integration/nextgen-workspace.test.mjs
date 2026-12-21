@@ -90,7 +90,8 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
         { version: 7, name: 'nextgen-test-targets' },
         { version: 8, name: 'nextgen-session-targets' },
         { version: 9, name: 'nextgen-session-capacity' },
-        { version: 10, name: 'nextgen-native-delivery' }
+        { version: 10, name: 'nextgen-native-delivery' },
+        { version: 11, name: 'nextgen-native-observation' }
       ], 'NextGen schema migrations are recorded in order');
     } finally { db.close(); }
   }
@@ -589,7 +590,7 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
       assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       const rows = db.prepare('SELECT * FROM worknerve_schema_migration ORDER BY version').all();
-      assert.equal(rows.length, 10);
+      assert.equal(rows.length, 11);
       if (ledger) assert.deepEqual(rows, ledger);
       ledger = rows;
     });
