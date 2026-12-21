@@ -1,3 +1,4 @@
+import { calendarMark } from './calendarReference.ts';
 import { day, iso } from './data.ts';
 import { inFrame, linked, traceInfo } from './connections.ts';
 import type { CameraDriver } from './camera.ts';
@@ -76,13 +77,13 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   const late = dark ? '#ff9382' : '#c84839';
   const from = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
   const to = Math.ceil(inverse({ x: w, y: h }).x / unit);
-  const today = day(nav.view.today) * unit;
+  const today = nav.clock.at * unit;
   ctx.save();
   ctx.lineJoin = ctx.lineCap = 'round';
   for (let i = from; i <= to; i++) {
     const dow = (i + 4) % 7;
     const u = x(i * unit);
-    const calendar = px >= 8 ? nav.view.calendar.get(iso(i)) : undefined;
+    const calendar = px >= 8 ? calendarMark(nav.view, iso(i)) : undefined;
     if (px >= 8 && (calendar || dow === 6 || dow === 0)) {
       ctx.fillStyle = calendar?.kind === 'holiday' ? (dark ? '#977bff26' : '#8368cd18')
         : calendar ? (dark ? '#e3af551a' : '#eab45812')
@@ -92,8 +93,8 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     if (dow === 1 || px >= 36) line({ x: u, y: 0 }, { x: u, y: h },
       dark ? (dow === 1 ? '#ffffff13' : '#ffffff07') : (dow === 1 ? '#49697a15' : '#49697a08'), 1);
   }
-  ctx.setLineDash([3, 5]);
-  line({ x: x(today), y: 0 }, { x: x(today), y: h }, accent + '74', 1.25);
+  ctx.setLineDash([4, 3]);
+  line({ x: x(today), y: 0 }, { x: x(today), y: h }, accent + 'aa', 1.5);
   ctx.setLineDash([]);
   // A focused phase uses this same calendar grid. Its parent line and
   // branches keep their dates in the interactive foreground.
@@ -111,7 +112,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       ctx.fillStyle = dark ? '#ffffff08' : '#3669a609';
       ctx.fillRect(0, top, w, rowPitch * z);
     }
-    line({ x: 0, y: top }, { x: w, y: top }, dark ? '#ffffff1c' : '#42628021', 1);
+    if (nav.inlineRows) line({ x: 0, y: top }, { x: w, y: top }, dark ? '#ffffff1c' : '#42628021', 1);
   }
   // Activity footprints come from the business objects, never from random
   // decoration. Their lower contrast at close range leaves room for evidence.
@@ -163,30 +164,14 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     ctx.save();
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
     const track = r.path.map(point);
-    const size = clamp(2 * z ** .28, 1.2, 3);
-    const current = r.path.findIndex(p => 'source' in p && p.source === r.row.current);
     const next = r.stops.find(p => p.id === req.nextNode?.id);
     const selected = r.stops.find(s => s.id === chosen?.phase);
     const end = point(r.finish);
     if (track.length > 1) {
-      connect(ctx, track, paper, size + 4);
-      ctx.setLineDash([Math.max(4, size * 1.2), Math.max(4, size * 1.6)]);
-      connect(ctx, track, color + '83', size * .65);
+      // A dashed route relates stages. Only a sourced interval gets a band.
+      ctx.setLineDash([4, 5]);
+      connect(ctx, track, color + '79', 1.25);
       ctx.setLineDash([]);
-      const length = req.lifecycle === 'completed' ? track.length : current + 1;
-      if (length > 1) connect(ctx, track.slice(0, length), dark ? '#849bab' : '#8496ab', size);
-      if (current >= 0 && next?.date) {
-        const pair = [track[current], point(next)];
-        connect(ctx, pair, color + '12', size * 2.6);
-        connect(ctx, pair, color, size * 1.26);
-        if (Math.abs(pair[1].x - pair[0].x) > 46) {
-          const [a, b] = pair;
-          const u = (a.x + b.x) / 2, k = (a.y + b.y) / 2;
-          ctx.save(); ctx.translate(u, k); ctx.rotate(Math.atan2((b.y - a.y) * 2.15, b.x - a.x));
-          ctx.beginPath(); ctx.moveTo(-3, -3); ctx.lineTo(1, 0); ctx.lineTo(-3, 3);
-          ctx.strokeStyle = paper; ctx.lineWidth = 1.9; ctx.stroke(); ctx.restore();
-        }
-      }
     }
     if (r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
       ctx.globalAlpha = alpha * smooth(1.06, 1.66, z);
@@ -278,25 +263,30 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
         ctx.font = 'bold 15px Segoe UI'; ctx.fillStyle = color; ctx.fillText('?', pt.x - 3.7, pt.y + 5);
         continue;
       }
-      if (active || stop === selected || hot === stop.key) arc(ctx, pt, rr * 1.55, color + (highlighted ? '36' : '27'));
+      // Clear terminal ticks even at overview zoom. The check and diamond
+      // denote completion and the next milestone, never a start time.
+      const wide = active || stop === selected || hot === stop.key;
+      const tick = Math.max(3, rr * (wide ? 1.1 : 1.32));
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
       if (stop === next && rr > 4) {
-        ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = paper; ctx.strokeStyle = color; ctx.lineWidth = Math.max(2, rr * .32);
-        ctx.beginPath(); ctx.roundRect(-rr, -rr, 2 * rr, 2 * rr, rr * .26); ctx.fill(); ctx.stroke(); ctx.restore();
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = paper; ctx.strokeStyle = color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(-rr, -rr, 2 * rr, 2 * rr, 1); ctx.fill(); ctx.stroke();
+      } else if (done && rr > 3.5) {
+        ctx.strokeStyle = color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-rr, 0); ctx.lineTo(-rr * .33, rr * .66);
+        ctx.lineTo(rr, -rr * .75); ctx.stroke();
       } else {
-        arc(ctx, pt, rr + 2, paper);
-        arc(ctx, pt, rr, done ? color : paper, color, active ? 3 : 1.7);
-        if (active) arc(ctx, pt, rr * .48, color);
-        if (done && rr > 4) {
-          ctx.beginPath(); ctx.moveTo(pt.x - rr * .52, pt.y); ctx.lineTo(pt.x - rr * .12, pt.y + rr * .4);
-          ctx.lineTo(pt.x + rr * .55, pt.y - rr * .38); ctx.strokeStyle = paper; ctx.lineWidth = 1.7; ctx.stroke();
-        }
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.roundRect(wide ? -2 : -1.2, -tick, wide ? 4 : 2.4, 2 * tick, 1.2); ctx.fill();
+        if (wide) ctx.fillRect(-5, -tick, 10, 2.5);
       }
+      ctx.restore();
     }
     if (on(end) && z > .45) {
-      if (track.at(-1) && r.path.at(-1) === r.finish) arc(ctx, end, 5, paper, color, 2);
       const top = end.y - (nav.inlineRows ? 21 : 29);
-      line({ x: end.x, y: end.y - 8 }, { x: end.x, y: top }, r.row.late ? late : color, 1.7);
+      line({ x: end.x, y: end.y }, { x: end.x, y: top }, r.row.late ? late : color, 1.7);
       ctx.beginPath(); ctx.moveTo(end.x, top); ctx.lineTo(end.x + 13, top + 4);
       ctx.lineTo(end.x, top + 9); ctx.fillStyle = r.row.late ? late : color; ctx.fill();
     }

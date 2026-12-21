@@ -1,3 +1,11 @@
+import { createLanguagePicker } from './languagePicker.ts';
+import { msg, term, useLanguage } from './locale.ts';
+import { bindMapInput } from './mapInput.ts';
+import { stageChoices } from './stageMarks.ts';
+import { recordChoices } from './track.ts';
+import type { ZoomAxis } from './viewport.ts';
+import { useColorScheme } from './colorScheme.ts';
+import { watchClock } from './calendarReference.ts';
 import { personalPanel } from './personalPanel.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { lifecycle } from './lifecycle.ts';
@@ -7,7 +15,7 @@ import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
 import { choiceFor, type Spotlight } from './attention.ts';
 import { CameraDriver } from './camera.ts';
-import { kinds, keyOf, neighbors, type Filter, type View, type Target } from './data.ts';
+import { day, md, project, kinds, keyOf, neighbors, type Filter, type View, type Target } from './data.ts';
 import { projection, type Node as Landmark } from './geometry.ts';
 import { draw, colors } from './network.ts';
 import { traceInfo } from './connections.ts';
@@ -54,7 +62,7 @@ interface Props {
   schedule?: ScheduleHealth;
   failure: string;
 }
-type Menu = 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
+type Menu = 'records' | 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
 function markTerms(h: any, text: string, query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -67,17 +75,30 @@ function markTerms(h: any, text: string, query: string) {
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('./native.ts').NativeUI) {
   const h = React.createElement;
+  const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
-  const readTheme = () => theme?.getTheme()?.active?.colorScheme === 'dark';
-  return function Surface({ view: v, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
+  return function Surface({ view: sourceView, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
     const [, redraw] = React.useState(0);
+    const { choice, language } = useLanguage(React);
+    const [zone, setZone] = React.useState(sourceView.displayZone);
+    const localView = React.useRef<{ source: View; view: View } | null>(null);
+    if (localView.current?.source !== sourceView || localView.current.view.displayZone !== zone || localView.current.view.language !== language) {
+      localView.current = { source: sourceView, view: sourceView.displayZone === zone && sourceView.language === language
+        ? sourceView : project(sourceView.snapshot, sourceView.viewer, zone) };
+    }
+    const v = localView.current.view;
     const driver = React.useRef<CameraDriver | null>(null);
     const nav = driver.current ??= new CameraDriver(v, () => redraw(n => n + 1));
-    const [dark, setDark] = React.useState(readTheme());
+    React.useEffect(() => watchClock(time => {
+      setZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+      nav.setClock(time);
+    }), [nav]);
+    const { dark, switchTheme } = useColorScheme(React, theme);
+    const [zoomAxis, setZoomAxis] = React.useState<ZoomAxis>('both');
     const [indexOpen, setIndex] = React.useState(true);
     const [pins, keep] = React.useState(new Map<string, Target>());
     const [pairing, setCompared] = React.useState<Target[]>([]);
@@ -89,6 +110,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
+    const [recordGroup, setRecordGroup] = React.useState<{ task: string; keys: string[] } | null>(null);
+    const [stageIds, setStageIds] = React.useState<string[]>([]);
     const [menu, menuSet] = React.useState<Menu>(null);
     const [mineReq, setMineReq] = React.useState<string | undefined>(undefined);
     const [query, filterText] = React.useState('');
@@ -121,37 +144,37 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const reviewedRequirement = review && v.snapshot.requirements.find(r => r.id === 'R-101');
     const reviewedChange = reviewedRequirement?.changes.at(-1);
     const reviewLabel = review && {
-      available: '核对改期', pending: '交付待核', quarantined: '已隔离', approved: '已隔离',
-      restored: '已纠偏', resuming: '复验中', verified: '已复验'
+      available: msg('核对改期'), pending: msg('交付待核'), quarantined: msg('已隔离'), approved: msg('已隔离'),
+      restored: msg('已纠偏'), resuming: msg('复验中'), verified: msg('已复验')
     }[review.phase];
     const blocked = review?.phase === 'pending' || !!schedule && schedule !== 'current' && schedule !== 'connecting';
     const tests = v.snapshot.testSources;
     const tasks = v.snapshot.taskSources;
-    const taskWarning = tasks?.some(s => s.state === 'unavailable') ? '任务源断连'
-      : tasks?.some(s => s.coverage === 'missing') ? '任务暂缺'
-      : tasks?.some(s => s.coverage === 'withdrawn') ? '归属已撤回' : undefined;
-    const sourceNote = tasks ? '需求第 ' + v.snapshot.sourceRevision + ' 版。两个任务来源可以分别更新。'
-      : tests ? tests.map(source => source.source + (source.state === 'current' ? ' 已观察至 ' : ' 断连，最后观察于 ')
+    const taskWarning = tasks?.some(s => s.state === 'unavailable') ? msg('任务源断连')
+      : tasks?.some(s => s.coverage === 'missing') ? msg('任务暂缺')
+      : tasks?.some(s => s.coverage === 'withdrawn') ? msg('归属已撤回') : undefined;
+    const sourceNote = tasks ? msg('需求第 ') + v.snapshot.sourceRevision + msg(' 版。两个任务来源可以分别更新。')
+      : tests ? tests.map(source => source.source + (source.state === 'current' ? msg(' 已观察至 ') : msg(' 断连，最后观察于 '))
       + v.time(source.observedAt)).join('。') : review ? {
-      available: (reviewedChange?.basis ? 'R-101 改期依据为“' + reviewedChange.basis.label + '”。' : '') +
-        '如验收日被当成交付日，请报告这条改期。',
-      pending: 'R-101 交付待核。' + (review.reported ? '已收到你的报告。' : '') +
-        (review.diagnostic ? '来源字段异常已记录。' : '') + '当前仅显示上次记录，请勿据此安排交付。',
-      quarantined: '错误排期已隔离。', approved: '错误排期已隔离。',
-      restored: '已修正第 7 版的日期解释。' +
-        (reviewedRequirement ? '交付日仍为 ' + reviewedRequirement.currentPlan + '。' : '') + '等待恢复读取。',
-      resuming: '已恢复读取，正在核对第 8 版改期。',
-      verified: '已复验第 8 版。' + (reviewedChange
-        ? 'R-101 正式交付从 ' + reviewedChange.prior + ' 改到 ' + reviewedChange.next + '。' : '')
+      available: (reviewedChange?.basis ? msg('R-101 改期依据为“') + reviewedChange.basis.label + '”。' : '') +
+        msg('如验收日被当成交付日，请报告这条改期。'),
+      pending: msg('R-101 交付待核。') + (review.reported ? msg('已收到你的报告。') : '') +
+        (review.diagnostic ? msg('来源字段异常已记录。') : '') + msg('当前仅显示上次记录，请勿据此安排交付。'),
+      quarantined: msg('错误排期已隔离。'), approved: msg('错误排期已隔离。'),
+      restored: msg('已修正第 7 版的日期解释。') +
+        (reviewedRequirement ? msg('交付日仍为 ') + reviewedRequirement.currentPlan + '。' : '') + msg('等待恢复读取。'),
+      resuming: msg('已恢复读取，正在核对第 8 版改期。'),
+      verified: msg('已复验第 8 版。') + (reviewedChange
+        ? msg('R-101 正式交付从 ') + reviewedChange.prior + msg(' 改到 ') + reviewedChange.next + '。' : '')
     }[review.phase] : schedule && {
-      connecting: '正在核对 R-101 的两页来源，暂时显示上次确认的计划。',
-      current: replay?.sourceNote ?? (clock === 'trial' ? 'R-101 改期由独立合成来源自动送达。跨日演练在两次改期后暂停来源更新。'
-        : 'R-101 改期和交付物由独立合成来源自动送达。其他需求保留原计划。'),
-      gap: 'R-101 缺少中间版本，正在补读。当前显示上次确认的计划和交付物。',
-      invalid: 'R-101 来源内容不一致，正在重试。仍显示上次确认的计划。',
-      unavailable: 'R-101 暂时连不上来源，正在重试。仍显示上次确认的计划。'
+      connecting: msg('正在核对 R-101 的两页来源，暂时显示上次确认的计划。'),
+      current: replay?.sourceNote ?? (clock === 'trial' ? msg('R-101 改期由独立合成来源自动送达。跨日演练在两次改期后暂停来源更新。')
+        : msg('R-101 改期和交付物由独立合成来源自动送达。其他需求保留原计划。')),
+      gap: msg('R-101 缺少中间版本，正在补读。当前显示上次确认的计划和交付物。'),
+      invalid: msg('R-101 来源内容不一致，正在重试。仍显示上次确认的计划。'),
+      unavailable: msg('R-101 暂时连不上来源，正在重试。仍显示上次确认的计划。')
     }[schedule];
-    const syncNote = refreshing ? '正在更新，仍显示上次数据。' : '正在确认来源更新，请勿重复操作。';
+    const syncNote = refreshing ? msg('正在更新，仍显示上次数据。') : msg('正在确认来源更新，请勿重复操作。');
     const waiting = pendingAction !== null || refreshing;
     const [motion, allowMotion] = React.useState(true);
     const [foreground, setForeground] = React.useState(true);
@@ -239,14 +262,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       : temporary;
     layout(() => {
       const el = root.current!, board = plane.current!;
-      const unbind = nav.bind(el, board);
+      nav.root = el;
+      const unbind = bindMapInput(nav, el, board);
       // The native sidebar keeps focus after opening a panel. Move it once
       // so the first map shortcut works without intercepting other DSH tabs.
       if (el.getClientRects().length) el.focus({ preventScroll: true });
       const observer = new ResizeObserver(() => nav.resize({ width: board.clientWidth, height: board.clientHeight }));
       observer.observe(board);
       nav.resize({ width: board.clientWidth, height: board.clientHeight });
-      const off = theme?.subscribe(() => setDark(readTheme()));
       const hoverEvents = new AbortController();
       const options = { signal: hoverEvents.signal };
       let timer = 0;
@@ -279,7 +302,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         if (place) hover(place);
       }, options);
       for (const event of ['pointerleave', 'pointerdown', 'wheel', 'keydown']) board.addEventListener(event, hide, options);
-      return () => { clearTimeout(timer); hoverEvents.abort(); unbind(); off?.(); observer.disconnect(); };
+      return () => {
+        clearTimeout(timer);
+        hoverEvents.abort();
+        unbind();
+        nav.stop();
+        nav.root = null;
+        observer.disconnect();
+      };
     }, []);
     layout(() => {
       const batch = pending.current;
@@ -489,9 +519,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       const auto = nav.world.today.marks.get(req);
       const base = choiceFor(auto, target.id);
       const type = target.kind === 'document' ? v.documents.get(target.id)?.kind : '';
-      const name = type === 'design' ? '设计文档' : type === 'brief' ? '需求说明' : kinds[target.kind];
+      const name = type === 'design' ? msg('设计文档') : type === 'brief' ? msg('需求说明') : term(kinds[target.kind]);
       const mark: Spotlight = { target, label: base?.label ?? name, fixed: true, task: base?.task,
-        anchor: route.row.current?.id ?? req, reason: '你已将它保留在这条路线，关闭地图后恢复自动推荐。' };
+        anchor: route.row.current?.id ?? req, reason: msg('你已将它保留在这条路线，关闭地图后恢复自动推荐。') };
       marks.set(req, mark);
     }
     const goMineItem = (item: MineItem) => {
@@ -502,6 +532,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const local = nav.local;
     const whole = nav.whole;
+    const scoped = !!local || !!whole;
+    const activeAxis = scoped ? 'time' : zoomAxis;
+    const atFrame = scoped && nav.atFrame;
+    const zoomOut = atFrame ? msg('返回总览') : msg('拉远');
     if (local) {
       const mark = focusSpotlight(v, local.stage.source, local.branch?.source);
       if (mark) marks.set(local.route.row.r.id, mark);
@@ -531,6 +565,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         close();
         nav.locate(when, target.req, target, onReturn);
       },
+      chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },
+      chooseStage: keys => { setStageIds(keys); toggle('stages'); },
       showMine: req => toggle('mine', req),
       compare: compared,
       acknowledged: new Set(acknowledged),
@@ -727,8 +763,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, [reading]);
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
+      const picker = (e.target as Element).closest('.wn-language');
+      if (picker && (picker.querySelector('[role=menu]') || ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key))) return;
+      const input = (e.target as Element).closest('input,textarea,select,[contenteditable]');
+      if (input && key !== 'Tab' && menu !== 'search' && !(key === 'Escape' && menu)) return;
       if (key === 'Tab' && (menu || detail)) {
-        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,summary,[tabindex="0"])')];
+        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,select,textarea,summary,[tabindex="0"])')];
         const end = options.at(-1);
         if (e.shiftKey && e.target === options[0]) end?.focus();
         else if (!e.shiftKey && e.target === end) options[0]?.focus();
@@ -761,8 +801,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       else if (e.altKey && key === 'ArrowLeft') previous();
       else if (key === '?') toggle('help');
       else if (key === '0') nav.fit();
-      else if (key === '[' || key === ']') nav.zoom(nav.middle, key === ']' ? 1.25 : .8, true);
-      else if (key === '+' || key === '=' || key === '-') nav.zoom(nav.middle, key === '-' ? .8 : 1.25);
+      else if (key === '[' || key === ']') nav.zoom(nav.middle, key === ']' ? 1.25 : .8, 'time');
+      else if (key === '+' || key === '=' || key === '-') nav.zoomStep(key === '-' ? .8 : 1.25, activeAxis);
       else if (e.shiftKey && local && (key === 'ArrowLeft' || key === 'ArrowRight')) {
         if (!e.repeat) nav.adjacent(key === 'ArrowLeft' ? -1 : 1);
       }
@@ -802,100 +842,100 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (menu === 'search') root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     }, [cursor, query]);
     const filters: [Filter, string, string][] = [
-      ['all', '全部需求', 'map'],
-      ['active', '进行中', 'layers'], ['late', '超过计划', 'clock'], ['blocked', '有受阻任务', 'alert'],
-      ['changed', '有改期', 'change'], ['completed', '已完成', 'check']
+      ['all', msg('全部需求'), 'map'],
+      ['active', msg('进行中'), 'layers'], ['late', msg('超过计划'), 'clock'], ['blocked', msg('有受阻任务'), 'alert'],
+      ['changed', msg('有改期'), 'change'], ['completed', msg('已完成'), 'check']
     ];
     const activeFilter = filters.find(f => f[0] === c.filter);
     const [overview, toggleOverview] = React.useState(false);
     const playButton = () => !schedule && !tasks && h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
-      'aria-label': playing ? '暂停演示变化' : '播放演示变化', disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
-      onClick: simulate, title: tests ? '逐次查看独立验证、来源断连和同目标复测' : '仅推进合成来源，逐次显示改期、设计修订、修复和复测' },
-      icon(h, playing ? 'pause' : 'play', 14), playing ? '暂停' : '演示变化');
+      'aria-label': playing ? msg('暂停演示变化') : msg('播放演示变化'), disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
+      onClick: simulate, title: tests ? msg('逐次查看独立验证、来源断连和同目标复测') : msg('仅推进合成来源，逐次显示改期、设计修订、修复和复测') },
+      icon(h, playing ? 'pause' : 'play', 14), playing ? msg('暂停') : msg('演示变化'));
     const phone = nav.handset;
     const connection = h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-      'aria-label': '合成数据与连接', 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked || !!taskWarning,
-      title: updating ? syncNote : sourceNote || '合成数据与连接' },
-      phone ? h('span', null, taskWarning ?? reviewLabel ?? (updating ? '更新中' : blocked ? '重试中' : schedule ? (schedule === 'connecting' ? '核对中' : '合成源') : playing ? '演示中' : '演示')) : h('i', null),
-      !phone && (taskWarning ?? reviewLabel ?? (updating ? '正在更新' : blocked ? '来源重试中' : schedule ? '独立合成源' : '合成数据')), !phone && icon(h, 'chevron-down', 14));
-    const switchTheme = () => {
-      theme?.setTheme(dark ? 'light' : 'dark'); setDark(!dark);
-    };
+      'aria-label': msg('合成数据与连接'), 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked || !!taskWarning,
+      title: updating ? syncNote : sourceNote || msg('合成数据与连接') },
+      phone ? h('span', null, taskWarning ?? reviewLabel ?? (updating ? msg('更新中') : blocked ? msg('重试中') : schedule ? (schedule === 'connecting' ? msg('核对中') : msg('合成源')) : playing ? msg('演示中') : msg('演示'))) : h('i', null),
+      !phone && (taskWarning ?? reviewLabel ?? (updating ? msg('正在更新') : blocked ? msg('来源重试中') : schedule ? msg('独立合成源') : msg('合成数据'))), !phone && icon(h, 'chevron-down', 14));
     const hasBack = !!(nav.stack.length || c.key) && !local && !whole;
-    const toSession = native && h('button', { type: 'button', 'aria-label': '返回会话',
-      'data-exit-workspace': '', onClick: () => { flush(); native.exit(); } }, '会话');
+    const toSession = native && h('button', { type: 'button', 'aria-label': msg('返回会话'),
+      'data-exit-workspace': '', onClick: () => { flush(); native.exit(); } }, msg('会话'));
     const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
       toSession,
-      hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': '返回上个位置',
-          onClick: () => nav.back() }, icon(h, 'chevron-left', 18), '返回')
+      hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': msg('返回上个位置'),
+          onClick: () => nav.back() }, icon(h, 'chevron-left', 18), msg('返回'))
         : h('button', { type: 'button', className: 'wn-phone-title', onClick: () => toggle('index'),
-          'aria-label': '展开需求索引', 'aria-expanded': menu === 'index' },
-          c.filter === 'active' ? '需求' : activeFilter?.[1] ?? '需求',
-          c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
+          'aria-label': msg('展开需求索引'), 'aria-expanded': menu === 'index' },
+          language === 'en' ? 'Map' : c.filter === 'active' ? '需求' : activeFilter?.[1] ?? '需求',
+          language !== 'en' && c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
       connection,
       h('span', { className: 'wn-fill' }),
-      control(h, 'search', '搜索', () => toggle('search')),
+      control(h, 'search', msg('搜索'), () => toggle('search')),
       mine && h('button', { type: 'button', 'data-mine-toggle': '', 'aria-expanded': menu === 'mine',
-        'aria-label': '我的工作：' + mine.name + '，' + mine.current.length + ' 项现在',
+        'aria-label': msg('我的工作：') + mine.name + '，' + mine.current.length + msg(' 项现在'),
         onClick: () => toggle('mine') }, icon(h, 'person', 19), !!mine.current.length && h('b', null, mine.current.length)),
       h('button', { type: 'button', className: 'wn-updated', 'data-pending': unread.size > 0,
-        'aria-label': '业务动态' + (changes.size ? ' · ' + changes.size + ' 条需求 · ' + unread.size + ' 条未查看' : ''),
+        'aria-label': msg('业务动态') + (changes.size ? ' · ' + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看') : ''),
         onClick: () => showSummary({ kind: 'activity' }) },
         icon(h, 'activity', 20), !!unread.size && h('b', null, unread.size)),
-      control(h, 'options', '地图工具', () => toggle('tools'), { 'aria-expanded': menu === 'tools' }));
+      control(h, 'options', msg('地图工具'), () => toggle('tools'), { 'aria-expanded': menu === 'tools' }));
     const primary = phoneHead || h('header', { className: 'wn-head' },
       toSession,
-      h('button', { type: 'button', className: 'wn-brand', 'aria-label': 'WorkNerve 返回当前进度', onClick: () => nav.reset() },
+      h('button', { type: 'button', className: 'wn-brand', 'aria-label': msg('WorkNerve 返回当前进度'), onClick: () => nav.reset() },
         h('span', { className: 'wn-logo' }, icon(h, 'map', 21)), h('b', null, 'WorkNerve')),
       h('span', { className: 'wn-separator' }, '/'),
-      control(h, 'expand', '展开需求索引', () => {
+      control(h, 'expand', msg('展开需求索引'), () => {
         if ((root.current?.clientWidth ?? 0) < 960) toggle('index');
         else setIndex(true);
       }, { className: 'wn-ctl wn-expand' + (indexOpen ? ' mobile' : '') }),
-      h('button', { type: 'button', className: 'wn-breadcrumb', onClick: () => nav.reset() }, '业务地图'),
+      h('button', { type: 'button', className: 'wn-breadcrumb',
+        onClick: () => scoped ? nav.returnToMap() : nav.reset() },
+        scoped ? msg('返回总览') : msg('业务地图')),
       h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('layers'), 'aria-expanded': menu === 'layers' },
-        icon(h, 'layers'), activeFilter?.[1] ?? '全部需求', h('b', null, nav.visible.length), icon(h, 'chevron-down', 14)),
+        icon(h, 'layers'), activeFilter?.[1] ?? msg('全部需求'), h('b', null, nav.visible.length), icon(h, 'chevron-down', 14)),
       c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => nav.trace(null) },
         icon(h, c.trace.kind), v.places.get(keyOf(c.trace))?.title, icon(h, 'close'))
-        : h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('traces') }, icon(h, 'branch'), '追踪关系'),
+        : h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('traces') }, icon(h, 'branch'), msg('追踪关系')),
       mine && h('button', { type: 'button', className: 'wn-mode wn-mine-open', 'data-mine-toggle': '',
-        'aria-expanded': menu === 'mine', 'aria-label': '我的工作：' + mine.name + '，' + mine.current.length + ' 项现在',
-        title: '查看我的工作并回到我的工作（' + (mine.label ?? '查看者身份') + '：' + mine.name + '）',
+        'aria-expanded': menu === 'mine', 'aria-label': msg('我的工作：') + mine.name + '，' + mine.current.length + msg(' 项现在'),
+        title: msg('查看我的工作并回到我的工作（') + (mine.label ?? msg('查看者身份')) + '：' + mine.name + '）',
         onClick: () => toggle('mine') }, icon(h, 'person'), h('span', { className: 'wn-mine-name' }, mine.name),
-        h('span', { className: 'wn-mine-demo' }, '演示'), h('span', { className: 'wn-mine-word' }, '我的工作'),
+        h('span', { className: 'wn-mine-demo' }, msg('演示')), h('span', { className: 'wn-mine-word' }, msg('我的工作')),
         h('b', null, mine.current.length)),
       h('span', { className: 'wn-fill' }),
-      h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': '搜索' },
-        icon(h, 'search', 18), h('span', null, '搜索需求、任务、人员或证据'), h('kbd', null, 'Ctrl K')),
+      h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': msg('搜索') },
+        icon(h, 'search', 18), h('span', null, msg('搜索需求、任务、人员或证据')), h('kbd', null, 'Ctrl K')),
       h('button', { type: 'button', className: 'wn-updated', onClick: () => showSummary({ kind: 'activity' }),
-        'aria-label': '业务动态' + (changes.size ? ' · ' + changes.size + ' 条需求 · ' + unread.size + ' 条未查看' : ''),
-        title: '全部授权范围 · ' + changes.size + ' 条需求 · ' + unread.size + ' 条未查看', 'data-pending': changes.size > 0 },
-        icon(h, 'activity'), h('span', null, '动态'), changes.size > 0 && h('b', null, unread.size,
-          h('span', null, ' 条未读'))),
+        'aria-label': msg('业务动态') + (changes.size ? ' · ' + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看') : ''),
+        title: msg('全部授权范围 · ') + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看'), 'data-pending': changes.size > 0 },
+        icon(h, 'activity'), h('span', null, msg('动态')), changes.size > 0 && h('b', null, unread.size,
+          h('span', null, msg(' 条未读')))),
       v.snapshot.sourceRevision < 4 && playButton(),
       connection,
-      control(h, dark ? 'sun' : 'moon', dark ? '浅色模式' : '深色模式', switchTheme),
-      control(h, 'help', '地图操作', () => toggle('help')));
+      h(LanguagePicker, { choice }),
+      control(h, dark ? 'sun' : 'moon', dark ? msg('浅色模式') : msg('深色模式'), switchTheme),
+      control(h, 'help', msg('地图操作'), () => toggle('help')));
     const linkedTo = row && selected && (c.z > 1.03 || c.trace);
     const pathButton = (n: Landmark) => h('button', { type: 'button', className: 'wn-crumb', key: n.key,
       title: v.places.get(keyOf(n))?.title, onClick: () => nav.go(n) },
       n.kind === 'requirement' ? n.id : n.kind === 'phase' ? v.phases.get(n.id)?.title : n.id);
     const toolbar = (nav.stack.length || c.key) ? h('div', { className: 'wn-map-tools', 'data-native': '' },
-      (nav.stack.length > 0 || c.key) && control(h, 'undo', '返回上个位置', () => nav.back()),
+      (nav.stack.length > 0 || c.key) && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       linkedTo && h('div', { className: 'wn-path' }, pathButton(nav.nodes.get(row.r.id)!),
         c.z > 1.8 && selected.phase && pathButton(nav.nodes.get(selected.phase)!),
         c.z > 3.5 && selected.task && pathButton(nav.nodes.get(selected.task)!),
-        h('button', { type: 'button', 'aria-label': '关联需求', onClick: () => toggle('links') }, icon(h, 'link'), '关联'),
+        h('button', { type: 'button', 'aria-label': msg('关联需求'), onClick: () => toggle('links') }, icon(h, 'link'), msg('关联')),
         selected.kind === 'phase' ? h('button', { type: 'button', onClick: () => open(selected) },
-          icon(h, 'task'), v.phases.get(selected.id)?.kind === 'verification' ? '测试明细' : '分项进度')
-          : h('button', { type: 'button', title: '查看当前对象详情', 'aria-label': '查看当前对象详情',
-            onClick: () => open(selected) }, icon(h, 'info', 18), '详情'))) : null;
+          icon(h, 'task'), v.phases.get(selected.id)?.kind === 'verification' ? msg('测试明细') : msg('分项进度'))
+          : h('button', { type: 'button', title: msg('查看当前对象详情'), 'aria-label': msg('查看当前对象详情'),
+            onClick: () => open(selected) }, icon(h, 'info', 18), msg('详情')))) : null;
     const { l, r, t, b } = nav.world.bounds;
     const mx = (n: number) => (n - l) / (r - l) * 166;
     const my = (n: number) => (n - t) / (b - t) * 106;
     const start = pr.inverse({ x: 0, y: 0 }), end = pr.inverse({ x: nav.d.width, y: nav.d.height });
     const minimap = overview && h('div', { className: 'wn-minimap', 'data-native': '' },
-      h('svg', { viewBox: '0 0 166 106', 'aria-label': '全景导航', role: 'img',
+      h('svg', { viewBox: '0 0 166 106', 'aria-label': msg('全景导航'), role: 'img',
         onClick: (e: MouseEvent) => {
           const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
           nav.jump({ x: l + (e.clientX - rect.left) / rect.width * (r - l),
@@ -907,74 +947,87 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         height: Math.max(3, my(end.y) - my(start.y)), rx: 3, stroke: 'var(--accent)', strokeWidth: 1.7, fill: 'var(--accent)', fillOpacity: .1 })));
     // A single-column reader occupies the full width, including on tablets.
     const pocket = (nav.root?.clientWidth ?? nav.d.width) < 960 || (!!(local || whole) && !nav.gutter);
+    const axes = !local && !whole && h('select', { className: 'wn-axis', 'aria-label': msg('缩放方式'), value: zoomAxis,
+      onChange: (e: Event) => setZoomAxis((e.target as HTMLSelectElement).value as ZoomAxis) },
+      h('option', { value: 'both' }, msg('联动缩放')), h('option', { value: 'time' }, msg('时间精度')),
+      h('option', { value: 'density' }, msg('行密度')));
+    const ratio = (activeAxis === 'density' ? c.z / nav.origin.z
+      : c.z * c.time / (nav.origin.z * nav.origin.time)).toFixed(2) + '×';
     const zoom = h('div', { className: 'wn-zoom', 'data-native': '' },
-      control(h, 'plus', '拉近', () => nav.zoom(nav.middle, 1.5)),
-      control(h, 'minus', '拉远', () => nav.zoom(nav.middle, 1 / 1.5)),
-      control(h, 'fit', '查看全部范围', () => nav.fit()),
-      control(h, 'today', '回到初始位置', () => nav.reset()),
-      control(h, 'map', '全景导航', () => toggleOverview(!overview), { 'aria-pressed': overview }));
+      control(h, 'plus', msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
+      control(h, 'minus', zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
+      control(h, 'fit', msg('查看全部范围'), () => nav.fit()),
+      control(h, 'today', msg('回到今天'), () => nav.reset()),
+      control(h, 'map', msg('全景导航'), () => toggleOverview(!overview), { 'aria-pressed': overview }));
+    const localClockButton = h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
+      title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => nav.now() }, nav.clock.time);
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
-      h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), '操作'),
-      zoom, h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'))
+      h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
+      localClockButton, axes, zoom, h('output', { 'aria-live': 'off' }, ratio))
       : h('footer', { className: 'wn-legend' },
       local?.branch ? h('div', null,
-        h('span', null, icon(h, 'today', 14), v.snapshot.businessTimeZone),
-        h('span', null, '横向按时间刻度，纵向按发生顺序'))
+        h('span', null, icon(h, 'today', 14), v.displayZone),
+        h('span', null, msg('横向按时间刻度，纵向按发生顺序')))
         : local ? h('div', null,
-          h('span', null, h('i', { className: 'done' }), '实际日期'),
-          h('span', null, h('i', null), '计划日期'),
-          h('span', null, h('i', { className: 'next' }), '活动记录'))
-        : h('div', null, h('span', null, h('i', { className: 'done' }), '完成'),
-        h('span', null, h('i', { className: 'current' }), '当前阶段'),
-        h('span', null, h('i', { className: 'next' }), '下一步'),
-        h('span', null, icon(h, 'flag', 14), '计划交付')),
+          h('span', null, h('i', { className: 'done' }), msg('实际日期')),
+          h('span', null, h('i', null), msg('计划日期')),
+          h('span', null, h('i', { className: 'next' }), msg('活动记录')))
+        : h('div', null, h('span', null, h('i', { className: 'sample-span' }), msg('任务时段')),
+        h('span', null, h('i', { className: 'sample-span plan' }), msg('含计划')),
+        h('span', null, h('i', { className: 'sample-tick' }), msg('阶段日期')),
+        h('span', null, icon(h, 'flag', 14), msg('计划交付'))),
       h('span', { className: 'wn-fill' }),
-      h('button', { type: 'button', onClick: () => toggle('help') }, local ? '按住 Shift 用滚轮或方向键切阶段　日期栏调时间　Esc 返回' : '滚轮或捏合缩放　拖动漫游　日期栏调时间　Esc 返回'),
-      h('output', { 'aria-live': 'off' }, (c.z / nav.origin.z).toFixed(2) + '×'));
+      h('button', { type: 'button', onClick: () => toggle('help') }, scoped ? (atFrame ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('Ctrl + 滚轮 ↓ 缩小　Esc 逐级返回')) : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回')),
+      localClockButton, axes, h('output', { 'aria-live': 'off' }, ratio));
     const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
       h('button', { type: 'button', 'aria-label': label, 'aria-pressed': pressed,
         onClick: () => { close(); run(); } }, icon(h, glyph, 20), caption);
     function popover() {
       if (!menu) return null;
-      if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': '需求索引', 'data-pane': '',
+      if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': msg('需求索引'), 'data-pane': '',
         className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-      const title = { tools: '地图工具', digest: '完整汇总', data: '合成数据', help: '地图操作', search: '查找业务对象', updates: headings[summary.kind],
-        links: '关联需求', layers: '观察范围', traces: '沿关系探索', mine: '我的工作' }[menu];
+      const title = { records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
+        links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作') }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
         menu !== 'search' && h('div', { className: 'wn-pop-title' },
-          menu === 'updates' && fromMine.current && control(h, 'chevron-left', '返回我的工作', previous),
-          (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', '关闭', close)),
+          menu === 'updates' && fromMine.current && control(h, 'chevron-left', msg('返回我的工作'), previous),
+          (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', msg('关闭'), close)),
+        menu === 'records' && recordGroup && recordChoices(ui, recordGroup, close),
+        menu === 'stages' && stageChoices(ui, stageIds, close),
         menu === 'digest' && summaryStrip(ui, scope, highlight, focus),
         menu === 'digest' && focus && marks.get(focus.r.id) && h('div', { className: 'wn-menu' },
           h('button', { type: 'button', onClick: () => { const mark = marks.get(focus.r.id); if (mark) ui.read(mark); } },
             icon(h, 'bookmark'), marks.get(focus.r.id)?.label, icon(h, 'chevron-right', 14))),
         menu === 'tools' && h('div', { className: 'wn-menu wn-phone-menu' },
-          h('button', { type: 'button', onClick: () => toggle('index') }, icon(h, 'expand'), '需求索引', h('b', null, nav.visible.length)),
-          h('button', { type: 'button', onClick: () => toggle('layers') }, icon(h, 'layers'), '观察范围', h('b', null, activeFilter?.[1])),
-          h('button', { type: 'button', onClick: () => toggle('digest') }, icon(h, 'flag'), '完整汇总'),
+          h('button', { type: 'button', onClick: () => toggle('index') }, icon(h, 'expand'), msg('需求索引'), h('b', null, nav.visible.length)),
+          h('button', { type: 'button', onClick: () => toggle('layers') }, icon(h, 'layers'), msg('观察范围'), h('b', null, activeFilter?.[1])),
+          axes, h('div', { className: 'wn-tool-row' },
+            mapTool('minus', zoomOut, zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
+            mapTool('plus', msg('拉近'), msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
+            mapTool('fit', msg('查看全部范围'), msg('看全图'), () => nav.fit()),
+            mapTool('map', msg('全景导航'), msg('小地图'), () => toggleOverview(!overview), overview)),
+          h(LanguagePicker, { choice, inline: true }),
+          h('button', { type: 'button', onClick: () => toggle('digest') }, icon(h, 'flag'), msg('完整汇总')),
           h('button', { type: 'button', onClick: () => {
             if (c.trace) { close(); nav.trace(null); } else toggle('traces');
-          } }, icon(h, 'branch'), c.trace ? '退出关系追踪' : '追踪关系'),
-          h('div', { className: 'wn-tool-row' },
-            mapTool('minus', '拉远', '拉远', () => nav.zoom(nav.middle, 1 / 1.5)),
-            mapTool('plus', '拉近', '拉近', () => nav.zoom(nav.middle, 1.5)),
-            mapTool('fit', '查看全部范围', '看全图', () => nav.fit()),
-            mapTool('map', '全景导航', '小地图', () => toggleOverview(!overview), overview)),
-          h('button', { type: 'button', onClick: () => { close(); nav.reset(); } }, icon(h, 'today'), '回到初始位置'),
-          h('button', { type: 'button', onClick: switchTheme }, icon(h, dark ? 'sun' : 'moon'), dark ? '浅色模式' : '深色模式'),
-          h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help'), '地图操作')),
+          } }, icon(h, 'branch'), c.trace ? msg('退出关系追踪') : msg('追踪关系')),
+          h('button', { type: 'button', onClick: () => { close(); nav.reset(); } }, icon(h, 'today'), msg('回到今天')),
+          h('button', { type: 'button', 'data-now': '', onClick: () => { close(); nav.now(); } }, icon(h, 'today'), msg('定位现在'), h('b', null, nav.clock.time)),
+          h('button', { type: 'button', onClick: () => { close(); nav.locate(day(v.today)); } }, icon(h, 'today'), (language === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + md(v.today)),
+          h('button', { type: 'button', onClick: switchTheme }, icon(h, dark ? 'sun' : 'moon'), dark ? msg('浅色模式') : msg('深色模式')),
+          h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help'), msg('地图操作'))),
         menu === 'layers' && h('div', { className: 'wn-menu' },
           filters.map(([filter, label, glyph]) => h('button', { type: 'button', key: filter, 'data-filter': filter,
             'aria-pressed': c.filter === filter, onClick: () => { close(); nav.filter(filter); } }, icon(h, glyph),
             label, h('b', null, v.filtered(filter).length))),
-          h('h3', null, '定位需求'), nav.visible.map(({ row: o }) => h('button', { type: 'button', key: o.r.id,
+          h('h3', null, msg('定位需求')), nav.visible.map(({ row: o }) => h('button', { type: 'button', key: o.r.id,
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) }, o.r.id, ' ', o.r.title))),
         menu === 'traces' && h('div', { className: 'wn-menu' },
-          h('h3', null, '人员参与和任务归属'),
+          h('h3', null, msg('人员参与和任务归属')),
           [...v.people.values()].map(p => h('button', { type: 'button', key: p.id, 'data-person': p.id,
             onClick: () => ui.trace('person', p.id) }, icon(h, 'person'), p.name, h('small', null, p.title))),
-          h('h3', null, '系统和上下游'),
+          h('h3', null, msg('系统和上下游')),
           [...v.systems.values()].map(s => h('button', { type: 'button', key: s.id, 'data-system': s.id,
             onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
         menu === 'mine' && personalPanel(ui, mineReq, () => setMineReq(undefined),
@@ -985,77 +1038,79 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
             h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
         menu === 'data' && h('div', { className: 'wn-info wn-connection' },
-          h('strong', null, schedule || tasks ? '独立合成源 · 工作区版本 ' : '演示数据 · 版本 ', schedule || tasks ? v.snapshot.version : v.snapshot.sourceRevision),
-          clock && h('div', null, clock === 'trial' ? '模拟评估日 ' : '业务日 ', v.today),
-          h('time', { dateTime: v.snapshot.observedAt }, tasks ? '需求观察于 ' : clock && '来源观察于 ', v.time(v.snapshot.observedAt), ' ', v.snapshot.businessTimeZone),
+          h('strong', null, schedule || tasks ? msg('独立合成源 · 工作区版本 ') : msg('演示数据 · 版本 '), schedule || tasks ? v.snapshot.version : v.snapshot.sourceRevision),
+          clock && h('div', null, clock === 'trial' ? msg('模拟评估日 ') : msg('业务日 '), v.today),
+          h('time', { dateTime: v.snapshot.observedAt }, tasks ? msg('需求观察于 ') : clock && msg('来源观察于 '), v.time(v.snapshot.observedAt), ' ', v.displayZone),
           h('p', null, syncing ? syncNote : sourceNote || [
-            '下一次更新包含交付改期、设计修订与任务完成。', '下一次更新将收到回执映射修复记录，测试仍待复测。',
-            '下一次更新将收到同一目标的复测结果。', '演练结束，各来源、目标、环境和版本的结论均已保留。'
+            msg('下一次更新包含交付改期、设计修订与任务完成。'), msg('下一次更新将收到回执映射修复记录，测试仍待复测。'),
+            msg('下一次更新将收到同一目标的复测结果。'), msg('演练结束，各来源、目标、环境和版本的结论均已保留。')
           ][v.snapshot.sourceRevision - 1]),
           tasks?.map((s, i) => {
             const unit = i ? 'meadow' : 'harbour';
             const offline = s.state === 'unavailable';
-            const condition = { observed: '已读取', missing: '任务暂缺', withdrawn: '归属已撤回', unknown: '尚无记录' }[s.coverage];
+            const condition = { observed: msg('已读取'), missing: msg('任务暂缺'), withdrawn: msg('归属已撤回'), unknown: msg('尚无记录') }[s.coverage];
             return h('div', { className: 'wn-source-actions', key: s.source },
               h('div', { style: { width: '100%' } }, h('strong', null, s.source), ' · ',
-                offline && '断连，当前待核 · ', offline && s.revision && '上次确认',
-                s.revision && '第 ' + s.revision + ' 版',
+                offline && msg('断连，当前待核 · '), offline && s.revision && msg('上次确认'),
+                s.revision && (language === 'en' ? 'v' + s.revision : '第 ' + s.revision + ' 版'),
                 (!offline || s.coverage !== 'observed') && (s.revision ? ' · ' + condition : condition)),
               h('button', { type: 'button', className: 'wn-primary', disabled: waiting || offline,
-                onClick: () => send(`task-${unit}-publish`) }, '更新' + s.source),
+                onClick: () => send(`task-${unit}-publish`) }, msg('更新') + s.source),
               h('button', { type: 'button', disabled: waiting,
                 onClick: () => send(`task-${unit}-${offline ? 'reconnect' : 'disconnect'}`) },
-              (offline ? '恢复' : '断开') + s.source));
+              (offline ? msg('恢复') : msg('断开')) + s.source));
           }),
           review?.reportReceipt && !review.reported && (review.phase === 'available' || review.phase === 'pending') &&
             h('div', { className: 'wn-source-actions' },
               h('button', { type: 'button', className: 'wn-primary', disabled: waiting,
-                onClick: () => send('report-schedule') }, '报告交付日与验收日混淆')),
+                onClick: () => send('report-schedule') }, msg('报告交付日与验收日混淆'))),
           !schedule && h('div', { className: 'wn-source-actions' },
             h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn',
               disabled: waiting || (tasks ? tasks.every(s => s.state === 'unavailable') : v.snapshot.sourceRevision >= 4),
-              onClick: () => { send('next'); close(); } }, tasks ? '更新已连接的任务来源' : v.snapshot.sourceRevision >= 4 ? '已是最新版本' : '模拟来源更新'),
+              onClick: () => { send('next'); close(); } }, tasks ? msg('更新已连接的任务来源') : v.snapshot.sourceRevision >= 4 ? msg('已是最新版本') : msg('模拟来源更新')),
             v.snapshot.sourceRevision < 4 && playButton()),
           calendarConnection(ui, scope, waiting, () => send('calendar-next')),
           h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
-            'aria-label': motion ? '关闭动态提醒动效' : '开启动态提醒动效', onClick: () => allowMotion(!motion) },
-            '动态提醒动效', h('span', null, motion ? '已开启' : '已关闭')),
+            'aria-label': motion ? msg('关闭动态提醒动效') : msg('开启动态提醒动效'), onClick: () => allowMotion(!motion) },
+            msg('动态提醒动效'), h('span', null, motion ? msg('已开启') : msg('已关闭'))),
           h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: pendingAction === 'revoke',
-            onClick: () => send('revoke') }, icon(h, 'lock'), '撤销合成授权')),
+            onClick: () => send('revoke') }, icon(h, 'lock'), msg('撤销合成授权'))),
         menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow, range.current, locateRecord),
         menu === 'help' && h('div', { className: 'wn-info' },
-          h('p', null, clock ? '倒计时随业务日更新。改期和证据仍按来源记录的时间展示。' : '观察日取自合成来源的最近快照。', '索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。'),
-          mine && h('p', null, '顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。'),
-          h('p', null, '地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。'),
-          h('p', null, '指向想看的需求、阶段或任务，向上滚动或双指张开。缩至全景后，指向某行可直接选择阶段。向下滚动拉远，Esc 回到上个位置。'),
-          h('p', null, '拖动或按方向键移动。+ / − 缩放地图。在日期栏滚动、捏合或按 [ / ] 单独调整时间精度。0 适配范围，Home 回到初始位置。'),
-          h('p', null, '进入阶段后，需求线停靠在标尺下方。按住 Shift 滚动或按 Shift + 左右键切换阶段，也可点两侧的阶段名。缩小回所属层级，Esc 按访问顺序返回。'),
-          h('p', null, '有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。'),
-          h('p', null, '搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。'),
-          h('p', null, '按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。日期与时刻按 ', v.snapshot.businessTimeZone, ' 显示。')),
+          h('p', null, msg('点时间条进入阶段。实色表示有实际记录，斜纹含计划。整天宽度表示工作涉及的日期。阶段刻线和交付旗只标日期，数字可展开逐项选择。')),
+          h('p', null, clock ? msg('倒计时随业务日更新。改期和证据仍按来源记录的时间展示。') : msg('观察日取自合成来源的最近快照。'), msg('索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。')),
+          mine && h('p', null, msg('顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。')),
+          h('p', null, msg('地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。')),
+          h('p', null, msg('滚动或拖动浏览，Shift + 滚轮横移。点需求、阶段或事件直接进入，Esc 按来路返回。')),
+          h('p', null, msg('Ctrl + 滚轮或双指捏合联动缩放。日期栏滚轮、[ / ] 键只调时间，Alt + 滚轮只调行密度。+ / − 使用所选缩放方式。0 查看全图，Home 回到今天。')),
+          h('p', null, msg('在需求或阶段的初始视野，Ctrl + 滚轮向下、按 − 或在图上双指捏拢松开，可直接回到原来的总览。已放大时先缩回初始视野。点阶段序号可切换阶段。')),
+          h('p', null, msg('独立进入后，横向拖到阶段边界再继续长滑，松开时切换相邻阶段。反向拉回可取消。也可以点阶段名、按 Shift + 左右键或 Shift + 滚轮切换。')),
+          h('p', null, msg('有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。')),
+          h('p', null, msg('搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。')),
+          h('p', null, msg('按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。今天和时刻按设备本地时间（'), v.displayZone, msg('）显示，计划日期和业务判断沿用来源（'), v.snapshot.businessTimeZone, msg('）。休、班优先显示项目日历安排。点日期可查看来源和中国大陆放假调休安排。'))),
         menu === 'search' && h('div', { className: 'wn-finder' },
           h('div', { className: 'wn-input' }, icon(h, 'search', 22),
-            h('input', { type: 'text', role: 'combobox', placeholder: '输入名称、编号或人员', 'aria-label': '搜索业务对象',
+            h('input', { type: 'text', role: 'combobox', placeholder: msg('输入名称、编号或人员'), 'aria-label': msg('搜索业务对象'),
               value: query, onChange: (e: { target: HTMLInputElement }) => { filterText(e.target.value); setCursor(0); },
               'aria-expanded': true, 'aria-controls': 'wn-results', 'aria-activedescendant': results[cursor] ? 'wn-' + cursor : undefined }),
-            control(h, 'close', '关闭', close)),
+            control(h, 'close', msg('关闭'), close)),
           h('div', { role: 'listbox', id: 'wn-results', className: 'wn-results' }, results.slice(0, Math.max(35, cursor + 4)).map((item, i) =>
             h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
               onClick: () => visit(item) }, icon(h, item.kind, 20),
             h('span', null, h('strong', null, item.title), h('small', null, item.subtitle),
               item.snippet && h('small', { className: 'wn-result-snippet' }, markTerms(h, item.snippet, query))),
-            h('small', null, kinds[item.kind]))),
-          !results.length && h('p', null, '没有找到匹配的内容')),
+            h('small', null, term(kinds[item.kind])))),
+          !results.length && h('p', null, msg('没有找到匹配的内容'))),
           pick && canCompare(pick.kind) && h('button', { type: 'button', className: 'wn-search-compare',
             'aria-pressed': !!observing, 'data-search-compare': keyOf(pick), 'aria-keyshortcuts': 'Control+Enter Meta+Enter',
             title: pick.title, onClick: () => ui.toggleCompare(pick) },
-            icon(h, 'layers', 16), h('span', null, pick.title), h('b', null, observing ? '移出观察' : '加入观察'), h('kbd', null, 'Ctrl ↵'))));
+            icon(h, 'layers', 16), h('span', null, pick.title), h('b', null, observing ? msg('移出观察') : msg('加入观察')), h('kbd', null, 'Ctrl ↵'))));
     }
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
-    return h('section', { className: 'wn', tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': 'WorkNerve 业务地图',
+    return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
       'data-task-sources': tasks && '',
       'data-calendar-sequence': v.snapshot.workCalendar?.sequence,
-      'data-evaluation-day': v.today, 'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
+      'data-today': nav.today, 'data-local-time': nav.clock.time, 'data-evaluation-day': v.today, 'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
@@ -1072,9 +1127,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
-        !nav.visible.length && h('div', { className: 'wn-status' }, '当前筛选没有需求')))),
+        scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
+          icon(h, 'map', 17), h('span', null, msg('继续捏拢回总览')), h('b', null, msg('松开回总览'))),
+        !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,
-        details.length > 1 ? '返回上个对象' : fromRecords.current ? '返回' + headings[summary.kind] : undefined, visit,
+        details.length > 1 ? msg('返回上个对象') : fromRecords.current ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),

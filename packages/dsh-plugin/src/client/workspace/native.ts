@@ -1,3 +1,4 @@
+import { msg, term } from './locale.ts';
 import type {
   BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress
 } from '@worknerve/contracts/nextgen';
@@ -15,8 +16,8 @@ const plain = (t: BusinessTarget): BusinessTarget => ({ kind: t.kind, id: t.id, 
 const same = (t: BusinessTarget, other: BusinessTarget) => t.kind === other.kind && t.id === other.id && t.requirementId === other.requirementId;
 const names = { focus: '设为主目标', attach: '只关联', clear: '取消主目标', detach: '解除关联', discard: '解除不可用关联' };
 const display = (label: BindingLabel) => label.reference ? label.reference.source + ' · ' + label.reference.number
-  + (label.reference.revision ? ' · 第 ' + label.reference.revision + ' 版' : '')
-  + (label.reference.stale ? ' · 来源断连，当前待核' : '') : label.id;
+  + (label.reference.revision ? msg(' · 第 ') + label.reference.revision + msg(' 版') : '')
+  + (label.reference.stale ? msg(' · 来源断连，当前待核') : '') : label.id;
 const states = { running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', unknown: '结果未知' };
 const base = '/__worknerve_next';
 
@@ -44,8 +45,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function activities(items: readonly NativeActivity[]) {
     return items.map(a => h('small', { key: a.start, 'data-native-turn': a.turn },
-      '第 ' + a.turn + ' 轮 · ' + states[a.state] + (a.observation === 'unknown' ? ' · 观测不完整' : '') +
-      (a.readVersion ? ' · 已读版本 ' + a.readVersion : ' · 未确认读取')));
+      msg('第 ') + a.turn + msg(' 轮 · ') + term(states[a.state]) + (a.observation === 'unknown' ? msg(' · 观测不完整') : '') +
+      (a.readVersion ? msg(' · 已读版本 ') + a.readVersion : msg(' · 未确认读取'))));
   }
 
   function Links({ address, target }: { address: Choice; target?: BusinessTarget }) {
@@ -66,7 +67,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       if (!reply?.ok || selected !== current()) throw Error();
       return reply;
     };
-    const failed = () => { show(null); propose(null); setBusy(false); say('会话、授权或业务版本已变化，请重新核对。'); };
+    const failed = () => { show(null); propose(null); setBusy(false); say(msg('会话、授权或业务版本已变化，请重新核对。')); };
     React.useEffect(() => {
       const source = new EventSource(base + '/events?bindings=1');
       let controller: AbortController | undefined;
@@ -135,52 +136,52 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const commands = (item: BindingLabel) => {
       const active = page?.links.find(link => same(link, item));
       if (!active && page?.additionLimit === 'full')
-        return h('p', null, '已关联 16 项。请回到会话，在「业务关联」中解除一项后再添加。');
+        return h('p', null, msg('已关联 16 项。请回到会话，在「业务关联」中解除一项后再添加。'));
       if (!active && page?.additionLimit === 'release')
         return h('div', null,
-          h('p', null, '添加前请先确认释放名额。', page.links.length
-            ? '如需保留暂时缺席的关联，可回到会话，在「业务关联」中解除一项可见关联。'
-            : '如需保留暂时缺席的关联，请等目标恢复后再处理。'),
+          h('p', null, msg('添加前请先确认释放名额。'), page.links.length
+            ? msg('如需保留暂时缺席的关联，可回到会话，在「业务关联」中解除一项可见关联。')
+            : msg('如需保留暂时缺席的关联，请等目标恢复后再处理。')),
           h('div', { className: 'wn-link-actions' },
             button(names.discard, () => void update('discard'), { disabled: busy })));
-      const operation = (op: BindingAction, label: string = names[op]) => button(label, () => void update(op, item), {
+      const operation = (op: BindingAction, label: string = term(names[op])) => button(label, () => void update(op, item), {
         disabled: busy, 'data-binding-action': op, 'data-business-id': item.id
       });
       return h('div', { className: 'wn-link-actions' },
-        active?.primary ? operation('clear') : operation('focus', active ? names.focus : '关联并设为主目标'),
+        active?.primary ? operation('clear') : operation('focus', active ? names.focus : msg('关联并设为主目标')),
         active ? operation('detach') : operation('attach'));
     };
-    const confirm = preview && h('div', { className: 'wn-link-confirm', role: 'group', 'aria-label': '确认业务关联' },
-      h('strong', null, names[preview.operation] + (preview.target ? ' · ' + display(preview.target) + ' ' + preview.target.title : '')),
+    const confirm = preview && h('div', { className: 'wn-link-confirm', role: 'group', 'aria-label': msg('确认业务关联') },
+      h('strong', null, term(names[preview.operation]) + (preview.target ? ' · ' + display(preview.target) + ' ' + preview.target.title : '')),
       h('p', null, ({
-        attach: '只保留往返入口，不改变之后的工作范围。',
-        focus: (primary ? '替换 ' + display(primary) + '。' : '') + '从下一轮开始读取该目标的业务摘要。已发出的摘要会留在本地会话记录。',
-        discard: '只解除本会话中当前无法核实的关联，释放名额。暂时缺席的目标恢复后也需重新关联。保留可用关联和会话历史。',
-        clear: '保留关联，之后的对话不再默认读取业务摘要。',
-        detach: '停止从这项关联读取摘要，移除往返入口。已交付的会话记录会保留。'
+        attach: msg('只保留往返入口，不改变之后的工作范围。'),
+        focus: (primary ? msg('替换 ') + display(primary) + '。' : '') + msg('从下一轮开始读取该目标的业务摘要。已发出的摘要会留在本地会话记录。'),
+        discard: msg('只解除本会话中当前无法核实的关联，释放名额。暂时缺席的目标恢复后也需重新关联。保留可用关联和会话历史。'),
+        clear: msg('保留关联，之后的对话不再默认读取业务摘要。'),
+        detach: msg('停止从这项关联读取摘要，移除往返入口。已交付的会话记录会保留。')
       })[preview.operation]),
       h('div', { className: 'wn-link-actions' },
-        button('确认' + names[preview.operation], () => void update(preview.operation, preview.target, preview.ticket),
-          { 'data-confirm-binding': '', disabled: busy }), button('取消', () => propose(null), { disabled: busy })));
+        button(msg('确认') + term(names[preview.operation]), () => void update(preview.operation, preview.target, preview.ticket),
+          { 'data-confirm-binding': '', disabled: busy }), button(msg('取消'), () => propose(null), { disabled: busy })));
     return h('div', { className: 'wn-link-body' },
-      h('div', { className: 'wn-link-caption' }, address.title + ' · 会话 ' + short(address.sessionId),
-        target && button('回到会话', exit)),
-      note ? h('p', { role: 'status' }, note, button('重新核对', () => { say(''); refresh(n => n + 1); })) :
-      !page ? h('p', { role: 'status' }, '正在核对会话…') : confirm ?? [
-        h('p', { key: 'scope' }, primary ? '下一轮主目标 · ' + display(primary) + ' ' + primary.title : '尚未选择主目标。'),
+      h('div', { className: 'wn-link-caption' }, address.title + msg(' · 会话 ') + short(address.sessionId),
+        target && button(msg('回到会话'), exit)),
+      note ? h('p', { role: 'status' }, note, button(msg('重新核对'), () => { say(''); refresh(n => n + 1); })) :
+      !page ? h('p', { role: 'status' }, msg('正在核对会话…')) : confirm ?? [
+        h('p', { key: 'scope' }, primary ? msg('下一轮主目标 · ') + display(primary) + ' ' + primary.title : msg('尚未选择主目标。')),
         page.taskSources?.some(s => s.coverage === 'missing') && h('p', { key: 'missing' },
-          '有来源本次未返回任务。暂缺任务暂停使用，原归属恢复后可再次查看。'),
+          msg('有来源本次未返回任务。暂缺任务暂停使用，原归属恢复后可再次查看。')),
         page.taskSources?.some(s => s.coverage === 'withdrawn') && h('p', { key: 'withdrawn' },
-          '来源已撤回任务归属。原关联不再提供业务摘要。'),
+          msg('来源已撤回任务归属。原关联不再提供业务摘要。')),
         target && page.target ? h('div', { key: 'target' },
           commands(page.target),
           page.related.map(s => h('div', { className: 'wn-link-item', key: s.sessionId },
-            button('打开会话 ' + short(s.sessionId) + (s.primary ? ' · 主目标' : ''), () => void navigate(s), { 'data-related-session': '' }),
+            button(msg('打开会话 ') + short(s.sessionId) + (s.primary ? msg(' · 主目标') : ''), () => void navigate(s), { 'data-related-session': '' }),
             ...activities(s.activities)))) :
         page.links.length ? page.links.map(link => h('div', { className: 'wn-link-item', key: JSON.stringify(plain(link)) },
           button(display(link) + '　' + link.title, () => void navigate(link), { 'data-open-business': link.id }),
           ...activities(link.activities), commands(link))) :
-        h('p', { key: 'hint' }, '从需求、阶段或任务详情选择「关联会话」。'),
+        h('p', { key: 'hint' }, msg('从需求、阶段或任务详情选择「关联会话」。')),
         !target && h('div', { key: 'discard', className: 'wn-link-actions' },
           button(names.discard, () => void update('discard'), { disabled: busy }))
       ]);
@@ -193,13 +194,13 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       h('style', null, styles),
       address && (!sessionId || sessionId === address.sessionId) ?
         h(Links, { key: selected + JSON.stringify(target), address, target }) :
-        h('p', null, '请先在 DSH 选择或新建会话。', target && button('前往会话', exit)));
+        h('p', null, msg('请先在 DSH 选择或新建会话。'), target && button(msg('前往会话'), exit)));
   }
   function Inspector({ target }: { target: BusinessTarget }) {
     const [expanded, toggle] = React.useState(false);
     return h('section', { className: 'wn-link-panel' },
       h('button', { type: 'button', className: 'wn-locate', 'aria-expanded': expanded, 'data-associate': target.id,
-        onClick: () => toggle(v => !v) }, icon(h, 'link'), '关联会话', icon(h, expanded ? 'chevron-up' : 'chevron-down')),
+        onClick: () => toggle(v => !v) }, icon(h, 'link'), msg('关联会话'), icon(h, expanded ? 'chevron-up' : 'chevron-down')),
       expanded && h(Panel, { target }));
   }
 
@@ -216,11 +217,11 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     if (!enabled) return null;
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
-      button('业务关联', () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
-      h('dialog', { ref: dialog, 'aria-label': '业务关联', onClose: () => expand(false), className: 'wn-link-dialog' },
-        h('div', { className: 'wn-link-caption' }, h('strong', null, '业务关联'), button('关闭', () => dialog.current?.close())),
+      button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
+      h('dialog', { ref: dialog, 'aria-label': msg('业务关联'), onClose: () => expand(false), className: 'wn-link-dialog' },
+        h('div', { className: 'wn-link-caption' }, h('strong', null, msg('业务关联')), button(msg('关闭'), () => dialog.current?.close())),
         expanded && h(Panel, { sessionId }),
-        button('返回需求动态', () => ctx.layout.selectPanel('worknerve'))));
+        button(msg('返回需求动态'), () => ctx.layout.selectPanel('worknerve'))));
   }
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'worknerve-links', inject: (sessionId: string) => ({ sessionId })

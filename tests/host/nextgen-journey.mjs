@@ -90,24 +90,28 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   };
   const checkDay = async () => {
     const before = await read();
-    const planned = attr('pin','PH-104-5'), later = attr('label','PH-104-6');
-    await checkVisible(planned);
-    await expect(attr('pin','PH-104-6')).toHaveCount(0);
+    const shared = attr('stage-group', 'R-104'), later = attr('label','PH-104-6');
+    await checkVisible(shared);
+    await expect(shared).toHaveAccessibleName(/发布决策.*运行与复盘/);
     const phone = page.viewportSize().width <= 600;
     if (!phone) {
       await expect(later).toContainText('同日');
       await checkVisible(later);
     }
-    await page.mouse.move(...await point(planned));
-    await page.mouse.wheel(0, -160);
-    await delay(520);
+    await page.mouse.move(...await point(shared));
+    await page.mouse.wheel(0, -110);
+    await delay(280);
+    await expect(app()).toHaveAttribute('data-target','');
+    await page.mouse.wheel(0, 110);
+    await delay(280);
+    await assertRestored(before, 'scroll past a shared date without entering');
+    await click(shared, 160);
+    await checkVisible(attr('phase-choice','PH-104-6'));
+    await click(attr('phase-choice','PH-104-5'));
     await expect(app()).toHaveAttribute('data-target','PH-104-5');
     await checkVisible(attr('pin','PH-104-5'));
     await key('Escape');
-    await assertRestored(before, 'same-day pin returns to the same calendar');
-    await click(planned);
-    await expect(app()).toHaveAttribute('data-target','PH-104-5');
-    await key('Escape');
+    await assertRestored(before, 'choose a phase and return to the same calendar');
     // Phone lanes keep the current and next stop. The full lifecycle
     // exposes the peer with its own name and the same planned date.
     if (phone) {
@@ -172,8 +176,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   const development = attr('overview-stage', 'PH-104-3');
   await checkVisible(development);
   await page.mouse.move(...await point(development), { steps: 5 });
-  await page.mouse.wheel(0, -160);
-  await delay(510);
+  await click(development);
   await expect(app()).toHaveAttribute('data-target','PH-104-3');
   await expect(app().locator('[data-work-row]')).toHaveCount(4);
   await expect(attr('next-task', 'T-104-4-4')).toContainText('未通过');
@@ -273,7 +276,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   assert.deepEqual(await point(attr('record', failed)), anchor);
   await click(attr('add-event', failed), 160);
   await key('Control+k');
-  const boxInput = page.getByRole('combobox');
+  const boxInput = page.getByRole('combobox', { name: '搜索业务对象' });
   await boxInput.fill('DOC-104-DESIGN');
   await expect(attr('search-compare','document/DOC-104-DESIGN')).toBeVisible();
   await boxInput.press('Control+Enter');
@@ -284,8 +287,12 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await select(failed);
   await snap('journey-11-compare');
   await click(button('清空共同观察'), 240);
-  await key('-');
-  await assertRestored(test, 'zoom out to test workspace');
+  // Widen only the timeline without leaving this task. Linked zoom-out
+  // at the fitted scale now deliberately restores the saved overview.
+  await key('[');
+  await expect(app()).toHaveAttribute('data-task', 'T-104-4-4');
+  await click(attr('label', 'PH-104-4').first());
+  await assertRestored(test, 'return to the test workspace explicitly');
   await compareBuilds('journey-builds', second);
   await key('Shift+ArrowRight');
   const readiness = attr('readiness','PH-104-4');
@@ -302,8 +309,10 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await expect(attr('go','T-104-5-3')).toContainText('受阻');
   await key('Escape'); await key('Escape');
   await assertRestored(test, 'Esc retraces the actual visit to release');
-  await key('-');
-  await assertRestored(all, 'zooming out skips siblings and restores the original overview');
+  await key('Escape');
+  await assertRestored(dev, 'return to the visited development stage');
+  await key('Escape');
+  await assertRestored(all, 'return to the original overview');
   await key('Home');
   await expect(app().locator('[data-mine-toggle]')).toContainText('6');
   await click(attr('current', 'R-104'));
@@ -351,7 +360,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   assert.ok(content.y + content.height <= phone.height + 1, 'the last line stays in the viewport');
   await checkVisible(button('地图工具'));
   await button('地图工具').click();
-  for (const name of ['拉近', '拉远', '查看全部范围', '全景导航']) await checkVisible(button(name));
+  for (const name of ['拉近', '返回总览', '查看全部范围', '全景导航']) await checkVisible(button(name));
   await key('Escape');
   await select(failed);
   await checkVisible(attr('map-task', 'T-104-4-4'));
@@ -443,7 +452,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   await key('Home');
   await key('Control+k');
   const phrase = '异常回滚步骤';
-  await page.getByRole('combobox').fill(phrase);
+  await page.getByRole('combobox', { name: '搜索业务对象' }).fill(phrase);
   await click(app().locator('.wn-result-snippet').first());
   await expect(app().locator('#mp-inspector')).toContainText(phrase);
   const memory = () => page.evaluate(() => Object.keys(sessionStorage)

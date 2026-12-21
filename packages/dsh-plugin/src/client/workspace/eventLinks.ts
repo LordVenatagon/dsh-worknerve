@@ -1,3 +1,4 @@
+import { language, msg, term } from './locale.ts';
 import { keyOf, type Snapshot, type Target, type View } from './data.ts';
 
 type Signal = Snapshot['events'][number];
@@ -5,12 +6,12 @@ type Signal = Snapshot['events'][number];
 export function eventText(v: View, branch: { id: string }, e: Signal) {
   const runs = v.testRuns.get(branch.id) ?? [];
   const i = runs.indexOf(e);
-  if (i >= 0) return { tag: '第 ' + (runs.length - i) + ' 轮', state: e.type === 'test-passed' ? '通过' : '未通过', title: e.label };
-  if (e.type === 'task-started') return { tag: '开始', state: '', title: '开始执行' };
-  if (e.type === 'document-revised') return { tag: '修订', state: '', title: e.label };
-  if (e.type === 'repair') return { tag: '修复', state: '', title: e.label };
-  if (e.type === 'blocked') return { tag: '受阻', state: '受阻', title: e.label };
-  return { tag: '进展', state: '', title: e.label };
+  if (i >= 0) return { tag: language() === 'en' ? 'Run ' + (runs.length - i) : '第 ' + (runs.length - i) + ' 轮', state: e.type === 'test-passed' ? '通过' : '未通过', title: e.label };
+  if (e.type === 'task-started') return { tag: msg('开始'), state: '', title: msg('开始执行') };
+  if (e.type === 'document-revised') return { tag: msg('修订'), state: '', title: e.label };
+  if (e.type === 'repair') return { tag: msg('修复'), state: '', title: e.label };
+  if (e.type === 'blocked') return { tag: msg('受阻'), state: '受阻', title: e.label };
+  return { tag: msg('进展'), state: '', title: e.label };
 }
 
 // One directed relation governs entry from a run, reverse lookup from a
@@ -68,13 +69,13 @@ export function eventLinks(view: View, id: string) {
         && view.taskHistory.get(event.objectId)?.some(e => e.id === other)) {
       target = { kind: 'event', id: other, req: owner };
       const info = eventText(view, { id: event.objectId }, event);
-      caption = info.state && info.state !== info.tag ? info.tag + ' · ' + info.state : info.tag;
+      caption = info.state && term(info.state) !== info.tag ? info.tag + ' · ' + term(info.state) : info.tag;
       at = event.at;
     } else {
       const link = edge.to === id && sourceRelation(view, edge);
       if (!link) return [];
       target = link.source;
-      caption = target.kind === 'document' ? '原文 · ' + view.documents.get(other)!.version : '证据';
+      caption = target.kind === 'document' ? msg('原文 · ') + view.documents.get(other)!.version : msg('证据');
       at = link.at;
     }
     const place = view.places.get(keyOf(target));

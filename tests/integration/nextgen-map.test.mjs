@@ -9,7 +9,8 @@ import { project, day } from '../../packages/dsh-plugin/src/client/workspace/dat
 import { bindReading } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 import { projectSource } from './nextgen-project-source.mjs';
 import { attention, choiceFor } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
-import { anchored, buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
+import { ZoomPath } from '../../packages/dsh-plugin/src/client/workspace/zoomPath.ts';
+import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
@@ -229,21 +230,23 @@ test('document body is versioned, scoped, validated and removed atomically with 
   assert.equal(runtime.query('B', { kind: 'workspace' }).status, 'unavailable');
 });
 
-test('opening lens follows observation date and business state, independently of source order or distant outliers', () => {
+test('opening lens centers the local day and preserves business state, independently of source order or distant outliers', () => {
   const data = raw();
   data.requirements.reverse();
   data.requirements[0].currentPlan = '2050-01-01';
-  const view = projectSource(data), nav = new CameraDriver(view, () => {});
+  const view = projectSource(data), nav = new CameraDriver(view, () => {},
+    { date: '2026-12-17', time: '08:00', at: day('2026-12-17') - 1 / 6 });
+  assert.notEqual(nav.today, view.today);
   for (const [width, height, days] of [[350, 736, 7], [480, 736, 9], [959, 572], [1119, 761], [1510, 980]]) {
     nav.resize({ width, height });
     const pr = projection(nav.c, nav.d);
-    const today = day(view.today);
+    const today = day(nav.today);
     if (days) {
       // Portrait opens on complete day cells with today in the middle.
       closeTo(pr.x(today * unit), width / 2);
       closeTo(pr.x((today - days / 2) * unit), 0);
       closeTo(pr.x((today + days / 2) * unit), width);
-    } else closeTo(pr.x(today * unit), width * .418);
+    } else closeTo(pr.x(today * unit), width / 2);
     assert.ok(width / pr.px <= 21);
     assert.ok(nav.visible.every(r => r.row.r.lifecycle === 'active'));
     assert.equal(nav.visible.length, 16);
@@ -251,11 +254,12 @@ test('opening lens follows observation date and business state, independently of
     const center = pr.point(nav.nodes.get('PH-101-2'));
     assert.ok(Math.abs(center.y - height / 2) < 24 && center.x < width);
     const before = pr.inverse(center);
-    for (const axis of [true, false]) {
-      const c = anchored(nav.c, nav.d, center, 1.55, axis);
+    for (const axis of ['time', 'density']) {
+      const c = new ZoomPath(axis, nav.c, center).advance(nav.c, nav.d, center, 1.55, 1.4);
       const after = projection(c, nav.d).inverse(center);
       closeTo(after.x, before.x); closeTo(after.y, before.y);
-      assert.equal(axis ? c.z : c.time, axis ? nav.c.z : nav.c.time);
+      if (axis === 'time') assert.equal(c.z, nav.c.z);
+      else closeTo(c.time * c.z, nav.c.time * nav.c.z);
     }
   }
   const after = raw();
