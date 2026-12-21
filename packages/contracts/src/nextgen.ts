@@ -15,9 +15,11 @@ export type NativeAddress = Readonly<{ workspaceId: string; sessionId: string }>
 export type VerifiedSession = NativeAddress & Readonly<{ namespace: string; createdAt: number }>;
 export type BindingAction = 'attach' | 'focus' | 'clear' | 'detach';
 export type NativeOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+export type NativeObservation = 'observed' | 'unknown';
 export type NativeActivity = Readonly<{
   start: number; turn: number; state: NativeOutcome;
-  observedAt: string; readVersion?: number;
+  observedAt: string; observation: NativeObservation; endReason?: Exclude<NativeOutcome, 'running'>;
+  readVersion?: number;
 }>;
 /** Approved display fields. Neither field is an object or permission key. */
 export type TaskReference = Readonly<{ source: string; number: string; revision?: number;
