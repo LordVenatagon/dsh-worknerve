@@ -3,6 +3,8 @@
 **Proposed · 2026-12-21 · 仅供架构评审**  
 基准 [405ee841](https://github.com/LordVenatagon/dsh-worknerve/commit/405ee84114895763e8535a9036c41b9f530c1059) · 关联 #2，历史依据 #5、#10、#11。T02 / DD05 与 DD08 共同评审，DSH 宿主、授权及数据所有者会签相关边界。适用 Connected Perception 接入路径。独立记录跨域装配选择，详细契约仍归 [T02](../ADAPTER-ENGINEERING-DESIGN.md) 和 [J06](../architecture/software/README.md)。不替代已确认设计，不重开整个 T02，不授权实施、发布、外网传样或真实系统接入。
 
+**A1/A2 详细设计（Proposed）** 见 [DD08 §2.1.1 · 已知来源自主核对与 DSH 原生意图接入](../architecture/software/INTEGRATION-EVOLUTION.md#workshop-a1-a2)。命令、目标绑定、状态、提交恢复和正式用例以该节为准，本文记录取舍和隔离实验。
+
 ## 1. 先核对事实
 
 | 基准资料 | 有效约束与证据限度 |
