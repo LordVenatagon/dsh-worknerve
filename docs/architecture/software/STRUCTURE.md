@@ -631,7 +631,7 @@ sequenceDiagram
  A->>P: Verified domain update + basis
  P->>T: Declared atomic operation group
  T->>T: Admission / current authorization / receipt lookup
- T->>S: Begin; recheck fence / relevant CAS; apply group
+ T->>S: Begin, recheck fence / relevant CAS, apply group
  alt all valid
  S->>S: Facts or owned state + checkpoint/receipt/journal as applicable
  T->>S: Commit
@@ -681,7 +681,7 @@ sequenceDiagram
  participant I as Integration lifecycle owner
  participant A as Adapter Runtime
  participant D as Data / Transaction
- E->>G: Verified defect; authorized affected guard
+ E->>G: Verified defect, authorized affected guard
  G-->>A: Block affected old admission / delivery
  E->>V: Candidate + exact artifact / independent validation
  V-->>E: Verified report and exact approval reference
@@ -769,7 +769,7 @@ sequenceDiagram
  participant U as Atlas
  participant H as DSH Host Bridge
  A->>T: verified read unit U-A / cp40 / exact basis
- T->>T: recheck fence, idempotency, CAS; atomic commit
+ T->>T: recheck fence, idempotency, CAS, atomic commit
  T-->>A: durable receipt C81 and cp41
  T-->>R: wake (durable J81 is authority)
  R->>C: read authorized current facts and relevant change cut
@@ -860,8 +860,8 @@ sequenceDiagram
  I->>T: CAS active pointer / config / fresh generation / receipt
  T-->>I: activation receipt (guard retained)
  I->>R: admit only currently permitted correction
- R->>T: replay or reread; correction basis / authorized evidence
- T-->>R: durable correction receipt; group remains quarantined
+ R->>T: replay or reread, correction basis / authorized evidence
+ T-->>R: durable correction receipt, group remains quarantined
  R->>A: current runtime verification and dependency closure
  alt exact current basis, trust and authorization still valid
  A->>T: verify + clear guard by CAS / invalidate old view
