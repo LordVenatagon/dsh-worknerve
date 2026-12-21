@@ -1195,6 +1195,18 @@ sequenceDiagram
 
 这组反例使用[客户端协议测试](../../../tests/integration/nextgen-client.test.mjs)模拟控制响应顺序和订阅帧。正常[宿主](../../../packages/dsh-plugin/src/backend/nextgen-host.ts)从当前授权视图注册观察，未证实其实际发送倒退帧。撤权命令未发出与服务端已撤权后仍交付应分开判定。正式复验须另查安装版点击、宿主收件和授权状态，不能从客户端状态推定服务端已撤权。
 
+**XCON-25～27 联验。** 以同一获准集合区分查询、续页与持续观察。沿用 [#61](https://github.com/LordVenatagon/dsh-worknerve/issues/61)、[#62](https://github.com/LordVenatagon/dsh-worknerve/issues/62)、[#64](https://github.com/LordVenatagon/dsh-worknerve/issues/64) 的验收范围。
+
+| 操作 | 独立预期与失败判据 |
+| --- | --- |
+| 同一主体仅获准 A、B、C，按日期和稳定键排序。两份输入仅隐藏桥接节点、隐藏排序值或证据不同 | 可见结果、顺序、计数和错误等价，隐藏变化不触发可观察刷新。另测获准空集与来源不全。撤权后查已有与不存在对象同样被拒，只覆盖整体拒绝 |
+| 首版顺序 A、B、C，第一页 A、B。C 改期到 A 前，或只更新无关来源 | 保得住原授权切点则续得原 C，否则丢弃旧页重取 C、A、B。用新顺序从偏移 2 取 B 会重复 B 且漏 C。无关更新可证相容时应续读。并发消费同一令牌的总支出不得超过剩余额度。拒绝未知参数或界面分段渲染均不能证明续页成立 |
+| 观察者收到 v1 后提交 v2，分别丢掉整个通知、仅丢快照，之后无 v3 且连接保持活跃 | 前者没有失效提示，不能依赖客户端已知版本超时。后者已知缺帧，心跳不得延长等待。两者都须在声明的恢复周期内追平或明确退出当前态并重建。另在注册、取切点、复核授权各处插入提交，检查首帧或后续重取覆盖更新 |
+
+**丢通知反例（e6b2a45，故障注入）。** [存储](../../../packages/worknerve/src/infrastructure/nextgen-store.ts)提交成功后抑制一次通知，或单独令一个观察者在处理失效前抛错。[运行时](../../../packages/worknerve/src/composition/nextgen.ts)同日三次 `reassess()` 后受影响的观察者仍只有 v1，新查询和新订阅均为 v2。独立模拟[客户端](../../../packages/dsh-plugin/src/client/workspace/viewClient.ts)连续收到 15 次心跳，仍展示 v1。该试验未证明安装版会自然丢通知，观察时长也不定义产品时限。
+
+**恢复责任。** [宿主](../../../packages/dsh-plugin/src/backend/nextgen-host.ts)可复用已有周期调度，由可信观察端复核授权代际和获准查询的持久依据，独立于是否启用业务时钟。失权先关闭，相容且未变时不发业务帧，有变化时在交付前复核并重取完整授权视图，无法判断时显式失效。比较依据以最后成功交付到订阅回调的切点为准，不能在回调抛错时提前推进。传输交付另验。全局版本只能用于内部筛查，不能直接向客户端暴露隐藏变化，也不能覆盖同版本的审查修订。连续复查不得重复产生未读或消费读凭单。
+
 **6. 贯穿业务控制流（原 R-101/REQ-050 合成反例复用）**：R-101 在源已证连续改期 18→20，U-A/cp40、E7/G3/K5 → Runtime 受控采集/校验 → commit C81/cp41/J81 与 occurrence EV-1 → Reactive capture B1/D9 → Context 取合法当前 20 → Perception 纯求值与原子观察提交 → joint view 当前事实与相容派生；未完成求值先 current facts+pending，Atlas 原位呈现合法变化。源再改期 20→22 后，C82/EV-2 独立；B1/D9 迟到不能覆盖 D10，seen EV-1 不吞 EV-2，Agent receipt A9 不清 D10。断线后基线取最新 22，不补造 live；已知撤权拒绝旧 scope/frame/delivery，若重启只证明当前授权及基线则不声称全历史连续。随后核实 D1 门槛映射错误：设置 affected guard→D2 独立批准/安装 fresh generation→合法 correction CAS（不推进父水位、不覆盖较新真实 22）→独立验证当前 proof→guard release→合法重取/重算；若验证前新源输入/guard/epoch 到达，旧 proof 拒绝、仍隔离；独立可证 L 与其他成员继续。业务事实、知识纠偏、观察提醒、Agent 执行与 UI 状态分别保留身份与回执。该链不运行模型，不要求新的工作流服务。
 
 **7. 退出判定与证据。** 本轮逐条复读 XCON01–30 并核对原 C08/PER/CTX/软件端口，明确共享 owner、事务、basis、错误、有限门槛与恢复；以手写 JS 真值函数与 11 项明确预期执行有限 AND/OR/空/unknown/N/A 对照（11/11），仅为桌面逻辑检查，不是独立 oracle 或实际 XCON 运行。TD03/04 有进一步静态设计证据，TD05/06 有原场景/负例覆盖但未执行，TD07/08 仍开放：J02 A–G、J03 私有结构与重大契约待明确批准，H1/H2 实际可信交付线性化及 H3 同 owner 事务/H4 ABI 隔离/H5 性能待实证；完整历史图表、引用及独立接手仍开放。未运行仓库 tests、真实宿主/企业/DB、图渲染；未改正式领域协议、发布门槛或工程任务，未接触 #10 隐藏 oracle。J04 按已确认骨架先行方向重排工程建设建议，受阻路径单独 gate，不复活 #17–20/#24–26。J05 复核原 FR/P2/EP/H/XCON 和 T-DoD；本次不宣称整体 Theory Complete、Task Ready 或验收通过。
