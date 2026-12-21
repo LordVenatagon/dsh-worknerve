@@ -4,12 +4,32 @@ import { clamp } from './geometry.ts';
 // reserve the dated pins and give the selected or latest outcome first
 // choice of a separate button. The last row holds any explicit choosers.
 export const markerSize = 24;
-export function packMarkers<T extends { x: number; priority: number }>(items: T[], pins: number[]) {
+// A two-hour task can put its start and day-level deadline just a few
+// pixels apart. The start is a source event; the deadline opens the task.
+// A separate planned date can use the caption row when both are crowded.
+export function placePins(start?: number, end?: number, plan?: number) {
+  const rows: [number[], number[]] = [[], []];
+  const reserve = (x?: number) => {
+    if (x == null) return;
+    for (const row of [0, 1]) {
+      if (rows[row].every(at => Math.abs(at - x) >= markerSize)) {
+        rows[row].push(x);
+        return row;
+      }
+    }
+  };
+  reserve(start);
+  const endRow = reserve(end);
+  const planRow = reserve(plan);
+  return { rows, endRow, planRow };
+}
+
+export function packMarkers<T extends { x: number; priority: number }>(items: T[], pins: [number[], number[]]) {
   type Slot = { x: number; row: number; items: T[] };
   const slots: Slot[] = [];
   let pending = [...items].sort((a, b) => b.priority - a.priority || a.x - b.x);
   for (const row of [0, 1]) {
-    const occupied = row === 0 ? [...pins] : [];
+    const occupied = [...pins[row]];
     pending = pending.filter(item => {
       if (occupied.some(x => Math.abs(x - item.x) < markerSize)) return true;
       slots.push({ x: item.x, row, items: [item] });

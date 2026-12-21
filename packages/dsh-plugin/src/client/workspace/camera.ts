@@ -258,7 +258,7 @@ export class CameraDriver {
     const attr = (name: string, value: string) => '[data-' + name + '="' + CSS.escape(value) + '"]';
     let opener = group ? 'button[data-stage-group]' + attr('place', group) : undefined;
     if (!opener && data && active) {
-      for (const name of ['record-group', 'stage-start', 'duration', 'deadline', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
+      for (const name of ['record-group', 'stage-start', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
         const value = active.getAttribute('data-' + name);
         if (!value) continue;
         opener = 'button' + attr(name, value) + (data.place ? attr('place', data.place) : '');

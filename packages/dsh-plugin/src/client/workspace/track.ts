@@ -5,7 +5,7 @@ import { eventLinks } from './eventLinks.ts';
 import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
 import { eventText, relevance, taskMoments, tone, type Moment } from './moments.ts';
 import { schedule } from './progress.ts';
-import { captionWidth, freeLabel, markerSize, packCaptions, packMarkers } from './rail.ts';
+import { captionWidth, freeLabel, markerSize, packCaptions, packMarkers, placePins } from './rail.ts';
 import { icon, type UI } from './ui.ts';
 
 function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
@@ -110,10 +110,16 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const safe = w - (nav.gutter ? 66 : 0);
   const startEvent = moments.find(m => first && m.event === first);
   const planned = plan != null && actual != null && plan !== actual ? x(plan * unit) : undefined;
-  const pins = [startEvent ? left : undefined, right, planned].filter((p): p is number => p != null);
-  const slots = packMarkers(points, pins);
-  const labels = packCaptions(points.map(p => ({ ...p, x: Math.min(p.x, safe) })), safe);
-  const below = slots.filter(slot => slot.row === 1).map(slot => slot.x);
+  const pins = placePins(startEvent ? left : undefined, right, planned);
+  const slots = packMarkers(points, pins.rows);
+  const planText = t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '';
+  const captions = points.map(({ id, x, width, priority }) => ({ id, x: Math.min(x, safe), width, priority }));
+  if (planned != null && planned >= 0 && planned <= w) captions.push({
+    id: '', x: Math.min(planned, safe), width: captionWidth(planText, 12), priority: pins.planRow == null ? 11 : 3
+  });
+  const labels = packCaptions(captions, safe);
+  const planLabel = labels.get('');
+  const below = pins.rows[1].concat(slots.filter(slot => slot.row === 1).map(slot => slot.x));
   const marks = slots.map(({ x: point, row, items }) => {
     const drop = row * markerSize;
     const style = { left: point, '--drop': drop + 'px' };
@@ -171,11 +177,17 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
       (!selected && startX != null && left >= 0 && left <= w && (right == null || span > 144) &&
         (dateX == null || Math.abs(startX - dateX) >= 94 || right == null)) &&
         h('small', { style: { transform: 'translateX(' + (startX - left) + 'px)' } }, md(startEvent.date), msg(' 开始'))),
-    planned != null && h('button', { type: 'button',
-      className: 'wn-plan-pin', style: { left: planned }, title: msg('计划 ') + t.plannedDate,
-      onClick: chosen }, h('small', null, msg('计划 '), md(t.plannedDate))),
+    planned != null && pins.planRow != null && h('button', { type: 'button', 'data-planned': t.id,
+      className: 'wn-plan-pin', style: { left: planned, '--drop': pins.planRow * markerSize + 'px' },
+      title: msg('计划 ') + t.plannedDate, 'aria-label': label + ' · ' + planText, onClick: chosen }),
+    planned != null && planLabel != null && h('button', { type: 'button', className: 'wn-record-caption',
+      'data-plan-caption': t.id, tabIndex: pins.planRow == null ? 0 : -1,
+      style: { left: planLabel }, title: msg('计划 ') + t.plannedDate, onClick: chosen },
+      h('svg', { className: 'wn-leader', 'aria-hidden': true },
+        h('path', { d: 'M0 0 L' + (planned - planLabel) + ' 19', stroke: 'currentColor', fill: 'none' })),
+      planText),
     right != null && h('button', { type: 'button', className: 'wn-end-pin' + (actual == null ? ' planned' : ''),
-      style: { left: right }, title: datum, 'aria-label': label + ' · ' + datum,
+      style: { left: right, '--drop': (pins.endRow ?? 0) * markerSize + 'px' }, title: datum, 'aria-label': label + ' · ' + datum,
       'data-deadline': t.id, onClick: chosen }, h('i', null)),
     right != null && (right < 0 || right > w) && h('button', { type: 'button',
       className: 'wn-offscreen', style: { left: center }, onClick: () => nav.locate(end!) },

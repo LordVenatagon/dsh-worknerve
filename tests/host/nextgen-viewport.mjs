@@ -241,6 +241,42 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
       await expect(cluster).toBeFocused();
     }
     await key('Escape');
+
+    // A precise start can collide with a day-level deadline even at the
+    // default phone scale. A tap on the bracket must read the start log.
+    await key('Home');
+    const review = attr('stage-span', 'PH-108-1').first();
+    if (!await review.count()) {
+      await page.mouse.move(...await point(plane));
+      await page.mouse.wheel(0, -275);
+      await delay(440);
+    }
+    await review.press('Enter');
+    await expect(root).toHaveAttribute('data-target', 'PH-108-1');
+    // The destination id is set on the first flight frame. Measure the
+    // actual hit coordinates only once the stage has settled.
+    await expect(attr('work-scroll', 'PH-108-1')).toHaveCSS('opacity', '1');
+    if (width !== 390) for (let i = 0; i < 4; i++) {
+      await page.keyboard.press('[');
+      await delay(170);
+    }
+    const id = 'LOG-task-started-T-108-1-2';
+    const bracket = attr('marker', id);
+    await bracket.scrollIntoViewIfNeeded();
+    const [bx, by] = await point(bracket);
+    const deadline = attr('deadline', 'T-108-1-2');
+    const [dx, dy] = await point(deadline);
+    assert.ok(Math.abs(dx - bx) < 22 && Math.abs(dy - by) >= 24, 'separate the close start and deadline at ' + width);
+    if (width === 390) await page.touchscreen.tap(bx - 2.5, by);
+    else await page.mouse.click(bx - 2.5, by);
+    await expect(root).toHaveAttribute('data-event', id);
+    await key('Escape');
+    await expect(bracket).toBeFocused();
+    await deadline.click();
+    await expect(root).toHaveAttribute('data-target', 'T-108-1-2');
+    await expect(root).toHaveAttribute('data-event', '');
+    await key('Escape');
+    await key('Escape');
   }
   const delays = frames.slice(1).map((f, i) => f.t - frames[i].t).sort((a,b) => a - b);
   return { device, calendar, markerHits, drift, firstResponse: changing[0].t - inputs[0],

@@ -91,8 +91,10 @@ export const exploreStyles = `
   & .wn-occurrence span { position: absolute; transform: translateX(-50%); bottom: 29px; line-height: 23px;
     text-overflow: ellipsis; overflow: hidden; border-radius: 5px; padding: 0 5px }
   & .wn-occurrence:hover span { background: var(--wash) }
-  & .wn-start-pin small, & .wn-plan-pin small { position: absolute; top: 26px }
-  & .wn-plan-pin small { top: -14px }
+  & .wn-start-pin small { position: absolute; top: 26px }
+  & .wn-end-pin, & .wn-plan-pin { top: calc(var(--axis) + var(--drop)) }
+  & .wn-end-pin::after, & .wn-plan-pin::after { position: absolute; content: ''; bottom: calc(50% + 6px);
+    height: max(0px, var(--drop) - 6px); width: 1px; background: currentColor; opacity: .55; pointer-events: none }
   & .wn-when, & .wn-track-doc { transform: translateX(-50%); top: calc(var(--axis) + 12px); line-height: 22px }
   & .wn-track-doc { color: var(--accent); font-weight: 600 }
   & .wn-track-doc:hover, & .wn-when:hover { text-decoration: underline }

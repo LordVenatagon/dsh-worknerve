@@ -8,7 +8,7 @@ import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/
 import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
 import { eventLinks, eventText, sourceEvents } from '../../packages/dsh-plugin/src/client/workspace/eventLinks.ts';
 import { runContext } from '../../packages/dsh-plugin/src/client/workspace/sourceTrail.ts';
-import { freeLabel, markerSize, packCaptions, packMarkers } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
+import { freeLabel, markerSize, packCaptions, packMarkers, placePins } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
 
 const check = 'T-104-4-4', mapping = 'T-104-3-3', pass = 'CHECK-T-104-4-4-passed';
 const raw = () => structuredClone(buildBuiltinNextGenRevision(4));
@@ -65,12 +65,27 @@ test('a crowded midnight handoff keeps the selected event, business dates and tr
   assert.equal(selected?.x, x(pair[1].n));
 });
 
+test('short tasks keep the source start separate from both date controls and subsequent events', () => {
+  for (const delta of [0, 0.5, 6, 23.99, 24, 48]) {
+    const start = 144, end = start + delta, plan = end + delta;
+    const pins = placePins(start, end, plan);
+    assert.equal(pins.rows[0][0], start);
+    assert.equal(pins.endRow, delta < markerSize ? 1 : 0);
+    assert.equal(pins.planRow, 2 * delta < markerSize ? undefined : 0);
+    const marks = packMarkers([{ x: end, priority: 10 }], pins.rows);
+    assert.ok(marks[0].row === 2 || pins.rows[marks[0].row].every(x => Math.abs(x - end) >= markerSize));
+    assert.equal(marks[0].x, end);
+  }
+  assert.equal(placePins(10, 122, 121).planRow, 1);
+  assert.equal(placePins(undefined, 122).endRow, 0);
+});
+
 test('nearby events keep their times and independent hit areas, with an explicit group only on overflow', () => {
   const items = [12, 12, 13, 15, 36, 37, 69, 70, 71, 72, 74, 95].map((x, id) =>
     ({ id, x, priority: id === 3 || id === 10 ? 10 : 1 }));
   const original = structuredClone(items);
   const pins = [12, 36];
-  const slots = packMarkers(items, pins);
+  const slots = packMarkers(items, [pins, []]);
   assert.deepEqual(items, original);
   assert.deepEqual(slots.flatMap(s => s.items.map(item => item.id)).sort((a, b) => a - b), items.map(item => item.id));
   for (const slot of slots) {
