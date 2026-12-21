@@ -301,6 +301,21 @@ test('A bound native Turn can request its authorized task Context through the sa
   assert.ok(result.context.documents.every(document => !Object.hasOwn(document, 'text')));
 });
 
+test('A Context renderer cannot return a projection after authority changes during acceptance', async t => {
+  const a = await exerciseAgent(t);
+  const contextMessage = { id: 'message-context-revoke', source: { kind: 'user' },
+    content: [{ type: 'text', text: '读取上下文' }] };
+  const plan = await a.handle({ mode: 'prepare', target: task, operation: 'focus', revision: 1, generation: 1, version: 1 });
+  assert.equal((await a.handle({ mode: 'confirm', ticket: plan.ticket })).receipt.replayed, false);
+  a.queue(contextMessage);
+  a.start(contextMessage);
+  const accepted = await a.tool.execute({}, a.exec);
+  assert.equal(accepted, true);
+  const receipt = a.tool.finalizeContent(a.exec, { value: accepted, isError: false })[0].text;
+  a.result(receipt);
+  assert.equal(a.receive(receipt, () => { a.runtime.revoke('A'); return true; }), undefined);
+});
+
 test('Cleanup always has the same shape, is scoped to this session, and cannot remove a restored target', async t => {
   const a = await exerciseAgent(t);
   const prepare = { mode: 'prepare', operation: 'discard', generation: 1 };

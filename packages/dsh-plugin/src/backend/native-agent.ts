@@ -243,6 +243,8 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
           changed();
           let requestedPull: number | undefined, stamp: string | undefined;
           let contextMode = false;
+          const contextStamp = (result: NativeContextResult | undefined) => result?.status === 'ok'
+            ? 'context:' + JSON.stringify([result.context.version, result.context.digest, result.context.sourceRevision]) : undefined;
           return {
             select(text) {
               const intent = text.trim().toLocaleLowerCase();
@@ -254,7 +256,7 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
               if (contextMode) {
                 const result = scope.businessContext();
                 if (!result || result.status !== 'ok') return false;
-                stamp = 'context:' + JSON.stringify([result.context.version, result.context.digest, result.context.sourceRevision]);
+                stamp = contextStamp(result);
                 return true;
               }
               // Persist no pending business payload. The opaque stamp includes
@@ -265,11 +267,12 @@ export function installNativeTools(ctx: any, runtime: WorkspaceRuntime, trial: N
             receive(live, accept) {
               if (contextMode) {
                 const result = scope.businessContext();
-                const currentStamp = result?.status === 'ok'
-                  ? 'context:' + JSON.stringify([result.context.version, result.context.digest, result.context.sourceRevision]) : undefined;
+                const currentStamp = contextStamp(result);
                 if (!result || !stamp || currentStamp !== stamp || !live()) return;
                 if (accept && !accept(result)) return;
-                if (live()) return result;
+                const verified = scope.businessContext();
+                if (!verified || contextStamp(verified) !== stamp || !live()) return;
+                return verified;
               }
               const selection = scope.prepare(requestedPull);
               if (!selection || selection.stamp !== stamp || !live()) return;
