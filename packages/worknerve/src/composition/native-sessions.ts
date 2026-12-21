@@ -6,7 +6,8 @@ import type {
 import type { createNextGenStore } from '../infrastructure/nextgen-store.ts';
 import { githubSummary } from '../domains/context/github.ts';
 import { branchVerification } from '../domains/perception/verification.ts';
-import { resolveTarget, targetKey, transition, workSummary } from '../domains/binding/index.ts';
+import { resolveTarget, targetKey, transition, turnScheduleCoverage, workSummary } from '../domains/binding/index.ts';
+import { taskContext } from '../domains/context/task-context.ts';
 
 type Store = ReturnType<typeof createNextGenStore>;
 type Command = {
@@ -16,7 +17,7 @@ type Command = {
 // Called only by the trusted host. No handle, host namespace, subject or
 // generation is accepted from a tool argument or deserialized by a ViewClient.
 export function bindNativeSession(store: Store, session: VerifiedSession, generation: number, closed: () => boolean,
-  queryTask: (taskId: string) => NextGenQueryResult | undefined, github = false) {
+  queryBranch: (requirementId: string) => NextGenQueryResult | undefined, github = false) {
   const subject = store.principal;
   const scope = { ...session, subject, generation, accessEpoch: store.personalControl ? store.meta().epoch : undefined };
   const records = store.sessions(scope);
@@ -34,8 +35,14 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
     if (t.kind !== 'task') return { status: 'unavailable', reason: 'target-not-task' };
     // Use the same granted query as the workbench, including its review
     // fence, clock, task ownership, document filtering and byte budget.
-    const projected = queryTask(t.id);
-    if (!projected) return { status: 'unavailable', reason: 'revoked' };
+    const row = queryBranch(t.requirementId);
+    if (!row || row.status !== 'ok' || !('requirement' in row))
+      return { status: 'unavailable', reason: 'revoked' };
+    // People may compare pending evidence. The full task projection
+    // includes derived dates, so only deliver it with a verified plan.
+    if (turnScheduleCoverage(row.requirement, row.scheduleReview, store.review?.blocked()) !== 'complete')
+      return { status: 'unavailable', reason: 'basis-changed' };
+    const projected = taskContext(row, { kind: 'task', taskId: t.id });
     if (projected.status !== 'ok' || !('task' in projected)) {
       const reason = projected.status === 'unavailable' && projected.reason === 'budget-exceeded'
         ? 'budget-exceeded' : projected.status === 'unavailable' && projected.reason === 'basis-changed'
@@ -164,11 +171,6 @@ export function bindNativeSession(store: Store, session: VerifiedSession, genera
       const target = records.active(start, since);
       if (!target || targetKey(target) !== targetKey(activeTarget))
         return { status: 'unavailable', reason: 'revoked' };
-      // Pending evidence remains visible for human comparison. A task
-      // projection contains the parent plan and derived dates, so the
-      // agent cannot consume it while that interpretation is in question.
-      if (review?.phase === 'pending' || store.review?.blocked())
-        return { status: 'unavailable', reason: 'basis-changed' };
       const result = nativeContext(target);
       if (canDeliver() && records.active(start, since)) return result;
     }
