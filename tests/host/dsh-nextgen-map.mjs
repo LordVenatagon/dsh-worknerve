@@ -80,10 +80,13 @@ async function snap(name) {
 }
 async function enter(url, size, options = {}) {
   const { exerciseDay = true, ...context } = options;
-  page = await browser.newPage({ viewport: size, ...context });
+  page = await browser.newPage({ locale: 'zh-CN', viewport: size, ...context });
   // Reproducible 12/16 synthetic case. The viewport and rollover exercises
   // separately cover the device clock and the source business-day clock.
+  // Install before navigation even for the live-start clock. Swapping timer
+  // APIs after the SSE watch starts strands its native liveness timeout.
   if (exerciseDay) await page.clock.setFixedTime(new Date('2026-12-16T07:00:00Z'));
+  else await page.clock.install();
   page.setDefaultTimeout(6500);
   const error = msg => evidence.errors.push(String(msg).replaceAll(/https?:\/\/\S+/gu, '[address]').slice(0, 200));
   page.on('pageerror', error);

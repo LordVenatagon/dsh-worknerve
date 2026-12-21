@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import type { Row } from './data.ts';
 import type { CameraDriver } from './camera.ts';
 import { clamp, mix, projection, type Node, type Point, type Size } from './geometry.ts';
@@ -8,13 +9,13 @@ export function traceInfo(nav: CameraDriver, row: Row) {
   if (trace.kind === 'person') {
     if (!row.peopleIds.includes(trace.id)) return '';
     const n = row.all.filter(t => t.ownerIds.includes(trace.id)).length;
-    return n ? '负责 ' + n + ' 项任务' : '参与需求';
+    return n ? msg('负责 ') + n + msg(' 项任务') : msg('参与需求');
   }
   if (!row.system) return '';
-  if (row.system.id === trace.id) return '本系统';
+  if (row.system.id === trace.id) return msg('本系统');
   const edge = nav.view.edges(trace.id).find(e => e.kind === 'dependsOn'
     && [e.from, e.to].includes(row.system!.id));
-  return edge ? edge.to === row.system.id ? '上游系统' : '下游系统' : '';
+  return edge ? edge.to === row.system.id ? msg('上游系统') : msg('下游系统') : '';
 }
 
 export function inFrame(p: Point, d: Size, margin = 0) {
@@ -61,7 +62,7 @@ export function ways(nav: CameraDriver) {
     const reverse = selected?.req === to.req || !inFrame(point(from), d);
     const peer = reverse ? from : to;
     if (selected?.req !== from.req && selected?.req !== to.req) continue;
-    const dir = edge.kind === 'relatedTo' ? '关联' : reverse ? '影响' : '依赖';
+    const dir = edge.kind === 'relatedTo' ? msg('关联') : reverse ? msg('影响') : msg('依赖');
     add(reverse ? to : from, peer, dir + ' ' + peer.req, edge.id);
   }
   if (!selected || c.z < 1.5) return links;
@@ -76,10 +77,10 @@ export function ways(nav: CameraDriver) {
         const to = nav.nodes.get(id);
         if (to?.kind !== 'task') continue;
         const title = v.phases.get(to.phase!)?.title ?? to.id;
-        add(branch, to, (before ? '依赖 · ' : '影响 · ') + title);
+        add(branch, to, (before ? msg('依赖 · ') : msg('影响 · ')) + title);
       }
     }
-    if (stop && !inFrame(point(stop), d, 36)) add(branch, stop, '所属阶段 · ' + stop.source.title);
+    if (stop && !inFrame(point(stop), d, 36)) add(branch, stop, msg('所属阶段 · ') + stop.source.title);
   } else if (stop && c.z > 2.5) {
     for (const t of stop.branches) {
       if (!inFrame(point(t), d, 45)) add(stop, t, t.source.title.split(' · ').at(-1)!);

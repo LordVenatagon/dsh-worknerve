@@ -1,3 +1,4 @@
+import { msg, term } from './locale.ts';
 import { phaseIntervals, type WorkInterval } from './workIntervals.ts';
 import { attention } from './attention.ts';
 import { activityState, dateOf, day, type Phase, type Row, type Target, type Task, type View } from './data.ts';
@@ -49,18 +50,18 @@ function branches(view: View, p: Phase, center: Point, index: number): Branch[] 
     };
     for (const id of view.documentsFor(task)) {
       const doc = view.documents.get(id);
-      if (doc) add('document', id, doc.title.replace(view.req.get(req)!.title + ' · ', ''), doc.version, '更新于 ' + view.time(doc.updatedAt));
+      if (doc) add('document', id, doc.title.replace(view.req.get(req)!.title + ' · ', ''), doc.version, msg('更新于 ') + view.time(doc.updatedAt));
     }
     for (const id of task.evidenceIds) {
       const evidence = view.evidence.get(id);
       if (evidence) add('evidence', id, evidence.label.replace(p.title + ' · ', ''),
-        evidence.source ?? '来源未知', view.time(evidence.observedAt) + ' · ' + (evidence.version != null ? 'v' + evidence.version : '版本未知'));
+        evidence.source ?? msg('来源未知'), view.time(evidence.observedAt) + ' · ' + (evidence.version != null ? 'v' + evidence.version : msg('版本未知')));
     }
     for (const id of task.agentActivityIds) {
       const a = view.activity.get(id);
-      if (a) add('activity', id, a.agentName, activityState[a.status] + ' · ' + a.activity, view.time(a.at));
+      if (a) add('activity', id, a.agentName, term(activityState[a.status]) + ' · ' + a.activity, view.time(a.at));
     }
-    for (const id of task.ownerIds) add('person', id, view.name(id), view.people.get(id)?.title ?? '负责人', view.people.get(id)?.team);
+    for (const id of task.ownerIds) add('person', id, view.name(id), view.people.get(id)?.title ?? msg('负责人'), view.people.get(id)?.team);
     // New evidence must not rearrange the people or documents someone is
     // reading. Each kind grows in its own direction from the task.
     const seen = new Map<string, number>();

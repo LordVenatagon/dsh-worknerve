@@ -1,3 +1,4 @@
+import { msg, term } from './locale.ts';
 import { activityState, keyOf, md, type Target } from './data.ts';
 import { clamp, projection, unit, type Branch, type Leaf, type Stop } from './geometry.ts';
 import { eventLinks } from './eventLinks.ts';
@@ -12,22 +13,22 @@ function material(ui: UI, item: Leaf, historical: boolean, inline = false) {
   const mark = ui.marks.get(item.req);
   const recommended = !ui.nav.gutter && mark && !mark.alternative && !mark.fixed && keyOf(mark.target) === keyOf(item);
   const muted = agent && ui.acknowledged?.has(item.id);
-  const context = agent ? muted ? '已忽略（仅本次观察）'
-    : historical && agent.status === 'pending-confirmation' ? '历史待确认（任务已结束）' : activityState[agent.status]
-    : doc ? '更新 · ' + doc.version : inline ? '证据' : '采集证据';
+  const context = agent ? muted ? msg('已忽略（仅本次观察）')
+    : historical && agent.status === 'pending-confirmation' ? msg('历史待确认（任务已结束）') : term(activityState[agent.status])
+    : doc ? msg('更新 · ') + doc.version : inline ? msg('证据') : msg('采集证据');
   const title = [item.title, item.detail, item.source, agent?.summary].filter(Boolean).join(' · ');
   return h('button', { type: 'button', className: 'wn-asset', key: item.key,
     'data-spot': recommended ? item.id : undefined, 'aria-description': recommended ? mark.reason : undefined,
     'data-object': item.id, 'data-agent-hint': agent && item.id, 'data-observed': doc?.updatedAt ?? agent?.at ?? v.evidence.get(item.id)?.observedAt, 'data-muted': !!muted,
     title, 'aria-label': title + ' · ' + context, onClick: () => open(item) },
     icon(h, item.kind, 16),
-    inline ? doc ? item.title.replace(/^.*? · /, '') + ' ' + doc.version : '查看证据' :
-      h('span', null, h('b', null, item.title), h('small', null, context, agent && ' · 仅供参考')));
+    inline ? doc ? item.title.replace(/^.*? · /, '') + ' ' + doc.version : msg('查看证据') :
+      h('span', null, h('b', null, item.title), h('small', null, context, agent && msg(' · 仅供参考'))));
 }
 
 function scope(m: Moment) {
   const e = m.event;
-  return [e?.targetId && e.source, e?.targetId, e?.attemptId && '尝试 ' + e.attemptId,
+  return [e?.targetId && e.source, e?.targetId, e?.attemptId && msg('尝试 ') + e.attemptId,
     e?.environment, e?.version].filter(Boolean).join(' · ');
 }
 
@@ -62,7 +63,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
         onClick: () => active ? open(goal) : nav.followEvent(b.id, e.id) },
         h('i', null),
         h('span', null,
-          showTag && h('b', null, tag, state && state !== tag && ' · ' + state),
+          showTag && h('b', null, tag, state && term(state) !== tag && ' · ' + term(state)),
           h('span', { className: 'wn-title' }, title),
           detail && h('small', null, detail))),
       !!m.sources.length && h('div', { className: 'wn-run-sources' },
@@ -85,7 +86,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
       const stamp = md(m.date);
       const focused = items.some(it => it.date === m.date && it.target.id === selected);
       return h('div', { className: 'wn-date-knot', 'data-own': focused },
-        h('button', { type: 'button', title: '定位 ' + m.date, 'data-locate-moment': m.target.id,
+        h('button', { type: 'button', title: msg('定位 ') + m.date, 'data-locate-moment': m.target.id,
           onClick: () => nav.locate(m.n) }, px(m.n) < 0 ? '← ' : '', stamp, px(m.n) > w ? ' →' : ''),
         contexts.get(m.date) && h('small', null, contexts.get(m.date)));
     };
@@ -110,9 +111,9 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
   };
   const testing = stage.source.kind === 'verification';
   return h('div', { className: 'wn-journal', 'data-activity': b.id, 'data-native': 'task',
-    'aria-label': (testing ? '测试经过' : '任务活动') + ' · ' + v.displayZone },
+    'aria-label': (testing ? msg('测试经过') : msg('任务活动')) + ' · ' + v.displayZone },
     rows.length > 0 && h('div', { className: 'wn-strands' }, rows.map(group)),
-    !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, '暂无任务执行记录'),
+    !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, msg('暂无任务执行记录')),
     !!references.length && h('div', { className: 'wn-references' },
       references.map(item => material(ui, item, historical))));
 }

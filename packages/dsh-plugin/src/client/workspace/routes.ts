@@ -1,3 +1,4 @@
+import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
@@ -24,27 +25,27 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     const exception = calendarMark(v, date);
     const weekend = !exception && (dow === 0 || dow === 6);
     const tone = exception?.kind ?? (weekend ? 'weekend' : 'weekday');
-    const off = exception ? (exception.project ? '项' : '') + (exception.kind === 'holiday' ? '休' : '班') : '';
+    const off = exception ? (exception.project ? msg('项') : '') + (exception.kind === 'holiday' ? msg('休') : msg('班')) : '';
     const appointments = v.agenda.get(date)?.length ?? 0;
-    const meta = date + ' 周' + '日一二三四五六'[dow] + (exception ? ' · ' + exception.label : '')
-      + (appointments ? ' · ' + appointments + ' 项订阅日程' : '');
+    const meta = date + ' ' + weekday(dow) + (exception ? ' · ' + exception.label : '')
+      + (appointments ? ' · ' + appointments + msg(' 项订阅日程') : '');
     const pos = x((i + .5) * unit);
     const major = date.endsWith('-01') || dow === 1;
     const n = scope.deliveries.get(date)?.length ?? 0;
     if (tone !== 'weekday' && px >= 8) ticks.push(h('span', { key: 'shade/' + date, className: 'wn-day-shade',
       'aria-hidden': true, 'data-calendar-kind': tone, style: { left: pos - px/2, width: px } }));
     if (px <= 117 && px >= 26 && pos >= margin + 13 && pos < w - 13) {
-      const wd = off || (current && px < 39 ? '今' : '日一二三四五六'[dow]);
+      const wd = off || (current && px < 39 ? msg('今') : weekday(dow, px < 38));
       const milestones = scope.milestones.get(date) ?? 0;
       const events = scope.daily.get(date)?.length ?? 0;
-      const detail = meta + ' · ' + n + ' 项计划交付 · ' + milestones + ' 个下一节点 · ' + events + ' 条动态';
-      const caption = off || (current ? '今天' : px >= 38 ? '周' + wd : wd);
+      const detail = meta + ' · ' + n + msg(' 项计划交付 · ') + milestones + msg(' 个下一节点 · ') + events + msg(' 条动态');
+      const caption = off || (current ? msg('今天') : wd);
       if (nav.handset && px >= 40) {
         // One finger-sized day target. The date panel also offers centering.
         const heading = current || date.endsWith('-01') ? md(date) : +date.slice(8);
         ticks.push(h('button', { key: 'day/' + date, type: 'button', className: 'wn-calendar-day',
           'data-day-summary': date, 'data-calendar-kind': tone, 'data-has-plans': n > 0,
-          'data-activity-count': events, 'aria-current': current ? 'date' : undefined, 'aria-label': detail + ' · 查看当日记录',
+          'data-activity-count': events, 'aria-current': current ? 'date' : undefined, 'aria-label': detail + msg(' · 查看当日记录'),
           style: { left: pos, width: Math.min(px, 104) }, onClick: () => summary({ kind: 'date', date }) },
           h('b', { 'data-date': date }, heading),
           h('span', null, caption)));
@@ -52,7 +53,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       }
       ticks.push(h('button', { key: 'day/' + date, type: 'button', 'data-day-summary': date, 'data-calendar-kind': tone,
         'data-has-plans': n > 0, className: 'wn-day-value', style: { left: pos, width: Math.min(108, px - 1) },
-        'data-activity-count': events, title: detail, 'aria-label': detail + ' · 查看当日记录',
+        'data-activity-count': events, title: detail, 'aria-label': detail + msg(' · 查看当日记录'),
         onClick: () => summary({ kind: 'date', date }) }, caption));
     }
     if (px > 117) {
@@ -65,17 +66,17 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
           className: 'wn-hour', style: { left: tx } }, interval < 60 ? timeLabel(j) : timeLabel(j).slice(0, 2)));
       }
       if (current && now > margin + 24 && now < w - 24) ticks.push(h('time', { key: 'now', className: 'wn-hour wn-now',
-        dateTime: date + 'T' + nav.clock.time, style: { left: now }, title: '本地时间 · ' + v.displayZone }, nav.clock.time));
+        dateTime: date + 'T' + nav.clock.time, style: { left: now }, title: msg('本地时间 · ') + v.displayZone }, nav.clock.time));
     }
     const pad = current ? (px > 80 ? 44 : px < 39 ? 12 : 19) : px > 117 ? 48 : date.endsWith('-01') || step >= 4 ? 20 : 13;
     // Keep the date in view when a single day extends beyond both edges.
     const anchor = px > 117 ? (Math.max(margin, pos - px/2) + Math.min(w, pos + px/2)) / 2 : pos;
     if (anchor < margin + pad || anchor > w - pad || (!current && (i % step !== 0 || px <= 117 && Math.abs(pos - u) < (px > 80 ? 47 : px < 39 ? 12 : 20) + pad))) continue;
-    const text = current ? px > 80 ? '今天 ' + md(date) : px < 39 ? date.slice(8) : md(date)
-      : px > 117 ? md(date) + ' 周' + '日一二三四五六'[dow] + (off ? ' · ' + off : '')
+    const text = current ? px > 80 ? msg('今天 ') + md(date) : px < 39 ? date.slice(8) : md(date)
+      : px > 117 ? md(date) + ' ' + weekday(dow) + (off ? ' · ' + off : '')
       : date.endsWith('-01') || step >= 4 ? md(date) : date.slice(8);
-    ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: '定位 ' + meta,
-      'aria-label': '定位 ' + meta, 'data-calendar-kind': tone,
+    ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: msg('定位 ') + meta,
+      'aria-label': msg('定位 ') + meta, 'data-calendar-kind': tone,
       onClick: () => nav.locate(i + .5), 'aria-current': current ? 'date' : undefined,
       className: 'wn-date' + (current ? ' current' : major ? ' major' : weekend ? ' weekend' : ''),
       style: { left: anchor } }, text));
@@ -87,24 +88,24 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
       const to = Math.min(w, x((day(p.end) + .5) * unit));
       const room = to - from - 4;
       if (room < 50) continue;
-      const label = p.start + ' 至 ' + p.end + ' · 交付 ' + p.plans + ' · 下一节点 ' + p.nodes + ' · 动态 ' + p.events;
-      const main = p.plans ? '交付 ' + p.plans : p.nodes ? '节点 ' + p.nodes : p.events ? '动态 ' + p.events : '调休日历';
-      const name = period === 'month' ? Number(p.start.slice(5, 7)) + ' 月' : md(p.start) + ' 起';
-      const extra = room >= 117 && p.plans && p.nodes ? ' · 节点 ' + p.nodes : '';
+      const label = p.start + msg(' 至 ') + p.end + msg(' · 交付 ') + p.plans + msg(' · 下一节点 ') + p.nodes + msg(' · 动态 ') + p.events;
+      const main = p.plans ? msg('交付 ') + p.plans : p.nodes ? msg('节点 ') + p.nodes : p.events ? msg('动态 ') + p.events : msg('调休日历');
+      const name = period === 'month' ? calendarMonth(p.start) : md(p.start) + msg(' 起');
+      const extra = room >= 117 && p.plans && p.nodes ? msg(' · 节点 ') + p.nodes : '';
       ticks.push(h('button', { type: 'button', className: 'wn-range-value', title: label, 'aria-label': label,
         'data-period-summary': p.start, 'data-period-unit': period, key: period + p.start,
         style: { left: from + 2, width: room }, onClick: () => summary({ kind: 'period', date: p.start, period }) },
         (room >= 195 || period === 'month' && room >= 105) && h('span', null, name), h('b', null, main), extra));
     }
   }
-  return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': '日期标尺，滚轮调整时间精度' },
-    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: '定位' + v.todayLabel + ' ' + v.today + ' · 交付状态按此日计算', onClick: () => nav.locate(day(v.today)) }, h('b', null, mid.slice(0, 4), ' 年 ', +mid.slice(5, 7), ' 月'),
+  return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': msg('日期标尺，滚轮调整时间精度') },
+    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: (language() === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + v.today + msg(' · 交付状态按此日计算'), onClick: () => nav.locate(day(v.today)) }, h('b', null, calendarMonth(mid, true)),
       h('small', null, v.todayLabel + ' ' + md(v.today))), ticks);
 }
 
 const measure = (s: string, px: number) => Math.ceil([...s].reduce((n, c) =>
   n + (/[^\x00-\x7f]/.test(c) ? 1.02 : /[ilI .]/.test(c) ? .33 : .64), 0) * px);
-type Box = { x: number; y: number; w: number; h: number };
+type Box = { x: number; y: number; w: number; h: number; reserved?: boolean };
 type Label = {
   key: string; node?: Node; pt: Point; priority: number; alpha: number; className: string;
   w: number; h: number; offsets: number[][]; content: unknown; hint: string; onClick: () => void;
@@ -115,7 +116,9 @@ const collision = (a: Box, b: Box) => Math.abs(a.x - b.x) * 2 < a.w + b.w + 5 &&
 function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], overviewOpen: boolean) {
   const { nav, h } = ui;
   const w = nav.d.width, height = nav.d.height;
-  const taken: Box[] = [];
+  // A group is the only direct entry for every stage sharing its hit area.
+  // Reserve it even against high-priority labels in short or resized lanes.
+  const taken = pins.filter(p => p.reserved);
   const visible = new Set<string>();
   const compact = w < 710;
   // Keep the actual hit targets stable while making room for nearby names.
@@ -192,10 +195,10 @@ export function routes(ui: UI, overviewOpen = false) {
     const name = r.title;
     const middle = point(route.center);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
-    const { targets, grouped, short } = stageMarks(ui, route, middle.y);
+    const { targets, grouped, short, groupCenters } = stageMarks(ui, route, middle.y);
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
       buttons.push(...targets);
-      for (const s of grouped) pins.push({ ...point(s), w: 37, h: 23 });
+      for (const x of groupCenters) pins.push({ x, y: middle.y, w: 38, h: 23, reserved: true });
     }
     if (nav.inlineRows && !nav.backdrop) {
       buttons.push(inlineRoute(ui, route, middle.y, grouped));
@@ -245,13 +248,13 @@ export function routes(ui: UI, overviewOpen = false) {
       const lead = first - (middle.y < 68 ? 70 : 15);
       const after = amount >= 186 || amount >= lead;
       const room = (after ? amount : lead) - 25;
-      const when = (next?.plannedDate ? next.title + ' ' + md(next.plannedDate) : '') || '待定';
+      const when = (next?.plannedDate ? next.title + ' ' + md(next.plannedDate) : '') || msg('待定');
       const note = (next && room > captionWidth(when, 12) + 95 ? when + '　' : '')
-        + (row.late ? '已超期 ' : '交付 ') + md(r.currentPlan);
+        + (row.late ? msg('已超期 ') : msg('交付 ')) + md(r.currentPlan);
       if (room > captionWidth(note, 12)) {
         buttons.push(h('button', { type: 'button', key: 'summary/' + r.id, className: 'wn-far-note',
           'data-place': r.id, 'data-summary': r.id, 'data-late': row.late,
-          title: [r.title, pen?.source.title, next && '下一步 ' + when, '交付 ' + r.currentPlan].filter(Boolean).join(' · '),
+          title: [r.title, pen?.source.title, next && msg('下一步 ') + when, msg('交付 ') + r.currentPlan].filter(Boolean).join(' · '),
           style: { left: after ? last + 24 : first - 24, top: middle.y, transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' },
           onClick: () => nav.go(title) }, note));
       }
@@ -269,7 +272,7 @@ export function routes(ui: UI, overviewOpen = false) {
             const px = point(s).x;
             return h('button', { type: 'button', key: s.id, 'data-place': s.key, 'data-overview-stage': s.id,
               className: 'wn-far-phase ' + s.source.state,
-              title: [s.source.title, phaseState[s.source.state], s.date && md(s.date)].filter(Boolean).join(' · '),
+              title: [s.source.title, term(phaseState[s.source.state]), s.date && md(s.date)].filter(Boolean).join(' · '),
               style: { left: center, top: half - rail, height: hLabel }, onClick: () => nav.go(s) },
               h('b', null, s.source.title),
               h('svg', { className: 'wn-leader', 'aria-hidden': true }, h('path', {
@@ -280,14 +283,14 @@ export function routes(ui: UI, overviewOpen = false) {
     const quiet = z < 1.26;
     const chosenTitle = selected?.key === title.key;
     const describe = ((chosenTitle && z > 1.45) || (focus && z > 1.85 && overview > .35)) && width > 570;
-    const nearby = row.activePhases.map(p => p.title).join('、') || (active ? '当前未知' : '已完成');
+    const nearby = row.activePhases.map(p => p.title).join('、') || (active ? msg('当前未知') : msg('已完成'));
     const summary = nearby + (next ? ' → ' + next.title + ' ' + md(next.plannedDate) : '');
     const tw = clamp(Math.max(measure(name, tiny ? 14 : 19) + (tiny ? 22 : 36),
       describe ? Math.max(288, measure(summary, 13) + 32) : 0), tiny ? 100 : 229, tiny ? 271 : 457);
     const desc = [r.id, name, system?.name, nearby,
-      next?.title, next?.plannedDate, '计划交付 ' + r.currentPlan].filter(Boolean).join(' · ');
-    const tag = reason || (blocked.length > 0 ? blocked.length + ' 项受阻'
-      : rowHasGap(r) ? '资料待核' : !active ? '已完成' : '');
+      next?.title, next?.plannedDate, msg('计划交付 ') + r.currentPlan].filter(Boolean).join(' · ');
+    const tag = reason || (blocked.length > 0 ? blocked.length + msg(' 项受阻')
+      : rowHasGap(r) ? msg('资料待核') : !active ? msg('已完成') : '');
     const mineCount = ui.mine?.currentByReq.get(r.id)?.length ?? 0;
     const pt = { x: clamp(root.x, Math.min(point(finish).x - 60, tw / 2 + 23),
       Math.max(point(stops[0] ?? title).x - 32, width - tw / 2 - 14)), y: root.y };
@@ -316,11 +319,11 @@ export function routes(ui: UI, overviewOpen = false) {
       content: h('span', null,
         h('strong', null, name),
         !tiny && h('span', { className: 'wn-location' }, h('i', null), r.id,
-          h('span', null, system?.name ?? '系统未知'), tag && h('em', { className: (blocked.length || row.late) && !reason ? 'wn-danger' : '' }, tag),
-          mineCount > 0 && h('em', { className: 'wn-mine-tag' }, '我的 ' + mineCount + ' 项')),
+          h('span', null, system?.name ?? msg('系统未知')), tag && h('em', { className: (blocked.length || row.late) && !reason ? 'wn-danger' : '' }, tag),
+          mineCount > 0 && h('em', { className: 'wn-mine-tag' }, msg('我的 ') + mineCount + msg(' 项'))),
         !tiny && (describe || z < .60) && h('small', null, summary),
-        describe && h('small', null, '交付 ', md(r.currentPlan), '　', row.all.length, ' 项任务 · ',
-          row.docs.length, ' 份交付物 · ', row.evs.length, ' 条证据')),
+        describe && h('small', null, msg('交付 '), md(r.currentPlan), '　', row.all.length, msg(' 项任务 · '),
+          row.docs.length, msg(' 份交付物 · '), row.evs.length, msg(' 条证据'))),
       hint: desc, onClick: jump, props: { 'data-map-req': r.id }
     });
     if (nav.aligned && rowPitch * z >= 124) {
@@ -329,7 +332,7 @@ export function routes(ui: UI, overviewOpen = false) {
         if (!task || item.at == null) continue;
         const pt = point({ x: item.at * unit, y: route.center.y });
         if (!on(pt)) continue;
-        const detail = item.outcome + ' · ' + ui.nav.caption(item.when);
+        const detail = term(item.outcome) + ' · ' + ui.nav.caption(item.when);
         const w = Math.max(132, measure(item.shortTitle, 13) + 46, measure(detail, 12) + 44);
         if (w > width * .4) continue; // Keep a long title in the index.
         const side = w * .5 + 52;
@@ -337,9 +340,9 @@ export function routes(ui: UI, overviewOpen = false) {
         labels.push({ key: 'my-work/' + item.id, node: task, pt, hue, w, h: 40,
           className: 'wn-my-work tone-' + item.tone, priority, alpha: 1,
           offsets: [[0,-42],[-side,-42],[side,-42],[-side - 69,-42],[side + 69,-42]],
-          hint: [name, '我的工作', item.phaseTitle, item.shortTitle, detail].join(' · '),
+          hint: [name, msg('我的工作'), item.phaseTitle, item.shortTitle, detail].join(' · '),
           content: h('span', { className: 'wn-my-work-text' },
-            h('i', null, '我'), h('b', null, item.shortTitle), h('small', null, detail)),
+            h('i', null, msg('我')), h('b', null, item.shortTitle), h('small', null, detail)),
           props: { 'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone },
           onClick: () => ui.goTask(item) });
       }
@@ -349,14 +352,14 @@ export function routes(ui: UI, overviewOpen = false) {
     const closeDue = urgent(due);
     const plan = { x: end.x - 20, y: middle.y - (nav.aligned ? 43 : Math.max(54, 83 * z)) };
     if (on(end, 18)) {
-      const label = r.id + ' 计划交付 ' + r.currentPlan;
+      const label = r.id + msg(' 计划交付 ') + r.currentPlan;
       const click = () => open({ kind: 'requirement', id: r.id });
       hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
       labels.push({ key: finish.key, node: finish, pt: end, hue, priority: 95, alpha: smooth(.29, .65, z) * strength,
         className: 'wn-delivery' + (row.late ? ' wn-danger' : closeDue ? ' wn-soon' : ''), w: closeDue ? 118 : 100, h: 28,
         offsets: nav.aligned ? [[-42,-44],[-70,-31],[0,-47]] : quiet ? [[-42, plan.y - end.y - (r.changes.length ? 12 : 0)], [-40, -53], [0, -47], [-55, -30]] :
           [[-29, -52], [-42, -45], [0, -49], [-62, -24], [0, -81]],
-        content: h('span', { 'data-attention': closeDue ? due?.state : undefined }, closeDue ? icon(h, 'flag', 14) : null, row.late ? '超期 ' : '交付 ', h('b', null, md(r.currentPlan))),
+        content: h('span', { 'data-attention': closeDue ? due?.state : undefined }, closeDue ? icon(h, 'flag', 14) : null, row.late ? msg('超期 ') : msg('交付 '), h('b', null, md(r.currentPlan))),
         hint: label, onClick: click, props: { 'data-plan': r.currentPlan } });
     }
     // Keep the version's own update time even when a current task also
@@ -407,13 +410,13 @@ export function routes(ui: UI, overviewOpen = false) {
       if (!(tiny && grouped.size && mark.target.kind === 'task' && !mark.fixed) && !atSource && n && on(point(n), 12) && (focus || !selected || z < 1.5)) {
         const target = mark.target;
         const isBlock = target.kind === 'task' && !mark.fixed;
-        const dot = tiny || (isBlock && z > 2.35) || (!mark.fixed && !focus && !trace && (mark.label === '需求说明' || isBlock));
+        const dot = tiny || (isBlock && z > 2.35) || (!mark.fixed && !focus && !trace && (mark.label === msg('需求说明') || isBlock));
         const w = dot ? 26 : 40 + measure(mark.label, 13);
         const hint = name + ' · ' + mark.label + '。' + mark.reason;
         const ax = point(n);
         const dy = z >= 1.6 ? 42 : -Math.min(53, 27 + 17 * z);
         labels.push({ key: 'mark/' + r.id, node: n, pt: ax, hue, w, h: dot ? 26 : 29,
-          priority: (trace && focus ? 60 : 0) + ((mark.fixed || !dot || mark.label === '设计文档') ? 97.5 : 85), alpha: strength,
+          priority: (trace && focus ? 60 : 0) + ((mark.fixed || !dot || mark.label === msg('设计文档')) ? 97.5 : 85), alpha: strength,
           offsets: tiny ? [[29, 7], [-29, 7], [38, 1], [-38, 1], [0, 24], [0, -27], [57, 14]]
             : dot ? [[29, -33], [-30, -29], [37, 22], [0, -39], [52, -14], [-46, -6]]
             : [[0, dy], [w * .6, dy], [-w * .6, dy], [w * .65, -dy], [-w * .65, -dy], [0, dy * 2]],
@@ -433,13 +436,13 @@ export function routes(ui: UI, overviewOpen = false) {
       const p = point(s);
       if (!on(p, 145 * z + 70)) continue;
       const a = s.source, isCurrent = a.state === 'current', isNext = a.id === next?.id;
-      const status = phaseState[a.state];
+      const status = term(phaseState[a.state]);
       const nodeDue = row.nodes.find(d => d.targetId === a.id);
-      const dateText = s.date ? (a.actualDate ? '实际 ' : '计划 ') + md(s.date) : '日期未知';
+      const dateText = s.date ? (a.actualDate ? msg('实际 ') : msg('计划 ')) + md(s.date) : msg('日期未知');
       const anchor = ownsDate(s);
       const others = s.dateAnchor && anchor ? stops.filter(it => it !== s && it.date === s.date) : [];
-      const hint = [r.id, a.title, status, dateText, a.tasks.length + ' 项任务',
-        others.length && '同日还有' + others.map(it => it.source.title).join('、')].filter(Boolean).join(' · ');
+      const hint = [r.id, a.title, status, dateText, a.tasks.length + msg(' 项任务'),
+        others.length && msg('同日还有') + others.map(it => it.source.title).join('、')].filter(Boolean).join(' · ');
       const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : nav.go(s);
       if (on(p, 15) && (s.date || z >= .55)) {
         if (anchor && !grouped.has(s)) hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
@@ -448,14 +451,14 @@ export function routes(ui: UI, overviewOpen = false) {
         const deep = near && z > 2.35 && !selected?.task;
         const w = Math.max(deep ? 162 : urgent(nodeDue) ? 108 : detail ? 82 : 46, measure(a.title, isCurrent ? 15 : 13) + 11);
         const offset = z < 1.6 ? 1 : (isCurrent || s.branches[0]?.y > s.y) ? -1 : 1;
-        const dy = deep ? 66 : nav.aligned ? (detail ? 31 : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
+        const dy = deep ? 66 : nav.aligned ? (detail ? (grouped.has(s) ? 37 : 31) : 22) : detail ? 35 + Math.min(14, z * 3.2) : 25;
         const pad = Math.max(0, (112 - 2 * unit * nav.c.z * nav.c.time) / 2);
         const packed = alignedStops?.get(s.id);
         const push = packed != null ? packed - p.x : z < 1.55 ? (isCurrent ? -1 : isNext ? 1 : 0) * pad : 0;
         labels.push({ key: s.key, node: s, pt: p, hue, w, h: deep ? 67 : detail ? 44 : 25,
           priority: (focus && isCurrent ? 55 : 0) + (isCurrent ? 97 : isNext ? 96 : !anchor ? 91 : 63) + (near ? 22 : 0),
           alpha: strength * smooth(isCurrent || isNext ? .32 : .48, isCurrent || isNext ? .56 : .7, z),
-          offsets: packed != null ? [[push,dy],[push + 10,dy],[push - 10,dy],[push,-dy - 10]]
+          offsets: packed != null ? [[push,dy],[push + 10,dy],[push - 10,dy],[push,dy + 8],[push,-dy - 10]]
             : !anchor ? [[w + 38, dy], [-w - 38, dy], [w + 38, -dy - 8], [-w - 38, -dy - 8],
             [2 * w + 38, dy], [-2 * w - 38, dy]] : quiet ? [[push, dy], [0, dy], [w * .28, dy], [-w * .28, dy], [w * .36, dy], [0, -dy - 10]] :
             [[push, offset * dy], [0, offset * dy], [-w * .23, offset * dy], [w * .23, offset * dy], [0, -offset * dy],
@@ -463,10 +466,10 @@ export function routes(ui: UI, overviewOpen = false) {
           className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
           hint, onClick: choose, props: { 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
           content: h('span', null, h('b', null, a.title),
-            detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? '同日 ' + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? '已超期 ' : nodeDue?.state === 'today' ? nav.today === v.today ? '今天到期 ' : '到期 ' : '下一步 ') + md(s.date)
-              : isCurrent ? '当前 · ' + md(s.date) : dateText),
+            detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? msg('同日 ') + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? msg('已超期 ') : nodeDue?.state === 'today' ? nav.today === v.today ? msg('今天到期 ') : msg('到期 ') : msg('下一步 ')) + md(s.date)
+              : isCurrent ? msg('当前 · ') + md(s.date) : dateText),
             deep && h('small', null, a.tasks.filter(t => t.state === 'done').length, '/', a.tasks.length,
-              a.kind === 'verification' ? ' 已执行 · 测试明细' : ' 已完成 · 分项进度')) });
+              a.kind === 'verification' ? msg(' 已执行 · 测试明细') : msg(' 已完成 · 分项进度'))) });
       }
       if (!focus || selected?.phase !== s.key) continue;
       for (const branch of s.branches) {
@@ -480,8 +483,8 @@ export function routes(ui: UI, overviewOpen = false) {
         const title = taskName(t, a);
         const outcome = v.result(t);
         const owners = t.ownerIds.map(v.name).join('、');
-        const detail = t.actualDate ? '实际 ' + md(t.actualDate) : '计划 ' + md(t.plannedDate);
-        const hint = `${t.title} · ${outcome} · ${detail} · ${owners || '负责人未知'}`;
+        const detail = t.actualDate ? msg('实际 ') + md(t.actualDate) : msg('计划 ') + md(t.plannedDate);
+        const hint = `${t.title} · ${term(outcome)} · ${detail} · ${owners || msg('负责人未知')}`;
         const click = () => z > 3 && chosen ? open(branch) : nav.go(branch);
         if (on(b)) {
           if (z > 1.26 && visible > .3) hit(branch, b, z > 1.3 ? 25 : 17, hint, click, { 'data-map-task': t.id, 'data-parent': r.id });
@@ -493,8 +496,8 @@ export function routes(ui: UI, overviewOpen = false) {
             alpha: strength * (person ? smooth(1.19, 1.48, z) : visible), className: 'wn-task t-' + (outcome === '未通过' ? 'failed' : t.state) + (chosen ? ' selected' : '') + (live.has(t.id) ? ' is-live' : ''),
             offsets: track ? [[0,-(info ? 47 : 31)],[130,-47],[0,45],[-64,-46],[62,-46],[185,0]] : [[0, -side * (info ? 55 : 35)], [0, side * (info ? 55 : 35)], [info ? 111 : 95, 0], [info ? -111 : -95, 0]],
             content: h('span', null, h('strong', null, title),
-              h('small', null, h('i', null), outcome, '　', detail),
-              info && h('span', { className: 'wn-attribution' }, t.ownerIds.slice(0, 2).map(id => avatar(ui, id)), owners || '负责人未知')),
+              h('small', null, h('i', null), term(outcome), '　', detail),
+              info && h('span', { className: 'wn-attribution' }, t.ownerIds.slice(0, 2).map(id => avatar(ui, id)), owners || msg('负责人未知'))),
             hint, onClick: click });
         }
         if (chosen && z > 3.2) {
@@ -506,7 +509,7 @@ export function routes(ui: UI, overviewOpen = false) {
             labels.push({ key: event.id, pt: pos, node: branch, priority: 128, alpha: smooth(3.2,4,z),
               w: 189, h: 54, offsets: [[0,dy],[100,dy],[-100,dy]], className: 'wn-task ' + (passed ? 'selected' : 't-failed'),
               hint: event.label, onClick: () => open({kind:'event',id:event.id,req:r.id}),
-              content: h('span', null,h('strong',null,'第 ',v.testRuns.get(t.id)!.length-i,' 轮 · ',time,passed?' 通过':' 未通过'),
+              content: h('span', null,h('strong',null,msg('第 '),v.testRuns.get(t.id)!.length-i,msg(' 轮 · '),time,passed?msg(' 通过'):msg(' 未通过')),
                 h('small',null,event.label.split('，').at(-1))) });
           }
         }
@@ -552,7 +555,7 @@ export function routes(ui: UI, overviewOpen = false) {
       const target = anchored ? { x: p.x, y: middle.y } : quiet ? { ...plan, x: Math.min(plan.x, width - 25) } : p;
       const lateMove = r.currentPlan > r.originalPlan;
       labels.push({ key: n.key, pt: target, anchors: anchored ? [p.x] : undefined, hue, node: n, priority: focus ? 94 : 84,
-        w: detail ? 128 : quiet ? 168 : 263, h: 27,
+        w: Math.max(measure(text, 12) + 39, detail ? 128 : quiet ? 168 : 263), h: 27,
         offsets: anchored ? [[0,-41],[109,-41],[-109,-41],[0,38],[144,38],[-144,38],[183,-41],[-183,-41]]
           : nav.aligned ? [[-185,0],[-62,21]] : quiet ? [[-61, 18], [-177, -7], [-174, 20], [-155, 0]] : [[0, 28], [72, 28], [-64, 28], [-123, 30], [0, 53]],
         alpha: strength * smooth(.5, .67, z), className: 'wn-shift' + (quiet ? ' summary' : ''),

@@ -24,7 +24,7 @@ export const stageStyles = `
   & .wn-interval[data-precision=minute] > span b { text-shadow: none }
   & .wn-interval:hover > span, & .wn-interval:focus-visible > span { outline: 1.5px solid currentColor }
   & .wn-stage-group {
-    transform: translate(-50%, -50%); z-index: 3; background: var(--paper); height: 22px; min-width: 27px;
+    transform: translate(-50%, -50%); z-index: 4; background: var(--paper); height: 22px; min-width: 27px;
     border-radius: 6px; font-weight: 700; font-size: 12px; gap: 2px; padding: 0 5px;
     border: 1.5px solid currentColor; box-shadow: 2px -2px 0 var(--paper), 3px -3px 0 currentColor;
   }

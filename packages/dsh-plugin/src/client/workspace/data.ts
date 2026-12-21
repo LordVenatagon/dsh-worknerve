@@ -1,3 +1,4 @@
+import { dayCount, language, msg, term } from './locale.ts';
 import { nextGenScheduleIssue } from '@worknerve/contracts/nextgen';
 import type {
   NextGenCalendarEntry, NextGenRequirement, NextGenPhase, NextGenTask, NextGenTestCheck, NextGenWorkspaceSnapshot
@@ -38,14 +39,15 @@ export const dayMs = 86_400_000;
 // Place date-only marks in the middle of their day, timed events at their wall time.
 export const day = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs + .5;
 export const iso = (n: number) => new Date(Math.floor(n) * dayMs).toISOString().slice(0, 10);
-export const md = (date?: string) => date ? date.slice(5).replace('-', '/') : '日期未知';
+export const md = (date?: string) => date ? date.slice(5).replace('-', '/') : msg('日期未知');
 export const daysBetween = (a: string, b: string) => day(b) - day(a);
 export const changeLabel = (a: string, b: string) => {
   const n = daysBetween(a, b);
-  return n === 0 ? '回到原计划' : `${n > 0 ? '推迟' : '提前'} ${Math.abs(n)} 天`;
+  if (n && language() === 'en') return dayCount(Math.abs(n)) + (n > 0 ? ' later' : ' earlier');
+  return n === 0 ? msg('回到原计划') : `${n > 0 ? msg('推迟') : msg('提前')} ${dayCount(Math.abs(n))}`;
 };
 const taskLabel = (t: Task) => t.reference ? t.reference.source + ' · ' + t.reference.number
-  + (t.reference.stale ? ' · 上次确认 · ' : ' · ') + t.title : t.title;
+  + (t.reference.stale ? msg(' · 上次确认 · ') : ' · ') + t.title : t.title;
 export const taskName = (t: Task, phase: Phase) =>
   !t.reference && t.title.startsWith(phase.title + ' · ') ? t.title.slice(phase.title.length + 3) : taskLabel(t);
 const index = <T extends { id: string }>(list: readonly T[]) => new Map(list.map(item => [item.id, item]));
@@ -70,7 +72,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
     : new Intl.DateTimeFormat('sv-SE', { timeZone: displayZone, year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
   const businessDate = (at: string) => sourceClock.format(new Date(at)).slice(0, 10);
-  const time = (at?: string) => at ? clock.format(new Date(at)) : '时间未知';
+  const time = (at?: string) => at ? clock.format(new Date(at)) : msg('时间未知');
   const atDay = (at?: string) => {
     if (!at) return;
     const s = time(at);
@@ -78,7 +80,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
   };
   // Only date-based judgments move. Evidence and occurrence eligibility
   // below continue to use the precise, immutable source observation.
-  const todayLabel = snapshot.outlook?.clock === 'trial' ? '模拟日' : snapshot.outlook?.clock ? '业务日' : '观察日';
+  const todayLabel = snapshot.outlook?.clock === 'trial' ? msg('模拟日') : snapshot.outlook?.clock ? msg('业务日') : msg('观察日');
   const today = snapshot.outlook?.clock ? snapshot.outlook.date : businessDate(snapshot.observedAt);
   const { calendar, agenda } = calendarIndex(snapshot);
   const req = index(snapshot.requirements);
@@ -247,7 +249,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
   const name = (id: string) => people.get(id)?.name ?? id;
   const places = new Map<string, Place>();
   function add(kind: Kind, id: string, title: string, subtitle: string, owner?: string, extra = '') {
-    const keywords = [id, title, subtitle, owner, kinds[kind], extra].join(' ').toLowerCase();
+    const keywords = [id, title, subtitle, owner, term(kinds[kind]), extra].join(' ').toLowerCase();
     const entry = { kind, id, title, subtitle, req: owner, keywords };
     places.set(keyOf(entry), entry);
   }
@@ -255,15 +257,15 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
   for (const { r, system, all } of rows) {
     const next = r.nextNode;
     dates.push(day(r.originalPlan), day(r.currentPlan));
-    add('requirement', r.id, r.title, `${r.id} · ${system?.name ?? '系统未知'} · 计划 ${r.currentPlan}`, r.id,
+    add('requirement', r.id, r.title, `${r.id} · ${system?.name ?? msg('系统未知')} · ${msg('计划 ')}${r.currentPlan}`, r.id,
       [r.originalPlan, next?.title, ...r.limitations, rowHasGap(r) ? '未知 缺失 partial' : ''].join(' '));
     for (const p of r.phases) {
-      add('phase', p.id, p.title, `${r.id} · ${r.title} · ${phaseState[p.state]}`, r.id);
+      add('phase', p.id, p.title, `${r.id} · ${r.title} · ${term(phaseState[p.state])}`, r.id);
     }
     for (const t of all) {
       // Verification items report their observed test outcome (failed runs,
       // awaiting result) instead of only the source task's execution state.
-      add('task', t.id, taskLabel(t), [r.id, result(t), t.ownerIds.map(name).join('、')].filter(Boolean).join(' · '), r.id,
+      add('task', t.id, taskLabel(t), [r.id, term(result(t)), t.ownerIds.map(name).join('、')].filter(Boolean).join(' · '), r.id,
         [t.plannedDate, t.actualDate, ...t.ownerIds].join(' '));
     }
     for (const obj of [...r.phases, ...all]) {
@@ -275,7 +277,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
       const at = atDay(c.occurredAt);
       if (at != null) dates.push(at);
       add('change', changeId(r, i), `${c.prior} → ${c.next}`,
-        `${r.id} · ${c.basis?.label ?? '改期依据未知'}`, r.id, [c.basis?.id, c.basis?.source, time(c.occurredAt)].join(' '));
+        `${r.id} · ${c.basis?.label ?? msg('改期依据未知')}`, r.id, [c.basis?.id, c.basis?.source, time(c.occurredAt)].join(' '));
     });
   }
   // The document ID identifies one edition. Navigation context comes from
@@ -289,10 +291,10 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
     documentOrigin(d.id), [...documentRequirements.get(d.id) ?? [], ...d.links, d.text ?? ''].join(' '));
   for (const p of people.values()) add('person', p.id, p.name, [p.title, p.team].filter(Boolean).join(' '), undefined, p.role);
   for (const s of systems.values()) add('system', s.id, s.name, s.kind);
-  for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? '来源未知', e.requirementId, taskForEvidence(e)?.id);
+  for (const e of evidence.values()) add('evidence', e.id, e.label, e.source ?? msg('来源未知'), e.requirementId, taskForEvidence(e)?.id);
   for (const a of activity.values()) {
     add('activity', a.id, a.agentName + ' · ' + a.activity, a.summary, binding(a),
-      [a.agentId, a.status, activityState[a.status], a.activity].join(' '));
+      [a.agentId, a.status, term(activityState[a.status]), a.activity].join(' '));
     add('agent', a.agentId, a.agentName, a.agentId);
   }
   for (const e of events.values()) {
@@ -330,7 +332,7 @@ export function project(snapshot: Snapshot, viewer?: Viewer, displayZone = snaps
       .sort((a, b) => Number(terms.includes(b.id.toLowerCase())) - Number(terms.includes(a.id.toLowerCase())));
   };
   const bound = viewer && people.has(viewer.personId) ? viewer : undefined;
-  return { snapshot, displayZone, businessDate, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
+  return { snapshot, language: language(), displayZone, businessDate, viewer: bound, today, todayLabel, calendar, agenda, time, atDay, req, phases, tasks, people, systems, documents, evidence,
     documentsFor, documentTasks, documentRequirements, documentOrigin, taskForEvidence,
     activity, referencesFor, events, eventsByTask, taskHistory, checks, releases, testRuns, testScopes, testOutcome, result, edges, prerequisites, dependents, inputs, rows, byId, filtered, places, search, name,
     start: Math.min(...dates) - 3, end: Math.max(...dates) + 3 };
@@ -371,21 +373,21 @@ export function neighbors(view: View, row: Row) {
     const id = other.r.id;
     const direct = view.edges(r.id).filter(e => e.to === id || e.from === id);
     if (direct.some(e => e.kind === 'dependsOn' && e.from === r.id)
-      || other.all.some(t => incoming.has(t.id))) links.push('依赖此需求');
+      || other.all.some(t => incoming.has(t.id))) links.push(msg('依赖此需求'));
     if (direct.some(e => e.kind === 'dependsOn' && e.to === r.id)
-      || other.all.some(t => [...view.prerequisites.get(t.id) ?? []].some(d => owns.has(d)))) links.push('此需求依赖当前项');
-    if (direct.some(e => e.kind === 'relatedTo')) links.push('关联需求');
+      || other.all.some(t => [...view.prerequisites.get(t.id) ?? []].some(d => owns.has(d)))) links.push(msg('此需求依赖当前项'));
+    if (direct.some(e => e.kind === 'relatedTo')) links.push(msg('关联需求'));
     const strong = links.length > 0;
     if (system && other.system) {
-      if (system.id === other.system.id) links.push('同属' + system.name);
+      if (system.id === other.system.id) links.push(msg('同属') + system.name);
       else {
         const edge = view.edges(system.id).find(e => e.kind === 'dependsOn'
           && (e.from === other.system?.id || e.to === other.system?.id));
-        if (edge) links.push(edge.to === other.system.id ? '上游系统' : '下游系统');
+        if (edge) links.push(edge.to === other.system.id ? msg('上游系统') : msg('下游系统'));
       }
     }
     const shared = row.peopleIds.filter(pid => other.peopleIds.includes(pid));
-    if (shared.length) links.push('共同参与 · ' + shared.map(view.name).join('、'));
+    if (shared.length) links.push(msg('共同参与 · ') + shared.map(view.name).join('、'));
     if (!links.length) return [];
     return [{ row: other, links, strong, shared }];
   }).sort((a, b) => Number(b.strong) - Number(a.strong)

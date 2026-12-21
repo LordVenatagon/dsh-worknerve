@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import { createViewStore } from '@worknerve/presentation/structure';
 import { nextGenDeadlineState, type NextGenObserveEvent, type NextGenOutlook, type TaskSource } from '@worknerve/contracts/nextgen';
 import { day, iso, projectLocal, withCalendar, type Snapshot, type View, type Viewer } from './data.ts';
@@ -337,7 +338,7 @@ export function createWorkspaceClient() {
       if (!signal.aborted && action === 'revoke') return reset('revoke-failed');
       if (!signal.aborted && action === 'next') return reset('error');
       if (!signal.aborted) publish({ ...getSnapshot(), failure: reading
-        ? '查看状态未保存，重新打开这条记录可重试。' : '操作未完成，请检查连接后重试。' });
+        ? msg('查看状态未保存，重新打开这条记录可重试。') : msg('操作未完成，请检查连接后重试。') });
     } finally {
       clearTimeout(timeout);
       if (!reading && !signal.aborted) {

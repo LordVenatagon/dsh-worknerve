@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import type { LocatedTarget } from './scene.ts';
 import type { Summary } from './signals.ts';
 import type { Spotlight } from './attention.ts';
@@ -79,7 +80,7 @@ export function timeButton(ui: UI, target: LocatedTarget, label: string, text: '
     'aria-label': stamp ? label + ' ' + stamp : label,
     'data-reader-action': target.anchor ?? 'actual', title: location.hint,
     onClick: () => ui.locateTime({ ...target, req: location.req }, when) },
-    stamp ?? (text === 'short' ? '定位' : label), icon(ui.h, 'today', 16));
+    stamp ?? (text === 'short' ? msg('定位') : label), icon(ui.h, 'today', 16));
 }
 export function avatar(ui: UI, id: string) {
   const name = ui.v.name(id);

@@ -52,7 +52,7 @@ async function trial(exercise, member, profile = member, human = false) {
       '--disable-component-update', '--disable-sync', '--no-proxy-server', '--disable-default-apps', '--no-first-run'
     ] });
     const viewport = profile === 'zhou' ? { width: 900, height: 780 } : { width: 1440, height: 900 };
-    const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport, serviceWorkers: 'block' });
     const errors = [];
     await context.route('**/*', route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();

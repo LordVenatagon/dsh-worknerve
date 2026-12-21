@@ -6,6 +6,7 @@ const px = lens => lens.z * lens.time * 48;
 const near = (a, b, tolerance = .001) => assert.ok(Math.abs(a - b) < tolerance, a + ' versus ' + b);
 export async function viewportJourney({ page, app, attr, read, point, assertRestored, key, snap }) {
   const root = app(), plane = root.locator('[data-plane]');
+  const originalSurface = await root.elementHandle();
   const calendar = await plane.boundingBox();
   const initial = await read();
   const device = await page.evaluate(() => {
@@ -127,6 +128,22 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   await attr('current', 'R-104').click();
   await delay(450);
   const stage = await read();
+  const language = root.locator('[data-language]');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await language.selectOption('en');
+  await expect(root).toHaveAttribute('lang', 'en');
+  await expect(root).toContainText('迁移测试');
+  await expect(root).toContainText('Failed run');
+  await expect(root).toHaveAttribute('data-digest', digest);
+  await assertRestored(stage, 'language and system theme keep the open stage');
+  await snap('viewport-english-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await language.selectOption('auto');
+  await expect(root).toHaveAttribute('lang', 'zh-CN');
+  await expect(root).toContainText('未通过记录');
+  await assertRestored(stage, 'return to device language in place');
   const taskBand = attr('duration', 'T-104-4-1');
   await taskBand.press('Enter');
   await expect(root).toHaveAttribute('data-target', 'T-104-4-1');
@@ -181,6 +198,8 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   assert.ok(px(pinched) > px(home) * 1.9);
   await key('Home');
   await assertRestored(home, 'reset pinch');
+  assert.ok(await originalSurface.evaluate(el => el.isConnected), 'the live workspace stayed mounted through the clock change');
+  await originalSurface.dispose();
   const delays = frames.slice(1).map((f, i) => f.t - frames[i].t).sort((a,b) => a - b);
   return { device, calendar, drift, firstResponse: changing[0].t - inputs[0],
     p95: delays[Math.floor(delays.length * .95)], frames, home, settled, pinched };

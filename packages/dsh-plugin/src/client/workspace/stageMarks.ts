@@ -1,3 +1,4 @@
+import { msg, term } from './locale.ts';
 import { iso, md, phaseState } from './data.ts';
 import { clamp, projection, unit, type Route, type Stop } from './geometry.ts';
 import { icon, type UI } from './ui.ts';
@@ -22,13 +23,13 @@ export function stageChoices(ui: UI, keys: string[], close: () => void) {
   const { h, nav } = ui;
   const stages = nav.visible.flatMap(r => r.stops).filter(s => keys.includes(s.id));
   return h('div', { className: 'wn-menu wn-stage-choices' },
-    h('p', null, stages.length ? ui.v.req.get(stages[0].req)?.title : '这些阶段已不在当前视野'),
+    h('p', null, stages.length ? ui.v.req.get(stages[0].req)?.title : msg('这些阶段已不在当前视野')),
     stages.map(s => h('button', { type: 'button', key: s.id, 'data-phase-choice': s.id, 'data-return-group': keys[0],
       onClick: () => { close(); nav.go(s); } },
       h('span', null, s.source.title,
-        h('small', null, phaseState[s.source.state], ' · ', s.source.actualDate ? '实际 ' : '计划 ', s.date,
+        h('small', null, term(phaseState[s.source.state]), ' · ', s.source.actualDate ? msg('实际 ') : msg('计划 '), s.date,
           s.spans.map(span => ' · ' + intervalLabel(span)))),
-      risk(ui, s) && h('strong', null, '需关注'), icon(h, 'chevron-right'))));
+      risk(ui, s) && h('strong', null, msg('需关注')), icon(h, 'chevron-right'))));
 }
 
 export function stageMarks(ui: UI, route: Route, y: number) {
@@ -40,6 +41,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   const groups = closeStages(stops, x, width, phone ? 42 : 30);
   const grouped = new Set(groups.flat());
   const targets = [];
+  const groupCenters: number[] = [];
   const short: { s: Stop; x: number; y: number; duration: string; hint: string }[] = [];
   const small = nav.c.z < .48;
   const attrs = { type: 'button', 'data-ink': row.hue };
@@ -53,7 +55,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     const n = lane < 0 ? last.length : lane;
     last[n] = b;
     const label = intervalLabel(span);
-    const hint = [row.r.title, s.source.title, span.precision === 'day' ? '任务覆盖日期' : '实际工作时段', label].join(' · ');
+    const hint = [row.r.title, s.source.title, span.precision === 'day' ? msg('任务覆盖日期') : msg('实际工作时段'), label].join(' · ');
     // Expand only the button. The inner ink is never widened to fit text.
     const hit = Math.max(length, phone ? 36 : 28);
     const origin = clamp((left + right - hit) / 2, 0, width - hit);
@@ -76,11 +78,13 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   for (const group of groups) {
     const ids = group.map(s => s.id);
     const problem = group.some(s => risk(ui, s));
+    const center = clamp((x(group[0].x) + x(group.at(-1)!.x)) / 2, 16, width - 16);
+    groupCenters.push(center);
     const label = group.map(s => md(s.date) + ' ' + s.source.title).join('、');
     targets.push(h('button', { ...attrs, key: 'group/' + group[0].id, className: 'wn-stage-group',
       'data-stage-group': row.r.id, 'data-risk': problem, 'data-place': group[0].id,
-      'data-small': small, title: label, 'aria-label': row.r.title + ' · 选择阶段 · ' + label + (problem ? ' · 需关注' : ''),
-      style: { top: y, left: clamp((x(group[0].x) + x(group.at(-1)!.x)) / 2, 16, width - 16) },
+      'data-small': small, title: label, 'aria-label': row.r.title + msg(' · 选择阶段 · ') + label + (problem ? msg(' · 需关注') : ''),
+      style: { top: y, left: center },
       onClick: () => ui.chooseStage(ids) }, problem && icon(h, 'alert', 12), group.length));
   }
   if (nav.aligned && !phone && !small && (x(route.left) > width || x(route.right) < 0)) {
@@ -89,7 +93,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     targets.push(h('button', { ...attrs, key: 'edge/' + row.r.id, className: 'wn-return-range',
       'data-range-edge': row.r.id, style: { top: y, [before ? 'left' : 'right']: before ? 16 : 66 },
       onClick: () => nav.locate(edge / unit) },
-      before && icon(h, 'chevron-left', 14), '定位进度 ', md(iso(edge / unit)), !before && icon(h, 'chevron-right', 14)));
+      before && icon(h, 'chevron-left', 14), msg('定位进度 '), md(iso(edge / unit)), !before && icon(h, 'chevron-right', 14)));
   }
-  return { targets, grouped, short };
+  return { targets, grouped, short, groupCenters };
 }

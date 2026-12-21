@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createSurface } from '../../packages/dsh-plugin/src/client/workspace/surface.ts';
+import { msg, useLanguage } from '../../packages/dsh-plugin/src/client/workspace/locale.ts';
 import { md, projectLocal } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { icon } from '../../packages/dsh-plugin/src/client/workspace/ui.ts';
 
@@ -49,18 +50,18 @@ function Session({ reads }) {
   const [first, latest, repeat] = reads;
   const [again, setAgain] = useState(false);
   return <>
-    <h2 id="dialog-title">R-101 的交付日变了吗？</h2>
-    <p>同一绑定会话的合成记录。两次改期都发生在前两次读取之间。</p>
+    <h2 id="dialog-title">{msg('R-101 的交付日变了吗？')}</h2>
+    <p>{msg('同一绑定会话的合成记录。两次改期都发生在前两次读取之间。')}</p>
     <ol className="receipts">
-      <li><h3>首次读取</h3>计划交付 {first.currentPlan}</li>
-      <li><h3>再次读取 · 当前交付 {latest.currentPlan}</h3>
+      <li><h3>{msg('首次读取')}</h3>{msg('计划交付 ')}{first.currentPlan}</li>
+      <li><h3>{msg('再次读取 · 当前交付 ')}{latest.currentPlan}</h3>
         {latest.changes.map(({ prior, next, basis }) =>
           <div key={basis.id}><strong>{md(prior)} → {md(next)}</strong>　{basis.label}<small>{basis.source} / {basis.id}</small></div>)}
       </li>
-      {again && <li role="status"><h3>第三次读取</h3>本次核对范围无新增。交付日仍为 {repeat.currentPlan}。</li>}
+      {again && <li role="status"><h3>{msg('第三次读取')}</h3>{msg('本次核对范围无新增。交付日仍为 ')}{repeat.currentPlan}{document.documentElement.lang === 'en' ? '.' : '。'}</li>}
     </ol>
     <button className="advance" onClick={e => again ? e.currentTarget.closest('dialog').close() : setAgain(true)}>
-      {again ? '返回地图' : '再读一次'}
+      {again ? msg('返回地图') : msg('再读一次')}
     </button>
   </>;
 }
@@ -69,12 +70,17 @@ function Dialog({ onClose, children }) {
   const ref = useRef(null);
   useLayoutEffect(() => { ref.current.showModal(); }, []);
   return <dialog className="demo-info" ref={ref} onClose={onClose} aria-labelledby="dialog-title">
-    <button className="dismiss" aria-label="关闭演示说明" onClick={() => ref.current.close()}>{glyph('close')}</button>
+    <button className="dismiss" aria-label={msg('关闭演示说明')} onClick={() => ref.current.close()}>{glyph('close')}</button>
     {children}
   </dialog>;
 }
 
 function Demo({ mode, reset }) {
+  const { language } = useLanguage(React);
+  useLayoutEffect(() => {
+    document.documentElement.lang = language;
+    document.title = 'DSH WorkNerve · ' + (language === 'en' ? 'Shared calendar and work map' : '共享日历与业务地图');
+  }, [language]);
   const schedule = mode === 'schedule';
   const { frames, reads, nextCalendar } = schedule ? runs.schedule : runs.portfolio;
   const [step, setStep] = useState(0);
@@ -86,7 +92,7 @@ function Demo({ mode, reset }) {
   const view = useMemo(() => {
     const frame = frames[step];
     return projectLocal(adjusted ? { ...frame, workCalendar: nextCalendar } : frame, viewer);
-  }, [step, adjusted, frames, nextCalendar]);
+  }, [step, adjusted, frames, nextCalendar, language]);
 
   const control = action => {
     if (action === 'next') setStep(Math.min(step + 1, frames.length - 1));
@@ -97,8 +103,12 @@ function Demo({ mode, reset }) {
       setSeen(new Set(view.snapshot.unread.map(item => item.receipt)));
     }
   };
+  const replay = useMemo(() => {
+    const scene = replays[destination];
+    return scene.sourceNote ? { ...scene, sourceNote: msg(scene.sourceNote) } : scene;
+  }, [destination, language]);
   const release = destination === 'release';
-  const [note, action] = release ? ['4 项验证只通过 1 项。点「异常回退演练」查原因。', '重新演练'] : steps[mode][step];
+  const [note, action] = release ? [msg('4 项验证只通过 1 项。点「异常回退演练」查原因。'), msg('重新演练')] : steps[mode][step].map(msg);
   function advance() {
     if (step < frames.length - 1) control('next');
     else if (schedule) setDialog('session');
@@ -109,46 +119,46 @@ function Demo({ mode, reset }) {
 
   return <>
     <main className="stage">
-      {access === 'open' && <Surface replay={replays[destination]}
+      {access === 'open' && <Surface replay={replay}
         view={view} schedule={schedule ? 'current' : undefined}
         refreshing={false} pendingAction={null} failure="" control={control}
         canRemember={() => access === 'open'} seen={seen}
         markSeen={id => setSeen(previous => new Set(previous).add(id))} />}
       {access !== 'open' && <section className="blocked" role="status">
         {access === 'revoked'
-          ? <><h2>已撤销合成授权</h2><p>当前地图和详情已关闭。此处仅模拟界面变化。</p>
-            <button className="advance" onClick={() => setAccess('granted')}>恢复合成授权</button></>
-          : <><h2>合成授权已恢复</h2><button className="advance" onClick={() => setAccess('open')}>重新连接并读取</button></>}
+          ? <><h2>{msg('已撤销合成授权')}</h2><p>{msg('当前地图和详情已关闭。此处仅模拟界面变化。')}</p>
+            <button className="advance" onClick={() => setAccess('granted')}>{msg('恢复合成授权')}</button></>
+          : <><h2>{msg('合成授权已恢复')}</h2><button className="advance" onClick={() => setAccess('open')}>{msg('重新连接并读取')}</button></>}
       </section>}
     </main>
     <footer className="guide">
-      <nav aria-label="切换演示场景">
+      <nav aria-label={msg('切换演示场景')}>
         {routes.map(([id, title, name]) => <a key={id} href={'#' + id}
-          aria-current={mode === id ? 'page' : undefined}>{glyph(name)}{title}</a>)}
+          aria-current={mode === id ? 'page' : undefined}>{glyph(name)}{msg(title)}</a>)}
       </nav>
       {access === 'open' && <div className="cue">
-        <span className="progress" aria-label={`第 ${step + 1} 帧，共 ${frames.length} 帧`}>
+        <span className="progress" aria-label={language === 'en' ? `Step ${step + 1} of ${frames.length}` : `第 ${step + 1} 帧，共 ${frames.length} 帧`}>
           {frames.map((s, i) => <i key={s.version} data-reached={step >= i} />)}
         </span>
         <span aria-live="polite">{note}</span>
         <button className="advance" onClick={advance}>{action}{glyph('arrow')}</button>
       </div>}
       <div className="extras">
-        <button aria-label="从头演示" title="从头演示" onClick={reset}>
+        <button aria-label={msg('从头演示')} title={msg('从头演示')} onClick={reset}>
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 3v5h5M3.5 7.5A7 7 0 1 1 4 14" />
           </svg>
         </button>
-        <button aria-label="演示说明" title="演示说明" onClick={() => setDialog('about')}>{glyph('help')}</button>
+        <button aria-label={msg('演示说明')} title={msg('演示说明')} onClick={() => setDialog('about')}>{glyph('help')}</button>
       </div>
     </footer>
     {dialog && <Dialog onClose={() => setDialog('')}>
       {dialog === 'session' ? <Session reads={reads} /> : <>
-        <h2 id="dialog-title">WorkNerve 交互演示</h2>
-        <p>点需求名看全程，点时间条看阶段，点事件读记录。滚轮浏览，Ctrl + 滚轮缩放。日期栏滚轮只调时间。滑到阶段边缘后继续长滑，松手切到相邻阶段。按 Esc 返回。</p>
-        <p>「两次改期」从 12 月 15 日的独立来源开始。「共享日历」和「迁移复测」使用 12 月 16 日的另一组合成记录。</p>
-        <p>今天线跟随设备本地时间。交付判断按演练日期计算，点左上角观察日或使用地图工具可定位。页面回放构建时生成的公开合成数据。已读和授权操作只影响本次演示。这里没有接入 DSH 会话、企业系统或在线模型。</p>
-        <a href="https://github.com/LordVenatagon/dsh-worknerve">查看项目与本机试用说明</a>
+        <h2 id="dialog-title">{msg('WorkNerve 交互演示')}</h2>
+        <p>{msg('点需求名看全程，点时间条看阶段，点事件读记录。滚轮浏览，Ctrl + 滚轮缩放。日期栏滚轮只调时间。滑到阶段边缘后继续长滑，松手切到相邻阶段。按 Esc 返回。')}</p>
+        <p>{msg('「两次改期」从 12 月 15 日的独立来源开始。「共享日历」和「迁移复测」使用 12 月 16 日的另一组合成记录。')}</p>
+        <p>{msg('今天线跟随设备本地时间。交付判断按演练日期计算，点左上角观察日或使用地图工具可定位。页面回放构建时生成的公开合成数据。已读和授权操作只影响本次演示。这里没有接入 DSH 会话、企业系统或在线模型。')}</p>
+        <a href="https://github.com/LordVenatagon/dsh-worknerve">{msg('查看项目与本机试用说明')}</a>
       </>}
     </Dialog>}
   </>;

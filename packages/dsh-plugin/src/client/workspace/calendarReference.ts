@@ -1,3 +1,4 @@
+import { language, msg, term } from './locale.ts';
 import { day, iso, md, type View } from './data.ts';
 
 // A civil minute on the user's device, never a new source observation.
@@ -40,15 +41,15 @@ export function timeLabel(minutes: number) {
 // Display reference only. Do not inject public dates into the authorized
 // work calendar or infer a business commitment from a national holiday.
 const names = ['元旦', '春节', '清明节', '劳动节', '端午节', '中秋节', '国庆节'];
-type Exception = { kind: 'holiday' | 'workday'; label: string };
+type Exception = { kind: 'holiday' | 'workday'; name: string };
 const exceptions = new Map<string, Exception>();
 function year(year: number, periods: [number, number, ...number[]][]) {
   const date = (n: number) => year + '-' + String(Math.floor(n / 100)).padStart(2, '0') + '-' + String(n % 100).padStart(2, '0');
   periods.forEach(([first, last, ...work], i) => {
     for (let n = first; n <= last; n++) {
-      exceptions.set(date(n), { kind: 'holiday', label: names[i] + '放假' });
+      exceptions.set(date(n), { kind: 'holiday', name: names[i] });
     }
-    for (const n of work) exceptions.set(date(n), { kind: 'workday', label: names[i] + '补班' });
+    for (const n of work) exceptions.set(date(n), { kind: 'workday', name: names[i] });
   });
 }
 // 国办发明电〔2025〕7号 https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
@@ -60,15 +61,18 @@ year(2027, [[101, 103], [205, 213, 131, 214], [403, 405], [501, 505, 508],
 
 export function calendarMark(view: Pick<View, 'calendar'>, date: string) {
   const source = view.calendar.get(date);
-  const national = exceptions.get(date);
-  if (source) return { kind: source.kind, project: !national || source.kind !== national.kind, label: source.label + '（来源日历）'
-    + (national ? ' · 中国大陆' + national.label : '') };
-  if (national) return { ...national, project: false, label: '中国大陆' + national.label };
+  const entry = exceptions.get(date);
+  const national = entry && { kind: entry.kind, label: term(entry.name) + (entry.kind === 'holiday' ? msg('放假') : msg('补班')) };
+  if (source) return { kind: source.kind, project: !national || source.kind !== national.kind, label: source.label + msg('（来源日历）')
+    + (national ? msg(' · 中国大陆') + national.label : '') };
+  if (national) return { ...national, project: false, label: msg('中国大陆') + national.label };
 }
 
 // Apply only to generated relative captions. Never rewrite a source title.
 export function datedCaption(text: string, observed: string, today: string) {
   if (observed === today) return text;
+  if (language() === 'en') return text.replace(/in two days|tomorrow|today/gi, word =>
+    md(iso(day(observed) + (word.toLowerCase() === 'tomorrow' ? 1 : word.toLowerCase() === 'in two days' ? 2 : 0))) + ' ').trim();
   return text.replace(/今天|今日|明天|后天/g, word =>
     md(iso(day(observed) + (word === '明天' ? 1 : word === '后天' ? 2 : 0))) + ' ').trim();
 }

@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import { readyProgress } from './stageSwipe.ts';
 import { taskInterval } from './workIntervals.ts';
 import { day, type Phase, type Task, type View } from './data.ts';
@@ -70,10 +71,10 @@ export function phaseWindow(v: View, size: Size, focus: Focus, timeScale: number
 export function completion(v: View, p: Phase) {
   const count = p.tasks.length;
   const finished = p.tasks.filter(t => t.state === 'done').length;
-  if (!count) return '暂无分项';
-  if (p.kind !== 'verification') return finished + ' / ' + count + ' 项完成';
+  if (!count) return msg('暂无分项');
+  if (p.kind !== 'verification') return finished + ' / ' + count + msg(' 项完成');
   const passed = p.tasks.filter(t => v.checks.get(t.id)?.result === 'passed').length;
-  return passed + ' / ' + count + ' 项通过';
+  return passed + ' / ' + count + msg(' 项通过');
 }
 
 function verificationSummary(v: View, tasks: readonly Task[]) {
@@ -106,8 +107,8 @@ export function verificationCoverage(v: View, requirementId: string, phaseId: st
 export function verificationRisk(v: View, requirement: string, phase?: Phase) {
   const summary = phase && verificationCoverage(v, requirement, phase.id);
   if (!summary) return '';
-  return [summary.failed && summary.failed + ' 未通过', summary.mixed && '结果不一致',
-    summary.unresolved && '结果待核', summary.blocked && summary.blocked + ' 受阻'].filter(Boolean).join(' · ');
+  return [summary.failed && summary.failed + msg(' 未通过'), summary.mixed && msg('结果不一致'),
+    summary.unresolved && msg('结果待核'), summary.blocked && summary.blocked + msg(' 受阻')].filter(Boolean).join(' · ');
 }
 
 /** A verification phase can be parallel, after the release in source order

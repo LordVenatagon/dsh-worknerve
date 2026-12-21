@@ -17,7 +17,7 @@ export async function calendarJourney({ page, app, attr, button, read, assertRes
   await expect(list).toContainText('交付协调会');
   await expect(list).not.toContainText('项目调休');
   await show('meeting');
-  const peer = await page.context().browser().newPage({ storageState: await page.context().storageState(),
+  const peer = await page.context().browser().newPage({ locale: 'zh-CN', storageState: await page.context().storageState(),
     viewport: { width: 1440, height: 900 } });
   try {
     await peer.goto(new URL('/', page.url()).href, { waitUntil: 'domcontentloaded' });

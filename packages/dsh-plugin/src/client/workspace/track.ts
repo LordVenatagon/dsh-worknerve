@@ -1,3 +1,4 @@
+import { msg, term } from './locale.ts';
 import { intervalLabel } from './workIntervals.ts';
 import { md, taskName } from './data.ts';
 import { eventLinks } from './eventLinks.ts';
@@ -14,8 +15,8 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
     const design = v.documents.get(item.id)?.kind === 'design';
     const agent = v.activity.get(item.id);
     const pending = agent?.status === 'pending-confirmation' && !ui.acknowledged?.has(item.id);
-    const text = design ? (reading ? '设计依据' : item.title) + ' ' + item.detail : agent ? pending ? 'Agent · 待确认' : 'Agent'
-      : item.kind === 'document' ? item.title : '证据';
+    const text = design ? (reading ? msg('设计依据') : item.title) + ' ' + item.detail : agent ? pending ? msg('Agent · 待确认') : 'Agent'
+      : item.kind === 'document' ? item.title : msg('证据');
     return { text, state: design ? '通过' : '', hint: [v.time(m.at), item.title, item.detail].join(' · '),
       priority: design ? 7 : pending ? 4 : 1, quiet: !design && !pending };
   }
@@ -25,7 +26,7 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
   const unresolved = run && v.testScopes.get(b.id)?.some(s => s.lastFailureId === e!.id && !s.recoveredBy);
   const earlier = run && latest && e !== latest && !unresolved;
   const active = nav.c.event === m.target.id;
-  const caption = run ? tag + ' · ' + state : e!.type === 'repair' ? '修复' : title;
+  const caption = run ? tag + ' · ' + term(state) : e!.type === 'repair' ? msg('修复') : title;
   const urgent = run && !earlier && state === '未通过';
   const text = !reading && urgent ? tag + ' · ' + title : caption;
   const hint = [run && tag, v.time(m.at), title, e!.source, e!.targetId, e!.environment, e!.version].filter(Boolean).join(' · ');
@@ -44,7 +45,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const right = end != null ? x(end * unit) : undefined;
   const span = interval ? x(interval.to * unit) - x(interval.from * unit) : 0;
   const chosen = () => selected ? open(branch) : nav.go(branch);
-  const datum = t.actualDate ? '实际 ' + md(t.actualDate) : t.plannedDate ? '计划 ' + md(t.plannedDate) : '尚未排期';
+  const datum = t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : msg('尚未排期');
   const opened = (m: Moment) => {
     if (m.asset || nav.c.event === m.target.id) open(m.target);
     else nav.followEvent(branch.id, m.target.id);
@@ -114,11 +115,11 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
       style: { left: Math.max(0, right), width: Math.max(0, Math.min(after, w) - Math.max(0, right)) } }),
     left != null && startEvent && h('button', { type: 'button', className: 'wn-start-pin', style: { left },
       'data-tick': startEvent.target.id, 'data-marker': startEvent.target.id,
-      onClick: () => opened(startEvent), title: '开始 · ' + v.time(startEvent.at), 'aria-label': '开始 · ' + v.time(startEvent.at) },
-      (!selected && (right == null || span > 144)) && h('small', null, md(startEvent.date), ' 开始')),
+      onClick: () => opened(startEvent), title: msg('开始 · ') + v.time(startEvent.at), 'aria-label': msg('开始 · ') + v.time(startEvent.at) },
+      (!selected && (right == null || span > 144)) && h('small', null, md(startEvent.date), msg(' 开始'))),
     plan != null && actual != null && plan !== actual && h('button', { type: 'button',
-      className: 'wn-plan-pin', style: { left: x(plan * unit) }, title: '计划 ' + t.plannedDate,
-      onClick: chosen }, h('small', null, '计划 ', md(t.plannedDate))),
+      className: 'wn-plan-pin', style: { left: x(plan * unit) }, title: msg('计划 ') + t.plannedDate,
+      onClick: chosen }, h('small', null, msg('计划 '), md(t.plannedDate))),
     right != null && h('button', { type: 'button', className: 'wn-end-pin' + (actual == null ? ' planned' : ''),
       style: { left: right }, title: datum, 'aria-label': label + ' · ' + datum,
       'data-deadline': t.id, onClick: chosen }, h('i', null)),
@@ -127,6 +128,6 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
       right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
     !selected && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
       style: { left: center }, onClick: chosen }, datum),
-    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? '结束未知' : '尚未排期'),
+    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? msg('结束未知') : msg('尚未排期')),
     marks);
 }

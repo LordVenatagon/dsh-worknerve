@@ -1,3 +1,4 @@
+import { dayCount, msg } from './locale.ts';
 import { dateOf, day, iso, md, type Phase, type Task, type View } from './data.ts';
 
 // Measured at the source's precision. [from, to) is either an observed
@@ -46,11 +47,11 @@ export function phaseIntervals(v: View, phase: Phase): WorkInterval[] {
 export function durationLabel(span: WorkInterval) {
   const minutes = span.elapsedMinutes;
   if (minutes !== undefined) {
-    if (minutes < 1) return '不足 1 分钟';
-    if (minutes < 60 || minutes % 60) return Math.round(minutes) + ' 分钟';
-    return minutes / 60 + ' 小时';
+    if (minutes < 1) return msg('不足 1 分钟');
+    if (minutes < 60 || minutes % 60) return Math.round(minutes) + msg(' 分钟');
+    return minutes / 60 + msg(' 小时');
   }
-  if (span.precision === 'day') return Math.ceil(span.to) - Math.floor(span.from) + ' 天';
+  if (span.precision === 'day') return dayCount(Math.ceil(span.to) - Math.floor(span.from));
 }
 
 function wall(n: number) {
@@ -62,5 +63,5 @@ export function intervalLabel(span: WorkInterval) {
   const a = iso(from), b = iso(precision === 'day' ? Math.ceil(to) - 1 : to);
   const end = a.slice(0, 4) === b.slice(0, 4) ? md(b) : b;
   if (precision === 'minute') return md(a) + ' ' + wall(from) + ' – ' + (a === b ? '' : end + ' ') + wall(to);
-  return md(a) + (a === b ? ' · 1 天' : ' – ' + end) + (planned ? ' · 含计划' : '');
+  return md(a) + (a === b ? msg(' · 1 天') : ' – ' + end) + (planned ? msg(' · 含计划') : '');
 }

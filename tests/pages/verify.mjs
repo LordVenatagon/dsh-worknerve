@@ -9,7 +9,7 @@ const url = /^https?:\/\//.test(input) ? new URL(input) : pathToFileURL(input);
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 try {
   for (const [width, height, reducedMotion] of [[1440, 900, 'no-preference'], [390, 844, 'reduce']]) {
-    const page = await browser.newPage({ viewport: { width, height }, reducedMotion, serviceWorkers: 'block' });
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width, height }, reducedMotion, serviceWorkers: 'block' });
     if (width === 390) await page.addInitScript(() => {
       Object.defineProperty(window, 'sessionStorage', {
         get() { throw new DOMException('Storage disabled', 'SecurityError'); }
@@ -42,9 +42,33 @@ try {
       await click('地图工具');
       await click('定位观察日 12/16');
     } else await app.locator('[data-source-day]').click();
+    await expect(app).toHaveAttribute('lang', 'zh-CN');
+    const language = app.locator('[data-language]');
+    const menu = async () => {
+      if (width === 390) await app.locator('.wn-phone-head .wn-ctl').last().click();
+    };
+    const closeMenu = async () => { if (width === 390) await page.keyboard.press('Escape'); };
     const band = app.locator('[data-stage-span="PH-104-4"]');
     await band.click();
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    const digest = await app.getAttribute('data-digest');
+    await menu();
+    await language.selectOption('en');
+    await closeMenu();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(app).toHaveAttribute('data-theme', 'dark');
+    await expect(app).toHaveAttribute('lang', 'en');
+    await expect(app).toContainText('迁移测试');
+    await expect(app).toContainText('Failed');
+    await expect(guide.getByRole('link', { name: 'Retest' })).toBeVisible();
+    await menu();
+    await language.selectOption('auto');
+    await closeMenu();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(app).toHaveAttribute('data-theme', 'light');
+    await expect(app).toHaveAttribute('lang', 'zh-CN');
+    await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    await expect(app).toHaveAttribute('data-digest', digest);
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', '');
     await app.locator('[data-stage-group="R-104"]').click();
@@ -78,7 +102,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(`PASS ${width}x${height} local today, interval, grouped stages, rescheduling and retest controls`);
+    console.log(`PASS ${width}x${height} local today, live color scheme, interface language, interval, grouped stages, rescheduling and retest controls`);
   }
 } finally {
   await browser.close();
