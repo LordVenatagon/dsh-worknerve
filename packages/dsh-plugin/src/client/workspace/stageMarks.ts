@@ -23,7 +23,7 @@ export function stageChoices(ui: UI, keys: string[], close: () => void) {
   const stages = nav.visible.flatMap(r => r.stops).filter(s => keys.includes(s.id));
   return h('div', { className: 'wn-menu wn-stage-choices' },
     h('p', null, stages.length ? ui.v.req.get(stages[0].req)?.title : '这些阶段已不在当前视野'),
-    stages.map(s => h('button', { type: 'button', key: s.id, 'data-phase-choice': s.id,
+    stages.map(s => h('button', { type: 'button', key: s.id, 'data-phase-choice': s.id, 'data-return-group': keys[0],
       onClick: () => { close(); nav.go(s); } },
       h('span', null, s.source.title,
         h('small', null, phaseState[s.source.state], ' · ', s.source.actualDate ? '实际 ' : '计划 ', s.date,
@@ -66,7 +66,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
       short.push({ s, x: (left + right) / 2, y: top, duration, hint });
     }
     targets.push(h('button', { ...attrs, key: s.id + '/' + span.from, className: 'wn-interval',
-      title: hint, 'aria-label': hint, 'data-stage-span': s.id, 'data-place': s.id,
+      title: hint, 'aria-label': hint, 'data-stage-span': s.id, 'data-stage-start': span.from, 'data-place': s.id,
       'data-precision': span.precision, 'data-planned': span.planned, 'data-small': small,
       'data-left': a < 0, 'data-right': b > width, style: { top, left: origin, width: hit },
       onClick: () => nav.go(s) },

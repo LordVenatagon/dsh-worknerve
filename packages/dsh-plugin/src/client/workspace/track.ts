@@ -108,7 +108,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const lastObserved = lastEvent && x(lastEvent.n * unit);
   const after = right != null && lastObserved != null && lastObserved > right ? lastObserved : undefined;
   return h('div', { className: 'wn-track', 'data-place': t.id, 'data-task-line': t.id, 'data-tone': tone(observed) },
-    interval && h('button', { type: 'button', className: 'wn-duration' + (interval.planned ? ' planned' : ''),
+    interval && h('button', { type: 'button', 'data-duration': t.id, 'data-place': t.id, className: 'wn-duration' + (interval.planned ? ' planned' : ''),
       style: { left: x(interval.from * unit), width: span }, title: label + ' · ' + intervalLabel(interval), onClick: chosen }, h('i', null)),
     right != null && after != null && h('i', { className: 'wn-after-plan',
       style: { left: Math.max(0, right), width: Math.max(0, Math.min(after, w) - Math.max(0, right)) } }),

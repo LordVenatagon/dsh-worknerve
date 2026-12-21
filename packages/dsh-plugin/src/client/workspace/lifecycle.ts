@@ -143,7 +143,7 @@ export function lifecycle(ui: UI, route: Route) {
     const later = afterHours ? x(observed * unit) : undefined;
     return h('div', { key: b.id, className: 'wn-life-run', 'data-tone': tone(status), 'data-place': b.id,
       'data-planned': actual == null && end != null, 'data-before': before },
-      interval && h('button', { type: 'button', className: 'wn-life-duration', 'data-place': b.id, title: hint,
+      interval && h('button', { type: 'button', className: 'wn-life-duration', 'data-duration': b.id, 'data-place': b.id, title: hint,
         style: { left: from, width: x(interval.to * unit) - from }, onClick: action.onClick, 'aria-label': hint, tabIndex: -1 }),
       !off && h('i', { 'data-life-pin': b.id, 'data-date': n, style: { left: at } }),
       h('button', { ...action, className: 'wn-life-work', style: {

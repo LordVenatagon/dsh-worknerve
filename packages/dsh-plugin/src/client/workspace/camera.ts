@@ -10,7 +10,7 @@ import { personalWork } from './personal.ts';
 import { phaseWindow, phaseExtent, resolveFocus } from './progress.ts';
 
 export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
-export type Bookmark = { c: Camera; focus?: string; onReturn?: () => void };
+export type Bookmark = { c: Camera; focus?: string; opener?: string; onReturn?: () => void };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
@@ -249,15 +249,30 @@ export class CameraDriver {
   private remember(onReturn?: () => void) {
     const c = this.c;
     if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
-    this.stack = [...this.stack.slice(-47), { c, onReturn, focus: (document.activeElement as HTMLElement)?.dataset?.tick
-      ?? (document.activeElement as HTMLElement)?.dataset?.record ?? (document.activeElement as HTMLElement)?.dataset?.place }];
+    const active = document.activeElement as HTMLElement | null;
+    const data = active && this.root?.contains(active) ? active.dataset : undefined;
+    // Multiple controls can lead to the same object. Keep its exact opener
+    // only in this live view. Persist just the validated object id.
+    const focus = data?.tick ?? data?.record ?? data?.place ?? data?.returnGroup;
+    const group = data?.returnGroup ?? (data?.stageGroup && data.place);
+    const attr = (name: string, value: string) => '[data-' + name + '="' + CSS.escape(value) + '"]';
+    let opener = group ? 'button[data-stage-group]' + attr('place', group) : undefined;
+    if (!opener && data && active) {
+      for (const name of ['stage-start', 'duration', 'deadline', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
+        const value = active.getAttribute('data-' + name);
+        if (!value) continue;
+        opener = 'button' + attr(name, value) + (data.place ? attr('place', data.place) : '');
+        break;
+      }
+    }
+    this.stack = [...this.stack.slice(-47), { c, onReturn, focus, opener }];
   }
-  private focus(key?: string, marker?: string) {
+  private focus(key?: string, marker?: string, opener?: string) {
     requestAnimationFrame(() => {
       if (!this.root) return;
       const id = key && CSS.escape(key);
       const located = marker && this.root.querySelector<HTMLElement>('button[data-located="' + CSS.escape(marker) + '"]');
-      const el = located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
+      const el = opener && this.root.querySelector<HTMLElement>(opener) || located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-tick="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]:not([tabindex="-1"])')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]'));
@@ -394,7 +409,7 @@ export class CameraDriver {
     if (!prev) return this.reset();
     this.move(prev.c, 370, () => {
       if (restorePanel && prev.onReturn) prev.onReturn();
-      else this.focus(prev.c.event ?? prev.focus);
+      else this.focus(prev.c.event ?? prev.focus, undefined, prev.opener);
     }, undefined, true);
   }
   pan(dx: number, dy: number, ms = 0) {

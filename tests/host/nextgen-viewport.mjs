@@ -72,7 +72,8 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   await key('0');
   const all = await read();
   const xy = await point(attr('pin', 'PH-104-3'));
-  const measure = root.evaluate(el => new Promise(resolve => {
+  // Install the recorder before sending the first wheel event.
+  const measure = await root.evaluateHandle(el => ({ done: new Promise(resolve => {
     const frames = [], inputs = [];
     const at = performance.now();
     const listen = () => inputs.push(performance.now() - at);
@@ -86,12 +87,13 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
       else { el.removeEventListener('wheel', listen, true); resolve({ frames, inputs }); }
     }
     requestAnimationFrame(sample);
-  }));
+  }) }));
   await page.mouse.move(...xy);
   await page.keyboard.down('Control');
   for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, -48); await delay(58); }
   await page.keyboard.up('Control');
-  const { frames, inputs } = await measure;
+  const { frames, inputs } = await measure.evaluate(handle => handle.done);
+  await measure.dispose();
   assert.equal(inputs.length, 5);
   const changing = frames.filter(f => f.z > all.z + .001);
   assert.ok(new Set(changing.map(f => f.z)).size > 5);
@@ -100,22 +102,37 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   assert.ok(frames.every(f => !f.target), 'zoom alone never lands on a phase');
   const settled = await read();
   await snap('viewport-zoom');
-  await attr('stage-span', 'PH-104-4').click();
+  const band = attr('stage-span', 'PH-104-4');
+  await band.press('Enter');
   await delay(490);
   await expect(root).toHaveAttribute('data-target', 'PH-104-4');
   await key('Escape');
   await assertRestored(settled, 'time band returns to the intermediate scale');
+  await expect(band).toBeFocused();
   await key('Home');
-  await attr('stage-group', 'R-104').click();
-  await attr('phase-choice', 'PH-104-6').click();
+  const group = attr('stage-group', 'R-104');
+  await group.press('Enter');
+  await attr('phase-choice', 'PH-104-6').press('Enter');
   await delay(490);
   await expect(root).toHaveAttribute('data-target', 'PH-104-6');
   await key('Escape');
   await assertRestored(home, 'same-day detail');
-  await root.getByLabel('缩放方式').selectOption('density');
+  await expect(group).toBeFocused();
+  const axis = root.getByLabel('缩放方式');
+  await axis.press('ArrowDown');
+  await expect(axis).toHaveValue('time');
+  await axis.press('ArrowDown');
+  await expect(axis).toHaveValue('density');
+  await assertRestored(home, 'arrow keys edit the selector without moving the map');
   await attr('current', 'R-104').click();
   await delay(450);
   const stage = await read();
+  const taskBand = attr('duration', 'T-104-4-1');
+  await taskBand.press('Enter');
+  await expect(root).toHaveAttribute('data-target', 'T-104-4-1');
+  await key('Escape');
+  await assertRestored(stage, 'restore the specific task interval');
+  await expect(taskBand).toBeFocused();
   await key('=');
   const magnified = await read();
   assert.ok(px(magnified) > px(stage));

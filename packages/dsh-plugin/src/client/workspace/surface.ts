@@ -755,8 +755,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, [reading]);
     const navKeys = (e: KeyboardEvent) => {
       const key = e.key;
+      const input = (e.target as Element).closest('input,textarea,select,[contenteditable]');
+      if (input && !menu && key !== 'Tab') return;
       if (key === 'Tab' && (menu || detail)) {
-        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,summary,[tabindex="0"])')];
+        const options = [...root.current!.querySelectorAll<HTMLElement>('[data-pane] :is(button:enabled,input,select,textarea,summary,[tabindex="0"])')];
         const end = options.at(-1);
         if (e.shiftKey && e.target === options[0]) end?.focus();
         else if (!e.shiftKey && e.target === end) options[0]?.focus();
