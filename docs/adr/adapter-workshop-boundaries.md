@@ -292,6 +292,24 @@ flowchart TD
 
 以上仅验证调度判断。真实进程终止、重启恢复、按字节计费、工具身份核实、制品生成及独立验证仍为 NOT RUN。实现时优先复用现有演练：给出明确目标后自动取一次已有获准补证材料，若仍冲突则停止并说明，不要求用户发送“补证”才能继续。
 
+### Linden 工程审查与一次核对实验（2026-12-21，eab5aebc）
+
+**限定结论。** 现有演练已经能从完整合成材料算出字段与候选。可以省掉用户手发“补证”，无需增加登录、浏览器、SDK 或调度器。此处只验证选定已知部署的一次核对。没有实证未知系统发现、多来源执行或任意语言理解。
+
+| 位置 | 现有行为和接手点 |
+|---|---|
+| [原生入口](../../packages/dsh-plugin/src/backend/native-workshop.ts) 与 [演练模型](../../scripts/trial-native-tape.mjs) | 当前使用固定指令和录制式工具调用。自然语言“分析 Linden 系统能够提供的需求交付计划能力。”得到 help。先增独立受限的“分析 linden”意图，保留“核对”逐步查看。自然语言解析以后只提议已登记目标，不构成冻结或授权。 |
+| [材料](../../scripts/workshop-materials.mjs) 与 [排期核实](../../packages/worknerve/src/composition/release-workshop.ts) | 首次读取不传定义，对照部署还缺末页。完整材料在本地已有。按部署取一次完整材料，复用 inspectSchedule。只有 ready 可以保存候选，observed 仍缺定义，blocked 保留冲突原因。不能把任意阻塞都当成可重试缺证。 |
+| [演练控制器](../../scripts/trial-workshop.mjs) | 在 accepts 与 plan 内增加限定动作，抽取与 supplement 共用的准备逻辑，同一次提交核实 owner、revision 和材料版本，形成 ready 或 blocked。禁止自动连发两次会话命令、自动冻结或用旧选择确认新摘要。basis 现已取完整材料且绑定验证分配摘要，该摘要只用于失效核对，不能参与选字段。 |
+| [宿主桥](../../scripts/trial-workshop-host.mjs) 与 [验证端](../../verification/change-desk/workshop.mjs) | 复用当前轮次凭单、plan/commit 和独立留出检查。桥的等待上限为 8 秒，不能据此为真实多源长任务作保证。首切片只做本地有限核对。 |
+| [成员安装](../../scripts/trial-handoff.cjs) | 双文件须与本机预置许可精确相符。六种部署均可通过演练验证，仅对应原发行对的 Linden 能进入成员导入。不得放开导入校验来制造复用成功。 |
+
+**隔离实验及边界。** Node 24.24.0，GitHub 固定版本的依赖子集。直接加载原测试遇到缺失的 ajv 8.18.0。仅在临时副本把 contracts/delta 的 worknerve-source 指向原 delta.ts 第 265–282、374–582 行的严格 JSON 解析器及其依赖，未改写解析规则或模拟通过。此路径未覆盖完整 Delta 初始化与 schema 校验，不能等同于标准 workspace 回归。
+
+- 该隔离环境原 6 项测试通过。再给临时控制器增加 analyze 分支、临时原生入口增加“分析 + 已登记部署”词法，最终 18 项通过（含原 6 项）。未将实验代码写入仓库。
+- 对 orchid、cedar、linden 和各自对照部署，比较两个新目录中的原 inspect → supplement 与单步 analyze。核实输出一致，未确认无导出，错误字段被拒，重开工程状态一致；再各自明确冻结后，schedule.json 与 report.json 逐字节相同。缺证或冲突无候选和导出；停止后迟到提交无效。模拟轮次取得的限定动作可传给本地 plan，复合冻结请求只显示帮助。未实跑宿主进程间通信。
+- 工程授权后先改两个入口与 [集成测试](../../tests/integration/release-workshop.test.mjs)，在 [安装版宿主测试](../../tests/host/dsh-native-session.mjs) 保留原路径并加新路径，更新演练指引。标准依赖回归、真实 DSH、自然语言目标解析和独立验收均 NOT RUN。通过本切片只证明手动补证可省，下一项价值验证是更换未预置的合成材料后能否主动判断缺口并安全结束。
+
 ### DSH 中如何操作工作坊（方案 C，方向认可，交互与宿主接口待评审）
 
 2026-12-21 复核 [eab5aebc](https://github.com/LordVenatagon/dsh-worknerve/commit/eab5aebc58a06aa849e2a68627c25733f400fde6)。相对首审基准新增两次提交，包含 Pages、文档和工作台 surface 变化，未改变工作坊后端。本节细化 DD08 与 DD09 §6.3，面向接入维护者，不修改 Atlas、NextGen 观察界面或正式验收条件。
@@ -358,7 +376,7 @@ sequenceDiagram
 
 #### 本轮验证与下一证据
 
-在 Node 24.24.0 隔离目录使用 eab5aebc 原生工具源码。从 [release-workshop.test.mjs](../../tests/integration/release-workshop.test.mjs) 单独取 nativeRequest 和最后一项原测试，使用原模拟宿主。该项及 8 个临时输入变体通过。普通肯定、批准和“冻结 shipOn 并发布”仅帮助，精确冻结 plannedDate、进度、补证、停止、重试验证可识别且凭单不可重复使用。验证止于指令识别与轮次约束。完整文件加载受 ajv 依赖缺失阻断，未复跑其余五项。未连接真实宿主、浏览器或企业来源。
+在 Node 24.24.0 隔离目录使用 eab5aebc 原生工具源码。从 [release-workshop.test.mjs](../../tests/integration/release-workshop.test.mjs) 单独取 nativeRequest 和最后一项原测试，使用原模拟宿主。该项及 8 个临时输入变体通过。普通肯定、批准和“冻结 shipOn 并发布”仅帮助，精确冻结 plannedDate、进度、补证、停止、重试验证可识别且凭单不可重复使用。验证止于指令识别与轮次约束。早期单项实验受 ajv 依赖缺失阻断，后续隔离复跑及限制见本节前的 Linden 工程审查。未连接真实宿主、浏览器或企业来源。
 
 下一步先验证仅凭系统说明和已有授权能否在无人演示下给出有证据的结果。保留旧凭单失效、观察停止、手动核实、验证回执不串版等原验收项。
 
