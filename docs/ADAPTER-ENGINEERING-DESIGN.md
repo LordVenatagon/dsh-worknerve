@@ -4,6 +4,8 @@
 
 ## 1. 阅读入口与权威关系
 
+> 待评审提案：[平台插件、Adapter Workshop 与企业制品的复用边界](adr/adapter-workshop-boundaries.md)（Proposed，未改变 T02 已确认契约、实施范围或验收条件）。
+
 - 产品范围与全局约束：[产品路线](PRODUCT-ROADMAP.md)、[GOV-002](DEVELOPMENT-GOVERNANCE.md)、[FR](FIRST-RELEASE-GATES.md)、[Architecture Baseline 1.0](../baseline/architecture-baseline-1.0/Architecture-Baseline-1.0.md)、[rc.2 schema](../reference/S1-RC02-05/schemas/protocol.json)。
 - 产品与架构评审：[关键设计节点报告](adapter/T02-DESIGN-REVIEW-REPORT.md) → [ADP-001–007](ADAPTER-ARCHITECTURE.md)。报告用于评审，不是独立规范。
 - 工程实施：[统一工程契约 C01–08](adapter/T02-INTEGRATION-CONTRACT.md) → 按任务读取下表对应 ED → [验收矩阵](adapter/T02-ACCEPTANCE-MATRIX.md) → 获准 Issue。
