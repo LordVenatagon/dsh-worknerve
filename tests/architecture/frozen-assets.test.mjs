@@ -40,7 +40,8 @@ test('the frozen Atlas handoff still matches the independently pinned SHA-256 su
     assert.equal(manifest.get(path), hash, path + ': manifest hash changed');
     assert.equal(digest(join(handoff, path)), hash, path + ': content changed');
   }
-  assert.match(normalized('.github/workflows/pages.yml'), /DSH-Workbench-Scope-Atlas-4\.5\.6\.html/);
+  // The historical baseline remains pinned above, independent of the live workbench.
+  assert.doesNotMatch(normalized('.github/workflows/pages.yml'), /DSH-Handoff-4\.5\.6/);
 });
 
 test('the original P2 acceptance table keeps all 37 identifiers and their reviewed text', () => {
