@@ -1,3 +1,4 @@
+import { stageStyles } from './stageStyles.ts';
 // All selectors live inside the native WorkNerve panel.
 export const reducedQuery = '(prefers-reduced-motion: reduce)';
 export const stylesForMotion = (reducedMotion: string) => `
@@ -14,6 +15,29 @@ export const stylesForMotion = (reducedMotion: string) => `
   font: 14px/1.45 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
   font-variant-numeric: tabular-nums; color: var(--text); background: var(--paper);
   overflow: hidden; text-align: left; container-type: inline-size; color-scheme: light;
+  & .wn-language { display: inline-flex; position: relative; flex: none; vertical-align: middle }
+  & .wn-language:has([aria-expanded=true]) { z-index: 21 }
+  & .wn-language button[aria-expanded=true] { color: var(--accent); background: var(--accent-bg) }
+  & .wn-language-options {
+    display: grid; grid-template-columns: minmax(0,1fr); gap: 2px;
+    position: absolute; right: -6px; top: calc(100% + 9px); width: 216px; padding: 7px;
+    border-radius: 11px; border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow);
+    color: var(--body); font-size: 14px; text-align: left; white-space: nowrap;
+  }
+  & .wn-status .wn-language-options { right: 50%; transform: translateX(50%) }
+  & .wn-language-options strong { display: block; padding: 6px 10px 9px; margin-bottom: 4px; font-size: 12px;
+    color: var(--muted); border-bottom: 1px solid var(--fine) }
+  & .wn-language-options button { justify-content: flex-start; gap: 8px; padding: 0 10px; width: 100%; min-height: 38px }
+  & .wn-language-options small { font-size: 12px; color: var(--muted) }
+  & .wn-language-options button svg { margin-left: auto }
+  & .wn-language-options button[aria-checked=true] { background: var(--accent-bg); color: var(--accent); font-weight: 600 }
+  & .wn-language-options button:focus-visible { outline-offset: -2px; outline-color: var(--accent) }
+  & .wn-language-row { margin: 10px 7px 12px }
+  & .wn-language-row > span { display: flex; align-items: center; gap: 8px; color: var(--body); margin-bottom: 8px }
+  & .wn-language-row > div { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 3px; border-radius: 9px; background: var(--wash) }
+  & .wn-menu .wn-language-row button { padding: 0 4px; min-height: 38px; font-size: 13px; justify-content: center }
+  & .wn-menu .wn-language-row button[aria-pressed=true] { background: var(--paper); color: var(--accent); font-weight: 600;
+    box-shadow: 0 1px 3px #0f233425, inset 0 0 0 1px var(--accent-line) }
   &[data-theme=dark] {
     color-scheme: dark; --paper: #1b242d; --canvas: #19222b; --rail: #202b35; --wash: #2a3845;
     --line: #3d4a55; --fine: #313f4c; --grid: #2b3743; --weekend: #202b36;
@@ -273,6 +297,9 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-match > span :is(b,svg) { color: var(--accent) }
   & .wn-leaf.obj-document svg { color: var(--purple) }
   & .wn-leaf.obj-activity svg { color: var(--blue) }
+  & .wn-axis { border: 1px solid var(--line); font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px;
+    background: var(--paper); color: var(--body); cursor: pointer }
+  & .wn-phone-menu .wn-axis { padding: 9px 12px; width: 100%; font-size: 14px }
   & .wn-legend output { font-weight: 600; width: 54px; text-align: right }
   & .wn-legend { height: 36px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 12px }
   & .wn-legend div, & .wn-legend span { display: flex; align-items: center; gap: 5px }
@@ -431,6 +458,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-task.is-live > span { outline: 2px solid var(--accent); background: var(--accent-bg) }
   & .wn-location em { border-radius: 4px; padding: 1px 4px; background: var(--soft) }
   & .wn-location em.wn-danger { background: transparent }
+  &:lang(en) .wn-place.is-live .wn-location:after { content:'Updated' }
   & .wn-place.is-live .wn-location:after { content: '新变化'; color: var(--accent); font-size: 12px }
   & .wn-stage.selected b { font-size: 16px }
   & .wn-stage.selected > span { padding: 8px 13px; background: var(--paper); border-radius: 8px; box-shadow: 0 0 0 1px var(--line) }
@@ -500,15 +528,17 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-legend div span:nth-child(4) { display: none }
   }
 }
+@container (min-width: 601px) and (max-width: 959px) {
+  .wn .wn-head .wn-brand, .wn .wn-head .wn-separator, .wn .wn-head .wn-mine-word { display: none }
+}
 @container (min-width: 601px) and (max-width: 767px) {
   /* The native DSH sidebar trigger overlays the first 40px at these widths. */
   .wn .wn-head:not(.wn-phone-head) { padding-left: 48px }
-  .wn .wn-head .wn-brand, .wn .wn-head .wn-mine-word { display: none }
 }
 @container (max-width: 710px) {
   .wn {
     & .wn-head { height: 51px; padding-inline: 9px; gap: 3px }
-    & .wn-brand b, & .wn-separator, & .wn-legend div, & .wn-sync i, & .wn-head .wn-ctl:last-child { display: none }
+    & .wn-brand b, & .wn-separator, & .wn-legend div, & .wn-sync i, & .wn-head > .wn-ctl:last-child { display: none }
     & .wn-logo { width: 29px; height: 29px }
     & .wn-breadcrumb { font-size: 15px; padding: 4px 0 }
     & .wn-sync, & .wn-updated { padding: 4px; font-size: 12px; gap: 2px }
@@ -564,6 +594,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head { gap: 1px; padding-inline: 3px }
 }
 
+${stageStyles}
 `;
 
 export const styles = stylesForMotion(reducedQuery);

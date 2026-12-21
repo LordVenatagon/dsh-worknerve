@@ -40,7 +40,7 @@ test('business time and calendar exceptions never change a deadline, invent a ch
   assert.deepEqual(s.unread, []);
   assert.equal(scope.overdue.length, 3);
   const week = scope.week.get('2026-12-14');
-  assert.deepEqual([week.end, week.plans, week.nodes, week.events], ['2026-12-20', 5, 4, 45]);
+  assert.deepEqual([week.end, week.plans, week.nodes, week.events], ['2026-12-20', 5, 4, 50]);
   assert.ok(week.dates.includes('2026-12-19'), 'explicit working Saturday has no source event');
   assert.equal(scope.week.get('2026-12-28').end, '2027-01-03');
   assert.deepEqual([...scope.month.values()].map(m => [m.end, m.plans]),

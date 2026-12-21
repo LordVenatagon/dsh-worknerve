@@ -1,3 +1,4 @@
+import { dayCount, language, msg, term } from './locale.ts';
 import { personalChanges } from './personalChanges.ts';
 import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
 import { collectReadings } from './signals.ts';
@@ -52,7 +53,7 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
   const offer = (c: Candidate) => {
     const prev = options.get(c.target.id);
     if (!prev || better(c, prev) < 0) options.set(c.target.id, person
-      ? { ...c, reason: '由' + view.name(person) + '负责。' + c.reason } : c);
+      ? { ...c, reason: msg('由') + view.name(person) + msg('负责。') + c.reason } : c);
   };
   const kind = Object.hasOwn(materials, current.kind) ? materials[current.kind] : undefined;
   for (const task of current.tasks) {
@@ -63,22 +64,23 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
     const req = r.id;
     const target = (kind: Target['kind'], id: string) => ({ kind, id, req });
     if (task.state === 'blocked') {
-      offer({ target: target('task', task.id), anchor, task: task.id, label: '受阻任务', rank: 3, match: 0,
-        reason: current.title + ' 阶段的「' + work + '」仍受阻。' });
+      offer({ target: target('task', task.id), anchor, task: task.id, label: msg('受阻任务'), rank: 3, match: 0,
+        reason: current.title + msg(' 阶段的「') + work + msg('」仍受阻。') });
     }
     // An observed, sourced check on a finished task is useful at handoff.
     // Agent completion alone never establishes task completion.
     for (const id of task.evidenceIds) {
       const e = view.evidence.get(id);
       if (!e || !e.source || view.taskForEvidence(e)?.id !== task.id || !valid(e.observedAt)) continue;
-      const recent = view.time(e.observedAt).slice(0, 10) === view.today;
+      const recent = !!e.observedAt && view.businessDate(e.observedAt) === view.today;
       if (!recent && current.kind !== 'verification' && current.kind !== 'release') continue;
-      offer({ target: target('evidence', id), anchor, task: task.id, label: recent ? '新增证据' : '验证证据',
-        reason: '「' + work + '」的证据由 ' + e.source + ' 提供，观察于 ' + view.time(e.observedAt) + '。',
+      offer({ target: target('evidence', id), anchor, task: task.id, label: recent ? msg('新增证据') : msg('验证证据'),
+        reason: '「' + work + msg('」的证据由 ') + e.source + msg(' 提供，观察于 ') + view.time(e.observedAt) + '。',
         rank: recent ? 5 : 3, match: Date.parse(e.observedAt!) });
     }
     if (!working || !kind) continue;
-    const [expected, label] = kind;
+    const [expected, caption] = kind;
+    const label = term(caption);
     const upstream = [...view.prerequisites.get(task.id) ?? []].map(id => view.tasks.get(id))
       .filter((t): t is Task => !!t && t.state === 'done'
         && view.phases.get(t.phaseId)?.kind === (expected === 'design' ? 'design' : expected === 'report' ? 'verification' : 'discovery'));
@@ -95,8 +97,8 @@ function infer(view: View, row: Row, now: number, person?: string): Spotlight | 
         const agent = task.agentActivityIds.find(a => view.activity.get(a)?.status === 'completed'
           && view.referencesFor(task.id, a)?.documentIds.includes(id));
         const reason = source === task
-          ? current.title + ' 阶段的「' + work + '」直接关联了这份' + label + '。'
-          : '当前在 ' + current.title + '。「' + work + '」依赖 ' + phase.title + ' 的「' + taskName(source, phase) + '」，这份文档来自该前置任务。';
+          ? current.title + msg(' 阶段的「') + work + msg('」直接关联了这份') + label + '。'
+          : msg('当前在 ') + current.title + '。「' + work + msg('」依赖 ') + phase.title + msg(' 的「') + taskName(source, phase) + msg('」，这份文档来自该前置任务。');
         // Open the authorized edition in the requirement that owns it.
         // A prerequisite does not transfer ownership or citation rights.
         const origin = view.documentOrigin(id, req) ?? view.documentOrigin(id, source.requirementId);
@@ -125,16 +127,16 @@ export function readDay(v: View, row: Row) {
   const offset = at ? day(at) - today : Infinity;
   const next = milestone ? day(milestone) - today : Infinity;
   const changed = r.changes.findIndex(c => c.occurredAt !== undefined
-    && Date.parse(c.occurredAt) <= Date.parse(v.snapshot.observedAt) && v.time(c.occurredAt).slice(0, 10) === v.today);
+    && Date.parse(c.occurredAt) <= Date.parse(v.snapshot.observedAt) && v.businessDate(c.occurredAt) === v.today);
   const blocked = row.activePhases.some(p => p.tasks.some(t => t.state === 'blocked'));
   const open = r.lifecycle === 'active';
   const known = r.scheduleCoverage !== 'unknown';
   const near = known ? Math.min(offset >= 0 ? offset : Infinity, next >= 0 ? next : Infinity, due >= 0 ? due : Infinity) : Infinity;
-  const word = (n: number) => n === 0 ? '今天' : n === 1 ? '明天' : '后天';
-  const signal = !open ? '已完成' : !known ? '排期待核' : late ? '超期 ' + -due + ' 天'
-    : due <= 2 ? word(due) + '交付' : changed >= 0 ? '今日改期'
-    : blocked ? '任务受阻' : next <= 2 && next >= 0 ? word(next) + '下一步'
-    : offset <= 2 && offset >= 0 ? word(offset) + '节点' : '交付 ' + md(r.currentPlan);
+  const word = (n: number) => n === 0 ? msg('今天') : n === 1 ? msg('明天') : msg('后天');
+  const signal = !open ? msg('已完成') : !known ? msg('排期待核') : late ? msg('超期 ') + dayCount(-due)
+    : due <= 2 ? language() === 'en' ? ['Due today', 'Due tomorrow', 'Due in two days'][due] : word(due) + '交付' : changed >= 0 ? msg('今日改期')
+    : blocked ? msg('任务受阻') : next <= 2 && next >= 0 ? word(next) + (language() === 'en' ? ' · Next' : '下一步')
+    : offset <= 2 && offset >= 0 ? word(offset) + (language() === 'en' ? ' · Milestone' : '节点') : msg('交付 ') + md(r.currentPlan);
   // Sort by things that can be acted on in this observation. Never use
   // host clock, source array order, a privileged requirement ID or a fake user.
   const priority = !open ? 10 : changed >= 0 ? 0 : near === 0 ? 1 : late ? 2 : due <= 2 ? 3

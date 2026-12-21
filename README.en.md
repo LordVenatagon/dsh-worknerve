@@ -10,36 +10,47 @@
 
 </div>
 
-**The customer data migration is due tomorrow. Can it ship?** Find R-104 on the shared calendar. Follow the third failed run to the fix, the retest report and the checks still blocking release. Or open R-101 to see what the workbench and its linked session remember after two schedule changes in one day.
+**The customer data migration is due on December 17. Is it safe to ship on the 16th?** Find R-104 on the shared calendar. Follow the third failed run to the fix, the retest report and the checks still blocking release. Or open R-101 to see what the workbench and its linked session remember after two schedule changes in one day.
 
-[![WorkNerve shared calendar on December 16. R-104 is due tomorrow with one failed check and one blocked check.](docs/images/worknerve-calendar.png)](https://lordvenatagon.github.io/dsh-worknerve/)
+[![Shared time map on Dec 16. R-104 has one failed check, one blocked check and two stages on Dec 17.](docs/images/worknerve-calendar-en.png)](https://lordvenatagon.github.io/dsh-worknerve/)
+
+## Explore a shared timeline
+
+The workbench follows your system’s light or dark appearance and starts in Chinese or English based on browser language. Use the language icon in the header or **Map tools** on a phone to switch. Requirement names, tasks and evidence keep the language supplied by their source.
+
+The calendar opens on your device’s local date. Select the clock in the footer to center on the current minute. At the closest zoom, ticks are five minutes apart. The demo uses synthetic records from December 2026. Select **As of 12/16** at the left of the date ruler to find the example, or use **Map tools** on a phone.
+
+- **Follow a work interval.** Select the Dec 13–16 migration testing (迁移测试) band on R-104. The index shows `4/6` for the current stage. Inside a stage, select its number to see all six stages and switch directly. Solid bands show recorded work. Stripes indicate a plan. The width represents the dates covered or the precise interval available in the source. A standalone tick marks only a milestone date.
+- **Open one record.** Select the third failed run to see the three missing receipts. Use `Esc` to retrace your steps. Select the count on Dec 17 to choose the release decision (发布决策) or the operational review (运行与复盘).
+- **Adjust the view.** Scroll to browse. Pinch or use `Ctrl` and the wheel to zoom. Reverse the gesture to restore the previous scale. Scroll over the ruler or press `[` and `]` for time only. Hold `Alt` while scrolling to change row density.
+- **Return to the map.** Select a requirement name, then a stage. Hold `Ctrl` and scroll down one notch, or pinch in on the map until **Release for map** appears and let go. If you zoomed in, zoom back to the initial scale first. Press `Esc` to go back one level. To move to a neighboring stage, drag past the time boundary and release at **Release to switch**.
 
 ## Try three scenarios
 
-The demo UI is in Chinese. Open a scenario below and use the bottom bar to advance. Switch scenarios or select the replay icon at the bottom right to start over.
+Times below use UTC+8. Event times follow your device’s time zone. Planned dates and delivery assessments use the source calendar. The ruler uses **Work** and **Off**. Project calendar entries take precedence over the mainland China holiday and adjusted workday schedule for 2026 and 2027. Select a date to check the source. Open a scenario below and use the bottom bar to advance. Switch scenarios or select the replay icon at the bottom right to start over.
 
 | Scenario | Try this | What to look for |
 | --- | --- | --- |
-| [Shared calendar · 共享日历](https://lordvenatagon.github.io/dsh-worknerve/#calendar) | Open Zhou Lan’s work (我的工作) and find the full regression task (全量回归). Return to the calendar, select 接收新动态 and open R-103 in the activity feed (动态). | Of 22 requirements, 16 are active. The first five unread items concern two requirements. R-103 moves from Dec 14 to Dec 30. Its overdue implementation milestone still needs attention. |
-| [Two schedule changes · 两次改期](https://lordvenatagon.github.io/dsh-worknerve/#schedule) | Select 接收第一次改期. Open R-101 in 动态 and expand 查看改期依据. Leave it open, select 接收第二次改期, then 核对会话 and 再读一次. | At 10:30 a later integration window moves delivery from Dec 18 to Dec 20. At 14:45 a rollback drill moves it to Dec 22. Verification stays on Dec 20. The session shows both changes together and reports no new changes on the next read. |
-| [Migration retest · 迁移复测](https://lordvenatagon.github.io/dsh-worknerve/#migration) | Start on the third failed run of R-104. Select 接收新动态, 接收修复 and 接收复测. Open the release decision (看发布决策), then the rollback drill (异常回退演练). | The first three runs are missing 128, 12 and 3 receipts. The fourth run passes for the Dec 16 build alone. Two earlier builds still fail. Only one of four release checks passes and the rollback environment lacks a full snapshot. |
+| [Shared calendar · 共享日历](https://lordvenatagon.github.io/dsh-worknerve/#calendar) | Open **My work** for Zhou Lan (周岚) and find the full regression task (全量回归). Return to the calendar, select **Get updates** and open R-103 in **Activity**. | Of 22 requirements, 16 are active. The first five unread items concern two requirements. R-103 moves from Dec 14 to Dec 30. Its overdue implementation milestone still needs attention. |
+| [Two schedule changes · 两次改期](https://lordvenatagon.github.io/dsh-worknerve/#schedule) | Select **First change**. Open R-101 in **Activity** and expand **View reason**. Leave it open and select **Second change**, **Check session**, then **Read again**. | At 10:30 a later integration window moves delivery from Dec 18 to Dec 20. At 14:45 a rollback drill moves it to Dec 22. Verification stays on Dec 20. The session shows both changes together and reports no new changes on the next read. |
+| [Migration retest · 迁移复测](https://lordvenatagon.github.io/dsh-worknerve/#migration) | Start on the third failed run of R-104. Select **Get updates**, **Get fix** and **Get retest**. Open **Release decision**, then the rollback drill (异常回退演练). | The first three runs are missing 128, 12 and 3 receipts. The fourth run passes for the Dec 16 build alone. Two earlier builds still fail. Only one of four release checks passes and the rollback environment lacks a full snapshot. |
 
 <details>
 <summary>Compare the schedule evidence and the retest history</summary>
 
-The first record, `TRIAL-101-7`, still shows the Dec 20 plan. The second, `TRIAL-101-8`, moves the current delivery date to Dec 22. Use 定位发生时间 to find the decision on the timeline and 定位新计划 to find the date it set.
+The first record, `TRIAL-101-7`, still shows the Dec 20 plan. The second, `TRIAL-101-8`, moves the current delivery date to Dec 22. Use **Go to event time** to find the decision on the timeline and **Go to new plan** to find the date it set.
 
-[![The first R-101 change stays open while the current delivery date updates to December 22](docs/images/worknerve-change.png)](https://lordvenatagon.github.io/dsh-worknerve/#schedule)
+[![The first R-101 change stays open while the current delivery date updates to December 22](docs/images/worknerve-change-en.png)](https://lordvenatagon.github.io/dsh-worknerve/#schedule)
 
 The fourth run appears alongside the third failure for the same build. Open the consistency report (一致性复测报告) and press `Esc` to return to the record.
 
-[![The third R-104 run is missing three receipts. The fourth passes, but results still differ across builds.](docs/images/worknerve-retest.png)](https://lordvenatagon.github.io/dsh-worknerve/#migration)
+[![The third R-104 run is missing three receipts. The fourth passes, but results still differ across builds.](docs/images/worknerve-retest-en.png)](https://lordvenatagon.github.io/dsh-worknerve/#migration)
 
 </details>
 
 **All demo data is synthetic.** The two-change scenario starts on Dec 15 with an independent source. The shared calendar and migration retest use a separate Dec 16 dataset in which R-101 has already moved four times and is due Dec 26.
 
-The online demo uses the current NextGen workbench to replay authorized views and session summaries generated by the business core and SQLite at build time. Read status, revocation and reconnect actions affect only the demo. To observe automatic source updates, history across restarts and native session reads, open 需求动态 in an authorized Windows installation of DSH Web. Follow the [source walkthrough](packages/dsh-plugin/README.md#等一次独立来源改期) and [session walkthrough](packages/dsh-plugin/README.md#session-changes). [User journey and limits](docs/PRODUCT-ROADMAP.md#dsh-first)
+The online demo uses the current NextGen workbench to replay authorized views and session summaries generated by the business core and SQLite at build time. Read status, revocation and reconnect actions affect only the demo. To observe automatic source updates, history across restarts and native session reads, open **Work map** (需求动态) in an authorized Windows installation of DSH Web. Follow the [source walkthrough](packages/dsh-plugin/README.md#等一次独立来源改期) and [session walkthrough](packages/dsh-plugin/README.md#session-changes). [User journey and limits](docs/PRODUCT-ROADMAP.md#dsh-first)
 
 ## What WorkNerve is
 

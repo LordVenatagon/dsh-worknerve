@@ -97,7 +97,7 @@ export async function scheduleJourney({ page, app, attr, button, read, assertRes
   await key('Escape');
   await button('关闭详情').click();
   await key('Control+k');
-  await page.getByRole('combobox').fill('DOC-101-DESIGN');
+  await page.getByRole('combobox', { name: '搜索业务对象' }).fill('DOC-101-DESIGN');
   await key('Enter');
   const body = panel.locator('.wn-doc');
   await expect(body).toContainText('切换候选版本');

@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url';
 const blobs = {
   README: '84ba706e0eece4d06cfcb21fa39b906b9efaac02',
   ENGINEERING: '77665d8cbcff3a733f426901768302a51e80c04c',
-  KERNELS: '62b209b976d585af0475f9b9df5e453a378ee0a6',
+  KERNELS: 'e0ec18d0b77a156233b51212c4b3e2b7c168e921',
   STRUCTURE: '8e3553fd660784cdb046535739047a130196ee83',
-  WORKBENCH: '5c41feeb6fe8c5ae1d00735994e7dbaa133c1590',
+  WORKBENCH: 'ba6d5574d6b6607c7936d78f5260905dd0000bed',
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
@@ -53,7 +53,7 @@ const groups = [
     effect: 149, cancellation: 169, acquisitionFailure: 169, releaseAndRestart: 169,
   }],
   [supplement, 50, 'protocol', {
-    canonicalCodec: 148, exactRevision: 'KERNELS:182', resultFailure: 148, codecExamples: 148, schemaHash: 148,
+    canonicalCodec: 148, exactRevision: 'KERNELS:184', resultFailure: 148, codecExamples: 148, schemaHash: 148,
   }],
   [supplement, 50, 'storage', {
     driver: 150, repository: 150, rollback: 150, reopen: 150,
@@ -61,7 +61,7 @@ const groups = [
   [supplement, 50, 'connection', {
     accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
     scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
-    destination: 'WORKBENCH:785', connectionGeneration: 'WORKBENCH:785', boundedQueue: 'WORKBENCH:785',
+    destination: 'WORKBENCH:804', connectionGeneration: 'WORKBENCH:804', boundedQueue: 'WORKBENCH:804',
     unsupportedVsEmpty: 169,
   }],
   [supplement, 50, 'dependencies', {
