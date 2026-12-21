@@ -1,9 +1,11 @@
-import { md, taskName } from './data.ts';
+import { msg, term } from './locale.ts';
+import { intervalLabel } from './workIntervals.ts';
+import { keyOf, md, taskName } from './data.ts';
 import { eventLinks } from './eventLinks.ts';
 import { clamp, projection, unit, type Branch, type Stop } from './geometry.ts';
 import { eventText, relevance, taskMoments, tone, type Moment } from './moments.ts';
 import { schedule } from './progress.ts';
-import { captionWidth, packCaptions } from './rail.ts';
+import { captionWidth, freeLabel, markerSize, packCaptions, packMarkers, placePins } from './rail.ts';
 import { icon, type UI } from './ui.ts';
 
 function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
@@ -13,8 +15,8 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
     const design = v.documents.get(item.id)?.kind === 'design';
     const agent = v.activity.get(item.id);
     const pending = agent?.status === 'pending-confirmation' && !ui.acknowledged?.has(item.id);
-    const text = design ? (reading ? '设计依据' : item.title) + ' ' + item.detail : agent ? pending ? 'Agent · 待确认' : 'Agent'
-      : item.kind === 'document' ? item.title : '证据';
+    const text = design ? (reading ? msg('设计依据') : item.title) + ' ' + item.detail : agent ? pending ? msg('Agent · 待确认') : 'Agent'
+      : item.kind === 'document' ? item.title : msg('证据');
     return { text, state: design ? '通过' : '', hint: [v.time(m.at), item.title, item.detail].join(' · '),
       priority: design ? 7 : pending ? 4 : 1, quiet: !design && !pending };
   }
@@ -24,7 +26,7 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
   const unresolved = run && v.testScopes.get(b.id)?.some(s => s.lastFailureId === e!.id && !s.recoveredBy);
   const earlier = run && latest && e !== latest && !unresolved;
   const active = nav.c.event === m.target.id;
-  const caption = run ? tag + ' · ' + state : e!.type === 'repair' ? '修复' : title;
+  const caption = run ? tag + ' · ' + term(state) : e!.type === 'repair' ? msg('修复') : title;
   const urgent = run && !earlier && state === '未通过';
   const text = !reading && urgent ? tag + ' · ' + title : caption;
   const hint = [run && tag, v.time(m.at), title, e!.source, e!.targetId, e!.environment, e!.version].filter(Boolean).join(' · ');
@@ -33,22 +35,43 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
     quiet: !active && !!(earlier || e!.type === 'repair' && latest && Date.parse(m.at) < Date.parse(latest.at!)) };
 }
 
+function openMoment(ui: UI, task: string, m: Moment) {
+  if (m.asset || ui.nav.c.event === m.target.id) ui.open(m.target);
+  else ui.nav.followEvent(task, m.target.id);
+}
+
+// Keep only identities while the selector is open. A replacement snapshot
+// or language change must use the latest admitted records and captions.
+export function recordChoices(ui: UI, group: { task: string; keys: string[] }, close: () => void) {
+  const { h, nav, v } = ui;
+  const stage = nav.local?.stage;
+  const branch = stage?.branches.find(b => b.id === group.task);
+  const keys = new Set(group.keys);
+  const records = stage && branch ? taskMoments(v, branch).moments.filter(m => keys.has(keyOf(m.target))
+    && (nav.c.key === group.task || !m.asset || relevance(v, stage, branch, m.asset) === 'work')) : [];
+  return h('div', { className: 'wn-menu wn-stage-choices' },
+    h('p', null, stage && branch && records.length ? taskName(branch.source, stage.source) : msg('这些记录已不在当前视野')),
+    branch && records.map(m => {
+      const { text, hint } = annotation(ui, branch, m, false);
+      return h('button', { type: 'button', key: keyOf(m.target), 'data-record-choice': m.target.id,
+        'data-record-group': group.keys[0], 'data-place': group.task,
+        onClick: () => { close(); openMoment(ui, group.task, m); } },
+        h('span', null, text, h('small', null, hint)), icon(h, 'chevron-right'));
+    }));
+}
+
 export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
-  const { h, v, nav, open } = ui;
+  const { h, v, nav } = ui;
   const { x } = projection(nav.lens, nav.d);
   const w = nav.d.width;
   const t = branch.source;
-  const { start, end, actual, plan } = schedule(v, t);
+  const { start, end, actual, plan, interval } = schedule(v, t);
   const left = start != null ? x(start * unit) : undefined;
   const right = end != null ? x(end * unit) : undefined;
-  const line = left != null && right != null && right > left;
-  const span = line ? right - left : 0;
-  const chosen = () => selected ? open(branch) : nav.go(branch);
-  const datum = t.actualDate ? '实际 ' + md(t.actualDate) : t.plannedDate ? '计划 ' + md(t.plannedDate) : '尚未排期';
-  const opened = (m: Moment) => {
-    if (m.asset || nav.c.event === m.target.id) open(m.target);
-    else nav.followEvent(branch.id, m.target.id);
-  };
+  const span = interval ? x(interval.to * unit) - x(interval.from * unit) : 0;
+  const chosen = () => selected ? ui.open(branch) : nav.go(branch);
+  const datum = t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : msg('尚未排期');
+  const opened = (m: Moment) => openMoment(ui, branch.id, m);
   const moments = taskMoments(v, branch).moments.filter(m =>
     selected || !m.asset || relevance(v, stage, branch, m.asset) === 'work');
   const runs = v.testRuns.get(t.id) ?? [];
@@ -70,8 +93,8 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
     const sequence = m.event && runs.includes(m.event);
     const isCurrentRepair = m.event?.type === 'repair' && (!newest || Date.parse(m.at) > Date.parse(newest.at!));
     const paired = sequence && related.has(m.target.id);
-    if (paired) {
-      info.priority = Math.max(info.priority, 6);
+    if (paired || sequence && m.event === comparing) {
+      info.priority = Math.max(info.priority, 9);
       info.quiet = false;
     }
     const historyMatters = result === '未通过' || paired || !info.quiet;
@@ -85,8 +108,42 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   // Leave the right edge clear of the floating ruler controls. Constrain
   // captions without shifting the underlying instant or its hit target.
   const safe = w - (nav.gutter ? 66 : 0);
-  const labels = packCaptions(points.map(p => ({ ...p, x: Math.min(p.x, safe) })), safe);
-  const marks = points.map(({ id, x: point, m, text, state, hint, width, quiet }) => {
+  const startEvent = moments.find(m => first && m.event === first);
+  const planned = plan != null && actual != null && plan !== actual ? x(plan * unit) : undefined;
+  const pins = placePins(startEvent ? left : undefined, right, planned);
+  const slots = packMarkers(points, pins.rows);
+  const planText = t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '';
+  const captions = points.map(({ id, x, width, priority }) => ({ id, x: Math.min(x, safe), width, priority }));
+  if (planned != null && planned >= 0 && planned <= w) captions.push({
+    id: '', x: Math.min(planned, safe), width: captionWidth(planText, 12), priority: pins.planRow == null ? 11 : 3
+  });
+  const labels = packCaptions(captions, safe);
+  const planLabel = labels.get('');
+  const below = pins.rows[1].concat(slots.filter(slot => slot.row === 1).map(slot => slot.x));
+  const marks = slots.map(({ x: point, row, items }) => {
+    const drop = row * markerSize;
+    const style = { left: point, '--drop': drop + 'px' };
+    if (items.length > 1) {
+      const keys = items.map(item => keyOf(item.m.target));
+      const title = keys.length + msg(' 条相邻记录') + ' · ' + msg('选择记录');
+      // The symbols share a chooser, but any caption with its own clear
+      // space stays directly actionable, especially a failure/retest pair.
+      const captions = items.map(({ id, m, x, text, width, state, hint }) => {
+        const at = labels.get(id);
+        if (at == null) return null;
+        return h('button', { type: 'button', key: keyOf(m.target), className: 'wn-record-caption',
+          'data-tick': m.event && id, 'data-place': branch.id, 'data-tone': tone(state),
+          'aria-current': selected && nav.c.event === id ? 'step' : undefined, title: hint, 'aria-label': hint,
+          style: { left: at, maxWidth: width }, onClick: () => opened(m) },
+          h('svg', { className: 'wn-leader', 'aria-hidden': true },
+            h('path', { d: 'M0 0 L' + (x - at) + ' 18', stroke: 'currentColor', fill: 'none' })),
+          h('span', { 'data-caption': id }, text));
+      });
+      return [...captions, h('button', { type: 'button', key: 'group:' + keys[0], className: 'wn-occurrence wn-record-group',
+        'data-record-group': keys[0], 'data-place': branch.id, 'aria-haspopup': 'dialog', title, 'aria-label': title,
+        style, onClick: () => ui.chooseRecord(branch.id, keys) }, keys.length)];
+    }
+    const { id, m, text, state, hint, width, quiet } = items[0];
     const at = labels.get(id);
     const delta = at == null ? 0 : at - point;
     const current = selected && nav.c.event === id;
@@ -94,39 +151,50 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
     return h('button', { type: 'button', key: id, className: 'wn-occurrence', 'data-tick': m.event && id,
       'data-marker': id, 'data-quiet': !!quiet || !width, 'data-asset-pin': m.asset?.kind, 'data-track-doc': design ? id : undefined,
       'data-tone': tone(state), 'aria-current': current ? 'step' : undefined,
-      'data-place': branch.id, title: hint, 'aria-label': hint, onClick: () => opened(m), style: { left: point } },
+      'data-place': branch.id, title: hint, 'aria-label': hint, onClick: () => opened(m), style },
       h('i', null),
-      at != null && h('svg', { className: 'wn-leader', 'aria-hidden': true },
-        h('path', { d: 'M0 -6 L' + delta + ' -21', stroke: 'currentColor', fill: 'none' })),
-      at != null && h('span', { 'data-caption': id, style: { left: delta + 9, maxWidth: width } },
+      (drop > 0 || at != null) && h('svg', { className: 'wn-leader', 'aria-hidden': true },
+        h('path', { d: 'M0 -6 V' + (-drop - 6) + (at == null ? '' : ' L' + delta + ' ' + (-drop - 21)), stroke: 'currentColor', fill: 'none' })),
+      at != null && h('span', { 'data-caption': id, style: { left: delta + markerSize / 2, maxWidth: width } },
         m.asset && icon(h, m.asset.kind, 13), text));
   });
   const center = clamp(right ?? left ?? w / 2, 52, Math.max(w - 57, 52));
-  const startEvent = moments.find(m => first && m.event === first);
+  const fullX = freeLabel(center, w, Math.ceil((captionWidth(datum, 12) - 14) / 2), below);
+  const dateX = fullX ?? freeLabel(center, w, 23, below);
+  const startX = left == null ? undefined : freeLabel(left, w, 45, below);
   const observed = result;
   const label = taskName(t, stage.source);
   const lastObserved = lastEvent && x(lastEvent.n * unit);
   const after = right != null && lastObserved != null && lastObserved > right ? lastObserved : undefined;
-  return h('div', { className: 'wn-track', 'data-place': t.id, 'data-task-line': t.id, 'data-tone': tone(observed) },
-    line && h('button', { type: 'button', className: 'wn-duration' + (actual == null ? ' planned' : ''),
-      style: { left, width: span }, title: label + ' · ' + datum, onClick: chosen }, h('i', null)),
+  return h('div', { className: 'wn-track', style: { '--hit': markerSize + 'px' }, 'data-place': t.id, 'data-task-line': t.id, 'data-tone': tone(observed) },
+    interval && h('button', { type: 'button', 'data-duration': t.id, 'data-place': t.id, className: 'wn-duration' + (interval.planned ? ' planned' : ''),
+      style: { left: x(interval.from * unit), width: span }, title: label + ' · ' + intervalLabel(interval), onClick: chosen }, h('i', null)),
     right != null && after != null && h('i', { className: 'wn-after-plan',
       style: { left: Math.max(0, right), width: Math.max(0, Math.min(after, w) - Math.max(0, right)) } }),
     left != null && startEvent && h('button', { type: 'button', className: 'wn-start-pin', style: { left },
       'data-tick': startEvent.target.id, 'data-marker': startEvent.target.id,
-      onClick: () => opened(startEvent), title: '开始 · ' + v.time(startEvent.at), 'aria-label': '开始 · ' + v.time(startEvent.at) },
-      (!selected && (right == null || span > 144)) && h('small', null, md(startEvent.date), ' 开始')),
-    plan != null && actual != null && plan !== actual && h('button', { type: 'button',
-      className: 'wn-plan-pin', style: { left: x(plan * unit) }, title: '计划 ' + t.plannedDate,
-      onClick: chosen }, h('small', null, '计划 ', md(t.plannedDate))),
+      onClick: () => opened(startEvent), title: msg('开始 · ') + v.time(startEvent.at), 'aria-label': msg('开始 · ') + v.time(startEvent.at) },
+      (!selected && startX != null && left >= 0 && left <= w && (right == null || span > 144) &&
+        (dateX == null || Math.abs(startX - dateX) >= 94 || right == null)) &&
+        h('small', { style: { transform: 'translateX(' + (startX - left) + 'px)' } }, md(startEvent.date), msg(' 开始'))),
+    planned != null && pins.planRow != null && h('button', { type: 'button', 'data-planned': t.id,
+      className: 'wn-plan-pin', style: { left: planned, '--drop': pins.planRow * markerSize + 'px' },
+      title: msg('计划 ') + t.plannedDate, 'aria-label': label + ' · ' + planText, onClick: chosen }),
+    planned != null && planLabel != null && h('button', { type: 'button', className: 'wn-record-caption',
+      'data-plan-caption': t.id, tabIndex: pins.planRow == null ? 0 : -1,
+      style: { left: planLabel }, title: msg('计划 ') + t.plannedDate, onClick: chosen },
+      h('svg', { className: 'wn-leader', 'aria-hidden': true },
+        h('path', { d: 'M0 0 L' + (planned - planLabel) + ' 19', stroke: 'currentColor', fill: 'none' })),
+      planText),
     right != null && h('button', { type: 'button', className: 'wn-end-pin' + (actual == null ? ' planned' : ''),
-      style: { left: right }, title: datum, 'aria-label': label + ' · ' + datum,
+      style: { left: right, '--drop': (pins.endRow ?? 0) * markerSize + 'px' }, title: datum, 'aria-label': label + ' · ' + datum,
       'data-deadline': t.id, onClick: chosen }, h('i', null)),
     right != null && (right < 0 || right > w) && h('button', { type: 'button',
       className: 'wn-offscreen', style: { left: center }, onClick: () => nav.locate(end!) },
       right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
-    !selected && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
-      style: { left: center }, onClick: chosen }, datum),
-    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), '尚未排期'),
+    !selected && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
+      style: { left: dateX }, title: datum, 'aria-label': datum, onClick: chosen },
+      fullX == null ? md(t.actualDate ?? t.plannedDate!) : datum),
+    right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? msg('结束未知') : msg('尚未排期')),
     marks);
 }

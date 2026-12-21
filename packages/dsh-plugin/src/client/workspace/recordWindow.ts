@@ -1,3 +1,4 @@
+import { msg } from './locale.ts';
 import type { WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { icon } from './ui.ts';
 
@@ -55,7 +56,7 @@ export function createRecordWindow(React: WorkbenchReact) {
     const category = (label: string, count?: number) => h('button', {
       type: 'button', key: label, 'aria-pressed': label === active,
       onClick: () => { select(label); jump(0); }
-    }, label || '全部', count != null && h('b', null, count));
+    }, label || msg('全部'), count != null && h('b', null, count));
     const step = (name: string, index: number, content: unknown) => h('button', {
       type: 'button', key: name, title: name, 'aria-label': name,
       'aria-disabled': index < 0 || index > last || index === first,
@@ -67,23 +68,23 @@ export function createRecordWindow(React: WorkbenchReact) {
       offset += entries.length;
       const part = entries.slice(Math.max(0, first - begin), Math.max(0, end - begin));
       if (large && !part.length) return null;
-      const caption = words.length && label ? label + ' · ' + entries.length + ' 条匹配' : title;
+      const caption = words.length && label ? label + ' · ' + entries.length + msg(' 条匹配') : title;
       return [caption && h('h3', { key: title }, caption), ...part.map(entry => entry.render())];
     });
     return h('div', { className: 'wn-record-window' },
       large && h('div', { ref: bar, className: 'wn-record-bar' },
         h('label', null, icon(h, 'search', 15), h('input', {
-          type: 'search', value: filter, placeholder: '按需求、内容或日期查找', 'aria-label': '筛选本清单',
+          type: 'search', value: filter, placeholder: msg('按需求、内容或日期查找'), 'aria-label': msg('筛选本清单'),
           onChange: (event: Event) => { setFilter((event.target as HTMLInputElement).value); jump(0); }
         })),
-        grouped && h('div', { className: 'wn-record-groups', role: 'group', 'aria-label': '记录类型' },
+        grouped && h('div', { className: 'wn-record-groups', role: 'group', 'aria-label': msg('记录类型') },
           category(''), filtered.map(g => category(g.label!, g.entries.length))),
         h('div', null, h('span', { role: 'status' }, count
-          ? count <= batchSize ? '共 ' + count + ' 条' : (first + 1) + '–' + end + ' / ' + count + ' 条'
-          : '没有匹配记录'),
+          ? count <= batchSize ? msg('共 ') + count + msg(' 条') : (first + 1) + '–' + end + ' / ' + count + msg(' 条')
+          : msg('没有匹配记录')),
           count > batchSize && [
-            step('第一组', 0, '最前'), step('上一组', first - batchSize, icon(h, 'chevron-left', 17)),
-            step('下一组', first + batchSize, icon(h, 'chevron-right', 17)), step('最后一组', last, '最后')
+            step(msg('第一组'), 0, msg('最前')), step(msg('上一组'), first - batchSize, icon(h, 'chevron-left', 17)),
+            step(msg('下一组'), first + batchSize, icon(h, 'chevron-right', 17)), step(msg('最后一组'), last, msg('最后'))
           ])),
       contents);
   };

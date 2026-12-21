@@ -84,7 +84,7 @@ test('webcal feed subscribes before reading, maps independent appointments, and 
   assert.equal(v.agenda.get('2026-12-17')[0].time, '01:30');
   assert.equal(v.calendar.has('2026-12-20'), false);
   assert.ok(scope.month.get('2027-01-01').dates.includes('2027-01-31'));
-  assert.equal(scope.week.get('2026-12-14').events, 45);
+  assert.equal(scope.week.get('2026-12-14').events, 50);
   text = ics(...appointments, extra, closure, standup);
   await Promise.all([feed.refresh(), feed.refresh(), feed.refresh()]);
   assert.deepEqual(calls, ['watch', 0, 1]);
