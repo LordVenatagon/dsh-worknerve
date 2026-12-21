@@ -4,6 +4,8 @@ import { attention } from './attention.ts';
 import { activityState, dateOf, day, type Phase, type Row, type Target, type Task, type View } from './data.ts';
 
 export const unit = 48;
+// The canvas flag and its interactive target must disappear together.
+export const showsDeliveryFlag = (zoom: number) => zoom > .45;
 export const minZoom = .105;
 export const maxZoom = 7.2;
 export const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));

@@ -220,8 +220,10 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-place { text-align: left; padding: 5px 7px; color: var(--text); justify-content: flex-start }
   & .wn-place > span { display: flex; flex-direction: column; gap: 4px; align-items: flex-start }
   & .wn-place strong { display: flex; white-space: normal; overflow-wrap: anywhere; align-items: center; gap: 4px; font-size: 16px; letter-spacing: -.1px; font-weight: 600 }
-  & .wn-place.tiny strong { font-size: 14px }
-  & .wn-place.tiny { justify-content: center }
+  & .wn-place.tiny strong { display: block; max-width: 100%; font-size: 13px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis }
+  & .wn-place.tiny { justify-content: center; padding: 2px 3px }
+  & .wn-place.tiny > span { min-width: 0 }
   & .wn-place.tiny svg { display: none }
   & .wn-place strong svg { color: var(--route) }
   & .wn-location { display: flex; align-items: center; gap: 6px; color: var(--route); font-size: 12px; font-weight: 650 }

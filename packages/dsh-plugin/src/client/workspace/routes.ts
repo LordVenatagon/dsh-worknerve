@@ -2,7 +2,7 @@ import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
-import { clamp, ownsDate, projection, rowPitch, smooth, unit, type Node, type Point } from './geometry.ts';
+import { clamp, ownsDate, projection, rowPitch, showsDeliveryFlag, smooth, unit, type Node, type Point } from './geometry.ts';
 import { changeCount, finishLabel, shortDocument, urgent, type Scope } from './signals.ts';
 import { inlineRoute } from './inlineRoute.ts';
 import { guide, traceInfo, ways } from './connections.ts';
@@ -17,7 +17,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
   const ticks = [];
   const mid = iso(nav.lens.x / unit);
   const margin = w >= 710 ? 116 : 0;
-  const step = px < 3 ? 30 : px < 8 ? 7 : px < 14 ? 4 : px < 25 ? 2 : 1;
+  const step = px < 3 ? 30 : px < 6 ? 14 : px < 11 ? 7 : px < 14 ? 4 : px < 25 ? 2 : 1;
   const u = x(day(nav.today) * unit);
   for (let i = start; i < end; i++) {
     const date = iso(i), current = date === nav.today;
@@ -131,9 +131,9 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
       const center = clamp(x + dx, width / 2 + 6, w - width / 2 - 6);
       if (Math.abs(center - x - dx) > width * .57 || y + dy - l.h / 2 < 3 || y + dy + l.h / 2 > height - 6) continue;
       const box = { x: center, y: y + dy, w: width, h: l.h };
-      if (nav.stack.length && box.y - box.h / 2 < 64 && box.x - box.w / 2 < (compact ? 320 : nav.selected && nav.c.z > 1.03 ? 448 : 64)) continue;
+      if (!nav.handset && nav.stack.length && box.y - box.h / 2 < 64 && box.x - box.w / 2 < (nav.selected ? (compact ? 320 : 448) : 64)) continue;
       if (nav.c.trace && box.y - box.h / 2 < (w > 880 ? 66 : 133) && box.x + box.w / 2 > w - 386) continue;
-      if (box.x + box.w / 2 > w - 66 && box.y + box.h / 2 > height - 199) continue;
+      if (!nav.handset && box.x + box.w / 2 > w - 66 && box.y + box.h / 2 > height - 199) continue;
       if (overviewOpen && box.x + box.w / 2 > w - 239 && box.y + box.h / 2 > height - 140) continue;
       if (taken.some(other => collision(box, other))) continue;
       if ((l.priority < 96 || l.className.startsWith('wn-spot') || l.className.startsWith('wn-leaf')) && pins.some(other => collision(box, other))) continue;
@@ -199,7 +199,7 @@ export function routes(ui: UI, overviewOpen = false) {
       buttons.push(inlineRoute(ui, route, middle.y));
       continue;
     }
-    const { targets, named, marked, grouped, short, reserved } = stageMarks(ui, route, middle.y);
+    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom } = stageMarks(ui, route, middle.y);
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
       buttons.push(...targets);
       pins.push(...reserved);
@@ -303,20 +303,23 @@ export function routes(ui: UI, overviewOpen = false) {
       const edge = middle.y > height - 135 ? 73 : 14;
       pt.x = clamp(root.x, tw / 2 + (width < 710 ? 8 : 23), width - edge - tw / 2);
     }
+    // On narrow maps there is no index. Keep each title beside its own
+    // intervals, even when neighboring rows have more room.
+    const freeRight = rightRoom - (middle.y > height - 199 && !nav.handset ? 67 : 0);
+    const room = Math.max(leftRoom, freeRight);
+    const titleWidth = tiny ? Math.min(tw, Math.max(45, room - 16)) : tw;
     if (tiny) {
-      pt.x = Math.max(tw/2 + 10, left.x - tw/2 - 14);
+      pt.x = leftRoom >= titleWidth + 16 || leftRoom >= freeRight
+        ? leftRoom - 8 - titleWidth / 2 : width - rightRoom + 8 + titleWidth / 2;
       pt.y = middle.y;
     }
     const centered = middle.y < height + 21 * z || chosenTitle || (z > 1.7 && focus);
-    if (centered && middle.y > 60 && middle.y < height) pt.y = Math.max(width < 710 ? 45 : 36, pt.y);
-    if (!nav.aligned && !(focus && selected?.phase && z > 2.35 && stops.some(s => s.id === selected.phase && s.branches.some(t => t.startX != null))) && centered && on(pt, 40) && (middle.y > -24 || chosenTitle) && (!quiet || width >= 710 || left.x < width && point(finish).x > width * .33)) labels.push({
+    if (!tiny && centered && middle.y > 60 && middle.y < height) pt.y = Math.max(width < 710 ? 45 : 36, pt.y);
+    if (!nav.aligned && !(focus && selected?.phase && z > 2.35 && stops.some(s => s.id === selected.phase && s.branches.some(t => t.startX != null))) && centered && on(pt, 40) && (middle.y > -24 || chosenTitle) && (tiny || !quiet || width >= 710 || left.x < width && point(finish).x > width * .33)) labels.push({
       key: r.id, node: title, pt, hue, priority: 98 + (focus ? 22 : 0) + (reason ? 20 : 0),
-      alpha: (chosenTitle ? 1 : overview) * strength, w: tw, h: tiny ? 24 : describe ? 90 : 54,
+      alpha: (chosenTitle ? 1 : overview) * strength, w: titleWidth, h: tiny ? Math.min(22, rowPitch * z - 5) : describe ? 90 : 54,
       className: 'wn-place' + (tiny ? ' tiny' : '') + (live.has(r.id) ? ' is-live' : ''),
-      // Tiny overview labels can start in the top-left corner, under the back
-      // control. Try sliding along the route before giving up that name:
-      // every requirement in the fitted overview stays identifiable.
-      offsets: tiny ? [[0, 0], [-30, 0], [30, 0], [0, 34], [96, 0], [-96, 0], [132, 0], [-132, 0], [0, -34], [0, 62]]
+      offsets: tiny ? [[0, 0]]
         : [[0, 0], [0, -18], [45, 10], [-36, 10], [0, -43]],
       content: h('span', null,
         h('strong', null, name),
@@ -356,7 +359,7 @@ export function routes(ui: UI, overviewOpen = false) {
     if (on(end, 18)) {
       const label = r.id + msg(' 计划交付 ') + r.currentPlan;
       const click = () => open({ kind: 'requirement', id: r.id });
-      hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
+      if (showsDeliveryFlag(z)) hit(finish, { x: end.x + 5, y: end.y - 24 }, 22, label, click);
       if (!nav.aligned || focus || z >= 1.15) labels.push({ key: finish.key, node: finish, pt: end, hue, priority: 95, alpha: smooth(.29, .65, z) * strength,
         className: 'wn-delivery' + (row.late ? ' wn-danger' : closeDue ? ' wn-soon' : ''), w: closeDue ? 118 : 100, h: 28,
         offsets: nav.aligned ? [[-42,-44],[-70,-31],[0,-47]] : quiet ? [[-42, plan.y - end.y - (r.changes.length ? 12 : 0)], [-40, -53], [0, -47], [-55, -30]] :

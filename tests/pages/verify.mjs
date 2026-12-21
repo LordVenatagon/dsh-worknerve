@@ -168,6 +168,24 @@ try {
       await page.waitForTimeout(480);
     }
     assert.deepEqual(await view(), before, 'restore original overview from a nested stage');
+    // At fit, an invisible flag from the next row or a cluster on this
+    // row used to steal the painted center of these stages.
+    await page.keyboard.press('0');
+    await page.waitForTimeout(460);
+    const fitted = await view();
+    const id = width === 390 ? 'PH-104-3' : 'PH-104-5';
+    const stripe = app.locator('[data-stage-span="' + id + '"] > span');
+    const rect = await stripe.boundingBox();
+    const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+    if (width === 390) await page.touchscreen.tap(cx, cy);
+    else await page.mouse.click(cx, cy);
+    await expect(app).toHaveAttribute('data-target', id);
+    await page.waitForTimeout(440);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(440);
+    assert.deepEqual(await view(), fitted, 'open and return to the fitted map');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(440);
     await app.locator('[data-mine-toggle]').click();
     await expect(app.locator('[data-mine-pane]')).toBeVisible();
     await page.keyboard.press('Escape');

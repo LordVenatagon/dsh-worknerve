@@ -82,7 +82,7 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
     const offset = overview ? (lane % 2 ? 1 : -1) * Math.ceil(lane / 2) : lane - (lanes - 1) / 2;
     const top = y + offset * height;
     const at = x(s.x);
-    reserved.push({ x: (left + right) / 2, y: top, w: hit, h: height - 3, reserved: true });
+    reserved.push({ x: origin + hit / 2, y: top, w: hit, h: height - 3, reserved: true });
     const tick = !!s.date && ownsDate(s, focus ? s : undefined) && at >= left && at < right;
     if (tick) marked.add(s);
     const duration = durationLabel(span) ?? '';
@@ -121,7 +121,7 @@ export function phaseReferences(ui: UI, route: Route, stages: Stop[], x: Project
   const width = nav.d.width;
   return stages.flatMap(s => {
     if (startsOnly && ![s.timing.plan, s.timing.actual].some(t => t && !t.end)) return [];
-    if (startsOnly && nav.overviewHover && s.timing.bands.length) return [];
+    if (startsOnly && nav.c.z < .52 && s.timing.bands.length) return [];
     const hint = phaseHint(route, s);
     const entry = (left: number, kind: 'actual' | 'plan' | 'date') => {
       if (left < 0 || left > width) return null;

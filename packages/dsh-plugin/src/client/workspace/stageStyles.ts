@@ -45,6 +45,10 @@ export const stageStyles = `
   & .wn-interval:hover > span, & .wn-interval:focus-visible > span { outline: 1.5px solid var(--route); outline-offset: 1px }
   & .wn-stage-mark { position: absolute; width: 15px; height: 27px; transform: translate(-50%,-50%); color: var(--route); z-index: 2 }
   & .wn-stage-mark i { height: 20px; width: 2px; background: currentColor; border-radius: 1px }
+  & .wn-stage-mark.wn-offset-date { height: 18px }
+  & .wn-offset-date i { height: 13px }
+  & .wn-offset-date[data-small=true] { height: 10px }
+  & .wn-offset-date[data-small=true] i { height: 7px }
   & .wn-stage-mark[data-stage-open] { height: 20px; width: 11px; box-shadow: 0 0 0 1px var(--paper);
     color: var(--route); background: var(--paper); border-radius: 2px }
   & .wn-stage-mark[data-stage-open] i { height: 16px; width: 6px; background: transparent; border: 2px solid; border-right: none }

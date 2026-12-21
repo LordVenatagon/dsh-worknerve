@@ -1,7 +1,7 @@
 import { msg, term } from './locale.ts';
 import { iso, md, phaseState } from './data.ts';
-import { clamp, projection, unit, type Route, type Stop } from './geometry.ts';
-import { phaseReferences, phaseRibbon } from './phaseRibbon.ts';
+import { clamp, ownsDate, projection, unit, type Route, type Stop } from './geometry.ts';
+import { phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { icon, type UI } from './ui.ts';
 import { phaseSummary } from './phaseTime.ts';
 
@@ -48,18 +48,44 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   targets.push(...phaseReferences(ui, route, stops, x, y, marked, false, s => nav.go(s), true));
   const small = nav.c.z < .52;
   const attrs = { type: 'button', 'data-ink': row.hue };
-  for (const group of groups) {
+  // A milestone can fall inside another stage's interval. Keep the date
+  // aligned but put its own target alongside the band, never over it.
+  for (const s of stops) {
+    if (!s.date || !ownsDate(s) || marked.has(s) || grouped.has(s)) continue;
+    const left = x(s.x);
+    if (left < 0 || left > width) continue;
+    const crossing = reserved.filter(b => Math.abs(left - b.x) < b.w / 2 + (phone ? 21 : 14));
+    if (!crossing.length) continue;
+    const top = Math.max(...crossing.map(b => b.y + b.h / 2)) + (small ? 6 : 10);
+    const hint = phaseHint(route, s);
+    targets.push(h('button', { ...attrs, key: 'date/' + s.id, className: 'wn-stage-mark wn-offset-date',
+      'data-small': small, 'data-pin': s.id, 'data-place': s.id, 'data-phase': s.id,
+      style: { left, top }, title: hint, 'aria-label': hint, onClick: () => nav.go(s) }, h('i', { 'aria-hidden': true })));
+    marked.add(s);
+  }
+  // At map scale, merge nearby date choosers into a single list on the
+  // free side of the row. A short interval stays directly selectable.
+  const dates = stops.flatMap(s => [
+    ...(s.date ? [x(s.x)] : []),
+    ...[s.timing.actual, s.timing.plan].flatMap(t => t && !t.end ? [x(t.from * unit)] : [])
+  ]).filter(at => at >= 0 && at <= width);
+  const left = Math.min(width, ...dates, ...reserved.map(b => b.x - b.w / 2));
+  const right = Math.max(0, ...dates, ...reserved.map(b => b.x + b.w / 2));
+  const side = small && groups.length > 0 && (left >= 43 || right <= width - 43);
+  const before = left >= 43 && (right > width - 43 || !nav.aligned && left < width - right);
+  for (const group of side ? [stops] : groups) {
     const ids = group.map(s => s.id);
     const problem = group.some(s => risk(ui, s));
     const anchor = (x(group[0].x) + x(group.at(-1)!.x)) / 2;
     const edge = Math.max(...group.flatMap(s => s.timing.bands.map(span => x(span.to * unit))));
     const beside = phone && edge > anchor && edge + 40 < width && edge - anchor < 38
       && reserved.every(b => b.x - b.w / 2 > edge + 38 || b.x + b.w / 2 < edge + 1);
-    const center = clamp(beside ? edge + 21 : anchor, 16, width - 16);
+    const center = side ? (before ? left - 22 : right + 22)
+      : clamp(beside ? edge + 21 : anchor, 16, width - 16);
     const covered = group.some(s => marked.has(s));
     const top = y - (covered && !phone && !small ? 29 : 0);
     reserved.push({ x: center, y: top, w: 38, h: 23, reserved: true });
-    const label = group.map(s => md(s.date) + ' ' + s.source.title).join('、');
+    const label = group.map(s => s.source.title + (s.date ? ' ' + md(s.date) : '')).join('、');
     targets.push(h('button', { ...attrs, key: 'group/' + group[0].id, className: 'wn-stage-group',
       'data-stage-group': row.r.id, 'data-risk': problem, 'data-place': group[0].id,
       'data-small': small, title: label, 'aria-label': row.r.title + msg(' · 选择阶段 · ') + label + (problem ? msg(' · 需关注') : ''),
@@ -74,5 +100,6 @@ export function stageMarks(ui: UI, route: Route, y: number) {
       onClick: () => nav.locate(edge / unit) },
       before && icon(h, 'chevron-left', 14), msg('定位进度 '), md(iso(edge / unit)), !before && icon(h, 'chevron-right', 14)));
   }
-  return { targets, named, marked, grouped, short, reserved };
+  return { targets, named, marked, grouped, short, reserved,
+    leftRoom: left - (side && before ? 41 : 0), rightRoom: width - right - (side && !before ? 41 : 0) };
 }
