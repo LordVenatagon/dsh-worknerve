@@ -23,7 +23,10 @@
 - `pnpm typecheck`
 - Native Session 集成测试 22/22
 - migration 重启、旧布局恢复和未知 reason 反例
-- 真实安装版 `tests/host/dsh-native-session.mjs` 的 Native binding/restart/revoke 路径
+- 真实安装版 `tests/host/dsh-native-session.mjs` 的 Native binding/restart/revoke 路径，使用 `$env:WORKNERVE_DSH_DESKTOP_ROOT='D:\tools\dsh'`
+- 真实安装版 `tests/host/dsh-github.mjs --confirm-read` 的当前仓库 GitHub/Project #1 只读路径，使用同一根路径
+
+宿主命令依赖上述本机安装路径。未设置该环境变量的隔离审查环境将保持未运行，不作为宿主 PASS 证据。
 
 ## 后续
 
