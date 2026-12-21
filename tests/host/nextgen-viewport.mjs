@@ -200,7 +200,49 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   await assertRestored(home, 'reset pinch');
   assert.ok(await originalSurface.evaluate(el => el.isConnected), 'the live workspace stayed mounted through the clock change');
   await originalSurface.dispose();
+
+  // A caption click can pass even while a neighbouring hit box covers
+  // the visible event. Check the glyph centres, then use real mouse/touch.
+  const markerHits = [];
+  const failed = 'CHECK-T-104-4-4-failed';
+  for (const width of [1440, 780, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await delay(250);
+    await key('Home');
+    await band.press('Enter');
+    await delay(510);
+    const glyph = attr('tick', failed).locator('i');
+    await glyph.scrollIntoViewIfNeeded();
+    const positions = await root.locator('button.wn-occurrence').evaluateAll(buttons => buttons.map(b => {
+      const box = (b.querySelector('i') ?? b).getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      const hit = document.elementFromPoint(x, y)?.closest('button');
+      return { id: b.dataset.marker ?? b.dataset.recordGroup, x, y, correct: hit === b };
+    }));
+    assert.ok(positions.length >= 9, 'expected visible records at ' + width);
+    assert.deepEqual(positions.filter(item => !item.correct), [], 'every visible marker is directly clickable at ' + width);
+    const pin = positions.find(item => item.id === failed);
+    assert.ok(pin);
+    if (width === 390) await page.touchscreen.tap(pin.x, pin.y);
+    else await page.mouse.click(pin.x, pin.y);
+    await expect(root).toHaveAttribute('data-event', failed);
+    await expect(attr('record', failed)).toBeVisible();
+    await key('Escape');
+    await expect(root).toHaveAttribute('data-target', 'PH-104-4');
+    markerHits.push({ width, positions });
+    if (width === 390) {
+      const cluster = attr('task-line', 'T-104-4-3').locator('[data-record-group]');
+      await cluster.press('Enter');
+      await expect(root).toHaveAttribute('data-event', '');
+      const choice = 'CHECK-T-104-4-3-failed';
+      await attr('record-choice', choice).press('Enter');
+      await expect(root).toHaveAttribute('data-event', choice);
+      await key('Escape');
+      await expect(cluster).toBeFocused();
+    }
+    await key('Escape');
+  }
   const delays = frames.slice(1).map((f, i) => f.t - frames[i].t).sort((a,b) => a - b);
-  return { device, calendar, drift, firstResponse: changing[0].t - inputs[0],
+  return { device, calendar, markerHits, drift, firstResponse: changing[0].t - inputs[0],
     p95: delays[Math.floor(delays.length * .95)], frames, home, settled, pinched };
 }

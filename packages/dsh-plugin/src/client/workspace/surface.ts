@@ -1,6 +1,7 @@
 import { languagePicker, msg, term, useLanguage } from './locale.ts';
 import { bindMapInput } from './mapInput.ts';
 import { stageChoices } from './stageMarks.ts';
+import { recordChoices } from './track.ts';
 import type { ZoomAxis } from './viewport.ts';
 import { useColorScheme } from './colorScheme.ts';
 import { watchClock } from './calendarReference.ts';
@@ -60,7 +61,7 @@ interface Props {
   schedule?: ScheduleHealth;
   failure: string;
 }
-type Menu = 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
+type Menu = 'records' | 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
 function markTerms(h: any, text: string, query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -107,6 +108,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
+    const [recordGroup, setRecordGroup] = React.useState<{ task: string; keys: string[] } | null>(null);
     const [stageIds, setStageIds] = React.useState<string[]>([]);
     const [menu, menuSet] = React.useState<Menu>(null);
     const [mineReq, setMineReq] = React.useState<string | undefined>(undefined);
@@ -558,6 +560,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         close();
         nav.locate(when, target.req, target, onReturn);
       },
+      chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },
       chooseStage: keys => { setStageIds(keys); toggle('stages'); },
       showMine: req => toggle('mine', req),
       compare: compared,
@@ -974,13 +977,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (!menu) return null;
       if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': msg('需求索引'), 'data-pane': '',
         className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-      const title = { stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
+      const title = { records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
         links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作') }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
         menu !== 'search' && h('div', { className: 'wn-pop-title' },
           menu === 'updates' && fromMine.current && control(h, 'chevron-left', msg('返回我的工作'), previous),
           (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', msg('关闭'), close)),
+        menu === 'records' && recordGroup && recordChoices(ui, recordGroup, close),
         menu === 'stages' && stageChoices(ui, stageIds, close),
         menu === 'digest' && summaryStrip(ui, scope, highlight, focus),
         menu === 'digest' && focus && marks.get(focus.r.id) && h('div', { className: 'wn-menu' },

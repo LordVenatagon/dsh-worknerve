@@ -48,6 +48,7 @@ export type UI = {
   v: View;
   nav: CameraDriver;
   chooseStage: (keys: string[]) => void;
+  chooseRecord: (task: string, keys: string[]) => void;
   open: (target: Target) => void;
   locateTime: (target: LocatedTarget, when: number) => void;
   trace: (kind: 'person' | 'system', id: string) => void;

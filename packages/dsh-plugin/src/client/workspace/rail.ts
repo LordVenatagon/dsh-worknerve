@@ -1,5 +1,46 @@
 import { clamp } from './geometry.ts';
 
+// Native hit boxes matter as much as the visible marks. Keep x exact,
+// reserve the dated pins and give the selected or latest outcome first
+// choice of a separate button. The last row holds any explicit choosers.
+export const markerSize = 24;
+export function packMarkers<T extends { x: number; priority: number }>(items: T[], pins: number[]) {
+  type Slot = { x: number; row: number; items: T[] };
+  const slots: Slot[] = [];
+  let pending = [...items].sort((a, b) => b.priority - a.priority || a.x - b.x);
+  for (const row of [0, 1]) {
+    const occupied = row === 0 ? [...pins] : [];
+    pending = pending.filter(item => {
+      if (occupied.some(x => Math.abs(x - item.x) < markerSize)) return true;
+      slots.push({ x: item.x, row, items: [item] });
+      occupied.push(item.x);
+      return false;
+    });
+  }
+  // Bound a group by its first anchor. A chain of close neighbours
+  // should never swallow a whole row.
+  let last: Slot | undefined;
+  for (const item of pending.sort((a, b) => a.x - b.x)) {
+    if (last && item.x - last.x < markerSize) last.items.push(item);
+    else {
+      last = { x: item.x, row: 2, items: [item] };
+      slots.push(last);
+    }
+  }
+  return slots.sort((a, b) => a.x - b.x || a.row - b.row);
+}
+
+// Date text below the bar can yield horizontal space to a second row.
+// Its actual date marker remains on the original coordinate.
+export function freeLabel(at: number, width: number, half: number, occupied: number[]): number | undefined {
+  const margin = half + markerSize / 2 + 3;
+  const options = [clamp(at, half, width - half)];
+  for (const x of occupied) options.push(x - margin, x + margin);
+  return options.filter(x => x >= half && x <= width - half && Math.abs(at - x) <= 2 * half
+    && occupied.every(block => Math.abs(block - x) >= margin - .001))
+    .sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0];
+}
+
 export type Callout = { id: string; x: number; width: number; priority?: number };
 
 /** Each marker stays at its actual date. Move only captions, in chronological

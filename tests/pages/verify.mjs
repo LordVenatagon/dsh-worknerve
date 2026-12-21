@@ -9,7 +9,7 @@ const url = /^https?:\/\//.test(input) ? new URL(input) : pathToFileURL(input);
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 try {
   for (const [width, height, reducedMotion] of [[1440, 900, 'no-preference'], [390, 844, 'reduce']]) {
-    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width, height }, reducedMotion, serviceWorkers: 'block' });
+    const page = await browser.newPage({ locale: 'zh-CN', hasTouch: width === 390, viewport: { width, height }, reducedMotion, serviceWorkers: 'block' });
     if (width === 390) await page.addInitScript(() => {
       Object.defineProperty(window, 'sessionStorage', {
         get() { throw new DOMException('Storage disabled', 'SecurityError'); }
@@ -69,6 +69,13 @@ try {
     await expect(app).toHaveAttribute('lang', 'zh-CN');
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     await expect(app).toHaveAttribute('data-digest', digest);
+    const failed = 'CHECK-T-104-4-4-failed';
+    const diamond = app.locator('[data-tick="' + failed + '"] i');
+    if (width === 390) await diamond.tap();
+    else await diamond.click();
+    await expect(app).toHaveAttribute('data-event', failed);
+    await page.keyboard.press('Escape');
+    await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', '');
     await app.locator('[data-stage-group="R-104"]').click();

@@ -8,7 +8,7 @@ import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/
 import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
 import { eventLinks, eventText, sourceEvents } from '../../packages/dsh-plugin/src/client/workspace/eventLinks.ts';
 import { runContext } from '../../packages/dsh-plugin/src/client/workspace/sourceTrail.ts';
-import { packCaptions } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
+import { freeLabel, markerSize, packCaptions, packMarkers } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
 
 const check = 'T-104-4-4', mapping = 'T-104-3-3', pass = 'CHECK-T-104-4-4-passed';
 const raw = () => structuredClone(buildBuiltinNextGenRevision(4));
@@ -63,6 +63,32 @@ test('a crowded midnight handoff keeps the selected event, business dates and tr
   assert.deepEqual(groups.flatMap(g => g.items.map(m => m.target.id)), moments.map(m => m.target.id));
   const selected = groups.find(g => g.pin.target.id === pair[1].target.id);
   assert.equal(selected?.x, x(pair[1].n));
+});
+
+test('nearby events keep their times and independent hit areas, with an explicit group only on overflow', () => {
+  const items = [12, 12, 13, 15, 36, 37, 69, 70, 71, 72, 74, 95].map((x, id) =>
+    ({ id, x, priority: id === 3 || id === 10 ? 10 : 1 }));
+  const original = structuredClone(items);
+  const pins = [12, 36];
+  const slots = packMarkers(items, pins);
+  assert.deepEqual(items, original);
+  assert.deepEqual(slots.flatMap(s => s.items.map(item => item.id)).sort((a, b) => a - b), items.map(item => item.id));
+  for (const slot of slots) {
+    assert.equal(slot.x, slot.items[0].x);
+    assert.ok(slot.items.every(item => item.x - slot.x >= 0 && item.x - slot.x < markerSize));
+    if (slot.row === 0) assert.ok(pins.every(x => Math.abs(x - slot.x) >= markerSize));
+    for (const other of slots) {
+      if (other !== slot && other.row === slot.row) assert.ok(Math.abs(other.x - slot.x) >= markerSize);
+    }
+    if (slot.items.length > 1) assert.equal(slot.row, 2);
+  }
+  assert.deepEqual(slots.find(s => s.x === 15).items, [items[3]]);
+  assert.deepEqual(slots.find(s => s.x === 74).items, [items[10]]);
+  assert.deepEqual(slots.find(s => s.x === 12).items.map(i => i.id), [0,1,2]);
+  const marks = [235, 297];
+  const date = freeLabel(299, 390, 35, marks);
+  assert.ok(date <= 355 && marks.every(x => Math.abs(date - x) >= 35 + markerSize / 2));
+  assert.equal(freeLabel(90, 180, 39, [30, 90, 150]), undefined);
 });
 
 test('dense captions stay on the ruler in order, reserving room for the selected run', () => {
