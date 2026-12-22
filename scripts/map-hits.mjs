@@ -8,7 +8,13 @@ export async function inspectBands(page, app, width) {
     await page.getByRole('button', { name: '定位观察日 12/16', exact: true }).click();
   } else await app.locator('[data-source-day]').click();
   await settle();
+  const view = () => app.evaluate(el => ({
+    depth: Number(el.dataset.depth), time: Number(el.dataset.timeScale),
+    center: el.dataset.center, scroll: el.dataset.scroll, target: el.dataset.target
+  }));
+  const initial = await view();
   async function check(mode, probe) {
+    const before = await view();
     const points = await app.locator('[data-stage-span] > span').evaluateAll(bands => bands.flatMap(el => {
       const { x, y, width, height } = el.getBoundingClientRect();
       const cx = x + width / 2, cy = y + height / 2;
@@ -44,12 +50,18 @@ export async function inspectBands(page, app, width) {
     if (actual !== probe) errors.push({ mode, probe, actual });
     await page.keyboard.press('Escape');
     await settle();
+    const after = await view();
+    if (JSON.stringify(before) !== JSON.stringify(after)) errors.push({ mode, reason: 'return drift', before, after });
   }
   await page.keyboard.press('0');
   await settle();
+  const full = await view();
+  if (!(full.depth < initial.depth)) errors.push({ reason: 'overview not reached', initial, full });
   await check('overview', width === 390 ? 'PH-108-1' : 'PH-104-5');
   await page.keyboard.press('Escape');
   await settle();
+  const restored = await view();
+  if (JSON.stringify(initial) !== JSON.stringify(restored)) errors.push({ reason: 'overview return drift', initial, restored });
   const ruler = await app.locator('[data-ruler]').first().boundingBox();
   await page.mouse.move(ruler.x + ruler.width / 2, ruler.y + ruler.height / 2);
   for (let i = 0; i < 6; i++) {
@@ -57,6 +69,10 @@ export async function inspectBands(page, app, width) {
     await page.waitForTimeout(45);
   }
   await settle();
+  const compressed = await view();
+  if (!(compressed.time > 0 && compressed.time < restored.time && compressed.depth === restored.depth)) {
+    errors.push({ reason: 'date-only compression not reached', restored, compressed });
+  }
   await check('compressed', 'PH-104-5');
-  return { width, counts, errors };
+  return { width, counts, scales: [initial.depth, full.depth, restored.time, compressed.time], errors };
 }
