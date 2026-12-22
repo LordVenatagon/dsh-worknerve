@@ -1,3 +1,4 @@
+import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import { createLanguagePicker } from './languagePicker.ts';
 import { msg, useLanguage } from './locale.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
@@ -8,11 +9,12 @@ import { createSurface } from './surface.ts';
 import { createGithubWorkspace } from './github.ts';
 import { styles } from './styles.ts';
 
-export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI) {
+export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI,
+  layers?: readonly NextGenMapLayer[]) {
   const h = React.createElement;
   const LanguagePicker = createLanguagePicker(React);
   const Github = createGithubWorkspace(React,theme,native);
-  const Surface = createSurface(React, theme, native);
+  const Surface = createSurface(React, theme, native, layers);
   return function MapApp() {
     const ref = React.useRef<ReturnType<typeof createWorkspaceClient> | null>(null);
     const { choice, language } = useLanguage(React);

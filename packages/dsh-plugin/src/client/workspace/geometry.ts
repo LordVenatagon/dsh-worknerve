@@ -223,9 +223,22 @@ export function buildWorld(view: View, previous?: RowLayout, preferred?: string)
   // Coordinates alone refer to the wrong row after a priority change.
   // Encode only a permutation of the current scope, never row contents.
   const slots = [...byId.keys()].sort().map(id => slot(byId.get(id)!.lane));
-  return { routes, nodes, byId, bounds, today, slots };
+  // Count concurrency before clipping so horizontal pans and larger hit
+  // targets cannot change the height of a bar. Shared endpoints do not overlap.
+  let parallel = 1;
+  for (const route of routes) {
+    const edges = route.stops.flatMap(s => s.timing.bands.flatMap(b =>
+      [{ at: b.from, delta: 1 }, { at: b.to, delta: -1 }]));
+    let active = 0;
+    for (const edge of edges.sort((a,b) => a.at - b.at || a.delta - b.delta)) {
+      active += edge.delta;
+      parallel = Math.max(parallel, active);
+    }
+  }
+  return { routes, nodes, byId, bounds, today, slots, parallel };
 }
 export interface World {
+  parallel: number;
   today: ReturnType<typeof attention>;
   slots: number[];
   routes: Route[]; nodes: Map<string, Node>; byId: Map<string, Route>;

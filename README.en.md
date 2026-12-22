@@ -10,7 +10,7 @@
 
 </div>
 
-**The customer data migration is due on December 17. Is it safe to ship on the 16th?** Find R-104 on the shared calendar. Follow the third failed run to the fix, the retest report and the checks still blocking release. Or open R-101 to see what the workbench and its linked session remember after two schedule changes in one day.
+**The customer data migration is due on December 17. Is it safe to ship on the 16th?** Open the [shared calendar](https://lordvenatagon.github.io/dsh-worknerve/#calendar), select **View migration tests**, then **See run 3**. Only one of four checks passed. Three receipts are still missing. Switch to **Retest** to follow the fix and the remaining release checks. Or open R-101 to see what the workbench and its linked session remember after two schedule changes in one day.
 
 [![Shared time map on Dec 16. R-104 has one failed check, one blocked check and two stages on Dec 17.](docs/images/worknerve-calendar-en.png)](https://lordvenatagon.github.io/dsh-worknerve/)
 
@@ -20,8 +20,11 @@ The workbench follows your system’s light or dark appearance and starts in Chi
 
 The calendar opens on your device’s local date. Select the clock in the footer to center on the current minute. At the closest zoom, ticks are five minutes apart. The demo uses synthetic records from December 2026. Select **As of 12/16** at the left of the date ruler to find the example, or use **Map tools** on a phone.
 
-- **Open a requirement.** Select R-104 (客户数据迁移演练) for its full timeline. The stage bars and the tasks below share one time scale. Select the 迁移测试 bar or the shaded space between its tasks to explore Dec 13–16. You can also open that stage directly from the overview.
-- **Read the evidence.** Migration testing was planned for four days. It started on Dec 13 and has no recorded end. Solid lines show execution, dashed lines show plans and stripes show task coverage. Select the third failed run for the three missing receipts. Select `4/6` to switch stages. The number on Dec 17 in the overview opens both stages scheduled for that day.
+- **Compare work on the same day.** On a wide screen, point to Dec 16 on the ruler. R-104’s 迁移测试 (migration tests) and R-101’s Implementation light up together. Point to 迁移测试 to compare Dec 13–16 across requirements. The bars have equal height and stay proportional to duration, even for a two-hour run. Overlapping stages use separate tracks.
+- **Spot a problem.** Completed stages have a solid fill and a check when space allows. Teal marks the current stage, a light tint marks the next one, and later stages have an outline. Pause over 迁移测试 or focus it with `Tab` to see the failed consistency check and blocked rollback drill.
+- **Combine layers.** Open **Layers** and choose **Tasks** and **Deliverables**. Each item counts once per requirement. Zoom out for groups or in for dated items. Select the count beside a requirement to find undated tasks too. Choose **Automatic detail** to restore the default.
+- **Open a stage.** Select a requirement name to see its full timeline, or select the 迁移测试 bar to go directly to that stage. `4/6` means stage four of six. Testing was planned for four days. It started on Dec 13 and has no recorded end. The number on Dec 17 opens a choice of the two stages scheduled for that day.
+- **Check a change.** Point to `12/24 → 12/26` next to R-101 to highlight the two-day shift. Select it for the change record. Switch to **Tasks & docs** to see tasks and deliverables on the same calendar.
 - **Adjust the view.** Scroll to browse. In the overview, pinch or use `Ctrl` and the wheel to zoom. Reverse the gesture to restore the previous scale. Scroll on the ruler or press `[` and `]` to adjust time alone. Hold `Alt` while scrolling to change row density.
 - **Return to the same place.** In a requirement, stage or task, hold `Ctrl` and scroll down once at any zoom level to restore the previous overview. Press `Esc` to go back one level. On a touch screen, pinch in until **Release for map** appears. To switch stages, drag horizontally past the time boundary until **Release to switch** appears.
 

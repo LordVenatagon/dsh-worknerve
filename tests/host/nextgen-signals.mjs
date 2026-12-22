@@ -156,6 +156,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await key('Escape');
   await key('Escape');
   await assertRestored(origin, 'lifecycle documents');
+  await app().locator('[data-record-layer]').click();
   await attr('material', 'DOC-101-DESIGN').click();
   await expect(panel.locator('.wn-version')).toContainText('v1.2');
   const original = await panel.locator('.wn-doc').innerText();
@@ -247,6 +248,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await expect(recent).toContainText('复测通过');
   await expect(play).toHaveCount(0);
   await show('10-retest');
+  await app().locator('[data-record-layer]').click();
   await attr('material', 'DOC-104-RETEST').click();
   await pending(13);
   await expect(panel).toContainText('交付物版本');

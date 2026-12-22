@@ -68,10 +68,10 @@ export const exploreStyles = `
   & .wn-duration, & .wn-start-pin, & .wn-end-pin, & .wn-plan-pin, & .wn-occurrence {
     top: var(--axis); height: var(--hit); width: 22px; transform: translate(-50%,-50%); border-radius: 0 }
   & .wn-duration { transform: translateY(-50%) }
-  & .wn-duration i { display: block; height: 12px; width: 100%; border-radius: 4px;
-    background: color-mix(in srgb, currentColor 12%, transparent); position: relative }
-  & .wn-duration i:before { content: ''; position: absolute; inset: 5px 0 auto; border-top: 2px solid currentColor }
-  & .wn-duration.planned i:before { border-top-style: dashed }
+  & .wn-duration i { display: block; height: 21px; width: 100%; border-radius: 5px;
+    background: color-mix(in srgb, currentColor 18%, var(--paper));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 28%,transparent) }
+  & .wn-duration.planned i { background: color-mix(in srgb,currentColor 10%,var(--paper)) }
   & .wn-duration:hover i { background: color-mix(in srgb,currentColor 25%,transparent) }
   & .wn-start-pin::before, & .wn-end-pin i, & .wn-plan-pin:before, & .wn-occurrence i {
     content: ''; background: var(--paper); border-radius: 50%; width: 11px; height: 11px; border: 2px solid }
@@ -193,11 +193,10 @@ export const exploreStyles = `
   & .wn-life-run > i { position: absolute; top: 50%; height: 10px; width: 10px; border: 2px solid var(--tone);
     background: var(--tone); border-radius: 50%; pointer-events: none; transform: translate(-50%,-50%) }
   & .wn-life-duration { position: absolute; top: 50%; transform: translateY(-50%); height: 24px; border-radius: 0 }
-  & .wn-life-duration:before { content: ''; width: 100%; height: 7px; background: color-mix(in srgb,var(--tone) 14%,transparent);
-    border-radius: 2px; border-left: 2px solid var(--tone) }
-  & .wn-life-duration:after { content: ''; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--tone) }
+  & .wn-life-duration:before { content: ''; width: 100%; height: 18px; background: color-mix(in srgb,var(--tone) 18%,var(--paper));
+    border-radius: 5px; box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--tone) 20%,transparent) }
   & .wn-life-run[data-planned=true] > i { background: var(--paper) }
-  & .wn-life-run[data-planned=true] .wn-life-duration:after { border-top-style: dashed }
+  & .wn-life-run[data-planned=true] .wn-life-duration:before { background: color-mix(in srgb,var(--tone) 10%,var(--paper)) }
   & .wn-life-work, & .wn-life-unscheduled { display: flex; flex-wrap: wrap; gap: 2px 8px; position: relative; padding: 3px 6px;
     font-size: 13px; line-height: 1.45; color: var(--tone); min-width: 0; min-height: 26px; overflow-wrap: anywhere }
   & .wn-life-work b, & .wn-life-unscheduled b { font-weight: 550; color: var(--text) }

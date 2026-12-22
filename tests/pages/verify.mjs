@@ -38,6 +38,18 @@ try {
       return el.dataset.today === date && Math.abs(+el.dataset.center / 48 - Date.parse(date) / 86400000 - .5) < .001;
     });
     assert.ok(today, 'open at local today');
+    const view = () => app.evaluate(el => ['center', 'scroll', 'depth', 'timeScale', 'target', 'filter'].map(k => el.dataset[k]));
+    const failed = 'CHECK-T-104-4-4-failed';
+    const opening = await view();
+    await guide.getByRole('button', { name: '查看迁移测试' }).click();
+    await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    await guide.getByRole('button', { name: '查看第三轮' }).click();
+    await expect(app).toHaveAttribute('data-event', failed);
+    await expect(guide).toContainText('第三轮还缺 3 条回执');
+    await page.keyboard.press('Escape');
+    await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    await page.keyboard.press('Escape');
+    await expect.poll(view).toEqual(opening);
     if (width === 390) {
       await click('地图工具');
       await click('定位观察日 12/16');
@@ -60,6 +72,7 @@ try {
     const closeMenu = async () => { if (width === 390) await page.keyboard.press('Escape'); };
     const band = app.locator('[data-stage-span="PH-104-4"]');
     await expect(band).toBeVisible();
+    await expect(app).toHaveAttribute('data-center', String((Date.parse('2026-12-16') / 86400000 + .5) * 48));
     const interval = async (mode, id, from, to, kind) => {
       const selector = '[data-ribbon="' + mode + '"][data-stage-span="' + id + '"]';
       const range = app.locator(selector);
@@ -82,7 +95,88 @@ try {
       assert.ok(date.x + date.width < paint.x && paint.width < (await work.boundingBox()).width);
       await work.click({ trial: true });
       await app.locator('[data-pin="PH-108-1"]').click({ trial: true });
+      const bars = app.locator('[data-ribbon=map]');
+      const sizes = await bars.evaluateAll(items => items.map(el => {
+        const { height, width } = el.querySelector('span').getBoundingClientRect();
+        return { height, width, id: el.dataset.stageSpan, lane: el.dataset.stageLane };
+      }));
+      assert.ok(sizes.some(s => +s.lane > 0), 'parallel work has its own track');
+      assert.ok(sizes.every(s => s.height === sizes[0].height && s.height >= 24), 'all visible stages have the same height');
+      const length = id => sizes.find(s => s.id === id).width;
+      assert.ok(Math.abs(length('PH-104-4') - 4 * length('PH-104-5')) < 1, 'four days and one day share a scale');
+      assert.ok(Math.abs(length('PH-104-5') - 12 * length('PH-108-1')) < 1, 'two hours remain two hours');
+      await expect(app.locator('[data-short-span="PH-108-1"]')).toContainText('2 小时');
+      const original = await view();
+      await app.locator('[data-date="2026-12-16"]').hover();
+      await expect(band).toHaveAttribute('data-under-day', 'true');
+      await expect(app.locator('[data-stage-span="PH-108-2"]')).toHaveAttribute('data-under-day', 'true');
+      await expect(app.locator('[data-stage-span="PH-104-5"]')).toHaveAttribute('data-under-day', 'false');
+      await band.hover();
+      const slice = app.locator('[data-time-slice="PH-104-4"]');
+      await expect(slice).toBeVisible();
+      const projection = await slice.boundingBox(), span = await band.locator(':scope > span').boundingBox();
+      assert.ok(Math.abs(projection.x - span.x) < 1 && Math.abs(projection.width - span.width) < 1);
+      await expect(app.locator('[data-read-stage="PH-104-4"]')).toContainText('阶段计划 12/13 – 12/16');
+      const preview = app.locator('[data-layer-preview="PH-104-4"]');
+      await expect(preview).toBeVisible();
+      await expect(preview.locator('[data-preview-fact="T-104-4-4"]')).toContainText('数据一致性检查');
+      await expect(preview.locator('[data-preview-fact="T-104-4-2"]')).toContainText('异常回退演练');
+      await expect(app.locator('[data-due="R-104"]')).toBeVisible();
+      await app.locator('[data-map-layers]').hover();
+      await expect(preview).toBeHidden();
+      assert.deepEqual(await view(), original, 'reading across the calendar does not navigate');
+      const change = app.locator('[data-change="R-101"]');
+      await change.focus();
+      await expect(app.locator('[data-shift=true]')).toBeVisible();
+      await change.click();
+      await expect(app.locator('#mp-inspector')).toContainText('2026-12-24 → 2026-12-26');
+      await page.keyboard.press('Escape');
+      await app.locator('[data-record-layer]').click();
+      await expect(app).toHaveAttribute('data-timeline', 'records');
+      await expect(app.locator('[data-material]').first()).toBeVisible();
+      await click('阶段时间线');
+      await expect(app).toHaveAttribute('data-timeline', 'stages');
+      await expect.poll(view).toEqual(original);
     }
+    const overview = await view();
+    const layers = app.locator('[data-map-layers]'), row = app.locator('[data-layer-row="R-104"]');
+    const items = app.locator('[data-layer-item]');
+    const choose = async (...options) => {
+      await layers.click();
+      for (const option of options) await app.locator('[data-layer-option="' + option + '"]').click();
+      await click('完成');
+    };
+    await choose('tasks', 'documents');
+    if (width === 1440) {
+      const group = app.locator('[data-layer-req="R-104"]:not([data-layer-size="1"])').first();
+      const count = Number(await group.getAttribute('data-layer-size'));
+      await group.click();
+      await expect(items).toHaveCount(count);
+      await page.keyboard.press('Escape');
+    }
+    await row.click();
+    const ids = await items.evaluateAll(list => list.map(el => el.dataset.layerItem));
+    assert.equal(new Set(ids).size, ids.length);
+    assert.ok(ids.includes('DOC-104-DESIGN') && ids.every(id => /^(T|DOC)-104-/.test(id)));
+    await app.locator('[data-layer-item="T-104-4-4"]').click();
+    await expect(app).toHaveAttribute('data-target', 'T-104-4-4');
+    await page.keyboard.press('Escape');
+    await expect.poll(view).toEqual(overview);
+    await choose('tasks'); // Remove tasks from the combination.
+    await row.click();
+    await expect(app.locator('[data-layer-item^="T-"]')).toHaveCount(0);
+    const design = app.locator('[data-layer-item="DOC-104-DESIGN"]');
+    await expect(design).toBeVisible();
+    if (width === 1440) {
+      await page.keyboard.press('Escape');
+      await app.locator('[data-layer-req="R-104"][data-layer-size="1"]').first().click();
+    } else await design.tap();
+    await expect(app.locator('#mp-inspector [data-compare-toggle="document/DOC-104-DESIGN"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await choose('auto');
+    await expect(layers).toHaveAttribute('data-manual', 'false');
+    await expect(row).toBeHidden();
+    await expect.poll(view).toEqual(overview);
     await band.click();
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     const digest = await app.getAttribute('data-digest');
@@ -103,7 +197,6 @@ try {
     await expect(app).toHaveAttribute('lang', 'zh-CN');
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     await expect(app).toHaveAttribute('data-digest', digest);
-    const failed = 'CHECK-T-104-4-4-failed';
     const diamond = app.locator('[data-tick="' + failed + '"] i');
     if (width === 390) await diamond.tap();
     else await diamond.click();
@@ -112,13 +205,13 @@ try {
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', '');
+    await expect.poll(view).toEqual(overview);
     await app.locator('[data-stage-group="R-104"]').click();
     await app.locator('[data-phase-choice="PH-104-6"]').click();
     await expect(app).toHaveAttribute('data-target', 'PH-104-6');
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', '');
     await page.waitForTimeout(450);
-    const view = () => app.evaluate(el => ['center', 'scroll', 'depth', 'timeScale', 'target', 'filter'].map(k => el.dataset[k]));
     const before = await view();
     const opener = app.locator('[data-label="R-104"]').first();
     await opener.click();
@@ -233,7 +326,7 @@ try {
     }
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(`PASS ${width}x${height} local today, theme, language menu, named intervals, grouped stages, nested return, rescheduling and retest controls`);
+    console.log(`PASS ${width}x${height} local today, theme, language menu, named intervals, map layers, grouped stages, nested return, rescheduling and retest controls`);
   }
 } finally {
   await browser.close();

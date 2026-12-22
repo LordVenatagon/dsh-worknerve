@@ -17,7 +17,7 @@ const routes = [
 const route = () => routes.find(([id]) => location.hash === '#' + id)?.[0] ?? 'calendar';
 const steps = {
   calendar: [
-    ['定位观察日 12/16，点 R-104 的「迁移测试」看这四天。', '接收新动态'],
+    ['R-104 仅 1/4 项通过。', '接收新动态'],
     ['R-103 从 12/14 改到 12/30。点「动态」查改期依据。', '接收修复'],
     ['回执映射已修复，数据一致性检查仍未通过。', '接收复测'],
     ['打开「迁移复测」，跟着第三轮失败看发布条件。', '进入复测']
@@ -89,6 +89,8 @@ function Demo({ mode, reset }) {
   const [seen, setSeen] = useState(new Set());
   const [dialog, setDialog] = useState('');
   const [destination, setDestination] = useState(mode);
+  const [visit, setVisit] = useState();
+  const [focused, setFocused] = useState('');
   const view = useMemo(() => {
     const frame = frames[step];
     return projectLocal(adjusted ? { ...frame, workCalendar: nextCalendar } : frame, viewer);
@@ -104,9 +106,15 @@ function Demo({ mode, reset }) {
     }
   };
   const replay = useMemo(() => {
+    if (mode === 'calendar') return { destination: visit, onFocusChange: setFocused };
     const scene = replays[destination];
     return scene.sourceNote ? { ...scene, sourceNote: msg(scene.sourceNote) } : scene;
-  }, [destination, language]);
+  }, [destination, language, mode, visit]);
+  const intro = mode === 'calendar' && step === 0;
+  const testing = focused === 'PH-104-4';
+  const failed = focused === replays.migration.destination.id;
+  const inspect = () => setVisit(testing ? { ...replays.migration.destination }
+    : { kind: 'phase', id: 'PH-104-4', req: 'R-104' });
   const release = destination === 'release';
   const [note, action] = release ? [msg('4 项验证只通过 1 项。点「异常回退演练」查原因。'), msg('重新演练')] : steps[mode][step].map(msg);
   function advance() {
@@ -140,7 +148,11 @@ function Demo({ mode, reset }) {
         <span className="progress" aria-label={language === 'en' ? `Step ${step + 1} of ${frames.length}` : `第 ${step + 1} 帧，共 ${frames.length} 帧`}>
           {frames.map((s, i) => <i key={s.version} data-reached={step >= i} />)}
         </span>
-        <span aria-live="polite">{note}</span>
+        <span aria-live="polite">{intro && failed ? msg('第三轮还缺 3 条回执。')
+          : intro && testing ? msg('数据一致性检查未通过。') : note}{intro && !failed &&
+          <button className="open-stage" onClick={inspect}>
+            {msg(testing ? '查看第三轮' : '查看迁移测试')}{glyph('chevron-right')}
+          </button>}</span>
         <button className="advance" onClick={advance}>{action}{glyph('arrow')}</button>
       </div>}
       <div className="extras">

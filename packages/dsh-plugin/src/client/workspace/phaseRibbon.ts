@@ -1,10 +1,10 @@
 import { msg, term } from './locale.ts';
 import { phaseState } from './data.ts';
-import { calendarMarksFit, clamp, ownsDate, unit, type Route, type Stop } from './geometry.ts';
+import { calendarMarksFit, clamp, ownsDate, rowPitch, unit, type Route, type Stop } from './geometry.ts';
 import { phaseSummary, type PhaseBand } from './phaseTime.ts';
 import { captionWidth } from './rail.ts';
 import { durationLabel, intervalLabel } from './workIntervals.ts';
-import type { UI } from './ui.ts';
+import { icon, type UI } from './ui.ts';
 
 type Project = (x: number) => number;
 type Band = {
@@ -80,42 +80,55 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
   const bands = projectBands(stages, x, width, nav.handset ? 38 : 28);
   const reserved: { x: number; y: number; w: number; h: number; reserved: true }[] = [];
   const named = new Set<Stop>(), marked = new Set<Stop>();
-  const short: { s: Stop; x: number; y: number; duration: string; hint: string }[] = [];
+  const short: { s: Stop; x: number; y: number; duration: string; hint: string; length: number }[] = [];
+  // Reserve the middle track for current work. Concurrent stages occupy
+  // neighboring tracks of the same thickness, including one-day stages.
+  const inline = overview && nav.inlineRows;
+  const pitch = rowPitch * nav.c.z;
+  const slots = 1 + 2 * Math.floor(nav.world.parallel / 2);
+  const gap = compact ? 1 : 4;
+  const roomForTracks = (pitch - (compact ? 3 : 6)) / slots;
+  const step = overview ? Math.min(compact ? 14 : inline && !nav.handset ? 26 : 34, roomForTracks)
+    : Math.min(34, (focus ? 36 : 64) / Math.max(1, ...bands.map(b => b.lanes)));
+  const height = Math.max(2, Math.floor(step - Math.min(step / 4, gap)));
   const targets = bands.map(({ stage: s, span, start, end, left, right, origin, hit, lane, lanes }) => {
     const hint = phaseHint(route, s);
     const length = right - left;
-    const inline = overview && nav.inlineRows;
-    const available = compact ? 12 : inline ? 28 : overview ? 44 : focus ? 36 : 56;
-    const height = Math.min(compact ? 8 : overview ? 29 : 32, available / lanes);
-    const offset = overview && !inline ? (lane % 2 ? 1 : -1) * Math.ceil(lane / 2) : lane - (lanes - 1) / 2;
-    const top = y + offset * height;
+    const offset = overview ? (lane % 2 ? 1 : -1) * Math.ceil(lane / 2) : lane - (lanes - 1) / 2;
+    const top = y + offset * step;
     const at = x(s.x);
-    reserved.push({ x: origin + hit / 2, y: top, w: hit, h: height - 3, reserved: true });
+    reserved.push({ x: origin + hit / 2, y: top, w: hit, h: height, reserved: true });
     const tick = !!s.date && ownsDate(s, focus ? s : undefined) && at >= left && at < right;
     if (tick) marked.add(s);
     const duration = durationLabel(span) ?? '';
     const name = s.source.title;
-    const room = length - (tick ? 10 : 0);
     const canWrite = height >= 19 && !compact;
-    const titleWidth = captionWidth(name, 14);
-    const showName = canWrite && !named.has(s) && room >= titleWidth;
+    const titleWidth = captionWidth(name, 14) - 3;
+    const showName = canWrite && !named.has(s) && length >= titleWidth;
     if (showName) named.add(s);
     const detail = span.kind === 'tasks' ? msg('任务覆盖') + ' · ' + duration : duration;
-    const caption = canWrite && room >= (showName ? titleWidth : 0) + captionWidth(detail, 12)
+    const checked = s.source.state === 'done' && height >= 16 && length >= 32;
+    const narrow = overview && !ui.records && !inline && !showName && end - start < 105;
+    const caption = canWrite && !narrow && (!overview || !showName || s.source.state === 'current') && length >= (showName ? titleWidth : 0) + (checked ? 18 : 0) + captionWidth(detail, 12)
       && (showName || length >= 42) ? detail : '';
-    if (!showName && !caption && duration && end - start < 66 && !compact && !nav.inlineRows && overview) {
-      short.push({ s, x: (left + right) / 2, y: top, duration, hint });
+    if (!showName && !caption && duration && (narrow || end - start < 66) && !compact && !nav.inlineRows && overview) {
+      short.push({ s, x: (left + right) / 2, y: top, duration, hint, length });
     }
     return h('button', { key: 'range/' + s.id + '/' + span.from, type: 'button', className: 'wn-interval',
-      'data-ribbon': mode, 'data-ink': route.row.hue, 'data-stage-span': s.id, 'data-place': s.id,
+      'data-under-day': ui.dayCursor == null ? undefined : span.from < ui.dayCursor + 1 && span.to > ui.dayCursor,
+      'data-stage-lane': lane, 'data-ribbon': mode, 'data-ink': route.row.hue, 'data-stage-span': s.id, 'data-place': s.id,
       'data-phase': tick || !s.date ? s.id : undefined, 'data-stage-start': span.from, 'data-stage-end': span.to,
       'data-label': overview && !nav.inlineRows && showName ? s.id : undefined, 'data-source': span.kind,
       'data-precision': span.precision, 'data-planned': span.planned, 'data-small': compact,
-      'data-state': s.source.state, 'data-left': start < 0, 'data-right': end > width, title: hint, 'aria-label': hint,
-      style: { top, left: origin, width: hit, height: lanes > 1 ? height : compact ? Math.min(23, 144 * nav.c.z) : 32 },
+      'data-state': s.source.state, 'data-left': start < 0, 'data-right': end > width,
+      title: overview && nav.aligned && !ui.records ? undefined : hint, 'aria-label': hint,
+      style: { top, left: origin, width: hit, height: compact && lanes === 1 ? Math.min(23, pitch) : step },
+      onMouseEnter: () => { if (!nav.moving) ui.hover(s.key); },
+      onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
+      onFocus: () => ui.hover(s.key), onBlur: () => ui.hover(null),
       onClick: () => activate(s) },
-      h('span', { style: { left: left - origin, width: length, height: Math.max(2, height - (compact ? 0 : 3)) } },
-        (showName || caption) && h('b', null, showName && h('strong', null, name), caption && h('small', null, caption)),
+      h('span', { style: { left: left - origin, width: length, height } },
+        (showName || caption || checked) && h('b', null, checked && icon(h, 'complete', 14), showName && h('strong', null, name), caption && h('small', null, caption)),
         tick && h('i', { 'data-band-tick': s.id, 'data-pin': s.id, 'aria-hidden': true, style: { left: at - left } })));
   });
   return { targets, named, marked, short, reserved };

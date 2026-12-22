@@ -1,0 +1,44 @@
+export const layerStyles = `
+.wn {
+  & .wn-map-display button.wn-layer-switch, & .wn-compact-summary .wn-layer-switch { color: var(--text); background: var(--paper);
+    box-shadow: 0 1px 3px #17212c14; flex: none; border-radius: 6px; gap: 6px }
+  & .wn-compact-summary .wn-layer-switch { width: 30px; height: 30px; padding: 0 }
+  & .wn-layer-switch b { font: inherit; color: var(--muted); max-width: 8em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  & .wn-layer-switch[data-manual=true], & .wn-layer-switch[data-manual=true] b { color: var(--accent) }
+  & .wn-layer-switch[data-manual=true] { box-shadow: inset 0 0 0 1px var(--accent-line) }
+  & .wn-index.wn-strip .wn-entry-main .wn-layer-count, & .wn-inline .wn-layer-count { background: var(--accent-bg);
+    color: var(--accent); padding-inline: 6px; border-radius: 6px; gap: 5px; font-weight: 550; flex: none; max-width: 156px }
+  & .wn-index.wn-strip .wn-entry[data-condensed=true] .wn-layer-count { padding: 0 4px; gap: 3px; height: var(--dense-label) }
+  & .wn-layer-count span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  & .wn-layer-count b { font-size: 12px }
+  & .wn-pop.pop-overlays { top: 100px; right: auto; left: 14px; max-height: calc(100% - 115px); width: min(328px,100% - 28px) }
+  & .wn-shade:has(+ .pop-overlays) { background: transparent }
+  & .wn-layer-menu button { min-height: 40px; margin-block: 3px; flex-wrap: nowrap }
+  & .wn-layer-menu span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-layer-menu button[data-layer-option=auto] { display: grid; grid-template-columns: 17px 1fr; text-align: left; row-gap: 3px }
+  & .wn-layer-menu small { grid-column: 2; color: var(--muted); white-space: normal; line-height: 1.4 }
+  & .wn-layer-menu p { color: var(--muted); font-size: 13px; line-height: 1.5; padding: 12px 7px 4px }
+  & .wn-layer-menu i { flex: none; width: 17px; height: 17px; border-radius: 4px; border: 1px solid var(--muted); display: inline-flex }
+  & .wn-layer-menu [aria-pressed=true] i { color: var(--paper); background: var(--active); border-color: transparent }
+  & .wn-layer-menu .wn-layer-actions { display: flex; justify-content: space-between; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px }
+  & .wn-layer-menu .wn-layer-actions button { width: auto; padding-inline: 15px }
+  & .wn-layer-menu .wn-layer-actions button:last-child { background: var(--active); color: var(--paper) }
+  & .wn-layer-list { display: grid; grid-template-columns: minmax(0,1fr); padding: 0 12px 12px }
+  & .wn-layer-list h3 { font-size: 14px; font-weight: 600; padding: 8px }
+  & .wn-layer-list button { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 10px;
+    text-align: start; padding: 12px 8px; border-bottom: 1px solid var(--line) }
+  & .wn-layer-list button :is(span,small,b) { display: block; white-space: normal; overflow-wrap: anywhere }
+  & .wn-layer-list b { font-size: 14px; font-weight: 570 }
+  & .wn-layer-list :is(small,time) { font-size: 12px; color: var(--muted); line-height: 1.5 }
+  & .wn-layer-list time { max-width: 92px; white-space: normal }
+  & .wn-label.wn-layer-chip { color: var(--body); height: 24px; padding: 0 6px; border-radius: 6px;
+    background: color-mix(in srgb,var(--wash) 85%,transparent); font-size: 12px; font-weight: 500 }
+  & .wn-layer-chip > span { display: flex; align-items: center; min-width: 0; gap: 5px }
+  & .wn-layer-chip span span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  & .wn-layer-chip :is(svg,b) { flex: none; color: var(--muted) }
+  & .wn-label.wn-layer-chip[data-risk=true] { color: var(--warning); background: color-mix(in srgb,var(--warning) 7%,var(--paper)) }
+  & .wn-layer-chip[data-risk=true] svg { color: var(--warning) }
+  & .wn-layer-chip i { position: absolute; left: var(--tick); height: 4px; width: 2px; top: -2px; border-radius: 1px; background: var(--muted) }
+  & .wn-layer-chip:is(:hover,:focus-visible) { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent) }
+}
+`;

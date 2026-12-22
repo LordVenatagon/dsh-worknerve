@@ -6,6 +6,7 @@ import { changeId, changeLabel, day, iso, md, type Row, type Target } from './da
 import { changeCount, countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
 import { projection, unit } from './geometry.ts';
 import { groupRows, type RecordPosition, type createRecordWindow } from './recordWindow.ts';
+import { layerButton } from './layerView.ts';
 import { icon, type UI } from './ui.ts';
 
 export const headings: Record<SummaryKind, string> = {
@@ -75,6 +76,7 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
     // On a phone show the commitments that may need action now. Keep all
     // numbers and offscreen shortcuts together, one tap away.
     return h('div', { className: 'wn-summary-strip wn-compact-summary', 'data-native': '', 'aria-label': msg('当前观察范围汇总') },
+      ui.nav.inlineRows && layerButton(ui, true),
       h('div', { className: 'wn-totals' },
         scope.overdue.length > 0 && actions('overdue', msg('交付超期'), scope.overdue.length, 'is-late'),
         scope.near.length > 0 && actions('near', scope.overdue.length ? msg('临期') : msg('交付临期'), scope.near.length, 'is-due'),
@@ -84,6 +86,13 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
         onClick: expand }, directions.size ? msg('视野外 ') + directions.size : msg('汇总'), icon(h, 'chevron-down', 14)));
   }
   return h('div', { className: 'wn-summary-strip', 'data-native': '', 'aria-label': msg('当前观察范围汇总') },
+    !focus && ui.nav.inlineRows && layerButton(ui, true),
+    !focus && ui.nav.aligned && h('div', { className: 'wn-map-display' },
+      ui.records ? h('button', { type: 'button', onClick: ui.toggleRecords }, icon(h, 'map', 15), msg('阶段时间线'))
+        : layerButton(ui),
+      h('button', { type: 'button', 'aria-pressed': ui.records, 'data-record-layer': '',
+        title: ui.records ? msg('收起任务与资料') : msg('显示任务与资料'),
+        onClick: ui.toggleRecords }, icon(h, 'expand', 15), msg('任务与资料'))),
     h('div', { className: 'wn-totals', 'data-scoped': !!focus },
       !focus && actions('overdue', msg('交付超期'), scope.overdue.length, scope.overdue.length ? 'is-late' : ''),
       !focus && actions('near', msg('交付临期'), scope.near.length, scope.near.length ? 'is-due' : ''),

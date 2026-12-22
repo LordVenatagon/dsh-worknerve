@@ -12,38 +12,33 @@ export const stageStyles = `
   }
   /* Keep the next button's pixel rounding out of a neighboring one-day span. */
   & button.wn-interval { padding: 0; background: transparent; clip-path: inset(-3px 0) }
-  & .wn-interval > span, & .wn-legend .sample-span {
-    background: color-mix(in srgb,var(--route,var(--accent)) 16%,var(--paper));
-    border-radius: 5px; border: 0; box-shadow: inset 0 -2px currentColor, inset 0 0 0 1px var(--paper);
-    overflow: hidden;
+  & .wn-interval > span {
+    overflow: hidden; border: 0; border-radius: 7px;
+    color: var(--text); background: var(--past);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
   }
-  & .wn-interval > span { position: absolute; line-height: 1.15; pointer-events: none }
-  & .wn-interval[data-planned=true] > span, & .wn-legend .sample-span.plan {
-    background-color: color-mix(in srgb,currentColor 8%,var(--paper));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 23%,var(--paper));
+  & .wn-interval > span { position: absolute; line-height: 1.2; pointer-events: none }
+  & .wn-interval:not([data-state=done]) > span {
+    color: var(--muted); background-color: var(--later);
+    box-shadow: inset 0 0 0 1px var(--future-line);
   }
-  & .wn-interval[data-state=next] > span { background-color: color-mix(in srgb,currentColor 14%,var(--paper)) }
+  & .wn-interval[data-state=next] > span { color: var(--accent); background-color: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent) }
   & .wn-interval[data-state=current] > span, & .wn-interval[data-ribbon=focus] > span {
-    color: var(--paper); background-color: var(--route); box-shadow: none }
-  & .wn-interval[data-planned=true] > span:after, & .wn-legend .sample-span.plan:after {
-    content: ''; position: absolute; inset: auto 0 0; border-bottom: 2px dashed currentColor; opacity: .8 }
-  & .wn-interval[data-source=tasks] > span, & .wn-legend .sample-span.tasks {
-    background-image: repeating-linear-gradient(-52deg,transparent 0 4px,color-mix(in srgb,currentColor 18%,transparent) 4px 6px) }
-  & .wn-interval[data-small=true] > span { border-radius: 2px; box-shadow: none }
-  & .wn-interval[data-small=true]:not([data-state=current]) > span {
-    background-color: color-mix(in srgb,var(--route) 42%,var(--paper)) }
-  & .wn-interval[data-small=true] > span:after { border-width: 1px }
-  & .wn-label.wn-short-interval { background: var(--soft); color: var(--route); font-size: 12px;
-    border: 1px solid color-mix(in srgb,var(--route) 33%,transparent); height: 22px; border-radius: 5px; font-weight: 650 }
+    color: var(--paper); background-color: var(--active); box-shadow: inset 0 1px 0 #ffffff18 }
+  & .wn-interval[data-source=tasks] > span {
+    background-image: repeating-linear-gradient(-52deg,transparent 0 4px,color-mix(in srgb,currentColor 12%,transparent) 4px 6px) }
+  & .wn-interval[data-small=true] > span { border-radius: 3px }
   & .wn-interval[data-left=true] > span { border-start-start-radius: 0; border-end-start-radius: 0 }
   & .wn-interval[data-right=true] > span { border-start-end-radius: 0; border-end-end-radius: 0 }
-  & .wn-interval > span b { position: absolute; inset: 0 5px; display: flex; gap: 9px;
+  & .wn-interval > span b { position: absolute; inset: 0 6px; display: flex; gap: 9px;
     align-items: center; justify-content: center; white-space: nowrap; font-size: 14px; overflow: hidden }
-  & .wn-interval > span strong { overflow: hidden; text-overflow: ellipsis; font-weight: 650 }
-  & .wn-interval > span small { color: inherit; font-size: 12px; font-weight: 500; flex-shrink: 0 }
+  & .wn-interval > span b svg { flex: none; margin-right: -4px }
+  & .wn-interval > span strong { overflow: hidden; text-overflow: ellipsis; font-weight: 550 }
+  & .wn-interval > span small { color: inherit; font-size: 12px; font-weight: 500; flex-shrink: 0; opacity: .88 }
   & .wn-interval [data-band-tick] { position: absolute; pointer-events: auto; top: 50%; transform: translate(-50%,-50%);
-    height: 100%; width: 2px; background: linear-gradient(currentColor 0 23%,transparent 23% 80%,currentColor 80%) }
-  & .wn-interval:hover > span, & .wn-interval:focus-visible > span { outline: 1.5px solid var(--route); outline-offset: 1px }
+    height: 100%; width: 2px; background: linear-gradient(transparent calc(100% - 3px),currentColor 0); opacity: .7 }
+  & .wn-interval:hover > span, & .wn-interval:focus-visible > span { box-shadow: inset 0 0 0 2px var(--accent); filter: brightness(.96) }
   & .wn-stage-mark { position: absolute; width: 15px; height: 27px; transform: translate(-50%,-50%); color: var(--route); z-index: 2 }
   & .wn-stage-mark i { height: 20px; width: 2px; background: currentColor; border-radius: 1px }
   & .wn-stage-mark.wn-offset-date { height: 18px }
@@ -74,10 +69,10 @@ export const stageStyles = `
   & .wn-stage-group {
     transform: translate(-50%, -50%); z-index: 4; background: var(--paper); height: 22px; min-width: 27px;
     border-radius: 6px; font-weight: 700; font-size: 12px; gap: 2px; padding: 0 5px;
-    border: 1.5px solid currentColor; box-shadow: 2px -2px 0 var(--paper), 3px -3px 0 currentColor;
+    border: 1px solid var(--line); color: var(--body); box-shadow: 0 1px 2px #1420380c;
   }
   & .wn-stage-group[data-small=true] { height: 17px; min-width: 19px; font-size: 11px; padding: 0 3px }
-  & .wn-stage-group[data-risk=true] { color: var(--danger); background: var(--red-bg) }
+  & .wn-stage-group svg { color: var(--muted); flex: none }
   & .wn-return-range { font-size: 12px; height: 28px; padding: 0 9px; background: var(--wash); color: var(--muted) }
   & .wn-stage-choices p { font-weight: 600; margin: 5px 8px 10px }
   & .wn-stage-choices button > b:first-child { width: 22px; flex: none; text-align: center; margin-left: 0 }
@@ -85,8 +80,6 @@ export const stageStyles = `
   & .wn-stage-choices [aria-current=step] { background: var(--accent-bg); color: var(--accent) }
   & .wn-stage-choices small { color: var(--muted); display: block; margin-top: 4px }
   & .wn-stage-choices strong { flex: none; color: var(--danger); font-size: 12px; white-space: nowrap }
-  & .wn-legend .sample-span { position: relative; width: 22px; height: 11px; color: var(--accent) }
-  & .wn-legend .sample-tick { width: 3px; height: 13px; border: 0; border-radius: 1px; background: var(--muted) }
   & .wn-inline-pin { z-index: 2 }
 }
 `;

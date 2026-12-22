@@ -24,6 +24,7 @@ export class CameraDriver {
   world: World;
   stack: Bookmark[] = [];
   root: HTMLElement | null = null;
+  indexOpen = true;
   private motion = 0;
   private focusRevision = 0;
   retainFocus() { this.focusRevision++; }
@@ -33,6 +34,7 @@ export class CameraDriver {
   preview = 0;
   private reduced = false;
   private initial = true;
+  private viewportWidth = 0;
   private destination: Camera | null = null;
   private zoomPath?: ZoomPath;
   private zooming = false;
@@ -62,7 +64,8 @@ export class CameraDriver {
   }
   start(): Camera {
     const { width, height } = this.d;
-    const compact = (this.root?.clientWidth || width) < 960;
+    const screen = this.root?.clientWidth || width;
+    const compact = screen < 960;
     // Portrait uses a week at reading size. Keep time precision independent
     // of lane spacing even on short screens and after rotating the device.
     const phone = this.handset;
@@ -73,10 +76,17 @@ export class CameraDriver {
     // item stays reachable by name without compressing months into a phone.
     const past = Math.min(7, Math.max(0, ...(mine?.current.map(t => t.overdueDays) ?? [])));
     const span = 2 * Math.max(5, past + 1.25);
-    const time = phone ? clamp(width / ((width >= 464 ? 9 : 7) * unit * z), .5, 1.3)
+    const drift = Math.abs(day(this.today) - day(this.view.today));
+    // Portrait always opens on whole days. Widen only if the reference
+    // day falls outside the first week, keeping readable date targets.
+    const initialDays = width >= 464 ? 9 : 7;
+    const capacity = 2 * Math.floor((width / 26 - 1) / 2) + 1;
+    const days = drift * 2 < initialDays ? initialDays : Math.max(initialDays, Math.min(capacity, drift * 2 + 3));
+    const desktopDays = 20.5 + Math.min(15, Math.max(0, drift - 1) * 2);
+    const time = phone ? clamp(width / (days * unit * z), .24, 1.3)
       : compact
       ? Math.max(26.5 / (unit * z), width / (20.5 * unit * z), clamp(width / (span * unit * z), .5, 1.12))
-      : clamp(width / (20.5 * unit * z), 1.06, 1.94);
+      : clamp(screen / (desktopDays * unit * z), .76, 1.94);
     const x = day(this.today) * unit;
     // Start around the most urgent requirement where the viewer has current
     // work; other requirements remain part of the same map around it.
@@ -88,8 +98,8 @@ export class CameraDriver {
     // phones, and allow a two-row viewport to still show both in full.
     const originOffset = phone
       ? height / (2 * z) - (height >= 1.75 * rowPitch * z ? 1.5 : .5) * rowPitch - this.inlineLift / z
-      : compact && mine && height >= 510
-      ? clamp(height / (2 * z) - 2.5 * rowPitch - 13, -270, -3)
+      : compact && mine
+      ? clamp(height / (2 * z) - (height >= 510 ? 2.5 : 1.5) * rowPitch - 13, -270, -3)
       : !compact && mine ? clamp((height / 2 - 3) / z - 2.5 * rowPitch, -140, -4) : -4;
     // The overview is a return destination too. A short list may not have
     // the neighboring lanes assumed by the preferred opening offset.
@@ -99,6 +109,11 @@ export class CameraDriver {
   resize(size: Size) {
     if (size.width < 1 || size.height < 1) return;
     const before = this.d, home = this.zero;
+    const width = this.root?.clientWidth || size.width;
+    // The full-width timeline and the detail rail share a viewport.
+    // Opening the rail must not refit a saved task against the timeline.
+    const resized = this.viewportWidth !== width || before.height !== size.height;
+    this.viewportWidth = width;
     if (size.width !== before.width || size.height !== before.height) this.zoomPath = undefined;
     this.d = size;
     this.zero = this.start();
@@ -118,7 +133,7 @@ export class CameraDriver {
     };
     if (this.initial) this.c = this.zero;
     else if (!this.moving) this.c = refit(this.c);
-    if (this.stack.length) this.stack = this.stack.map(entry => ({ ...entry, c: refit(entry.c) }));
+    if (resized && this.stack.length) this.stack = this.stack.map(entry => ({ ...entry, c: refit(entry.c) }));
     this.notify();
   }
   /** Restore an observation saved in this browser. Only places and business
@@ -200,6 +215,12 @@ export class CameraDriver {
       y: route.center.y + (this.middle.y - this.dock.y) / this.c.z };
   }
   get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
+  // The overview uses the full calendar. Entering a requirement reserves
+  // a rail. Measure its CSS width before calculating the target camera.
+  private get detailSize(): Size {
+    const rail = this.root?.querySelector<HTMLElement>('[data-rail-size]');
+    return rail && rail.offsetWidth ? { ...this.d, width: this.d.width - rail.offsetWidth } : this.d;
+  }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
   // A lane starts above its geometric half-pitch to fit the title above the rail.
   get inlineLift() { return this.handset ? 14 : 9; }
@@ -212,7 +233,7 @@ export class CameraDriver {
   get aligned() {
     const c = this.backdrop ?? this.c;
     return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
-      !!this.root && this.root.clientWidth >= 960 && this.d.width < this.root.clientWidth - 200;
+      !!this.root && this.root.clientWidth >= 960 && this.indexOpen;
   }
   get origin() { return this.zero; }
   get middle() { return { x: this.d.width / 2, y: this.d.height / 2 }; }
@@ -550,7 +571,7 @@ export class CameraDriver {
     const filter = this.visible.includes(route) ? this.c.filter : route.row.r.lifecycle;
     const focus = resolveFocus(this.world, node.key);
     if (focus) {
-      this.move({ ...this.c, ...phaseWindow(this.view, this.d, focus, this.c.time), key: node.key,
+      this.move({ ...this.c, ...phaseWindow(this.view, this.detailSize, focus, this.c.time), key: node.key,
         scroll: event ? undefined : 0, event, filter },
         340, () => this.focus(event ?? node.key), undefined, true);
       return;
@@ -592,7 +613,7 @@ export class CameraDriver {
     this.move({ ...goal, trace }, 385, () => this.focus(), undefined, true);
   }
   private routeScale(route: { left: number; right: number }) {
-    const width = this.d.width;
+    const width = this.detailSize.width;
     const margin = Math.min(96, width * .14);
     return clamp((width - 2 * margin) / Math.max(unit, route.right - route.left), minZoom, 3.6);
   }
@@ -602,8 +623,10 @@ export class CameraDriver {
     const l = Math.min(...rows.map(r => r.left)) - 60, r = Math.max(...rows.map(r => r.right)) + 60;
     const t = Math.min(...rows.map(r => r.center.y)) - 140, b = Math.max(...rows.map(r => r.center.y)) + 140;
     const z = clamp(Math.min(this.d.width / (r - l), (this.d.height - 32) / (b - t)), minZoom, 1.3);
-    const time = savedTime((this.d.width - 88) / ((r - l) * z), z);
-    return { x: (l + r) / 2, y: (t + b) / 2, time, z };
+    // Tight rows need space for the requirement name before the time track.
+    const inset = this.aligned && !this.gutter && z * rowPitch < 78 ? Math.min(255, this.d.width * .23) : 0;
+    const time = savedTime((this.d.width - 88 - inset) / ((r - l) * z), z);
+    return { x: (l + r) / 2 - inset / (2 * time * z), y: (t + b) / 2, time, z };
   }
   fit() {
     const frame = this.overviewFrame();
