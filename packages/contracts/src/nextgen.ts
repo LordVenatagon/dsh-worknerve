@@ -11,6 +11,20 @@ export type BusinessTarget = Readonly<{
   requirementId: string;
   id: string;
 }>;
+/** Optional display grouping for a NextGen client composition. References
+ * are resolved against the viewer's current projection. This type is not a
+ * snapshot field, a transport extension, or a way to supply facts or code.
+ * Keep a shared document's requirement context in each reference. */
+export type NextGenMapLayer = Readonly<{
+  id: string;
+  label: string;
+  targets: readonly Readonly<{
+    requirementId: string;
+    kind: 'task' | 'document' | 'event' | 'evidence' | 'activity';
+    id: string;
+  }>[];
+}>;
+
 export type NativeAddress = Readonly<{ workspaceId: string; sessionId: string }>;
 export type VerifiedSession = NativeAddress & Readonly<{ namespace: string; createdAt: number }>;
 export type BindingAction = 'attach' | 'focus' | 'clear' | 'detach';

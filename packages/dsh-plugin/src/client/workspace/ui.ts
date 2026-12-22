@@ -2,12 +2,14 @@ import { msg } from './locale.ts';
 import type { LocatedTarget } from './scene.ts';
 import type { Summary } from './signals.ts';
 import type { Spotlight } from './attention.ts';
+import type { LayerSelection, LayerView, FactSet } from './layerModel.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
 import { type CameraDriver } from './camera.ts';
 import { type Target, type View } from './data.ts';
 import type { MineItem, PersonalWork } from './personal.ts';
 
 const strokes: Record<string, string> = {
+  complete: 'M4 10l4 4 8-9',
   options: 'M2.5 6H6m4 0h7.5M2.5 14H10m4 0h3.5M6 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0m4 8a2 2 0 1 0 4 0 2 2 0 0 0-4 0',
   play: 'M5 3.5 16 10 5 16.5Z',
   pause: 'M7 4v12m6-12v12',
@@ -47,6 +49,16 @@ export type UI = {
   h: AtlasH;
   v: View;
   nav: CameraDriver;
+  dayCursor?: number;
+  records: boolean;
+  layers: LayerView & {
+    choosing: boolean;
+    choose(): void;
+    select(enabled: LayerSelection): void;
+    inspect(set: FactSet): void;
+    visit(target: Target): void;
+  };
+  toggleRecords: () => void;
   chooseStage: (keys: string[]) => void;
   chooseRecord: (task: string, keys: string[]) => void;
   open: (target: Target) => void;

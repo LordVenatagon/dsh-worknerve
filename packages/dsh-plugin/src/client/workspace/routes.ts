@@ -1,5 +1,7 @@
 import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
+import { layerLabels } from './layerView.ts';
+import { nameSlot, type NameSlot } from './timeline.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
 import { clamp, ownsDate, projection, rowPitch, calendarMarksFit, smooth, unit, type Node, type Point } from './geometry.ts';
@@ -9,7 +11,7 @@ import { guide, traceInfo, ways } from './connections.ts';
 import { packCaptions, captionWidth } from './rail.ts';
 import { at, avatar, icon, type UI } from './ui.ts';
 
-export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
+export function calendar({ h, v, nav, summary, records }: UI, scope: Scope, cursor: (at?: number) => void) {
   const { x, inverse, px } = projection(nav.lens, nav.d);
   const w = nav.d.width;
   const start = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
@@ -35,11 +37,13 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     if (tone !== 'weekday' && px >= 8) ticks.push(h('span', { key: 'shade/' + date, className: 'wn-day-shade',
       'aria-hidden': true, 'data-calendar-kind': tone, style: { left: pos - px/2, width: px } }));
     if (px <= 117 && px >= 26 && pos >= margin + 13 && pos < w - 13) {
-      const wd = off || (current && px < 39 ? msg('今') : weekday(dow, px < 38));
+      const wd = weekday(dow, px < 60);
       const milestones = scope.milestones.get(date) ?? 0;
       const events = scope.daily.get(date)?.length ?? 0;
       const detail = meta + ' · ' + n + msg(' 项计划交付 · ') + milestones + msg(' 个下一节点 · ') + events + msg(' 条动态');
-      const caption = off || (current ? msg('今天') : wd);
+      const narrowDay = language() === 'en' && px < 40;
+      const caption = narrowDay && exception?.kind === 'workday' && px < 34 ? 'W'
+        : off || (current ? msg(narrowDay ? '今' : '今天') : narrowDay ? wd.slice(0, 2) : wd);
       if (nav.handset && px >= 40) {
         // One finger-sized day target. The date panel also offers centering.
         const heading = current || date.endsWith('-01') ? md(date) : +date.slice(8);
@@ -74,7 +78,7 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
     if (anchor < margin + pad || anchor > w - pad || (!current && (i % step !== 0 || px <= 117 && Math.abs(pos - u) < (px > 80 ? 47 : px < 39 ? 12 : 20) + pad))) continue;
     const text = current ? px > 80 ? msg('今天 ') + md(date) : px < 39 ? date.slice(8) : md(date)
       : px > 117 ? md(date) + ' ' + weekday(dow) + (off ? ' · ' + off : '')
-      : date.endsWith('-01') || step >= 4 ? md(date) : date.slice(8);
+      : date.endsWith('-01') && px >= 42 || step >= 4 ? md(date) : date.slice(8);
     ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: msg('定位 ') + meta,
       'aria-label': msg('定位 ') + meta, 'data-calendar-kind': tone,
       onClick: () => nav.locate(i + .5), 'aria-current': current ? 'date' : undefined,
@@ -98,7 +102,20 @@ export function calendar({ h, v, nav, summary }: UI, scope: Scope) {
         (room >= 195 || period === 'month' && room >= 105) && h('span', null, name), h('b', null, main), extra));
     }
   }
-  return h('div', { className: 'wn-calendar', 'data-ruler': '', 'aria-label': msg('日期标尺，滚轮调整时间精度') },
+  const follow = nav.aligned && !records && px >= 26 && px <= 117;
+  const clear = () => cursor();
+  return h('div', { className: 'wn-calendar', 'data-ruler': '',
+    onPointerMove: follow ? (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || e.buttons || nav.moving) return;
+      const local = e.clientX - (e.currentTarget as HTMLElement).getBoundingClientRect().left;
+      cursor(local < margin ? undefined : Math.floor(inverse({ x: local, y: 0 }).x / unit));
+    } : undefined,
+    onFocus: follow ? (e: FocusEvent) => {
+      const data = (e.target as HTMLElement).dataset;
+      const date = data.daySummary || data.date;
+      cursor(date ? Math.floor(day(date)) : undefined);
+    } : undefined,
+    onPointerLeave: clear, onPointerDown: clear, onBlur: clear, onWheel: clear, 'aria-label': msg('日期标尺，滚轮调整时间精度') },
     h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: (language() === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + v.today + msg(' · 交付状态按此日计算'), onClick: () => nav.locate(day(v.today)) }, h('b', null, calendarMonth(mid, true)),
       h('small', null, v.todayLabel + ' ' + md(v.today))), ticks);
 }
@@ -109,9 +126,24 @@ type Box = { x: number; y: number; w: number; h: number; reserved?: boolean };
 type Label = {
   key: string; node?: Node; pt: Point; priority: number; alpha: number; className: string;
   w: number; h: number; offsets: number[][]; content: unknown; hint: string; onClick: () => void;
-  props?: Record<string, unknown>; hue?: number; anchors?: number[];
+  props?: Record<string, unknown>; hue?: number; anchors?: number[]; anchorX?: number;
 };
 const collision = (a: Box, b: Box) => Math.abs(a.x - b.x) * 2 < a.w + b.w + 5 && Math.abs(a.y - b.y) * 2 < a.h + b.h + 4;
+
+// A time label may give up space on either side of its own anchor.
+// Never slide the underlying fact into a neighbouring day to make it fit.
+function fitAnchoredLabel(box: Box, anchor: number, obstacles: Box[]) {
+  let left = box.x - box.w / 2, right = box.x + box.w / 2;
+  for (const other of obstacles) {
+    if (!collision(box, other)) continue;
+    if (other.x < anchor) left = Math.max(left, other.x + other.w / 2 + 3);
+    else right = Math.min(right, other.x - other.w / 2 - 3);
+  }
+  if (right - left < 54 || anchor < left || anchor > right) return false;
+  box.x = (left + right) / 2;
+  box.w = right - left;
+  return true;
+}
 
 function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], overviewOpen: boolean) {
   const { nav, h } = ui;
@@ -134,6 +166,7 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
       if (!nav.handset && nav.stack.length && box.y - box.h / 2 < 64 && box.x - box.w / 2 < (nav.selected ? (compact ? 320 : 448) : 64)) continue;
       if (nav.c.trace && box.y - box.h / 2 < (w > 880 ? 66 : 133) && box.x + box.w / 2 > w - 386) continue;
       if (overviewOpen && box.x + box.w / 2 > w - 239 && box.y + box.h / 2 > height - 140) continue;
+      if (l.anchorX != null && (!fitAnchoredLabel(box, l.anchorX, taken) || !fitAnchoredLabel(box, l.anchorX, pins))) continue;
       if (taken.some(other => collision(box, other))) continue;
       if ((l.priority < 96 || l.className.startsWith('wn-spot') || l.className.startsWith('wn-leaf')) && pins.some(other => collision(box, other))) continue;
       selected = box;
@@ -145,8 +178,11 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
     const n = l.node;
     const personal = l.key.startsWith('my-work/');
     const dx = x - selected.x, dy = y - selected.y;
+    const align = l.className === 'wn-short-interval' && !dy ? dx > 0 ? 'flex-end' : 'flex-start' : undefined;
     buttons.push(h('button', { type: 'button', key: l.key, className: 'wn-label ' + l.className,
-      style: { ...at(selected.x, selected.y), opacity: l.alpha, width, pointerEvents: l.alpha > .48 ? 'auto' : 'none' },
+      style: { ...at(selected.x, selected.y), opacity: l.props?.['data-under-day'] === false ? .43 : l.alpha,
+        width: selected.w, '--tick': l.anchorX == null ? undefined : (l.anchorX - selected.x + selected.w / 2) + 'px',
+        justifyContent: align, pointerEvents: l.alpha > .48 ? 'auto' : 'none' },
       tabIndex: l.alpha > .48 ? 0 : -1,
       'data-ink': l.hue, 'data-place': n?.key, 'data-label': l.key, 'data-hint': l.hint, 'aria-label': l.hint,
       onMouseEnter: () => ui.hover(n?.key ?? null), onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
@@ -176,6 +212,7 @@ export function routes(ui: UI, overviewOpen = false) {
   const { point } = projection(nav.c, nav.d);
   const located = nav.located;
   const labels: Label[] = [], buttons: unknown[] = [], pins: Box[] = [];
+  const slots = new Map<string, NameSlot>();
   const on = (p: Point, pad = 0) => p.x > -pad && p.x < width + pad && p.y > -pad && p.y < height + pad;
   const overview = 1 - smooth(2.29, 3.15, z);
   const selected = nav.selected;
@@ -198,17 +235,28 @@ export function routes(ui: UI, overviewOpen = false) {
       buttons.push(inlineRoute(ui, route, middle.y));
       continue;
     }
-    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom } = stageMarks(ui, route, middle.y);
+    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom, dates } = stageMarks(ui, route, middle.y);
+    const slot = nav.aligned && !ui.records && rowPitch * z < 78
+      ? nameSlot(width, name, (ui.marks.has(r.id) ? 33 : 0)
+        + (ui.layers.enabled && ui.layers.rows.has(r.id) ? 54 : 0), reserved, dates, rowPitch * z) : undefined;
+    if (slot) slots.set(r.id, slot);
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
       buttons.push(...targets);
       pins.push(...reserved);
     }
     if (!nav.backdrop && nav.aligned) for (const item of short) {
       const { s, x, y, duration, hint } = item;
-      labels.push({ key: 'duration/' + s.id + '/' + x, node: s, pt: { x, y }, hue, priority: 94,
-        alpha: 1, w: measure(duration, 12) + 23, h: 22, offsets: [[0,29],[-43,29],[43,29],[0,-30],[-43,-30],[43,-30]],
-        className: 'wn-short-interval', hint, anchors: [x], props: { title: hint, 'data-short-span': s.id },
-        onClick: () => nav.go(s), content: duration });
+      const cursor = ui.dayCursor;
+      if (!ui.records && z < .52) continue;
+      const text = ui.records ? duration : s.source.title + '  ' + duration;
+      const labelWidth = captionWidth(text, 13) - (ui.records ? 0 : 10);
+      const space = labelWidth / 2 + 4 + Math.max(14, item.length / 2);
+      labels.push({ key: 'duration/' + s.id + '/' + x, node: s, pt: { x, y }, hue, priority: ui.records ? 94 : 97,
+        alpha: 1, w: labelWidth, h: 22, offsets: ui.records ? [[0,29],[-43,29],[43,29],[0,-30],[-43,-30],[43,-30]]
+          : [[space,0],[-space,0], ...(y <= middle.y ? [[0,32]] : [])],
+        className: 'wn-short-interval', hint, anchors: ui.records ? [x] : undefined, props: { title: ui.records ? hint : undefined, 'data-short-span': s.id,
+          'data-under-day': cursor == null ? undefined : s.timing.bands.some(b => b.from < cursor + 1 && b.to > cursor) },
+        onClick: () => nav.go(s), content: text });
     }
     const chosen = located?.req === r.id ? located : undefined;
     const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
@@ -245,8 +293,10 @@ export function routes(ui: UI, overviewOpen = false) {
       const positions = packCaptions(points, width, 5, 12);
       const last = Math.max(point(finish).x, ...reserved.map(b => b.x + b.w / 2), ...points.map(p => Math.max(p.x, (positions.get(p.id) ?? p.x) + p.width / 2)));
       const first = Math.min(point(finish).x, ...reserved.map(b => b.x - b.w / 2), ...points.map(p => Math.min(p.x, (positions.get(p.id) ?? p.x) - p.width / 2)));
-      const amount = Math.max(0, width - last - 12);
-      const lead = first - (middle.y < 68 ? 70 : 15);
+      const limit = slot && slot.left > last ? slot.left : width;
+      const inset = slot && slot.left < first ? slot.left + slot.width : 0;
+      const amount = Math.max(0, limit - last - 12);
+      const lead = first - Math.max(inset, middle.y < 68 ? 70 : 15);
       const after = amount >= 186 || amount >= lead;
       const room = (after ? amount : lead) - 25;
       const when = (next?.plannedDate ? next.title + ' ' + md(next.plannedDate) : '') || msg('待定');
@@ -262,19 +312,27 @@ export function routes(ui: UI, overviewOpen = false) {
       if (expanded) {
         // The overview expands *within* the pointed row. Never cover the
         // preceding requirement or move the calendar underneath the cursor.
-        const half = Math.max(9, Math.floor(z * rowPitch / 2) - 1);
-        const hLabel = Math.min(22, Math.max(16, half - 1));
-        const rail = Math.min(half - hLabel / 2, hLabel / 2 + 6);
+        const half = z * rowPitch / 2 - .5;
+        const clearance = Math.max(5, ...reserved.filter(b => b.y === middle.y).map(b => b.h / 2 + .75));
+        const hLabel = clamp(Math.floor(half - clearance), 11, 22);
+        const rail = Math.min(half - hLabel / 2, hLabel / 2 + clearance);
         buttons.push(h('div', { className: 'wn-far-stages', key: 'names/' + r.id, 'data-overview-row': r.id,
           'data-ink': hue, style: { top: middle.y - half, height: half * 2 } },
           stops.map(s => {
             const center = positions.get(s.id);
             if (center == null) return null;
+            const radius = (points.find(p => p.id === s.id)?.width ?? 0) / 2;
+            if (slot?.above && half - rail - hLabel / 2 < 17
+              && center + radius > slot.left && center - radius < slot.left + slot.width) return null;
+            // A label packed across a different date must never intercept
+            // even the edge of the interval that triggered the expansion.
+            if (reserved.some(b => Math.abs(b.x - center) < radius + b.w / 2
+              && Math.abs(b.y - middle.y + rail) < (b.h + hLabel) / 2 + .4)) return null;
             const px = positioned(s);
             return h('button', { type: 'button', key: s.id, 'data-place': s.key, 'data-overview-stage': s.id,
               className: 'wn-far-phase ' + s.source.state,
               title: [s.source.title, term(phaseState[s.source.state]), s.date && md(s.date)].filter(Boolean).join(' · '),
-              style: { left: center, top: half - rail, height: hLabel }, onClick: () => nav.go(s) },
+              style: { left: center, top: half - rail, height: hLabel, fontSize: Math.min(12, hLabel) }, onClick: () => nav.go(s) },
               h('b', null, s.source.title),
               h('svg', { className: 'wn-leader', 'aria-hidden': true }, h('path', {
                 d: 'M0 ' + hLabel / 2 + ' L' + (px - center) + ' ' + rail, stroke: 'currentColor', fill: 'none' })));
@@ -328,6 +386,25 @@ export function routes(ui: UI, overviewOpen = false) {
           row.docs.length, msg(' 份交付物 · '), row.evs.length, msg(' 条证据'))),
       hint: desc, onClick: jump, props: { 'data-map-req': r.id }
     });
+    if (nav.aligned && !ui.records) {
+      if (nav.backdrop) continue;
+      for (const s of stops) {
+        if (!s.date || !ownsDate(s) || marked.has(s) || grouped.has(s)) continue;
+        const hint = [name, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · ');
+        hit(s, point(s), 28, hint, () => nav.go(s), { 'data-phase': s.id, 'data-parent': r.id, tabIndex: 0 });
+      }
+      if (!tiny && middle.y > -rowPitch * z && middle.y < height)
+        labels.push(...layerLabels(ui, route, middle.y));
+      const peer = stops.find(s => s.dateAnchor && s.id !== s.dateAnchor && grouped.has(s));
+      if (peer?.date && !tiny) {
+        const text = peer.source.title + '  ' + msg('同日 ') + md(peer.date);
+        labels.push({ key: peer.key, node: peer, pt: point(peer), w: captionWidth(text,13) + 15,
+          h: 23, priority: 96, alpha: 1, className: 'wn-lane-note', hint: name + ' · ' + text,
+          props: { 'data-under-day': ui.dayCursor == null ? undefined : Math.floor(day(peer.date)) === ui.dayCursor },
+          offsets: [[115,32],[-115,32],[145,0]], onClick: () => nav.go(peer), content: text });
+      }
+      continue;
+    }
     if (nav.aligned && rowPitch * z >= 124) {
       for (const item of ui.mine?.byReq.get(r.id) ?? []) {
         const task = nav.nodes.get(item.id);
@@ -607,5 +684,5 @@ export function routes(ui: UI, overviewOpen = false) {
       content: h('span', null, h('i', { style: { transform: `rotate(${angle}rad)` } }, icon(h, 'arrow', 15)), caption) });
   }
   const placed = labelLayer(ui, labels, buttons, pins, overviewOpen);
-  return { buttons, placed };
+  return { buttons, placed, slots };
 }

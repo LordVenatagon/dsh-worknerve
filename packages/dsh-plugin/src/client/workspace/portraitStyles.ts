@@ -1,5 +1,21 @@
 // The native DSH navigation owns the first touch target on narrow screens.
 export const portraitStyles = `
+.wn .wn-inline .wn-inline-compact {
+  position: absolute; display: flex; align-items: center; left: 12px; right: 12px; top: var(--ceiling);
+  gap: 9px; overflow: hidden; white-space: nowrap;
+  & button { height: 100%; min-height: 0; white-space: nowrap; font-size: inherit; flex: none; outline-offset: -2px }
+  & .wn-inline-title { display: block; color: var(--text); font-weight: 640; overflow: hidden; text-overflow: ellipsis;
+    flex: 0 1 auto; min-width: min(30%,9em); text-align: start }
+  & [data-current] { color: var(--accent); font-size: .9em; min-width: 0; flex: 0 1 auto }
+  & [data-current] span { overflow: hidden; text-overflow: ellipsis }
+  & .wn-urgent { color: var(--warning) }
+  & .wn-inline-choice { padding: 0 4px; border-radius: 4px; background: var(--wash) }
+  & button:last-child:not([data-current]) { margin-left: auto; font-size: .9em }
+}
+.wn .wn-inline[data-compact=true] {
+  & .wn-inline-pin, & .wn-stage-mark { max-height: var(--pin-height) }
+  & .wn-inline-pin i, & .wn-stage-mark i { max-height: 100% }
+}
 .wn .wn-head.wn-phone-head {
   height: 55px; padding: 0 9px 0 49px; gap: 3px; border: none; flex: none;
   & button { flex: none; min-width: 41px; min-height: 42px; color: var(--body); padding: 0 4px; gap: 3px }
@@ -68,11 +84,14 @@ export const portraitStyles = `
   & .wn-inline-head .wn-inline-mine i { font-size: 12px; padding: 2px 4px }
   & .wn-inline-head .wn-row-news { padding: 0 5px; font-size: 13px; min-height: 27px }
   & button.wn-inline-doc { top: -32px; height: 29px; font-size: 13px; font-weight: 550; border-radius: 6px; gap: 5px }
-  & .wn-inline-phase { top: 15px; min-height: 46px; gap: 4px; font-size: 15px }
-  & .wn-inline-phase small { font-size: 13px }
-  & .wn-inline-phase[data-named=true] { background: none; min-height: 32px; box-shadow: none; top: 17px }
-  & .wn-inline-phase[data-named=true] small { font-size: 12px; text-align: center; white-space: normal; color: var(--muted) }
-  & .wn-inline-phase b { white-space: normal; text-align: center; line-height: 1.3 }
+  & .wn-inline-phase { top: 22px; min-height: 45px; gap: 3px; font-size: 14px; line-height: 1.3; color: var(--body) }
+  &[data-stacked=true] .wn-inline-phase { top: 50px }
+  & .wn-inline-phase.current { background: transparent; box-shadow: none; color: var(--accent) }
+  & .wn-inline-phase small { font-size: 12px; color: var(--muted); white-space: nowrap }
+  & .wn-inline-phase b { white-space: nowrap; text-align: center; line-height: 1.35; font-weight: 600; max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis }
+  & .wn-inline-phase em { margin-right: 6px; font-size: 12px; font-style: normal; color: var(--muted); font-weight: 400 }
+  & .wn-inline-phase.current em { color: var(--accent) }
   & .wn-inline-pin { height: 32px }
   & button.wn-out-of-time { position: absolute; display: inline-flex; padding-inline: 8px; height: 35px; top: -27px;
     font-size: 14px; color: var(--accent); border: 1px solid var(--accent-line); background: var(--paper); gap: 4px; border-radius: 8px }

@@ -256,6 +256,7 @@ export async function readingJourney({ page, app, attr, button, read, assertRest
   await show('13-index');
   await rotate(1440, 900);
   await key('Home');
+  await app().locator('[data-record-layer]').click();
   const desktop = await read();
   const design = attr('material', 'DOC-101-DESIGN');
   await design.click();

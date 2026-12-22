@@ -39,11 +39,18 @@ import { signalStyles } from './signalStyles.ts';
 import { readingStyles } from './readingStyles.ts';
 import { portraitStyles } from './portraitStyles.ts';
 import { indexStyles } from './indexStyles.ts';
+import { inspectTime, timelineLayer } from './timeline.ts';
+import { timelineStyles } from './timelineStyles.ts';
+import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
+import { composeLayers, indexLayers, type FactSet, type LayerIndex, type LayerSelection } from './layerModel.ts';
+import { layerMenu, layerList } from './layerView.ts';
+import { layerStyles } from './layerStyles.ts';
+import { bindLayerIntent, layerIntentStyles, layerPreview, type LayerTip } from './layerIntent.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
 const sheet = (base: string, full: string) => base + exploreStyles + compareStyles
-  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles;
+  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles + timelineStyles + layerStyles + layerIntentStyles;
 const nativeSheet = sheet(styles, '(prefers-reduced-motion: no-preference)');
 const replaySheet = sheet(stylesForMotion('not all'), 'all');
 const stillSheet = sheet(stylesForMotion('all'), 'not all');
@@ -52,7 +59,7 @@ interface Props {
   view: View;
   // A public replay starts at an object in the supplied view, never at a
   // previous tab bookmark. The DSH client does not set this option.
-  replay?: { destination?: Target; sourceNote?: string };
+  replay?: { destination?: Target; sourceNote?: string; onFocusChange?: (id: string) => void };
   control: (action: Exclude<WorkspaceCommand, 'grant'>) => void;
   canRemember: () => boolean;
   markSeen?: (receipt: string) => void;
@@ -62,7 +69,7 @@ interface Props {
   schedule?: ScheduleHealth;
   failure: string;
 }
-type Menu = 'records' | 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
+type Menu = 'overlays' | 'layerItems' | 'records' | 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
 function markTerms(h: any, text: string, query: string) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -73,7 +80,8 @@ function markTerms(h: any, text: string, query: string) {
     .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
 }
 
-export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('./native.ts').NativeUI) {
+export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('./native.ts').NativeUI,
+  customLayers: readonly NextGenMapLayer[] = []) {
   const h = React.createElement;
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
@@ -108,8 +116,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       return current ? [[req, current] as const] : [];
     }));
     const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
+    const [dayCursor, setDayCursor] = React.useState<number | undefined>(undefined);
+    const [records, setRecords] = React.useState(false);
+    nav.indexOpen = indexOpen || !records;
+    const [enabled, setEnabled] = React.useState<LayerSelection>(null);
+    const [bundle, setBundle] = React.useState<FactSet | null>(null);
+    const layerIndex = React.useRef<{ view: View; index: LayerIndex } | null>(null);
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
+    const [lensTip, showLensTip] = React.useState<LayerTip | null>(null);
     const [recordGroup, setRecordGroup] = React.useState<{ task: string; keys: string[] } | null>(null);
     const [stageIds, setStageIds] = React.useState<string[]>([]);
     const [menu, menuSet] = React.useState<Menu>(null);
@@ -264,6 +279,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       const el = root.current!, board = plane.current!;
       nav.root = el;
       const unbind = bindMapInput(nav, el, board);
+      const unbindIntent = bindLayerIntent(board, nav, showLensTip);
       // The native sidebar keeps focus after opening a panel. Move it once
       // so the first map shortcut works without intercepting other DSH tabs.
       if (el.getClientRects().length) el.focus({ preventScroll: true });
@@ -283,6 +299,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           hover(row ?? hit ?? nav.requirementAt(e.clientY - board.getBoundingClientRect().top) ?? null);
           return;
         }
+        if (board.closest('[data-timeline=stages]')) return;
         const el = (e.target as HTMLElement).closest<HTMLElement>('[data-hint]');
         const key = el?.dataset.place;
         if (!key || !el || el.dataset.go || (!el.dataset.pin && !el.dataset.change)) return;
@@ -305,6 +322,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       return () => {
         clearTimeout(timer);
         hoverEvents.abort();
+        unbindIntent();
         unbind();
         nav.stop();
         nav.root = null;
@@ -556,7 +574,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       close();
       nav.locate(when, t.req, t, onCameraReturn(resume, source));
     };
-    const ui: UI = { h, v, nav, native: v.viewer?.nativeSession ? native : undefined,
+    if (layerIndex.current?.view !== v) {
+      layerIndex.current = { view: v, index: indexLayers(v, nav.world.today.readings.byReq, customLayers) };
+    }
+    const visibleIds = new Set(nav.visible.map(route => route.row.r.id));
+    const layers = composeLayers(layerIndex.current.index, visibleIds, enabled);
+    const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
+      layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: setEnabled,
+        inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => visit(target) },
       nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
       syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
@@ -655,7 +680,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const pr = projection(nav.lens, nav.d);
     const { px } = pr;
     layout(() => {
-      if (canvas.current) draw(canvas.current, nav, dark, hot);
+      if (canvas.current) draw(canvas.current, nav, dark, hot, records);
     });
     const focus = local?.route.row ?? whole?.row;
     const summaryCache = React.useRef<{ v: View; query: string; scope: ReturnType<typeof calendarScope> } | null>(null);
@@ -665,7 +690,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       summaryCache.current = { v, query: queryKey, scope: calendarScope(rows, nav.world.today.readings) };
     }
     const scope = summaryCache.current.scope;
-    const ruler = calendar(ui, scope);
+    const ruler = calendar(ui, scope, setDayCursor);
     const changes = new Set([...unread].flatMap(k => nav.world.today.readings.byKey.get(k)?.req ?? []));
     const allActivity = menu === 'updates' && summary.kind === 'activity' && !summary.req
       ? calendarScope(v.rows, nav.world.today.readings) : scope;
@@ -690,6 +715,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       const target = replay?.destination;
       if (target && v.places.has(keyOf(target))) visit(target);
     }, [replay?.destination]);
+    layout(() => {
+      replay?.onFocusChange?.(c.event || c.key);
+    }, [replay?.onFocusChange, c.event, c.key]);
     layout(() => {
       const destination = native?.destination();
       if (!destination || !v.viewer?.nativeSession) return;
@@ -946,7 +974,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       h('rect', { x: mx(start.x), y: my(start.y), width: Math.max(3, mx(end.x) - mx(start.x)),
         height: Math.max(3, my(end.y) - my(start.y)), rx: 3, stroke: 'var(--accent)', strokeWidth: 1.7, fill: 'var(--accent)', fillOpacity: .1 })));
     // A single-column reader occupies the full width, including on tablets.
-    const pocket = (nav.root?.clientWidth ?? nav.d.width) < 960 || (!!(local || whole) && !nav.gutter);
+    const pocket = (nav.root?.clientWidth ?? nav.d.width) < 960 || (!!(local || whole) && !indexOpen);
     const axes = !local && !whole && h('select', { className: 'wn-axis', 'aria-label': msg('缩放方式'), value: zoomAxis,
       onChange: (e: Event) => setZoomAxis((e.target as HTMLSelectElement).value as ZoomAxis) },
       h('option', { value: 'both' }, msg('联动缩放')), h('option', { value: 'time' }, msg('时间精度')),
@@ -962,11 +990,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const localClockButton = h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
       title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => nav.now() }, nav.clock.time);
     const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
+    const timeline = nav.aligned && !records && !whole && !local;
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
+      nav.inlineRows && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       localClockButton, axes, zoom, h('output', { 'aria-live': 'off' }, ratio))
       : h('footer', { className: 'wn-legend' },
       zoom, axes, h('output', { 'aria-live': 'off' }, ratio), localClockButton,
+      timeline && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
+      timeline && h('button', { className: 'wn-all', type: 'button', onClick: () => toggle('index') }, icon(h,'expand',15), msg('需求索引')),
       h('span', { className: 'wn-fill' }),
       local?.branch ? h('div', null,
         h('span', null, icon(h, 'today', 14), v.displayZone),
@@ -975,11 +1007,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('span', null, h('i', { className: 'done' }), msg('实际日期')),
           h('span', null, h('i', null), msg('计划日期')),
           h('span', null, h('i', { className: 'next' }), msg('活动记录')))
-        : h('div', null, h('span', null, h('i', { className: 'sample-span' }), msg('实际执行')),
-        h('span', null, h('i', { className: 'sample-span plan' }), msg('阶段计划')),
-        h('span', null, h('i', { className: 'sample-span tasks' }), msg('任务覆盖')),
-        h('span', null, h('i', { className: 'sample-tick' }), msg('阶段日期')),
-        h('span', null, icon(h, 'flag', 14), msg('计划交付'))),
+        : h('div', { className: 'wn-stage-key' },
+          h('span', null, h('i', { className: 'finished' }, icon(h, 'complete', 13)), msg('已完成')),
+          h('span', null, h('i', { className: 'working' }), msg('当前阶段')),
+          h('span', null, h('i', { className: 'upcoming' }), msg('下一步')),
+          h('span', null, h('i', { className: 'future' }), msg('后续'))),
       h('span', { className: 'wn-fill' }),
       h('button', { type: 'button', className: 'wn-gestures', title: gestures, 'aria-label': gestures,
         onClick: () => toggle('help') }, icon(h, 'help', 15), h('span', null, gestures)));
@@ -990,13 +1022,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (!menu) return null;
       if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': msg('需求索引'), 'data-pane': '',
         className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-      const title = { records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
+      const title = { overlays: msg('图层'), layerItems: msg('图层内容'), records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
         links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作') }[menu];
       return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
         className: 'wn-pop pop-' + menu },
         menu !== 'search' && h('div', { className: 'wn-pop-title' },
           menu === 'updates' && fromMine.current && control(h, 'chevron-left', msg('返回我的工作'), previous),
           (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', msg('关闭'), close)),
+        menu === 'overlays' && layerMenu(ui),
+        menu === 'layerItems' && bundle && layerList(ui, bundle),
         menu === 'records' && recordGroup && recordChoices(ui, recordGroup, close),
         menu === 'stages' && stageChoices(ui, stageIds, close),
         menu === 'digest' && summaryStrip(ui, scope, highlight, focus),
@@ -1081,15 +1115,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
             onClick: () => send('revoke') }, icon(h, 'lock'), msg('撤销合成授权'))),
         menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow, range.current, locateRecord),
         menu === 'help' && h('div', { className: 'wn-info' },
-          h('p', null, msg('点整段进入阶段。实色表示实际执行，虚线表示计划，斜纹表示任务覆盖。左括号表示只知道开始，细刻线和交付旗只标日期。数字可展开同日阶段。')),
-          h('p', null, clock ? msg('倒计时随业务日更新。改期和证据仍按来源记录的时间展示。') : msg('观察日取自合成来源的最近快照。'), msg('索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。')),
-          mine && h('p', null, msg('顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。')),
+          h('p', null, msg('点“图层”叠加任务、交付物和记录。停在阶段上可预览，继续放大时有空间的地方才会显示明细。')),
+          h('p', null, msg('点需求名看完整进度，点时间条看整个阶段。条长代表时长，重叠的阶段分行显示。4/6 表示当前是第 4 个阶段，共 6 个。指向日期可对照当天的阶段，指向条带可核对计划、实际执行或任务覆盖。')),
+          h('p', null, clock ? msg('倒计时随业务日更新。改期和证据仍按来源记录的时间展示。') : msg('观察日取自合成来源的最近快照。'), msg('斜纹是任务覆盖，左括号表示只知道开始时间，刻线只标日期。点日期旁的数字展开同日阶段。')),
+          mine && h('p', null, msg('“我的工作”列出分配给你的未完成任务，包括尚未排期的任务。在宽屏总览切换到“任务与资料”，可沿时间查看任务、文档和改期依据。')),
           h('p', null, msg('地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。')),
           h('p', null, msg('滚动或拖动浏览，Shift + 滚轮横移。点需求、阶段或事件直接进入，Esc 按来路返回。')),
           h('p', null, msg('Ctrl + 滚轮或双指捏合联动缩放。日期栏滚轮、[ / ] 键只调时间，Alt + 滚轮只调行密度。+ / − 使用所选缩放方式。0 查看全图，Home 回到今天。')),
           h('p', null, msg('在需求或阶段内，无论放大多少，按住 Ctrl 向下滚一下即回到进入前的总览。用日期栏滚轮微调时间，也可以按 − 或双指捏拢逐步拉远。点阶段序号切换阶段。')),
           h('p', null, msg('独立进入后，横向拖到阶段边界再继续长滑，松开时切换相邻阶段。反向拉回可取消。也可以点阶段名、按 Shift + 左右键或 Shift + 滚轮切换。')),
-          h('p', null, msg('有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。')),
+          h('p', null, msg('点某轮测试选中记录，再点一次查看来源。上方按实际时间间隔排列，下方按发生顺序阅读。可以沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。')),
           h('p', null, msg('搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。')),
           h('p', null, msg('按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。今天和时刻按设备本地时间（'), v.displayZone, msg('）显示，计划日期和业务判断沿用来源（'), v.snapshot.businessTimeZone, msg('）。休、班优先显示项目日历安排。点日期可查看来源和中国大陆放假调休安排。'))),
         menu === 'search' && h('div', { className: 'wn-finder' },
@@ -1113,6 +1148,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
       'data-task-sources': tasks && '',
+      'data-scrub': ui.dayCursor === undefined ? undefined : String(ui.dayCursor),
+      'data-timeline': !local && !whole && (nav.aligned || nav.inlineRows) ? nav.aligned && records ? 'records' : 'stages' : undefined,
       'data-calendar-sequence': v.snapshot.workCalendar?.sequence,
       'data-today': nav.today, 'data-local-time': nav.clock.time, 'data-evaluation-day': v.today, 'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
@@ -1122,15 +1159,18 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary,
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
-        indexOpen && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
+        timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
+        indexOpen && !timeline && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
         h('div', { className: 'wn-chart' }, ruler,
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
+        !detail && !menu && inspectTime(ui),
+        timeline && timelineLayer(ui, overviewRows?.slots),
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
-        !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap,
+        !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
-        !detail && !menu && preview(ui, tip),
+        !detail && !menu && (timeline || nav.inlineRows ? layerPreview(ui, lensTip) : preview(ui, tip)),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢回总览')), h('b', null, msg('松开回总览'))),
         !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),

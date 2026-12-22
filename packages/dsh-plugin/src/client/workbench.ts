@@ -1,3 +1,4 @@
+import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import { msg } from './workspace/locale.ts';
 import { createAtlasWorkbench, type WorkbenchReact } from './atlas/WorkbenchApp.ts';
 import { atlasIcon } from './atlas/icons.ts';
@@ -13,7 +14,7 @@ export type { WorkbenchReact };
 
 export const WORKNERVE_PANEL_ID = 'worknerve';
 
-export function createWorkbenchPlugin(React: WorkbenchReact) {
+export function createWorkbenchPlugin(React: WorkbenchReact, layers?: readonly NextGenMapLayer[]) {
   const h = (type: any, props: any, ...children: any[]) => React.createElement(type, props, ...children);
 
   function WorkbenchIcon(props: any) {
@@ -40,7 +41,7 @@ export function createWorkbenchPlugin(React: WorkbenchReact) {
       const AtlasWorkbench = createAtlasWorkbench(React, themeBridge);
       // The business map uses the DSH theme. A legacy R101 Host (no NextGen
       // route) falls back to the existing Atlas v1 workbench unchanged.
-      const WorkspaceSurface = createMapApp(React, AtlasWorkbench, themeBridge, createNativeUI(React, ctx));
+      const WorkspaceSurface = createMapApp(React, AtlasWorkbench, themeBridge, createNativeUI(React, ctx), layers);
       // Global main panel keyed by 'worknerve'. Native sidebar row selects this
       // panel through ctx.layout.selectPanel('worknerve'); switching back to a
       // conversation/session leaves this panel without touching its local state.

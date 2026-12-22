@@ -53,7 +53,7 @@ function region(ctx: Context, outline: Point[], color: string, z: number, focus:
   ctx.fill();
 }
 
-export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null) {
+export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null, records = false) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const { lens: c, d } = nav;
@@ -85,16 +85,15 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     const u = x(i * unit);
     const calendar = px >= 8 ? calendarMark(nav.view, iso(i)) : undefined;
     if (px >= 8 && (calendar || dow === 6 || dow === 0)) {
-      ctx.fillStyle = calendar?.kind === 'holiday' ? (dark ? '#977bff26' : '#8368cd18')
+      ctx.fillStyle = calendar?.kind === 'holiday' ? (dark ? '#977bff15' : '#8368cd0d')
         : calendar ? (dark ? '#e3af551a' : '#eab45812')
-        : (dark ? '#9db9ff0e' : '#6784a413');
+        : (dark ? '#9db9ff09' : '#6784a409');
       ctx.fillRect(u, 0, px, h);
     }
     if (dow === 1 || px >= 36) line({ x: u, y: 0 }, { x: u, y: h },
       dark ? (dow === 1 ? '#ffffff13' : '#ffffff07') : (dow === 1 ? '#49697a15' : '#49697a08'), 1);
   }
-  ctx.setLineDash([4, 3]);
-  line({ x: x(today), y: 0 }, { x: x(today), y: h }, accent + 'aa', 1.5);
+  line({ x: x(today), y: 0 }, { x: x(today), y: h }, accent + '8c', 1);
   ctx.setLineDash([]);
   // A focused phase uses this same calendar grid. Its parent line and
   // branches keep their dates in the interactive foreground.
@@ -104,9 +103,10 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     && y(r.center.y + 172) > -160 && y(r.center.y - 172) < h + 160);
   const chosen = nav.backdrop ? nav.nodes.get(nav.backdrop.key) : nav.selected;
   const hovered = hot && nav.nodes.get(hot);
+  const simple = nav.aligned && !records;
   ctx.globalAlpha = nav.backdrop ? nav.fade : 1;
   if (nav.aligned || nav.inlineRows) for (const r of routes) {
-    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.inlineLift : 0);
+    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.rowLift : 0);
     if (top > h || top < -rowPitch * z) continue;
     if (hovered && hovered.req === r.row.r.id) {
       ctx.fillStyle = dark ? '#ffffff08' : '#3669a609';
@@ -164,7 +164,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     ctx.save();
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
     const end = point(r.finish);
-    if (r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
+    if (!simple && r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
       ctx.globalAlpha = alpha * smooth(1.06, 1.66, z);
       const history = r.changes.map(point);
       const old = point(r.original);
@@ -179,7 +179,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       }
     }
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
-    for (const e of r.events) if (z > 1.47) arc(ctx, point(e), 3, paper, color, 1.5);
+    for (const e of r.events) if (!simple && z > 1.47) arc(ctx, point(e), 3, paper, color, 1.5);
     for (const stop of r.stops) {
       const p = point(stop);
       if (!chosen?.phase || chosen.req !== req.id || chosen.phase !== stop.key) continue;
@@ -250,7 +250,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       const size = clamp(10 * z, 3, 11);
       line({ x: pt.x, y: pt.y - size }, { x: pt.x, y: pt.y + size }, color, 2);
     }
-    if (on(end) && calendarMarksFit(c)) {
+    if (!simple && on(end) && calendarMarksFit(c)) {
       const top = end.y - (nav.inlineRows ? 21 : 29);
       line({ x: end.x, y: end.y }, { x: end.x, y: top }, r.row.late ? late : color, 1.7);
       ctx.beginPath(); ctx.moveTo(end.x, top); ctx.lineTo(end.x + 13, top + 4);

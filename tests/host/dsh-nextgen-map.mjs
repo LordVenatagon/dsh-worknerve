@@ -520,7 +520,14 @@ async function regression() {
   await key('Home');
   const pathHome = await read();
 
-  // Personal default view: the authenticated host binds the synthetic demo
+  await expect(app()).toHaveAttribute('data-timeline', 'stages');
+  await expect(app().locator('[data-mine-req][data-mine-task]')).toHaveCount(9);
+  const assigned = app().locator('[data-mine-list="R-104"]');
+  await expect(assigned).toContainText('全量回归');
+  await assigned.click({ trial: true });
+  await app().getByRole('button', { name: '任务与资料', exact: true }).click();
+  await expect(app()).toHaveAttribute('data-timeline', 'records');
+  // The task layer uses the same authenticated host and synthetic demo
   // viewer to 周岚. Her dated work uses the shared calendar at the
   // aligned scale. Unscheduled and offscreen work stays discoverable by name.
   // zooming out collapses details to counts while all requirements remain.
@@ -585,7 +592,10 @@ async function regression() {
   await key('Home');
   await assertRestored(mineHome, 'personal home after overview');
   evidence.personal = { viewer: 'P-ZHOU', binding: 'synthetic-demo', current: 7, later: 2 };
-  evidence.events.push('personal default view, explicit ownership, locate any task, return to my work, collapse on zoom out');
+  await app().getByRole('button', { name: '阶段时间线', exact: true }).click();
+  await expect(app()).toHaveAttribute('data-timeline', 'stages');
+  await assertRestored(pathHome, 'switch layers without losing the observed day');
+  evidence.events.push('personal task layer, explicit ownership, locate any task, return to my work, collapse on zoom out');
 
   // Representative verification path inside one complex requirement:
   // failed test round → real dependency to the development task → readable

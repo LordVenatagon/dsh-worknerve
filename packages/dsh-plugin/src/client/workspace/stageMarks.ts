@@ -1,6 +1,6 @@
 import { msg, term } from './locale.ts';
-import { iso, md, phaseState } from './data.ts';
-import { calendarMarksFit, clamp, ownsDate, projection, unit, type Route, type Stop } from './geometry.ts';
+import { day, iso, md, phaseState } from './data.ts';
+import { calendarMarksFit, clamp, ownsDate, projection, rowPitch, unit, type Route, type Stop } from './geometry.ts';
 import { phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { icon, type UI } from './ui.ts';
 import { phaseSummary } from './phaseTime.ts';
@@ -73,22 +73,31 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   const right = Math.max(0, ...dates, ...reserved.map(b => b.x + b.w / 2));
   const side = (phone || !calendarMarksFit(nav.c)) && groups.length > 0 && (left >= 43 || right <= width - 43);
   const before = left >= 43 && (right > width - 43 || small && !nav.aligned && left < width - right);
-  for (const group of side && (small || groups.length > 1) ? [stops] : groups) {
+  // On dense handheld rows put one chooser in the heading. The normal
+  // hit area would cover both the requirement name and its time span.
+  const inHeader = phone && small && groups.length > 0;
+  let inlineChoice: unknown;
+  for (const group of inHeader || side && (small || groups.length > 1) ? [stops] : groups) {
     const ids = group.map(s => s.id);
     const problem = group.some(s => risk(ui, s));
     const anchor = (x(group[0].x) + x(group.at(-1)!.x)) / 2;
     const center = side ? (before ? left - 22 : right + 22) : clamp(anchor, 19, width - 19);
     // Account for the expanded touch area as well as the paint. If a row
     // reaches both viewport edges, place the chooser above its top lane.
-    const top = side ? y : Math.min(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
+    const top = side ? y + (small && !phone ? clamp(rowPitch * nav.c.z / 2 - 9, 0, 6) : 0) : nav.aligned && !ui.records && !small
+      ? Math.max(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
+        .map(b => b.y + b.h / 2 + 16)) : Math.min(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
       .map(b => b.y - b.h / 2 - 16));
-    reserved.push({ x: center, y: top, w: 38, h: 23, reserved: true });
+    if (!inHeader) reserved.push({ x: center, y: top, w: 38, h: small ? 17 : 23, reserved: true });
     const label = group.map(s => s.source.title + (s.date ? ' ' + md(s.date) : '')).join('、');
-    targets.push(h('button', { ...attrs, key: 'group/' + group[0].id, className: 'wn-stage-group',
+    const choice = h('button', { ...attrs, key: 'group/' + group[0].id, className: inHeader ? 'wn-inline-choice' : 'wn-stage-group',
+      'data-under-day': ui.dayCursor == null ? undefined : group.some(s => s.date && Math.floor(day(s.date)) === ui.dayCursor),
       'data-stage-group': row.r.id, 'data-risk': problem, 'data-place': group[0].id,
-      'data-small': small, title: label, 'aria-label': row.r.title + msg(' · 选择阶段 · ') + label + (problem ? msg(' · 需关注') : ''),
-      style: { top, left: center },
-      onClick: () => ui.chooseStage(ids) }, problem && icon(h, 'alert', 12), group.length));
+      'data-small': small, title: msg('选择阶段') + ' · ' + label, 'aria-label': row.r.title + msg(' · 选择阶段 · ') + label + (problem ? msg(' · 需关注') : ''),
+      style: inHeader ? undefined : { top, left: center },
+      onClick: () => ui.chooseStage(ids) }, icon(h, 'layers', 12), group.length);
+    if (inHeader) inlineChoice = choice;
+    else targets.push(choice);
   }
   if (nav.aligned && !phone && !small && (x(route.left) > width || x(route.right) < 0)) {
     const before = x(route.right) < 0;
@@ -98,6 +107,6 @@ export function stageMarks(ui: UI, route: Route, y: number) {
       onClick: () => nav.locate(edge / unit) },
       before && icon(h, 'chevron-left', 14), msg('定位进度 '), md(iso(edge / unit)), !before && icon(h, 'chevron-right', 14)));
   }
-  return { targets, named, marked, grouped, short, reserved,
+  return { targets, named, marked, grouped, short, reserved, dates, inlineChoice,
     leftRoom: left - (side && before ? 41 : 0), rightRoom: width - right - (side && !before ? 41 : 0) };
 }

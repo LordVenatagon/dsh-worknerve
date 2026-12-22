@@ -6,7 +6,8 @@ body { font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-ser
 .guide {
   display: flex; align-items: center; gap: 22px; flex: none;
   padding: 10px 16px max(10px, env(safe-area-inset-bottom));
-  background: #153540; color: #f2faf9; font-variant-numeric: tabular-nums;
+  background: light-dark(#f7f9fb,#15191f); color: light-dark(#3b4755,#dae4ec);
+  box-shadow: inset 0 1px light-dark(#e1e6ed,#343a43); font-variant-numeric: tabular-nums;
 }
 .guide nav, .extras, .cue, .progress { display: flex; align-items: center; }
 .guide nav { gap: 4px; }
@@ -15,23 +16,27 @@ body { font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-ser
   color: inherit; font: inherit; text-decoration: none; cursor: pointer; white-space: nowrap;
   border: none; border-radius: 7px; padding: 0 11px; min-height: 36px; background: transparent;
 }
-.guide :is(a, button) { color: #d5e6ea; }
-.guide :is(a, button):hover { background: #284c57; color: white; }
-.guide a[aria-current] { color: #fff; background: #335661; font-weight: 600; }
-.guide a[aria-current] svg { color: #9df2db; }
+.guide :is(a, button) { color: light-dark(#506071,#bdcad7); }
+.guide :is(a, button):hover { background: light-dark(#e8edf2,#303843); color: light-dark(#192932,#fff); }
+.guide a[aria-current] { color: light-dark(#14212c,#fff); background: light-dark(#fff,#2c343f);
+  box-shadow: inset 0 0 0 1px light-dark(#dce2e7,#424953),0 1px 3px #17212c09; font-weight: 600; }
+.guide a[aria-current] svg, .guide .open-stage { color: light-dark(#007364,#79e9ce); }
+.guide .open-stage { margin-left: 6px; padding: 0 3px; min-height: 24px; gap: 2px; font-weight: 600; }
+.guide .open-stage svg { width: 14px; }
 .cue { flex: 1; gap: 12px; line-height: 1.5; }
-.cue::before { content: ""; width: 1px; height: 23px; background: #54717b; margin-right: 6px; }
+.cue::before { content: ""; width: 1px; height: 23px; background: light-dark(#d2dae1,#53606a); margin-right: 6px; }
 .progress { gap: 3px; }
-.progress i { width: 10px; height: 4px; border-radius: 2px; background: #557680; }
-.progress i[data-reached=true] { background: #83e3c7; }
+.progress i { width: 10px; height: 4px; border-radius: 2px; background: light-dark(#d0d9df,#4f5d68); }
+.progress i[data-reached=true] { background: light-dark(#128571,#83e3c7); }
 .extras { margin-left: auto; }
 .extras button, .demo-info .dismiss { min-width: 36px; padding: 0; }
 .guide .advance, .demo-info .advance, .blocked .advance {
   background: #a1f0d9; color: #073b34; font-weight: 600; padding-inline: 14px;
 }
-.guide .advance { margin-left: auto; }
-.advance:hover, .guide .advance:hover { color: #073b34; background: #c3f8e9; }
-.guide :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.guide .advance { margin-left: auto; color: light-dark(#fff,#073b34); background: light-dark(#007365,#9de8d2); }
+.guide .advance:hover { color: light-dark(#fff,#073b34); background: light-dark(#065e54,#c3f8e9); }
+.demo-info .advance:hover, .blocked .advance:hover { color: #073b34; background: #c3f8e9; }
+.guide :focus-visible { outline: 2px solid light-dark(#007365,#fff); outline-offset: 2px; }
 .blocked { display: grid; height: 100%; justify-items: center; align-content: center; padding-inline: 16px; }
 .demo-info {
   box-sizing: border-box; width: min(480px, 94vw); padding: 28px; color: inherit;
@@ -62,12 +67,13 @@ body { font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-ser
 }
 @media (max-width: 920px) {
   .guide { flex-wrap: wrap; gap: 3px; padding-top: 4px; }
-  .cue { order: 1; flex-basis: 100%; min-height: 40px; gap: 8px; }
+  .cue { order: 1; flex-basis: 100%; min-height: 44px; gap: 8px; }
   .guide .advance { padding-inline: 10px; }
 }
 @media (max-width: 470px) {
   .guide { padding-inline: 8px; }
   .guide nav { gap: 1px; }
+  .guide .open-stage { margin-left: 0; }
   .guide a { padding-inline: 7px; }
   .guide nav svg, .guide .advance svg { display: none; }
   .demo-info { padding: 22px 18px; }

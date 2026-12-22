@@ -5,7 +5,7 @@ export const stylesForMotion = (reducedMotion: string) => `
 .wn {
   --paper: #fff; --canvas: #fbfcfe; --rail: #fbfcfd; --wash: #f1f5f8;
   --line: #dae2e9; --fine: #e9eef3; --grid: #edf1f5; --weekend: #f6f8fb;
-  --text: #172c3b; --body: #354b5c; --muted: #586d7d; --subtle: #b7c5cf;
+  --text: #1d222a; --body: #3e4753; --muted: #626b78; --subtle: #b7c5cf;
   --accent: #007365; --accent-bg: #e0f3ee; --accent-line: #99d2c7;
   --warning: #a84a17; --warn-bg: #fff0e4; --danger: #b43632; --red-bg: #fff0ed;
   --blue: #466596; --purple: #6c609c; --route: var(--accent);
@@ -39,7 +39,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-menu .wn-language-row button[aria-pressed=true] { background: var(--paper); color: var(--accent); font-weight: 600;
     box-shadow: 0 1px 3px #0f233425, inset 0 0 0 1px var(--accent-line) }
   &[data-theme=dark] {
-    color-scheme: dark; --paper: #1b242d; --canvas: #19222b; --rail: #202b35; --wash: #2a3845;
+    color-scheme: dark; --paper: #191d23; --canvas: #171c22; --rail: #20252c; --wash: #2a3038;
     --line: #3d4a55; --fine: #313f4c; --grid: #2b3743; --weekend: #202b36;
     --text: #ebf3f9; --body: #cad8e6; --muted: #a8bdce; --subtle: #5a7185;
     --accent: #61dac0; --accent-bg: #223f3f; --accent-line: #39887b;
@@ -116,7 +116,9 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-calendar:has(.wn-hour) .wn-date { height: 21px; top: 3px }
   & .wn-content { display: flex; flex: 1; min-height: 0 }
   & .wn-chart { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden }
-  & .wn-index { width: clamp(288px,22.3%,382px); display: flex; flex-direction: column; background: var(--paper);
+  & [data-rail-size] { position: absolute; visibility: hidden; pointer-events: none }
+  & [data-rail-size], & .wn-index { width: clamp(288px,22.3%,382px) }
+  & .wn-index { display: flex; flex-direction: column; background: var(--paper);
     border-right: 1px solid var(--line); container-type: size }
   & .wn-expand.mobile { display: none }
   & .wn-pop.pop-index { inset: 0 auto 0 0; width: min(356px,100%); border-radius: 0; height: 100%; max-height: 100% }
