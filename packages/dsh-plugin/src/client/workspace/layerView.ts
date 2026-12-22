@@ -36,12 +36,17 @@ export function layerMenu({ h, layers }: UI) {
       h('button', { type: 'button', onClick: layers.choose }, msg('完成'))));
 }
 
+// A group can move to a different slot or change its leading fact. Only
+// the same set of occurrences still identifies the original opener.
+const groupLabel = (keys: string[]) => 'layer/' + JSON.stringify([...keys].sort());
+
 // This is also the fallback for undated or suppressed labels. Resolve keys
 // afresh on every view revision instead of retaining business content.
 export function layerList({ h, v, layers }: UI, set: FactSet) {
   const facts = layers.pick(set);
   if (!facts.length) return h('p', { className: 'wn-info' }, msg('当前范围内没有可见记录。'));
-  return h('div', { className: 'wn-layer-list' },
+  return h('div', { className: 'wn-layer-list', 'data-return-layer': set.req,
+    'data-return-label': set.keys && groupLabel(set.keys) },
     h('h3', null, v.req.get(set.req)?.title, ' · ', facts.length),
     ...facts.map(fact => h('button', { type: 'button', key: fact.key, 'data-layer-item': fact.target.id,
       onClick: () => layers.visit(fact.target) }, icon(h, fact.target.kind),
@@ -95,7 +100,8 @@ export function layerLabels(ui: UI, route: Route, y: number) {
     const start = clamp(anchor - w / 2, left, left + width - w);
     const hint = [route.row.r.title, first.title, first.detail, first.stamp,
       many && msg('图层共 ') + facts.length].filter(Boolean).join(' · ');
-    return [{ key: 'layer/' + req + '/' + i, node: route.title, w, h: 24,
+    const keys = facts.map(f => f.key);
+    return [{ key: groupLabel(keys), node: route.title, w, h: 24,
       pt: { x: start + w / 2, y }, anchorX: anchor, offsets: [[0, offset]], alpha,
       priority: 63 + first.priority, className: 'wn-layer-chip', hint,
       props: { 'data-layer-req': req, 'data-layer-group': i, 'data-layer-size': facts.length, 'data-risk': first.priority >= 13,
@@ -103,6 +109,6 @@ export function layerLabels(ui: UI, route: Route, y: number) {
       content: h('span', null, icon(h, first.priority >= 13 ? 'alert' : first.target.kind, 14), full && h('span', null, label),
         many && h('b', null, '+' + (facts.length - 1)),
         h('i', { 'aria-hidden': true })),
-      onClick: () => many ? layers.inspect({ req, keys: facts.map(f => f.key) }) : layers.visit(first.target) }];
+      onClick: () => many ? layers.inspect({ req, keys }) : layers.visit(first.target) }];
   });
 }

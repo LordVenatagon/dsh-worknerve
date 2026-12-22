@@ -14,7 +14,7 @@ import { icon, type UI } from './ui.ts';
  * calendar as desktop. Put the name and the work that needs attention
  * above its line, even if every date on that line is outside the viewport. */
 export function inlineRoute(ui: UI, route: Route, y: number) {
-  const { targets, named, marked, grouped, reserved } = stageMarks(ui, route, 0);
+  const { targets, named, marked, grouped, reserved, inlineChoice } = stageMarks(ui, route, 0);
   const { h, nav, v, mine } = ui;
   const { row, stops, title, finish } = route;
   const { r, current, late } = row;
@@ -22,6 +22,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const w = nav.d.width;
   const pitch = nav.c.z * rowPitch;
   const phone = nav.handset && pitch >= 194;
+  const compact = pitch < 124;
   const automatic = ui.layers.enabled == null;
   const item = automatic ? mine?.byReq.get(r.id)?.[0] : undefined;
   const mark = ui.marks.get(r.id);
@@ -63,7 +64,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   // Reading an older or newer entry must not replace the time anchor.
   const reading = nav.located;
   const located = reading?.req === r.id && reading.when != null && pin(x(reading.when * unit)) ? reading : undefined;
-  const lead = located || !automatic ? undefined : docs[0];
+  const lead = compact || located || !automatic ? undefined : docs[0];
   const alert = !!risks || mark?.target.kind === 'task' && !mark.fixed;
   const showMark = (automatic || risks || mark?.fixed) && showNotice && !(phone && mark && !alert && !mark.fixed &&
     (lead?.target.id === mark.target.id || mark.target.kind === 'evidence' && !pending.length));
@@ -89,10 +90,20 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     'data-row-news': r.id, 'aria-label': r.title + ' · ' + pending.length + msg(' 条新变化'),
     onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 13), pending.length);
   const stem = phone ? 20 : 16;
-  return h('div', { key: 'inline/' + r.id, className: phone ? 'wn-inline wn-touch-lane' : 'wn-inline', 'data-inline': r.id, 'data-stacked': layered, 'data-arrival': ui.live.has(r.id), 'data-ink': row.hue,
-    style: { top: y, '--ceiling': -pitch / 2 - nav.inlineLift + 'px' } },
-    h('div', { className: 'wn-inline-head' },
-      h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
+  return h('div', { key: 'inline/' + r.id, className: phone ? 'wn-inline wn-touch-lane' : 'wn-inline', 'data-inline': r.id, 'data-stacked': layered, 'data-arrival': ui.live.has(r.id), 'data-ink': row.hue, 'data-compact': compact,
+    style: { top: y, '--pin-height': Math.min(24, pitch * .28) + 'px', '--ceiling': -Math.min(128, pitch / 2 + nav.rowLift) + 'px' } },
+    compact ? h('div', { className: 'wn-inline-compact',
+      style: { height: clamp(pitch * .39, 9, 32), fontSize: clamp(pitch * .36, 10, 15) } },
+      h('button', { type: 'button', 'data-requirement': r.id, 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
+        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title),
+      rowLayerButton(ui, r.id, true),
+      current && h('button', { type: 'button', 'data-current': r.id, 'data-place': current.id,
+        className: risks ? 'wn-urgent' : '', onClick: goCurrent },
+        risks && icon(h, 'alert', 13), h('span', null, current.title)),
+      pitch >= 50 && h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '',
+        'data-place': r.id, onClick: () => ui.open(title) }, due), inlineChoice)
+    : h('div', { className: 'wn-inline-head' },
+      h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-requirement': r.id, 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
         title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title), badge),
       h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '', 'data-place': r.id, 'data-plan': r.currentPlan,
         'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined,
@@ -136,7 +147,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         return h('g', { key: d.key }, h('path', { d: 'M' + clamp(offset,-docWidth/2,docWidth/2) + ' 9 L' + offset + ' ' + stem,
           fill: 'none', stroke: 'currentColor' }), h('circle', { cx: offset, cy: stem, r: 2.2, fill: 'currentColor' }));
       }))),
-    showFlag && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
+    !compact && showFlag && h('button', { type: 'button', className: 'wn-inline-flag', 'data-place': r.id,
       title: due, 'aria-label': r.title + ' · ' + due, style: { left: x(finish.x) + 6 }, onClick: () => ui.open(title) }),
     y > -12 && y < nav.d.height + 12 && targets,
     stops.map(s => {
@@ -146,7 +157,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'aria-label': [r.title, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · '),
         style: { left: x(s.x), width: Math.min(phone ? 42 : 36, Math.max(18, px)) }, onClick: () => nav.go(s) });
     }),
-    captions.map(({ s, caption, boundary, at, width }) => {
+    !compact && captions.map(({ s, caption, boundary, at, width }) => {
       const center = phone ? w * (s.id === current?.id ? .25 : .75) : positions.get(s.id);
       if (center == null) return null;
       const node = row.nodes.find(d => d.targetId === s.id);

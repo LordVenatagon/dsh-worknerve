@@ -11,7 +11,7 @@ import { personalWork } from './personal.ts';
 import { phaseWindow, phaseExtent, resolveFocus } from './progress.ts';
 
 export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
-export type Bookmark = { c: Camera; focus?: string; opener?: string; onReturn?: () => void };
+export type Bookmark = { c: Camera; focus?: string; opener?: string | string[]; onReturn?: () => void };
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
@@ -224,16 +224,15 @@ export class CameraDriver {
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
   // A lane starts above its geometric half-pitch to fit the title above the rail.
   get inlineLift() { return this.handset ? 14 : 9; }
+  get rowLift() { return clamp(rowPitch * this.c.z * .15 - 3, 0, this.inlineLift); }
   get handset() { return (this.root?.clientWidth || this.d.width) <= 600; }
   get inlineRows() {
     const c = this.backdrop ?? this.c;
-    return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
-      (this.root?.clientWidth || this.d.width) < 960 && c.z >= .73 && c.z < (this.handset ? 1.43 : 1.26);
+    return !c.key && !c.trace && (this.root?.clientWidth || this.d.width) < 960;
   }
   get aligned() {
     const c = this.backdrop ?? this.c;
-    return !c.key && !c.trace && (c.filter === 'active' || c.filter === 'all') &&
-      !!this.root && this.root.clientWidth >= 960 && this.indexOpen;
+    return !c.key && !c.trace && !!this.root && this.root.clientWidth >= 960 && this.indexOpen;
   }
   get origin() { return this.zero; }
   get middle() { return { x: this.d.width / 2, y: this.d.height / 2 }; }
@@ -277,15 +276,25 @@ export class CameraDriver {
   private remember(onReturn?: () => void) {
     const c = this.c;
     if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
-    const active = document.activeElement as HTMLElement | null;
+    const tree = this.root?.getRootNode() as Document | ShadowRoot | undefined;
+    const active = tree?.activeElement as HTMLElement | null;
     const data = active && this.root?.contains(active) ? active.dataset : undefined;
     // Multiple controls can lead to the same object. Keep its exact opener
     // only in this live view. Persist just the validated object id.
-    const focus = data?.tick ?? data?.record ?? data?.place ?? data?.returnGroup;
+    const list = data?.layerItem && active?.closest<HTMLElement>('[data-return-layer]')?.dataset;
+    const layer = data?.layerReq ?? (list && list.returnLayer);
+    const focus = layer ?? data?.tick ?? data?.record ?? data?.place ?? data?.returnGroup;
     const group = data?.returnGroup ?? (data?.stageGroup && data.place);
     const attr = (name: string, value: string) => '[data-' + name + '="' + CSS.escape(value) + '"]';
-    let opener = group ? 'button[data-stage-group]' + attr('place', group)
+    let opener: Bookmark['opener'] = group ? 'button[data-stage-group]' + attr('place', group)
       : data?.returnList ? 'button' + attr('stage-list', data.returnList) : undefined;
+    if (layer) {
+      // The menu is gone on return. Prefer the same group, then the row
+      // and finally the requirement if the visible layers have changed.
+      const label = list ? list.returnLabel : data?.label;
+      opener = ['button' + attr('layer-row', layer), 'button' + attr('label', layer) + attr('place', layer)];
+      if (label) opener.unshift('button:not([tabindex="-1"])' + attr('layer-req', layer) + attr('label', label));
+    }
     if (!opener && data && active) {
       for (const name of ['record-group', 'stage-start', 'phase-field', 'stage-open', 'stage-time', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day']) {
         const value = active.getAttribute('data-' + name);
@@ -302,13 +311,18 @@ export class CameraDriver {
         && !history.some(entry => !entry.c.key && !entry.c.trace)) history[0] = first;
     this.stack = [...history, { c, onReturn, focus, opener }];
   }
-  private focus(key?: string, marker?: string, opener?: string) {
+  private focus(key?: string, marker?: string, opener?: Bookmark['opener']) {
     const revision = this.focusRevision;
     requestAnimationFrame(() => {
       if (!this.root || revision !== this.focusRevision) return;
       const id = key && CSS.escape(key);
       const located = marker && this.root.querySelector<HTMLElement>('button[data-located="' + CSS.escape(marker) + '"]');
-      const el = opener && this.root.querySelector<HTMLElement>(opener) || located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
+      let origin: HTMLElement | null = null;
+      if (opener) for (const selector of Array.isArray(opener) ? opener : [opener]) {
+        origin = this.root.querySelector<HTMLElement>(selector);
+        if (origin) break;
+      }
+      const el = origin || located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-tick="' + id + '"]')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]:not([tabindex="-1"])')
         ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]'));
@@ -342,13 +356,14 @@ export class CameraDriver {
     const { l, r, t, b } = this.world.bounds;
     const padX = this.d.width * .34 / (c.z * c.time), padY = this.d.height * .34 / c.z;
     let y = clamp(c.y, t - padY, b + padY);
-    if (!c.key && !c.trace && (c.filter === 'active' || c.filter === 'all')) {
+    if (!c.key && !c.trace) {
       // Hidden historical lanes and deep task geometry can extend well
       // beyond the list. At a scroll limit keep a visible row in reach.
       if (this.laneRange?.world !== this.world || this.laneRange.filter !== c.filter) {
         let lo = Infinity, hi = -Infinity;
+        const visible = new Set(this.view.filtered(c.filter));
         for (const route of this.world.routes) {
-          if (c.filter === 'active' && route.row.r.lifecycle !== 'active') continue;
+          if (!visible.has(route.row)) continue;
           lo = Math.min(lo, route.center.y);
           hi = Math.max(hi, route.center.y);
         }
@@ -504,7 +519,7 @@ export class CameraDriver {
     if (!at) { this.move({ ...this.c, located: undefined, x: n * unit }, 280); return; }
     // A notice can belong to an off-screen lane or to a different filter.
     // Bring both axes into view. The previous observation is one Esc away.
-    const base = this.aligned && this.c.z >= .65 || this.inlineRows ? this.c : this.zero;
+    const base = (this.aligned && this.c.z >= .65) || (this.inlineRows && this.c.z >= .73) ? this.c : this.zero;
     const filter = at.row.r.lifecycle === 'completed' ? 'all' : base.filter;
     const y = projection(base, this.d).y(at.center.y);
     const edge = rowPitch * base.z * .5;

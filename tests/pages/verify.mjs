@@ -147,21 +147,31 @@ try {
       await click('完成');
     };
     await choose('tasks', 'documents');
+    await expect(layers).toBeFocused();
     if (width === 1440) {
       const group = app.locator('[data-layer-req="R-104"]:not([data-layer-size="1"])').first();
       const count = Number(await group.getAttribute('data-layer-size'));
       await group.click();
       await expect(items).toHaveCount(count);
+      const member = app.locator('[data-layer-item^="T-"]').first();
+      const task = await member.getAttribute('data-layer-item');
+      await member.press('Enter');
+      await expect(app).toHaveAttribute('data-target', task);
       await page.keyboard.press('Escape');
+      await expect.poll(view).toEqual(overview);
+      await expect(group).toBeFocused();
     }
-    await row.click();
+    await row.press('Enter');
+    await page.keyboard.press('Tab');
+    await expect(app.locator('[data-layer-item="T-104-4-4"]')).toBeFocused();
     const ids = await items.evaluateAll(list => list.map(el => el.dataset.layerItem));
     assert.equal(new Set(ids).size, ids.length);
     assert.ok(ids.includes('DOC-104-DESIGN') && ids.every(id => /^(T|DOC)-104-/.test(id)));
-    await app.locator('[data-layer-item="T-104-4-4"]').click();
+    await page.keyboard.press('Enter');
     await expect(app).toHaveAttribute('data-target', 'T-104-4-4');
     await page.keyboard.press('Escape');
     await expect.poll(view).toEqual(overview);
+    await expect(row).toBeFocused();
     await choose('tasks'); // Remove tasks from the combination.
     await row.click();
     await expect(app.locator('[data-layer-item^="T-"]')).toHaveCount(0);
@@ -323,6 +333,34 @@ try {
       await expect(app).toHaveAttribute('lang', 'en');
       await language('auto');
       await expect(app).toHaveAttribute('lang', 'zh-CN');
+      await page.setViewportSize({ width: 960, height: 844 });
+      await page.mouse.move(100, 90);
+      await page.keyboard.press('0');
+      await page.waitForTimeout(480);
+      // Allow the row to expand beneath the pointer before clicking.
+      // The label for PH-108-5 used to intercept the end of the next stage.
+      const last = await app.locator('[data-stage-span="PH-108-6"] > span').boundingBox();
+      await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2);
+      await expect(app.locator('[data-overview-row="R-108"]')).toBeAttached();
+      await openBand('PH-108-6');
+    } else {
+      await choose('none');
+      const touch = await page.context().newCDPSession(page);
+      for (const span of [120, 98, 80, 62, 0]) {
+        const type = !span ? 'touchEnd' : span === 120 ? 'touchStart' : 'touchMove';
+        await touch.send('Input.dispatchTouchEvent', { type, touchPoints: span
+          ? [{ x: 195 - span, y: 415, id: 1 }, { x: 195 + span, y: 415, id: 2 }] : [] });
+      }
+      await touch.detach();
+      await expect.poll(async () => +(await app.getAttribute('data-depth'))).toBeLessThan(.73);
+      await expect(layers).toBeVisible();
+      await expect(app.locator('[data-spot]')).toHaveCount(0);
+      for (const id of ['R-104', 'R-108', 'R-113'])
+        await expect(app.locator('[data-map-req="' + id + '"]')).toBeInViewport();
+      await choose('tasks');
+      await expect(row).toBeInViewport();
+      await row.tap();
+      await expect(items.first()).toBeVisible();
     }
     assert.deepEqual(errors, []);
     await page.close();

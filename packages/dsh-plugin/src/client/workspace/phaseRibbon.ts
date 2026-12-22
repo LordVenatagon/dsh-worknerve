@@ -87,7 +87,8 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
   const pitch = rowPitch * nav.c.z;
   const slots = 1 + 2 * Math.floor(nav.world.parallel / 2);
   const gap = compact ? 1 : 4;
-  const roomForTracks = (pitch - (compact ? 3 : 6)) / slots;
+  const inset = inline ? 2 * nav.rowLift + 5 : compact ? 3 : 6;
+  const roomForTracks = (pitch - inset) / slots;
   const step = overview ? Math.min(compact ? 14 : inline && !nav.handset ? 26 : 34, roomForTracks)
     : Math.min(34, (focus ? 36 : 64) / Math.max(1, ...bands.map(b => b.lanes)));
   const height = Math.max(2, Math.floor(step - Math.min(step / 4, gap)));
@@ -121,8 +122,8 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
       'data-label': overview && !nav.inlineRows && showName ? s.id : undefined, 'data-source': span.kind,
       'data-precision': span.precision, 'data-planned': span.planned, 'data-small': compact,
       'data-state': s.source.state, 'data-left': start < 0, 'data-right': end > width,
-      title: overview && nav.aligned && !ui.records ? undefined : hint, 'aria-label': hint,
-      style: { top, left: origin, width: hit, height: compact && lanes === 1 ? Math.min(23, pitch) : step },
+      title: overview && (nav.inlineRows || nav.aligned && !ui.records) ? undefined : hint, 'aria-label': hint,
+      style: { top, left: origin, width: hit, height: compact && lanes === 1 ? Math.min(23, inline ? pitch * .28 : pitch) : step },
       onMouseEnter: () => { if (!nav.moving) ui.hover(s.key); },
       onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
       onFocus: () => ui.hover(s.key), onBlur: () => ui.hover(null),

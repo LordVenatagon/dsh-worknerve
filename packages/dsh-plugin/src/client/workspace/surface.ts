@@ -108,7 +108,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const { dark, switchTheme } = useColorScheme(React, theme);
     const [zoomAxis, setZoomAxis] = React.useState<ZoomAxis>('both');
     const [indexOpen, setIndex] = React.useState(true);
-    nav.indexOpen = indexOpen;
     const [pins, keep] = React.useState(new Map<string, Target>());
     const [pairing, setCompared] = React.useState<Target[]>([]);
     // Rebind before this frame draws. Never paint an old index against a new schedule.
@@ -119,6 +118,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
     const [dayCursor, setDayCursor] = React.useState<number | undefined>(undefined);
     const [records, setRecords] = React.useState(false);
+    nav.indexOpen = indexOpen || !records;
     const [enabled, setEnabled] = React.useState<LayerSelection>(null);
     const [bundle, setBundle] = React.useState<FactSet | null>(null);
     const layerIndex = React.useRef<{ view: View; index: LayerIndex } | null>(null);
@@ -993,6 +993,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const timeline = nav.aligned && !records && !whole && !local;
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
+      nav.inlineRows && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
       localClockButton, axes, zoom, h('output', { 'aria-live': 'off' }, ratio))
       : h('footer', { className: 'wn-legend' },
       zoom, axes, h('output', { 'aria-live': 'off' }, ratio), localClockButton,
@@ -1148,7 +1149,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
       'data-task-sources': tasks && '',
       'data-scrub': ui.dayCursor === undefined ? undefined : String(ui.dayCursor),
-      'data-timeline': nav.aligned && !local && !whole ? records ? 'records' : 'stages' : undefined,
+      'data-timeline': !local && !whole && (nav.aligned || nav.inlineRows) ? nav.aligned && records ? 'records' : 'stages' : undefined,
       'data-calendar-sequence': v.snapshot.workCalendar?.sequence,
       'data-today': nav.today, 'data-local-time': nav.clock.time, 'data-evaluation-day': v.today, 'data-version': v.snapshot.version, 'data-digest': v.snapshot.digest, 'data-theme': dark ? 'dark' : 'light',
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
@@ -1167,9 +1168,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !detail && !menu && inspectTime(ui),
         timeline && timelineLayer(ui, overviewRows?.slots),
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
-        !phone && !local && !whole && !timeline && toolbar, !local && !whole && traceKey(ui), minimap,
+        !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
-        !detail && !menu && (timeline ? layerPreview(ui, lensTip) : preview(ui, tip)),
+        !detail && !menu && (timeline || nav.inlineRows ? layerPreview(ui, lensTip) : preview(ui, tip)),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢回总览')), h('b', null, msg('松开回总览'))),
         !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),

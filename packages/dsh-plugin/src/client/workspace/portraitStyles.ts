@@ -1,5 +1,21 @@
 // The native DSH navigation owns the first touch target on narrow screens.
 export const portraitStyles = `
+.wn .wn-inline .wn-inline-compact {
+  position: absolute; display: flex; align-items: center; left: 12px; right: 12px; top: var(--ceiling);
+  gap: 9px; overflow: hidden; white-space: nowrap;
+  & button { height: 100%; min-height: 0; white-space: nowrap; font-size: inherit; flex: none; outline-offset: -2px }
+  & .wn-inline-title { display: block; color: var(--text); font-weight: 640; overflow: hidden; text-overflow: ellipsis;
+    flex: 0 1 auto; min-width: min(30%,9em); text-align: start }
+  & [data-current] { color: var(--accent); font-size: .9em; min-width: 0; flex: 0 1 auto }
+  & [data-current] span { overflow: hidden; text-overflow: ellipsis }
+  & .wn-urgent { color: var(--warning) }
+  & .wn-inline-choice { padding: 0 4px; border-radius: 4px; background: var(--wash) }
+  & button:last-child:not([data-current]) { margin-left: auto; font-size: .9em }
+}
+.wn .wn-inline[data-compact=true] {
+  & .wn-inline-pin, & .wn-stage-mark { max-height: var(--pin-height) }
+  & .wn-inline-pin i, & .wn-stage-mark i { max-height: 100% }
+}
 .wn .wn-head.wn-phone-head {
   height: 55px; padding: 0 9px 0 49px; gap: 3px; border: none; flex: none;
   & button { flex: none; min-width: 41px; min-height: 42px; color: var(--body); padding: 0 4px; gap: 3px }

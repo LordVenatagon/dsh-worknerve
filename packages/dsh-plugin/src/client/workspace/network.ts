@@ -106,7 +106,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   const simple = nav.aligned && !records;
   ctx.globalAlpha = nav.backdrop ? nav.fade : 1;
   if (nav.aligned || nav.inlineRows) for (const r of routes) {
-    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.inlineLift : 0);
+    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.rowLift : 0);
     if (top > h || top < -rowPitch * z) continue;
     if (hovered && hovered.req === r.row.r.id) {
       ctx.fillStyle = dark ? '#ffffff08' : '#3669a609';

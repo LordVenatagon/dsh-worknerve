@@ -248,7 +248,7 @@ export const exploreStyles = `
 .wn .wn-far-note[data-late=true] { color: var(--danger) }
 .wn .wn-far-stages { position: absolute; z-index: 6; inset-inline: 0; pointer-events: none }
 .wn .wn-far-phase { position: absolute; transform: translate(-50%,-50%); pointer-events: auto;
-  padding: 0 6px; white-space: nowrap; font-size: 12px; line-height: 1.2; border-radius: 4px; background: var(--paper) }
+  padding: 0 6px; white-space: nowrap; line-height: 1; border-radius: 4px; background: var(--paper) }
 .wn .wn-far-phase b { font-weight: 500 }
 .wn .wn-far-phase.current, .wn .wn-far-phase:hover, .wn .wn-far-phase:focus-visible {
   background: var(--soft); color: var(--route); box-shadow: inset 0 0 0 1px var(--route) }

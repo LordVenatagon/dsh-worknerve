@@ -312,23 +312,27 @@ export function routes(ui: UI, overviewOpen = false) {
       if (expanded) {
         // The overview expands *within* the pointed row. Never cover the
         // preceding requirement or move the calendar underneath the cursor.
-        const half = Math.max(9, Math.floor(z * rowPitch / 2) - 1);
-        const hLabel = Math.min(22, Math.max(16, half - 1));
-        const rail = Math.min(half - hLabel / 2, hLabel / 2 + 6);
+        const half = z * rowPitch / 2 - .5;
+        const clearance = Math.max(5, ...reserved.filter(b => b.y === middle.y).map(b => b.h / 2 + .75));
+        const hLabel = clamp(Math.floor(half - clearance), 11, 22);
+        const rail = Math.min(half - hLabel / 2, hLabel / 2 + clearance);
         buttons.push(h('div', { className: 'wn-far-stages', key: 'names/' + r.id, 'data-overview-row': r.id,
           'data-ink': hue, style: { top: middle.y - half, height: half * 2 } },
           stops.map(s => {
             const center = positions.get(s.id);
             if (center == null) return null;
-            if (slot?.above && half - rail - hLabel / 2 < 17) {
-              const radius = (points.find(p => p.id === s.id)?.width ?? 0) / 2;
-              if (center + radius > slot.left && center - radius < slot.left + slot.width) return null;
-            }
+            const radius = (points.find(p => p.id === s.id)?.width ?? 0) / 2;
+            if (slot?.above && half - rail - hLabel / 2 < 17
+              && center + radius > slot.left && center - radius < slot.left + slot.width) return null;
+            // A label packed across a different date must never intercept
+            // even the edge of the interval that triggered the expansion.
+            if (reserved.some(b => Math.abs(b.x - center) < radius + b.w / 2
+              && Math.abs(b.y - middle.y + rail) < (b.h + hLabel) / 2 + .4)) return null;
             const px = positioned(s);
             return h('button', { type: 'button', key: s.id, 'data-place': s.key, 'data-overview-stage': s.id,
               className: 'wn-far-phase ' + s.source.state,
               title: [s.source.title, term(phaseState[s.source.state]), s.date && md(s.date)].filter(Boolean).join(' · '),
-              style: { left: center, top: half - rail, height: hLabel }, onClick: () => nav.go(s) },
+              style: { left: center, top: half - rail, height: hLabel, fontSize: Math.min(12, hLabel) }, onClick: () => nav.go(s) },
               h('b', null, s.source.title),
               h('svg', { className: 'wn-leader', 'aria-hidden': true }, h('path', {
                 d: 'M0 ' + hLabel / 2 + ' L' + (px - center) + ' ' + rail, stroke: 'currentColor', fill: 'none' })));
