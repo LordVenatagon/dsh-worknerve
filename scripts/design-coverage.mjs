@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 // Independently reviewed source anchors. Pin Git blobs, not checkout-specific CRLF.
 const blobs = {
-  README: '84ba706e0eece4d06cfcb21fa39b906b9efaac02',
-  ENGINEERING: '77665d8cbcff3a733f426901768302a51e80c04c',
-  KERNELS: '62b209b976d585af0475f9b9df5e453a378ee0a6',
-  STRUCTURE: '8e3553fd660784cdb046535739047a130196ee83',
-  WORKBENCH: 'e27dcf5932c5ccd690d8b676b3c3fdef71b042b4',
+  README: '3e50c3fb621f1bbac9e52b7ff44892160c5f78b1',
+  ENGINEERING: '6d98af5134a029d1e5e06491a6745166cf55213d',
+  KERNELS: 'e0ec18d0b77a156233b51212c4b3e2b7c168e921',
+  STRUCTURE: '0d7011ccc9aad234fba000743ae043e6da5e7711',
+  WORKBENCH: '94bdac9c7780df48356200d263eae30f2005406e',
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
@@ -31,7 +31,7 @@ const anchorText = new Map([
   ['j05Evidence', 'oracleRef@version'],
   ['ciLeastPrivilege', 'least privilege'],
 ]);
-// J04 C, lines 190–203. These are the stage edges only. H/ABI and #49 need separate decisions.
+// J04 C, lines 192–205. These are the stage edges only. H/ABI and #49 need separate decisions.
 export const stageDependencies = Object.freeze({
   M01: Object.freeze([]), M2: Object.freeze(['M01']), M3: Object.freeze(['M2']), M4: Object.freeze(['M3']),
 });
@@ -47,44 +47,44 @@ const followups = {
 // The right side of the reconciliation lives on the actual capability in engineering-control.json.
 const groups = [
   [foundation, 37, 'original', {
-    baseline: 126, workspace: 127, composition: 128, architecture: 129, continuity: 130, handover: 131,
+    baseline: 128, workspace: 129, composition: 130, architecture: 131, continuity: 132, handover: 133,
   }],
   [supplement, 50, 'lifecycle', {
-    effect: 149, cancellation: 169, acquisitionFailure: 169, releaseAndRestart: 169,
+    effect: 151, cancellation: 171, acquisitionFailure: 171, releaseAndRestart: 171,
   }],
   [supplement, 50, 'protocol', {
-    canonicalCodec: 148, exactRevision: 'KERNELS:182', resultFailure: 148, codecExamples: 148, schemaHash: 148,
+    canonicalCodec: 150, exactRevision: 'KERNELS:184', resultFailure: 150, codecExamples: 150, schemaHash: 150,
   }],
   [supplement, 50, 'storage', {
-    driver: 150, repository: 150, rollback: 150, reopen: 150,
+    driver: 152, repository: 152, rollback: 152, reopen: 152,
   }],
   [supplement, 50, 'connection', {
-    accessBoundary: 147, subjectIsolation: 169, unknownCoverage: 169, unsubscribe: 169,
-    scopeOwner: 147, proofOwner: 147, fenceOwner: 147, guardOwner: 147,
-    destination: 'WORKBENCH:804', connectionGeneration: 'WORKBENCH:804', boundedQueue: 'WORKBENCH:804',
-    unsupportedVsEmpty: 169,
+    accessBoundary: 149, subjectIsolation: 171, unknownCoverage: 171, unsubscribe: 171,
+    scopeOwner: 149, proofOwner: 149, fenceOwner: 149, guardOwner: 149,
+    destination: 'WORKBENCH:825', connectionGeneration: 'WORKBENCH:825', boundedQueue: 'WORKBENCH:825',
+    unsupportedVsEmpty: 171,
   }],
   [supplement, 50, 'dependencies', {
     license: 'STRUCTURE:194', provenance: 'STRUCTURE:194', integrity: 'STRUCTURE:194',
-    controlledScripts: 'STRUCTURE:194', cleanWindowsBuild: 171, uncachedExecution: 'STRUCTURE:209',
+    controlledScripts: 'STRUCTURE:194', cleanWindowsBuild: 173, uncachedExecution: 'STRUCTURE:209',
     strictPeerConflict: 'STRUCTURE:196', catalogDrift: 'STRUCTURE:196', undeclaredImport: 'STRUCTURE:196',
     cacheEquivalence: 'STRUCTURE:209', affectedCoverage: 'STRUCTURE:207',
-    sharedRoots: 165, sealedIsolation: 165, validatorReferral: 165,
-    ciLeastPrivilege: 133,
+    sharedRoots: 167, sealedIsolation: 167, validatorReferral: 167,
+    ciLeastPrivilege: 135,
   }],
   [supplement, 50, 'browserAndHost', {
-    browserLoading: 151, browserUnavailable: 151, browserCancel: 151, browserUnsubscribe: 151,
-    browserIsolation: 151, hostSingleton: 'STRUCTURE:196',
+    browserLoading: 153, browserUnavailable: 153, browserCancel: 153, browserUnsubscribe: 153,
+    browserIsolation: 153, hostSingleton: 'STRUCTURE:196',
   }],
   [supplement, 50, 'integration', {
-    buildDecision: 145, importGuards: 146, browser: 151, host: 152, diagnostics: 153,
-    cacheInvalidation: 'STRUCTURE:209', tooling: 171, ownership: 173, regression: 328,
-    independentHandover: 157, omissionControl: 159, ownerPorts: 167, independentOracle: 321,
-    originalEvidence: 157, newEvidence: 157, approvedDeferral: 157,
-    legacyOracle: 130, atlasP2Original: 298, j05Evidence: 305,
+    buildDecision: 147, importGuards: 148, browser: 153, host: 154, diagnostics: 155,
+    cacheInvalidation: 'STRUCTURE:209', tooling: 173, ownership: 175, regression: 341,
+    independentHandover: 159, omissionControl: 161, ownerPorts: 169, independentOracle: 334,
+    originalEvidence: 159, newEvidence: 159, approvedDeferral: 159,
+    legacyOracle: 132, atlasP2Original: 311, j05Evidence: 318,
   }],
   [supplement, 50, 'laterConditions', {
-    executorAfterABI: 154, optionalTechnologies: 155, desktop: 137, deliveryFence: 147, resume: 159,
+    executorAfterABI: 156, optionalTechnologies: 157, desktop: 139, deliveryFence: 149, resume: 161,
   }],
 ];
 

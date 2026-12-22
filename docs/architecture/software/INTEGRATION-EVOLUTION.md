@@ -793,7 +793,7 @@ sequenceDiagram
  participant X as Reactive / Context
  F->>G: Verified invalid group + exact evidence
  G->>G: Fence invalidate / quarantine
- G->>X: Block affected reads / delivery; cancel stale basis
+ G->>X: Block affected reads / delivery, cancel stale basis
  F->>M: Independently verified and approved D2
  M->>R: Activate exact D2 / new generation
  R->>D: Correct authorized source evidence with CAS
@@ -801,11 +801,46 @@ sequenceDiagram
  alt same current basis and independent output verified
  G->>X: Release verified groups / rebuild lawful projection
  else failed / conflicting / revoked / missing evidence
- G->>X: Retain unknown / quarantine; reopen case
+ G->>X: Retain unknown / quarantine, reopen case
  end
 ```
 
 guard clear/quarantined/correcting/verified 遵 C08 §5；图不是第二状态机。确认错误先可信线性化阻断旧读/提交/待发送结果，持久化失败继续 fail closed；未确认候选不能成为 guard。升级是制品切换，纠偏是数据解释更新，两者不可互代。新制品启动不等于修复；可信纠偏在隔离下提交并保留 lineage/receipt，验证同一 current basis、合法授权、受影响依赖完整后 CAS 解禁。其他合法组继续，不以实例级 generation 批量否定历史；旧缓存句柄不能直接复用。业务事实新变化与重解释分开，纠偏不推进父采集水位、不覆盖更新来源事实；无法证明安全连续则重取当前授权 snapshot，不补发内部隔离 delta。可用旧版独立正确组须当前受信、兼容、权限通过；不得回滚已知错误或已撤销许可。成员 U 修复不代表 V 修复；离线/未升级不能承诺即时接收知识撤销。共享发布只传播资产/批准记录，不共享数据缓存或个人规则。
+
+#### 5.1 Cedar 排期纠偏如何影响工作台与绑定会话
+
+[原始反例 #150](https://github.com/LordVenatagon/dsh-worknerve/issues/150)中，第 7 次来源修订把验收环境日期改到 20 日，正式交付仍为 18 日。旧解释误报交付改期。第 8 次修订才将正式交付改到 22 日。以下按 [ED07 §5–6](../../adapter/ED-07-FEEDBACK-AND-EVOLUTION.md) 说明本机试用如何处理两次读取。日期均为 2026 年 12 月。图中名称取自[本地审查记录](../../../packages/worknerve/src/domains/evolution/schedule-review.ts)，不新增共享协议状态。
+
+```mermaid
+stateDiagram-v2
+    [*] --> available : 已按旧规则接收修订 7
+    available --> pending : 用户报告或来源诊断
+    pending --> quarantined : 已有诊断且核实错误
+    quarantined --> approved : 独立回放后确认修订
+    approved --> quarantined : 撤回批准或批准依据失效
+    approved --> restored : 纠偏事务提交
+    restored --> resuming : 复核后恢复采集
+    resuming --> restored : 恢复依据失效
+    resuming --> verified : 修订 8 按已核实规则提交
+```
+
+**三个进度分别核对。** 来源检查点说明采集已推进到哪里，工作区版本说明当前提交了哪份解释，审查修订记录报告、诊断和决定。相同工作区版本和摘要下，审查状态仍可能变化。不能只比较工作区版本来决定旧上下文能否交付。
+
+| 时点 | 来源检查点与工作区 | 对用户可见的结果 |
+| --- | --- | --- |
+| 错误尚未报告 | 7，v2 | 显示 18→20，产生一条未读。已经送达的会话内容不能承诺召回 |
+| 报告与诊断 | 7，v2 不变 | 允许获准用户比对依据。普通会话摘要省略交付日和改期，完整任务上下文暂停。报告前准备的交付不能再确认 |
+| 核实错误至批准 | 7，仍未纠偏 | 原订阅以 `schedule-quarantined` 关闭。拒绝受影响的全景、历史、需求、任务和邻域查询。批准后仍隔离 |
+| 纠偏提交 | 7，v3 | 当前计划恢复 18 日。保留原事件、来源修订和观察时刻，撤回错误改期和对应未读，不生成 20→18。新读取可见 18 日，旧 v2 查询返回 `version-unavailable` |
+| 恢复并验证 | 8，v4 | 正式改期仅有 18→22，依据为 `CEDAR-8`，产生一条新未读。重放不能重复生成。绑定会话的两类读取进度仍按 [DD-07](BINDING.md#native-trial) 分开 |
+
+**决定与失败恢复。** [处理入口](../../../packages/worknerve/src/composition/schedule-review.ts)将报告与诊断分别去重。只有报告时不能核实错误；仅有诊断时可以发起核实，不要求用户先报告。核实与批准分别预览和确认，当前试用凭单有效期 120 秒，绑定操作、审查修订及当时的授权与证据。重复确认、跨安装使用或期间依据变化均不得沿用原决定。A 成员的纠偏不能改变 B 的审查记录或水位。
+
+- 隔离记录或保护标记写入失败时，继续阻止读取。重启、重新安装及重授均不能恢复已知错误解释。纠偏事务中止时仍隔离，检查点保留在 7。
+- 恢复采集前核对正式日期已回到 18 日、错误改期已清空、修订制品与回放证据匹配。修订 8 证据冲突时保留已纠正的 18 日。制品回退不能重新显示 20 日。
+- **旧回执返回成功不代表新改期已读。** [已读处理](../../../packages/worknerve/src/infrastructure/nextgen-store.ts)对格式合法但已不存在的回执和重复回执返回相同结果。只有当前主体和授权代次下匹配的可见未读被删除，才发送 `seen`。工作台未读与会话读取分别核对。
+
+**独立复验。** 在完整依赖环境中从仓库根运行 `node --conditions=worknerve-source --test tests/integration/managed-adapter.test.mjs`。沿[现有用例](../../../tests/integration/managed-adapter.test.mjs)分别在 v2 保留未读、提前标为已读，保存旧回执。两次都走报告、诊断、核实、批准、纠偏和恢复。v4 用新视图订阅后提交旧回执，要求新未读仍在且没有 `seen`；再提交 v4 回执，应只发一次 `seen`。重启并重放后未读保持为空。另按[安装版步骤](../../../packages/dsh-plugin/README.md#schedule-review)检查实际会话。此例仅验证 Cedar 本地解释修订，不代替企业规则发布、外部通知撤回或正式验收。
 
 ### 6. 贯穿实例与独立验收
 
