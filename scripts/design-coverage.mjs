@@ -10,7 +10,7 @@ const blobs = {
   ENGINEERING: '6d98af5134a029d1e5e06491a6745166cf55213d',
   KERNELS: 'e0ec18d0b77a156233b51212c4b3e2b7c168e921',
   STRUCTURE: '0d7011ccc9aad234fba000743ae043e6da5e7711',
-  WORKBENCH: '158ec09c141c0f0b39ace83224e595565c10a3aa',
+  WORKBENCH: 'dffa6c0f86efe54386deecb5ec8f3070fcb46311f406dec09ecf60a6f2648671',
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';
@@ -61,7 +61,7 @@ const groups = [
   [supplement, 50, 'connection', {
     accessBoundary: 149, subjectIsolation: 171, unknownCoverage: 171, unsubscribe: 171,
     scopeOwner: 149, proofOwner: 149, fenceOwner: 149, guardOwner: 149,
-    destination: 'WORKBENCH:832', connectionGeneration: 'WORKBENCH:832', boundedQueue: 'WORKBENCH:832',
+    destination: 'WORKBENCH:jointDelivery', connectionGeneration: 'WORKBENCH:jointDelivery', boundedQueue: 'WORKBENCH:jointDelivery',
     unsupportedVsEmpty: 171,
   }],
   [supplement, 50, 'dependencies', {
@@ -131,9 +131,30 @@ const readDesign = name => readFileSync(new URL('../docs/architecture/software/'
 export function checkCoverage(registry, read = readDesign) {
   const errors = [];
   const sources = {};
+  let jointDelivery;
   for (const [name, blob] of Object.entries(blobs)) {
     try {
       const raw = read(name).replaceAll('\r\n', '\n');
+      // Only §7.2 supplies the three M1 Workbench obligations. Keep the entire
+      // reviewed section intact, but resolve its actual location after edits elsewhere.
+      if (name === 'WORKBENCH') {
+        const lines = raw.split('\n');
+        const unique = prefix => {
+          const hits = lines.flatMap((line, index) => line.startsWith(prefix) ? [index] : []);
+          return hits.length === 1 ? hits[0] : -1;
+        };
+        const start = unique('#### 7.2 ');
+        const end = unique('#### 7.3 ');
+        const anchor = unique('**D. 合流实现与验收');
+        const section = lines.slice(start, end).join('\n') + '\n';
+        if (start < 0 || anchor <= start || anchor >= end ||
+            createHash('sha256').update(section).digest('hex') !== blob) {
+          errors.push('design changed, recheck WORKBENCH');
+        }
+        jointDelivery = 'WORKBENCH:' + (anchor + 1);
+        sources[name] = lines;
+        continue;
+      }
       const hash = createHash('sha1').update('blob ' + Buffer.byteLength(raw) + '\0').update(raw).digest('hex');
       if (hash !== blob) errors.push('design changed, recheck ' + name);
       sources[name] = raw.split('\n');
@@ -145,7 +166,7 @@ export function checkCoverage(registry, read = readDesign) {
   const pending = new Set();
   for (const [capability, issue, task, cases] of groups) {
     for (const [id, ref] of Object.entries(cases)) {
-      const source = typeof ref === 'number' ? 'ENGINEERING:' + ref : ref;
+      const source = ref === 'WORKBENCH:jointDelivery' ? (jointDelivery ?? 'WORKBENCH:0') : typeof ref === 'number' ? 'ENGINEERING:' + ref : ref;
       const [name, line] = source.split(':');
       if (!sources[name]?.[Number(line) - 1]?.trim() || pending.has(id)) errors.push('invalid anchor ' + id);
       if (anchorText.has(id) && !sources[name]?.[Number(line) - 1]?.includes(anchorText.get(id))) {

@@ -159,3 +159,20 @@ test('the newly registered obligations must point at the sentence that states th
   });
   assert.ok(result.errors.includes('wrong anchor text legacyOracle'));
 });
+
+test('Workbench edits outside joint delivery relocate all three anchors without repinning', () => {
+  const check = change => checkCoverage(source(), name => {
+    const doc = readFileSync(new URL('../../docs/architecture/software/' + name + '.md', import.meta.url), 'utf8');
+    return name === 'WORKBENCH' ? change(doc.replaceAll('\r\n', '\n')) : doc;
+  });
+  const refs = result => result.obligations.filter(r => r.source.startsWith('WORKBENCH:'));
+  const original = refs(check(doc => doc));
+  const shifted = check(doc => 'Intro\n\n' + doc);
+  assert.deepEqual(shifted.errors, []);
+  assert.equal(original.length, 3);
+  assert.deepEqual(refs(shifted), original.map(row => ({ ...row,
+    source: 'WORKBENCH:' + (Number(row.source.split(':')[1]) + 2) })));
+  for (const prefix of ['#### 7.2 ', '#### 7.3 ', '**D. 合流实现与验收']) {
+    assert.ok(check(doc => prefix + 'duplicate\n' + doc).errors.includes('design changed, recheck WORKBENCH'));
+  }
+});
