@@ -169,19 +169,19 @@ test('a moving pinch centre translates and zooms in a single transform, then rev
   for (const key of ['x','y','z','time']) near(returned[key], c[key]);
 });
 
-test('a wheel burst stops at the fitted view. A distinct outward gesture returns once', () => {
+test('one outward delta returns at every detail scale and absorbs only its own tail', () => {
   const zoom = new ZoomIntent();
-  assert.equal(zoom.wheel(120, 0, false, false), 'zoom');
+  assert.equal(zoom.wheel(-120, 0, false), 'zoom');
+  assert.equal(zoom.wheel(.5, 32, false), 'return');
+  assert.equal(zoom.wheel(120, 50, false), 'hold');
+  assert.equal(zoom.wheel(4, 180, true), 'hold');
+  assert.equal(zoom.wheel(-10, 200, true), 'zoom');
+  assert.equal(zoom.wheel(120, 220, true), 'zoom');
   zoom.settle();
-  assert.equal(zoom.wheel(120, 32, false, true), 'hold');
-  assert.equal(zoom.wheel(4, 310, false, true), 'hold');
-  assert.equal(zoom.wheel(11, 332, false, true), 'hold');
-  assert.equal(zoom.wheel(20, 354, false, true), 'return');
-  assert.equal(zoom.wheel(110, 380, true, false), 'hold');
-  assert.equal(zoom.wheel(-10, 400, true, false), 'zoom');
-  assert.equal(zoom.wheel(120, 450, false, true), 'return');
+  assert.equal(zoom.wheel(120, 240, true), 'hold');
+  assert.equal(zoom.wheel(120, 550, false), 'return');
   zoom.reset();
-  assert.equal(zoom.wheel(120, 455, true, false), 'zoom');
+  assert.equal(zoom.wheel(120, 555, true), 'zoom');
 });
 
 test('detail zoom keeps a visible edge of the work, without moving an anchor inside it', () => {

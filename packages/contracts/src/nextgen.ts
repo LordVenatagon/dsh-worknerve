@@ -153,12 +153,18 @@ export type NextGenTask = Readonly<{
   agentActivityIds: readonly string[];
 }>;
 
+/** Supplied by the source. Civil dates include the end day. Instants use
+ * [start, end). An absent end is unknown, never "until now" or the due date. */
+export type NextGenPhaseWindow = Readonly<{ start: string; end?: string }>;
+
 export type NextGenPhase = Readonly<{
   id: string;
   requirementId: string;
   title: string;
   kind: string;
   state: NextGenPhaseState;
+  plannedWindow?: NextGenPhaseWindow;
+  actualWindow?: NextGenPhaseWindow;
   plannedDate?: string;
   actualDate?: string;
   tasks: readonly NextGenTask[];

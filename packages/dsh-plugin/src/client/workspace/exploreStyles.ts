@@ -30,19 +30,12 @@ export const exploreStyles = `
   & .wn-relevant { align-self: flex-start; font-size: 12px; color: var(--accent); gap: 5px; min-height: 22px }
   & .wn-parent-name button:hover, & .wn-work-name button:hover, & .wn-asset:hover { color: var(--accent); text-decoration: underline }
   & .wn-parent-axis { position: relative; min-width: 0; overflow: hidden; background: color-mix(in srgb,var(--route) 3%,transparent) }
-  & .wn-span { position: absolute; top: 47px; border-top: 2px dashed color-mix(in srgb,var(--route) 46%,transparent) }
-  & .wn-span.solid { border-top: 2px solid var(--route) }
-  & .wn-station { position: absolute; transform: translate(-50%,-50%); top: 48px; width: 30px; height: 30px }
-  & .wn-station i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--route); background: var(--paper) }
-  & .wn-station.done i { background: var(--route) }
-  & .wn-station.next i { border-radius: 2px; transform: rotate(45deg) }
-  & .wn-station.current i { box-shadow: 0 0 0 5px var(--soft) }
-  & .wn-station.here { z-index: 1 }
-  & .wn-station.here i { width: 16px; height: 16px; background: var(--route); box-shadow: inset 0 0 0 3px var(--paper), 0 0 0 5px var(--soft) }
-  & .wn-milestone, & .wn-parent-delivery { top: 10px; height: 26px; position: absolute; transform: translateX(-50%);
-    font-size: 13px; font-weight: 600; color: var(--route); white-space: nowrap }
+  & .wn-stage-time, & .wn-parent-delivery { top: 3px; height: 26px; position: absolute; transform: translateX(-50%);
+    color: var(--route); font-size: 13px; font-weight: 600; white-space: nowrap; width: max-content }
+  & .wn-stage-time span { text-overflow: ellipsis; overflow: hidden }
+  & .wn-stage-time:hover { text-decoration: underline }
   & .wn-parent-delivery { color: var(--muted); font-size: 12px }
-  & .wn-adjacent { position: absolute; bottom: 6px; height: 31px; width: max-content; white-space: nowrap; padding: 0 8px; max-width: 46%; font-size: 13px;
+  & .wn-adjacent { position: absolute; bottom: 1px; height: 29px; width: max-content; white-space: nowrap; padding: 0 8px; max-width: 46%; font-size: 13px;
     font-weight: 550; gap: 6px; border-radius: 6px; color: var(--body); overflow: hidden }
   & .wn-adjacent.prior { left: 11px }
   /* An idle stage has no progress layer. Only a preview needs a fill. */
@@ -124,7 +117,7 @@ export const exploreStyles = `
   & .wn-ready-blocker span { color: var(--text) }
   & .wn-ready-blocker:hover, & .wn-verification:hover { background: var(--wash) }
   & .wn-ready-clear { color: var(--accent) }
-  & .wn-shared-doc { position: absolute; top: 48px; width: 24px; height: 24px; transform: translate(-50%,-50%);
+  & .wn-shared-doc { position: absolute; z-index: 3; top: 48px; width: 24px; height: 24px; transform: translate(-50%,-50%);
     border: 1px solid var(--fine); background: var(--paper); color: var(--accent); border-radius: 50% }
   & .wn-shared-doc:has(span) { background: transparent; border: none }
   & .wn-shared-doc i { height: 6px; width: 6px; background: var(--accent); border-radius: 50%; outline: 1px solid var(--paper) }
@@ -166,14 +159,9 @@ export const exploreStyles = `
   & .wn-life-heading button { color: var(--accent) }
   & .wn-life-heading [data-change] { color: var(--warning) }
   & .wn-parent-axis { min-height: 125px }
-  & .wn-span { top: 78px }
-  & .wn-station { top: 79px }
-  & .wn-station.day-peer { width: auto; height: auto; transform: translate(-50%,-50%) translateY(-32px) }
-  & .wn-station.day-peer span { position: static; transform: none }
-  & .wn-station span { display: grid; gap: 2px; text-align: center; position: absolute; bottom: 29px;
-    transform: translateX(-50%); white-space: nowrap; color: var(--body) }
-  & .wn-station.here b, & .wn-station:hover b { color: var(--route) }
-  & .wn-station:hover b, & .wn-life-caption:hover strong { text-decoration: underline }
+  & .wn-stage-caption { position: absolute; top: 6px; height: 21px; transform: translateX(-50%);
+    font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--body) }
+  & .wn-stage-caption:hover, & .wn-life-caption:hover strong { text-decoration: underline }
   & .wn-life-finish { position: absolute; top: 93px; color: var(--route); transform: translateX(-50%) }
   & .wn-work-scroll { padding-bottom: 64px; background: color-mix(in srgb,var(--paper) 87%,transparent) }
   & .wn-life-stage { display: grid; grid-template-columns: var(--cols); align-items: stretch; border-bottom: 1px solid var(--fine); min-height: 70px }
@@ -190,8 +178,15 @@ export const exploreStyles = `
   & .wn-life-stage[data-state=current] .wn-life-caption small { color: var(--route); font-weight: 550 }
   & .wn-life-branches { display: flex; flex-direction: column; justify-content: center; padding-block: 5px;
     overflow: hidden; gap: 1px; min-width: 0 }
-  & .wn-station .wn-leader { width: 1px; height: 1px; position: absolute; top: 50%; left: 50%; overflow: visible;
+  & .wn-stage-caption .wn-leader { width: 1px; height: 1px; position: absolute; top: 100%; left: 50%; overflow: visible;
     color: var(--route); opacity: .7; pointer-events: none }
+  & .wn-life-branches { position: relative; min-height: 42px }
+  & .wn-life-field { position: absolute; inset-block: 4px; border-radius: 4px;
+    background: color-mix(in srgb,var(--route) 6%,transparent);
+    box-shadow: inset 1px 0 color-mix(in srgb,var(--route) 33%,transparent), inset -1px 0 color-mix(in srgb,var(--route) 33%,transparent) }
+  & .wn-life-field:hover { background: color-mix(in srgb,var(--route) 15%,transparent) }
+  & .wn-life-run { pointer-events: none }
+  & .wn-life-run button { pointer-events: auto }
   & .wn-life-branches > small { margin-inline-start: 16px }
   & .wn-life-run { position: relative; display: flex; align-items: center; min-height: 28px; color: var(--tone) }
   & .wn-life-run[data-before=true] { justify-content: flex-end }
@@ -215,8 +210,6 @@ export const exploreStyles = `
   &.narrow .wn-life-heading strong { font-size: 15px }
   &.narrow .wn-life-heading > div { margin-left: 6px }
   &.narrow .wn-parent-axis { min-height: 94px }
-  &.narrow .wn-span { top: 52px }
-  &.narrow .wn-station { top: 53px }
   &.narrow .wn-life-finish { top: 65px }
   &.narrow .wn-life-caption { flex-flow: row wrap; align-items: center; gap: 4px 10px; justify-content: flex-start; padding: 12px 14px 4px }
   &.narrow .wn-life-caption strong { order: -1; font-size: 14px }

@@ -1,3 +1,4 @@
+import { dropPhaseWindows } from './fixtures/legacy-phase-windows.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -451,7 +452,9 @@ function requirement(n) {
 }
 const choice = (target, revision, action = 'attach', version = 2) =>
   ({ ...cmd(revision, target, action), version });
-const dropCapacity = `DROP TABLE nextgen_native_delivery;
+const dropCapacity = `${dropPhaseWindows}
+    DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=12;
+    DROP TABLE nextgen_native_delivery;
     DELETE FROM worknerve_schema_migration WHERE scope='nextgen' AND version=10;
     ALTER TABLE nextgen_native_turn DROP COLUMN end_reason;
     ALTER TABLE nextgen_native_turn DROP COLUMN observation;

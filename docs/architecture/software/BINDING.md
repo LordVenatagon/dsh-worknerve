@@ -150,7 +150,7 @@ sequenceDiagram
  B->>T: Attribute using immutable T1/v1, never v2
  H->>B: Actual new turn/start T2
  B->>T: Capture T2 to v2
- Note over B,C: Revoke A blocks new A delivery even for T1; history attribution unchanged
+ Note over B,C: Revoke A blocks new A delivery even for T1, history attribution unchanged
 ```
 
 TurnAnchor 以实际可信 turn/start seq 捕获，不能把排队输入、自然语言、UI 当前选择当开始证据；同一真实事件与 scope 变更须有可证顺序（可信 host callback 捕获/序列化或等价验证）。如果先后不确定，记录 unknown，提供获准会话级观察及静态显式 query；禁止猜历史 scope。已有 A 关联与权限仍有效时 T1 可继续按 A 固定范围查询；T2 才用 B，不能将 B 事实自动注入 T1。子 Agent 只有可证父因果及当前允许时继承收窄范围；同会话多个 Turn 不互相继承执行归因。无可信锚点不能宣称精确归因验收通过。
@@ -174,7 +174,7 @@ sequenceDiagram
  alt Exact evidence for A or B
  C->>C: Persist proven attribution
  else Mixed or incomplete ordering
- C->>C: Unknown; suppress ambiguous automatic context
+ C->>C: Unknown, suppress ambiguous automatic context
  end
 ```
 
@@ -194,7 +194,52 @@ A→B 旧排队输入不得归 B；同 Turn 中有冲突/未知 steering 时，�
 - 可关联需求、阶段、任务。每会话至多 16 项，最近 32 个反向关联各显示最近 5 个实际观察轮次。当前只选一个未来主目标。确认票绑定范围、预览版本、命令和 60 秒有效期，宿主重启作废。SQLite 第 6 级迁移增加会话、关联历史、命令回执与轮次记录，沿用原 owner 和授权隔离。解绑或撤权后历史不再从当前关联入口暴露。
 - [第 8、9 级迁移与同号任务](../../adr/0002-native-binding-continuity.md)保留身份、归属和可见性各自的证据。正反定位及活动只返回当前可核实的关联。本人可在会话标题“业务关联”中统一解除暂不可用的关联，不枚举受限对象，也不影响可用关联。新版本或旧库按公开会话修订保守预留名额，同版按本人已确认的操作更新上界。不得按隐藏数量区别处理新增。
 - 只对有关联的本地会话订阅实时事件。将入队时范围修订、主目标边和连续可见区间与原生 `turn/start` 顺序核对，工具读取还要证实 claim、同一用户输入实际进入、步骤和原生调用者。切换前排队的输入、恢复时缺少入队证据的执行、冲突注入与其他未知来源不自动交付。未可靠归因的轮次不列为某项业务工作。没有观察到结束的已归因轮次在重启后显示结果未知。没有历史补采或子执行继承。
-- 工具无业务参数。结果凭单只可在同一轮紧接的受控本地步骤消费一次，实际交付时再次核对来源版本、关联、授权、接收端与运行状态。已入库的目标和最近一条可靠改期依据合计不超过 2048 UTF-8 字节，不含文档、聊天或邻域。覆盖不完整或旧库冲突时省略交付日期与改期，保留目标和状态。已交给本地接收端的摘要无法撤回，最终回复会进入该 DSH 会话历史。真实模型、任意插件组合和外部目的地保持关闭。
+- 工具无业务参数。结果凭单只可在同一轮紧接的受控本地步骤消费一次，实际交付时再次核对来源版本、关联、授权、接收端与运行状态。已交给本地接收端的内容无法撤回，最终回复会进入该 DSH 会话历史。真实模型、任意插件组合和外部目的地保持关闭。
+
+#### 同一轮如何选择内容、复核和确认已读
+
+[原生工具](../../../packages/dsh-plugin/src/backend/native-agent.ts)从本轮已核实的用户输入选择读取方式。[会话装配](../../../packages/worknerve/src/composition/native-sessions.ts)从当前主关联取目标。工具调用者不能另传对象或授权。以下仅解释本地试用，沿用 DD-04 的投影和 DD-08 的纠偏决定。
+
+| 用户操作 | 返回内容与限制 | 成功后推进的比较位置 |
+| --- | --- | --- |
+| 普通提问 | 选择目标及交付依据。需求排期摘要按 2048 UTF-8 字节预算组织，不展开文档、聊天或邻域 | `ordinary` |
+| 明确要求[读取业务上下文](../../reports/WN-NATIVE-CONTEXT-READ.md) | 主目标必须是任务。按工作台授权查询父需求，再取 `taskContext`，核对父需求和任务编号。按投影自身预算检查，交付物仅含元数据与受控链接。拒绝时不降级成普通读取 | `task-context` |
+| GitHub 试用中输入“核对 PR #12” | 仅核对当前范围内指定的 PR，编号不能授予访问权 | `pr:12`，与其他编号分开 |
+
+**先判断整轮能否交付，再判断日期是否可信。** 授权失效、主目标不再连续可见、审查读取失败，或 R-101 仍有未应用的排期修订时，整轮工具读取停止。通过这些检查后，若排期待核、隔离、覆盖不全或旧数据冲突，普通需求摘要可保留获准的目标和状态，省略交付日及改期依据。完整任务投影还含父需求和派生日期，只删顶层日期仍可能传出旧计划。因此仅在 `turnScheduleCoverage` 为 `complete` 时交付；人工可比对待核依据不代表 Agent 可读取该投影。
+
+```mermaid
+sequenceDiagram
+    participant H as DSH 原生工具
+    participant S as 绑定会话
+    participant Q as 授权查询与回执库
+    participant R as 本地接收端
+    H->>S: 签发时按本轮意图准备
+    S->>Q: 核对目标、投影与同类上次回执
+    S-->>H: 仅保留本次比较标记
+    H->>S: 下一受控步骤兑现一次
+    S->>Q: 重读并比较标记
+    alt 读取失效或标记变化
+        S-->>H: 不可用，不交给接收端
+    else 标记一致且本轮仍有效
+        H->>R: 请求接收
+        opt 上下文接收回调通过
+            H->>S: 再取授权投影并核对标记
+        end
+        alt 接收通过且复核仍有效
+            S->>Q: 事务核对前序并写入本轮读取
+            Q-->>H: 仅提交成功才确认已读
+        else 拒收或复核失败
+            S-->>H: 不推进比较位置
+        end
+    end
+```
+
+同一关联边和连续可见区间内，`selector` 区分上表三类读取。比较标记还包括工作区 `version`、`digest`、审查修订 `review` 和同类前序轮次 `prior`。即使版本号相同，另一轮已先提交同类读取也会使旧标记失效。签发不持久化待发送正文。拒收、迟到、重放或事务失败均不得推进该位置。宿主报告 `completed` 只说明执行结束，不能补写读取，也不能证明用户看过内容。
+
+**复验 [#150](https://github.com/LordVenatagon/dsh-worknerve/issues/150)。** 按[安装版脚本](../../../tests/host/dsh-native-session.mjs)的 Cedar 纠偏场景，先复现第 7 次来源修订把测试环境日期 20 日误报为交付日，正式交付仍为 18 日。待核和隔离时分别请求完整任务上下文，均不得交付或记为已读。工作区第 3 版纠偏恢复 18 日，改期和未读均为空。普通问答不出现 20→18，任务上下文恢复可读。继续采集至来源修订 8，工作区第 4 版正式计划改到 22 日，改期和未读各一条。先读取第 4 版任务上下文，再问普通改期，仍应只看到 18→22 和 CEDAR-8。若答“无变化”，说明两种读取共用了进度。另用[会话集成测试](../../../tests/integration/nextgen-native-session.test.mjs)在接收回调中撤权、让同类后发轮次先提交、重放旧凭单，逐项检查旧请求不能写入回执。安装版步骤见[复跑说明](../../reports/WN-NATIVE-CONTEXT-READ.md#验证)。
+
+#### 双向定位与宿主导航
 
 ```mermaid
 flowchart LR
@@ -263,9 +308,9 @@ sequenceDiagram
  H->>J: Register J1 with original owner and tool evidence
  J-->>O: job registered
  H-->>O: turn end
- Note over O: Turn ended; J1 remains independently observed
+ Note over O: Turn ended, J1 remains independently observed
  J-->>O: job settled
- O->>O: Lifecycle ended; outcome only from exact evidence
+ O->>O: Lifecycle ended, outcome only from exact evidence
 ```
 
 Job key=(verified host namespace, original owner SessionKey, jobId)，registration/settlement 各自 occurrence；job/settled 可迟于 turn/end。缺 settlement 不造结束时间，producerReported 不独立证明资源释放；job completed 可 exit!=0，JobOutcome 有 exitCode 但 JobSettledData 没有独立结构化 exitCode；不能靠任意 stdout 或 detail 文本推断测试通过，实际可用结构化来源需验证。Activation key qualified runId，child Session 与 activation 分离；parentSessionId 只是 creator，不是具体父 Turn，冷恢复新 activation 不继承旧执行；迟到旧结算不覆盖当前 run。普通 fork/inherited history/repair 不生成新活动。Todo whole-list 无跨版本 item ID，列表下标只在当前 snapshot 有意义；不自动算业务进度或唤醒 Agent。fs/observed 携 provider FsVersion 与 ToolExecution，是操作证据候选；版本不自动等于内容 hash/Git SHA，须核实 provider/环境及版本语义；不扫描 FS、不复制 diff/source/stdout/推理或任意 tool meta。

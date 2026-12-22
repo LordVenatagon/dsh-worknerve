@@ -190,6 +190,44 @@ sequenceDiagram
 
 具体端到端例（合成 REQ-050）：需求排期从 12-18→12-20，DEP-7 当前失败，已批准语义定义测试门槛须指定版本。Workbench 看获准时间线、活动及证据；测试 Agent 的固定 scope 只消费其目标、必要版本/环境状态、当前约束及排期变化；无权查看的生产环境不出现在路径、计数或摘要；需求负责人关注由 PER 独立计算，不以测试人员的通知静音过滤 Agent 必需约束。若源政策只允许本地查看，Agent 返回不泄漏内容的安全引导，不把本地 UI 数据自动加入工具结果或历史。已确认的事实与语义冲突提交 ED07 feedback candidate，Context 不直接改正式事实。
 
+#### 4.1 同一需求跨视图核对（NextGen 合成试用）
+
+**来源修订相同，工作区也可能已变。** 例如，R-101 的验证结果仍是混合，星港任务却已断连。此时先前准备好的任务上下文不能再确认交付。反过来，验证流水线恢复也不能替星港证明任务状态。以下沿用 [DD-05](#dd-05) 的读单元、[DD-06](#dd-06) 的验证判定和 [DD-07](BINDING.md#native-trial) 的会话交付规则。
+
+```mermaid
+flowchart TD
+    T["任务读取与连接状态 taskSources"] --> S["同一工作区提交"]
+    F["验证事件与来源状态 testSources"] --> S
+    S --> W["获准的当前工作区快照"]
+    W --> P["客户端 project"]
+    P --> U["工作台任务详情"]
+    S --> H["按当前权限另查可用历史版"]
+    S --> B["当前授权的需求分支"]
+    B --> Q["任务投影 taskContext"]
+    B --> A["按绑定目标生成普通摘要"]
+    Q --> D["运行时单任务查询"]
+    Q --> C["完整上下文交付前复核"]
+```
+
+- **确定比较范围。** 在同一有效授权下，先核对工作区、需求和任务的 `version`、`digest`。工作台[从全景构建视图](../../../packages/dsh-plugin/src/client/workspace/data.ts)，[详情抽屉](../../../packages/dsh-plugin/src/client/workspace/inspector.ts)读取视图内的任务和验证记录。单任务查询与完整会话上下文另经[任务投影](../../../packages/worknerve/src/domains/context/task-context.ts)。分别检查两路输出，不能拿单任务查询代替客户端验证。只比较共同可见的对象。绑定会话的普通摘要按目标和预算裁剪，核对对应版本与结论；完整上下文另核对父需求、任务及摘要值。版本错开时重取当前投影，不能把不同版本拼成一次观察。历史回看只显示当前允许读取的当时证据。[纠偏](INTEGRATION-EVOLUTION.md#dd-08)后旧版不可用时，不得用缓存补回。
+- **区分变化范围。** 任务来源失联时，其任务保留最后观察，当前状态为未知。不能据此将其他验证目标置为待核。流水线断连仅影响其负责的目标及依赖这些目标的汇总。另一个来源的通过和旧失败记录都保留。当前投影能显示最后观察，不代表可以恢复已失效的绑定。
+- **核对交付时点。** 读取时的版本一致只证明当时的结果可比较。即使当前任务结论未变，工作区更新后也不能用旧凭单确认读取。撤权后拒绝旧交付和新查询。为核对当前版本而重新查询，不得自动推进用户或会话的已读位置。
+
+**组合复验。** 新建临时 SQLite，以 [工作区运行时](../../../packages/worknerve/src/composition/nextgen.ts) 的 `taskReaders` 装入[星港、青禾](../../../packages/dsh-plugin/src/backend/task-trial.ts)两个读端。初始均返回样本 1。用 [verificationTrial](../../../packages/dsh-plugin/src/backend/verification-trial.ts) 提供完整需求输入。用户 A 的会话绑定验证任务 T-101-3-1，另一会话在 v2 绑定星港 TASK-209 的稳定引用。两边同号任务不得按显示编号合并。每步提交后再执行下一步。对每个获准快照调用 `project(snapshot)`，按任务 ID 对比 `checks` 和单任务 `check`，从 `inputs` 查 T-101-4-1 对验证任务的直接前置，从 `releases` 查 PH-101-4 的通过数。
+
+| 工作区版本 | 操作 | 需求修订 | 验证任务结果 | 上线通过任务数 |
+| --- | --- | ---: | --- | ---: |
+| v1 | 提交验证样本 1，A 流水线回退检查失败 | 1 | failed | 0 |
+| v2 | 提交样本 2，另两个目标通过。准备验证任务上下文，暂不确认 | 2 | mixed | 0 |
+| v3 | 星港读端报告不可达，仅刷新星港。此时确认 v2 的交付应失败 | 2 | mixed | 0 |
+| v4 | 青禾改为返回样本 2，仅刷新青禾。重读同页不新增版本 | 2 | mixed | 0 |
+| v5 | 保持星港断连，提交样本 3，A 流水线也断连 | 3 | unresolved | 0 |
+| v6 | 提交样本 4，A 原回退目标复测通过，星港仍断连 | 4 | passed | 1 |
+
+客户端验证结果应依次显示“未通过”、连续三版“结果不一致”、“结果待核”、“通过”。v4 必须同时看到青禾“核对交付边界”和星港当前状态未知。星港会话的普通摘要与完整任务上下文均不得将上次状态当作当前状态。v2 与 v4 的验证投影相同，工作区摘要值不同。v5 中 B 流水线仍通过。v6 仅原回退目标带恢复引用。重启后当前版本仍为 v6，回看 v2 仍为混合。以新会话句柄准备上下文，撤销 A 的授权后再提交，确认失败且任务查询不可用。任何串用来源、旧回执成功或历史被当前结论覆盖均判失败。
+
+该场景联查 [任务采集](https://github.com/LordVenatagon/dsh-worknerve/issues/161)、[验证](https://github.com/LordVenatagon/dsh-worknerve/issues/152)和[会话读取](https://github.com/LordVenatagon/dsh-worknerve/issues/150)的运行时接口。安装版分项演练仍按原入口执行，不假设两个试用开关能同时启用。
+
 ### 5. Context Change Index 与订阅可靠性
 
 **原生会话再次读取（本机试用）。** [安装版复跑步骤](../../../packages/dsh-plugin/README.md#session-changes)对应 CTX-04。原生接收器在唯一文本输出前完成排版并复核生效的授权、会话、执行轮次和已签发选择。SQLite 第 10 项迁移保留旧轮次，在同一事务写入本轮实际读取版本和交付凭据。凭据按主体、分区、会话实例、显式关联、连续可见起点、授权代次、普通或精确 PR 选择器隔离，只引用不可变工作区版本与摘要标识，不存原始业务内容。交付时再次核对预期的上次凭据，迟到或重复响应不能倒退进度。旧活动列表不能充当交付凭据。
@@ -508,6 +546,46 @@ Checkpoint 复用 DD-01 read_checkpoint 与 ED05 私有字段：unit key、check
 - 来源暂时不可达由可信读端调用 `unavailable()`，或由[现有读取期限](../../../packages/worknerve/src/composition/source-read.ts)确认。授权仍有效时保留最后观察及其版本，当前状态标未知。未曾读到时不创建任务或检查点。空页表示本次暂缺。显式撤回终止相应归属。撤权、取消和未分类异常不按断连处理。非法页、归属不成立和证据矛盾仍整批拒绝。
 - [组合](../../../packages/worknerve/src/composition/task-collection.ts)在事务外完成。原快照中只有可信读取器能生成带来源的任务，移除这部分即可核回原需求基准，兼容已保存的第 8、9 级工作区。提交时复核授权、工作区前版及来源水位。已有 `nextgen_task_read` 以读单元和修订定位首次提交的工作区版本及其回执。来源状态的 `receivedIn` 保留这个版本，`changedIn` 记录最近一次修订或连接状态变化的工作区版本，与投影、会话可见性、回执同事务更新。同修订恢复只更新连接状态。来源时刻缺失时不借用需求观察时间。合成任务读取不提供企业增量、ACL 或正式 FR 退出证据。
 
+**并发刷新怎样提交（[故障 #161](https://github.com/LordVenatagon/dsh-worknerve/issues/161) · [实现 #163](https://github.com/LordVenatagon/dsh-worknerve/pull/163)）。** 两个标签页同时刷新时，独立性以调用选中的读单元为界。单独刷新青禾无需等待星港。一次双源调用并发读取两边，等结果齐备后组合成一次提交。可信断连是可以组合的结果，未经核实的页不能拆出一半提交。拒绝本次调用不会回滚另一个调用已经提交的更新。
+
+在同一读取器、同一 `after` 和同一样本键下，在途请求可以共用一次物理读取。旧式采样函数以需求修订为样本键，新式读端用固定键。每个调用分别核对取消、授权代次和工作区代次。一个等待者退出，其他有效等待者仍可接收。即使两人拿到同一页，也要分别判断该页能否提交。
+
+```mermaid
+sequenceDiagram
+    participant A as 标签页甲
+    participant C as 任务采集
+    participant B as 标签页乙
+    participant S as 工作区
+    A->>C: 双源刷新，起点为工作区 v1
+    Note over C: 青禾返回 14，星港仍在等待
+    B->>C: 单独刷新青禾
+    C->>S: 提交青禾 14，保留星港 81
+    S-->>B: v2，青禾已改名
+    Note over C: 甲收到星港暂不可用
+    C->>S: 取最新检查点与来源最近变化的前序状态
+    alt 青禾只发生一次等价更新
+        C->>S: 沿用青禾回执，仅更新星港连接状态
+        S-->>A: v3，青禾首次接收仍在 v2
+    else 青禾在 v3 断连又在 v4 恢复到 14
+        C-->>A: stale，整次旧提交失效
+        Note over S: 保持 v4，不写入甲的星港结果
+    end
+```
+
+**提交判定。** 先按最新检查点重新[组合任务](../../../packages/worknerve/src/domains/adapter/task-sources.ts)。下表描述[采集端](../../../packages/worknerve/src/composition/task-collection.ts)如何处理竞争，不能替代存储事务的版本和授权校验。
+
+| 读取期间的变化 | 处理 |
+| --- | --- |
+| 只有未请求的来源更新 | 采用该来源最新已提交的证据和连接状态，不能用发起时的快照覆盖它 |
+| 需求基准未换，本次请求的来源已被别人推进 | 取该来源最近变化前一版的状态。其 `changedIn` 必须等于起点该来源的 `changedIn`，且本次结果必须与最新证据等价。缺少起点或中间另有变化，返回 `stale`。其他来源造成的工作区版本跳跃不算该来源发生变化 |
+| 怎样判定等价 | 成功页要与当前检查点的完整规范化读取相同，且来源为 `current`。断连结果要求当前也断连且 `receivedIn` 与起点相同。仅比较修订号会漏掉同版异文和断连后恢复 |
+| 需求基准已换 | 仅允许组合后的完整观察与读取摘要匹配已提交结果时重用回执，否则返回 `stale` |
+| 计算摘要期间工作区又推进 | 复用已采集的结果，在最新状态上重新组合。当前实现共尝试至多三次，耗尽返回 `stale`，不重复请求来源 |
+
+**独立复验。** 在仓库根目录执行 `node --conditions=worknerve-source --test tests/integration/nextgen-task-sources.test.mjs`。用[测试中的受控等待](../../../tests/integration/nextgen-task-sources.test.mjs)固定上图顺序，需求始终为第 1 版。分别核对两条分支的返回值、工作区版本、摘要和来源回执。再让甲取消或给出非法阶段，预期分别为 `unavailable`、`invalid`，乙的已提交结果保持不变。
+
+按[安装版步骤](../../../packages/dsh-plugin/README.md#task-trial)另验实际消费。绑定青禾 TASK-209，断开星港后单独更新青禾。地图和原会话应看到“核对交付边界”。断开青禾并重启，保留第 14 版最后观察，当前状态未知。同版恢复只改变连接状态及其变更版本，不能再产生一次改名。若星港第 82 版成功返回空页，应显示暂缺，不能继续解释为断连或永久撤回。该用例不替代 [#66](https://github.com/LordVenatagon/dsh-worknerve/issues/66) 的部署来源验证。
+
 **工作日历本地接入（2026-12-19）。** [订阅接口](../../../packages/dsh-plugin/README.md#添加只读日历订阅)复用 C08 单元身份，按账号、地址指纹、授权代次、业务时区及获准窗口隔离。以完整替换语义读取，通知合并后重取。独立保存日历检查点。当前授权视图与 SSE 承载日历投影，日历通知带业务基准供客户端核对。历史需求快照不回填最新订阅。沿用 DD05 的可信组装及撤权边界，企业工程负责获准传输。试用只装入合成读取器，未增加通用网络代理或 SDK。
 
 **iCalendar 接入（2026-12-19）。** [ical.js](https://github.com/kewisch/ical.js) 2.2.1 仅用于 DSH 后端读取标准日历，复用其组件、转义、分类和折行解析。catalog 精确锁定，运行时无传递依赖，MPL-2.0 许可和上游源码地址随试用包提供。仓库的[声明补丁](../../../patches/ical.js@2.2.1.patch)仅补齐 NodeNext 文件扩展名与 VCardTime 属性类型，保持严格类型检查，不修改运行时代码。升级时重验并移除已被上游修复的部分。业务日历规则和审批边界仍由工作台及 Adapter 契约负责。
@@ -768,6 +846,43 @@ AuthorizedPerceptionInput 包含一致授权事实、必要关系及语义、已
 
 **P01-01 在组合工作台的实现。** [跨日演练](../../../packages/dsh-plugin/README.md#只跨日不改计划)将业务评估日与来源观察时刻分开。获准的当前读取可注入时钟，宿主的连接心跳唤醒同一授权观察。跨日后按业务时区、原始计划和未完成节点重算，不改变来源版本或收据。派生帧绑定版本、摘要和来源修订。历史查询、事实可见边界和新发生资格继续使用来源观察时间。沿用含今天三个自然日的合成口径，日历例外不自动顺延。范围限于当前已授权视图，未扩展到后台通知策略或企业停计规则。
 
+#### 3.1 多来源复测怎样影响上线前置
+
+[反例 #152](https://github.com/LordVenatagon/dsh-worknerve/issues/152)中，流水线 B 的通过曾掩盖流水线 A 的失败。沿用 [DD-04 §4](#dd-04) 的“前置验证”归属、分组与历史保留规则。本节说明[判定函数](../../../packages/worknerve/src/domains/perception/verification.ts)如何把多组观察汇总到任务和上线前置，范围限于 [#157](https://github.com/LordVenatagon/dsh-worknerve/pull/157) 的 NextGen 合成试用。
+
+**先核对证据，再汇总。** 每个来源的有效截止时刻取工作区观察时刻和该来源观察时刻中较早者。无独立来源时刻的旧数据用工作区观察时刻。断连后要有严格更新的来源观察才能确认重连。重连只恢复判断资格，解除失败仍要有同一目标的有效复测。若新一版遗漏原失败，按 DD-04 拒绝矛盾更新，不能先删历史再算通过。
+
+```mermaid
+flowchart TD
+    F["获准的验证事件与来源状态"] --> S["各目标独立判定 scopes"]
+    S --> O["任务观察结论 observed"]
+    O --> R["结合执行状态得到 result"]
+    R --> P["直接依赖该任务的前置状态"]
+    R --> C["上线阶段按任务去重统计通过数"]
+    S --> E["每轮依据与恢复引用"]
+    E --> V["工作台和绑定会话按权限展示"]
+    P --> V
+    C --> V
+```
+
+| 判定层 | 计算与反例 |
+| --- | --- |
+| 单个目标 | 断连、含通过记录但缺环境或版本、最新时刻结果冲突，依次标记 `disconnected`、`incomplete`、`conflict`，结论均为 `unresolved`。按同一时间点比较，不能靠输入顺序或编号打破平局。明确失败即使缺版本，也不能仅凭缺字段抹掉 |
+| 任务观察 `observed` | 有分组且结论一致时取共同结论。只要同时有通过和失败就为 `mixed`，即便另有待核组也保留两种已知结果。其余组合及无有效记录均为 `unresolved` |
+| 任务结果 `result` | 仅执行状态为 `done` 时采用观察结论。否则保留执行状态。即使所有目标复测通过，受阻任务仍是 `blocked` |
+| 上线前置 | 对已结束的验证任务，`passed` 对应 `finished`，`failed` 对应 `failed`，混合或待核对应 `unresolved`。上线阶段仅统计实际引用且结果为 `passed` 的不同验证任务，另列覆盖范围和未解析引用。通过数不能决定上线许可、需求完成或个人提醒是否解除 |
+
+**独立复验。** 使用[两条流水线的固定输入](../../../packages/dsh-plugin/src/backend/verification-trial.ts)，选择 R-101 的 T-101-3-1，执行状态为 `done`。A、B 都在 staging 验证 K1。下面的编号指来源内的尝试，前置列取 T-101-4-1 对该任务的直接依赖。
+
+| 版本 | 本轮新增证据 | 目标组数 | 任务结果 | 前置 | 通过任务数 |
+| --- | --- | ---: | --- | --- | ---: |
+| 1 | A 回退检查 51 失败 | 1 | failed | failed | 0 |
+| 2 | A 签名检查 51 和 B 回退检查 51 通过 | 3 | mixed | unresolved | 0 |
+| 3 | A 断连，B 保持通过 | 3 | unresolved | unresolved | 0 |
+| 4 | A 恢复，原回退目标 52 通过 | 3 | passed | finished | 1 |
+
+在仓库根运行 `node --conditions=worknerve-source --test tests/integration/nextgen-verification-targets.test.mjs`，再按[安装版试用说明](../../../packages/dsh-plugin/README.md#两条流水线都报告了第-51-次尝试)从地图和绑定会话核对同一任务。第 2 版三个 51 必须能分别追溯。第 3 版保留 A 的失败依据，断连本身不新增未读，不能再确认第 2 版的在途读取。第 4 版仅 A 回退组以 `lastFailureId`、`recoveredBy` 关联 51 和 52 的事件引用。重启后查第 2 版仍应是混合结果。任一处把 B 的通过称为 A 的恢复、把三组计成三个通过任务，或让已撤权会话继续读取，都判失败。此例不替代 §6 的部署持续风险与个人策略验收。
+
 ### 4. 三类观察生命周期及持久身份
 
 Activity（source attempt/target）、Event Attention（canonical Event.id）、Condition Attention（stable signal subject/rule/target + episode）分别计算；running/seen/true/eligible/accepted 是独立维度，任何一个不替代另一个。稳定身份包含可信个人观察域 o、必要安全分区及业务逻辑键，不含 UI 路径、profileVersion、accessEpoch、重试次数或标签。多角色同目标合并理由，不重复通知；不同目标/门槛独立保留。跨视图同 event 共用 observation identity。Condition episode 只在可证解除后再次成立时新建；true→unknown 保留旧 episode/合法 lastKnown、暂停依赖持续证明的提醒；重新获准/重启/新规则/重试不自动制造新周期。结束原因 cleared/not-applicable/scope-exit/excluded/revoked/corrected/expired 按 PER 分开，抑制不等业务恢复。显式 seen 只接受实际已展示且当前获准的 observation/event IDs 与 evidenceVersion；版本变化后只确认相符已见内容，新事件不被批量吞掉。hover、挂载、滚动、关闭弹窗、投递成功均不算已读。查看持续风险不解除真值。聚合只决定呈现，+N 不是未读或风险总数。
@@ -810,7 +925,7 @@ sequenceDiagram
  D->>T: Cancel or defer
  end
  else stale or failed
- T-->>R: Retry latest basis or block; no cursor advance
+ T-->>R: Retry latest basis or block, no cursor advance
  end
 ```
 

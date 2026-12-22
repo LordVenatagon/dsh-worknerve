@@ -1,3 +1,4 @@
+import { beforePhaseWindows, dropPhaseWindows } from './fixtures/legacy-phase-windows.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -91,7 +92,8 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
         { version: 8, name: 'nextgen-session-targets' },
         { version: 9, name: 'nextgen-session-capacity' },
         { version: 10, name: 'nextgen-native-delivery' },
-        { version: 11, name: 'nextgen-native-observation' }
+        { version: 11, name: 'nextgen-native-observation' },
+        { version: 12, name: 'nextgen-phase-windows' }
       ], 'NextGen schema migrations are recorded in order');
     } finally { db.close(); }
   }
@@ -100,6 +102,16 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
   const scopedResult = view.query({ kind: 'requirement', requirementId: 'R-101' });
   assert.equal(scopedResult.status, 'ok');
   assert.equal(scopedResult.requirement.id, 'R-101');
+  const plan = { start: '2026-12-11', end: '2026-12-18' };
+  const started = { start: '2026-12-11T01:00:00Z' };
+  const phase = scopedResult.requirement.phases[1];
+  assert.deepEqual(phase.plannedWindow, plan);
+  assert.deepEqual(phase.actualWindow, started, 'open execution has no invented end');
+  assert.deepEqual(snap1.requirements[0].phases[1], phase);
+  assert.deepEqual(snap1.requirements[0].phases[3].plannedWindow, { start: '2026-12-22', end: '2026-12-22' });
+  assert.deepEqual(snap1.requirements.find(r => r.id === 'R-103').phases[4].plannedWindow,
+    { start: '2026-12-14T02:00:00Z', end: '2026-12-14T04:00:00Z' });
+  assert.ok(!('plannedWindow' in snap1.requirements.find(r => r.id === 'R-108').phases[0]));
   assert.ok(scopedResult.requirement.phases.every(p => p.requirementId === 'R-101'));
   assert.ok(scopedResult.requirement.phases.flatMap(p => p.tasks).every(task => task.requirementId === 'R-101'));
   assert.ok(scopedResult.related.evidence.every(e => e.requirementId === 'R-101'));
@@ -108,6 +120,9 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
   unavailableReason(view.query({ kind: 'requirement', requirementId: 'R-999' }), 'not-found');
   const neighborhood1 = view.query({ kind: 'neighborhood', objectId: 'T-101-2-1', depth: 1 });
   assert.equal(neighborhood1.status, 'ok');
+  const neighbor = neighborhood1.objects.find(o => o.id === phase.id);
+  assert.deepEqual(neighbor.plannedWindow, plan);
+  assert.deepEqual(neighbor.actualWindow, started);
   assert.equal(neighborhood1.root, 'T-101-2-1'); assert.equal(neighborhood1.depth, 1);
   assert.ok(neighborhood1.objects.some(o => o.id === 'T-101-2-1'));
   assert.ok(neighborhood1.objects.some(o => o.id === 'PH-101-2' || o.id === 'R-101' || o.objectType === 'phase' || o.objectType === 'requirement'));
@@ -157,6 +172,14 @@ test('NextGen synthetic portfolio: strict adapter → normalized SQLite → auth
   const staleEpoch = clone(raw2); staleEpoch.sourceRevision = 3; staleEpoch.observedAt = '2026-12-16T09:00:00Z'; staleEpoch.requirements[2].title += ' (stale epoch)';
   assert.equal((await runtime.ingest(staleEpoch, { expectedEpoch: 0 })).status, 'stale-epoch');
   const malformedCases = [
+    ...[null, {}, { end: plan.end }, { start: '2026-02-29' }, { ...plan, duration: 1 },
+      { start: plan.end, end: plan.start }, { start: plan.start, end: started.start },
+      { ...started, end: started.start }, { ...started, end: '2026-12-11T08:00:00+08:00' },
+      { start: '2026-12-11T01:00:00' }, { ...started, end: null }
+    ].map(actualWindow => ({
+      mutate: raw => { raw.requirements[0].phases[1].actualWindow = actualWindow; },
+      label: 'invalid phase window ' + JSON.stringify(actualWindow)
+    })),
     { mutate: raw => { raw.requirements[0].title = ''; }, label: 'missing title' },
     { mutate: raw => { raw.requirements.push(clone(raw.requirements[0])); }, label: 'duplicate requirement id' },
     { mutate: raw => { raw.requirements[1].phases[0].tasks[0].ownerIds.push('P-UNKNOWN'); }, label: 'unknown owner reference' },
@@ -534,10 +557,11 @@ test('an interrupted synthetic writer needs a new grant before the previous work
 test('pre-ledger upgrade keeps source history, grants, seen state and replay tokens intact across restarts', async t => {
   const databasePath = scratch(t);
   const open = () => createNextGenWorkspaceRuntime({ databasePath });
-  const raw = buildBuiltinNextGenRevision(2);
+  const legacy = revision => beforePhaseWindows(buildBuiltinNextGenRevision(revision));
+  const raw = legacy(2);
   const runtime = open();
   try {
-    await runtime.ingest(buildBuiltinNextGenRevision(1), { expectedEpoch: 1 });
+    await runtime.ingest(legacy(1), { expectedEpoch: 1 });
     await runtime.ingest(raw, { expectedEpoch: 1 });
     const view = runtime.openView('A');
     const unread = view.query({ kind: 'workspace' }).snapshot.unread;
@@ -553,6 +577,7 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
   ].map(sql => db.prepare(sql).all());
   const before = inspectDatabase(databasePath, db => {
     db.exec(`DROP TABLE worknerve_schema_migration;
+      ${dropPhaseWindows}
       DROP TABLE nextgen_task_read;
       DROP TABLE nextgen_task_assignment;
       DROP TABLE nextgen_task_identity;
@@ -581,6 +606,8 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
     const upgraded = open();
     try {
       assert.equal(upgraded.query('A', { kind: 'workspace', version: 1 }).snapshot.version, 1);
+      const phases = upgraded.query('A', { kind: 'requirement', requirementId: 'R-101' }).requirement.phases;
+      assert.ok(phases.every(p => !('plannedWindow' in p) && !('actualWindow' in p)), 'no fictional backfill');
       assert.ok(upgraded.query('A', { kind: 'workspace' }).snapshot.unread.every(n => n.arrivedIn === 0));
       assert.equal((await upgraded.ingest(raw, { expectedEpoch: 1 })).replayed, true);
       assert.equal(upgraded.query('B', { kind: 'workspace' }).reason, 'grant-required');
@@ -590,14 +617,14 @@ test('pre-ledger upgrade keeps source history, grants, seen state and replay tok
       assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok');
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
       const rows = db.prepare('SELECT * FROM worknerve_schema_migration ORDER BY version').all();
-      assert.equal(rows.length, 11);
+      assert.equal(rows.length, 12);
       if (ledger) assert.deepEqual(rows, ledger);
       ledger = rows;
     });
   }
 });
 
-for (const step of [3, 4, 5, 6, 7, 8, 9, 10]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
+for (const step of [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) test('a failed upgrade at step ' + step + ' rolls back earlier steps, can retry, and rejects a changed migration ledger', t => {
   const databasePath = scratch(t);
   const open = () => createNextGenWorkspaceRuntime({ databasePath });
   const initial = open();
@@ -605,6 +632,7 @@ for (const step of [3, 4, 5, 6, 7, 8, 9, 10]) test('a failed upgrade at step ' +
   initial.close();
   inspectDatabase(databasePath, db => db.exec(`
     DELETE FROM worknerve_schema_migration WHERE version > 1;
+    ${dropPhaseWindows}
     DROP TABLE nextgen_task_read;
     DROP TABLE nextgen_task_assignment;
     DROP TABLE nextgen_task_identity;
@@ -628,6 +656,7 @@ for (const step of [3, 4, 5, 6, 7, 8, 9, 10]) test('a failed upgrade at step ' +
   assert.throws(open, /injected upgrade failure/);
   inspectDatabase(databasePath, db => {
     assert.deepEqual(db.prepare('SELECT version FROM worknerve_schema_migration').all().map(r => r.version), [1]);
+    assert.ok(!db.prepare('PRAGMA table_info(nextgen_phase)').all().some(r => r.name === 'planned_start'));
     assert.ok(!db.prepare('PRAGMA table_info(nextgen_event)').all().some(r => r.name === 'environment'));
     assert.ok(!db.prepare('PRAGMA table_info(nextgen_unread)').all().some(r => r.name === 'arrived_in'));
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='nextgen_calendar'").get(), undefined);

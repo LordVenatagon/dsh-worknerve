@@ -10,7 +10,7 @@ const blobs = {
   ENGINEERING: '6d98af5134a029d1e5e06491a6745166cf55213d',
   KERNELS: 'e0ec18d0b77a156233b51212c4b3e2b7c168e921',
   STRUCTURE: '0d7011ccc9aad234fba000743ae043e6da5e7711',
-  WORKBENCH: 'f101bee636bf9f1e4c88c198f2a6e414e03ec296',
+  WORKBENCH: '94bdac9c7780df48356200d263eae30f2005406e',
 };
 const foundation = 'WN-M01-FOUNDATION';
 const supplement = foundation + '-COVERAGE';

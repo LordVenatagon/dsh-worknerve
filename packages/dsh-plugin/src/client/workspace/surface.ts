@@ -961,10 +961,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       control(h, 'map', msg('全景导航'), () => toggleOverview(!overview), { 'aria-pressed': overview }));
     const localClockButton = h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
       title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => nav.now() }, nav.clock.time);
+    const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
       localClockButton, axes, zoom, h('output', { 'aria-live': 'off' }, ratio))
       : h('footer', { className: 'wn-legend' },
+      zoom, axes, h('output', { 'aria-live': 'off' }, ratio), localClockButton,
+      h('span', { className: 'wn-fill' }),
       local?.branch ? h('div', null,
         h('span', null, icon(h, 'today', 14), v.displayZone),
         h('span', null, msg('横向按时间刻度，纵向按发生顺序')))
@@ -972,13 +975,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('span', null, h('i', { className: 'done' }), msg('实际日期')),
           h('span', null, h('i', null), msg('计划日期')),
           h('span', null, h('i', { className: 'next' }), msg('活动记录')))
-        : h('div', null, h('span', null, h('i', { className: 'sample-span' }), msg('任务时段')),
-        h('span', null, h('i', { className: 'sample-span plan' }), msg('含计划')),
+        : h('div', null, h('span', null, h('i', { className: 'sample-span' }), msg('实际执行')),
+        h('span', null, h('i', { className: 'sample-span plan' }), msg('阶段计划')),
+        h('span', null, h('i', { className: 'sample-span tasks' }), msg('任务覆盖')),
         h('span', null, h('i', { className: 'sample-tick' }), msg('阶段日期')),
         h('span', null, icon(h, 'flag', 14), msg('计划交付'))),
       h('span', { className: 'wn-fill' }),
-      h('button', { type: 'button', onClick: () => toggle('help') }, scoped ? (atFrame ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('Ctrl + 滚轮 ↓ 缩小　Esc 逐级返回')) : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回')),
-      localClockButton, axes, h('output', { 'aria-live': 'off' }, ratio));
+      h('button', { type: 'button', className: 'wn-gestures', title: gestures, 'aria-label': gestures,
+        onClick: () => toggle('help') }, icon(h, 'help', 15), h('span', null, gestures)));
     const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
       h('button', { type: 'button', 'aria-label': label, 'aria-pressed': pressed,
         onClick: () => { close(); run(); } }, icon(h, glyph, 20), caption);
@@ -1077,13 +1081,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
             onClick: () => send('revoke') }, icon(h, 'lock'), msg('撤销合成授权'))),
         menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow, range.current, locateRecord),
         menu === 'help' && h('div', { className: 'wn-info' },
-          h('p', null, msg('点时间条进入阶段。实色表示有实际记录，斜纹含计划。整天宽度表示工作涉及的日期。阶段刻线和交付旗只标日期，数字可展开逐项选择。')),
+          h('p', null, msg('点整段进入阶段。实色表示实际执行，虚线表示计划，斜纹表示任务覆盖。左括号表示只知道开始，细刻线和交付旗只标日期。数字可展开同日阶段。')),
           h('p', null, clock ? msg('倒计时随业务日更新。改期和证据仍按来源记录的时间展示。') : msg('观察日取自合成来源的最近快照。'), msg('索引包含筛选范围内的所有需求，点需求名看完整进度，点下方阶段名直接进入该阶段。')),
           mine && h('p', null, msg('顶栏“我的工作”汇总当前查看者明确负责的未完成任务。有计划的工作标在日历上，未排期或暂时放不下的工作仍可从需求名下进入。缩小后收拢为数量。个人工作不等于关注点推荐或正式计划。')),
           h('p', null, msg('地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。')),
           h('p', null, msg('滚动或拖动浏览，Shift + 滚轮横移。点需求、阶段或事件直接进入，Esc 按来路返回。')),
           h('p', null, msg('Ctrl + 滚轮或双指捏合联动缩放。日期栏滚轮、[ / ] 键只调时间，Alt + 滚轮只调行密度。+ / − 使用所选缩放方式。0 查看全图，Home 回到今天。')),
-          h('p', null, msg('在需求或阶段的初始视野，Ctrl + 滚轮向下、按 − 或在图上双指捏拢松开，可直接回到原来的总览。已放大时先缩回初始视野。点阶段序号可切换阶段。')),
+          h('p', null, msg('在需求或阶段内，无论放大多少，按住 Ctrl 向下滚一下即回到进入前的总览。用日期栏滚轮微调时间，也可以按 − 或双指捏拢逐步拉远。点阶段序号切换阶段。')),
           h('p', null, msg('独立进入后，横向拖到阶段边界再继续长滑，松开时切换相邻阶段。反向拉回可取消。也可以点阶段名、按 Shift + 左右键或 Shift + 滚轮切换。')),
           h('p', null, msg('有来源记录的开始时间才会画出时间段，虚线表示计划。点某轮测试会选中原记录，再点可查看来源。时间线上方保留实际间隔，下方按发生顺序阅读。可沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。')),
           h('p', null, msg('搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。')),
@@ -1124,7 +1128,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
-        !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap, !pocket && zoom,
+        !phone && !local && !whole && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
         !detail && !menu && preview(ui, tip),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },

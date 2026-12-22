@@ -85,6 +85,11 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-material[data-unread=true] > span { box-shadow: inset 0 0 0 2px var(--accent) }
   & .wn-shift[data-later=true], & .wn-shift[data-later=true] > span { color: var(--shift); background: var(--warn-bg) }
   & .wn-shift[data-later=true] { background: none }
+  & .wn-material[data-unread=false]:not(:hover,:focus-visible) > span,
+  & .wn-shift.summary:not(:hover,:focus-visible) > span {
+    background: color-mix(in srgb,var(--paper) 76%,transparent); box-shadow: none;
+    color: var(--muted); font-weight: 500; font-size: 12px }
+  & .wn-material .wn-fact-stem, & .wn-shift .wn-fact-stem { opacity: .5 }
   & .wn-fact-stem { position: absolute; top: 50%; left: 50%; width: 1px; height: 1px; overflow: visible;
     pointer-events: none; stroke-width: 1.1; opacity: .78 }
   & .wn-pop.pop-updates { width: min(430px,calc(100% - 24px)); top: 57px }
