@@ -11,7 +11,8 @@ const block = '.wn-compare,.wn-zoom,.wn-minimap,input,textarea,select,[contented
 
 // Normalize browser input here. Object selection belongs to the actual
 // button/interval clicked, never to the closest node under a zoom gesture.
-export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLElement) {
+export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLElement,
+  actions?: { back: (all?: boolean, restorePanel?: boolean) => unknown; adjacent: (direction: -1 | 1) => unknown; stop: () => void }) {
   const ctrl = new AbortController(), signal = ctrl.signal;
   const local = (e: MouseEvent): Point => {
     const rect = board.getBoundingClientRect();
@@ -33,8 +34,11 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
   };
   const commit = (step: number) => {
     const focus = nav.local;
-    if (step && focus && focus.route.stops[focus.route.stops.indexOf(focus.stage) + step]) nav.adjacent(step);
-    else if (nav.preview) nav.previewStage(0);
+    if (step && focus && focus.route.stops[focus.route.stops.indexOf(focus.stage) + step]) {
+      const dir: -1 | 1 = step < 0 ? -1 : 1;
+      if (actions) actions.adjacent(dir);
+      else nav.adjacent(dir);
+    } else if (nav.preview) nav.previewStage(0);
   };
   const release = (wheel = false) => {
     clearTimeout(timer);
@@ -88,7 +92,10 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       const delta = vertical ? dy : dx;
       if (linked) {
         const action = intent.wheel(delta, performance.now(), !nav.local && !nav.whole);
-        if (action === 'return') nav.back(false, false);
+        if (action === 'return') {
+          if (actions) actions.back(false, false);
+          else nav.back(false, false);
+        }
         if (action !== 'zoom') return;
         if (nav.zoom(point, Math.exp(clamp(-delta * .004, -1, 1)))) intent.settle();
       } else {
@@ -167,7 +174,8 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     // or pinching chooses a new position. Touch still stops inertial pans.
     if (!nav.navigating || points.size > 1 || !el.closest('button')) {
       const animating = nav.moving || !!nav.preview;
-      nav.stop();
+      if (actions) actions.stop();
+      else nav.stop();
       if (animating) nav.previewStage(0);
     }
     if (points.size === 2) {
@@ -233,7 +241,10 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (moved || paired || e.type !== 'pointerup') touchedBand = undefined;
     if (e.type !== 'pointerup' || paired) {
       cancel();
-      if (paired && collapse && nav.atFrame) nav.back(false, false);
+      if (paired && collapse && nav.atFrame) {
+        if (actions) actions.back(false, false);
+        else nav.back(false, false);
+      }
       clearPinch();
       return;
     }

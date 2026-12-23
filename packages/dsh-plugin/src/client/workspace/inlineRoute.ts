@@ -66,7 +66,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
   const outside = phone && pair.length && pair.every(c => c.s.date) &&
     (pair.every(c => c.at < 0) ? 'before' : pair.every(c => c.at > w) ? 'after' : '');
   const anchorPhase = pair.find(c => c.s.id === current?.id) ?? pair[0];
-  const goCurrent = () => nav.current(r.id);
+  const goCurrent = () => ui.current(r.id);
   const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
     .filter(f => f.target.kind === 'document' && f.when != null && pin(x(f.when * unit)));
   // Reading an older or newer entry must not replace the time anchor.
@@ -103,7 +103,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     compact ? h('div', { className: 'wn-inline-compact', 'data-dense': dense,
       style: { height: clamp(pitch * .39, 12, 32), fontSize: clamp(pitch * .36, 10, 15) } },
       h('button', { type: 'button', 'data-requirement': r.id, 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
-        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title),
+        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => ui.visit(title) }, r.title),
       rowLayerButton(ui, r.id, true),
       mine?.button,
       current && h('button', { type: 'button', 'data-current': r.id, 'data-place': current.id,
@@ -113,7 +113,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'data-place': r.id, onClick: () => ui.open(title) }, due), inlineChoice)
     : h('div', { className: 'wn-inline-head' },
       h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-requirement': r.id, 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
-        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title), badge,
+        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => ui.visit(title) }, r.title), badge,
         assignment && rowLayerButton(ui, r.id, true)),
       h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '', 'data-place': r.id, 'data-plan': r.currentPlan,
         'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined,
@@ -134,7 +134,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         const other = pair.find(c => c !== anchorPhase);
         const center = other && Math.abs(other.at - anchorPhase.at) <= w - 48
           ? (other.s.x + anchorPhase.s.x) / 2 : anchorPhase.s.x;
-        nav.locate(center / unit);
+        ui.locateDay(center / unit);
       } },
       outside === 'before' && icon(h, 'chevron-left', 15), msg('定位进度 '), md(anchorPhase.s.date), outside === 'after' && icon(h, 'chevron-right', 15)),
     located && h('button', { type: 'button', className: 'wn-inline-doc wn-located', 'data-located': located.target.id,
@@ -163,7 +163,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
       return h('button', { key: 'pin/' + s.id, type: 'button', className: 'wn-inline-pin',
         'data-pin': s.id, 'data-phase': s.id, 'data-place': s.id, title: s.source.title,
         'aria-label': [r.title, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · '),
-        style: { left: x(s.x), width: Math.min(phone ? 42 : 36, Math.max(18, px)) }, onClick: () => nav.go(s) });
+        style: { left: x(s.x), width: Math.min(phone ? 42 : 36, Math.max(18, px)) }, onClick: () => ui.visit(s) });
     }),
     !compact && captions.map(({ s, caption, boundary, at, width }) => {
       const center = phone ? w * (s.id === current?.id ? .25 : .75) : positions.get(s.id);
@@ -174,7 +174,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'data-due-node': node?.state,
         className: 'wn-inline-phase ' + s.source.state, 'data-named': !phone && named.has(s),
         'aria-label': [s.source.title, term(phaseState[s.source.state]), phaseSummary(s.source, s.timing).detail].join(' · '),
-        style: { left: center, width: phone ? w / 2 - 14 : width, top: labelTop, minHeight: labelHeight }, onClick: () => nav.go(s) },
+        style: { left: center, width: phone ? w / 2 - 14 : width, top: labelTop, minHeight: labelHeight }, onClick: () => ui.visit(s) },
         !phone && !named.has(s) && s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },
           h('path', { d: 'M' + (at - center) + ' -7 L0 2', fill: 'none', stroke: 'currentColor' })),
         (phone || !named.has(s)) && h('b', null, phone && h('em', null, term(phaseState[s.source.state])), s.source.title),

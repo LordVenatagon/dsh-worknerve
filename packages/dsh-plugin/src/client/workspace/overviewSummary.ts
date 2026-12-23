@@ -74,7 +74,7 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
           icon(h, 'flag', 14), ui.nav.caption(finishLabel(focus)), (ui.nav.today === ui.v.today || focus.late) && urgent(focus.delivery) && md(focus.r.currentPlan)),
         due && !sameDay && urgent(due) && h('button', { type: 'button',
           'data-attention': due.state, className: due.days < 0 ? 'is-late' : 'is-due',
-          onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.nav.go(node); } },
+          onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.visit(node); } },
           (language() === 'en' ? 'Milestone · ' : '节点') + ui.nav.caption(countdown(due))),
         actions('assets', assetCaption, scope.assets.length)),
       digest(msg('汇总')));
@@ -106,7 +106,7 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
         onClick: () => ui.open({ kind: 'requirement', id: focus.r.id }) },
         h('b', null, focus.r.id), ui.nav.caption(finishLabel(focus)), (ui.nav.today === ui.v.today || focus.late) && urgent(focus.delivery) && ' ' + md(focus.r.currentPlan)),
       focus && due && h('button', { type: 'button', 'data-attention': urgent(due) ? due.state : undefined, className: due.days < 0 ? 'is-late' : urgent(due) ? 'is-due' : '',
-        onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.nav.go(node); } },
+        onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.visit(node); } },
         ui.v.phases.get(due.targetId)?.title, ' ', ui.nav.caption(countdown(due))),
       (!focus || scope.shifts.length > 0) && actions('shift', msg('改期'), focus ? focus.r.changes.length : scope.shifts.length),
       actions('assets', assetCaption, scope.assets.length)),
@@ -220,7 +220,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
     children.push(h('div', { className: 'wn-day-caption' }, adjacent(-1),
       h('b', null, date, ' ', weekday(i)), adjacent(1),
       current ? (current.kind === 'holiday' ? msg('休 · ') : msg('班 · ')) + current.label : i === 0 || i === 6 ? msg('周末') : '',
-      h('button', { type: 'button', onClick: () => { close(); nav.locate(day(date)); } }, msg('居中定位'))));
+      h('button', { type: 'button', onClick: () => { close(); ui.locateDay(day(date)); } }, msg('居中定位'))));
     const plans = scope.deliveries.get(date) ?? [];
     const events = scope.daily.get(date) ?? [];
     const source = dateSource(v, date);

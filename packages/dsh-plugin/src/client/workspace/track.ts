@@ -37,7 +37,7 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
 
 function openMoment(ui: UI, task: string, m: Moment) {
   if (m.asset || ui.nav.c.event === m.target.id) ui.open(m.target);
-  else ui.nav.followEvent(task, m.target.id);
+  else ui.followEvent(task, m.target.id);
 }
 
 // Keep only identities while the selector is open. A replacement snapshot
@@ -69,7 +69,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
   const left = start != null ? x(start * unit) : undefined;
   const right = end != null ? x(end * unit) : undefined;
   const span = interval ? x(interval.to * unit) - x(interval.from * unit) : 0;
-  const chosen = () => selected ? ui.open(branch) : nav.go(branch);
+  const chosen = () => selected ? ui.open(branch) : ui.visit(branch);
   const datum = t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : msg('尚未排期');
   const opened = (m: Moment) => openMoment(ui, branch.id, m);
   const moments = taskMoments(v, branch, ui.layers, nav.c.event).moments.filter(m =>
@@ -194,7 +194,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
       style: { left: right, '--drop': (pins.endRow ?? 0) * markerSize + 'px' }, title: datum, 'aria-label': label + ' · ' + datum,
       'data-deadline': t.id, onClick: chosen }, h('i', null)),
     right != null && (right < 0 || right > w) && h('button', { type: 'button',
-      className: 'wn-offscreen', style: { left: center }, onClick: () => nav.locate(end!) },
+      className: 'wn-offscreen', style: { left: center }, onClick: () => ui.locateDay(end!) },
       right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
     !selected && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
       style: { left: dateX }, title: datum, 'aria-label': datum, onClick: chosen },

@@ -12,7 +12,7 @@ import { guide, traceInfo, ways } from './connections.ts';
 import { packCaptions, captionWidth } from './rail.ts';
 import { at, avatar, icon, type UI } from './ui.ts';
 
-export function calendar({ h, v, nav, summary, records }: UI, scope: Scope, cursor: (at?: number) => void) {
+export function calendar({ h, v, nav, summary, records, locateDay }: UI, scope: Scope, cursor: (at?: number) => void) {
   const { x, inverse, px } = projection(nav.lens, nav.d);
   const w = nav.d.width;
   const start = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
@@ -82,7 +82,7 @@ export function calendar({ h, v, nav, summary, records }: UI, scope: Scope, curs
       : date.endsWith('-01') && px >= 42 || step >= 4 ? md(date) : date.slice(8);
     ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: msg('定位 ') + meta,
       'aria-label': msg('定位 ') + meta, 'data-calendar-kind': tone,
-      onClick: () => nav.locate(i + .5), 'aria-current': current ? 'date' : undefined,
+      onClick: () => locateDay(i + .5), 'aria-current': current ? 'date' : undefined,
       className: 'wn-date' + (current ? ' current' : major ? ' major' : weekend ? ' weekend' : ''),
       style: { left: anchor } }, text));
   }
@@ -117,7 +117,7 @@ export function calendar({ h, v, nav, summary, records }: UI, scope: Scope, curs
       cursor(date ? Math.floor(day(date)) : undefined);
     } : undefined,
     onPointerLeave: clear, onPointerDown: clear, onBlur: clear, onWheel: clear, 'aria-label': msg('日期标尺，滚轮调整时间精度') },
-    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: (language() === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + v.today + msg(' · 交付状态按此日计算'), onClick: () => nav.locate(day(v.today)) }, h('b', null, calendarMonth(mid, true)),
+    h('button', { type: 'button', className: 'wn-period', 'data-source-day': v.today, title: (language() === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + v.today + msg(' · 交付状态按此日计算'), onClick: () => locateDay(day(v.today)) }, h('b', null, calendarMonth(mid, true)),
       h('small', null, v.todayLabel + ' ' + md(v.today))), ticks);
 }
 
@@ -262,7 +262,7 @@ export function routes(ui: UI, overviewOpen = false) {
           : [[space,0],[-space,0], ...(y <= middle.y ? [[0,32]] : [])],
         className: 'wn-short-interval', hint, anchors: ui.records ? [x] : undefined, props: { title: ui.records ? hint : undefined, 'data-short-span': s.id,
           'data-under-day': cursor == null ? undefined : s.timing.bands.some(b => b.from < cursor + 1 && b.to > cursor) },
-        onClick: () => nav.go(s), content: text });
+        onClick: () => ui.visit(s), content: text });
     }
     const chosen = located?.req === r.id ? located : undefined;
     const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
@@ -283,7 +283,7 @@ export function routes(ui: UI, overviewOpen = false) {
     const focus = selected?.req === r.id;
     const active = r.lifecycle === 'active';
     const next = r.nextNode;
-    const jump = () => nav.go(title);
+    const jump = () => ui.visit(title);
     const root = point(title);
     if (selected?.key === r.id && z > nav.origin.z) root.y = middle.y - 89 * nav.origin.z;
     const tiny = z < .52;
@@ -328,10 +328,10 @@ export function routes(ui: UI, overviewOpen = false) {
             transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' } },
           risk && h('button', { type: 'button', 'data-stage-risk': r.id, 'data-place': otherStage ? r.id : pen?.id,
             title: [r.title, stage, risk].filter(Boolean).join(' · '),
-            onClick: () => otherStage ? nav.go(title) : nav.current(r.id) }, risk),
+            onClick: () => otherStage ? ui.visit(title) : ui.current(r.id) }, risk),
           note && h('button', { type: 'button', 'data-place': r.id,
             title: [r.title, pen?.source.title, next && msg('下一步 ') + when, msg('交付 ') + r.currentPlan].filter(Boolean).join(' · '),
-            onClick: () => nav.go(title) }, note)));
+            onClick: () => ui.visit(title) }, note)));
       }
       if (expanded) {
         // The overview expands *within* the pointed row. Never cover the
@@ -356,7 +356,7 @@ export function routes(ui: UI, overviewOpen = false) {
             return h('button', { type: 'button', key: s.id, 'data-place': s.key, 'data-overview-stage': s.id,
               className: 'wn-far-phase ' + s.source.state,
               title: [s.source.title, term(phaseState[s.source.state]), s.date && md(s.date)].filter(Boolean).join(' · '),
-              style: { left: center, top: half - rail, height: hLabel, fontSize: Math.min(12, hLabel) }, onClick: () => nav.go(s) },
+              style: { left: center, top: half - rail, height: hLabel, fontSize: Math.min(12, hLabel) }, onClick: () => ui.visit(s) },
               h('b', null, s.source.title),
               h('svg', { className: 'wn-leader', 'aria-hidden': true }, h('path', {
                 d: 'M0 ' + hLabel / 2 + ' L' + (px - center) + ' ' + rail, stroke: 'currentColor', fill: 'none' })));
@@ -415,7 +415,7 @@ export function routes(ui: UI, overviewOpen = false) {
       for (const s of stops) {
         if (!s.date || !ownsDate(s) || marked.has(s) || grouped.has(s)) continue;
         const hint = [name, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · ');
-        hit(s, point(s), 28, hint, () => nav.go(s), { 'data-phase': s.id, 'data-parent': r.id, tabIndex: 0 });
+        hit(s, point(s), 28, hint, () => ui.visit(s), { 'data-phase': s.id, 'data-parent': r.id, tabIndex: 0 });
       }
       if (!tiny && middle.y > -rowPitch * z && middle.y < height)
         labels.push(...layerLabels(ui, route, middle.y));
@@ -425,7 +425,7 @@ export function routes(ui: UI, overviewOpen = false) {
         labels.push({ key: peer.key, node: peer, pt: point(peer), w: captionWidth(text,13) + 15,
           h: 23, priority: 96, alpha: 1, className: 'wn-lane-note', hint: name + ' · ' + text,
           props: { 'data-under-day': ui.dayCursor == null ? undefined : Math.floor(day(peer.date)) === ui.dayCursor },
-          offsets: [[115,32],[-115,32],[145,0]], onClick: () => nav.go(peer), content: text });
+          offsets: [[115,32],[-115,32],[145,0]], onClick: () => ui.visit(peer), content: text });
       }
       continue;
     }
@@ -557,7 +557,7 @@ export function routes(ui: UI, overviewOpen = false) {
       const others = s.dateAnchor && anchor ? stops.filter(it => it !== s && it.date === s.date) : [];
       const hint = [r.id, a.title, status, dateText, a.tasks.length + msg(' 项任务'),
         others.length && msg('同日还有') + others.map(it => it.source.title).join('、')].filter(Boolean).join(' · ');
-      const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : nav.go(s);
+      const choose = () => z > 3.1 && selected?.phase === s.id ? open(s) : ui.visit(s);
       // A named interval can have a separate deadline outside the band.
       if (on(p, 15) && s.date && anchor && !marked.has(s) && !grouped.has(s)) {
         hit(s, p, 28, hint, choose, { 'data-phase': a.id, 'data-parent': r.id });
@@ -602,7 +602,7 @@ export function routes(ui: UI, overviewOpen = false) {
         const owners = t.ownerIds.map(v.name).join('、');
         const detail = t.actualDate ? msg('实际 ') + md(t.actualDate) : msg('计划 ') + md(t.plannedDate);
         const hint = `${t.title} · ${term(outcome)} · ${detail} · ${owners || msg('负责人未知')}`;
-        const click = () => z > 3 && chosen ? open(branch) : nav.go(branch);
+        const click = () => z > 3 && chosen ? open(branch) : ui.visit(branch);
         if (on(b)) {
           if (z > 1.26 && visible > .3) hit(branch, b, z > 1.3 ? 25 : 17, hint, click, { 'data-map-task': t.id, 'data-parent': r.id });
           const side = Math.sign(branch.y - s.y);
@@ -704,7 +704,7 @@ export function routes(ui: UI, overviewOpen = false) {
       className: 'wn-thread' + (dependency ? ' dependency' : ''), w, h: 30,
       offsets: [[0, 0], [0, -35], [0, 35], [-65, 0], [65, 0], [-35, 60], [35, -64], [-80, 96], [45, 110],
         [0, -92], [0, 92], [0, -128], [0, 129], [0, -166], [0, 166]],
-      hint, onClick: () => nav.go(jump), props: { 'data-go': jump.key },
+      hint, onClick: () => ui.visit(jump), props: { 'data-go': jump.key },
       content: h('span', null, h('i', { style: { transform: `rotate(${angle}rad)` } }, icon(h, 'arrow', 15)), caption) });
   }
   const placed = labelLayer(ui, labels, buttons, pins, overviewOpen);

@@ -6,7 +6,7 @@ import { icon, type UI } from './ui.ts';
 // The timeline and the reader use the same scoped conclusions. Entering
 // from the reader keeps a return address for the exact row activated.
 export function testResults(ui: UI, task: Task, visit?: (target: Target) => void) {
-  const { v, h, nav } = ui;
+  const { v, h } = ui;
   const scopes = v.testScopes.get(task.id);
   if (!scopes?.length) return;
   const status = v.testOutcome(task.id);
@@ -34,7 +34,7 @@ export function testResults(ui: UI, task: Task, visit?: (target: Target) => void
         'data-test-scope': targets ? key : [scope.environment ?? '', scope.version ?? ''].join('|'),
         title: uncertain ? why : msg('查看该目标的最近一次运行'),
         onClick: () => uncertain ? ui.open({ kind: 'task', id: task.id, req: task.requirementId })
-          : nav.followEvent(task.id, run.id) }, h('span', null, name, disconnected && msg(' · 断连')), state);
+          : ui.followEvent(task.id, run.id) }, h('span', null, name, disconnected && msg(' · 断连')), state);
     }
     // Missing scope fields and conflicting simultaneous observations
     // cannot select a winner. Keep the individual runs available below.

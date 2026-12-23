@@ -88,31 +88,23 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
-  return function Surface({ view: sourceView, lifetime, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
+  type Session = ReturnType<typeof createObservation>;
+  type ReadyProps = Props & {
+    v: View;
+    session: Session;
+    choice: ReturnType<typeof useLanguage>['choice'];
+    language: ReturnType<typeof useLanguage>['language'];
+    setZone: (zone: string) => void;
+    pending: { current: { unread: Set<string>; fresh: Reading[] } | null };
+    temporary: Set<string>;
+    setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
+  };
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
     const [, redraw] = React.useState(0);
-    const { choice, language } = useLanguage(React);
-    const [zone, setZone] = React.useState(sourceView.displayZone);
-    const localView = React.useRef<{ source: View; view: View } | null>(null);
-    if (localView.current?.source !== sourceView || localView.current.view.displayZone !== zone || localView.current.view.language !== language) {
-      localView.current = { source: sourceView, view: sourceView.displayZone === zone && sourceView.language === language
-        ? sourceView : project(sourceView.snapshot, sourceView.viewer, zone) };
-    }
-    const v = localView.current.view;
-    const owner = React.useRef<ReturnType<typeof createObservation> | null>(null);
-    const session = owner.current ??= createObservation(v, customLayers, lifetime);
-    React.useSyncExternalStore(session.subscribe, session.getSnapshot);
     const nav = session.camera!;
-    const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
-    const [temporary, setUnread] = React.useState<Set<string>>(new Set());
-    if (nav.view !== v) {
-      const before = nav.world.today.readings;
-      session.replace(v, false);
-      if (before.all !== nav.world.today.readings.all)
-        pending.current = changesSince(before, nav.world.today.readings, temporary);
-    }
     const { details, origin: fromRecords, compared, fixed, acknowledged, enabled } = session.context()!;
     React.useEffect(() => watchClock(time => {
       setZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -236,7 +228,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       return () => clearTimeout(timer);
     }, [playing, waiting, failure, v]);
     const [arrival, announce] = React.useState('');
-    const sceneReady = React.useRef(false);
+    const sceneSession = React.useRef<Session | null>(null);
     const saveTimer = React.useRef(0);
     const receipts = new Map((v.snapshot.unread ?? []).filter(n => !seen?.has(n.receipt))
       .map(n => [keyOf(n), n.receipt]));
@@ -244,9 +236,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       ? new Set([...receipts.keys()].flatMap(key => nav.world.today.readings.byTarget.get(key)?.map(r => r.key) ?? []))
       : temporary;
     layout(() => {
+      if (session.status !== 'ready') return;
       const el = root.current!, board = plane.current!;
       nav.host = cameraHost(el, nav);
-      const unbind = bindMapInput(nav, el, board);
+      const unbind = bindMapInput(nav, el, board, { back: session.back, adjacent: session.adjacent, stop: session.stop });
       const unbindIntent = bindLayerIntent(board, nav, showLensTip);
       // The native sidebar keeps focus after opening a panel. Move it once
       // so the first map shortcut works without intercepting other DSH tabs.
@@ -292,11 +285,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         hoverEvents.abort();
         unbindIntent();
         unbind();
-        nav.stop();
+        session.stop();
         nav.host = undefined;
         observer.disconnect();
       };
-    }, []);
+    }, [session]);
     layout(() => {
       const batch = pending.current;
       if (!batch) return;
@@ -318,17 +311,17 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     // measured the map. Only objects still present in this exact authorized
     // workspace/viewer survive; reset/Home still returns to personal default.
     layout(() => {
-      if (replay || sceneReady.current) return;
-      sceneReady.current = true;
+      if (replay || sceneSession.current === session) return;
+      sceneSession.current = session;
       const saved = loadScene(v);
       if (saved) session.restore(saved);
-    }, []);
+    }, [session]);
     const flush = () => {
-      const saved = sceneReady.current && canRemember() && session.scene();
+      const saved = sceneSession.current === session && canRemember() && session.scene();
       if (saved) saveScene(nav.view, saved);
     };
     const queueSave = () => {
-      if (!sceneReady.current) return;
+      if (sceneSession.current !== session) return;
       clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(flush, 140);
     };
@@ -336,7 +329,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     // bookmark if the reader refreshes without making another selection.
     const readPosition = (event: { target: HTMLElement }) => {
       const el = event.target;
-      if (!nav.c.key || el.dataset?.workScroll !== nav.c.key || nav.c.scroll === el.scrollTop) return;
+      if (session.status !== 'ready' || nav.moving || !nav.c.key || el.dataset?.workScroll !== nav.c.key || nav.c.scroll === el.scrollTop) return;
       nav.c = { ...nav.c, scroll: el.scrollTop };
       queueSave();
     };
@@ -363,7 +356,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         window.removeEventListener('pagehide', flush);
         document.removeEventListener('visibilitychange', away);
       };
-    }, []);
+    }, [session]);
+    React.useEffect(() => () => session.dispose(), [session]);
 
     const close = () => {
       fromMine.current = undefined;
@@ -377,7 +371,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const toggle = (name: Menu, req?: string) => {
       setMineReq(name === 'mine' ? req : undefined);
       if (name === menu) return close();
-      nav.stop();
+      session.stop();
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
       session.close();
@@ -478,12 +472,33 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (selected) marks.set(req, selected);
       else marks.delete(req);
     }
+    const visit = (t: Target & { phase?: string; task?: string; snippet?: string }) => {
+      const target = t.kind === 'document' && t.snippet ? { ...t, match: query } : t;
+      const result = session.visit(target, listOrigin(target));
+      if (result === 'unavailable') return;
+      if (session.context()?.details.length) showReading(target);
+      else { showTip(null); menuSet(null); }
+    };
+    const followEvent = (taskId: string, eventId: string) => {
+      if (session.followEvent(taskId, eventId) !== 'unavailable') { showTip(null); menuSet(null); }
+    };
+    const current = (reqId: string) => {
+      if (session.current(reqId) !== 'unavailable') { showTip(null); menuSet(null); }
+    };
+    const back = () => { showTip(null); session.back(); };
+    const returnToPhase = () => {
+      if (session.returnToPhase() !== 'unavailable') { showTip(null); menuSet(null); }
+    };
+    const locateDay = (dayNumber: number) => {
+      if (session.locateDay(dayNumber) !== 'unavailable') { showTip(null); menuSet(null); }
+    };
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
         inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => visit(target) },
       nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
-      syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+      syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, visit, followEvent, current, back, returnToPhase, locateDay,
+      live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
       locateTime: target => { if (session.locate(target) !== 'unavailable') close(); },
       chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },
       chooseStage: keys => { setStageIds(keys); toggle('stages'); },
@@ -496,7 +511,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       read: m => open(m.alternative ? { ...m.target, cluster: m.alternative.map(choice => choice.target) } : m.target),
       fix: session.fix,
       trace: (kind, id) => {
-      session.close(); menuSet(null); nav.trace({ kind, id });
+      menuSet(null); session.trace({ kind, id });
     } };
     const row = nav.row;
     const selected = nav.selected;
@@ -577,17 +592,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const results = menu === 'search' ? session.search(query) : [];
     const pick = results[cursor];
     const observing = pick && compared.some(t => keyOf(t) === keyOf(pick));
-    const visit = (t: Target & { snippet?: string }) => {
-      const target = t.kind === 'document' && t.snippet ? { ...t, match: query } : t;
-      const result = session.visit(target, listOrigin(target));
-      if (result === 'unavailable') return;
-      if (session.context()?.details.length) showReading(target);
-      else { showTip(null); menuSet(null); }
-    };
     layout(() => {
       const target = replay?.destination;
       if (target) visit(target);
-    }, [replay?.destination]);
+    }, [replay?.destination, session]);
     layout(() => {
       replay?.onFocusChange?.(c.event || c.key);
     }, [replay?.onFocusChange, c.event, c.key]);
@@ -596,7 +604,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (!destination || !v.viewer?.nativeSession) return;
       const { kind, id, requirementId: req } = destination;
       session.visit({ kind, id, req }, undefined, true);
-    }, []);
+    }, [session]);
     const detail = details.at(-1);
     const reading = detail?.kind === 'document' && (!detail.cluster || detail.cluster.every(t => t.kind === 'document'));
     const pageKey = detail && readingIdentity(detail);
@@ -690,22 +698,22 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       } else if (key === 'Backspace' && !menu) previous();
       // Recenter/fit are map commands: while reading an Inspector they close
       // the reading context and return the map, instead of being ignored.
-      else if (detail && !menu && key === 'Home') { showTip(null); session.close(); nav.reset(); }
-      else if (detail && !menu && key === '0') { showTip(null); session.close(); nav.fit(); }
+      else if (detail && !menu && key === 'Home') { showTip(null); session.reset(); }
+      else if (detail && !menu && key === '0') { showTip(null); session.fit(); }
       else if (menu || detail || e.ctrlKey || e.metaKey) return;
       else if (key === '/' || key === 'i') toggle('search');
-      else if (key === 'f') nav.fit();
+      else if (key === 'f') session.fit();
       else if (e.altKey && key === 'ArrowLeft') previous();
       else if (key === '?') toggle('help');
-      else if (key === '0') nav.fit();
+      else if (key === '0') session.fit();
       else if (key === '[' || key === ']') nav.zoom(nav.middle, key === ']' ? 1.25 : .8, 'time');
-      else if (key === '+' || key === '=' || key === '-') nav.zoomStep(key === '-' ? .8 : 1.25, activeAxis);
+      else if (key === '+' || key === '=' || key === '-') nav.zoomStep(key === '-' ? .8 : 1.25, activeAxis, () => session.back(false, false));
       else if (e.shiftKey && local && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-        if (!e.repeat) nav.adjacent(key === 'ArrowLeft' ? -1 : 1);
+        if (!e.repeat) session.adjacent(key === 'ArrowLeft' ? -1 : 1);
       }
       else if (key === 'ArrowLeft' || key === 'ArrowRight') nav.pan(px * (key === 'ArrowLeft' ? -3 : 3), 0);
       else if (key === 'ArrowUp' || key === 'ArrowDown') nav.pan(0, (key === 'ArrowUp' ? -1 : 1) * 110);
-      else if (key === 'Home') nav.reset();
+      else if (key === 'Home') session.reset();
       else if (key === 'Enter' && e.target === root.current && nav.selected) open(nav.selected);
       else return;
       e.preventDefault();
@@ -761,7 +769,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
       toSession,
       hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': msg('返回上个位置'),
-          onClick: () => nav.back() }, icon(h, 'chevron-left', 18), msg('返回'))
+          onClick: () => session.back() }, icon(h, 'chevron-left', 18), msg('返回'))
         : h('button', { type: 'button', className: 'wn-phone-title', onClick: () => toggle('index'),
           'aria-label': msg('展开需求索引'), 'aria-expanded': menu === 'index' },
           language === 'en' ? 'Map' : c.filter === 'active' ? '需求' : activeFilter?.[1] ?? '需求',
@@ -779,7 +787,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       control(h, 'options', msg('地图工具'), () => toggle('tools'), { 'aria-expanded': menu === 'tools' }));
     const primary = phoneHead || h('header', { className: 'wn-head' },
       toSession,
-      h('button', { type: 'button', className: 'wn-brand', 'aria-label': msg('WorkNerve 返回当前进度'), onClick: () => nav.reset() },
+      h('button', { type: 'button', className: 'wn-brand', 'aria-label': msg('WorkNerve 返回当前进度'), onClick: () => session.reset() },
         h('span', { className: 'wn-logo' }, icon(h, 'map', 21)), h('b', null, 'WorkNerve')),
       h('span', { className: 'wn-separator' }, '/'),
       control(h, 'expand', msg('展开需求索引'), () => {
@@ -787,11 +795,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         else setIndex(true);
       }, { className: 'wn-ctl wn-expand' + (indexOpen ? ' mobile' : '') }),
       h('button', { type: 'button', className: 'wn-breadcrumb',
-        onClick: () => scoped ? nav.returnToMap() : nav.reset() },
+        onClick: () => scoped ? session.returnToMap() : session.reset() },
         scoped ? msg('返回总览') : msg('业务地图')),
       h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('layers'), 'aria-expanded': menu === 'layers' },
         icon(h, 'layers'), activeFilter?.[1] ?? msg('全部需求'), h('b', null, nav.visible.length), icon(h, 'chevron-down', 14)),
-      c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => nav.trace(null) },
+      c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => session.trace(null) },
         icon(h, c.trace.kind), v.places.get(keyOf(c.trace))?.title, icon(h, 'close'))
         : h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('traces') }, icon(h, 'branch'), msg('追踪关系')),
       mine && h('button', { type: 'button', className: 'wn-mode wn-mine-open', 'data-mine-toggle': '',
@@ -815,10 +823,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       control(h, 'help', msg('地图操作'), () => toggle('help')));
     const linkedTo = row && selected && (c.z > 1.03 || c.trace);
     const pathButton = (n: Landmark) => h('button', { type: 'button', className: 'wn-crumb', key: n.key,
-      title: v.places.get(keyOf(n))?.title, onClick: () => nav.go(n) },
+      title: v.places.get(keyOf(n))?.title, onClick: () => visit(n) },
       n.kind === 'requirement' ? n.id : n.kind === 'phase' ? v.phases.get(n.id)?.title : n.id);
     const toolbar = (nav.stack.length || c.key) ? h('div', { className: 'wn-map-tools', 'data-native': '' },
-      (nav.stack.length > 0 || c.key) && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
+      (nav.stack.length > 0 || c.key) && control(h, 'undo', msg('返回上个位置'), () => session.back()),
       linkedTo && h('div', { className: 'wn-path' }, pathButton(nav.nodes.get(row.r.id)!),
         c.z > 1.8 && selected.phase && pathButton(nav.nodes.get(selected.phase)!),
         c.z > 3.5 && selected.task && pathButton(nav.nodes.get(selected.task)!),
@@ -851,22 +859,22 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const ratio = (activeAxis === 'density' ? c.z / nav.origin.z
       : c.z * c.time / (nav.origin.z * nav.origin.time)).toFixed(2) + '×';
     const zoom = h('div', { className: 'wn-zoom', 'data-native': '' },
-      control(h, 'plus', msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
-      control(h, 'minus', zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
-      control(h, 'fit', msg('查看全部范围'), () => nav.fit()),
-      control(h, 'today', msg('回到今天'), () => nav.reset()),
+      control(h, 'plus', msg('拉近'), () => nav.zoomStep(1.5, activeAxis, () => session.back(false, false))),
+      control(h, 'minus', zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis, () => session.back(false, false))),
+      control(h, 'fit', msg('查看全部范围'), () => session.fit()),
+      control(h, 'today', msg('回到今天'), () => session.reset()),
       control(h, 'map', msg('全景导航'), () => toggleOverview(!overview), { 'aria-pressed': overview }));
     const localClockButton = h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
-      title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => nav.now() }, nav.clock.time);
+      title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => session.now() }, nav.clock.time);
     const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 或 Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
     const timeline = nav.aligned && !records && !whole && !local;
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
-      nav.inlineRows && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
+      nav.inlineRows && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => session.back()),
       localClockButton, axes, zoom, h('output', { 'aria-live': 'off' }, ratio))
       : h('footer', { className: 'wn-legend' },
       zoom, axes, h('output', { 'aria-live': 'off' }, ratio), localClockButton,
-      timeline && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => nav.back()),
+      timeline && !!nav.stack.length && control(h, 'undo', msg('返回上个位置'), () => session.back()),
       timeline && h('button', { className: 'wn-all', type: 'button', onClick: () => toggle('index') }, icon(h,'expand',15), msg('需求索引')),
       h('span', { className: 'wn-fill' }),
       local?.branch ? h('div', null,
@@ -908,27 +916,27 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('button', { type: 'button', onClick: () => { const mark = marks.get(focus.r.id); if (mark) ui.read(mark); } },
             icon(h, 'bookmark'), marks.get(focus.r.id)?.label, icon(h, 'chevron-right', 14))),
         menu === 'tools' && h('div', { className: 'wn-menu wn-phone-menu' },
-          scoped && h('button', { type: 'button', onClick: () => { close(); nav.returnToMap(); } }, icon(h, 'map'), msg('返回总览')),
+          scoped && h('button', { type: 'button', onClick: () => { close(); session.returnToMap(); } }, icon(h, 'map'), msg('返回总览')),
           h('button', { type: 'button', onClick: () => toggle('index') }, icon(h, 'expand'), msg('需求索引'), h('b', null, nav.visible.length)),
           h('button', { type: 'button', onClick: () => toggle('layers') }, icon(h, 'layers'), msg('观察范围'), h('b', null, activeFilter?.[1])),
           axes, h('div', { className: 'wn-tool-row' },
-            mapTool('minus', zoomOut, zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis)),
-            mapTool('plus', msg('拉近'), msg('拉近'), () => nav.zoomStep(1.5, activeAxis)),
-            mapTool('fit', msg('查看全部范围'), msg('看全图'), () => nav.fit()),
+            mapTool('minus', zoomOut, zoomOut, () => nav.zoomStep(1 / 1.5, activeAxis, () => session.back(false, false))),
+            mapTool('plus', msg('拉近'), msg('拉近'), () => nav.zoomStep(1.5, activeAxis, () => session.back(false, false))),
+            mapTool('fit', msg('查看全部范围'), msg('看全图'), () => session.fit()),
             mapTool('map', msg('全景导航'), msg('小地图'), () => toggleOverview(!overview), overview)),
           h(LanguagePicker, { choice, inline: true }),
           h('button', { type: 'button', onClick: () => toggle('digest') }, icon(h, 'flag'), msg('完整汇总')),
           h('button', { type: 'button', onClick: () => {
-            if (c.trace) { close(); nav.trace(null); } else toggle('traces');
+            if (c.trace) { close(); session.trace(null); } else toggle('traces');
           } }, icon(h, 'branch'), c.trace ? msg('退出关系追踪') : msg('追踪关系')),
-          h('button', { type: 'button', onClick: () => { close(); nav.reset(); } }, icon(h, 'today'), msg('回到今天')),
-          h('button', { type: 'button', 'data-now': '', onClick: () => { close(); nav.now(); } }, icon(h, 'today'), msg('定位现在'), h('b', null, nav.clock.time)),
-          h('button', { type: 'button', onClick: () => { close(); nav.locate(day(v.today)); } }, icon(h, 'today'), (language === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + md(v.today)),
+          h('button', { type: 'button', onClick: () => { close(); session.reset(); } }, icon(h, 'today'), msg('回到今天')),
+          h('button', { type: 'button', 'data-now': '', onClick: () => { close(); session.now(); } }, icon(h, 'today'), msg('定位现在'), h('b', null, nav.clock.time)),
+          h('button', { type: 'button', onClick: () => { close(); session.locateDay(day(v.today)); } }, icon(h, 'today'), (language === 'en' ? 'View reference day ' : '定位' + v.todayLabel + ' ') + md(v.today)),
           h('button', { type: 'button', onClick: switchTheme }, icon(h, dark ? 'sun' : 'moon'), dark ? msg('浅色模式') : msg('深色模式')),
           h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help'), msg('地图操作'))),
         menu === 'layers' && h('div', { className: 'wn-menu' },
           filters.map(([filter, label, glyph]) => h('button', { type: 'button', key: filter, 'data-filter': filter,
-            'aria-pressed': c.filter === filter, onClick: () => { close(); nav.filter(filter); } }, icon(h, glyph),
+            'aria-pressed': c.filter === filter, onClick: () => { close(); session.filter(filter); } }, icon(h, glyph),
             label, h('b', null, v.filtered(filter).length))),
           h('h3', null, msg('定位需求')), nav.visible.map(({ row: o }) => h('button', { type: 'button', key: o.r.id,
             onClick: () => visit({ kind: 'requirement', id: o.r.id }) }, o.r.id, ' ', o.r.title))),
@@ -940,7 +948,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           [...v.systems.values()].map(s => h('button', { type: 'button', key: s.id, 'data-system': s.id,
             onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
         menu === 'mine' && personalPanel(ui, mineReq, () => setMineReq(undefined),
-          () => { close(); nav.reset(); }),
+          () => { close(); session.reset(); }),
         menu === 'links' && row && h('div', { className: 'wn-menu' },
           h('h3', null, row.r.id + ' · ' + row.r.title),
           neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
@@ -1051,5 +1059,31 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
       h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : taskWarning ?? arrival));
+  }
+  return function Surface(props: Props) {
+    const { view: sourceView, lifetime } = props;
+    const { choice, language } = useLanguage(React);
+    const [zone, setZone] = React.useState(sourceView.displayZone);
+    const localView = React.useRef<{ source: View; view: View } | null>(null);
+    if (localView.current?.source !== sourceView || localView.current.view.displayZone !== zone || localView.current.view.language !== language) {
+      localView.current = { source: sourceView, view: sourceView.displayZone === zone && sourceView.language === language
+        ? sourceView : project(sourceView.snapshot, sourceView.viewer, zone) };
+    }
+    const v = localView.current.view;
+    const owner = React.useRef<Session | null>(null);
+    if (!owner.current || owner.current.status === 'disposed') {
+      owner.current = createObservation(v, customLayers, lifetime);
+    }
+    const session = owner.current;
+    React.useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
+    const [temporary, setUnread] = React.useState<Set<string>>(new Set());
+    if (session.status === 'ready' && session.camera!.view !== v) {
+      const before = session.camera!.world.today.readings;
+      if (session.replace(v, false) === 'done' && before.all !== session.camera!.world.today.readings.all)
+        pending.current = changesSince(before, session.camera!.world.today.readings, temporary);
+    }
+    if (session.status !== 'ready') return null;
+    return h(ReadySurface, { ...props, v, session, choice, language, setZone, pending, temporary, setUnread });
   };
 }

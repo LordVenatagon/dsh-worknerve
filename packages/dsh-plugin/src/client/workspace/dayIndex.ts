@@ -80,8 +80,8 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
           'aria-label': mark.label + ' · ' + r.title, title: v.places.get(keyOf(mark.target))?.title + ' · ' + mark.reason,
           onClick: () => ui.read(mark) }, icon(h, mark.fixed ? 'bookmark' : mark.target.kind === 'task' ? 'alert' : mark.target.kind, 16),
           !dense && !onMap && !full && mark.label);
-        const openTitle = () => { if (mobile) hide(); nav.go(nav.world.byId.get(r.id)!.title); };
-        const openStage = () => { if (mobile) hide(); nav.current(r.id); };
+        const openTitle = () => { if (mobile) hide(); ui.visit(nav.world.byId.get(r.id)!.title); };
+        const openStage = () => { if (mobile) hide(); ui.current(r.id); };
         const status = owns(row) ? msg('当前负责') : risk || (blocked ? msg('受阻') : '');
         const destination = () => ui.goTask(priorityWork);
         const personal = () => ui.showMine(r.id);
@@ -133,7 +133,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 className: 'wn-deadline', 'data-tone': node.state, 'data-attention': node.state, 'data-node-alert': node.targetId,
                 title: v.phases.get(node.targetId)?.title + ' · ' + node.date, onClick: () => {
                   const target = nav.nodes.get(node.targetId);
-                  if (target) { if (mobile) hide(); nav.go(target); }
+                  if (target) { if (mobile) hide(); ui.visit(target); }
                 } }, (language() === 'en' ? 'Milestone · ' : '节点') + ui.nav.caption(countdown(node))),
               pending.length > 0 && h('button', { type: 'button', 'data-row-news': r.id,
                 onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 14),

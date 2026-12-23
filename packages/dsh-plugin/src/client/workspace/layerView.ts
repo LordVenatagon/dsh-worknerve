@@ -10,7 +10,7 @@ import { icon, type UI } from './ui.ts';
 // Even with annotations off, the surrounding stages still tell the
 // developer what came before this work and which delivery follows.
 export function stageContext(ui: UI, { stage, route, branch }: Focus) {
-  const { h, nav, v } = ui;
+  const { h, v } = ui;
   return h('nav', { className: 'wn-stage-context', 'aria-label': route.row.r.title, 'data-native': 'task' },
     route.stops.map((item, i) => {
       const { source, timing, id } = item;
@@ -18,7 +18,7 @@ export function stageContext(ui: UI, { stage, route, branch }: Focus) {
       const time = phaseSummary(source, timing);
       return h('button', { key: id, type: 'button', 'data-context-stage': id,
         'aria-current': active ? 'step' : undefined, title: time.detail,
-        onClick: () => active ? branch ? nav.returnToPhase() : ui.open(stage) : nav.go(item) },
+        onClick: () => active ? branch ? ui.returnToPhase() : ui.open(stage) : ui.visit(item) },
         h('b', null, i + 1), h('span', null, source.title, h('small', null, term(phaseState[source.state]), ' · ', time.caption)),
         h('span', null, completion(v, source)), icon(h, 'chevron-right', 14));
     }));

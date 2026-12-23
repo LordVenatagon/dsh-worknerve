@@ -65,7 +65,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
       h('button', { type: 'button', className: 'wn-reading-line', 'data-record': e.id,
         'aria-current': active ? 'step' : undefined, 'data-tone': tone(state),
         'data-related': link && e.id, 'aria-description': link?.source, title: hint, 'aria-label': hint,
-        onClick: () => active ? open(goal) : nav.followEvent(b.id, e.id) },
+        onClick: () => active ? open(goal) : ui.followEvent(b.id, e.id) },
         h('i', null),
         h('span', null,
           showTag && h('b', null, tag, state && term(state) !== tag && ' · ' + term(state)),
@@ -92,7 +92,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
       const focused = items.some(it => it.date === m.date && it.target.id === selected);
       return h('div', { className: 'wn-date-knot', 'data-own': focused },
         h('button', { type: 'button', title: msg('定位 ') + m.date, 'data-locate-moment': m.target.id,
-          onClick: () => nav.locate(m.n) }, px(m.n) < 0 ? '← ' : '', stamp, px(m.n) > w ? ' →' : ''),
+          onClick: () => ui.locateDay(m.n) }, px(m.n) < 0 ? '← ' : '', stamp, px(m.n) > w ? ' →' : ''),
         contexts.get(m.date) && h('small', null, contexts.get(m.date)));
     };
     return h('section', { className: 'wn-strand', 'data-anchor': pin.target.id,

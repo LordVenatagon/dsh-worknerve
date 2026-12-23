@@ -96,8 +96,8 @@ function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: N
   const deadline = row.delivery;
   const summary = [r.id, r.title, stage, atRisk, due].filter(Boolean).join(' · ');
   const rank = current ? (r.phases.indexOf(current) + 1) + '/' + r.phases.length : '';
-  const open = () => nav.go(title);
-  const active = () => nav.current(r.id);
+  const open = () => ui.visit(title);
+  const active = () => ui.current(r.id);
   const isHot = nav.nodes.get(ui.hot ?? '')?.req === r.id;
   const condensed = !!slot || pitch < 78;
   const inset = nav.stack.length && y < 98 ? 76 : 26;

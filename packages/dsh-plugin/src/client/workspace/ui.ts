@@ -62,6 +62,12 @@ export type UI = {
   chooseStage: (keys: string[]) => void;
   chooseRecord: (task: string, keys: string[]) => void;
   open: (target: Target) => void;
+  visit: (target: Target & { phase?: string; task?: string; snippet?: string }) => void;
+  followEvent: (taskId: string, eventId: string) => void;
+  current: (reqId: string) => void;
+  back: () => void;
+  returnToPhase: () => void;
+  locateDay: (dayNumber: number) => void;
   locateTime: (target: LocatedTarget, when: number) => void;
   trace: (kind: 'person' | 'system', id: string) => void;
   live: Set<string>;

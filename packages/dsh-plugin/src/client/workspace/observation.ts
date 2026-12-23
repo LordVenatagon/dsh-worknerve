@@ -1,7 +1,8 @@
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import { CameraDriver, type Operation, type Outcome } from './camera.ts';
 import { traceInfo } from './connections.ts';
-import { keyOf, type Target, type View } from './data.ts';
+import { keyOf, type Filter, type Target, type View } from './data.ts';
+import type { Trace } from './geometry.ts';
 import { composeLayers, indexLayers, type LayerSelection } from './layerModel.ts';
 import { rememberReader, type ReaderPosition, type ReaderTrigger, type ListTrip } from './listReturn.ts';
 import { personalWork } from './personal.ts';
@@ -53,8 +54,24 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   let index = indexLayers(view, nav.world.today.readings.byReq, custom);
   let scope: { key: string; calendar: ReturnType<typeof calendarScope> } | undefined;
   let origin: ListTrip | undefined;
+  let pendingRestore: { details: Target[]; origin?: ListTrip; key: string; hadMemory: boolean; memory?: Target[] } | undefined;
+  let navToken = 0;
   const offsets = new Map<number, ReaderPosition>();
   const reader: { focus?: ReaderTrigger; resume?: (list: ListTrip) => void } = {};
+
+  nav.onRollback = () => {
+    if (ended || !pendingRestore) return;
+    const saved = pendingRestore;
+    pendingRestore = undefined;
+    if (saved.key) {
+      if (saved.hadMemory) memory.set(saved.key, saved.memory!);
+      else memory.delete(saved.key);
+    }
+    selection = nav.c.key;
+    const rebound = rebind(saved.details);
+    origin = rebound.length ? saved.origin : undefined;
+    commit(rebound);
+  };
 
   function commit(items: Target[]) {
     details = items;
@@ -67,6 +84,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if (ended) return;
     if (selection !== nav.c.key) {
       selection = nav.c.key;
+      origin = undefined;
       if (details.length) {
         const saved = rebind(memory.get(selection) ?? []);
         const node = nav.selected;
@@ -76,11 +94,12 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     revision++;
     for (const listener of listeners) listener();
   }
-  function finish(reason: 'revoked' | 'disposed') {
+  function finish(reason: 'revoked' | 'disposed', notify = true) {
     if (ended) return;
     ended = reason;
+    pendingRestore = undefined;
     signal?.removeEventListener('abort', revoke);
-    nav.stop(reason);
+    nav.stop(reason, false);
     nav.host = undefined;
     nav.stack = [];
     memory.clear();
@@ -89,7 +108,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     offsets.clear();
     reader.resume = undefined;
     revision++;
-    for (const listener of listeners) listener();
+    if (notify) for (const listener of listeners) listener();
     listeners.clear();
   }
   const revoke = () => finish('revoked');
@@ -99,7 +118,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   function replace(v: View, notify = true) {
     if (ended) return ended;
     if (v.viewer?.personId !== nav.view.viewer?.personId || v.viewer?.binding !== nav.view.viewer?.binding) {
-      revoke();
+      finish('revoked', notify);
       return ended;
     }
     nav.reconcile(v);
@@ -149,6 +168,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   function open(t: Reference, list?: ListTrip): Outcome {
     const target = read(t);
     if (!target) return ended ?? 'unavailable';
+    pendingRestore = undefined;
     if (!details.length) origin = list;
     if (target.kind === 'event' && nav.local?.branch && nav.view.events.get(target.id)?.objectId === nav.local.branch.id)
       nav.pickRecord(nav.local.branch.id, target.id);
@@ -158,6 +178,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function close() {
     if (ended) return;
+    pendingRestore = undefined;
     origin = undefined;
     commit([]);
     changed();
@@ -183,6 +204,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function previous(): Operation {
     if (ended) return ended;
+    pendingRestore = undefined;
     if (!details.length) return nav.c.key || nav.stack.length ? nav.back() : 'unavailable';
     if (details.length === 1 && origin) resume(origin);
     else {
@@ -192,32 +214,151 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     changed();
     return 'done';
   }
+  const allowedFilters = new Set<Filter>(['active', 'completed', 'changed', 'late', 'blocked', 'all']);
+  function clearAndRun(run: () => Operation | false): Operation {
+    const prevDetails = details;
+    const prevOrigin = origin;
+    const prevKey = nav.c.key;
+    const hadMemory = prevKey ? memory.has(prevKey) : false;
+    const prevMemory = hadMemory ? memory.get(prevKey) : undefined;
+    const prevPendingRestore = pendingRestore;
+    const had = prevDetails.length > 0 || prevOrigin !== undefined;
+    const before = revision;
+    if (!pendingRestore || !nav.navigating) {
+      pendingRestore = { details: prevDetails, origin: prevOrigin, key: prevKey, hadMemory, memory: prevMemory };
+    }
+    const token = ++navToken;
+    origin = undefined;
+    commit([]);
+    const raw = run();
+    if (raw === false || raw === 'unavailable') {
+      pendingRestore = prevPendingRestore;
+      origin = prevOrigin;
+      details = prevDetails;
+      if (prevKey) {
+        if (hadMemory) memory.set(prevKey, prevMemory!);
+        else memory.delete(prevKey);
+      }
+      return 'unavailable';
+    }
+    if (raw instanceof Promise) {
+      raw.then(() => {
+        if (navToken === token) pendingRestore = undefined;
+      });
+    } else if (navToken === token) {
+      pendingRestore = undefined;
+    }
+    if ((had || nav.moving) && revision === before) changed();
+    return raw;
+  }
   function visit(t: Reference, list?: ListTrip, inspect = false): Operation {
+    if (ended) return ended;
     const item = describe(t);
-    if (!item) return ended ?? 'unavailable';
+    if (!item) return 'unavailable';
     const { target, round: event, action } = item;
     const { id } = target;
     if (action === 'read') return open(target, list);
     const back = returning(event ? { event: id } : { action: 'place' }, list);
-    origin = undefined;
-    commit([]);
-    const result = event ? nav.followEvent(event, id, back) : nav.go(target, true, undefined, back);
+    const result = clearAndRun(() => event ? nav.followEvent(event, id, back) : nav.go(target, true, undefined, back));
+    if (result === 'unavailable') return 'unavailable';
+    const expectedKey = event ?? id;
     if (inspect) {
-      selection = event ?? id;
-      details = [target];
-      memory.set(selection, details);
+      if (result instanceof Promise) {
+        return result.then(outcome => {
+          if (outcome === 'done' && !ended && nav.c.key === expectedKey) {
+            selection = nav.c.key;
+            commit([target]);
+            changed();
+          }
+          return outcome;
+        });
+      }
+      if (result === 'done' && !ended && nav.c.key === expectedKey) {
+        selection = nav.c.key;
+        commit([target]);
+        changed();
+      }
     }
-    if (inspect || nav.moving) changed();
-    return result || 'unavailable';
+    return result;
+  }
+  function followEvent(taskId: string, eventId: string, list?: ListTrip): Operation {
+    if (ended) return ended;
+    const task = nav.view.tasks.get(taskId);
+    const node = nav.nodes.get(taskId);
+    const event = nav.view.events.get(eventId);
+    if (!task || node?.kind !== 'task' || event?.objectId !== taskId
+        || !nav.view.taskHistory.get(taskId)?.some(e => e.id === eventId)) return 'unavailable';
+    const back = returning({ event: eventId }, list);
+    return clearAndRun(() => nav.followEvent(taskId, eventId, back));
+  }
+  function current(reqId: string): Operation {
+    if (ended) return ended;
+    if (!nav.view.byId.has(reqId) || !nav.world.byId.has(reqId)) return 'unavailable';
+    return clearAndRun(() => nav.current(reqId));
+  }
+  function returnToPhase(): Operation {
+    if (ended) return ended;
+    if (!nav.local?.stage) return 'unavailable';
+    return clearAndRun(() => nav.returnToPhase());
+  }
+  function returnToMap(): Operation {
+    if (ended) return ended;
+    return clearAndRun(() => nav.returnToMap());
+  }
+  function reset(): Operation {
+    if (ended) return ended;
+    return clearAndRun(() => nav.reset());
+  }
+  function fit(): Operation {
+    if (ended) return ended;
+    return clearAndRun(() => nav.fit());
+  }
+  function now(): Operation {
+    if (ended) return ended;
+    return clearAndRun(() => nav.now());
+  }
+  function filter(next: Filter): Operation {
+    if (ended) return ended;
+    if (!allowedFilters.has(next)) return 'unavailable';
+    return clearAndRun(() => nav.filter(next));
+  }
+  function trace(next: Trace | null): Operation {
+    if (ended) return ended;
+    if (next !== null && ((next.kind !== 'person' && next.kind !== 'system')
+        || typeof next.id !== 'string' || !nav.view.places.has(keyOf(next)))) return 'unavailable';
+    return clearAndRun(() => nav.trace(next));
+  }
+  function adjacent(direction: -1 | 1): Operation {
+    if (ended) return ended;
+    const focus = nav.local;
+    if ((direction !== -1 && direction !== 1) || !focus) return 'unavailable';
+    const stages = focus.route.stops;
+    if (!stages[stages.indexOf(focus.stage) + direction]) return 'unavailable';
+    return clearAndRun(() => nav.adjacent(direction));
+  }
+  function locateDay(dayNumber: number): Operation {
+    if (ended) return ended;
+    if (!Number.isFinite(dayNumber)) return 'unavailable';
+    return clearAndRun(() => nav.locate(dayNumber));
+  }
+  function back(all = false, restorePanel = true): Operation {
+    if (ended) return ended;
+    return clearAndRun(() => nav.back(all, restorePanel));
+  }
+  function stop(reason: Outcome = 'interrupted') {
+    if (ended) return;
+    const wasMoving = nav.moving;
+    const before = revision;
+    nav.stop(reason);
+    if (wasMoving && revision === before) changed();
   }
   function locate(t: LocatedTarget, list?: ListTrip): Operation {
+    if (ended) return ended;
     const target = read(t);
     const at = target && nav.locationOf({ ...target, anchor: t.anchor });
-    if (at?.when == null) return ended ?? 'unavailable';
+    if (at?.when == null) return 'unavailable';
     const back = returning({ action: t.anchor ?? 'actual' }, list);
-    commit([]);
-    origin = undefined;
-    return nav.locate(at.when, at.req, { ...at.target, anchor: t.anchor }, back);
+    return clearAndRun(() => nav.locate(at.when!, at.req, { ...at.target, anchor: t.anchor }, back));
   }
   function layers() {
     const ids = new Set(nav.visible.filter(r => !nav.c.trace || traceInfo(nav, r.row)).map(r => r.row.r.id));
@@ -248,6 +389,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if (ended || raw?.scope !== sceneKey(nav.view) || !validLayers(raw.enabled ?? null)) return false;
     const saved = sanitizeScene(nav.view, raw);
     if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots }, false)) return false;
+    pendingRestore = undefined;
     enabled = raw.enabled ? [...raw.enabled] : null;
     origin = undefined;
     offsets.clear();
@@ -291,22 +433,38 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     },
     compare(t?: Target) {
       if (ended) return;
-      const current = t && observation(nav.view, t);
-      if (t && !current) return;
-      compared = !current ? [] : compared.some(o => keyOf(o) === keyOf(current))
+      if (!t) {
+        if (!compared.length) return;
+        compared = [];
+        changed();
+        return;
+      }
+      const valid = read(t);
+      const current = valid && observation(nav.view, valid);
+      if (!current) return;
+      compared = compared.some(o => keyOf(o) === keyOf(current))
         ? compared.filter(o => keyOf(o) !== keyOf(current)) : [...compared, current];
       changed();
     },
     fix(req: string, t?: Target) {
-      if (ended) return;
-      const current = t && read({ ...t, req });
-      if (t && !current) return;
+      if (ended || !nav.view.byId.has(req)) return;
+      if (!t) {
+        if (!fixed.has(req)) return;
+        fixed = new Map(fixed);
+        fixed.delete(req);
+        changed();
+        return;
+      }
+      const current = read({ ...t, req });
+      const place = current && nav.view.places.get(keyOf(current));
+      const route = nav.view.byId.get(req)!;
+      if (!current || !place || (place.req !== req && !route.docs.includes(place.id))) return;
       fixed = new Map(fixed);
-      if (current) fixed.set(req, current);
-      else fixed.delete(req);
+      fixed.set(req, current);
       changed();
     },
-    replace, read, describe, open, close, previous, visit, locate, scene, restore, reader, offsets,
+    replace, read, describe, open, close, previous, visit, followEvent, current, returnToPhase, returnToMap,
+    reset, fit, now, filter, trace, adjacent, locateDay, back, stop, locate, scene, restore, reader, offsets,
     dispose: () => finish('disposed')
   };
 }

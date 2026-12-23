@@ -96,3 +96,668 @@ test('replacing a view rebinds observations, revocation and disposal end pending
     assert.equal(s.mine(), undefined);
   }
 });
+
+function createManualHost() {
+  let time = 0, nextId = 1;
+  const frames = new Map();
+  const host = {
+    width: 1440,
+    now: () => time,
+    frame: fn => {
+      const id = nextId++;
+      frames.set(id, fn);
+      return id;
+    },
+    cancel: id => { frames.delete(id); },
+    scrollBy() {},
+    tick() { return undefined; },
+    origin: () => ({}),
+    focus() {},
+    runNext(now) {
+      time = now;
+      const [id, fn] = frames.entries().next().value ?? [];
+      if (id == null) return false;
+      frames.delete(id);
+      fn(now);
+      return true;
+    },
+    flush(stepMs = 500) {
+      let count = 0;
+      while (frames.size && count < 10) {
+        this.runNext(time + stepMs);
+        count++;
+      }
+      return count;
+    },
+    get pending() { return frames.size; }
+  };
+  return host;
+}
+
+test('full ADR-0003 workspace operations flow cleanly without browser globals', () => {
+  for (const key of ['window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame'])
+    assert.equal(typeof globalThis[key], 'undefined');
+  const v = make(4);
+  const s = createObservation(v);
+  let notices = 0;
+  s.subscribe(() => notices++);
+  const initial = s.context().camera;
+
+  // filter & trace
+  assert.equal(s.filter('completed'), 'done');
+  assert.equal(s.context().camera.filter, 'completed');
+  assert.equal(s.filter('active'), 'done');
+  const person = [...v.people.values()][0];
+  assert.equal(s.trace({ kind: 'person', id: person.id }), 'done');
+  assert.deepEqual(s.context().camera.trace, { kind: 'person', id: person.id });
+  assert.equal(s.trace(null), 'done');
+  assert.equal(s.context().camera.trace, null);
+
+  // current & returnToPhase & adjacent
+  assert.equal(s.current('R-104'), 'done');
+  assert.equal(s.camera.row.r.id, 'R-104');
+  const startStage = s.camera.local.stage.id;
+  const stops = s.camera.local.route.stops;
+  const idx = stops.findIndex(st => st.id === startStage);
+  const dir = idx > 0 ? -1 : 1;
+  assert.equal(s.adjacent(dir), 'done');
+  assert.equal(s.camera.local.stage.id, stops[idx + dir].id);
+
+  // visit a task inside current phase, followEvent, returnToPhase
+  const phase = s.camera.local.stage;
+  const targetTask = [...v.tasks.values()].find(t => t.phaseId === phase.id && v.taskHistory.get(t.id)?.length)
+    ?? [...v.tasks.values()].find(t => t.requirementId === 'R-104' && v.taskHistory.get(t.id)?.length);
+  const event = v.taskHistory.get(targetTask.id)[0];
+  assert.equal(s.followEvent(targetTask.id, event.id), 'done');
+  assert.equal(s.context().camera.key, targetTask.id);
+  assert.equal(s.context().camera.event, event.id);
+  assert.equal(s.returnToPhase(), 'done');
+  assert.equal(s.context().camera.key, targetTask.phaseId);
+
+  // locateDay, fit, now, returnToMap, back, reset
+  assert.equal(s.returnToMap(), 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.locateDay(1000000), 'done');
+  assert.equal(s.fit(), 'done');
+  assert.equal(s.now(), 'done');
+  assert.equal(s.back(), 'done');
+  assert.equal(s.reset(), 'done');
+  for (const field of ['x', 'y', 'z', 'time', 'filter']) assert.equal(s.context().camera[field], initial[field]);
+  assert.equal(s.context().canGoBack, false);
+  assert.ok(notices > 0);
+});
+
+test('consecutive navigation interruptions keep origin bookmark and rollback cleanly on stop', async () => {
+  const v = make();
+  const s = createObservation(v);
+  const host = createManualHost();
+  s.camera.host = host;
+  const overview = s.context().camera;
+
+  // Case A: stop() before frame 1 during visit(R-104)
+  const beforeFrame = s.visit({ kind: 'requirement', id: 'R-104' });
+  let staleFrame;
+  const captureHost = { ...host, frame: fn => { staleFrame = fn; return host.frame(fn); } };
+  s.camera.host = captureHost;
+  s.stop('interrupted');
+  assert.equal(await beforeFrame, 'interrupted');
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal(s.context().canGoBack, false);
+  assert.equal(s.context().camera.key, overview.key);
+  assert.equal(s.context().camera.x, overview.x);
+
+  // Case B: stop() before frame 1 during overview now()
+  const nowBeforeFrame = s.now();
+  s.stop('interrupted');
+  assert.equal(await nowBeforeFrame, 'interrupted');
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal(s.context().canGoBack, false);
+  assert.equal(s.context().camera.x, overview.x);
+
+  // Case C: stop() mid-flight during overview now() keeps visual x and origin bookmark
+  const nowMid = s.now();
+  host.runNext(host.now() + 100);
+  const midX = s.camera.c.x;
+  assert.notEqual(midX, overview.x);
+  let stopNotices = 0;
+  const offStop = s.subscribe(() => stopNotices++);
+  s.stop('interrupted');
+  offStop();
+  assert.equal(await nowMid, 'interrupted');
+  assert.equal(s.context().camera.x, midX);
+  assert.equal(s.camera.c.x, midX);
+  assert.equal(s.camera.stack.length, 1);
+  assert.ok(stopNotices > 0);
+  const backFromNow = s.reset();
+  host.flush();
+  assert.equal(await backFromNow, 'done');
+
+  // Case D: stop() mid-flight during visit(R-104) restores origin camera & stack; late frame ignored
+  const midFlight = s.visit({ kind: 'requirement', id: 'R-104' });
+  assert.equal(typeof staleFrame, 'function');
+  staleFrame(host.now() + 150);
+  assert.equal(s.camera.c.key, 'R-104');
+  s.stop('interrupted');
+  staleFrame(host.now() + 1000);
+  assert.equal(await midFlight, 'interrupted');
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal(s.context().canGoBack, false);
+  assert.equal(s.camera.c.key, '');
+  assert.equal(s.camera.c.x, overview.x);
+  assert.equal(s.camera.c.y, overview.y);
+
+  // Case E: consecutive navigations Overview -> R-104 [in-flight] -> PH-104-3 [in-flight] -> T-104-3-3 [settles]
+  const p1 = s.visit({ kind: 'requirement', id: 'R-104' });
+  const p1Frame = staleFrame;
+  p1Frame(host.now() + 80);
+  const p2 = s.visit({ kind: 'phase', id: 'PH-104-3', req: 'R-104' });
+  host.runNext(host.now() + 80);
+  const p3 = s.visit({ kind: 'task', id: 'T-104-3-3', req: 'R-104', phase: 'PH-104-3' });
+  p1Frame(host.now() + 1000);
+  host.flush();
+  assert.equal(await p1, 'interrupted');
+  assert.equal(await p2, 'interrupted');
+  assert.equal(await p3, 'done');
+  assert.equal(s.context().camera.key, 'T-104-3-3');
+  assert.equal(s.camera.stack.length, 1);
+  assert.equal(s.camera.stack[0].c.key, '');
+  const backToOverview = s.previous();
+  host.flush();
+  assert.equal(await backToOverview, 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal(s.context().canGoBack, false);
+
+  // Case F: interruption while reading a document restores origin and open document
+  const doc = { kind: 'document', id: 'DOC-104-1', req: 'R-104' };
+  const docList = { menu: 'mine', place: { target: doc, index: 0, top: 24 } };
+  assert.equal(s.open(doc, docList), 'done');
+  const v1 = s.visit({ kind: 'requirement', id: 'R-105' });
+  host.runNext(host.now() + 60);
+  const v2 = s.visit({ kind: 'requirement', id: 'R-104' });
+  host.flush();
+  assert.equal(await v1, 'interrupted');
+  assert.equal(await v2, 'done');
+  assert.equal(s.camera.stack.length, 1);
+  assert.equal(s.context().details.length, 0);
+  const restoreDoc = s.previous();
+  host.flush();
+  assert.equal(await restoreDoc, 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.context().details.at(-1)?.id, doc.id);
+  assert.deepEqual(s.context().origin, docList);
+  s.close();
+
+  // Case G: visit(..., inspect=true) does not leave stale details when interrupted; commits on done
+  const inspectInterrupted = s.visit({ kind: 'requirement', id: 'R-104' }, undefined, true);
+  assert.equal(s.context().details.length, 0);
+  const inspectWinner = s.visit({ kind: 'requirement', id: 'R-105' }, undefined, true);
+  assert.equal(s.context().details.length, 0);
+  host.flush();
+  assert.equal(await inspectInterrupted, 'interrupted');
+  assert.equal(await inspectWinner, 'done');
+  assert.deepEqual(s.context().details.map(t => t.id), ['R-105']);
+  s.close();
+
+  // Case H: inspect interrupted by stop() leaves no details
+  const inspectStopped = s.visit({ kind: 'requirement', id: 'R-104' }, undefined, true);
+  host.runNext(host.now() + 50);
+  s.stop('interrupted');
+  assert.equal(await inspectStopped, 'interrupted');
+  assert.equal(s.context().details.length, 0);
+  assert.equal(s.camera.c.key, 'R-105');
+
+  // Case I: consecutive previous() / back() during return flight unwinds stack cleanly
+  const rReset = s.reset();
+  host.flush();
+  await rReset;
+  const g1 = s.visit({ kind: 'requirement', id: 'R-104' });
+  host.flush();
+  await g1;
+  const g2 = s.visit({ kind: 'phase', id: 'PH-104-3', req: 'R-104' });
+  host.flush();
+  await g2;
+  assert.equal(s.camera.stack.length, 2);
+  const b1 = s.previous();
+  host.runNext(host.now() + 80);
+  const b2 = s.previous();
+  host.flush();
+  assert.equal(await b1, 'interrupted');
+  assert.equal(await b2, 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal(s.context().canGoBack, false);
+});
+
+test('invalid arguments never mutate details/origin and all new operations fail closed after end', () => {
+  const v = make(4);
+  const s = createObservation(v);
+  const doc = { kind: 'document', id: 'DOC-104-1', req: 'R-104' };
+  const docList = { menu: 'mine', place: { target: doc, index: 0, top: 10 } };
+  assert.equal(s.open(doc, docList), 'done');
+  const completedReq = v.rows.find(r => r.r.lifecycle === 'completed')?.r.id;
+  assert.ok(completedReq);
+  const foreignEvent = v.taskHistory.get('T-104-4-4')[0].id;
+  const before = s.scene();
+  let notices = 0;
+  s.subscribe(() => notices++);
+
+  assert.equal(s.filter('bogus'), 'unavailable');
+  assert.equal(s.trace({ kind: 'person', id: 'P-MISSING' }), 'unavailable');
+  assert.equal(s.current('R-MISSING'), 'unavailable');
+  assert.equal(s.locateDay(NaN), 'unavailable');
+  assert.equal(s.locateDay(Infinity), 'unavailable');
+  assert.equal(s.followEvent('T-MISSING', foreignEvent), 'unavailable');
+  assert.equal(s.followEvent('T-104-3-3', foreignEvent), 'unavailable');
+  assert.equal(s.adjacent(-1), 'unavailable');
+  assert.equal(s.adjacent(1), 'unavailable');
+  assert.equal(s.returnToPhase(), 'unavailable');
+  assert.equal(notices, 0);
+  assert.deepEqual(s.context().details.map(t => t.id), [doc.id]);
+  assert.deepEqual(s.context().origin, docList);
+  assert.deepEqual(s.scene(), before);
+
+  // current() on a valid requirement in another filter switches cleanly
+  assert.equal(s.current(completedReq), 'done');
+  assert.equal(s.context().camera.filter, 'completed');
+  assert.equal(s.camera.row.r.id, completedReq);
+  assert.equal(s.reset(), 'done');
+
+  // Move to last phase and confirm adjacent(1) fails without clearing details
+  assert.equal(s.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+  const stops = s.camera.world.byId.get('R-104').stops;
+  assert.equal(s.visit({ kind: 'phase', id: stops.at(-1).id, req: 'R-104' }), 'done');
+  assert.equal(s.open(doc, docList), 'done');
+  assert.equal(s.adjacent(1), 'unavailable');
+  assert.equal(s.adjacent(0), 'unavailable');
+  assert.deepEqual(s.context().details.map(t => t.id), [doc.id]);
+  assert.deepEqual(s.context().origin, docList);
+
+  for (const reason of ['revoked', 'disposed']) {
+    const owner = new AbortController();
+    const endedObs = createObservation(v, [], owner.signal);
+    if (reason === 'revoked') owner.abort();
+    else endedObs.dispose();
+    assert.equal(endedObs.followEvent('T-104-4-4', foreignEvent), reason);
+    assert.equal(endedObs.current('R-104'), reason);
+    assert.equal(endedObs.returnToPhase(), reason);
+    assert.equal(endedObs.returnToMap(), reason);
+    assert.equal(endedObs.reset(), reason);
+    assert.equal(endedObs.fit(), reason);
+    assert.equal(endedObs.now(), reason);
+    assert.equal(endedObs.filter('all'), reason);
+    assert.equal(endedObs.trace(null), reason);
+    assert.equal(endedObs.adjacent(1), reason);
+    assert.equal(endedObs.locateDay(0), reason);
+    assert.equal(endedObs.back(), reason);
+    endedObs.stop('interrupted');
+    assert.equal(endedObs.status, reason);
+  }
+});
+
+test('Stage 4 adversarial regressions: rollback, followEvent, pan/zoom/observation, compare/fix, reconcile, stop & silent revoke', async () => {
+  const v = make(4);
+  const doc = { kind: 'document', id: 'DOC-104-1', req: 'R-104' };
+  const docList = { menu: 'mine', place: { target: doc, index: 0, top: 18 } };
+
+  // Counterexample 1: stop('interrupted') restores details, origin, memory, and stack
+  {
+    const s = createObservation(v);
+    const host = createManualHost();
+    s.camera.host = host;
+
+    // 1a: open(doc, docList) -> visit(R-105) [before f1] -> stop('interrupted')
+    assert.equal(s.open(doc, docList), 'done');
+    const pBefore = s.visit({ kind: 'requirement', id: 'R-105' });
+    assert.equal(s.context().details.length, 0);
+    s.stop('interrupted');
+    assert.equal(await pBefore, 'interrupted');
+    assert.equal(s.camera.c.key, '');
+    assert.equal(s.camera.stack.length, 0);
+    assert.deepEqual(s.context().details.map(t => t.id), [doc.id]);
+    assert.deepEqual(s.context().origin, docList);
+
+    // 1b: open(doc, docList) -> visit(R-105) [after f1] -> stop('interrupted')
+    const pAfter = s.visit({ kind: 'requirement', id: 'R-105' });
+    host.runNext(host.now() + 100);
+    assert.equal(s.camera.c.key, 'R-105');
+    s.stop('interrupted');
+    assert.equal(await pAfter, 'interrupted');
+    assert.equal(s.camera.c.key, '');
+    assert.equal(s.camera.stack.length, 0);
+    assert.deepEqual(s.context().details.map(t => t.id), [doc.id]);
+    assert.deepEqual(s.context().origin, docList);
+
+    // 1c: open(doc, docList) -> visit(R-105) [in-flight] -> visit(R-104) [in-flight] -> stop('interrupted')
+    const c1 = s.visit({ kind: 'requirement', id: 'R-105' });
+    host.runNext(host.now() + 60);
+    const c2 = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.runNext(host.now() + 60);
+    s.stop('interrupted');
+    assert.equal(await c1, 'interrupted');
+    assert.equal(await c2, 'interrupted');
+    assert.equal(s.camera.c.key, '');
+    assert.equal(s.camera.stack.length, 0);
+    assert.deepEqual(s.context().details.map(t => t.id), [doc.id]);
+    assert.deepEqual(s.context().origin, docList);
+    s.close();
+
+    // 1d: R-104 + open(doc, docList) -> visit(PH-104-3) [after f1] -> stop('interrupted')
+    const enterR104 = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.flush();
+    assert.equal(await enterR104, 'done');
+    assert.equal(s.open(doc, docList), 'done');
+    const pPhase = s.visit({ kind: 'phase', id: 'PH-104-3', req: 'R-104' });
+    host.runNext(host.now() + 100);
+    assert.equal(s.camera.c.key, 'PH-104-3');
+    s.stop('interrupted');
+    assert.equal(await pPhase, 'interrupted');
+    assert.equal(s.camera.c.key, 'R-104');
+    assert.equal(s.camera.stack.length, 1);
+    assert.equal(s.camera.stack[0].c.key, '');
+    assert.deepEqual(s.context().details.map(t => t.id), [doc.id]);
+    assert.deepEqual(s.context().origin, docList);
+  }
+
+  // Counterexample 2: mid-flight followEvent settles to true phaseWindow & leaves no phantom stack entry
+  {
+    const taskId = 'T-104-3-3';
+    const task = v.tasks.get(taskId);
+    const ev = v.taskHistory.get(taskId)[0].id;
+
+    // Baseline direct followEvent from overview
+    const ref = createObservation(v);
+    assert.equal(ref.followEvent(taskId, ev), 'done');
+    const expectedCam = ref.context().camera;
+
+    // 2a: Overview -> visit(task) [after f1] -> followEvent(task, ev)
+    const s = createObservation(v);
+    const host = createManualHost();
+    s.camera.host = host;
+    const pVisit = s.visit({ kind: 'task', id: taskId, req: task.requirementId, phase: task.phaseId });
+    host.runNext(host.now() + 80);
+    assert.equal(s.camera.c.key, taskId);
+    assert.ok(Math.abs(s.camera.c.z - expectedCam.z) > 0.05, 'mid-flight z should be half-zoomed before followEvent');
+    const pFollow = s.followEvent(taskId, ev);
+    host.flush();
+    assert.equal(await pVisit, 'interrupted');
+    assert.equal(await pFollow, 'done');
+    assert.equal(s.camera.c.key, taskId);
+    assert.equal(s.camera.c.event, ev);
+    assert.ok(Math.abs(s.camera.c.z - expectedCam.z) < 0.001);
+    assert.ok(Math.abs(s.camera.c.x - expectedCam.x) < 0.001);
+    assert.ok(Math.abs(s.camera.c.y - expectedCam.y) < 0.001);
+    assert.equal(s.camera.stack.length, 1);
+    assert.equal(s.camera.stack[0].c.key, '');
+
+    // 2b: at task+ev -> visit(R-105) [before f1] -> followEvent(task, ev) leaves no phantom stack entry
+    const pLeave = s.visit({ kind: 'requirement', id: 'R-105' });
+    const pStay = s.followEvent(taskId, ev);
+    host.flush();
+    assert.equal(await pLeave, 'interrupted');
+    assert.equal(await pStay, 'done');
+    assert.equal(s.camera.c.key, taskId);
+    assert.equal(s.camera.c.event, ev);
+    assert.equal(s.camera.stack.length, 1);
+    assert.equal(s.camera.stack[0].c.key, '');
+  }
+
+  // Counterexample 3: pan/zoom rollback mid-flight; locateDay/trace/jump use observation
+  {
+    const s = createObservation(v);
+    const host = createManualHost();
+    s.camera.host = host;
+    const overview = { ...s.camera.c };
+
+    // 3a: visit(R-104) [before f1] -> pan(40, 0) leaves empty stack
+    const p1 = s.visit({ kind: 'requirement', id: 'R-104' });
+    s.camera.pan(40, 0);
+    assert.equal(await p1, 'interrupted');
+    assert.equal(s.camera.stack.length, 0);
+    assert.equal(s.camera.c.key, '');
+    assert.notEqual(s.camera.c.x, overview.x);
+
+    // 3b: visit(R-104) [after f1] -> zoom rolls back cleanly instead of stranding half-zoomed R-104
+    const r0 = s.reset();
+    host.flush();
+    await r0;
+    const p2 = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.runNext(host.now() + 100);
+    assert.equal(s.camera.c.key, 'R-104');
+    s.camera.zoom({ x: 720, y: 390 }, 1.25, 'both', true);
+    assert.equal(await p2, 'interrupted');
+    assert.equal(s.camera.stack.length, 0);
+    assert.equal(s.camera.c.key, '');
+
+    // 3c: visit(R-104) [after f1] -> locateDay / trace(null) / jump use observation (settled R-104), not half-zoomed c
+    const refR104 = createObservation(v);
+    assert.equal(refR104.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+    const settledR104 = refR104.context().camera;
+
+    for (const op of ['locateDay', 'traceNull', 'jump']) {
+      const r = s.reset();
+      host.flush();
+      await r;
+      const pv = s.visit({ kind: 'requirement', id: 'R-104' });
+      host.runNext(host.now() + 80);
+      assert.ok(Math.abs(s.camera.c.z - settledR104.z) > 0.05);
+      let next;
+      if (op === 'locateDay') next = s.locateDay(Math.round(settledR104.x / 22));
+      else if (op === 'traceNull') next = s.trace(null);
+      else next = s.camera.jump({ x: settledR104.x, y: settledR104.y });
+      host.flush();
+      assert.equal(await pv, 'interrupted');
+      assert.equal(await next, 'done');
+      assert.ok(Math.abs(s.camera.c.z - settledR104.z) < 0.001, `${op} should preserve settled R-104 zoom`);
+    }
+
+    // 3d: filter('late') [before f1] -> trace(person) uses observation filter 'late', not transient 'active'
+    const lateRows = v.filtered('late');
+    const personId = lateRows[0]?.peopleIds[0] ?? [...v.people.keys()][0];
+    const rReset = s.reset();
+    host.flush();
+    await rReset;
+    const pFilter = s.filter('late');
+    assert.equal(s.camera.c.filter, 'active');
+    assert.equal(s.camera.observation.filter, 'late');
+    const pTrace = s.trace({ kind: 'person', id: personId });
+    host.flush();
+    assert.equal(await pFilter, 'interrupted');
+    assert.equal(await pTrace, 'done');
+    assert.equal(s.camera.c.filter, 'late');
+  }
+
+  // Counterexample 4: compare/fix strict validation and no-op guards
+  {
+    const s = createObservation(v);
+    let notices = 0;
+    s.subscribe(() => notices++);
+
+    s.compare({ kind: 'task', id: 'T-104-3-3', req: 'R-105' });
+    assert.equal(s.context().compared.length, 0);
+    assert.equal(notices, 0);
+
+    s.fix('R-104', { kind: 'person', id: 'P-LIN' });
+    assert.equal(s.context().fixed.size, 0);
+    assert.equal(notices, 0);
+
+    const sysId = [...v.systems.keys()][0];
+    if (sysId) {
+      s.fix('R-104', { kind: 'system', id: sysId });
+      assert.equal(s.context().fixed.size, 0);
+      assert.equal(notices, 0);
+    }
+
+    s.compare();
+    s.fix('R-MISSING');
+    s.fix('R-104');
+    assert.equal(notices, 0);
+
+    // Valid compare/fix and clear still work and notify
+    s.compare({ kind: 'task', id: 'T-104-3-3', req: 'R-104' });
+    assert.equal(s.context().compared.length, 1);
+    assert.equal(notices, 1);
+    s.compare();
+    assert.equal(s.context().compared.length, 0);
+    assert.equal(notices, 2);
+
+    s.fix('R-104', doc);
+    assert.equal(s.context().fixed.get('R-104')?.id, doc.id);
+    assert.equal(notices, 3);
+    s.fix('R-104');
+    assert.equal(s.context().fixed.size, 0);
+    assert.equal(notices, 4);
+  }
+
+  // Counterexample 5: visit(R-104) [after f1] -> replace(v2WithoutR104) rolls back cleanly
+  {
+    const s = createObservation(v);
+    const host = createManualHost();
+    s.camera.host = host;
+
+    const pVisit = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.runNext(host.now() + 100);
+    assert.equal(s.camera.c.key, 'R-104');
+    assert.equal(s.camera.stack.length, 1);
+
+    const base2 = buildBuiltinNextGenRevision(2);
+    const withoutR104 = project({
+      ...base2,
+      requirements: base2.requirements.filter(r => r.id !== 'R-104'),
+      schema: 'worknerve.nextgen.workspace.v1',
+      version: 99,
+      digest: 'without-r104'
+    }, viewer);
+    assert.equal(s.replace(withoutR104), 'done');
+    assert.equal(await pVisit, 'interrupted');
+    assert.equal(s.context().camera.key, '');
+    assert.equal(s.camera.stack.length, 0);
+    assert.equal(s.context().canGoBack, false);
+  }
+
+  // Counterexample 6 + Non-Blocking #1: nav.stop() notifies on now(), back(false,false) clears origin, zoomStep onBack, silent revoke
+  {
+    const s = createObservation(v);
+    const host = createManualHost();
+    s.camera.host = host;
+
+    // 6a: now() [after f1] -> nav.stop() emits notification as moving turns false
+    const pNow = s.now();
+    host.runNext(host.now() + 80);
+    assert.equal(s.camera.moving, true);
+    let notices = 0;
+    const off = s.subscribe(() => notices++);
+    s.camera.stop();
+    off();
+    assert.equal(await pNow, 'interrupted');
+    assert.equal(s.camera.moving, false);
+    assert.ok(notices > 0);
+
+    // 6b: back(false, false) clears stale origin, and zoomStep uses onBack callback when atFrame
+    const r = s.reset();
+    host.flush();
+    await r;
+    const enter = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.flush();
+    await enter;
+    assert.equal(s.open(doc, docList), 'done');
+    assert.deepEqual(s.context().origin, docList);
+    let customBackCalled = 0;
+    s.camera.zoomStep(0.8, 'both', () => { customBackCalled++; });
+    assert.equal(customBackCalled, 1);
+    const pBack = s.camera.back(false, false);
+    host.flush();
+    assert.equal(await pBack, 'done');
+    assert.equal(s.context().origin, undefined);
+
+    // Non-Blocking #1: silent replace(differentViewer, false) revokes without notifying listeners
+    let revokeNotices = 0;
+    s.subscribe(() => revokeNotices++);
+    const other = make(2, { personId: 'P-LIN', binding: 'synthetic-demo' });
+    assert.equal(s.replace(other, false), 'revoked');
+    assert.equal(s.status, 'revoked');
+    assert.equal(revokeNotices, 0);
+  }
+
+  // Departed retarget-back-to-origin rollback regressions (A7a/A7b/A7c, EXTRA-1, EXTRA-2)
+  {
+    const s = createObservation(v);
+    const host = createManualHost();
+    s.camera.host = host;
+
+    // A7a/A7b: R-104 -> visit(PH-104-3) [after f1] -> visit(R-104) [before f1 AND after f1] -> stop('interrupted') & pan(40, 0)
+    const enterR104 = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.flush();
+    assert.equal(await enterR104, 'done');
+    const trueR104 = { ...s.camera.c };
+
+    for (const mode of ['beforeF1Stop', 'afterF1Stop', 'afterF1Pan']) {
+      const pDepart = s.visit({ kind: 'phase', id: 'PH-104-3', req: 'R-104' });
+      host.runNext(host.now() + 100);
+      assert.equal(s.camera.c.key, 'PH-104-3');
+      const pBack = s.visit({ kind: 'requirement', id: 'R-104' });
+      if (mode !== 'beforeF1Stop') {
+        host.runNext(host.now() + 80);
+        assert.equal(s.camera.c.key, 'R-104');
+        assert.ok(Math.abs(s.camera.c.z - trueR104.z) > 0.01);
+      }
+      if (mode === 'afterF1Pan') s.camera.pan(40, 0);
+      else s.stop('interrupted');
+      assert.equal(await pDepart, 'interrupted');
+      assert.equal(await pBack, 'interrupted');
+      assert.equal(s.camera.c.key, 'R-104');
+      assert.equal(s.camera.c.z, trueR104.z);
+      assert.equal(s.camera.c.y, trueR104.y);
+      if (mode !== 'afterF1Pan') assert.equal(s.camera.c.x, trueR104.x);
+      assert.deepEqual(s.camera.stack.map(b => b.c.key), ['']);
+      if (mode === 'afterF1Pan') {
+        const reenter = s.visit({ kind: 'requirement', id: 'R-104' });
+        host.flush();
+        await reenter;
+        s.camera.stack = [{ c: s.camera.origin }];
+      }
+    }
+
+    // EXTRA-1: Overview -> visit(R-104) [after f1] -> filter('active') [before f1] -> stop('interrupted')
+    const r0 = s.reset();
+    host.flush();
+    await r0;
+    const ov = { ...s.camera.c };
+    const pOvDepart = s.visit({ kind: 'requirement', id: 'R-104' });
+    host.runNext(host.now() + 100);
+    assert.equal(s.camera.c.key, 'R-104');
+    const pOvFilter = s.filter('active');
+    s.stop('interrupted');
+    assert.equal(await pOvDepart, 'interrupted');
+    assert.equal(await pOvFilter, 'interrupted');
+    assert.equal(s.camera.c.key, '');
+    assert.equal(s.camera.c.z, ov.z);
+    assert.equal(s.camera.c.x, ov.x);
+    assert.equal(s.camera.c.y, ov.y);
+    assert.deepEqual(s.camera.stack, []);
+
+    // EXTRA-2: T-104-4-4+ev -> visit(R-105) [after f1] -> followEvent(T-104-4-4, ev) [after f1] -> stop('interrupted')
+    const taskId = 'T-104-4-4';
+    const ev = v.taskHistory.get(taskId)[0].id;
+    const pEnterTask = s.followEvent(taskId, ev);
+    host.flush();
+    assert.equal(await pEnterTask, 'done');
+    const trueTask = { ...s.camera.c };
+    const pLeaveTask = s.visit({ kind: 'requirement', id: 'R-105' });
+    host.runNext(host.now() + 100);
+    assert.equal(s.camera.c.key, 'R-105');
+    const pReturnTask = s.followEvent(taskId, ev);
+    host.runNext(host.now() + 80);
+    assert.equal(s.camera.c.key, taskId);
+    assert.ok(Math.abs(s.camera.c.z - trueTask.z) > 0.01);
+    s.stop('interrupted');
+    assert.equal(await pLeaveTask, 'interrupted');
+    assert.equal(await pReturnTask, 'interrupted');
+    assert.equal(s.camera.c.key, taskId);
+    assert.equal(s.camera.c.event, ev);
+    assert.equal(s.camera.c.z, trueTask.z);
+    assert.equal(s.camera.c.x, trueTask.x);
+    assert.equal(s.camera.c.y, trueTask.y);
+    assert.deepEqual(s.camera.stack.map(b => b.c.key), ['']);
+  }
+});

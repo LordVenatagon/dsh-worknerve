@@ -65,8 +65,12 @@ export class CameraDriver {
   private destination: Camera | null = null;
   private zoomPath?: ZoomPath;
   private motionKind: 'zoom' | 'pan' | 'navigate' = 'pan';
+  private pendingNav?: { origin: Camera; stackLength: number; pushed: boolean; onReturn?: () => void; goalKey: string; departed?: boolean };
+  private stagedNav?: { origin: Camera; stackLength: number; pushed: boolean; onReturn?: () => void; departed?: boolean };
+  private retargeting = false;
   view: View;
   notify: () => void;
+  onRollback?: () => void;
   private zero: Camera;
   clock: ReturnType<typeof localClock>;
   constructor(view: View, notify: () => void, clock = localClock()) {
@@ -189,7 +193,9 @@ export class CameraDriver {
     };
     let camera = saved(state?.c);
     if (!camera) return false;
-    this.stop();
+    this.pendingNav = undefined;
+    this.stagedNav = undefined;
+    this.stop('interrupted', false);
     this.zoomPath = undefined;
     const slots = state.slots;
     if (validSlots(this.view, slots) && slots.some((index, i) => this.world.slots[i] !== index)) {
@@ -298,32 +304,77 @@ export class CameraDriver {
       return y === c.y && event === c.event && located?.id === c.located?.id && located?.revision === c.located?.revision
         ? c : { ...c, y, event, located };
     };
+    if (this.destination && (!safe(this.destination) || checked(this.destination) !== this.destination)) {
+      this.stop('interrupted', false);
+      this.zoomPath = undefined;
+    }
     this.stack = this.stack.filter(b => safe(b.c)).map(b => ({ ...b, c: checked(b.c) }));
     this.c = checked(this.c);
-    if (this.destination && checked(this.destination) !== this.destination) this.stop();
-    if (!safe(this.c) || (this.destination && !safe(this.destination))) {
-      this.stop();
+    if (!safe(this.c)) {
+      this.pendingNav = undefined;
+      this.stagedNav = undefined;
+      this.stop('interrupted', false);
       this.zoomPath = undefined;
       this.c = { ...this.c, key: '', event: undefined, scroll: 0, trace: null };
     }
   }
-  stop(reason: Outcome = 'interrupted') {
+  stop(reason: Outcome = 'interrupted', notify = true) {
+    const wasMoving = !!this.motion || !!this.recoil;
+    const pending = this.pendingNav;
+    this.pendingNav = undefined;
+    this.stagedNav = undefined;
     this.host?.cancel(this.motion);
     this.host?.cancel(this.recoil);
-    this.settle?.(reason);
-    this.settle = undefined;
     this.recoil = 0;
     this.flight = undefined;
     this.preview = 0;
     if (this.motion && this.motionKind === 'zoom') this.zoomPath = undefined;
     this.motion = 0;
     this.destination = null;
+    const settle = this.settle;
+    this.settle = undefined;
+    settle?.(reason);
+    let rolledBack = false;
+    if (reason === 'interrupted' && !this.retargeting && pending) {
+      const unmoved = same(this.c, pending.origin);
+      const keyChanged = pending.origin.key !== pending.goalKey || this.c.key !== pending.origin.key || !!pending.departed;
+      if (unmoved || keyChanged) {
+        if (pending.pushed && this.stack.length === pending.stackLength + 1) {
+          this.stack.pop();
+          rolledBack = true;
+        }
+        if (keyChanged && !same(this.c, pending.origin)) {
+          this.c = pending.origin;
+          rolledBack = true;
+        }
+        if (rolledBack || unmoved) this.onRollback?.();
+      }
+    }
+    if (notify && !this.retargeting && reason === 'interrupted' && (rolledBack || wasMoving)) this.notify();
   }
   private remember(onReturn?: () => void) {
-    // A second navigation can begin before the first animation settles.
-    // A drag or ruler adjustment, in contrast, uses the point the user saw.
+    // Retargeting an active navigation keeps its original origin bookmark so
+    // unarrived intermediate destinations never pollute the return stack.
+    if (this.navigating && this.pendingNav) {
+      let keepReturn = this.pendingNav.onReturn;
+      if (this.pendingNav.pushed && this.stack.length === this.pendingNav.stackLength + 1) {
+        const top = this.stack[this.pendingNav.stackLength];
+        if (top && !top.onReturn && onReturn) {
+          this.stack = [...this.stack.slice(0, -1), { ...top, onReturn }];
+          keepReturn = onReturn;
+        }
+      }
+      this.stagedNav = { origin: this.pendingNav.origin, stackLength: this.pendingNav.stackLength,
+        pushed: this.pendingNav.pushed, onReturn: keepReturn,
+        departed: !!(this.pendingNav.departed || this.pendingNav.origin.key !== this.pendingNav.goalKey || this.c.key !== this.pendingNav.origin.key) };
+      return;
+    }
+    // A drag or ruler adjustment uses the point the user actually saw.
     const c = this.observation;
-    if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
+    if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) {
+      this.stagedNav = { origin: c, stackLength: this.stack.length, pushed: false, onReturn };
+      return;
+    }
     const { focus, opener } = this.host?.origin() ?? {};
     const history = this.stack.slice(-47);
     // Long sessions can exceed the bookmark budget. Preserve the launch
@@ -332,6 +383,7 @@ export class CameraDriver {
     if (this.stack.length > 47 && c.key && !first.c.key && !first.c.trace
         && !history.some(entry => !entry.c.key && !entry.c.trace)) history[0] = first;
     this.stack = [...history, { c, onReturn, focus, opener }];
+    this.stagedNav = { origin: c, stackLength: this.stack.length - 1, pushed: true, onReturn };
   }
   private focus(key?: string, marker?: string, opener?: Bookmark['opener']) {
     const host = this.host, revision = this.focusAtStart;
@@ -367,12 +419,20 @@ export class CameraDriver {
   }
   get wholeRail() { return this.gutter ? 79 : this.handset ? 116 : 125; }
   private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false): Operation {
+    const wasNavigating = this.navigating;
     const dock = this.dock;
     const leaving = this.local;
+    let staged = this.stagedNav;
+    this.stagedNav = undefined;
     // Retargeting a wheel flight carries its intended scale through
     // the next event. A separate interrupted gesture starts afresh.
     this.motionKind = 'pan';
-    this.stop();
+    this.retargeting = fly;
+    try {
+      this.stop('interrupted', false);
+    } finally {
+      this.retargeting = false;
+    }
     this.motionKind = anchor ? 'zoom' : fly ? 'navigate' : 'pan';
     // A later user action wins. Closing the previous panel may itself
     // move focus during this animation and must not cancel the transfer.
@@ -381,6 +441,12 @@ export class CameraDriver {
     this.initial = false;
     const c = this.c, goal = this.safe(dest);
     if (!goal.key || !this.view.taskHistory.get(goal.key)?.some(e => e.id === goal.event)) delete goal.event;
+    if (fly && wasNavigating && staged?.pushed && !staged.onReturn && this.stack.length === staged.stackLength + 1
+        && (same(goal, staged.origin) || (!!goal.key && goal.key === staged.origin.key
+          && goal.event === staged.origin.event && goal.filter === staged.origin.filter && goal.trace === staged.origin.trace))) {
+      this.stack.pop();
+      staged = { ...staged, pushed: false };
+    }
     const entering = resolveFocus(this.layout(goal.filter), goal.key);
     const focus = entering ?? leaving;
     const sameRoute = entering && leaving && entering.route === leaving.route;
@@ -397,6 +463,7 @@ export class CameraDriver {
       return 'done';
     }
     this.destination = goal;
+    this.pendingNav = fly && staged ? { ...staged, goalKey: goal.key } : undefined;
     const result = new Promise<Outcome>(resolve => { this.settle = resolve; });
     const end = anchor && scaleAt(c, this.d, anchor, goal.z, goal.time);
     const start = host.now();
@@ -419,8 +486,10 @@ export class CameraDriver {
         this.c = goal;
         this.destination = null;
         this.motion = 0;
-        this.settle?.('done');
+        this.pendingNav = undefined;
+        const settle = this.settle;
         this.settle = undefined;
+        settle?.('done');
         done?.();
       } else {
         if (focus && !anchor) {
@@ -446,21 +515,25 @@ export class CameraDriver {
     this.motion = host.frame(step);
     return result;
   }
-  now() {
+  now(): Operation {
     this.remember();
     // Leave a focused phase explicitly. Preserve reading precision when
     // already close, or show the surrounding day for a coarse overview.
     const base = this.local || this.whole ? this.zero : this.c;
     const width = Math.max(310, Math.min(1550, this.d.width * .8));
     const time = Math.max(base.time, width / (base.z * unit));
-    this.move({ ...base, x: this.clock.at * unit, time, located: undefined }, 290, undefined, undefined, true);
+    return this.move({ ...base, x: this.clock.at * unit, time, located: undefined }, 290, undefined, undefined, true);
   }
-  reset() {
+  reset(): Operation {
+    this.pendingNav = undefined;
+    this.stagedNav = undefined;
     this.stack = [];
     return this.move(this.zero, 380, () => this.focus(), undefined, true);
   }
-  back(all = false, restorePanel = true) {
+  back(all = false, restorePanel = true): Operation {
     if (all) return this.reset();
+    this.pendingNav = undefined;
+    this.stagedNav = undefined;
     const prev = this.stack.pop();
     if (!prev) return this.reset();
     return this.move(prev.c, 370, () => {
@@ -469,6 +542,7 @@ export class CameraDriver {
     }, undefined, true);
   }
   pan(dx: number, dy: number, ms = 0) {
+    if (this.navigating) this.stop('interrupted');
     const c = this.c;
     const focus = this.local, route = this.whole;
     if (focus || route) {
@@ -486,11 +560,11 @@ export class CameraDriver {
     this.move({ ...c, x, y: c.y + dy / c.z }, ms);
     return 0;
   }
-  returnToPhase() {
+  returnToPhase(): Operation {
     const stage = this.local?.stage;
-    if (!stage) return;
-    if (this.stack.at(-1)?.c.key === stage.key) this.back(false, false);
-    else this.go(stage);
+    if (!stage) return 'unavailable';
+    if (this.stack.at(-1)?.c.key === stage.key) return this.back(false, false);
+    return this.go(stage);
   }
   get located() {
     if (!this.c.key && this.c.located) return this.locationOf(this.c.located);
@@ -505,13 +579,17 @@ export class CameraDriver {
     return record && timelineLocation(this.view, record, item.anchor);
   }
   locate(n: number, req?: string, reading?: LocatedTarget, onReturn?: () => void): Operation {
-    if (!Number.isFinite(n) || (req != null && !this.world.byId.has(req))) return 'unavailable';
+    const obs = this.observation;
+    const obsLayout = this.layout(obs.filter);
+    if (!Number.isFinite(n) || (req != null && !obsLayout.byId.has(req))) return 'unavailable';
     this.remember(onReturn);
-    const row = req && this.world.byId.get(req);
-    if (!row) return this.move({ ...this.c, located: undefined, x: n * unit }, 280);
+    const row = req && obsLayout.byId.get(req);
+    if (!row) return this.move({ ...obs, located: undefined, x: n * unit }, 280, undefined, undefined, true);
     // A notice can belong to an off-screen lane or to a different filter.
     // Bring both axes into view. The previous observation is one Esc away.
-    const base = (this.aligned && this.c.z >= .65) || (this.inlineRows && this.c.z >= .73) ? this.c : this.zero;
+    const width = this.host?.width || this.d.width;
+    const overview = !obs.key && !obs.trace;
+    const base = overview && ((width >= 960 && this.indexOpen && obs.z >= .65) || (width < 960 && obs.z >= .73)) ? obs : this.zero;
     const filter = this.layout(base.filter).routes.some(r => r.row === row.row) ? base.filter : 'all';
     const at = this.layout(filter).byId.get(row.row.r.id)!;
     const y = projection(base, this.d).y(at.center.y);
@@ -521,17 +599,18 @@ export class CameraDriver {
       y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
       310, () => this.focus(at.row.r.id, this.located?.target.id), undefined, true);
   }
-  jump(point: Point) {
+  jump(point: Point): Operation {
     this.remember();
-    const { l, r } = this.world.bounds, c = this.c;
-    const x = panOverview(c, this.d.width, l, r, point.x, this.titleInset(c.z));
-    this.move({ ...c, x, y: point.y, key: '' }, 340, undefined, undefined, true);
+    const base = this.observation;
+    const { l, r } = this.layout(base.filter).bounds;
+    const x = panOverview(base, this.d.width, l, r, point.x, this.titleInset(base.z));
+    return this.move({ ...base, x, y: point.y, key: '' }, 340, undefined, undefined, true);
   }
-  current(id: string) {
+  current(id: string): Operation {
     const route = this.world.byId.get(id);
-    if (!route) return;
+    if (!route) return 'unavailable';
     const current = route.stops.find(s => s.id === route.row.current?.id);
-    this.go(current ?? route.title);
+    return this.go(current ?? route.title);
   }
   /** A round belongs to a task. Keep its source id, not an ordinal that may
    * change on a later observation. A new visit gets a fresh scroll target. */
@@ -546,14 +625,20 @@ export class CameraDriver {
     this.c = { ...this.c, event: id, scroll: this.host?.scroll };
     this.notify();
   }
-  followEvent(taskId: string, id: string, onReturn?: () => void) {
+  followEvent(taskId: string, id: string, onReturn?: () => void): Operation | false {
     const node = this.nodes.get(taskId);
     if (node?.kind !== 'task' || !this.view.taskHistory.get(taskId)?.some(e => e.id === id)) return false;
     this.fromTick = !this.reduced ? this.host?.tick(id) : undefined;
-    if (taskId !== this.c.key) return this.go(node, true, id, onReturn);
+    if (this.navigating || taskId !== this.c.key) return this.go(node, true, id, onReturn);
     else {
       if (this.c.event !== id || onReturn) this.remember(onReturn);
-      this.stop();
+      this.stagedNav = undefined;
+      this.retargeting = true;
+      try {
+        this.stop('interrupted', false);
+      } finally {
+        this.retargeting = false;
+      }
       const stamp = this.view.atDay(this.view.events.get(id)?.at);
       const at = stamp != null ? stamp * unit : this.c.x;
       const px = projection(this.c, this.d).x(at);
@@ -565,15 +650,15 @@ export class CameraDriver {
     }
     return 'done' as const;
   }
-  adjacent(direction: number) {
+  adjacent(direction: number): Operation {
     const focus = this.local;
-    if (!focus) return;
+    if (!focus) return 'unavailable';
     const stages = focus.route.stops;
     const next = stages[stages.indexOf(focus.stage) + direction];
-    if (!next) return;
+    if (!next) return 'unavailable';
     this.remember();
     this.c = { ...this.c, x: this.lens.x };
-    this.go(next, false);
+    return this.go(next, false);
   }
   go(target: Target & { key?: string; phase?: string }, remember = true, event?: string, onReturn?: () => void): Operation {
     const node = this.find(target);
@@ -611,24 +696,25 @@ export class CameraDriver {
     if (!t.key && t.kind !== 'phase' && t.kind !== 'task' && t.kind !== 'requirement')
       return [...this.nodes.values()].find(matches);
   }
-  filter(filter: Filter) {
+  filter(filter: Filter): Operation {
     this.remember();
     const { bounds: { l, r }, routes } = this.layout(filter);
     const x = filter === 'active' || filter === 'all' || !routes.length ? this.zero.x
       : panOverview({ ...this.zero, x: (l + r) / 2 }, this.d.width, l, r, this.zero.x);
-    this.move({ ...this.zero, filter, x, y: filter === 'active' ? this.zero.y : 0 }, 320, () => this.focus(), undefined, true);
+    return this.move({ ...this.zero, filter, x, y: filter === 'active' ? this.zero.y : 0 }, 320, () => this.focus(), undefined, true);
   }
-  trace(trace: Trace | null) {
+  trace(trace: Trace | null): Operation {
     this.remember();
-    const matches = this.visible.filter(({ row }) => !trace || (trace.kind === 'person'
+    const base = this.observation;
+    const matches = this.layout(base.filter).routes.filter(({ row }) => !trace || (trace.kind === 'person'
       ? row.peopleIds.includes(trace.id) : row.system?.id === trace.id));
     const owns = (route: World['routes'][number]) => !!trace && trace.kind === 'person'
       && route.row.activePhases.some(p => p.tasks.some(t => t.ownerIds.includes(trace.id))) ? 1 : 0;
-    const at = matches.sort((a, b) => owns(b) - owns(a) || length(a.center, this.c) - length(b.center, this.c))[0];
+    const at = matches.sort((a, b) => owns(b) - owns(a) || length(a.center, base) - length(b.center, base))[0];
     const stop = at?.stops.find(o => o.id === at.row.current?.id);
     const goal = trace && at ? { ...this.zero, x: stop?.x ?? at.center.x, y: at.center.y,
-      key: at.title.key, filter: this.c.filter } : this.c;
-    this.move({ ...goal, trace }, 385, () => this.focus(), undefined, true);
+      key: at.title.key, filter: base.filter } : base;
+    return this.move({ ...goal, trace }, 385, () => this.focus(), undefined, true);
   }
   private routeScale(route: { left: number; right: number }) {
     const width = this.detailSize.width;
@@ -648,11 +734,11 @@ export class CameraDriver {
     const time = savedTime((this.d.width - 88 - inset) / ((r - l + 72) * z), z);
     return { x: (l + r) / 2 - inset / (2 * time * z), y: (t + b) / 2, time, z };
   }
-  fit() {
+  fit(): Operation {
     const frame = this.overviewFrame();
-    if (!frame) return;
+    if (!frame) return 'unavailable';
     this.remember();
-    this.move({ ...this.c, ...frame, located: undefined, key: '', event: undefined, scroll: 0 }, 340, undefined, undefined, true);
+    return this.move({ ...this.c, ...frame, located: undefined, key: '', event: undefined, scroll: 0 }, 340, undefined, undefined, true);
   }
   private get frame(): Lens | undefined {
     const focus = this.local, route = this.whole;
@@ -667,6 +753,7 @@ export class CameraDriver {
   // adjustments on the date ruler can still compare a wider range.
   zoom(point: Point, factor: number, axis: ZoomAxis = 'both', direct = false, to?: Point): boolean {
     if (!Number.isFinite(factor) || factor <= 0 || (factor === 1 && !to)) return false;
+    if (this.navigating) this.stop('interrupted');
     const frame = this.frame;
     const linked = axis === 'both';
     if (frame) {
@@ -710,10 +797,12 @@ export class CameraDriver {
     this.move({ ...this.c, ...lens }, direct ? 0 : 105, undefined, point);
     return settled;
   }
-  zoomStep(factor: number, axis: ZoomAxis) {
+  zoomStep(factor: number, axis: ZoomAxis, onBack?: () => void) {
     if (this.local || this.whole) {
-      if (factor < 1 && this.atFrame) this.back(false, false);
-      else this.zoom(this.middle, factor);
+      if (factor < 1 && this.atFrame) {
+        if (onBack) onBack();
+        else this.back(false, false);
+      } else this.zoom(this.middle, factor);
     } else this.zoom(this.middle, factor, axis);
   }
   previewStage(progress: number) {
