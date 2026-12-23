@@ -215,21 +215,23 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     return 'done';
   }
   const allowedFilters = new Set<Filter>(['active', 'completed', 'changed', 'late', 'blocked', 'all']);
-  function clearAndRun(run: () => Operation | false): Operation {
+  function clearAndRun(run: () => Operation | false, keepDetails = false): Operation {
     const prevDetails = details;
     const prevOrigin = origin;
     const prevKey = nav.c.key;
     const hadMemory = prevKey ? memory.has(prevKey) : false;
     const prevMemory = hadMemory ? memory.get(prevKey) : undefined;
     const prevPendingRestore = pendingRestore;
-    const had = prevDetails.length > 0 || prevOrigin !== undefined;
+    const had = !keepDetails && (prevDetails.length > 0 || prevOrigin !== undefined);
     const before = revision;
     if (!pendingRestore || !nav.navigating) {
       pendingRestore = { details: prevDetails, origin: prevOrigin, key: prevKey, hadMemory, memory: prevMemory };
     }
     const token = ++navToken;
-    origin = undefined;
-    commit([]);
+    if (!keepDetails) {
+      origin = undefined;
+      commit([]);
+    }
     const raw = run();
     if (raw === false || raw === 'unavailable') {
       pendingRestore = prevPendingRestore;
@@ -251,15 +253,16 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if ((had || nav.moving) && revision === before) changed();
     return raw;
   }
-  function visit(t: Reference, list?: ListTrip, inspect = false): Operation {
+  function visit(t: Reference, list?: ListTrip, inspect = false, follow = false): Operation {
     if (ended) return ended;
     const item = describe(t);
     if (!item) return 'unavailable';
     const { target, round: event, action } = item;
     const { id } = target;
     if (action === 'read') return open(target, list);
-    const back = returning(event ? { event: id } : { action: 'place' }, list);
-    const result = clearAndRun(() => event ? nav.followEvent(event, id, back) : nav.go(target, true, undefined, back));
+    const keep = follow && details.length > 0 && !origin && !list && !inspect;
+    const back = keep ? undefined : returning(event ? { event: id } : { action: 'place' }, list);
+    const result = clearAndRun(() => event ? nav.followEvent(event, id, back) : nav.go(target, true, undefined, back), keep);
     if (result === 'unavailable') return 'unavailable';
     const expectedKey = event ?? id;
     if (inspect) {
@@ -350,7 +353,8 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function back(all = false, restorePanel = true): Operation {
     if (ended) return ended;
-    return clearAndRun(() => nav.back(all, restorePanel));
+    const keep = !all && restorePanel && details.length > 0 && !origin && !!nav.c.key;
+    return clearAndRun(() => nav.back(all, restorePanel), keep);
   }
   function stop(reason: Outcome = 'interrupted') {
     if (ended) return;

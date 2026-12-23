@@ -485,6 +485,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (session.context()?.details.length) showReading(target);
       else { showTip(null); menuSet(null); }
     };
+    const mapVisit = (t: Target & { phase?: string; task?: string; snippet?: string }) => {
+      const target = t.kind === 'document' && t.snippet ? { ...t, match: query } : t;
+      const result = session.visit(target, listOrigin(target), false, !menu);
+      if (result === 'unavailable') return;
+      if (session.context()?.details.length) showReading(target);
+      else { showTip(null); menuSet(null); }
+    };
     const followEvent = (taskId: string, eventId: string) => {
       if (session.followEvent(taskId, eventId) !== 'unavailable') { showTip(null); menuSet(null); }
     };
@@ -500,10 +507,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
-        inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => visit(target) },
+        inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => mapVisit(target) },
       nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
-      syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, visit, followEvent, current, back, returnToPhase, locateDay,
+      syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, visit: mapVisit, followEvent, current, back, returnToPhase, locateDay,
       live, marks, unread, summary: showSummary, pinned: fixed, mine, work, workScope, setWorkScope, goTask: goMineItem,
       locateTime: target => { if (session.locate(target) !== 'unavailable') close(); },
       chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },

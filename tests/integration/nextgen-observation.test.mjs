@@ -980,3 +980,68 @@ test('Phase B Stage 1: session workScope filters map/layers/calendar, preserves 
     assert.equal(r.context().origin, undefined);
   }
 });
+
+test('open inspector follows map dependency visit(follow=true) and back(), rolls back on stop(), and closes on default visit()', async () => {
+  const v = make(1);
+  const t1 = { kind: 'task', id: 'T-101-2-1', req: 'R-101' };
+  const t2 = { kind: 'task', id: 'T-101-1-1', req: 'R-101' };
+
+  // 1. Synchronous (no host): visit(t1) -> open(t1) -> visit(t2, follow=true) -> back()
+  const syncObs = createObservation(v);
+  assert.equal(syncObs.visit(t1), 'done');
+  assert.equal(syncObs.open(t1), 'done');
+  assert.deepEqual(syncObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  assert.equal(syncObs.visit(t2, undefined, false, true), 'done');
+  assert.equal(syncObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(syncObs.context().details.map(d => d.id), ['T-101-1-1']);
+
+  assert.equal(syncObs.back(), 'done');
+  assert.equal(syncObs.context().camera.key, 'T-101-2-1');
+  assert.deepEqual(syncObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  // Returning further to overview clears the open inspector cleanly
+  assert.equal(syncObs.back(), 'done');
+  assert.equal(syncObs.context().camera.key, '');
+  assert.deepEqual(syncObs.context().details, []);
+
+  // Default follow=false (e.g. Inspector "在地图中定位") still closes details
+  assert.equal(syncObs.visit(t1), 'done');
+  assert.equal(syncObs.open(t1), 'done');
+  assert.equal(syncObs.visit(t2), 'done');
+  assert.equal(syncObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(syncObs.context().details, []);
+
+  // 2. Animated (with manual rAF host): follow succeeds, mid-flight stop() rolls back to T-101-2-1, back() restores T-101-2-1
+  const animObs = createObservation(v);
+  const host = createManualHost();
+  animObs.camera.host = host;
+  const pEnter = animObs.visit(t1);
+  host.flush();
+  assert.equal(await pEnter, 'done');
+  assert.equal(animObs.open(t1), 'done');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  // Mid-flight interruption restores origin camera and inspector details cleanly
+  const pInterrupt = animObs.visit(t2, undefined, false, true);
+  assert.equal(host.runNext(host.now() + 80), true);
+  assert.equal(animObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-1-1']);
+  animObs.stop('interrupted');
+  assert.equal(await pInterrupt, 'interrupted');
+  assert.equal(animObs.context().camera.key, 'T-101-2-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  // Completed animated follow -> animated back() restores T-101-2-1 with inspector open
+  const pFollow = animObs.visit(t2, undefined, false, true);
+  host.flush();
+  assert.equal(await pFollow, 'done');
+  assert.equal(animObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-1-1']);
+
+  const pBack = animObs.back();
+  host.flush();
+  assert.equal(await pBack, 'done');
+  assert.equal(animObs.context().camera.key, 'T-101-2-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+});
