@@ -9,6 +9,8 @@ export const portraitStyles = `
   & [data-current] { color: var(--accent); font-size: .9em; min-width: 0; flex: 0 1 auto }
   & [data-current] span { overflow: hidden; text-overflow: ellipsis }
   & .wn-urgent { color: var(--warning) }
+  &[data-dense=true] { top: min(var(--ceiling), -15px); gap: 6px; overflow: visible; clip-path: inset(-1px 0) }
+  &[data-dense=true] .wn-compact-assignment { font-size: inherit }
   & .wn-inline-choice { padding: 0 4px; border-radius: 4px; background: var(--wash) }
   & button:last-child:not([data-current]) { margin-left: auto; font-size: .9em }
 }
@@ -36,6 +38,9 @@ export const portraitStyles = `
   & .wn-totals button, & .wn-open-summary { gap: 5px; height: 40px; font-size: 14px; padding: 0 }
   & .wn-totals button b { font-size: 15px }
   & .wn-open-summary { color: var(--muted); gap: 3px; min-width: 46px }
+  & .wn-open-summary:has(time) { display: grid; grid-template-columns: 1fr auto; align-content: center;
+    justify-items: end; gap: 0 3px; line-height: 1.25 }
+  & .wn-open-summary time { grid-column: 1 / -1; font-size: 12px }
 }
 .wn .pop-digest {
   & .wn-summary-strip, & .wn-totals { display: flex; align-items: stretch; flex-direction: column;
@@ -79,13 +84,12 @@ export const portraitStyles = `
   & .wn-inline-head > [data-plan][data-attention] { font-weight: 650; color: var(--warning); padding-inline: 5px }
   & .wn-inline-head > [data-plan][data-attention=overdue] { color: var(--danger) }
   & .wn-inline-context { display: flex; grid-column: 1/-1; justify-content: space-between; align-items: center; gap: 6px }
-  & .wn-inline-head .wn-inline-note { margin-left: auto; flex: none; font-size: 13px }
+  & .wn-inline-head .wn-inline-note { margin-left: auto; flex: none; max-width: 45%; font-size: 13px }
+  & .wn-inline-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   & .wn-inline-head .wn-inline-mine { grid-column: 1; font-size: 14px; gap: 6px }
-  & .wn-inline-head .wn-inline-mine i { font-size: 12px; padding: 2px 4px }
   & .wn-inline-head .wn-row-news { padding: 0 5px; font-size: 13px; min-height: 27px }
   & button.wn-inline-doc { top: -32px; height: 29px; font-size: 13px; font-weight: 550; border-radius: 6px; gap: 5px }
-  & .wn-inline-phase { top: 22px; min-height: 45px; gap: 3px; font-size: 14px; line-height: 1.3; color: var(--body) }
-  &[data-stacked=true] .wn-inline-phase { top: 50px }
+  & .wn-inline-phase { gap: 3px; font-size: 14px; line-height: 1.3; color: var(--body) }
   & .wn-inline-phase.current { background: transparent; box-shadow: none; color: var(--accent) }
   & .wn-inline-phase small { font-size: 12px; color: var(--muted); white-space: nowrap }
   & .wn-inline-phase b { white-space: nowrap; text-align: center; line-height: 1.35; font-weight: 600; max-width: 100%;
@@ -121,6 +125,16 @@ export const portraitStyles = `
   .wn .wn-inspector:not(.wn-reader) .wn-pop-title .wn-shortcut { font-size: 0; gap: 0; width: 36px; min-height: 38px }
   .wn .wn-inspector:not(.wn-reader) .wn-pop-title .wn-shortcut svg { width: 17px; height: 17px }
 }
+@container (max-width: 440px) {
+  /* A translated status and a source name need their own line on narrow
+     screens. The two lines share the existing touch target. */
+  .wn:lang(en) .wn-touch-lane .wn-assignment [data-mine-task] {
+    display: grid; grid-template-columns: auto auto 1fr; column-gap: 4px; row-gap: 0;
+    line-height: 1.15; font-size: 12px; justify-items: start }
+  .wn:lang(en) .wn-touch-lane .wn-assignment i { grid-row: span 2 }
+  .wn:lang(en) .wn-touch-lane .wn-assignment b { grid-column: 2/-1; max-width: 100%; min-width: 0 }
+  .wn:lang(en) .wn-touch-lane .wn-inline-note span { white-space: normal; text-wrap: balance; text-align: end; line-height: 1.15 }
+}
 @container (max-width: 425px) {
   .wn .wn-head.wn-phone-head:has([data-exit-workspace]) { gap: 1px; padding-right: 4px; padding-left: 46px }
   .wn .wn-head.wn-phone-head:has([data-exit-workspace]) .wn-phone-title span { display: none }
@@ -135,10 +149,13 @@ export const portraitStyles = `
   .wn .wn-head.wn-phone-head .wn-phone-title span { display: none }
   .wn .wn-head.wn-phone-head button { padding-inline: 2px; min-width: 38px }
   .wn .wn-compact-summary { padding-inline: 10px }
-  .wn .wn-compact-summary .wn-totals { gap: 11px }
-  .wn .wn-compact-summary .wn-totals button { font-size: 13px; gap: 3px }
+  .wn .wn-compact-summary .wn-totals { gap: 6px }
+  .wn .wn-compact-summary .wn-totals button { font-size: 13px; gap: 2px }
+  .wn:lang(en) .wn-compact-summary .wn-totals button { font-size: 12px }
   .wn .wn-inline.wn-touch-lane .wn-inline-head { padding-inline: 11px }
   .wn .wn-inline.wn-touch-lane .wn-inline-head .wn-inline-title { font-size: 16px }
   .wn .wn-inline.wn-touch-lane .wn-inline-head .wn-inline-mine { font-size: 13px }
+  .wn .wn-inline.wn-touch-lane .wn-inline-note.wn-urgent > svg { display: none }
+  .wn .wn-inline.wn-touch-lane .wn-assignment button { gap: 3px; font-size: 12px }
 }
 `;

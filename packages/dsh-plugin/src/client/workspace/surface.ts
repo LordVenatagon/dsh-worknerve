@@ -30,7 +30,7 @@ import { bindReading, observation, readingIdentity, loadScene, saveScene, type S
 import { reducedQuery, styles, stylesForMotion } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
-import { activityAnchor, keepWindow, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
+import { activityAnchor, keepWindow, listOpener, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
   type ListPlace, type ListTrip, type ReaderPosition, type ReaderTrigger, type ReaderTrip } from './listReturn.ts';
 import { createRecordWindow, type RecordPosition } from './recordWindow.ts';
 import { calendarConnection } from './workCalendar.ts';
@@ -117,7 +117,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }));
     const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
     const [dayCursor, setDayCursor] = React.useState<number | undefined>(undefined);
-    const [records, setRecords] = React.useState(false);
+    const [expandedRecords, setRecords] = React.useState(false);
+    const records = expandedRecords && !nav.inlineRows;
     nav.indexOpen = indexOpen || !records;
     const [enabled, setEnabled] = React.useState<LayerSelection>(null);
     const [bundle, setBundle] = React.useState<FactSet | null>(null);
@@ -383,7 +384,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, []);
     const currentScene = (): Scene => ({
       version: 1,
-      camera: { ...nav.c }, slots: nav.world.slots,
+      camera: { ...nav.observation }, slots: nav.world.slots,
       stack: nav.stack.map(bookmark => ({ c: { ...bookmark.c }, ...(bookmark.focus !== undefined ? { focus: bookmark.focus } : {}) })),
       details: detailsRef.current,
       compare: comparedRef.current,
@@ -439,7 +440,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       menuSet(null);
       commit([]);
       const focus = origin.current;
-      requestAnimationFrame(() => (focus?.isConnected ? focus : root.current)?.focus({ preventScroll: true }));
+      const req = menu === 'mine' ? mineReq : undefined;
+      requestAnimationFrame(() => listOpener(root.current, focus, req)?.focus({ preventScroll: true }));
     };
     const toggle = (name: Menu, req?: string) => {
       setMineReq(name === 'mine' ? req : undefined);
@@ -553,7 +555,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const scoped = !!local || !!whole;
     const activeAxis = scoped ? 'time' : zoomAxis;
     const atFrame = scoped && nav.atFrame;
-    const zoomOut = atFrame ? msg('返回总览') : msg('拉远');
+    const zoomOut = atFrame ? msg('返回上一级') : msg('拉远');
     if (local) {
       const mark = focusSpotlight(v, local.stage.source, local.branch?.source);
       if (mark) marks.set(local.route.row.r.id, mark);
@@ -577,8 +579,15 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     if (layerIndex.current?.view !== v) {
       layerIndex.current = { view: v, index: indexLayers(v, nav.world.today.readings.byReq, customLayers) };
     }
-    const visibleIds = new Set(nav.visible.map(route => route.row.r.id));
+    const c = nav.c;
+    const visibleIds = new Set(nav.visible.filter(route => !c.trace || traceInfo(nav, route.row)).map(route => route.row.r.id));
+    if (scoped) visibleIds.add((local?.route ?? whole!).row.r.id);
     const layers = composeLayers(layerIndex.current.index, visibleIds, enabled);
+    if (enabled) for (const [req, mark] of marks) {
+      const selected = layers.spotlight(req, mark);
+      if (selected) marks.set(req, selected);
+      else marks.delete(req);
+    }
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: setEnabled,
         inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => visit(target) },
@@ -611,7 +620,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       trace: (kind, id) => {
       commit([]); menuSet(null); nav.trace({ kind, id });
     } };
-    const c = nav.c;
     const row = nav.row;
     const selected = nav.selected;
     layout(() => {
@@ -680,7 +688,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const pr = projection(nav.lens, nav.d);
     const { px } = pr;
     layout(() => {
-      if (canvas.current) draw(canvas.current, nav, dark, hot, records);
+      if (canvas.current) draw(canvas.current, nav, dark, hot, records, !!enabled);
     });
     const focus = local?.route.row ?? whole?.row;
     const summaryCache = React.useRef<{ v: View; query: string; scope: ReturnType<typeof calendarScope> } | null>(null);
@@ -989,7 +997,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       control(h, 'map', msg('全景导航'), () => toggleOverview(!overview), { 'aria-pressed': overview }));
     const localClockButton = h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
       title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => nav.now() }, nav.clock.time);
-    const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 回总览　Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
+    const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 或 Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
     const timeline = nav.aligned && !records && !whole && !local;
     const legend = phone ? null : pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
       h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
@@ -1004,8 +1012,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         h('span', null, icon(h, 'today', 14), v.displayZone),
         h('span', null, msg('横向按时间刻度，纵向按发生顺序')))
         : local ? h('div', null,
-          h('span', null, h('i', { className: 'done' }), msg('实际日期')),
-          h('span', null, h('i', null), msg('计划日期')),
+          h('span', null, h('i', { className: 'wn-date-actual' }), msg('实际日期')),
+          h('span', null, h('i', { className: 'wn-date-plan' }), msg('计划日期')),
+          h('span', null, h('i', { className: 'wn-date-open' }), msg('结束未知')),
           h('span', null, h('i', { className: 'next' }), msg('活动记录')))
         : h('div', { className: 'wn-stage-key' },
           h('span', null, h('i', { className: 'finished' }, icon(h, 'complete', 13)), msg('已完成')),
@@ -1038,6 +1047,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           h('button', { type: 'button', onClick: () => { const mark = marks.get(focus.r.id); if (mark) ui.read(mark); } },
             icon(h, 'bookmark'), marks.get(focus.r.id)?.label, icon(h, 'chevron-right', 14))),
         menu === 'tools' && h('div', { className: 'wn-menu wn-phone-menu' },
+          scoped && h('button', { type: 'button', onClick: () => { close(); nav.returnToMap(); } }, icon(h, 'map'), msg('返回总览')),
           h('button', { type: 'button', onClick: () => toggle('index') }, icon(h, 'expand'), msg('需求索引'), h('b', null, nav.visible.length)),
           h('button', { type: 'button', onClick: () => toggle('layers') }, icon(h, 'layers'), msg('观察范围'), h('b', null, activeFilter?.[1])),
           axes, h('div', { className: 'wn-tool-row' },
@@ -1117,12 +1127,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         menu === 'help' && h('div', { className: 'wn-info' },
           h('p', null, msg('点“图层”叠加任务、交付物和记录。停在阶段上可预览，继续放大时有空间的地方才会显示明细。')),
           h('p', null, msg('点需求名看完整进度，点时间条看整个阶段。条长代表时长，重叠的阶段分行显示。4/6 表示当前是第 4 个阶段，共 6 个。指向日期可对照当天的阶段，指向条带可核对计划、实际执行或任务覆盖。')),
-          h('p', null, clock ? msg('倒计时随业务日更新。改期和证据仍按来源记录的时间展示。') : msg('观察日取自合成来源的最近快照。'), msg('斜纹是任务覆盖，左括号表示只知道开始时间，刻线只标日期。点日期旁的数字展开同日阶段。')),
+          h('p', null, clock ? msg('倒计时随业务日更新。改期和证据仍按来源记录的时间展示。') : msg('观察日取自合成来源的最近快照。'), msg('斜纹表示任务覆盖。条带上沿的折角或独立的左括号表示已知开始、结束未知。下沿的短刻度和独立圆点以实心表示实际日期、空心表示计划日期。与区间末日相同的日期在指向或聚焦时显示。点日期旁的数字展开同日阶段。')),
           mine && h('p', null, msg('“我的工作”列出分配给你的未完成任务，包括尚未排期的任务。在宽屏总览切换到“任务与资料”，可沿时间查看任务、文档和改期依据。')),
           h('p', null, msg('地图依据当前任务、直接依赖、交付物和已发生的证据标出关注点。同一任务的 Agent 引用可帮助筛选。点标记看依据，材料不足时不猜测。')),
           h('p', null, msg('滚动或拖动浏览，Shift + 滚轮横移。点需求、阶段或事件直接进入，Esc 按来路返回。')),
           h('p', null, msg('Ctrl + 滚轮或双指捏合联动缩放。日期栏滚轮、[ / ] 键只调时间，Alt + 滚轮只调行密度。+ / − 使用所选缩放方式。0 查看全图，Home 回到今天。')),
-          h('p', null, msg('在需求或阶段内，无论放大多少，按住 Ctrl 向下滚一下即回到进入前的总览。用日期栏滚轮微调时间，也可以按 − 或双指捏拢逐步拉远。点阶段序号切换阶段。')),
+          h('p', null, msg('按住 Ctrl 向下滚一次，沿来路返回一层。点“返回总览”可直接回到出发位置。用日期栏滚轮微调时间，用 − 或双指捏拢逐步拉远。点阶段序号切换阶段。')),
           h('p', null, msg('独立进入后，横向拖到阶段边界再继续长滑，松开时切换相邻阶段。反向拉回可取消。也可以点阶段名、按 Shift + 左右键或 Shift + 滚轮切换。')),
           h('p', null, msg('点某轮测试选中记录，再点一次查看来源。上方按实际时间间隔排列，下方按发生顺序阅读。可以沿依赖或影响进入关联任务。橙色圆点标记改期时间，空心圆标记过去的交付计划。')),
           h('p', null, msg('搜索时按 Ctrl + Enter，或在选中记录和详情里点“加入观察”，可把不同需求、不同层级的对象放到下方同一时间坐标上对照。观察不改变归属、任务分配或业务关系；点原对象可查看详情，随时可移出或清空。Home 或“回到我的工作”只调整视角，不会清空临时观察；要结束请点“清空”或各行的 ×。')),
@@ -1172,7 +1182,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         compareBar(ui, overview, !!detail),
         !detail && !menu && (timeline || nav.inlineRows ? layerPreview(ui, lensTip) : preview(ui, tip)),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
-          icon(h, 'map', 17), h('span', null, msg('继续捏拢回总览')), h('b', null, msg('松开回总览'))),
+          icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords.current ? msg('返回') + term(headings[summary.kind]) : undefined, visit,

@@ -23,6 +23,20 @@ export const layerStyles = `
   & .wn-layer-menu .wn-layer-actions { display: flex; justify-content: space-between; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px }
   & .wn-layer-menu .wn-layer-actions button { width: auto; padding-inline: 15px }
   & .wn-layer-menu .wn-layer-actions button:last-child { background: var(--active); color: var(--paper) }
+  & .wn-stage-context { background: var(--paper); padding: 6px 12px }
+  & .wn-stage-context button { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 14px; align-items: center;
+    gap: 10px; width: 100%; min-height: 54px; text-align: start; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 14px }
+  & .wn-stage-context button > b { text-align: center; color: var(--muted) }
+  & .wn-stage-context button:hover { background: var(--wash) }
+  & .wn-stage-context button[aria-current=step] { color: var(--accent); background: var(--accent-bg) }
+  & .wn-stage-context small { display: block; color: var(--muted); margin-top: 3px; font-size: 13px }
+  & .wn-layer-empty, & button.wn-stage-fact { display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+    padding: 16px 22px; width: 100%; background: var(--paper); border-bottom: 1px solid var(--line); text-align: start }
+  & .wn-layer-empty button, & .wn-stage-fact b { color: var(--accent) }
+  & .wn-layer-empty button { display: flex; align-items: center; gap: 5px; min-height: 32px; padding: 5px 8px; background: var(--wash) }
+  & .wn-layer-empty p { margin: 4px 0 0; color: var(--muted); font-size: 13px }
+  & .wn-layer-empty [data-tone] { margin-right: 10px }
+  & .wn-stage-fact time { margin-left: auto; font-size: 13px; color: var(--muted) }
   & .wn-layer-list { display: grid; grid-template-columns: minmax(0,1fr); padding: 0 12px 12px }
   & .wn-layer-list h3 { font-size: 14px; font-weight: 600; padding: 8px }
   & .wn-layer-list button { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 10px;

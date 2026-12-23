@@ -1,7 +1,8 @@
 import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { layerLabels } from './layerView.ts';
-import { nameSlot, type NameSlot } from './timeline.ts';
+import { nameSlot, stageRisk, timelineShortcut, type NameSlot } from './timeline.ts';
+import { compactAssignment } from './personalPanel.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
 import { clamp, ownsDate, projection, rowPitch, calendarMarksFit, smooth, unit, type Node, type Point } from './geometry.ts';
@@ -236,10 +237,15 @@ export function routes(ui: UI, overviewOpen = false) {
       continue;
     }
     const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom, dates } = stageMarks(ui, route, middle.y);
-    const slot = nav.aligned && !ui.records && rowPitch * z < 78
-      ? nameSlot(width, name, (ui.marks.has(r.id) ? 33 : 0)
-        + (ui.layers.enabled && ui.layers.rows.has(r.id) ? 54 : 0), reserved, dates, rowPitch * z) : undefined;
-    if (slot) slots.set(r.id, slot);
+    let slot: NameSlot | undefined;
+    if (nav.aligned && !ui.records && rowPitch * z < 78) {
+      const mine = compactAssignment(ui, r.id);
+      const extra = (timelineShortcut(ui, r.id) ? 33 : 0) + (mine?.width ?? 0)
+        + (ui.layers.enabled && ui.layers.rows.has(r.id) ? 54 : 0);
+      slot = nameSlot(width, name, extra, reserved, dates, rowPitch * z);
+      slot.mine = mine;
+      slots.set(r.id, slot);
+    }
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
       buttons.push(...targets);
       pins.push(...reserved);
@@ -300,14 +306,32 @@ export function routes(ui: UI, overviewOpen = false) {
       const after = amount >= 186 || amount >= lead;
       const room = (after ? amount : lead) - 25;
       const when = (next?.plannedDate ? next.title + ' ' + md(next.plannedDate) : '') || msg('待定');
-      const note = (next && room > captionWidth(when, 12) + 95 ? when + '　' : '')
-        + (row.late ? msg('已超期 ') : msg('交付 ')) + md(r.currentPlan);
-      if (room > captionWidth(note, 12)) {
-        buttons.push(h('button', { type: 'button', key: 'summary/' + r.id, className: 'wn-far-note',
-          'data-place': r.id, 'data-summary': r.id, 'data-late': row.late,
-          title: [r.title, pen?.source.title, next && msg('下一步 ') + when, msg('交付 ') + r.currentPlan].filter(Boolean).join(' · '),
-          style: { left: after ? last + 24 : first - 24, top: middle.y, transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' },
-          onClick: () => nav.go(title) }, note));
+      if (slot) {
+        const { check, atRisk, otherStage } = stageRisk(v, row);
+        const ownBlock = !check && blocked.length === 1 && blocked[0].id === slot.mine?.item.id;
+        const alert = ownBlock ? '' : atRisk;
+        const stage = otherStage ? '' : pen?.source.title;
+        // Leave dated marks and their hit boxes in place. Use the available
+        // margin for a stage action first, then a delivery, then another date.
+        const risk = alert && [stage && stage + ' ' + alert, check && msg('阶段') + ' · ' + check, alert]
+          .find(s => s && captionWidth(s, 12) <= room);
+        slot.riskInTitle = !!alert && !risk;
+        const free = room - (risk ? captionWidth(risk, 12) : 0);
+        const due = (row.late ? msg('交付已超期') + ' ' : msg('交付 ')) + md(r.currentPlan);
+        const milestone = next?.plannedDate === r.currentPlan ? next?.title : when;
+        const note = (expanded || row.late || blocked.length || urgent(row.delivery)) && captionWidth(due, 12) <= free
+          ? !risk && next && milestone && captionWidth(milestone + '　' + due, 12) <= free ? milestone + '　' + due : due
+          : '';
+        if (note || risk) buttons.push(h('div', { key: 'summary/' + r.id, className: 'wn-far-note',
+          'data-summary': r.id, 'data-late': row.late,
+          style: { left: after ? last + 24 : first - 24, top: middle.y, height: Math.min(23, rowPitch * z - 1),
+            transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' } },
+          risk && h('button', { type: 'button', 'data-stage-risk': r.id, 'data-place': otherStage ? r.id : pen?.id,
+            title: [r.title, stage, risk].filter(Boolean).join(' · '),
+            onClick: () => otherStage ? nav.go(title) : nav.current(r.id) }, risk),
+          note && h('button', { type: 'button', 'data-place': r.id,
+            title: [r.title, pen?.source.title, next && msg('下一步 ') + when, msg('交付 ') + r.currentPlan].filter(Boolean).join(' · '),
+            onClick: () => nav.go(title) }, note)));
       }
       if (expanded) {
         // The overview expands *within* the pointed row. Never cover the
@@ -350,7 +374,7 @@ export function routes(ui: UI, overviewOpen = false) {
       next?.title, next?.plannedDate, msg('计划交付 ') + r.currentPlan].filter(Boolean).join(' · ');
     const tag = reason || (blocked.length > 0 ? blocked.length + msg(' 项受阻')
       : rowHasGap(r) ? msg('资料待核') : !active ? msg('已完成') : '');
-    const mineCount = ui.mine?.currentByReq.get(r.id)?.length ?? 0;
+    const mineCount = ui.mine?.currentByReq.get(r.id)?.filter(t => ui.layers.includes(r.id, 'task', t.id)).length ?? 0;
     const pt = { x: clamp(root.x, Math.min(point(finish).x - 60, tw / 2 + 23),
       Math.max(point(stops[0] ?? title).x - 32, width - tw / 2 - 14)), y: root.y };
     const left = point(stops[0] ?? title);
@@ -386,7 +410,7 @@ export function routes(ui: UI, overviewOpen = false) {
           row.docs.length, msg(' 份交付物 · '), row.evs.length, msg(' 条证据'))),
       hint: desc, onClick: jump, props: { 'data-map-req': r.id }
     });
-    if (nav.aligned && !ui.records) {
+    if (nav.aligned && !ui.records || ui.layers.enabled) {
       if (nav.backdrop) continue;
       for (const s of stops) {
         if (!s.date || !ownsDate(s) || marked.has(s) || grouped.has(s)) continue;

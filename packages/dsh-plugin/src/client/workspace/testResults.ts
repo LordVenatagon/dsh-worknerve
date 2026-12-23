@@ -15,7 +15,9 @@ export function testResults(ui: UI, task: Task, visit?: (target: Target) => void
   const common = scopes[0].environment;
   const shared = visit && common && scopes.every(s => s.environment === common) ? common : undefined;
   const build = targets && shared && scopes.every(s => s.version === scopes[0].version) && scopes[0].version;
-  const rows = scopes.map(scope => {
+  const visible = visit ? scopes : scopes.filter(s => ui.layers.includes(task.requirementId, 'event', s.runs[0].id));
+  if (!visible.length) return;
+  const rows = visible.map(scope => {
     const version = scope.version ?? msg('版本未注明');
     const context = shared ? (build ? '' : version) : (scope.environment ?? msg('环境未注明')) + ' · ' + version;
     const name = [targets && scope.source, scope.targetId, context].filter(Boolean).join(' · ');

@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { composeLayers, groupAtScale, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
+import { buildWorld } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
+import { resolveFocus } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { taskMoments } from '../../packages/dsh-plugin/src/client/workspace/moments.ts';
 import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { projectSource } from './nextgen-project-source.mjs';
 
@@ -47,6 +50,24 @@ test('core and adapter memberships use one union and retain the authorized task 
   const hidden = select(layers, [qa], 'R-101');
   assert.deepEqual(hidden.pick({ req: 'R-104' }), []);
   assert.ok(!hidden.definitions.some(d => d.id === qa));
+});
+
+test('filtering before folding preserves a standalone report, an explicit run and their distinct sources', () => {
+  const v = projectSource(raw());
+  const b = resolveFocus(buildWorld(v), check.id).branch;
+  const layers = index(v, [retest]);
+  const projectTask = (enabled, selected) => taskMoments(v, b, select(layers, enabled, b.req), selected);
+  assert.deepEqual(projectTask([]), { moments: [], references: [] });
+  const selected = projectTask([], run.id).moments;
+  assert.deepEqual(ids(selected), [run.id]);
+  assert.deepEqual(selected[0].sources, []);
+  const files = projectTask(['documents']).moments;
+  assert.ok(files.every(m => m.asset?.kind === 'document'));
+  assert.equal(v.time(files.find(m => m.target.id === report.id).at), '2026-12-16 17:12:05');
+  const history = projectTask(['activity']).moments.find(m => m.target.id === run.id);
+  assert.deepEqual(history.sources.map(s => s.id), [proof.id]);
+  assert.deepEqual(projectTask([qa]).moments.find(m => m.target.id === run.id).sources.map(s => s.id).sort(),
+    [report.id, proof.id]);
 });
 
 test('unsupported definitions, positional change locators, missing targets and foreign origins never make a fact', () => {

@@ -1,4 +1,4 @@
-import { day, md, type Phase, type View } from './data.ts';
+import { dateOf, day, md, type Phase, type View } from './data.ts';
 import { msg } from './locale.ts';
 import { intervalLabel, phaseIntervals, type WorkInterval } from './workIntervals.ts';
 
@@ -34,7 +34,16 @@ export function phaseTime(v: View, p: Phase) {
   const limits = [plan?.from, plan?.band?.to, actual?.from, actual?.band?.to,
     ...coverage.flatMap(s => [s.from, s.to])].filter((n): n is number => n != null);
   const center = bands.length ? (bands[0].from + bands.at(-1)!.to) / 2 : actual?.from ?? plan?.from;
-  return { plan, actual, coverage, bands, limits, center };
+  // A source date is centred in its day, never at midnight or at the
+  // synthetic end of a bar. Only the same civil end date of the same
+  // source duplicates the painted range. Keep minute evidence separate.
+  const date = dateOf(p);
+  const kind: 'actual' | 'plan' = p.actualDate ? 'actual' : 'plan';
+  const milestone = date ? {
+    date, kind, at: day(date),
+    repeated: primary?.precision === 'day' && primary.to === day(date) + .5 && (kind === 'actual' ? actual : plan)?.source.end === date
+  } : undefined;
+  return { plan, actual, coverage, bands, limits, center, milestone };
 }
 export type PhaseTime = ReturnType<typeof phaseTime>;
 
@@ -57,6 +66,7 @@ export function phaseSummary(p: Phase, t: PhaseTime) {
   const milestone = p.actualDate ? msg('实际日期') + ' ' + md(p.actualDate)
     : p.plannedDate ? msg('计划日期') + ' ' + md(p.plannedDate) : '';
   const caption = (t.actual?.band && actual) || (t.plan?.band && plan) || actual || plan || tasks || milestone || msg('日期未知');
-  const detail = [plan, actual, tasks, milestone].filter(Boolean).join(' · ') || msg('日期未知');
+  const baseline = p.actualDate && p.plannedDate && p.actualDate !== p.plannedDate ? msg('计划日期') + ' ' + md(p.plannedDate) : '';
+  const detail = [plan, actual, tasks, baseline, milestone].filter(Boolean).join(' · ') || msg('日期未知');
   return { caption, detail };
 }

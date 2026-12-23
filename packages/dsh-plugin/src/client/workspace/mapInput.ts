@@ -88,7 +88,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       const delta = vertical ? dy : dx;
       if (linked) {
         const action = intent.wheel(delta, performance.now(), !nav.local && !nav.whole);
-        if (action === 'return') nav.returnToMap();
+        if (action === 'return') nav.back(false, false);
         if (action !== 'zoom') return;
         if (nav.zoom(point, Math.exp(clamp(-delta * .004, -1, 1)))) intent.settle();
       } else {
@@ -163,13 +163,17 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
         if (hit && board.contains(hit)) touchedBand = hit;
       }
     }
-    const animating = nav.moving || !!nav.preview;
-    nav.stop();
-    if (animating) nav.previewStage(0);
+    // A click may immediately continue a pending navigation. Only dragging
+    // or pinching chooses a new position. Touch still stops inertial pans.
+    if (!nav.navigating || points.size > 1 || !el.closest('button')) {
+      const animating = nav.moving || !!nav.preview;
+      nav.stop();
+      if (animating) nav.previewStage(0);
+    }
     if (points.size === 2) {
       paired = moved = true;
       // A native text reader never exits on pinch. Over the actual map
-      // a deliberate inward pinch can release to the saved overview.
+      // a deliberate inward pinch can release to the previous view.
       clearPinch();
       if (!ruler && !nativeScroll && nav.atFrame) pinchStart = pair();
       for (const id of points.keys()) root.setPointerCapture(id);
@@ -229,7 +233,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     if (moved || paired || e.type !== 'pointerup') touchedBand = undefined;
     if (e.type !== 'pointerup' || paired) {
       cancel();
-      if (paired && collapse && nav.atFrame) nav.returnToMap();
+      if (paired && collapse && nav.atFrame) nav.back(false, false);
       clearPinch();
       return;
     }

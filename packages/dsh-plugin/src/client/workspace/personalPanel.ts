@@ -1,6 +1,48 @@
+import { md } from './data.ts';
 import { msg, term } from './locale.ts';
-import { prerequisiteHint, type MineItem } from './personal.ts';
+import { mapAssignments, mapItem, prerequisiteHint, type MineItem } from './personal.ts';
+import { captionWidth } from './rail.ts';
 import { icon, type UI } from './ui.ts';
+
+function taskHint(ui: UI, item: MineItem) {
+  return [msg('我的工作'), item.row.r.title, item.phaseTitle, item.shortTitle, term(item.outcome), ui.nav.caption(item.when)].join(' · ');
+}
+
+// In the overview the headline has room for ownership and urgent state.
+// Keep the same direct action even when there isn't room for a task name.
+export function compactAssignment(ui: UI, req: string) {
+  const { h } = ui;
+  const tasks = mapAssignments(ui.mine, ui.layers, req);
+  const item = mapItem(tasks, ui.v.today);
+  if (!item) return;
+  const warning = item.tone === 'blocked' ? msg('受阻') : item.tone === 'overdue' ? msg('已超期') : '';
+  const label = warning ? msg('我') + ' · ' + warning : msg('我');
+  const hint = taskHint(ui, item);
+  return { item, width: captionWidth(label, 12),
+    button: h('button', { type: 'button', className: 'wn-compact-assignment', 'data-place': item.id,
+      'data-mine-task': item.id, 'data-mine-req': req, 'data-mine-tone': item.tone,
+      title: hint, 'aria-label': hint, onClick: () => ui.goTask(item) }, label) };
+}
+
+// Keep the same task, timing and destination on the large and narrow maps.
+// Opening the primary task never detours through a list of other assignments.
+export function mapAssignment(ui: UI, req: string) {
+  const { h, nav, v } = ui;
+  const tasks = mapAssignments(ui.mine, ui.layers, req);
+  if (!tasks.length) return null;
+  const item = mapItem(tasks, v.today)!;
+  const status = term(item.outcome), when = nav.caption(item.when);
+  const stamp = nav.handset && item.plannedDate && !item.overdueDays ? md(item.plannedDate) : when;
+  const hint = taskHint(ui, item);
+  return h('div', { className: 'wn-assignment', 'data-mine-list': req },
+    h('button', { type: 'button', 'data-mine-task': item.id, 'data-mine-req': req,
+      'data-place': item.id, 'data-mine-tone': item.tone, title: hint, 'aria-label': hint,
+      onClick: () => ui.goTask(item) },
+      h('i', null, msg('我')), h('b', null, item.shortTitle), h('span', null, status), h('time', null, stamp)),
+    tasks.length > 1 && h('button', { type: 'button', 'data-mine-more': req,
+      'aria-label': msg('查看') + item.row.r.title + msg('中我的所有任务'),
+      onClick: () => ui.showMine(req) }, '+' + (tasks.length - 1)));
+}
 
 export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () => void, reset: () => void) {
   const { h, v, mine, nav, unread } = ui;
@@ -34,10 +76,13 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
         item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
           title: item.pendingAgents.map(a => a.summary).join(' ') }, msg('Agent 待确认 '), item.pendingAgents.length)));
   };
-  if (mineReq) return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
-    h('h3', { className: 'wn-mine-heading' }, v.req.get(mineReq)?.title ?? msg('当前需求')),
-    h('div', { className: 'wn-mine-rows' }, mine.byReq.get(mineReq)?.map(row)
-      ?? h('p', { className: 'wn-mine-empty' }, msg('当前需求已没有分配给你的未完成工作。'))),
+  const selected = mineReq && mapAssignments(mine, ui.layers, mineReq);
+  const asOf = nav.today !== v.today && h('time', { dateTime: v.today }, v.todayLabel + ' ' + md(v.today));
+  if (mineReq && selected) return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
+    h('h3', { className: 'wn-mine-heading' }, v.req.get(mineReq)?.title ?? msg('当前需求'), asOf),
+    h('div', { className: 'wn-mine-rows' }, selected.length ? selected.map(row)
+      : h('p', { className: 'wn-mine-empty' }, ui.layers.enabled == null
+        ? msg('当前需求已没有分配给你的未完成工作。') : msg('当前范围内没有可见记录。'))),
     h('button', { type: 'button', className: 'wn-mine-return', onClick: showAll },
       msg('我的全部任务'), icon(h, 'chevron-right')));
   return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
@@ -53,7 +98,7 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
       onClick: () => ui.summary({ kind: 'activity', personal: true }) },
       h('span', null, h('strong', null, msg('与我相关 · '), pending.length, msg(' 条未查看')),
         h('small', null, lead.reading.req, ' · ', lead.reading.complete && lead.owned ? msg('已完成 ') + lead.owned : lead.reading.title)), icon(h, 'chevron-right', 16)),
-    h('h3', { className: 'wn-mine-heading' }, msg('现在 '), h('b', null, mine.current.length), msg(' 项'),
+    h('h3', { className: 'wn-mine-heading' }, msg('现在 '), h('b', null, mine.current.length), msg(' 项'), asOf,
       h('em', { className: 'wn-mine-total', 'data-mine-total': mine.all.length, 'data-mine-pending': mine.pendingAgents.length },
         (mine.pendingAgents.length > 0 ? msg('待确认建议 ') + mine.pendingAgents.length + ' · ' : '') + msg('共 ') + mine.all.length + msg(' 项'))),
     mine.current.length ? h('div', { className: 'wn-mine-rows' }, mine.current.map(row))

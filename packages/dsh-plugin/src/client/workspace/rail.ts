@@ -69,11 +69,14 @@ export type Callout = { id: string; x: number; width: number; priority?: number 
 export function packCaptions(items: Callout[], width: number, gap = 6, pad = 8) {
   const placed = new Map<string, number>();
   let remaining = width - pad * 2 + gap;
+  // Equal fractions of a row can add up to a few ulps more than the row.
+  // Only allow for rounding, never a missing pixel of actual space.
+  const rounding = Number.EPSILON * width * items.length;
   const visible = [...items].filter(i => i.x >= 0 && i.x <= width && i.width > 0)
     .sort((a,b) => (b.priority ?? 0) - (a.priority ?? 0))
     .filter(i => {
-      if (i.width + gap > remaining) return false;
-      remaining -= i.width + gap;
+      if (i.width + gap > remaining + rounding) return false;
+      remaining = Math.max(0, remaining - (i.width + gap));
       return true;
     }).sort((a,b) => a.x - b.x);
   const blocks: { start: number; count: number; mean: number }[] = [];

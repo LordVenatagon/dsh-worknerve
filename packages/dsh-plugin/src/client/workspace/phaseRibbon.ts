@@ -87,9 +87,9 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
   const pitch = rowPitch * nav.c.z;
   const slots = 1 + 2 * Math.floor(nav.world.parallel / 2);
   const gap = compact ? 1 : 4;
-  const inset = inline ? 2 * nav.rowLift + 5 : compact ? 3 : 6;
+  const inset = inline ? 2 * nav.rowLift + 5 : 5;
   const roomForTracks = (pitch - inset) / slots;
-  const step = overview ? Math.min(compact ? 14 : inline && !nav.handset ? 26 : 34, roomForTracks)
+  const step = overview ? Math.min(inline && !nav.handset ? 26 : 34, roomForTracks)
     : Math.min(34, (focus ? 36 : 64) / Math.max(1, ...bands.map(b => b.lanes)));
   const height = Math.max(2, Math.floor(step - Math.min(step / 4, gap)));
   const targets = bands.map(({ stage: s, span, start, end, left, right, origin, hit, lane, lanes }) => {
@@ -99,8 +99,18 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
     const top = y + offset * step;
     const at = x(s.x);
     reserved.push({ x: origin + hit / 2, y: top, w: hit, h: height, reserved: true });
-    const tick = !!s.date && ownsDate(s, focus ? s : undefined) && at >= left && at < right;
+    const tick = s.timing.milestone && ownsDate(s, focus ? s : undefined) && at >= left && at < right;
     if (tick) marked.add(s);
+    // Date-only milestones and open starts belong to the same projected
+    // lane as the interval, including when parallel phases swap lanes.
+    const starts = (['actual', 'plan'] as const).map(kind => {
+      const time = s.timing[kind];
+      if (!time || time.end || compact) return null;
+      const position = x(time.from * unit);
+      if (position < left || position >= right) return null;
+      return h('i', { key: kind, 'aria-hidden': true, 'data-stage-open': s.id, 'data-source': kind,
+        style: { left: position - left } });
+    });
     const duration = durationLabel(span) ?? '';
     const name = s.source.title;
     const canWrite = height >= 19 && !compact;
@@ -130,7 +140,9 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
       onClick: () => activate(s) },
       h('span', { style: { left: left - origin, width: length, height } },
         (showName || caption || checked) && h('b', null, checked && icon(h, 'complete', 14), showName && h('strong', null, name), caption && h('small', null, caption)),
-        tick && h('i', { 'data-band-tick': s.id, 'data-pin': s.id, 'aria-hidden': true, style: { left: at - left } })));
+        starts,
+        tick && h('i', { 'data-band-tick': s.id, 'data-planned': s.timing.milestone?.kind === 'plan', 'data-pin': s.id,
+          'data-repeated': !!s.timing.milestone?.repeated, 'aria-hidden': true, style: { left: at - left } })));
   });
   return { targets, named, marked, short, reserved };
 }
@@ -150,7 +162,7 @@ export function phaseReferences(ui: UI, route: Route, stages: Stop[], x: Project
       const date = kind === 'date';
       return h('button', { key: kind + '/' + s.id, type: 'button', className: 'wn-stage-mark',
         style: { left, top: y }, 'data-place': s.id, 'data-ink': route.row.hue, 'data-pin': date ? s.id : undefined,
-        'data-stage-open': date ? undefined : s.id, 'data-source': kind, 'data-overlay': !date && !!s.timing.bands.length,
+        'data-stage-open': date ? undefined : s.id, 'data-source': kind, 'data-planned': date && s.timing.milestone?.kind === 'plan',
         'data-phase': date ? s.id : undefined, title: hint, 'aria-label': hint,
         onClick: () => activate(s) }, h('i', { 'aria-hidden': true }));
     };
@@ -158,7 +170,8 @@ export function phaseReferences(ui: UI, route: Route, stages: Stop[], x: Project
       !startsOnly && s.date && !marked.has(s) && ownsDate(s, focus ? s : undefined) && entry(x(s.x), 'date'),
       ...(['plan','actual'] as const).map(kind => {
         const time = s.timing[kind];
-        return time && !time.end && entry(x(time.from * unit), kind);
+        if (!time || time.end || s.timing.bands.some(b => time.from >= b.from && time.from < b.to)) return;
+        return entry(x(time.from * unit), kind);
       })
     ];
   });

@@ -130,6 +130,7 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   const req = attr('label', 'R-104');
   await req.click();
   await delay(450);
+  const requirement = await read();
   const entry = attr('life-stage','PH-104-4').locator('[data-label="PH-104-4"]');
   await expect(entry).toContainText('迁移测试');
   await entry.click();
@@ -154,7 +155,11 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
     'linked zoom at the left margin keeps work visible');
   assert.ok(px(await read()) > px(opening) * 2);
   await burst(8, 1, edge);
-  await assertRestored(settled, 'a single fine wheel delta returns even after zooming into a stage');
+  await assertRestored(requirement, 'a fine wheel delta restores the parent even after zooming in');
+  await expect(entry).toBeFocused();
+  await root.locator('.wn-breadcrumb').click();
+  await delay(450);
+  await assertRestored(settled, 'explicit overview keeps the original scale');
   await req.click();
   await delay(450);
   await entry.click();
@@ -162,7 +167,9 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
   await burst(-120, 2, stagePoint);
   assert.ok(px(await read()) > px(opening) * 2);
   await burst(120, 6, stagePoint);
-  await assertRestored(settled, 'Ctrl+wheel leaves the entire requirement and restores intermediate zoom');
+  await assertRestored(requirement, 'inertia cannot skip the parent');
+  await burst(8, 1, stagePoint);
+  await assertRestored(settled, 'a second gesture restores the original scale');
   await expect(req).toBeFocused();
   await snap('viewport-wheel-return');
   await key('Home');
@@ -343,11 +350,13 @@ export async function viewportJourney({ page, app, attr, read, point, assertRest
     // default phone scale. A tap on the bracket must read the start log.
     await key('Home');
     const review = attr('stage-span', 'PH-108-1').first();
-    if (!await review.count()) {
-      await page.mouse.move(...await point(plane));
-      await page.mouse.wheel(0, -275);
-      await delay(440);
-    }
+    // Personal ordering can put this requirement above the first screen.
+    // Scroll the calendar to its heading, including on the taller phone rows.
+    const [cx, cy] = await point(plane);
+    const [, heading] = await point(attr('label', 'R-108'));
+    await page.mouse.move(cx, cy);
+    await page.mouse.wheel(0, Math.round(heading - cy));
+    await expect(review).toBeInViewport({ ratio: 1 });
     await review.press('Enter');
     await expect(root).toHaveAttribute('data-target', 'PH-108-1');
     // The destination id is set on the first flight frame. Measure the

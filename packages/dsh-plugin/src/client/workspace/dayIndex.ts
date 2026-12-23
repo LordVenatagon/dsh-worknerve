@@ -1,5 +1,7 @@
 import { language, msg, term, weekday } from './locale.ts';
 import { projection, rowPitch } from './geometry.ts';
+import { rowLayerButton } from './layerView.ts';
+import { mapAssignments, mapItem } from './personal.ts';
 import { captionWidth } from './rail.ts';
 import { verificationRisk } from './progress.ts';
 import { traceInfo } from './connections.ts';
@@ -49,7 +51,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const mark = marks.get(r.id);
         const risk = !compact && verificationRisk(v, r.id, row.current);
         const onMap = !compact && placed?.has('mark/' + r.id);
-        const mine = (mineWork?.byReq.get(r.id) ?? []).filter(item => !placed?.has('my-work/' + item.id));
+        const mine = mapAssignments(mineWork, ui.layers, r.id).filter(item => !placed?.has('my-work/' + item.id));
         const plan = nav.world.byId.get(r.id)?.finish.key;
         const onAxis = plan && placed?.has(plan);
         const node = row.nodes[0];
@@ -58,16 +60,15 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const atRisk = urgent(node);
         const pending = (nav.world.today.readings.byReq.get(r.id) ?? []).filter(a => ui.unread.has(a.key));
         const live = ui.live.has(r.id);
-        const dayText = r.lifecycle === 'completed' ? msg('已完成') : row.r.scheduleCoverage === 'unknown' ? msg('排期待核')
+        const dayText = ui.layers.enabled ? nav.caption(finishLabel(row)) : r.lifecycle === 'completed' ? msg('已完成') : row.r.scheduleCoverage === 'unknown' ? msg('排期待核')
           : critical ? ui.nav.caption(finishLabel(row)) : atRisk ? (language() === 'en' ? 'Milestone · ' : '节点') + ui.nav.caption(countdown(node))
           : signal.startsWith(msg('交付 ')) && onAxis ? '' : nav.caption(signal);
-        const context = r.lifecycle === 'completed' ? '' : r.scheduleCoverage === 'unknown' || critical || atRisk
+        const context = ui.layers.enabled ? dayText : r.lifecycle === 'completed' ? '' : r.scheduleCoverage === 'unknown' || critical || atRisk
           || change || (!blocked && near <= 2) ? dayText : !onAxis ? msg('交付 ') + md(r.currentPlan) : '';
         // Allow the heading to wrap before reserving another line for a personal task.
         const taskHeight = captionWidth(r.title, 16) > nav.gutter - 104 ? 136 : 122;
         const showMine = mine.length > 0 && (mobile || aligned && height >= taskHeight && !pending.length);
-        const priorityWork = mine.find(t => t.tone === 'overdue' || t.tone === 'blocked' || t.plannedDate === v.today)
-          ?? mine.find(t => t.at == null) ?? mine[0];
+        const priorityWork = mapItem(mine, v.today)!;
         const needsMe = priorityWork && (priorityWork.at == null || priorityWork.tone === 'overdue'
           || priorityWork.tone === 'blocked' || priorityWork.plannedDate === v.today);
         const material = mark && (trace?.kind === 'person' || mark.target.kind === 'document' || mark.target.kind === 'evidence' || mark.fixed);
@@ -83,7 +84,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const status = owns(row) ? msg('当前负责') : risk || (blocked ? msg('受阻') : '');
         const destination = () => ui.goTask(priorityWork);
         const personal = () => ui.showMine(r.id);
-        const workHint = mine.map(t => t.title + ' · ' + term(t.outcome) + ' · ' + t.when).join('、');
+        const workHint = mine.map(t => t.title + ' · ' + term(t.outcome) + ' · ' + nav.caption(t.when)).join('、');
         return h('div', { key: r.id, className: 'wn-entry' + (full ? ' wn-progress-entry' : ''), 'data-ink': hue,
           style: aligned ? { top: y(center(r.id)) - height/2, height } : undefined,
           onFocus: aligned ? () => {
@@ -101,7 +102,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 h('strong', null, r.title)),
               h('div', { className: 'wn-reference' },
                 h('span', { className: 'wn-ref' }, r.id),
-                (shortcut || row.docs.length > 0) && h('div', { className: 'wn-entry-actions' }, shortcut,
+                ui.layers.enabled == null && (shortcut || row.docs.length > 0) && h('div', { className: 'wn-entry-actions' }, shortcut,
                   row.docs.length > 0 && h('button', { type: 'button', 'data-row-docs': r.id,
                     'aria-label': r.title + ' · ' + row.docs.length + msg(' 份交付物'), title: msg('查看全部 ') + row.docs.length + msg(' 份交付物'),
                     onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'layers', 15), row.docs.length)))),
@@ -111,21 +112,23 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 row.current && h('span', { className: 'wn-rank', 'aria-hidden': true },
                   r.phases.indexOf(row.current) + 1, '/', r.phases.length),
                 stage, !!row.current && icon(h, 'chevron-right', 13)),
+              !nav.inlineRows && rowLayerButton(ui, r.id, true),
               !!status && h('button', { type: 'button', className: 'wn-stage-risk', onClick: openStage }, status),
               mine.length > 0 && !showMine && h('button', { type: 'button', className: 'wn-owned',
                 title: workHint, 'aria-label': r.title + msg(' · 我的 ') + mine.length + msg(' 项 · ') + workHint,
-                'data-mine-task': priorityWork.id, 'data-urgent': !!needsMe, 'data-mine-tone': priorityWork.tone,
+                'data-mine-task': priorityWork.id, 'data-mine-more': mine.length > 1 ? r.id : undefined,
+                'data-urgent': !!needsMe, 'data-mine-tone': priorityWork.tone,
                 onClick: mine.length > 1 ? personal : destination }, icon(h, 'person', 14),
                 mine.length > 1 ? mine.length + msg(' 项') : needsMe ? (priorityWork.at == null ? msg('待排期') :
                   priorityWork.tone === 'overdue' ? msg('已超期') : priorityWork.tone === 'blocked' ? msg('受阻') : nav.caption(msg('今天'))) : msg('我'))),
             h('div', { className: 'wn-commitments' },
               !!context && h('button', { type: 'button', className: 'wn-deadline', 'data-due': r.id,
-                'data-attention': critical ? deadline?.state : atRisk ? node?.state : undefined,
-                'data-tone': critical ? deadline?.state : atRisk ? node?.state : change ? 'change' : 'normal',
+                'data-attention': critical ? deadline?.state : atRisk && !ui.layers.enabled ? node?.state : undefined,
+                'data-tone': critical ? deadline?.state : ui.layers.enabled ? 'normal' : atRisk ? node?.state : change ? 'change' : 'normal',
                 title: [r.title, context, r.scheduleCoverage === 'unknown' ? '' : r.currentPlan].filter(Boolean).join(' · '),
                 onClick: () => ui.open({ kind: 'requirement', id: r.id }) },
-                icon(h, critical ? 'flag' : atRisk ? 'clock' : change ? 'change' : 'flag', 14), context),
-              critical && atRisk && node.date !== deadline?.date && h('button', { type: 'button',
+                icon(h, critical || ui.layers.enabled ? 'flag' : atRisk ? 'clock' : change ? 'change' : 'flag', 14), context),
+              (critical || ui.layers.enabled) && atRisk && node.date !== deadline?.date && h('button', { type: 'button',
                 className: 'wn-deadline', 'data-tone': node.state, 'data-attention': node.state, 'data-node-alert': node.targetId,
                 title: v.phases.get(node.targetId)?.title + ' · ' + node.date, onClick: () => {
                   const target = nav.nodes.get(node.targetId);
@@ -139,7 +142,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                 'data-mine-task': priorityWork.id, 'data-mine-req': r.id, 'data-mine-tone': priorityWork.tone,
                 title: workHint, onClick: destination },
                 icon(h, 'person', 14), priorityWork.shortTitle, h('span', null, ui.nav.caption(priorityWork.when))),
-              mine.length > 1 && h('button', { type: 'button', title: workHint,
+              mine.length > 1 && h('button', { type: 'button', title: workHint, 'data-mine-more': r.id,
                 'aria-label': msg('查看') + r.title + msg('中我的所有任务'), onClick: personal }, '+' + (mine.length - 1))))
           : h('div', { className: 'wn-seek' },
             h('i', null), h('div', { className: 'wn-entry-main' },
@@ -152,7 +155,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
                   mine.length > 0 && (dense ? msg('我的 ') : msg(' · 我的 ')) + mine.length + msg(' 项')),
                 !dense && row.current && icon(h, 'chevron-right', 12)),
               !aligned && !open && h('small', { className: late ? 'wn-danger' : blocked || change ? 'wn-urgent' : '' }, dayText))),
-          !full && shortcut);
+          !full && !nav.inlineRows && (ui.layers.enabled ? rowLayerButton(ui, r.id, true) : shortcut));
       }),
       !list.length && h('p', { className: 'wn-status' }, msg('当前筛选没有需求'))));
 }

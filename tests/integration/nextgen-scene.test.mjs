@@ -4,6 +4,7 @@ import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { cedarBaseline } from '../../packages/dsh-plugin/src/backend/nextgen-synthetic.ts';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { rememberReader } from '../../packages/dsh-plugin/src/client/workspace/listReturn.ts';
+import { projection, rowPitch } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 import { bindReading, sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 
@@ -29,6 +30,49 @@ test('automatic opening frames are exact return destinations across single and m
     }
   }
 });
+test('a filter compresses only hidden rows and never serializes their projected positions as slots', () => {
+  const v = make(), driver = new CameraDriver(v, () => {});
+  driver.resize({ width: 1440, height: 651 });
+  const home = driver.c;
+  const slots = driver.world.slots;
+  const order = rows => [...rows].sort((a, b) => a.center.y - b.center.y);
+  const all = order(driver.layout('all').routes);
+  for (const filter of ['late', 'completed', 'blocked', 'changed']) {
+    driver.restore({ c: { ...home, filter }, slots });
+    const rows = order(driver.visible);
+    assert.equal(driver.visible, driver.visible);
+    assert.deepEqual(rows.map(r => r.row.r.id), all.filter(r => v.filtered(filter).includes(r.row)).map(r => r.row.r.id));
+    for (const [i, r] of rows.entries()) {
+      if (i) assert.equal(r.center.y - rows[i - 1].center.y, rowPitch);
+      assert.equal(driver.world.byId.get(r.row.r.id), r);
+      for (const phase of r.stops) {
+        assert.equal(phase, driver.nodes.get(phase.id));
+        assert.equal(phase.x, all.find(route => route.row === r.row).stops.find(s => s.id === phase.id).x);
+      }
+    }
+    assert.deepEqual(driver.world.slots, slots);
+    driver.reduceMotion = true;
+    driver.fit();
+    const fit = driver.c;
+    for (const delta of [1900, -3500]) {
+      driver.pan(delta, delta);
+      assert.equal(driver.c.x, fit.x);
+      assert.equal(driver.c.y, fit.y);
+      const screen = projection(driver.c, driver.d);
+      for (const row of rows) {
+        const y = screen.y(row.center.y);
+        assert.ok(y > 0 && y < driver.d.height);
+        assert.equal(driver.requirementAt(y), row.row.r.id);
+        assert.ok(screen.x(row.left) > 0 && screen.x(row.right) < driver.d.width);
+      }
+    }
+    const resumed = new CameraDriver(v, () => {});
+    resumed.resize(driver.d);
+    resumed.restore({ c: driver.c, slots });
+    assert.deepEqual(order(resumed.visible).map(r => r.center), rows.map(r => r.center));
+  }
+});
+
 const camera = { x: 998621, y: 68, z: 4.66221793635487, time: 1.3115547539464538, key: 'T-101-2-1',
   filter: 'active', trace: null };
 const rawScene = () => ({

@@ -49,6 +49,24 @@ test('a date alone is a milestone, a single day occupies one cell, an open start
   assert.equal(combined.bands[0].to, day(date) + .5);
 });
 
+test('only the matching civil end of the same source can defer its date marker', () => {
+  const v = make(), plan = { ...empty, plannedWindow: current, plannedDate: current.end };
+  const marker = phaseTime(v, plan).milestone;
+  assert.equal(phaseTime(v, { ...plan, actualWindow: current }).milestone.repeated, true,
+    'the same source plan is also represented by a matching actual date range');
+  assert.deepEqual(marker, { date: current.end, at: day(current.end), kind: 'plan', repeated: true });
+  for (const patch of [
+    { plannedDate: current.start },
+    { plannedWindow: { start: current.start } },
+    { actualDate: current.end },
+    { plannedWindow: { start: current.end + 'T10:00:00+08:00', end: current.end + 'T12:00:00+08:00' } }
+  ]) assert.equal(phaseTime(v, { ...plan, ...patch }).milestone.repeated, false);
+  const completed = { ...plan, actualWindow: current, actualDate: current.end, plannedDate: '2026-12-15' };
+  const timing = phaseTime(v, completed);
+  assert.equal(timing.milestone.repeated, true);
+  assert.match(phaseSummary(completed, timing).detail, /计划日期 12\/15 · 实际日期 12\/16/);
+});
+
 test('a late task and a planned stage keep their own independent endpoints and can both be inspected', () => {
   const v = make();
   const world = buildWorld(v);

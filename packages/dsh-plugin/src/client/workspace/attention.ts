@@ -2,7 +2,7 @@ import { dayCount, language, msg, term } from './locale.ts';
 import { personalChanges } from './personalChanges.ts';
 import { changeId, day, md, taskName, type Row, type Target, type Task, type View } from './data.ts';
 import { collectReadings } from './signals.ts';
-import { personalWork } from './personal.ts';
+import { mapPriority, personalWork } from './personal.ts';
 
 interface Choice {
   target: Target;
@@ -176,20 +176,13 @@ export function attention(view: View) {
     return at ? Math.abs(atDay - day(at)) : Infinity;
   };
   const usual = entries.slice().sort((a, b) => priority(a) - priority(b) || a.row.r.id.localeCompare(b.row.r.id));
-  // With a known viewer, the four most pressing requirements where they have
-  // current work lead the spatial attention order, so overdue or due-today
-  // responsibility is visible at first open. All remaining requirements keep
-  // the normal portfolio order around them; no requirement is removed.
   const personal = personalWork(view);
-  const lead: string[] = [];
-  for (const item of personal?.current ?? []) {
-    if (!lead.includes(item.reqId)) lead.push(item.reqId);
-    if (lead.length === 4) break;
-  }
-  const centers = lead.length ? [
-    ...lead.map(id => usual.find(entry => entry.row.r.id === id)).filter((entry): entry is DayEntry => !!entry),
-    ...usual.filter(entry => !lead.includes(entry.row.r.id))
-  ] : usual;
+  // Stable sort preserves the personal queue's due dates within each tier.
+  const ordered = personal?.current.slice().sort((a, b) => mapPriority(a, view.today) - mapPriority(b, view.today)) ?? [];
+  const lead = new Map<string, number>();
+  for (const item of ordered) if (!lead.has(item.reqId)) lead.set(item.reqId, lead.size);
+  const centers = lead.size ? usual.slice().sort((a, b) =>
+    (lead.get(a.row.r.id) ?? lead.size) - (lead.get(b.row.r.id) ?? lead.size)) : usual;
   const readings = collectReadings(view);
   return { entries, marks: marksFor(), marksFor, centers, readings, personal: personalChanges(view, readings) };
 }

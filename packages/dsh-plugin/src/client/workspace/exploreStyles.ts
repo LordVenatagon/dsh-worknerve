@@ -23,6 +23,8 @@ export const exploreStyles = `
   & .wn-parent-name .wn-ctl { width: 25px; height: 25px; color: var(--muted) }
   & .wn-req-name { font-size: 14px; font-weight: 600; color: var(--text); text-align: left; overflow-wrap: anywhere }
   & .wn-parent-name small { white-space: nowrap }
+  & .wn-parent-name .wn-stage-extra { grid-column: 1 / -1; color: var(--muted);
+    white-space: normal; font-size: 13px; line-height: 18px; padding: 2px 5px }
   & .wn-step-position { gap: 2px; font-size: 13px; font-weight: 650; min-height: 26px; padding: 0 6px;
     color: var(--route); background: color-mix(in srgb,var(--route) 12%,var(--paper)); white-space: nowrap }
   & .wn-phase-name { font-weight: 650; font-size: 17px; color: var(--route); overflow-wrap: anywhere }
@@ -73,16 +75,14 @@ export const exploreStyles = `
     box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 28%,transparent) }
   & .wn-duration.planned i { background: color-mix(in srgb,currentColor 10%,var(--paper)) }
   & .wn-duration:hover i { background: color-mix(in srgb,currentColor 25%,transparent) }
-  & .wn-start-pin::before, & .wn-end-pin i, & .wn-plan-pin:before, & .wn-occurrence i {
-    content: ''; background: var(--paper); border-radius: 50%; width: 11px; height: 11px; border: 2px solid }
-  & .wn-start-pin::before { border-radius: 1px; width: 7px; border-right: none; background: transparent; height: 15px }
-  & .wn-end-pin i { border-radius: 2px; width: 9px; height: 15px; background: currentColor; box-shadow: inset 0 0 0 2px var(--paper) }
-  & .wn-end-pin.planned i { background: var(--paper) }
-  & .wn-plan-pin:before { border-radius: 2px; transform: rotate(45deg); color: var(--muted) }
+  & .wn-start-pin::before, & .wn-end-pin i, & .wn-plan-pin:before {
+    content: ''; height: 21px; width: 0; border-left: 3px solid currentColor }
+  & .wn-end-pin.planned i, & .wn-plan-pin::before { border-left: 2px dashed currentColor }
+  & .wn-plan-pin::before { color: var(--muted) }
   & .wn-occurrence { top: calc(var(--axis) + var(--drop)); color: var(--tone); width: var(--hit) }
   & .wn-record-group { border: 1px solid var(--muted); color: var(--text); background: var(--paper); border-radius: 50%; font-weight: 650 }
   & .wn-record-group:hover, & .wn-record-group:focus-visible { color: var(--paper); background: var(--accent) }
-  & .wn-occurrence i { border-radius: 3px; border-color: var(--paper); box-shadow: 0 0 0 1px var(--tone); background: var(--tone); transform: rotate(45deg) }
+  & .wn-occurrence i { width: 10px; height: 10px; border: 2px solid; border-radius: 2px; border-color: var(--paper); box-shadow: 0 0 0 1px var(--tone); background: var(--tone); transform: rotate(45deg) }
   & .wn-occurrence span { position: absolute; transform: translateX(-50%); bottom: 29px; line-height: 23px;
     text-overflow: ellipsis; overflow: hidden; border-radius: 5px; padding: 0 5px }
   & .wn-occurrence:hover span { background: var(--wash) }
@@ -190,12 +190,12 @@ export const exploreStyles = `
   & .wn-life-branches > small { margin-inline-start: 16px }
   & .wn-life-run { position: relative; display: flex; align-items: center; min-height: 28px; color: var(--tone) }
   & .wn-life-run[data-before=true] { justify-content: flex-end }
-  & .wn-life-run > i { position: absolute; top: 50%; height: 10px; width: 10px; border: 2px solid var(--tone);
-    background: var(--tone); border-radius: 50%; pointer-events: none; transform: translate(-50%,-50%) }
+  & .wn-life-run > i { position: absolute; top: 50%; height: 18px; width: 0; border-left: 3px solid var(--tone);
+    pointer-events: none; transform: translate(-50%,-50%) }
   & .wn-life-duration { position: absolute; top: 50%; transform: translateY(-50%); height: 24px; border-radius: 0 }
   & .wn-life-duration:before { content: ''; width: 100%; height: 18px; background: color-mix(in srgb,var(--tone) 18%,var(--paper));
     border-radius: 5px; box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--tone) 20%,transparent) }
-  & .wn-life-run[data-planned=true] > i { background: var(--paper) }
+  & .wn-life-run[data-planned=true] > i { border-left: 2px dashed var(--tone) }
   & .wn-life-run[data-planned=true] .wn-life-duration:before { background: color-mix(in srgb,var(--tone) 10%,var(--paper)) }
   & .wn-life-work, & .wn-life-unscheduled { display: flex; flex-wrap: wrap; gap: 2px 8px; position: relative; padding: 3px 6px;
     font-size: 13px; line-height: 1.45; color: var(--tone); min-width: 0; min-height: 26px; overflow-wrap: anywhere }
@@ -244,7 +244,9 @@ export const exploreStyles = `
 }
 
 
-.wn .wn-far-note { position: absolute; min-height: 23px; font-size: 12px; white-space: pre; color: var(--muted) }
+.wn .wn-far-note { position: absolute; display: flex; gap: 10px; font-size: 12px; white-space: pre; color: var(--muted) }
+.wn .wn-far-note button { min-height: 0; font-size: inherit; line-height: 1; color: inherit; padding: 0 }
+.wn .wn-far-note button[data-stage-risk] { color: var(--warning); font-weight: 550 }
 .wn .wn-far-note[data-late=true] { color: var(--danger) }
 .wn .wn-far-stages { position: absolute; z-index: 6; inset-inline: 0; pointer-events: none }
 .wn .wn-far-phase { position: absolute; transform: translate(-50%,-50%); pointer-events: auto;
@@ -280,7 +282,7 @@ export const exploreStyles = `
   & .wn-track .wn-occurrence[data-quiet=true]:not(:hover,:focus-visible,[aria-current]) span {
     background: var(--paper); color: var(--muted); font-weight: 450 }
   & .wn-track .wn-occurrence[data-quiet=true]:not([aria-current]) i { background: var(--paper); width: 8px; height: 8px }
-  & .wn-occurrence[data-asset-pin] i { width: 6px; height: 6px; border-radius: 50%; transform: none }
+  & .wn-track .wn-occurrence[data-asset-pin] i { width: 8px; height: 10px; border-radius: 1px; transform: none }
   & .wn-occurrence[aria-current], & .wn-occurrence:focus-visible, & .wn-occurrence:hover { z-index: 1 }
   & .wn-after-plan { pointer-events: none; position: absolute; top: var(--axis); height: 1px;
     border-top: 1px dotted var(--muted) }
@@ -380,15 +382,13 @@ export const exploreStyles = `
   & .wn-inline-head button { min-height: 22px; white-space: normal; line-height: 1.3; text-align: left; justify-self: end }
   & .wn-inline-head .wn-inline-title, & .wn-inline-head .wn-inline-mine { justify-self: start; min-width: 0 }
   & .wn-inline-head .wn-inline-title { color: var(--text); font-size: 15px; font-weight: 650 }
-  & .wn-inline-mine i { font-style: normal; font-weight: 600; color: var(--accent); background: var(--accent-bg);
-    padding: 1px 3px; border-radius: 3px; flex: none }
-  & .wn-inline-mine:is([data-mine-tone=overdue],[data-mine-tone=blocked]), & .wn-danger { color: var(--danger) }
+  & .wn-danger { color: var(--danger) }
   & .wn-inline-note { color: var(--accent) }
   & .wn-inline-note.wn-urgent { color: var(--warning) }
   & .wn-inline-pin, & .wn-inline-flag { position: absolute; height: 24px; transform: translate(-50%,-50%); border-radius: 50% }
   & .wn-inline-flag { width: 26px; height: 16px; top: -18px }
-  & .wn-inline-phase { position: absolute; transform: translateX(-50%); top: 13px; min-height: 38px;
-    flex-direction: column; gap: 1px; font-size: 13px; white-space: nowrap }
+  & .wn-inline-phase { position: absolute; transform: translateX(-50%);
+    flex-direction: column; gap: 1px; font-size: 13px; line-height: 1.04; white-space: nowrap }
   & .wn-inline-phase.current { color: var(--route); background: color-mix(in srgb,var(--route) 9%,var(--paper));
     border-radius: 7px; box-shadow: inset 0 2px var(--route) }
   & .wn-inline-phase b { font-weight: 500 }

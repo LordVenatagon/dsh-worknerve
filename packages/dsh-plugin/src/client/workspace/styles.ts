@@ -307,10 +307,10 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-legend { height: 36px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 0; color: var(--muted); font-size: 12px }
   & .wn-legend div, & .wn-legend span { display: flex; align-items: center; gap: 5px }
   & .wn-legend div { gap: 19px }
-  & .wn-legend i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted) }
-  & .wn-legend .done { background: var(--muted) }
+  & .wn-legend i { width: 0; height: 14px; border-left: 2px dashed var(--muted) }
+  & .wn-legend .done { border-left: 3px solid var(--muted) }
   & .wn-legend .current { border: 2px solid var(--accent); outline: 3px solid var(--accent-bg); margin-inline: 3px }
-  & .wn-legend .next { border-radius: 2px; transform: rotate(45deg); margin-right: 2px }
+  & .wn-legend .next { width: 8px; height: 8px; background: var(--muted); border: 0; border-radius: 2px; transform: rotate(45deg); margin-right: 2px }
 
   & .wn-menu { padding: 7px 12px 15px }
   & .wn-menu button { display: flex; width: 100%; padding: 9px 8px; gap: 9px; justify-content: flex-start }
@@ -427,6 +427,8 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-mine-return { margin-top: 0; padding: 7px 11px; font-size: 12.5px; gap: 5px }
 & .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
   & .wn-mine-heading b { color: var(--text); font-size: 13px }
+  & .wn-mine-heading:has(time) { flex-wrap: wrap }
+  & .wn-mine-heading time { white-space: nowrap; font-weight: 500 }
   & .wn-mine-heading .wn-mine-total { margin-left: auto; display: inline-flex; align-items: center; gap: 3px;
     font-style: normal; font-weight: 500; font-size: 11.5px; color: var(--muted) }
   & .wn-mine-rows { display: flex; flex-direction: column; gap: 2px; padding: 0 8px }

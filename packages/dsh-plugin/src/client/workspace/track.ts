@@ -47,7 +47,7 @@ export function recordChoices(ui: UI, group: { task: string; keys: string[] }, c
   const stage = nav.local?.stage;
   const branch = stage?.branches.find(b => b.id === group.task);
   const keys = new Set(group.keys);
-  const records = stage && branch ? taskMoments(v, branch).moments.filter(m => keys.has(keyOf(m.target))
+  const records = stage && branch ? taskMoments(v, branch, ui.layers, nav.c.event).moments.filter(m => keys.has(keyOf(m.target))
     && (nav.c.key === group.task || !m.asset || relevance(v, stage, branch, m.asset) === 'work')) : [];
   return h('div', { className: 'wn-menu wn-stage-choices' },
     h('p', null, stage && branch && records.length ? taskName(branch.source, stage.source) : msg('这些记录已不在当前视野')),
@@ -60,7 +60,7 @@ export function recordChoices(ui: UI, group: { task: string; keys: string[] }, c
     }));
 }
 
-export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
+export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, placed?: Set<string>) {
   const { h, v, nav } = ui;
   const { x } = projection(nav.lens, nav.d);
   const w = nav.d.width;
@@ -72,7 +72,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const chosen = () => selected ? ui.open(branch) : nav.go(branch);
   const datum = t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : msg('尚未排期');
   const opened = (m: Moment) => openMoment(ui, branch.id, m);
-  const moments = taskMoments(v, branch).moments.filter(m =>
+  const moments = taskMoments(v, branch, ui.layers, nav.c.event).moments.filter(m =>
     selected || !m.asset || relevance(v, stage, branch, m.asset) === 'work');
   const runs = v.testRuns.get(t.id) ?? [];
   const newest = runs[0];
@@ -112,6 +112,10 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const planned = plan != null && actual != null && plan !== actual ? x(plan * unit) : undefined;
   const pins = placePins(startEvent ? left : undefined, right, planned);
   const slots = packMarkers(points, pins.rows);
+  if (placed) {
+    if (startEvent && left != null && left >= 0 && left <= w) placed.add(keyOf(startEvent.target));
+    for (const slot of slots) for (const item of slot.items) placed.add(keyOf(item.m.target));
+  }
   const planText = t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '';
   const captions = points.map(({ id, x, width, priority }) => ({ id, x: Math.min(x, safe), width, priority }));
   if (planned != null && planned >= 0 && planned <= w) captions.push({

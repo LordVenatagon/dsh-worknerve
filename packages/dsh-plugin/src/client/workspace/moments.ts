@@ -1,3 +1,4 @@
+import type { LayerView } from './layerModel.ts';
 import { sourceEvents } from './eventLinks.ts';
 export { eventText } from './eventLinks.ts';
 import { day, keyOf, type Snapshot, type Target, type View } from './data.ts';
@@ -44,7 +45,7 @@ export type Moment = {
  * event AND the displayed minute agrees. Retain the source's own seconds.
  * Merely updating a document on the
  * same day as a failure is not evidence for the failure. */
-export function taskMoments(v: View, b: Branch) {
+export function taskMoments(v: View, b: Branch, layers?: LayerView, selected?: string) {
   const moments: Moment[] = [];
   const references: Leaf[] = [];
   const byEvent = new Map<string, Moment>();
@@ -53,9 +54,14 @@ export function taskMoments(v: View, b: Branch) {
     if (event) byEvent.set(event.id, m);
     moments.push(m);
   };
-  for (const e of v.taskHistory.get(b.id) ?? []) add({ kind: 'event', id: e.id, req: b.req }, e.at!, e);
+  // Select before folding. A hidden event must not swallow a visible report,
+  // and an explicitly opened event does not enable all its source layers.
+  for (const e of v.taskHistory.get(b.id) ?? []) {
+    if (layers && e.id !== selected && !layers.includes(b.req, 'event', e.id)) continue;
+    add({ kind: 'event', id: e.id, req: b.req }, e.at!, e);
+  }
   for (const leaf of b.leaves) {
-    if (leaf.kind === 'person' || !v.places.has(keyOf(leaf))) continue;
+    if (leaf.kind === 'person' || !v.places.has(keyOf(leaf)) || layers && !layers.includes(b.req, leaf.kind, leaf.id)) continue;
     const at = observedAt(v, leaf);
     if (!at) { references.push(leaf); continue; }
     const parents = sourceEvents(v, { kind: leaf.kind, id: leaf.id, req: b.req }).flatMap(({ event }) => {

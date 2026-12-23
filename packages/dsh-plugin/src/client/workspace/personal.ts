@@ -1,5 +1,6 @@
 import { dayCount, language, msg, term } from './locale.ts';
 import { day, md, taskName, type Row, type Task, type View } from './data.ts';
+import type { LayerView } from './layerModel.ts';
 
 // Personal work comes only from explicit ownership in the authorized source
 // observation. Recommendations and AI suggestions stay separate. A viewer
@@ -38,6 +39,27 @@ export function prerequisiteHint(v: View, item: MineItem) {
   const status = input.status === 'unresolved' ? msg('待核') : term(v.result(upstream));
   const owners = upstream.ownerIds.map(v.name).join('、') || msg('负责人未知');
   return [msg('前置'), (phase?.title ?? msg('任务')) + (language() === 'en' ? ' · ' : '') + status, owners].join(' · ');
+}
+
+// Keep the dated queue intact. The map puts work in progress and urgent
+// responsibilities at the centre, then fills adjacent lanes in queue order.
+export function mapPriority(item: MineItem, today: string) {
+  if (item.group === 'later') return 5;
+  if (item.task.state === 'blocked') return 0;
+  const active = item.task.state === 'active';
+  if (item.overdueDays || item.plannedDate === today) return active ? 1 : 2;
+  return active ? 3 : 4;
+}
+
+export function mapItem(items: MineItem[], today: string) {
+  return items.reduce<MineItem | undefined>((best, item) =>
+    !best || mapPriority(item, today) < mapPriority(best, today) ? item : best, undefined);
+}
+
+// A layer may declare just one task. The primary action, the +N and
+// its scoped list must all operate on that same authorized subset.
+export function mapAssignments(mine: PersonalWork | undefined, layers: Pick<LayerView, 'includes'>, req: string) {
+  return mine?.byReq.get(req)?.filter(item => layers.includes(req, 'task', item.id)) ?? [];
 }
 
 const openStates = new Set(['active', 'blocked', 'ready', 'unknown']);

@@ -1,14 +1,34 @@
 import { clamp, projection, rowPitch, smooth, unit, type Route } from './geometry.ts';
 import { groupAtScale, type FactSet, type MapFact } from './layerModel.ts';
-import { msg } from './locale.ts';
+import { phaseState } from './data.ts';
+import { phaseSummary } from './phaseTime.ts';
+import { completion, type Focus } from './progress.ts';
+import { msg, term } from './locale.ts';
 import { captionWidth } from './rail.ts';
 import { icon, type UI } from './ui.ts';
+
+// Even with annotations off, the surrounding stages still tell the
+// developer what came before this work and which delivery follows.
+export function stageContext(ui: UI, { stage, route, branch }: Focus) {
+  const { h, nav, v } = ui;
+  return h('nav', { className: 'wn-stage-context', 'aria-label': route.row.r.title, 'data-native': 'task' },
+    route.stops.map((item, i) => {
+      const { source, timing, id } = item;
+      const active = item === stage;
+      const time = phaseSummary(source, timing);
+      return h('button', { key: id, type: 'button', 'data-context-stage': id,
+        'aria-current': active ? 'step' : undefined, title: time.detail,
+        onClick: () => active ? branch ? nav.returnToPhase() : ui.open(stage) : nav.go(item) },
+        h('b', null, i + 1), h('span', null, source.title, h('small', null, term(phaseState[source.state]), ' · ', time.caption)),
+        h('span', null, completion(v, source)), icon(h, 'chevron-right', 14));
+    }));
+}
 
 export function layerButton(ui: UI, small = false) {
   const { layers, h } = ui;
   const active = layers.definitions.filter(d => layers.enabled?.includes(d.id));
-  const mode = layers.enabled == null ? msg('自动') : !active.length ? msg('仅阶段')
-    : active.length === 1 ? active[0].label : String(active.length);
+  const mode = layers.enabled == null ? msg('自动') : !layers.enabled.length ? msg('仅阶段')
+    : active.length === 1 && layers.enabled.length === 1 ? active[0].label : String(layers.enabled.length);
   return h('button', { type: 'button', className: 'wn-layer-switch', 'aria-expanded': layers.choosing,
     'data-map-layers': '', 'data-manual': layers.enabled != null,
     onClick: layers.choose, title: msg('图层') + ' · ' + mode, 'aria-label': msg('图层') },
@@ -16,13 +36,15 @@ export function layerButton(ui: UI, small = false) {
     !small && icon(h, 'chevron-down', 14));
 }
 
-export function layerMenu({ h, layers }: UI) {
+export function layerMenu(ui: UI) {
+  const { h, layers, nav } = ui;
+  const req = (nav.local?.route ?? nav.whole)?.row.r.id;
   const { enabled, select } = layers;
   const picked = enabled ?? [];
   return h('div', { className: 'wn-menu wn-layer-menu' },
     h('button', { type: 'button', 'data-layer-option': 'auto', 'aria-pressed': enabled === null,
       onClick: () => select(null) }, icon(h, 'map'), msg('自动显示'), h('small', null, msg('靠近时展开，停留时预览。'))),
-    h('p', null, msg('可叠加显示。同一对象只出现一次。')),
+    h('p', null, msg('全图共用。需求、阶段和交付日始终保留。')),
     ...layers.definitions.map(layer => {
       const on = picked.includes(layer.id);
       return h('button', { key: layer.id, type: 'button', 'data-layer-option': layer.id, 'aria-pressed': on,
@@ -30,6 +52,7 @@ export function layerMenu({ h, layers }: UI) {
         icon(h, layer.icon), h('span', null, layer.label), h('b', null, layer.count),
         h('i', null, on && icon(h, 'complete', 15)));
     }),
+    req && rowLayerButton(ui, req),
     h('div', { className: 'wn-layer-actions' },
       h('button', { type: 'button', 'data-layer-option': 'none', 'aria-pressed': enabled != null && !picked.length,
         onClick: () => select([]) }, msg('仅阶段')),

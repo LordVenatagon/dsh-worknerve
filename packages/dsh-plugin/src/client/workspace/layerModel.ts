@@ -1,6 +1,7 @@
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import { dateOf, day, keyOf, md, taskName, type Target, type View } from './data.ts';
 import { msg, term } from './locale.ts';
+import type { Spotlight } from './attention.ts';
 import type { Reading } from './signals.ts';
 import { intervalLabel, taskInterval } from './workIntervals.ts';
 
@@ -142,12 +143,16 @@ export function indexLayers(v: View, readings: ReadonlyMap<string, Reading[]>,
 
 export function composeLayers(index: LayerIndex, visible: ReadonlySet<string>, enabled: LayerSelection) {
   const selected = enabled == null ? null : new Set(enabled);
+  const admitted = selected && new Set<string>();
   const totals = new Map<string, number>();
   const rows = new Map<string, MapFact[]>();
   for (const id of visible) {
     const matching = (index.rows.get(id) ?? []).filter(fact => {
       for (const layer of fact.groups) totals.set(layer, (totals.get(layer) ?? 0) + 1);
-      return !selected || fact.groups.some(group => selected.has(group));
+      if (!selected) return true;
+      if (!fact.groups.some(group => selected.has(group))) return false;
+      admitted!.add(identity(id, fact.target.kind, fact.target.id));
+      return true;
     });
     if (matching.length) rows.set(id, matching);
   }
@@ -158,7 +163,17 @@ export function composeLayers(index: LayerIndex, visible: ReadonlySet<string>, e
     const wanted = new Set(keys);
     return row.filter(f => wanted.has(f.key));
   };
-  return { rows, definitions, enabled, pick };
+  // All renderers consume the same authorised selection. A layer switch
+  // affects annotations, never the identity or time geometry under them.
+  const includes = (req: string, kind: Target['kind'], id: string) =>
+    !admitted || admitted.has(identity(req, kind, id));
+  const spotlight = (req: string, mark: Spotlight) => {
+    const accepts = ({ target }: Spotlight) => includes(req, target.kind, target.id);
+    if (!mark.alternative) return accepts(mark) ? mark : undefined;
+    const choices = mark.alternative.filter(accepts);
+    return choices.length > 1 ? { ...choices[0], alternative: choices, label: choices[0].label + ' ' + choices.length } : choices[0];
+  };
+  return { rows, definitions, enabled, pick, includes, spotlight };
 }
 export type LayerView = ReturnType<typeof composeLayers>;
 

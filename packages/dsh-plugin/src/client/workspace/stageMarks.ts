@@ -59,7 +59,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     const top = Math.max(...crossing.map(b => b.y + b.h / 2)) + (small ? 6 : 10);
     const hint = phaseHint(route, s);
     targets.push(h('button', { ...attrs, key: 'date/' + s.id, className: 'wn-stage-mark wn-offset-date',
-      'data-small': small, 'data-pin': s.id, 'data-place': s.id, 'data-phase': s.id,
+      'data-small': small, 'data-pin': s.id, 'data-planned': s.timing.milestone?.kind === 'plan', 'data-place': s.id, 'data-phase': s.id,
       style: { left, top }, title: hint, 'aria-label': hint, onClick: () => nav.go(s) }, h('i', { 'aria-hidden': true })));
     marked.add(s);
   }

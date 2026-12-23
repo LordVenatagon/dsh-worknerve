@@ -3,6 +3,7 @@ import { activityState, keyOf, md, type Target } from './data.ts';
 import { clamp, projection, unit, type Branch, type Leaf, type Stop } from './geometry.ts';
 import { eventLinks } from './eventLinks.ts';
 import { eventText, strands, taskMoments, tone, type Moment } from './moments.ts';
+import { stageContext } from './layerView.ts';
 import { packCaptions } from './rail.ts';
 import { icon, type UI } from './ui.ts';
 
@@ -34,8 +35,8 @@ function scope(m: Moment) {
 
 export function chronology(ui: UI, stage: Stop, b: Branch) {
   const { h, v, nav, open } = ui;
-  const { moments, references } = taskMoments(v, b);
   const selected = nav.c.event;
+  const { moments, references } = taskMoments(v, b, ui.layers, selected);
   const paired = new Map((selected ? eventLinks(v, selected) : []).map(link => [link.target.id, link]));
   const historical = stage.source.kind !== 'verification' && ['done', 'cancelled'].includes(b.source.state);
   const { x } = projection(nav.lens, nav.d);
@@ -44,10 +45,14 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
   const pad = w < 480 ? 8 : 16;
   const safe = w - (nav.gutter ? 48 : 0);
   const rows = strands(moments, safe, px, selected);
-  const width = Math.max(1, Math.min(rows.length === 1 ? 552 : 394, (safe - 2 * pad + 10) / Math.max(1, rows.length) - 10));
-  const centers = packCaptions(rows.map(({ pin, x }) => ({
+  const gap = 10;
+  const column = (safe - 2 * pad + gap) / Math.max(1, rows.length);
+  const width = Math.max(1, Math.min(rows.length === 1 ? 552 : 394, column - gap));
+  // If the columns fill the row, every date already has a unique place.
+  // Only use the time anchors to distribute real spare space.
+  const centers = width + gap < column && packCaptions(rows.map(({ pin, x }) => ({
     id: pin.target.id, x: clamp(x, 0, safe), width
-  })), safe, 10, pad);
+  })), safe, gap, pad);
   const place = (m: Moment, detail: string) => {
     const e = m.event!;
     const active = e.id === selected;
@@ -70,8 +75,8 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
         m.sources.map(item => material(ui, item, historical, true))));
   };
   const group = ({ items, pin, x: point }: typeof rows[number], index: number) => {
-    const center = centers.get(pin.target.id) ?? pad + width / 2 + index * (width + 10);
-    const start = center - width / 2;
+    const start = centers && centers.size === rows.length
+      ? centers.get(pin.target.id)! - width / 2 : pad + index * column;
     const dx = point - start - 50;
     const outside = point < 0 || point > w;
     const dates = [...new Set(items.map(m => m.date))];
@@ -113,7 +118,15 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
   return h('div', { className: 'wn-journal', 'data-activity': b.id, 'data-native': 'task',
     'aria-label': (testing ? msg('测试经过') : msg('任务活动')) + ' · ' + v.displayZone },
     rows.length > 0 && h('div', { className: 'wn-strands' }, rows.map(group)),
-    !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, msg('暂无任务执行记录')),
+    !moments.length && !references.length && ui.layers.enabled
+      ? h('div', null,
+        h('div', { className: 'wn-layer-empty' },
+          h('button', { type: 'button', onClick: () => open(b) }, msg('查看当前对象详情')),
+          !!v.taskHistory.get(b.id)?.length && !ui.layers.enabled.includes('activity') &&
+            h('button', { type: 'button', 'data-add-layer': 'activity',
+              onClick: () => ui.layers.select([...ui.layers.enabled!, 'activity']) }, msg('显示任务记录'))),
+        nav.local && stageContext(ui, nav.local))
+      : !ui.layers.enabled && !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, msg('暂无任务执行记录')),
     !!references.length && h('div', { className: 'wn-references' },
       references.map(item => material(ui, item, historical))));
 }

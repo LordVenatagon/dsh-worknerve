@@ -6,7 +6,7 @@ import { changeId, changeLabel, day, iso, md, type Row, type Target } from './da
 import { changeCount, countdown, finishLabel, urgent, type Reading, type Scope, type Summary, type SummaryKind } from './signals.ts';
 import { projection, unit } from './geometry.ts';
 import { groupRows, type RecordPosition, type createRecordWindow } from './recordWindow.ts';
-import { layerButton } from './layerView.ts';
+import { layerButton, rowLayerButton } from './layerView.ts';
 import { icon, type UI } from './ui.ts';
 
 export const headings: Record<SummaryKind, string> = {
@@ -43,8 +43,9 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
       title: term(headings[kind]) + ' · ' + value, onClick: () => summary({ kind }) },
       kind === 'nodes' ? [h('span', { key: 'full', className: 'wn-full-nodes' }, name),
         h('span', { key: 'short', className: 'wn-short-nodes' }, msg('节点预警'))] : name, h('b', null, value));
-  const latest = highlight.filter(key => unread.has(key)).map(key => scope.unique.get(key)).find(Boolean)
-    ?? scope.ordered.find(r => unread.has(r.key)) ?? scope.ordered.find(r => r.day === ui.v.today);
+  const visible = (r: Reading | undefined): r is Reading => !!r && ui.layers.includes(r.req, r.target.kind, r.target.id);
+  const latest = highlight.filter(key => unread.has(key)).map(key => scope.unique.get(key)).find(visible)
+    ?? scope.ordered.find(r => unread.has(r.key) && visible(r)) ?? scope.ordered.find(r => r.day === ui.v.today && visible(r));
   const pending = latest && unread.has(latest.key);
   const subject = latest && taskSubject(ui.v, latest);
   const blocked = latest?.target.kind === 'event' && ui.v.events.get(latest.target.id)?.type === 'blocked';
@@ -56,9 +57,16 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
   const areas = new Map<string, number>();
   for (const name of directions.values()) areas.set(name, (areas.get(name) ?? 0) + 1);
   const counts = [...areas].map(([name, n]) => name + ' ' + n + msg(' 条')).join(' · ');
+  const digest = (label: string, extra = '') => {
+    const asOf = ui.nav.today !== ui.v.today ? ui.v.todayLabel + ' ' + md(ui.v.today) : '';
+    return h('button', { type: 'button', className: 'wn-open-summary', onClick: expand,
+      'aria-label': [msg('完整汇总'), extra, asOf].filter(Boolean).join(' · ') },
+      label, icon(h, 'chevron-down', 14), asOf && h('time', { dateTime: ui.v.today }, asOf));
+  };
   if (expand && focus) {
     const sameDay = due?.date && due.date === focus.delivery?.date;
     return h('div', { className: 'wn-summary-strip wn-compact-summary', 'data-native': '', 'aria-label': msg('当前需求汇总') },
+      layerButton(ui, true),
       h('div', { className: 'wn-totals' },
         h('button', { type: 'button', onClick: () => ui.open({ kind: 'requirement', id: focus.r.id }),
           'data-attention': urgent(focus.delivery) ? focus.delivery?.state : undefined,
@@ -69,30 +77,27 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
           onClick: () => { const node = ui.nav.nodes.get(due.targetId); if (node) ui.nav.go(node); } },
           (language() === 'en' ? 'Milestone · ' : '节点') + ui.nav.caption(countdown(due))),
         actions('assets', assetCaption, scope.assets.length)),
-      h('button', { type: 'button', className: 'wn-open-summary', 'aria-label': msg('完整汇总'), onClick: expand },
-        msg('汇总'), icon(h, 'chevron-down', 14)));
+      digest(msg('汇总')));
   }
   if (expand && !focus) {
     // On a phone show the commitments that may need action now. Keep all
     // numbers and offscreen shortcuts together, one tap away.
     return h('div', { className: 'wn-summary-strip wn-compact-summary', 'data-native': '', 'aria-label': msg('当前观察范围汇总') },
-      ui.nav.inlineRows && layerButton(ui, true),
+      layerButton(ui, true),
       h('div', { className: 'wn-totals' },
         scope.overdue.length > 0 && actions('overdue', msg('交付超期'), scope.overdue.length, 'is-late'),
         scope.near.length > 0 && actions('near', scope.overdue.length ? msg('临期') : msg('交付临期'), scope.near.length, 'is-due'),
         !scope.overdue.length && !scope.near.length && scope.nodes.length > 0 && actions('nodes', msg('节点预警'), scope.nodes.length),
         actions('assets', assetCaption, scope.assets.length)),
-      h('button', { type: 'button', className: 'wn-open-summary', 'aria-label': msg('完整汇总') + (counts ? ' · ' + counts : ''),
-        onClick: expand }, directions.size ? msg('视野外 ') + directions.size : msg('汇总'), icon(h, 'chevron-down', 14)));
+      digest(directions.size ? msg('视野外 ') + directions.size : msg('汇总'), counts));
   }
   return h('div', { className: 'wn-summary-strip', 'data-native': '', 'aria-label': msg('当前观察范围汇总') },
-    !focus && ui.nav.inlineRows && layerButton(ui, true),
-    !focus && ui.nav.aligned && h('div', { className: 'wn-map-display' },
-      ui.records ? h('button', { type: 'button', onClick: ui.toggleRecords }, icon(h, 'map', 15), msg('阶段时间线'))
-        : layerButton(ui),
-      h('button', { type: 'button', 'aria-pressed': ui.records, 'data-record-layer': '',
+    !ui.nav.handset && h('div', { className: 'wn-map-display' },
+      layerButton(ui, ui.nav.inlineRows),
+      focus && rowLayerButton(ui, focus.r.id, true),
+      !focus && ui.nav.aligned && h('button', { type: 'button', 'aria-pressed': ui.records, 'data-record-layer': '',
         title: ui.records ? msg('收起任务与资料') : msg('显示任务与资料'),
-        onClick: ui.toggleRecords }, icon(h, 'expand', 15), msg('任务与资料'))),
+        onClick: ui.toggleRecords }, icon(h, ui.records ? 'map' : 'expand', 15), ui.records ? msg('阶段时间线') : msg('任务与资料'))),
     h('div', { className: 'wn-totals', 'data-scoped': !!focus },
       !focus && actions('overdue', msg('交付超期'), scope.overdue.length, scope.overdue.length ? 'is-late' : ''),
       !focus && actions('near', msg('交付临期'), scope.near.length, scope.near.length ? 'is-due' : ''),
