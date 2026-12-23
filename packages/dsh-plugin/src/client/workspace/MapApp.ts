@@ -28,7 +28,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     if (state === 'ready' && snapshot.view.snapshot.repository)
       return h(Github,{snapshot:snapshot.view.snapshot,revoke:()=>void control('revoke')});
     if (state === 'ready') return h(Surface, {
-      view: snapshot.view, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
+      view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
     });
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';

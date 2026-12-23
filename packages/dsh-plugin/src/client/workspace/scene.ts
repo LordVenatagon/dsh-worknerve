@@ -202,7 +202,7 @@ export function sanitizeScene(v: View, raw: any): Scene | undefined {
 function storage(): Storage | undefined {
   try { return typeof sessionStorage === 'undefined' ? undefined : sessionStorage; } catch { return undefined; }
 }
-export function loadScene(v: View): Scene | undefined {
+export function loadScene(v: View): (Scene & { scope: string }) | undefined {
   try {
     const store = storage();
     const key = sceneKey(v);
@@ -212,7 +212,7 @@ export function loadScene(v: View): Scene | undefined {
     store.removeItem(key);
     const clean = sanitizeScene(v, JSON.parse(text));
     if (clean) store.setItem(key, JSON.stringify(clean));
-    return clean;
+    return clean && { ...clean, scope: key };
   } catch { return undefined; }
 }
 export function saveScene(v: View, scene: Scene) {

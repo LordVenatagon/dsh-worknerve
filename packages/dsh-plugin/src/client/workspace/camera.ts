@@ -166,7 +166,7 @@ export class CameraDriver {
   }
   /** Restore an observation saved in this browser. Only places and business
    * objects still present in the current authorized view are accepted. */
-  restore(state: { c: unknown; slots?: number[]; stack?: ReadonlyArray<{ c: unknown; focus?: unknown }> }): boolean {
+  restore(state: { c: unknown; slots?: number[]; stack?: ReadonlyArray<{ c: unknown; focus?: unknown }> }, notify = true): boolean {
     const filters: Filter[] = ['active', 'completed', 'changed', 'late', 'blocked', 'all'];
     const saved = (raw: any): Camera | undefined => {
       if (!raw || typeof raw !== 'object') return;
@@ -204,7 +204,7 @@ export class CameraDriver {
       const c = saved(entry?.c);
       return c ? [{ c, ...(typeof entry.focus === 'string' ? { focus: entry.focus } : {}) }] : [];
     }).slice(-48);
-    this.notify();
+    if (notify) this.notify();
     return true;
   }
   get nodes() { return this.world.nodes; }

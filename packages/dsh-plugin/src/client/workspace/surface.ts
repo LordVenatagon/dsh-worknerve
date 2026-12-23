@@ -14,7 +14,7 @@ import { explore, phaseRail } from './explore.ts';
 import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
 import { choiceFor, type Spotlight } from './attention.ts';
-import { CameraDriver } from './camera.ts';
+import { createObservation } from './observation.ts';
 import { cameraHost } from './cameraHost.ts';
 import { day, md, project, kinds, keyOf, neighbors, type Filter, type View, type Target } from './data.ts';
 import { projection, type Node as Landmark } from './geometry.ts';
@@ -26,13 +26,13 @@ import { control, icon, type UI } from './ui.ts';
 import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
-import { personalWork, type MineItem } from './personal.ts';
-import { bindReading, observation, readingIdentity, loadScene, saveScene, type Scene } from './scene.ts';
+import type { MineItem } from './personal.ts';
+import { readingIdentity, loadScene, saveScene } from './scene.ts';
 import { reducedQuery, styles, stylesForMotion } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
 import { trackAttention } from './attentionMotion.ts';
-import { activityAnchor, keepWindow, listOpener, onCameraReturn, readerButton, rememberList, rememberReader, restoreList,
-  type ListPlace, type ListTrip, type ReaderPosition, type ReaderTrigger, type ReaderTrip } from './listReturn.ts';
+import { activityAnchor, keepWindow, listOpener, readerButton, rememberList, restoreList,
+  type ListPlace, type ListTrip, type ReaderPosition } from './listReturn.ts';
 import { createRecordWindow, type RecordPosition } from './recordWindow.ts';
 import { calendarConnection } from './workCalendar.ts';
 import { activityScope, headings, summaryList, summaryStrip } from './overviewSummary.ts';
@@ -43,7 +43,7 @@ import { indexStyles } from './indexStyles.ts';
 import { inspectTime, timelineLayer } from './timeline.ts';
 import { timelineStyles } from './timelineStyles.ts';
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
-import { composeLayers, indexLayers, type FactSet, type LayerIndex, type LayerSelection } from './layerModel.ts';
+import type { FactSet } from './layerModel.ts';
 import { layerMenu, layerList } from './layerView.ts';
 import { layerStyles } from './layerStyles.ts';
 import { bindLayerIntent, layerIntentStyles, layerPreview, type LayerTip } from './layerIntent.ts';
@@ -58,6 +58,7 @@ const stillSheet = sheet(stylesForMotion('all'), 'not all');
 
 interface Props {
   view: View;
+  lifetime?: AbortSignal;
   // A public replay starts at an object in the supplied view, never at a
   // previous tab bookmark. The DSH client does not set this option.
   replay?: { destination?: Target; sourceNote?: string; onFocusChange?: (id: string) => void };
@@ -87,7 +88,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
-  return function Surface({ view: sourceView, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
+  return function Surface({ view: sourceView, lifetime, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: Props) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -100,8 +101,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         ? sourceView : project(sourceView.snapshot, sourceView.viewer, zone) };
     }
     const v = localView.current.view;
-    const driver = React.useRef<CameraDriver | null>(null);
-    const nav = driver.current ??= new CameraDriver(v, () => redraw(n => n + 1));
+    const owner = React.useRef<ReturnType<typeof createObservation> | null>(null);
+    const session = owner.current ??= createObservation(v, customLayers, lifetime);
+    React.useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const nav = session.camera!;
+    const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
+    const [temporary, setUnread] = React.useState<Set<string>>(new Set());
+    if (nav.view !== v) {
+      const before = nav.world.today.readings;
+      session.replace(v, false);
+      if (before.all !== nav.world.today.readings.all)
+        pending.current = changesSince(before, nav.world.today.readings, temporary);
+    }
+    const { details, origin: fromRecords, compared, fixed, acknowledged, enabled } = session.context()!;
     React.useEffect(() => watchClock(time => {
       setZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
       nav.setClock(time);
@@ -109,21 +121,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const { dark, switchTheme } = useColorScheme(React, theme);
     const [zoomAxis, setZoomAxis] = React.useState<ZoomAxis>('both');
     const [indexOpen, setIndex] = React.useState(true);
-    const [pins, keep] = React.useState(new Map<string, Target>());
-    const [pairing, setCompared] = React.useState<Target[]>([]);
-    // Rebind before this frame draws. Never paint an old index against a new schedule.
-    const fixed = nav.view === v ? pins : new Map([...pins].flatMap(([req, t]) => {
-      const current = v.req.has(req) && observation(v, t);
-      return current ? [[req, current] as const] : [];
-    }));
-    const compared = nav.view === v ? pairing : pairing.flatMap(t => observation(v, t) ?? []);
     const [dayCursor, setDayCursor] = React.useState<number | undefined>(undefined);
     const [expandedRecords, setRecords] = React.useState(false);
     const records = expandedRecords && !nav.inlineRows;
     nav.indexOpen = indexOpen || !records;
-    const [enabled, setEnabled] = React.useState<LayerSelection>(null);
     const [bundle, setBundle] = React.useState<FactSet | null>(null);
-    const layerIndex = React.useRef<{ view: View; index: LayerIndex } | null>(null);
     const [hot, hover] = React.useState<string | null>(null);
     const [tip, showTip] = React.useState<Preview | null>(null);
     const [lensTip, showLensTip] = React.useState<LayerTip | null>(null);
@@ -133,18 +135,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [mineReq, setMineReq] = React.useState<string | undefined>(undefined);
     const [query, filterText] = React.useState('');
     const [cursor, setCursor] = React.useState(0);
-    const [details, inspect] = React.useState<Target[]>([]);
-    const [acknowledged, setAcknowledged] = React.useState<string[]>([]);
     const origin = React.useRef<HTMLElement | null>(null);
     const [live, mark] = React.useState(new Set<string>());
     const [summary, choose] = React.useState<Summary>({ kind: 'activity' });
     // Return paths belong to this mounted, authorized view only.
     const range = React.useRef<RecordPosition>({});
-    const fromRecords = React.useRef<ListTrip | undefined>(undefined);
-    const resume = React.useRef<(trip: ListTrip) => void>(() => {});
     const fromMine = React.useRef<ListPlace | undefined>(undefined);
     const returning = React.useRef<ListPlace | undefined>(undefined);
-    const [temporary, setUnread] = React.useState<Set<string>>(new Set());
     const [highlight, highlightBatch] = React.useState<string[]>([]);
     const [playing, play] = React.useState(false);
     const playingVersion = React.useRef(0);
@@ -239,39 +236,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       return () => clearTimeout(timer);
     }, [playing, waiting, failure, v]);
     const [arrival, announce] = React.useState('');
-    const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
-    const detailsRef = React.useRef<Target[]>([]);
-    const memory = React.useRef(new Map<string, Target[]>());
-    const selection = React.useRef(nav.c.key);
     const sceneReady = React.useRef(false);
     const saveTimer = React.useRef(0);
-    const comparedRef = React.useRef(compared); comparedRef.current = compared;
-    const fixedRef = React.useRef(fixed); fixedRef.current = fixed;
-    const ackRef = React.useRef(acknowledged); ackRef.current = acknowledged;
-    const viewRef = React.useRef(v); viewRef.current = v;
-    // The camera selection is the single source of truth for what the reader
-    // is looking at. Each open detail stack is remembered per selected place
-    // so moving along a dependency or returning restores the matching object
-    // instead of leaving another task's or event's Inspector on screen.
-    const resolveReading = (t: Target) => {
-      const current = bindReading(v, t);
-      return current && v.places.has(keyOf(current)) ? current : undefined;
-    };
-    const commit = (items: Target[]) => {
-      const next = items.flatMap(t => resolveReading(t) ?? []);
-      detailsRef.current = next;
-      inspect(next);
-      const at = nav.c.key;
-      if (at) memory.current.set(at, next);
-    };
-    // Never project old business objects with a new disclosure scope. Update
-    // the world before building any labels and reconcile the open object by ID.
-    if (nav.view !== v) {
-      const before = nav.world.today.readings;
-      nav.reconcile(v);
-      if (before.all !== nav.world.today.readings.all)
-        pending.current = changesSince(before, nav.world.today.readings, temporary);
-    }
     const receipts = new Map((v.snapshot.unread ?? []).filter(n => !seen?.has(n.receipt))
       .map(n => [keyOf(n), n.receipt]));
     const unread = v.snapshot.unread
@@ -343,29 +309,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         a.target.kind === 'event' ? v.events.get(a.target.id)?.objectId ?? a.target.id : a.target.id]) : [];
       mark(new Set(ids));
       announce(arrivals.slice(0, 4).map(a => a.req + ' ' + a.title + ' ' + a.detail).join('。'));
-      if (detailsRef.current.length) commit(detailsRef.current);
-      if (fixed !== pins) keep(fixed);
-      if (compared !== pairing) setCompared(compared);
       const timer = window.setTimeout(() => mark(new Set()), 3600);
       return () => clearTimeout(timer);
     }, [v]);
     const selectionKey = nav.c.key;
-    layout(() => {
-      const prior = selection.current;
-      if (prior === selectionKey) return;
-      hover(null);
-      selection.current = selectionKey;
-      if (!detailsRef.current.length) return;
-      if (!selectionKey) { commit([]); return; }
-      const saved = memory.current.get(selectionKey);
-      if (saved?.length) { commit(saved); return; }
-      const node = nav.selected;
-      // Tasks are the working units shown in a stage map. A phase or
-      // requirement view is not auto-expanded over the map; a stale Inspector
-      // simply closes so the next click opens the object actually under focus.
-      if (node?.kind === 'task') commit([{ kind: 'task', id: node.id, req: node.req }]);
-      else commit([]);
-    }, [selectionKey]);
+    layout(() => hover(null), [selectionKey]);
     // Restore the scene last left in this tab after the first layout has
     // measured the map. Only objects still present in this exact authorized
     // workspace/viewer survive; reset/Home still returns to personal default.
@@ -373,28 +321,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (replay || sceneReady.current) return;
       sceneReady.current = true;
       const saved = loadScene(v);
-      if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots })) return;
-      selection.current = nav.c.key;
-      detailsRef.current = saved.details;
-      inspect(saved.details);
-      memory.current.clear();
-      if (nav.c.key && saved.details.length) memory.current.set(nav.c.key, saved.details);
-      setCompared(saved.compare);
-      keep(new Map(saved.fixed));
-      setAcknowledged(saved.acknowledged);
+      if (saved) session.restore(saved);
     }, []);
-    const currentScene = (): Scene => ({
-      version: 1,
-      camera: { ...nav.observation }, slots: nav.world.slots,
-      stack: nav.stack.map(bookmark => ({ c: { ...bookmark.c }, ...(bookmark.focus !== undefined ? { focus: bookmark.focus } : {}) })),
-      details: detailsRef.current,
-      compare: comparedRef.current,
-      fixed: [...fixedRef.current.entries()],
-      acknowledged: ackRef.current
-    });
-    const sceneRef = React.useRef(currentScene); sceneRef.current = currentScene;
     const flush = () => {
-      if (sceneReady.current && canRemember()) saveScene(viewRef.current, sceneRef.current());
+      const saved = sceneReady.current && canRemember() && session.scene();
+      if (saved) saveScene(nav.view, saved);
     };
     const queueSave = () => {
       if (!sceneReady.current) return;
@@ -435,11 +366,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, []);
 
     const close = () => {
-      fromRecords.current = undefined;
       fromMine.current = undefined;
       range.current = {};
       menuSet(null);
-      commit([]);
+      session.close();
       const focus = origin.current;
       const req = menu === 'mine' ? mineReq : undefined;
       requestAnimationFrame(() => listOpener(root.current, focus, req)?.focus({ preventScroll: true }));
@@ -450,7 +380,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       nav.stop();
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
-      commit([]);
+      session.close();
       filterText('');
       setCursor(0);
       menuSet(name);
@@ -469,69 +399,41 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const listOrigin = (t: Target, locating = false): ListTrip | undefined => {
       if (menu !== 'updates' && menu !== 'mine') return;
-      const place = rememberList(root.current, bindReading(v, t), locating);
+      const place = rememberList(root.current, session.read(t), locating);
       if (!place) return;
       if (menu === 'mine') return { menu, place, req: mineReq };
       return { menu, place, summary, source: fromMine.current, window: { ...range.current } };
     };
-    resume.current = trip => {
+    session.reader.resume = trip => {
       const { place } = trip;
-      const record = place.target && resolveReading(place.target);
-      const target = record?.revision === 'changed' ? undefined : record;
-      returning.current = { ...place, target };
+      returning.current = place;
       if (trip.menu === 'updates') {
         fromMine.current = trip.source;
-        range.current = { ...trip.window, anchor: target?.id };
+        range.current = { ...trip.window, anchor: place.target?.id };
         choose(trip.summary);
       } else {
         fromMine.current = undefined;
         range.current = {};
         setMineReq(trip.req);
       }
-      fromRecords.current = undefined;
-      commit([]);
       menuSet(trip.menu);
     };
-    const open = (t: Target) => {
-      if (!details.length) fromRecords.current = listOrigin(t);
+    const showReading = (t: Target) => {
       viewRecord(t);
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
-      if (t.kind === 'event' && nav.local?.branch && v.events.get(t.id)?.objectId === nav.local.branch.id)
-        nav.pickRecord(nav.local.branch.id, t.id);
       menuSet(null);
-      commit([...detailsRef.current.slice(-15), { kind: t.kind, id: t.id, req: t.req, cluster: t.cluster,
-        ...(t.recommendedFrom ? { recommendedFrom: t.recommendedFrom } : {}),
-        ...(t.match ? { match: t.match } : {}) }]);
     };
-    const returnTarget = React.useRef<ReaderTrigger | undefined>(undefined);
-    // Keep references, reading progress and the list of origin only while
-    // this authorized view is mounted. Revalidate the path on every return.
-    const offsets = React.useRef(new Map<number, ReaderPosition>());
-    const resumeReader = React.useRef<(trip: ReaderTrip) => void>(() => {});
-    resumeReader.current = trip => {
-      selection.current = nav.c.key;
-      offsets.current = trip.offsets;
-      fromRecords.current = trip.list;
-      returnTarget.current = trip.trigger;
-      commit(trip.path);
-      if (!detailsRef.current.length && trip.list) resume.current(trip.list);
+    const open = (t: Target) => {
+      if (session.open(t, listOrigin(t)) === 'done') showReading(t);
     };
-    const readerReturn = (trigger: ReaderTrigger) => onCameraReturn(resumeReader,
-      rememberReader(detailsRef.current, offsets.current, fromRecords.current, trigger));
     const previous = () => {
-      if (detailsRef.current.length > 1) {
-        returnTarget.current = { object: detailsRef.current.at(-1)!.id };
-        commit(detailsRef.current.slice(0, -1));
-        return;
-      }
-      if (details.length && fromRecords.current) return resume.current(fromRecords.current);
-      if (menu === 'updates' && fromMine.current) return resume.current({ menu: 'mine', place: fromMine.current });
-      if (menu || details.length) return close();
-      if (nav.c.key || nav.stack.length) nav.back();
+      if (menu === 'updates' && fromMine.current) return session.reader.resume?.({ menu: 'mine', place: fromMine.current });
+      if (menu || (details.length === 1 && !fromRecords)) return close();
+      session.previous();
     };
     const person = nav.c.trace?.kind === 'person' ? nav.c.trace.id : undefined;
-    const mine = personalWork(v, new Set(acknowledged));
+    const mine = session.mine();
     const marks = new Map(nav.world.today.marksFor(person));
     for (const [req, target] of fixed) {
       const place = v.places.get(keyOf(target));
@@ -545,12 +447,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         anchor: route.row.current?.id ?? req, reason: msg('你已将它保留在这条路线，关闭地图后恢复自动推荐。') };
       marks.set(req, mark);
     }
-    const goMineItem = (item: MineItem) => {
-      showTip(null); menuSet(null); commit([]);
-      const node = nav.nodes.get(item.id);
-      const origin = listOrigin({ kind: 'task', id: item.id, req: item.reqId });
-      if (node) nav.go(node, true, undefined, onCameraReturn(resume, origin));
-    };
+    const goMineItem = (item: MineItem) => visit({ kind: 'task', id: item.id, req: item.reqId });
     const local = nav.local;
     const whole = nav.whole;
     const scoped = !!local || !!whole;
@@ -570,56 +467,36 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       choose(selection);
       if (menu !== 'updates') toggle('updates');
     };
-    const locateRecord = (t: Target, when: number) => {
-      const position = range.current;
-      const keepList = keepWindow(summary, position);
-      const source = keepList ? listOrigin(t, true) : undefined;
-      close();
-      nav.locate(when, t.req, t, onCameraReturn(resume, source));
+    const locateRecord = (t: Target) => {
+      const source = keepWindow(summary, range.current) ? listOrigin(t, true) : undefined;
+      if (session.locate(t, source) !== 'unavailable') close();
     };
-    if (layerIndex.current?.view !== v) {
-      layerIndex.current = { view: v, index: indexLayers(v, nav.world.today.readings.byReq, customLayers) };
-    }
     const c = nav.c;
-    const visibleIds = new Set(nav.visible.filter(route => !c.trace || traceInfo(nav, route.row)).map(route => route.row.r.id));
-    if (scoped) visibleIds.add((local?.route ?? whole!).row.r.id);
-    const layers = composeLayers(layerIndex.current.index, visibleIds, enabled);
+    const layers = session.layers()!;
     if (enabled) for (const [req, mark] of marks) {
       const selected = layers.spotlight(req, mark);
       if (selected) marks.set(req, selected);
       else marks.delete(req);
     }
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
-      layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: setEnabled,
+      layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
         inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => visit(target) },
       nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
       syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
-      locateTime: (target, when) => {
-        const onReturn = readerReturn({ action: target.anchor ?? 'actual' });
-        close();
-        nav.locate(when, target.req, target, onReturn);
-      },
+      locateTime: target => { if (session.locate(target) !== 'unavailable') close(); },
       chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },
       chooseStage: keys => { setStageIds(keys); toggle('stages'); },
       showMine: req => toggle('mine', req),
       compare: compared,
       acknowledged: new Set(acknowledged),
-      toggleAcknowledged: id => setAcknowledged(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id]),
-      toggleCompare: t => setCompared(old => old.some(o => keyOf(o) === keyOf(t))
-        ? old.filter(o => keyOf(o) !== keyOf(t))
-        : old.concat(observation(v, t) ?? [])),
-      clearCompare: () => setCompared([]),
+      toggleAcknowledged: session.acknowledge,
+      toggleCompare: session.compare,
+      clearCompare: () => session.compare(),
       read: m => open(m.alternative ? { ...m.target, cluster: m.alternative.map(choice => choice.target) } : m.target),
-      fix: (req, t) => keep(old => {
-        const next = new Map(old);
-        const current = t && observation(v, { ...t, req });
-        if (current) next.set(req, current);
-        else next.delete(req);
-        return next;
-      }),
+      fix: session.fix,
       trace: (kind, id) => {
-      commit([]); menuSet(null); nav.trace({ kind, id });
+      session.close(); menuSet(null); nav.trace({ kind, id });
     } };
     const row = nav.row;
     const selected = nav.selected;
@@ -692,37 +569,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (canvas.current) draw(canvas.current, nav, dark, hot, records, !!enabled);
     });
     const focus = local?.route.row ?? whole?.row;
-    const summaryCache = React.useRef<{ v: View; query: string; scope: ReturnType<typeof calendarScope> } | null>(null);
-    const queryKey = JSON.stringify([c.filter, c.trace?.kind, c.trace?.id, focus?.r.id]);
-    if (summaryCache.current?.v !== v || summaryCache.current.query !== queryKey) {
-      const rows = focus ? [focus] : nav.visible.filter(r => !c.trace || traceInfo(nav, r.row)).map(r => r.row);
-      summaryCache.current = { v, query: queryKey, scope: calendarScope(rows, nav.world.today.readings) };
-    }
-    const scope = summaryCache.current.scope;
+    const scope = session.calendar()!;
     const ruler = calendar(ui, scope, setDayCursor);
     const changes = new Set([...unread].flatMap(k => nav.world.today.readings.byKey.get(k)?.req ?? []));
     const allActivity = menu === 'updates' && summary.kind === 'activity' && !summary.req
       ? calendarScope(v.rows, nav.world.today.readings) : scope;
-    const results = menu === 'search' ? v.search(query) : [];
+    const results = menu === 'search' ? session.search(query) : [];
     const pick = results[cursor];
     const observing = pick && compared.some(t => keyOf(t) === keyOf(pick));
     const visit = (t: Target & { snippet?: string }) => {
-      const req = t.req ?? (t.kind === 'requirement' ? t.id : null);
-      const task = t.kind === 'event' && v.events.get(t.id)?.objectId;
-      if (task && nav.followEvent(task, t.id, readerReturn({ event: t.id }))) {
-        commit([]);
-        menuSet(null);
-      } else if (req && ['phase', 'task', 'requirement'].includes(t.kind)) {
-        const onReturn = readerReturn({ action: 'place' }) ?? onCameraReturn(resume, listOrigin(t));
-        commit([]);
-        menuSet(null);
-        const node = nav.find(t);
-        if (node) nav.go(node, true, undefined, onReturn);
-      } else open(t.kind === 'document' && t.snippet ? { ...t, match: query } : t);
+      const target = t.kind === 'document' && t.snippet ? { ...t, match: query } : t;
+      const result = session.visit(target, listOrigin(target));
+      if (result === 'unavailable') return;
+      if (session.context()?.details.length) showReading(target);
+      else { showTip(null); menuSet(null); }
     };
     layout(() => {
       const target = replay?.destination;
-      if (target && v.places.has(keyOf(target))) visit(target);
+      if (target) visit(target);
     }, [replay?.destination]);
     layout(() => {
       replay?.onFocusChange?.(c.event || c.key);
@@ -731,17 +595,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       const destination = native?.destination();
       if (!destination || !v.viewer?.nativeSession) return;
       const { kind, id, requirementId: req } = destination;
-      const p = v.places.get(kind + '/' + id);
-      if (p && (kind === 'requirement' ? id : p.req) === req) {
-        visit({ kind, id, req });
-        commit([{ kind, id, req }]);
-      }
+      session.visit({ kind, id, req }, undefined, true);
     }, []);
-    const detail = details.flatMap(t => resolveReading(t) ?? []).at(-1);
+    const detail = details.at(-1);
     const reading = detail?.kind === 'document' && (!detail.cluster || detail.cluster.every(t => t.kind === 'document'));
     const pageKey = detail && readingIdentity(detail);
     const level = details.length;
-    const saved = offsets.current.get(level);
+    const saved = session.offsets.get(level);
     const position: ReaderPosition = saved && saved.key === pageKey ? saved : { key: pageKey ?? '', top: 0, index: 0, seek: true };
     const matchQuery = detail?.kind === 'document' && detail.revision !== 'changed' ? detail.match ?? '' : '';
     const docCount = matchQuery ? countDocumentMatches(v.documents.get(detail!.id)?.text ?? '', matchQuery) : 0;
@@ -752,11 +612,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       redraw(n => n + 1);
     };
     layout(() => {
-      for (const k of offsets.current.keys()) if (k > level) offsets.current.delete(k);
-      if (!pageKey) { offsets.current.clear(); return; }
+      for (const k of session.offsets.keys()) if (k > level) session.offsets.delete(k);
+      if (!pageKey) { session.offsets.clear(); return; }
       const area = root.current?.querySelector<HTMLElement>('#mp-inspector .wn-reading');
       if (!area) return;
-      offsets.current.set(level, position);
+      session.offsets.set(level, position);
       const proof = area.querySelector<HTMLDetailsElement>('.wn-record[data-chosen=true] details');
       if (proof) proof.open = !!position.proofOpen;
       // A fresh recommendation can shorten the footer of an older edition.
@@ -830,8 +690,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       } else if (key === 'Backspace' && !menu) previous();
       // Recenter/fit are map commands: while reading an Inspector they close
       // the reading context and return the map, instead of being ignored.
-      else if (detail && !menu && key === 'Home') { showTip(null); commit([]); nav.reset(); }
-      else if (detail && !menu && key === '0') { showTip(null); commit([]); nav.fit(); }
+      else if (detail && !menu && key === 'Home') { showTip(null); session.close(); nav.reset(); }
+      else if (detail && !menu && key === '0') { showTip(null); session.close(); nav.fit(); }
       else if (menu || detail || e.ctrlKey || e.metaKey) return;
       else if (key === '/' || key === 'i') toggle('search');
       else if (key === 'f') nav.fit();
@@ -869,8 +729,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       const place = menu && returning.current;
       returning.current = undefined;
       const item = place && box && restoreList(box, place);
-      const trigger = detail && box && returnTarget.current && readerButton(box, returnTarget.current);
-      returnTarget.current = undefined;
+      const trigger = detail && box && session.reader.focus && readerButton(box, session.reader.focus);
+      session.reader.focus = undefined;
       const input = box?.querySelector<HTMLElement>('input,button');
       (item || trigger || input || box)?.focus({ preventScroll: true });
     }, [menu, detail?.kind, detail?.kind === 'change' ? detail.revision : detail?.id,
@@ -1186,7 +1046,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,
-        details.length > 1 ? msg('返回上个对象') : fromRecords.current ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
+        details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover(),
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
