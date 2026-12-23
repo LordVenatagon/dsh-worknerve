@@ -8,7 +8,6 @@ import { projection, rowPitch } from '../../packages/dsh-plugin/src/client/works
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 import { bindReading, sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 
-if (typeof globalThis.cancelAnimationFrame !== 'function') globalThis.cancelAnimationFrame = () => 0;
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
 const make = (rev = 1, bound = viewer) => {

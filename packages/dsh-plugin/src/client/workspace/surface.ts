@@ -15,6 +15,7 @@ import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
 import { choiceFor, type Spotlight } from './attention.ts';
 import { CameraDriver } from './camera.ts';
+import { cameraHost } from './cameraHost.ts';
 import { day, md, project, kinds, keyOf, neighbors, type Filter, type View, type Target } from './data.ts';
 import { projection, type Node as Landmark } from './geometry.ts';
 import { draw, colors } from './network.ts';
@@ -278,7 +279,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       : temporary;
     layout(() => {
       const el = root.current!, board = plane.current!;
-      nav.root = el;
+      nav.host = cameraHost(el, nav);
       const unbind = bindMapInput(nav, el, board);
       const unbindIntent = bindLayerIntent(board, nav, showLensTip);
       // The native sidebar keeps focus after opening a panel. Move it once
@@ -326,7 +327,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         unbindIntent();
         unbind();
         nav.stop();
-        nav.root = null;
+        nav.host = undefined;
         observer.disconnect();
       };
     }, []);
@@ -982,7 +983,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       h('rect', { x: mx(start.x), y: my(start.y), width: Math.max(3, mx(end.x) - mx(start.x)),
         height: Math.max(3, my(end.y) - my(start.y)), rx: 3, stroke: 'var(--accent)', strokeWidth: 1.7, fill: 'var(--accent)', fillOpacity: .1 })));
     // A single-column reader occupies the full width, including on tablets.
-    const pocket = (nav.root?.clientWidth ?? nav.d.width) < 960 || (!!(local || whole) && !indexOpen);
+    const pocket = (nav.host?.width ?? nav.d.width) < 960 || (!!(local || whole) && !indexOpen);
     const axes = !local && !whole && h('select', { className: 'wn-axis', 'aria-label': msg('缩放方式'), value: zoomAxis,
       onChange: (e: Event) => setZoomAxis((e.target as HTMLSelectElement).value as ZoomAxis) },
       h('option', { value: 'both' }, msg('联动缩放')), h('option', { value: 'time' }, msg('时间精度')),

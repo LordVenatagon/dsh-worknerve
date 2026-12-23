@@ -12,6 +12,21 @@ import { phaseWindow, phaseExtent, resolveFocus } from './progress.ts';
 
 export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
 export type Bookmark = { c: Camera; focus?: string; opener?: string | string[]; onReturn?: () => void };
+export type Outcome = 'done' | 'unavailable' | 'interrupted' | 'revoked' | 'disposed';
+export type Operation = Outcome | Promise<Outcome>;
+export interface CameraHost {
+  readonly width: number;
+  readonly rail?: number;
+  readonly scroll?: number;
+  scrollBy(top: number): void;
+  tick(id: string): Point | undefined;
+  now(): number;
+  frame(step: (now: number) => void): number;
+  cancel(id: number): void;
+  origin(): Pick<Bookmark, 'opener' | 'focus'>;
+  focus(key: string | undefined, marker: string | undefined, opener: Bookmark['opener'], current: () => boolean): void;
+}
+
 const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
@@ -33,7 +48,9 @@ export class CameraDriver {
   }
   get world() { return this.layout(this.c.filter); }
   stack: Bookmark[] = [];
-  root: HTMLElement | null = null;
+  host?: CameraHost;
+  private settle?: (result: Outcome) => void;
+  private focusAtStart = 0;
   indexOpen = true;
   private motion = 0;
   private focusRevision = 0;
@@ -74,7 +91,7 @@ export class CameraDriver {
   }
   start(): Camera {
     const { width, height } = this.d;
-    const screen = this.root?.clientWidth || width;
+    const screen = this.host?.width || width;
     const compact = screen < 960;
     // Portrait uses a week at reading size. Keep time precision independent
     // of lane spacing even on short screens and after rotating the device.
@@ -120,7 +137,7 @@ export class CameraDriver {
   resize(size: Size) {
     if (size.width < 1 || size.height < 1) return;
     const before = this.d, home = this.zero;
-    const width = this.root?.clientWidth || size.width;
+    const width = this.host?.width || size.width;
     // The full-width timeline and the detail rail share a viewport.
     // Opening the rail must not refit a saved task against the timeline.
     const resized = this.viewportWidth !== width || before.height !== size.height;
@@ -225,25 +242,25 @@ export class CameraDriver {
     return { ...this.c, x: this.c.x + clamp(dx, -span, span) * maxPreviewShift * Math.abs(this.preview) / readyProgress,
       y: route.center.y + (this.middle.y - this.dock.y) / this.c.z };
   }
-  get gutter() { return Math.max(0, (this.root?.clientWidth ?? this.d.width) - this.d.width); }
+  get gutter() { return Math.max(0, (this.host?.width ?? this.d.width) - this.d.width); }
   // The overview uses the full calendar. Entering a requirement reserves
   // a rail. Measure its CSS width before calculating the target camera.
   private get detailSize(): Size {
-    const rail = this.root?.querySelector<HTMLElement>('[data-rail-size]');
-    return rail && rail.offsetWidth ? { ...this.d, width: this.d.width - rail.offsetWidth } : this.d;
+    const rail = this.host?.rail;
+    return rail ? { ...this.d, width: this.d.width - rail } : this.d;
   }
   get row() { return this.view.byId.get(this.selected?.req ?? ''); }
   // A lane starts above its geometric half-pitch to fit the title above the rail.
   get inlineLift() { return this.handset ? 14 : 9; }
   get rowLift() { return clamp(rowPitch * this.c.z * .15 - 3, 0, this.inlineLift); }
-  get handset() { return (this.root?.clientWidth || this.d.width) <= 600; }
+  get handset() { return (this.host?.width || this.d.width) <= 600; }
   get inlineRows() {
     const c = this.backdrop ?? this.c;
-    return !c.key && !c.trace && (this.root?.clientWidth || this.d.width) < 960;
+    return !c.key && !c.trace && (this.host?.width || this.d.width) < 960;
   }
   get aligned() {
     const c = this.backdrop ?? this.c;
-    return !c.key && !c.trace && !!this.root && this.root.clientWidth >= 960 && this.indexOpen;
+    return !c.key && !c.trace && (this.host?.width || this.d.width) >= 960 && this.indexOpen;
   }
   get origin() { return this.zero; }
   get middle() { return { x: this.d.width / 2, y: this.d.height / 2 }; }
@@ -290,9 +307,12 @@ export class CameraDriver {
       this.c = { ...this.c, key: '', event: undefined, scroll: 0, trace: null };
     }
   }
-  stop() {
-    cancelAnimationFrame(this.motion);
-    cancelAnimationFrame(this.recoil);
+  stop(reason: Outcome = 'interrupted') {
+    this.host?.cancel(this.motion);
+    this.host?.cancel(this.recoil);
+    this.settle?.(reason);
+    this.settle = undefined;
+    this.recoil = 0;
     this.flight = undefined;
     this.preview = 0;
     if (this.motion && this.motionKind === 'zoom') this.zoomPath = undefined;
@@ -304,33 +324,7 @@ export class CameraDriver {
     // A drag or ruler adjustment, in contrast, uses the point the user saw.
     const c = this.observation;
     if (!onReturn && this.stack.at(-1) && same(this.stack.at(-1)!.c, c)) return;
-    const tree = this.root?.getRootNode() as Document | ShadowRoot | undefined;
-    const active = tree?.activeElement as HTMLElement | null;
-    const data = active && this.root?.contains(active) ? active.dataset : undefined;
-    // Multiple controls can lead to the same object. Keep its exact opener
-    // only in this live view. Persist just the validated object id.
-    const list = data?.layerItem && active?.closest<HTMLElement>('[data-return-layer]')?.dataset;
-    const layer = data?.layerReq ?? (list && list.returnLayer);
-    const focus = layer ?? data?.tick ?? data?.record ?? data?.place ?? data?.returnGroup;
-    const group = data?.returnGroup ?? (data?.stageGroup && data.place);
-    const attr = (name: string, value: string) => '[data-' + name + '="' + CSS.escape(value) + '"]';
-    let opener: Bookmark['opener'] = group ? 'button[data-stage-group]' + attr('place', group)
-      : data?.returnList ? 'button' + attr('stage-list', data.returnList) : undefined;
-    if (layer) {
-      // The menu is gone on return. Prefer the same group, then the row
-      // and finally the requirement if the visible layers have changed.
-      const label = list ? list.returnLabel : data?.label;
-      opener = ['button' + attr('layer-row', layer), 'button' + attr('label', layer) + attr('place', layer)];
-      if (label) opener.unshift('button:not([tabindex="-1"])' + attr('layer-req', layer) + attr('label', label));
-    }
-    if (!opener && data && active) {
-      for (const name of ['record-group', 'context-stage', 'stage-start', 'phase-field', 'stage-open', 'stage-time', 'duration', 'deadline', 'planned', 'plan-caption', 'label', 'pin', 'current', 'overview-stage', 'range-edge', 'source-day', 'stage-risk', 'mine-task']) {
-        const value = active.getAttribute('data-' + name);
-        if (!value) continue;
-        opener = 'button' + attr(name, value) + (data.place ? attr('place', data.place) : '');
-        break;
-      }
-    }
+    const { focus, opener } = this.host?.origin() ?? {};
     const history = this.stack.slice(-47);
     // Long sessions can exceed the bookmark budget. Preserve the launch
     // view while moving through stages, even after the first 48 stops.
@@ -340,49 +334,9 @@ export class CameraDriver {
     this.stack = [...history, { c, onReturn, focus, opener }];
   }
   private focus(key?: string, marker?: string, opener?: Bookmark['opener']) {
-    const revision = this.focusRevision;
-    const restore = () => {
-      if (!this.root || revision !== this.focusRevision) return;
-      // Closing a detail rail can replace the overview controls. Wait for
-      // ResizeObserver to project them into the restored viewport.
-      const plane = this.root.querySelector<HTMLElement>('[data-plane]');
-      if (plane?.clientWidth && plane.clientHeight
-          && (plane.clientWidth !== this.d.width || plane.clientHeight !== this.d.height)) {
-        requestAnimationFrame(restore);
-        return;
-      }
-      const id = key && CSS.escape(key);
-      const located = marker && this.root.querySelector<HTMLElement>('button[data-located="' + CSS.escape(marker) + '"]');
-      let origin: HTMLElement | null = null;
-      if (opener) for (const selector of Array.isArray(opener) ? opener : [opener]) {
-        origin = this.root.querySelector<HTMLElement>(selector);
-        if (origin) break;
-      }
-      // A layer may have hidden the opener. Prefer its visible parent,
-      // preserving both the restored viewport and a useful Tab position.
-      const node = key && this.nodes.get(key);
-      const parent = this.local?.branch?.id ?? this.local?.stage.id
-        ?? (node && this.whole && node.phase) ?? (node && node.req);
-      const el = origin || located || id && (this.root.querySelector<HTMLElement>('button[data-record="' + id + '"]')
-        ?? this.root.querySelector<HTMLElement>('button[data-tick="' + id + '"]')
-        ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]:not([tabindex="-1"])')
-        ?? this.root.querySelector<HTMLElement>('button[data-place="' + id + '"]'))
-        || parent && this.root.querySelector<HTMLElement>('button[data-label="' + CSS.escape(parent) + '"]');
-      // The all-requirements dialog and the aligned index share object ids.
-      // An offscreen duplicate would pan the restored map via its onFocus.
-      // Return focus to the dialog opener and leave Tab navigation intact.
-      const row = el && el.closest('.wn-aligned .wn-entry');
-      if (row && row.parentElement) {
-        const box = row.getBoundingClientRect(), clip = row.parentElement.getBoundingClientRect();
-        const center = box.top + box.height / 2;
-        if (center < clip.top || center > clip.bottom) {
-          (this.root.querySelector<HTMLElement>('.wn-all') ?? this.root).focus({ preventScroll: true });
-          return;
-        }
-      }
-      (el || this.root).focus({ preventScroll: true });
-    };
-    requestAnimationFrame(restore);
+    const host = this.host, revision = this.focusAtStart;
+    if (host && revision === this.focusRevision)
+      host.focus(key, marker, opener, () => this.host === host && revision === this.focusRevision);
   }
   // Return directly to the overview that actually launched this visit.
   // Skip intermediate detail callbacks: Escape still retraces them one by one.
@@ -392,7 +346,7 @@ export class CameraDriver {
       if (!c.key && !c.trace) return this.back(false, false);
       this.stack.pop();
     }
-    this.reset();
+    return this.reset();
   }
   private safe(c: Camera): Camera {
     const { l, r, t, b } = this.source.bounds;
@@ -412,7 +366,7 @@ export class CameraDriver {
     return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.layout(c.filter).byId.get(id)!.center.y);
   }
   get wholeRail() { return this.gutter ? 79 : this.handset ? 116 : 125; }
-  private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false) {
+  private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false): Operation {
     const dock = this.dock;
     const leaving = this.local;
     // Retargeting a wheel flight carries its intended scale through
@@ -422,7 +376,7 @@ export class CameraDriver {
     this.motionKind = anchor ? 'zoom' : fly ? 'navigate' : 'pan';
     // A later user action wins. Closing the previous panel may itself
     // move focus during this animation and must not cancel the transfer.
-    const revision = ++this.focusRevision;
+    this.focusAtStart = ++this.focusRevision;
     if (!anchor) this.zoomPath = undefined;
     this.initial = false;
     const c = this.c, goal = this.safe(dest);
@@ -435,16 +389,19 @@ export class CameraDriver {
       - leaving.route.stops.indexOf(leaving.stage)) : 0;
     const startY = focus && !leaving ? this.railY(c, focus.route.row.r.id) : dock.y;
     const endY = focus && !entering ? this.railY(goal, focus.route.row.r.id) : 48;
-    if (!ms || this.reduced) {
+    const host = this.host;
+    if (!host || !ms || this.reduced) {
       this.c = goal;
-      this.notify();
       done?.();
-      return;
+      this.notify();
+      return 'done';
     }
     this.destination = goal;
+    const result = new Promise<Outcome>(resolve => { this.settle = resolve; });
     const end = anchor && scaleAt(c, this.d, anchor, goal.z, goal.time);
-    const start = performance.now();
+    const start = host.now();
     const step = (now: number) => {
+      if (this.destination !== goal) return;
       const t = clamp((now - start) / ms, 0, 1);
       const p = fly ? t * t * (3 - 2 * t) : ease(t);
       let lens: Lens;
@@ -462,7 +419,9 @@ export class CameraDriver {
         this.c = goal;
         this.destination = null;
         this.motion = 0;
-        if (revision === this.focusRevision) done?.();
+        this.settle?.('done');
+        this.settle = undefined;
+        done?.();
       } else {
         if (focus && !anchor) {
           const moving = !!entering !== !!leaving || crossing || entering?.branch !== leaving?.branch;
@@ -480,11 +439,12 @@ export class CameraDriver {
         }
         // Copy continuous coordinates only. A zoom never changes the target.
         this.c = this.safe({ ...goal, x: lens.x, y: lens.y, z: lens.z, time: lens.time });
-        this.motion = requestAnimationFrame(step);
+        this.motion = host.frame(step);
       }
       this.notify();
     };
-    this.motion = requestAnimationFrame(step);
+    this.motion = host.frame(step);
+    return result;
   }
   now() {
     this.remember();
@@ -497,13 +457,13 @@ export class CameraDriver {
   }
   reset() {
     this.stack = [];
-    this.move(this.zero, 380, () => this.focus(), undefined, true);
+    return this.move(this.zero, 380, () => this.focus(), undefined, true);
   }
   back(all = false, restorePanel = true) {
     if (all) return this.reset();
     const prev = this.stack.pop();
     if (!prev) return this.reset();
-    this.move(prev.c, 370, () => {
+    return this.move(prev.c, 370, () => {
       if (restorePanel && prev.onReturn) prev.onReturn();
       else this.focus(prev.c.event ?? prev.focus, undefined, prev.opener);
     }, undefined, true);
@@ -512,7 +472,7 @@ export class CameraDriver {
     const c = this.c;
     const focus = this.local, route = this.whole;
     if (focus || route) {
-      if (dy) this.root?.querySelector('[data-work-scroll]')?.scrollBy({ top: dy });
+      if (dy) this.host?.scrollBy(dy);
       if (!dx) return 0;
       const extent = focus ? phaseExtent(this.view, focus) : null;
       const { x, excess } = panWindow(c, this.d.width, extent ? extent.first * unit : route!.left,
@@ -544,10 +504,11 @@ export class CameraDriver {
       : readings.byTarget.get(keyOf(item))?.[0];
     return record && timelineLocation(this.view, record, item.anchor);
   }
-  locate(n: number, req?: string, reading?: LocatedTarget, onReturn?: () => void) {
+  locate(n: number, req?: string, reading?: LocatedTarget, onReturn?: () => void): Operation {
+    if (!Number.isFinite(n) || (req != null && !this.world.byId.has(req))) return 'unavailable';
     this.remember(onReturn);
     const row = req && this.world.byId.get(req);
-    if (!row) { this.move({ ...this.c, located: undefined, x: n * unit }, 280); return; }
+    if (!row) return this.move({ ...this.c, located: undefined, x: n * unit }, 280);
     // A notice can belong to an off-screen lane or to a different filter.
     // Bring both axes into view. The previous observation is one Esc away.
     const base = (this.aligned && this.c.z >= .65) || (this.inlineRows && this.c.z >= .73) ? this.c : this.zero;
@@ -556,7 +517,7 @@ export class CameraDriver {
     const y = projection(base, this.d).y(at.center.y);
     const edge = rowPitch * base.z * .5;
     const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req, ...(reading.anchor ? { anchor: reading.anchor } : {}) });
-    this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
+    return this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
       y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
       310, () => this.focus(at.row.r.id, this.located?.target.id), undefined, true);
   }
@@ -582,15 +543,14 @@ export class CameraDriver {
   }
   pickRecord(taskId: string, id: string) {
     if (this.c.key !== taskId || !this.view.taskHistory.get(taskId)?.some(e => e.id === id)) return;
-    this.c = { ...this.c, event: id, scroll: this.root?.querySelector('[data-work-scroll]')?.scrollTop };
+    this.c = { ...this.c, event: id, scroll: this.host?.scroll };
     this.notify();
   }
   followEvent(taskId: string, id: string, onReturn?: () => void) {
     const node = this.nodes.get(taskId);
     if (node?.kind !== 'task' || !this.view.taskHistory.get(taskId)?.some(e => e.id === id)) return false;
-    const pin = this.root?.querySelector<HTMLElement>('[data-tick="' + CSS.escape(id) + '"] i')?.getBoundingClientRect();
-    this.fromTick = pin && !this.reduced ? { x: pin.left + pin.width / 2, y: pin.top + pin.height / 2 } : undefined;
-    if (taskId !== this.c.key) this.go(node, true, id, onReturn);
+    this.fromTick = !this.reduced ? this.host?.tick(id) : undefined;
+    if (taskId !== this.c.key) return this.go(node, true, id, onReturn);
     else {
       if (this.c.event !== id || onReturn) this.remember(onReturn);
       this.stop();
@@ -600,9 +560,10 @@ export class CameraDriver {
       const x = px < 0 || px > this.d.width ? at : this.c.x;
       this.c = { ...this.c, x, event: id, scroll: undefined };
       this.notify();
+      this.focusAtStart = ++this.focusRevision;
       this.focus(id);
     }
-    return true;
+    return 'done' as const;
   }
   adjacent(direction: number) {
     const focus = this.local;
@@ -614,7 +575,9 @@ export class CameraDriver {
     this.c = { ...this.c, x: this.lens.x };
     this.go(next, false);
   }
-  go(node: Landmark, remember = true, event?: string, onReturn?: () => void): void {
+  go(target: Target & { key?: string; phase?: string }, remember = true, event?: string, onReturn?: () => void): Operation {
+    const node = this.find(target);
+    if (!node || (event && !this.view.taskHistory.get(node.key)?.some(e => e.id === event))) return 'unavailable';
     const current = this.world.byId.get(node.req)!;
     if (remember) this.remember(onReturn);
     const filter = this.visible.includes(current) ? this.c.filter : current.row.r.lifecycle;
@@ -622,10 +585,9 @@ export class CameraDriver {
     const route = destination.byId.get(node.req)!;
     const focus = resolveFocus(destination, node.key);
     if (focus) {
-      this.move({ ...this.c, ...phaseWindow(this.view, this.detailSize, focus, this.observation.time), key: node.key,
+      return this.move({ ...this.c, ...phaseWindow(this.view, this.detailSize, focus, this.observation.time), key: node.key,
         scroll: event ? undefined : 0, event, filter },
         340, () => this.focus(event ?? node.key), undefined, true);
-      return;
     }
     const width = this.d.width, h = this.d.height;
     let z: number, point: Point;
@@ -639,10 +601,15 @@ export class CameraDriver {
     }
     const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, time: node.kind === 'requirement' ? 1 : this.c.time, filter, scroll: 0, event: undefined,
       trace: node.kind === 'requirement' ? null : this.c.trace };
-    this.move(next, 290, () => this.focus(node.key), undefined, true);
+    return this.move(next, 290, () => this.focus(node.key), undefined, true);
   }
-  find(t: Target) {
-    return this.nodes.get(t.id) ?? [...this.nodes.values()].find(n => n.id === t.id && (!t.req || n.req === t.req));
+  find(t: Target & { key?: string; phase?: string }) {
+    const matches = (n: Landmark) => n.kind === t.kind && n.id === t.id
+      && (t.req == null || n.req === t.req) && (t.phase == null || n.phase === t.phase);
+    const node = this.nodes.get(t.key ?? t.id);
+    if (node) return matches(node) ? node : undefined;
+    if (!t.key && t.kind !== 'phase' && t.kind !== 'task' && t.kind !== 'requirement')
+      return [...this.nodes.values()].find(matches);
   }
   filter(filter: Filter) {
     this.remember();
@@ -750,20 +717,21 @@ export class CameraDriver {
     } else this.zoom(this.middle, factor, axis);
   }
   previewStage(progress: number) {
-    cancelAnimationFrame(this.recoil);
-    if (this.reduced) { this.preview = progress; this.notify(); return; }
+    const host = this.host;
+    host?.cancel(this.recoil);
+    if (!host || this.reduced) { this.preview = progress; this.notify(); return; }
     if (progress || !this.preview) {
       this.preview = progress;
       this.notify();
       return;
     }
-    const start = performance.now(), initial = this.preview;
+    const start = host.now(), initial = this.preview;
     const release = (now: number) => {
       const t = clamp((now - start) / recoilMs, 0, 1);
       this.preview = initial * (1 - ease(t));
-      if (t < 1) this.recoil = requestAnimationFrame(release);
+      if (t < 1) this.recoil = host.frame(release);
       this.notify();
     };
-    this.recoil = requestAnimationFrame(release);
+    this.recoil = host.frame(release);
   }
 }
