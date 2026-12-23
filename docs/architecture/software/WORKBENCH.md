@@ -263,6 +263,8 @@ interface ScenePlan {
 #### 4.3 手势仲裁与镜头事务
 
 <a id="map-interaction-boundaries"></a>
+**统一工作现场（2026-12-23）。** 按[维护者确认的范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7981940018)，从地图、搜索、我的工作、动态或宿主抵达同一对象，基于同一授权视图解析、读取与执行。保留真实来路，允许中断和恢复。查询不产生已读回执，撤权后旧实例失效。先完成现有工作台与输入和界面的解耦，再接入具体职责视图。决定、替代关系与复现路径见 [ADR 0003](../../adr/0003-workspace-operations.md)。
+
 **NextGen 交互职责（2026-12-22，L1 兼容修订）。** [维护者再试用决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7941688381)取代 [12 月 21 日任意深度向下滚直接回总览的约定](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7912809988)。总览缩放独立于选择。详情按住 `Ctrl` 向下滚一次恢复实际来路的上一层，直接跳到阶段也按真实来路返回。「返回总览」恢复总览，`Esc` 可恢复进入前的清单、位置和焦点。日期栏独立调时间。下文原型阈值与手势规则供历史对照，沿用冻结的 Atlas 原件和原 P2 验收。
 
 | 职责 | 持有的状态与允许的变化 | 需要防住的回退 |
