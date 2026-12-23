@@ -5,7 +5,7 @@ import { keyOf, type Filter, type Target, type View } from './data.ts';
 import type { Trace } from './geometry.ts';
 import { composeLayers, indexLayers, type LayerSelection } from './layerModel.ts';
 import { rememberReader, type ReaderPosition, type ReaderTrigger, type ListTrip } from './listReturn.ts';
-import { personalWork } from './personal.ts';
+import { personalWork, selectWork, workScopes, type WorkList, type WorkScope } from './personal.ts';
 import { bindReading, observation, sanitizeScene, sceneKey, type LocatedTarget, type Scene } from './scene.ts';
 import { calendarScope } from './signals.ts';
 
@@ -322,6 +322,13 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if (!allowedFilters.has(next)) return 'unavailable';
     return clearAndRun(() => nav.filter(next));
   }
+  function setWorkScope(next?: WorkScope): Operation {
+    if (ended) return ended;
+    if (next !== undefined && (!(workScopes as readonly string[]).includes(next) || !nav.work)) return 'unavailable';
+    const obs = nav.observation;
+    if (next === obs.workScope && !obs.key && !obs.trace && !nav.navigating) return 'done';
+    return clearAndRun(() => nav.setWorkScope(next));
+  }
   function trace(next: Trace | null): Operation {
     if (ended) return ended;
     if (next !== null && ((next.kind !== 'person' && next.kind !== 'system')
@@ -368,8 +375,8 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function calendar() {
     const focus = nav.local?.route.row ?? nav.whole?.row;
-    const { filter, trace } = nav.c;
-    const key = JSON.stringify([filter, trace?.kind, trace?.id, focus?.r.id]);
+    const { filter, workScope, trace } = nav.c;
+    const key = JSON.stringify([filter, workScope, trace?.kind, trace?.id, focus?.r.id]);
     if (scope?.key !== key) {
       const rows = focus ? [focus] : nav.visible.filter(r => !trace || traceInfo(nav, r.row)).map(r => r.row);
       scope = { key, calendar: calendarScope(rows, nav.world.today.readings) };
@@ -385,8 +392,13 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   function validLayers(ids: LayerSelection) {
     return ids === null || (Array.isArray(ids) && ids.every(id => index.definitions.some(d => d.id === id)));
   }
+  function validWorkScope(value: unknown) {
+    return value === undefined || (!!nav.work && typeof value === 'string' && (workScopes as readonly string[]).includes(value));
+  }
   function restore(raw: Checkpoint) {
-    if (ended || raw?.scope !== sceneKey(nav.view) || !validLayers(raw.enabled ?? null)) return false;
+    if (ended || raw?.scope !== sceneKey(nav.view) || !validLayers(raw.enabled ?? null)
+        || !validWorkScope(raw?.camera?.workScope)
+        || (Array.isArray(raw?.stack) && raw.stack.some(entry => !validWorkScope(entry?.c?.workScope)))) return false;
     const saved = sanitizeScene(nav.view, raw);
     if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots }, false)) return false;
     pendingRestore = undefined;
@@ -412,11 +424,17 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     get camera() { return ended ? undefined : nav; },
     context() {
       if (ended) return;
-      return { view: nav.view, camera: nav.observation, selected: nav.selected, located: nav.located,
+      return { view: nav.view, camera: nav.observation, workScope: nav.observation.workScope, selected: nav.selected, located: nav.located,
         details, origin, compared, fixed, acknowledged, enabled, canGoBack: !!(details.length || nav.stack.length || nav.c.key) };
     },
     search: (query: string) => ended ? [] : nav.view.search(query),
     mine: () => ended ? undefined : personalWork(nav.view, new Set(acknowledged)),
+    work(next?: WorkScope): WorkList | undefined {
+      if (ended) return;
+      if (next !== undefined && !(workScopes as readonly string[]).includes(next)) return;
+      const m = personalWork(nav.view, new Set(acknowledged));
+      return m && selectWork(m, next ?? nav.observation.workScope);
+    },
     layers: () => ended ? undefined : layers(),
     calendar: () => ended ? undefined : calendar(),
     select(next: LayerSelection): Outcome {
@@ -464,7 +482,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
       changed();
     },
     replace, read, describe, open, close, previous, visit, followEvent, current, returnToPhase, returnToMap,
-    reset, fit, now, filter, trace, adjacent, locateDay, back, stop, locate, scene, restore, reader, offsets,
+    reset, fit, now, filter, setWorkScope, trace, adjacent, locateDay, back, stop, locate, scene, restore, reader, offsets,
     dispose: () => finish('disposed')
   };
 }

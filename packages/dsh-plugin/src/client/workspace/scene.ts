@@ -1,5 +1,6 @@
 import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
 import { changeId, keyOf, type Target, type View } from './data.ts';
+import { workScopes, type WorkScope } from './personal.ts';
 
 // Observation memory stores only what the reader was looking at: camera,
 // precision, filter, current focus/stack and temporary observation choices.
@@ -9,6 +10,7 @@ export const scenePrefix = 'worknerve.nextgen.scene.v1:';
 export type LocatedTarget = Target & { anchor?: 'plan' };
 export type SceneCamera = {
   x: number; y: number; z: number; time: number; key: string; located?: LocatedTarget; event?: string; scroll?: number; filter: string;
+  workScope?: WorkScope;
   trace: { kind: 'person' | 'system'; id: string } | null;
 };
 export type SceneBookmark = { c: SceneCamera; focus?: string };
@@ -119,6 +121,9 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z), time = Number(raw.time);
   if (![x, y, z, time].every(Number.isFinite) || z <= 0 || time <= 0) return;
   const filter = filters.includes(raw.filter) ? raw.filter : 'active';
+  const workScope = v.viewer && v.people.has(v.viewer.personId)
+    && typeof raw.workScope === 'string' && (workScopes as readonly string[]).includes(raw.workScope)
+    ? raw.workScope as WorkScope : undefined;
   const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
     && typeof raw.trace.id === 'string' && v.places.has(raw.trace.kind + '/' + raw.trace.id)
     ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
@@ -127,7 +132,8 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   return { x, y, z, time,
     ...(located && !located.cluster && located.revision !== 'changed' ? { located } : {}),
     ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
-    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter, trace };
+    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter,
+    ...(workScope ? { workScope } : {}), trace };
 }
 function baseTarget(v: View, raw: any): Target | undefined {
   if (!raw || typeof raw !== 'object' || typeof raw.kind !== 'string' || typeof raw.id !== 'string') return;

@@ -1,6 +1,6 @@
 import { language, msg, term, weekday } from './locale.ts';
 import { projection, rowPitch } from './geometry.ts';
-import { mapAssignments } from './layerModel.ts';
+import { assignmentsFor, taskHint } from './personalPanel.ts';
 import { rowLayerButton } from './layerView.ts';
 import { mapItem } from './personal.ts';
 import { captionWidth } from './rail.ts';
@@ -14,7 +14,6 @@ import { control, icon, type UI } from './ui.ts';
 // A missing or ambiguous active stage still has the requirement entrance.
 export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false, showAll?: () => void, placed?: ReadonlySet<string>) {
   const { h, nav, v, marks } = ui;
-  const mineWork = ui.mine;
   const ids = new Set(nav.visible.map(route => route.row.r.id));
   const trace = nav.c.trace;
   const list = nav.world.today.entries.filter(it => ids.has(it.row.r.id) && (!trace || traceInfo(nav, it.row)));
@@ -52,7 +51,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const mark = marks.get(r.id);
         const risk = !compact && verificationRisk(v, r.id, row.current);
         const onMap = !compact && placed?.has('mark/' + r.id);
-        const mine = mapAssignments(mineWork, ui.layers, r.id).filter(item => !placed?.has('my-work/' + item.id));
+        const mine = assignmentsFor(ui, r.id).filter(item => !placed?.has('my-work/' + item.id));
         const plan = nav.world.byId.get(r.id)?.finish.key;
         const onAxis = plan && placed?.has(plan);
         const node = row.nodes[0];
@@ -85,7 +84,7 @@ export function dayIndex(ui: UI, hide: () => void, label: string, mobile = false
         const status = owns(row) ? msg('当前负责') : risk || (blocked ? msg('受阻') : '');
         const destination = () => ui.goTask(priorityWork);
         const personal = () => ui.showMine(r.id);
-        const workHint = mine.map(t => t.title + ' · ' + term(t.outcome) + ' · ' + nav.caption(t.when)).join('、');
+        const workHint = mine.map(t => taskHint(ui, t)).join(' / ');
         return h('div', { key: r.id, className: 'wn-entry' + (full ? ' wn-progress-entry' : ''), 'data-ink': hue,
           style: aligned ? { top: y(center(r.id)) - height/2, height } : undefined,
           onFocus: aligned ? () => {

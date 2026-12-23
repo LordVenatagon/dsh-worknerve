@@ -137,7 +137,7 @@ export const portraitStyles = `
 }
 @container (max-width: 425px) {
   .wn .wn-head.wn-phone-head:has([data-exit-workspace]) { gap: 1px; padding-right: 4px; padding-left: 46px }
-  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) .wn-phone-title span { display: none }
+  .wn .wn-head.wn-phone-head:has([data-exit-workspace]) .wn-phone-title:not(.wn-scope-active) span { display: none }
 }
 @container (max-width: 350px) {
   .wn .wn-head.wn-phone-head button:not(.wn-phone-title) { min-width: 34px; gap: 1px; padding-inline: 1px }
@@ -146,7 +146,8 @@ export const portraitStyles = `
 @container (max-width: 370px) {
   .wn .wn-head.wn-phone-head { gap: 1px; padding-right: 4px; padding-left: 46px }
   .wn .wn-head.wn-phone-head .wn-phone-title { font-size: 16px }
-  .wn .wn-head.wn-phone-head .wn-phone-title span { display: none }
+  .wn .wn-head.wn-phone-head .wn-phone-title:not(.wn-scope-active) span { display: none }
+  .wn .wn-head.wn-phone-head .wn-phone-title.wn-scope-active { font-size: 12px; max-width: 112px; padding-inline: 6px }
   .wn .wn-head.wn-phone-head button { padding-inline: 2px; min-width: 38px }
   .wn .wn-compact-summary { padding-inline: 10px }
   .wn .wn-compact-summary .wn-totals { gap: 6px }

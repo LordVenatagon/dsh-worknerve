@@ -663,6 +663,17 @@ export const english = {
   ' 计算。当日及随后的两天计入临期，节假日不自动改变承诺。': '. Includes this day and the next two. Holidays do not move commitments.',
 
   // Personal work and task lists
+  '本人负责': 'My responsibilities',
+  '共同负责': 'Co-owned',
+  '前置未齐': 'Waiting on inputs',
+  '后续依赖我': 'Waiting on me',
+  '工作视角': 'Work perspective',
+  '全图': 'All work',
+  '查看地图中的工作': 'View scoped work on map',
+  '这个工作视角下没有任务。': 'No tasks in this work perspective.',
+  '当前视角的全部任务': 'All tasks in this perspective',
+  '这个工作视角下没有进行中的任务。': 'No current tasks in this work perspective.',
+  '返回全图': 'Return to all work',
   ' 项前置需核对': ' prerequisites to verify',
   '前置范围待核': 'Prerequisite scope unverified',
   '待核': 'Unverified',

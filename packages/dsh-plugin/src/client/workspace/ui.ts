@@ -6,7 +6,7 @@ import type { LayerSelection, LayerView, FactSet } from './layerModel.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
 import { type CameraDriver } from './camera.ts';
 import { type Target, type View } from './data.ts';
-import type { MineItem, PersonalWork } from './personal.ts';
+import type { MineItem, PersonalWork, WorkList, WorkScope } from './personal.ts';
 
 const strokes: Record<string, string> = {
   complete: 'M4 10l4 4 8-9',
@@ -82,6 +82,9 @@ export type UI = {
   acknowledged?: ReadonlySet<string>;
   toggleAcknowledged: (id: string) => void;
   mine?: PersonalWork;
+  work?: WorkList;
+  workScope?: WorkScope;
+  setWorkScope?: (scope?: WorkScope) => void;
   goTask: (item: MineItem) => void;
   showMine: (req: string) => void;
   read: (mark: Spotlight) => void;

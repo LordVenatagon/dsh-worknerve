@@ -26,7 +26,7 @@ import { control, icon, type UI } from './ui.ts';
 import { countDocumentMatches, inspector } from './inspector.ts';
 import { preview, traceKey, type Preview } from './wayfinding.ts';
 import { canCompare, compareBar, compareStyles } from './compare.ts';
-import type { MineItem } from './personal.ts';
+import { workScopeLabel, type MineItem, type WorkScope } from './personal.ts';
 import { readingIdentity, loadScene, saveScene } from './scene.ts';
 import { reducedQuery, styles, stylesForMotion } from './styles.ts';
 import { calendarScope, changesSince, type Reading, type Summary } from './signals.ts';
@@ -466,6 +466,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (session.locate(t, source) !== 'unavailable') close();
     };
     const c = nav.c;
+    const workScope = c.workScope;
+    const work = session.work(workScope);
+    const scopeName = workScope && term(workScopeLabel[workScope]);
+    const setWorkScope = (scope?: WorkScope) => {
+      if (session.setWorkScope(scope) !== 'unavailable') showTip(null);
+    };
     const layers = session.layers()!;
     if (enabled) for (const [req, mark] of marks) {
       const selected = layers.spotlight(req, mark);
@@ -498,7 +504,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
       syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, visit, followEvent, current, back, returnToPhase, locateDay,
-      live, marks, unread, summary: showSummary, pinned: fixed, mine, goTask: goMineItem,
+      live, marks, unread, summary: showSummary, pinned: fixed, mine, work, workScope, setWorkScope, goTask: goMineItem,
       locateTime: target => { if (session.locate(target) !== 'unavailable') close(); },
       chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },
       chooseStage: keys => { setStageIds(keys); toggle('stages'); },
@@ -768,7 +774,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-exit-workspace': '', onClick: () => { flush(); native.exit(); } }, msg('会话'));
     const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
       toSession,
-      hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': msg('返回上个位置'),
+      !scoped && scopeName && !c.key && !c.trace && nav.stack.length <= 1
+        ? h('button', { type: 'button', className: 'wn-phone-title wn-scope-active',
+          'data-work-scope-clear': '', 'aria-label': scopeName + ' · ' + msg('返回全图'),
+          onClick: () => setWorkScope(undefined) }, h('span', null, scopeName), icon(h, 'close', 13))
+        : hasBack ? h('button', { type: 'button', className: 'wn-phone-title', 'aria-label': msg('返回上个位置'),
           onClick: () => session.back() }, icon(h, 'chevron-left', 18), msg('返回'))
         : h('button', { type: 'button', className: 'wn-phone-title', onClick: () => toggle('index'),
           'aria-label': msg('展开需求索引'), 'aria-expanded': menu === 'index' },
@@ -808,6 +818,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         onClick: () => toggle('mine') }, icon(h, 'person'), h('span', { className: 'wn-mine-name' }, mine.name),
         h('span', { className: 'wn-mine-demo' }, msg('演示')), h('span', { className: 'wn-mine-word' }, msg('我的工作')),
         h('b', null, mine.current.length)),
+      scopeName && h('button', { type: 'button', className: 'wn-mode wn-scope-active', 'data-work-scope-clear': '',
+        'aria-label': scopeName + ' · ' + msg('返回全图'), onClick: () => setWorkScope(undefined) },
+        icon(h, 'person'), scopeName, icon(h, 'close')),
       h('span', { className: 'wn-fill' }),
       h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': msg('搜索') },
         icon(h, 'search', 18), h('span', null, msg('搜索需求、任务、人员或证据')), h('kbd', null, 'Ctrl K')),
@@ -1034,7 +1047,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-depth': c.z, 'data-focus': selected?.req ?? '', 'data-time-scale': c.time, 'data-center': c.x,
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
-      'data-filter': c.filter, 'data-motion': motion && foreground },
+      'data-filter': c.filter, 'data-work-scope': workScope ?? '', 'data-motion': motion && foreground },
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary,
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
@@ -1052,7 +1065,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !detail && !menu && (timeline || nav.inlineRows ? layerPreview(ui, lensTip) : preview(ui, tip)),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
-        !nav.visible.length && h('div', { className: 'wn-status' }, msg('当前筛选没有需求'))))),
+        !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
+          msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),

@@ -198,7 +198,9 @@ export const stylesForMotion = (reducedMotion: string) => `
     border: 1px solid var(--line); box-shadow: 0 3px 14px #153e5010, 0 1px 3px #183b5010; cursor: default; z-index: 8 }
   & .wn-map-tools { top: 16px; left: 19px; white-space: nowrap; gap: 4px; font-size: 13px; max-width: calc(100% - 38px) }
   & .wn-mode, & .wn-path button { height: 32px; padding: 0 10px; font-size: 13px; color: var(--body); font-weight: 500 }
-  & .wn-head .wn-mode[aria-expanded=true], & .wn-mode.tracing { color: var(--accent); background: var(--accent-bg) }
+  & .wn-head .wn-mode[aria-expanded=true], & .wn-mode.tracing, & .wn-scope-active { color: var(--accent); background: var(--accent-bg) }
+  & .wn-phone-title.wn-scope-active { font-size: 13px; padding: 0 8px; border-radius: 8px; gap: 4px; max-width: 150px; overflow: hidden }
+  & .wn-phone-title.wn-scope-active span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   & .wn-head .wn-breadcrumb + .wn-mode { margin-left: 8px; border-left: 1px solid var(--line); padding-left: 20px; border-radius: 0 }
   & .wn-path { display: flex; align-items: center; border-left: 1px solid var(--line); padding-left: 7px; gap: 1px }
   & .wn-path button.wn-crumb { font-weight: 600; padding-inline: 5px }
@@ -425,6 +427,10 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-mine-who-main em[data-mine-binding] { align-self: flex-start; font-style: normal; font-size: 11px; font-weight: 600;
     color: var(--accent); background: var(--accent-bg); border-radius: 4px; padding: 1px 6px; margin-top: 3px }
   & .wn-mine-return { margin-top: 0; padding: 7px 11px; font-size: 12.5px; gap: 5px }
+  & .wn-work-scope-select { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--fine); font-size: 12.5px; color: var(--muted); min-width: 0 }
+  & .wn-work-scope-select span { flex: none; font-weight: 600 }
+  & .wn-work-scope-select select { flex: 1; min-width: 0; max-width: 100%; height: 32px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); color: var(--text); font: inherit; font-weight: 500 }
+  & .wn-work-scope-select select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 & .wn-mine-heading { display: flex; align-items: center; gap: 5px; margin: 13px 16px 6px; font-size: 12px; color: var(--muted); font-weight: 600 }
   & .wn-mine-heading b { color: var(--text); font-size: 13px }
   & .wn-mine-heading:has(time) { flex-wrap: wrap }
@@ -508,7 +514,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head { gap: 7px; padding-inline: 12px }
   .wn .wn-head .wn-search { width: 221px }
   .wn .wn-head .wn-search kbd { display: none }
-  .wn .wn-head .wn-mode.tracing { max-width: 144px; overflow: hidden }
+  .wn .wn-head .wn-mode.tracing, .wn .wn-head .wn-mode.wn-scope-active { max-width: 144px; overflow: hidden }
 }
 @container (max-width: 1380px) {
   .wn .wn-head .wn-mine-demo { display: none }
@@ -519,8 +525,9 @@ export const stylesForMotion = (reducedMotion: string) => `
   .wn .wn-head .wn-brand b, .wn .wn-head .wn-separator { display: none }
 }
 @container (max-width: 980px) {
-  .wn .wn-head .wn-mode:not(.wn-mine-open) { font-size: 0; min-width: 34px; gap: 1px; padding: 0 6px; justify-content: center; overflow: hidden }
-  .wn .wn-head .wn-mode:not(.wn-mine-open) b, .wn .wn-head .wn-mode svg:not(:first-child) { display: none }
+  .wn .wn-head .wn-mode:not(.wn-mine-open):not(.wn-scope-active) { font-size: 0; min-width: 34px; gap: 1px; padding: 0 6px; justify-content: center; overflow: hidden }
+  .wn .wn-head .wn-mode:not(.wn-mine-open):not(.wn-scope-active) b, .wn .wn-head .wn-mode:not(.wn-scope-active) svg:not(:first-child) { display: none }
+  .wn .wn-head .wn-mode.wn-scope-active { max-width: 120px; font-size: 12px; gap: 4px; padding: 0 7px; overflow: hidden }
   .wn .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0; border-left: none }
   .wn .wn-head .wn-mine-name, .wn .wn-head .wn-mine-demo { display: none }
 }
@@ -551,8 +558,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-period { display: none }
     & .wn-map-tools { top: 8px; left: 8px; max-width: calc(100% - 16px); gap: 1px; padding: 4px; overflow-x: auto; scrollbar-width: none }
     & .wn-map-tools:has(.wn-path) .wn-mode, & .wn-path .wn-crumb:nth-of-type(3) { display: none }
-    & .wn-head .wn-mode { overflow: hidden; font-size: 0; padding: 0 5px; height: 32px; min-width: 28px }
-    & .wn-head .wn-mode b, & .wn-head .wn-mode svg:not(:first-child) { display: none }
+    & .wn-head .wn-mode:not(.wn-scope-active) { overflow: hidden; font-size: 0; padding: 0 5px; height: 32px; min-width: 28px }
+    & .wn-head .wn-mode:not(.wn-scope-active) b, & .wn-head .wn-mode:not(.wn-scope-active) svg:not(:first-child) { display: none }
     & .wn-head .wn-breadcrumb + .wn-mode { margin-left: 0; padding-left: 10px }
     & :is(.pop-layers,.pop-traces) { left: 11px }
     & .wn-mode, & .wn-path button { gap: 3px; font-size: 12px; padding: 0 6px }
@@ -572,6 +579,7 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .pop-mine .wn-mine-who-main { min-width: 93px }
     & .pop-mine .wn-mine-who-main small { display: none }
     & .pop-mine .wn-mine-who .wn-mine-return { padding-inline: 9px; min-height: 38px }
+    & .pop-mine .wn-work-scope-select { padding: 8px 14px; gap: 6px }
     & .pop-mine .wn-mine-heading { margin: 8px 16px 4px }
     & .pop-mine .wn-mine-row { padding: 10px 8px }
   }
@@ -590,7 +598,7 @@ export const stylesForMotion = (reducedMotion: string) => `
 @container (max-width: 510px) {
   .wn .wn-head { padding-inline: 6px }
   .wn .wn-head .wn-breadcrumb { display: none }
-  .wn .wn-head .wn-mode:not(.wn-mine-open) { flex: none; min-width: 28px; padding: 0 2px; justify-content: center }
+  .wn .wn-head .wn-mode:not(.wn-mine-open):not(.wn-scope-active) { flex: none; min-width: 28px; padding: 0 2px; justify-content: center }
   .wn .wn-head .wn-breadcrumb + .wn-mode { margin: 0; padding: 0 2px; border-left: none }
   .wn .wn-head .wn-updated { font-size: 0; gap: 3px; min-width: 31px; height: 32px }
   .wn .wn-head .wn-updated svg { display: block; width: 14px }

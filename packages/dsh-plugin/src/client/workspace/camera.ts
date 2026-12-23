@@ -7,10 +7,10 @@ import { timelineLocation } from './signals.ts';
 import { day, keyOf, type Filter, type Target, type View } from './data.ts';
 import { buildWorld, layoutRows, restoredLayout, clamp, mix, minZoom, maxZoom, projection, rowPitch, unit,
   type Lens, type Node as Landmark, type Point, type Size, type Trace, type World } from './geometry.ts';
-import { personalWork } from './personal.ts';
+import { personalWork, selectWork, workScopes, type PersonalWork, type WorkScope } from './personal.ts';
 import { phaseWindow, phaseExtent, resolveFocus } from './progress.ts';
 
-export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; trace: Trace | null };
+export type Camera = Lens & { key: string; event?: string; located?: LocatedTarget; scroll?: number; filter: Filter; workScope?: WorkScope; trace: Trace | null };
 export type Bookmark = { c: Camera; focus?: string; opener?: string | string[]; onReturn?: () => void };
 export type Outcome = 'done' | 'unavailable' | 'interrupted' | 'revoked' | 'disposed';
 export type Operation = Outcome | Promise<Outcome>;
@@ -31,22 +31,34 @@ const ease = (t: number) => 1 - (1 - t) ** 3;
 const length = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const same = (a: Camera, b: Camera) => length(a, b) < .00001 && Math.abs(a.time - b.time) < .00001
   && a.key === b.key && a.located?.id === b.located?.id && a.located?.revision === b.located?.revision
-  && a.located?.anchor === b.located?.anchor && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.trace === b.trace;
+  && a.located?.anchor === b.located?.anchor && a.event === b.event && (a.scroll ?? 0) === (b.scroll ?? 0) && Math.abs(a.z - b.z) < .00001 && a.filter === b.filter && a.workScope === b.workScope && a.trace === b.trace;
+
+function withoutScope(c: Camera): Camera {
+  if (!('workScope' in c)) return c;
+  const { workScope: _, ...rest } = c;
+  return rest;
+}
 
 export class CameraDriver {
   c: Camera;
   d: Size = { width: 1440, height: 780 };
+  work?: PersonalWork;
   private source: World;
-  private layouts = new Map<Filter, World>();
-  private layout(filter: Filter) {
-    let world = this.layouts.get(filter);
+  private layouts = new Map<string, World>();
+  private layout(filter: Filter, scope?: WorkScope) {
+    const activeScope = scope && this.work ? scope : undefined;
+    const key = filter + (activeScope ? ':' + activeScope : '');
+    let world = this.layouts.get(key);
     if (!world) {
-      world = layoutRows(this.source, this.view.filtered(filter));
-      this.layouts.set(filter, world);
+      const base = this.view.filtered(filter);
+      const selected = activeScope && this.work ? selectWork(this.work, activeScope).byReq : undefined;
+      const rows = selected ? base.filter(row => selected.has(row.r.id)) : base;
+      world = layoutRows(this.source, rows);
+      this.layouts.set(key, world);
     }
     return world;
   }
-  get world() { return this.layout(this.c.filter); }
+  get world() { return this.layout(this.c.filter, this.c.workScope); }
   stack: Bookmark[] = [];
   host?: CameraHost;
   private settle?: (result: Outcome) => void;
@@ -77,6 +89,7 @@ export class CameraDriver {
     this.clock = clock;
     this.view = view;
     this.notify = notify;
+    this.work = personalWork(view);
     this.source = buildWorld(view);
     this.c = this.start();
     this.zero = this.c;
@@ -102,7 +115,7 @@ export class CameraDriver {
     const phone = this.handset;
     const z = phone ? clamp((height - 4) / (3 * rowPitch), 1.29, 1.34)
       : compact ? clamp(height / 834, .91, 1.02) : clamp((height - 24) / 850, .655, 1.13);
-    const mine = personalWork(this.view);
+    const mine = this.work;
     // Include recent missed dates in the initial calendar. An old overdue
     // item stays reachable by name without compressing months into a phone.
     const past = Math.min(7, Math.max(0, ...(mine?.current.map(t => t.overdueDays) ?? [])));
@@ -154,7 +167,7 @@ export class CameraDriver {
     const refit = (c: Camera) => {
       if (same(c, home)) return this.zero;
       if (size.width === before.width) return c;
-      const focus = resolveFocus(this.layout(c.filter), c.key);
+      const focus = resolveFocus(this.layout(c.filter, c.workScope), c.key);
       if (focus) {
         const prev = phaseWindow(this.view, before, focus, c.time);
         if (Math.abs(c.x - prev.x) < .001 && Math.abs(c.z - prev.z) < .001) {
@@ -177,16 +190,19 @@ export class CameraDriver {
       const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z), time = Number(raw.time);
       if (![x, y, z, time].every(Number.isFinite) || z <= 0 || time <= 0) return;
       const filter: Filter = filters.includes(raw.filter) ? raw.filter : 'active';
+      const workScope = this.work && typeof raw.workScope === 'string'
+        && (workScopes as readonly string[]).includes(raw.workScope)
+        ? raw.workScope as WorkScope : undefined;
       const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
         && typeof raw.trace.id === 'string' && this.view.places.has(raw.trace.kind + '/' + raw.trace.id)
         ? { kind: raw.trace.kind as Trace['kind'], id: raw.trace.id } : null;
       let key = typeof raw.key === 'string' && this.nodes.has(raw.key) ? raw.key : '';
       if (key) {
-        const route = this.world.byId.get(this.nodes.get(key)!.req);
-        const visible = new Set(this.view.filtered(filter));
-        if (!route || !visible.has(route.row)) key = '';
+        const reqId = this.nodes.get(key)!.req;
+        if (!this.layout(filter, workScope).routes.some(r => r.row.r.id === reqId)) key = '';
       }
-      return this.safe({ ...this.c, x, y, z: restoredDensity(z), time: savedTime(time, restoredDensity(z)), key, filter, trace,
+      return this.safe({ ...withoutScope(this.c), x, y, z: restoredDensity(z), time: savedTime(time, restoredDensity(z)), key, filter,
+        ...(workScope ? { workScope } : {}), trace,
         located: !key && raw.located && this.view.places.has(keyOf(raw.located)) ? raw.located : undefined,
         ...(key && this.view.taskHistory.get(key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
         ...(key && Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}) });
@@ -271,27 +287,30 @@ export class CameraDriver {
   get origin() { return this.zero; }
   get middle() { return { x: this.d.width / 2, y: this.d.height / 2 }; }
   reconcile(view: View) {
-    if (this.view.rows === view.rows) {
+    if (this.view.rows === view.rows && this.view.viewer?.personId === view.viewer?.personId) {
       const { today } = this.source;
       today.readings = { ...today.readings, calendar: view.calendar, agenda: view.agenda };
       this.view = view;
+      this.work = personalWork(view);
       return;
     }
     const previous = this.layouts;
     this.source = buildWorld(view, this.source, this.selected?.req);
     this.layouts = new Map();
     this.view = view;
+    this.work = personalWork(view);
     this.zero = this.start();
     const safe = (c: Camera) => (!c.key || this.nodes.has(c.key))
       && (!c.trace || view.places.has(c.trace.kind + '/' + c.trace.id));
     const checked = (c: Camera) => {
+      const workScope = this.work ? c.workScope : undefined;
       const event = c.event && view.taskHistory.get(c.key)?.some(e => e.id === c.event) ? c.event : undefined;
       const item = c.located && bindReading(view, c.located);
       const located = item?.revision === 'changed' || (item && !view.places.has(keyOf(item))) ? undefined : item;
       // If the filter gained or lost a row, retain the same screen
       // position for the nearest surviving requirement, including on Back.
-      const prior = previous.get(c.filter);
-      const layout = this.layout(c.filter);
+      const prior = previous.get(c.filter + (c.workScope ? ':' + c.workScope : ''));
+      const layout = this.layout(c.filter, workScope);
       let y = c.y;
       if (prior && !c.key && !c.trace && (prior.routes.length !== layout.routes.length
           || prior.routes.some((r, i) => r.row.r.id !== layout.routes[i].row.r.id))) {
@@ -299,10 +318,10 @@ export class CameraDriver {
         const anchor = prior.routes.filter(r => keep.has(r.row.r.id)).sort((a, b) =>
           Math.abs(a.center.y - c.y) - Math.abs(b.center.y - c.y))[0];
         if (anchor) y += layout.byId.get(anchor.row.r.id)!.center.y - anchor.center.y;
-        y = this.safe({ ...c, y }).y;
+        y = this.safe({ ...withoutScope(c), ...(workScope ? { workScope } : {}), y }).y;
       }
-      return y === c.y && event === c.event && located?.id === c.located?.id && located?.revision === c.located?.revision
-        ? c : { ...c, y, event, located };
+      return workScope === c.workScope && y === c.y && event === c.event && located?.id === c.located?.id && located?.revision === c.located?.revision
+        ? c : { ...withoutScope(c), ...(workScope ? { workScope } : {}), y, event, located };
     };
     if (this.destination && (!safe(this.destination) || checked(this.destination) !== this.destination)) {
       this.stop('interrupted', false);
@@ -393,6 +412,11 @@ export class CameraDriver {
   // Return directly to the overview that actually launched this visit.
   // Skip intermediate detail callbacks: Escape still retraces them one by one.
   returnToMap() {
+    const scope = this.observation.workScope;
+    if (!this.observation.key && !this.observation.trace && scope
+        && !this.stack.some(({ c }) => !c.key && !c.trace && c.workScope === scope)) {
+      return this.reset();
+    }
     while (this.stack.length) {
       const { c } = this.stack[this.stack.length - 1];
       if (!c.key && !c.trace) return this.back(false, false);
@@ -405,7 +429,7 @@ export class CameraDriver {
     const padX = this.d.width * .34 / (c.z * c.time), padY = this.d.height * .34 / c.z;
     let y = clamp(c.y, t - padY, b + padY);
     if (!c.key && !c.trace) {
-      const rows = this.layout(c.filter);
+      const rows = this.layout(c.filter, c.workScope);
       if (rows.routes.length) {
         const { t, b } = rows.bounds;
         const inset = Math.min((b - t) / 2, Math.max(rowPitch / 2, (this.d.height / 2 - 15) / c.z));
@@ -415,7 +439,7 @@ export class CameraDriver {
     return { ...c, x: clamp(c.x, Math.min(l, day(this.today) * unit) - padX, Math.max(r, day(this.today) * unit) + padX), y };
   }
   private railY(c: Camera, id: string) {
-    return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.layout(c.filter).byId.get(id)!.center.y);
+    return c.key === id && !c.trace ? this.wholeRail : projection(c, this.d).y(this.layout(c.filter, c.workScope).byId.get(id)!.center.y);
   }
   get wholeRail() { return this.gutter ? 79 : this.handset ? 116 : 125; }
   private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false): Operation {
@@ -443,11 +467,12 @@ export class CameraDriver {
     if (!goal.key || !this.view.taskHistory.get(goal.key)?.some(e => e.id === goal.event)) delete goal.event;
     if (fly && wasNavigating && staged?.pushed && !staged.onReturn && this.stack.length === staged.stackLength + 1
         && (same(goal, staged.origin) || (!!goal.key && goal.key === staged.origin.key
-          && goal.event === staged.origin.event && goal.filter === staged.origin.filter && goal.trace === staged.origin.trace))) {
+          && goal.event === staged.origin.event && goal.filter === staged.origin.filter
+          && goal.workScope === staged.origin.workScope && goal.trace === staged.origin.trace))) {
       this.stack.pop();
       staged = { ...staged, pushed: false };
     }
-    const entering = resolveFocus(this.layout(goal.filter), goal.key);
+    const entering = resolveFocus(this.layout(goal.filter, goal.workScope), goal.key);
     const focus = entering ?? leaving;
     const sameRoute = entering && leaving && entering.route === leaving.route;
     const crossing = sameRoute && leaving.stage !== entering.stage;
@@ -515,20 +540,46 @@ export class CameraDriver {
     this.motion = host.frame(step);
     return result;
   }
+  private workOverview(scope?: WorkScope): Camera {
+    if (!scope || !this.work) return this.zero;
+    const filter = this.observation.filter;
+    const row = this.layout(filter, scope).routes[0];
+    return { ...this.zero, filter, workScope: scope, y: row?.center.y ?? 0 };
+  }
+  setWorkScope(scope?: WorkScope): Operation {
+    if (scope && (!this.work || !(workScopes as readonly string[]).includes(scope))) return 'unavailable';
+    const current = this.observation;
+    if (scope === current.workScope && !current.key && !current.trace && !this.navigating) return 'done';
+    const launch = this.stack.find(entry => !entry.c.key && !entry.c.trace && !entry.c.workScope)?.c;
+    const overview = [...this.stack].reverse().find(entry => !entry.c.key && !entry.c.trace)?.c;
+    const base = current.key || current.trace ? overview ?? this.zero : current;
+    this.pendingNav = undefined;
+    this.stagedNav = undefined;
+    if (!scope) {
+      this.stack = [];
+      return this.move(launch ?? withoutScope(base), 0);
+    }
+    if (!current.workScope && !base.workScope) this.stack = [{ c: launch ?? withoutScope(base) }];
+    else this.stack = launch ? [{ c: launch }] : [];
+    const row = this.layout(base.filter, scope).routes[0];
+    return this.move({ ...withoutScope(base), key: '', trace: null, located: undefined, event: undefined, scroll: 0,
+      workScope: scope, y: row?.center.y ?? 0 }, 0);
+  }
   now(): Operation {
     this.remember();
     // Leave a focused phase explicitly. Preserve reading precision when
     // already close, or show the surrounding day for a coarse overview.
-    const base = this.local || this.whole ? this.zero : this.c;
+    const base = this.local || this.whole ? this.workOverview(this.observation.workScope) : this.observation;
     const width = Math.max(310, Math.min(1550, this.d.width * .8));
     const time = Math.max(base.time, width / (base.z * unit));
     return this.move({ ...base, x: this.clock.at * unit, time, located: undefined }, 290, undefined, undefined, true);
   }
   reset(): Operation {
+    const scope = this.observation.workScope;
     this.pendingNav = undefined;
     this.stagedNav = undefined;
-    this.stack = [];
-    return this.move(this.zero, 380, () => this.focus(), undefined, true);
+    this.stack = scope ? this.stack.filter(({ c }) => !c.key && !c.trace && !c.workScope).slice(0, 1) : [];
+    return this.move(this.workOverview(scope), 380, () => this.focus(), undefined, true);
   }
   back(all = false, restorePanel = true): Operation {
     if (all) return this.reset();
@@ -580,7 +631,7 @@ export class CameraDriver {
   }
   locate(n: number, req?: string, reading?: LocatedTarget, onReturn?: () => void): Operation {
     const obs = this.observation;
-    const obsLayout = this.layout(obs.filter);
+    const obsLayout = this.layout(obs.filter, obs.workScope);
     if (!Number.isFinite(n) || (req != null && !obsLayout.byId.has(req))) return 'unavailable';
     this.remember(onReturn);
     const row = req && obsLayout.byId.get(req);
@@ -589,20 +640,23 @@ export class CameraDriver {
     // Bring both axes into view. The previous observation is one Esc away.
     const width = this.host?.width || this.d.width;
     const overview = !obs.key && !obs.trace;
-    const base = overview && ((width >= 960 && this.indexOpen && obs.z >= .65) || (width < 960 && obs.z >= .73)) ? obs : this.zero;
-    const filter = this.layout(base.filter).routes.some(r => r.row === row.row) ? base.filter : 'all';
-    const at = this.layout(filter).byId.get(row.row.r.id)!;
+    const base = overview && ((width >= 960 && this.indexOpen && obs.z >= .65) || (width < 960 && obs.z >= .73))
+      ? obs : this.workOverview(obs.workScope);
+    const inside = this.layout(base.filter, base.workScope).routes.some(r => r.row === row.row);
+    const filter = inside ? base.filter : 'all';
+    const workScope = inside ? base.workScope : undefined;
+    const at = this.layout(filter, workScope).byId.get(row.row.r.id)!;
     const y = projection(base, this.d).y(at.center.y);
     const edge = rowPitch * base.z * .5;
     const located = reading && bindReading(this.view, { kind: reading.kind, id: reading.id, req, ...(reading.anchor ? { anchor: reading.anchor } : {}) });
-    return this.move({ ...base, filter, key: '', trace: null, event: undefined, located, x: n * unit,
+    return this.move({ ...withoutScope(base), ...(workScope ? { workScope } : {}), filter, key: '', trace: null, event: undefined, located, x: n * unit,
       y: y < edge || y > this.d.height - edge ? at.center.y : base.y },
       310, () => this.focus(at.row.r.id, this.located?.target.id), undefined, true);
   }
   jump(point: Point): Operation {
     this.remember();
     const base = this.observation;
-    const { l, r } = this.layout(base.filter).bounds;
+    const { l, r } = this.layout(base.filter, base.workScope).bounds;
     const x = panOverview(base, this.d.width, l, r, point.x, this.titleInset(base.z));
     return this.move({ ...base, x, y: point.y, key: '' }, 340, undefined, undefined, true);
   }
@@ -664,13 +718,19 @@ export class CameraDriver {
     const node = this.find(target);
     if (!node || (event && !this.view.taskHistory.get(node.key)?.some(e => e.id === event))) return 'unavailable';
     const current = this.world.byId.get(node.req)!;
+    const base = this.observation;
+    const scope = base.workScope;
     if (remember) this.remember(onReturn);
-    const filter = this.visible.includes(current) ? this.c.filter : current.row.r.lifecycle;
-    const destination = this.layout(filter);
+    const inScope = !!scope && this.layout(base.filter, scope).routes.some(r => r.row.r.id === node.req);
+    const workScope = inScope ? scope : undefined;
+    const filter = inScope ? base.filter
+      : this.layout(base.filter).routes.some(r => r.row.r.id === node.req) ? base.filter : current.row.r.lifecycle;
+    const destination = this.layout(filter, workScope);
     const route = destination.byId.get(node.req)!;
     const focus = resolveFocus(destination, node.key);
+    const cam = { ...withoutScope(this.c), ...(workScope ? { workScope } : {}) };
     if (focus) {
-      return this.move({ ...this.c, ...phaseWindow(this.view, this.detailSize, focus, this.observation.time), key: node.key,
+      return this.move({ ...cam, ...phaseWindow(this.view, this.detailSize, focus, base.time), key: node.key,
         scroll: event ? undefined : 0, event, filter },
         340, () => this.focus(event ?? node.key), undefined, true);
     }
@@ -684,7 +744,7 @@ export class CameraDriver {
         : clamp(Math.min(width / (310 * this.c.time), h / 227), 2.2, 4.5);
       point = destination.nodes.get(node.key) ?? node;
     }
-    const next = { ...this.c, key: node.key, x: point.x, y: point.y, z, time: node.kind === 'requirement' ? 1 : this.c.time, filter, scroll: 0, event: undefined,
+    const next = { ...cam, key: node.key, x: point.x, y: point.y, z, time: node.kind === 'requirement' ? 1 : this.c.time, filter, scroll: 0, event: undefined,
       trace: node.kind === 'requirement' ? null : this.c.trace };
     return this.move(next, 290, () => this.focus(node.key), undefined, true);
   }
@@ -698,22 +758,35 @@ export class CameraDriver {
   }
   filter(filter: Filter): Operation {
     this.remember();
-    const { bounds: { l, r }, routes } = this.layout(filter);
+    const scope = this.observation.workScope;
+    const { bounds: { l, r }, routes } = this.layout(filter, scope);
     const x = filter === 'active' || filter === 'all' || !routes.length ? this.zero.x
       : panOverview({ ...this.zero, x: (l + r) / 2 }, this.d.width, l, r, this.zero.x);
-    return this.move({ ...this.zero, filter, x, y: filter === 'active' ? this.zero.y : 0 }, 320, () => this.focus(), undefined, true);
+    const y = scope ? routes[0]?.center.y ?? 0 : filter === 'active' ? this.zero.y : 0;
+    return this.move({ ...this.zero, ...(scope ? { workScope: scope } : {}), filter, x, y }, 320, () => this.focus(), undefined, true);
   }
   trace(trace: Trace | null): Operation {
     this.remember();
     const base = this.observation;
-    const matches = this.layout(base.filter).routes.filter(({ row }) => !trace || (trace.kind === 'person'
-      ? row.peopleIds.includes(trace.id) : row.system?.id === trace.id));
+    const matchRow = ({ row }: World['routes'][number]) => !trace || (trace.kind === 'person'
+      ? row.peopleIds.includes(trace.id) : row.system?.id === trace.id);
+    let workScope = base.workScope;
+    let matches = this.layout(base.filter, workScope).routes.filter(matchRow);
+    if (trace && workScope && !matches.length) {
+      const fallback = this.layout(base.filter).routes.filter(matchRow);
+      if (fallback.length) {
+        workScope = undefined;
+        matches = fallback;
+      }
+    }
     const owns = (route: World['routes'][number]) => !!trace && trace.kind === 'person'
       && route.row.activePhases.some(p => p.tasks.some(t => t.ownerIds.includes(trace.id))) ? 1 : 0;
     const at = matches.sort((a, b) => owns(b) - owns(a) || length(a.center, base) - length(b.center, base))[0];
     const stop = at?.stops.find(o => o.id === at.row.current?.id);
-    const goal = trace && at ? { ...this.zero, x: stop?.x ?? at.center.x, y: at.center.y,
-      key: at.title.key, filter: base.filter } : base;
+    const goal = trace && at
+      ? { ...this.zero, ...(workScope ? { workScope } : {}), x: stop?.x ?? at.center.x, y: at.center.y,
+          key: at.title.key, filter: base.filter }
+      : { ...withoutScope(base), ...(workScope ? { workScope } : {}) };
     return this.move({ ...goal, trace }, 385, () => this.focus(), undefined, true);
   }
   private routeScale(route: { left: number; right: number }) {

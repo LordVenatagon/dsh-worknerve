@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { createObservation } from '../../packages/dsh-plugin/src/client/workspace/observation.ts';
+import { sanitizeScene } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo' };
 function make(version = 1, who = viewer) {
@@ -759,5 +760,223 @@ test('Stage 4 adversarial regressions: rollback, followEvent, pan/zoom/observati
     assert.equal(s.camera.c.x, trueTask.x);
     assert.equal(s.camera.c.y, trueTask.y);
     assert.deepEqual(s.camera.stack.map(b => b.c.key), ['']);
+  }
+});
+
+test('Phase B Stage 1: session workScope filters map/layers/calendar, preserves launch bookmark, handles cross-scope, interruption, persistence and fail-closed', async () => {
+  for (const key of ['window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame'])
+    assert.equal(typeof globalThis[key], 'undefined');
+  const v = make(1);
+  const s = createObservation(v);
+  let notices = 0;
+  const off = s.subscribe(() => notices++);
+
+  // Read-only work() never emits notifications and returns scoped subsets
+  const fullWork = s.work();
+  const waitingWork = s.work('waiting');
+  const sharedWork = s.work('shared');
+  const downstreamWork = s.work('downstream');
+  const mineWork = s.work('mine');
+  assert.equal(s.work('bogus'), undefined);
+  assert.equal(notices, 0, 'work() is strictly read-only');
+  assert.equal(fullWork.all.length, 9);
+  assert.equal(mineWork.all.length, 9);
+  assert.deepEqual(waitingWork.all.map(i => i.id), ['T-113-3-1', 'T-108-3-1', 'T-115-4-1', 'T-107-4-1']);
+  assert.deepEqual(sharedWork.all.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-110-1-1', 'T-107-4-1']);
+  assert.equal(downstreamWork.all.length, 7);
+
+  const initialCam = { ...s.context().camera };
+  const fullVisibleIds = s.camera.visible.map(r => r.row.r.id);
+  const fullCalendarReqs = new Set(s.calendar().rows.map(r => r.r.id));
+  assert.ok(fullVisibleIds.length > 4);
+  assert.equal(s.context().workScope, undefined);
+
+  // Switch through scopes and verify nav.visible, layers(), calendar(), work() and context().workScope
+  assert.equal(s.setWorkScope('waiting'), 'done');
+  assert.equal(s.context().workScope, 'waiting');
+  assert.deepEqual(s.work().all.map(i => i.id), waitingWork.all.map(i => i.id));
+  const waitingReqs = new Set(s.camera.visible.map(r => r.row.r.id));
+  assert.deepEqual([...waitingReqs].sort(), ['R-107', 'R-108', 'R-113', 'R-115']);
+  assert.ok([...s.layers().rows.keys()].every(reqId => waitingReqs.has(reqId)));
+  const waitingCalReqs = new Set(s.calendar().rows.map(r => r.r.id));
+  assert.deepEqual([...waitingCalReqs].sort(), [...waitingReqs].sort());
+  assert.ok(s.calendar().ordered.every(item => waitingReqs.has(item.req)));
+  assert.ok(waitingCalReqs.size < fullCalendarReqs.size);
+
+  // Stack preserves full-map launch bookmark: visit(task) -> previous() -> previous() returns task -> scoped overview -> full map
+  const waitingTask = { kind: 'task', id: 'T-113-3-1', req: 'R-113', phase: 'PH-113-3' };
+  assert.equal(s.visit(waitingTask), 'done');
+  assert.equal(s.context().camera.key, 'T-113-3-1');
+  assert.equal(s.context().workScope, 'waiting');
+  assert.equal(s.previous(), 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.context().workScope, 'waiting');
+  assert.equal(s.previous(), 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.context().workScope, undefined);
+  assert.equal(s.context().canGoBack, false);
+  for (const field of ['x', 'y', 'z', 'time', 'filter']) assert.equal(s.context().camera[field], initialCam[field]);
+
+  // returnToMap() from inside a scoped visit returns to the active workScope overview
+  assert.equal(s.setWorkScope('downstream'), 'done');
+  assert.equal(s.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+  assert.equal(s.visit({ kind: 'task', id: 'T-104-4-1', req: 'R-104', phase: 'PH-104-4' }), 'done');
+  assert.equal(s.context().workScope, 'downstream');
+  assert.equal(s.returnToMap(), 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.context().workScope, 'downstream');
+  // returnToMap() when already at scoped overview stays in active scope
+  assert.equal(s.returnToMap(), 'done');
+  assert.equal(s.context().workScope, 'downstream');
+
+  // Switching scope between active scopes keeps single full-map launch bookmark
+  assert.equal(s.setWorkScope('shared'), 'done');
+  assert.equal(s.context().workScope, 'shared');
+  assert.equal(s.camera.stack.length, 1);
+  assert.equal(s.camera.stack[0].c.workScope, undefined);
+  assert.equal(s.setWorkScope('mine'), 'done');
+  assert.equal(s.context().workScope, 'mine');
+  assert.equal(s.camera.stack.length, 1);
+
+  // Cross-scope visit temporarily exits workScope and previous() restores it
+  assert.equal(s.setWorkScope('waiting'), 'done');
+  assert.equal(s.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+  assert.equal(s.context().camera.key, 'R-104');
+  assert.equal(s.context().workScope, undefined, 'R-104 is outside waiting scope so visit temporarily clears workScope');
+  assert.equal(s.previous(), 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.context().workScope, 'waiting', 'previous() restores waiting scope');
+
+  // Clearing workScope returns cleanly to full map
+  assert.equal(s.setWorkScope(undefined), 'done');
+  assert.equal(s.context().workScope, undefined);
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal('workScope' in s.context().camera, false);
+
+  // Invalid workScope does not mutate details/origin or notify
+  const doc = { kind: 'document', id: 'DOC-104-1', req: 'R-104' };
+  const docList = { menu: 'mine', place: { target: doc, index: 0, top: 8 } };
+  assert.equal(s.open(doc, docList), 'done');
+  const beforeInvalid = notices;
+  assert.equal(s.setWorkScope('bogus'), 'unavailable');
+  assert.equal(notices, beforeInvalid);
+  assert.deepEqual(s.context().details.map(d => d.id), [doc.id]);
+  assert.deepEqual(s.context().origin, docList);
+  s.close();
+
+  // Mid-flight interruption: visit(R-104) [in-flight] -> setWorkScope('waiting') settles R-104 as interrupted with clean stack
+  const host = createManualHost();
+  s.camera.host = host;
+  const pVisit = s.visit({ kind: 'requirement', id: 'R-104' });
+  host.runNext(host.now() + 80);
+  assert.equal(s.camera.c.key, 'R-104');
+  assert.equal(s.setWorkScope('waiting'), 'done');
+  assert.equal(await pVisit, 'interrupted');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.context().workScope, 'waiting');
+  assert.equal(s.camera.stack.length, 1);
+  assert.equal(s.camera.stack[0].c.key, '');
+  assert.equal(s.camera.stack[0].c.workScope, undefined);
+  s.camera.host = undefined;
+
+  // scene() / restore() preserves workScope for same viewer and rejects invalid scopes
+  const savedWaiting = s.scene();
+  assert.equal(savedWaiting.camera.workScope, 'waiting');
+  assert.equal(s.setWorkScope(undefined), 'done');
+  assert.equal(s.restore(savedWaiting), true);
+  assert.equal(s.context().workScope, 'waiting');
+  assert.equal(s.restore({ ...savedWaiting, camera: { ...savedWaiting.camera, workScope: 'bogus' } }), false);
+  assert.equal(s.context().workScope, 'waiting');
+  const sanitizedBogus = sanitizeScene(v, { ...savedWaiting, camera: { ...savedWaiting.camera, workScope: 'bogus' } });
+  assert.equal('workScope' in sanitizedBogus.camera, false);
+
+  off();
+
+  // Anonymous viewer: setWorkScope returns unavailable with 0 mutations/notices; restore rejects workScope; sanitizeScene strips it
+  const anonView = make(1, null);
+  const anon = createObservation(anonView);
+  let anonNotices = 0;
+  anon.subscribe(() => anonNotices++);
+  const anonBefore = anon.scene();
+  assert.equal(anon.work(), undefined);
+  assert.equal(anon.work('mine'), undefined);
+  assert.equal(anon.setWorkScope('mine'), 'unavailable');
+  assert.equal(anon.setWorkScope('waiting'), 'unavailable');
+  assert.equal(anonNotices, 0);
+  assert.deepEqual(anon.scene(), anonBefore);
+  assert.equal(anon.restore({ ...anonBefore, camera: { ...anonBefore.camera, workScope: 'mine' } }), false);
+  const sanitizedAnon = sanitizeScene(anonView, { ...anonBefore, camera: { ...anonBefore.camera, workScope: 'mine' } });
+  assert.equal('workScope' in sanitizedAnon.camera, false);
+
+  // Revoked and disposed sessions fail closed on setWorkScope() and return undefined on work()
+  for (const reason of ['revoked', 'disposed']) {
+    const owner = new AbortController();
+    const endedObs = createObservation(v, [], owner.signal);
+    if (reason === 'revoked') owner.abort();
+    else endedObs.dispose();
+    assert.equal(endedObs.setWorkScope('waiting'), reason);
+    assert.equal(endedObs.setWorkScope(undefined), reason);
+    assert.equal(endedObs.work(), undefined);
+    assert.equal(endedObs.work('waiting'), undefined);
+  }
+
+  // Review regressions B1a, B1b, B1c, B2
+  {
+    const r = createObservation(v);
+    let rNotices = 0;
+    r.subscribe(() => rNotices++);
+
+    // B1a: overview no-op preserves details and origin with 0 notices
+    assert.equal(r.open(doc, docList), 'done');
+    const afterOpenFull = rNotices;
+    assert.equal(r.setWorkScope(undefined), 'done');
+    assert.equal(rNotices, afterOpenFull);
+    assert.deepEqual(r.context().details.map(d => d.id), [doc.id]);
+    assert.deepEqual(r.context().origin, docList);
+
+    assert.equal(r.setWorkScope('waiting'), 'done');
+    assert.equal(r.open(doc, docList), 'done');
+    const afterOpenWaiting = rNotices;
+    assert.equal(r.setWorkScope('waiting'), 'done');
+    assert.equal(rNotices, afterOpenWaiting);
+    assert.deepEqual(r.context().details.map(d => d.id), [doc.id]);
+    assert.deepEqual(r.context().origin, docList);
+    r.close();
+
+    // B1c: waiting -> visit(T-113-3-1) -> setWorkScope('waiting') exits focus to waiting overview
+    assert.equal(r.visit(waitingTask), 'done');
+    assert.equal(r.context().camera.key, 'T-113-3-1');
+    assert.equal(r.context().workScope, 'waiting');
+    assert.equal(r.setWorkScope('waiting'), 'done');
+    assert.equal(r.context().camera.key, '');
+    assert.equal(r.context().workScope, 'waiting');
+    assert.equal(r.camera.stack.length, 1);
+    assert.equal(r.camera.stack[0].c.workScope, undefined);
+    assert.equal(r.setWorkScope(undefined), 'done');
+
+    // B1b: Full map -> visit(R-104) [after f1] -> setWorkScope(undefined) interrupts flight cleanly
+    const rHost = createManualHost();
+    r.camera.host = rHost;
+    const pFlight = r.visit({ kind: 'requirement', id: 'R-104' });
+    rHost.runNext(rHost.now() + 80);
+    assert.equal(r.camera.c.key, 'R-104');
+    assert.equal(r.camera.moving, true);
+    assert.equal(r.setWorkScope(undefined), 'done');
+    assert.equal(await pFlight, 'interrupted');
+    assert.equal(r.camera.moving, false);
+    assert.equal(r.context().camera.key, '');
+    assert.equal(r.context().workScope, undefined);
+    assert.equal(r.camera.stack.length, 0);
+    r.camera.host = undefined;
+
+    // B2: Full map -> open(doc, docList) -> visit(R-104) -> setWorkScope('waiting') -> previous() does not resurrect abandoned doc/origin
+    assert.equal(r.open(doc, docList), 'done');
+    assert.equal(r.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+    assert.equal(r.setWorkScope('waiting'), 'done');
+    assert.equal(r.previous(), 'done');
+    assert.equal(r.context().camera.key, '');
+    assert.equal(r.context().workScope, undefined);
+    assert.deepEqual(r.context().details, []);
+    assert.equal(r.context().origin, undefined);
   }
 });

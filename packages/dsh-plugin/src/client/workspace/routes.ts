@@ -2,7 +2,7 @@ import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { layerLabels } from './layerView.ts';
 import { nameSlot, stageRisk, timelineShortcut, type NameSlot } from './timeline.ts';
-import { compactAssignment } from './personalPanel.ts';
+import { assignmentsFor, compactAssignment, taskHint } from './personalPanel.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from './data.ts';
 import { clamp, ownsDate, projection, rowPitch, calendarMarksFit, smooth, unit, type Node, type Point } from './geometry.ts';
@@ -374,7 +374,7 @@ export function routes(ui: UI, overviewOpen = false) {
       next?.title, next?.plannedDate, msg('计划交付 ') + r.currentPlan].filter(Boolean).join(' · ');
     const tag = reason || (blocked.length > 0 ? blocked.length + msg(' 项受阻')
       : rowHasGap(r) ? msg('资料待核') : !active ? msg('已完成') : '');
-    const mineCount = ui.mine?.currentByReq.get(r.id)?.filter(t => ui.layers.includes(r.id, 'task', t.id)).length ?? 0;
+    const mineCount = assignmentsFor(ui, r.id).filter(t => t.group === 'current').length;
     const pt = { x: clamp(root.x, Math.min(point(finish).x - 60, tw / 2 + 23),
       Math.max(point(stops[0] ?? title).x - 32, width - tw / 2 - 14)), y: root.y };
     const left = point(stops[0] ?? title);
@@ -430,7 +430,7 @@ export function routes(ui: UI, overviewOpen = false) {
       continue;
     }
     if (nav.aligned && rowPitch * z >= 124) {
-      for (const item of ui.mine?.byReq.get(r.id) ?? []) {
+      for (const item of assignmentsFor(ui, r.id)) {
         const task = nav.nodes.get(item.id);
         if (!task || item.at == null) continue;
         const pt = point({ x: item.at * unit, y: route.center.y });
@@ -443,7 +443,7 @@ export function routes(ui: UI, overviewOpen = false) {
         labels.push({ key: 'my-work/' + item.id, node: task, pt, hue, w, h: 40,
           className: 'wn-my-work tone-' + item.tone, priority, alpha: 1,
           offsets: [[0,-42],[-side,-42],[side,-42],[-side - 69,-42],[side + 69,-42]],
-          hint: [name, msg('我的工作'), item.phaseTitle, item.shortTitle, detail].join(' · '),
+          hint: taskHint(ui, item),
           content: h('span', { className: 'wn-my-work-text' },
             h('i', null, msg('我')), h('b', null, item.shortTitle), h('small', null, detail)),
           props: { 'data-mine-task': item.id, 'data-mine-req': r.id, 'data-mine-tone': item.tone },

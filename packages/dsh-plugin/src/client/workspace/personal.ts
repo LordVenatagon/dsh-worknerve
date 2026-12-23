@@ -5,24 +5,70 @@ import { day, md, taskName, type Row, type Task, type View } from './data.ts';
 // observation. Recommendations and AI suggestions stay separate. A viewer
 // binding is optional so the map keeps working without a known identity.
 export type MineTone = 'blocked' | 'overdue' | 'active' | 'ready' | 'planned' | 'unknown' | 'waiting';
+export const workScopes = ['mine', 'shared', 'waiting', 'downstream'] as const;
+export type WorkScope = typeof workScopes[number];
+export const workScopeLabel: Record<WorkScope, string> = {
+  mine: '本人负责', shared: '共同负责', waiting: '前置未齐', downstream: '后续依赖我'
+};
+export type WorkInput = { task: Task; unresolved: boolean };
 export type PendingAgentAdvice = NonNullable<ReturnType<View['activity']['get']>>;
 export type MineItem = {
   id: string; task: Task; row: Row; reqId: string; phaseId: string;
   title: string; shortTitle: string; phaseTitle: string; outcome: string;
   tone: MineTone; plannedDate?: string; when: string; at: number | null;
   overdueDays: number; group: 'current' | 'later';
+  coOwners: string[]; waitingFor: WorkInput[]; followedBy: Task[];
   /** Observed completed-agent output that still needs the owner to confirm it.
    * It is advice, never a personal task or a formal plan change. */
   pendingAgents: PendingAgentAdvice[];
 };
-export type PersonalWork = {
-  personId: string; binding: string; label?: string;
-  name: string; role?: string; title?: string; team?: string;
+export type WorkList = {
   current: MineItem[]; later: MineItem[]; all: MineItem[];
   byReq: Map<string, MineItem[]>; currentByReq: Map<string, MineItem[]>;
   pendingAgents: Array<{ item: MineItem; activity: PendingAgentAdvice }>;
-  requirementIds: Set<string>; today: string;
+  requirementIds: Set<string>;
 };
+export type PersonalWork = WorkList & {
+  personId: string; binding: string; label?: string;
+  name: string; role?: string; title?: string; team?: string; today: string;
+};
+
+export function hasWorkScope(item: MineItem, scope: WorkScope): boolean {
+  switch (scope) {
+    case 'shared': return item.coOwners.length > 0;
+    case 'waiting': return item.waitingFor.length > 0;
+    case 'downstream': return item.followedBy.length > 0;
+    case 'mine': return true;
+  }
+}
+
+export function selectWork(work: PersonalWork, scope?: WorkScope): WorkList {
+  return !scope || scope === 'mine' ? work : workList(
+    work.current.filter(item => hasWorkScope(item, scope)),
+    work.later.filter(item => hasWorkScope(item, scope)));
+}
+
+const open = (task: Task) => task.state !== 'done' && task.state !== 'cancelled';
+
+function workRelations(v: View, task: Task, viewerId: string) {
+  const coOwners = [...new Set(task.ownerIds)].filter(id => id !== viewerId && v.people.has(id));
+  // Prefer the observed gate result where the source supplied one. Other
+  // declared edges carry only the predecessor's observed task state.
+  const inputStates = new Map(v.inputs.get(task.id)?.map(input => [input.targetId, input.status]));
+  const waitingFor = [...new Set([...(v.prerequisites.get(task.id) ?? []), ...inputStates.keys()])].flatMap(id => {
+    const upstream = v.tasks.get(id);
+    const status = inputStates.get(id);
+    return upstream && upstream.id !== task.id && (status ? status !== 'finished' : open(upstream))
+      ? [{ task: upstream, unresolved: status === 'unresolved' }] : [];
+  });
+  const followedBy = [...new Set(v.dependents.get(task.id) ?? [])].flatMap(id => {
+    const downstream = v.tasks.get(id);
+    const status = v.inputs.get(id)?.find(input => input.targetId === task.id)?.status;
+    return downstream && downstream.id !== task.id && open(downstream) && status !== 'finished'
+      ? [downstream] : [];
+  });
+  return { coOwners, waitingFor, followedBy };
+}
 
 // Only surface exceptions for current work. An incomplete prerequisite
 // does not promote a later plan, change an owner's state or create a receipt.
@@ -38,6 +84,22 @@ export function prerequisiteHint(v: View, item: MineItem) {
   const status = input.status === 'unresolved' ? msg('待核') : term(v.result(upstream));
   const owners = upstream.ownerIds.map(v.name).join('、') || msg('负责人未知');
   return [msg('前置'), (phase?.title ?? msg('任务')) + (language() === 'en' ? ' · ' : '') + status, owners].join(' · ');
+}
+
+export function workReason(v: View, item: MineItem, scope: WorkScope): string | undefined {
+  const owners = (ids: readonly string[]) => ids.filter(id => v.people.has(id)).map(v.name).join(language() === 'en' ? ', ' : '、');
+  const taskLabel = (task: Task) => {
+    const phase = v.phases.get(task.phaseId);
+    return [task.requirementId !== item.reqId ? task.requirementId : '',
+      phase ? taskName(task, phase) : task.title, owners(task.ownerIds) || msg('负责人未知')].filter(Boolean).join(' · ');
+  };
+  switch (scope) {
+    case 'shared': return item.coOwners.length ? term(workScopeLabel.shared) + ' · ' + owners(item.coOwners) : undefined;
+    case 'waiting': return item.waitingFor.length ? term(workScopeLabel.waiting) + ' · ' + item.waitingFor.map(({ task, unresolved }) =>
+      taskLabel(task) + ' · ' + (unresolved ? msg('待核') : term(v.result(task)))).join(' / ') : undefined;
+    case 'downstream': return item.followedBy.length ? term(workScopeLabel.downstream) + ' · ' + item.followedBy.map(taskLabel).join(' / ') : undefined;
+    case 'mine': return prerequisiteHint(v, item);
+  }
 }
 
 // Keep the dated queue intact. The map puts work in progress and urgent
@@ -68,7 +130,7 @@ export function personalWork(v: View, acknowledged?: ReadonlySet<string>): Perso
     for (const phase of row.r.phases) {
       for (const task of phase.tasks) {
         if (!task.ownerIds.includes(person.id)) continue;
-        if (task.state === 'done' || task.state === 'cancelled') continue;
+        if (!open(task)) continue;
         const group = task.state === 'planned' ? 'later' : openStates.has(task.state) ? 'current' : 'later';
         const plannedDate = task.plannedDate;
         const due = plannedDate ? day(plannedDate) : null;
@@ -90,7 +152,8 @@ export function personalWork(v: View, acknowledged?: ReadonlySet<string>): Perso
           id: task.id, task, row, reqId: row.r.id, phaseId: phase.id,
           title: task.title, shortTitle: taskName(task, phase), phaseTitle: phase.title,
           outcome, tone, ...(plannedDate ? { plannedDate } : {}), when,
-          at: plannedDate ? day(plannedDate) : null, overdueDays, group, pendingAgents
+          at: plannedDate ? day(plannedDate) : null, overdueDays, group, pendingAgents,
+          ...workRelations(v, task, person.id)
         };
         (group === 'current' ? current : later).push(item);
       }
@@ -106,6 +169,14 @@ export function personalWork(v: View, acknowledged?: ReadonlySet<string>): Perso
     || readiness(a) - readiness(b) || a.reqId.localeCompare(b.reqId) || a.id.localeCompare(b.id));
   later.sort((a, b) => (a.plannedDate ?? '9999').localeCompare(b.plannedDate ?? '9999')
     || a.reqId.localeCompare(b.reqId) || a.id.localeCompare(b.id));
+  return {
+    personId: person.id, binding: viewer.binding, ...(viewer.label ? { label: viewer.label } : {}),
+    name: person.name, role: person.role, title: person.title, ...(person.team ? { team: person.team } : {}),
+    ...workList(current, later), today: v.today
+  };
+}
+
+function workList(current: MineItem[], later: MineItem[]): WorkList {
   const all = [...current, ...later];
   const pendingAgents = all.flatMap(item => item.pendingAgents.map(activity => ({ item, activity })));
   const byReq = new Map<string, MineItem[]>(), currentByReq = new Map<string, MineItem[]>();
@@ -117,10 +188,7 @@ export function personalWork(v: View, acknowledged?: ReadonlySet<string>): Perso
     currentByReq.get(item.reqId)!.push(item);
   }
   return {
-    personId: person.id, binding: viewer.binding, ...(viewer.label ? { label: viewer.label } : {}),
-    name: person.name, role: person.role, title: person.title, ...(person.team ? { team: person.team } : {}),
-    current, later, all, byReq, currentByReq, pendingAgents,
-    requirementIds: new Set(current.map(i => i.reqId)), today: v.today
+    current, later, all, byReq, currentByReq, pendingAgents, requirementIds: new Set(currentByReq.keys())
   };
 }
 
