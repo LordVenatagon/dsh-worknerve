@@ -1,43 +1,40 @@
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
-import { CameraDriver, type Operation, type Outcome } from './camera.ts';
+import { localClock } from './calendarReference.ts';
+import { CameraDriver, type Camera, type CameraHost, type Operation, type Outcome } from './camera.ts';
 import { traceInfo } from './connections.ts';
 import { keyOf, type Filter, type Target, type View } from './data.ts';
-import type { Trace } from './geometry.ts';
+import type { Point, Size, Trace, World } from './geometry.ts';
 import { composeLayers, indexLayers, type LayerSelection } from './layerModel.ts';
 import { rememberReader, type ReaderPosition, type ReaderTrigger, type ListTrip } from './listReturn.ts';
 import { personalWork, selectWork, workScopes, type WorkList, type WorkScope } from './personal.ts';
-import { bindReading, observation, sanitizeScene, sceneKey, type LocatedTarget, type Scene } from './scene.ts';
+import { observation, sanitizeScene, sceneKey, type LocatedTarget, type Scene } from './scene.ts';
 import { calendarScope } from './signals.ts';
+import { rebindTargets, resolveTarget, type Reference } from './targetResolve.ts';
+import type { ZoomAxis } from './viewport.ts';
 
-type Checkpoint = Scene & { scope: string; enabled?: LayerSelection };
-type Reference = Target & { phase?: string; task?: string };
-
-// Resolve references against the live projection. A label, array position or
-// a caller's parent hint cannot move an object to a different requirement.
-function resolve(v: View, t: Reference): Target | undefined {
-  const { kind, id, req, revision, match, recommendedFrom } = t;
-  const base: Target = { kind, id, req, revision, match, recommendedFrom };
-  if (t.cluster && kind !== 'change') {
-    const cluster = t.cluster.flatMap(item => item.cluster ? [] : resolve(v, item) ?? []);
-    return cluster.length ? { ...cluster[0], cluster } : undefined;
-  }
-  const bound = bindReading(v, t.cluster ? { ...base, cluster: t.cluster } : base);
-  const p = bound && v.places.get(keyOf(bound));
-  if (!bound || !p || p.kind !== kind || p.id !== bound.id) return;
-  if (req != null && (!v.byId.has(req) || (kind !== 'document' && p.req && p.req !== req))) return;
-  if (recommendedFrom && kind === 'document' && !v.documentOrigin(id, recommendedFrom)) return;
-  if (t.task && kind === 'document') {
-    const source = v.tasks.get(t.task);
-    if (!source || (req && source.requirementId !== req) || !v.documentsFor(source).includes(id)) return;
-    bound.req = source.requirementId;
-  }
-  if (kind === 'task') {
-    const task = v.tasks.get(id);
-    if (!task || task.requirementId !== p.req || (t.phase && t.phase !== task.phaseId) || !v.phases.get(task.phaseId)?.tasks.includes(task)) return;
-  }
-  if (kind === 'phase' && v.phases.get(id)?.requirementId !== p.req) return;
-  return { ...bound, req: bound.req ?? p.req };
-}
+export type { Reference } from './targetResolve.ts';
+export type Checkpoint = Scene & { scope: string; enabled?: LayerSelection };
+export type ViewportReadState = {
+  readonly size: Size;
+  readonly lens: Camera;
+  readonly local: CameraDriver['local'];
+  readonly whole: CameraDriver['whole'];
+  readonly visible: CameraDriver['visible'];
+  readonly bounds: World['bounds'];
+  readonly today: string;
+  readonly clock: CameraDriver['clock'];
+  readonly moving: boolean;
+  readonly navigating: boolean;
+  readonly atFrame: boolean;
+  readonly aligned: boolean;
+  readonly inlineRows: boolean;
+  readonly handset: boolean;
+  readonly overviewHover: boolean;
+  locationOf(target: LocatedTarget): ReturnType<CameraDriver['locationOf']>;
+  requirementAt(y: number): string | undefined;
+};
+export type ObservationSession = ReturnType<typeof createObservation>;
+export type ObservationContext = NonNullable<ReturnType<ObservationSession['context']>>;
 
 // One live observation per authorized panel. All references are local to this
 // lifetime. Rendering can add motion, focus and list offsets but is optional.
@@ -52,6 +49,8 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   let compared: Target[] = [], fixed = new Map<string, Target>(), acknowledged: string[] = [];
   let enabled: LayerSelection = null;
   let index = indexLayers(view, nav.world.today.readings.byReq, custom);
+  let layerIdSet: ReadonlySet<string> = new Set(index.definitions.map(d => d.id));
+  const emptyLayerIds: ReadonlySet<string> = new Set();
   let scope: { key: string; calendar: ReturnType<typeof calendarScope> } | undefined;
   let origin: ListTrip | undefined;
   let pendingRestore: { details: Target[]; origin?: ListTrip; key: string; hadMemory: boolean; memory?: Target[] } | undefined;
@@ -78,7 +77,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if (nav.c.key) memory.set(nav.c.key, items);
   }
   function rebind(path: Target[]) {
-    return path.flatMap(t => resolve(nav.view, t) ?? []);
+    return rebindTargets(nav.view, path);
   }
   function changed() {
     if (ended) return;
@@ -125,6 +124,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     selection = nav.c.key;
     scope = undefined;
     index = indexLayers(v, nav.world.today.readings.byReq, custom);
+    layerIdSet = new Set(index.definitions.map(d => d.id));
     details = rebind(details);
     for (const [key, path] of memory) {
       if (nav.nodes.has(key)) memory.set(key, rebind(path));
@@ -142,7 +142,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
 
   function read(t: Reference) {
     const v = nav.view;
-    const target = !ended && resolve(v, t);
+    const target = !ended && resolveTarget(v, t);
     if (!target || target.revision === 'changed') return;
     return target;
   }
@@ -215,21 +215,23 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     return 'done';
   }
   const allowedFilters = new Set<Filter>(['active', 'completed', 'changed', 'late', 'blocked', 'all']);
-  function clearAndRun(run: () => Operation | false): Operation {
+  function clearAndRun(run: () => Operation | false, keepDetails = false): Operation {
     const prevDetails = details;
     const prevOrigin = origin;
     const prevKey = nav.c.key;
     const hadMemory = prevKey ? memory.has(prevKey) : false;
     const prevMemory = hadMemory ? memory.get(prevKey) : undefined;
     const prevPendingRestore = pendingRestore;
-    const had = prevDetails.length > 0 || prevOrigin !== undefined;
+    const had = !keepDetails && (prevDetails.length > 0 || prevOrigin !== undefined);
     const before = revision;
     if (!pendingRestore || !nav.navigating) {
       pendingRestore = { details: prevDetails, origin: prevOrigin, key: prevKey, hadMemory, memory: prevMemory };
     }
     const token = ++navToken;
-    origin = undefined;
-    commit([]);
+    if (!keepDetails) {
+      origin = undefined;
+      commit([]);
+    }
     const raw = run();
     if (raw === false || raw === 'unavailable') {
       pendingRestore = prevPendingRestore;
@@ -251,15 +253,16 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if ((had || nav.moving) && revision === before) changed();
     return raw;
   }
-  function visit(t: Reference, list?: ListTrip, inspect = false): Operation {
+  function visit(t: Reference, list?: ListTrip, inspect = false, follow = false): Operation {
     if (ended) return ended;
     const item = describe(t);
     if (!item) return 'unavailable';
     const { target, round: event, action } = item;
     const { id } = target;
     if (action === 'read') return open(target, list);
-    const back = returning(event ? { event: id } : { action: 'place' }, list);
-    const result = clearAndRun(() => event ? nav.followEvent(event, id, back) : nav.go(target, true, undefined, back));
+    const keep = follow && details.length > 0 && !origin && !list && !inspect;
+    const back = keep ? undefined : returning(event ? { event: id } : { action: 'place' }, list);
+    const result = clearAndRun(() => event ? nav.followEvent(event, id, back) : nav.go(target, true, undefined, back), keep);
     if (result === 'unavailable') return 'unavailable';
     const expectedKey = event ?? id;
     if (inspect) {
@@ -350,7 +353,8 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function back(all = false, restorePanel = true): Operation {
     if (ended) return ended;
-    return clearAndRun(() => nav.back(all, restorePanel));
+    const keep = !all && restorePanel && details.length > 0 && !origin && !!nav.c.key;
+    return clearAndRun(() => nav.back(all, restorePanel), keep);
   }
   function stop(reason: Outcome = 'interrupted') {
     if (ended) return;
@@ -395,14 +399,76 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   function validWorkScope(value: unknown) {
     return value === undefined || (!!nav.work && typeof value === 'string' && (workScopes as readonly string[]).includes(value));
   }
+  function allowedLayerIds(): ReadonlySet<string> {
+    return ended ? emptyLayerIds : layerIdSet;
+  }
+  function viewport(): ViewportReadState | undefined {
+    if (ended) return;
+    return {
+      size: nav.d,
+      lens: nav.lens,
+      local: nav.local,
+      whole: nav.whole,
+      visible: nav.visible,
+      bounds: nav.world.bounds,
+      today: nav.today,
+      clock: nav.clock,
+      moving: nav.moving,
+      navigating: nav.navigating,
+      atFrame: nav.atFrame,
+      aligned: nav.aligned,
+      inlineRows: nav.inlineRows,
+      handset: nav.handset,
+      overviewHover: nav.overviewHover,
+      locationOf: target => ended ? undefined : nav.locationOf(target),
+      requirementAt: y => ended ? undefined : nav.requirementAt(y)
+    };
+  }
+  function attachHost(host?: CameraHost) {
+    if (ended) return;
+    nav.host = host;
+  }
+  function setScroll(scroll: number) {
+    return !ended && nav.setScroll(scroll);
+  }
+  function setIndexOpen(open: boolean) {
+    if (ended) return;
+    nav.indexOpen = open;
+  }
+  function setReduceMotion(reduced: boolean) {
+    if (ended) return;
+    nav.reduceMotion = reduced;
+  }
+  function setClock(clock: ReturnType<typeof localClock>) {
+    if (ended) return;
+    nav.setClock(clock);
+  }
+  function resize(size: Size) {
+    if (ended) return;
+    nav.resize(size);
+  }
+  function pan(dx: number, dy: number, ms = 0) {
+    return ended ? 0 : nav.pan(dx, dy, ms);
+  }
+  function zoom(point: Point, factor: number, axis?: ZoomAxis, direct?: boolean, to?: Point) {
+    return !ended && nav.zoom(point, factor, axis, direct, to);
+  }
+  function zoomStep(factor: number, axis: ZoomAxis) {
+    if (ended) return;
+    nav.zoomStep(factor, axis, () => { back(false, false); });
+  }
+  function previewStage(progress: number) {
+    if (ended) return;
+    nav.previewStage(progress);
+  }
   function restore(raw: Checkpoint) {
     if (ended || raw?.scope !== sceneKey(nav.view) || !validLayers(raw.enabled ?? null)
         || !validWorkScope(raw?.camera?.workScope)
         || (Array.isArray(raw?.stack) && raw.stack.some(entry => !validWorkScope(entry?.c?.workScope)))) return false;
-    const saved = sanitizeScene(nav.view, raw);
+    const saved = sanitizeScene(nav.view, raw, allowedLayerIds());
     if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots }, false)) return false;
     pendingRestore = undefined;
-    enabled = raw.enabled ? [...raw.enabled] : null;
+    enabled = saved.enabled ? [...saved.enabled] : null;
     origin = undefined;
     offsets.clear();
     selection = nav.c.key;
@@ -425,8 +491,13 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     context() {
       if (ended) return;
       return { view: nav.view, camera: nav.observation, workScope: nav.observation.workScope, selected: nav.selected, located: nav.located,
-        details, origin, compared, fixed, acknowledged, enabled, canGoBack: !!(details.length || nav.stack.length || nav.c.key) };
+        details, origin, compared, fixed, acknowledged, enabled,
+        canGoBack: !!(details.length || nav.stack.length || nav.c.key),
+        canGoToPhase: !!nav.local?.stage && nav.c.key !== nav.local.stage.key,
+        canGoToMap: !!(nav.local || nav.whole) };
     },
+    viewport,
+    allowedLayerIds,
     search: (query: string) => ended ? [] : nav.view.search(query),
     mine: () => ended ? undefined : personalWork(nav.view, new Set(acknowledged)),
     work(next?: WorkScope): WorkList | undefined {
@@ -483,6 +554,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     },
     replace, read, describe, open, close, previous, visit, followEvent, current, returnToPhase, returnToMap,
     reset, fit, now, filter, setWorkScope, trace, adjacent, locateDay, back, stop, locate, scene, restore, reader, offsets,
+    attachHost, setScroll, setIndexOpen, setReduceMotion, setClock, resize, pan, zoom, zoomStep, previewStage,
     dispose: () => finish('disposed')
   };
 }

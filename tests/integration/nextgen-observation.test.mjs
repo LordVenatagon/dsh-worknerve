@@ -980,3 +980,178 @@ test('Phase B Stage 1: session workScope filters map/layers/calendar, preserves 
     assert.equal(r.context().origin, undefined);
   }
 });
+
+test('W1-C read-only viewport(), allowedLayerIds(), context flags, setScroll() and encapsulated commands', () => {
+  for (const key of ['window', 'document', 'requestAnimationFrame', 'cancelAnimationFrame'])
+    assert.equal(typeof globalThis[key], 'undefined');
+  const v1 = make(1);
+  const custom = [{
+    id: 'qa.retest',
+    label: 'QA Retest',
+    targets: [{ requirementId: 'R-104', kind: 'task', id: 'T-104-3-3' }]
+  }];
+  const owner = new AbortController();
+  const s = createObservation(v1, custom, owner.signal);
+
+  // allowedLayerIds includes built-ins and valid custom adapter layers
+  const ids = s.allowedLayerIds();
+  assert.equal(ids.has('tasks'), true);
+  assert.equal(ids.has('documents'), true);
+  assert.equal(ids.has('activity'), true);
+  assert.equal(ids.has('adapter/qa.retest'), true);
+
+  // Overview context flags & read-only viewport()
+  assert.equal(s.context().canGoToMap, false);
+  assert.equal(s.context().canGoToPhase, false);
+  const vp0 = s.viewport();
+  assert.ok(vp0);
+  assert.deepEqual(vp0.size, { width: 1440, height: 780 });
+  assert.equal(vp0.local, undefined);
+  assert.equal(vp0.whole, undefined);
+  assert.equal(vp0.moving, false);
+  assert.equal(vp0.navigating, false);
+  assert.equal(vp0.aligned, true);
+  assert.ok(vp0.visible.length > 0);
+  assert.equal(vp0.requirementAt(vp0.size.height / 2) !== undefined, true);
+
+  // Encapsulated resize, setIndexOpen, setReduceMotion, pan, zoom
+  s.resize({ width: 1200, height: 640 });
+  assert.deepEqual(s.viewport().size, { width: 1200, height: 640 });
+  s.setIndexOpen(false);
+  assert.equal(s.viewport().aligned, false);
+  s.setIndexOpen(true);
+  assert.equal(s.viewport().aligned, true);
+  s.setReduceMotion(true);
+  assert.equal(s.camera.reduceMotion, true);
+  assert.equal(s.pan(40, 0), 0);
+  assert.equal(typeof s.zoom({ x: 600, y: 320 }, 1.15, 'both', true), 'boolean');
+
+  // setScroll is a no-op on overview (no selected key)
+  let notices = 0;
+  const off = s.subscribe(() => notices++);
+  assert.equal(s.setScroll(120), false);
+  assert.equal(notices, 0);
+
+  // Context flags across requirement -> phase -> task
+  assert.equal(s.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+  assert.equal(s.context().canGoToMap, true);
+  assert.equal(s.context().canGoToPhase, false);
+  assert.equal(s.viewport().whole?.row.r.id, 'R-104');
+
+  assert.equal(s.visit({ kind: 'phase', id: 'PH-104-3', req: 'R-104' }), 'done');
+  assert.equal(s.context().canGoToMap, true);
+  assert.equal(s.context().canGoToPhase, false);
+  assert.equal(s.viewport().local?.stage.id, 'PH-104-3');
+
+  assert.equal(s.visit({ kind: 'task', id: 'T-104-3-3', req: 'R-104', phase: 'PH-104-3' }), 'done');
+  assert.equal(s.context().canGoToMap, true);
+  assert.equal(s.context().canGoToPhase, true);
+
+  // setScroll records scroll without notifying subscribers, and ignores unchanged value
+  const beforeScrollNotices = notices;
+  assert.equal(s.setScroll(184), true);
+  assert.equal(s.context().camera.scroll, 184);
+  assert.equal(notices, beforeScrollNotices);
+  assert.equal(s.setScroll(184), false);
+
+  // zoomStep(< 1) at frame invokes back(false, false) and clears open details
+  const doc = s.describe({ kind: 'task', id: 'T-104-3-3', req: 'R-104' }).documents[0];
+  assert.equal(s.open(doc), 'done');
+  assert.equal(s.context().details.length, 1);
+  assert.equal(s.viewport().atFrame, true);
+  s.zoomStep(0.8, 'both');
+  assert.equal(s.context().camera.key, 'PH-104-3');
+  assert.deepEqual(s.context().details, []);
+
+  // restore() distinguishes omitted/null vs explicit [] vs valid array vs invalid IDs
+  assert.equal(s.select([]), 'done');
+  const emptyLayersSaved = s.scene();
+  assert.deepEqual(emptyLayersSaved.enabled, []);
+  assert.equal(s.select(['documents']), 'done');
+  assert.equal(s.restore(emptyLayersSaved), true);
+  assert.deepEqual(s.context().enabled, []);
+  const omittedSaved = { ...emptyLayersSaved };
+  delete omittedSaved.enabled;
+  assert.equal(s.restore(omittedSaved), true);
+  assert.equal(s.context().enabled, null);
+  assert.equal(s.restore({ ...emptyLayersSaved, enabled: ['bogus-layer'] }), false);
+  assert.equal(s.context().enabled, null);
+
+  // Fail-closed after revocation (including stale viewport() closures)
+  const staleViewport = s.viewport();
+  owner.abort();
+  assert.equal(s.status, 'revoked');
+  assert.equal(s.viewport(), undefined);
+  assert.equal(s.allowedLayerIds().size, 0);
+  assert.equal(s.setScroll(50), false);
+  assert.equal(s.pan(10, 10), 0);
+  assert.equal(s.zoom({ x: 100, y: 100 }, 1.2), false);
+  assert.equal(staleViewport.locationOf({ kind: 'task', id: 'T-104-3-3', req: 'R-104' }), undefined);
+  assert.equal(staleViewport.requirementAt(300), undefined);
+  off();
+});
+
+test('open inspector follows map dependency visit(follow=true) and back(), rolls back on stop(), and closes on default visit()', async () => {
+  const v = make(1);
+  const t1 = { kind: 'task', id: 'T-101-2-1', req: 'R-101' };
+  const t2 = { kind: 'task', id: 'T-101-1-1', req: 'R-101' };
+
+  // 1. Synchronous (no host): visit(t1) -> open(t1) -> visit(t2, follow=true) -> back()
+  const syncObs = createObservation(v);
+  assert.equal(syncObs.visit(t1), 'done');
+  assert.equal(syncObs.open(t1), 'done');
+  assert.deepEqual(syncObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  assert.equal(syncObs.visit(t2, undefined, false, true), 'done');
+  assert.equal(syncObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(syncObs.context().details.map(d => d.id), ['T-101-1-1']);
+
+  assert.equal(syncObs.back(), 'done');
+  assert.equal(syncObs.context().camera.key, 'T-101-2-1');
+  assert.deepEqual(syncObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  // Returning further to overview clears the open inspector cleanly
+  assert.equal(syncObs.back(), 'done');
+  assert.equal(syncObs.context().camera.key, '');
+  assert.deepEqual(syncObs.context().details, []);
+
+  // Default follow=false (e.g. Inspector "在地图中定位") still closes details
+  assert.equal(syncObs.visit(t1), 'done');
+  assert.equal(syncObs.open(t1), 'done');
+  assert.equal(syncObs.visit(t2), 'done');
+  assert.equal(syncObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(syncObs.context().details, []);
+
+  // 2. Animated (with manual rAF host): follow succeeds, mid-flight stop() rolls back to T-101-2-1, back() restores T-101-2-1
+  const animObs = createObservation(v);
+  const host = createManualHost();
+  animObs.attachHost(host);
+  const pEnter = animObs.visit(t1);
+  host.flush();
+  assert.equal(await pEnter, 'done');
+  assert.equal(animObs.open(t1), 'done');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  // Mid-flight interruption restores origin camera and inspector details cleanly
+  const pInterrupt = animObs.visit(t2, undefined, false, true);
+  assert.equal(host.runNext(host.now() + 80), true);
+  assert.equal(animObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-1-1']);
+  animObs.stop('interrupted');
+  assert.equal(await pInterrupt, 'interrupted');
+  assert.equal(animObs.context().camera.key, 'T-101-2-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+
+  // Completed animated follow -> animated back() restores T-101-2-1 with inspector open
+  const pFollow = animObs.visit(t2, undefined, false, true);
+  host.flush();
+  assert.equal(await pFollow, 'done');
+  assert.equal(animObs.context().camera.key, 'T-101-1-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-1-1']);
+
+  const pBack = animObs.back();
+  host.flush();
+  assert.equal(await pBack, 'done');
+  assert.equal(animObs.context().camera.key, 'T-101-2-1');
+  assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+});
