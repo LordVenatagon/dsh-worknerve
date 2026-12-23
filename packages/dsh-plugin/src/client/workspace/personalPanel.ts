@@ -1,6 +1,7 @@
 import { md } from './data.ts';
 import { msg, term } from './locale.ts';
-import { mapAssignments, mapItem, prerequisiteHint, type MineItem } from './personal.ts';
+import { mapAssignments } from './layerModel.ts';
+import { mapItem, prerequisiteHint, type MineItem } from './personal.ts';
 import { captionWidth } from './rail.ts';
 import { icon, type UI } from './ui.ts';
 

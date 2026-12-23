@@ -1,7 +1,8 @@
 import { language, msg, term, weekday } from './locale.ts';
 import { projection, rowPitch } from './geometry.ts';
+import { mapAssignments } from './layerModel.ts';
 import { rowLayerButton } from './layerView.ts';
-import { mapAssignments, mapItem } from './personal.ts';
+import { mapItem } from './personal.ts';
 import { captionWidth } from './rail.ts';
 import { verificationRisk } from './progress.ts';
 import { traceInfo } from './connections.ts';

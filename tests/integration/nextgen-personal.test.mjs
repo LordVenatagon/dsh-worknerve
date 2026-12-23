@@ -4,9 +4,9 @@ import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { personalChanges, taskSubject } from '../../packages/dsh-plugin/src/client/workspace/personalChanges.ts';
 import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
-import { mapAssignments, mapItem, personalWork } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
+import { mapItem, personalWork } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
 import { compactAssignment, mapAssignment } from '../../packages/dsh-plugin/src/client/workspace/personalPanel.ts';
-import { composeLayers, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
+import { composeLayers, indexLayers, mapAssignments } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };

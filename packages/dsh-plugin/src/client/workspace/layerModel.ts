@@ -2,6 +2,7 @@ import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import { dateOf, day, keyOf, md, taskName, type Target, type View } from './data.ts';
 import { msg, term } from './locale.ts';
 import type { Spotlight } from './attention.ts';
+import type { PersonalWork } from './personal.ts';
 import type { Reading } from './signals.ts';
 import { intervalLabel, taskInterval } from './workIntervals.ts';
 
@@ -176,6 +177,12 @@ export function composeLayers(index: LayerIndex, visible: ReadonlySet<string>, e
   return { rows, definitions, enabled, pick, includes, spotlight };
 }
 export type LayerView = ReturnType<typeof composeLayers>;
+
+// The primary action, the +N and its scoped list use the same
+// authorized subset when a layer declares only some of the tasks.
+export function mapAssignments(mine: PersonalWork | undefined, layers: Pick<LayerView, 'includes'>, req: string) {
+  return mine?.byReq.get(req)?.filter(item => layers.includes(req, 'task', item.id)) ?? [];
+}
 
 export type MapGroup = { left: number; width: number; facts: MapFact[] };
 

@@ -1,6 +1,5 @@
 import { dayCount, language, msg, term } from './locale.ts';
 import { day, md, taskName, type Row, type Task, type View } from './data.ts';
-import type { LayerView } from './layerModel.ts';
 
 // Personal work comes only from explicit ownership in the authorized source
 // observation. Recommendations and AI suggestions stay separate. A viewer
@@ -54,12 +53,6 @@ export function mapPriority(item: MineItem, today: string) {
 export function mapItem(items: MineItem[], today: string) {
   return items.reduce<MineItem | undefined>((best, item) =>
     !best || mapPriority(item, today) < mapPriority(best, today) ? item : best, undefined);
-}
-
-// A layer may declare just one task. The primary action, the +N and
-// its scoped list must all operate on that same authorized subset.
-export function mapAssignments(mine: PersonalWork | undefined, layers: Pick<LayerView, 'includes'>, req: string) {
-  return mine?.byReq.get(req)?.filter(item => layers.includes(req, 'task', item.id)) ?? [];
 }
 
 const openStates = new Set(['active', 'blocked', 'ready', 'unknown']);
