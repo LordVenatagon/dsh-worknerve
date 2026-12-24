@@ -658,6 +658,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     replace, read, describe, open, close, previous, visit, followEvent, current, returnToPhase, returnToMap,
     reset, fit, now, filter, setWorkScope, trace, adjacent, locateDay, back, stop, locate, scene, restore, reader, offsets,
     attachHost, setScroll, setIndexOpen, setReduceMotion, setClock, resize, pan, zoom, zoomStep, previewStage,
+    applySlots: (slots: readonly number[]) => ended ? false : nav.applySlots(slots),
     dispose: () => finish('disposed')
   };
 }

@@ -4,7 +4,7 @@
 // and its callbacks into elements, with no React hooks.
 import { msg, term } from '../i18n/locale.ts';
 import { control, icon, type UI } from './ui.ts';
-import { day, md, kinds, keyOf, neighbors, type Filter, type Row, type Target, type View } from '../domain/data.ts';
+import { day, md, kinds, keyOf, neighbors, phaseState, activityState, type Filter, type Row, type Target, type View } from '../domain/data.ts';
 import { dayIndex } from '../map/dayIndex.ts';
 import { layerMenu, layerList } from '../layers/layerView.ts';
 import { recordChoices } from '../map/track.ts';
@@ -38,6 +38,165 @@ export function markTerms(h: AtlasH, text: string, query: string) {
   const escaped = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   return text.split(new RegExp('(' + escaped + ')', 'gi'))
     .map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+}
+
+const PREVIEW_WINDOW = 320;
+
+/** Readable window of a document body. Centered on the first query match when
+ * there is one, otherwise the opening of the text. Line breaks are kept. */
+export function previewExcerpt(text: string, query: string) {
+  const body = text.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n');
+  const lower = body.toLowerCase();
+  let best = -1;
+  for (const term of query.toLowerCase().trim().split(/\s+/)) {
+    if (!term) continue;
+    const at = lower.indexOf(term);
+    if (at >= 0 && (best < 0 || at < best)) best = at;
+  }
+  const start = best < 0 ? 0 : Math.max(0, best - Math.round(PREVIEW_WINDOW * .34));
+  const end = Math.min(body.length, start + PREVIEW_WINDOW);
+  return { matched: best >= 0,
+    text: (start > 0 ? '…' : '') + body.slice(start, end).trim() + (end < body.length ? '…' : '') };
+}
+
+/** Read-only preview of the highlighted search result. Only authorized `v`
+ * facts are shown. Anything the source did not supply stays unknown. */
+export function renderSearchPreview(ctx: Pick<PopoverContext, 'h' | 'v' | 'query' | 'pick' | 'visit' | 'language'>) {
+  const { h, v, query, pick, visit, language } = ctx;
+  const tr = (zh: string, en: string) => language === 'en' ? en : zh;
+  const shell = (...children: unknown[]) => h('aside', { className: 'wn-finder-preview', 'data-search-preview': '',
+    'data-preview-kind': pick?.kind, 'aria-label': tr('预览', 'Preview') }, ...children);
+  if (!pick) return shell(h('p', { className: 'wn-preview-empty' }, tr('选中左侧结果，在这里直接读到内容。', 'Highlight a result to read it here.')));
+  const known = (d?: string) => d ?? msg('日期未知');
+  const reqLabel = (id?: string) => {
+    const r = id ? v.req.get(id) : undefined;
+    return r ? r.id + ' · ' + r.title : id ?? tr('归属未知', 'Owner unknown');
+  };
+  const head = (title: string, badge?: unknown, sub?: unknown) => h('header', { className: 'wn-preview-head' },
+    icon(h, pick.kind, 22),
+    h('div', null, h('strong', null, title), sub ? h('small', null, sub) : null),
+    badge ? h('b', { className: 'wn-preview-badge' }, badge) : null);
+  const facts = (rows: Array<[string, unknown] | false | undefined | null | ''>) => h('dl', { className: 'wn-preview-facts' },
+    rows.flatMap((row, i) => row ? [h('dt', { key: 'k' + i }, row[0]), h('dd', { key: 'v' + i }, row[1])] : []));
+  const footer = (label: string) => h('footer', { className: 'wn-preview-foot' },
+    h('button', { type: 'button', className: 'wn-primary', 'data-search-open': '', onClick: () => visit(pick) }, label, ' ↵'));
+  const locate = tr('定位查看', 'Locate');
+  const people = (ids: readonly string[]) => ids.length ? ids.map(v.name).join('、') : msg('负责人未知');
+
+  if (pick.kind === 'document') {
+    const doc = v.documents.get(pick.id);
+    if (!doc) return shell(head(pick.title, undefined, pick.subtitle), footer(locate));
+    const refs = v.documentRequirements.get(doc.id) ?? [];
+    const owner = pick.req ?? (refs.length === 1 ? refs[0] : undefined);
+    const excerpt = doc.text ? previewExcerpt(doc.text, query) : undefined;
+    return shell(
+      head(doc.title, doc.version, owner ? reqLabel(owner) : refs.length ? refs.join('、') : tr('归属未知', 'Owner unknown')),
+      h('div', { className: 'wn-preview-body' },
+        h('small', { className: 'wn-preview-time' }, msg('更新于 '), v.time(doc.updatedAt)),
+        excerpt
+          ? h('p', { className: 'wn-preview-excerpt', 'data-preview-matched': excerpt.matched ? 'true' : undefined },
+            markTerms(h, excerpt.text, query))
+          : h('p', { className: 'wn-preview-empty' }, tr('该版本只有元数据，没有附带正文。', 'This edition carries metadata only, no body text.'))),
+      footer(tr('打开完整文档', 'Open full document')));
+  }
+  if (pick.kind === 'task') {
+    const t = v.tasks.get(pick.id);
+    if (!t) return shell(head(pick.title, undefined, pick.subtitle), footer(locate));
+    const phase = v.phases.get(t.phaseId);
+    const history = v.taskHistory.get(t.id);
+    const last = history?.[history.length - 1];
+    const scopes = v.testScopes.get(t.id);
+    const docs = v.documentsFor(t).map(id => v.documents.get(id)?.title).filter((s): s is string => !!s);
+    return shell(head(t.title, term(v.result(t)), [reqLabel(t.requirementId), phase?.title].filter(Boolean).join(' · ')),
+      h('div', { className: 'wn-preview-body' }, facts([
+        [msg('负责人'), people(t.ownerIds)],
+        [tr('计划', 'Planned'), known(t.plannedDate)],
+        [tr('实际', 'Actual'), known(t.actualDate)],
+        last && [tr('最近进展', 'Latest'), last.label + ' · ' + v.time(last.at)],
+        ...(scopes ?? []).map((s, i): [string, unknown] => [i ? '' : tr('测试', 'Tests'),
+          [s.source, s.environment, s.version].filter(Boolean).join(' · ') + ' · ' + term(s.outcome)]),
+        docs.length > 0 && [tr('关联资料', 'Documents'), docs.slice(0, 4).join('、') + (docs.length > 4 ? ' +' + (docs.length - 4) : '')]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'requirement') {
+    const row = v.byId.get(pick.id);
+    if (!row) return shell(head(pick.title, undefined, pick.subtitle), footer(locate));
+    const { r } = row;
+    const risks = [row.late && tr('交付超期', 'Overdue'),
+      row.blocked.length > 0 && tr('受阻任务 ', 'Blocked tasks ') + row.blocked.length].filter(Boolean);
+    return shell(head(r.title, r.lifecycle === 'completed' ? tr('已完成', 'Completed') : tr('进行中', 'Active'), r.id),
+      h('div', { className: 'wn-preview-body' }, facts([
+        [tr('系统', 'System'), row.system?.name ?? tr('系统未知', 'System unknown')],
+        [tr('当前阶段', 'Current phase'), row.current?.title ?? (row.activePhases.length ? tr('多个阶段并行', 'Several phases') : tr('阶段未知', 'Phase unknown'))],
+        [tr('计划交付', 'Planned'), r.currentPlan + (r.changes.length ? tr('（改期 ', ' (rescheduled ') + r.changes.length + tr(' 次）', '×)') : '')],
+        r.nextNode && [tr('下一节点', 'Next'), r.nextNode.title + (r.nextNode.plannedDate ? ' · ' + r.nextNode.plannedDate : '')],
+        risks.length > 0 && [tr('风险', 'Risk'), risks.join(' · ')]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'phase') {
+    const p = v.phases.get(pick.id);
+    if (!p) return shell(head(pick.title, undefined, pick.subtitle), footer(locate));
+    const window = (w?: { start: string; end?: string }) => w ? w.start + ' → ' + (w.end ?? msg('日期未知')) : undefined;
+    return shell(head(p.title, term(phaseState[p.state]), reqLabel(p.requirementId)),
+      h('div', { className: 'wn-preview-body' }, facts([
+        [tr('计划', 'Planned'), window(p.plannedWindow) ?? known(p.plannedDate)],
+        [tr('实际', 'Actual'), window(p.actualWindow) ?? known(p.actualDate)],
+        [tr('任务', 'Tasks'), p.tasks.length + (p.tasks.some(t => t.state === 'blocked')
+          ? tr('，其中受阻 ', ', blocked ') + p.tasks.filter(t => t.state === 'blocked').length : '')]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'change') {
+    const at = pick.id.lastIndexOf('/change/');
+    const r = at > 0 ? v.req.get(pick.id.slice(0, at)) : undefined;
+    const c = r?.changes[+pick.id.slice(at + 8)];
+    return shell(head(c ? c.prior + ' → ' + c.next : pick.title, tr('改期记录', 'Reschedule'), r ? reqLabel(r.id) : pick.subtitle),
+      c && h('div', { className: 'wn-preview-body' }, facts([
+        [tr('发生于', 'At'), v.time(c.occurredAt)],
+        [tr('改期依据', 'Basis'), c.basis ? c.basis.label + (c.basis.source ? ' · ' + c.basis.source : '') : tr('改期依据未知', 'Basis unknown')]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'event') {
+    const e = v.events.get(pick.id);
+    return shell(head(e?.label ?? pick.title, e?.type, e ? reqLabel(e.requirementId) : pick.subtitle),
+      e && h('div', { className: 'wn-preview-body' }, facts([
+        [tr('时间', 'Time'), v.time(e.at)],
+        (e.environment || e.version) && [tr('环境 / 版本', 'Env / version'), [e.environment, e.version].filter(Boolean).join(' · ')],
+        e.source && [tr('来源', 'Source'), e.source]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'person') {
+    const p = v.people.get(pick.id);
+    const owned = p ? [...v.tasks.values()].filter(t => t.ownerIds.includes(p.id)) : [];
+    const open = owned.filter(t => t.state !== 'done' && t.state !== 'cancelled').length;
+    return shell(head(p?.name ?? pick.title, p?.role, p ? [p.title, p.team].filter(Boolean).join(' · ') : pick.subtitle),
+      p && h('div', { className: 'wn-preview-body' }, facts([
+        [tr('负责任务', 'Tasks'), owned.length + tr('，未完成 ', ', open ') + open]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'evidence') {
+    const e = v.evidence.get(pick.id);
+    const task = e && v.taskForEvidence(e);
+    return shell(head(e?.label ?? pick.title, undefined, e ? reqLabel(e.requirementId) : pick.subtitle),
+      e && h('div', { className: 'wn-preview-body' }, facts([
+        [tr('观察于', 'Observed'), v.time(e.observedAt)],
+        [tr('来源', 'Source'), e.source ?? tr('来源未知', 'Source unknown')],
+        task && [tr('对应任务', 'Task'), task.title]
+      ])), footer(locate));
+  }
+  if (pick.kind === 'activity') {
+    const a = v.activity.get(pick.id);
+    return shell(head(a ? a.agentName + ' · ' + a.activity : pick.title, a && term(activityState[a.status]), a ? reqLabel(a.requirementId) : pick.subtitle),
+      a && h('div', { className: 'wn-preview-body' },
+        h('small', { className: 'wn-preview-time' }, v.time(a.at)), h('p', { className: 'wn-preview-excerpt' }, a.summary)),
+      footer(locate));
+  }
+  if (pick.kind === 'system') {
+    const s = v.systems.get(pick.id);
+    const count = s ? v.rows.filter(row => row.system?.id === s.id).length : 0;
+    return shell(head(s?.name ?? pick.title, s?.kind, pick.subtitle),
+      s && h('div', { className: 'wn-preview-body' }, facts([[tr('涉及需求', 'Requirements'), String(count)]])), footer(locate));
+  }
+  return shell(head(pick.title, term(kinds[pick.kind]), pick.subtitle), footer(locate));
 }
 
 export interface PopoverContext {
@@ -97,6 +256,7 @@ export interface PopoverContext {
   results: ReturnType<Session['search']>;
   pick?: ReturnType<Session['search']>[number];
   observing: boolean;
+  focusedReq?: string;
 }
 
 export function renderPopover(ctx: PopoverContext) {
@@ -104,7 +264,7 @@ export function renderPopover(ctx: PopoverContext) {
     filters, bundle, recordGroup, stageIds, highlight, scope, allActivity, focus, marks, scoped, axes, zoomOut,
     activeAxis, overview, toggleOverview, LanguagePicker, choice, dark, switchTheme, row, mine, mineReq,
     setMineReq, visit, status, schedule, playing, playButton, motion, allowMotion, pendingAction, send,
-    RecordWindow, range, locateRecord, query, filterText, cursor, setCursor, results, pick, observing } = ctx;
+    RecordWindow, range, locateRecord, query, filterText, cursor, setCursor, results, pick, observing, focusedReq } = ctx;
   const c = nav.c;
   const { syncing, waiting, clock, review, tasks, syncNote, sourceNote } = status;
   const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
@@ -113,7 +273,7 @@ export function renderPopover(ctx: PopoverContext) {
   if (!menu) return null;
   if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': msg('需求索引'), 'data-pane': '',
     className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-  const title = { overlays: msg('图层'), layerItems: msg('图层内容'), records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
+  const title = { overlays: msg('图层'), layerItems: msg('图层内容'), records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), gravity: language === 'en' ? 'Attention gravity & layout' : '关注引力与分布', updates: term(headings[summary.kind]),
     links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作') }[menu];
   return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
     className: 'wn-pop pop-' + menu },
@@ -121,10 +281,11 @@ export function renderPopover(ctx: PopoverContext) {
       menu === 'updates' && returnsToMine && control(h, 'chevron-left', msg('返回我的工作'), previous),
       (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', msg('关闭'), close)),
     menu === 'overlays' && layerMenu(ui),
+    menu === 'gravity' && layerMenu(ui),
     menu === 'layerItems' && bundle && layerList(ui, bundle),
     menu === 'records' && recordGroup && recordChoices(ui, recordGroup, close),
     menu === 'stages' && stageChoices(ui, stageIds, close),
-    menu === 'digest' && summaryStrip(ui, scope, highlight, focus),
+    menu === 'digest' && summaryStrip(ui, scope, highlight, focus, undefined, true),
     menu === 'digest' && focus && marks.get(focus.r.id) && h('div', { className: 'wn-menu' },
       h('button', { type: 'button', onClick: () => { const mark = marks.get(focus.r.id); if (mark) ui.read(mark); } },
         icon(h, 'bookmark'), marks.get(focus.r.id)?.label, icon(h, 'chevron-right', 14))),
@@ -166,7 +327,11 @@ export function renderPopover(ctx: PopoverContext) {
       h('h3', null, row.r.id + ' · ' + row.r.title),
       neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,
         onClick: () => visit({ kind: 'requirement', id: o.r.id }) },
-        h('span', null, o.r.id, ' ', o.r.title, h('small', null, links.join(' / '))), icon(h, 'chevron-right')))),
+        h('span', null, h('strong', null, h('em', null, o.r.id), o.r.title),
+          h('div', { className: 'wn-link-tags' }, links.map((reason, idx) => {
+            const strong = /^(关联需求|上游系统|下游系统|Linked|Upstream|Downstream)/.test(reason);
+            return h('em', { key: idx, className: 'wn-link-tag', 'data-strong': strong ? 'true' : undefined }, reason);
+          }))), icon(h, 'chevron-right')))),
     menu === 'data' && h('div', { className: 'wn-info wn-connection' },
       h('strong', null, schedule || tasks ? msg('独立合成源 · 工作区版本 ') : msg('演示数据 · 版本 '), schedule || tasks ? v.snapshot.version : v.snapshot.sourceRevision),
       clock && h('div', null, clock === 'trial' ? msg('模拟评估日 ') : msg('业务日 '), v.today),
@@ -221,17 +386,30 @@ export function renderPopover(ctx: PopoverContext) {
       h('p', null, msg('按 Ctrl K 查找对象。点击人员、改期或交付物查看详情。今天和时刻按设备本地时间（'), v.displayZone, msg('）显示，计划日期和业务判断沿用来源（'), v.snapshot.businessTimeZone, msg('）。休、班优先显示项目日历安排。点日期可查看来源和中国大陆放假调休安排。'))),
     menu === 'search' && h('div', { className: 'wn-finder' },
       h('div', { className: 'wn-input' }, icon(h, 'search', 22),
-        h('input', { type: 'text', role: 'combobox', placeholder: msg('输入名称、编号或人员'), 'aria-label': msg('搜索业务对象'),
+        h('input', { type: 'text', role: 'combobox',
+          placeholder: focusedReq
+            ? (language === 'en' ? `Search ${focusedReq} docs & tasks, or all…` : `在 ${focusedReq} 手边资料与全图中查找…`)
+            : msg('输入名称、编号或人员'),
+          'aria-label': msg('搜索业务对象'),
           value: query, onChange: (e: { target: HTMLInputElement }) => { filterText(e.target.value); setCursor(0); },
           'aria-expanded': true, 'aria-controls': 'wn-results', 'aria-activedescendant': results[cursor] ? 'wn-' + cursor : undefined }),
         control(h, 'close', msg('关闭'), close)),
-      h('div', { role: 'listbox', id: 'wn-results', className: 'wn-results' }, results.slice(0, Math.max(35, cursor + 4)).map((item, i) =>
-        h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
+      h('div', { className: 'wn-finder-body' },
+      h('div', { role: 'listbox', id: 'wn-results', className: 'wn-results' }, results.slice(0, Math.max(35, cursor + 4)).map((item, i) => {
+        const localHit = !!focusedReq && (item.req === focusedReq || item.id === focusedReq
+          || (item.kind === 'document' && !!v.documentRequirements.get(item.id)?.includes(focusedReq)));
+        return h('button', { type: 'button', key: keyOf(item), role: 'option', id: 'wn-' + i, 'aria-selected': cursor === i,
+          'data-local-context': localHit ? 'true' : undefined,
+          onMouseEnter: () => { if (cursor !== i) setCursor(i); },
           onClick: () => visit(item) }, icon(h, item.kind, 20),
-        h('span', null, h('strong', null, item.title), h('small', null, item.subtitle),
+        h('span', null,
+          h('strong', null, markTerms(h, item.title, query), localHit && h('em', { className: 'wn-result-local' }, language === 'en' ? 'At hand' : '当前')),
+          h('small', null, markTerms(h, item.subtitle, query)),
           item.snippet && h('small', { className: 'wn-result-snippet' }, markTerms(h, item.snippet, query))),
-        h('small', null, term(kinds[item.kind])))),
+        h('small', null, term(kinds[item.kind])));
+      }),
       !results.length && h('p', null, msg('没有找到匹配的内容'))),
+      renderSearchPreview({ h, v, query, pick, visit, language })),
       pick && canCompare(pick.kind) && h('button', { type: 'button', className: 'wn-search-compare',
         'aria-pressed': !!observing, 'data-search-compare': keyOf(pick), 'aria-keyshortcuts': 'Control+Enter Meta+Enter',
         title: pick.title, onClick: () => ui.toggleCompare(pick) },

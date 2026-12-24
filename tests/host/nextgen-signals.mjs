@@ -14,10 +14,15 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   const version = v => expect(app()).toHaveAttribute('data-version', String(v), { timeout: 12000 });
   const pending = n => expect(unread).toHaveAccessibleName(new RegExp(' · ' + n + ' 条未查看$'));
   const origin = await read();
+  await expect(attr('summary-kind', 'overdue').locator('b')).toHaveText('3');
+  await expect(attr('summary-kind', 'near').locator('b')).toHaveText('2');
+  await app().locator('[data-summary-digest]').click();
+  const digest = app().locator('.pop-digest');
   const counts = { overdue: 3, near: 2, nodes: 8, shift: 7, assets: 25 };
   for (const [kind, count] of Object.entries(counts)) {
-    await expect(attr('summary-kind', kind).locator('b')).toHaveText(String(count));
+    await expect(digest.locator('[data-summary-kind="' + kind + '"] b')).toHaveText(String(count));
   }
+  await key('Escape');
   await expect(unread).toHaveAccessibleName('业务动态');
   await expect(app().locator('[data-arrival=true]')).toHaveCount(0);
   const day = d => attr('day-summary', '2026-12-' + d);
@@ -210,7 +215,8 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   await show('07-occurred');
   await key('Escape');
   await assertRestored(origin, 'occurrence');
-  await attr('summary-kind', 'shift').click();
+  await app().locator('[data-summary-digest]').click();
+  await app().locator('.pop-digest [data-summary-kind="shift"]').click();
   await attr('signal', 'R-103/change/0').click();
   await locate('定位新计划', centerAt('2026-12-30', .5));
   await expect(attr('located', 'R-103/change/0')).toContainText('当前计划 12/30');

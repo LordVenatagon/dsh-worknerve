@@ -1,11 +1,12 @@
-import { msg, runCount, term } from '../i18n/locale.ts';
+import { language, msg, runCount, term } from '../i18n/locale.ts';
 import { readyProgress } from '../camera/stageSwipe.ts';
+import { atHandContext } from './focusSpotlight.ts';
 import { day, keyOf, md, phaseState, taskName, type Target } from '../domain/data.ts';
 import { phaseLabels, phaseSummary } from '../domain/phaseTime.ts';
 import { comparisons, phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { clamp, projection, unit, type Branch } from '../domain/geometry.ts';
 import { eventLinks } from '../domain/eventLinks.ts';
-import { eventText, observedAt, relevance, tone } from '../domain/moments.ts';
+import { eventText, observedAt, relevance, taskMoments, tone } from '../domain/moments.ts';
 import { captionWidth, packCaptions } from '../domain/rail.ts';
 import { stageContext } from '../layers/layerView.ts';
 import { chronology } from './journal.ts';
@@ -250,6 +251,187 @@ function recordLinks(ui: UI, b: Branch) {
       } }, icon(h, target.kind, 14), h('span', null, h('b', null, caption), title))));
 }
 
+function shelfItems(ui: UI, focus: Focus) {
+  const { stage, branch } = focus;
+  if (!branch) return [];
+  const req = branch.req;
+  return atHandContext(ui.v, stage.source, branch.source)
+    .filter(item => ui.layers.includes(item.target.req ?? req, item.target.kind, item.target.id));
+}
+
+/** `spotted` is the map's own recommendation when it is already one of the
+ * shelf's items: it is rendered once, here, instead of as a second button. */
+function atHandShelf(ui: UI, items: ReturnType<typeof shelfItems>, spotted?: ReturnType<UI['marks']['get']>) {
+  const { h, open, unread } = ui;
+  if (!items.length) return null;
+  const en = language() === 'en';
+  const fresh = new Set(items.filter(item =>
+    (ui.nav.world.today.readings.byTarget.get(item.key) ?? []).some(r => unread.has(r.key))).map(item => item.key));
+  // One calm line, scoped to this task: the newest material that has not been looked at.
+  const news = items.find(item => fresh.has(item.key));
+  const whisper = news && (news.target.kind === 'change'
+    ? (en ? 'Delivery date adjusted · check why' : '交付已调整 · 点击核对')
+    : news.target.kind === 'document'
+      ? (en ? `${news.tag} ${news.detail} updated · compare` : `${news.tag} ${news.detail} 已更新 · 点击对照`)
+      : (en ? `${news.tag} updated · open` : `${news.tag} 有更新 · 点击查看`));
+  return h('div', { className: 'wn-at-hand', 'aria-label': en ? 'At-hand references' : '手边依据' },
+    h('div', { className: 'wn-at-hand-head' },
+      h('span', null, en ? 'At hand' : '就在手边'),
+      h('small', null, en ? 'Ctrl K to search inside' : 'Ctrl K 搜文档段落')),
+    news && whisper && h('button', { type: 'button', className: 'wn-at-hand-whisper', 'data-at-hand-whisper': news.target.id,
+      title: news.reason, onClick: () => open(news.target) },
+      h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true }), h('span', null, whisper)),
+    items.map(item => {
+      const mark = spotted && keyOf(spotted.target) === item.key ? spotted : undefined;
+      const clauses = item.target.kind === 'document' ? item.clauses?.slice(0, 3) : undefined;
+      return h('div', { key: item.key, className: 'wn-at-hand-entry' },
+        h('button', {
+          type: 'button',
+          className: 'wn-at-hand-item',
+          'data-at-hand': item.target.id,
+          'data-spot': mark?.target.id,
+          'data-fresh': fresh.has(item.key) ? 'true' : undefined,
+          title: mark?.reason ?? item.reason,
+          'aria-label': `${item.tag} · ${item.title} · ${item.detail}`,
+          onClick: () => mark ? ui.read(mark) : open(item.target)
+        },
+        icon(h, item.target.kind, 15),
+        h('span', null,
+          h('b', null, item.title, fresh.has(item.key) && h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true })),
+          h('small', null, item.tag, ' · ', item.detail)),
+        icon(h, 'chevron-right', 13)),
+        !!clauses?.length && h('div', { className: 'wn-clause-row', role: 'group',
+          'aria-label': (en ? 'Jump to clause in ' : '直达条款 · ') + item.title },
+        clauses.map(clause => h('button', { key: clause, type: 'button', className: 'wn-clause-chip', 'data-clause': clause,
+          title: (en ? 'Open at "' : '打开并定位到「') + clause + (en ? '"' : '」'),
+          onClick: () => open({ ...item.target, match: clause }) }, clause))));
+    }));
+}
+
+type Shelf = ReturnType<typeof shelfItems>;
+
+function freshKeys(ui: UI, items: Shelf) {
+  return new Set(items.filter(item =>
+    (ui.nav.world.today.readings.byTarget.get(item.key) ?? []).some(r => ui.unread.has(r.key))).map(item => item.key));
+}
+
+/** A task link rendered as a spatial card; keeps the `wn-work-link` contract. */
+function spatialLinks(ui: UI, b: Branch, from: boolean) {
+  const { h, nav, v } = ui;
+  return [...(from ? v.prerequisites : v.dependents).get(b.id) ?? []].map(id => {
+    const task = v.tasks.get(id), node = nav.nodes.get(id);
+    const p = task && v.phases.get(task.phaseId);
+    if (!node || !task || !p || !ui.layers.includes(task.requirementId, 'task', task.id)) return null;
+    const status = v.result(task);
+    return h('button', { key: id, type: 'button', 'data-go': id, className: 'wn-work-link wn-spatial-card wn-spatial-link',
+      onClick: () => ui.visit(node), title: task.title + ' · ' + term(status) },
+      icon(h, from ? 'chevron-left' : 'arrow', 16), h('span', null,
+        h('small', null, from ? msg('依赖') : msg('影响'), ' · ', p.title, task.requirementId !== b.req ? ' · ' + task.requirementId : ''),
+        h('b', null, taskName(task, p)),
+        h('small', { className: 'wn-link-state', 'data-tone': tone(status) }, term(status))));
+  }).filter(Boolean);
+}
+
+function docCard(ui: UI, item: Shelf[number], fresh: boolean, mark?: ReturnType<UI['marks']['get']>) {
+  const { h, open } = ui;
+  const en = language() === 'en';
+  const clauses = item.target.kind === 'document' ? item.clauses?.slice(0, 3) : undefined;
+  return h('div', { key: item.key, className: 'wn-spatial-card wn-doc-card', 'data-fresh': fresh ? 'true' : undefined },
+    h('button', { type: 'button', className: 'wn-card-main', 'data-at-hand': item.target.id,
+      'data-spot': mark?.target.id, title: mark?.reason ?? item.reason,
+      'aria-label': `${item.tag} · ${item.title} · ${item.detail}`,
+      onClick: () => mark ? ui.read(mark) : open(item.target) },
+    icon(h, item.target.kind, 16),
+    h('span', { className: 'wn-card-text' },
+      h('b', null, item.title, fresh && h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true })),
+      h('small', null, item.tag, ' · ', item.detail),
+      fresh && h('em', { className: 'wn-card-fresh' }, en ? 'Just revised · touches this task' : '刚修订 · 涉及本任务'),
+      !!item.excerpt && h('span', { className: 'wn-excerpt' }, item.excerpt))),
+    !!clauses?.length && h('div', { className: 'wn-clause-row', role: 'group',
+      'aria-label': (en ? 'Jump to clause in ' : '直达条款 · ') + item.title },
+    clauses.map(clause => h('button', { key: clause, type: 'button', className: 'wn-clause-chip', 'data-clause': clause,
+      title: (en ? 'Open at "' : '打开并定位到「') + clause + (en ? '"' : '」'),
+      onClick: () => open({ ...item.target, match: clause }) }, clause))));
+}
+
+/** Left zone: what this task stands on, plus the specs to read before acting. */
+function upstreamZone(ui: UI, focus: Focus, shelf: Shelf, spotted?: ReturnType<UI['marks']['get']>) {
+  const { h } = ui;
+  const branch = focus.branch!;
+  const en = language() === 'en';
+  const fresh = freshKeys(ui, shelf);
+  const docs = shelf.filter(item => item.target.kind === 'document');
+  const tasks = spatialLinks(ui, branch, true);
+  return h('div', { className: 'wn-spatial-col is-upstream', 'data-zone': 'upstream' },
+    h('h3', { className: 'wn-spatial-head' }, en ? '← Upstream & specs' : '← 上游依据与规范'),
+    tasks, docs.map(item => docCard(ui, item, fresh.has(item.key),
+      spotted && keyOf(spotted.target) === item.key ? spotted : undefined)),
+    !tasks.length && !docs.length && h('p', { className: 'wn-spatial-empty' }, en ? 'No upstream task or spec linked' : '暂无上游任务或规范文档'));
+}
+
+/** Center zone: today's commitment, drift and advisory signals, then the run history when it exists. */
+function nowZone(ui: UI, focus: Focus, shelf: Shelf, executed: boolean) {
+  const { h, v, open } = ui;
+  const { stage } = focus;
+  const b = focus.branch!;
+  const t = b.source;
+  const en = language() === 'en';
+  const status = v.result(t);
+  const dates = [t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '',
+    t.plannedDate && t.actualDate && t.plannedDate !== t.actualDate ? msg('原计划 ') + md(t.plannedDate) : ''].filter(Boolean).join('  ·  ');
+  const shifts = shelf.filter(item => item.target.kind === 'change');
+  const agents = t.agentActivityIds.flatMap(id => {
+    const a = v.activity.get(id);
+    return a && ui.layers.includes(b.req, 'activity', id) ? [a] : [];
+  });
+  const card = h('section', { className: 'wn-spatial-card wn-now-card', 'data-now': t.id, 'data-compact': executed ? 'true' : undefined },
+    h('div', { className: 'wn-now-line' },
+      h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, term(status)),
+      !!dates && h('small', null, dates),
+      h('small', null, t.ownerIds.length ? t.ownerIds.map(id => v.name(id)).join('、') : msg('负责人未知'))),
+    shifts.map(item => h('button', { key: item.key, type: 'button', className: 'wn-now-shift', 'data-now-shift': item.target.id,
+      title: item.reason, onClick: () => open(item.target) },
+    icon(h, 'change', 14), h('span', null, item.title, ' · ', item.detail), icon(h, 'chevron-right', 13))),
+    agents.map(a => h('button', { key: a.id, type: 'button', className: 'wn-now-agent', 'data-now-agent': a.id,
+      title: a.summary, onClick: () => open({ kind: 'activity', id: a.id, req: b.req }) },
+    icon(h, 'activity', 14), h('span', null, h('b', null, a.agentName, ' · ', a.activity), h('small', null, a.summary)),
+    h('em', { className: 'wn-advisory' }, en ? 'Advisory only' : '仅供参考'))),
+    !executed && h('p', { className: 'wn-spatial-empty' }, en ? 'No run log yet. Records will appear here by time once work starts.' : '尚无执行日志，开始记录后将按时间呈现于此'));
+  return h('div', { className: 'wn-spatial-col is-now', 'data-zone': 'now', 'data-empty': executed ? undefined : 'true' },
+    h('h3', { className: 'wn-spatial-head' }, en ? '● Now & changes' : '● 此刻进展与变更'),
+    card, chronology(ui, stage, b));
+}
+
+/** Right zone: the concrete things that wait on this task. */
+function downstreamZone(ui: UI, focus: Focus) {
+  const { h, v, open } = ui;
+  const { stage } = focus;
+  const b = focus.branch!;
+  const en = language() === 'en';
+  const tasks = spatialLinks(ui, b, false);
+  const verify = stage.source.kind === 'verification' ? undefined
+    : v.req.get(b.req)?.phases.find(p => p.kind === 'verification' && p.id !== stage.source.id);
+  const cov = verify && ui.layers.includes(b.req, 'phase', verify.id) ? verificationCoverage(v, b.req, verify.id) : undefined;
+  return h('div', { className: 'wn-spatial-col is-downstream', 'data-zone': 'downstream' },
+    h('h3', { className: 'wn-spatial-head' }, en ? 'Downstream →' : '下游触点 →'),
+    tasks,
+    !!cov && !!verify && cov.total > 0 && h('button', { type: 'button', className: 'wn-spatial-card wn-pulse-card', 'data-downstream-pulse': verify.id,
+      title: cov.phaseTitle, onClick: () => open({ kind: 'phase', id: verify.id, req: b.req }) },
+    icon(h, 'arrow', 14), h('span', null, en
+      ? `Downstream ${cov.phaseTitle} · ${cov.passed}/${cov.total} passed · peek`
+      : `下游 ${cov.phaseTitle} · ${cov.passed}/${cov.total} 项通过 · 点击轻看`)),
+    !tasks.length && !cov && h('p', { className: 'wn-spatial-empty' }, en ? 'Nothing downstream depends on this yet' : '暂无下游依赖此任务'));
+}
+
+function searchButton(ui: UI) {
+  const { h } = ui;
+  const en = language() === 'en';
+  return h('button', { type: 'button', className: 'wn-aside-search', 'data-aside-search': '',
+    onClick: (e: { currentTarget: EventTarget | null }) => (e.currentTarget as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })) },
+  icon(h, 'search', 14), en ? 'Ctrl K search this requirement' : 'Ctrl K 搜当前需求文档');
+}
+
 function releasePanel({ v, h, nav, layers, visit }: UI, check: NonNullable<ReturnType<typeof releaseReadiness>>) {
   const gap = check.coverage !== 'complete';
   const pending = check.blockers.concat(check.other);
@@ -258,6 +440,7 @@ function releasePanel({ v, h, nav, layers, visit }: UI, check: NonNullable<Retur
     if (node) visit(node);
   };
   return h('section', { className: 'wn-readiness', 'data-readiness': check.phaseId,
+    'data-ready-state': gap || pending.length ? 'blocked' : 'clear',
     'data-check-coverage': check.coverage, 'aria-label': msg('发布前验证检查') },
     h('div', null, check.groups.length ? check.groups.map(({ phase, tasks, passed }) =>
       h('button', { type: 'button', key: phase.id, className: 'wn-verification',
@@ -309,12 +492,23 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     f.target.kind !== 'task' && f.phases.includes(stage.id) && !placed.has(keyOf(f.target)));
   const readiness = !branch && stage.source.kind === 'release'
     ? releaseReadiness(v, route.row.r.id, stage.id) : undefined;
+  const releaseBlocked = !!(readiness && (readiness.coverage !== 'complete' || readiness.blockers.length + readiness.other.length > 0));
   const height = clamp((nav.d.height - 100 - (readiness ? 72 : 0)) / Math.max(4, list.length), 108, 152);
   const key = branch?.key ?? stage.key;
+  const shelf = shelfItems(ui, focus);
+  const mark = branch ? ui.marks.get(branch.req) : undefined;
+  // On wide screens the recommendation lives in the shelf when it is already one of its items.
+  const spotted = !!mark && !!nav.gutter && mark.target.kind !== 'event' && v.places.has(keyOf(mark.target))
+    && shelf.some(item => item.key === keyOf(mark.target));
+  // Desktop single-task canvas: upstream | now | downstream. `layers=none` keeps the bare record.
+  const spatial = !!branch && !!nav.gutter && ui.layers.enabled?.length !== 0;
+  const moments = spatial ? taskMoments(v, branch, ui.layers, nav.c.event).moments : [];
+  const executed = moments.some(m => m.event);
   const neighbor = nav.preview && route.stops[route.stops.indexOf(stage) + Math.sign(nav.preview)];
   const progress = Math.min(1, Math.abs(nav.preview) / readyProgress);
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
     'data-ink': route.row.hue, 'data-explore': stage.key, 'data-name': stage.source.title,
+    'data-release-blocked': releaseBlocked ? 'true' : undefined,
     'aria-label': route.row.r.title + ' · ' + stage.source.title,
     style: { '--gutter': nav.gutter + 'px', '--pitch': height + 'px' } },
     small && branch && taskNameplate(ui, focus, branch, links),
@@ -344,7 +538,16 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
         'data-stage-fact': f.target.id, onClick: () => ui.layers.visit(f.target) },
         icon(h, f.target.kind), h('b', null, f.title), h('span', null, f.detail), h('time', null, f.stamp))),
       tracks,
-      branch && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
+      branch && spatial && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
         recordLinks(ui, branch), testResults(ui, branch.source),
-        ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus), connections(ui, branch)), chronology(ui, stage, branch))));
+        !spotted && ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus), searchButton(ui)),
+      h('div', { className: 'wn-work-main' },
+        h('section', { className: 'wn-spatial-canvas', 'data-spatial-task': branch.id, 'data-journal': moments.length ? 'true' : undefined,
+          'aria-label': language() === 'en' ? 'Task context' : '任务上下文' },
+        upstreamZone(ui, focus, shelf, spotted ? mark : undefined), nowZone(ui, focus, shelf, executed), downstreamZone(ui, focus)))),
+      branch && !spatial && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
+        recordLinks(ui, branch), testResults(ui, branch.source),
+        !spotted && ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus),
+        !small && atHandShelf(ui, shelf, spotted ? mark : undefined),
+        connections(ui, branch)), chronology(ui, stage, branch))));
 }

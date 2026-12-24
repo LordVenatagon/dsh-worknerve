@@ -1,7 +1,7 @@
 import { mapAssignment, type compactAssignment } from './personalPanel.ts';
-import { changeId, changeLabel, day, md, type Row, type View } from '../domain/data.ts';
+import { changeId, changeLabel, day, md, taskName, type Row, type View } from '../domain/data.ts';
 import { clamp, mix, projection, rowPitch, smooth, unit, type Route } from '../domain/geometry.ts';
-import { msg } from '../i18n/locale.ts';
+import { language, msg, term } from '../i18n/locale.ts';
 import { phaseSummary } from '../domain/phaseTime.ts';
 import { captionWidth } from '../domain/rail.ts';
 import { verificationRisk } from '../domain/progress.ts';
@@ -39,11 +39,70 @@ export function inspectTime(ui: UI) {
 export type NameSlot = { left: number; width: number; above?: boolean;
   mine?: ReturnType<typeof compactAssignment>; riskInTitle?: boolean };
 
+export type RiskPeekItem = {
+  id: string;
+  title: string;
+  status: string;
+  owners: string;
+  reason?: string;
+  phase?: string;
+  tone: 'fail' | 'blocked';
+};
+
 export function stageRisk(v: View, row: Row) {
   const check = verificationRisk(v, row.r.id, row.current);
   const otherStage = !check && row.blocked.length > 0 && !row.current?.tasks.some(t => t.state === 'blocked');
   const atRisk = check || (otherStage ? msg('其他阶段有受阻任务') : row.blocked.length ? msg('有受阻任务') : '');
   return { check, atRisk, otherStage };
+}
+
+export function stageRiskDetails(v: View, row: Row): RiskPeekItem[] {
+  const items: RiskPeekItem[] = [];
+  const seen = new Set<string>();
+  const addTask = (t: Row['all'][number], phase?: Row['r']['phases'][number], isFail = false) => {
+    if (seen.has(t.id)) return;
+    seen.add(t.id);
+    const scopes = v.testScopes.get(t.id) ?? [];
+    const failedScope = scopes.find(s => s.outcome === '未通过' || s.outcome === '结果待核');
+    const history = v.taskHistory.get(t.id) ?? [];
+    const latestRiskEvent = [...history].reverse().find(e => e.type === 'test-failed' || e.type === 'blocked');
+    const scopeRun = failedScope?.runs[0];
+    const scopeMeta = failedScope ? [failedScope.environment, failedScope.version].filter(Boolean).join(' ') : '';
+    const baseReason = scopeRun?.label || latestRiskEvent?.label || '';
+    const reason = baseReason + (scopeMeta && !baseReason.includes(scopeMeta) ? (baseReason ? ' · ' : '') + scopeMeta : '');
+    const p = phase ?? v.phases.get(t.phaseId);
+    items.push({
+      id: t.id,
+      title: p ? taskName(t, p) : t.title,
+      status: term(v.result(t)),
+      owners: t.ownerIds.map(v.name).join('、'),
+      reason: reason || undefined,
+      phase: p && p.id !== row.current?.id ? p.title : undefined,
+      tone: isFail || v.checks.get(t.id)?.result === 'failed' ? 'fail' : 'blocked'
+    });
+  };
+  if (row.current?.kind === 'verification') {
+    for (const t of row.current.tasks) {
+      const result = v.checks.get(t.id)?.result ?? (t.state === 'done' ? 'unresolved' : t.state);
+      if (result === 'failed' || result === 'mixed' || result === 'unresolved' || result === 'blocked') {
+        addTask(t, row.current, result === 'failed' || result === 'mixed');
+      }
+    }
+  }
+  for (const t of row.blocked) addTask(t, v.phases.get(t.phaseId), false);
+  return items;
+}
+
+export function stageRiskSummary(header: string, items: readonly RiskPeekItem[]) {
+  if (!items.length) return { title: header, detail: '' };
+  const lines = items.slice(0, 3).map(item => {
+    const meta = [item.status, item.phase, item.owners].filter(Boolean).join(' · ');
+    return item.title + (meta ? ' (' + meta + ')' : '') + (item.reason ? ' — ' + item.reason : '');
+  });
+  return {
+    title: [header, ...lines].join('\n'),
+    detail: lines.join(' | ')
+  };
 }
 
 // Reserve the same space while pointing and reading. Showing a shortcut
@@ -71,18 +130,24 @@ export function timelineLayer(ui: UI, slots?: ReadonlyMap<string, NameSlot>, row
   const defaultPitch = rowPitch * nav.lens.z;
   const focused = nav.nodes.get(ui.hot ?? '')?.req;
   const entries = nav.visible.filter(route => {
-    const pitch = rowHeights?.get(route.row.r.id) ?? defaultPitch;
-    const top = y(route.center.y);
+    const band = ui.rowGeom?.get(route.row.r.id);
+    const pitch = band ? band.height : (rowHeights?.get(route.row.r.id) ?? defaultPitch);
+    const top = band ? band.yCenter : y(route.center.y);
     return nav.visible.length <= 48 || route.row.r.id === focused || top > -pitch * 2 && top < nav.d.height + pitch * 2;
   }).sort((a, b) => a.center.y - b.center.y);
   return h('nav', { className: 'wn-index wn-aligned wn-strip', 'aria-label': msg('需求与当前阶段') },
-    h('div', { className: 'wn-index-list' }, entries.map(route =>
-      timelineHeader(ui, route, y(route.center.y), rowHeights?.get(route.row.r.id) ?? defaultPitch, slots?.get(route.row.r.id)))));
+    h('div', { className: 'wn-index-list' }, entries.map(route => {
+      const band = ui.rowGeom?.get(route.row.r.id);
+      const rowY = band ? band.yCenter : y(route.center.y);
+      const boxH = rowHeights?.get(route.row.r.id) ?? defaultPitch;
+      const bandH = band ? band.height : boxH;
+      return timelineHeader(ui, route, rowY, bandH, slots?.get(route.row.r.id), !!band, boxH);
+    })));
 }
 
 // Keep each heading on a stable reading edge. Panning changes the
 // shared calendar underneath, never the location of the user's task.
-function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: NameSlot) {
+function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: NameSlot, hasBand = false, boxPitch = pitch) {
   const { nav, h, v } = ui;
   const { row, stops, title } = route;
   const { r, current } = row;
@@ -100,8 +165,9 @@ function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: N
   const open = () => ui.visit(title);
   const active = () => ui.current(r.id);
   const isHot = nav.nodes.get(ui.hot ?? '')?.req === r.id;
-  const condensed = !!slot || pitch < 78;
-  const inset = nav.stack.length && y < 98 ? 76 : 26;
+  const basePitch = rowPitch * nav.lens.z;
+  const condensed = !!slot || (hasBand ? basePitch < 78 : pitch < 78);
+  const inset = 26;
   const left = slot?.left ?? inset;
   const selected = stops.find(s => s.key === ui.hot);
   const index = stops.find(s => s.id === current?.id);
@@ -120,17 +186,40 @@ function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: N
     changeLabel(change.prior, change.next)].join(' · ') : '';
   const hover = (id: string) => () => ui.hover(id);
   const reset = () => ui.hover(null);
+  const attn = ui.attention?.rows.get(r.id);
+  const riskHeader = [otherStage ? r.title : stage, atRisk].filter(Boolean).join(' · ');
+  const riskItems = atRisk ? stageRiskDetails(v, row) : [];
+  const { title: riskTitle, detail: riskDetail } = stageRiskSummary(riskHeader, riskItems);
+  const riskPeek = riskItems.length > 0 && h('span', { className: 'wn-risk-peek', role: 'tooltip', 'aria-hidden': true },
+    riskItems.slice(0, 3).map(item => h('span', { key: item.id, className: 'wn-risk-peek-item', 'data-tone': item.tone },
+      h('span', { className: 'wn-risk-peek-head' },
+        h('b', null, item.title),
+        h('em', null, item.status)),
+      (item.owners || item.phase) && h('small', { className: 'wn-risk-peek-meta' },
+        [item.phase, item.owners].filter(Boolean).join(' · ')),
+      item.reason && h('small', { className: 'wn-risk-peek-reason' }, item.reason))));
   const news = pending.length > 0 && h('button', { type: 'button', 'data-row-news': r.id,
     onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 14),
     pending.some(p => p.complete) && h('span', { 'data-attention': 'complete' }, msg('任务完成')), pending.length, msg(' 条新变化'));
+  const firstRisk = riskItems[0];
+  const peakNote = attn?.tier === 'peak' && !condensed && ui.attention?.mode !== 'flat' && pitch >= 120 && firstRisk
+    ? h('div', { className: 'wn-peak-note', 'data-peak-note': r.id, 'data-tone': firstRisk.tone, 'aria-hidden': true },
+      h('i', { className: 'wn-peak-dot' }),
+      h('span', null, (atRisk || firstRisk.status) + ' · ' + firstRisk.title
+        + (firstRisk.owners ? '（' + firstRisk.owners + '）' : '')
+        + (riskItems.length > 1 ? ' +' + (riskItems.length - 1) : '')))
+    : null;
   return h('div', { className: 'wn-entry wn-progress-entry', key: r.id,
     'data-reading': !!read && !condensed, 'data-inspect': !!selected && !condensed, 'data-on-day': cursor == null ? undefined : touched.length > 0,
     'data-hot': isHot, 'data-arrival': ui.live.has(r.id), 'data-pending': !!pending.length,
     'data-complete': pending.some(p => p.complete), 'data-condensed': condensed,
     'data-above': slot?.above,
-    style: { top: y - pitch / 2, height: pitch, left, width: slot?.width, right: slot ? 'auto' : undefined,
+    'data-attention-tier': attn?.tier,
+    'data-attention-pop': attn?.popOut ? 'true' : undefined,
+    style: { top: y - boxPitch / 2, height: boxPitch, left, width: slot?.width, right: slot ? 'auto' : undefined,
+      '--attn-weight': attn ? String(attn.weight) : undefined,
       '--dense-label': clamp(Math.floor(pitch * .48), 10, 18) + 'px',
-      '--label': Math.max(14, Math.min(38, pitch / 2 - 15)) + 'px' },
+      '--label': Math.max(12, Math.min(38, pitch / 2 - 14)) + 'px' },
     onFocus: () => { if (y < 0 || y > nav.d.height) nav.pan(0, y - nav.d.height / 2); },
     onMouseEnter: hover(r.id), onMouseLeave: () => { if (!nav.overviewHover) reset(); } },
     h('div', { className: 'wn-entry-main', onMouseEnter: hover(r.id) },
@@ -139,17 +228,24 @@ function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: N
         'aria-label': msg('查看完整需求 · ') + summary, onClick: open },
         h('strong', null, r.title), !condensed && h('small', null, r.id)),
       condensed ? slot?.mine?.button : mapAssignment(ui, r.id),
-      slot?.riskInTitle && h('button', { type: 'button', className: 'wn-stage-risk',
-        'data-stage-risk': r.id, 'data-place': otherStage ? r.id : current?.id,
-        'aria-label': [otherStage ? r.title : stage, atRisk].join(' · '),
-        title: [otherStage ? r.title : stage, atRisk].join(' · '), onClick: otherStage ? open : active }, icon(h, 'alert', 14)),
+      slot?.riskInTitle && h('span', { className: 'wn-risk-wrap' },
+        h('button', { type: 'button', className: 'wn-stage-risk',
+          'data-stage-risk': r.id, 'data-place': otherStage ? r.id : current?.id,
+          'data-risk-detail': riskDetail || undefined,
+          'aria-label': riskHeader,
+          title: riskTitle, onClick: otherStage ? open : active }, icon(h, 'alert', 14)),
+        !slot?.above && riskPeek),
       h('div', { className: 'wn-entry-stage' },
         h('button', { type: 'button', 'data-current': r.id, 'data-place': current?.id ?? r.id,
           'aria-label': [r.title, stage, atRisk].filter(Boolean).join(' · '), onClick: active },
           rank && h('b', null, msg('阶段'), ' ', rank), (!rank || !legible || condensed) && stage),
-        !!atRisk && h('button', { type: 'button', className: 'wn-stage-risk',
-          'aria-label': [otherStage ? r.title : stage, atRisk].join(' · '),
-          onClick: otherStage ? open : active }, icon(h, 'alert', 14), atRisk)),
+        !!atRisk && h('span', { className: 'wn-risk-wrap' },
+          h('button', { type: 'button', className: 'wn-stage-risk',
+            'data-risk-detail': riskDetail || undefined,
+            'aria-label': riskHeader,
+            title: riskTitle,
+            onClick: otherStage ? open : active }, icon(h, 'alert', 14), atRisk),
+          riskPeek)),
       !condensed && known && h('button', { type: 'button', 'data-change': r.id, 'data-arrival': ui.live.has(moved.id),
         'data-changed-at': change.occurredAt, 'aria-label': r.title + ' · ' + changeTitle,
         onMouseEnter: hover(moved.key), onMouseLeave: hover(r.id), onFocus: hover(moved.key), onBlur: reset,
@@ -157,6 +253,15 @@ function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: N
       !condensed && (!known || urgent(deadline)) && h('button', { type: 'button', 'data-due': r.id, className: 'wn-deadline',
         'data-attention': urgent(deadline) ? deadline?.state : undefined, 'data-tone': deadline?.state,
         title: summary, onClick: () => ui.open(title) }, icon(h, 'flag', 14), due),
+      attn?.tier === 'peak' && attn.reason && !condensed && ui.attention?.mode !== 'flat' &&
+        h('span', { className: 'wn-focus-reason', 'data-focus-reason': r.id }, attn.reason),
+      !condensed && ui.toggleFocusPin && h('button', { type: 'button', className: 'wn-focus-pin',
+        'data-focus-pin': r.id, 'aria-pressed': ui.pinnedFocusReq === r.id,
+        title: language() === 'en'
+          ? (ui.pinnedFocusReq === r.id ? 'Clear focus pin' : 'Focus this requirement and pull related items closer')
+          : (ui.pinnedFocusReq === r.id ? '取消聚焦此需求' : '以此需求作为关注中心，自动拉近关联项'),
+        onClick: () => ui.toggleFocusPin!(r.id) },
+        icon(h, 'bookmark', 12), language() === 'en' ? (ui.pinnedFocusReq === r.id ? 'Focused' : 'Focus') : (ui.pinnedFocusReq === r.id ? '已聚焦' : '聚焦')),
       !!read && !condensed && h('span', { className: 'wn-readout', 'data-read-stage': selected?.key }, read),
       rowLayerButton(ui, r.id, condensed || width < 1120),
       !condensed && news,
@@ -167,5 +272,6 @@ function timelineHeader(ui: UI, route: Route, y: number, pitch: number, slot?: N
         icon(h, marker.fixed ? 'bookmark' : marker.target.kind === 'task' ? 'alert' : marker.target.kind, 15), !condensed && marker.label),
       !condensed && automatic && row.docs.length > 0 && h('button', { type: 'button', 'data-row-docs': r.id,
         'aria-label': r.title + ' · ' + row.docs.length + msg(' 份交付物'), title: msg('查看全部 ') + row.docs.length + msg(' 份交付物'),
-        onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'layers', 15), row.docs.length)));
+        onClick: () => ui.summary({ kind: 'assets', req: r.id }) }, icon(h, 'layers', 15), row.docs.length)),
+    peakNote);
 }

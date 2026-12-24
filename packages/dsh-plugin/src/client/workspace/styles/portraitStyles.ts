@@ -33,21 +33,23 @@ export const portraitStyles = `
     padding-inline: 4px; font-size: 13px; font-weight: 650 }
 }
 .wn .wn-compact-summary {
-  height: 43px; gap: 5px; padding: 0 14px; border-top: 1px solid var(--fine);
-  & .wn-totals { flex: 1; justify-content: flex-start; gap: clamp(12px,4.4cqw,28px) }
-  & .wn-totals button, & .wn-open-summary { gap: 5px; height: 40px; font-size: 14px; padding: 0 }
-  & .wn-totals button b { font-size: 15px }
-  & .wn-open-summary { color: var(--muted); gap: 3px; min-width: 46px }
+  height: 43px; gap: 5px; padding: 0 8px; border-top: 1px solid var(--fine);
+  & .wn-totals { flex: 1; justify-content: flex-start; gap: 4px }
+  & .wn-totals button { gap: 3px; height: 28px; font-size: 12px; padding: 0 6px; border-radius: 99px }
+  & .wn-totals button:not(.is-late,.is-due) { padding: 0 3px }
+  & .wn-open-summary { gap: 2px; height: 36px; font-size: 12.5px; padding: 0 2px; color: var(--muted); min-width: 42px }
+  & .wn-totals button b { font-size: 12.5px }
   & .wn-open-summary:has(time) { display: grid; grid-template-columns: 1fr auto; align-content: center;
     justify-items: end; gap: 0 3px; line-height: 1.25 }
-  & .wn-open-summary time { grid-column: 1 / -1; font-size: 12px }
+  & .wn-open-summary time { grid-column: 1 / -1; font-size: 11.5px }
 }
 .wn .pop-digest {
   & .wn-summary-strip, & .wn-totals { display: flex; align-items: stretch; flex-direction: column;
     height: auto; gap: 0; padding: 0; border: none }
   & .wn-summary-strip { padding: 6px 12px 15px; font-size: 15px; white-space: normal }
-  & .wn-totals button { padding: 0 10px; justify-content: space-between; font-size: 15px; min-height: 46px }
-  & .wn-totals button b { font-size: 17px }
+  & .wn-totals button { padding: 0 10px; justify-content: space-between; font-size: 15px; min-height: 44px;
+    height: auto; border-radius: 8px; border: none; background: transparent }
+  & .wn-totals button b { font-size: 16px }
   & .wn-full-nodes { display: block }
   & .wn-short-nodes { display: none }
   & :is(.wn-recent,.wn-away) { display: flex; justify-content: flex-start; padding: 12px 10px;

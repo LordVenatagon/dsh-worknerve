@@ -1,5 +1,6 @@
 import { msg, term } from '../i18n/locale.ts';
 import { phaseState } from '../domain/data.ts';
+import { traceInfo } from '../domain/connections.ts';
 import { calendarMarksFit, clamp, ownsDate, rowPitch, unit, type Route, type Stop } from '../domain/geometry.ts';
 import { phaseSummary, type PhaseBand } from '../domain/phaseTime.ts';
 import { captionWidth } from '../domain/rail.ts';
@@ -92,6 +93,7 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
   const step = overview ? Math.min(inline && !nav.handset ? 26 : 34, roomForTracks)
     : Math.min(34, (focus ? 36 : 64) / Math.max(1, ...bands.map(b => b.lanes)));
   const height = Math.max(2, Math.floor(step - Math.min(step / 4, gap)));
+  const traceMuted = overview && !!nav.c.trace && !traceInfo(nav, route.row);
   const targets = bands.map(({ stage: s, span, start, end, left, right, origin, hit, lane, lanes }) => {
     const hint = phaseHint(route, s);
     const length = right - left;
@@ -126,6 +128,7 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
       short.push({ s, x: (left + right) / 2, y: top, duration, hint, length });
     }
     return h('button', { key: 'range/' + s.id + '/' + span.from, type: 'button', className: 'wn-interval',
+      'data-trace-muted': traceMuted ? 'true' : undefined,
       'data-under-day': ui.dayCursor == null ? undefined : span.from < ui.dayCursor + 1 && span.to > ui.dayCursor,
       'data-stage-lane': lane, 'data-ribbon': mode, 'data-ink': route.row.hue, 'data-stage-span': s.id, 'data-place': s.id,
       'data-phase': tick || !s.date ? s.id : undefined, 'data-stage-start': span.from, 'data-stage-end': span.to,
@@ -153,6 +156,7 @@ export function phaseReferences(ui: UI, route: Route, stages: Stop[], x: Project
   marked: Set<Stop>, focus: boolean, activate: (s: Stop) => void, startsOnly = false) {
   const { h, nav } = ui;
   const width = nav.d.width;
+  const traceMuted = !focus && !!nav.c.trace && !traceInfo(nav, route.row);
   return stages.flatMap(s => {
     if (startsOnly && ![s.timing.plan, s.timing.actual].some(t => t && !t.end)) return [];
     if (startsOnly && !calendarMarksFit(nav.c) && s.timing.bands.length) return [];
@@ -161,6 +165,7 @@ export function phaseReferences(ui: UI, route: Route, stages: Stop[], x: Project
       if (left < 0 || left > width) return null;
       const date = kind === 'date';
       return h('button', { key: kind + '/' + s.id, type: 'button', className: 'wn-stage-mark',
+        'data-trace-muted': traceMuted ? 'true' : undefined,
         style: { left, top: y }, 'data-place': s.id, 'data-ink': route.row.hue, 'data-pin': date ? s.id : undefined,
         'data-stage-open': date ? undefined : s.id, 'data-source': kind, 'data-planned': date && s.timing.milestone?.kind === 'plan',
         'data-phase': date ? s.id : undefined, title: hint, 'aria-label': hint,
