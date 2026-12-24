@@ -26,6 +26,7 @@ import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import {
   assembleEnterpriseSubstrate,
   buildMemberOnboardingChecklist,
+  computeManifestDigest,
   createConfluencePlugin,
   createGitHubPlugin,
   createGitLabPlugin,
@@ -50,6 +51,7 @@ import {
   type ResolvedRelation,
   type RollbackHistoryEntry,
   type RollbackValidationResult,
+  type StoredPersonalCredential,
   type SubjectGrantInfo,
   type WorkshopUpdatePlan
 } from '@worknerve/core/structure';
@@ -80,6 +82,7 @@ export const enterpriseWorkshopTool = 'worknerve_enterprise_workshop';
 export const workshopDiscoverTool = 'worknerve_workshop_discover';
 export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
 export const workshopAssembleAdapterTool = 'worknerve_workshop_assemble_adapter';
+export const workshopPreviewCandidateTool = 'worknerve_workshop_preview_candidate';
 export const workshopDefineLayerTool = 'worknerve_workshop_define_layer';
 export const enterpriseBasePath = '/__worknerve_enterprise';
 export const ENTERPRISE_OFFLINE_PROVIDER = 'worknerve-enterprise-tape';
@@ -236,6 +239,7 @@ export type WorkshopProbePortalInput = Readonly<{
   readProbes?: readonly string[];
   label?: string;
   version?: string;
+  headed?: boolean;
 }>;
 
 export type EnterpriseWorkshopHostDeps = Readonly<{
@@ -827,6 +831,167 @@ export type JsonPortalPluginOptions = Readonly<{
  * Uses strictly `ReadPort` with Auth-B local browser SSO cookies; never touches
  * raw cookies, URLs, or write endpoints.
  */
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function readByPath(obj: unknown, pathSpec: string | undefined): unknown {
+  if (!pathSpec || obj === null || obj === undefined) return undefined;
+  const parts = pathSpec.split('.').map(s => s.trim()).filter(Boolean);
+  let cur: unknown = obj;
+  for (const part of parts) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(part)) return undefined;
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+function extractItemsArray(body: unknown, itemsPath: string | undefined): readonly unknown[] {
+  if (itemsPath) {
+    const found = readByPath(body, itemsPath);
+    return Array.isArray(found) ? found : [];
+  }
+  if (Array.isArray(body)) return body;
+  for (const candidate of ['items', 'data.items', 'data.records', 'records', 'list', 'data.list', 'results']) {
+    const found = readByPath(body, candidate);
+    if (Array.isArray(found)) return found;
+  }
+  return [];
+}
+
+function readMappedString(rec: Readonly<Record<string, unknown>>, fieldPath: string | undefined, fallbacks: readonly string[]): string | undefined {
+  if (fieldPath) {
+    const val = readByPath(rec, fieldPath);
+    if (typeof val === 'string' && val.trim().length > 0) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    return undefined;
+  }
+  for (const fb of fallbacks) {
+    const val = readByPath(rec, fb);
+    if (typeof val === 'string' && val.trim().length > 0) return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  }
+  return undefined;
+}
+
+function resolveDeclarativeState(
+  rawStatus: unknown,
+  statusMap: Readonly<Record<string, unknown>> | undefined,
+  defaults: Readonly<{ doneCode: number; testingCode?: number; defaultPhase: string }>
+): Readonly<{ phase?: string; completion: 'not-complete' | 'complete' | 'cancelled' | 'unknown'; sourceState?: string }> {
+  const key = rawStatus !== undefined && rawStatus !== null ? String(rawStatus).trim() : '';
+  if (key && statusMap && Object.prototype.hasOwnProperty.call(statusMap, key)) {
+    const mapped = asRecord(statusMap[key]);
+    const comp = mapped?.completion;
+    if (comp === 'not-complete' || comp === 'complete' || comp === 'cancelled' || comp === 'unknown') {
+      return Object.freeze({
+        ...(typeof mapped?.phase === 'string' && mapped.phase ? { phase: mapped.phase } : {}),
+        completion: comp,
+        sourceState: key
+      });
+    }
+  }
+  const num = Number(key);
+  if (Number.isFinite(num) && key.length > 0) {
+    if (num === defaults.doneCode) {
+      return Object.freeze({ phase: defaults.testingCode ? 'released' : 'done', completion: 'complete', sourceState: key });
+    }
+    if (defaults.testingCode !== undefined && num === defaults.testingCode) {
+      return Object.freeze({ phase: 'testing', completion: 'not-complete', sourceState: key });
+    }
+    if (num === 40) {
+      return Object.freeze({ phase: 'blocked', completion: 'not-complete', sourceState: key });
+    }
+    return Object.freeze({ phase: defaults.defaultPhase, completion: 'not-complete', sourceState: key });
+  }
+  if (key.length > 0) {
+    const lower = key.toLowerCase();
+    if (['done', 'closed', 'released', 'completed', 'finished'].includes(lower)) {
+      return Object.freeze({ phase: 'done', completion: 'complete', sourceState: key });
+    }
+    if (['cancelled', 'canceled', 'rejected', 'dropped'].includes(lower)) {
+      return Object.freeze({ phase: 'cancelled', completion: 'cancelled', sourceState: key });
+    }
+    return Object.freeze({ phase: lower, completion: 'not-complete', sourceState: key });
+  }
+  return Object.freeze({ phase: defaults.defaultPhase, completion: 'unknown' });
+}
+
+function expandPortalEndpoints(
+  sourceInstanceId: string,
+  baseUrl: string,
+  scopeConfig?: Readonly<Record<string, unknown>>,
+  tokenHeader?: 'private-token' | 'bearer' | 'basic'
+): Record<string, HttpOperationEndpoint> {
+  const out: Record<string, HttpOperationEndpoint> = {};
+  const reqCfg = asRecord(scopeConfig?.reqEndpoint);
+  const todoCfg = asRecord(scopeConfig?.todoEndpoint);
+
+  const reqMethod = reqCfg?.method === 'GET' ? 'GET' : 'POST';
+  const reqPath = typeof reqCfg?.path === 'string' && reqCfg.path.startsWith('/') ? reqCfg.path : '/api/req/query';
+  const reqBodyDefaults = asRecord(reqCfg?.bodyDefaults) ?? (reqMethod === 'POST' ? { page: 1, pageSize: 20 } : undefined);
+
+  const todoMethod = todoCfg?.method === 'GET' ? 'GET' : 'POST';
+  const todoPath = typeof todoCfg?.path === 'string' && todoCfg.path.startsWith('/') ? todoCfg.path : '/api/todo/list';
+  const todoBodyDefaults = asRecord(todoCfg?.bodyDefaults) ?? (todoMethod === 'POST' ? { page: 1, pageSize: 20 } : undefined);
+
+  out[`${sourceInstanceId}::portal.req.query`] = buildDeclarativeEndpoint({
+    method: reqMethod,
+    baseUrl,
+    ...(tokenHeader ? { tokenHeader } : {}),
+    path: reqPath,
+    ...(reqBodyDefaults ? { bodyDefaults: reqBodyDefaults } : {})
+  });
+  out[`${sourceInstanceId}::portal.todo.list`] = buildDeclarativeEndpoint({
+    method: todoMethod,
+    baseUrl,
+    ...(tokenHeader ? { tokenHeader } : {}),
+    path: todoPath,
+    ...(todoBodyDefaults ? { bodyDefaults: todoBodyDefaults } : {})
+  });
+  return out;
+}
+
+function deriveBaseUrlFromTopology(inst: SourceTopologyInstance): string | undefined {
+  const allowedLower = new Set(inst.allowedHosts.map(h => h.toLowerCase()));
+  const declared = asNonEmptyString(inst.scopeConfig?.baseUrl);
+  if (declared && /^https?:\/\//i.test(declared)) {
+    try {
+      const parsed = new URL(declared);
+      if (allowedLower.has(parsed.host.toLowerCase())) {
+        return declared.replace(/\/+$/, '');
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  const firstHost = inst.allowedHosts[0];
+  if (!firstHost) return undefined;
+  const scheme = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(firstHost) ? 'http' : 'https';
+  return `${scheme}://${firstHost}`;
+}
+
+function deriveEndpointsForTopologyInstance(
+  inst: SourceTopologyInstance
+): Record<string, HttpOperationEndpoint> {
+  if (inst.pluginId === 'public.github') return {};
+  const baseUrl = deriveBaseUrlFromTopology(inst);
+  if (!baseUrl) return {};
+  const rawTokenHeader = asNonEmptyString(inst.scopeConfig?.tokenHeader);
+  const tokenHeader = rawTokenHeader === 'private-token' || rawTokenHeader === 'bearer' || rawTokenHeader === 'basic'
+    ? rawTokenHeader
+    : (inst.pluginId === 'public.ical' && inst.authMode === 'token' ? 'bearer' : undefined);
+  const path = asNonEmptyString(inst.scopeConfig?.path) ?? asNonEmptyString(inst.scopeConfig?.feedPath);
+  if (inst.pluginId.startsWith('enterprise.') || inst.pluginId === 'custom.rest-portal') {
+    return expandPortalEndpoints(inst.sourceInstanceId, baseUrl, inst.scopeConfig, tokenHeader);
+  }
+  return expandInstanceEndpoints(inst.sourceInstanceId, {
+    baseUrl,
+    pluginId: inst.pluginId,
+    ...(tokenHeader ? { tokenHeader } : {}),
+    ...(path ? { path } : {})
+  });
+}
+
 export function createJsonPortalPlugin(options: JsonPortalPluginOptions): AdapterPlugin {
   const pluginId = options.pluginId;
   const pluginVersion = options.pluginVersion ?? '1.0.0';
@@ -841,19 +1006,19 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
       protocolVersion: '1.0.0-rc.2',
       sdkVersion: ADAPTER_SDK_VERSION,
       readOnly: true as const,
-      supportedAuthModes: Object.freeze(['browser-session'] as const),
+      supportedAuthModes: Object.freeze(['browser-session', 'token', 'public'] as const),
       operations: Object.freeze([
         {
           key: reqOpKey,
           method: 'POST' as const,
           readOnly: true as const,
-          description: 'Read-only POST query for self-built requirements'
+          description: 'Declarative read-only query (GET/POST) for self-built requirements'
         },
         {
           key: todoOpKey,
           method: 'POST' as const,
           readOnly: true as const,
-          description: 'Read-only POST query for linked & standalone todos'
+          description: 'Declarative read-only query (GET/POST) for linked & standalone todos'
         }
       ]),
       capabilities: Object.freeze([
@@ -892,48 +1057,82 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
         const page = Number(req.pageToken ?? '1');
         const pageSize = Number(req.query.pageSize ?? 20);
         if (req.capabilityKey === 'requirements.read') {
+          const epCfg = asRecord(req.query.reqEndpoint);
+          const fieldMap = asRecord(epCfg?.fieldMap);
+          const statusMap = asRecord(epCfg?.statusMap);
+          const itemsPath = asNonEmptyString(epCfg?.itemsPath);
+          const hasMorePath = asNonEmptyString(epCfg?.hasMorePath);
           const res = await port.read(reqOpKey, { page, pageSize }, ctx.signal);
           if (!res.ok) return res;
           const payload = asRecord(res.value);
           const body = asRecord(payload?.data) ?? payload;
-          const items = Array.isArray(body?.items) ? body.items : [];
+          const items = extractItemsArray(body, itemsPath);
+          const hasMore = Boolean(
+            hasMorePath ? readByPath(body, hasMorePath) : (readByPath(body, 'hasMore') ?? readByPath(body, 'data.hasMore'))
+          );
           return {
             ok: true as const,
             value: Object.freeze({
-              observations: Object.freeze(items.map((item: any) => Object.freeze({
-                source: Object.freeze({
-                  sourceInstanceId: ctx.sourceInstanceId,
-                  resourceType: 'portal.requirement',
-                  externalId: String(item.reqNo)
-                }),
-                record: Object.freeze({ ...item })
-              }))),
-              ...(body?.hasMore ? { nextPageToken: String(page + 1) } : {}),
-              coverage: (body?.hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
-              ...(!body?.hasMore ? { candidateCheckpoint: `portal-req:p${page}:${ctx.observedAt}` } : {})
+              observations: Object.freeze(items.map((rawItem: unknown, idx: number) => {
+                const rec = asRecord(rawItem) ?? {};
+                const extId = readMappedString(rec, asNonEmptyString(fieldMap?.displayId), ['reqNo', 'code', 'key', 'id'])
+                  ?? `req-${page}-${idx}`;
+                return Object.freeze({
+                  source: Object.freeze({
+                    sourceInstanceId: ctx.sourceInstanceId,
+                    resourceType: 'portal.requirement',
+                    externalId: extId
+                  }),
+                  record: Object.freeze({
+                    ...rec,
+                    ...(fieldMap ? { __fieldMap: fieldMap } : {}),
+                    ...(statusMap ? { __statusMap: statusMap } : {})
+                  })
+                });
+              })),
+              ...(hasMore ? { nextPageToken: String(page + 1) } : {}),
+              coverage: (hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
+              ...(!hasMore ? { candidateCheckpoint: `portal-req:p${page}:${ctx.observedAt}` } : {})
             })
           };
         }
         if (req.capabilityKey === 'tasks.read') {
+          const epCfg = asRecord(req.query.todoEndpoint);
+          const fieldMap = asRecord(epCfg?.fieldMap);
+          const statusMap = asRecord(epCfg?.statusMap);
+          const itemsPath = asNonEmptyString(epCfg?.itemsPath);
+          const hasMorePath = asNonEmptyString(epCfg?.hasMorePath);
           const res = await port.read(todoOpKey, { page, pageSize }, ctx.signal);
           if (!res.ok) return res;
           const payload = asRecord(res.value);
           const body = asRecord(payload?.data) ?? payload;
-          const items = Array.isArray(body?.items) ? body.items : [];
+          const items = extractItemsArray(body, itemsPath);
+          const hasMore = Boolean(
+            hasMorePath ? readByPath(body, hasMorePath) : (readByPath(body, 'hasMore') ?? readByPath(body, 'data.hasMore'))
+          );
           return {
             ok: true as const,
             value: Object.freeze({
-              observations: Object.freeze(items.map((item: any) => Object.freeze({
-                source: Object.freeze({
-                  sourceInstanceId: ctx.sourceInstanceId,
-                  resourceType: 'portal.todo',
-                  externalId: String(item.todoNo)
-                }),
-                record: Object.freeze({ ...item })
-              }))),
-              ...(body?.hasMore ? { nextPageToken: String(page + 1) } : {}),
-              coverage: (body?.hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
-              ...(!body?.hasMore ? { candidateCheckpoint: `portal-todo:p${page}:${ctx.observedAt}` } : {})
+              observations: Object.freeze(items.map((rawItem: unknown, idx: number) => {
+                const rec = asRecord(rawItem) ?? {};
+                const extId = readMappedString(rec, asNonEmptyString(fieldMap?.displayId), ['todoNo', 'taskNo', 'code', 'id'])
+                  ?? `todo-${page}-${idx}`;
+                return Object.freeze({
+                  source: Object.freeze({
+                    sourceInstanceId: ctx.sourceInstanceId,
+                    resourceType: 'portal.todo',
+                    externalId: extId
+                  }),
+                  record: Object.freeze({
+                    ...rec,
+                    ...(fieldMap ? { __fieldMap: fieldMap } : {}),
+                    ...(statusMap ? { __statusMap: statusMap } : {})
+                  })
+                });
+              })),
+              ...(hasMore ? { nextPageToken: String(page + 1) } : {}),
+              coverage: (hasMore ? 'partial' : 'complete') as 'partial' | 'complete',
+              ...(!hasMore ? { candidateCheckpoint: `portal-todo:p${page}:${ctx.observedAt}` } : {})
             })
           };
         }
@@ -950,42 +1149,65 @@ export function createJsonPortalPlugin(options: JsonPortalPluginOptions): Adapte
         for (const obs of input.observations) {
           const rec = asRecord(obs.record);
           if (!rec) continue;
+          const fieldMap = asRecord(rec.__fieldMap);
+          const statusMap = asRecord(rec.__statusMap);
           if (obs.source.resourceType === 'portal.requirement') {
-            const statusCode = Number(rec.statusCode);
-            const state = statusCode === 90
-              ? { phase: 'released', completion: 'complete' as const, sourceState: String(statusCode) }
-              : statusCode === 30
-                ? { phase: 'testing', completion: 'not-complete' as const, sourceState: String(statusCode) }
-                : { phase: 'developing', completion: 'not-complete' as const, sourceState: String(statusCode) };
+            const displayId = readMappedString(rec, asNonEmptyString(fieldMap?.displayId), ['reqNo', 'code', 'key', 'id'])
+              ?? obs.source.externalId;
+            const id = readMappedString(rec, asNonEmptyString(fieldMap?.id), ['id', 'reqNo', 'code']) ?? displayId;
+            const title = readMappedString(rec, asNonEmptyString(fieldMap?.title), ['title', 'name', 'summary']) ?? displayId;
+            const rawStatus = asNonEmptyString(fieldMap?.status)
+              ? readByPath(rec, asNonEmptyString(fieldMap?.status))
+              : (rec.statusCode ?? rec.status ?? rec.state);
+            const state = resolveDeclarativeState(rawStatus, statusMap, {
+              doneCode: 90,
+              testingCode: 30,
+              defaultPhase: 'developing'
+            });
+            const plannedDate = readMappedString(rec, asNonEmptyString(fieldMap?.plannedDate), ['plannedDate', 'dueDate', 'releaseDate']);
+            const actualDate = readMappedString(rec, asNonEmptyString(fieldMap?.actualDate), ['actualDate', 'completedDate']);
+            const ownerRef = readMappedString(rec, asNonEmptyString(fieldMap?.owner), ['owner', 'ownerName', 'assignee']);
             requirements.push(Object.freeze({
               kind: 'work.requirement' as const,
-              id: String(rec.id),
-              displayId: String(rec.reqNo),
-              title: String(rec.title),
-              state: Object.freeze(state),
-              ...(typeof rec.plannedDate === 'string' && rec.plannedDate ? { plannedDate: rec.plannedDate } : {}),
-              ...(typeof rec.owner === 'string' && rec.owner ? { ownerRef: rec.owner } : {}),
+              id,
+              displayId,
+              title,
+              state,
+              ...(plannedDate ? { plannedDate } : {}),
+              ...(actualDate ? { actualDate } : {}),
+              ...(ownerRef ? { ownerRef } : {}),
               source: obs.source,
-              evidenceRefs: Object.freeze([`portal:${obs.source.sourceInstanceId}:req:${String(rec.reqNo)}`]),
+              evidenceRefs: Object.freeze([`portal:${obs.source.sourceInstanceId}:req:${displayId}`]),
               groupKey: 'req-status'
             }));
           } else if (obs.source.resourceType === 'portal.todo') {
-            const statusCode = Number(rec.statusCode);
-            const state = statusCode === 90
-              ? { phase: 'done', completion: 'complete' as const, sourceState: String(statusCode) }
-              : { phase: 'in-progress', completion: 'not-complete' as const, sourceState: String(statusCode) };
+            const displayId = readMappedString(rec, asNonEmptyString(fieldMap?.displayId), ['todoNo', 'taskNo', 'code', 'id'])
+              ?? obs.source.externalId;
+            const id = readMappedString(rec, asNonEmptyString(fieldMap?.id), ['id', 'todoNo', 'taskNo']) ?? displayId;
+            const title = readMappedString(rec, asNonEmptyString(fieldMap?.title), ['title', 'name', 'summary']) ?? displayId;
+            const taskType = readMappedString(rec, asNonEmptyString(fieldMap?.taskType), ['todoType', 'taskType', 'type']) ?? 'TASK';
+            const rawStatus = asNonEmptyString(fieldMap?.status)
+              ? readByPath(rec, asNonEmptyString(fieldMap?.status))
+              : (rec.statusCode ?? rec.status ?? rec.state);
+            const state = resolveDeclarativeState(rawStatus, statusMap, {
+              doneCode: 90,
+              defaultPhase: 'in-progress'
+            });
+            const requirementRef = readMappedString(rec, asNonEmptyString(fieldMap?.requirementRef), ['reqNo', 'requirementRef', 'storyCode']);
+            const plannedDate = readMappedString(rec, asNonEmptyString(fieldMap?.plannedDate), ['plannedDate', 'dueDate']);
+            const ownerRef = readMappedString(rec, asNonEmptyString(fieldMap?.assignee), ['assignee', 'owner', 'ownerName']);
             tasks.push(Object.freeze({
               kind: 'work.task' as const,
-              id: String(rec.id),
-              displayId: String(rec.todoNo),
-              taskType: String(rec.todoType ?? 'TASK'),
-              title: String(rec.title),
-              state: Object.freeze(state),
-              ...(typeof rec.reqNo === 'string' && rec.reqNo.length > 0 ? { requirementRef: rec.reqNo } : {}),
-              ...(typeof rec.plannedDate === 'string' && rec.plannedDate ? { plannedDate: rec.plannedDate } : {}),
-              ...(typeof rec.assignee === 'string' && rec.assignee ? { ownerRef: rec.assignee } : {}),
+              id,
+              displayId,
+              taskType,
+              title,
+              state,
+              ...(requirementRef ? { requirementRef } : {}),
+              ...(plannedDate ? { plannedDate } : {}),
+              ...(ownerRef ? { ownerRef } : {}),
               source: obs.source,
-              evidenceRefs: Object.freeze([`portal:${obs.source.sourceInstanceId}:todo:${String(rec.todoNo)}`]),
+              evidenceRefs: Object.freeze([`portal:${obs.source.sourceInstanceId}:todo:${displayId}`]),
               groupKey: 'todo-items'
             }));
           }
@@ -1413,13 +1635,14 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
   const planUpdate = deps.planWorkshopUpdate ?? planWorkshopUpdate;
   const checkRollback = deps.validateSafeRollback ?? validateSafeRollback;
   const compiledEndpoints = compileDeclarativeEndpoints(deps.endpointsConfig);
+  const liveEndpoints: Record<string, HttpOperationEndpoint> = { ...compiledEndpoints };
 
   async function apply(ctx: any) {
     const foundation = await openFoundation({
       businessDbPath: deps.businessDbPath,
       credentialDbPath: deps.credentialDbPath,
       plugins: deps.plugins,
-      endpoints: compiledEndpoints
+      endpoints: liveEndpoints
     });
 
     const skillsDiscovery = discoverBundledSkills(
@@ -1434,6 +1657,49 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     const topologyBySource = new Map<string, SourceTopologyInstance>();
     const activeControllers = new Set<AbortController>();
     let opCounter = 0;
+
+    // Controlled non-reentrant background incremental sync scheduler + expired-auth tracker.
+    const syncSchedule = {
+      intervalSec: 0,
+      timer: undefined as ReturnType<typeof setInterval> | undefined,
+      inFlight: false,
+      runCount: 0,
+      lastSyncAt: undefined as string | undefined,
+      lastSyncOk: undefined as boolean | undefined,
+      expiredAuthSources: [] as string[]
+    };
+
+    function snapshotSyncSchedule() {
+      return Object.freeze({
+        enabled: syncSchedule.intervalSec > 0,
+        intervalSec: syncSchedule.intervalSec,
+        inFlight: syncSchedule.inFlight,
+        runCount: syncSchedule.runCount,
+        ...(syncSchedule.lastSyncAt ? { lastSyncAt: syncSchedule.lastSyncAt } : {}),
+        ...(syncSchedule.lastSyncOk !== undefined ? { lastSyncOk: syncSchedule.lastSyncOk } : {}),
+        expiredAuthSources: Object.freeze([...syncSchedule.expiredAuthSources])
+      });
+    }
+
+    function updateSyncSchedule(intervalSec: number) {
+      if (syncSchedule.timer !== undefined) {
+        clearInterval(syncSchedule.timer);
+        syncSchedule.timer = undefined;
+      }
+      const safeSec = Number.isFinite(intervalSec) && intervalSec > 0
+        ? Math.max(1, Math.min(86_400, Math.floor(intervalSec)))
+        : 0;
+      syncSchedule.intervalSec = safeSec;
+      if (safeSec > 0) {
+        syncSchedule.timer = setInterval(() => {
+          if (closed || syncSchedule.inFlight) return;
+          if (!getActiveGrant(activeSubject) || bindingsByInstance.size === 0) return;
+          void runSyncForSubject(activeSubject).catch(() => undefined);
+        }, safeSec * 1000);
+        if (typeof syncSchedule.timer.unref === 'function') syncSchedule.timer.unref();
+      }
+      return snapshotSyncSchedule();
+    }
 
     const artifactOutputDir = deps.artifactOutputDir
       ?? pathOps.join(pathOps.dirname(deps.businessDbPath), 'documents', 'workshop-artifacts');
@@ -1534,7 +1800,28 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       for (const pkg of installed) {
         for (const inst of pkg.manifest.topology) {
           topologyBySource.set(inst.sourceInstanceId, inst);
-          const plugin = foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
+
+          // Hot-derive HTTP endpoints directly from approved manifest topology so
+          // newly discovered platforms work immediately without hand-editing
+          // endpoints.json or restarting DSH! Explicit endpoints.json still wins
+          // when already declared for the same operation key.
+          const derivedEndpoints = deriveEndpointsForTopologyInstance(inst);
+          for (const [opKey, ep] of Object.entries(derivedEndpoints)) {
+            if (!compiledEndpoints[opKey]) {
+              liveEndpoints[opKey] = ep;
+            }
+          }
+
+          let plugin = foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
+          if (!plugin && (inst.pluginId.startsWith('enterprise.') || inst.pluginId === 'custom.rest-portal')) {
+            const dynamicPortal = createJsonPortalPlugin({
+              pluginId: inst.pluginId,
+              pluginVersion: inst.pluginVersion,
+              ...(inst.targetPlatformVersion ? { serverVersion: inst.targetPlatformVersion } : {})
+            });
+            foundation.pluginRegistry.register(dynamicPortal);
+            plugin = foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
+          }
           if (!plugin) continue;
           const allowedOps = new Set(inst.allowedOperations);
           const boundList: BoundSourceInstance[] = [];
@@ -1695,7 +1982,9 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           accessEpoch: grant.accessEpoch,
           generation: grant.generation
         }) : Object.freeze({ subject, active: false }),
-        checkpoints: Object.freeze(checkpoints)
+        checkpoints: Object.freeze(checkpoints),
+        syncSchedule: snapshotSyncSchedule(),
+        consolePath: `${enterpriseBasePath}/console`
       });
     }
 
@@ -1781,6 +2070,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       }
       const { controller: ac, release } = createScopedAbortController();
       const results: Array<Readonly<Record<string, unknown>>> = [];
+      syncSchedule.inFlight = true;
       try {
         for (const [sourceInstanceId, bindings] of bindingsByInstance.entries()) {
           const primary = bindings[0];
@@ -1829,6 +2119,33 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       };
     }
 
+    function expandSyncUnits(
+      inst: SourceTopologyInstance,
+      capKey: AdapterCapabilityKey
+    ): readonly Readonly<{ scopeKey: string; query: Readonly<Record<string, unknown>> }>[] {
+      const baseQuery = buildSyncQueryForInstance(inst, capKey);
+      const cfg = inst.scopeConfig ?? {};
+      if (capKey === 'code.read' && inst.pluginId === 'public.gitlab' && Array.isArray(cfg.projects)) {
+        const projects = cfg.projects.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+        if (projects.length > 0) {
+          return Object.freeze(projects.map(project => Object.freeze({
+            scopeKey: `${inst.sourceInstanceId}::${project.trim()}`,
+            query: Object.freeze({ ...baseQuery, project: project.trim() })
+          })));
+        }
+      }
+      if (capKey === 'deployments.read' && inst.pluginId === 'public.jenkins' && Array.isArray(cfg.jobs)) {
+        const jobs = cfg.jobs.filter((j): j is string => typeof j === 'string' && j.trim().length > 0);
+        if (jobs.length > 0) {
+          return Object.freeze(jobs.map(job => Object.freeze({
+            scopeKey: `${inst.sourceInstanceId}::${job.trim()}`,
+            query: Object.freeze({ ...baseQuery, job: job.trim() })
+          })));
+        }
+      }
+      return Object.freeze([Object.freeze({ scopeKey: inst.sourceInstanceId, query: baseQuery })]);
+    }
+
     async function runSyncForSubject(subject = activeSubject) {
       const grant = getActiveGrant(subject);
       if (!grant) {
@@ -1845,59 +2162,75 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       }
       const { controller: ac, release } = createScopedAbortController();
       const results: Array<Readonly<Record<string, unknown>>> = [];
+      syncSchedule.inFlight = true;
       try {
         for (const [sourceInstanceId, bindings] of bindingsByInstance.entries()) {
           const inst = topologyBySource.get(sourceInstanceId);
           if (!inst) continue;
           for (const binding of bindings) {
             const capKey = binding.capability.key;
-            const runId = `sync-${++opCounter}-${sourceInstanceId}-${capKey}`;
-            const query = buildSyncQueryForInstance(inst, capKey);
-            const res = await foundation.syncInstancePage({
-              subject,
-              accessEpoch: grant.accessEpoch,
-              generation: grant.generation,
-              binding,
-              request: {
-                capabilityKey: capKey,
-                mode: 'baseline',
-                query
-              },
-              runId,
-              scopeKey: sourceInstanceId,
-              signal: ac.signal
-            });
-            if (res.ok) {
-              results.push(Object.freeze({
-                sourceInstanceId,
-                capability: capKey,
-                ok: true,
-                coverage: res.value.coverage,
-                ...(res.value.candidateCheckpoint ? { candidateCheckpoint: res.value.candidateCheckpoint } : {}),
-                counts: Object.freeze({
-                  requirements: res.value.mapped.requirements?.length ?? 0,
-                  tasks: res.value.mapped.tasks?.length ?? 0,
-                  codeActivities: res.value.mapped.codeActivities?.length ?? 0,
-                  deliveryRecords: res.value.mapped.deliveryRecords?.length ?? 0,
-                  calendars: res.value.mapped.calendars?.length ?? 0
-                })
-              }));
-            } else {
-              results.push(Object.freeze({
-                sourceInstanceId,
-                capability: capKey,
-                ok: false,
-                error: res.error
-              }));
+            const units = expandSyncUnits(inst, capKey);
+            for (const unit of units) {
+              const runId = `sync-${++opCounter}-${unit.scopeKey}-${capKey}`;
+              const res = await foundation.syncInstancePage({
+                subject,
+                accessEpoch: grant.accessEpoch,
+                generation: grant.generation,
+                binding,
+                request: {
+                  capabilityKey: capKey,
+                  mode: 'baseline',
+                  query: unit.query
+                },
+                runId,
+                scopeKey: unit.scopeKey,
+                signal: ac.signal
+              });
+              if (res.ok) {
+                results.push(Object.freeze({
+                  sourceInstanceId,
+                  scopeKey: unit.scopeKey,
+                  capability: capKey,
+                  ok: true,
+                  coverage: res.value.coverage,
+                  ...(res.value.candidateCheckpoint ? { candidateCheckpoint: res.value.candidateCheckpoint } : {}),
+                  counts: Object.freeze({
+                    requirements: res.value.mapped.requirements?.length ?? 0,
+                    tasks: res.value.mapped.tasks?.length ?? 0,
+                    codeActivities: res.value.mapped.codeActivities?.length ?? 0,
+                    deliveryRecords: res.value.mapped.deliveryRecords?.length ?? 0,
+                    calendars: res.value.mapped.calendars?.length ?? 0
+                  })
+                }));
+              } else {
+                results.push(Object.freeze({
+                  sourceInstanceId,
+                  scopeKey: unit.scopeKey,
+                  capability: capKey,
+                  ok: false,
+                  error: res.error
+                }));
+              }
             }
           }
         }
       } finally {
+        syncSchedule.inFlight = false;
         release();
       }
       const graphRes = readAuthorizedGraph(subject);
       const checkpoints = foundation.listCheckpoints(subject);
       const allOk = results.every(r => r.ok === true);
+      syncSchedule.runCount += 1;
+      syncSchedule.lastSyncAt = nowIso();
+      syncSchedule.lastSyncOk = allOk;
+      const expired = new Set<string>();
+      for (const r of results) {
+        if (r.ok === false && asRecord(r.error)?.code === 'unauthenticated') {
+          expired.add(String(r.sourceInstanceId));
+        }
+      }
+      syncSchedule.expiredAuthSources = [...expired].sort();
       return {
         ok: true as const,
         subject,
@@ -2087,6 +2420,652 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       sendJson(res, result, 200);
     });
 
+    async function runLocalBrowserProbe(input: WorkshopProbePortalInput): Promise<Readonly<Record<string, unknown>>> {
+      if (deps.probePortal) return deps.probePortal(input);
+      const cliScript = deps.cliScriptPath ?? process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT;
+      const nodeBin = deps.nodeExecutablePath ?? process.env.WORKNERVE_ENTERPRISE_NODE_BIN ?? process.execPath;
+      if (!cliScript || !fsOps.existsSync(cliScript)) {
+        throw new Error('Browser probe runner not configured (set WORKNERVE_ENTERPRISE_CLI_SCRIPT)');
+      }
+      const probeDir = pathOps.join(artifactOutputDir, '_probe');
+      mkdirSync(probeDir, { recursive: true });
+      const parsed = new URL(input.url);
+      const safeHost = parsed.host.replace(/[^A-Za-z0-9._-]/g, '_');
+      const seq = ++opCounter;
+      const bundleOut = pathOps.join(probeDir, `bundle-${seq}-${safeHost}.json`);
+      const cookieOut = pathOps.join(probeDir, `cookie-${safeHost}.json`);
+      const args = [
+        cliScript,
+        'probe-browser',
+        '--url', input.url,
+        '--out', bundleOut,
+        '--cookie-out', cookieOut
+      ];
+      if (input.loginUrl) args.push('--login-url', input.loginUrl);
+      if (input.label) args.push('--label', input.label);
+      if (input.version) args.push('--version', input.version);
+      if (input.headed === true) args.push('--headed');
+      for (const p of input.readProbes ?? []) {
+        if (typeof p === 'string' && p.trim().length > 0) args.push('--read-probe', p.trim());
+      }
+
+      const probeEnv: Record<string, string | undefined> = { ...process.env };
+      delete probeEnv.ELECTRON_RUN_AS_NODE;
+      if (probeEnv.WORKNERVE_PROBE_USERPROFILE) {
+        probeEnv.USERPROFILE = probeEnv.WORKNERVE_PROBE_USERPROFILE;
+        probeEnv.HOME = probeEnv.WORKNERVE_PROBE_USERPROFILE;
+      }
+      if (probeEnv.WORKNERVE_PROBE_LOCALAPPDATA) {
+        probeEnv.LOCALAPPDATA = probeEnv.WORKNERVE_PROBE_LOCALAPPDATA;
+      }
+      if (probeEnv.WORKNERVE_PROBE_APPDATA) {
+        probeEnv.APPDATA = probeEnv.WORKNERVE_PROBE_APPDATA;
+      }
+
+      const cliJson = await new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
+        const child = spawn(nodeBin, args, {
+          cwd: pathOps.dirname(pathOps.dirname(cliScript)),
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: probeEnv
+        });
+        let stdout = '';
+        let stderr = '';
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch { /* ignore */ }
+          rejectPromise(new Error('probe-browser timed out'));
+        }, input.headed ? 180_000 : 45_000);
+        child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
+        child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
+        child.once('error', err => { clearTimeout(timer); rejectPromise(err); });
+        child.once('close', code => {
+          clearTimeout(timer);
+          if (code !== 0) {
+            return rejectPromise(new Error(`probe-browser exited ${String(code)}: ${stderr.slice(-400) || stdout.slice(-400)}`));
+          }
+          try {
+            resolvePromise(JSON.parse(stdout) as Record<string, unknown>);
+          } catch (error) {
+            rejectPromise(new Error(`Invalid probe-browser output: ${error instanceof Error ? error.message : String(error)}`));
+          }
+        });
+      });
+
+      const bundleRaw = JSON.parse(fsOps.readFileSync(bundleOut, 'utf8')) as Record<string, unknown>;
+      const candidateOps = Array.isArray(bundleRaw.candidateOperations)
+        ? bundleRaw.candidateOperations.map((op: any) => ({
+            key: op.key,
+            method: op.method,
+            path: op.path,
+            responseFieldKeys: Array.isArray(op.responseFieldKeys) ? op.responseFieldKeys.slice(0, 12) : []
+          }))
+        : [];
+      const domClues = Array.isArray(bundleRaw.domSnapshots)
+        ? bundleRaw.domSnapshots.flatMap((snap: any) =>
+            Array.isArray(snap.semanticClues) ? snap.semanticClues : []
+          ).slice(0, 12)
+        : [];
+      const blocked = Array.isArray(bundleRaw.blockedEndpoints)
+        ? bundleRaw.blockedEndpoints.map((b: any) => `${String(b.method ?? 'POST')} ${String(b.path ?? '')} (${String(b.reason ?? 'blocked')})`)
+        : [];
+
+      if (cliJson.cookieCaptured === true) {
+        workshopMetrics.capturedCookiePaths[parsed.host] = cookieOut;
+      }
+
+      return Object.freeze({
+        ok: true,
+        mode: input.headed === true ? 'headed-manual-sso' : 'headless',
+        targetOriginHost: cliJson.targetOriginHost ?? parsed.host,
+        authMode: cliJson.authMode ?? 'browser-session',
+        cookieCapturedLocally: cliJson.cookieCaptured === true,
+        verifiedZeroSecrets: cliJson.verifiedZeroSecrets === true,
+        l0Exchanges: cliJson.l0Exchanges ?? 0,
+        l1Probes: cliJson.l1Probes ?? 0,
+        l2Blocked: cliJson.l2Blocked ?? blocked.length,
+        blockedWriteEndpoints: blocked,
+        candidateOperations: candidateOps,
+        domSemanticClues: domClues,
+        recommendedPortalPlugin: {
+          pluginId: 'enterprise.acme.portal',
+          pluginVersion: '1.0.0',
+          authMode: 'browser-session',
+          allowedOperations: ['portal.req.query', 'portal.todo.list']
+        }
+      });
+    }
+
+    /**
+     * One-click local Auth-B Cookie renewal for an expired browser-session source.
+     * Launches browser probe (headless or --headed for manual SSO/QR/MFA), reads
+     * the captured local cookie file directly inside the host, and persists it to
+     * personal-credentials.sqlite without ever exposing the cookie to any model.
+     */
+    async function renewAuthBCookieForSource(params: Readonly<{
+      subject: string;
+      sourceInstanceId: string;
+      url?: string;
+      loginUrl?: string;
+      headed?: boolean;
+    }>) {
+      const inst = topologyBySource.get(params.sourceInstanceId);
+      const targetUrl = params.url
+        ?? (inst ? deriveBaseUrlFromTopology(inst) : undefined);
+      if (!targetUrl) {
+        return { ok: false as const, error: { code: 'invalid-data', message: 'Missing target url for cookie renewal' } };
+      }
+      const probeRes = await runLocalBrowserProbe({
+        url: targetUrl,
+        ...(params.loginUrl ? { loginUrl: params.loginUrl } : {}),
+        headed: params.headed === true
+      });
+      const host = new URL(targetUrl).host;
+      const cookieFile = workshopMetrics.capturedCookiePaths[host];
+      if (!cookieFile || !fsOps.existsSync(cookieFile)) {
+        return { ok: false as const, error: { code: 'unauthenticated', message: 'Browser login completed without capturing a session cookie' } };
+      }
+      const parsedCookie = JSON.parse(fsOps.readFileSync(cookieFile, 'utf8')) as Record<string, unknown>;
+      const cookieHeader = asNonEmptyString(parsedCookie.cookieHeader);
+      const expiresAt = asNonEmptyString(parsedCookie.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString();
+      if (!cookieHeader) {
+        return { ok: false as const, error: { code: 'unauthenticated', message: 'Captured cookie file lacked cookieHeader' } };
+      }
+      foundation.setCredential(params.subject, params.sourceInstanceId, {
+        mode: 'browser-session',
+        cookieHeader,
+        expiresAt
+      });
+      syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== params.sourceInstanceId);
+      return {
+        ok: true as const,
+        data: Object.freeze({
+          subject: params.subject,
+          sourceInstanceId: params.sourceInstanceId,
+          renewed: true,
+          expiresAt,
+          mode: probeRes.mode
+        })
+      };
+    }
+
+    /**
+     * Ephemeral read-only dry-run preview of an UNAPPROVED candidate manifest.
+     * Never writes to SQLite, never installs into TrustedAssetRegistry, never self-approves.
+     * Lets users inspect real mapped sample records BEFORE approving the digest!
+     */
+    async function previewCandidateManifest(manifestPath: string, subject = activeSubject) {
+      if (!manifestPath || !fsOps.existsSync(manifestPath)) {
+        return { ok: false as const, error: { code: 'invalid-data', message: `Manifest file not found: ${manifestPath}` } };
+      }
+      let manifest: TrustedAssetPackageManifest;
+      try {
+        manifest = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
+      } catch {
+        return { ok: false as const, error: { code: 'invalid-data', message: 'Manifest file is not valid JSON' } };
+      }
+      const secretHit = findForbiddenSecretPath(manifest);
+      if (secretHit) {
+        return { ok: false as const, error: { code: 'invalid-data', message: `Forbidden secret in candidate manifest at ${secretHit}` } };
+      }
+      const valid = validateAssetPackageManifest(manifest);
+      if (!valid.ok) {
+        return { ok: false as const, error: { code: 'invalid-data', message: valid.path ? `${valid.reason} at ${valid.path}` : valid.reason } };
+      }
+      const digest = await computeManifestDigest(manifest);
+
+      const ephemeralEndpoints: Record<string, HttpOperationEndpoint> = { ...liveEndpoints };
+      const ephemeralPlugins = new Map<string, AdapterPlugin>();
+      for (const p of deps.plugins) {
+        ephemeralPlugins.set(`${p.manifest.pluginId}@${p.manifest.pluginVersion}`, p);
+      }
+      for (const inst of manifest.topology) {
+        const derived = deriveEndpointsForTopologyInstance(inst);
+        for (const [k, v] of Object.entries(derived)) {
+          if (!ephemeralEndpoints[k]) ephemeralEndpoints[k] = v;
+        }
+        const pKey = `${inst.pluginId}@${inst.pluginVersion}`;
+        if (!ephemeralPlugins.has(pKey) && (inst.pluginId.startsWith('enterprise.') || inst.pluginId === 'custom.rest-portal')) {
+          ephemeralPlugins.set(pKey, createJsonPortalPlugin({
+            pluginId: inst.pluginId,
+            pluginVersion: inst.pluginVersion,
+            ...(inst.targetPlatformVersion ? { serverVersion: inst.targetPlatformVersion } : {})
+          }));
+        }
+      }
+
+      const transport = createCompositeEnterpriseTransport(ephemeralEndpoints);
+      const grant = getActiveGrant(subject);
+      const { controller: ac, release } = createScopedAbortController();
+      const sourcePreviews: Array<Readonly<Record<string, unknown>>> = [];
+      try {
+        for (const inst of manifest.topology) {
+          const plugin = ephemeralPlugins.get(`${inst.pluginId}@${inst.pluginVersion}`);
+          if (!plugin) {
+            sourcePreviews.push(Object.freeze({ sourceInstanceId: inst.sourceInstanceId, ok: false, error: `Plugin ${inst.pluginId}@${inst.pluginVersion} not found` }));
+            continue;
+          }
+          const allowedOps = new Set(inst.allowedOperations);
+          const allowedHosts = new Set(inst.allowedHosts.map(h => h.toLowerCase()));
+
+          const resolvePreviewCred = (): StoredPersonalCredential | undefined => {
+            if (inst.authMode === 'public') return undefined;
+            if (grant) {
+              const handle = foundation.broker.resolve(subject, inst.sourceInstanceId, inst.authMode);
+              if (handle.ok && handle.value.mode !== 'public') {
+                const mat = foundation.broker.consumeForTrustedTransport(handle.value.handleId);
+                if (mat) return mat;
+              }
+            }
+            if (inst.authMode === 'browser-session') {
+              for (const host of inst.allowedHosts) {
+                const cookiePath = workshopMetrics.capturedCookiePaths[host];
+                if (cookiePath && fsOps.existsSync(cookiePath)) {
+                  const raw = JSON.parse(fsOps.readFileSync(cookiePath, 'utf8')) as Record<string, unknown>;
+                  const cookieHeader = asNonEmptyString(raw.cookieHeader);
+                  const expiresAt = asNonEmptyString(raw.expiresAt) ?? new Date(Date.now() + 3600_000).toISOString();
+                  if (cookieHeader) return { mode: 'browser-session', cookieHeader, expiresAt };
+                }
+              }
+            }
+            return undefined;
+          };
+
+          const previewPort = {
+            async read(operationKey: string, params: Readonly<Record<string, unknown>>, signal: AbortSignal) {
+              if (!allowedOps.has(operationKey)) {
+                return { ok: false as const, error: { code: 'forbidden' as const, message: `Operation ${operationKey} not allowed` } };
+              }
+              const cred = resolvePreviewCred();
+              if (inst.authMode !== 'public' && !cred) {
+                return { ok: false as const, error: { code: 'unauthenticated' as const, message: `No local ${inst.authMode} credential bound for preview` } };
+              }
+              return transport({
+                sourceInstanceId: inst.sourceInstanceId,
+                operationKey,
+                params,
+                allowedHosts: [...allowedHosts],
+                credential: { mode: inst.authMode },
+                signal
+              }, cred);
+            }
+          };
+
+          const runCtx = {
+            runId: `preview-${++opCounter}-${inst.sourceInstanceId}`,
+            instanceId: inst.instanceId,
+            sourceInstanceId: inst.sourceInstanceId,
+            authorizationPartition: subject,
+            accessEpoch: grant?.accessEpoch ?? 'preview',
+            generation: grant?.generation ?? 'preview',
+            scopeKey: inst.sourceInstanceId,
+            observedAt: nowIso(),
+            signal: ac.signal
+          };
+
+          const chk = await plugin.connector.check(runCtx, previewPort);
+          const samples: Record<string, unknown[]> = {};
+          const warnings: string[] = [];
+          if (chk.ok) {
+            for (const cap of plugin.manifest.capabilities) {
+              if (!cap.operationKeys.some(op => allowedOps.has(op))) continue;
+              const units = expandSyncUnits(inst, cap.key);
+              const firstUnit = units[0];
+              if (!firstUnit) continue;
+              const pageRes = await plugin.connector.readPage(
+                runCtx,
+                { capabilityKey: cap.key, mode: 'baseline', query: firstUnit.query },
+                previewPort
+              );
+              if (pageRes.ok) {
+                const mapped = plugin.mapper.map({
+                  observations: pageRes.value.observations,
+                  observedAt: runCtx.observedAt,
+                  sourceInstanceId: inst.sourceInstanceId,
+                  ruleSetRef: `${manifest.packageId}@${manifest.packageVersion}`,
+                  semanticVersionRef: manifest.packageVersion
+                });
+                if (mapped.requirements?.length) {
+                  samples.requirements = mapped.requirements.slice(0, 3).map(r => ({ displayId: r.displayId, title: r.title, state: r.state }));
+                }
+                if (mapped.tasks?.length) {
+                  samples.tasks = mapped.tasks.slice(0, 3).map(t => ({ displayId: t.displayId, title: t.title, requirementRef: t.requirementRef ?? null, state: t.state }));
+                }
+                if (mapped.codeActivities?.length) {
+                  samples.codeActivities = mapped.codeActivities.slice(0, 3).map(c => ({ kind: c.kind, branch: c.branch, title: c.title ?? c.message }));
+                }
+                if (mapped.deliveryRecords?.length) {
+                  samples.deliveryRecords = mapped.deliveryRecords.slice(0, 3).map(d => ({ jobName: d.jobName, status: d.status, branch: d.branch }));
+                }
+                if (mapped.calendars?.length) {
+                  samples.calendars = mapped.calendars.slice(0, 2).map(c => ({ role: c.calendarRole, daysCount: c.days.length }));
+                }
+                if (pageRes.value.observations.length === 0) {
+                  warnings.push(`${cap.key}: 0 observations returned (check itemsPath or query filters)`);
+                }
+              } else {
+                warnings.push(`${cap.key}: ${pageRes.error.code} (${pageRes.error.message ?? ''})`);
+              }
+            }
+          }
+          sourcePreviews.push(Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId,
+            pluginId: inst.pluginId,
+            checkOk: chk.ok,
+            ...(chk.ok ? { status: chk.value.status, serverVersion: chk.value.serverVersion } : { checkError: chk.error }),
+            samples,
+            ...(warnings.length > 0 ? { warnings } : {})
+          }));
+        }
+      } finally {
+        release();
+      }
+
+      return {
+        ok: true as const,
+        data: Object.freeze({
+          status: 'candidate-unapproved',
+          installed: false,
+          packageId: manifest.packageId,
+          packageVersion: manifest.packageVersion,
+          digest,
+          manifestPath,
+          sources: Object.freeze(sourcePreviews)
+        })
+      };
+    }
+
+    function renderOwnerConsoleHtml(): string {
+      return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>WorkNerve 企业工作坊 · 可信本地运维台</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 20px; background: #0f172a; color: #e2e8f0; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  .sub { color: #94a3b8; font-size: 13px; margin-bottom: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; color: #38bdf8; }
+  input, select, button { font: inherit; font-size: 13px; border-radius: 6px; padding: 6px 10px; }
+  input, select { background: #0f172a; color: #f8fafc; border: 1px solid #475569; }
+  button { background: #2563eb; color: #fff; border: none; cursor: pointer; }
+  button.sec { background: #334155; }
+  button.danger { background: #dc2626; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  .item { border-top: 1px solid #334155; padding: 8px 0; font-size: 13px; }
+  .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; background: #334155; }
+  .badge.ok { background: #166534; } .badge.warn { background: #92400e; } .badge.err { background: #991b1b; }
+  pre { background: #020617; padding: 10px; border-radius: 6px; overflow: auto; max-height: 220px; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>WorkNerve 企业工作坊 · 可信本地审批与凭据台</h1>
+<div class="sub">仅对本机 Owner 开放 · 所有凭据直存独立 SQLite，绝不进入模型上下文 · 批准安装自动热生效，无需重启 DSH</div>
+<div class="row">
+  <button id="btn-refresh" class="sec">刷新状态</button>
+  <button id="btn-check">实时探测 Check</button>
+  <button id="btn-sync">立即只读同步 Sync</button>
+  <button id="btn-grant" class="sec">授权当前主体</button>
+  <button id="btn-revoke" class="danger">立即撤销授权</button>
+  <span style="margin-left:auto">后台增量同步(秒, 0=关): <input id="sched-sec" type="number" min="0" value="0" style="width:72px" /> <button id="btn-sched" class="sec">应用调度</button></span>
+</div>
+<div class="grid">
+  <section class="card"><h2>1. 工作坊待审批候选包（人工审核 & 热安装）</h2>
+    <div class="row">审批人：<input id="approver" value="maintainer-zhou" /></div>
+    <div id="candidates">加载中...</div>
+  </section>
+  <section class="card"><h2>2. 本地凭据绑定与 Auth-B 一键续期</h2>
+    <div id="onboarding">加载中...</div>
+  </section>
+  <section class="card"><h2>3. 自定义工作台图层（企业预设 + 个人图层）</h2>
+    <div id="layers">加载中...</div>
+  </section>
+  <section class="card"><h2>4. 实时状态与操作回执</h2>
+    <pre id="out">准备就绪</pre>
+  </section>
+</div>
+<script>
+const BASE = ${JSON.stringify(enterpriseBasePath)};
+const out = document.getElementById('out');
+async function getJson(path) {
+  const r = await fetch(BASE + path, { credentials: 'same-origin' });
+  return r.json();
+}
+async function postOwner(path, body) {
+  const r = await fetch(BASE + '/owner' + path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-worknerve-owner-action': '1' },
+    body: JSON.stringify(body || {})
+  });
+  const data = await r.json();
+  out.textContent = JSON.stringify(data, null, 2);
+  await refreshAll();
+  return data;
+}
+async function refreshAll() {
+  const [st, met, ob, ly] = await Promise.all([
+    getJson('/status'), getJson('/metrics'), getJson('/onboarding'), getJson('/layers')
+  ]);
+  document.getElementById('sched-sec').value = st.syncSchedule?.intervalSec ?? 0;
+  const candEl = document.getElementById('candidates');
+  const arts = met.metrics?.producedArtifacts ?? [];
+  candEl.innerHTML = arts.length === 0 ? '<div class="item">暂无工作坊新产出的候选包</div>' : '';
+  for (const a of arts) {
+    const div = document.createElement('div');
+    div.className = 'item';
+    div.innerHTML = '<div><b>' + a.packageId + '@' + a.packageVersion + '</b></div>' +
+      '<div style="font-size:11px;color:#94a3b8;word-break:break-all">' + a.digest + '</div>';
+    const row = document.createElement('div');
+    row.className = 'row';
+    const btnPrev = document.createElement('button');
+    btnPrev.className = 'sec'; btnPrev.textContent = '试跑预览';
+    btnPrev.onclick = () => postOwner('/preview-candidate', { manifestPath: a.manifestPath });
+    const btnApp = document.createElement('button');
+    btnApp.textContent = '批准并热安装';
+    btnApp.onclick = () => postOwner('/approve-install', {
+      manifestPath: a.manifestPath,
+      approvedDigest: a.digest,
+      approvedBy: document.getElementById('approver').value
+    });
+    row.append(btnPrev, btnApp);
+    div.append(row);
+    candEl.append(div);
+  }
+  const obEl = document.getElementById('onboarding');
+  const items = ob.ok ? (ob.checklist?.items ?? []) : [];
+  const expired = new Set(st.syncSchedule?.expiredAuthSources ?? []);
+  obEl.innerHTML = items.length === 0 ? '<div class="item">尚未安装企业基板</div>' : '';
+  for (const it of items) {
+    const div = document.createElement('div');
+    div.className = 'item';
+    const expBadge = expired.has(it.sourceInstanceId) ? ' <span class="badge err">会话已过期</span>' : '';
+    div.innerHTML = '<b>' + it.sourceInstanceId + '</b> <span class="badge ' + (it.status === 'ready' ? 'ok' : 'warn') + '">' + it.authChannel + '/' + it.status + '</span>' + expBadge;
+    const row = document.createElement('div');
+    row.className = 'row';
+    if (it.authChannel === 'Auth-A') {
+      const inp = document.createElement('input');
+      inp.type = 'password'; inp.placeholder = '输入个人 Token (仅存本地)';
+      const btn = document.createElement('button');
+      btn.textContent = '保存 Token';
+      btn.onclick = () => postOwner('/credential', { sourceInstanceId: it.sourceInstanceId, mode: 'token', secret: inp.value });
+      row.append(inp, btn);
+    } else if (it.authChannel === 'Auth-B') {
+      const btn = document.createElement('button');
+      btn.textContent = '拉起浏览器重新登录续期 Cookie';
+      btn.onclick = () => postOwner('/renew-cookie', { sourceInstanceId: it.sourceInstanceId, headed: true });
+      row.append(btn);
+    }
+    div.append(row);
+    obEl.append(div);
+  }
+  const lyEl = document.getElementById('layers');
+  const layers = ly.ok ? (ly.layers ?? []) : [];
+  lyEl.innerHTML = layers.length === 0 ? '<div class="item">暂无图层数据（请先授权并同步）</div>' : '';
+  for (const l of layers) {
+    const div = document.createElement('div');
+    div.className = 'item';
+    div.innerHTML = '<b>' + l.title + '</b> <span class="badge">' + l.scope + '/' + l.presentation + '</span> · 命中 <b>' + l.itemCount + '</b> 项';
+    lyEl.append(div);
+  }
+}
+document.getElementById('btn-refresh').onclick = refreshAll;
+document.getElementById('btn-check').onclick = () => postOwner('/check', {});
+document.getElementById('btn-sync').onclick = () => postOwner('/sync', {});
+document.getElementById('btn-grant').onclick = () => postOwner('/grant', {});
+document.getElementById('btn-revoke').onclick = () => postOwner('/revoke', {});
+document.getElementById('btn-sched').onclick = () => postOwner('/schedule', { intervalSec: Number(document.getElementById('sched-sec').value) || 0 });
+refreshAll();
+</script>
+</body>
+</html>`;
+    }
+
+    async function readBoundedJsonBody(request: any, maxBytes = 256 * 1024): Promise<Readonly<Record<string, unknown>>> {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of request) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.byteLength;
+        if (total > maxBytes) throw new Error('Request body too large');
+        chunks.push(buf);
+      }
+      if (total === 0) return {};
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      return asRecord(parsed) ?? {};
+    }
+
+    const registerOwnerPostRoute = (path: string, handler: (body: Readonly<Record<string, unknown>>, response: any) => Promise<void> | void) => {
+      ctx.effect(() => ctx.webServer.register({
+        kind: 'exact',
+        path,
+        handler: async (request: any, response: any) => {
+          try {
+            const allowed = admit(request);
+            if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+            if (request.method !== 'POST') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+            if (request.headers?.['x-worknerve-owner-action'] !== '1') {
+              return sendJson(response, { ok: false, code: 'forbidden', error: 'Missing X-WorkNerve-Owner-Action header' }, 403);
+            }
+            const secFetch = request.headers?.['sec-fetch-site'];
+            if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
+              return sendJson(response, { ok: false, code: 'forbidden', error: 'Cross-origin owner action rejected' }, 403);
+            }
+            const body = await readBoundedJsonBody(request);
+            await handler(body, response);
+          } catch (error) {
+            if (!response.destroyed) {
+              sendJson(response, { ok: false, code: 'invalid-data', error: error instanceof Error ? error.message : 'Request failed' }, 400);
+            }
+          }
+        }
+      }));
+    };
+
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path: `${enterpriseBasePath}/console`,
+      handler: async (request: any, response: any) => {
+        const allowed = admit(request);
+        if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+        if (request.method !== 'GET') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'"
+        });
+        response.end(renderOwnerConsoleHtml());
+      }
+    }));
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/approve-install`, async (body, res) => {
+      const manifestPath = asNonEmptyString(body.manifestPath);
+      const approvedDigest = asNonEmptyString(body.approvedDigest);
+      const approvedBy = asNonEmptyString(body.approvedBy);
+      if (!manifestPath || !fsOps.existsSync(manifestPath)) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Manifest path not found' } }, 400);
+      }
+      const manifest = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8'));
+      const result = await handleOperatorCommand('install-substrate', {
+        manifest,
+        approvedDigest,
+        approvedBy,
+        approvedAt: nowIso()
+      });
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/preview-candidate`, async (body, res) => {
+      const manifestPath = asNonEmptyString(body.manifestPath);
+      if (!manifestPath) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'manifestPath required' } }, 400);
+      const result = await previewCandidateManifest(manifestPath, activeSubject);
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential`, async (body, res) => {
+      const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+      const mode = asNonEmptyString(body.mode);
+      if (mode === 'token') {
+        const result = await handleOperatorCommand('set-token', { subject: activeSubject, sourceInstanceId, secret: body.secret });
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (mode === 'browser-session') {
+        const result = await handleOperatorCommand('set-cookie', {
+          subject: activeSubject,
+          sourceInstanceId,
+          cookieHeader: body.cookieHeader,
+          expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+        });
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Unsupported credential mode' } }, 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/renew-cookie`, async (body, res) => {
+      const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+      if (!sourceInstanceId) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'sourceInstanceId required' } }, 400);
+      const result = await renewAuthBCookieForSource({
+        subject: activeSubject,
+        sourceInstanceId,
+        ...(asNonEmptyString(body.url) ? { url: asNonEmptyString(body.url) } : {}),
+        ...(asNonEmptyString(body.loginUrl) ? { loginUrl: asNonEmptyString(body.loginUrl) } : {}),
+        headed: body.headed === true
+      });
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/check`, async (_body, res) => {
+      const result = await handleOperatorCommand('check', { subject: activeSubject });
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/sync`, async (_body, res) => {
+      const result = await handleOperatorCommand('sync', { subject: activeSubject });
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/grant`, async (body, res) => {
+      const result = await handleOperatorCommand('grant', { subject: asNonEmptyString(body.subject) ?? activeSubject });
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/revoke`, async (body, res) => {
+      const result = await handleOperatorCommand('revoke', { subject: asNonEmptyString(body.subject) ?? activeSubject });
+      sendJson(res, result, result.ok ? 200 : 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/schedule`, async (body, res) => {
+      const sec = typeof body.intervalSec === 'number' ? body.intervalSec : Number(body.intervalSec ?? 0);
+      sendJson(res, { ok: true, schedule: updateSyncSchedule(sec) }, 200);
+    });
+
+    const initialSyncSec = Number(process.env.WORKNERVE_ENTERPRISE_SYNC_INTERVAL_SEC ?? '0');
+    if (Number.isFinite(initialSyncSec) && initialSyncSec > 0) {
+      updateSyncSchedule(initialSyncSec);
+    }
+
     registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => {
       sendJson(res, { ok: true, metrics: snapshotMetrics() }, 200);
     });
@@ -2154,121 +3133,6 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         }));
       }
 
-      async function runLocalBrowserProbe(input: WorkshopProbePortalInput): Promise<Readonly<Record<string, unknown>>> {
-        if (deps.probePortal) return deps.probePortal(input);
-        const cliScript = deps.cliScriptPath ?? process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT;
-        const nodeBin = deps.nodeExecutablePath ?? process.env.WORKNERVE_ENTERPRISE_NODE_BIN ?? process.execPath;
-        if (!cliScript || !fsOps.existsSync(cliScript)) {
-          throw new Error('Browser probe runner not configured (set WORKNERVE_ENTERPRISE_CLI_SCRIPT)');
-        }
-        const probeDir = pathOps.join(artifactOutputDir, '_probe');
-        mkdirSync(probeDir, { recursive: true });
-        const parsed = new URL(input.url);
-        const safeHost = parsed.host.replace(/[^A-Za-z0-9._-]/g, '_');
-        const seq = ++opCounter;
-        const bundleOut = pathOps.join(probeDir, `bundle-${seq}-${safeHost}.json`);
-        const cookieOut = pathOps.join(probeDir, `cookie-${safeHost}.json`);
-        const args = [
-          cliScript,
-          'probe-browser',
-          '--url', input.url,
-          '--out', bundleOut,
-          '--cookie-out', cookieOut
-        ];
-        if (input.loginUrl) args.push('--login-url', input.loginUrl);
-        if (input.label) args.push('--label', input.label);
-        if (input.version) args.push('--version', input.version);
-        for (const p of input.readProbes ?? []) {
-          if (typeof p === 'string' && p.trim().length > 0) args.push('--read-probe', p.trim());
-        }
-
-        const probeEnv: Record<string, string | undefined> = { ...process.env };
-        delete probeEnv.ELECTRON_RUN_AS_NODE;
-        if (probeEnv.WORKNERVE_PROBE_USERPROFILE) {
-          probeEnv.USERPROFILE = probeEnv.WORKNERVE_PROBE_USERPROFILE;
-          probeEnv.HOME = probeEnv.WORKNERVE_PROBE_USERPROFILE;
-        }
-        if (probeEnv.WORKNERVE_PROBE_LOCALAPPDATA) {
-          probeEnv.LOCALAPPDATA = probeEnv.WORKNERVE_PROBE_LOCALAPPDATA;
-        }
-        if (probeEnv.WORKNERVE_PROBE_APPDATA) {
-          probeEnv.APPDATA = probeEnv.WORKNERVE_PROBE_APPDATA;
-        }
-
-        const cliJson = await new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
-          const child = spawn(nodeBin, args, {
-            cwd: pathOps.dirname(pathOps.dirname(cliScript)),
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: probeEnv
-          });
-          let stdout = '';
-          let stderr = '';
-          const timer = setTimeout(() => {
-            try { child.kill(); } catch { /* ignore */ }
-            rejectPromise(new Error('probe-browser timed out'));
-          }, 45_000);
-          child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
-          child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
-          child.once('error', err => { clearTimeout(timer); rejectPromise(err); });
-          child.once('close', code => {
-            clearTimeout(timer);
-            if (code !== 0) {
-              return rejectPromise(new Error(`probe-browser exited ${String(code)}: ${stderr.slice(-400) || stdout.slice(-400)}`));
-            }
-            try {
-              resolvePromise(JSON.parse(stdout) as Record<string, unknown>);
-            } catch (error) {
-              rejectPromise(new Error(`Invalid probe-browser output: ${error instanceof Error ? error.message : String(error)}`));
-            }
-          });
-        });
-
-        // Distill zero-secret bundle into a compact ~400-token structural summary for the LLM.
-        // NEVER read or return raw Auth-B cookie content into LLM context!
-        const bundleRaw = JSON.parse(fsOps.readFileSync(bundleOut, 'utf8')) as Record<string, unknown>;
-        const candidateOps = Array.isArray(bundleRaw.candidateOperations)
-          ? bundleRaw.candidateOperations.map((op: any) => ({
-              key: op.key,
-              method: op.method,
-              path: op.path,
-              responseFieldKeys: Array.isArray(op.responseFieldKeys) ? op.responseFieldKeys.slice(0, 12) : []
-            }))
-          : [];
-        const domClues = Array.isArray(bundleRaw.domSnapshots)
-          ? bundleRaw.domSnapshots.flatMap((snap: any) =>
-              Array.isArray(snap.semanticClues) ? snap.semanticClues : []
-            ).slice(0, 12)
-          : [];
-        const blocked = Array.isArray(bundleRaw.blockedEndpoints)
-          ? bundleRaw.blockedEndpoints.map((b: any) => `${String(b.method ?? 'POST')} ${String(b.path ?? '')} (${String(b.reason ?? 'blocked')})`)
-          : [];
-
-        if (cliJson.cookieCaptured === true) {
-          workshopMetrics.capturedCookiePaths[parsed.host] = cookieOut;
-        }
-
-        return Object.freeze({
-          ok: true,
-          targetOriginHost: cliJson.targetOriginHost ?? parsed.host,
-          authMode: cliJson.authMode ?? 'browser-session',
-          cookieCapturedLocally: cliJson.cookieCaptured === true,
-          verifiedZeroSecrets: cliJson.verifiedZeroSecrets === true,
-          l0Exchanges: cliJson.l0Exchanges ?? 0,
-          l1Probes: cliJson.l1Probes ?? 0,
-          l2Blocked: cliJson.l2Blocked ?? blocked.length,
-          blockedWriteEndpoints: blocked,
-          candidateOperations: candidateOps,
-          domSemanticClues: domClues,
-          recommendedPortalPlugin: {
-            pluginId: 'enterprise.acme.portal',
-            pluginVersion: '1.0.0',
-            authMode: 'browser-session',
-            allowedOperations: ['portal.req.query', 'portal.todo.list']
-          }
-        });
-      }
-
       // Tool 1: Compact SDK & plugin vocabulary discovery (~350 tokens).
       ctx.tools.register({
         name: workshopDiscoverTool,
@@ -2299,16 +3163,34 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
             customPortalConvention: {
               pluginIdPattern: 'enterprise.<tenant>.portal',
               pluginVersion: '1.0.0',
-              authMode: 'browser-session',
-              allowedOperations: ['portal.req.query', 'portal.todo.list']
+              supportedAuthModes: ['browser-session', 'token', 'public'],
+              allowedOperations: ['portal.req.query', 'portal.todo.list'],
+              declarativeScopeConfig: {
+                baseUrl: 'https://portal.corp.internal',
+                reqEndpoint: {
+                  method: 'POST',
+                  path: '/pms/v2/story/search',
+                  itemsPath: 'data.records',
+                  fieldMap: { id: 'id', displayId: 'storyCode', title: 'storyName', status: 'stateId', plannedDate: 'releaseDay', owner: 'ownerName' },
+                  statusMap: { '30': { phase: 'testing', completion: 'not-complete' }, '90': { phase: 'released', completion: 'complete' } }
+                },
+                todoEndpoint: {
+                  method: 'POST',
+                  path: '/pms/v2/todo/list',
+                  itemsPath: 'data.records',
+                  fieldMap: { id: 'id', displayId: 'taskCode', title: 'title', taskType: 'category', requirementRef: 'storyCode', status: 'stateId' }
+                }
+              }
             },
             scopeConfigHints: {
-              'public.gitlab': { project: '<owner/project-slug>' },
-              'public.jenkins': { job: '<job-or-folder/job>' },
-              'public.confluence': { spaceKey: '<optional-space-key>', limit: 10 },
-              'public.mattermost': { channelId: '<channel-id>', perPage: 20 },
+              'public.gitlab': { project: '<owner/repo>', projects: ['<owner/repo-a>', '<owner/repo-b>'], baseUrl: 'https://gitlab.corp.internal' },
+              'public.jenkins': { job: '<job-or-folder/job>', jobs: ['pay-sit', 'pay-prod'], baseUrl: 'https://jenkins.corp.internal' },
+              'public.confluence': { spaceKey: '<optional-space-key>', limit: 10, baseUrl: 'https://wiki.corp.internal/confluence' },
+              'public.mattermost': { channelId: '<channel-id>', perPage: 20, baseUrl: 'https://mm.corp.internal' },
               'public.github': { repo: '<owner/repo>', perPage: 10 },
               'public.ical': {
+                baseUrl: 'https://cal.corp.internal',
+                path: '/enterprise-freeze.ics',
                 calendarRole: 'public-statutory | enterprise-freeze | enterprise-workday | enterprise-release',
                 from: 'YYYY-MM-DD',
                 through: 'YYYY-MM-DD',
@@ -2338,7 +3220,8 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
               description: 'Optional read probe specs (e.g. ["POST:/api/req/query", "POST:/api/req/approve"]).'
             },
             label: { type: 'string', description: 'Optional platform label.' },
-            version: { type: 'string', description: 'Optional declared platform version.' }
+            version: { type: 'string', description: 'Optional declared platform version.' },
+            headed: { type: 'boolean', description: 'Set true ONLY when user needs a visible browser window for manual corporate SSO/QR/MFA login (defaults to headless false).' }
           },
           required: ['url'],
           additionalProperties: false
@@ -2363,7 +3246,8 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
                 ? { readProbes: rec.readProbes.filter((x): x is string => typeof x === 'string') }
                 : {}),
               ...(asNonEmptyString(rec?.label) ? { label: asNonEmptyString(rec?.label) } : {}),
-              ...(asNonEmptyString(rec?.version) ? { version: asNonEmptyString(rec?.version) } : {})
+              ...(asNonEmptyString(rec?.version) ? { version: asNonEmptyString(rec?.version) } : {}),
+              ...(rec?.headed === true ? { headed: true } : {})
             });
             recordToolMetric(workshopProbePortalTool, startedAt, true, String(summary.targetOriginHost ?? url));
             return JSON.stringify(summary);
@@ -2773,6 +3657,42 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         }
       });
 
+      // Tool 3b: Ephemeral read-only dry-run preview of an unapproved candidate manifest!
+      ctx.tools.register({
+        name: workshopPreviewCandidateTool,
+        host: 'independent',
+        description: 'Run an ephemeral read-only dry-run preview of an unapproved candidate manifest.json (check + 3 sample records per source) WITHOUT installing or self-approving, so the user can verify custom field mappings before approving.',
+        parameters: {
+          type: 'object',
+          properties: {
+            manifestPath: { type: 'string', description: 'Absolute path to the candidate manifest.json produced by assemble_adapter.' }
+          },
+          required: ['manifestPath'],
+          additionalProperties: false
+        },
+        output: {
+          schema: { type: 'string' },
+          render: renderStringToolOutput
+        },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          const manifestPath = asNonEmptyString(rec?.manifestPath);
+          if (!manifestPath) {
+            recordToolMetric(workshopPreviewCandidateTool, startedAt, false, 'missing manifestPath');
+            return JSON.stringify({ ok: false, error: 'manifestPath is required' });
+          }
+          const result = await previewCandidateManifest(manifestPath, activeSubject);
+          recordToolMetric(
+            workshopPreviewCandidateTool,
+            startedAt,
+            result.ok,
+            result.ok ? `${result.data.sources.length} sources previewed` : (result.error.message ?? result.error.code)
+          );
+          return JSON.stringify(result);
+        }
+      });
+
       // Tool 4: Workshop declarative custom layer authoring & live preview.
       // Supports saving per-subject personal layers to SQLite (never mutating shared
       // enterprise manifests) and validating/previewing enterprise layer candidates.
@@ -3131,6 +4051,29 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           return { ok: true as const, data: del.value };
         }
 
+        case 'preview-candidate': {
+          const manifestPath = asNonEmptyString(payload.manifestPath);
+          if (!manifestPath) return { ok: false as const, error: { code: 'invalid-data', message: 'Missing manifestPath' } };
+          return previewCandidateManifest(manifestPath, subject);
+        }
+
+        case 'renew-cookie': {
+          const sourceInstanceId = asNonEmptyString(payload.sourceInstanceId);
+          if (!sourceInstanceId) return { ok: false as const, error: { code: 'invalid-data', message: 'Missing sourceInstanceId' } };
+          return renewAuthBCookieForSource({
+            subject,
+            sourceInstanceId,
+            ...(asNonEmptyString(payload.url) ? { url: asNonEmptyString(payload.url) } : {}),
+            ...(asNonEmptyString(payload.loginUrl) ? { loginUrl: asNonEmptyString(payload.loginUrl) } : {}),
+            headed: payload.headed === true
+          });
+        }
+
+        case 'set-sync-schedule': {
+          const sec = typeof payload.intervalSec === 'number' ? payload.intervalSec : Number(payload.intervalSec ?? 0);
+          return { ok: true as const, data: updateSyncSchedule(sec) };
+        }
+
         case 'standards': {
           const res = readAuthorizedAssets(subject);
           if (!res.ok) return { ok: false as const, error: res.error };
@@ -3197,6 +4140,10 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     function closeHost() {
       if (closed) return;
       closed = true;
+      if (syncSchedule.timer !== undefined) {
+        clearInterval(syncSchedule.timer);
+        syncSchedule.timer = undefined;
+      }
       for (const controller of activeControllers) {
         try { controller.abort(); } catch { /* ignore abort errors on close */ }
       }

@@ -60,6 +60,7 @@ const LIVE_WORKSHOP_ALLOWED_TOOLS = [
   'worknerve_workshop_discover',
   'worknerve_workshop_probe_portal',
   'worknerve_workshop_assemble_adapter',
+  'worknerve_workshop_preview_candidate',
   'worknerve_workshop_define_layer',
   'worknerve_enterprise_workshop',
   'skill'
@@ -913,6 +914,27 @@ async function parseOperatorCommand(line, defaultSubject) {
     const subject = tokens[1] ?? defaultSubject;
     return { cmd: 'layers', payload: subject ? { subject } : {} };
   }
+  if (cmd === 'preview-candidate') {
+    if (tokens.length < 2) throw new Error('用法: preview-candidate <manifestPath>');
+    const manifestPath = await resolveManifestFile(tokens[1]);
+    return { cmd: 'preview-candidate', payload: { manifestPath, ...(defaultSubject ? { subject: defaultSubject } : {}) } };
+  }
+  if (cmd === 'renew-cookie') {
+    if (tokens.length < 3) throw new Error('用法: renew-cookie <subject> <sourceId> [url] [loginUrl]');
+    return {
+      cmd: 'renew-cookie',
+      payload: {
+        subject: tokens[1],
+        sourceInstanceId: tokens[2],
+        ...(tokens[3] ? { url: tokens[3] } : {}),
+        ...(tokens[4] ? { loginUrl: tokens[4] } : {})
+      }
+    };
+  }
+  if (cmd === 'set-sync-schedule') {
+    if (tokens.length < 2) throw new Error('用法: set-sync-schedule <intervalSec>');
+    return { cmd: 'set-sync-schedule', payload: { intervalSec: Number(tokens[1]) || 0 } };
+  }
   if (cmd === 'standards') {
     const subject = tokens[1] ?? defaultSubject;
     return { cmd: 'standards', payload: subject ? { subject } : {} };
@@ -1000,6 +1022,7 @@ async function cmdStartDsh(argv) {
   let modelOverride;
   let providerOverride;
   let reasoningEffortOverride;
+  let syncIntervalSec;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1016,6 +1039,7 @@ async function cmdStartDsh(argv) {
     else if (arg === '--model') { modelOverride = takeValue(argv, i++, arg); }
     else if (arg === '--provider') { providerOverride = takeValue(argv, i++, arg); }
     else if (arg === '--reasoning-effort') { reasoningEffortOverride = takeValue(argv, i++, arg); }
+    else if (arg === '--sync-interval') { syncIntervalSec = Number(takeValue(argv, i++, arg)) || 0; }
     else { throw new Error(`start-dsh 未知参数: ${arg}`); }
   }
 
@@ -1187,6 +1211,7 @@ async function cmdStartDsh(argv) {
     WORKNERVE_ENTERPRISE_LLM_MODE: liveLlm ? 'live' : 'offline',
     WORKNERVE_ENTERPRISE_CLI_SCRIPT: fileURLToPath(import.meta.url),
     WORKNERVE_ENTERPRISE_NODE_BIN: process.execPath,
+    ...(syncIntervalSec && syncIntervalSec > 0 ? { WORKNERVE_ENTERPRISE_SYNC_INTERVAL_SEC: String(syncIntervalSec) } : {}),
     ...(endpointsPath ? { WORKNERVE_ENTERPRISE_ENDPOINTS_FILE: endpointsPath } : {}),
     ...(subject ? { WORKNERVE_ENTERPRISE_SUBJECT: subject } : {}),
     ...(process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1' ? { WORKNERVE_DSH_WORKBENCH_TRACE: '1' } : {})

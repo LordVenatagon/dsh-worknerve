@@ -30,6 +30,7 @@ export type BoundSourceInstance = Readonly<{
 
 export type OpenPluginRegistry = Readonly<{
   resolve(pluginId: string, pluginVersion: string): AdapterPlugin | undefined;
+  register(plugin: AdapterPlugin): AdapterResult<void>;
   list(): readonly Readonly<{ pluginId: string; pluginVersion: string }>[];
   bindInstance(
     topology: SourceTopologyInstance,
@@ -70,6 +71,22 @@ export function createOpenPluginRegistry(plugins: readonly AdapterPlugin[]): Ope
   return Object.freeze({
     resolve(pluginId: string, pluginVersion: string) {
       return byKey.get(pluginKey(pluginId, pluginVersion));
+    },
+    register(plugin: AdapterPlugin): AdapterResult<void> {
+      const check = validatePluginManifest(plugin?.manifest);
+      if (!check.ok) {
+        return { ok: false, error: { code: 'invalid-data', message: `Invalid plugin manifest: ${check.reason}` } };
+      }
+      const key = pluginKey(plugin.manifest.pluginId, plugin.manifest.pluginVersion);
+      if (byKey.has(key)) {
+        return { ok: true, value: undefined };
+      }
+      byKey.set(key, Object.freeze({
+        manifest: plugin.manifest,
+        connector: plugin.connector,
+        mapper: plugin.mapper
+      }));
+      return { ok: true, value: undefined };
     },
     list() {
       return Object.freeze([...byKey.values()].map(p => Object.freeze({
