@@ -556,24 +556,6 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-preview-facts dd { margin: 0; color: var(--body); min-width: 0 }
   & .wn-preview-foot { flex: none; padding: 10px 18px; border-top: 1px solid var(--fine); background: inherit; position: sticky; bottom: 0 }
   & .wn-preview-foot .wn-primary { width: 100%; min-height: 38px; justify-content: center }
-  & .pop-gravity { left: clamp(16px, 24%, calc(100% - 408px)); right: auto; width: min(392px, calc(100% - 24px)); top: 55px }
-  & .wn-gravity-pop { display: flex; flex-direction: column; gap: 16px; padding: 14px 16px 16px }
-  & .wn-gravity-section { display: flex; flex-direction: column; gap: 9px }
-  & .wn-gravity-section h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted) }
-  & .wn-gravity-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: 10px;
-    background: var(--wash); border: 1px solid var(--fine) }
-  & .wn-gravity-modes button { min-height: 34px; padding: 0 6px; border-radius: 8px; font-size: 13px; font-weight: 550; color: var(--body);
-    justify-content: center; transition: background-color 115ms, color 115ms, box-shadow 115ms }
-  & .wn-gravity-modes button:hover { color: var(--text) }
-  & .wn-gravity-modes button[aria-pressed=true] { background: var(--paper); color: var(--accent); font-weight: 650;
-    box-shadow: 0 1px 3px rgba(15,23,42,.12), inset 0 0 0 1px var(--accent-line) }
-  & .wn-gravity-desc { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--body) }
-  & .wn-gravity-factors { display: flex; flex-wrap: wrap; gap: 7px }
-  & .wn-gravity-factors button { min-height: 32px; padding: 0 13px; border-radius: 99px; font-size: 13px; color: var(--body);
-    background: var(--canvas); border: 1px solid var(--line); transition: background-color 115ms, border-color 115ms, color 115ms }
-  & .wn-gravity-factors button:hover { border-color: var(--accent-line); color: var(--text) }
-  & .wn-gravity-factors button[aria-pressed=true] { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); font-weight: 650 }
-  & .wn-gravity-quiet { margin: 0; padding-top: 11px; border-top: 1px solid var(--fine); font-size: 12px; line-height: 1.55; color: var(--muted) }
   & .wn-search-compare { display: flex; width: 100%; padding: 11px 15px; gap: 9px;
     border-top: 1px solid var(--line); color: var(--accent); font-size: 13px; justify-content: flex-start; border-radius: 0 }
   & .wn-search-compare span { margin-right: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

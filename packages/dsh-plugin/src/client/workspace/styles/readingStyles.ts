@@ -73,12 +73,12 @@ export const readingStyles = (fullMotion: string) => `
     color: var(--body); padding: 15px 18px; line-height: 1.7; font-size: 14px }
   & .wn-spot-reason button { color: var(--accent); display: flex }
 }
-/* Docked: beside the task and map, which stay bright and readable. */
+/* Docked: beside the task and map, below the header/summary chrome so top navigation stays reachable. */
 .wn .wn-reading-space[data-docked=true] {
-  background: transparent; backdrop-filter: none; justify-items: end; align-items: stretch;
-  padding: 12px 12px 44px 0; pointer-events: auto;
+  inset: 88px 0 0 0; background: transparent; backdrop-filter: none; justify-items: end; align-items: stretch;
+  padding: 0 12px 44px 0; pointer-events: auto;
   & .wn-reader.wn-inspector {
-    width: min(54vw,680px); width: min(54cqi,680px); height: 100%; max-height: none; border-radius: 16px;
+    width: min(54vw,680px); width: min(54cqi,680px); height: 100%; max-height: none; border-radius: 14px;
     box-shadow: -8px 0 32px rgb(15 23 42 / .14), var(--shadow);
   }
   & .wn-reader.wn-inspector .wn-paper { width: min(580px,calc(100% - 52px)); padding: 24px 0 36px; font-size: 15.5px; line-height: 1.82 }

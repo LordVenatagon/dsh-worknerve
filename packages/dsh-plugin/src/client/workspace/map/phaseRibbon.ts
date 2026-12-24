@@ -135,7 +135,7 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
       'data-label': overview && !nav.inlineRows && showName ? s.id : undefined, 'data-source': span.kind,
       'data-precision': span.precision, 'data-planned': span.planned, 'data-small': compact,
       'data-state': s.source.state, 'data-left': start < 0, 'data-right': end > width,
-      title: overview && (nav.inlineRows || nav.aligned && !ui.records) ? undefined : hint, 'aria-label': hint,
+      title: overview && ui.records ? hint : undefined, 'aria-label': hint,
       style: { top, left: origin, width: hit, height: compact && lanes === 1 ? Math.min(23, inline ? pitch * .28 : pitch) : step },
       onMouseEnter: () => { if (!nav.moving) ui.hover(s.key); },
       onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },

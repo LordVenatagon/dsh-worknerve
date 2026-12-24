@@ -199,7 +199,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
     // A lone date (no duration bar) keeps its label on the rail even when selected,
     // so the reader never has to look away from the diamond to learn the date.
     (!selected || !interval) && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
-      style: { left: dateX }, 'aria-label': datum, onClick: chosen },
+      'data-when': t.id, style: { left: dateX }, 'aria-label': datum, onClick: chosen },
       fullX == null ? md(t.actualDate ?? t.plannedDate!) : datum),
     right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? msg('结束未知') : msg('尚未排期')),
     marks);

@@ -273,7 +273,7 @@ export function renderPopover(ctx: PopoverContext) {
   if (!menu) return null;
   if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': msg('需求索引'), 'data-pane': '',
     className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
-  const title = { overlays: msg('图层'), layerItems: msg('图层内容'), records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), gravity: language === 'en' ? 'Attention gravity & layout' : '关注引力与分布', updates: term(headings[summary.kind]),
+  const title = { overlays: msg('图层'), layerItems: msg('图层内容'), records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
     links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作') }[menu];
   return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
     className: 'wn-pop pop-' + menu },
@@ -281,7 +281,6 @@ export function renderPopover(ctx: PopoverContext) {
       menu === 'updates' && returnsToMine && control(h, 'chevron-left', msg('返回我的工作'), previous),
       (menu === 'updates' && activityScope(ui, summary)) || h('b', null, title), control(h, 'close', msg('关闭'), close)),
     menu === 'overlays' && layerMenu(ui),
-    menu === 'gravity' && layerMenu(ui),
     menu === 'layerItems' && bundle && layerList(ui, bundle),
     menu === 'records' && recordGroup && recordChoices(ui, recordGroup, close),
     menu === 'stages' && stageChoices(ui, stageIds, close),

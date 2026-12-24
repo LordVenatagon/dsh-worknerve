@@ -3,8 +3,8 @@
 // adapter/runtime validates and commits each revision.
 import type { NextGenDocument, NextGenEvidence, NextGenSourceSnapshot } from '@worknerve/contracts/nextgen';
 import {
-  CURATED_TASK_WORKLOGS, syntheticBriefText, syntheticReportInfo, syntheticTaskLabel,
-  type PhaseKind
+  CURATED_TASK_WORKLOGS, syntheticAgentSummary, syntheticBriefText, syntheticReportInfo,
+  syntheticSecondaryEvidenceLabel, syntheticTaskLabel, type PhaseKind
 } from './nextgen-synthetic-catalog.ts';
 
 const PEOPLE = [
@@ -333,7 +333,10 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
           observed = instant(addDays(today, -lag), 0, ['09:00:00', '09:20:00', '10:05:00'][(i + k) % 3]);
         }
       }
-      const evidenceRecord: any = { id: evidenceId, requirementId: id, taskId: chosenTask.id, label: chosenPhase.title + ' · 合成证据 ' + (k + 1), ...(observed ? { observedAt: observed } : {}), ...(i % 7 === 0 ? {} : { source: i % 4 === 0 ? 'synthetic-ci' : 'worknerve-nextgen-synthetic', version: 1 }) };
+      const evLabel = k === 1
+        ? syntheticSecondaryEvidenceLabel(id, chosenPhase.title + ' · 合成证据 ' + (k + 1))
+        : chosenPhase.title + ' · 合成证据 ' + (k + 1);
+      const evidenceRecord: any = { id: evidenceId, requirementId: id, taskId: chosenTask.id, label: evLabel, ...(observed ? { observedAt: observed } : {}), ...(i % 7 === 0 ? {} : { source: i % 4 === 0 ? 'synthetic-ci' : 'worknerve-nextgen-synthetic', version: 1 }) };
       if (!missing) evidenceRecord.nodeId = chosenTask.id;
       evidence.push(evidenceRecord);
       chosenTask.evidenceIds.push(evidenceId);
@@ -360,7 +363,7 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
       agentName: ['规划观测 Agent', '依赖巡检 Agent', '证据校验 Agent', '组合摘要 Agent'][i % 4],
       activity: ['summarize', 'watch-dependencies', 'verify-evidence', 'observe'][i % 4], ...(activityAt ? { at: activityAt } : {}),
       requirementId: id, objectId: activityTask.id, status: agentStatus,
-      summary: id + ' · ' + activityTask.title + ' 的合成 Agent 活动（不替代业务事实）。'
+      summary: syntheticAgentSummary(id, id + ' · ' + activityTask.title + ' 的观察摘要（仅供参考，不替代业务事实）。')
     };
     if (isR101 && !receiving) {
       activity.status = 'completed';
