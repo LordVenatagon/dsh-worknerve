@@ -3,6 +3,7 @@ import { createR101Store } from './r101-store.ts';
 import { createDeltaStore } from './delta-store.ts';
 import { createReq050Store } from './req050-store.ts';
 import { createNextGenStore } from './nextgen-store.ts';
+import { createAdapterFoundationStore } from './adapter-foundation-store.ts';
 import type { InstancePolicy } from './adapter-installation.ts';
 import type { RiskDomainPort } from '@worknerve/contracts/risk';
 
@@ -196,6 +197,59 @@ export function openNextGenStore(path: string, personal?: InstancePolicy, taskTr
     } catch (error) { lease.close(); throw error; }
   } catch (error) {
     database.close();
+    throw error;
+  }
+}
+
+function openStrictWalDatabase(path: string, label: string): sqlite.DatabaseSync {
+  const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
+  const Database = native.Database ?? native.DatabaseSync;
+  const database = new Database(path, {
+    allowExtension: false,
+    enableDoubleQuotedStringLiterals: false,
+    enableForeignKeyConstraints: true
+  });
+  try {
+    database.exec('PRAGMA busy_timeout = 1000');
+    const journalMode = database.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode;
+    database.exec('PRAGMA synchronous=FULL');
+    const checks = {
+      foreignKeys: database.prepare('PRAGMA foreign_keys').get()?.foreign_keys,
+      journalMode,
+      synchronous: database.prepare('PRAGMA synchronous').get()?.synchronous,
+      busyTimeout: database.prepare('PRAGMA busy_timeout').get()?.timeout
+    };
+    if (checks.foreignKeys !== 1 || checks.journalMode !== 'wal' ||
+        checks.synchronous !== 2 || checks.busyTimeout !== 1000) {
+      throw new Error(`${label} requires WAL, FULL synchronous writes, enforced foreign keys and busy timeout`);
+    }
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+// Enterprise Adapter Foundation durable store (ADR-0005): two physically
+// separate SQLite/WAL files (business state vs isolated local personal
+// credentials), both using the same strict WAL + FULL sync + FK policy.
+export function openAdapterFoundationStore(businessDbPath: string, credentialDbPath: string) {
+  if (!businessDbPath || !credentialDbPath) {
+    throw new Error('Adapter Foundation store requires both businessDbPath and credentialDbPath');
+  }
+  const normalizedBusiness = businessDbPath.trim().replace(/\\/g, '/').toLowerCase();
+  const normalizedCredential = credentialDbPath.trim().replace(/\\/g, '/').toLowerCase();
+  if (normalizedBusiness === normalizedCredential) {
+    throw new Error('Personal credential database must be isolated from business database');
+  }
+  const businessDb = openStrictWalDatabase(businessDbPath, 'Adapter Foundation business store');
+  let credentialDb: sqlite.DatabaseSync | undefined;
+  try {
+    credentialDb = openStrictWalDatabase(credentialDbPath, 'Adapter Foundation credential store');
+    return createAdapterFoundationStore(businessDb, credentialDb);
+  } catch (error) {
+    credentialDb?.close();
+    businessDb.close();
     throw error;
   }
 }
