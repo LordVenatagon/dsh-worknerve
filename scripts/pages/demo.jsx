@@ -1,14 +1,13 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createSurface } from '../../packages/dsh-plugin/src/client/workspace/surface.ts';
-import { msg, useLanguage } from '../../packages/dsh-plugin/src/client/workspace/locale.ts';
-import { md, projectLocal } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { icon } from '../../packages/dsh-plugin/src/client/workspace/ui.ts';
+import { createSurface } from '../../packages/dsh-plugin/src/client/workspace/shell/surface.ts';
+import { msg, useLanguage } from '../../packages/dsh-plugin/src/client/workspace/i18n/locale.ts';
+import { md, projectLocal } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { icon } from '../../packages/dsh-plugin/src/client/workspace/shell/ui.ts';
 
 const runs = JSON.parse(document.getElementById('runs').textContent);
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份', calendarSimulation: true };
 const Surface = createSurface(React);
-const glyph = name => icon(React.createElement, name, 17);
 const routes = [
   ['calendar', '共享日历', 'map'],
   ['schedule', '两次改期', 'change'],
@@ -70,7 +69,7 @@ function Dialog({ onClose, children }) {
   const ref = useRef(null);
   useLayoutEffect(() => { ref.current.showModal(); }, []);
   return <dialog className="demo-info" ref={ref} onClose={onClose} aria-labelledby="dialog-title">
-    <button className="dismiss" aria-label={msg('关闭演示说明')} onClick={() => ref.current.close()}>{glyph('close')}</button>
+    <button className="dismiss" aria-label={msg('关闭演示说明')} onClick={() => ref.current.close()}>{icon(React.createElement, 'close', 17)}</button>
     {children}
   </dialog>;
 }
@@ -142,7 +141,7 @@ function Demo({ mode, reset }) {
     <footer className="guide">
       <nav aria-label={msg('切换演示场景')}>
         {routes.map(([id, title, name]) => <a key={id} href={'#' + id}
-          aria-current={mode === id ? 'page' : undefined}>{glyph(name)}{msg(title)}</a>)}
+          aria-current={mode === id ? 'page' : undefined}>{icon(React.createElement, name, 17)}{msg(title)}</a>)}
       </nav>
       {access === 'open' && <div className="cue">
         <span className="progress" aria-label={language === 'en' ? `Step ${step + 1} of ${frames.length}` : `第 ${step + 1} 帧，共 ${frames.length} 帧`}>
@@ -151,9 +150,9 @@ function Demo({ mode, reset }) {
         <span aria-live="polite">{intro && failed ? msg('第三轮还缺 3 条回执。')
           : intro && testing ? msg('数据一致性检查未通过。') : note}{intro && !failed &&
           <button className="open-stage" onClick={inspect}>
-            {msg(testing ? '查看第三轮' : '查看迁移测试')}{glyph('chevron-right')}
+            {msg(testing ? '查看第三轮' : '查看迁移测试')}{icon(React.createElement, 'chevron-right', 17)}
           </button>}</span>
-        <button className="advance" onClick={advance}>{action}{glyph('arrow')}</button>
+        <button className="advance" onClick={advance}>{action}{icon(React.createElement, 'arrow', 17)}</button>
       </div>}
       <div className="extras">
         <button aria-label={msg('从头演示')} title={msg('从头演示')} onClick={reset}>
@@ -161,7 +160,7 @@ function Demo({ mode, reset }) {
             <path d="M3 3v5h5M3.5 7.5A7 7 0 1 1 4 14" />
           </svg>
         </button>
-        <button aria-label={msg('演示说明')} title={msg('演示说明')} onClick={() => setDialog('about')}>{glyph('help')}</button>
+        <button aria-label={msg('演示说明')} title={msg('演示说明')} onClick={() => setDialog('about')}>{icon(React.createElement, 'help', 17)}</button>
       </div>
     </footer>
     {dialog && <Dialog onClose={() => setDialog('')}>

@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 import { setup } from './nextgen-context-fixture.mjs';
 import { projectSource } from './nextgen-project-source.mjs';
-import { activityContext } from '../../packages/dsh-plugin/src/client/workspace/activityContext.ts';
+import { activityContext } from '../../packages/dsh-plugin/src/client/workspace/map/activityContext.ts';
 
 const analysis = 'ACT-104-2', design = 'DOC-104-DESIGN', check = 'T-104-4-4';
 const verified = 'ACT-REV2-R101-1', proof = 'EVD-REV2-R101-1';

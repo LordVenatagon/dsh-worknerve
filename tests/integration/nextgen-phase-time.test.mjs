@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision, buildR101SourceBaseline } from '@worknerve/dsh-plugin/backend';
 import { projectSource } from './nextgen-project-source.mjs';
-import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { phaseTime, phaseSummary } from '../../packages/dsh-plugin/src/client/workspace/phaseTime.ts';
-import { phaseExtent, phaseWindow, resolveFocus } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
-import { projectBands } from '../../packages/dsh-plugin/src/client/workspace/phaseRibbon.ts';
+import { day, project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/domain/geometry.ts';
+import { phaseTime, phaseSummary } from '../../packages/dsh-plugin/src/client/workspace/domain/phaseTime.ts';
+import { phaseExtent, phaseWindow, resolveFocus } from '../../packages/dsh-plugin/src/client/workspace/domain/progress.ts';
+import { projectBands } from '../../packages/dsh-plugin/src/client/workspace/map/phaseRibbon.ts';
 
 const near = (a,b) => assert.ok(Math.abs(a - b) < 1e-6, a + ' ≠ ' + b);
 const make = () => projectSource(buildBuiltinNextGenRevision(1));

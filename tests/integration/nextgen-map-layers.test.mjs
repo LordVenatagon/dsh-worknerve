@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { day, project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { composeLayers, groupAtScale, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
-import { buildWorld } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { resolveFocus } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
-import { taskMoments } from '../../packages/dsh-plugin/src/client/workspace/moments.ts';
-import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { day, project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { composeLayers, groupAtScale, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layers/layerModel.ts';
+import { buildWorld } from '../../packages/dsh-plugin/src/client/workspace/domain/geometry.ts';
+import { resolveFocus } from '../../packages/dsh-plugin/src/client/workspace/domain/progress.ts';
+import { taskMoments } from '../../packages/dsh-plugin/src/client/workspace/domain/moments.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
 import { projectSource } from './nextgen-project-source.mjs';
 
 const raw = (revision = 4) => structuredClone(buildBuiltinNextGenRevision(revision));

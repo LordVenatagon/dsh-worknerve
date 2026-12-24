@@ -33,6 +33,34 @@ function area(file) {
   return layer === 'domains' || layer === 'kernels' ? layer + '/' + owner : layer;
 }
 
+const workspacePrefix = 'dsh-plugin/src/client/workspace/';
+const workspaceForbidden = {
+  styles: new Set(['domain', 'camera', 'session', 'layers', 'map', 'shell', 'i18n', 'icons']),
+  i18n: new Set(['domain', 'camera', 'session', 'layers', 'map', 'shell', 'styles', 'icons']),
+  icons: new Set(['domain', 'camera', 'session', 'layers', 'map', 'shell', 'styles', 'i18n']),
+  domain: new Set(['session', 'map', 'styles']),
+  camera: new Set(['layers', 'map', 'shell', 'styles', 'i18n']),
+  session: new Set(['map', 'styles']),
+  layers: new Set(['session', 'map', 'styles'])
+};
+const pureKernelFiles = new Set([
+  'domain/data.ts', 'domain/geometry.ts', 'domain/phaseTime.ts', 'domain/signals.ts', 'domain/personal.ts',
+  'session/observation.ts', 'session/workspaceSessions.ts', 'session/scene.ts', 'session/targetResolve.ts',
+  'layers/layerSpec.ts', 'layers/layerModel.ts', 'layers/layerAggregate.ts', 'layers/collisionEngine.ts'
+]);
+
+function allowsWorkspaceEdge(from, to) {
+  if (!from.startsWith(workspacePrefix) || !to.startsWith(workspacePrefix)) return true;
+  const srcRel = from.slice(workspacePrefix.length);
+  const dstRel = to.slice(workspacePrefix.length);
+  const srcFolder = srcRel.includes('/') ? srcRel.split('/')[0] : '';
+  const dstFolder = dstRel.includes('/') ? dstRel.split('/')[0] : '';
+  if (!srcFolder || !dstFolder || srcFolder === dstFolder) return true;
+  if (workspaceForbidden[srcFolder]?.has(dstFolder)) return false;
+  if (pureKernelFiles.has(srcRel) && (dstFolder === 'shell' || dstFolder === 'map' || dstFolder === 'styles')) return false;
+  return true;
+}
+
 function allowsEdge(from, to) {
   const [src] = from.split('/');
   const [dst] = to.split('/');
@@ -46,7 +74,7 @@ function allowsEdge(from, to) {
       (origin === 'client' && dst === 'presentation')
     );
   }
-  if (src === 'dsh-plugin') return origin === target;
+  if (src === 'dsh-plugin') return origin === target && allowsWorkspaceEdge(from, to);
   if (src !== 'worknerve') return true;
   if (origin === target) return true;
 

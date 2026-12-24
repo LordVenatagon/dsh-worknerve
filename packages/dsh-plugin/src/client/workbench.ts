@@ -1,8 +1,8 @@
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
-import { msg } from './workspace/locale.ts';
+import { msg } from './workspace/i18n/locale.ts';
 import { createAtlasWorkbench, type WorkbenchReact } from './atlas/WorkbenchApp.ts';
 import { atlasIcon } from './atlas/icons.ts';
-import { createNativeUI } from './workspace/native.ts';
+import { createNativeUI } from './workspace/session/native.ts';
 import { createMapApp } from './workspace/MapApp.ts';
 
 // Formal DSH Web client entry for the WorkNerve Atlas workbench. The DSH module

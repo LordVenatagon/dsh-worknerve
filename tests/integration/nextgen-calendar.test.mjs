@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { bindReading, sanitizeScene } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
-import { changeCount, describeChange, finishLabel, calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { bindReading, sanitizeScene } from '../../packages/dsh-plugin/src/client/workspace/session/scene.ts';
+import { changeCount, describeChange, finishLabel, calendarScope, changesSince, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
 import { nextGenOutlook } from '../../packages/worknerve/src/domains/perception/nextgen.ts';
 
 // This suite also verifies compatibility with older inline providers.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { createWorkspaceClient } from '../../packages/dsh-plugin/src/client/workspace/viewClient.ts';
+import { createWorkspaceClient } from '../../packages/dsh-plugin/src/client/workspace/session/viewClient.ts';
 
 // Protocol fault injection only. The host journeys cover the installed DSH
 // transport and the real SQLite projection.

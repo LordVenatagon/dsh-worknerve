@@ -12,7 +12,9 @@
 
 ## 决定
 
-- **严格分层与零耦合边界：** Tier 0–3 保持零 DOM/React 依赖且全目录零循环导入；业务导航与相机状态变更统一经由 `observation.ts` 执行，禁止 UI 层直接写 `nav.c` 或绕过会话调用业务跳转。
+- **物理目录布局与架构守卫：** `packages/dsh-plugin/src/client/workspace/` 按职责拆分为九个子目录（顶层仅保留 `MapApp.ts` 入口）：`domain/`（业务投影、时间几何与信号）、`camera/`（纯 TS 视口、镜头布局/插值与手势输入）、`session/`（观察内核、多现场会话、场景持久化与宿主传输）、`layers/`（声明式图层规格、事实池、聚合、碰撞求解与通用渲染）、`map/`（总览路线、阶段条带、详情抽屉与关系视图）、`shell/`（薄 `surface.ts` 壳层、4 个 hooks、工具栏/弹层与 `sceneSwitcher.ts`）、`icons/`（统一 24×24 线框图标与时间轴几何标记系统）、`styles/`（纯样式模块）和 `i18n/`（纯文案与语言环境）。由 `scripts/check-architecture.mjs` 静态守卫全图零循环导入以及跨目录与纯内核依赖边界（`styles/`、`i18n/`、`icons/` 为纯叶目录；`camera/` 不反向依赖 `layers/`/`map/`/`shell/`/`styles/`/`i18n/`；`domain/`、`session/`、`layers/` 不依赖 `map/`/`styles/`；13 个纯内核文件禁止依赖 `shell/`/`map/`/`styles/`）。
+- **统一 24×24 图标与时间轴几何标记系统：** 图标与地图几何标记统一收口到 `workspace/icons/`（供 `atlas/icons.ts` 与工作台组件共用），统一 24×24 视窗、描边比例与时间轴计划/实际/异常/交付物几何语义，避免各视图散落硬编码 SVG 路径或不一致尺寸。
+- **严格分层与零耦合边界：** Tier 0–3 保持零 DOM/React 依赖且全目录零循环导入；业务导航与相机状态变更统一经由 `session/observation.ts` 执行，禁止 UI 层直接写 `nav.c` 或绕过会话调用业务跳转。
 - **撤权 fail-closed 与存储卫生：** 撤权、销毁或查看者身份变化时，`workspaceSessions.ts` 同步终止全部活跃与后台现场、清理内存快照、解除 `CameraHost` 并调用 `clearSceneStorage()` 清空单现场与 `:scenes` 键；旧句柄后续调用一律返回失效状态。
 - **事实权威与图层不变量：** 所有内置层与 `adapter/*` 均从同一授权事实池投影，保留真实时间锚点、输入顺序无关的聚合确定性、`taskMoments` 先过滤后折叠语义及无日期对象的行内可达性；悬停与预览不写入历史或已读回执。
 - **保持公共契约与原有界面约定：** 不修改 `packages/contracts/src/nextgen.ts`、不新增外部运行时依赖；多现场界面仅通过维护者批准的 `sceneSwitcher.ts` 提供单查看者、零自由文本的轻量切换（单现场默认仅保留紧凑 `+` 触发器且不增加额外纵向栏位，打开超过 1 个现场时才显示切换条，仍严格限于单查看者/单企业，多企业与多账号切换继续后置到第二大版本）；保留既有 `data-*` 选择器、ARIA 角色与 `Escape` 焦点恢复链路。

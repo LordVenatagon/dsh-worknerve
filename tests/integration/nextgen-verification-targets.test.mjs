@@ -6,8 +6,8 @@ import { test } from 'node:test';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
 import { cedarBaseline } from '../../packages/dsh-plugin/src/backend/nextgen-synthetic.ts';
 import { verificationTrial } from '../../packages/dsh-plugin/src/backend/verification-trial.ts';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
 
 const requirementId = 'R-101', phaseId = 'PH-101-3', taskId = 'T-101-3-1';
 const target = { kind: 'task', requirementId, id: taskId };

@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { cedarBaseline } from '../../packages/dsh-plugin/src/backend/nextgen-synthetic.ts';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { rememberReader } from '../../packages/dsh-plugin/src/client/workspace/listReturn.ts';
-import { projection, rowPitch } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { rememberReader } from '../../packages/dsh-plugin/src/client/workspace/session/listReturn.ts';
+import { projection, rowPitch } from '../../packages/dsh-plugin/src/client/workspace/domain/geometry.ts';
+import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera/camera.ts';
 import { bindReading, sanitizeScene, sceneKey, scenePrefix, loadScene, saveScene, clearSceneStorage,
-  sanitizeSceneBundle, loadSceneBundle, saveSceneBundle } from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
-import { resolveTarget, rebindTargets } from '../../packages/dsh-plugin/src/client/workspace/targetResolve.ts';
+  sanitizeSceneBundle, loadSceneBundle, saveSceneBundle } from '../../packages/dsh-plugin/src/client/workspace/session/scene.ts';
+import { resolveTarget, rebindTargets } from '../../packages/dsh-plugin/src/client/workspace/session/targetResolve.ts';
 
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
