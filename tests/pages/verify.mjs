@@ -38,6 +38,12 @@ try {
       return el.dataset.today === date && Math.abs(+el.dataset.center / 48 - Date.parse(date) / 86400000 - .5) < .001;
     });
     assert.ok(today, 'open at local today');
+    const referenceDiffers = (await app.getAttribute('data-today')) !== '2026-12-16';
+    if (width === 390 && referenceDiffers) {
+      const basis = app.locator('.wn-open-summary time');
+      await expect(basis).toHaveText('观察日 12/16');
+      await expect(basis).toBeInViewport({ ratio: 1 });
+    }
     const view = () => app.evaluate(el => ['center', 'scroll', 'depth', 'timeScale', 'target', 'filter'].map(k => el.dataset[k]));
     const failed = 'CHECK-T-104-4-4-failed';
     const opening = await view();
@@ -46,6 +52,13 @@ try {
     await guide.getByRole('button', { name: '查看第三轮' }).click();
     await expect(app).toHaveAttribute('data-event', failed);
     await expect(guide).toContainText('第三轮还缺 3 条回执');
+    if (width === 1440) {
+      const days = app.locator('.wn-strand');
+      await expect(days).toHaveCount(3);
+      const columns = await days.evaluateAll(items => items.map(el => el.getBoundingClientRect().toJSON()));
+      assert.ok(columns.slice(1).every((c, i) => c.left - columns[i].right >= 9),
+        'the last repair and retry remain in separate day columns');
+    }
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
     await page.keyboard.press('Escape');
@@ -85,9 +98,24 @@ try {
     await migration('map');
     if (width === 1440) {
       await expect(band.locator('strong')).toHaveText('迁移测试');
-      await expect(band.locator('[data-band-tick="PH-104-4"]')).toBeVisible();
+      const deadline = band.locator('[data-band-tick="PH-104-4"]');
+      await expect(deadline).toBeInViewport({ ratio: .95 });
+      await expect(deadline).toHaveAttribute('data-repeated', 'true');
+      await band.focus();
+      assert.notEqual(await deadline.evaluate(n => getComputedStyle(n, '::after').display), 'none');
       // A two-hour run and the earlier date supplied for its stage remain separate.
       const work = app.locator('[data-stage-span="PH-108-1"][data-source=tasks]');
+      // Compare both rows in the same calendar after personal ordering.
+      const baseline = await view();
+      const heading = async id => (await app.locator('[data-requirement="' + id + '"]').boundingBox()).y;
+      const travel = Math.round(((await heading('R-108')) - (await heading('R-104'))) / 2);
+      const scroll = async dy => {
+        const rect = await app.locator('[data-plane]').boundingBox();
+        await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        await page.mouse.wheel(0, dy);
+      };
+      await scroll(travel);
+      await expect(work).toBeInViewport({ ratio: 1 });
       const duration = await work.evaluate(el => (+el.dataset.stageEnd - +el.dataset.stageStart) * 24);
       assert.ok(Math.abs(duration - 2) < .001);
       const paint = await work.locator(':scope > span').boundingBox();
@@ -125,6 +153,9 @@ try {
       await app.locator('[data-map-layers]').hover();
       await expect(preview).toBeHidden();
       assert.deepEqual(await view(), original, 'reading across the calendar does not navigate');
+      await scroll(-travel);
+      await expect.poll(async () => +(await view())[1]).toBeCloseTo(+baseline[1], 6);
+      const restored = await view();
       const change = app.locator('[data-change="R-101"]');
       await change.focus();
       await expect(app.locator('[data-shift=true]')).toBeVisible();
@@ -136,7 +167,7 @@ try {
       await expect(app.locator('[data-material]').first()).toBeVisible();
       await click('阶段时间线');
       await expect(app).toHaveAttribute('data-timeline', 'stages');
-      await expect.poll(view).toEqual(original);
+      await expect.poll(view).toEqual(restored);
     }
     const overview = await view();
     const layers = app.locator('[data-map-layers]'), row = app.locator('[data-layer-row="R-104"]');
@@ -146,8 +177,16 @@ try {
       for (const option of options) await app.locator('[data-layer-option="' + option + '"]').click();
       await click('完成');
     };
-    await choose('tasks', 'documents');
+    const myTask = app.locator('[data-mine-list="R-104"] [data-mine-task="T-104-4-1"]');
+    await choose('tasks');
+    await myTask.click();
+    await expect(app).toHaveAttribute('data-target', 'T-104-4-1');
+    await page.keyboard.press('Escape');
+    await expect.poll(view).toEqual(overview);
+    await expect(myTask).toBeFocused();
+    await choose('deliverables');
     await expect(layers).toBeFocused();
+    await myTask.click({ trial: true });
     if (width === 1440) {
       const group = app.locator('[data-layer-req="R-104"]:not([data-layer-size="1"])').first();
       const count = Number(await group.getAttribute('data-layer-size'));
@@ -166,13 +205,14 @@ try {
     await expect(app.locator('[data-layer-item="T-104-4-4"]')).toBeFocused();
     const ids = await items.evaluateAll(list => list.map(el => el.dataset.layerItem));
     assert.equal(new Set(ids).size, ids.length);
-    assert.ok(ids.includes('DOC-104-DESIGN') && ids.every(id => /^(T|DOC)-104-/.test(id)));
+    assert.ok(ids.includes('DOC-104-DESIGN') && ids.every(id => /^(T|DOC|EVD)-104-/.test(id)));
     await page.keyboard.press('Enter');
     await expect(app).toHaveAttribute('data-target', 'T-104-4-4');
     await page.keyboard.press('Escape');
     await expect.poll(view).toEqual(overview);
     await expect(row).toBeFocused();
     await choose('tasks'); // Remove tasks from the combination.
+    await expect(app.locator('[data-mine-list]')).toHaveCount(0);
     await row.click();
     await expect(app.locator('[data-layer-item^="T-"]')).toHaveCount(0);
     const design = app.locator('[data-layer-item="DOC-104-DESIGN"]');
@@ -183,6 +223,56 @@ try {
     } else await design.tap();
     await expect(app.locator('#mp-inspector [data-compare-toggle="document/DOC-104-DESIGN"]')).toBeVisible();
     await page.keyboard.press('Escape');
+    if (width === 1440) {
+      // Expanding the overview changes the amount of space, not which
+      // layers are admitted. Neither transition silently resets selection.
+      for (const mode of ['records', 'stages']) {
+        await app.locator('[data-record-layer]').click();
+        await expect(app).toHaveAttribute('data-timeline', mode);
+        await expect(layers).toHaveAttribute('title', /交付物/);
+        await expect(app.locator('[data-due="R-101"]')).toContainText('12/26');
+        await expect(app.locator('[data-mine-task], [data-map-task], [data-row-docs]')).toHaveCount(0);
+        await row.click();
+        await expect(items.first()).toBeVisible();
+        assert.ok(await items.evaluateAll(all => all.every(e => /^(DOC|EVD)-/.test(e.dataset.layerItem))));
+        await page.keyboard.press('Escape');
+      }
+    }
+    await app.locator('[data-label="R-104"]').first().click();
+    await expect(app.locator('[data-lifecycle]')).toBeVisible();
+    await expect(app.locator('[data-life-task]')).toHaveCount(0);
+    await app.locator('[data-life-stage="PH-104-4"] [data-label]').click();
+    await expect(app.locator('[data-stage-summary="PH-104-4"]')).toBeVisible();
+    await expect(app.locator('[data-work-row]')).toHaveCount(0);
+    const stageFiles = await app.locator('[data-stage-fact]').evaluateAll(rows => rows.map(row => row.dataset.stageFact));
+    assert.ok(stageFiles.length >= 2);
+    await choose('tasks');
+    await expect(app.locator('[data-work-row]')).toHaveCount(4);
+    for (const id of stageFiles)
+      await expect(app.locator('[data-stage-fact="' + id + '"], [data-shared="' + id + '"], [data-marker="' + id + '"]')).toHaveCount(1);
+    await choose('none');
+    await app.locator('[data-context-stage="PH-104-5"]').click();
+    await expect(app.locator('[data-check-phase="PH-104-4"]')).toBeVisible();
+    await expect(app.locator('[data-ready-go], [data-work-row], [data-spot], [data-stage-fact]')).toHaveCount(0);
+    await expect(app.locator('[data-stage-summary="PH-104-5"]')).toContainText('发布决策');
+    await page.keyboard.press('Escape');
+    await expect(app.locator('[data-context-stage="PH-104-5"]')).toBeFocused();
+    await app.locator('[data-add-layer="tasks"]').click();
+    await app.locator('[data-map-task="T-104-4-1"]').click();
+    await expect(app).toHaveAttribute('data-target', 'T-104-4-1');
+    const extras = app.locator('[data-moment], [data-marker], [data-spot], .wn-drop, .wn-asset, [data-shared]');
+    await expect(extras).toHaveCount(0);
+    await app.locator('[data-add-layer="activity"]').click();
+    await expect(app.locator('[data-moment]').first()).toBeVisible();
+    await choose('none');
+    await expect(extras).toHaveCount(0);
+    await expect(app.locator('[data-map-task="T-104-4-1"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(app.locator('[data-label="PH-104-4"]').first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(app).toHaveAttribute('data-target', 'R-104');
+    await page.keyboard.press('Escape');
+    await expect.poll(view).toEqual(overview);
     await choose('auto');
     await expect(layers).toHaveAttribute('data-manual', 'false');
     await expect(row).toBeHidden();
@@ -211,8 +301,16 @@ try {
     if (width === 390) await diamond.tap();
     else await diamond.click();
     await expect(app).toHaveAttribute('data-event', failed);
+    await choose('none');
+    await expect(app.locator('[data-moment]')).toHaveCount(1);
+    await app.locator('[data-source-event="' + failed + '"]').click();
+    await expect(app.locator('#mp-inspector')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(app).toHaveAttribute('data-event', failed);
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    await expect(app.locator('[data-label="PH-104-4"]').first()).toBeFocused();
+    await choose('auto');
     await page.keyboard.press('Escape');
     await expect(app).toHaveAttribute('data-target', '');
     await expect.poll(view).toEqual(overview);
@@ -231,6 +329,7 @@ try {
     await interval('requirement','PH-104-5','2026-12-17','2026-12-17','plan');
     await expect(app.locator('[data-stage-span="PH-104-6"]')).toHaveCount(0);
     await expect(app.locator('[data-life-stage="PH-104-4"] [data-label="PH-104-4"]')).toContainText('12/13 – 12/16');
+    const parent = await view();
     // Click the interior of the time field between the tasks.
     await app.locator('[data-phase-field="PH-104-4"]').click();
     await page.waitForTimeout(450);
@@ -238,6 +337,7 @@ try {
     const selected = await migration('focus');
     await expect(selected).toHaveAccessibleName(/迁移测试.*阶段计划 12\/13 – 12\/16.*实际开始.*结束未知.*任务覆盖/);
     await expect(app.locator('[data-stage-open="PH-104-4"][data-source=actual]')).toBeVisible();
+    await expect(app.locator('[data-stage-time], [data-stage-extra]').filter({ hasText: /实际开始 12\/13 09:00 · 结束未知/ })).toBeVisible();
     const painted = await selected.locator(':scope > span').boundingBox();
     const pixels = await app.evaluate(el => +el.dataset.depth * +el.dataset.timeScale * 48);
     assert.ok(Math.abs(painted.width - 4 * pixels) < 1, 'paint all four days under the same ruler');
@@ -270,7 +370,37 @@ try {
       await page.keyboard.up('Control');
       await page.waitForTimeout(480);
     }
-    assert.deepEqual(await view(), before, 'restore original overview from a nested stage');
+    assert.deepEqual(await view(), parent, 'restore the requirement from a nested stage');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(440);
+    assert.deepEqual(await view(), before, 'restore original overview on the next step');
+    if (width === 1440) {
+      // Continue from the heading while the requirement camera is still
+      // moving. The stored destination must be the full requirement view.
+      await opener.click();
+      await app.locator('[data-life-stage="PH-104-4"] [data-label]').press('Enter');
+      await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+      await page.keyboard.press('Escape');
+      await expect.poll(view).toEqual(parent);
+      await page.keyboard.press('Escape');
+      await expect.poll(view).toEqual(before);
+      for (const [filter, count] of [['late', 3], ['completed', 6]]) {
+        await app.locator('.wn-mode[aria-expanded]:not([data-mine-toggle])').click();
+        await app.locator('[data-filter="' + filter + '"]').click();
+        await expect(app).toHaveAttribute('data-filter', filter);
+        await page.keyboard.press('0');
+        await page.waitForTimeout(460);
+        const positions = await app.locator('.wn-strip [data-requirement]').evaluateAll(buttons =>
+          buttons.map(button => button.closest('.wn-entry').getBoundingClientRect()).map(r => r.y + r.height / 2));
+        const pitch = +(await app.getAttribute('data-depth')) * 170;
+        assert.equal(positions.length, count);
+        for (let i = 1; i < count; i++) assert.ok(Math.abs(positions[i] - positions[i - 1] - pitch) < 1);
+        await page.keyboard.press('Escape');
+        await expect(app).toHaveAttribute('data-filter', filter);
+        await page.keyboard.press('Escape');
+        await expect.poll(view).toEqual(before);
+      }
+    }
     // Use the painted center, including when the hit target extends beyond
     // a narrow band. No invisible flag or nearby chooser may steal the tap.
     const openBand = async (id, offset) => {
@@ -287,6 +417,17 @@ try {
     };
     await page.keyboard.press('0');
     await page.waitForTimeout(460);
+    if (width === 1440) {
+      const fit = await view();
+      const stageCount = await app.locator('[data-stage-span]').count();
+      await page.mouse.move(800, 436);
+      for (const dx of [1900, -3500]) {
+        await page.mouse.wheel(dx, 0);
+        await page.waitForTimeout(85);
+        assert.deepEqual(await view(), fit, 'a fully fitted map cannot pan into empty space');
+        await expect(app.locator('[data-stage-span]')).toHaveCount(stageCount);
+      }
+    }
     await openBand(width === 390 ? 'PH-104-3' : 'PH-104-5');
     if (width === 390) await openBand('PH-108-1'); // Two hours amid longer stages.
     await page.keyboard.press('Escape');
@@ -302,6 +443,7 @@ try {
     if (width === 390) await openBand('PH-104-4', 2); // Just inside the stage boundary.
     await app.locator('[data-mine-toggle]').click();
     await expect(app.locator('[data-mine-pane]')).toBeVisible();
+    if (referenceDiffers) await expect(app.locator('[data-mine-pane] time')).toHaveText('观察日 12/16');
     await page.keyboard.press('Escape');
     await click('接收新动态');
     await expect(app).toHaveAttribute('data-version', '2');
@@ -333,10 +475,23 @@ try {
       await expect(app).toHaveAttribute('lang', 'en');
       await language('auto');
       await expect(app).toHaveAttribute('lang', 'zh-CN');
+      await page.setViewportSize({ width: 959, height: 730 });
+      await app.locator('[data-source-day]').click();
+      const phase = app.locator('.wn-inline-phase[data-label="PH-113-2"]');
+      await phase.click();
+      await expect(app).toHaveAttribute('data-target', 'PH-113-2');
+      await page.keyboard.press('Escape');
+      await expect(phase).toBeFocused();
       await page.setViewportSize({ width: 960, height: 844 });
       await page.mouse.move(100, 90);
       await page.keyboard.press('0');
       await page.waitForTimeout(480);
+      const risk = app.locator('[data-stage-risk="R-104"]');
+      await expect(risk).toContainText('1 未通过 · 1 受阻');
+      await risk.click();
+      await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+      await page.keyboard.press('Escape');
+      await expect(risk).toBeFocused();
       // Allow the row to expand beneath the pointer before clicking.
       // The label for PH-108-5 used to intercept the end of the next stage.
       const last = await app.locator('[data-stage-span="PH-108-6"] > span').boundingBox();
@@ -355,8 +510,17 @@ try {
       await expect.poll(async () => +(await app.getAttribute('data-depth'))).toBeLessThan(.73);
       await expect(layers).toBeVisible();
       await expect(app.locator('[data-spot]')).toHaveCount(0);
-      for (const id of ['R-104', 'R-108', 'R-113'])
+      for (const id of ['R-104', 'R-101', 'R-113'])
         await expect(app.locator('[data-map-req="' + id + '"]')).toBeInViewport();
+      // R-108 moved outward. Compare its placement with the nearest work
+      // after pinching, then return to the same centre for the layer check.
+      const near = await app.locator('[data-map-req="R-104"]').boundingBox();
+      const far = app.locator('[data-map-req="R-108"]');
+      const pan = Math.round(((await far.boundingBox()).y - near.y) / 2);
+      await page.mouse.move(195, 415);
+      await page.mouse.wheel(0, pan);
+      await expect(far).toBeInViewport();
+      await page.mouse.wheel(0, -pan);
       await choose('tasks');
       await expect(row).toBeInViewport();
       await row.tap();

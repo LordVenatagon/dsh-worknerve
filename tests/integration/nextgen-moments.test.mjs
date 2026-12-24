@@ -125,6 +125,22 @@ test('dense captions stay on the ruler in order, reserving room for the selected
   assert.deepEqual(marks, before, 'label placement must not move the actual timestamps');
 });
 
+test('equal fractional columns fit exactly, without dropping a caption or weakening priorities', () => {
+  const pad = 16, gap = 10;
+  for (const width of [892, 893, 894, 922.5, 952, 1074]) {
+    const pitch = (width - 2 * pad + gap) / 3;
+    const columns = [width * .7, width * .8, width * .9].map((x, i) =>
+      ({ id: String(i), x, width: pitch - gap, priority: i }));
+    const centers = packCaptions(columns, width, gap, pad);
+    assert.equal(centers.size, 3);
+    for (const [index, c] of columns.entries()) {
+      assert.ok(Math.abs(centers.get(c.id) - (pad + index * pitch + c.width / 2)) < 1e-8);
+    }
+    const missing = packCaptions(columns, width - .01, gap, pad);
+    assert.deepEqual([...missing.keys()], ['1', '2']);
+  }
+});
+
 test('one deadline is not a duration, and a missing date does not borrow a reference or future timestamp', () => {
   const data = raw();
   const task = data.requirements.flatMap(r => r.phases.flatMap(p => p.tasks)).find(t => t.id === mapping);

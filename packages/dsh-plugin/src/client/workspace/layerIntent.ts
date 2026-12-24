@@ -2,6 +2,7 @@ import type { CameraDriver } from './camera.ts';
 import { phaseState } from './data.ts';
 import { clamp } from './geometry.ts';
 import { factsForGroup } from './layerView.ts';
+import { getCachedRowGroups } from './layerRenderer.ts';
 import { msg, term } from './locale.ts';
 import { phaseLabels, phaseSummary } from './phaseTime.ts';
 import { finishLabel } from './signals.ts';
@@ -105,7 +106,11 @@ export function layerPreview(ui: UI, tip: LayerTip | null): unknown {
     summary = [fact.stamp, fact.title, fact.detail].join(' · ');
     facts = [];
   } else if (bundle) {
-    if (data.layerGroup != null) facts = factsForGroup(ui, r.id, Number(data.layerGroup));
+    if (data.layerGroup != null) {
+      const idx = Number(data.layerGroup);
+      const cached = getCachedRowGroups(r.id);
+      facts = cached ? [...(cached[idx]?.facts ?? [])] : factsForGroup(ui, r.id, idx);
+    }
     if (!facts.length) return null;
     if (data.layerGroup != null) target = facts[0].target.id;
   } else {

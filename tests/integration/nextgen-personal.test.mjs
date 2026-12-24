@@ -4,7 +4,9 @@ import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
 import { personalChanges, taskSubject } from '../../packages/dsh-plugin/src/client/workspace/personalChanges.ts';
 import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
-import { personalWork } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
+import { hasWorkScope, mapItem, personalWork, selectWork, workReason, workScopeLabel, workScopes } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
+import { compactAssignment, mapAssignment } from '../../packages/dsh-plugin/src/client/workspace/personalPanel.ts';
+import { composeLayers, indexLayers, mapAssignments } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
 import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
@@ -76,10 +78,10 @@ test('personal work follows explicit ownership, not attention, blocked work of o
   assert.equal(later.group, 'later');
   assert.equal(later.tone, 'planned');
   assert.equal(later.when, '计划 12/22');
-  // Overdue, due today and the next dated responsibilities lead the default
-  // spatial order; an unrelated high-attention requirement stays around them.
-  const centers = new CameraDriver(v, () => {}).world.today.centers.map(e => e.row.r.id);
-  assert.deepEqual(centers.slice(0, 5), ['R-113', 'R-104', 'R-101', 'R-108', 'R-106']);
+  const world = new CameraDriver(v, () => {}).world;
+  const centers = world.today.centers.map(e => e.row.r.id);
+  assert.deepEqual(centers.slice(0, 7), ['R-104', 'R-113', 'R-101', 'R-110', 'R-109', 'R-108', 'R-106']);
+  assert.deepEqual(centers.slice(0, 7).map(id => world.byId.get(id).lane), [0, -1, 1, -2, 2, -3, 3]);
   assert.equal(centers.length, 22, 'no requirement is removed from the portfolio');
 });
 
@@ -105,6 +107,54 @@ test('blocked responsibility is prioritised, unknown dates stay unknown and unda
   assert.equal(undated.at, null);
   assert.equal(undated.group, 'current');
   assert.ok(mine.currentByReq.get('R-101').some(i => i.id === 'T-101-2-9'));
+});
+
+test('the same owned task determines the map position and the direct action, even with overdue later plans', () => {
+  const raw = structuredClone(buildBuiltinNextGenRevision(1));
+  const r101 = raw.requirements[0];
+  const later = r101.phases[3].tasks[0];
+  later.ownerIds = ['P-ZHOU'];
+  later.state = 'planned';
+  later.plannedDate = '2026-12-14';
+  const v = make(raw);
+  const mine = personalWork(v);
+  const tasks = mine.byReq.get('R-101');
+  assert.equal(tasks.length, 2);
+  assert.equal(tasks[1].overdueDays, 2);
+  assert.equal(mapItem(tasks, v.today).id, 'T-101-2-1');
+  assert.equal(mapItem([tasks[1]], v.today).id, later.id);
+  const nav = new CameraDriver(v, () => {});
+  assert.equal(nav.world.today.centers[2].row.r.id, 'R-101');
+  const h = (tag, props, ...children) => ({ tag, props, children });
+  const ui = { h, nav, v, mine, layers: { includes: () => true } };
+  assert.equal(mapAssignment(ui, 'R-101').children[0].props['data-mine-task'], 'T-101-2-1');
+  assert.equal(compactAssignment(ui, 'R-101').button.props['data-mine-task'], 'T-101-2-1');
+});
+
+test('manual layers retain the matching personal actions, including a subset of one requirement', () => {
+  const source = structuredClone(buildBuiltinNextGenRevision(1));
+  const phase = source.requirements.find(r => r.id === 'R-104').phases.find(p => p.id === 'PH-104-4');
+  const second = phase.tasks[1];
+  second.ownerIds.push(viewer.personId);
+  const third = phase.tasks[2];
+  third.ownerIds = [viewer.personId];
+  third.state = 'ready';
+  const v = make(source), mine = personalWork(v);
+  const index = indexLayers(v, collectReadings(v).byReq, [{
+    id: 'selected', label: '已选任务', targets: [phase.tasks[0], third].map(t =>
+      ({ requirementId: 'R-104', kind: 'task', id: t.id }))
+  }]);
+  const onMap = enabled => mapAssignments(mine, composeLayers(index, new Set(['R-104']), enabled), 'R-104');
+  for (const enabled of [null, ['tasks'], ['tasks', 'documents'], ['adapter/selected', 'tasks']]) {
+    const items = onMap(enabled);
+    assert.equal(items.length, 3);
+    assert.equal(mapItem(items, v.today).id, second.id);
+  }
+  const subset = onMap(['adapter/selected', 'documents']);
+  assert.deepEqual(subset.map(t => t.id).sort(), [phase.tasks[0].id, third.id].sort());
+  assert.equal(mapItem(subset, v.today).id, phase.tasks[0].id);
+  for (const enabled of [[], ['documents'], ['activity']]) assert.deepEqual(onMap(enabled), []);
+  assert.equal(mine.byReq.get('R-104').length, 3, 'the global personal queue remains available');
 });
 
 test('opening camera centres on a requirement where the viewer has current work', () => {
@@ -185,4 +235,87 @@ test('task nodes bind personal evidence for current and finished work, never for
   assert.match(taskSubject(v, record(peer)), /陈拓/);
   for (const e of [phase, peer]) assert.equal(mine.has(record(e).key), false);
   assert.ok(v.search(active.nodeId).some(p => p.id === active.id));
+});
+
+test('role work scopes derive coOwners, waitingFor and followedBy strictly from authorized facts', () => {
+  assert.deepEqual([...workScopes], ['mine', 'shared', 'waiting', 'downstream']);
+  for (const scope of workScopes) assert.ok(workScopeLabel[scope]);
+
+  const v = make();
+  const mine = personalWork(v);
+  assert.ok(mine);
+
+  // Explicit co-ownership, open upstream prerequisites, and open downstream dependents for P-ZHOU
+  const shared = selectWork(mine, 'shared');
+  assert.deepEqual(shared.all.map(i => i.id), ['T-113-3-1', 'T-104-4-1', 'T-101-2-1', 'T-110-1-1', 'T-107-4-1']);
+  assert.deepEqual([...shared.byReq.keys()], ['R-113', 'R-104', 'R-101', 'R-110', 'R-107']);
+  assert.equal(shared.pendingAgents.length, 1);
+  assert.equal(shared.all.length, 5, 'pending agent advice stays separate from task counts in scoped lists');
+
+  const waiting = selectWork(mine, 'waiting');
+  assert.deepEqual(waiting.all.map(i => i.id), ['T-113-3-1', 'T-108-3-1', 'T-115-4-1', 'T-107-4-1']);
+  assert.deepEqual(waiting.current.map(i => i.id), ['T-113-3-1', 'T-108-3-1']);
+  assert.deepEqual(waiting.later.map(i => i.id), ['T-115-4-1', 'T-107-4-1']);
+  assert.deepEqual([...waiting.requirementIds], ['R-113', 'R-108']);
+
+  const downstream = selectWork(mine, 'downstream');
+  assert.deepEqual(downstream.all.map(i => i.id), ['T-104-4-1', 'T-101-2-1', 'T-108-3-1', 'T-110-1-1', 'T-109-2-1', 'T-115-4-1', 'T-107-4-1']);
+
+  assert.equal(selectWork(mine, 'mine'), mine);
+  assert.equal(selectWork(mine), mine);
+
+  // Spot-check exact relations and reasons
+  const r113 = mine.all.find(i => i.id === 'T-113-3-1');
+  assert.deepEqual(r113.coOwners, ['P-XU']);
+  assert.deepEqual(r113.waitingFor.map(x => x.task.id), ['T-113-2-1']);
+  assert.deepEqual(r113.followedBy, []);
+  assert.equal(hasWorkScope(r113, 'shared'), true);
+  assert.equal(hasWorkScope(r113, 'waiting'), true);
+  assert.equal(hasWorkScope(r113, 'downstream'), false);
+  assert.match(workReason(v, r113, 'shared'), /共同负责 · 许澄/);
+  assert.match(workReason(v, r113, 'waiting'), /前置未齐 · .*孙禾、林晓 · 进行中/);
+  assert.equal(workReason(v, r113, 'downstream'), undefined);
+
+  const r104 = mine.all.find(i => i.id === 'T-104-4-1');
+  assert.deepEqual(r104.coOwners, ['P-XU']);
+  assert.deepEqual(r104.waitingFor, []);
+  assert.deepEqual(r104.followedBy.map(t => t.id), ['T-104-5-1']);
+  assert.match(workReason(v, r104, 'downstream'), /后续依赖我 · .*何川、陈拓/);
+  assert.equal(workReason(v, r104, 'waiting'), undefined);
+
+  const solo = mine.all.find(i => i.id === 'T-106-1-3');
+  assert.equal(hasWorkScope(solo, 'mine'), true);
+  assert.equal(hasWorkScope(solo, 'shared'), false);
+  assert.equal(hasWorkScope(solo, 'waiting'), false);
+  assert.equal(hasWorkScope(solo, 'downstream'), false);
+
+  // Completed upstream/downstream, finished gate inputs, self-deps and unknown owners are excluded;
+  // unresolved gate inputs stay in waitingFor with unresolved=true.
+  const raw = structuredClone(buildBuiltinNextGenRevision(1));
+  const r113Raw = raw.requirements.find(r => r.id === 'R-113');
+  r113Raw.phases[1].tasks[0].state = 'done';
+  r113Raw.phases[2].tasks[0].ownerIds.push('P-UNKNOWN-GHOST', 'P-ZHOU');
+  r113Raw.phases[2].tasks[0].dependsOn.push('T-113-3-1');
+  const r104Raw = raw.requirements.find(r => r.id === 'R-104');
+  r104Raw.phases[4].tasks[0].state = 'done';
+  raw.verification = {
+    checks: [],
+    releases: [],
+    prerequisites: [{ taskId: 'T-108-3-1', targetId: 'T-108-2-1', status: 'unresolved' }]
+  };
+  const modified = make(raw);
+  const nextMine = personalWork(modified);
+  const next113 = nextMine.all.find(i => i.id === 'T-113-3-1');
+  assert.deepEqual(next113.coOwners, ['P-XU'], 'unknown person ids and self id are never treated as co-owners');
+  assert.deepEqual(next113.waitingFor, [], 'completed upstream task and self-dependency are excluded');
+  const next104 = nextMine.all.find(i => i.id === 'T-104-4-1');
+  assert.deepEqual(next104.followedBy, [], 'completed downstream task is excluded');
+  const next108 = nextMine.all.find(i => i.id === 'T-108-3-1');
+  assert.equal(next108.waitingFor.length, 1);
+  assert.equal(next108.waitingFor[0].task.id, 'T-108-2-1');
+  assert.equal(next108.waitingFor[0].unresolved, true);
+  assert.match(workReason(modified, next108, 'waiting'), /待核/);
+
+  // Anonymous viewer still produces no personal work
+  assert.equal(personalWork(make(undefined, null)), undefined);
 });

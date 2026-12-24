@@ -29,14 +29,14 @@ export function stageChoices(ui: UI, keys: string[], close: () => void) {
     stages.map((s, i) => h('button', { type: 'button', key: s.id, 'data-phase-choice': s.id,
       'aria-current': focused?.stage === s ? 'step' : undefined,
       'data-return-group': focused ? undefined : keys[0], 'data-return-list': focused?.route.row.r.id,
-      onClick: () => { close(); if (nav.c.key !== s.key) nav.go(s); } },
+      onClick: () => { close(); if (nav.c.key !== s.key) ui.visit(s); } },
       focused && h('b', null, i + 1),
       h('span', null, s.source.title,
         h('small', null, term(phaseState[s.source.state]), ' · ', phaseSummary(s.source, s.timing).detail)),
       risk(ui, s) && h('strong', null, msg('需关注')), icon(h, 'chevron-right'))));
 }
 
-export function stageMarks(ui: UI, route: Route, y: number) {
+export function stageMarks(ui: UI, route: Route, y: number, rowHeight = rowPitch * ui.nav.c.z) {
   const { h, nav } = ui;
   const { width } = nav.d;
   const { x } = projection(nav.c, nav.d);
@@ -44,8 +44,8 @@ export function stageMarks(ui: UI, route: Route, y: number) {
   const phone = nav.inlineRows;
   const groups = closeStages(stops, x, width, phone ? 42 : 30);
   const grouped = new Set(groups.flat());
-  const { targets, named, marked, short, reserved } = phaseRibbon(ui, route, stops, 'map', x, y, s => nav.go(s));
-  targets.push(...phaseReferences(ui, route, stops, x, y, marked, false, s => nav.go(s), true));
+  const { targets, named, marked, short, reserved } = phaseRibbon(ui, route, stops, 'map', x, y, s => ui.visit(s));
+  targets.push(...phaseReferences(ui, route, stops, x, y, marked, false, s => ui.visit(s), true));
   const small = nav.c.z < .52;
   const attrs = { type: 'button', 'data-ink': row.hue };
   // A milestone can fall inside another stage's interval. Keep the date
@@ -59,8 +59,8 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     const top = Math.max(...crossing.map(b => b.y + b.h / 2)) + (small ? 6 : 10);
     const hint = phaseHint(route, s);
     targets.push(h('button', { ...attrs, key: 'date/' + s.id, className: 'wn-stage-mark wn-offset-date',
-      'data-small': small, 'data-pin': s.id, 'data-place': s.id, 'data-phase': s.id,
-      style: { left, top }, title: hint, 'aria-label': hint, onClick: () => nav.go(s) }, h('i', { 'aria-hidden': true })));
+      'data-small': small, 'data-pin': s.id, 'data-planned': s.timing.milestone?.kind === 'plan', 'data-place': s.id, 'data-phase': s.id,
+      style: { left, top }, title: hint, 'aria-label': hint, onClick: () => ui.visit(s) }, h('i', { 'aria-hidden': true })));
     marked.add(s);
   }
   // At map scale, merge nearby date choosers into a single list on the
@@ -84,7 +84,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     const center = side ? (before ? left - 22 : right + 22) : clamp(anchor, 19, width - 19);
     // Account for the expanded touch area as well as the paint. If a row
     // reaches both viewport edges, place the chooser above its top lane.
-    const top = side ? y + (small && !phone ? clamp(rowPitch * nav.c.z / 2 - 9, 0, 6) : 0) : nav.aligned && !ui.records && !small
+    const top = side ? y + (small && !phone ? clamp(rowHeight / 2 - 9, 0, 6) : 0) : nav.aligned && !ui.records && !small
       ? Math.max(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
         .map(b => b.y + b.h / 2 + 16)) : Math.min(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
       .map(b => b.y - b.h / 2 - 16));
@@ -104,7 +104,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     const edge = before ? route.right : route.left;
     targets.push(h('button', { ...attrs, key: 'edge/' + row.r.id, className: 'wn-return-range',
       'data-range-edge': row.r.id, style: { top: y, [before ? 'left' : 'right']: before ? 16 : 66 },
-      onClick: () => nav.locate(edge / unit) },
+      onClick: () => ui.locateDay(edge / unit) },
       before && icon(h, 'chevron-left', 14), msg('定位进度 '), md(iso(edge / unit)), !before && icon(h, 'chevron-right', 14)));
   }
   return { targets, named, marked, grouped, short, reserved, dates, inlineChoice,

@@ -13,7 +13,7 @@ type Action = WorkspaceCommand | 'seen';
 type Panel = 'loading' | 'recovering' | 'revoking' | 'revoke-failed' | 'legacy' | 'revoked' | 'granted' | 'error' | 'personal' | 'quarantined';
 type State = Readonly<{ pendingAction: WorkspaceCommand | null; failure: string }> & (
   | Readonly<{ state: Panel }>
-  | Readonly<{ state: 'ready'; view: View; schedule?: ScheduleHealth; seen: ReadonlySet<string>; refreshing: boolean }>
+  | Readonly<{ state: 'ready'; view: View; lifetime: AbortSignal; schedule?: ScheduleHealth; seen: ReadonlySet<string>; refreshing: boolean }>
 );
 const panel = (state: Panel): State => ({ state, pendingAction: state === 'revoking' ? 'revoke' : null, failure: '' });
 const denied = (response: Response) => response.status === 401 || response.status === 403;
@@ -98,7 +98,7 @@ export function createWorkspaceClient() {
   function reset(state: Panel) {
     expectCommit = undefined;
     expectCalendar = undefined;
-    lifetime.abort();
+    lifetime.abort(state);
     command?.abort();
     command = undefined;
     lifetime = new AbortController();
@@ -270,7 +270,7 @@ export function createWorkspaceClient() {
             (!snapshot.workCalendar || snapshot.workCalendar.sequence < current.view.snapshot.workCalendar.sequence)) return fail();
           const refreshing = quiet || behind(snapshot);
           if (!behind(snapshot)) watch.received();
-          publish({ ...current, state: 'ready', view, ...(schedule ? { schedule } : {}), refreshing, seen: new Set<string>() });
+          publish({ ...current, state: 'ready', view, lifetime: signal, ...(schedule ? { schedule } : {}), refreshing, seen: new Set<string>() });
         } catch { fail(); }
       }
       for (const type of ['invalidate', 'snapshot', 'outlook', 'calendar', 'seen', 'closed']) {

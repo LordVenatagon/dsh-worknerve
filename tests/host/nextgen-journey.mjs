@@ -88,6 +88,21 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
       return n.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     }), 'click target is covered: ' + el);
   };
+  const checkDate = async (id, date) => {
+    const pin = attr('pin', id);
+    await expect(pin).toBeInViewport({ ratio: .95 });
+    const [x, y] = await point(pin);
+    const board = await app().locator('[data-plane]').boundingBox();
+    const lens = await read();
+    const expected = board.x + board.width / 2 + ((Date.parse(date) / 86400000 + .5) * 48 - lens.x) * lens.z * lens.time;
+    assert.ok(Math.abs(x - expected) <= 1, id + ' still uses the calendar date');
+    // A one-day interval owns its interior date. Both a standalone date
+    // and the exact point within a band must hit the intended stage.
+    assert.ok(await pin.evaluate((n, { x, y, id }) => {
+      const owner = n.closest('button');
+      return owner?.dataset.place === id && owner === document.elementFromPoint(x, y)?.closest('button');
+    }, { x, y, id }), 'date is covered or points to a different stage ' + id);
+  };
   const checkDay = async () => {
     const before = await read();
     const shared = attr('stage-group', 'R-104'), later = attr('label','PH-104-6');
@@ -109,7 +124,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     await checkVisible(attr('phase-choice','PH-104-6'));
     await click(attr('phase-choice','PH-104-5'));
     await expect(app()).toHaveAttribute('data-target','PH-104-5');
-    await checkVisible(attr('pin','PH-104-5'));
+    await checkDate('PH-104-5', '2026-12-17');
     await key('Escape');
     await assertRestored(before, 'choose a phase and return to the same calendar');
     // Phone lanes keep the current and next stop. The full lifecycle
@@ -125,7 +140,7 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
     await click(later);
     await expect(app()).toHaveAttribute('data-target','PH-104-6');
     await expect(attr('pin','PH-104-5')).toHaveCount(0);
-    await checkVisible(attr('pin','PH-104-6'));
+    await checkDate('PH-104-6', '2026-12-17');
     await key('Escape');
     if (phone) await key('Escape');
     await assertRestored(before, 'the other same-day phase also returns');

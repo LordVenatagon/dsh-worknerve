@@ -4,6 +4,8 @@ import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { projectSource as view } from './nextgen-project-source.mjs';
 import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
 import { testResults } from '../../packages/dsh-plugin/src/client/workspace/testResults.ts';
+import { composeLayers, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
 import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/focusSpotlight.ts';
 
 const raw = (revision = 1) => structuredClone(buildBuiltinNextGenRevision(revision));
@@ -124,17 +126,33 @@ test('an ambiguous result never routes to an arbitrary winning run, in the timel
     if (incomplete) for (const e of events) delete e.version;
     else events.find(e => e.id === 'CHECK-' + id + '-failed').at = events.find(e => e.type === 'test-passed').at;
     const v = view(source), task = v.tasks.get(id);
-    const opened = [];
-    const ui = { v, h: (type, props, ...children) => ({ type, props, children }),
-      open: t => opened.push(t), nav: { followEvent: assert.fail } };
-    const group = testResults(ui, task).children[0];
-    assert.equal(group.children.at(-1).children[0], '结果待核');
-    group.props.onClick();
-    assert.deepEqual(opened, [{ kind: 'task', id, req: 'R-104' }]);
-    const rows = testResults(ui, task, assert.fail).children;
-    const pending = rows.find(row => row && row.type === 'div');
-    assert.ok(pending && !pending.props.onClick && !pending.props['data-visit-event']);
-    assert.match(JSON.stringify(pending), incomplete ? /范围不完整/ : /相互冲突/);
-    assert.equal(v.testRuns.get(id).length, 4);
+    const passed = events.find(e => e.type === 'test-passed');
+    const index = indexLayers(v, collectReadings(v).byReq, [{
+      id: 'passed', label: '只显示通过记录', targets: [{ kind: 'event', requirementId: 'R-104', id: passed.id }]
+    }]);
+    for (const enabled of [null, ['tasks'], ['activity'], [], ['adapter/passed'], ['activity', 'tasks']]) {
+      const opened = [];
+      const layers = composeLayers(index, new Set(['R-104']), enabled);
+      const ui = { v, layers, h: (type, props, ...children) => ({ type, props, children }),
+        open: t => opened.push(t), nav: { followEvent: assert.fail } };
+      const result = testResults(ui, task);
+      if (enabled?.includes('adapter/passed')) {
+        assert.equal(layers.rows.get('R-104').length, 1);
+        assert.equal(layers.rows.get('R-104')[0].target.id, passed.id);
+        assert.doesNotMatch(JSON.stringify(result ?? null), /"通过"/);
+      } else if (enabled && !enabled.includes('activity')) assert.equal(result, undefined);
+      else {
+        const group = result.children[0];
+        assert.equal(group.children.at(-1).children[0], '结果待核');
+        group.props.onClick();
+        assert.deepEqual(opened, [{ kind: 'task', id, req: 'R-104' }]);
+      }
+      const rows = testResults(ui, task, assert.fail).children;
+      const pending = rows.find(row => row && row.type === 'div');
+      assert.ok(pending && !pending.props.onClick && !pending.props['data-visit-event']);
+      assert.match(JSON.stringify(pending), incomplete ? /范围不完整/ : /相互冲突/);
+      assert.equal(v.testOutcome(id), '结果待核');
+      assert.equal(v.testRuns.get(id).length, 4);
+    }
   }
 });

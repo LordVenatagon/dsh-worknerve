@@ -2,7 +2,19 @@
 export async function inspectBands(page, app, width) {
   const errors = [];
   const counts = {};
-  const settle = () => page.waitForTimeout(480);
+  // A delayed frame can shift a narrow target into an adjacent lane.
+  const settle = () => app.evaluate(async el => {
+    let previous, stable = 0;
+    const end = performance.now() + 2500;
+    while (stable < 3) {
+      await new Promise(requestAnimationFrame);
+      const { depth, timeScale, center, scroll, target } = el.dataset;
+      const state = [depth, timeScale, center, scroll, target].join('/');
+      stable = state === previous ? stable + 1 : 0;
+      previous = state;
+      if (performance.now() > end) throw Error('Map still moving: ' + state);
+    }
+  });
   if (width === 390) {
     await page.getByRole('button', { name: '地图工具', exact: true }).click();
     await page.getByRole('button', { name: '定位观察日 12/16', exact: true }).click();

@@ -27,6 +27,21 @@ export function panWindow(c: Lens, width: number, left: number, right: number, d
   return { x, excess: dx - (x - c.x) * scale };
 }
 
+// The overview has a single shared date scale. Constrain pans by the
+// visible rows' actual dates, preserving legitimate gaps between them.
+// A fitted map stays put. A direct jump (today or a specific reading)
+// may start outside the range, in which case panning back is still possible.
+export function panOverview(c: Lens, width: number, left: number, right: number, target: number, rail = 0) {
+  const scale = c.z * c.time;
+  const available = width - rail;
+  const offset = rail / (2 * scale);
+  const inset = (available / 2 - Math.min(44, available * .12)) / scale;
+  const lo = left + inset - offset, hi = right - inset - offset;
+  if (lo <= hi) return clamp(target, Math.min(lo, c.x), Math.max(hi, c.x));
+  const fit = clamp(c.x, hi, lo);
+  return clamp(target, Math.min(fit, c.x), Math.max(fit, c.x));
+}
+
 // A pointer in the padding of a fitted detail must not zoom every
 // task off the screen. Keep the nearer edge inside the viewport without
 // moving the anchor when it already points at the work.

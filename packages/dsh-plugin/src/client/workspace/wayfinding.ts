@@ -17,7 +17,7 @@ export function traceKey(ui: UI) {
     if (!matches.length) return;
     const next = matches[index < 0 ? (direction > 0 ? 0 : matches.length - 1)
       : (index + direction + matches.length) % matches.length];
-    if (next) nav.go(next.title);
+    if (next) ui.visit(next.title);
   };
   const name = kind === 'person' ? v.name(id) : v.systems.get(id)?.name;
   const connection = (from: boolean) => kind === 'system' && v.edges(id)

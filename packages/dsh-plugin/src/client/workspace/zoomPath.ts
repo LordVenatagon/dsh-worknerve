@@ -72,7 +72,7 @@ export class ZoomPath {
   }
 }
 
-// A wheel burst can finish a zoom or go back to the map. It cannot do
+// A wheel burst can finish a zoom or go back one step. It cannot do
 // both. Ignore the inertial tail even when the content under it changes.
 export class ZoomIntent {
   private previous = -Infinity;

@@ -37,7 +37,7 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
 
 function openMoment(ui: UI, task: string, m: Moment) {
   if (m.asset || ui.nav.c.event === m.target.id) ui.open(m.target);
-  else ui.nav.followEvent(task, m.target.id);
+  else ui.followEvent(task, m.target.id);
 }
 
 // Keep only identities while the selector is open. A replacement snapshot
@@ -47,7 +47,7 @@ export function recordChoices(ui: UI, group: { task: string; keys: string[] }, c
   const stage = nav.local?.stage;
   const branch = stage?.branches.find(b => b.id === group.task);
   const keys = new Set(group.keys);
-  const records = stage && branch ? taskMoments(v, branch).moments.filter(m => keys.has(keyOf(m.target))
+  const records = stage && branch ? taskMoments(v, branch, ui.layers, nav.c.event).moments.filter(m => keys.has(keyOf(m.target))
     && (nav.c.key === group.task || !m.asset || relevance(v, stage, branch, m.asset) === 'work')) : [];
   return h('div', { className: 'wn-menu wn-stage-choices' },
     h('p', null, stage && branch && records.length ? taskName(branch.source, stage.source) : msg('这些记录已不在当前视野')),
@@ -60,7 +60,7 @@ export function recordChoices(ui: UI, group: { task: string; keys: string[] }, c
     }));
 }
 
-export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
+export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, placed?: Set<string>) {
   const { h, v, nav } = ui;
   const { x } = projection(nav.lens, nav.d);
   const w = nav.d.width;
@@ -69,10 +69,10 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const left = start != null ? x(start * unit) : undefined;
   const right = end != null ? x(end * unit) : undefined;
   const span = interval ? x(interval.to * unit) - x(interval.from * unit) : 0;
-  const chosen = () => selected ? ui.open(branch) : nav.go(branch);
+  const chosen = () => selected ? ui.open(branch) : ui.visit(branch);
   const datum = t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : msg('尚未排期');
   const opened = (m: Moment) => openMoment(ui, branch.id, m);
-  const moments = taskMoments(v, branch).moments.filter(m =>
+  const moments = taskMoments(v, branch, ui.layers, nav.c.event).moments.filter(m =>
     selected || !m.asset || relevance(v, stage, branch, m.asset) === 'work');
   const runs = v.testRuns.get(t.id) ?? [];
   const newest = runs[0];
@@ -112,6 +112,10 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
   const planned = plan != null && actual != null && plan !== actual ? x(plan * unit) : undefined;
   const pins = placePins(startEvent ? left : undefined, right, planned);
   const slots = packMarkers(points, pins.rows);
+  if (placed) {
+    if (startEvent && left != null && left >= 0 && left <= w) placed.add(keyOf(startEvent.target));
+    for (const slot of slots) for (const item of slot.items) placed.add(keyOf(item.m.target));
+  }
   const planText = t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '';
   const captions = points.map(({ id, x, width, priority }) => ({ id, x: Math.min(x, safe), width, priority }));
   if (planned != null && planned >= 0 && planned <= w) captions.push({
@@ -190,7 +194,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean) {
       style: { left: right, '--drop': (pins.endRow ?? 0) * markerSize + 'px' }, title: datum, 'aria-label': label + ' · ' + datum,
       'data-deadline': t.id, onClick: chosen }, h('i', null)),
     right != null && (right < 0 || right > w) && h('button', { type: 'button',
-      className: 'wn-offscreen', style: { left: center }, onClick: () => nav.locate(end!) },
+      className: 'wn-offscreen', style: { left: center }, onClick: () => ui.locateDay(end!) },
       right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
     !selected && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
       style: { left: dateX }, title: datum, 'aria-label': datum, onClick: chosen },

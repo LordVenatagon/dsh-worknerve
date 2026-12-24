@@ -1,3 +1,4 @@
+import { compactAssignment, mapAssignment } from './personalPanel.ts';
 import { msg, term } from './locale.ts';
 import { md, phaseState, taskName } from './data.ts';
 import { calendarMarksFit, clamp, ownsDate, projection, rowPitch, unit, type Route } from './geometry.ts';
@@ -13,31 +14,34 @@ import { icon, type UI } from './ui.ts';
 /** On a tablet or phone the index is a drawer. Keep the same rows and
  * calendar as desktop. Put the name and the work that needs attention
  * above its line, even if every date on that line is outside the viewport. */
-export function inlineRoute(ui: UI, route: Route, y: number) {
-  const { targets, named, marked, grouped, reserved, inlineChoice } = stageMarks(ui, route, 0);
-  const { h, nav, v, mine } = ui;
+export function inlineRoute(ui: UI, route: Route, y: number, rowHeight = ui.nav.c.z * rowPitch) {
+  const { targets, named, marked, grouped, reserved, inlineChoice } = stageMarks(ui, route, 0, rowHeight);
+  const { h, nav, v } = ui;
   const { row, stops, title, finish } = route;
   const { r, current, late } = row;
   const { x, px } = projection(nav.c, nav.d);
   const w = nav.d.width;
-  const pitch = nav.c.z * rowPitch;
+  const pitch = rowHeight;
   const phone = nav.handset && pitch >= 194;
   const compact = pitch < 124;
+  const dense = pitch < 30;
   const automatic = ui.layers.enabled == null;
-  const item = automatic ? mine?.byReq.get(r.id)?.[0] : undefined;
+  const mine = compact ? compactAssignment(ui, r.id) : undefined;
+  const assignment = !compact && mapAssignment(ui, r.id);
   const mark = ui.marks.get(r.id);
   const risks = verificationRisk(v, r.id, current);
   const due = ui.nav.caption(finishLabel(row));
   const pending = nav.world.today.readings.byReq.get(r.id)?.filter(a => ui.unread.has(a.key)) ?? [];
   const changed = r.changes.at(-1);
-  const redundant = phone && item && item.plannedDate &&
-    (item.plannedDate === row.delivery?.date || row.nodes.some(n => n.date === item.plannedDate));
-  const reminder = item ? redundant ? item.shortTitle : [item.shortTitle, ui.nav.caption(item.when)].join(' · ') : changed
+  const reminder = changed
     ? msg('改期 ') + md(changed.prior) + ' → ' + md(changed.next) : r.id;
-  const blocked = !mark?.fixed && mark?.target.kind === 'task' && current?.tasks.find(t => t.id === mark.target.id);
-  const notice = mark?.fixed ? mark.label : risks || (blocked && current && w > 540
-    ? taskName(blocked, current) + msg('受阻') : mark?.label);
-  const showNotice = notice && (mark?.fixed || risks || mark?.label !== msg('需求说明'));
+  const blocked = current?.tasks.filter(t => t.state === 'blocked' && ui.layers.includes(r.id, 'task', t.id)) ?? [];
+  const highlightBlock = blocked.length && (!automatic || mark?.target.kind === 'task');
+  const mineShowsBlock = dense && blocked.length === 1 && blocked[0].id === mine?.item.id;
+  const issue = risks || (highlightBlock ? blocked.length + msg(' 受阻') : '');
+  const notice = mark?.fixed ? mark.label : !issue ? mark?.label : !risks && !assignment && w > 540 && current
+    ? taskName(blocked[0], current) + msg('受阻') : msg('阶段') + ' · ' + issue;
+  const showNotice = notice && (mark?.fixed || issue || mark?.label !== msg('需求说明'));
   const pin = (at: number) => at >= 0 && at <= w;
   const captions = stops.flatMap(s => {
     const at = x(s.x), now = s.source.state === 'current', next = s.id === r.nextNode?.id;
@@ -53,22 +57,26 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
       x: clamp(named.has(s) && s.timing.center != null ? x(s.timing.center * unit) : at, 0, w), at, s, caption, boundary }];
   });
   const positions = packCaptions(captions, w, 3, 6);
-  const layered = phone && reserved.some(b => b.y > 10);
+  // A parallel track can cross a neighboring phase's caption even when
+  // their date anchors are far apart. Keep captions below the last track.
+  const lower = Math.max(0, ...reserved.map(b => b.y + b.h / 2));
+  const labelTop = Math.max(phone ? 22 : 13, lower + 2);
+  const labelHeight = Math.min(phone ? 45 : 38, pitch / 2 - nav.rowLift - labelTop - 1);
   const pair = captions.filter(c => c.s.id === r.nextNode?.id || c.s.id === current?.id);
   const outside = phone && pair.length && pair.every(c => c.s.date) &&
     (pair.every(c => c.at < 0) ? 'before' : pair.every(c => c.at > w) ? 'after' : '');
   const anchorPhase = pair.find(c => c.s.id === current?.id) ?? pair[0];
-  const goCurrent = () => nav.current(r.id);
+  const goCurrent = () => ui.current(r.id);
   const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
     .filter(f => f.target.kind === 'document' && f.when != null && pin(x(f.when * unit)));
   // Reading an older or newer entry must not replace the time anchor.
   const reading = nav.located;
   const located = reading?.req === r.id && reading.when != null && pin(x(reading.when * unit)) ? reading : undefined;
   const lead = compact || located || !automatic ? undefined : docs[0];
-  const alert = !!risks || mark?.target.kind === 'task' && !mark.fixed;
-  const showMark = (automatic || risks || mark?.fixed) && showNotice && !(phone && mark && !alert && !mark.fixed &&
+  const alert = !!risks || (!!issue && !mineShowsBlock);
+  const showMark = (automatic || alert || mark?.fixed) && showNotice && !(phone && mark && !alert && !mark.fixed &&
     (lead?.target.id === mark.target.id || mark.target.kind === 'evidence' && !pending.length));
-  const showReminder = automatic && (!phone || item || (changed && !late && changed.occurredAt && v.businessDate(changed.occurredAt) === v.today));
+  const showReminder = automatic && (!phone || (changed && !late && changed.occurredAt && v.businessDate(changed.occurredAt) === v.today));
   const doc = lead && v.documents.get(lead.target.id);
   const at = lead ? x(lead.when! * unit) : 0;
   const flag = x(finish.x);
@@ -90,34 +98,34 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
     'data-row-news': r.id, 'aria-label': r.title + ' · ' + pending.length + msg(' 条新变化'),
     onClick: () => ui.summary({ kind: 'activity', req: r.id }) }, icon(h, 'activity', 13), pending.length);
   const stem = phone ? 20 : 16;
-  return h('div', { key: 'inline/' + r.id, className: phone ? 'wn-inline wn-touch-lane' : 'wn-inline', 'data-inline': r.id, 'data-stacked': layered, 'data-arrival': ui.live.has(r.id), 'data-ink': row.hue, 'data-compact': compact,
+  return h('div', { key: 'inline/' + r.id, className: phone ? 'wn-inline wn-touch-lane' : 'wn-inline', 'data-inline': r.id, 'data-arrival': ui.live.has(r.id), 'data-ink': row.hue, 'data-compact': compact,
     style: { top: y, '--pin-height': Math.min(24, pitch * .28) + 'px', '--ceiling': -Math.min(128, pitch / 2 + nav.rowLift) + 'px' } },
-    compact ? h('div', { className: 'wn-inline-compact',
-      style: { height: clamp(pitch * .39, 9, 32), fontSize: clamp(pitch * .36, 10, 15) } },
+    compact ? h('div', { className: 'wn-inline-compact', 'data-dense': dense,
+      style: { height: clamp(pitch * .39, 12, 32), fontSize: clamp(pitch * .36, 10, 15) } },
       h('button', { type: 'button', 'data-requirement': r.id, 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
-        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title),
+        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => ui.visit(title) }, r.title),
       rowLayerButton(ui, r.id, true),
+      mine?.button,
       current && h('button', { type: 'button', 'data-current': r.id, 'data-place': current.id,
-        className: risks ? 'wn-urgent' : '', onClick: goCurrent },
-        risks && icon(h, 'alert', 13), h('span', null, current.title)),
+        className: alert ? 'wn-urgent' : '', onClick: goCurrent },
+        alert && icon(h, 'alert', dense ? 10 : 13), h('span', null, current.title)),
       pitch >= 50 && h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '',
         'data-place': r.id, onClick: () => ui.open(title) }, due), inlineChoice)
     : h('div', { className: 'wn-inline-head' },
       h('div', { className: 'wn-inline-name' }, h('button', { type: 'button', 'data-requirement': r.id, 'data-map-req': r.id, 'data-place': r.id, 'data-label': r.id,
-        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => nav.go(title) }, r.title), badge),
+        title: r.id + ' · ' + r.title, className: 'wn-inline-title', onClick: () => ui.visit(title) }, r.title), badge,
+        assignment && rowLayerButton(ui, r.id, true)),
       h('button', { type: 'button', className: late ? 'wn-danger' : urgent(row.delivery) ? 'wn-urgent' : '', 'data-place': r.id, 'data-plan': r.currentPlan,
         'data-attention': urgent(row.delivery) ? row.delivery?.state : undefined,
         onClick: () => ui.open(title) }, icon(h, 'flag', 13), due),
       h('div', { className: 'wn-inline-context' },
-        rowLayerButton(ui, r.id),
-        !!showReminder && h('button', { type: 'button', className: 'wn-inline-mine', 'data-place': item?.id ?? r.id, 'data-mine-task': item?.id,
-          'data-mine-tone': item?.tone, title: item?.title ?? r.title,
-          onClick: () => item ? ui.goTask(item) : changed ? ui.open(route.changes.at(-1) ?? title) : goCurrent() },
-          item && h('i', null, msg('我')), reminder),
+        !assignment && rowLayerButton(ui, r.id),
+        assignment || (!!showReminder && h('button', { type: 'button', className: 'wn-inline-mine', 'data-place': r.id,
+          title: r.title, onClick: () => changed ? ui.open(route.changes.at(-1) ?? title) : goCurrent() }, reminder)),
         !!showMark && h('button', { type: 'button', className: 'wn-inline-note' + (alert ? ' wn-urgent' : ''),
-          'data-place': current?.id, 'data-spot': risks && !mark?.fixed ? undefined : mark?.target.id, title: risks && !mark?.fixed ? msg('查看') + current?.title : mark?.reason,
-          onClick: () => !mark || risks && !mark.fixed ? goCurrent() : ui.read(mark) },
-          icon(h, mark?.fixed ? 'bookmark' : alert ? 'alert' : mark?.target.kind ?? 'document', 14), notice))),
+          'data-place': current?.id, 'data-spot': alert && !mark?.fixed ? undefined : mark?.target.id, title: alert && !mark?.fixed ? msg('查看') + current?.title : mark?.reason,
+          onClick: () => !mark || alert && !mark.fixed ? goCurrent() : ui.read(mark) },
+          icon(h, mark?.fixed ? 'bookmark' : alert ? 'alert' : mark?.target.kind ?? 'document', 14), h('span', null, notice)))),
     !!outside && !lead && !located && h('button', { type: 'button', className: 'wn-out-of-time',
       'data-outside': outside, 'data-place': r.id,
       'aria-label': r.title + msg(' · 定位当前进度 ') + md(anchorPhase.s.date!),
@@ -126,7 +134,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         const other = pair.find(c => c !== anchorPhase);
         const center = other && Math.abs(other.at - anchorPhase.at) <= w - 48
           ? (other.s.x + anchorPhase.s.x) / 2 : anchorPhase.s.x;
-        nav.locate(center / unit);
+        ui.locateDay(center / unit);
       } },
       outside === 'before' && icon(h, 'chevron-left', 15), msg('定位进度 '), md(anchorPhase.s.date), outside === 'after' && icon(h, 'chevron-right', 15)),
     located && h('button', { type: 'button', className: 'wn-inline-doc wn-located', 'data-located': located.target.id,
@@ -155,7 +163,7 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
       return h('button', { key: 'pin/' + s.id, type: 'button', className: 'wn-inline-pin',
         'data-pin': s.id, 'data-phase': s.id, 'data-place': s.id, title: s.source.title,
         'aria-label': [r.title, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · '),
-        style: { left: x(s.x), width: Math.min(phone ? 42 : 36, Math.max(18, px)) }, onClick: () => nav.go(s) });
+        style: { left: x(s.x), width: Math.min(phone ? 42 : 36, Math.max(18, px)) }, onClick: () => ui.visit(s) });
     }),
     !compact && captions.map(({ s, caption, boundary, at, width }) => {
       const center = phone ? w * (s.id === current?.id ? .25 : .75) : positions.get(s.id);
@@ -166,9 +174,10 @@ export function inlineRoute(ui: UI, route: Route, y: number) {
         'data-due-node': node?.state,
         className: 'wn-inline-phase ' + s.source.state, 'data-named': !phone && named.has(s),
         'aria-label': [s.source.title, term(phaseState[s.source.state]), phaseSummary(s.source, s.timing).detail].join(' · '),
-        style: { left: center, width: phone ? w / 2 - 14 : width }, onClick: () => nav.go(s) },
+        style: { left: center, width: phone ? w / 2 - 14 : width, top: labelTop, minHeight: labelHeight }, onClick: () => ui.visit(s) },
         !phone && !named.has(s) && s.date && pin(at) && Math.abs(center - at) > 12 && h('svg', { 'aria-hidden': true, className: 'wn-leader' },
           h('path', { d: 'M' + (at - center) + ' -7 L0 2', fill: 'none', stroke: 'currentColor' })),
-        (phone || !named.has(s)) && h('b', null, phone && h('em', null, term(phaseState[s.source.state])), s.source.title), h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
+        (phone || !named.has(s)) && h('b', null, phone && h('em', null, term(phaseState[s.source.state])), s.source.title),
+        (labelHeight >= 27 || !phone && named.has(s)) && h('small', { 'data-attention': urgent(node) ? node?.state : undefined }, at < 0 ? boundary : '', caption, at > w ? boundary : ''));
     }));
 }

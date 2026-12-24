@@ -6,7 +6,7 @@ import { icon, type UI } from './ui.ts';
 // The timeline and the reader use the same scoped conclusions. Entering
 // from the reader keeps a return address for the exact row activated.
 export function testResults(ui: UI, task: Task, visit?: (target: Target) => void) {
-  const { v, h, nav } = ui;
+  const { v, h } = ui;
   const scopes = v.testScopes.get(task.id);
   if (!scopes?.length) return;
   const status = v.testOutcome(task.id);
@@ -15,7 +15,9 @@ export function testResults(ui: UI, task: Task, visit?: (target: Target) => void
   const common = scopes[0].environment;
   const shared = visit && common && scopes.every(s => s.environment === common) ? common : undefined;
   const build = targets && shared && scopes.every(s => s.version === scopes[0].version) && scopes[0].version;
-  const rows = scopes.map(scope => {
+  const visible = visit ? scopes : scopes.filter(s => ui.layers.includes(task.requirementId, 'event', s.runs[0].id));
+  if (!visible.length) return;
+  const rows = visible.map(scope => {
     const version = scope.version ?? msg('版本未注明');
     const context = shared ? (build ? '' : version) : (scope.environment ?? msg('环境未注明')) + ' · ' + version;
     const name = [targets && scope.source, scope.targetId, context].filter(Boolean).join(' · ');
@@ -32,7 +34,7 @@ export function testResults(ui: UI, task: Task, visit?: (target: Target) => void
         'data-test-scope': targets ? key : [scope.environment ?? '', scope.version ?? ''].join('|'),
         title: uncertain ? why : msg('查看该目标的最近一次运行'),
         onClick: () => uncertain ? ui.open({ kind: 'task', id: task.id, req: task.requirementId })
-          : nav.followEvent(task.id, run.id) }, h('span', null, name, disconnected && msg(' · 断连')), state);
+          : ui.followEvent(task.id, run.id) }, h('span', null, name, disconnected && msg(' · 断连')), state);
     }
     // Missing scope fields and conflicting simultaneous observations
     // cannot select a winner. Keep the individual runs available below.

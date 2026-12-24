@@ -2,6 +2,7 @@ import { calendarMark } from './calendarReference.ts';
 import { day, iso } from './data.ts';
 import { inFrame, linked, traceInfo } from './connections.ts';
 import type { CameraDriver } from './camera.ts';
+import type { LayerView } from './layerModel.ts';
 import { clamp, mix, ownsDate, projection, rowPitch, regionPad, calendarMarksFit, smooth, unit, type Point } from './geometry.ts';
 
 export const colors = ['#087f75', '#4d70a3', '#7367a7', '#99714b', '#397d9b', '#607888'];
@@ -53,9 +54,13 @@ function region(ctx: Context, outline: Point[], color: string, z: number, focus:
   ctx.fill();
 }
 
-export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null, records = false) {
+export type CanvasLayerState = boolean | Pick<LayerView, 'enabled' | 'isLayerActive' | 'isKindActive'>;
+
+export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null, records = false, layers: CanvasLayerState = false) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  const showChanges = typeof layers === 'boolean' ? !layers : layers.enabled == null || layers.isLayerActive('changes');
+  const showEvents = typeof layers === 'boolean' ? !layers : layers.enabled == null || layers.isLayerActive('changes');
   const { lens: c, d } = nav;
   const ratio = Math.min(2, devicePixelRatio || 1);
   const w = d.width, h = d.height;
@@ -164,7 +169,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     ctx.save();
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
     const end = point(r.finish);
-    if (!simple && r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
+    if (showChanges && !simple && r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
       ctx.globalAlpha = alpha * smooth(1.06, 1.66, z);
       const history = r.changes.map(point);
       const old = point(r.original);
@@ -179,7 +184,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       }
     }
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
-    for (const e of r.events) if (!simple && z > 1.47) arc(ctx, point(e), 3, paper, color, 1.5);
+    for (const e of r.events) if (showEvents && !simple && z > 1.47) arc(ctx, point(e), 3, paper, color, 1.5);
     for (const stop of r.stops) {
       const p = point(stop);
       if (!chosen?.phase || chosen.req !== req.id || chosen.phase !== stop.key) continue;

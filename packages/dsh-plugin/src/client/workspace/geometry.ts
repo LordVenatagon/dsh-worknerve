@@ -110,9 +110,9 @@ function buildRoute(view: View, row: Row, lane: number, ordinal: number, left: n
   const make = (kind: Target['kind'], id: string, x: number, y: number): Node =>
     ({ kind, key: id, id, req, x, y });
   const stops = r.phases.map((p, i): Stop => {
-    const date = dateOf(p), timing = phaseTime(view, p);
+    const timing = phaseTime(view, p), date = timing.milestone?.date;
     // Undated stages are outside the dated line and carry a question mark.
-    const x = date ? projectDate(date) : timing.center != null ? timing.center * unit : left + 36 + (i % 4) * 110;
+    const x = timing.milestone ? timing.milestone.at * unit : timing.center != null ? timing.center * unit : left + 36 + (i % 4) * 110;
     const node = make('phase', p.id, x, date || timing.center != null ? baseY : baseY + 107);
     return { ...node, date, phase: p.id, source: p, timing, branches: branches(view, p, node, i) };
   });
@@ -170,6 +170,14 @@ export function restoredLayout(view: View, slots: readonly number[]): RowLayout 
     [id, { ordinal: slots[i], lane: laneFor(slots[i]) }]));
   return { byId };
 }
+function indexRoute(nodes: Map<string, Node>, route: Route) {
+  for (const node of [route.title, route.finish, ...route.changes, ...route.events, ...route.stops]) nodes.set(node.key, node);
+  for (const p of route.stops) for (const t of p.branches) {
+    nodes.set(t.key, t);
+    for (const leaf of t.leaves) nodes.set(leaf.key, leaf);
+  }
+}
+
 export function buildWorld(view: View, previous?: RowLayout, preferred?: string) {
   // Keep a stable row for each requirement, including off-screen dates.
   const occupied = new Set<number>();
@@ -206,15 +214,7 @@ export function buildWorld(view: View, previous?: RowLayout, preferred?: string)
     place(ordinal, row, left, right, n);
   }
   routes.sort((a, b) => a.ordinal - b.ordinal);
-  for (const route of routes) {
-    for (const node of [route.title, route.finish, ...route.changes, ...route.events, ...route.stops]) nodes.set(node.key, node);
-    for (const p of route.stops) {
-      for (const t of p.branches) {
-        nodes.set(t.key, t);
-        for (const leaf of t.leaves) nodes.set(leaf.key, leaf);
-      }
-    }
-  }
+  for (const route of routes) indexRoute(nodes, route);
   const extents = [...nodes.values()];
   const xs = extents.map(n => n.x), ys = extents.map(n => n.y);
   const bounds = { l: Math.min(view.start * unit, ...xs, ...routes.map(r => r.left)),
@@ -243,6 +243,48 @@ export interface World {
   slots: number[];
   routes: Route[]; nodes: Map<string, Node>; byId: Map<string, Route>;
   bounds: { l: number; r: number; t: number; b: number };
+}
+
+// Slots describe portfolio order and survive a saved scene. The band of
+// visible rows is a projection of that order. Reuse business objects and
+// times, and translate a route only if it actually changes lanes.
+function inLane(route: Route, lane: number): Route {
+  const offset = (lane - route.lane) * rowPitch;
+  if (!offset) return route;
+  const move = <T extends Point>(p: T): T => ({ ...p, y: p.y + offset });
+  const point = (p: Point) => ({ x: p.x, y: p.y + offset });
+  return { ...route, lane, center: point(route.center), title: move(route.title), finish: move(route.finish),
+    original: point(route.original), path: route.path.map(point), outline: route.outline.map(point),
+    changes: route.changes.map(move), events: route.events.map(move),
+    stops: route.stops.map(s => ({ ...move(s), branches: s.branches.map(t => ({ ...move(t), leaves: t.leaves.map(move) })) })) };
+}
+
+export function layoutRows(source: World, rows: Row[]): World {
+  const admitted = new Set(rows);
+  const routes = source.routes.filter(r => admitted.has(r.row));
+  const ordered = [...routes].sort((a, b) => a.lane - b.lane);
+  const center = ordered.indexOf(routes[0]);
+  // Search and cross-requirement links can still address another filter.
+  // Resolve their on-screen coordinates in the destination layout.
+  const byId = new Map(source.byId), nodes = new Map(source.nodes);
+  let l = Infinity, r = -Infinity;
+  for (const [i, original] of ordered.entries()) {
+    const route = inLane(original, i - center);
+    if (route !== original) {
+      byId.set(route.row.r.id, route);
+      indexRoute(nodes, route);
+    }
+    l = Math.min(l, route.left);
+    r = Math.max(r, route.right);
+    for (const item of source.today.readings.byReq.get(route.row.r.id) ?? []) if (item.when != null) {
+      l = Math.min(l, item.when * unit);
+      r = Math.max(r, item.when * unit);
+    }
+  }
+  const bounds = routes.length ? {
+    l: l - unit / 2, r: r + unit / 2, t: (-center - .5) * rowPitch, b: (routes.length - center - .5) * rowPitch
+  } : source.bounds;
+  return { ...source, routes: routes.map(s => byId.get(s.row.r.id)!), nodes, byId, bounds };
 }
 
 // The envelope is a visual highlight. Only explicit controls can navigate.

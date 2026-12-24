@@ -99,3 +99,23 @@ export function restoreList(pane: HTMLElement, place: ListPlace) {
   pane.scrollTop += bounds.top - y;
   return item;
 }
+
+// A task visit unmounts the launching map row. Remember the requirement,
+// not its old task count, and never focus a duplicate outside the viewport.
+export function listOpener(root: HTMLElement | null, origin: HTMLElement | null, mineReq?: string) {
+  if (!root) return;
+  const data = origin?.dataset;
+  const mine = mineReq ?? data?.mineMore;
+  const req = mine ?? data?.rowNews ?? data?.rowDocs;
+  if (!req) return origin?.isConnected ? origin : root;
+  const id = CSS.escape(req);
+  const triggers = mine ? ['mine-more', 'mine-req'] : [data?.rowNews ? 'row-news' : 'row-docs'];
+  const tree = root.getRootNode() as Document | ShadowRoot;
+  for (const name of [...triggers, 'requirement']) {
+    for (const el of root.querySelectorAll<HTMLElement>('button[data-' + name + '="' + id + '"]')) {
+      const box = el.getBoundingClientRect();
+      if (el.contains(tree.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))) return el;
+    }
+  }
+  return root.querySelector<HTMLElement>(mine ? '[data-mine-toggle]' : '.wn-updated') ?? root;
+}

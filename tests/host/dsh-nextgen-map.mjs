@@ -123,15 +123,34 @@ const wheel = async ([x, y], delta, count = 1, modifier) => {
   if (modifier) await page.keyboard.up(modifier);
   await delay(265);
 };
+// The unscheduled work in R-106 follows the nearer assignments. Reach it
+// with a real camera scroll, independent of the current height and density.
+async function reveal106() {
+  const center = await point(app().locator('[data-plane]'));
+  const travel = (await point(attr('label', 'R-106')))[1] - center[1];
+  await wheel(center, travel);
+  await expect(attr('current', 'R-106')).toBeInViewport({ ratio: .99 });
+  await expect(attr('pin', 'PH-106-1')).toBeInViewport({ ratio: .95 });
+  const row = app().locator('.wn-entry').filter({ has: page.locator('[data-current="R-106"]') });
+  assert.ok(Math.abs((await point(row))[1] - (await point(attr('pin', 'PH-106-1')))[1]) <= 2);
+  return () => wheel(center, -travel);
+}
+
 async function checkIndex(count) {
   const index = app().locator('.wn-index-list');
   await expect(index.locator('[data-current]')).toHaveCount(count);
-  for (const [id, phase] of [['R-101','PH-101-2'], ['R-106','PH-106-1']]) {
+  await expect(attr('mine-task','T-104-4-1')).toBeInViewport({ ratio: .99 });
+  await expect(attr('mine-task','T-101-2-1')).toBeInViewport({ ratio: .99 });
+  for (const [id, phase] of [['R-101','PH-101-2'], ['R-104','PH-104-4']]) {
     const title = attr('current', id);
     const row = app().locator('.wn-entry').filter({ has: page.locator('[data-current="' + id + '"]') });
     await expect(title).toBeInViewport({ ratio: .99 });
     assert.ok(Math.abs((await point(row))[1] - (await point(attr('pin', phase)))[1]) <= 2);
   }
+  const home = await read();
+  const restore = await reveal106();
+  await restore();
+  await assertRestored(home, 'index scroll round trip');
   await app().locator('.wn-all').click();
   const all = page.getByRole('dialog', { name: '需求索引' });
   await expect(all.locator('[data-current]')).toHaveCount(count);
@@ -244,6 +263,11 @@ async function regression() {
   assert.ok((await read()).z < home.z * .6);
   await expect(app().locator('[data-map-req]')).toHaveCount(n.activeRequirements);
   await snap('03-whole');
+  const overviewTitle = attr('map-req','R-101');
+  const beforeHover = await point(overviewTitle);
+  await overviewTitle.hover();
+  await expect(attr('shortcut','DOC-101-DESIGN')).toHaveCSS('opacity', '1');
+  assert.deepEqual(await point(overviewTitle), beforeHover, 'shortcut does not move its requirement');
   await readDesign('shortcut');
   await attr('spot', 'DOC-101-DESIGN').click();
   await button('保留在地图').click();
@@ -265,6 +289,8 @@ async function regression() {
   assert.ok(Math.abs((await point(attr('date', '2026-12-18')))[0] - date[0]) <= 1);
   await wheel(date, 180, 2);
   await assertRestored(home, 'reverse ruler');
+  const restoreIndex = await reveal106();
+  const scrolled = await read();
   const label = await point(attr('label', 'R-106'));
   await wheel(label, -65, 2, 'Alt');
   const dense = await read();
@@ -272,19 +298,21 @@ async function regression() {
   assert.ok(Math.abs(dense.time * dense.z - home.time * home.z) < .0001);
   assert.equal(dense.target, home.target);
   await wheel(label, 65, 2, 'Alt');
-  await assertRestored(home, 'reverse density');
+  await assertRestored(scrolled, 'reverse density');
   await go('R-106');
   await expect(attr('lifecycle','R-106')).toBeVisible();
   await expect(attr('life-task','T-106-1-3')).toContainText('尚未排期');
   await expect(attr('pin', 'PH-106-1')).toBeInViewport();
   await snap('04-neighborhood');
   await key('Escape');
-  await assertRestored(home, 'reverse title');
+  await assertRestored(scrolled, 'reverse title');
   await attr('current', 'R-106').click();
   await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
   await key('Escape');
-  await assertRestored(home, 'reverse current stage');
+  await assertRestored(scrolled, 'reverse current stage');
   await measureZoom();
+  await restoreIndex();
+  await assertRestored(home, 'scroll back after zoom');
 
   // Drag with momentum, interrupt by touching the map rather than waiting
   // for the old destination, then go back one gesture.
@@ -506,6 +534,7 @@ async function regression() {
   await key('Home');
   await checkIndex(n.activeRequirements);
   await snap('18-wide');
+  await reveal106();
   await attr('current', 'R-106').click();
   await expect(app()).toHaveAttribute('data-target', 'PH-106-1');
   await snap('19-reduced');

@@ -1,5 +1,7 @@
 import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
 import { changeId, keyOf, type Target, type View } from './data.ts';
+import { LEGACY_LAYER_ALIASES } from './layerSpec.ts';
+import { workScopes, type WorkScope } from './personal.ts';
 
 // Observation memory stores only what the reader was looking at: camera,
 // precision, filter, current focus/stack and temporary observation choices.
@@ -9,6 +11,7 @@ export const scenePrefix = 'worknerve.nextgen.scene.v1:';
 export type LocatedTarget = Target & { anchor?: 'plan' };
 export type SceneCamera = {
   x: number; y: number; z: number; time: number; key: string; located?: LocatedTarget; event?: string; scroll?: number; filter: string;
+  workScope?: WorkScope;
   trace: { kind: 'person' | 'system'; id: string } | null;
 };
 export type SceneBookmark = { c: SceneCamera; focus?: string };
@@ -16,6 +19,11 @@ export type Scene = {
   version: 1; camera: SceneCamera; stack: SceneBookmark[]; slots?: number[];
   details: Target[]; compare: Target[]; fixed: Array<[string, Target]>;
   acknowledged: string[];
+  // Observation-only layer choice: allowlisted layer ids and a preset id.
+  // Omitted when absent so the default automatic selection stays implicit.
+  // Sanitized output never holds null; the type admits it so an in-memory
+  // checkpoint can carry the automatic LayerSelection (null) unchanged.
+  enabled?: readonly string[] | null; layerPreset?: string;
 };
 
 const filters = ['active', 'completed', 'changed', 'late', 'blocked', 'all'];
@@ -119,6 +127,9 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z), time = Number(raw.time);
   if (![x, y, z, time].every(Number.isFinite) || z <= 0 || time <= 0) return;
   const filter = filters.includes(raw.filter) ? raw.filter : 'active';
+  const workScope = v.viewer && v.people.has(v.viewer.personId)
+    && typeof raw.workScope === 'string' && (workScopes as readonly string[]).includes(raw.workScope)
+    ? raw.workScope as WorkScope : undefined;
   const trace = raw.trace && (raw.trace.kind === 'person' || raw.trace.kind === 'system')
     && typeof raw.trace.id === 'string' && v.places.has(raw.trace.kind + '/' + raw.trace.id)
     ? { kind: raw.trace.kind as 'person' | 'system', id: raw.trace.id } : null;
@@ -127,7 +138,8 @@ function camera(v: View, raw: any): SceneCamera | undefined {
   return { x, y, z, time,
     ...(located && !located.cluster && located.revision !== 'changed' ? { located } : {}),
     ...(typeof raw.key === 'string' && v.taskHistory.get(raw.key)?.some(e => e.id === raw.event) ? { event: raw.event } : {}),
-    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter, trace };
+    ...(Number.isFinite(raw.scroll) ? { scroll: Math.max(0, raw.scroll) } : {}), key: visibleId(v, raw.key) ? raw.key : '', filter,
+    ...(workScope ? { workScope } : {}), trace };
 }
 function baseTarget(v: View, raw: any): Target | undefined {
   if (!raw || typeof raw !== 'object' || typeof raw.kind !== 'string' || typeof raw.id !== 'string') return;
@@ -175,7 +187,39 @@ export function validSlots(v: View, slots: unknown): slots is number[] {
 }
 
 /** Accept only state valid for this exact authorized workspace/viewer. */
-export function sanitizeScene(v: View, raw: any): Scene | undefined {
+const layerIdPattern = /^[a-z0-9][a-z0-9._:/-]{0,87}$/i;
+const presetPattern = /^[a-z][a-z0-9_-]{0,31}$/;
+// Explicit [] means every layer off. A non-empty choice whose layers have all
+// gone (removed adapter, revoked layer) falls back to the automatic default.
+// Legacy layer IDs (`documents`, `activity`) normalize against `allowed` so
+// earlier sessionStorage entries migrate cleanly instead of dropping to auto.
+function layerChoice(raw: unknown, allowed?: ReadonlySet<string>): string[] | undefined {
+  if (!Array.isArray(raw)) return;
+  if (!raw.length) return [];
+  const ids = new Set<string>();
+  const push = (id: string) => {
+    if (ids.size < 32 && layerIdPattern.test(id)) ids.add(id);
+  };
+  for (const id of raw) {
+    if (ids.size >= 32) break;
+    if (typeof id !== 'string' || !layerIdPattern.test(id)) continue;
+    if (!allowed) {
+      push(id);
+    } else if (allowed.has(id)) {
+      push(id);
+    } else if (Object.hasOwn(LEGACY_LAYER_ALIASES, id)) {
+      for (const mapped of LEGACY_LAYER_ALIASES[id]) {
+        if (allowed.has(mapped)) push(mapped);
+      }
+    }
+  }
+  return ids.size ? [...ids] : undefined;
+}
+function presetChoice(raw: unknown, allowed?: ReadonlySet<string>): string | undefined {
+  return allowed && typeof raw === 'string' && presetPattern.test(raw) && allowed.has(raw) ? raw : undefined;
+}
+export function sanitizeScene(v: View, raw: any, allowedLayerIds?: ReadonlySet<string>,
+  allowedPresets?: ReadonlySet<string>): Scene | undefined {
   if (!raw || raw.version !== 1) return;
   const c = camera(v, raw.camera);
   if (!c) return;
@@ -194,15 +238,19 @@ export function sanitizeScene(v: View, raw: any): Scene | undefined {
   }).slice(0, 16);
   const acknowledged = (Array.isArray(raw.acknowledged) ? raw.acknowledged : [])
     .filter((id: any) => typeof id === 'string' && v.activity.get(id)?.status === 'pending-confirmation').slice(0, 32);
+  const enabled = layerChoice(raw.enabled, allowedLayerIds);
+  const layerPreset = presetChoice(raw.layerPreset, allowedPresets);
   return { version: 1, camera: c, stack, ...(validSlots(v, raw.slots) ? { slots: raw.slots } : {}),
     details: targets(v, raw.details, 16, true),
-    compare: targets(v, raw.compare, 16, false), fixed, acknowledged };
+    compare: targets(v, raw.compare, 16, false), fixed, acknowledged,
+    ...(enabled ? { enabled } : {}), ...(layerPreset ? { layerPreset } : {}) };
 }
 
 function storage(): Storage | undefined {
   try { return typeof sessionStorage === 'undefined' ? undefined : sessionStorage; } catch { return undefined; }
 }
-export function loadScene(v: View): Scene | undefined {
+export function loadScene(v: View, allowedLayerIds?: ReadonlySet<string>,
+  allowedPresets?: ReadonlySet<string>): (Scene & { scope: string }) | undefined {
   try {
     const store = storage();
     const key = sceneKey(v);
@@ -210,17 +258,86 @@ export function loadScene(v: View): Scene | undefined {
     if (!text || !store) return;
     // Immediately retire any free text written by earlier builds.
     store.removeItem(key);
-    const clean = sanitizeScene(v, JSON.parse(text));
+    const clean = sanitizeScene(v, JSON.parse(text), allowedLayerIds, allowedPresets);
     if (clean) store.setItem(key, JSON.stringify(clean));
-    return clean;
+    return clean && { ...clean, scope: key };
   } catch { return undefined; }
 }
-export function saveScene(v: View, scene: Scene) {
+export function saveScene(v: View, scene: Scene, allowedLayerIds?: ReadonlySet<string>,
+  allowedPresets?: ReadonlySet<string>) {
   // In-memory targets can include search text, previews and clustered items.
   // Apply the same allowlist on every write, including a pagehide flush.
   try {
-    const clean = sanitizeScene(v, scene);
+    const clean = sanitizeScene(v, scene, allowedLayerIds, allowedPresets);
     if (clean) storage()?.setItem(sceneKey(v), JSON.stringify(clean));
+  } catch { /* storage unavailable or full */ }
+}
+
+// Several observation scenes for the same authorized workspace and viewer.
+// Slots are identified by allowlisted ids only; there are no titles or other
+// free text. The key shares scenePrefix, so clearSceneStorage wipes it too.
+export type SceneSlot = { id: string; scene: Scene };
+export type SceneBundle = { version: 1; activeId: string; scenes: SceneSlot[] };
+const slotPattern = /^[a-z0-9_-]{1,24}$/;
+const bundleKey = (v: View) => sceneKey(v) + ':scenes';
+export function sanitizeSceneBundle(v: View, raw: any, allowedLayerIds?: ReadonlySet<string>,
+  allowedPresets?: ReadonlySet<string>): SceneBundle | undefined {
+  if (!raw || typeof raw !== 'object' || raw.version !== 1 || !Array.isArray(raw.scenes)) return;
+  const scenes: SceneSlot[] = [];
+  const ids = new Set<string>();
+  for (const entry of raw.scenes) {
+    if (scenes.length >= 8) break;
+    const id = entry?.id;
+    if (typeof id !== 'string' || !slotPattern.test(id) || ids.has(id)) continue;
+    const scene = sanitizeScene(v, entry.scene, allowedLayerIds, allowedPresets);
+    if (!scene) continue;
+    ids.add(id);
+    scenes.push({ id, scene });
+  }
+  if (!scenes.length) return;
+  const activeId = typeof raw.activeId === 'string' && ids.has(raw.activeId) ? raw.activeId : scenes[0].id;
+  return { version: 1, activeId, scenes };
+}
+// The single-scene key always holds the active scene; the bundle key exists
+// only when there is more than the implicit default scene.
+function writeBundle(store: Storage, v: View, bundle: SceneBundle) {
+  const active = bundle.scenes.find(slot => slot.id === bundle.activeId) ?? bundle.scenes[0];
+  store.setItem(sceneKey(v), JSON.stringify(active.scene));
+  if (bundle.scenes.length === 1 && bundle.scenes[0].id === 'default') store.removeItem(bundleKey(v));
+  else store.setItem(bundleKey(v), JSON.stringify(bundle));
+}
+export function loadSceneBundle(v: View, allowedLayerIds?: ReadonlySet<string>,
+  allowedPresets?: ReadonlySet<string>): SceneBundle | undefined {
+  try {
+    const store = storage();
+    if (!store) return;
+    const key = bundleKey(v);
+    const text = store.getItem(key);
+    let bundle: SceneBundle | undefined;
+    if (text) {
+      // Retire whatever an earlier build wrote before reading it.
+      store.removeItem(key);
+      try { bundle = sanitizeSceneBundle(v, JSON.parse(text), allowedLayerIds, allowedPresets); } catch { bundle = undefined; }
+    }
+    // The single-scene key is authoritative for the active scene: a plain
+    // saveScene (e.g. a pagehide flush) may be newer than the bundle copy.
+    const single = loadScene(v, allowedLayerIds, allowedPresets);
+    if (single) {
+      const { scope: _scope, ...scene } = single;
+      bundle = bundle
+        ? { ...bundle, scenes: bundle.scenes.map(slot => slot.id === bundle!.activeId ? { id: slot.id, scene } : slot) }
+        : { version: 1, activeId: 'default', scenes: [{ id: 'default', scene }] };
+    }
+    if (bundle) writeBundle(store, v, bundle);
+    return bundle;
+  } catch { return undefined; }
+}
+export function saveSceneBundle(v: View, bundle: SceneBundle, allowedLayerIds?: ReadonlySet<string>,
+  allowedPresets?: ReadonlySet<string>) {
+  try {
+    const store = storage();
+    const clean = store && sanitizeSceneBundle(v, bundle, allowedLayerIds, allowedPresets);
+    if (store && clean) writeBundle(store, v, clean);
   } catch { /* storage unavailable or full */ }
 }
 export function clearSceneStorage() {

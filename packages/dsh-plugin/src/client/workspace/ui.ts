@@ -2,11 +2,11 @@ import { msg } from './locale.ts';
 import type { LocatedTarget } from './scene.ts';
 import type { Summary } from './signals.ts';
 import type { Spotlight } from './attention.ts';
-import type { LayerSelection, LayerView, FactSet } from './layerModel.ts';
+import type { LayerPresetId, LayerSelection, LayerView, FactSet } from './layerModel.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
 import { type CameraDriver } from './camera.ts';
 import { type Target, type View } from './data.ts';
-import type { MineItem, PersonalWork } from './personal.ts';
+import type { MineItem, PersonalWork, WorkList, WorkScope } from './personal.ts';
 
 const strokes: Record<string, string> = {
   complete: 'M4 10l4 4 8-9',
@@ -55,6 +55,7 @@ export type UI = {
     choosing: boolean;
     choose(): void;
     select(enabled: LayerSelection): void;
+    applyPreset?(id: LayerPresetId): void;
     inspect(set: FactSet): void;
     visit(target: Target): void;
   };
@@ -62,6 +63,12 @@ export type UI = {
   chooseStage: (keys: string[]) => void;
   chooseRecord: (task: string, keys: string[]) => void;
   open: (target: Target) => void;
+  visit: (target: Target & { phase?: string; task?: string; snippet?: string }) => void;
+  followEvent: (taskId: string, eventId: string) => void;
+  current: (reqId: string) => void;
+  back: () => void;
+  returnToPhase: () => void;
+  locateDay: (dayNumber: number) => void;
   locateTime: (target: LocatedTarget, when: number) => void;
   trace: (kind: 'person' | 'system', id: string) => void;
   live: Set<string>;
@@ -76,6 +83,9 @@ export type UI = {
   acknowledged?: ReadonlySet<string>;
   toggleAcknowledged: (id: string) => void;
   mine?: PersonalWork;
+  work?: WorkList;
+  workScope?: WorkScope;
+  setWorkScope?: (scope?: WorkScope) => void;
   goTask: (item: MineItem) => void;
   showMine: (req: string) => void;
   read: (mark: Spotlight) => void;

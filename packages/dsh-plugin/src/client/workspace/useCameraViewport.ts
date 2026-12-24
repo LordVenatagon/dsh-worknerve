@@ -1,0 +1,123 @@
+// Viewport lifecycle of one mounted workspace surface: clock, motion
+// preference, foreground tracking and the host attachment of the camera.
+// Every camera write goes through the observation session, so a revoked or
+// disposed session ignores them instead of touching a released camera.
+import type { WorkbenchReact } from '../atlas/WorkbenchApp.ts';
+import { watchClock } from './calendarReference.ts';
+import { trackAttention } from './attentionMotion.ts';
+import { cameraHost } from './cameraHost.ts';
+import { bindLayerIntent, type LayerTip } from './layerIntent.ts';
+import { bindMapInput } from './mapInput.ts';
+import type { ObservationSession } from './observation.ts';
+import type { WorkspaceSessionManager } from './workspaceSessions.ts';
+import { reducedQuery } from './styles.ts';
+import type { Preview } from './wayfinding.ts';
+
+export interface CameraViewportInput {
+  // The manager owns the one host slot shared by every scene.
+  manager: WorkspaceSessionManager;
+  session: ObservationSession;
+  root: { current: HTMLElement | null };
+  plane: { current: HTMLElement | null };
+  // Defined only in a public replay, where the page switch owns motion.
+  replayMotion: boolean | undefined;
+  setZone: (zone: string) => void;
+  setForeground: (visible: boolean) => void;
+  // The tab left the foreground: drop transient highlights and demo playback.
+  onBackground: () => void;
+  showTip: (tip: Preview | null) => void;
+  showLensTip: (tip: LayerTip | null) => void;
+  hover: (key: string | null) => void;
+}
+
+export function useCameraViewport(React: WorkbenchReact, input: CameraViewportInput) {
+  const { manager, session, root, plane, replayMotion, setZone, setForeground, onBackground, showTip, showLensTip, hover } = input;
+  const layout = React.useLayoutEffect ?? React.useEffect;
+  const nav = session.camera!;
+  React.useEffect(() => watchClock(time => {
+    setZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    session.setClock(time);
+  }), [session]);
+  layout(() => {
+    if (replayMotion !== undefined) {
+      session.setReduceMotion(!replayMotion);
+      return;
+    }
+    const media = matchMedia(reducedQuery);
+    const sync = () => session.setReduceMotion(media.matches);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [session, replayMotion]);
+  React.useEffect(() => {
+    const visibility = () => {
+      const visible = document.visibilityState === 'visible' && !!root.current?.getClientRects().length;
+      setForeground(visible);
+      if (!visible) onBackground();
+    };
+    const untrack = trackAttention(root.current!);
+    const observer = new IntersectionObserver(visibility);
+    if (root.current) observer.observe(root.current);
+    document.addEventListener('visibilitychange', visibility);
+    return () => { untrack(); observer.disconnect(); document.removeEventListener('visibilitychange', visibility); };
+  }, []);
+  layout(() => {
+    if (session.status !== 'ready') return;
+    const el = root.current!, board = plane.current!;
+    // A factory binds the host to whichever scene is active, so a switch
+    // never leaves a host reading the outgoing camera.
+    manager.attachHost(cam => cameraHost(el, cam));
+    const unbind = bindMapInput(nav, el, board, { back: session.back, adjacent: session.adjacent, stop: session.stop });
+    const unbindIntent = bindLayerIntent(board, nav, showLensTip);
+    // The native sidebar keeps focus after opening a panel. Move it once
+    // so the first map shortcut works without intercepting other DSH tabs.
+    if (el.getClientRects().length) el.focus({ preventScroll: true });
+    const measure = () => session.resize({ width: board.clientWidth, height: board.clientHeight });
+    const observer = new ResizeObserver(measure);
+    observer.observe(board);
+    measure();
+    const hoverEvents = new AbortController();
+    const options = { signal: hoverEvents.signal };
+    let timer = 0;
+    const hide = () => { clearTimeout(timer); showTip(null); };
+    const peek = (e: PointerEvent) => {
+      hide();
+      if (e.pointerType !== 'mouse' || e.buttons) return;
+      if (nav.overviewHover && !nav.moving) {
+        const row = (e.target as HTMLElement).closest<HTMLElement>('[data-overview-row]')?.dataset.overviewRow;
+        const hit = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place;
+        hover(row ?? hit ?? nav.requirementAt(e.clientY - board.getBoundingClientRect().top) ?? null);
+        return;
+      }
+      if (board.closest('[data-timeline=stages]')) return;
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-hint]');
+      const key = el?.dataset.place;
+      if (!key || !el || el.dataset.go || (!el.dataset.pin && !el.dataset.change)) return;
+      const rect = board.getBoundingClientRect();
+      const lens = nav.c;
+      timer = window.setTimeout(() => {
+        if (nav.c === lens && el.isConnected) showTip({
+          key, x: e.clientX - rect.left, y: e.clientY - rect.top, lens
+        });
+      }, 580);
+    };
+    board.addEventListener('pointermove', peek, options);
+    board.addEventListener('pointerleave', () => hover(null), options);
+    board.addEventListener('focusin', e => {
+      if (!nav.overviewHover) return;
+      const place = (e.target as HTMLElement).closest<HTMLElement>('[data-place]')?.dataset.place;
+      if (place) hover(place);
+    }, options);
+    for (const event of ['pointerleave', 'pointerdown', 'wheel', 'keydown']) board.addEventListener(event, hide, options);
+    return () => {
+      clearTimeout(timer);
+      hoverEvents.abort();
+      unbindIntent();
+      unbind();
+      session.stop();
+      // After a switch the outgoing scene no longer owns the slot.
+      if (manager.active === session) manager.attachHost(undefined);
+      observer.disconnect();
+    };
+  }, [session]);
+}
