@@ -93,6 +93,8 @@ type PreviewModel = {
 
 function taskPreview(ui: UI, taskId: string, focusNote?: string): PreviewModel | null {
   const { v } = ui;
+  const en = language() === 'en';
+  const tr = (zh: string, enText: string) => en ? enText : zh;
   const t = v.tasks.get(taskId);
   if (!t) return null;
   const phase = v.phases.get(t.phaseId);
@@ -127,7 +129,7 @@ function taskPreview(ui: UI, taskId: string, focusNote?: string): PreviewModel |
       id: pendingAct.id,
       icon: 'agent',
       title: pendingAct.agentName,
-      detail: msg('待确认 · 仅供参考')
+      detail: tr('待确认 · 仅供参考', 'Pending · advisory')
     });
   }
   return {
@@ -145,6 +147,7 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
   const { nav, v } = ui;
   const data = anchor.dataset;
   const en = language() === 'en';
+  const tr = (zh: string, enText: string) => en ? enText : zh;
 
   // 1. Grouped adjacent track records
   if (data.recordGroup) {
@@ -153,9 +156,9 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
     const phase = t ? v.phases.get(t.phaseId) : undefined;
     return {
       target: data.recordGroup,
-      title: anchor.getAttribute('aria-label') || msg('相邻记录'),
+      title: anchor.getAttribute('aria-label') || tr('相邻记录', 'Adjacent records'),
       meta: t && phase ? taskName(t, phase) : undefined,
-      summary: en ? 'Click to choose and inspect individual records' : '点击展开查看每一条记录详情',
+      summary: tr('点击展开查看每一条记录详情', 'Click to choose and inspect individual records'),
       facts: []
     };
   }
@@ -199,7 +202,7 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
         title: doc.title,
         badge: doc.version,
         meta: doc.updatedAt ? v.time(doc.updatedAt).slice(5, 16).replace('-', '/') : msg('交付物'),
-        summary: excerpt ? (doc.text!.length > 88 ? excerpt + '…' : excerpt) : msg('点击阅读文档详情'),
+        summary: excerpt ? (doc.text!.length > 88 ? excerpt + '…' : excerpt) : tr('点击阅读文档详情', 'Click to read document'),
         facts: []
       };
     }
@@ -209,7 +212,7 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
       return {
         target: act.id,
         title: act.agentName,
-        badge: pending ? msg('待确认') : msg('仅供参考'),
+        badge: pending ? msg('待确认') : tr('仅供参考', 'Advisory'),
         badgeTone: pending ? 'blocked' : 'waiting',
         meta: act.at ? v.time(act.at).slice(5, 16).replace('-', '/') : 'Agent',
         summary: act.summary,
@@ -223,7 +226,7 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
         title: evd.label,
         badge: msg('证据'),
         meta: evd.observedAt ? v.time(evd.observedAt).slice(5, 16).replace('-', '/') : undefined,
-        summary: evd.source ? msg('来源 · ') + evd.source : msg('支持任务证据'),
+        summary: evd.source ? tr('来源 · ', 'Source · ') + evd.source : tr('支持任务证据', 'Supporting task evidence'),
         facts: []
       };
     }
@@ -235,7 +238,7 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
   if (taskId) {
     const note = data.planned || data.planCaption
       ? (v.tasks.get(taskId)?.plannedDate ? msg('原计划 ') + md(v.tasks.get(taskId)!.plannedDate!) : undefined)
-      : data.nextTask ? msg('后续依赖 · 点击跳转') : undefined;
+      : data.nextTask ? tr('后续依赖 · 点击跳转', 'Downstream dependency · click to open') : undefined;
     return taskPreview(ui, taskId, note);
   }
 
@@ -244,19 +247,21 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
   if (stageOrGoId) {
     const node = nav.nodes.get(stageOrGoId);
     if (node?.kind === 'task') {
-      const prefix = anchor.textContent?.includes(msg('依赖')) ? msg('上游依赖')
-        : anchor.textContent?.includes(msg('影响')) ? msg('下游影响') : undefined;
-      return taskPreview(ui, node.id, prefix ? prefix + ' · ' + (en ? 'Click to open' : '点击跳转') : undefined);
+      const prefix = anchor.textContent?.includes(msg('依赖')) ? tr('上游依赖', 'Upstream dependency')
+        : anchor.textContent?.includes(msg('影响')) ? tr('下游影响', 'Downstream impact') : undefined;
+      return taskPreview(ui, node.id, prefix ? prefix + ' · ' + tr('点击跳转', 'Click to open') : undefined);
     }
     if (node?.kind === 'phase') {
-      const { source, timing } = node;
+      const stop = nav.world.byId.get(node.req)?.stops.find(s => s.id === node.id);
+      if (!stop) return null;
+      const { source, timing } = stop;
       const { plan, actual } = phaseLabels(timing);
       const cov = source.kind === 'verification' ? verificationCoverage(v, source.requirementId, source.id) : undefined;
       const progress = cov
-        ? `${cov.passed}/${cov.total}` + (en ? ' passed' : ' 项通过')
+        ? `${cov.passed}/${cov.total}` + tr(' 项通过', ' passed')
         : completion(v, source);
       const facts: PreviewFact[] = [];
-      for (const b of node.branches) {
+      for (const b of stop.branches) {
         const res = v.result(b.source);
         if (res === '未通过' || res === '受阻' || res === '结果不一致') {
           facts.push({
