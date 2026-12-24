@@ -1,12 +1,13 @@
 import { calendarMark } from '../domain/calendarReference.ts';
-import { day, iso } from '../domain/data.ts';
+import type { RowBand } from '../domain/attentionField.ts';
+import { day, iso, md } from '../domain/data.ts';
 import { inFrame, linked, traceInfo } from '../domain/connections.ts';
 import type { CameraDriver } from '../camera/camera.ts';
 import type { LayerView } from '../layers/layerModel.ts';
 import { clamp, mix, ownsDate, projection, rowPitch, regionPad, calendarMarksFit, smooth, unit, type Point } from '../domain/geometry.ts';
 
 export const colors = ['#087f75', '#4d70a3', '#7367a7', '#99714b', '#397d9b', '#607888'];
-const night = ['#46dac0', '#8faeff', '#c9a5ff', '#ffae75', '#5cc9ee', '#c7d6e3'];
+const night = ['#38bfa6', '#7fa8f0', '#b596ec', '#e5a46e', '#56b8dc', '#9fb0c0'];
 type Context = CanvasRenderingContext2D;
 function arc(ctx: Context, p: Point, r: number, fill: string, stroke = '', width = 1) {
   ctx.beginPath();
@@ -56,7 +57,7 @@ function region(ctx: Context, outline: Point[], color: string, z: number, focus:
 
 export type CanvasLayerState = boolean | Pick<LayerView, 'enabled' | 'isLayerActive' | 'isKindActive'>;
 
-export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null, records = false, layers: CanvasLayerState = false) {
+export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean, hot: string | null, records = false, layers: CanvasLayerState = false, rowGeom?: ReadonlyMap<string, RowBand>) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const showChanges = typeof layers === 'boolean' ? !layers : layers.enabled == null || layers.isLayerActive('changes');
@@ -70,16 +71,16 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   ctx.clearRect(0, 0, w, h);
   const { point, x, y, inverse, px } = projection(c, d);
   const palette = dark ? night : colors;
-  const paper = dark ? '#18232b' : '#fff';
+  const paper = dark ? '#161b22' : '#ffffff';
   const z = c.z;
   const on = (a: Point, r = 20) => a.x > -r && a.y > -r && a.x < w + r && a.y < h + r;
   const line = (a: Point, b: Point, color: string, width: number) => {
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke();
   };
-  const accent = dark ? '#63dac6' : '#008070';
-  const warning = dark ? '#ffb06b' : '#c45921';
-  const late = dark ? '#ff9382' : '#c84839';
+  const accent = dark ? '#45c4ab' : '#0b7a6b';
+  const warning = dark ? '#f0a868' : '#b45309';
+  const late = dark ? '#ef847a' : '#c0392b';
   const from = Math.floor(inverse({ x: 0, y: 0 }).x / unit);
   const to = Math.ceil(inverse({ x: w, y: h }).x / unit);
   const today = nav.clock.at * unit;
@@ -90,38 +91,69 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     const u = x(i * unit);
     const calendar = px >= 8 ? calendarMark(nav.view, iso(i)) : undefined;
     if (px >= 8 && (calendar || dow === 6 || dow === 0)) {
-      ctx.fillStyle = calendar?.kind === 'holiday' ? (dark ? '#977bff15' : '#8368cd0d')
-        : calendar ? (dark ? '#e3af551a' : '#eab45812')
-        : (dark ? '#9db9ff09' : '#6784a409');
+      ctx.fillStyle = calendar?.kind === 'holiday' ? (dark ? '#977bff0c' : '#8368cd08')
+        : calendar ? (dark ? '#e3af5510' : '#eab4580b')
+        : (dark ? '#9db9ff06' : '#64748b06');
       ctx.fillRect(u, 0, px, h);
     }
     if (dow === 1 || px >= 36) line({ x: u, y: 0 }, { x: u, y: h },
-      dark ? (dow === 1 ? '#ffffff13' : '#ffffff07') : (dow === 1 ? '#49697a15' : '#49697a08'), 1);
+      dark ? (dow === 1 ? '#ffffff11' : '#ffffff06') : (dow === 1 ? '#33415512' : '#33415507'), 1);
   }
   const todayX = x(today);
   line({ x: todayX, y: 2 }, { x: todayX, y: h }, accent + 'a6', 1.25);
   if (todayX >= -8 && todayX <= w + 8) {
     arc(ctx, { x: todayX, y: 2.5 }, 2.2, accent, paper, 1);
   }
+  if (nav.today !== nav.view.today) {
+    // day() already places a business date at the center of its column (i + 0.5),
+    // aligning with the .wn-date[data-reference-day=true] pill on the ruler.
+    const refX = x(day(nav.view.today) * unit);
+    if (refX >= -8 && refX <= w + 8) {
+      ctx.setLineDash([4, 4]);
+      line({ x: refX, y: 2 }, { x: refX, y: h }, warning + '66', 1);
+      ctx.setLineDash([]);
+      arc(ctx, { x: refX, y: 2.5 }, 2.2, paper, warning, 1.4);
+    }
+  }
   ctx.setLineDash([]);
   // A focused phase uses this same calendar grid. Its parent line and
   // branches keep their dates in the interactive foreground.
   if (nav.whole || (nav.local && (!nav.fade || nav.world.byId.has(nav.backdrop?.key ?? '')))) { ctx.restore(); return; }
   const routes = nav.visible;
-  const items = routes.filter(r => r.row.r.id !== nav.local?.route.row.r.id && x(r.right + 180) > -260 && x(r.left - 180) < w + 260
-    && y(r.center.y + 172) > -160 && y(r.center.y - 172) < h + 160);
+  const simple = nav.aligned && !records;
+  const bandOf = (reqId: string) => simple ? rowGeom?.get(reqId) : undefined;
+  const stageYOf = (band: RowBand) => band.yCenter;
+  const shiftReq = (p: Point, reqId: string): Point => {
+    const band = bandOf(reqId);
+    const route = band ? nav.world.byId.get(reqId) : undefined;
+    return band && route ? { x: p.x, y: p.y + (stageYOf(band) - y(route.center.y)) } : p;
+  };
+  const items = routes.filter(r => {
+    if (r.row.r.id === nav.local?.route.row.r.id) return false;
+    const band = bandOf(r.row.r.id);
+    const rTop = band ? band.top : y(r.center.y - 172);
+    const rBot = band ? band.bottom : y(r.center.y + 172);
+    return x(r.right + 180) > -260 && x(r.left - 180) < w + 260 && rBot > -160 && rTop < h + 160;
+  });
   const chosen = nav.backdrop ? nav.nodes.get(nav.backdrop.key) : nav.selected;
   const hovered = hot && nav.nodes.get(hot);
-  const simple = nav.aligned && !records;
   ctx.globalAlpha = nav.backdrop ? nav.fade : 1;
   if (nav.aligned || nav.inlineRows) for (const r of routes) {
-    const top = y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.rowLift : 0);
-    if (top > h || top < -rowPitch * z) continue;
-    if (hovered && hovered.req === r.row.r.id) {
-      ctx.fillStyle = dark ? '#ffffff08' : '#3669a609';
-      ctx.fillRect(0, top, w, rowPitch * z);
+    const band = bandOf(r.row.r.id);
+    const top = band ? band.top : y(r.center.y - rowPitch / 2) - (nav.inlineRows ? nav.rowLift : 0);
+    const bandH = band ? band.height : rowPitch * z;
+    if (top > h || top < -bandH) continue;
+    const activeRow = (hovered && hovered.req === r.row.r.id) || (chosen && chosen.req === r.row.r.id);
+    if (activeRow) {
+      ctx.fillStyle = dark ? '#ffffff06' : '#0b7a6b06';
+      ctx.fillRect(0, top, w, bandH);
     }
-    if (nav.inlineRows) line({ x: 0, y: top }, { x: w, y: top }, dark ? '#ffffff1c' : '#42628021', 1);
+    if (nav.inlineRows) {
+      line({ x: 0, y: top }, { x: w, y: top }, dark ? '#ffffff1c' : '#42628021', 1);
+    } else if (top > 2) {
+      const dividerY = Math.round(top) + 0.5;
+      line({ x: 0, y: dividerY }, { x: w, y: dividerY }, dark ? '#ffffff0e' : '#0f172a0b', 1);
+    }
   }
   // Activity footprints come from the business objects, never from random
   // decoration. Their lower contrast at close range leaves room for evidence.
@@ -139,7 +171,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
   for (const { from, to } of linked(nav)) {
     if (chosen?.phase) continue;
     if (chosen?.req !== from.req && chosen?.req !== to.req) continue;
-    connect(ctx, [point(from), point(to)], dark ? '#9cb4c8' : '#69899c', 1.6, true);
+    connect(ctx, [shiftReq(point(from), from.req), shiftReq(point(to), to.req)], dark ? '#9cb4c8' : '#69899c', 1.6, true);
   }
   ctx.setLineDash([]);
   if (c.trace) {
@@ -152,14 +184,14 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       const stage = r.stops.find(s => s.source.state === 'current' && matches.some(m => m.phase === s.id));
       const anchor = stage ?? r.stops.find(s => matches.some(m => m.phase === s.id)) ?? r.stops[0] ?? r.finish;
       for (const n of matches.length && z >= 1.3 ? matches : [anchor]) {
-        const p = point(n);
+        const p = shiftReq(point(n), r.row.r.id);
         if (!inFrame(p, d)) continue;
         const line = [start, p];
-        connect(ctx, line, paper, 4, true);
-        ctx.setLineDash([6, 4]);
-        connect(ctx, line, palette[r.row.hue] + 'bc', 2, true);
+        connect(ctx, line, paper, 3, true);
+        ctx.setLineDash([4, 4]);
+        connect(ctx, line, palette[r.row.hue] + '82', 1.4, true);
         ctx.setLineDash([]);
-        arc(ctx, p, 6, paper, palette[r.row.hue], 2);
+        arc(ctx, p, 5, paper, palette[r.row.hue], 1.75);
       }
     }
   }
@@ -172,7 +204,10 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       : chosen && !highlighted ? 1 - smooth(1.16, 1.63, z) * .72 : 1;
     ctx.save();
     ctx.globalAlpha = alpha * (nav.backdrop ? nav.fade : 1);
-    const end = point(r.finish);
+    const rBand = bandOf(req.id);
+    const yShift = rBand ? stageYOf(rBand) - y(r.center.y) : 0;
+    const ptOf = (p: Point): Point => yShift ? { x: p.x, y: p.y + yShift } : p;
+    const end = ptOf(point(r.finish));
     if (showChanges && !simple && r.changes.length && !nav.inlineRows && z > 1.19 && (!chosen || highlighted) && !chosen?.phase) {
       ctx.globalAlpha = alpha * smooth(1.06, 1.66, z);
       const history = r.changes.map(point);
@@ -251,7 +286,7 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     ctx.globalAlpha = alpha;
     for (const stop of r.stops) {
       if (!ownsDate(stop)) continue;
-      const pt = point(stop);
+      const pt = ptOf(point(stop));
       if (!on(pt, 60)) continue;
       // Intervals own their own ticks. A lone stage date renders as a softly
       // rounded diamond milestone with a paper knockout halo (so gridlines
@@ -259,6 +294,47 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       if (!stop.date || stop.timing.bands.some(span => stop.x >= span.from * unit && stop.x < span.to * unit)) continue;
       const planned = stop.timing.milestone?.kind === 'plan';
       const rDiamond = clamp(6 * z, 4.2, 6.8);
+      // Anchor lone plan-only milestones back to the nearest stage band edge on
+      // the same route so they never float unmoored in empty calendar columns.
+      let nearestEdge: number | undefined;
+      let nearestDist = Infinity;
+      let leftClear = true;
+      let rightClear = true;
+      for (const other of r.stops) {
+        for (const span of other.timing.bands) {
+          const bLeft = x(span.from * unit);
+          const bRight = x(span.to * unit);
+          const dist = pt.x >= bRight ? pt.x - bRight : pt.x <= bLeft ? bLeft - pt.x : 0;
+          if (dist < nearestDist) {
+            nearestDist = dist;
+            nearestEdge = pt.x >= bRight ? bRight : pt.x <= bLeft ? bLeft : pt.x;
+          }
+          if (bRight > pt.x - rDiamond - 46 && bLeft < pt.x) leftClear = false;
+          if (bLeft < pt.x + rDiamond + 46 && bRight > pt.x) rightClear = false;
+        }
+      }
+      if (nearestEdge == null) {
+        for (const other of r.stops) {
+          if (other === stop || !other.date || !ownsDate(other) || other.x >= stop.x) continue;
+          const ox = x(other.x);
+          const dist = pt.x - ox;
+          if (dist < nearestDist) {
+            nearestDist = dist;
+            nearestEdge = ox + rDiamond + 2;
+          }
+        }
+      }
+      if (!chosen?.phase && nearestEdge != null && nearestDist > rDiamond + 6 && nearestDist <= 260) {
+        const dir = Math.sign(pt.x - nearestEdge);
+        const startX = nearestEdge + dir * 2;
+        const endX = pt.x - dir * (rDiamond + 2);
+        if ((endX - startX) * dir > 4) {
+          ctx.save();
+          ctx.setLineDash([3, 4]);
+          line({ x: startX, y: pt.y }, { x: endX, y: pt.y }, color + '38', 1);
+          ctx.restore();
+        }
+      }
       roundedDiamond(ctx, pt, rDiamond);
       // Clean 2px paper knockout halo before painting the milestone itself.
       ctx.strokeStyle = paper;
@@ -276,6 +352,28 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       } else {
         ctx.fillStyle = color;
         ctx.fill();
+      }
+      // Paint a crisp subtle date caption beside lone overview milestones so
+      // their calendar date is immediately readable without hovering.
+      if (simple && px >= 24 && on(pt, 40) && !nav.overviewHover && (!chosen?.phase || chosen.req !== req.id)) {
+        const preferRight = nearestEdge == null || nearestEdge <= pt.x;
+        const placeRight = preferRight ? (rightClear && pt.x < w - 44) : (!leftClear && rightClear && pt.x < w - 44);
+        const placeLeft = !placeRight && leftClear && pt.x > 44;
+        if (placeRight || placeLeft) {
+          const label = md(stop.date);
+          const textX = placeRight ? pt.x + rDiamond + 6 : pt.x - rDiamond - 6;
+          ctx.save();
+          ctx.font = "500 11px 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif";
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = placeRight ? 'left' : 'right';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = paper;
+          ctx.strokeText(label, textX, pt.y + 0.5);
+          ctx.fillStyle = planned ? (dark ? '#9ab0c4' : '#64748b') : color;
+          ctx.fillText(label, textX, pt.y + 0.5);
+          ctx.restore();
+        }
       }
     }
     if (!simple && on(end) && calendarMarksFit(c)) {

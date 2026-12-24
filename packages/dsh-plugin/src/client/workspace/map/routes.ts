@@ -1,8 +1,9 @@
 import { calendarMonth, language, msg, term, weekday } from '../i18n/locale.ts';
+import type { RowBand } from '../domain/attentionField.ts';
 import { stageMarks } from './stageMarks.ts';
 import { layerLabels } from '../layers/layerView.ts';
 import { buildRowGeometrySlice, clearRowGroupCache, shouldVirtualizeRow } from '../layers/layerRenderer.ts';
-import { nameSlot, stageRisk, timelineShortcut, type NameSlot } from './timeline.ts';
+import { nameSlot, stageRisk, stageRiskDetails, stageRiskSummary, timelineShortcut, type NameSlot } from './timeline.ts';
 import { assignmentsFor, compactAssignment, taskHint } from './personalPanel.ts';
 import { calendarMark, minuteStep, timeLabel } from '../domain/calendarReference.ts';
 import { changeLabel, day, iso, md, phaseState, rowHasGap, taskName, taskState } from '../domain/data.ts';
@@ -83,6 +84,7 @@ export function calendar({ h, v, nav, summary, records, locateDay }: UI, scope: 
       : date.endsWith('-01') && px >= 42 || step >= 4 ? md(date) : date.slice(8);
     ticks.push(h('button', { type: 'button', key: date, 'data-date': date, title: msg('定位 ') + meta,
       'aria-label': msg('定位 ') + meta, 'data-calendar-kind': tone,
+      'data-reference-day': date === v.today && nav.today !== v.today ? 'true' : undefined,
       onClick: () => locateDay(i + .5), 'aria-current': current ? 'date' : undefined,
       className: 'wn-date' + (current ? ' current' : major ? ' major' : weekend ? ' weekend' : ''),
       style: { left: anchor } }, text));
@@ -128,7 +130,7 @@ type Box = { x: number; y: number; w: number; h: number; reserved?: boolean };
 type Label = {
   key: string; node?: Node; pt: Point; priority: number; alpha: number; className: string;
   w: number; h: number; offsets: number[][]; content: unknown; hint: string; onClick: () => void;
-  props?: Record<string, unknown>; hue?: number; anchors?: number[]; anchorX?: number;
+  props?: Record<string, unknown>; hue?: number; anchors?: number[]; anchorX?: number; attnWeight?: number;
 };
 const collision = (a: Box, b: Box) => Math.abs(a.x - b.x) * 2 < a.w + b.w + 5 && Math.abs(a.y - b.y) * 2 < a.h + b.h + 4;
 
@@ -181,8 +183,10 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
     const personal = l.key.startsWith('my-work/');
     const dx = x - selected.x, dy = y - selected.y;
     const align = l.className === 'wn-short-interval' && !dy ? dx > 0 ? 'flex-end' : 'flex-start' : undefined;
+    const baseOpacity = l.props?.['data-under-day'] === false ? .43 : l.alpha;
     buttons.push(h('button', { type: 'button', key: l.key, className: 'wn-label ' + l.className,
-      style: { ...at(selected.x, selected.y), opacity: l.props?.['data-under-day'] === false ? .43 : l.alpha,
+      style: { ...at(selected.x, selected.y), opacity: baseOpacity < 1 ? baseOpacity : undefined,
+        '--attn-weight': l.attnWeight != null ? String(l.attnWeight) : undefined,
         width: selected.w, '--tick': l.anchorX == null ? undefined : (l.anchorX - selected.x + selected.w / 2) + 'px',
         justifyContent: align, pointerEvents: l.alpha > .48 ? 'auto' : 'none' },
       tabIndex: l.alpha > .48 ? 0 : -1,
@@ -230,24 +234,41 @@ export function routes(ui: UI, overviewOpen = false) {
   const totalRows = nav.visible.length;
   const hoveredReq = ui.hot ? nav.nodes.get(ui.hot)?.req : undefined;
   const pinnedReqs = ui.pinned?.size ? new Set([...ui.pinned.values()].map(t => t.req ?? (t.kind === 'requirement' ? t.id : undefined))) : undefined;
+  const useRowGeom = nav.aligned && !ui.records && !!ui.rowGeom;
+  const stageYOf = (band: RowBand) => band.yCenter;
+  const shiftReq = (p: Point, reqId: string): Point => {
+    const band = useRowGeom ? ui.rowGeom?.get(reqId) : undefined;
+    const rt = band ? nav.world.byId.get(reqId) : undefined;
+    return band && rt ? { x: p.x, y: p.y + (stageYOf(band) - point(rt.center).y) } : p;
+  };
   for (const route of nav.visible) {
     const { row, title, finish, stops } = route;
     if (selected?.phase && z > 2 && selected.req !== row.r.id) continue;
     const { r, system, hue, blocked } = row;
+    const attn = ui.attention?.rows.get(r.id);
+    const isRowHot = hoveredReq === r.id;
     const name = r.title;
-    const middle = point(route.center);
-    const rowHeight = rowPitch * z;
+    const basePitch = rowPitch * z;
+    const band = useRowGeom ? ui.rowGeom?.get(r.id) : undefined;
+    const rawMiddle = point(route.center);
+    const rowY = band ? band.yCenter : rawMiddle.y;
+    const rowHeight = band ? band.height : basePitch;
+    const stageY = band ? stageYOf(band) : rawMiddle.y;
+    const yShift = stageY - rawMiddle.y;
+    const middle = { x: rawMiddle.x, y: stageY };
+    const shiftPt = (p: Point): Point => yShift ? { x: p.x, y: p.y + yShift } : p;
     const keepMounted = selected?.req === r.id || hoveredReq === r.id || located?.req === r.id || !!pinnedReqs?.has(r.id);
-    if (shouldVirtualizeRow(middle.y, rowHeight / 2, height, totalRows, keepMounted)) continue;
-    const slice = buildRowGeometrySlice(route, middle.y, rowHeight);
-    if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
+    if (shouldVirtualizeRow(rowY, rowHeight / 2, height, totalRows, keepMounted)) continue;
+    const focusLevel = attn?.tier === 'peak' ? 'expanded' : attn?.tier === 'periphery' ? 'context' : 'normal';
+    const slice = buildRowGeometrySlice(route, rowY, rowHeight, focusLevel);
+    if (rowY < -180 * z - 180 || rowY > height + 180 * z + 180) continue;
     if (nav.inlineRows && !nav.backdrop) {
       buttons.push(inlineRoute(ui, route, middle.y, slice.heightPx));
       continue;
     }
-    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom, dates } = stageMarks(ui, route, middle.y, slice.heightPx);
+    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom, dates } = stageMarks(ui, route, stageY, slice.heightPx);
     let slot: NameSlot | undefined;
-    if (nav.aligned && !ui.records && slice.heightPx < 78) {
+    if (nav.aligned && !ui.records && basePitch < 78) {
       const mine = compactAssignment(ui, r.id);
       const extra = (timelineShortcut(ui, r.id) ? 33 : 0) + (mine?.width ?? 0)
         + (ui.layers.enabled && ui.layers.rows.has(r.id) ? 54 : 0);
@@ -256,7 +277,15 @@ export function routes(ui: UI, overviewOpen = false) {
       slots.set(r.id, slot);
     }
     if (!nav.backdrop && middle.y > -12 && middle.y < height + 12) {
-      buttons.push(...targets);
+      if (attn && targets.length) {
+        buttons.push(h('div', { key: 'row-stages/' + r.id, className: 'wn-row-stages',
+          'data-attention-tier': attn.tier,
+          'data-attention-pop': attn.popOut ? 'true' : undefined,
+          'data-hot': isRowHot ? 'true' : undefined,
+          style: { '--attn-weight': String(attn.weight) } }, targets));
+      } else {
+        buttons.push(...targets);
+      }
       pins.push(...reserved);
     }
     if (!nav.backdrop && nav.aligned) for (const item of short) {
@@ -269,12 +298,15 @@ export function routes(ui: UI, overviewOpen = false) {
       labels.push({ key: 'duration/' + s.id + '/' + x, node: s, pt: { x, y }, hue, priority: ui.records ? 94 : 97,
         alpha: 1, w: labelWidth, h: 22, offsets: ui.records ? [[0,29],[-43,29],[43,29],[0,-30],[-43,-30],[43,-30]]
           : [[space,0],[-space,0], ...(y <= middle.y ? [[0,32]] : [])],
-        className: 'wn-short-interval', hint, anchors: ui.records ? [x] : undefined, props: { title: ui.records ? hint : undefined, 'data-short-span': s.id,
+        className: 'wn-short-interval', hint, anchors: ui.records ? [x] : undefined,
+        attnWeight: attn?.weight,
+        props: { title: ui.records ? hint : undefined, 'data-short-span': s.id,
+          'data-attention-tier': attn?.tier, 'data-hot': isRowHot ? 'true' : undefined,
           'data-under-day': cursor == null ? undefined : s.timing.bands.some(b => b.from < cursor + 1 && b.to > cursor) },
         onClick: () => ui.visit(s), content: text });
     }
     const chosen = located?.req === r.id ? located : undefined;
-    const position = chosen?.when != null ? point({ x: chosen.when * unit, y: route.center.y }) : undefined;
+    const position = chosen?.when != null ? shiftPt(point({ x: chosen.when * unit, y: route.center.y })) : undefined;
     const locatedHere = chosen && position && on(position);
     if (locatedHere && position) {
       const { target, label: text, hint, planDate } = chosen;
@@ -293,7 +325,7 @@ export function routes(ui: UI, overviewOpen = false) {
     const active = r.lifecycle === 'active';
     const next = r.nextNode;
     const jump = () => ui.visit(title);
-    const root = point(title);
+    const root = shiftPt(point(title));
     if (selected?.key === r.id && z > nav.origin.z) root.y = middle.y - 89 * nav.origin.z;
     const tiny = z < .52;
     const expanded = nav.overviewHover && (ui.hot === r.id || nav.nodes.get(ui.hot ?? '')?.req === r.id);
@@ -331,16 +363,25 @@ export function routes(ui: UI, overviewOpen = false) {
         const note = (expanded || row.late || blocked.length || urgent(row.delivery)) && captionWidth(due, 12) <= free
           ? !risk && next && milestone && captionWidth(milestone + '　' + due, 12) <= free ? milestone + '　' + due : due
           : '';
-        if (note || risk) buttons.push(h('div', { key: 'summary/' + r.id, className: 'wn-far-note',
-          'data-summary': r.id, 'data-late': row.late,
-          style: { left: after ? last + 24 : first - 24, top: middle.y, height: Math.min(23, slice.heightPx - 1),
-            transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' } },
-          risk && h('button', { type: 'button', 'data-stage-risk': r.id, 'data-place': otherStage ? r.id : pen?.id,
-            title: [r.title, stage, risk].filter(Boolean).join(' · '),
-            onClick: () => otherStage ? ui.visit(title) : ui.current(r.id) }, risk),
-          note && h('button', { type: 'button', 'data-place': r.id,
-            title: [r.title, pen?.source.title, next && msg('下一步 ') + when, msg('交付 ') + r.currentPlan].filter(Boolean).join(' · '),
-            onClick: () => ui.visit(title) }, note)));
+        if (note || risk) {
+          const farRiskHeader = [r.title, stage, risk].filter(Boolean).join(' · ');
+          const farRiskInfo = risk ? stageRiskSummary(farRiskHeader, stageRiskDetails(v, row)) : undefined;
+          buttons.push(h('div', { key: 'summary/' + r.id, className: 'wn-far-note',
+            'data-summary': r.id, 'data-late': row.late,
+            'data-attention-tier': attn?.tier,
+            'data-attention-pop': attn?.popOut ? 'true' : undefined,
+            'data-hot': isRowHot ? 'true' : undefined,
+            style: { left: after ? last + 24 : first - 24, top: middle.y, height: Math.min(23, slice.heightPx - 1),
+              '--attn-weight': attn ? String(attn.weight) : undefined,
+              transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' } },
+            risk && h('button', { type: 'button', 'data-stage-risk': r.id, 'data-place': otherStage ? r.id : pen?.id,
+              'data-risk-detail': farRiskInfo?.detail || undefined,
+              title: farRiskInfo?.title ?? farRiskHeader,
+              onClick: () => otherStage ? ui.visit(title) : ui.current(r.id) }, risk),
+            note && h('button', { type: 'button', 'data-place': r.id,
+              title: [r.title, pen?.source.title, next && msg('下一步 ') + when, msg('交付 ') + r.currentPlan].filter(Boolean).join(' · '),
+              onClick: () => ui.visit(title) }, note)));
+        }
       }
       if (expanded) {
         // The overview expands *within* the pointed row. Never cover the
@@ -350,6 +391,7 @@ export function routes(ui: UI, overviewOpen = false) {
         const hLabel = clamp(Math.floor(half - clearance), 11, 22);
         const rail = Math.min(half - hLabel / 2, hLabel / 2 + clearance);
         buttons.push(h('div', { className: 'wn-far-stages', key: 'names/' + r.id, 'data-overview-row': r.id,
+          'data-attention-tier': attn?.tier,
           'data-ink': hue, style: { top: middle.y - half, height: half * 2 } },
           stops.map(s => {
             const center = positions.get(s.id);
@@ -424,16 +466,18 @@ export function routes(ui: UI, overviewOpen = false) {
       for (const s of stops) {
         if (!s.date || !ownsDate(s) || marked.has(s) || grouped.has(s)) continue;
         const hint = [name, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · ');
-        hit(s, point(s), 28, hint, () => ui.visit(s), { 'data-phase': s.id, 'data-parent': r.id, tabIndex: 0 });
+        hit(s, shiftPt(point(s)), 28, hint, () => ui.visit(s), { 'data-phase': s.id, 'data-parent': r.id, tabIndex: 0 });
       }
-      if (!tiny && middle.y > -slice.heightPx && middle.y < height)
-        labels.push(...layerLabels(ui, route, middle.y, slice));
+      if (!tiny && rowY > -slice.heightPx && rowY < height)
+        labels.push(...layerLabels(ui, route, rowY, slice));
       const peer = stops.find(s => s.dateAnchor && s.id !== s.dateAnchor && grouped.has(s));
       if (peer?.date && !tiny) {
         const text = peer.source.title + '  ' + msg('同日 ') + md(peer.date);
-        labels.push({ key: peer.key, node: peer, pt: point(peer), w: captionWidth(text,13) + 15,
+        labels.push({ key: peer.key, node: peer, pt: shiftPt(point(peer)), w: captionWidth(text,13) + 15,
           h: 23, priority: 96, alpha: 1, className: 'wn-lane-note', hint: name + ' · ' + text,
-          props: { 'data-under-day': ui.dayCursor == null ? undefined : Math.floor(day(peer.date)) === ui.dayCursor },
+          attnWeight: attn?.weight,
+          props: { 'data-attention-tier': attn?.tier, 'data-hot': isRowHot ? 'true' : undefined,
+            'data-under-day': ui.dayCursor == null ? undefined : Math.floor(day(peer.date)) === ui.dayCursor },
           offsets: [[115,32],[-115,32],[145,0]], onClick: () => ui.visit(peer), content: text });
       }
       continue;
@@ -590,7 +634,8 @@ export function routes(ui: UI, overviewOpen = false) {
             [[push, offset * dy], [0, offset * dy], [-w * .23, offset * dy], [w * .23, offset * dy], [0, -offset * dy],
             [w * .5 + 18, 0], [-w * .5 - 18, 0]],
           className: 'wn-stage state-' + a.state + (deep ? ' selected' : '') + (!anchor ? ' wn-same-day' : ''),
-          hint, onClick: choose, props: { 'aria-label': hint, 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state },
+          attnWeight: attn?.weight,
+          hint, onClick: choose, props: { 'aria-label': hint, 'data-same-day': !anchor ? s.dateAnchor : undefined, 'data-due-node': nodeDue?.state, 'data-attention-tier': attn?.tier, 'data-hot': isRowHot ? 'true' : undefined },
           content: h('span', null, h('b', null, a.title),
             detail && h('small', { 'data-attention': urgent(nodeDue) ? nodeDue?.state : undefined }, !anchor ? msg('同日 ') + md(s.date) : isNext ? (nodeDue?.state === 'overdue' ? msg('已超期 ') : nodeDue?.state === 'today' ? nav.today === v.today ? msg('今天到期 ') : msg('到期 ') : msg('下一步 ')) + md(s.date)
               : isCurrent ? msg('当前 · ') + md(s.date) : dateText),
@@ -701,7 +746,7 @@ export function routes(ui: UI, overviewOpen = false) {
     }
   }
   for (const { from, to, edge, text } of ways(nav)) {
-    const { pt, angle } = guide(point(from), point(to), nav.d);
+    const { pt, angle } = guide(shiftReq(point(from), from.req), shiftReq(point(to), to.req), nav.d);
     const routeLink = to.req !== from.req;
     if (routeLink && selected?.phase && from.kind !== 'task') continue;
     const jump = routeLink ? nav.nodes.get(to.req)! : to;

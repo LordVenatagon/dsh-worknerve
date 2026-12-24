@@ -134,7 +134,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
   const track = Math.max(120, width - left - right - 34);
   return h('section', { className: 'wn-compare' + (compact ? ' compact' : ''), 'data-native': '', 'data-compare-bar': '',
     role: 'region', 'aria-label': msg('共同观察'),
-    title: msg('Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。'),
+    'data-tip': msg('Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。'),
     style: { left, right, bottom } },
     h('header', { className: 'wn-compare-head' },
       icon(h, 'layers', 16), h('b', null, msg('共同观察')),
@@ -167,15 +167,16 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       return h('div', { key: f.key, className: 'wn-compare-row tone-' + f.tone, 'data-compare': f.key,
         'data-compare-req': f.req ?? '', 'data-compare-origin': f.origin, 'data-compare-off': outside,
         'data-compare-at': f.at == null ? '' : f.at.toFixed(4), 'data-ink': f.hue,
-        title: hint || undefined },
+        'data-tip': hint || undefined },
         h('i', { className: 'wn-compare-dot', style: { left: anchor } }),
         h('button', { type: 'button', className: 'wn-compare-chip', 'data-compare-open': f.key,
           'aria-label': msg('查看原对象：') + term(kinds[f.kind]) + '，' + f.title + '，' + f.origin + '，' + f.detail,
           style: { left: anchor, transform: flip ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)', maxWidth: space },
           onClick: () => ui.open(f.target) },
-          icon(h, f.kind, 15), h('strong', null, chipTitle), h('small', null, chipDetail)),
+          icon(h, f.kind, 15), !compact && f.req && f.kind !== 'requirement' && h('em', { className: 'wn-compare-req' }, f.req),
+          h('strong', null, chipTitle), h('small', null, chipDetail)),
         h('button', { type: 'button', className: 'wn-compare-x', 'data-compare-remove': f.key,
-          'aria-label': msg('移出共同观察：') + f.title, title: msg('移出共同观察'), onClick: () => ui.toggleCompare(f.target) },
+          'aria-label': msg('移出共同观察：') + f.title, 'data-tip': msg('移出共同观察'), onClick: () => ui.toggleCompare(f.target) },
           icon(h, 'close', 13)));
     })));
 }
@@ -199,14 +200,17 @@ export const compareStyles = `
 .wn .wn-compare-row.tone-change { --compare: var(--warning) }
 .wn .wn-compare-row.tone-waiting { --compare: var(--muted) }
 .wn .wn-compare-row::before { content: ''; position: absolute; left: 13px; right: 38px; top: 50%; height: 1px; background: var(--fine); pointer-events: none }
-.wn .wn-compare-dot { position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%;
-  background: var(--paper); border: 2px solid var(--compare); box-shadow: 0 0 0 3px color-mix(in srgb, var(--compare) 15%, transparent); pointer-events: none }
-.wn .wn-compare-row[data-compare-off="unknown"] .wn-compare-dot { border-radius: 2px; transform: rotate(45deg) }
+.wn .wn-compare-dot { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 2px;
+  transform: rotate(45deg); background: var(--compare); border: 1.5px solid var(--compare);
+  box-shadow: 0 0 0 2px var(--paper); pointer-events: none }
+.wn .wn-compare-row[data-compare-off="unknown"] .wn-compare-dot { background: color-mix(in srgb, var(--compare) 14%, var(--paper)) }
 .wn .wn-compare-chip { position: absolute; top: 50%; margin-top: -13px; height: 26px; max-width: min(560px, 64%); padding: 0 9px; gap: 6px;
   background: var(--paper); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 1px 4px #14232910;
   font-size: 12px; color: var(--body); white-space: nowrap; overflow: hidden; z-index: 1 }
 .wn .wn-compare-chip:hover { border-color: var(--compare); color: var(--text); background: var(--paper) }
 .wn .wn-compare-chip svg { color: var(--compare); flex: none }
+.wn .wn-compare-req { font-style: normal; font-size: 11px; font-weight: 600; padding: 0 5px; line-height: 17px;
+  border-radius: 4px; background: var(--wash); color: var(--muted); flex: none; font-variant-numeric: tabular-nums }
 .wn .wn-compare-chip strong { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; max-width: 70%; min-width: 0 }
 .wn .wn-compare-chip small { flex: 0 1 auto; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0 }
 .wn .wn-compare.compact .wn-compare-chip { padding: 0 7px; gap: 4px }

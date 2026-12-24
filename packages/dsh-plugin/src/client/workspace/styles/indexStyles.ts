@@ -35,7 +35,7 @@ export const indexStyles = `
   & .wn-entry-actions .wn-shortcut { color: var(--accent) }
   & [data-row-news] { color: var(--accent); font-size: 13px; font-weight: 600; gap: 4px; min-height: 24px }
   & .wn-personal-action { color: var(--accent); font-size: 13px; gap: 6px; min-height: 22px }
-  & .wn-personal-action span { font-size: 12px; color: var(--muted) }
+  & .wn-personal-action span { font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0 }
   & .wn-personal-action:is([data-mine-tone=blocked],[data-mine-tone=overdue]) span { color: var(--danger) }
   &:is(:hover,:focus-within,[data-hot=true]) { background: var(--soft); box-shadow: inset 3px 0 var(--route) }
 }

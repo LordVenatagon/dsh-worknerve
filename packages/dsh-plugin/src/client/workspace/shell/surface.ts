@@ -8,11 +8,12 @@ import { explore, phaseRail } from '../map/explore.ts';
 import { exploreStyles } from '../styles/exploreStyles.ts';
 import { dayIndex } from '../map/dayIndex.ts';
 import { choiceFor, type Spotlight } from '../domain/attention.ts';
+import { computeAttentionField, computeRowGeometry, DEFAULT_GRAVITY_FACTORS, type AttentionMode, type GravityFactor } from '../domain/attentionField.ts';
 import type { createObservation } from '../session/observation.ts';
 import { createWorkspaceSessionManager, MAX_SCENES, type WorkspaceSessionManager } from '../session/workspaceSessions.ts';
 import { deriveSceneLabel } from './sceneSwitcher.ts';
 import { project, kinds, keyOf, type View, type Target } from '../domain/data.ts';
-import { projection } from '../domain/geometry.ts';
+import { projection, rowPitch } from '../domain/geometry.ts';
 import { calendar, routes } from '../map/routes.ts';
 import type { ScheduleHealth, WorkspaceCommand } from '../session/viewClient.ts';
 import { icon, type UI } from './ui.ts';
@@ -36,7 +37,8 @@ import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import type { FactSet } from '../layers/layerModel.ts';
 import { clearRowGroupCache } from '../layers/layerRenderer.ts';
 import { layerStyles } from '../layers/layerStyles.ts';
-import { layerIntentStyles, layerPreview, type LayerTip } from '../layers/layerIntent.ts';
+import { floatStyles } from '../styles/floatStyles.ts';
+import { layerPreview, type LayerTip } from '../layers/layerIntent.ts';
 import type { ZoomAxis } from '../camera/viewport.ts';
 import { deriveSourceStatus, requirementFilters, type Menu } from './sourceStatus.ts';
 import { deriveZoomState, renderAxes, renderConnectionButton, renderLegend, renderMinimap, renderPlayButton,
@@ -50,7 +52,7 @@ import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
 const sheet = (base: string, full: string) => base + exploreStyles + compareStyles
-  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles + timelineStyles + layerStyles + layerIntentStyles;
+  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles + timelineStyles + layerStyles + floatStyles;
 const nativeSheet = sheet(styles, '(prefers-reduced-motion: no-preference)');
 const replaySheet = sheet(stylesForMotion('not all'), 'all');
 const stillSheet = sheet(stylesForMotion('all'), 'not all');
@@ -131,6 +133,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [foreground, setForeground] = React.useState(true);
     const [overview, toggleOverview] = React.useState(false);
     const [arrival, announce] = React.useState('');
+    const [attentionMode, setAttentionModeState] = React.useState<AttentionMode>('bell');
+    const [gravityFactors, setGravityFactorsState] = React.useState<readonly GravityFactor[]>(DEFAULT_GRAVITY_FACTORS);
+    const [pinnedFocusReq, setPinnedFocusReq] = React.useState<string | undefined>(undefined);
+    const [dockedReader, setDockedReader] = React.useState(true);
     const status = deriveSourceStatus({ v, schedule, replaySourceNote: replay?.sourceNote, refreshing, pendingAction, slow });
     const { syncing, updating, waiting, blocked, tests, tasks, taskWarning, sourceNote, syncNote } = status;
     React.useEffect(() => {
@@ -310,6 +316,44 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const locateDay = (dayNumber: number) => {
       if (session.locateDay(dayNumber) !== 'unavailable') { showTip(null); menuSet(null); }
     };
+    const zoomRatio = nav.origin.z > 0 ? nav.c.z / nav.origin.z : 1;
+    const buildAttention = (mode: AttentionMode, factors: readonly GravityFactor[], pinned = pinnedFocusReq) => computeAttentionField({
+      view: v, mode, factors, zoomRatio, unread, unreadByReq: nav.world.today.readings.byReq, mine,
+      anchorReqId: nav.selected?.req, pinnedReqId: pinned, visible: nav.visible, currentSlots: nav.world.slots
+    });
+    const attentionField = buildAttention(attentionMode, gravityFactors);
+    const setAttentionMode = (nextMode: AttentionMode) => {
+      setAttentionModeState(nextMode);
+      if (nextMode !== 'flat') {
+        const next = buildAttention(nextMode, gravityFactors);
+        session.applySlots(next.slots);
+      }
+    };
+    const toggleGravityFactor = (factor: GravityFactor) => {
+      const nextFactors = gravityFactors.includes(factor)
+        ? gravityFactors.filter(f => f !== factor)
+        : [...gravityFactors, factor];
+      setGravityFactorsState(nextFactors);
+      if (attentionMode !== 'flat' && nextFactors.length) {
+        const next = buildAttention(attentionMode, nextFactors);
+        session.applySlots(next.slots);
+      }
+    };
+    const toggleFocusPin = (reqId: string) => {
+      const nextPinned = pinnedFocusReq === reqId ? undefined : reqId;
+      setPinnedFocusReq(nextPinned);
+      const mode = attentionMode === 'flat' && nextPinned ? 'bell' : attentionMode;
+      if (mode !== attentionMode) setAttentionModeState(mode);
+      if (mode !== 'flat') {
+        const next = buildAttention(mode, gravityFactors, nextPinned);
+        session.applySlots(next.slots);
+      }
+    };
+    const pr = projection(nav.lens, nav.d);
+    const timeline = nav.aligned && !records && !whole && !local;
+    const rowGeom = timeline && attentionField.focusStrength > 0.01
+      ? computeRowGeometry(nav.visible, attentionField, pr.y, rowPitch * nav.lens.z)
+      : undefined;
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
         applyPreset: id => { session.applyPreset(id); },
@@ -318,6 +362,17 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
       syncNote: updating ? syncNote : blocked ? sourceNote : undefined, hot, hover, open, visit: mapVisit, followEvent, current, back, returnToPhase, locateDay,
       live, marks, unread, summary: showSummary, pinned: fixed, mine, work, workScope, setWorkScope, goTask: goMineItem,
+      attention: attentionField,
+      rowGeom,
+      gravityMenuOpen: menu === 'overlays',
+      openGravity: () => toggle('overlays'),
+      openDigest: () => toggle('digest'),
+      setAttentionMode,
+      toggleGravityFactor,
+      pinnedFocusReq,
+      toggleFocusPin,
+      dockedReader,
+      toggleDockedReader: () => setDockedReader(b => !b),
       locateTime: target => { if (session.locate(target) !== 'unavailable') close(); },
       chooseRecord: (task, keys) => { setRecordGroup({ task, keys }); toggle('records'); },
       chooseStage: keys => { setStageIds(keys); toggle('stages'); },
@@ -333,14 +388,31 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       menuSet(null); session.trace({ kind, id });
     } };
     const row = nav.row;
-    const pr = projection(nav.lens, nav.d);
     const focus = local?.route.row ?? whole?.row;
     const scope = session.calendar()!;
     const ruler = calendar(ui, scope, setDayCursor);
     const changes = new Set([...unread].flatMap(k => nav.world.today.readings.byKey.get(k)?.req ?? []));
     const allActivity = menu === 'updates' && summary.kind === 'activity' && !summary.req
       ? calendarScope(v.rows, nav.world.today.readings) : scope;
-    const results = menu === 'search' ? session.search(query) : [];
+    const focusedReq = local?.route.row.r.id ?? whole?.row.r.id ?? nav.row?.r.id;
+    const isInFocusedReq = (item: ReturnType<Session['search']>[number]) => !!focusedReq && (
+      item.req === focusedReq || item.id === focusedReq
+      || (item.kind === 'document' && !!v.documentRequirements.get(item.id)?.includes(focusedReq))
+    );
+    const results = menu === 'search' ? (() => {
+      const list = session.search(query);
+      if (!focusedReq) return list;
+      const inScope: typeof list = [];
+      const others: typeof list = [];
+      for (const item of list) (isInFocusedReq(item) ? inScope : others).push(item);
+      if (!query.trim()) {
+        const order = (k: Target['kind']) => k === 'document' ? 0 : k === 'change' ? 1 : k === 'task' ? 2 : k === 'phase' ? 3 : 4;
+        inScope.sort((a, b) => order(a.kind) - order(b.kind));
+      } else {
+        inScope.sort((a, b) => Number(!!b.snippet) - Number(!!a.snippet));
+      }
+      return [...inScope, ...others];
+    })() : [];
     const pick = results[cursor];
     const observing = !!pick && compared.some(t => keyOf(t) === keyOf(pick));
     const detail = details.at(-1);
@@ -370,7 +442,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const visitedDestination = React.useRef<Target | undefined>(undefined);
     const replayFor = replay && { ...replay, destination: visitedDestination.current === replay.destination ? undefined : replay.destination };
     useReadingSurface(React, { session, root, canvas, v, pending, unread, setUnread, highlightBatch, mark: setLive, announce,
-      foreground, compared, details, canRemember, viewRecord, dark, hot, records, layers, detail, reading,
+      foreground, compared, details, canRemember, viewRecord, dark, hot, records, layers, rowGeom, detail, reading,
       level, pageKey, position, matchQuery, replay: replayFor, native: nativeFor(session), visit });
     layout(() => { visitedDestination.current = replay?.destination; }, [replay?.destination]);
     useSurfaceKeyboard(React, { session, root, menu, detail, detailCount: details.length, reading, local: !!local, activeAxis,
@@ -409,13 +481,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const minimap = renderMinimap({ h, nav, pr, overview });
     const legend = renderLegend({ h, v, nav, session, toggle, phone, local, whole, records, indexOpen, zoomAxis, setZoomAxis,
       zoom: zoomState, overview, toggleOverview });
-    const timeline = nav.aligned && !records && !whole && !local;
     const popover = renderPopover({ h, ui, v, nav, session, language, menu, summary, returnsToMine: !!fromMine.current, close, toggle,
       previous, activeFilter, filters, bundle, recordGroup, stageIds, highlight, scope, allActivity, focus, marks, scoped,
       axes: renderAxes({ h, local, whole, zoomAxis, setZoomAxis }), zoomOut, activeAxis, overview, toggleOverview,
       LanguagePicker, choice, dark, switchTheme, row, mine, mineReq, setMineReq, visit, status, schedule, playing, playButton,
       motion, allowMotion, pendingAction, send, RecordWindow, range: range.current, locateRecord, query, filterText, cursor,
-      setCursor, results, pick, observing });
+      setCursor, results, pick, observing, focusedReq });
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
@@ -442,7 +513,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
         !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
-        !detail && !menu && (timeline || nav.inlineRows ? layerPreview(ui, lensTip) : preview(ui, tip)),
+        !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
@@ -452,6 +523,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover,
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
+      // Mounted in the app root so its coordinates match the intent engine and
+      // it floats above header, explore and drawers. Rich map cards stay hidden
+      // while a detail or menu is open; compact `[data-tip]` hints still show.
+      layerPreview(ui, lensTip, !!(detail || menu)),
       h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : taskWarning ?? arrival));
   }
   return function Surface(props: Props) {

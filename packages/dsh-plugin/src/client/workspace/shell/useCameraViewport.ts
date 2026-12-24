@@ -68,7 +68,8 @@ export function useCameraViewport(React: WorkbenchReact, input: CameraViewportIn
     // never leaves a host reading the outgoing camera.
     manager.attachHost(cam => cameraHost(el, cam));
     const unbind = bindMapInput(nav, el, board, { back: session.back, adjacent: session.adjacent, stop: session.stop });
-    const unbindIntent = bindLayerIntent(board, nav, showLensTip);
+    // One engine for the whole app root: map objects and chrome `[data-tip]`.
+    const unbindIntent = bindLayerIntent(board.closest<HTMLElement>('[data-mp-app]') ?? board, nav, showLensTip);
     // The native sidebar keeps focus after opening a panel. Move it once
     // so the first map shortcut works without intercepting other DSH tabs.
     if (el.getClientRects().length) el.focus({ preventScroll: true });

@@ -130,7 +130,7 @@ export async function personalJourney({ page, app, attr, button, key, read, snap
   await last.tap();
   await key('Escape');
   await expect(attr('reading', id)).toBeFocused();
-  await expect(activity.getByRole('status')).toContainText('129–157 / 157');
+  await expect(activity.getByRole('status')).toContainText('193–198 / 198');
   for (const [record, time] of [['EVD-REV2-R101-1', '16:20:05'], ['ACT-REV2-R101-1', '16:20']]) {
     await query.fill(record);
     await attr('reading', record).tap();

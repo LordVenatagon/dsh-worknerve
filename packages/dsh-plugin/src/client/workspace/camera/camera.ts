@@ -547,4 +547,19 @@ export class CameraDriver {
     } else this.zoom(this.middle, factor, axis);
   }
   previewStage(progress: number) { this.motion.previewStage(progress); }
+  /** Explicitly apply a validated lane-slot permutation (e.g. when user changes
+   * attention gravity or switches Bell-Curve / Top-Decay layout). Never runs on
+   * background updates so rows stay spatially stable under the pointer. */
+  applySlots(slots: readonly number[]) {
+    if (!validSlots(this.view, slots)) return false;
+    if (slots.every((index, i) => this.world.slots[i] === index)) return false;
+    this.motion.clearNav();
+    this.stop('interrupted', false);
+    this.motion.zoomPath = undefined;
+    this.cache.rebuild(slots);
+    this.zero = this.start();
+    if (!this.local && !this.whole) this.c = this.safe({ ...this.c, y: this.zero.y });
+    this.notify();
+    return true;
+  }
 }

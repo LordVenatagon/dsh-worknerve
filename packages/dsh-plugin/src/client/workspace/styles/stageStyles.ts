@@ -10,34 +10,38 @@ export const stageStyles = `
     position: absolute; transform: translateY(-50%); color: var(--route);
     touch-action: none; cursor: pointer; z-index: 1;
   }
+  & .wn-interval[data-trace-muted=true], & .wn-stage-mark[data-trace-muted=true] { opacity: .22 }
   /* Keep the next button's pixel rounding out of a neighboring one-day span. */
-  & button.wn-interval { padding: 0; background: transparent; clip-path: inset(-3px 0) }
+  & button.wn-interval { padding: 0; background: transparent; clip-path: inset(-3px 0 -6px 0) }
   & .wn-interval > span {
-    overflow: hidden; border: 0; border-radius: 8px;
-    color: var(--text); background: var(--past);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
+    position: absolute; line-height: 1.2; pointer-events: none;
+    overflow: hidden; border: 0; border-radius: 7px;
+    color: var(--body); background: var(--past);
+    box-shadow: inset 0 0 0 1px var(--past-line, color-mix(in srgb, var(--text) 8%, transparent));
+    transition: box-shadow 120ms ease, filter 120ms ease;
   }
-  & .wn-interval > span { position: absolute; line-height: 1.2; pointer-events: none }
   & .wn-interval:not([data-state=done]) > span {
-    color: var(--muted); background-color: var(--later);
+    color: var(--body); background-color: var(--later);
     box-shadow: inset 0 0 0 1px var(--future-line);
   }
-  & .wn-interval[data-state=next] > span { color: var(--accent); background-color: var(--accent-bg);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent) }
+  & .wn-interval[data-state=next] > span {
+    color: var(--accent); background-color: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+  }
   & .wn-interval[data-state=current] > span, & .wn-interval[data-ribbon=focus] > span {
-    color: var(--paper); background-color: var(--active);
-    box-shadow: 0 1px 3px color-mix(in srgb, var(--active) 26%, transparent), inset 0 1px 0 #ffffff22;
+    color: #ffffff; background-color: var(--active);
+    box-shadow: 0 1px 3px var(--active-shadow, rgba(12,122,107,.22)), inset 0 1px 0 rgba(255,255,255,.18);
   }
   & .wn-interval[data-source=tasks] > span {
     background-image: repeating-linear-gradient(-52deg,transparent 0 4px,color-mix(in srgb,currentColor 12%,transparent) 4px 6px) }
   & .wn-interval[data-small=true] > span { border-radius: 3px }
   & .wn-interval[data-left=true] > span { border-start-start-radius: 0; border-end-start-radius: 0 }
   & .wn-interval[data-right=true] > span { border-start-end-radius: 0; border-end-end-radius: 0 }
-  & .wn-interval > span b { position: absolute; inset: 0 6px; display: flex; gap: 9px;
-    align-items: center; justify-content: center; white-space: nowrap; font-size: 14px; overflow: hidden }
-  & .wn-interval > span b svg { flex: none; margin-right: -4px }
-  & .wn-interval > span strong { overflow: hidden; text-overflow: ellipsis; font-weight: 550 }
-  & .wn-interval > span small { color: inherit; font-size: 12px; font-weight: 500; flex-shrink: 0; opacity: .88 }
+  & .wn-interval > span b { position: absolute; inset: 0 7px; display: flex; gap: 7px;
+    align-items: center; justify-content: center; white-space: nowrap; font-size: 13px; overflow: hidden }
+  & .wn-interval > span b svg { flex: none; margin-right: -3px; opacity: .78 }
+  & .wn-interval > span strong { overflow: hidden; text-overflow: ellipsis; font-weight: 600; letter-spacing: -.01em }
+  & .wn-interval > span small { color: inherit; font-size: 11.5px; font-weight: 500; flex-shrink: 0; opacity: .82; font-variant-numeric: tabular-nums }
   /* Keep the actual date anchor in the shared calendar coordinate. The
      range remains its one interactive owner, even for a one-day phase. */
   & .wn-interval [data-band-tick] { position: absolute; pointer-events: none; inset-block: 0; width: 6px; transform: translateX(-50%) }
@@ -54,7 +58,13 @@ export const stageStyles = `
   & .wn-interval [data-stage-open][data-source=plan] {
     background: repeating-linear-gradient(to bottom, currentColor 0 2.5px, transparent 2.5px 4.5px);
   }
-  & .wn-interval:hover > span, & .wn-interval:focus-visible > span { box-shadow: inset 0 0 0 1.75px var(--accent); filter: brightness(.97) }
+  & .wn-interval:hover > span, & .wn-interval:focus-visible > span {
+    box-shadow: inset 0 0 0 1.5px var(--accent), 0 2px 6px rgba(15,23,42,.08);
+  }
+  & .wn-interval:is([data-state=current],[data-ribbon=focus]):is(:hover,:focus-visible) > span {
+    box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.55), 0 2px 8px rgba(12,122,107,.28);
+    filter: brightness(1.04);
+  }
   & .wn-legend :is(i.wn-date-actual, i.wn-date-plan) {
     position: relative; width: 8px; height: 8px; border-radius: 2px; border: 1.6px solid currentColor;
     transform: rotate(45deg); flex: none; margin-inline: 2px;

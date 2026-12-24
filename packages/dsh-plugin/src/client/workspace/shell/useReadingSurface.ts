@@ -8,6 +8,7 @@ import type { ReaderPosition } from '../session/listReturn.ts';
 import { activityAnchor, readerButton } from '../session/listReturn.ts';
 import type { NativeUI } from '../session/native.ts';
 import type { LayerView } from '../layers/layerModel.ts';
+import type { RowBand } from '../domain/attentionField.ts';
 import type { ObservationSession } from '../session/observation.ts';
 import type { Reading } from '../domain/signals.ts';
 
@@ -32,6 +33,7 @@ export interface ReadingSurfaceInput {
   records: boolean;
   // The live layer view drives which signals the canvas paints.
   layers: LayerView;
+  rowGeom?: ReadonlyMap<string, RowBand>;
   // The Inspector reader currently on screen.
   detail: Target | undefined;
   reading: boolean;
@@ -46,7 +48,7 @@ export interface ReadingSurfaceInput {
 
 export function useReadingSurface(React: WorkbenchReact, input: ReadingSurfaceInput) {
   const { session, root, canvas, v, pending, unread, setUnread, highlightBatch, mark, announce, foreground, compared,
-    details, canRemember, viewRecord, dark, hot, records, layers, detail, reading, level, pageKey, position,
+    details, canRemember, viewRecord, dark, hot, records, layers, rowGeom, detail, reading, level, pageKey, position,
     matchQuery, replay, native, visit } = input;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const nav = session.camera!;
@@ -131,7 +133,7 @@ export function useReadingSurface(React: WorkbenchReact, input: ReadingSurfaceIn
     return () => motion.cancel();
   }, [readingKey, selectionKey, nav.c.event, nav.dock.slide === 0, nav.d.width, v, compared.length]);
   layout(() => {
-    if (canvas.current) draw(canvas.current, nav, dark, hot, records, layers);
+    if (canvas.current) draw(canvas.current, nav, dark, hot, records, layers, rowGeom);
   });
   layout(() => {
     const target = replay?.destination;

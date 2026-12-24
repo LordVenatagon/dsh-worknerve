@@ -7,6 +7,7 @@ import type { AtlasH } from '../../atlas/icons.ts';
 import { renderIcon } from '../icons/index.ts';
 import { type CameraDriver } from '../camera/camera.ts';
 import { type Target, type View } from '../domain/data.ts';
+import type { AttentionField, AttentionMode, GravityFactor, RowBand } from '../domain/attentionField.ts';
 import type { MineItem, PersonalWork, WorkList, WorkScope } from '../domain/personal.ts';
 
 export function icon(h: AtlasH, name: string, size = 16) {
@@ -62,6 +63,17 @@ export type UI = {
   fix: (req: string, target?: Target) => void;
   hot: string | null;
   hover: (id: string | null) => void;
+  attention?: AttentionField;
+  rowGeom?: ReadonlyMap<string, RowBand>;
+  gravityMenuOpen?: boolean;
+  openGravity?: () => void;
+  openDigest?: () => void;
+  setAttentionMode?: (mode: AttentionMode) => void;
+  toggleGravityFactor?: (factor: GravityFactor) => void;
+  pinnedFocusReq?: string;
+  toggleFocusPin?: (reqId: string) => void;
+  dockedReader?: boolean;
+  toggleDockedReader?: () => void;
 };
 // Use the same scoped, observed time for the action and the final pin.
 export function timeButton(ui: UI, target: LocatedTarget, label: string, text: 'full' | 'short' | 'stamp' = 'full') {
@@ -71,17 +83,17 @@ export function timeButton(ui: UI, target: LocatedTarget, label: string, text: '
   const stamp = text === 'stamp' ? ui.v.time(location.at) : undefined;
   return ui.h('button', { type: 'button', className: stamp ? 'wn-time-link' : 'wn-locate',
     'aria-label': stamp ? label + ' ' + stamp : label,
-    'data-reader-action': target.anchor ?? 'actual', title: location.hint,
+    'data-reader-action': target.anchor ?? 'actual', 'data-tip': location.hint,
     onClick: () => ui.locateTime({ ...target, req: location.req }, when) },
     stamp ?? (text === 'short' ? msg('定位') : label), icon(ui.h, 'today', 16));
 }
 export function avatar(ui: UI, id: string) {
   const name = ui.v.name(id);
-  return ui.h('span', { className: 'wn-face', key: id, title: name, 'aria-label': name,
+  return ui.h('span', { className: 'wn-face', key: id, 'data-tip': name, 'aria-label': name,
     'data-ink': name.charCodeAt(0) % 5 }, name.slice(0, 1));
 }
 export function control(h: AtlasH, name: string, label: string, click: () => void, extra = {}) {
-  return h('button', { type: 'button', 'aria-label': label, title: label, className: 'wn-ctl', onClick: click, ...extra },
+  return h('button', { type: 'button', 'aria-label': label, 'data-tip': label, className: 'wn-ctl', onClick: click, ...extra },
     icon(h, name, 18));
 }
 export const xy = (x: number, y: number) => `translate(${x}px,${y}px)`;

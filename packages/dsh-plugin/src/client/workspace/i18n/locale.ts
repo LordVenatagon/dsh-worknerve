@@ -64,6 +64,8 @@ export function msg(key: Message): string {
 export function term(key: string): string {
   return Object.hasOwn(english, key) ? msg(key as Message) : key;
 }
+// Inline bilingual authored string, for text that has no catalog key.
+export const tr = (zh: string, en: string) => (language() === 'en' ? en : zh);
 export function dayCount(n: number) {
   return language() === 'en' && n === 1 ? '1 day' : n + msg(' 天');
 }

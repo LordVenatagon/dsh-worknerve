@@ -32,7 +32,7 @@ export function renderNewSceneButton(h: AtlasH, canCreate: boolean, onCreate: ()
     className: 'wn-ctl wn-scene-new',
     'data-scene-new': '',
     'aria-label': msg('新建工作现场'),
-    title: msg('新建工作现场'),
+    'data-tip': msg('新建工作现场'),
     disabled: !canCreate,
     onClick: onCreate,
   }, icon(h, 'plus', 15));
@@ -70,7 +70,7 @@ export function renderSceneBar(
     role: 'tab',
     'data-scene-tab': scene.id,
     'aria-selected': String(scene.active),
-    title: msg('切换工作现场'),
+    'data-tip': msg('切换工作现场'),
     onClick: () => onSwitch(scene.id),
   },
   h('span', { className: 'wn-scene-label' }, scene.label),
@@ -80,7 +80,7 @@ export function renderSceneBar(
     className: 'wn-scene-close',
     'data-scene-close': scene.id,
     'aria-label': msg('关闭工作现场'),
-    title: msg('关闭工作现场'),
+    'data-tip': msg('关闭工作现场'),
     onClick: (event: Event) => {
       event.stopPropagation();
       onClose(scene.id);
@@ -92,7 +92,7 @@ export function renderSceneBar(
     className: 'wn-ctl wn-scene-new',
     'data-scene-new': '',
     'aria-label': msg('新建工作现场'),
-    title: msg('新建工作现场'),
+    'data-tip': msg('新建工作现场'),
     disabled: !canCreate,
     onClick: onCreate,
   }, icon(h, 'plus', 14)));

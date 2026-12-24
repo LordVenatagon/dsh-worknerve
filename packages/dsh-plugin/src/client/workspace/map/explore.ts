@@ -1,11 +1,12 @@
-import { msg, runCount, term } from '../i18n/locale.ts';
+import { language, msg, runCount, term } from '../i18n/locale.ts';
 import { readyProgress } from '../camera/stageSwipe.ts';
+import { atHandContext } from './focusSpotlight.ts';
 import { day, keyOf, md, phaseState, taskName, type Target } from '../domain/data.ts';
 import { phaseLabels, phaseSummary } from '../domain/phaseTime.ts';
 import { comparisons, phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { clamp, projection, unit, type Branch } from '../domain/geometry.ts';
 import { eventLinks } from '../domain/eventLinks.ts';
-import { eventText, observedAt, relevance, tone } from '../domain/moments.ts';
+import { eventText, observedAt, relevance, taskMoments, tone } from '../domain/moments.ts';
 import { captionWidth, packCaptions } from '../domain/rail.ts';
 import { stageContext } from '../layers/layerView.ts';
 import { chronology } from './journal.ts';
@@ -22,8 +23,12 @@ function spot(ui: UI, focus: Focus) {
   // recommendation on its existing material, or here if it lives upstream.
   if (!ui.nav.gutter && focus.branch && !mark.alternative && !mark.fixed
       && focus.branch.leaves.some(l => l.kind !== 'person' && keyOf(l) === keyOf(mark.target))) return null;
+  const mt = mark.target.kind === 'task' ? v.tasks.get(mark.target.id) : undefined;
+  const mTone = mt ? tone(v.result(mt)) : undefined;
+  const risky = mTone === 'fail' || mTone === 'blocked';
   return h('button', { type: 'button', className: 'wn-relevant', 'data-spot': mark.target.id,
-    title: mark.reason, onClick: () => read(mark) }, icon(h, mark.target.kind, 14), mark.label);
+    'data-tone': risky ? mTone : undefined, 'data-tip': mark.reason, onClick: () => read(mark) },
+    icon(h, risky ? 'alert' : mark.target.kind, 14), mark.label);
 }
 
 export function phaseRail(ui: UI, showAll: () => void, hide: () => void) {
@@ -62,12 +67,12 @@ function heading(ui: UI, focus: Focus, links: () => void, extra?: string) {
   const position = (route.stops.indexOf(stage) + 1) + '/' + route.stops.length;
   return h('div', { className: 'wn-parent-name', 'data-native': '' },
     h('div', null, small && control(h, 'undo', msg('返回上个位置'), () => ui.back()),
-      h('button', { type: 'button', className: 'wn-req-name', 'data-current': r.id, title: r.id + ' · ' + r.title,
+      h('button', { type: 'button', className: 'wn-req-name', 'data-current': r.id, 'data-tip': r.id + ' · ' + r.title,
         onClick: () => ui.visit(route.title) }, r.title),
       h('small', null, r.id), control(h, 'link', msg('关联需求'), links)),
     h('div', null,
       h('button', { type: 'button', className: 'wn-step-position', 'data-stage-list': r.id, 'aria-haspopup': 'dialog',
-        title: msg('选择阶段'), 'aria-label': [msg('选择阶段'), position, phase.title].join(' · '),
+        'data-tip': msg('选择阶段'), 'aria-label': [msg('选择阶段'), position, phase.title].join(' · '),
         onClick: () => ui.chooseStage(route.stops.map(s => s.id)) }, position, icon(h, 'chevron-down', 13)),
       h('button', { type: 'button', className: 'wn-phase-name', 'data-label': phase.id, 'data-place': phase.id,
         onClick: () => branch ? ui.returnToPhase() : open(stage) }, branch && icon(h, 'chevron-left', 14), phase.title),
@@ -93,7 +98,7 @@ function parentLine(ui: UI, focus: Focus, label: string, placed?: Set<string>) {
     const center = Math.min(w * .24, w >= 600 ? 86 : 68);
     const position = direction < 0 ? clamp(anchor, center, w * .5 - center) : clamp(anchor, w * .5 + center, w - center);
     return h('button', { type: 'button', className: 'wn-adjacent ' + (direction < 0 ? 'prior' : 'after'),
-      'data-go': to.id, 'data-place': to.id, 'data-filling': progress > 0 ? '' : undefined, 'aria-label': hint, title: hint + msg(' · Shift + 滚轮'),
+      'data-go': to.id, 'data-place': to.id, 'data-filling': progress > 0 ? '' : undefined, 'aria-label': hint,
       style: { '--fill': progress * 100 + '%', left: position, right: 'auto', transform: 'translateX(-50%)', maxWidth: center * 2 - 4 }, onClick: () => ui.visit(to) },
       direction < 0 && icon(h, 'arrow', 15), h('span', null, title),
       to.date && w >= 600 && h('small', null, md(to.date)), direction > 0 && icon(h, 'arrow', 15));
@@ -125,7 +130,7 @@ function parentLine(ui: UI, focus: Focus, label: string, placed?: Set<string>) {
     ribbon.targets, phaseReferences(ui, route, [stage], x, 48, ribbon.marked, true, activate),
     comparisons(ui, stage, x, 66),
     h('button', { className: 'wn-stage-time', type: 'button', 'data-stage-time': stage.id,
-      'data-place': stage.id, style: { left: capAt, maxWidth: size }, title: hint, 'aria-label': hint,
+      'data-place': stage.id, style: { left: capAt, maxWidth: size }, 'aria-label': hint,
       onClick: activate }, h('span', null, at < 0 && !ribbon.targets.length ? '← ' : '', label,
       at > w && !ribbon.targets.length ? ' →' : '')),
     planAt != null &&
@@ -136,7 +141,7 @@ function parentLine(ui: UI, focus: Focus, label: string, placed?: Set<string>) {
       if (point < 0 || point > w) return null;
       placed?.add(keyOf(item));
       return h('button', { key: id, type: 'button', className: 'wn-shared-doc', 'data-shared': id,
-        title: caption + msg(' · 更新于 ') + v.time(date), 'aria-label': msg('共用资料 · ') + caption,
+        'data-tip': caption + msg(' · 更新于 ') + v.time(date), 'aria-label': msg('共用资料 · ') + caption,
         style: { left: point }, onClick: () => open(item) },
         center != null ? h('i', null) : icon(h, 'document', 14),
         center != null && h('svg', { className: 'wn-leader', 'aria-hidden': true },
@@ -169,12 +174,12 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
   return h('div', { className: 'wn-work-name', 'data-live': ui.live.has(t.id), 'data-place': t.id },
     selected && h('div', { className: 'wn-trail' },
       !nav.gutter && control(h, 'undo', msg('返回上个位置'), () => ui.back()),
-      h('button', { type: 'button', 'data-current': route.row.r.id, title: route.row.r.title, onClick: () => ui.visit(route.title) },
+      h('button', { type: 'button', 'data-current': route.row.r.id, 'data-tip': route.row.r.title, onClick: () => ui.visit(route.title) },
         route.row.r.title), icon(h, 'chevron-right', 13),
       h('button', { type: 'button', 'data-label': stage.id, 'data-place': stage.id, onClick: () => ui.returnToPhase() },
         stage.source.title), control(h, 'link', msg('关联需求'), links)),
     h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
-      className: 'wn-work-caption', onClick: () => selected ? open(b) : ui.visit(b), title: t.title },
+      className: 'wn-work-caption', onClick: () => selected ? open(b) : ui.visit(b), 'aria-label': t.title },
       h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, term(status))),
     h('div', { className: 'wn-owners' }, !t.ownerIds.length && h('small', null, msg('负责人未知')),
       ...t.ownerIds.map(id => h('button', { type: 'button', key: id, 'data-object': selected ? id : undefined,
@@ -187,7 +192,7 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
       onClick: () => ui.visit(b) }, runCount(runs.length), scopes.length > 1 && ' · ' + scopes.length + msg(' 组验证'), icon(h, 'chevron-right', 13)),
     !selected && next && downstream && h('button', { type: 'button', className: 'wn-handoff',
       'data-next-task': next.id, 'data-tone': tone(v.result(next)), onClick: () => { const to = nav.nodes.get(next.id); if (to) ui.visit(to); },
-      title: msg('后续依赖 · ') + next.title + ' · ' + term(v.result(next)) },
+      'aria-label': msg('后续依赖 · ') + next.title + ' · ' + term(v.result(next)) },
       icon(h, 'arrow', 13), taskName(next, downstream), h('b', null, term(v.result(next)))),
     selected && h('small', { className: 'wn-execution' },
       [runs.length ? runCount(runs.length) : '', t.actualDate ? msg('实际 ') + md(t.actualDate) : t.plannedDate ? msg('计划 ') + md(t.plannedDate) : '',
@@ -202,7 +207,7 @@ function connections(ui: UI, b: Branch) {
     if (!node || !task || !p || !ui.layers.includes(task.requirementId, 'task', task.id)) return null;
     const status = v.result(task);
     return h('button', { key: id, type: 'button', 'data-go': id, className: 'wn-work-link',
-      onClick: () => ui.visit(node), title: task.title + ' · ' + term(status) },
+      onClick: () => ui.visit(node), 'aria-label': task.title + ' · ' + term(status) },
       icon(h, from ? 'chevron-left' : 'arrow', 16), h('span', null,
         h('small', null, from ? msg('依赖') : msg('影响'), ' · ', p.title, task.requirementId !== b.req ? ' · ' + task.requirementId : ''),
         h('b', null, taskName(task, p)),
@@ -231,15 +236,15 @@ function recordLinks(ui: UI, b: Branch) {
     h('div', { className: 'wn-follow-title' }, h('b', null, info.tag, ' · ', v.time(signal.at).slice(5, 16).replace('-', '/')),
       h('button', { type: 'button', 'data-add-event': id, 'aria-pressed': selected, onClick: () => ui.toggleCompare(entry) },
         icon(h, 'layers', 14), selected ? msg('移出观察') : msg('加入观察'))),
-    h('button', { type: 'button', 'data-source-event': id, title: info.title, className: 'wn-follow-entry', onClick: () => open(entry) },
+    h('button', { type: 'button', 'data-source-event': id, 'data-tip': info.title, className: 'wn-follow-entry', onClick: () => open(entry) },
       icon(h, 'event', 14), msg('查看来源'), h('small', null, v.events.get(id)?.source), icon(h, 'chevron-right', 14)),
     relatedRun && h('button', { type: 'button', 'data-same-version': relatedRun.target.id,
       className: 'wn-counterpart', onClick: () => ui.followEvent(b.id, relatedRun.target.id),
-      title: [signal.environment, signal.version, v.time(relatedRun.at), relatedRun.title].join(' · ') },
+      'data-tip': [signal.environment, signal.version, v.time(relatedRun.at), relatedRun.title].join(' · ') },
       icon(h, 'arrow', 14), Date.parse(relatedRun.at!) > Date.parse(signal.at!) ? msg('同版本复测') : msg('同版本前次执行'),
       h('b', null, relatedRun.caption)),
     links.map(({ target, caption, title, task, source }) => h('button', { type: 'button', key: keyOf(target),
-      'data-related': target.id, title: [title, source].filter(Boolean).join(' · '),
+      'data-related': target.id, 'data-tip': [title, source].filter(Boolean).join(' · '),
       onClick: () => {
         if (target.kind === 'event' && task && nav.nodes.get(task)?.kind === 'task'
             && v.taskHistory.get(task)?.some(e => e.id === target.id)) {
@@ -250,6 +255,131 @@ function recordLinks(ui: UI, b: Branch) {
       } }, icon(h, target.kind, 14), h('span', null, h('b', null, caption), title))));
 }
 
+function shelfItems(ui: UI, focus: Focus) {
+  const { stage, branch } = focus;
+  if (!branch) return [];
+  const req = branch.req;
+  return atHandContext(ui.v, stage.source, branch.source)
+    .filter(item => ui.layers.includes(item.target.req ?? req, item.target.kind, item.target.id));
+}
+
+/** `spotted` is the map's own recommendation when it is already one of the
+ * shelf's items: it is rendered once, here, instead of as a second button. */
+function atHandShelf(ui: UI, items: ReturnType<typeof shelfItems>, spotted?: ReturnType<UI['marks']['get']>) {
+  const { h, open, unread } = ui;
+  if (!items.length) return null;
+  const en = language() === 'en';
+  const fresh = new Set(items.filter(item =>
+    (ui.nav.world.today.readings.byTarget.get(item.key) ?? []).some(r => unread.has(r.key))).map(item => item.key));
+  // One calm line, scoped to this task: the newest material that has not been looked at.
+  const news = items.find(item => fresh.has(item.key));
+  const whisper = news && (news.target.kind === 'change'
+    ? (en ? 'Delivery date adjusted · check why' : '交付已调整 · 点击核对')
+    : news.target.kind === 'document'
+      ? (en ? `${news.tag} ${news.detail} updated · compare` : `${news.tag} ${news.detail} 已更新 · 点击对照`)
+      : (en ? `${news.tag} updated · open` : `${news.tag} 有更新 · 点击查看`));
+  return h('div', { className: 'wn-at-hand', 'aria-label': en ? 'At-hand references' : '手边依据' },
+    h('div', { className: 'wn-at-hand-head' },
+      h('span', null, en ? 'At hand' : '就在手边'),
+      h('small', null, en ? 'Ctrl K to search inside' : 'Ctrl K 搜文档段落')),
+    news && whisper && h('button', { type: 'button', className: 'wn-at-hand-whisper', 'data-at-hand-whisper': news.target.id,
+      'data-tip': news.reason, onClick: () => open(news.target) },
+      h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true }), h('span', null, whisper)),
+    items.map(item => {
+      const mark = spotted && keyOf(spotted.target) === item.key ? spotted : undefined;
+      const clauses = item.target.kind === 'document' ? item.clauses?.slice(0, 3) : undefined;
+      return h('div', { key: item.key, className: 'wn-at-hand-entry' },
+        h('button', {
+          type: 'button',
+          className: 'wn-at-hand-item',
+          'data-at-hand': item.target.id,
+          'data-spot': mark?.target.id,
+          'data-fresh': fresh.has(item.key) ? 'true' : undefined,
+          'data-tip': mark?.reason ?? item.reason,
+          'aria-label': `${item.tag} · ${item.title} · ${item.detail}`,
+          onClick: () => mark ? ui.read(mark) : open(item.target)
+        },
+        icon(h, item.target.kind, 15),
+        h('span', null,
+          h('b', null, item.title, fresh.has(item.key) && h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true })),
+          h('small', null, item.tag, ' · ', item.detail)),
+        icon(h, 'chevron-right', 13)),
+        !!clauses?.length && h('div', { className: 'wn-clause-row', role: 'group',
+          'aria-label': (en ? 'Jump to clause in ' : '直达条款 · ') + item.title },
+        clauses.map(clause => h('button', { key: clause, type: 'button', className: 'wn-clause-chip', 'data-clause': clause,
+          'data-tip': (en ? 'Open at "' : '打开并定位到「') + clause + (en ? '"' : '」'),
+          onClick: () => open({ ...item.target, match: clause }) }, clause))));
+    }));
+}
+
+type Shelf = ReturnType<typeof shelfItems>;
+
+function freshKeys(ui: UI, items: Shelf) {
+  return new Set(items.filter(item =>
+    (ui.nav.world.today.readings.byTarget.get(item.key) ?? []).some(r => ui.unread.has(r.key))).map(item => item.key));
+}
+
+function docCard(ui: UI, item: Shelf[number], fresh: boolean, mark?: ReturnType<UI['marks']['get']>) {
+  const { h, open } = ui;
+  const en = language() === 'en';
+  const clauses = item.target.kind === 'document' ? item.clauses?.slice(0, 3) : undefined;
+  return h('div', { key: item.key, className: 'wn-spatial-card wn-doc-card', 'data-fresh': fresh ? 'true' : undefined },
+    h('button', { type: 'button', className: 'wn-card-main', 'data-at-hand': item.target.id,
+      'data-spot': mark?.target.id, 'data-tip': mark?.reason ?? item.reason,
+      'aria-label': `${item.tag} · ${item.title} · ${item.detail}`,
+      onClick: () => mark ? ui.read(mark) : open(item.target) },
+    icon(h, item.target.kind, 16),
+    h('span', { className: 'wn-card-text' },
+      h('b', null, item.title, fresh && h('i', { className: 'wn-at-hand-dot', 'aria-hidden': true })),
+      h('small', null, item.tag, ' · ', item.detail),
+      fresh && h('em', { className: 'wn-card-fresh' }, en ? 'Just revised · touches this task' : '刚修订 · 涉及本任务'),
+      !!item.excerpt && h('span', { className: 'wn-excerpt' }, item.excerpt))),
+    !!clauses?.length && h('div', { className: 'wn-clause-row', role: 'group',
+      'aria-label': (en ? 'Jump to clause in ' : '直达条款 · ') + item.title },
+    clauses.map(clause => h('button', { key: clause, type: 'button', className: 'wn-clause-chip', 'data-clause': clause,
+      'data-tip': (en ? 'Open at "' : '打开并定位到「') + clause + (en ? '"' : '」'),
+      onClick: () => open({ ...item.target, match: clause }) }, clause))));
+}
+
+function downstreamPulse(ui: UI, focus: Focus) {
+  const { h, v, open } = ui;
+  const { stage } = focus;
+  const b = focus.branch!;
+  const en = language() === 'en';
+  const verify = stage.source.kind === 'verification' ? undefined
+    : v.req.get(b.req)?.phases.find(p => p.kind === 'verification' && p.id !== stage.source.id);
+  const cov = verify && ui.layers.includes(b.req, 'phase', verify.id) ? verificationCoverage(v, b.req, verify.id) : undefined;
+  if (!cov || !verify || cov.total <= 0) return null;
+  return h('button', { type: 'button', className: 'wn-work-link wn-pulse-card', 'data-downstream-pulse': verify.id,
+    'data-tip': cov.phaseTitle, onClick: () => open({ kind: 'phase', id: verify.id, req: b.req }) },
+    icon(h, 'arrow', 15), h('span', null,
+      h('small', null, en ? 'Downstream verification' : '下游验证实况'),
+      h('b', null, en
+        ? `${cov.phaseTitle} · ${cov.passed}/${cov.total} passed`
+        : `${cov.phaseTitle} · ${cov.passed}/${cov.total} 项通过`)));
+}
+
+function upstreamDocStrip(ui: UI, docs: Shelf, fresh: ReadonlySet<string>, spotted?: ReturnType<UI['marks']['get']>) {
+  if (!docs.length) return null;
+  const { h } = ui;
+  const en = language() === 'en';
+  return h('section', { className: 'wn-upstream-strip', 'data-upstream-docs': '',
+    'aria-label': en ? 'Upstream specifications' : '上游参考规范' },
+    h('h3', { className: 'wn-spatial-head' }, en ? '← Upstream specs & briefs' : '← 上游参考规范'),
+    h('div', { className: 'wn-upstream-grid' },
+      docs.map(item => docCard(ui, item, fresh.has(item.key),
+        spotted && keyOf(spotted.target) === item.key ? spotted : undefined))));
+}
+
+function searchButton(ui: UI) {
+  const { h } = ui;
+  const en = language() === 'en';
+  return h('button', { type: 'button', className: 'wn-aside-search', 'data-aside-search': '',
+    onClick: (e: { currentTarget: EventTarget | null }) => (e.currentTarget as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })) },
+  icon(h, 'search', 14), en ? 'Ctrl K search this requirement' : 'Ctrl K 搜当前需求文档');
+}
+
 function releasePanel({ v, h, nav, layers, visit }: UI, check: NonNullable<ReturnType<typeof releaseReadiness>>) {
   const gap = check.coverage !== 'complete';
   const pending = check.blockers.concat(check.other);
@@ -258,6 +388,7 @@ function releasePanel({ v, h, nav, layers, visit }: UI, check: NonNullable<Retur
     if (node) visit(node);
   };
   return h('section', { className: 'wn-readiness', 'data-readiness': check.phaseId,
+    'data-ready-state': gap || pending.length ? 'blocked' : 'clear',
     'data-check-coverage': check.coverage, 'aria-label': msg('发布前验证检查') },
     h('div', null, check.groups.length ? check.groups.map(({ phase, tasks, passed }) =>
       h('button', { type: 'button', key: phase.id, className: 'wn-verification',
@@ -270,7 +401,7 @@ function releasePanel({ v, h, nav, layers, visit }: UI, check: NonNullable<Retur
         ? msg('另有 ') + check.unresolvedIds.length + msg(' 项前置待核') : msg('验证范围待核')),
       pending.filter(({ task }) => layers.includes(task.requirementId, 'task', task.id)).map(({ task, outcome }) =>
         h('button', { key: task.id, type: 'button', className: 'wn-ready-blocker', 'data-ready-go': task.id,
-          'data-tone': tone(outcome), title: task.title + ' · ' + term(outcome), onClick: () => go(task.id) },
+          'data-tone': tone(outcome), 'data-tip': task.title + ' · ' + term(outcome), onClick: () => go(task.id) },
           h('span', null, taskName(task, v.phases.get(task.phaseId)!)), h('b', null, term(outcome)), icon(h, 'chevron-right', 14))),
       !gap && !pending.length && h('span', { className: 'wn-ready-clear' }, msg('已列出的验证项均已通过'))));
 }
@@ -309,12 +440,34 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
     f.target.kind !== 'task' && f.phases.includes(stage.id) && !placed.has(keyOf(f.target)));
   const readiness = !branch && stage.source.kind === 'release'
     ? releaseReadiness(v, route.row.r.id, stage.id) : undefined;
+  const releaseBlocked = !!(readiness && (readiness.coverage !== 'complete' || readiness.blockers.length + readiness.other.length > 0));
   const height = clamp((nav.d.height - 100 - (readiness ? 72 : 0)) / Math.max(4, list.length), 108, 152);
   const key = branch?.key ?? stage.key;
+  const shelf = shelfItems(ui, focus);
+  const mark = branch ? ui.marks.get(branch.req) : undefined;
+  // On wide screens the recommendation lives in the shelf when it is already one of its items.
+  const spotted = !!mark && !!nav.gutter && mark.target.kind !== 'event' && v.places.has(keyOf(mark.target))
+    && shelf.some(item => item.key === keyOf(mark.target));
+  // Desktop single-task canvas keeps `.wn-journal` flush beneath `.wn-track` so
+  // Bezier curves connect seamlessly to timeline anchors without breaking.
+  const spatial = !!branch && !!nav.gutter && ui.layers.enabled?.length !== 0;
+  const momentBundle = spatial ? taskMoments(v, branch, ui.layers, nav.c.event) : undefined;
+  const journalDocIds = new Set([
+    ...(momentBundle?.moments ?? []).filter(m => m.asset?.kind === 'document').map(m => m.asset!.id),
+    ...(momentBundle?.references ?? []).filter(r => r.kind === 'document').map(r => r.id)
+  ]);
+  const upstreamDocs = spatial
+    ? shelf.filter(item => item.target.kind === 'document' && !journalDocIds.has(item.target.id))
+    : [];
+  const shifts = spatial ? shelf.filter(item => item.target.kind === 'change') : [];
+  const fresh = spatial ? freshKeys(ui, shelf) : new Set<string>();
+  const spotInStrip = !!mark && spatial && mark.target.kind !== 'event' && v.places.has(keyOf(mark.target))
+    && upstreamDocs.some(item => item.key === keyOf(mark.target));
   const neighbor = nav.preview && route.stops[route.stops.indexOf(stage) + Math.sign(nav.preview)];
   const progress = Math.min(1, Math.abs(nav.preview) / readyProgress);
   return h('section', { className: 'wn-explore' + (small ? ' narrow' : '') + (branch ? ' reading' : ''),
     'data-ink': route.row.hue, 'data-explore': stage.key, 'data-name': stage.source.title,
+    'data-release-blocked': releaseBlocked ? 'true' : undefined,
     'aria-label': route.row.r.title + ' · ' + stage.source.title,
     style: { '--gutter': nav.gutter + 'px', '--pitch': height + 'px' } },
     small && branch && taskNameplate(ui, focus, branch, links),
@@ -344,7 +497,21 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
         'data-stage-fact': f.target.id, onClick: () => ui.layers.visit(f.target) },
         icon(h, f.target.kind), h('b', null, f.title), h('span', null, f.detail), h('time', null, f.stamp))),
       tracks,
-      branch && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
+      branch && spatial && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
         recordLinks(ui, branch), testResults(ui, branch.source),
-        ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus), connections(ui, branch)), chronology(ui, stage, branch))));
+        !spotInStrip && ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus),
+        searchButton(ui),
+        shifts.map(item => h('button', { key: item.key, type: 'button', className: 'wn-now-shift wn-aside-shift',
+          'data-now-shift': item.target.id, 'data-tip': item.reason, onClick: () => ui.open(item.target) },
+        icon(h, 'change', 14), h('span', null, h('b', null, item.title), h('small', null, item.tag, ' · ', item.detail)), icon(h, 'chevron-right', 13))),
+        connections(ui, branch),
+        downstreamPulse(ui, focus)),
+      h('div', { className: 'wn-work-main', 'data-spatial-task': branch.id },
+        chronology(ui, stage, branch),
+        upstreamDocStrip(ui, upstreamDocs, fresh, spotInStrip ? mark : undefined))),
+      branch && !spatial && h('div', { className: 'wn-work-body' }, h('aside', { className: 'wn-work-aside', 'data-native': 'task' },
+        recordLinks(ui, branch), testResults(ui, branch.source),
+        !spotted && ui.marks.get(branch.req)?.target.kind !== 'event' && spot(ui, focus),
+        !small && atHandShelf(ui, shelf, spotted ? mark : undefined),
+        connections(ui, branch)), chronology(ui, stage, branch))));
 }
