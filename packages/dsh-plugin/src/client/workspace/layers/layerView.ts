@@ -30,7 +30,7 @@ export function stageContext(ui: UI, { stage, route, branch }: Focus) {
       const active = item === stage;
       const time = phaseSummary(source, timing);
       return h('button', { key: id, type: 'button', 'data-context-stage': id,
-        'aria-current': active ? 'step' : undefined, title: time.detail,
+        'aria-current': active ? 'step' : undefined, 'data-tip': time.detail,
         onClick: () => active ? branch ? ui.returnToPhase() : ui.open(stage) : ui.visit(item) },
         h('b', null, i + 1), h('span', null, source.title, h('small', null, term(phaseState[source.state]), ' · ', time.caption)),
         h('span', null, completion(v, source)), icon(h, 'chevron-right', 14));
@@ -81,6 +81,7 @@ export function layerMenu(ui: UI) {
   const renderToggle = (layer: UI['layers']['definitions'][number]) => {
     const on = picked.includes(layer.id);
     return h('button', { key: layer.id, type: 'button', 'data-layer-option': layer.id, 'aria-pressed': on,
+      'data-auto-active': ui.layers.enabled == null && !layer.id.startsWith(ADAPTER_LAYER_PREFIX) ? 'true' : undefined,
       onClick: () => select(on ? picked.filter(k => k !== layer.id) : [...picked, layer.id]) },
       icon(h, layer.icon), h('span', null, layerLabel(layer.id, layer.label)), h('b', null, layer.count),
       h('i', null, on && icon(h, 'complete', 15)));
@@ -109,7 +110,7 @@ export function layerMenu(ui: UI) {
         'data-layer-preset': preset.id,
         'data-layer-option': preset.id === 'auto' ? 'auto' : preset.id === 'stages-only' ? 'none' : undefined,
         'aria-pressed': layers.activePreset === preset.id,
-        title: term(preset.description),
+        'data-tip': term(preset.description),
         onClick: () => choosePreset(preset)
       }, icon(h, preset.icon, 14), h('span', null, term(preset.label))))),
     h('p', null, (() => {
@@ -117,7 +118,7 @@ export function layerMenu(ui: UI) {
       return current ? term(current.description) : msg('全图共用。需求、阶段和交付日始终保留。');
     })()),
     coreLayers.length > 0 && h('div', { className: 'wn-layer-section' }, msg('核心图层')),
-    ...coreLayers.map(renderToggle),
+    coreLayers.length > 0 && h('div', { className: 'wn-layer-grid' }, ...coreLayers.map(renderToggle)),
     adapterLayers.length > 0 && h('div', { className: 'wn-layer-section' }, msg('外部适配图层')),
     ...adapterLayers.map(renderToggle),
     req && rowLayerButton(ui, req),

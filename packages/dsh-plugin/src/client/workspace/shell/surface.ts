@@ -37,7 +37,8 @@ import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import type { FactSet } from '../layers/layerModel.ts';
 import { clearRowGroupCache } from '../layers/layerRenderer.ts';
 import { layerStyles } from '../layers/layerStyles.ts';
-import { layerIntentStyles, layerPreview, type LayerTip } from '../layers/layerIntent.ts';
+import { floatStyles } from '../styles/floatStyles.ts';
+import { layerPreview, type LayerTip } from '../layers/layerIntent.ts';
 import type { ZoomAxis } from '../camera/viewport.ts';
 import { deriveSourceStatus, requirementFilters, type Menu } from './sourceStatus.ts';
 import { deriveZoomState, renderAxes, renderConnectionButton, renderLegend, renderMinimap, renderPlayButton,
@@ -51,7 +52,7 @@ import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
 const sheet = (base: string, full: string) => base + exploreStyles + compareStyles
-  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles + timelineStyles + layerStyles + layerIntentStyles;
+  + signalStyles(full) + readingStyles(full) + portraitStyles + indexStyles + timelineStyles + layerStyles + floatStyles;
 const nativeSheet = sheet(styles, '(prefers-reduced-motion: no-preference)');
 const replaySheet = sheet(stylesForMotion('not all'), 'all');
 const stillSheet = sheet(stylesForMotion('all'), 'not all');
@@ -512,7 +513,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
         !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
-        !detail && !menu && (timeline || nav.inlineRows || local || whole ? layerPreview(ui, lensTip) : preview(ui, tip)),
+        !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
@@ -522,6 +523,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover,
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
+      // Mounted in the app root so its coordinates match the intent engine and
+      // it floats above header, explore and drawers. Rich map cards stay hidden
+      // while a detail or menu is open; compact `[data-tip]` hints still show.
+      layerPreview(ui, lensTip, !!(detail || menu)),
       h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : taskWarning ?? arrival));
   }
   return function Surface(props: Props) {

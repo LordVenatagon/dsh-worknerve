@@ -164,7 +164,7 @@ export const timelineStyles = `
     position: absolute; top: calc(100% + 6px); left: 0; z-index: 30;
     display: flex; flex-direction: column; gap: 6px;
     min-width: 210px; max-width: 280px; width: max-content; padding: 10px 13px;
-    border-radius: 11px; border: 1px solid var(--line); background: var(--paper);
+    border-radius: var(--float-radius, 11px); border: 1px solid var(--line); background: var(--paper);
     box-shadow: var(--shadow); color: var(--body); text-align: left; white-space: normal;
     pointer-events: none; opacity: 0; visibility: hidden; transform: translateY(-2px);
     transition: opacity 140ms ease, transform 140ms ease, visibility 140ms ease;

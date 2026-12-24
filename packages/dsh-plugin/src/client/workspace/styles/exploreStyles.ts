@@ -115,9 +115,7 @@ export const exploreStyles = `
   & .wn-end-pin, & .wn-plan-pin { top: calc(var(--axis) + var(--drop)) }
   & .wn-end-pin::after, & .wn-plan-pin::after { position: absolute; content: ''; bottom: calc(50% + 6px);
     height: max(0px, var(--drop) - 6px); width: 1px; background: currentColor; opacity: .55; pointer-events: none }
-  & .wn-when, & .wn-track-doc { transform: translateX(-50%); top: calc(var(--axis) + 12px); line-height: 22px }
-  & .wn-track-doc { color: var(--accent); font-weight: 600 }
-  & .wn-track-doc:hover, & .wn-when:hover { text-decoration: underline }
+  & .wn-when { transform: translateX(-50%); top: calc(var(--axis) + 12px); line-height: 22px }
   & .wn-offscreen { top: 50%; transform: translate(-50%,-50%); background: var(--paper); padding: 4px 7px }
   & .wn-undated { position: absolute; display: flex; align-items: center; gap: 4px; color: var(--muted);
     left: 18px; top: 50%; transform: translateY(-50%); font-size: 13px }
@@ -272,7 +270,7 @@ export const exploreStyles = `
     opacity: .55; pointer-events: none }
   & .wn-record-caption .wn-leader { top: 100%; color: var(--tone) }
   & .wn-phase-preview { position: absolute; top: 102px; z-index: 4; border: 1px solid var(--line);
-    border-radius: 11px; background: var(--paper); padding: 14px 16px; box-shadow: var(--shadow); width: min(75%,300px);
+    border-radius: var(--float-radius, 11px); background: var(--paper); padding: 14px 16px; box-shadow: var(--shadow); width: min(75%,300px);
     display: flex; flex-direction: column; align-items: stretch; gap: 7px; pointer-events: none }
   & .wn-phase-preview.wn-phase-edge { width: auto; height: auto; color: var(--muted) }
   & .wn-phase-preview > i { height: 3px; background: var(--route); border-radius: 3px }
@@ -421,16 +419,16 @@ export const exploreStyles = `
   & .wn-track::before { content: ''; position: absolute; left: 0; right: 0; top: var(--axis); height: 1px;
     background: var(--fine); pointer-events: none; z-index: 0 }
   & .wn-when { background: color-mix(in srgb, var(--canvas) 92%, transparent); border: 1px solid var(--fine);
-    border-radius: 6px; padding: 1px 7px; font-size: 11.5px; font-weight: 560; line-height: 20px;
+    border-radius: var(--r-sm, 6px); padding: 1px 7px; font-size: 11.5px; font-weight: 560; line-height: 20px;
     color: var(--muted); font-variant-numeric: tabular-nums;
-    box-shadow: 0 1px 2px rgba(15,23,42,.05); transition: border-color .14s ease, color .14s ease, background-color .14s ease }
+    box-shadow: var(--shadow-sm); transition: border-color .14s ease, color .14s ease, background-color .14s ease }
   & .wn-when:hover { background: var(--paper); border-color: var(--accent-line); color: var(--accent); text-decoration: none }
 
   /* Duration bars share the material of the stage bar above. */
   & .wn-duration i { box-sizing: border-box; height: 24px; border-radius: 7px;
     background: color-mix(in srgb, currentColor 14%, var(--paper));
     border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-    box-shadow: inset 3px 0 0 currentColor, 0 1px 2px rgba(15,23,42,.04);
+    box-shadow: inset 3px 0 0 currentColor, var(--shadow-sm);
     transition: background-color .14s ease, border-color .14s ease }
   & .wn-duration.planned i { background: color-mix(in srgb, currentColor 8%, var(--paper));
     border-style: dashed; box-shadow: inset 3px 0 0 color-mix(in srgb, currentColor 55%, transparent) }
@@ -442,31 +440,29 @@ export const exploreStyles = `
   & .wn-track .wn-occurrence span, & .wn-track .wn-record-caption {
     border-radius: 7px; padding: 0 8px; line-height: 24px; font-size: 12px; font-weight: 560;
     border: 1px solid color-mix(in srgb, var(--tone) 26%, var(--line));
-    box-shadow: inset 2.5px 0 0 var(--tone), 0 2px 6px rgba(15,23,42,.12);
+    box-shadow: inset 2.5px 0 0 var(--tone), var(--shadow-md);
     transition: border-color .14s ease, background-color .14s ease, color .14s ease, box-shadow .14s ease }
   & .wn-track .wn-occurrence:not(:hover,:focus-visible,[aria-current]) span,
   & .wn-track .wn-record-caption:not(:hover,:focus-visible,[aria-current]) {
     background: color-mix(in srgb, var(--paper) 94%, transparent); color: var(--text) }
   & .wn-track .wn-occurrence[data-quiet=true]:not(:hover,:focus-visible,[aria-current]) span {
     background: color-mix(in srgb, var(--canvas) 92%, transparent); color: var(--muted); font-weight: 500;
-    border-color: var(--fine); box-shadow: 0 1px 3px rgba(15,23,42,.08) }
+    border-color: var(--fine); box-shadow: var(--shadow-sm) }
   & .wn-track .wn-occurrence:is(:hover,:focus-visible,[aria-current]) span,
   & .wn-track .wn-record-caption:is(:hover,:focus-visible,[aria-current]) {
     background: var(--tone); color: var(--paper); border-color: var(--tone);
-    box-shadow: 0 4px 12px rgba(15,23,42,.18) }
+    box-shadow: var(--shadow-md) }
   & .wn-record-caption .wn-leader, & .wn-occurrence .wn-leader { opacity: .45 }
   & .wn-record-caption .wn-leader path, & .wn-occurrence .wn-leader path { stroke-width: 1.2 }
 
   /* Stage-to-stage navigation reads as a button. */
   & .wn-adjacent { bottom: 4px; height: 26px; border-radius: 7px; background: var(--paper); isolation: isolate;
-    border: 1px solid var(--line); box-shadow: 0 1px 2px rgba(15,23,42,.04);
+    border: 1px solid var(--line); box-shadow: var(--shadow-sm);
     transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease }
   & .wn-adjacent:hover, & .wn-adjacent:focus-visible { border-color: var(--route); background-color: var(--soft);
-    box-shadow: 0 1px 4px rgba(15,23,42,.1); text-decoration: none }
-  & .wn-adjacent.prior { left: 11px }
+    box-shadow: var(--shadow-md); text-decoration: none }
 
   /* One calm nameplate rail; row and nameplate tint together. */
-  & .wn-parent-name, & .wn-work-name { background: var(--paper) }
   & .wn-work-row { transition: background-color .15s ease }
   & .wn-work-row:hover, & .wn-work-row:focus-within { background: color-mix(in srgb,var(--route) 3.5%,var(--paper)) }
   & .wn-work-name { transition: background-color .15s ease }
@@ -481,8 +477,8 @@ export const exploreStyles = `
   & .wn-at-hand-head span { font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .02em }
   & .wn-at-hand-head small { font-size: 11px; color: var(--subtle) }
   & .wn-at-hand-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
-    border-radius: 9px; background: var(--paper); border: 1px solid var(--fine); text-align: left;
-    box-shadow: 0 1px 2px rgba(15,23,42,.03);
+    border-radius: var(--r-md, 8px); background: var(--paper); border: 1px solid var(--fine); text-align: left;
+    box-shadow: var(--shadow-sm);
     transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease }
   & .wn-at-hand-item > svg:first-child { color: var(--accent); flex: none }
   & .wn-at-hand-item > svg:last-child { color: var(--subtle); margin-left: auto; flex: none }

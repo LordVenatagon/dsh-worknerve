@@ -234,7 +234,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       const linked = v.documents.get(newer ? e.from : e.to);
       if (!linked) return [];
       return [h('button', { key: e.id, type: 'button', className: 'wn-edition', 'data-edition': linked.id,
-        'data-newer': newer, title: linked.title + ' · ' + v.time(linked.updatedAt),
+        'data-newer': newer, 'data-tip': linked.title + ' · ' + v.time(linked.updatedAt),
         onClick: () => open({ kind: 'document', id: linked.id, req: v.documentOrigin(linked.id, owner) }) },
         newer ? msg('新版本 ') : msg('上一版 '), linked.version, icon(h, 'chevron-right', 14))];
     });
@@ -295,23 +295,23 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
     className: reader ? 'wn-inspector wn-reader' : picker ? 'wn-inspector wn-picker' : 'wn-inspector', 'data-native': '', 'data-pane': '',
     role: 'dialog', 'aria-modal': reader || picker || undefined, 'aria-label': picker ? msg('选择交付物 · ') + context : title },
     h('div', { className: 'wn-pop-title' }, backLabel && control(h, 'chevron-left', backLabel, back),
-      icon(h, kind, 18), ui.syncNote ? h('span', { className: 'wn-sync-wait', title: ui.syncNote, 'aria-label': ui.syncNote }, msg('更新中'))
+      icon(h, kind, 18), ui.syncNote ? h('span', { className: 'wn-sync-wait', 'data-tip': ui.syncNote, 'aria-label': ui.syncNote }, msg('更新中'))
         : reader ? h('span', { className: 'wn-doc-kind' }, readingName) : picker ? msg('选择交付物') : term(kinds[kind]),
       reader && revisions.length > 0 && h('div', { className: 'wn-version-switch' }, revisions),
       h('span', { className: 'wn-fill' }),
       dockable && h('button', { type: 'button', className: 'wn-shortcut wn-dock-toggle', 'data-dock-toggle': '',
         'aria-pressed': !docked, onClick: () => ui.toggleDockedReader?.(),
-        title: docked ? (en ? 'Switch to centered reading' : '切换居中阅读') : (en ? 'Dock beside the map to compare' : '贴边对照地图') },
+        'data-tip': docked ? (en ? 'Switch to centered reading' : '切换居中阅读') : (en ? 'Dock beside the map to compare' : '贴边对照地图') },
         icon(h, 'expand', 14), docked ? (en ? 'Centered' : '居中阅读') : (en ? 'Dock' : '贴边对照')),
       !replaced && !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',
         'data-compare-toggle': kind + '/' + id, 'aria-pressed': comparing,
         'aria-label': comparing ? msg('移出观察') : msg('加入观察'),
-        title: comparing ? msg('把这个对象移出共同观察') : msg('不同需求或层级的对象可按同一时间坐标对照；不改变归属、分配或业务关系'),
+        'data-tip': comparing ? msg('把这个对象移出共同观察') : msg('不同需求或层级的对象可按同一时间坐标对照；不改变归属、分配或业务关系'),
         onClick: () => ui.toggleCompare({ kind, id, req: owner }) },
         icon(h, 'layers', 15), comparing ? msg('移出观察') : msg('加入观察')),
       !replaced && !target.cluster && owner && ['document', 'task', 'evidence', 'activity'].includes(kind)
         && h('button', { type: 'button', className: 'wn-shortcut',
-          title: msg('每条路线保留一处，关闭地图后恢复自动推荐'), 'aria-pressed': !!fixed,
+          'data-tip': msg('每条路线保留一处，关闭地图后恢复自动推荐'), 'aria-pressed': !!fixed,
           'aria-label': fixed ? msg('恢复自动') : msg('保留在地图'),
           onClick: () => ui.fix(owner, fixed ? undefined : target) },
           icon(h, 'bookmark', 15), fixed ? msg('恢复自动') : msg('保留在地图')),

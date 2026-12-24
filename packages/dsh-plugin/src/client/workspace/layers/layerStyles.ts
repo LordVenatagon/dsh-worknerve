@@ -14,15 +14,37 @@ export const layerStyles = `
   & .wn-index.wn-strip .wn-entry[data-condensed=true] .wn-layer-count { padding: 0 4px; gap: 3px; height: var(--dense-label) }
   & .wn-layer-count span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   & .wn-layer-count b { font-size: 12px }
-  & .wn-pop.pop-overlays { top: 92px; right: auto; left: 14px; max-height: calc(100% - 107px); width: min(328px,100% - 28px) }
+  & .wn-pop.pop-overlays { top: 92px; right: auto; left: 14px; max-height: calc(100% - 107px); width: min(356px,100% - 28px) }
   & .wn-shade:has(+ .pop-overlays) { background: transparent }
-  & .wn-layer-menu button { min-height: 36px; margin-block: 2px; padding: 6px 10px; border-radius: 8px; flex-wrap: nowrap }
+  & .wn-layer-menu button { min-height: 32px; margin-block: 2px; padding: 5px 9px; border-radius: var(--r-md, 8px); flex-wrap: nowrap }
+  & .wn-layer-menu .wn-layer-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 3px 2px 2px;
+  }
+  & .wn-layer-menu .wn-layer-grid button {
+    width: 100%; min-height: 32px; margin-block: 0; padding: 5px 8px; gap: 6px; font-size: 12.5px;
+    border: 1px solid var(--fine); background: var(--canvas); justify-content: flex-start;
+  }
+  & .wn-layer-menu .wn-layer-grid button:hover { border-color: var(--accent-line); background: var(--paper) }
+  & .wn-layer-menu .wn-layer-grid button[aria-pressed=true] {
+    border-color: var(--accent-line); background: var(--accent-bg); color: var(--accent); font-weight: 560;
+  }
+  & .wn-layer-menu .wn-layer-grid button[data-auto-active=true] {
+    border-color: color-mix(in srgb, var(--accent) 26%, var(--fine));
+    background: color-mix(in srgb, var(--accent) 5%, var(--canvas));
+  }
+  & .wn-layer-menu .wn-layer-grid button[data-auto-active=true] i {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 16%, var(--paper));
+  }
+  & .wn-layer-menu .wn-layer-grid button[data-auto-active=true] i::after {
+    content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  }
   & .wn-layer-menu .wn-layer-presets {
-    display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 10px; margin-bottom: 6px;
+    display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 4px 8px; margin-bottom: 4px;
     border-bottom: 1px solid var(--line);
   }
   & .wn-layer-menu .wn-layer-presets button {
-    width: auto; min-height: 28px; margin-block: 0; padding: 3px 9px; border-radius: 99px;
+    width: auto; min-height: 27px; margin-block: 0; padding: 2px 9px; border-radius: 99px;
     font-size: 12px; font-weight: 500; background: var(--wash); color: var(--body);
   }
   & .wn-layer-menu .wn-layer-presets button[aria-pressed=true] {
@@ -30,12 +52,12 @@ export const layerStyles = `
     box-shadow: inset 0 0 0 1px var(--accent-line);
   }
   & .wn-layer-menu .wn-layer-section {
-    padding: 8px 6px 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
+    padding: 6px 4px 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
     color: var(--muted);
   }
   & .wn-layer-menu span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-  & .wn-layer-menu p { color: var(--muted); font-size: 13px; line-height: 1.5; padding: 12px 7px 4px }
-  & .wn-layer-menu i { flex: none; width: 18px; height: 18px; border-radius: 5px; border: 1px solid var(--line); background: var(--canvas);
+  & .wn-layer-menu p { color: var(--muted); font-size: 12px; line-height: 1.45; padding: 4px 5px 2px }
+  & .wn-layer-menu i { flex: none; width: 16px; height: 16px; border-radius: 5px; border: 1px solid var(--line); background: var(--canvas);
     box-shadow: inset 0 1px 2px color-mix(in srgb, var(--text) 8%, transparent); display: inline-flex; align-items: center; justify-content: center;
     transition: background-color 120ms, border-color 120ms, box-shadow 120ms }
   & .wn-layer-menu button:hover i { border-color: var(--accent-line) }
