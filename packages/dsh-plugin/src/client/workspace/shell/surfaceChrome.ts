@@ -137,7 +137,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
         onClick: () => session.back() }, icon(h, 'chevron-left', 18), msg('返回'))
       : h('button', { type: 'button', className: 'wn-phone-title', onClick: () => toggle('index'),
         'aria-label': msg('展开需求索引'), 'aria-expanded': menu === 'index' },
-        language === 'en' ? 'Map' : c.filter === 'active' ? '需求' : activeFilter?.[1] ?? '需求',
+        language === 'en' ? 'Map' : c.filter === 'active' ? '业务' : activeFilter?.[1] ?? '业务',
         language !== 'en' && c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
     connection,
     h('span', { className: 'wn-fill' }),
