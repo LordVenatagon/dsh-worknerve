@@ -38,6 +38,11 @@
       "types": "./src/nextgen.ts",
       "worknerve-source": "./src/nextgen.ts",
       "default": "./dist/nextgen.js"
+    },
+    "./adapter-sdk": {
+      "types": "./src/adapter-sdk.ts",
+      "worknerve-source": "./src/adapter-sdk.ts",
+      "default": "./dist/adapter-sdk.js"
     }
   },
   "scripts": {

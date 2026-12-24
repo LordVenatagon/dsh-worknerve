@@ -1,0 +1,92 @@
+# ADR 0005 · 企业级 Adapter 工程底座、开放 SDK、原生工作坊与系统级资产演进边界
+
+**2026-12-24，维护者交互会话确认方向并授权启动 Step 1 底座实施。** 本决定沿用 [T02 / ED-01～07](../ADAPTER-ENGINEERING-DESIGN.md)、[DD-08](../architecture/software/INTEGRATION-EVOLUTION.md#dd-08)、[T05 A03](../INTEGRATION-LIFECYCLE.md#t05-01--架构范围与跨层边界accepted-direction)、[PRODUCT-ROADMAP](../PRODUCT-ROADMAP.md) 与 [J06](../architecture/software/README.md#j06)，归档企业级 Adapter 公共内核、开放 SDK 契约、原生会话工作坊（含授权浏览器分层探索）及系统级 Adapter 边界的共识与分步路线。本文记录已确认的架构边界与设计决策，不代表真实企业平台或正式 FR/EP 验收通过。
+
+## 1. 背景与目标
+
+现有 [registry.ts](../../packages/worknerve/src/domains/adapter/registry.ts) 仅固定了 `'github' | 'icalendar'` 两个内部只读接缝，尚无法承接真实企业研发拓扑：
+
+- **自研无文档需求平台 + 独立待办任务平台**：需求与任务分处两地、通过编号关联，且存在不关联任何需求的独立待办任务（其他任务类型）；平台无公开 API 文档，且常仅支持企业浏览器 SSO 会话态而非 PAT。
+- **通用研发平台多实例组合**：如 GitLab（分支/MR/合并记录/Commit/Pipeline）+ **多个 Jenkins 实例**（按环境或业务线拆分）+ 公共与企业专属日历订阅（法定节假日、企业调休、封网期、发版窗口）+ 成员个人私有日历。
+- **可信资产持续积累目标**：企业级 Adapter 与未来系统级 Adapter 的共同目标，是将接入能力、业务语义、跨平台关联、全企业研发规范与共享知识持续沉淀为版本化、可审查、可挂载的可信资产制品，使新成员和新 Agent 挂载制品并配置个人凭据后即可无缝接入，而非每次口头重复适应。
+
+## 2. 核心架构决策
+
+### 2.1 四层底座与「SDK / 核心 / 企业制品 / 工作坊」职责切分
+
+1. **SDK（开放窄契约，先以 `@worknerve/contracts/adapter-sdk` 落地，API 经多平台实测稳定后再独立发布 `@worknerve/adapter-sdk`）**
+   - 极薄、纯 TypeScript、零运行时/数据库/网络/模型依赖。
+   - 定义执行接口（`SourceConnector`、`SemanticMapper`、`ReadPort`、`CorrelationExtractor`）、6 层企业资产 Schema（`AdapterPluginManifest`、`SourceTopologySpec`、`SemanticDescriptor`、`CorrelationRuleSpec`、`EnterpriseStandardSpec`、`AuthorityDeclaration`、`TrustedAssetPackageManifest`）、一等标准候选（`RequirementCandidate`、`TaskCandidate`、`CodeActivityCandidate`、`DeliveryRecordCandidate`、`CalendarCandidate`）及纯校验/规范化辅助函数。
+2. **核心（WorkNerve 公共内核 — 7 项不变引擎与安全护栏）**
+   - **开放插件注册与多实例装配**：一套公共插件（如 Jenkins、iCalendar、GitLab）可绑定 N 个独立 `SourceInstance`，各自隔离配置、游标、凭据槽与故障域。
+   - **凭据托管与受限 `ReadPort` 能力注入（Credential Broker）**：支持三类运行时认证通道——`Auth-A`（PAT/API Token/CLI）、`Auth-B`（**个人本机保存的浏览器会话态 / SSO Cookie**，过期即 fail closed 提示重登，不绕过 MFA，绝不进制品/日志/外部模型）、`Auth-C`（免密公开/内网只读镜像）。Connector 仅通过内核注入的白名单 `ReadPort` 发起只读请求，碰不到明文凭据、SQLite 或其他用户上下文。
+   - **确定性采集运行时**：统一调度、分页、窗口替换（如日历 `replace-window`）、退避重试、取消信号与重启断点恢复。
+   - **标准数据内核与权威仲裁（C08）**：`work.requirement` 与 `work.task`（含无需求归属的独立待办）按 rc.2 原生语义均为独立一等实体；核心执行权威仲裁，例如 `delivery.build` / `delivery.deployment` 成功绝不改写需求或任务的正式完成态。
+   - **通用多跳异步关系解析内核**：**内核与通用插件不写死任何企业的分支/Commit/合并记录关联规则**。Mapper 仅输出实体与原始外部线索（`LinkHint`）；核心按企业包注册的提取器/规则，支持**异步到达后的持久增量重算与多跳缝合**（如 `Jenkins 构建 → 分支/合并记录/Commit → 任务/需求`）。唯一命中落带证据的 `confirmed` 关系；同名/模糊命中降级为 `candidate` 待确认；目标未同步或无权查看时保留独立待办与原始线索，绝不编造需求或泄漏无权对象存在性。
+   - **授权分区、撤权栅栏与演化分流**：按 `authorizationPartition / accessEpoch / generation` 实现撤权即停；升级企业制品时区分**两类演化**：
+     - 映射/语义/关联/权威规则变更 → `mapping-correction`（触发 `KnowledgeGuard` 精准隔离受影响组并回放纠偏，不伪造业务事件）；
+     - 纯全企业规范/文档/消费提示/日历规则变更 → `standard-refresh`（版本审查与摘要锁定后直接刷新 Trusted Asset Registry 投影，不隔离历史业务事实）。
+   - **Trusted Asset Registry & Business Context 投影**：按外部锁定摘要加载资产包（拒绝制品自报批准、拒绝含秘密字段），向工作台和绑定 Agent 按需投影语义词典、全企业规范与企业日历规则。
+3. **企业级 Adapter 制品（6 层业务内容，零秘密）**
+   - **层 1 · 平台接入与拓扑**：多实例拓扑清单（自研需求/待办、GitLab、Jenkins × N、公共与企业专属日历等）、公共插件引用、自研自定义 Connector。
+   - **层 2 · 对象与语义解释**：`SemanticDescriptor`（企业状态/阶段/日期/独立待办类型定义）与确定性 `Mapping Rules`。
+   - **层 3 · 跨平台关联与身份对齐**：由工作坊通过 Skill + 对话结合真实样本确定并固化的多跳关联规则与人员身份对齐规则。
+   - **层 4 · 全企业规范与共享知识**：Git 提交规范、分支/MR 规范、发版窗口与企业工作日历叠加优先级（如企业封网/调休 > 法定节假日 > 周末）、通用文档标准与知识链接；**双向复用**（读时支撑解析，执行时注入新人与 Agent 上下文）。
+   - **层 5 · 权威边界与消费提示**：属性级来源权威声明，以及面向工作台和 Agent 的术语说明与呈现提示（纯数据，非可执行指令）。
+   - **层 6 · 证据、回归样例与治理元数据**：规则依据与追溯、脱敏正反例集、Manifest、精确依赖与外部审批锁定的 SHA-256 摘要。
+   - **明确划出制品之外的 4 类个人/运行态数据**：个人凭据与 Cookie（含带 token 的私人日历 URL）、个人关注与偏好、成员本机游标/缓存/已提交事实、单业务系统垂直资产。
+4. **接入工作坊（DSH 原生会话绑定 + 真实授权浏览器分层探索）**
+   - 第一大版本不做重前端面板，采用 DSH 原生会话绑定（`platform-inspector` / `adapter-builder` / `adapter-evolution` Skill + 窄工程工具 + 轻量人工确认）。
+   - 真实授权浏览器探索纳入必达目标，分三层控制：
+     - **L0 被动观察**：用户在已授权浏览器正常浏览列表/详情/翻页，本地被动捕获 DOM 与网络请求并自动剥离敏感头；
+     - **L1 白名单只读探测**：仅对 L0 观察且确认为查询的接口执行受控探测（兼容自研平台常见的 HTTP `POST` 查询）；
+     - **L2 修改类 / 副作用不明操作**：默认拦截，需人工显式确认，且绝不编入日常只读同步清单（同步 Adapter 严格 `readOnly: true`）。
+
+### 2.2 开放接口与信任模型取舍（替代第一代重型 R3 沙箱）
+
+- 自研无文档平台存在自定义认证、分页与复杂状态逻辑，允许外部通过清晰 SDK 接口实现两档扩展：**L1 纯配置/规则覆盖**（GitLab、多 Jenkins、iCal、关联正则与规范）与 **L2 企业自定义 TS 代码**（自研平台 Connector/Mapper）。
+- 第一代**不建设重型 R3 不可信代码沙箱**，并明确声明**不支持自动运行未经审查的外部或模型生成代码**。安全由三道边界保障：① 流程边界（独立验证 + 维护者代码审查 + 外部摘要锁定后方可安装）；② 能力注入边界（内核通过受限 `ReadPort` 与 Credential Broker 收口凭据、域名与只读操作）；③ 稳定性边界（外部企业制品装载位于可信宿主装配/独立验证/可选子进程层，不破核心静态编译边界）。
+
+### 2.3 系统级 Adapter 与企业级 Adapter 的关系（底座统一、制品分层）
+
+- **本阶段不实施系统级 Adapter 业务功能**，但架构边界在此正式定型：**共享同一套底层可信资产骨架，不揉成同一个大制品包**。
+  - **为什么底座统一**：复用同一套 `TrustedAssetPackageManifest`（`scope: 'enterprise' | 'system'`）、摘要信任审批、Trusted Asset Registry 分层叠加投影、Credential Broker 与工作坊生产/演进机制。
+  - **为什么制品分层独立**：全公司共享 **1 份企业级 Adapter**（横跨平台、研发效能团队维护、全员挂载），而具体业务系统（支付、订单、结算等）有 **N 份系统级 Adapter**（按需挂载、各系统 Owner 高频迭代、承载单系统领域知识/工作流/DB与测试环境资源描述、遵循 T05 A03 独立权限边界，系统级包可声明依赖企业级包但独立发版与授权）。
+  - **叠加优先级约束**：系统级规范可以对企业级规范做**补充与收窄**（例如某核心系统增加双跑脚本或双人 Review 要求），但**不得放宽或覆盖企业级的安全与权威红线**（如企业封网禁发策略、来源权威仲裁规则）。
+  - **与外部专业工具插件的对称镜像边界（留待系统级专项细化，不阻塞当前目标）**：企业级 Adapter 偏**入站采集**（外部平台 → 核心），而未来系统级 Adapter 还需面向**外部专业工具插件**（如数据库连接插件、SSH 诊断插件、工作流整合插件）提供**出站资源与上下文暴露接口**（核心按当前授权把非秘密资源描述与任务上下文交给专业插件执行，凭据仍由本机 Credential Broker 独立按资源托管，执行证据回流核心）。本阶段不预先定死 DB/SSH/工作流插件协议，仅在资产包 Schema 预留非秘密的 `resourceDescriptors` 轻引用槽并保持按资源隔离的 Broker 边界。
+
+### 2.4 关于前端工作台任务契约的跨会话记录
+
+- 按 rc.2 原生语义，`work.task` 是不强制依赖 `requirementId` 的独立一等实体；前端工作台骨架理论上不应把所有任务绑定为 `requirementId` 必填。
+- 为保持与并行前端工作台会话零冲突，本分支**不修改** `packages/contracts/src/nextgen.ts` 与 `packages/dsh-plugin/src/client/`；新底座与 Business Context 投影原生支持独立待办任务并优先通过绑定原生会话 Agent 闭环消费，后续由前端工作台按需演进独立待办/全局任务视图对接。
+
+### 2.5 传输策略、跨版本声明/探测、双网离线基板与工作坊更新闭环
+
+1. **传输层最小原则（REST / CLI / MCP 取舍）**：
+   - **官方稳定 REST / JSON 薄适配（首选日常同步）**：GitLab REST `/api/v4`、Jenkins Remote JSON `/api/json?tree=...` 与 iCalendar 采用 Node 原生 `fetch`（经内核受限 `ReadPort`）及预打包轻量解析库（`ical.js`），**零运行时公网依赖、零外部二进制运维、天然支持多实例与即时撤权**。
+   - **成熟本机 CLI（可选策略）**：如 GitHub 继续复用已验证的本机 `gh` 通道；核心仅核验本机可用性与当前账号归属，不替用户安装或托管外部 CLI。
+   - **外部 MCP Server**：不作为日常确定性同步主通道（避免丢失稳定 ID/游标或将凭据与写能力留在外部进程），保留给工作坊临时探索或未来系统级出站工具。
+2. **连接管理边界**：WorkNerve 统一管多实例拓扑、`allowedHosts` / `operationKeys` 白名单、凭据/Cookie/CLI 句柄、健康诊断与撤权即停；不替第三方工具做进程守护或包管理。
+3. **指定目标版本 + `check()` 实测探测 + 优雅降级**：
+   - 维护者在拓扑配置中可显式声明 `targetPlatformVersion`（例如外网准备离线基板时直接指定内网的 `gitlab-15.11`、`jenkins-2.387`、`jenkins-2.440`），外网按声明版本选择兼容策略并跑离线模拟验证；
+   - 进入内网后，每个实例运行 `check()` 实测真实服务端版本与可用字段/插件（如 Jenkins Git BuildData / Parameters）；若存在版本漂移或缺失字段，如实报告限制并按最小可用线索降级，绝不崩溃或伪造数据。
+4. **双网离线交付与成员首次绑定流程**：
+   - **外网备基板 → 内网验证固化**：外网生成 100% 离线自包含的底座、公共插件与按目标版本预配的候选企业基板草案；带入内网后支持重绑定真实内网域名/范围、真实 `check()` 探测与验证（纯隔离无模型内网支持授权浏览器导出严格脱敏的纯结构观察包回外网生成草案，再回内网留出验证），最终在内网审查并锁定最终 SHA-256 摘要分发。
+   - **成员首次安装**：先安装公司分发的零秘密企业基板，再**严格按基板清单**检查本机已有工具（如 `gh`）或引导配置本机个人凭据（Auth-A Token / Auth-B 本机 SSO Cookie / Auth-C 免密），不扫描无关本机软件。
+5. **工作坊全生命周期更新能力（Evolution）**：工作坊不仅负责首次接入，必须一等承接四类更新：
+   - ① **平台升版 / 字段漂移**：定位受影响 `groupKey`、修订版本兼容/映射规则、留出回归，走 `mapping-correction` 触发 `KnowledgeGuard` 精准纠偏；
+   - ② **实例拓扑增删**（如新增第 3 套 Jenkins 或企业封网日历）：增量更新拓扑并重签摘要，不重置已有其他实例的游标与凭据；
+   - ③ **全企业规范/日历更新**：走 `standard-refresh` 分流，审查重签后直接刷新 Trusted Asset Registry 投影，不隔离业务事实；
+   - ④ **双网离线升级与安全回滚**：支持外网产出离线升级包带入内网验证重签，成员升级失败可回滚至上一获准版本，且回滚绝不恢复已撤权数据或已知错误解释。
+
+## 3. 分步交付路线（Step 1～4）
+
+1. **Step 1（本轮启动）**：开放 SDK 契约（`@worknerve/contracts/adapter-sdk`）+ 公共内核（开放插件注册表与多实例绑定、受限 `ReadPort` 与 Auth-A/B/C Credential Broker、一等独立待办与通用多跳异步关系解析引擎、Trusted Asset Registry 与演化分流）+ 完整自动化验证。
+2. **Step 2**：通用平台插件底座（GitLab 插件、多实例 Jenkins 插件、iCalendar/企业日历插件迁入开放 SDK、已有 GitHub 插件对齐同一契约）。
+3. **Step 3**：接入工作坊升级（DSH 原生会话绑定 + 真实授权浏览器 L0/L1/L2 分层探索 + 对话式规则核实 + 企业 Adapter 组装与独立验证）。
+4. **Step 4**：端到端闭环验证（先在本地模拟「自研无文档需求 + 独立待办双源平台 + GitLab + 双 Jenkins 实例 + 企业/个人日历」全链路回归，随后具备完整条件在隔离本机环境开展真实平台探索验证）。
+
+## 4. 核验与回退边界
+
+- **验证**：`pnpm typecheck`、`pnpm check:deps`、`pnpm build`、`pnpm architecture-check`、`pnpm test` 及 Step 1 专属集成回归（覆盖多实例隔离、Auth-A/B/C 凭据与撤权即停、异步多跳缝合与重名 `candidate`、无需求独立待办与无权目标隐私保护、权威仲裁阻止构建改写需求完成、企业/系统分层资产投影与零秘密校验、映射纠偏 vs 规范刷新演化分流）。
+- **回退**：本轮仅新增开放 SDK 子入口与可逆内核模块，不改现有 rc.2 Schema、`packages/contracts/src/nextgen.ts`、已有 R-101/NextGen 路径、冻结 Atlas 原件或根 workspace 锁文件；回退只需还原对应提交。
