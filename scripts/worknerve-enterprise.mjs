@@ -582,10 +582,17 @@ async function cmdProbeBrowser(argv) {
       browseScenario: async ({ page, captureDom, waitForNetworkIdle }) => {
         const loginButton = page.locator('#btn-login, form[action*="login"] button[type="submit"]').first();
         if (await loginButton.isVisible().catch(() => false)) {
+          const beforeLoginPath = (() => {
+            try { return new URL(page.url()).pathname; } catch { return ''; }
+          })();
           await Promise.all([
-            page.waitForLoadState('networkidle').catch(() => {}),
+            page.waitForURL(
+              nextUrl => nextUrl.pathname === parsedTarget.pathname || nextUrl.pathname !== beforeLoginPath,
+              { timeout: 5000 }
+            ).catch(() => {}),
             loginButton.click()
           ]);
+          await page.waitForLoadState('domcontentloaded').catch(() => {});
           await waitForNetworkIdle();
         }
         if (loginUrl) {
@@ -778,7 +785,7 @@ function tokenizeOperatorLine(line) {
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (quote) {
-      if (ch === '\\' && i + 1 < line.length) {
+      if (ch === '\\' && i + 1 < line.length && line[i + 1] === quote) {
         current += line[++i];
       } else if (ch === quote) {
         quote = null;
