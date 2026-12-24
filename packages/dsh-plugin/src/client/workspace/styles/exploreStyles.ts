@@ -75,10 +75,30 @@ export const exploreStyles = `
     box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 28%,transparent) }
   & .wn-duration.planned i { background: color-mix(in srgb,currentColor 10%,var(--paper)) }
   & .wn-duration:hover i { background: color-mix(in srgb,currentColor 25%,transparent) }
-  & .wn-start-pin::before, & .wn-end-pin i, & .wn-plan-pin:before {
-    content: ''; height: 21px; width: 0; border-left: 3px solid currentColor }
-  & .wn-end-pin.planned i, & .wn-plan-pin::before { border-left: 2px dashed currentColor }
-  & .wn-plan-pin::before { color: var(--muted) }
+  & .wn-start-pin::before {
+    content: ''; height: 21px; width: 4px; border-radius: 3px; background: currentColor;
+    box-shadow: 0 0 0 1.5px var(--paper); transition: transform .12s ease, box-shadow .12s ease;
+  }
+  & .wn-start-pin:is(:hover,:focus-visible)::before {
+    box-shadow: 0 0 0 1.5px var(--paper), 0 0 0 4px color-mix(in srgb, currentColor 22%, transparent);
+  }
+  & .wn-end-pin i, & .wn-plan-pin i {
+    position: relative; display: block; width: 11px; height: 11px; border-radius: 2.5px;
+    border: 1.75px solid currentColor; background: currentColor; transform: rotate(45deg);
+    box-shadow: 0 0 0 2px var(--paper); transition: transform .12s ease, box-shadow .12s ease;
+  }
+  & .wn-end-pin.planned i, & .wn-plan-pin i {
+    background: color-mix(in srgb, currentColor 14%, var(--paper));
+  }
+  & .wn-end-pin.planned i::after, & .wn-plan-pin i::after {
+    content: ''; position: absolute; inset: 0; margin: auto; width: 3px; height: 3px;
+    border-radius: 50%; background: currentColor;
+  }
+  & .wn-plan-pin { color: var(--muted) }
+  & .wn-end-pin:is(:hover,:focus-visible) i, & .wn-plan-pin:is(:hover,:focus-visible) i {
+    transform: rotate(45deg) scale(1.12);
+    box-shadow: 0 0 0 2px var(--paper), 0 0 0 4.5px color-mix(in srgb, currentColor 24%, transparent);
+  }
   & .wn-occurrence { top: calc(var(--axis) + var(--drop)); color: var(--tone); width: var(--hit) }
   & .wn-record-group { border: 1px solid var(--muted); color: var(--text); background: var(--paper); border-radius: 50%; font-weight: 650 }
   & .wn-record-group:hover, & .wn-record-group:focus-visible { color: var(--paper); background: var(--accent) }
