@@ -1,10 +1,11 @@
 // Additive NextGen Host API, enabled only with WORKNERVE_DSH_WORKBENCH_MODE=nextgen.
 // The legacy R-101 workbench routes/mode stay untouched; authentication uses the
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
-import { createNextGenWorkspaceRuntime } from '@worknerve/core/structure';
+import { createNextGenWorkspaceRuntime, type EnterpriseNextGenProjection } from '@worknerve/core/structure';
 import { parseStrictJson } from '@worknerve/contracts/delta';
 import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
+import type { EnterpriseWorkbenchBridge } from './enterprise-workshop-host.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
@@ -62,9 +63,10 @@ function deadlineClock(mode?: string) {
   };
 }
 
-export async function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription; native?: NativeTrial }) {
-  const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen';
+export async function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription; native?: NativeTrial; enterprise?: EnterpriseWorkbenchBridge }) {
+  const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen' || Boolean(options.enterprise);
   if (!mode) return;
+  const enterprise = options.enterprise;
   const trace = options.trace;
   const url = process.env.WORKNERVE_DSH_NEXTGEN_R101_URL;
   const audit = process.env.WORKNERVE_DSH_NEXTGEN_R101_AUDIT;
@@ -90,14 +92,58 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       !process.env.WORKNERVE_DSH_NEXTGEN_DB)) throw Error('Isolated GitHub session required');
   if (personal && (!audit || options.calendar || (cedar && handoff) || personal.namespace !== options.native?.namespace ||
       !process.send || process.env.WORKNERVE_DSH_TRIAL_IPC !== '1')) throw new Error('Isolated trial required');
-  const demoCalendar = github || handoff || options.calendar || cedar?.member === 'lin' ? undefined :
+  const demoCalendar = github || handoff || enterprise || options.calendar || cedar?.member === 'lin' ? undefined :
     createBuiltinCalendarSource(source ? 'schedule' : 'demo', cedar?.namespace);
   let runtime: ReturnType<typeof createNextGenWorkspaceRuntime> | undefined;
   let opening: Promise<ReturnType<typeof createNextGenWorkspaceRuntime>> | undefined;
   const streams = new Set<() => void>();
   let stopping = false;
+  let latestEnterpriseProjection: EnterpriseNextGenProjection | undefined;
+  let enterpriseSyncQueue: Promise<void> = Promise.resolve();
+  let unsubscribeEnterprise: (() => void) | undefined;
+  let suppressingBridgeEvents = 0;
+
+  async function syncEnterpriseProjection(
+    active: ReturnType<typeof createNextGenWorkspaceRuntime>,
+    stillCurrent?: () => boolean
+  ) {
+    if (!enterprise || stopping) return { status: 'unavailable' as const };
+    const projected = enterprise.projectNextGen();
+    if (!projected.ok) {
+      latestEnterpriseProjection = undefined;
+      if (active.openView(active.subject)) active.revoke(active.subject);
+      return { status: 'revoked' as const };
+    }
+    latestEnterpriseProjection = projected.projection;
+    if (!active.openView(active.subject)) {
+      active.grant('A');
+    }
+    const priorRev = active.meta().sourceRevision;
+    const nextRev = Math.max(projected.projection.snapshot.sourceRevision, priorRev + 1);
+    const snapshot = nextRev === projected.projection.snapshot.sourceRevision
+      ? projected.projection.snapshot
+      : Object.freeze({ ...projected.projection.snapshot, sourceRevision: nextRev });
+    const result = await active.ingest(snapshot, {
+      expectedEpoch: active.meta().epoch,
+      stillCurrent
+    });
+    if (result.status !== 'ok') {
+      throw new Error('Enterprise NextGen observation ingest failed: ' + result.status +
+        ('errors' in result && Array.isArray((result as any).errors) ? ' (' + (result as any).errors.slice(0, 5).join('; ') + ')' : ''));
+    }
+    return result;
+  }
 
   async function bootstrap(active: ReturnType<typeof createNextGenWorkspaceRuntime>, stillCurrent?: () => boolean) {
+    if (enterprise) {
+      if (!enterprise.isAuthorized()) {
+        latestEnterpriseProjection = undefined;
+        if (active.openView(active.subject)) active.revoke(active.subject);
+        return;
+      }
+      await syncEnterpriseProjection(active, stillCurrent);
+      return;
+    }
     if (github || !active.openView(active.subject)) return;
     const options = { expectedEpoch: active.meta().epoch, stillCurrent };
     if (active.meta().version === 0) {
@@ -133,6 +179,25 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         if (stopping) { created.close(); throw new Error('NextGen stopped'); }
         runtime = created;
         source?.start(created);
+        if (enterprise && !unsubscribeEnterprise) {
+          unsubscribeEnterprise = enterprise.subscribe(event => {
+            if (stopping || runtime !== created || suppressingBridgeEvents > 0) return;
+            if (event.kind === 'revoked') {
+              latestEnterpriseProjection = undefined;
+              created.revoke(created.subject);
+              return;
+            }
+            enterpriseSyncQueue = enterpriseSyncQueue
+              .then(async () => {
+                if (stopping || runtime !== created) return;
+                if (event.kind === 'granted' && !created.openView(created.subject)) {
+                  created.grant('A');
+                }
+                await syncEnterpriseProjection(created);
+              })
+              .catch(() => { /* keep bridge resilient on concurrent revocation */ });
+          });
+        }
         if (trace) console.log('WORKNERVE_NEXTGEN_READY version=' + String(created.meta().version) + ' sourceRevision=' + String(created.meta().sourceRevision));
         return created;
       })().finally(() => { opening = undefined; });
@@ -142,6 +207,8 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
 
   async function dispose() {
     stopping = true;
+    unsubscribeEnterprise?.();
+    unsubscribeEnterprise = undefined;
     source?.stop();
     for (const close of [...streams]) { try { close(); } catch { /* release observers */ } }
     streams.clear();
@@ -336,10 +403,37 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     // Only assert the demo identity when the authorized snapshot really holds
     // that person; never return a personId that is absent from the snapshot.
     if (!('snapshot' in result)) return send(response, { status: 'unavailable' }, 503);
+    if (enterprise) {
+      const personId = latestEnterpriseProjection?.viewerPersonId;
+      const enterpriseViewer: NextGenViewer | null = personId && result.snapshot.people.some(person => person.id === personId)
+        ? { personId, binding: 'enterprise-subject', label: enterprise.getSubject() }
+        : null;
+      return send(response, { status: 'ok', viewer: enterpriseViewer } satisfies NextGenViewerResult);
+    }
     const present = result.snapshot.people.some(person => person.id === demoViewer.personId);
     const viewer: NextGenViewer = active.adapter && result.snapshot.workCalendar
       ? { ...demoViewer, calendarSimulation: true } : demoViewer;
     return send(response, { status: 'ok', viewer: present ? viewer : null } satisfies NextGenViewerResult);
+  });
+
+  register(base + '/adapter-layers', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise) {
+      return send(response, { status: 'ok', enterpriseMode: false, layers: [] });
+    }
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || !enterprise.isAuthorized()) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    return send(response, {
+      status: 'ok',
+      enterpriseMode: true,
+      consoleUrl: enterprise.consoleUrl,
+      subject: enterprise.getSubject(),
+      layers: latestEnterpriseProjection?.mapLayers ?? []
+    });
   });
 
   register(base + '/events', async (request: any, response: any) => {
@@ -490,6 +584,19 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       }
       if (action === 'next') {
         if (!view) return denied();
+        if (enterprise) {
+          suppressingBridgeEvents += 1;
+          let synced;
+          try {
+            synced = await enterprise.triggerSync();
+          } finally {
+            suppressingBridgeEvents -= 1;
+          }
+          if (!current()) return denied();
+          const result = await syncEnterpriseProjection(active, current);
+          if (!current()) return denied();
+          return send(response, { ok: synced.ok && result.status === 'ok', result });
+        }
         if (source) return send(response, { ok: false, result: { status: 'independent-source' } }, 409);
         const prior = active.meta().sourceRevision;
         const target = builtinNextGenRevisions.find(revision => revision > prior);
@@ -502,6 +609,15 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       }
       if (action === 'revoke') {
         terminalEpoch++;
+        if (enterprise) {
+          latestEnterpriseProjection = undefined;
+          suppressingBridgeEvents += 1;
+          try {
+            enterprise.revokeSubject();
+          } finally {
+            suppressingBridgeEvents -= 1;
+          }
+        }
         const result = active.revoke(active.subject);
         native?.reset();
         source?.stop();
@@ -510,6 +626,14 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       }
       if (action === 'grant') {
         if (personal) return denied();
+        if (enterprise) {
+          suppressingBridgeEvents += 1;
+          try {
+            enterprise.grantSubject();
+          } finally {
+            suppressingBridgeEvents -= 1;
+          }
+        }
         const result = active.grant('A');
         if (result.status === 'ok') {
           const granted = active.beginControl();

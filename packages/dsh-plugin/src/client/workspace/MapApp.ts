@@ -21,14 +21,45 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const { dark } = useColorScheme(React, theme);
     const client = ref.current ??= createWorkspaceClient();
     const snapshot = React.useSyncExternalStore(client.subscribe, client.getSnapshot);
+    const [adapterMeta, setAdapterMeta] = React.useState<{
+      layers: readonly NextGenMapLayer[];
+      consoleUrl?: string;
+    }>({ layers: [] });
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
+    const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
+    const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
+    React.useEffect(() => {
+      if (snapshot.state !== 'ready') {
+        setAdapterMeta(prev => (prev.layers.length === 0 && !prev.consoleUrl ? prev : { layers: [] }));
+        return;
+      }
+      const ac = new AbortController();
+      void fetch('/__worknerve_next/adapter-layers', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: ac.signal
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then((body: any) => {
+          if (ac.signal.aborted || !body || body.status !== 'ok') return;
+          const fetchedLayers: readonly NextGenMapLayer[] = Array.isArray(body.layers) ? body.layers : [];
+          const consoleUrl = body.enterpriseMode === true && typeof body.consoleUrl === 'string'
+            ? body.consoleUrl
+            : undefined;
+          setAdapterMeta({ layers: fetchedLayers, consoleUrl });
+        })
+        .catch(() => { /* ignore when endpoint is unavailable or aborted */ });
+      return () => ac.abort();
+    }, [snapshot.state, readyVersion, readyDigest]);
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
     if (state === 'ready' && snapshot.view.snapshot.repository)
       return h(Github,{snapshot:snapshot.view.snapshot,revoke:()=>void control('revoke')});
     if (state === 'ready') return h(Surface, {
-      view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember
+      view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
+      dynamicLayers: adapterMeta.layers,
+      enterpriseConsoleUrl: adapterMeta.consoleUrl
     });
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';

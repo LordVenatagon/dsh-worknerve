@@ -60,15 +60,16 @@ export function renderPlayButton(p: {
 
 export function renderConnectionButton(p: {
   h: AtlasH; phone: boolean; menu: Menu; toggle: (name: Menu) => void; status: SourceStatus;
-  schedule?: ScheduleHealth; playing: boolean;
+  schedule?: ScheduleHealth; playing: boolean; enterprise?: boolean;
 }) {
-  const { h, phone, menu, toggle, status, schedule, playing } = p;
+  const { h, phone, menu, toggle, status, schedule, playing, enterprise } = p;
   const { syncing, updating, blocked, taskWarning, syncNote, sourceNote, reviewLabel } = status;
+  const label = enterprise ? msg('企业数据与连接') : msg('合成数据与连接');
   return h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
-    'aria-label': msg('合成数据与连接'), 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked || !!taskWarning,
-    'data-tip': updating ? syncNote : sourceNote || msg('合成数据与连接') },
-    phone ? h('span', null, taskWarning ?? reviewLabel ?? (updating ? msg('更新中') : blocked ? msg('重试中') : schedule ? (schedule === 'connecting' ? msg('核对中') : msg('合成源')) : playing ? msg('演示中') : msg('演示'))) : h('i', null),
-    !phone && (taskWarning ?? reviewLabel ?? (updating ? msg('正在更新') : blocked ? msg('来源重试中') : schedule ? msg('独立合成源') : msg('合成数据'))), !phone && icon(h, 'chevron-down', 14));
+    'aria-label': label, 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked || !!taskWarning,
+    'data-tip': updating ? syncNote : sourceNote || label },
+    phone ? h('span', null, taskWarning ?? reviewLabel ?? (updating ? msg('更新中') : blocked ? msg('重试中') : enterprise ? msg('企业数据') : schedule ? (schedule === 'connecting' ? msg('核对中') : msg('合成源')) : playing ? msg('演示中') : msg('演示'))) : h('i', null),
+    !phone && (taskWarning ?? reviewLabel ?? (updating ? msg('正在更新') : blocked ? msg('来源重试中') : enterprise ? msg('企业数据') : schedule ? msg('独立合成源') : msg('合成数据'))), !phone && icon(h, 'chevron-down', 14));
 }
 
 // Same-viewer working scenes. Absent in a public replay.
@@ -171,7 +172,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
       'aria-expanded': menu === 'mine', 'aria-label': msg('我的工作：') + mine.name + '，' + mine.current.length + msg(' 项现在'),
       'data-tip': msg('查看我的工作并回到我的工作（') + (mine.label ?? msg('查看者身份')) + '：' + mine.name + '）',
       onClick: () => toggle('mine') }, icon(h, 'person'), h('span', { className: 'wn-mine-name' }, mine.name),
-      h('span', { className: 'wn-mine-demo' }, msg('演示')), h('span', { className: 'wn-mine-word' }, msg('我的工作')),
+      mine.binding === 'synthetic-demo' && h('span', { className: 'wn-mine-demo' }, msg('演示')), h('span', { className: 'wn-mine-word' }, msg('我的工作')),
       h('b', null, mine.current.length)),
     scopeName && h('button', { type: 'button', className: 'wn-mode wn-scope-active', 'data-work-scope-clear': '',
       'aria-label': scopeName + ' · ' + msg('返回全图'), onClick: () => setWorkScope(undefined) },

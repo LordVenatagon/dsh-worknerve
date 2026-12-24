@@ -7,6 +7,7 @@ import {
   readRequirementReadUnit,
   sourceCommandIdentity
 } from './synthetic-source.ts';
+import type { EnterpriseWorkbenchBridge } from './enterprise-workshop-host.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { registerNextGenRoutes } from './nextgen-host.ts';
 
@@ -68,6 +69,15 @@ export function withNativeSessions(native: NativeTrial) {
 
 export function apply(ctx: any) {
   return install(ctx);
+}
+
+export async function installWorkbenchWithEnterprise(
+  ctx: any,
+  enterprise: EnterpriseWorkbenchBridge
+) {
+  const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+  await registerNextGenRoutes(ctx, { trace, enterprise });
+  console.log('WORKNERVE_DSH_WORKBENCH_READY');
 }
 
 async function install(ctx: any, calendar?: NextGenCalendarSubscription, native?: NativeTrial) {

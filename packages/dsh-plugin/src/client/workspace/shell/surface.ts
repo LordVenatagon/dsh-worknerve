@@ -73,6 +73,8 @@ interface Props {
   refreshing: boolean;
   schedule?: ScheduleHealth;
   failure: string;
+  dynamicLayers?: readonly NextGenMapLayer[];
+  enterpriseConsoleUrl?: string;
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -93,7 +95,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -455,8 +457,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const filters = requirementFilters();
     const activeFilter = filters.find(f => f[0] === c.filter);
     const phone = nav.handset;
-    const playButton = () => renderPlayButton({ h, v, status, schedule, playing, simulate });
-    const connection = renderConnectionButton({ h, phone, menu, toggle, status, schedule, playing });
+    const playButton = () => enterpriseConsoleUrl ? null : renderPlayButton({ h, v, status, schedule, playing, simulate });
+    const connection = renderConnectionButton({ h, phone, menu, toggle, status, schedule, playing, enterprise: !!enterpriseConsoleUrl });
     const scenesOn = !replay || replay.allowScenes === true;
     const sceneList = scenesOn ? manager.list() : [];
     // Nothing local to one scene may leak into the next: panes, tips, return
@@ -486,7 +488,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       axes: renderAxes({ h, local, whole, zoomAxis, setZoomAxis }), zoomOut, activeAxis, overview, toggleOverview,
       LanguagePicker, choice, dark, switchTheme, row, mine, mineReq, setMineReq, visit, status, schedule, playing, playButton,
       motion, allowMotion, pendingAction, send, RecordWindow, range: range.current, locateRecord, query, filterText, cursor,
-      setCursor, results, pick, observing, focusedReq });
+      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl });
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
@@ -539,12 +541,30 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         ? sourceView : project(sourceView.snapshot, sourceView.viewer, zone) };
     }
     const v = localView.current.view;
+    const mergedLayersRef = React.useRef<{ dyn?: readonly NextGenMapLayer[]; merged: readonly NextGenMapLayer[] }>({
+      dyn: props.dynamicLayers,
+      merged: props.dynamicLayers && props.dynamicLayers.length > 0 ? [...customLayers, ...props.dynamicLayers] : customLayers
+    });
+    if (mergedLayersRef.current.dyn !== props.dynamicLayers) {
+      mergedLayersRef.current = {
+        dyn: props.dynamicLayers,
+        merged: props.dynamicLayers && props.dynamicLayers.length > 0 ? [...customLayers, ...props.dynamicLayers] : customLayers
+      };
+    }
+    const effectiveCustomLayers = mergedLayersRef.current.merged;
     const owner = React.useRef<WorkspaceSessionManager | null>(null);
     if (!owner.current || owner.current.status === 'disposed') {
-      owner.current = createWorkspaceSessionManager(v, customLayers, lifetime);
+      owner.current = createWorkspaceSessionManager(v, effectiveCustomLayers, lifetime);
     }
     const manager = owner.current;
     React.useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+    const lastLayersRef = React.useRef<readonly NextGenMapLayer[]>(effectiveCustomLayers);
+    React.useEffect(() => {
+      if (lastLayersRef.current !== effectiveCustomLayers) {
+        lastLayersRef.current = effectiveCustomLayers;
+        manager.setCustomLayers(effectiveCustomLayers, true);
+      }
+    }, [manager, effectiveCustomLayers]);
     // StrictMode replays effect cleanup and setup without re-rendering, so the
     // terminal dispose waits one task: a remount cancels it, a real unmount
     // lets it run. Revocation by lifetime stays synchronous in the manager.

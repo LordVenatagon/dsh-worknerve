@@ -37,9 +37,11 @@ import {
   openPersistentAdapterFoundation,
   planWorkshopUpdate,
   projectCustomLayers,
+  projectEnterpriseToNextGen,
   validateSafeRollback,
   type BoundSourceInstance,
   type CorrelationSnapshot,
+  type EnterpriseNextGenProjection,
   type HttpOperationEndpoint,
   type LocalCliProbeStatus,
   type MemberLocalCapabilities,
@@ -108,6 +110,24 @@ export type EnterpriseIntentAction =
   | 'help';
 
 export type EnterpriseIntent = Readonly<{ action: EnterpriseIntentAction }>;
+
+export type EnterpriseBridgeEvent = Readonly<{
+  kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked';
+  subject: string;
+}>;
+
+export type EnterpriseWorkbenchBridge = Readonly<{
+  consoleUrl: string;
+  getSubject(): string;
+  isAuthorized(subject?: string): boolean;
+  projectNextGen(subject?: string):
+    | Readonly<{ ok: true; projection: EnterpriseNextGenProjection }>
+    | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
+  subscribe(listener: (event: EnterpriseBridgeEvent) => void): () => void;
+  triggerSync(subject?: string): Promise<Readonly<{ ok: boolean }>>;
+  grantSubject(subject?: string): Readonly<{ ok: boolean }>;
+  revokeSubject(subject?: string): Readonly<{ ok: boolean }>;
+}>;
 
 export type HostFsOps = Readonly<{
   existsSync(path: string): boolean;
@@ -1637,7 +1657,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
   const compiledEndpoints = compileDeclarativeEndpoints(deps.endpointsConfig);
   const liveEndpoints: Record<string, HttpOperationEndpoint> = { ...compiledEndpoints };
 
-  async function apply(ctx: any) {
+  async function apply(ctx: any, applyOptions?: Readonly<{ suppressReadyLog?: boolean }>): Promise<EnterpriseWorkbenchBridge> {
     const foundation = await openFoundation({
       businessDbPath: deps.businessDbPath,
       credentialDbPath: deps.credentialDbPath,
@@ -1657,6 +1677,18 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     const topologyBySource = new Map<string, SourceTopologyInstance>();
     const activeControllers = new Set<AbortController>();
     let opCounter = 0;
+    let projectionRevision = 0;
+    const bridgeListeners = new Set<(event: EnterpriseBridgeEvent) => void>();
+
+    function notifyBridge(event: EnterpriseBridgeEvent): void {
+      for (const listener of [...bridgeListeners]) {
+        try {
+          listener(event);
+        } catch {
+          /* isolate workbench bridge listeners */
+        }
+      }
+    }
 
     // Controlled non-reentrant background incremental sync scheduler + expired-auth tracker.
     const syncSchedule = {
@@ -2231,6 +2263,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         }
       }
       syncSchedule.expiredAuthSources = [...expired].sort();
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
       return {
         ok: true as const,
         subject,
@@ -3756,6 +3789,7 @@ refreshAll();
           }
           if (mode === 'personal-delete') {
             const delRes = foundation.deletePersonalLayer(activeSubject, grant.accessEpoch, grant.generation, layerId);
+            if (delRes.ok) notifyBridge(Object.freeze({ kind: 'layers-changed', subject: activeSubject }));
             recordToolMetric(workshopDefineLayerTool, startedAt, delRes.ok, `delete ${layerId}`);
             return JSON.stringify(delRes.ok ? { ok: true, mode, layerId, deleted: delRes.value.deleted } : delRes);
           }
@@ -3784,6 +3818,7 @@ refreshAll();
               recordToolMetric(workshopDefineLayerTool, startedAt, false, saved.error.code);
               return JSON.stringify(saved);
             }
+            notifyBridge(Object.freeze({ kind: 'layers-changed', subject: activeSubject }));
             const projected = foundation.projectSubjectLayers(activeSubject, grant.accessEpoch, grant.generation);
             const hit = projected.ok ? projected.value.find(l => l.layerId === layerId) : undefined;
             recordToolMetric(workshopDefineLayerTool, startedAt, true, `personal-save ${layerId} (${hit?.itemCount ?? 0} items)`);
@@ -3912,6 +3947,7 @@ refreshAll();
           });
           if (!installed.ok) return { ok: false as const, error: installed.error };
           rebindInstalledPackages();
+          notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
           const instRecord = installed.value.installed;
           return {
             ok: true as const,
@@ -3934,6 +3970,7 @@ refreshAll();
           }
           const granted = foundation.grant(targetSubject);
           activeSubject = targetSubject;
+          notifyBridge(Object.freeze({ kind: 'granted', subject: targetSubject }));
           return {
             ok: true as const,
             data: Object.freeze({
@@ -3951,6 +3988,7 @@ refreshAll();
             return { ok: false as const, error: { code: 'invalid-data', message: 'Missing subject' } };
           }
           foundation.revokeSubject(targetSubject);
+          notifyBridge(Object.freeze({ kind: 'revoked', subject: targetSubject }));
           return {
             ok: true as const,
             data: Object.freeze({
@@ -4038,6 +4076,7 @@ refreshAll();
           if (!spec) return { ok: false as const, error: { code: 'invalid-data', message: 'Missing layer spec' } };
           const saved = foundation.upsertPersonalLayer(subject, grant.accessEpoch, grant.generation, spec);
           if (!saved.ok) return { ok: false as const, error: saved.error };
+          notifyBridge(Object.freeze({ kind: 'layers-changed', subject }));
           return { ok: true as const, data: saved.value };
         }
 
@@ -4048,6 +4087,7 @@ refreshAll();
           if (!layerId) return { ok: false as const, error: { code: 'invalid-data', message: 'Missing layerId' } };
           const del = foundation.deletePersonalLayer(subject, grant.accessEpoch, grant.generation, layerId);
           if (!del.ok) return { ok: false as const, error: del.error };
+          notifyBridge(Object.freeze({ kind: 'layers-changed', subject }));
           return { ok: true as const, data: del.value };
         }
 
@@ -4195,10 +4235,61 @@ refreshAll();
       log('WORKNERVE_DSH_WORKBENCH_RELEASED');
     });
 
+    const bridge: EnterpriseWorkbenchBridge = Object.freeze({
+      consoleUrl: `${enterpriseBasePath}/console`,
+      getSubject: () => activeSubject,
+      isAuthorized: (subject = activeSubject) => !closed && Boolean(getActiveGrant(subject)),
+      projectNextGen(subject = activeSubject) {
+        if (closed) return { ok: false as const, reason: 'unavailable' as const };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false as const, reason: 'revoked' as const };
+        const graphRes = foundation.querySubjectGraph(subject, grant.accessEpoch, grant.generation);
+        const calRes = foundation.querySubjectCalendars(subject, grant.accessEpoch, grant.generation);
+        const layerRes = foundation.projectSubjectLayers(subject, grant.accessEpoch, grant.generation);
+        if (!graphRes.ok || !calRes.ok || !layerRes.ok) {
+          return { ok: false as const, reason: 'revoked' as const };
+        }
+        projectionRevision += 1;
+        const projection = projectEnterpriseToNextGen(graphRes.value, calRes.value, layerRes.value, {
+          sourceRevision: projectionRevision,
+          observedAt: nowIso(),
+          subjectPersonId: subject
+        });
+        return { ok: true as const, projection };
+      },
+      subscribe(listener) {
+        bridgeListeners.add(listener);
+        return () => {
+          bridgeListeners.delete(listener);
+        };
+      },
+      async triggerSync(subject = activeSubject) {
+        if (closed) return { ok: false };
+        const res = await runSyncForSubject(subject);
+        return { ok: res.ok };
+      },
+      grantSubject(subject = activeSubject) {
+        if (closed) return { ok: false };
+        foundation.grant(subject);
+        activeSubject = subject;
+        notifyBridge(Object.freeze({ kind: 'granted', subject }));
+        return { ok: true };
+      },
+      revokeSubject(subject = activeSubject) {
+        if (closed) return { ok: false };
+        foundation.revokeSubject(subject);
+        notifyBridge(Object.freeze({ kind: 'revoked', subject }));
+        return { ok: true };
+      }
+    });
+
     if (trace) {
       log(`WORKNERVE_ENTERPRISE_SKILLS verified=${String(skillsDiscovery.verified)} count=${skillsDiscovery.skills.length}`);
     }
-    log('WORKNERVE_DSH_WORKBENCH_READY');
+    if (!applyOptions?.suppressReadyLog) {
+      log('WORKNERVE_DSH_WORKBENCH_READY');
+    }
+    return bridge;
   }
 
   return Object.freeze({
@@ -4315,7 +4406,10 @@ function loadEndpointsConfigFromEnv(): unknown {
   return {};
 }
 
-export async function apply(ctx: any): Promise<void> {
+export async function attachEnterpriseWorkshop(
+  ctx: any,
+  applyOptions?: Readonly<{ suppressReadyLog?: boolean }>
+): Promise<EnterpriseWorkbenchBridge> {
   const packageRootDir = dirname(fileURLToPath(import.meta.url));
   const configuredSkills = process.env.WORKNERVE_ENTERPRISE_SKILLS_DIR;
   const skillsDir = typeof configuredSkills === 'string' && configuredSkills.trim().length > 0
@@ -4361,5 +4455,9 @@ export async function apply(ctx: any): Promise<void> {
     }
   });
 
-  await host.apply(ctx);
+  return host.apply(ctx, applyOptions);
+}
+
+export async function apply(ctx: any): Promise<void> {
+  await attachEnterpriseWorkshop(ctx);
 }

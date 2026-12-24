@@ -55,7 +55,8 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   let compared: Target[] = [], fixed = new Map<string, Target>(), acknowledged: string[] = [];
   let enabled: LayerSelection = null;
   let layerPreset: LayerPresetId | undefined;
-  let index = indexLayers(view, nav.world.today.readings.byReq, custom, new Set(acknowledged));
+  let activeCustom: readonly NextGenMapLayer[] = custom;
+  let index = indexLayers(view, nav.world.today.readings.byReq, activeCustom, new Set(acknowledged));
   let layerIdSet: ReadonlySet<string> = new Set(index.definitions.map(d => d.id));
   const emptyLayerIds: ReadonlySet<string> = new Set();
   const buildPresetIds = (): ReadonlySet<LayerPresetId> => new Set(
@@ -149,7 +150,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
       return current ? [[req, current] as const] : [];
     }));
     acknowledged = acknowledged.filter(id => v.activity.get(id)?.status === 'pending-confirmation');
-    index = indexLayers(v, nav.world.today.readings.byReq, custom, new Set(acknowledged));
+    index = indexLayers(v, nav.world.today.readings.byReq, activeCustom, new Set(acknowledged));
     layerIdSet = new Set(index.definitions.map(d => d.id));
     presetIdSet = buildPresetIds();
     if (enabled && enabled.length) {
@@ -159,6 +160,18 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     if (layerPreset && !presetIdSet.has(layerPreset)) layerPreset = undefined;
     if (notify) changed();
     return 'done';
+  }
+
+  function setCustomLayers(next: readonly NextGenMapLayer[], notify = true) {
+    if (ended) return;
+    activeCustom = next;
+    index = indexLayers(nav.view, nav.world.today.readings.byReq, activeCustom, new Set(acknowledged));
+    layerIdSet = new Set(index.definitions.map(d => d.id));
+    if (enabled && enabled.length) {
+      enabled = normalizeLayerSelection(enabled, layerIdSet, { fallbackToAutoIfEmpty: true });
+      if (enabled === null) layerPreset = undefined;
+    }
+    if (notify) changed();
   }
 
   function read(t: Reference) {
@@ -619,7 +632,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     acknowledge(id: string) {
       if (ended || nav.view.activity.get(id)?.status !== 'pending-confirmation') return;
       acknowledged = acknowledged.includes(id) ? acknowledged.filter(x => x !== id) : [...acknowledged, id];
-      index = indexLayers(nav.view, nav.world.today.readings.byReq, custom, new Set(acknowledged));
+      index = indexLayers(nav.view, nav.world.today.readings.byReq, activeCustom, new Set(acknowledged));
       layerIdSet = new Set(index.definitions.map(d => d.id));
       changed();
     },
@@ -655,7 +668,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
       fixed.set(req, current);
       changed();
     },
-    replace, read, describe, open, close, previous, visit, followEvent, current, returnToPhase, returnToMap,
+    replace, setCustomLayers, read, describe, open, close, previous, visit, followEvent, current, returnToPhase, returnToMap,
     reset, fit, now, filter, setWorkScope, trace, adjacent, locateDay, back, stop, locate, scene, restore, reader, offsets,
     attachHost, setScroll, setIndexOpen, setReduceMotion, setClock, resize, pan, zoom, zoomStep, previewStage,
     applySlots: (slots: readonly number[]) => ended ? false : nav.applySlots(slots),

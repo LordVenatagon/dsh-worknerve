@@ -1106,4 +1106,11 @@ export const english = {
   '关闭工作现场': 'Close work scene',
   '切换工作现场': 'Switch work scene',
   '查看项目与本机试用说明': 'View project and setup instructions',
+  '企业 Adapter · 工作区版本 ': 'Enterprise Adapter · Workspace v',
+  '当前地图展示已授权企业 Adapter 同步的真实事实，自定义图层可在「图层」面板开关。': 'This map shows authorized facts synced by the Enterprise Adapter. Toggle custom layers in the Layers menu.',
+  '同步企业数据源': 'Sync enterprise sources',
+  '打开企业工作坊控制台': 'Open Enterprise Workshop Console',
+  '撤销企业数据授权': 'Revoke enterprise access',
+  '企业数据': 'Enterprise',
+  '企业数据与连接': 'Enterprise data and connection',
 } as const;

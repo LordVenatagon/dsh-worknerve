@@ -106,6 +106,7 @@ function usage() {
     '    --machine-json              终端运维命令按单行 Enterprise {...} JSON 输出（供自动化复跑）',
     '    --keep-state                未指定 --state 时退出后保留自动创建的临时目录',
     '    --live-llm                  使用标准 DSH 会话 LLM（默认使用离线确定性通道 worknerve-enterprise-tape）',
+    '    --with-workbench            加载统一 DSH 插件（NextGen 业务地图前端 + 企业工作坊 + 动态图层 + 控制台）',
     '',
     '环境要求（start-dsh）:',
     '  WORKNERVE_DSH_DESKTOP_ROOT    已授权安装的 DSH Desktop 目录（如 D:\\tools\\dsh）',
@@ -914,6 +915,16 @@ async function parseOperatorCommand(line, defaultSubject) {
     const subject = tokens[1] ?? defaultSubject;
     return { cmd: 'layers', payload: subject ? { subject } : {} };
   }
+  if (cmd === 'set-layer') {
+    if (tokens.length < 3) throw new Error('用法: set-layer <subject> <layerJson>');
+    const subject = tokens[1];
+    const layer = JSON.parse(tokens.slice(2).join(' '));
+    return { cmd: 'set-layer', payload: { subject, layer } };
+  }
+  if (cmd === 'delete-layer') {
+    if (tokens.length < 3) throw new Error('用法: delete-layer <subject> <layerId>');
+    return { cmd: 'delete-layer', payload: { subject: tokens[1], layerId: tokens[2] } };
+  }
   if (cmd === 'preview-candidate') {
     if (tokens.length < 2) throw new Error('用法: preview-candidate <manifestPath>');
     const manifestPath = await resolveManifestFile(tokens[1]);
@@ -1023,6 +1034,7 @@ async function cmdStartDsh(argv) {
   let providerOverride;
   let reasoningEffortOverride;
   let syncIntervalSec;
+  let withWorkbench = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1036,6 +1048,7 @@ async function cmdStartDsh(argv) {
     else if (arg === '--keep-state') { keepState = true; }
     else if (arg === '--live-llm') { liveLlm = true; }
     else if (arg === '--use-host-dsh-llm') { useHostDshLlm = true; liveLlm = true; }
+    else if (arg === '--with-workbench') { withWorkbench = true; }
     else if (arg === '--model') { modelOverride = takeValue(argv, i++, arg); }
     else if (arg === '--provider') { providerOverride = takeValue(argv, i++, arg); }
     else if (arg === '--reasoning-effort') { reasoningEffortOverride = takeValue(argv, i++, arg); }
@@ -1062,8 +1075,8 @@ async function cmdStartDsh(argv) {
     throw new Error('WORKNERVE_DSH_DESKTOP_ROOT 下未找到已验证的 DSH Desktop 安装（需要 DeepSeek Harness.exe）');
   }
 
-  const builtPackage = join(root, 'packages', 'dsh-plugin', 'dist', 'enterprise-workshop');
-  for (const file of ['host.js', 'package.json']) {
+  const builtPackage = join(root, 'packages', 'dsh-plugin', 'dist', withWorkbench ? 'dsh' : 'enterprise-workshop');
+  for (const file of (withWorkbench ? ['host.js', 'client.js', 'package.json'] : ['host.js', 'package.json'])) {
     if (!existsSync(join(builtPackage, file))) {
       throw new Error(`未找到企业工作坊构建产物: ${join(builtPackage, file)}；请先执行 pnpm.cmd install --frozen-lockfile; pnpm.cmd build`);
     }
@@ -1183,7 +1196,7 @@ async function cmdStartDsh(argv) {
       ...hostLlmBlocks,
       `- id: tool-registry-native\n  config:\n    allow: ${JSON.stringify(LIVE_WORKSHOP_ALLOWED_TOOLS)}`
     ]),
-    `- insert:\n    - id: worknerve-enterprise-workshop\n      name: ${JSON.stringify(PACKAGE_NAME)}`
+    `- insert:\n    - id: ${withWorkbench ? 'worknerve-workbench' : 'worknerve-enterprise-workshop'}\n      name: ${JSON.stringify(PACKAGE_NAME)}`
   ].join('\n') + '\n');
 
     const childEnv = {
@@ -1211,6 +1224,7 @@ async function cmdStartDsh(argv) {
     WORKNERVE_ENTERPRISE_LLM_MODE: liveLlm ? 'live' : 'offline',
     WORKNERVE_ENTERPRISE_CLI_SCRIPT: fileURLToPath(import.meta.url),
     WORKNERVE_ENTERPRISE_NODE_BIN: process.execPath,
+    ...(withWorkbench ? { WORKNERVE_ENTERPRISE_ENABLED: '1', WORKNERVE_DSH_WORKBENCH_MODE: 'nextgen' } : {}),
     ...(syncIntervalSec && syncIntervalSec > 0 ? { WORKNERVE_ENTERPRISE_SYNC_INTERVAL_SEC: String(syncIntervalSec) } : {}),
     ...(endpointsPath ? { WORKNERVE_ENTERPRISE_ENDPOINTS_FILE: endpointsPath } : {}),
     ...(subject ? { WORKNERVE_ENTERPRISE_SUBJECT: subject } : {}),

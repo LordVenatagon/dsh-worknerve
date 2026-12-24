@@ -1818,6 +1818,11 @@ export {
   type ProjectedLayerView
 } from '../domains/adapter/layer-projector.ts';
 export {
+  projectEnterpriseToNextGen,
+  type EnterpriseNextGenProjection,
+  type ProjectEnterpriseToNextGenOptions
+} from '../domains/adapter/enterprise-nextgen-projector.ts';
+export {
   type BoundSourceInstance,
   type OpenPluginRegistry
 } from '../domains/adapter/plugin-registry.ts';

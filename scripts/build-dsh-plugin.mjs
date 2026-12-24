@@ -18,7 +18,7 @@ await mkdir(out, { recursive: true });
 
 const host = await build({
   absWorkingDir: plugin,
-  entryPoints: ['src/backend/host.ts'],
+  entryPoints: ['src/backend/dsh-unified-host.ts'],
   outfile: resolve(out, 'host.js'),
   bundle: true,
   format: 'esm',
@@ -79,6 +79,10 @@ await writeFile(resolve(out, 'graph.json'), JSON.stringify({
   host: Object.keys(host.metafile.inputs).length,
   client: Object.keys(client.metafile.inputs).length
 }, null, 2) + '\n');
+
+// Bundle the 3 WorkNerve Workshop skills alongside the unified dist/dsh host
+// so enterprise mode works out-of-the-box from a single DSH plugin install.
+await cp(resolve(plugin, 'skills'), resolve(out, 'skills'), { recursive: true });
 
 // Host-only native engineering tool, never copied into the workbench package.
 const workshop = resolve(plugin, 'dist/workshop');

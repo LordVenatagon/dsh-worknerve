@@ -48,6 +48,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
   let revision = 0;
   let batching = false;
   let currentView = view;
+  let activeCustom: readonly NextGenMapLayer[] = custom;
   let activeId = DEFAULT_SCENE_ID;
   let mounted: MountedHost = {};
 
@@ -122,7 +123,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
   }
 
   function spawn(id: string, attach: boolean, cfg: MountedHost = mounted): ManagedEntry {
-    const raw = createObservation(currentView, custom, owner.signal);
+    const raw = createObservation(currentView, activeCustom, owner.signal);
     const prevBatch = batching;
     batching = true;
     try {
@@ -342,6 +343,20 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     return 'done';
   }
 
+  function setCustomLayers(next: readonly NextGenMapLayer[], notify = true): void {
+    if (ended) return;
+    activeCustom = next;
+    batching = true;
+    try {
+      for (const { raw } of sessions.values()) {
+        raw.setCustomLayers(next, false);
+      }
+    } finally {
+      batching = false;
+    }
+    if (notify) emit();
+  }
+
   function allowedLayerIds(): ReadonlySet<string> {
     return activeEntry()?.raw.allowedLayerIds() ?? emptyLayerIds;
   }
@@ -378,7 +393,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     batching = true;
     try {
       for (const slot of clean.scenes) {
-        const child = createObservation(currentView, custom, owner.signal);
+        const child = createObservation(currentView, activeCustom, owner.signal);
         applySettings(child, false, cfg);
         if (!child.restore({ ...slot.scene, scope })) {
           child.dispose();
@@ -440,6 +455,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     attachHost,
     setClock,
     replace,
+    setCustomLayers,
     allowedLayerIds,
     allowedPresetIds,
     exportBundle,

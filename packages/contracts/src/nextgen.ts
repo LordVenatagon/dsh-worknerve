@@ -548,7 +548,7 @@ export type NextGenQueryResult =
  * authorizes the workspace read is active. */
 export type NextGenViewer = Readonly<{
   personId: string;
-  binding: 'synthetic-demo';
+  binding: 'synthetic-demo' | 'enterprise-subject';
   label: string;
   /** Presentation hint for the built-in calendar rehearsal only. */
   calendarSimulation?: true;

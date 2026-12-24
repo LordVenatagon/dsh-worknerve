@@ -257,6 +257,7 @@ export interface PopoverContext {
   pick?: ReturnType<Session['search']>[number];
   observing: boolean;
   focusedReq?: string;
+  enterpriseConsoleUrl?: string;
 }
 
 export function renderPopover(ctx: PopoverContext) {
@@ -264,7 +265,8 @@ export function renderPopover(ctx: PopoverContext) {
     filters, bundle, recordGroup, stageIds, highlight, scope, allActivity, focus, marks, scoped, axes, zoomOut,
     activeAxis, overview, toggleOverview, LanguagePicker, choice, dark, switchTheme, row, mine, mineReq,
     setMineReq, visit, status, schedule, playing, playButton, motion, allowMotion, pendingAction, send,
-    RecordWindow, range, locateRecord, query, filterText, cursor, setCursor, results, pick, observing, focusedReq } = ctx;
+    RecordWindow, range, locateRecord, query, filterText, cursor, setCursor, results, pick, observing, focusedReq,
+    enterpriseConsoleUrl } = ctx;
   const c = nav.c;
   const { syncing, waiting, clock, review, tasks, syncNote, sourceNote } = status;
   const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
@@ -332,10 +334,12 @@ export function renderPopover(ctx: PopoverContext) {
             return h('em', { key: idx, className: 'wn-link-tag', 'data-strong': strong ? 'true' : undefined }, reason);
           }))), icon(h, 'chevron-right')))),
     menu === 'data' && h('div', { className: 'wn-info wn-connection' },
-      h('strong', null, schedule || tasks ? msg('独立合成源 · 工作区版本 ') : msg('演示数据 · 版本 '), schedule || tasks ? v.snapshot.version : v.snapshot.sourceRevision),
+      h('strong', null, enterpriseConsoleUrl ? msg('企业 Adapter · 工作区版本 ') : schedule || tasks ? msg('独立合成源 · 工作区版本 ') : msg('演示数据 · 版本 '), enterpriseConsoleUrl || schedule || tasks ? v.snapshot.version : v.snapshot.sourceRevision),
       clock && h('div', null, clock === 'trial' ? msg('模拟评估日 ') : msg('业务日 '), v.today),
       h('time', { dateTime: v.snapshot.observedAt }, tasks ? msg('需求观察于 ') : clock && msg('来源观察于 '), v.time(v.snapshot.observedAt), ' ', v.displayZone),
-      h('p', null, syncing ? syncNote : sourceNote || [
+      h('p', null, syncing ? syncNote : enterpriseConsoleUrl
+        ? msg('当前地图展示已授权企业 Adapter 同步的真实事实，自定义图层可在「图层」面板开关。')
+        : sourceNote || [
         msg('下一次更新包含交付改期、设计修订与任务完成。'), msg('下一次更新将收到回执映射修复记录，测试仍待复测。'),
         msg('下一次更新将收到同一目标的复测结果。'), msg('演练结束，各来源、目标、环境和版本的结论均已保留。')
       ][v.snapshot.sourceRevision - 1]),
@@ -360,15 +364,22 @@ export function renderPopover(ctx: PopoverContext) {
             onClick: () => send('report-schedule') }, msg('报告交付日与验收日混淆'))),
       !schedule && h('div', { className: 'wn-source-actions' },
         h('button', { type: 'button', className: 'wn-primary', id: 'mp-next-btn',
-          disabled: waiting || (tasks ? tasks.every(s => s.state === 'unavailable') : v.snapshot.sourceRevision >= 4),
-          onClick: () => { send('next'); close(); } }, tasks ? msg('更新已连接的任务来源') : v.snapshot.sourceRevision >= 4 ? msg('已是最新版本') : msg('模拟来源更新')),
-        v.snapshot.sourceRevision < 4 && playButton()),
+          disabled: waiting || (enterpriseConsoleUrl ? false : tasks ? tasks.every(s => s.state === 'unavailable') : v.snapshot.sourceRevision >= 4),
+          onClick: () => { send('next'); close(); } }, enterpriseConsoleUrl ? msg('同步企业数据源') : tasks ? msg('更新已连接的任务来源') : v.snapshot.sourceRevision >= 4 ? msg('已是最新版本') : msg('模拟来源更新')),
+        !enterpriseConsoleUrl && v.snapshot.sourceRevision < 4 && playButton(),
+        enterpriseConsoleUrl && h('a', {
+          href: enterpriseConsoleUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          className: 'wn-enterprise-console-link',
+          'data-enterprise-console': ''
+        }, msg('打开企业工作坊控制台'))),
       calendarConnection(ui, scope, waiting, () => send('calendar-next')),
       h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
         'aria-label': motion ? msg('关闭动态提醒动效') : msg('开启动态提醒动效'), onClick: () => allowMotion(!motion) },
         msg('动态提醒动效'), h('span', null, motion ? msg('已开启') : msg('已关闭'))),
       h('button', { type: 'button', className: 'wn-danger', id: 'mp-revoke-btn', disabled: pendingAction === 'revoke',
-        onClick: () => send('revoke') }, icon(h, 'lock'), msg('撤销合成授权'))),
+        onClick: () => send('revoke') }, icon(h, 'lock'), enterpriseConsoleUrl ? msg('撤销企业数据授权') : msg('撤销合成授权'))),
     menu === 'updates' && summaryList(ui, summary, allActivity, visit, close, RecordWindow, range, locateRecord),
     menu === 'help' && h('div', { className: 'wn-info' },
       h('p', null, msg('点“图层”叠加任务、交付物和记录。停在阶段上可预览，继续放大时有空间的地方才会显示明细。')),
