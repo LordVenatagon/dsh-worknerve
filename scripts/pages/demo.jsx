@@ -1,9 +1,9 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createSurface } from '../../packages/dsh-plugin/src/client/workspace/surface.ts';
-import { msg, useLanguage } from '../../packages/dsh-plugin/src/client/workspace/locale.ts';
-import { md, projectLocal } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { icon } from '../../packages/dsh-plugin/src/client/workspace/ui.ts';
+import { createSurface } from '../../packages/dsh-plugin/src/client/workspace/shell/surface.ts';
+import { msg, useLanguage } from '../../packages/dsh-plugin/src/client/workspace/i18n/locale.ts';
+import { md, projectLocal } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { icon } from '../../packages/dsh-plugin/src/client/workspace/shell/ui.ts';
 
 const runs = JSON.parse(document.getElementById('runs').textContent);
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份', calendarSimulation: true };

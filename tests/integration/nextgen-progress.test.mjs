@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
-import { activityState, day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { activityState, day } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 import { projectSource as view } from './nextgen-project-source.mjs';
-import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { completion, phaseWindow, PhaseGesture, releaseReadiness, resolveFocus, schedule, verificationCoverage } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
-import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
+import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/domain/geometry.ts';
+import { completion, phaseWindow, PhaseGesture, releaseReadiness, resolveFocus, schedule, verificationCoverage } from '../../packages/dsh-plugin/src/client/workspace/domain/progress.ts';
+import { attention } from '../../packages/dsh-plugin/src/client/workspace/domain/attention.ts';
 
 const data = () => structuredClone(buildBuiltinNextGenRevision(1));
 

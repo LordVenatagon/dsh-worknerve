@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 
-import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
-import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/focusSpotlight.ts';
+import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/domain/progress.ts';
+import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/map/focusSpotlight.ts';
 
 const mapping = 'T-104-3-3', check = 'T-104-4-4';
 const failed = 'CHECK-T-104-4-4-failed', passed = 'CHECK-T-104-4-4-passed';

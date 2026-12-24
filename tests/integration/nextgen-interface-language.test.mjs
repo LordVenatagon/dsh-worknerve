@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { projectSource } from './nextgen-project-source.mjs';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { deviceLanguage, chooseLanguage, msg, weekday, calendarMonth, dayCount } from '../../packages/dsh-plugin/src/client/workspace/locale.ts';
-import { calendarMark, datedCaption } from '../../packages/dsh-plugin/src/client/workspace/calendarReference.ts';
-import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { deviceLanguage, chooseLanguage, msg, weekday, calendarMonth, dayCount } from '../../packages/dsh-plugin/src/client/workspace/i18n/locale.ts';
+import { calendarMark, datedCaption } from '../../packages/dsh-plugin/src/client/workspace/domain/calendarReference.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
 
 test('workbench language is local to display, including a source value identical to a control', () => {
   assert.equal(deviceLanguage('zh-Hans-CN'), 'zh-CN');

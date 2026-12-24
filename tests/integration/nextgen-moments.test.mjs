@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { day } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 import { projectSource } from './nextgen-project-source.mjs';
-import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/client/workspace/moments.ts';
-import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
-import { eventLinks, eventText, sourceEvents } from '../../packages/dsh-plugin/src/client/workspace/eventLinks.ts';
-import { runContext } from '../../packages/dsh-plugin/src/client/workspace/sourceTrail.ts';
-import { freeLabel, markerSize, packCaptions, packMarkers, placePins } from '../../packages/dsh-plugin/src/client/workspace/rail.ts';
+import { buildWorld, projection, unit } from '../../packages/dsh-plugin/src/client/workspace/domain/geometry.ts';
+import { observedAt, strands, taskMoments } from '../../packages/dsh-plugin/src/client/workspace/domain/moments.ts';
+import { phaseWindow, resolveFocus, schedule } from '../../packages/dsh-plugin/src/client/workspace/domain/progress.ts';
+import { eventLinks, eventText, sourceEvents } from '../../packages/dsh-plugin/src/client/workspace/domain/eventLinks.ts';
+import { runContext } from '../../packages/dsh-plugin/src/client/workspace/domain/sourceTrail.ts';
+import { freeLabel, markerSize, packCaptions, packMarkers, placePins } from '../../packages/dsh-plugin/src/client/workspace/domain/rail.ts';
 
 const check = 'T-104-4-4', mapping = 'T-104-3-3', pass = 'CHECK-T-104-4-4-passed';
 const raw = () => structuredClone(buildBuiltinNextGenRevision(4));

@@ -1,13 +1,13 @@
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
-import { createLanguagePicker } from './languagePicker.ts';
-import { msg, useLanguage } from './locale.ts';
+import { createLanguagePicker } from './shell/languagePicker.ts';
+import { msg, useLanguage } from './i18n/locale.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
-import { useColorScheme } from './colorScheme.ts';
-import { createWorkspaceClient } from './viewClient.ts';
-import type { NativeUI } from './native.ts';
-import { createSurface } from './surface.ts';
-import { createGithubWorkspace } from './github.ts';
-import { styles } from './styles.ts';
+import { useColorScheme } from './shell/colorScheme.ts';
+import { createWorkspaceClient } from './session/viewClient.ts';
+import type { NativeUI } from './session/native.ts';
+import { createSurface } from './shell/surface.ts';
+import { createGithubWorkspace } from './map/github.ts';
+import { styles } from './styles/styles.ts';
 
 export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI,
   layers?: readonly NextGenMapLayer[]) {

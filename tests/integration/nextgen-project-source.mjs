@@ -1,6 +1,6 @@
 import { activityReferences } from '../../packages/worknerve/src/domains/context/activity-references.ts';
 import { nextGenVerification } from '../../packages/worknerve/src/domains/perception/verification.ts';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 
 // Layout tests vary raw observations, including deliberately invalid ones.
 // Apply the production read-time evaluator before feeding them to the browser.

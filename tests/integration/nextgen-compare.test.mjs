@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { day } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 import { projectSource } from './nextgen-project-source.mjs';
-import { canCompare, compareFact } from '../../packages/dsh-plugin/src/client/workspace/compare.ts';
+import { canCompare, compareFact } from '../../packages/dsh-plugin/src/client/workspace/map/compare.ts';
 
 const raw = (n = 1) => structuredClone(buildBuiltinNextGenRevision(n));
 const view = (n = 1) => projectSource(raw(n));

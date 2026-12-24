@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { personalChanges, taskSubject } from '../../packages/dsh-plugin/src/client/workspace/personalChanges.ts';
-import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
-import { hasWorkScope, mapItem, personalWork, selectWork, workReason, workScopeLabel, workScopes } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
-import { compactAssignment, mapAssignment } from '../../packages/dsh-plugin/src/client/workspace/personalPanel.ts';
-import { composeLayers, indexLayers, mapAssignments } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
-import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { personalChanges, taskSubject } from '../../packages/dsh-plugin/src/client/workspace/domain/personalChanges.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
+import { hasWorkScope, mapItem, personalWork, selectWork, workReason, workScopeLabel, workScopes } from '../../packages/dsh-plugin/src/client/workspace/domain/personal.ts';
+import { compactAssignment, mapAssignment } from '../../packages/dsh-plugin/src/client/workspace/map/personalPanel.ts';
+import { composeLayers, indexLayers, mapAssignments } from '../../packages/dsh-plugin/src/client/workspace/layers/layerModel.ts';
+import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera/camera.ts';
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo', label: '合成演示身份' };
 const make = (raw = structuredClone(buildBuiltinNextGenRevision(1)), bound = viewer) => project({

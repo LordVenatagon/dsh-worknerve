@@ -6,8 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import { buildBuiltinNextGenRevision, createNextGenWorkspaceRuntime, subscribeICalendar } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { calendarScope, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { calendarScope, collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
 
 // The enterprise-side reader is synthetic. All mapping, grants, persistence,
 // live observations and the browser projection are the product implementations.

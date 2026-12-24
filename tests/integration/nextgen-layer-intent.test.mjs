@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera.ts';
-import { day } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { unit } from '../../packages/dsh-plugin/src/client/workspace/geometry.ts';
-import { layerPreview } from '../../packages/dsh-plugin/src/client/workspace/layerIntent.ts';
-import { composeLayers, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
-import { factsForGroup } from '../../packages/dsh-plugin/src/client/workspace/layerView.ts';
+import { CameraDriver } from '../../packages/dsh-plugin/src/client/workspace/camera/camera.ts';
+import { day } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { unit } from '../../packages/dsh-plugin/src/client/workspace/domain/geometry.ts';
+import { layerPreview } from '../../packages/dsh-plugin/src/client/workspace/layers/layerIntent.ts';
+import { composeLayers, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layers/layerModel.ts';
+import { factsForGroup } from '../../packages/dsh-plugin/src/client/workspace/layers/layerView.ts';
 import { projectSource } from './nextgen-project-source.mjs';
 
 function setup() {

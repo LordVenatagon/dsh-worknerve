@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildR101SourceBaseline, createBuiltinSyntheticRequirementsSource,
   createNextGenWorkspaceRuntime, readRequirementReadUnit } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { collectReadings, finishLabel } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
-import { personalWork } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { collectReadings, finishLabel } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
+import { personalWork } from '../../packages/dsh-plugin/src/client/workspace/domain/personal.ts';
 
 async function setup(t, at, fixture = buildR101SourceBaseline()) {
   const dir = mkdtempSync(join(tmpdir(), 'wn-clock-'));

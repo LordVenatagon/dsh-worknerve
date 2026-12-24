@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setup } from './nextgen-context-fixture.mjs';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
-import { personalWork, prerequisiteHint } from '../../packages/dsh-plugin/src/client/workspace/personal.ts';
-import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/progress.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
+import { personalWork, prerequisiteHint } from '../../packages/dsh-plugin/src/client/workspace/domain/personal.ts';
+import { releaseReadiness } from '../../packages/dsh-plugin/src/client/workspace/domain/progress.ts';
 import { buildBuiltinNextGenRevision, buildR101SourceBaseline,
   createBuiltinSyntheticRequirementsSource, readRequirementReadUnit } from '@worknerve/dsh-plugin/backend';
 

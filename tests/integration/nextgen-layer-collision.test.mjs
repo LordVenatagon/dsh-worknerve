@@ -8,7 +8,7 @@ import {
   aggregateSpatialCluster,
   aggregateSpatialClusterDetailed,
   factOrder
-} from '../../packages/dsh-plugin/src/client/workspace/layerAggregate.ts';
+} from '../../packages/dsh-plugin/src/client/workspace/layers/layerAggregate.ts';
 import {
   candidateOrder,
   effectivePriority,
@@ -17,20 +17,20 @@ import {
   layoutVisibleRows,
   selectVisibleSlices,
   solveRowCollisions
-} from '../../packages/dsh-plugin/src/client/workspace/collisionEngine.ts';
+} from '../../packages/dsh-plugin/src/client/workspace/layers/collisionEngine.ts';
 import {
   DEFAULT_ADAPTER_AGGREGATION,
   DEFAULT_ADAPTER_SCALE,
   evaluateScaleBand
-} from '../../packages/dsh-plugin/src/client/workspace/layerSpec.ts';
+} from '../../packages/dsh-plugin/src/client/workspace/layers/layerSpec.ts';
 
 // The legacy references import data.ts, which needs the built contracts
 // package (CI runs `pnpm build` first). Without a build the two equivalence
 // checks are reported as skipped with the reason, never silently passed.
 let groupAtScale, packCaptions, legacySkip = false;
 try {
-  ({ groupAtScale } = await import('../../packages/dsh-plugin/src/client/workspace/layerModel.ts'));
-  ({ packCaptions } = await import('../../packages/dsh-plugin/src/client/workspace/rail.ts'));
+  ({ groupAtScale } = await import('../../packages/dsh-plugin/src/client/workspace/layers/layerModel.ts'));
+  ({ packCaptions } = await import('../../packages/dsh-plugin/src/client/workspace/domain/rail.ts'));
 } catch (error) {
   if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
   legacySkip = 'legacy reference needs built @worknerve/contracts (pnpm build): ' + error.message.split('\n')[0];

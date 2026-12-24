@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { projectSource as view } from './nextgen-project-source.mjs';
-import { attention } from '../../packages/dsh-plugin/src/client/workspace/attention.ts';
-import { testResults } from '../../packages/dsh-plugin/src/client/workspace/testResults.ts';
-import { composeLayers, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layerModel.ts';
-import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/signals.ts';
-import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/focusSpotlight.ts';
+import { attention } from '../../packages/dsh-plugin/src/client/workspace/domain/attention.ts';
+import { testResults } from '../../packages/dsh-plugin/src/client/workspace/domain/testResults.ts';
+import { composeLayers, indexLayers } from '../../packages/dsh-plugin/src/client/workspace/layers/layerModel.ts';
+import { collectReadings } from '../../packages/dsh-plugin/src/client/workspace/domain/signals.ts';
+import { focusSpotlight } from '../../packages/dsh-plugin/src/client/workspace/map/focusSpotlight.ts';
 
 const raw = (revision = 1) => structuredClone(buildBuiltinNextGenRevision(revision));
 const mark = (v, phase, task) => focusSpotlight(v, v.phases.get(phase), task && v.tasks.get(task));

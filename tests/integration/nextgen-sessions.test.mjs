@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
-import { project } from '../../packages/dsh-plugin/src/client/workspace/data.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 import {
   clearSceneStorage, loadSceneBundle, saveSceneBundle, sceneKey
-} from '../../packages/dsh-plugin/src/client/workspace/scene.ts';
+} from '../../packages/dsh-plugin/src/client/workspace/session/scene.ts';
 import {
   createWorkspaceSessionManager, MAX_SCENES
-} from '../../packages/dsh-plugin/src/client/workspace/workspaceSessions.ts';
+} from '../../packages/dsh-plugin/src/client/workspace/session/workspaceSessions.ts';
 
 const viewer = { personId: 'P-ZHOU', binding: 'synthetic-demo' };
 function make(version = 1, who = viewer) {
