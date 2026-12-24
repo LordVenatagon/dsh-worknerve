@@ -4411,21 +4411,35 @@ function loadEndpointsConfigFromEnv(): unknown {
   return {};
 }
 
+export type AttachEnterpriseWorkshopOptions = Readonly<{
+  suppressReadyLog?: boolean;
+  businessDbPath?: string;
+  credentialDbPath?: string;
+  defaultSubject?: string;
+  llmMode?: 'live' | 'offline';
+  skillsDir?: string;
+  artifactOutputDir?: string;
+  cliScriptPath?: string;
+  nodeExecutablePath?: string;
+  syncIntervalSec?: number;
+  trace?: boolean;
+}>;
+
 export async function attachEnterpriseWorkshop(
   ctx: any,
-  applyOptions?: Readonly<{ suppressReadyLog?: boolean }>
+  applyOptions?: AttachEnterpriseWorkshopOptions
 ): Promise<EnterpriseWorkbenchBridge> {
   const packageRootDir = dirname(fileURLToPath(import.meta.url));
-  const configuredSkills = process.env.WORKNERVE_ENTERPRISE_SKILLS_DIR;
+  const configuredSkills = applyOptions?.skillsDir || process.env.WORKNERVE_ENTERPRISE_SKILLS_DIR;
   const skillsDir = typeof configuredSkills === 'string' && configuredSkills.trim().length > 0
     ? configuredSkills
     : join(packageRootDir, 'skills');
   const dshHome = process.env.DSH_HOME || process.env.TEMP || process.cwd();
-  const businessDbPath = process.env.WORKNERVE_ENTERPRISE_DB || join(dshHome, 'enterprise-adapter.sqlite');
-  const credentialDbPath = process.env.WORKNERVE_ENTERPRISE_CRED_DB || join(dshHome, 'personal-credentials.sqlite');
-  const defaultSubject = process.env.WORKNERVE_ENTERPRISE_SUBJECT || 'zhou';
-  const llmMode = process.env.WORKNERVE_ENTERPRISE_LLM_MODE === 'live' ? 'live' : 'offline';
-  const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+  const businessDbPath = applyOptions?.businessDbPath || process.env.WORKNERVE_ENTERPRISE_DB || join(dshHome, 'enterprise-adapter.sqlite');
+  const credentialDbPath = applyOptions?.credentialDbPath || process.env.WORKNERVE_ENTERPRISE_CRED_DB || join(dshHome, 'personal-credentials.sqlite');
+  const defaultSubject = applyOptions?.defaultSubject || process.env.WORKNERVE_ENTERPRISE_SUBJECT || 'zhou';
+  const llmMode = applyOptions?.llmMode ?? (process.env.WORKNERVE_ENTERPRISE_LLM_MODE === 'live' ? 'live' : 'offline');
+  const trace = applyOptions?.trace ?? (process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1');
 
   const endpointsConfig = loadEndpointsConfigFromEnv();
   const host = createEnterpriseWorkshopHost({
@@ -4433,9 +4447,9 @@ export async function attachEnterpriseWorkshop(
     credentialDbPath,
     skillsDir,
     packageRootDir: configuredSkills ? undefined : packageRootDir,
-    artifactOutputDir: process.env.WORKNERVE_ENTERPRISE_ARTIFACT_DIR || join(dshHome, 'documents', 'workshop-artifacts'),
-    cliScriptPath: process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT || undefined,
-    nodeExecutablePath: process.env.WORKNERVE_ENTERPRISE_NODE_BIN || undefined,
+    artifactOutputDir: applyOptions?.artifactOutputDir || process.env.WORKNERVE_ENTERPRISE_ARTIFACT_DIR || join(dshHome, 'documents', 'workshop-artifacts'),
+    cliScriptPath: applyOptions?.cliScriptPath || process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT || undefined,
+    nodeExecutablePath: applyOptions?.nodeExecutablePath || process.env.WORKNERVE_ENTERPRISE_NODE_BIN || undefined,
     defaultSubject,
     llmMode,
     trace,

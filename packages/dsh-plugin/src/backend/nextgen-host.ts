@@ -67,7 +67,7 @@ function deadlineClock(mode?: string) {
   };
 }
 
-export async function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription; native?: NativeTrial; enterprise?: EnterpriseWorkbenchBridge }) {
+export async function registerNextGenRoutes(ctx: any, options: { trace: boolean; calendar?: NextGenCalendarSubscription; native?: NativeTrial; enterprise?: EnterpriseWorkbenchBridge; databasePath?: string }) {
   const mode = process.env.WORKNERVE_DSH_WORKBENCH_MODE === 'nextgen' || Boolean(options.enterprise);
   if (!mode) return;
   const enterprise = options.enterprise;
@@ -78,9 +78,11 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   const source = audit !== undefined ? scheduleFeed({ audit: JSON.parse(audit) }, trace)
     : url === undefined ? undefined : scheduleFeed(url, trace);
   const evaluationClock = source && deadlineClock(process.env.WORKNERVE_DSH_NEXTGEN_CLOCK);
-  const databasePath = process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
-    ? process.env.WORKNERVE_DSH_NEXTGEN_DB
-    : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + (source ? '/worknerve-nextgen-source.sqlite' : '/worknerve-nextgen-workspace.sqlite');
+  const databasePath = options.databasePath && options.databasePath.length > 0
+    ? options.databasePath
+    : process.env.WORKNERVE_DSH_NEXTGEN_DB && process.env.WORKNERVE_DSH_NEXTGEN_DB.length > 0
+      ? process.env.WORKNERVE_DSH_NEXTGEN_DB
+      : (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '') + (source ? '/worknerve-nextgen-source.sqlite' : '/worknerve-nextgen-workspace.sqlite');
   const cedar = options.native?.cedar;
   const handoff = options.native?.handoff;
   const personal = handoff ?? cedar;

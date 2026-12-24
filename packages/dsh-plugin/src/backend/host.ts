@@ -73,10 +73,11 @@ export function apply(ctx: any) {
 
 export async function installWorkbenchWithEnterprise(
   ctx: any,
-  enterprise: EnterpriseWorkbenchBridge
+  enterprise: EnterpriseWorkbenchBridge,
+  options?: Readonly<{ databasePath?: string }>
 ) {
   const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
-  await registerNextGenRoutes(ctx, { trace, enterprise });
+  await registerNextGenRoutes(ctx, { trace, enterprise, ...(options?.databasePath ? { databasePath: options.databasePath } : {}) });
   console.log('WORKNERVE_DSH_WORKBENCH_READY');
 }
 
