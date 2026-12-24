@@ -2,6 +2,10 @@
 // observation only; it never writes SQLite or builds final views. The trusted
 // adapter/runtime validates and commits each revision.
 import type { NextGenDocument, NextGenEvidence, NextGenSourceSnapshot } from '@worknerve/contracts/nextgen';
+import {
+  CURATED_TASK_WORKLOGS, syntheticBriefText, syntheticReportInfo, syntheticTaskLabel,
+  type PhaseKind
+} from './nextgen-synthetic-catalog.ts';
 
 const PEOPLE = [
   ['P-LIN', '林晓', 'product', '产品负责人', 'Product'],
@@ -33,7 +37,6 @@ const PHASE_TITLES: Record<string, string> = {
   discovery: '发现与范围界定', design: '方案设计', implementation: '实施与集成',
   verification: '验证与试点', release: '发布决策', operations: '运行与复盘'
 };
-const TASK_LABELS = ['梳理输入与约束', '完成评审与交付'];
 function addDays(date: string, days: number): string {
   const ms = Date.parse(date + 'T00:00:00Z') + days * 86400000;
   return new Date(ms).toISOString().slice(0, 10);
@@ -215,7 +218,7 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
         if (i === 15 && ti === 1) taskPlanned = undefined;
         const ownerPool = i === 11 || i === 15 ? [] : [people[(i + pi + ti) % people.length].id, ...(ti === 0 && i % 3 === 0 ? [people[(i + pi + 3) % people.length].id] : [])];
         phase.tasks.push({
-          id: taskId, phaseId, requirementId: id, title: phaseTitle + ' · ' + TASK_LABELS[ti], state: taskState,
+          id: taskId, phaseId, requirementId: id, title: phaseTitle + ' · ' + syntheticTaskLabel(id, kind as PhaseKind, ti), state: taskState,
           ...(taskPlanned ? { plannedDate: taskPlanned } : {}),
           ownerIds: [...new Set(ownerPool)], dependsOn: [], relatedDocumentIds: [], evidenceIds: [], agentActivityIds: []
         });
@@ -247,18 +250,11 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
     }
     // Structured documents / evidence / agent activity / events per requirement.
     const doc1Id = 'DOC-' + num + '-1';
-    const brief = [
-      '汇总候选版本的构建、配置和回退演练结果，提交验证前能逐项查看尚缺的依据。',
-      '供应商资料变更后，采购人员可以复用仍然有效的材料，只需复核已变化和即将到期的部分。',
-      '对账时按支付流水与回执编号匹配。重复回执只计一次，金额不符或缺少回执的交易需单独呈现。',
-      '先对照迁移前后的客户数量和关键字段，再按批次检查失败原因，保留每一批的核对记录。',
-      '汇总事件发生、发现、恢复三个时间点，复盘时可以追溯处置记录和后续改进项。',
-      '明确各区域的发布顺序、流量切换条件和回退责任人。某一区域验证失败时，暂停后续区域的切换。'
-    ][i];
+    const brief = i === 15 ? undefined : syntheticBriefText(id);
     // Briefs are dated in the past. A brief whose original plan is still ahead
     // is pulled back before the observation day; metadata-only briefs stagger
     // their revision day so the sample does not collapse to one timestamp.
-    const briefDate = original > today ? (brief ? today : addDays(today, -(i % 5))) : original;
+    const briefDate = original > today ? (i < 6 ? today : addDays(today, -(i % 5))) : original;
     documents.push({ id: doc1Id, title: title + ' · 需求说明', kind: 'brief', version: 'v1.' + ((i % 4) + 1),
       ...(brief ? { text: brief } : {}),
       ...(i === 15 ? {} : { updatedAt: instant(briefDate, -2, '08:30:00') }), links: [id] });
@@ -270,7 +266,16 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
       const reportClose = addDays(current, -1);
       const reportDate = reportClose <= yesterday ? reportClose : addDays(today, -(1 + ((i / 3) % 5)));
       const reportTime = ['11:10:00', '10:25:00', '15:40:00', '09:50:00'][i % 4];
-      documents.push({ id: doc2Id, title: title + ' · 验证记录', kind: 'report', version: 'v0.' + (5 + (i % 4)), ...(i === 15 ? {} : { updatedAt: instant(reportDate, 0, reportTime) }), links: [] });
+      const report = i === 15 ? undefined : syntheticReportInfo(id);
+      documents.push({
+        id: doc2Id,
+        title: title + ' · ' + (report?.suffix ?? '验证记录'),
+        kind: 'report',
+        version: 'v0.' + (5 + (i % 4)),
+        ...(report?.text ? { text: report.text } : {}),
+        ...(i === 15 ? {} : { updatedAt: instant(reportDate, 0, reportTime) }),
+        links: []
+      });
     }
     for (let pi = 0; pi < phases.length; pi += 1) {
       for (let ti = 0; ti < phases[pi].tasks.length; ti += 1) {
@@ -683,6 +688,35 @@ function buildPortfolio(revision: typeof builtinNextGenRevisions[number], receiv
         requirementId: task.requirementId, objectId: task.id, source: 'synthetic-worklog' });
       addEdge(id, task.id, 'about');
     }
+  }
+
+  // Curated chronological worklogs for representative portfolio tasks.
+  // Anchored strictly <= 2026-12-13 (prior week) so observation-week event
+  // counts (week 2026-12-14) and snapshot chronology remain exact.
+  const worklogCeiling = '2026-12-13';
+  const obsMs = Math.min(Date.parse(factObservation), Date.parse('2026-12-13T15:59:59Z'));
+  for (const [taskId, entries] of Object.entries(CURATED_TASK_WORKLOGS)) {
+    const task = requirements.flatMap((r: any) => r.phases).flatMap((p: any) => p.tasks)
+      .find((t: any) => t.id === taskId);
+    if (!task) continue;
+    const anchor = task.actualDate ?? task.plannedDate;
+    if (!anchor) continue;
+    const baseDay = anchor <= worklogCeiling ? anchor : worklogCeiling;
+    entries.forEach((entry, idx) => {
+      const at = instant(baseDay, entry.dayOffset, entry.time);
+      if (Date.parse(at) > obsMs) return;
+      const id = 'WORKLOG-' + taskId + '-' + (idx + 1);
+      events.push({
+        id,
+        type: entry.type,
+        at,
+        label: entry.label,
+        requirementId: task.requirementId,
+        objectId: task.id,
+        source: 'synthetic-worklog'
+      });
+      addEdge(id, task.id, 'about', entry.label);
+    });
   }
 
   // The demo source identifies what the analyst examined at 12:10.

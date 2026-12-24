@@ -1,8 +1,9 @@
-import { msg, term } from '../i18n/locale.ts';
+import { language, msg, term } from '../i18n/locale.ts';
 import { activityState, keyOf, md, type Target } from '../domain/data.ts';
 import { clamp, projection, unit, type Branch, type Leaf, type Stop } from '../domain/geometry.ts';
 import { eventLinks } from '../domain/eventLinks.ts';
 import { eventText, strands, taskMoments, tone, type Moment } from '../domain/moments.ts';
+import { extractDocClauses, extractDocExcerpt } from './focusSpotlight.ts';
 import { stageContext } from '../layers/layerView.ts';
 import { packCaptions } from '../domain/rail.ts';
 import { icon, type UI } from '../shell/ui.ts';
@@ -18,13 +19,25 @@ function material(ui: UI, item: Leaf, historical: boolean, inline = false) {
     : historical && agent.status === 'pending-confirmation' ? msg('历史待确认（任务已结束）') : term(activityState[agent.status])
     : doc ? msg('更新 · ') + doc.version : inline ? msg('证据') : msg('采集证据');
   const title = [item.title, item.detail, item.source, agent?.summary].filter(Boolean).join(' · ');
-  return h('button', { type: 'button', className: 'wn-asset', key: item.key,
+  const excerpt = !inline && doc?.text?.trim() ? extractDocExcerpt(doc.text) : '';
+  const clauses = !inline && ui.nav.gutter && doc?.text?.trim() ? extractDocClauses(doc.text).slice(0, 3) : undefined;
+  const en = language() === 'en';
+  const btn = h('button', { type: 'button', className: 'wn-asset', key: clauses?.length ? undefined : item.key,
     'data-spot': recommended ? item.id : undefined, 'aria-description': recommended ? mark.reason : undefined,
     'data-object': item.id, 'data-agent-hint': agent && item.id, 'data-observed': doc?.updatedAt ?? agent?.at ?? v.evidence.get(item.id)?.observedAt, 'data-muted': !!muted,
     title, 'aria-label': title + ' · ' + context, onClick: () => open(item) },
     icon(h, item.kind, 16),
     inline ? doc ? item.title.replace(/^.*? · /, '') + ' ' + doc.version : msg('查看证据') :
-      h('span', null, h('b', null, item.title), h('small', null, context, agent && msg(' · 仅供参考'))));
+      h('span', null, h('b', null, item.title), h('small', null, context, agent && msg(' · 仅供参考')),
+        !!excerpt && h('em', { className: 'wn-asset-excerpt' }, excerpt)));
+  if (!clauses?.length) return btn;
+  return h('div', { key: item.key, className: 'wn-asset-wrap' },
+    btn,
+    h('div', { className: 'wn-clause-row', role: 'group',
+      'aria-label': (en ? 'Jump to clause in ' : '直达条款 · ') + item.title },
+    clauses.map(clause => h('button', { key: clause, type: 'button', className: 'wn-clause-chip', 'data-clause': clause,
+      title: (en ? 'Open at "' : '打开并定位到「') + clause + (en ? '"' : '」'),
+      onClick: () => open({ kind: 'document', id: item.id, req: v.documentOrigin(item.id, item.req) ?? item.req, match: clause }) }, clause))));
 }
 
 function scope(m: Moment) {
@@ -126,7 +139,7 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
             h('button', { type: 'button', 'data-add-layer': 'activity',
               onClick: () => ui.layers.select([...ui.layers.enabled!, 'changes']) }, msg('显示任务记录'))),
         nav.local && stageContext(ui, nav.local))
-      : !ui.layers.enabled && !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, msg('暂无任务执行记录')),
+      : !ui.layers.enabled && !moments.length && !references.length && h('p', { className: 'wn-no-activities' }, msg('暂无任务执行记录')),
     !!references.length && h('div', { className: 'wn-references' },
       references.map(item => material(ui, item, historical))));
 }
