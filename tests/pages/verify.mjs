@@ -337,7 +337,12 @@ try {
     const selected = await migration('focus');
     await expect(selected).toHaveAccessibleName(/迁移测试.*阶段计划 12\/13 – 12\/16.*实际开始.*结束未知.*任务覆盖/);
     await expect(app.locator('[data-stage-open="PH-104-4"][data-source=actual]')).toBeVisible();
-    await expect(app.locator('[data-stage-time], [data-stage-extra]').filter({ hasText: /实际开始 12\/13 09:00 · 结束未知/ })).toBeVisible();
+    const expectedActualStart = await page.evaluate(() => {
+      const d = new Date('2026-12-13T01:00:00Z');
+      const p = n => String(n).padStart(2, '0');
+      return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    });
+    await expect(app.locator('[data-stage-time], [data-stage-extra]').filter({ hasText: `实际开始 ${expectedActualStart} · 结束未知` })).toBeVisible();
     const painted = await selected.locator(':scope > span').boundingBox();
     const pixels = await app.evaluate(el => +el.dataset.depth * +el.dataset.timeScale * 48);
     assert.ok(Math.abs(painted.width - 4 * pixels) < 1, 'paint all four days under the same ruler');
