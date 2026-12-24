@@ -116,6 +116,9 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-scene-new { width: 28px; height: 28px; color: var(--muted); flex: none; border-radius: 6px }
   & .wn-scene-bar .wn-scene-new { border: 1px solid var(--line); background: var(--paper) }
   & .wn-scene-bar .wn-scene-new:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-line) }
+  & .wn-scene-item { transition: background-color .14s ease, border-color .14s ease, color .14s ease; box-shadow: inset 0 -2px 0 transparent }
+  & .wn-scene-item[data-scene-active=true] { box-shadow: inset 0 -2px 0 var(--accent) }
+  & .wn-scene-tab:focus-visible, & .wn-scene-close:focus-visible, & .wn-scene-bar .wn-scene-new:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
   & .wn-head [data-exit-workspace] { color: var(--accent); font-weight: 600; min-height: 34px; padding-inline: 5px; border-radius: 7px; background: var(--accent-bg) }
   & .wn-logo { display: grid; place-items: center; width: 32px; height: 32px; color: #fff;
     background: #007867; border-radius: 10px; box-shadow: inset 0 1px 1px #ffffff44 }
@@ -572,6 +575,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     & .wn-legend div span:nth-child(4) { display: none }
   }
 }
+@container (max-width: 970px) { .wn .wn-head .wn-scene-new { width: 30px; height: 30px } }
+@container (max-width: 710px) { .wn .wn-head .wn-scene-new { display: none } }
 @container (min-width: 601px) and (max-width: 959px) {
   .wn .wn-head .wn-brand, .wn .wn-head .wn-separator, .wn .wn-head .wn-mine-word { display: none }
 }

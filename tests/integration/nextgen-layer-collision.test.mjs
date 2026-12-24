@@ -326,7 +326,7 @@ test('layoutVisibleRows: 200-req / 2000-task model, 20 visible rows within frame
   const full = layoutVisibleRows(slices, build, hud, viewportWidth);
   const fullMs = performance.now() - t0;
   console.log(`[bench] 20 visible rows: median ${median.toFixed(3)}ms, max ${worst.toFixed(3)}ms; all 200 rows: ${fullMs.toFixed(3)}ms`);
-  assert.ok(median < 50, 'visible-window layout median ' + median + 'ms');
+  assert.ok(median < 2, 'visible-window layout median ' + median.toFixed(3) + 'ms exceeds 2ms frame budget');
   assert.equal(last.size, 20);
   assert.equal(full.size, 200);
   assert.deepEqual([...run()], [...last], 'deterministic');
@@ -346,5 +346,83 @@ test('layoutVisibleRows: 200-req / 2000-task model, 20 visible rows within frame
       assert.ok(p.box.y - p.box.h / 2 >= s.yTop && p.box.y + p.box.h / 2 <= s.yTop + s.heightPx);
       assert.ok(p.box.x - p.box.w / 2 <= p.candidate.anchorX && p.candidate.anchorX <= p.box.x + p.box.w / 2);
     }
+  }
+});
+
+test('mergeAcrossLayers: false isolates personal my-work clusters from generic facts at the same anchor', () => {
+  const x = xOf(40);
+  const sameDay = D0 + 3;
+  const mine1 = fact('MY-1', sameDay, 10, ['my-work', 'tasks']);
+  const mine2 = fact('MY-2', sameDay + 0.1, 6, ['my-work', 'tasks']);
+  const generic1 = fact('GEN-1', sameDay, 9, ['tasks']);
+  const generic2 = fact('GEN-2', sameDay + 0.05, 5, ['deliverables']);
+  const generic3 = fact('GEN-3', D0 + 7, 8, ['tasks']);
+  const all = [mine1, mine2, generic1, generic2, generic3];
+
+  const isolatedRule = {
+    strategy: 'spatial-cluster',
+    minSpacingPx: 80,
+    maxSpacingPx: 140,
+    representative: 'highest-priority',
+    mergeAcrossLayers: false
+  };
+  const sharedRule = {
+    strategy: 'spatial-cluster',
+    minSpacingPx: 80,
+    maxSpacingPx: 140,
+    representative: 'highest-priority',
+    mergeAcrossLayers: true
+  };
+
+  // Partition into isolated (mergeAcrossLayers: false) vs mergeable buckets
+  const clusterWithIsolation = items => {
+    const isolated = items.filter(f => f.groups.includes('my-work'));
+    const shared = items.filter(f => !f.groups.includes('my-work'));
+    const mineGroups = aggregateSpatialCluster(isolated, x, 600, isolatedRule, 100);
+    const sharedGroups = aggregateSpatialCluster(shared, x, 600, sharedRule, 100);
+    return { mineGroups, sharedGroups };
+  };
+
+  const base = clusterWithIsolation(all);
+  assert.equal(base.mineGroups.length, 1);
+  assert.deepEqual(base.mineGroups[0].facts.map(f => f.target.id), ['MY-1', 'MY-2']);
+  assert.equal(base.mineGroups[0].anchorX, x(sameDay), 'my-work keeps exact anchorX');
+  assert.equal(base.mineGroups[0].facts.some(f => f.target.id.startsWith('GEN-')), false);
+
+  assert.equal(base.sharedGroups.length, 2);
+  assert.deepEqual(base.sharedGroups[0].facts.map(f => f.target.id), ['GEN-1', 'GEN-2']);
+  assert.equal(base.sharedGroups[0].anchorX, x(sameDay), 'generic cluster keeps exact anchorX');
+  assert.deepEqual(base.sharedGroups[1].facts.map(f => f.target.id), ['GEN-3']);
+
+  // Strictly permutation-invariant across 20 shuffles
+  for (let seed = 1; seed <= 20; seed++) {
+    assert.deepEqual(clusterWithIsolation(shuffle(all, seed)), base, 'seed ' + seed);
+  }
+
+  // Feeding isolated my-work + generic groups at the same anchor into solveRowCollisions
+  // guarantees my-work (priority 90) wins the primary slot and generic facts stay reachable.
+  const row = slice('R-1', 0, 170);
+  const candidates = [
+    ...base.mineGroups.map(g => candidate('my-work/' + g.facts[0].key, {
+      layerId: 'my-work', priority: 90, anchorX: g.anchorX, y: 85, w: 120, h: 22,
+      minW: 54, anchored: true, offsets: [[0, -34], [0, 34]], facts: g.facts
+    })),
+    ...base.sharedGroups.map(g => candidate('tasks/' + g.facts[0].key, {
+      layerId: 'tasks', priority: 76, anchorX: g.anchorX, y: 85, w: 120, h: 22,
+      minW: 54, anchored: true, offsets: [[0, -34], [0, 34]], facts: g.facts
+    }))
+  ];
+  const solved = solveRowCollisions(row, candidates, [], [], 600);
+  const byKey = new Map(solved.placed.map(p => [p.candidate.key, p]));
+  const minePlaced = byKey.get('my-work/' + mine1.key);
+  const genPlaced = byKey.get('tasks/' + generic1.key);
+  assert.ok(minePlaced, 'my-work group placed');
+  assert.equal(minePlaced.box.y, 51, 'my-work claims primary upper slot');
+  assert.ok(genPlaced, 'co-located generic group takes alternate offset instead of being swallowed');
+  assert.equal(genPlaced.box.y, 119, 'generic group moves cleanly to lower slot at same anchorX');
+  assert.equal(minePlaced.candidate.anchorX, x(sameDay));
+  assert.equal(genPlaced.candidate.anchorX, x(sameDay));
+  for (let seed = 1; seed <= 10; seed++) {
+    assert.deepEqual(solveRowCollisions(row, shuffle(candidates, seed), [], [], 600), solved, 'collision seed ' + seed);
   }
 });

@@ -64,7 +64,17 @@ export const layerStyles = `
   & .wn-layer-chip > span { display: flex; align-items: center; min-width: 0; gap: 5px }
   & .wn-layer-chip span span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
   & .wn-layer-chip :is(svg,b) { flex: none; color: var(--muted) }
-  & .wn-label.wn-layer-chip[data-risk=true] { color: var(--warning); background: color-mix(in srgb,var(--warning) 7%,var(--paper)) }
+  & .wn-label.wn-layer-chip[data-layer-tone=agent] { color: var(--purple); background: color-mix(in srgb,var(--purple) 9%,var(--paper));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--purple) 22%,transparent) }
+  & .wn-layer-chip[data-layer-tone=agent] :is(svg,b) { color: var(--purple) }
+  & .wn-label.wn-layer-chip[data-layer-tone=personal] { color: var(--accent); background: color-mix(in srgb,var(--accent) 9%,var(--paper));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 24%,transparent) }
+  & .wn-layer-chip[data-layer-tone=personal] :is(svg,b) { color: var(--accent) }
+  & .wn-label.wn-layer-chip[data-layer-tone=deliverable] { background: var(--paper); box-shadow: inset 0 0 0 1px var(--line) }
+  & .wn-label.wn-layer-chip[data-layer-tone=change] { color: var(--blue); background: color-mix(in srgb,var(--blue) 8%,var(--paper)) }
+  & .wn-layer-chip[data-layer-tone=change] svg { color: var(--blue) }
+  & .wn-label.wn-layer-chip[data-risk=true] { color: var(--warning); background: color-mix(in srgb,var(--warning) 7%,var(--paper));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--warning) 24%,transparent) }
   & .wn-layer-chip[data-risk=true] svg { color: var(--warning) }
   & .wn-layer-chip i { position: absolute; left: var(--tick); height: 4px; width: 2px; top: -2px; border-radius: 1px; background: var(--muted) }
   & .wn-layer-chip:is(:hover,:focus-visible) { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent) }

@@ -535,3 +535,90 @@ test('multi-scene bundles persist per-scene layerPreset + enabled and fail close
   assert.equal(stored.has(sceneKey(v)), false);
   assert.equal(stored.has(sceneKey(v) + ':scenes'), false);
 });
+
+test('abort-reason storage fence: reload/reconnect/error preserve sessionStorage; revocation/default/viewer-mismatch wipe it', t => {
+  const stored = mockSessionStorage(t);
+  const v = make(1);
+  stored.set('unrelated-app-key', 'keep-me');
+
+  // Non-revocation host lifecycle teardowns end all in-memory scenes synchronously
+  // while preserving sessionStorage so reload/reconnect restores the user's bookmark.
+  for (const reason of ['loading', 'recovering', 'error']) {
+    const ctrl = new AbortController();
+    const m = createWorkspaceSessionManager(v, [], ctrl.signal);
+    const activeRef = m.active;
+    assert.equal(m.active.visit({ kind: 'requirement', id: 'R-104' }), 'done');
+    assert.equal(m.create('second'), 'second');
+    assert.equal(m.switchTo('second'), 'done');
+    const secondRef = m.active;
+    assert.equal(m.active.applyPreset('risks'), 'done');
+    saveSceneBundle(v, m.exportBundle(), m.allowedLayerIds(), m.allowedPresetIds());
+    assert.ok(stored.has(sceneKey(v)), reason + ': single key saved');
+    assert.ok(stored.has(sceneKey(v) + ':scenes'), reason + ': bundle key saved');
+
+    ctrl.abort(reason);
+    assert.equal(m.status, 'revoked', reason + ': manager ended');
+    assert.equal(m.active, undefined);
+    assert.equal(m.list().length, 0);
+    assert.equal(activeRef.status, 'revoked');
+    assert.equal(secondRef.status, 'revoked');
+    assert.ok(stored.has(sceneKey(v)), reason + ': single key preserved');
+    assert.ok(stored.has(sceneKey(v) + ':scenes'), reason + ': bundle key preserved');
+
+    // Reconnecting into a fresh manager restores the preserved multi-scene bundle cleanly
+    const reconnected = createWorkspaceSessionManager(v);
+    const loaded = loadSceneBundle(v, reconnected.allowedLayerIds(), reconnected.allowedPresetIds());
+    assert.ok(loaded, reason + ': bundle loads after reconnect');
+    assert.equal(reconnected.restoreBundle(loaded), true);
+    assert.equal(reconnected.activeId, 'second');
+    assert.equal(reconnected.active.context().layerPreset, 'risks');
+    assert.equal(reconnected.switchTo('default'), 'done');
+    assert.equal(reconnected.active.context().camera.key, 'R-104');
+    reconnected.dispose();
+  }
+
+  // Plain abort (no reason) and every revocation/quarantine/legacy/unknown reason fail closed:
+  // end all scenes synchronously AND wipe both single & bundle storage keys.
+  for (const reason of [undefined, 'revoked', 'revoking', 'quarantined', 'legacy', 'unexpected-reason']) {
+    const ctrl = new AbortController();
+    const m = createWorkspaceSessionManager(v, [], ctrl.signal);
+    const firstRef = m.active;
+    assert.equal(m.create('bg'), 'bg');
+    assert.equal(m.switchTo('bg'), 'done');
+    const bgRef = m.active;
+    saveSceneBundle(v, m.exportBundle(), m.allowedLayerIds(), m.allowedPresetIds());
+    assert.ok(stored.has(sceneKey(v)));
+    assert.ok(stored.has(sceneKey(v) + ':scenes'));
+
+    if (reason === undefined) ctrl.abort();
+    else ctrl.abort(reason);
+
+    assert.equal(m.status, 'revoked', String(reason) + ': manager revoked');
+    assert.equal(m.list().length, 0);
+    assert.equal(firstRef.status, 'revoked');
+    assert.equal(bgRef.status, 'revoked');
+    assert.equal(stored.has(sceneKey(v)), false, String(reason) + ': single key wiped');
+    assert.equal(stored.has(sceneKey(v) + ':scenes'), false, String(reason) + ': bundle key wiped');
+    assert.equal(stored.get('unrelated-app-key'), 'keep-me');
+  }
+
+  // Cross-viewer replace(otherViewer) also fails closed and wipes both keys
+  const mCross = createWorkspaceSessionManager(v);
+  assert.equal(mCross.create('bg'), 'bg');
+  const firstCross = mCross.active;
+  assert.equal(mCross.switchTo('bg'), 'done');
+  const bgCross = mCross.active;
+  saveSceneBundle(v, mCross.exportBundle(), mCross.allowedLayerIds(), mCross.allowedPresetIds());
+  assert.ok(stored.has(sceneKey(v)));
+  assert.ok(stored.has(sceneKey(v) + ':scenes'));
+
+  const otherViewer = make(1, { personId: 'P-CHEN', binding: 'synthetic-demo' });
+  assert.equal(mCross.replace(otherViewer), 'revoked');
+  assert.equal(mCross.status, 'revoked');
+  assert.equal(mCross.list().length, 0);
+  assert.equal(firstCross.status, 'revoked');
+  assert.equal(bgCross.status, 'revoked');
+  assert.equal(stored.has(sceneKey(v)), false);
+  assert.equal(stored.has(sceneKey(v) + ':scenes'), false);
+  assert.equal(stored.get('unrelated-app-key'), 'keep-me');
+});

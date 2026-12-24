@@ -186,7 +186,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
         h('span', null, msg(' 条未读')))),
     v.snapshot.sourceRevision < 4 && playButton(),
     connection,
-    scenes && renderNewSceneButton(h, scenes.canCreate, scenes.onCreate),
+    scenes && scenes.items.length <= 1 && renderNewSceneButton(h, scenes.canCreate, scenes.onCreate),
     h(LanguagePicker, { choice }),
     control(h, dark ? 'sun' : 'moon', dark ? msg('浅色模式') : msg('深色模式'), switchTheme),
     control(h, 'help', msg('地图操作'), () => toggle('help')));

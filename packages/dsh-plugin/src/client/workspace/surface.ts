@@ -60,7 +60,9 @@ interface Props {
   lifetime?: AbortSignal;
   // A public replay starts at an object in the supplied view, never at a
   // previous tab bookmark. The DSH client does not set this option.
-  replay?: { destination?: Target; sourceNote?: string; onFocusChange?: (id: string) => void };
+  replay?: { destination?: Target; sourceNote?: string; onFocusChange?: (id: string) => void;
+    // Show the scene switcher in a public replay. Replays still never save scenes.
+    allowScenes?: boolean };
   control: (action: Exclude<WorkspaceCommand, 'grant'>) => void;
   canRemember: () => boolean;
   markSeen?: (receipt: string) => void;
@@ -363,9 +365,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     // A restored bundle replaces the active scene after this render's effects
     // were queued. Hold the one-shot destination until the live scene mounts.
     const nativeFor = (current: Session) => native && { ...native, destination: () => manager.active === current ? native.destination() : undefined } as typeof native;
+    // A replay's tour destination is visited once, in the scene that was active
+    // then. A later scene switch must not drag the new scene to it.
+    const visitedDestination = React.useRef<Target | undefined>(undefined);
+    const replayFor = replay && { ...replay, destination: visitedDestination.current === replay.destination ? undefined : replay.destination };
     useReadingSurface(React, { session, root, canvas, v, pending, unread, setUnread, highlightBatch, mark: setLive, announce,
       foreground, compared, details, canRemember, viewRecord, dark, hot, records, layers, detail, reading,
-      level, pageKey, position, matchQuery, replay, native: nativeFor(session), visit });
+      level, pageKey, position, matchQuery, replay: replayFor, native: nativeFor(session), visit });
+    layout(() => { visitedDestination.current = replay?.destination; }, [replay?.destination]);
     useSurfaceKeyboard(React, { session, root, menu, detail, detailCount: details.length, reading, local: !!local, activeAxis,
       px: pr.px, results, pick, cursor, setCursor, returning, toggle, previous, open, visit,
       toggleCompare: session.compare, hideTip: () => showTip(null) });
@@ -378,7 +385,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const phone = nav.handset;
     const playButton = () => renderPlayButton({ h, v, status, schedule, playing, simulate });
     const connection = renderConnectionButton({ h, phone, menu, toggle, status, schedule, playing });
-    const sceneList = replay ? [] : manager.list();
+    const scenesOn = !replay || replay.allowScenes === true;
+    const sceneList = scenesOn ? manager.list() : [];
     // Nothing local to one scene may leak into the next: panes, tips, return
     // paths, expanded records and the cached label groups all belong to it.
     const resetTransient = () => {
@@ -387,7 +395,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       setRecords(false); setDayCursor(undefined); toggleOverview(false); setMineReq(undefined);
       clearRowGroupCache();
     };
-    const scenes: SceneChrome | undefined = replay ? undefined : {
+    const scenes: SceneChrome | undefined = !scenesOn ? undefined : {
       items: sceneList.map((s, i) => ({ id: s.id, active: s.active, label: deriveSceneLabel(s.context, i) })),
       canCreate: sceneList.length < MAX_SCENES,
       onSwitch: id => { resetTransient(); manager.switchTo(id); },

@@ -1,7 +1,7 @@
 import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { layerLabels } from './layerView.ts';
-import { buildRowGeometrySlice, clearRowGroupCache } from './layerRenderer.ts';
+import { buildRowGeometrySlice, clearRowGroupCache, shouldVirtualizeRow } from './layerRenderer.ts';
 import { nameSlot, stageRisk, timelineShortcut, type NameSlot } from './timeline.ts';
 import { assignmentsFor, compactAssignment, taskHint } from './personalPanel.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
@@ -227,6 +227,9 @@ export function routes(ui: UI, overviewOpen = false) {
       onMouseEnter: () => ui.hover(n.key), onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
       style: { ...at(pt.x, pt.y), width: size, height: size }, onClick: click, ...attrs }));
   }
+  const totalRows = nav.visible.length;
+  const hoveredReq = ui.hot ? nav.nodes.get(ui.hot)?.req : undefined;
+  const pinnedReqs = ui.pinned?.size ? new Set([...ui.pinned.values()].map(t => t.req ?? (t.kind === 'requirement' ? t.id : undefined))) : undefined;
   for (const route of nav.visible) {
     const { row, title, finish, stops } = route;
     if (selected?.phase && z > 2 && selected.req !== row.r.id) continue;
@@ -234,6 +237,8 @@ export function routes(ui: UI, overviewOpen = false) {
     const name = r.title;
     const middle = point(route.center);
     const rowHeight = rowPitch * z;
+    const keepMounted = selected?.req === r.id || hoveredReq === r.id || located?.req === r.id || !!pinnedReqs?.has(r.id);
+    if (shouldVirtualizeRow(middle.y, rowHeight / 2, height, totalRows, keepMounted)) continue;
     const slice = buildRowGeometrySlice(route, middle.y, rowHeight);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
     if (nav.inlineRows && !nav.backdrop) {

@@ -82,6 +82,23 @@ export const AUTO_LAYER_SCALE: ScaleBand = {
 /** Explicit-layer scale band matching legacy `smooth(87, 109, pitch)`. */
 export const EXPLICIT_LAYER_SCALE: ScaleBand = DEFAULT_ADAPTER_SCALE;
 
+export type LayerTone = 'risk' | 'agent' | 'personal' | 'deliverable' | 'change';
+
+/** Virtualization decision for large boards (> 24 rows). Boards with <= 24 rows
+ * or pinned/selected/hovered rows are never culled so existing behavior on
+ * standard boards is 100% unchanged. */
+export function shouldVirtualizeRow(
+  y: number,
+  halfHeight: number,
+  viewportHeight: number,
+  totalRows: number,
+  keepMounted: boolean
+): boolean {
+  if (totalRows <= 24 || keepMounted) return false;
+  const overscan = Math.max(240, halfHeight * 4);
+  return y < -overscan || y > viewportHeight + overscan;
+}
+
 /** Label descriptor structurally identical to `layerView.ts:layerLabels` and
  * `routes.ts:Label` so existing renderers can adopt it directly. */
 export type LayerLabelItem = {
@@ -101,6 +118,7 @@ export type LayerLabelItem = {
     'data-layer-group': number;
     'data-layer-size': number;
     'data-risk': boolean;
+    'data-layer-tone'?: LayerTone;
     'data-under-day': boolean | undefined;
   };
   content: unknown;
@@ -127,6 +145,82 @@ const MIN_CHIP_SPAN = 43;
 const FULL_CHIP_SPAN = 73;
 const CHIP_HEIGHT = 24;
 
+function isRiskFact(fact: AdmittedFact): boolean {
+  return fact.priority >= 13;
+}
+
+function layerToneOf(first: AdmittedFact, groupLayerIds: readonly string[], risk: boolean): LayerTone | undefined {
+  if (risk) return 'risk';
+  if (first.target.kind === 'activity' || first.groups.includes('agent-activity')) return 'agent';
+  if (first.groups.includes('my-work') || groupLayerIds.includes('my-work')) return 'personal';
+  if (first.target.kind === 'document' || first.target.kind === 'evidence') return 'deliverable';
+  if (first.target.kind === 'change' || first.target.kind === 'event') return 'change';
+  return undefined;
+}
+
+function aggregateWithSpecSeparation(
+  ui: UI,
+  items: readonly AdmittedFact[],
+  xOfDay: (dayNumber: number) => number,
+  viewportWidth: number,
+  defaultRule: AggregationRule,
+  room: number
+): { groups: AggregatedGroup[]; undated: AdmittedFact[]; overflow: AdmittedFact[] } {
+  const run = (subset: readonly AdmittedFact[], rule: AggregationRule) =>
+    rule.strategy === 'spatial-cluster'
+      ? { ...aggregateSpatialClusterDetailed(subset, xOfDay, viewportWidth, rule, room), overflow: [] as AdmittedFact[] }
+      : aggregateRowFacts(subset, xOfDay, viewportWidth, rule, room, fact => Math.max(57, captionWidth(fact.title) + 26));
+
+  const specs = ui.layers.specs;
+  if (!specs) return run(items, defaultRule);
+
+  // Separate facts belonging to active layers whose spec declares `mergeAcrossLayers: false`
+  // (e.g. `my-work`) so personal-work facts keep their own anchor/group instead of being
+  // swallowed by lower-priority clusters, while preserving exact `anchorX = x(facts[0].when)`.
+  const isolatedBuckets = new Map<string, { rule: AggregationRule; items: AdmittedFact[] }>();
+  const shared: AdmittedFact[] = [];
+  for (const fact of items) {
+    let isolatedId: string | undefined;
+    for (const id of fact.groups) {
+      const spec = specs.get(id);
+      if (spec && spec.aggregate.mergeAcrossLayers === false && ui.layers.isLayerActive(id)) {
+        isolatedId = id;
+        break;
+      }
+    }
+    if (isolatedId) {
+      let bucket = isolatedBuckets.get(isolatedId);
+      if (!bucket) {
+        bucket = { rule: specs.get(isolatedId)!.aggregate, items: [] };
+        isolatedBuckets.set(isolatedId, bucket);
+      }
+      bucket.items.push(fact);
+    } else {
+      shared.push(fact);
+    }
+  }
+
+  if (!isolatedBuckets.size) return run(items, defaultRule);
+
+  const groups: AggregatedGroup[] = [];
+  const undated: AdmittedFact[] = [];
+  const overflow: AdmittedFact[] = [];
+  if (shared.length) {
+    const res = run(shared, defaultRule);
+    groups.push(...res.groups);
+    undated.push(...res.undated);
+    overflow.push(...res.overflow);
+  }
+  for (const { rule, items: bucketItems } of isolatedBuckets.values()) {
+    const res = run(bucketItems, rule);
+    groups.push(...res.groups);
+    undated.push(...res.undated);
+    overflow.push(...res.overflow);
+  }
+  groups.sort((a, b) => a.anchorX - b.anchorX || (a.facts[0]?.key < b.facts[0]?.key ? -1 : a.facts[0]?.key > b.facts[0]?.key ? 1 : 0));
+  return { groups, undated, overflow };
+}
+
 /** Build per-row layer chip candidates from a `RowGeometrySlice` using
  * `layerAggregate.ts` and `collisionEngine.ts:evaluateSliceScale`. Preserves
  * every `data-*` attribute, key, anchor, and click handler expected by
@@ -151,10 +245,11 @@ export function buildLayerLabelCandidates(
   const rule = options.rule ?? DEFAULT_ADAPTER_AGGREGATION;
   const xOfDay = (dayNumber: number) => x(dayNumber * unit);
 
-  const aggregated =
-    rule.strategy === 'spatial-cluster'
+  const aggregated = options.rule
+    ? rule.strategy === 'spatial-cluster'
       ? { ...aggregateSpatialClusterDetailed(items, xOfDay, nav.d.width, rule, room), overflow: [] as AdmittedFact[] }
-      : aggregateRowFacts(items, xOfDay, nav.d.width, rule, room, fact => Math.max(57, captionWidth(fact.title) + 26));
+      : aggregateRowFacts(items, xOfDay, nav.d.width, rule, room, fact => Math.max(57, captionWidth(fact.title) + 26))
+    : aggregateWithSpecSeparation(ui, items, xOfDay, nav.d.width, rule, room);
 
   if (options.cacheGroups !== false) cacheRowGroups(req, aggregated.groups);
 
@@ -199,13 +294,15 @@ export function buildLayerLabelCandidates(
       .join(' · ');
     const keys = facts.map(f => f.key);
     const key = groupLabelKey(keys);
-    const risk = first.priority >= 13;
+    const risk = isRiskFact(first) || (first.target.kind === 'task' && !!ui.v.tasks.get(first.target.id)?.reference?.stale);
+    const tone = layerToneOf(first, layerIds, risk);
     const underDay = dayCursor == null ? undefined : facts.some(f => Number.isFinite(f.when) && Math.floor(f.when!) === dayCursor);
     const props = {
       'data-layer-req': req,
       'data-layer-group': i,
       'data-layer-size': facts.length,
       'data-risk': risk,
+      'data-layer-tone': tone,
       'data-under-day': underDay
     };
     const priority = 63 + first.priority;

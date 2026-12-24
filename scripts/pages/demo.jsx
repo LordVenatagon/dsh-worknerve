@@ -106,7 +106,7 @@ function Demo({ mode, reset }) {
     }
   };
   const replay = useMemo(() => {
-    if (mode === 'calendar') return { destination: visit, onFocusChange: setFocused };
+    if (mode === 'calendar') return { destination: visit, onFocusChange: setFocused, allowScenes: true };
     const scene = replays[destination];
     return scene.sourceNote ? { ...scene, sourceNote: msg(scene.sourceNote) } : scene;
   }, [destination, language, mode, visit]);
