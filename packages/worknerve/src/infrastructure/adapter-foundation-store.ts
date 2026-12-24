@@ -264,6 +264,14 @@ function initBusinessSchema(businessDb: SqliteDatabaseLike): void {
       payload_json TEXT NOT NULL,
       PRIMARY KEY (subject, hint_id)
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS personal_custom_layers (
+      subject TEXT NOT NULL,
+      layer_id TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (subject, layer_id)
+    ) STRICT;
   `);
 
   // Seamless migration for pre-P0-5 databases that lacked scope_key in source_checkpoints.
@@ -466,6 +474,29 @@ export function createAdapterFoundationStore(
 
   const deleteSubjectLinkHintsStmt = businessDb.prepare(`
     DELETE FROM synced_link_hints WHERE subject = ?
+  `);
+
+  const upsertPersonalLayerStmt = businessDb.prepare(`
+    INSERT INTO personal_custom_layers (subject, layer_id, spec_json, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(subject, layer_id) DO UPDATE SET
+      spec_json = excluded.spec_json,
+      updated_at = excluded.updated_at
+  `);
+
+  const selectSubjectPersonalLayersStmt = businessDb.prepare(`
+    SELECT subject, layer_id, spec_json, updated_at
+    FROM personal_custom_layers
+    WHERE subject = ?
+    ORDER BY layer_id ASC
+  `);
+
+  const deletePersonalLayerStmt = businessDb.prepare(`
+    DELETE FROM personal_custom_layers WHERE subject = ? AND layer_id = ?
+  `);
+
+  const deleteSubjectPersonalLayersStmt = businessDb.prepare(`
+    DELETE FROM personal_custom_layers WHERE subject = ?
   `);
 
   const deleteSubjectCheckpointsStmt = businessDb.prepare(`
@@ -754,6 +785,7 @@ export function createAdapterFoundationStore(
       deleteSubjectEntitiesStmt.run(subject);
       deleteSubjectLinkHintsStmt.run(subject);
       deleteSubjectCheckpointsStmt.run(subject);
+      deleteSubjectPersonalLayersStmt.run(subject);
     });
     runInTransaction(credentialDb, () => {
       deleteSubjectCredentialsStmt.run(subject);
@@ -766,10 +798,42 @@ export function createAdapterFoundationStore(
       deleteSubjectEntitiesStmt.run(subject);
       deleteSubjectLinkHintsStmt.run(subject);
       deleteSubjectCheckpointsStmt.run(subject);
+      deleteSubjectPersonalLayersStmt.run(subject);
     });
     runInTransaction(credentialDb, () => {
       deleteSubjectCredentialsStmt.run(subject);
     });
+  }
+
+  function savePersonalLayer(subject: string, layerId: string, specJson: string, updatedAt: string): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertPersonalLayerStmt.run(subject, layerId, specJson, updatedAt);
+    });
+  }
+
+  function deletePersonalLayer(subject: string, layerId: string): boolean {
+    ensureOpen();
+    return runInTransaction(businessDb, () => {
+      const res = deletePersonalLayerStmt.run(subject, layerId);
+      return Number(res.changes) > 0;
+    });
+  }
+
+  function loadPersonalLayers(subject: string): readonly Readonly<{
+    subject: string;
+    layerId: string;
+    specJson: string;
+    updatedAt: string;
+  }>[] {
+    ensureOpen();
+    const rows = selectSubjectPersonalLayersStmt.all(subject) as Row[];
+    return Object.freeze(rows.map(row => Object.freeze({
+      subject: asString(row.subject, 'subject'),
+      layerId: asString(row.layer_id, 'layer_id'),
+      specJson: asString(row.spec_json, 'spec_json'),
+      updatedAt: asString(row.updated_at, 'updated_at')
+    })));
   }
 
   function saveCredential(record: PersistedPersonalCredentialInput): void {
@@ -858,6 +922,9 @@ export function createAdapterFoundationStore(
     clearSubjectSyncedState,
     revokeSubjectAtomic,
     purgeInactiveSubjectData,
+    savePersonalLayer,
+    deletePersonalLayer,
+    loadPersonalLayers,
     saveCredential,
     deleteCredential,
     deleteSubjectCredentials,

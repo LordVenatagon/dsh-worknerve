@@ -60,6 +60,7 @@ const LIVE_WORKSHOP_ALLOWED_TOOLS = [
   'worknerve_workshop_discover',
   'worknerve_workshop_probe_portal',
   'worknerve_workshop_assemble_adapter',
+  'worknerve_workshop_define_layer',
   'worknerve_enterprise_workshop',
   'skill'
 ];
@@ -907,6 +908,10 @@ async function parseOperatorCommand(line, defaultSubject) {
   if (cmd === 'graph') {
     const subject = tokens[1] ?? defaultSubject;
     return { cmd: 'graph', payload: subject ? { subject } : {} };
+  }
+  if (cmd === 'layers') {
+    const subject = tokens[1] ?? defaultSubject;
+    return { cmd: 'layers', payload: subject ? { subject } : {} };
   }
   if (cmd === 'standards') {
     const subject = tokens[1] ?? defaultSubject;

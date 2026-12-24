@@ -451,6 +451,46 @@ export type ConsumptionHint = Readonly<{
   constraints?: readonly string[];
 }>;
 
+/**
+ * Declarative custom workbench layer specification (ADR-0005 Workshop capability).
+ * Purely declarative filter & presentation metadata — zero executable code,
+ * zero inline secrets, strictly evaluated over already-authorized subject facts.
+ */
+export type CustomLayerScope = 'enterprise' | 'personal';
+
+export type CustomLayerPresentation = 'timeline-track' | 'overlay-band' | 'side-feed' | 'badge-alert';
+
+export type CustomLayerFilter = Readonly<{
+  entityKinds?: readonly NormalizedEntityKind[];
+  sourceInstanceIds?: readonly string[];
+  resourceTypes?: readonly string[];
+  groupKeys?: readonly string[];
+  taskTypes?: readonly string[];
+  standaloneOnly?: boolean;
+  linkedOnly?: boolean;
+  completionStates?: readonly NormalizedState['completion'][];
+  phases?: readonly string[];
+  deliveryStatuses?: readonly DeliveryRecordCandidate['status'][];
+  calendarRoles?: readonly CalendarRole[];
+  includeRelations?: boolean;
+  includeAmbiguitiesOnly?: boolean;
+  ownerRefs?: readonly string[];
+  titleContains?: string;
+}>;
+
+export type CustomLayerSpec = Readonly<{
+  layerId: string;
+  version: string;
+  title: string;
+  description?: string;
+  presentation: CustomLayerPresentation;
+  defaultVisible: boolean;
+  order: number;
+  filter: CustomLayerFilter;
+  groupKey: string;
+  evidenceRefs?: readonly string[];
+}>;
+
 /** Layer 6: Verification fixtures, evidence and governance metadata. */
 export type AdapterTestFixture = Readonly<{
   fixtureId: string;
@@ -491,6 +531,8 @@ export type TrustedAssetPackageManifest = Readonly<{
   calendarPolicy?: CalendarPolicySpec;
   authorities: readonly AuthorityDeclaration[];
   consumptionHints: readonly ConsumptionHint[];
+  /** Optional enterprise-shared declarative custom workbench layer presets (Layer 6). */
+  layers?: readonly CustomLayerSpec[];
   /** Reserved non-secret resource refs for future system-level outbound plugins. */
   resourceDescriptors?: readonly SystemResourceDescriptorRef[];
   fixtures: readonly AdapterTestFixture[];
@@ -694,6 +736,46 @@ export function validatePluginManifest(manifest: unknown): Readonly<{ ok: true }
   return { ok: true };
 }
 
+const CUSTOM_LAYER_PRESENTATIONS = new Set<CustomLayerPresentation>([
+  'timeline-track',
+  'overlay-band',
+  'side-feed',
+  'badge-alert'
+]);
+
+export function validateCustomLayerSpec(
+  layer: unknown
+): Readonly<{ ok: true } | { ok: false; reason: string; path?: string }> {
+  if (!layer || typeof layer !== 'object' || Array.isArray(layer)) {
+    return { ok: false, reason: 'custom-layer-not-object' };
+  }
+  const secretHit = findForbiddenSecretPath(layer);
+  if (secretHit) return { ok: false, reason: 'forbidden-inline-secret', path: secretHit };
+  const l = layer as Partial<CustomLayerSpec>;
+  if (!isValidIdentifier(l.layerId) || !isValidIdentifier(l.version) || !isValidIdentifier(l.groupKey)) {
+    return { ok: false, reason: 'invalid-custom-layer-identity' };
+  }
+  if (typeof l.title !== 'string' || l.title.trim().length === 0 || l.title.length > 120) {
+    return { ok: false, reason: 'invalid-custom-layer-title' };
+  }
+  if (!l.presentation || !CUSTOM_LAYER_PRESENTATIONS.has(l.presentation)) {
+    return { ok: false, reason: 'invalid-custom-layer-presentation' };
+  }
+  if (typeof l.defaultVisible !== 'boolean' || typeof l.order !== 'number' || !Number.isFinite(l.order)) {
+    return { ok: false, reason: 'invalid-custom-layer-display' };
+  }
+  if (!l.filter || typeof l.filter !== 'object' || Array.isArray(l.filter)) {
+    return { ok: false, reason: 'invalid-custom-layer-filter' };
+  }
+  if (l.filter.standaloneOnly === true && l.filter.linkedOnly === true) {
+    return { ok: false, reason: 'conflicting-custom-layer-task-filter' };
+  }
+  if (l.filter.titleContains !== undefined && (typeof l.filter.titleContains !== 'string' || l.filter.titleContains.length > 120)) {
+    return { ok: false, reason: 'invalid-custom-layer-title-filter' };
+  }
+  return { ok: true };
+}
+
 export function validateAssetPackageManifest(
   manifest: unknown
 ): Readonly<{ ok: true } | { ok: false; reason: string; path?: string }> {
@@ -761,6 +843,21 @@ export function validateAssetPackageManifest(
         typeof std.title !== 'string' || std.title.trim().length === 0 ||
         !Array.isArray(std.rules) || std.rules.length === 0) {
       return { ok: false, reason: 'invalid-enterprise-standard' };
+    }
+  }
+  if (m.layers !== undefined) {
+    if (!Array.isArray(m.layers)) return { ok: false, reason: 'invalid-custom-layers-array' };
+    const seenLayerIds = new Set<string>();
+    for (let i = 0; i < m.layers.length; i += 1) {
+      const check = validateCustomLayerSpec(m.layers[i]);
+      if (!check.ok) {
+        return { ok: false, reason: check.reason, path: `layers[${i}]${check.path ? '.' + check.path : ''}` };
+      }
+      const id = m.layers[i]!.layerId;
+      if (seenLayerIds.has(id)) {
+        return { ok: false, reason: 'duplicate-custom-layer-id', path: `layers[${i}].layerId` };
+      }
+      seenLayerIds.add(id);
     }
   }
   return { ok: true };

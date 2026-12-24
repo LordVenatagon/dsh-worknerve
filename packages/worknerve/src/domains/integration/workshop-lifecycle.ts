@@ -53,6 +53,7 @@ export type AssembleEnterpriseSubstrateInput = Readonly<{
   calendarPolicy?: CalendarPolicySpec;
   authorities: readonly AuthorityDeclaration[];
   consumptionHints: readonly ConsumptionHint[];
+  layers?: TrustedAssetPackageManifest['layers'];
   resourceDescriptors?: readonly SystemResourceDescriptorRef[];
   fixtures: readonly AdapterTestFixture[];
   evidenceRefs: readonly string[];
@@ -359,6 +360,7 @@ export async function assembleEnterpriseSubstrate(
     ...(input.calendarPolicy !== undefined ? { calendarPolicy: input.calendarPolicy } : {}),
     authorities: Object.freeze([...input.authorities]),
     consumptionHints: Object.freeze([...input.consumptionHints]),
+    ...(input.layers !== undefined ? { layers: Object.freeze([...input.layers]) } : {}),
     ...(input.resourceDescriptors !== undefined
       ? { resourceDescriptors: Object.freeze([...input.resourceDescriptors]) }
       : {}),
@@ -664,8 +666,12 @@ export function planWorkshopUpdate(
   const hintsChanged =
     canonicalStableJson(previousManifest.consumptionHints) !==
     canonicalStableJson(nextManifest.consumptionHints);
+  const layersChanged =
+    canonicalStableJson(previousManifest.layers ?? []) !==
+    canonicalStableJson(nextManifest.layers ?? []);
   if (policyChanged) changedStandards.push('calendar-policy');
   if (hintsChanged) changedStandards.push('consumption-hints');
+  if (layersChanged) changedStandards.push('custom-layers');
   changedStandards.sort();
 
   // Detect fine-grained interpretation / drift changes.

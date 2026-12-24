@@ -27,8 +27,9 @@ Build contract-driven, zero-secret enterprise adapter substrates by reusing offi
 When running inside DSH Workshop, use this compact 3-step tool loop:
 1. `worknerve_workshop_discover` — get exact SDK plugin IDs, `allowedOperations`, and schema vocabulary (never guess).
 2. `worknerve_workshop_probe_portal` — capture zero-secret structural & semantic clues from self-built portals.
-3. `worknerve_workshop_assemble_adapter` — validate, compute canonical SHA-256 digest, and write `candidate-unapproved` `manifest.json` + `digest.sha256` for external review (never self-approve).
-4. `worknerve_enterprise_workshop` — read-only post-install `check`, `sync`, `todo`, `standards`, and `status`.
+3. `worknerve_workshop_assemble_adapter` — validate, compute canonical SHA-256 digest, and write `candidate-unapproved` `manifest.json` + `digest.sha256` (including optional Layer 6 enterprise `layers[]` presets) for external review (never self-approve).
+4. `worknerve_workshop_define_layer` — author, validate, preview, or save declarative custom workbench layers (`personal-save` to subject-isolated SQLite, or `enterprise-preview` for manifest inclusion).
+5. `worknerve_enterprise_workshop` — read-only post-install `check`, `sync`, `todo`, `layers`, `standards`, and `status`.
 
 ## Prerequisites
 

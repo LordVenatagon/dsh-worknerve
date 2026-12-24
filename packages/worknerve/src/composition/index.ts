@@ -1812,6 +1812,12 @@ export {
   type ResolvedRelation
 } from '../domains/adapter/correlation-engine.ts';
 export {
+  projectCustomLayers,
+  type ProjectCustomLayersInput,
+  type ProjectedLayerItem,
+  type ProjectedLayerView
+} from '../domains/adapter/layer-projector.ts';
+export {
   type BoundSourceInstance,
   type OpenPluginRegistry
 } from '../domains/adapter/plugin-registry.ts';

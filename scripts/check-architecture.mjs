@@ -18,10 +18,11 @@ const coreRuntimeExports = new Set([
   'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime',
   'openPersistentAdapterFoundation', 'createScopedHttpTransport', 'createWorkshopSession',
   'assembleEnterpriseSubstrate', 'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
-  'computeManifestDigest', 'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin', 'createMattermostPlugin'
+  'computeManifestDigest', 'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin', 'createMattermostPlugin', 'projectCustomLayers'
 ]);
 const coreTypeExports = new Set([
   'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',
+  'ProjectCustomLayersInput', 'ProjectedLayerItem', 'ProjectedLayerView',
   'InstalledPackageSummary', 'LocalCredentialStatusSummary', 'PersistentAdapterFoundation',
   'PersistentAdapterFoundationOptions', 'SubjectGrantInfo', 'StoredPersonalCredential',
   'HttpOperationEndpoint', 'ScopedHttpTransportOptions',

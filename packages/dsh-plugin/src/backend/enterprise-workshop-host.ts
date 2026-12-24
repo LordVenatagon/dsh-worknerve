@@ -7,9 +7,11 @@ import {
   findForbiddenSecretPath,
   isValidSha256Digest,
   validateAssetPackageManifest,
+  validateCustomLayerSpec,
   type AdapterCapabilityKey,
   type AdapterPlugin,
   type CodeActivityCandidate,
+  type CustomLayerSpec,
   type DeliveryRecordCandidate,
   type LinkHint,
   type NormalizedEntityKind,
@@ -33,6 +35,7 @@ import {
   createScopedHttpTransport,
   openPersistentAdapterFoundation,
   planWorkshopUpdate,
+  projectCustomLayers,
   validateSafeRollback,
   type BoundSourceInstance,
   type CorrelationSnapshot,
@@ -43,6 +46,7 @@ import {
   type MultiHopChain,
   type PersistentAdapterFoundation,
   type ProjectedContextAssets,
+  type ProjectedLayerView,
   type ResolvedRelation,
   type RollbackHistoryEntry,
   type RollbackValidationResult,
@@ -76,6 +80,7 @@ export const enterpriseWorkshopTool = 'worknerve_enterprise_workshop';
 export const workshopDiscoverTool = 'worknerve_workshop_discover';
 export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
 export const workshopAssembleAdapterTool = 'worknerve_workshop_assemble_adapter';
+export const workshopDefineLayerTool = 'worknerve_workshop_define_layer';
 export const enterpriseBasePath = '/__worknerve_enterprise';
 export const ENTERPRISE_OFFLINE_PROVIDER = 'worknerve-enterprise-tape';
 export const ENTERPRISE_OFFLINE_MODEL = 'fixed-responses';
@@ -93,6 +98,7 @@ export type EnterpriseIntentAction =
   | 'skills'
   | 'standards'
   | 'todo'
+  | 'layers'
   | 'onboarding'
   | 'check'
   | 'sync'
@@ -320,6 +326,9 @@ export function parseEnterpriseIntent(text: string): EnterpriseIntent {
       return Object.freeze({ action: 'standards' });
     case '待办':
       return Object.freeze({ action: 'todo' });
+    case '图层':
+    case 'layers':
+      return Object.freeze({ action: 'layers' });
     case '引导':
       return Object.freeze({ action: 'onboarding' });
     case '检查连接':
@@ -1739,6 +1748,23 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       };
     }
 
+    function readAuthorizedLayers(subject = activeSubject) {
+      const grant = getActiveGrant(subject);
+      if (!grant) {
+        return {
+          ok: false as const,
+          error: { code: 'revoked', message: `Subject ${subject} is revoked or not authorized` }
+        };
+      }
+      const res = foundation.projectSubjectLayers(subject, grant.accessEpoch, grant.generation);
+      if (!res.ok) return { ok: false as const, error: res.error };
+      return {
+        ok: true as const,
+        subject,
+        layers: res.value
+      };
+    }
+
     async function runCheckForSubject(subject = activeSubject) {
       const grant = getActiveGrant(subject);
       if (!grant) {
@@ -1927,6 +1953,19 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         }
         return renderChatLines(formatTodoLines(res.graph));
       }
+      if (choice.action === 'layers') {
+        const res = readAuthorizedLayers(activeSubject);
+        if (!res.ok) {
+          return renderChatLines([`已拒绝读取自定义图层（${res.error.code}）：当前主体授权无效或已撤销。`]);
+        }
+        const lines = [`自定义工作台图层（共 ${res.layers.length} 个）`];
+        for (const layer of res.layers) {
+          lines.push(
+            `[${layer.scope}/${layer.presentation}${layer.visible ? '/显示' : '/隐藏'}] ${layer.title} (${layer.layerId}) · 命中 ${layer.itemCount} 项`
+          );
+        }
+        return renderChatLines(lines);
+      }
       if (choice.action === 'check') {
         const res = await runCheckForSubject(activeSubject);
         if (!res.ok) {
@@ -2026,6 +2065,14 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
 
     registerGetRoute(`${enterpriseBasePath}/graph`, (_req, res) => {
       const result = readAuthorizedGraph(activeSubject);
+      if (!result.ok) {
+        return sendJson(res, { ok: false, code: result.error.code, error: result.error.message }, 403);
+      }
+      sendJson(res, result, 200);
+    });
+
+    registerGetRoute(`${enterpriseBasePath}/layers`, (_req, res) => {
+      const result = readAuthorizedLayers(activeSubject);
       if (!result.ok) {
         return sendJson(res, { ok: false, code: result.error.code, error: result.error.message }, 403);
       }
@@ -2462,6 +2509,26 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
                 additionalProperties: false
               }
             },
+            layers: {
+              type: 'array',
+              description: 'Optional Layer 6 enterprise-shared declarative custom workbench layer presets.',
+              items: {
+                type: 'object',
+                properties: {
+                  layerId: { type: 'string' },
+                  version: { type: 'string' },
+                  title: { type: 'string' },
+                  description: { type: 'string' },
+                  presentation: { type: 'string', enum: ['timeline-track', 'overlay-band', 'side-feed', 'badge-alert'] },
+                  defaultVisible: { type: 'boolean' },
+                  order: { type: 'number' },
+                  groupKey: { type: 'string' },
+                  filter: { type: 'object' }
+                },
+                required: ['layerId', 'title', 'presentation', 'filter'],
+                additionalProperties: false
+              }
+            },
             evidenceRefs: { type: 'array', items: { type: 'string' } }
           },
           required: ['packageId', 'packageVersion', 'topology'],
@@ -2587,6 +2654,24 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
             };
           }) as unknown as TrustedAssetPackageManifest['authorities'];
 
+          const normalizedLayers = Array.isArray(rec.layers)
+            ? rec.layers.map((raw, idx) => {
+                const item = asRecord(raw) ?? {};
+                const layerId = asNonEmptyString(item.layerId) ?? `layer-${idx + 1}`;
+                return {
+                  version: '1',
+                  defaultVisible: true,
+                  order: (idx + 1) * 10,
+                  groupKey: 'custom-layers',
+                  ...item,
+                  layerId,
+                  title: asNonEmptyString(item.title) ?? layerId,
+                  presentation: asNonEmptyString(item.presentation) ?? 'timeline-track',
+                  filter: asRecord(item.filter) ?? {}
+                };
+              }) as unknown as NonNullable<TrustedAssetPackageManifest['layers']>
+            : undefined;
+
           const assembled = await assembleEnterpriseSubstrate({
             packageId,
             packageVersion,
@@ -2608,6 +2693,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
               : {}),
             authorities: normalizedAuthorities,
             consumptionHints: (Array.isArray(rec.consumptionHints) ? rec.consumptionHints : []) as TrustedAssetPackageManifest['consumptionHints'],
+            ...(normalizedLayers !== undefined ? { layers: normalizedLayers } : {}),
             fixtures: [],
             evidenceRefs: Array.isArray(rec.evidenceRefs) && rec.evidenceRefs.length > 0
               ? rec.evidenceRefs.filter((x): x is string => typeof x === 'string')
@@ -2687,20 +2773,145 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         }
       });
 
-      // Tool 4: Post-install read-only verification & consumption query tool.
+      // Tool 4: Workshop declarative custom layer authoring & live preview.
+      // Supports saving per-subject personal layers to SQLite (never mutating shared
+      // enterprise manifests) and validating/previewing enterprise layer candidates.
+      ctx.tools.register({
+        name: workshopDefineLayerTool,
+        host: 'independent',
+        description: 'Design, validate, preview, or save a declarative custom workbench layer over already-authorized facts. Use mode="personal-save" for a user-local layer (saved to SQLite), mode="personal-delete" to remove a personal layer, or mode="enterprise-preview" to validate & preview a layer candidate for inclusion in assemble_adapter.',
+        parameters: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', enum: ['personal-save', 'personal-delete', 'enterprise-preview'] },
+            layerId: { type: 'string', description: 'Identifier such as layer.risk-freeze or layer.my-mm.' },
+            title: { type: 'string', description: 'Human-readable layer title.' },
+            description: { type: 'string' },
+            presentation: { type: 'string', enum: ['timeline-track', 'overlay-band', 'side-feed', 'badge-alert'] },
+            defaultVisible: { type: 'boolean' },
+            order: { type: 'number' },
+            filter: {
+              type: 'object',
+              description: 'Declarative filter: entityKinds, sourceInstanceIds, resourceTypes, groupKeys, taskTypes, standaloneOnly, linkedOnly, completionStates, phases, deliveryStatuses, calendarRoles, includeRelations, includeAmbiguitiesOnly, ownerRefs, titleContains.',
+              properties: {
+                entityKinds: { type: 'array', items: { type: 'string', enum: ENTITY_KIND_ENUM } },
+                sourceInstanceIds: { type: 'array', items: { type: 'string' } },
+                resourceTypes: { type: 'array', items: { type: 'string' } },
+                groupKeys: { type: 'array', items: { type: 'string' } },
+                taskTypes: { type: 'array', items: { type: 'string' } },
+                standaloneOnly: { type: 'boolean' },
+                linkedOnly: { type: 'boolean' },
+                completionStates: { type: 'array', items: { type: 'string', enum: ['not-complete', 'complete', 'cancelled', 'unknown'] } },
+                phases: { type: 'array', items: { type: 'string' } },
+                deliveryStatuses: { type: 'array', items: { type: 'string', enum: ['running', 'succeeded', 'failed', 'aborted', 'unknown'] } },
+                calendarRoles: { type: 'array', items: { type: 'string', enum: ['public-statutory', 'enterprise-workday', 'enterprise-freeze', 'enterprise-release', 'personal-private'] } },
+                includeRelations: { type: 'boolean' },
+                includeAmbiguitiesOnly: { type: 'boolean' },
+                ownerRefs: { type: 'array', items: { type: 'string' } },
+                titleContains: { type: 'string' }
+              },
+              additionalProperties: false
+            }
+          },
+          required: ['mode', 'layerId'],
+          additionalProperties: false
+        },
+        output: {
+          schema: { type: 'string' },
+          render: renderStringToolOutput
+        },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          const mode = asNonEmptyString(rec?.mode);
+          const layerId = asNonEmptyString(rec?.layerId);
+          if (!mode || !layerId) {
+            recordToolMetric(workshopDefineLayerTool, startedAt, false, 'missing mode or layerId');
+            return JSON.stringify({ ok: false, error: 'mode and layerId are required' });
+          }
+          const grant = getActiveGrant(activeSubject);
+          if (!grant) {
+            recordToolMetric(workshopDefineLayerTool, startedAt, false, 'revoked');
+            return JSON.stringify({ ok: false, error: { code: 'revoked', message: 'Subject not authorized' } });
+          }
+          if (mode === 'personal-delete') {
+            const delRes = foundation.deletePersonalLayer(activeSubject, grant.accessEpoch, grant.generation, layerId);
+            recordToolMetric(workshopDefineLayerTool, startedAt, delRes.ok, `delete ${layerId}`);
+            return JSON.stringify(delRes.ok ? { ok: true, mode, layerId, deleted: delRes.value.deleted } : delRes);
+          }
+
+          const spec: CustomLayerSpec = Object.freeze({
+            layerId,
+            version: '1',
+            title: asNonEmptyString(rec?.title) ?? layerId,
+            ...(asNonEmptyString(rec?.description) ? { description: asNonEmptyString(rec?.description) } : {}),
+            presentation: (asNonEmptyString(rec?.presentation) ?? 'timeline-track') as CustomLayerSpec['presentation'],
+            defaultVisible: typeof rec?.defaultVisible === 'boolean' ? rec.defaultVisible : true,
+            order: typeof rec?.order === 'number' && Number.isFinite(rec.order) ? rec.order : 50,
+            groupKey: 'custom-layers',
+            filter: (asRecord(rec?.filter) ?? {}) as CustomLayerSpec['filter']
+          });
+
+          const valid = validateCustomLayerSpec(spec);
+          if (!valid.ok) {
+            recordToolMetric(workshopDefineLayerTool, startedAt, false, valid.reason);
+            return JSON.stringify({ ok: false, error: { code: 'invalid-data', reason: valid.reason, path: valid.path } });
+          }
+
+          if (mode === 'personal-save') {
+            const saved = foundation.upsertPersonalLayer(activeSubject, grant.accessEpoch, grant.generation, spec);
+            if (!saved.ok) {
+              recordToolMetric(workshopDefineLayerTool, startedAt, false, saved.error.code);
+              return JSON.stringify(saved);
+            }
+            const projected = foundation.projectSubjectLayers(activeSubject, grant.accessEpoch, grant.generation);
+            const hit = projected.ok ? projected.value.find(l => l.layerId === layerId) : undefined;
+            recordToolMetric(workshopDefineLayerTool, startedAt, true, `personal-save ${layerId} (${hit?.itemCount ?? 0} items)`);
+            return JSON.stringify({
+              ok: true,
+              mode,
+              savedTo: 'personal-sqlite',
+              layer: spec,
+              preview: hit ? { itemCount: hit.itemCount, sampleItems: hit.items.slice(0, 5) } : null
+            });
+          }
+
+          // enterprise-preview: purely validate + preview without modifying installed enterprise package!
+          const gRes = foundation.querySubjectGraph(activeSubject, grant.accessEpoch, grant.generation);
+          const cRes = foundation.querySubjectCalendars(activeSubject, grant.accessEpoch, grant.generation);
+          const preview = gRes.ok && cRes.ok
+            ? projectCustomLayers({
+                enterpriseLayers: [spec],
+                personalLayers: [],
+                snapshot: gRes.value,
+                calendars: cRes.value
+              })[0]
+            : undefined;
+          recordToolMetric(workshopDefineLayerTool, startedAt, true, `enterprise-preview ${layerId} (${preview?.itemCount ?? 0} items)`);
+          return JSON.stringify({
+            ok: true,
+            mode,
+            requiresExternalApprovalToPublishEnterprise: true,
+            layerCandidate: spec,
+            preview: preview ? { itemCount: preview.itemCount, sampleItems: preview.items.slice(0, 5) } : null
+          });
+        }
+      });
+
+      // Tool 5: Post-install read-only verification & consumption query tool.
       const allowedLiveActions = new Set<EnterpriseIntentAction>([
-        'status', 'skills', 'standards', 'todo', 'onboarding', 'check', 'sync'
+        'status', 'skills', 'standards', 'todo', 'layers', 'onboarding', 'check', 'sync'
       ]);
       ctx.tools.register({
         name: enterpriseWorkshopTool,
         host: 'independent',
-        description: 'Read-only post-install enterprise adapter query tool (status, skills, standards, todo, onboarding, check, sync). Never approves digests, installs packages, writes credentials, or mutates external platforms.',
+        description: 'Read-only post-install enterprise adapter query tool (status, skills, standards, todo, layers, onboarding, check, sync). Never approves digests, installs packages, writes credentials, or mutates external platforms.',
         parameters: {
           type: 'object',
           properties: {
             command: {
               type: 'string',
-              enum: ['status', 'skills', 'standards', 'todo', 'onboarding', 'check', 'sync']
+              enum: ['status', 'skills', 'standards', 'todo', 'layers', 'onboarding', 'check', 'sync']
             }
           },
           required: ['command'],
@@ -2892,6 +3103,32 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           const res = readAuthorizedGraph(subject);
           if (!res.ok) return { ok: false as const, error: res.error };
           return { ok: true as const, data: res };
+        }
+
+        case 'layers': {
+          const res = readAuthorizedLayers(subject);
+          if (!res.ok) return { ok: false as const, error: res.error };
+          return { ok: true as const, data: res };
+        }
+
+        case 'set-layer': {
+          const grant = getActiveGrant(subject);
+          if (!grant) return { ok: false as const, error: { code: 'revoked', message: `Subject ${subject} is revoked or not authorized` } };
+          const spec = payload.layer as CustomLayerSpec | undefined;
+          if (!spec) return { ok: false as const, error: { code: 'invalid-data', message: 'Missing layer spec' } };
+          const saved = foundation.upsertPersonalLayer(subject, grant.accessEpoch, grant.generation, spec);
+          if (!saved.ok) return { ok: false as const, error: saved.error };
+          return { ok: true as const, data: saved.value };
+        }
+
+        case 'delete-layer': {
+          const grant = getActiveGrant(subject);
+          if (!grant) return { ok: false as const, error: { code: 'revoked', message: `Subject ${subject} is revoked or not authorized` } };
+          const layerId = asNonEmptyString(payload.layerId);
+          if (!layerId) return { ok: false as const, error: { code: 'invalid-data', message: 'Missing layerId' } };
+          const del = foundation.deletePersonalLayer(subject, grant.accessEpoch, grant.generation, layerId);
+          if (!del.ok) return { ok: false as const, error: del.error };
+          return { ok: true as const, data: del.value };
         }
 
         case 'standards': {

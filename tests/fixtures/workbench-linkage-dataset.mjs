@@ -406,6 +406,80 @@ export function createWorkbenchLinkageDataset() {
         authoritativeFields: ['state.completion'],
         groupKey: 'req-status'
       }
+    ],
+    layers: [
+      {
+        layerId: 'layer.release-freeze-risk',
+        version: '1',
+        title: '发布封网与风险告警层',
+        description: '叠加年末封网窗口、失败构建与阻塞延期需求',
+        presentation: 'overlay-band',
+        defaultVisible: true,
+        order: 10,
+        groupKey: 'custom-layers',
+        filter: {
+          calendarRoles: ['enterprise-freeze', 'public-statutory'],
+          deliveryStatuses: ['failed'],
+          entityKinds: ['delivery.build', 'work.requirement']
+        }
+      },
+      {
+        layerId: 'layer.requirement-delivery',
+        version: '1',
+        title: '需求与交付主轨',
+        description: '自研需求平台的需求进度与多跳交付关系',
+        presentation: 'timeline-track',
+        defaultVisible: true,
+        order: 20,
+        groupKey: 'custom-layers',
+        filter: {
+          entityKinds: ['work.requirement'],
+          sourceInstanceIds: ['linkage-portal'],
+          includeRelations: true
+        }
+      },
+      {
+        layerId: 'layer.standalone-todos',
+        version: '1',
+        title: '独立运维与安全待办',
+        description: '无关联需求的独立待办事项（不强造父需求）',
+        presentation: 'side-feed',
+        defaultVisible: true,
+        order: 30,
+        groupKey: 'custom-layers',
+        filter: {
+          entityKinds: ['work.task'],
+          sourceInstanceIds: ['linkage-portal'],
+          standaloneOnly: true
+        }
+      },
+      {
+        layerId: 'layer.candidate-ambiguities',
+        version: '1',
+        title: '同名候选歧义提醒',
+        description: '需要人工确认归属的候选关联（如 REQ-503 vs REQ-504）',
+        presentation: 'badge-alert',
+        defaultVisible: true,
+        order: 40,
+        groupKey: 'custom-layers',
+        filter: {
+          includeAmbiguitiesOnly: true
+        }
+      },
+      {
+        layerId: 'layer.architecture-docs',
+        version: '1',
+        title: '架构设计与规范文档',
+        description: 'Confluence 设计文档（默认折叠，按需开启）',
+        presentation: 'side-feed',
+        defaultVisible: false,
+        order: 50,
+        groupKey: 'custom-layers',
+        filter: {
+          entityKinds: ['work.requirement'],
+          resourceTypes: ['confluence.page']
+        }
+      }
     ]
   });
 

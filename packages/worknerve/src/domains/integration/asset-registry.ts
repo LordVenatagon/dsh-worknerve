@@ -113,10 +113,13 @@ export function classifyAssetRevision(
     canonicalStableJson(next.calendarPolicy ?? null);
   const hintsChanged = canonicalStableJson(previous.consumptionHints) !==
     canonicalStableJson(next.consumptionHints);
+  const layersChanged = canonicalStableJson(previous.layers ?? []) !==
+    canonicalStableJson(next.layers ?? []);
 
-  if (changedStandards.length > 0 || policyChanged || hintsChanged) {
+  if (changedStandards.length > 0 || policyChanged || hintsChanged || layersChanged) {
     if (policyChanged) changedStandards.push('calendar-policy');
     if (hintsChanged) changedStandards.push('consumption-hints');
+    if (layersChanged) changedStandards.push('custom-layers');
     return Object.freeze({
       impact: 'standard-refresh',
       requiresKnowledgeGuard: false,

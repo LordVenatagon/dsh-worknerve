@@ -464,7 +464,8 @@ async function hydrateDshState({ stateDir, endpointsPath, manifestPath, digest, 
     const chk = await sendOp('check zhou');
     const sync = await sendOp('sync zhou');
     const graph = await sendOp('graph zhou');
-    return { chk, sync, graph };
+    const layers = await sendOp('layers zhou');
+    return { chk, sync, graph, layers };
   } finally {
     if (launcher.exitCode === null) launcher.stdin.end('q\n');
     await exited;
@@ -638,6 +639,7 @@ async function main() {
       calendarPolicy: dataset.standardRulesAndSemantics.calendarPolicy,
       authorities: dataset.standardRulesAndSemantics.authorities,
       consumptionHints: [],
+      layers: dataset.standardRulesAndSemantics.layers,
       fixtures: [],
       evidenceRefs: ['workbench-linkage-seed']
     };
@@ -686,6 +688,7 @@ async function main() {
         credentials: creds
       });
       const g = res.graph.data?.graph;
+      const projectedLayers = res.layers?.data?.layers ?? [];
       hydration = {
         stateDir,
         checkAllOk: res.chk.data?.allOk === true,
@@ -699,7 +702,8 @@ async function main() {
           deliveryRecords: g.deliveryRecords.length,
           relations: g.relations.length,
           multiHopChains: g.multiHopChains.length,
-          candidateAmbiguities: g.candidateAmbiguities.length
+          candidateAmbiguities: g.candidateAmbiguities.length,
+          projectedLayers: projectedLayers.map(l => ({ layerId: l.layerId, title: l.title, scope: l.scope, itemCount: l.itemCount }))
         } : null
       };
     }

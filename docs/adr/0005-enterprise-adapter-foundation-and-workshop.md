@@ -90,3 +90,12 @@
 
 - **验证**：`pnpm typecheck`、`pnpm check:deps`、`pnpm build`、`pnpm architecture-check`、`pnpm test` 及 Step 1 专属集成回归（覆盖多实例隔离、Auth-A/B/C 凭据与撤权即停、异步多跳缝合与重名 `candidate`、无需求独立待办与无权目标隐私保护、权威仲裁阻止构建改写需求完成、企业/系统分层资产投影与零秘密校验、映射纠偏 vs 规范刷新演化分流）。
 - **回退**：本轮仅新增开放 SDK 子入口与可逆内核模块，不改现有 rc.2 Schema、`packages/contracts/src/nextgen.ts`、已有 R-101/NextGen 路径、冻结 Atlas 原件或根 workspace 锁文件；回退只需还原对应提交。
+
+## 5. 补充确认决策（2026-12-24）
+
+1. **自定义工作台图层作为工作坊原生能力**：
+   - 在 Layer 6 增加可选、纯声明式、零秘密的 `layers?: CustomLayerSpec[]`（企业级默认图层预设），并支持按主体隔离持久化在 SQLite `personal_custom_layers` 中的个人自定义图层（撤权时原子清除，永不污染共享企业包、永不放宽权限）。
+   - 纯图层变更归类为 `standard-refresh`（免 `KnowledgeGuard`）；DSH 工作坊提供 `worknerve_workshop_define_layer` 工具与受 owner 鉴权保护的 `GET /__worknerve_enterprise/layers` 只读投影接口，供前端工作台骨架按需渲染与演化。
+2. **交互式 IM（如 Mattermost 全功能收件箱/直接回复）独立立项边界**：
+   - WorkNerve 保持以研发交付观察与时间线工作台为核心，企业 Adapter 严格保持 `readOnly: true`；`public.mattermost` 仅作为可选只读讨论线索来源。
+   - 以“不再打开 MM 客户端”为目标的双向消息交互与受控回复能力不混入 WorkNerve 只读内核，留待独立项目/插件演进。

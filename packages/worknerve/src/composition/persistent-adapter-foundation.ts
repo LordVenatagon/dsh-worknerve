@@ -1,12 +1,14 @@
 import {
   canonicalStableJson,
   isValidSha256Digest,
+  validateCustomLayerSpec,
   type AdapterCapabilityKey,
   type AdapterPlugin,
   type AdapterResult,
   type CalendarCandidate,
   type CodeActivityCandidate,
   type CorrelationExtractor,
+  type CustomLayerSpec,
   type DeliveryRecordCandidate,
   type LinkHint,
   type MappingOutput,
@@ -20,6 +22,10 @@ import {
   createCorrelationEngine,
   type CorrelationSnapshot
 } from '../domains/adapter/correlation-engine.ts';
+import {
+  projectCustomLayers,
+  type ProjectedLayerView
+} from '../domains/adapter/layer-projector.ts';
 import type {
   BoundSourceInstance,
   ScopedTransportRequest
@@ -778,6 +784,91 @@ export async function openPersistentAdapterFoundation(
     return base.querySubjectAssets(subject, accessEpoch, generation, query);
   }
 
+  function listPersonalLayers(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly CustomLayerSpec[]> {
+    if (closed) {
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    }
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    const rows = store.loadPersonalLayers(subject);
+    const layers: CustomLayerSpec[] = [];
+    for (const row of rows) {
+      const parsed = parseJsonStrict(row.specJson, `personal_custom_layers[${row.layerId}]`);
+      const valid = validateCustomLayerSpec(parsed);
+      if (valid.ok) layers.push(Object.freeze(parsed as CustomLayerSpec));
+    }
+    return { ok: true, value: Object.freeze(layers) };
+  }
+
+  function upsertPersonalLayer(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    spec: CustomLayerSpec
+  ): AdapterResult<CustomLayerSpec> {
+    if (closed) {
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    }
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    const valid = validateCustomLayerSpec(spec);
+    if (!valid.ok) {
+      return {
+        ok: false,
+        error: { code: 'invalid-data', message: valid.path ? `${valid.reason} at ${valid.path}` : valid.reason }
+      };
+    }
+    store.savePersonalLayer(subject, spec.layerId, JSON.stringify(spec), nowIso());
+    return { ok: true, value: Object.freeze(spec) };
+  }
+
+  function deletePersonalLayer(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    layerId: string
+  ): AdapterResult<Readonly<{ deleted: boolean }>> {
+    if (closed) {
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    }
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: Object.freeze({ deleted: store.deletePersonalLayer(subject, layerId) }) };
+  }
+
+  function projectSubjectLayers(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    maxItemsPerLayer?: number
+  ): AdapterResult<readonly ProjectedLayerView[]> {
+    if (closed) {
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    }
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    const enterpriseLayers = base.assets.getEnterprisePackage()?.manifest.layers ?? [];
+    const personalRes = listPersonalLayers(subject, accessEpoch, generation);
+    if (!personalRes.ok) return personalRes;
+    const state = getOrCreateSubjectState(subject);
+    const projected = projectCustomLayers({
+      enterpriseLayers,
+      personalLayers: personalRes.value,
+      snapshot: state.engine.recompute(),
+      calendars: [...state.calendars.values()],
+      ...(maxItemsPerLayer !== undefined ? { maxItemsPerLayer } : {})
+    });
+    return { ok: true, value: projected };
+  }
+
   function getCheckpoint(
     subject: string,
     sourceInstanceId: string,
@@ -882,6 +973,10 @@ export async function openPersistentAdapterFoundation(
     querySubjectGraph,
     querySubjectCalendars,
     querySubjectAssets,
+    listPersonalLayers,
+    upsertPersonalLayer,
+    deletePersonalLayer,
+    projectSubjectLayers,
     grant,
     revokeSubject,
     isAuthorized,
