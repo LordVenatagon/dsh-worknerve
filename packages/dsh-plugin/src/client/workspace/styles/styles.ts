@@ -582,7 +582,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   }
 }
 @container (max-width: 970px) { .wn .wn-head .wn-scene-new { width: 30px; height: 30px } }
-@container (max-width: 710px) { .wn .wn-head .wn-scene-new { display: none } }
+@container (max-width: 820px) { .wn .wn-head .wn-scene-new { display: none } }
 @container (min-width: 601px) and (max-width: 959px) {
   .wn .wn-head .wn-brand, .wn .wn-head .wn-separator, .wn .wn-head .wn-mine-word { display: none }
 }
