@@ -5,7 +5,7 @@ import { msg } from '../i18n/locale.ts';
 import type { Filter, View } from '../domain/data.ts';
 import type { ScheduleHealth, WorkspaceCommand } from '../session/viewClient.ts';
 
-export type Menu = 'overlays' | 'layerItems' | 'records' | 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
+export type Menu = 'overlays' | 'gravity' | 'layerItems' | 'records' | 'stages' | 'tools' | 'digest' | 'index' | 'layers' | 'traces' | 'search' | 'data' | 'help' | 'links' | 'updates' | 'mine' | null;
 
 export interface SourceStatusInput {
   v: View;

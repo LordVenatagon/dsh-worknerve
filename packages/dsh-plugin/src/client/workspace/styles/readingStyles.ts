@@ -1,13 +1,13 @@
 // A document is a reading destination. The calendar stays mounted below it.
 export const readingStyles = (fullMotion: string) => `
 .wn .wn-reading-space {
-  position: absolute; inset: 0; z-index: 17; background: rgb(15 34 50 / .36);
+  position: absolute; inset: 0; z-index: 17; background: rgb(15 23 42 / .34); backdrop-filter: blur(3px);
   display: grid; place-items: center; padding: clamp(16px,4vh,54px) 32px;
   grid-template: minmax(0,1fr) / minmax(0,1fr); overscroll-behavior: contain;
 }
 .wn .wn-picker.wn-inspector {
   position: relative; inset: auto; width: min(100%,570px); min-height: 0; max-height: 88%;
-  border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 15px 64px #11233138;
+  border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow);
   & .wn-pop-title { padding: 8px 15px 8px 20px; min-height: 56px; font-size: 16px; font-weight: 620; flex: none }
   & .wn-pop-title .wn-ctl { width: 40px; height: 40px }
   & .wn-reading { gap: 12px; padding: 14px 22px 22px; touch-action: pan-y pinch-zoom }
@@ -41,7 +41,7 @@ export const readingStyles = (fullMotion: string) => `
 }
 .wn .wn-reader.wn-inspector {
   position: relative; inset: auto; width: min(100%,928px); height: 100%; min-height: 0;
-  max-height: 1080px; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 16px 80px #11233138;
+  max-height: 1080px; border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow);
   background: var(--paper); color: var(--text); overflow: hidden;
   & .wn-pop-title { flex: none; padding: 0 18px 0 24px; height: 59px; gap: 9px; font-size: 15px; font-weight: 600 }
   & .wn-pop-title > svg { color: var(--doc) }
@@ -69,11 +69,29 @@ export const readingStyles = (fullMotion: string) => `
   & .wn-doc[data-body=false] { color: var(--muted); padding-bottom: 14px }
   & .wn-doc-references { margin-top: 36px; display: grid; gap: 15px; font-size: 14px; line-height: 1.6 }
   & .wn-doc-references > small { color: var(--muted); font-size: 13px; margin-top: 12px }
-  & .wn-spot-reason { background: var(--wash); color: var(--body); padding: 16px 18px; line-height: 1.7; font-size: 14px }
+  & .wn-spot-reason { background: var(--canvas); border: 1px solid var(--fine); border-left: 3px solid var(--accent);
+    color: var(--body); padding: 15px 18px; line-height: 1.7; font-size: 14px }
   & .wn-spot-reason button { color: var(--accent); display: flex }
+}
+/* Docked: beside the task and map, which stay bright and readable. */
+.wn .wn-reading-space[data-docked=true] {
+  background: transparent; backdrop-filter: none; justify-items: end; align-items: stretch;
+  padding: 12px 12px 44px 0; pointer-events: auto;
+  & .wn-reader.wn-inspector {
+    width: min(54vw,680px); width: min(54cqi,680px); height: 100%; max-height: none; border-radius: 16px;
+    box-shadow: -8px 0 32px rgb(15 23 42 / .14), var(--shadow);
+  }
+  & .wn-reader.wn-inspector .wn-paper { width: min(580px,calc(100% - 52px)); padding: 24px 0 36px; font-size: 15.5px; line-height: 1.82 }
+  & .wn-reader.wn-inspector .wn-paper h2 { font-size: 24px }
+  & .wn-reader.wn-inspector .wn-pop-title { padding-left: 18px }
+  & .wn-reader.wn-inspector .wn-doc-nav { padding: 8px 18px }
 }
 @container (max-width: 780px) {
   .wn .wn-reading-space { padding: 0; align-items: stretch }
+  .wn .wn-reading-space[data-docked=true] { background: rgb(15 23 42 / .34); justify-items: stretch }
+  .wn .wn-reading-space[data-docked=true] .wn-reader.wn-inspector { width: 100%; border-radius: 0 }
+  .wn .wn-reading-space[data-docked=true] .wn-reader.wn-inspector .wn-paper {
+    width: min(605px,calc(100% - 42px)); padding-top: 24px; padding-bottom: 52px; font-size: 17px; line-height: 1.88 }
   .wn .wn-picker.wn-inspector { align-self: end; max-height: 82%; width: 100%; border: none; border-radius: 18px 18px 0 0 }
   .wn .wn-picker.wn-inspector .wn-reading { padding: 12px 18px max(22px,env(safe-area-inset-bottom)) }
   .wn .wn-reader.wn-inspector {

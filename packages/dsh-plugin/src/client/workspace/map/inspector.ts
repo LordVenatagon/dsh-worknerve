@@ -1,4 +1,4 @@
-import { msg, runCount, term } from '../i18n/locale.ts';
+import { language, msg, runCount, term } from '../i18n/locale.ts';
 import { phaseSummary, phaseTime, windowLabel } from '../domain/phaseTime.ts';
 import { intervalLabel } from '../domain/workIntervals.ts';
 import { choiceFor } from '../domain/attention.ts';
@@ -287,6 +287,10 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
   if (kind !== 'requirement' && owner && !reader && !picker) contents.push(group(msg('所属需求'), [item('requirement', owner)]));
   const kindName = reader && v.documents.get(id)?.kind;
   const readingName = kindName === 'design' ? msg('设计文档') : kindName === 'report' ? msg('报告') : msg('交付物');
+  // In a task or stage on a wide screen the reader sits beside the map instead of covering it.
+  const dockable = reader && !!nav.local && nav.d.width >= 960;
+  const docked = dockable && (ui.dockedReader ?? true);
+  const en = language() === 'en';
   const panel = h('aside', { id: 'mp-inspector', key: readingIdentity(target), 'data-mp-inspector': kind,
     className: reader ? 'wn-inspector wn-reader' : picker ? 'wn-inspector wn-picker' : 'wn-inspector', 'data-native': '', 'data-pane': '',
     role: 'dialog', 'aria-modal': reader || picker || undefined, 'aria-label': picker ? msg('选择交付物 · ') + context : title },
@@ -295,6 +299,10 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         : reader ? h('span', { className: 'wn-doc-kind' }, readingName) : picker ? msg('选择交付物') : term(kinds[kind]),
       reader && revisions.length > 0 && h('div', { className: 'wn-version-switch' }, revisions),
       h('span', { className: 'wn-fill' }),
+      dockable && h('button', { type: 'button', className: 'wn-shortcut wn-dock-toggle', 'data-dock-toggle': '',
+        'aria-pressed': docked, onClick: () => ui.toggleDockedReader?.(),
+        title: docked ? (en ? 'Switch to centered reading' : '切换居中阅读') : (en ? 'Dock beside the map to compare' : '贴边对照地图') },
+        icon(h, 'expand', 14), docked ? (en ? 'Centered' : '居中阅读') : (en ? 'Dock' : '贴边对照')),
       !replaced && !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',
         'data-compare-toggle': kind + '/' + id, 'aria-pressed': comparing,
         'aria-label': comparing ? msg('移出观察') : msg('加入观察'),
@@ -327,6 +335,6 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
         target.cluster || kind === 'change' || (kind === 'task' && v.tasks.get(id)?.reference) ? owner : id),
       h('h2', null, target.cluster ? row?.r.title ?? msg('相关记录') : kind === 'change' ? row?.r.title : title),
       ...contents, h('small', null, msg('时间均按 '), v.displayZone, msg(' 显示'))));
-  return reader || picker ? h('div', { className: 'wn-reading-space', 'data-native': '',
+  return reader || picker ? h('div', { className: 'wn-reading-space', 'data-native': '', 'data-docked': docked ? 'true' : undefined,
     onClick: (e: MouseEvent) => { if (e.target === e.currentTarget) back(); } }, panel) : panel;
 }

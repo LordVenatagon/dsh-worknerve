@@ -5,38 +5,40 @@ body { font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-ser
 .stage > .wn:focus-visible { outline: 1px solid #99d2c7; outline-offset: -1px; }
 .guide {
   display: flex; align-items: center; gap: 22px; flex: none;
-  padding: 10px 16px max(10px, env(safe-area-inset-bottom));
-  background: light-dark(#f7f9fb,#15191f); color: light-dark(#3b4755,#dae4ec);
-  box-shadow: inset 0 1px light-dark(#e1e6ed,#343a43); font-variant-numeric: tabular-nums;
+  padding: 7px 16px max(7px, env(safe-area-inset-bottom));
+  background: light-dark(#f4f6f9,#191f27); color: light-dark(#334155,#c3d0dd);
+  box-shadow: inset 0 1px light-dark(#dde4ec,#2d3744); font-variant-numeric: tabular-nums;
 }
 .guide nav, .extras, .cue, .progress { display: flex; align-items: center; }
 .guide nav { gap: 4px; }
 .guide button, .guide a, .demo-info button, .blocked button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   color: inherit; font: inherit; text-decoration: none; cursor: pointer; white-space: nowrap;
-  border: none; border-radius: 7px; padding: 0 11px; min-height: 36px; background: transparent;
+  border: none; border-radius: 7px; padding: 0 11px; min-height: 30px; background: transparent;
 }
-.guide :is(a, button) { color: light-dark(#506071,#bdcad7); }
-.guide :is(a, button):hover { background: light-dark(#e8edf2,#303843); color: light-dark(#192932,#fff); }
-.guide a[aria-current] { color: light-dark(#14212c,#fff); background: light-dark(#fff,#2c343f);
-  box-shadow: inset 0 0 0 1px light-dark(#dce2e7,#424953),0 1px 3px #17212c09; font-weight: 600; }
-.guide a[aria-current] svg, .guide .open-stage { color: light-dark(#007364,#79e9ce); }
+.demo-info button, .blocked button { min-height: 36px; }
+.guide :is(a, button) { color: light-dark(#64748b,#8b9db0); }
+.guide :is(a, button):hover { background: light-dark(#edf1f5,#222933); color: light-dark(#111827,#eef3f8); }
+.guide a[aria-current] { color: light-dark(#111827,#eef3f8); background: light-dark(#fff,#222933);
+  box-shadow: inset 0 0 0 1px light-dark(#dde4ec,#2d3744),0 1px 2px #0f172a0a; font-weight: 600; }
+.guide a[aria-current] svg, .guide .open-stage { color: light-dark(#0b7a6b,#45c4ab); }
 .guide .open-stage { margin-left: 6px; padding: 0 3px; min-height: 24px; gap: 2px; font-weight: 600; }
 .guide .open-stage svg { width: 14px; }
 .cue { flex: 1; gap: 12px; line-height: 1.5; }
-.cue::before { content: ""; width: 1px; height: 23px; background: light-dark(#d2dae1,#53606a); margin-right: 6px; }
+.cue::before { content: ""; width: 1px; height: 20px; background: light-dark(#dde4ec,#2d3744); margin-right: 6px; }
 .progress { gap: 3px; }
-.progress i { width: 10px; height: 4px; border-radius: 2px; background: light-dark(#d0d9df,#4f5d68); }
-.progress i[data-reached=true] { background: light-dark(#128571,#83e3c7); }
+.progress i { width: 10px; height: 4px; border-radius: 2px; background: light-dark(#dde4ec,#2d3744); }
+.progress i[data-reached=true] { background: light-dark(#0b7a6b,#45c4ab); }
 .extras { margin-left: auto; }
-.extras button, .demo-info .dismiss { min-width: 36px; padding: 0; }
+.extras button, .demo-info .dismiss { min-width: 30px; padding: 0; }
 .guide .advance, .demo-info .advance, .blocked .advance {
   background: #a1f0d9; color: #073b34; font-weight: 600; padding-inline: 14px;
 }
-.guide .advance { margin-left: auto; color: light-dark(#fff,#073b34); background: light-dark(#007365,#9de8d2); }
-.guide .advance:hover { color: light-dark(#fff,#073b34); background: light-dark(#065e54,#c3f8e9); }
+.guide .advance { margin-left: auto; min-height: 30px; border-radius: 8px; padding-inline: 12px; font-size: 13px;
+  color: #fff; background: light-dark(#0b7a6b,#228372); }
+.guide .advance:hover { color: #fff; background: light-dark(#09685b,#2a9484); }
 .demo-info .advance:hover, .blocked .advance:hover { color: #073b34; background: #c3f8e9; }
-.guide :focus-visible { outline: 2px solid light-dark(#007365,#fff); outline-offset: 2px; }
+.guide :focus-visible { outline: none; box-shadow: 0 0 0 2px light-dark(#f4f6f9,#191f27), 0 0 0 4px color-mix(in srgb, light-dark(#0b7a6b,#45c4ab) 55%, transparent); }
 .blocked { display: grid; height: 100%; justify-items: center; align-content: center; padding-inline: 16px; }
 .demo-info {
   box-sizing: border-box; width: min(480px, 94vw); padding: 28px; color: inherit;
@@ -81,7 +83,7 @@ body { font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-ser
 @media (max-width: 350px) {
   .guide { padding-inline: 4px; }
   .guide a { padding-inline: 5px; }
-  .extras button { min-width: 32px; }
+  .extras button { min-width: 30px; }
 }
 
 /* Standalone help and access notices share the workbench palette. */

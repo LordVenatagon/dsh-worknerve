@@ -121,7 +121,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
   if (planned != null && planned >= 0 && planned <= w) captions.push({
     id: '', x: Math.min(planned, safe), width: captionWidth(planText, 12), priority: pins.planRow == null ? 11 : 3
   });
-  const labels = packCaptions(captions, safe);
+  const labels = packCaptions(captions, safe, 10);
   const planLabel = labels.get('');
   const below = pins.rows[1].concat(slots.filter(slot => slot.row === 1).map(slot => slot.x));
   const marks = slots.map(({ x: point, row, items }) => {
@@ -196,7 +196,9 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
     right != null && (right < 0 || right > w) && h('button', { type: 'button',
       className: 'wn-offscreen', style: { left: center }, onClick: () => ui.locateDay(end!) },
       right < 0 ? '← ' : '', datum, right > w ? ' →' : ''),
-    !selected && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
+    // A lone date (no duration bar) keeps its label on the rail even when selected,
+    // so the reader never has to look away from the diamond to learn the date.
+    (!selected || !interval) && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
       style: { left: dateX }, title: datum, 'aria-label': datum, onClick: chosen },
       fullX == null ? md(t.actualDate ?? t.plannedDate!) : datum),
     right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? msg('结束未知') : msg('尚未排期')),

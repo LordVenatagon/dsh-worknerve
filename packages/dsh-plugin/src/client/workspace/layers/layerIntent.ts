@@ -118,7 +118,8 @@ export function layerPreview(ui: UI, tip: LayerTip | null): unknown {
   }
   const width = Math.min(334, nav.d.width - 16);
   const left = clamp(tip.x - width / 2, 8, nav.d.width - width - 8);
-  const above = tip.top > nav.d.height - tip.bottom;
+  const belowRoom = nav.d.height - tip.bottom - 16;
+  const above = belowRoom < 116 && tip.top > nav.d.height - tip.bottom;
   const maxHeight = (above ? tip.top : nav.d.height - tip.bottom) - 16;
   if (maxHeight < 58 || width < 120) return null;
   const style = { width, left, maxHeight, [above ? 'bottom' : 'top']: (above ? nav.d.height - tip.top : tip.bottom) + 8 };
@@ -141,19 +142,21 @@ export function layerPreview(ui: UI, tip: LayerTip | null): unknown {
 
 export const layerIntentStyles = `
 .wn[data-timeline=stages] [data-layer-preview] {
-  position: absolute; z-index: 11; pointer-events: none; overflow: hidden; padding: 9px 12px;
+  position: absolute; z-index: 11; pointer-events: none; overflow: hidden; padding: 10px 13px;
   font-size: 13px; line-height: 1.45; color: var(--text); background: var(--paper);
-  border-radius: 9px; border: 1px solid var(--line); box-shadow: var(--shadow);
+  border-radius: 11px; border: 1px solid var(--line); box-shadow: var(--shadow);
   & div { display: flex; align-items: center; gap: 7px }
   & :is(strong, span, small) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
-  & strong { margin-right: auto; font-size: 14px }
+  & strong { margin-right: auto; font-size: 13.5px; font-weight: 650 }
   & b { font-size: 12px; color: var(--accent) }
-  & p { color: var(--body); font-size: 12px; margin-top: 3px; overflow: hidden;
+  & p { color: var(--body); font-size: 12px; margin-top: 4px; overflow: hidden;
     display: -webkit-box; -webkit-box-orient: vertical }
-  & [data-preview-fact] { margin-top: 5px; color: var(--body) }
+  & [data-preview-fact] { margin-top: 6px; color: var(--body); font-size: 12.5px }
   & [data-preview-fact] span { flex-shrink: 0; max-width: 54% }
-  & time { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis }
-  & [data-preview-fact] small { margin-left: auto }
-  & [data-risk=true] :is(svg,small) { color: var(--warning) }
+  & time { display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis }
+  & [data-preview-fact] small { margin-left: auto; font-size: 11.5px }
+  & [data-risk=true] svg { color: var(--warning) }
+  & [data-risk=true] small { color: var(--warning); background: var(--warn-bg);
+    padding: 1px 6px; border-radius: 5px; font-weight: 600 }
 }
 `;

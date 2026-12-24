@@ -7,6 +7,7 @@ import type { AtlasH } from '../../atlas/icons.ts';
 import { renderIcon } from '../icons/index.ts';
 import { type CameraDriver } from '../camera/camera.ts';
 import { type Target, type View } from '../domain/data.ts';
+import type { AttentionField, AttentionMode, GravityFactor, RowBand } from '../domain/attentionField.ts';
 import type { MineItem, PersonalWork, WorkList, WorkScope } from '../domain/personal.ts';
 
 export function icon(h: AtlasH, name: string, size = 16) {
@@ -62,6 +63,17 @@ export type UI = {
   fix: (req: string, target?: Target) => void;
   hot: string | null;
   hover: (id: string | null) => void;
+  attention?: AttentionField;
+  rowGeom?: ReadonlyMap<string, RowBand>;
+  gravityMenuOpen?: boolean;
+  openGravity?: () => void;
+  openDigest?: () => void;
+  setAttentionMode?: (mode: AttentionMode) => void;
+  toggleGravityFactor?: (factor: GravityFactor) => void;
+  pinnedFocusReq?: string;
+  toggleFocusPin?: (reqId: string) => void;
+  dockedReader?: boolean;
+  toggleDockedReader?: () => void;
 };
 // Use the same scoped, observed time for the action and the final pin.
 export function timeButton(ui: UI, target: LocatedTarget, label: string, text: 'full' | 'short' | 'stamp' = 'full') {

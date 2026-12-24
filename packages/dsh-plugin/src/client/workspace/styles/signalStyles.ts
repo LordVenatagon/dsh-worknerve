@@ -1,49 +1,74 @@
 export const signalStyles = (fullMotion: string) => `
 .wn {
-  --date-height: 57px;
+  --date-height: 54px;
   --doc: light-dark(#415f9e,#aac3ff);
   --doc-bg: light-dark(#edf2fc,#253956);
-  --rest: light-dark(#eef3f8,#222f3e);
-  --off: light-dark(#efebfa,#372f48);
+  --rest: light-dark(#f2f5f8,#1b232d);
+  --off: light-dark(#f3f0fa,#252035);
   --shift: light-dark(#944619,#ffb476);
-  --workday: light-dark(#fff6e6,#3b3528);
+  --workday: light-dark(#fdf6e8,#2c261c);
   font-family: 'Segoe UI','Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif;
-  & .wn-updated { background: transparent; padding: 6px 9px; font-size: 14px; color: var(--body) }
+  & .wn-updated { background: transparent; padding: 0 10px; min-height: 30px; font-size: 13px; color: var(--body) }
   & .wn-updated[data-pending=true] { background: var(--accent-bg); color: var(--accent) }
   & .wn-updated b { margin-left: 0 }
   & .wn-summary-strip { display: flex; flex: none; align-items: center; justify-content: space-between;
-    min-width: 0; height: 39px; gap: 16px; border-bottom: 1px solid var(--line); padding: 0 20px;
-    background: var(--rail); white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--body) }
-  & .wn-totals { display: flex; gap: 17px; overflow-x: auto; scrollbar-width: none; align-items: center }
-  & .wn-totals button { flex: none; gap: 7px; height: 31px; padding: 0 3px }
+    min-width: 0; height: 40px; gap: 14px; border-bottom: 1px solid var(--fine); padding: 0 20px;
+    background: var(--paper); white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--body) }
+  & .wn-totals { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; align-items: center; padding-block: 2px }
+  & .wn-totals button { flex: none; gap: 5px; height: 25px; padding: 0 9px; border-radius: 99px; font-size: 12.5px;
+    background: var(--canvas); border: 1px solid var(--fine); color: var(--body) }
   & .wn-short-nodes { display: none }
-  & .wn-totals button b { font-size: 16px; font-weight: 650 }
-  & .wn-totals .is-late { color: var(--danger) }
-  & .wn-totals .is-due { color: var(--warning) }
-  & .wn-totals button { border-radius: 7px; transition: background-color 115ms, color 115ms }
-  & .wn-totals button:not(.is-late):not(.is-due) b { color: var(--text); font-weight: 600 }
-  & .wn-totals :is(.is-late,.is-due) b { font-weight: 700 }
-  & .wn-totals .is-late:hover { background: var(--red-bg) }
-  & .wn-totals .is-due:hover { background: var(--warn-bg) }
-  & .wn-recent { min-width: 0; flex: 1; justify-content: flex-end; font-size: 13px; height: 30px; color: var(--body) }
+  & .wn-totals button b { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums }
+  & .wn-totals .is-late { color: var(--danger); background: var(--red-bg); border-color: color-mix(in srgb, var(--danger) 22%, transparent) }
+  & .wn-totals .is-due { color: var(--warning); background: var(--warn-bg); border-color: color-mix(in srgb, var(--warning) 24%, transparent) }
+  & .wn-totals button { transition: background-color 115ms, color 115ms, border-color 115ms }
+  & .wn-totals button:not(.is-late):not(.is-due) {
+    position: relative; background: transparent; border-color: transparent; color: var(--muted);
+    height: 24px; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 500 }
+  & .wn-summary-strip:not(.wn-compact-summary) .wn-totals > :is(.is-late, .is-due, button:not(.is-late):not(.is-due)) + button:not(.is-late):not(.is-due) {
+    margin-left: 3px }
+  & .wn-summary-strip:not(.wn-compact-summary) .wn-totals > :is(.is-late, .is-due, button:not(.is-late):not(.is-due)) + button:not(.is-late):not(.is-due)::before {
+    content: ''; position: absolute; left: -5px; top: 50%; transform: translateY(-50%);
+    width: 1px; height: 12px; background: var(--line); pointer-events: none }
+  & .wn-totals button:not(.is-late):not(.is-due):hover { background: var(--wash); border-color: transparent; color: var(--text) }
+  & .wn-totals button:not(.is-late):not(.is-due) b { color: var(--body); font-size: 12.5px; font-weight: 600 }
+  & .wn-totals button:not(.is-late):not(.is-due):hover b { color: var(--text) }
+  & .wn-totals :is(.is-late,.is-due) b { font-weight: 650 }
+  & .wn-totals .is-late:hover { background: var(--red-bg); border-color: var(--danger) }
+  & .wn-totals .is-due:hover { background: var(--warn-bg); border-color: var(--warning) }
+  & .wn-totals button.wn-digest-btn {
+    gap: 5px; margin-left: auto; padding: 0 8px; color: var(--muted); font-size: 12.5px; font-weight: 450;
+    background: transparent; border-color: transparent; box-shadow: none; white-space: nowrap }
+  & .wn-totals button.wn-digest-btn::before { display: none }
+  & .wn-totals button.wn-digest-btn svg { opacity: .7; transition: transform 120ms ease }
+  & .wn-totals button.wn-digest-btn:hover { background: var(--wash); color: var(--text); border-color: transparent }
+  & .wn-totals button.wn-digest-btn:hover svg { opacity: 1 }
+  & .wn-totals button.wn-digest-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+  & .wn-recent { min-width: 0; flex: 0 1 auto; margin-left: auto; justify-content: flex-end; font-size: 12.5px; height: 28px; padding: 0 10px;
+    border-radius: 99px; background: var(--canvas); border: 1px solid var(--fine); color: var(--body) }
+  & .wn-recent:hover { background: var(--wash); border-color: var(--line) }
   & .wn-recent span { min-width: 0; overflow: hidden; text-overflow: ellipsis }
   & .wn-recent b, & .wn-recent svg { color: var(--accent) }
-  & .wn-recent[data-unread=true] { color: var(--accent); font-weight: 600 }
+  & .wn-recent[data-unread=true] { color: var(--accent); font-weight: 600; background: var(--accent-bg); border-color: var(--accent-line) }
   & .wn-recent[data-unread=true] b { border-radius: 4px; padding: 2px 5px; background: var(--accent-bg) }
   & .wn-calendar, & .wn-index-title { height: var(--date-height) }
   & .wn-calendar { isolation: isolate; container-type: inline-size }
-  & .wn-period { display: grid; pointer-events: auto; text-align: left; cursor: pointer; padding: 0 9px; gap: 4px; height: 100%; align-content: center; font-weight: 600 }
+  & .wn-period { display: grid; pointer-events: auto; text-align: left; cursor: pointer; padding: 0 14px 0 13px; gap: 3px; height: 100%; align-content: center; font-weight: 600;
+    border-right: 1px solid var(--fine); border-radius: 0; transition: background-color 115ms }
+  & .wn-period:hover { background: var(--wash) }
   & .wn-period small { font-size: 12px; font-weight: 500 }
   & .wn-day-shade { position: absolute; pointer-events: none; inset-block: 0; z-index: -1; background: var(--rest) }
   & .wn-day-shade[data-calendar-kind=holiday] { background: var(--off) }
   & .wn-day-shade[data-calendar-kind=workday] { background: var(--workday) }
   & .wn-date { top: 4px; color: var(--body); font-size: 14px; font-weight: 600; padding-inline: 3px }
-  & .wn-date.current { color: var(--paper); border-radius: 6px; font-size: 13px; padding-inline: 4px }
+  & .wn-date.current { color: #fff; border-radius: 6px; font-size: 13px; padding: 1px 6px; font-weight: 650 }
+  & .wn-date[data-reference-day=true] { color: var(--warning); background: var(--warn-bg); border-radius: 6px; padding: 1px 6px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 32%, transparent), inset 0 -2px 0 var(--warning) }
   & .wn-day-value { position: absolute; top: 30px; transform: translateX(-50%); height: 23px; font-size: 12px;
     color: var(--muted); gap: 1px; border-radius: 4px; line-height: 1 }
   & .wn-day-value[data-has-plans=true]:hover { color: var(--accent) }
-  & .wn-day-value[data-calendar-kind=holiday] { color: var(--purple); font-weight: 700 }
-  & .wn-day-value[data-calendar-kind=workday] { color: var(--shift); font-weight: 650 }
+  & .wn-day-value[data-calendar-kind=holiday] { color: var(--purple); font-weight: 600 }
+  & .wn-day-value[data-calendar-kind=workday] { color: var(--shift); font-weight: 600 }
   & .wn-range-value { position: absolute; top: 30px; height: 23px; gap: 4px; border-radius: 4px;
     overflow: hidden; color: var(--body); background: color-mix(in srgb,var(--accent) 7%,transparent);
     font-size: 12px; white-space: nowrap; line-height: 1; padding: 2px }
@@ -94,10 +119,11 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-shift.summary:not(:hover,:focus-visible) > span {
     background: color-mix(in srgb,var(--paper) 76%,transparent); box-shadow: none;
     color: var(--muted); font-weight: 500; font-size: 12px }
-  & .wn-material .wn-fact-stem, & .wn-shift .wn-fact-stem { opacity: .5 }
+  & .wn-material .wn-fact-stem, & .wn-shift .wn-fact-stem { opacity: .3 }
+  & .wn-material:hover .wn-fact-stem, & .wn-shift:hover .wn-fact-stem { opacity: .78 }
   & .wn-fact-stem { position: absolute; top: 50%; left: 50%; width: 1px; height: 1px; overflow: visible;
-    pointer-events: none; stroke-width: 1.1; opacity: .78 }
-  & .wn-pop.pop-updates { width: min(430px,calc(100% - 24px)); top: 57px }
+    pointer-events: none; stroke-width: 1; opacity: .38; transition: opacity 120ms ease }
+  & .wn-pop.pop-updates { width: min(430px,calc(100% - 24px)); top: 56px }
   & .pop-updates .wn-pop-title { position: sticky; top: 0; z-index: 1; background: var(--paper); color: var(--text); font-size: 16px }
   & .wn-signal-list { display: flex; flex-direction: column; padding: 4px 10px 12px }
   & .wn-signal-list h3 { margin: 10px 9px 5px; color: var(--muted); font-size: 13px }
@@ -112,6 +138,14 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-signal-row[data-tone=overdue] strong { color: var(--danger) }
   & .wn-signal-row:is([data-tone=today],[data-tone=soon]) strong { color: var(--warning) }
   & .wn-signal-row[data-unread=true] svg { color: var(--accent) }
+  & .wn-signal-row[data-signal-tier=decision] { box-shadow: inset 3px 0 0 var(--accent); padding-left: 13px }
+  & .wn-signal-row[data-signal-tier=decision] strong { font-weight: 680 }
+  & .wn-signal-row[data-signal-tier=decision][data-unread=true] em { font-weight: 600 }
+  & .wn-signal-row[data-signal-tier=decision]:has([data-attention=overdue]) { box-shadow: inset 3px 0 0 var(--danger) }
+  & .wn-signal-row[data-signal-tier=trail] { padding-block: 8px }
+  & .wn-signal-row[data-signal-tier=trail] strong { font-size: 13.5px; font-weight: 560; color: var(--body) }
+  & .wn-signal-row[data-signal-tier=trail] > span { gap: 2px }
+  & .wn-signal-row[data-signal-tier=trail] em { background: var(--wash); color: var(--muted) }
   & .wn-day-caption, & .wn-version, & .wn-edition { display: flex; align-items: center; gap: 8px;
     flex-wrap: wrap; padding: 8px; font-size: 13px; color: var(--body) }
   & .wn-day-caption button, & .wn-version b { color: var(--accent); font-weight: 650 }
@@ -121,7 +155,7 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-moment-content time, & .wn-inline .wn-inline-phase small { font-size: 12px }
   & .wn-inline .wn-inline-head .wn-urgent { color: var(--warning); font-weight: 650 }
 }
-@keyframes wn-arrived { 0%,36% { background-color: var(--accent-bg) } 100% { background-color: transparent } }
+@keyframes wn-arrived { 0%,36% { background-color: color-mix(in srgb, var(--accent) 9%, transparent) } 100% { background-color: transparent } }
 @keyframes wn-follow { 50% { box-shadow: 0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent) } }
 .wn [data-attention] { --notice: var(--warning); border-radius: 4px }
 .wn [data-attention=overdue] { --notice: var(--danger) }
@@ -142,15 +176,15 @@ export const signalStyles = (fullMotion: string) => `
 }
 @container (max-width: 1200px) {
   .wn .wn-summary-strip { padding: 0 12px; gap: 10px }
-  .wn .wn-totals { gap: 12px }
+  .wn .wn-totals { gap: 6px }
   .wn .wn-recent { max-width: 32% }
   .wn .wn-head .wn-search { width: 34px; background: none; border: 0; padding: 0 }
   .wn .wn-head .wn-search :is(span,kbd) { display: none }
 }
 @container (max-width: 900px) {
   .wn .wn-recent { display: none }
-  .wn .wn-totals { gap: 14px }
-  .wn .wn-summary-strip { height: 35px; padding-inline: 10px }
+  .wn .wn-totals { gap: 6px }
+  .wn .wn-summary-strip { height: 38px; padding-inline: 10px }
 }
 @container (max-width: 709px) {
   .wn .wn-period { display: none }
@@ -160,9 +194,11 @@ export const signalStyles = (fullMotion: string) => `
   .wn .wn-head .wn-updated { font-size: 12px; padding: 4px; gap: 3px }
   .wn .wn-head .wn-updated svg, .wn .wn-head .wn-updated b span { display: none }
   .wn .wn-head .wn-updated b { font-weight: 700 }
-  .wn .wn-totals { gap: 9px }
-  .wn .wn-totals button { font-size: 12px; gap: 3px }
-  .wn .wn-totals button b { font-size: 14px }
+  .wn .wn-totals { gap: 5px }
+  .wn .wn-totals button { font-size: 12px; gap: 3px; padding: 0 7px }
+  .wn .wn-totals button b { font-size: 12.5px }
+  .wn .wn-summary-strip .wn-totals > button + button { margin-left: 0 }
+  .wn .wn-summary-strip .wn-totals > button + button::before { display: none }
 }
 .wn .wn-inline .wn-inline-name { display: flex; align-items: center; min-width: 0; gap: 5px }
 .wn .wn-inline .wn-row-news { background: var(--accent-bg); gap: 2px; padding: 0 4px; flex: none }
@@ -171,14 +207,16 @@ export const signalStyles = (fullMotion: string) => `
 .wn .wn-inline button.wn-inline-doc[data-unread=true] { box-shadow: inset 0 0 0 1.5px var(--accent) }
 .wn .wn-inline .wn-inline-head { top: calc(var(--ceiling) - 1px) }
 @container (max-width: 600px) {
-  .wn .wn-totals { gap: 7px }
-  .wn .wn-totals button { padding: 0 1px }
+  .wn .wn-totals { gap: 4px }
+  .wn .wn-totals button { padding: 0 6px }
   .wn .wn-date, .wn .wn-date.current { padding-inline: 2px; font-size: 12.5px }
 }
 .wn .wn-head .wn-play, .wn .wn-info .wn-play {
-  display: inline-flex; color: var(--accent); border: 1px solid var(--accent-line); font-size: 13px;
-  padding: 5px 8px; height: 31px; gap: 4px; flex: none; background: var(--paper) }
-.wn .wn-play[data-playing=true] { background: var(--accent-bg) }
+  display: inline-flex; color: var(--accent); border: 1px solid transparent; font-size: 13px; font-weight: 550;
+  padding: 0 11px; height: 30px; gap: 5px; flex: none; border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper)) }
+.wn .wn-head .wn-play:hover, .wn .wn-info .wn-play:hover { background: var(--accent-bg); border-color: var(--accent-line) }
+.wn .wn-play[data-playing=true] { background: var(--accent-bg); border-color: var(--accent-line) }
 .wn .wn-head .wn-updated b { display: inline; font-size: 13px }
 .wn[data-motion=false] :is(.wn-entry,.wn-inline-head,.wn-label>span,[data-row-news],.is-live small i,.is-live .wn-location i) { animation: none!important }
 .wn .wn-day-caption button { padding: 4px; min-height: 28px }
@@ -195,12 +233,15 @@ export const signalStyles = (fullMotion: string) => `
 @container (max-width: 380px) {
   .wn .wn-full-nodes { display: none }
   .wn .wn-short-nodes { display: inline }
-  .wn .wn-totals { gap: 4px }
+  .wn .wn-totals { gap: 3px }
+  .wn .wn-totals button { padding: 0 4px; font-size: 11.5px; gap: 2px }
   .wn .wn-summary-strip { padding-inline: 5px }
   .wn .wn-head .wn-updated { padding: 2px }
 }
-.wn .wn-away { white-space: nowrap; flex: none; gap: 5px; color: var(--accent); font-size: 13px; font-weight: 600;
-  padding: 5px 8px; line-height: 18px; border-left: 1px solid var(--line); border-radius: 0 }
+.wn .wn-away { white-space: nowrap; flex: none; gap: 5px; color: var(--accent); font-size: 12.5px; font-weight: 600;
+  height: 26px; padding: 0 10px; line-height: 24px; border-radius: 99px; background: var(--accent-bg);
+  border: 1px solid var(--accent-line) }
+.wn .wn-away:hover { background: color-mix(in srgb, var(--accent) 16%, var(--paper)) }
 .wn .wn-activity-scope { display: flex; align-items: center; gap: 4px; padding: 0 }
 .wn .wn-activity-scope button { font-size: 14px; min-height: 36px; padding: 0 9px; white-space: nowrap; color: var(--body) }
 .wn .wn-activity-scope button[aria-pressed=true] { font-weight: 600; color: var(--accent); background: var(--accent-bg) }

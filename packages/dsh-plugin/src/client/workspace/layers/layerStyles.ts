@@ -3,17 +3,20 @@ export const layerStyles = `
   & .wn-map-display button.wn-layer-switch, & .wn-compact-summary .wn-layer-switch { color: var(--text); background: var(--paper);
     box-shadow: 0 1px 3px #17212c14; flex: none; border-radius: 6px; gap: 6px }
   & .wn-compact-summary .wn-layer-switch { width: 30px; height: 30px; padding: 0 }
-  & .wn-layer-switch b { font: inherit; color: var(--muted); max-width: 8em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  & .wn-layer-switch b { font: inherit; color: var(--muted); max-width: 13em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  & .wn-layer-switch[data-lens] b { color: var(--body) }
   & .wn-layer-switch[data-manual=true], & .wn-layer-switch[data-manual=true] b { color: var(--accent) }
-  & .wn-layer-switch[data-manual=true] { box-shadow: inset 0 0 0 1px var(--accent-line) }
+  & .wn-map-display button.wn-layer-switch[data-manual=true],
+  & .wn-compact-summary .wn-layer-switch[data-manual=true] { background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-line) }
   & .wn-index.wn-strip .wn-entry-main .wn-layer-count, & .wn-inline .wn-layer-count { background: var(--accent-bg);
     color: var(--accent); padding-inline: 6px; border-radius: 6px; gap: 5px; font-weight: 550; flex: none; max-width: 156px }
   & .wn-index.wn-strip .wn-entry[data-condensed=true] .wn-layer-count { padding: 0 4px; gap: 3px; height: var(--dense-label) }
   & .wn-layer-count span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   & .wn-layer-count b { font-size: 12px }
-  & .wn-pop.pop-overlays { top: 100px; right: auto; left: 14px; max-height: calc(100% - 115px); width: min(328px,100% - 28px) }
+  & .wn-pop.pop-overlays { top: 92px; right: auto; left: 14px; max-height: calc(100% - 107px); width: min(328px,100% - 28px) }
   & .wn-shade:has(+ .pop-overlays) { background: transparent }
-  & .wn-layer-menu button { min-height: 40px; margin-block: 3px; flex-wrap: nowrap }
+  & .wn-layer-menu button { min-height: 36px; margin-block: 2px; padding: 6px 10px; border-radius: 8px; flex-wrap: nowrap }
   & .wn-layer-menu .wn-layer-presets {
     display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 10px; margin-bottom: 6px;
     border-bottom: 1px solid var(--line);
@@ -32,11 +35,36 @@ export const layerStyles = `
   }
   & .wn-layer-menu span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   & .wn-layer-menu p { color: var(--muted); font-size: 13px; line-height: 1.5; padding: 12px 7px 4px }
-  & .wn-layer-menu i { flex: none; width: 17px; height: 17px; border-radius: 4px; border: 1px solid var(--muted); display: inline-flex }
-  & .wn-layer-menu [aria-pressed=true] i { color: var(--paper); background: var(--active); border-color: transparent }
+  & .wn-layer-menu i { flex: none; width: 18px; height: 18px; border-radius: 5px; border: 1px solid var(--line); background: var(--canvas);
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--text) 8%, transparent); display: inline-flex; align-items: center; justify-content: center;
+    transition: background-color 120ms, border-color 120ms, box-shadow 120ms }
+  & .wn-layer-menu button:hover i { border-color: var(--accent-line) }
+  & .wn-layer-menu [aria-pressed=true] i { color: #fff; background: var(--active, var(--accent)); border-color: transparent; box-shadow: none }
+  & .wn-layer-menu .wn-lens-gravity { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 0 4px 2px;
+    border-top: 1px solid var(--line) }
+  & .wn-layer-menu .wn-lens-gravity .wn-layer-section { margin-top: 8px }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px;
+    border-radius: 10px; background: var(--wash); border: 1px solid var(--fine) }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-modes button { min-height: 30px; margin: 0; padding: 0 6px; border-radius: 8px;
+    font-size: 12.5px; font-weight: 550; color: var(--body); justify-content: center; background: transparent }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-modes button:hover { color: var(--text) }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-modes button[aria-pressed=true] { background: var(--paper); color: var(--accent);
+    font-weight: 650; box-shadow: 0 1px 3px rgba(15,23,42,.12), inset 0 0 0 1px var(--accent-line) }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-desc { margin: 0; padding: 0 2px; font-size: 12px; line-height: 1.5; color: var(--muted) }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-factors { display: flex; flex-wrap: wrap; gap: 6px }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-factors button { width: auto; min-height: 28px; margin: 0; padding: 0 11px;
+    border-radius: 99px; font-size: 12.5px; color: var(--body); background: var(--canvas); border: 1px solid var(--line) }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-factors button:hover { border-color: var(--accent-line); color: var(--text) }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-factors button[aria-pressed=true] { background: var(--accent-bg);
+    border-color: var(--accent-line); color: var(--accent); font-weight: 650 }
+  & .wn-layer-menu .wn-lens-gravity .wn-gravity-quiet { margin: 0; padding: 2px 2px 0; border: 0; font-size: 11.5px; line-height: 1.5; color: var(--subtle, var(--muted)) }
+  &[data-theme=dark] .wn-layer-menu .wn-lens-gravity .wn-gravity-modes { background: var(--rail) }
+  &[data-theme=dark] .wn-layer-menu .wn-lens-gravity .wn-gravity-modes button[aria-pressed=true] { background: var(--wash); box-shadow: inset 0 0 0 1px var(--accent-line) }
+  &[data-theme=dark] .wn-layer-menu .wn-lens-gravity .wn-gravity-factors button { background: var(--rail) }
   & .wn-layer-menu .wn-layer-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px }
-  & .wn-layer-menu .wn-layer-actions button { width: auto; padding-inline: 15px }
-  & .wn-layer-menu .wn-layer-actions button:last-child { background: var(--active); color: var(--paper) }
+  & .wn-layer-menu .wn-layer-actions button { width: auto; padding-inline: 15px; border-radius: 8px }
+  & .wn-layer-menu .wn-layer-actions button:last-child { height: 32px; min-height: 32px; border-radius: 8px; font-weight: 600; background: var(--active, var(--accent)); color: #fff }
+  & .wn-layer-menu .wn-layer-actions button:last-child:hover { filter: brightness(1.08); color: #fff }
   & .wn-stage-context { background: var(--paper); padding: 6px 12px }
   & .wn-stage-context button { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 14px; align-items: center;
     gap: 10px; width: 100%; min-height: 54px; text-align: start; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 14px }
@@ -82,6 +110,6 @@ export const layerStyles = `
   & .wn-label.wn-layer-chip:is([data-layer-tone],[data-risk=true]):is(:hover,:focus-visible) {
     color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), 0 1px 4px color-mix(in srgb, var(--accent) 22%, transparent) }
   & .wn-label.wn-layer-chip { transition: background-color 115ms, box-shadow 115ms, color 115ms }
-  & .wn-pop.pop-overlays { border-radius: 12px }
+  & .wn-pop.pop-overlays { border-radius: 14px; padding: 4px 2px }
 }
 `;

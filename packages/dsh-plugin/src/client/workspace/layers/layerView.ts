@@ -16,7 +16,8 @@ import {
 import { phaseState } from '../domain/data.ts';
 import { phaseSummary } from '../domain/phaseTime.ts';
 import { completion, type Focus } from '../domain/progress.ts';
-import { msg, term } from '../i18n/locale.ts';
+import { language, msg, term } from '../i18n/locale.ts';
+import { GRAVITY_FACTORS, attentionModeLabel, gravityFactorLabel, type AttentionMode } from '../domain/attentionField.ts';
 import { icon, type UI } from '../shell/ui.ts';
 
 // Even with annotations off, the surrounding stages still tell the
@@ -36,6 +37,12 @@ export function stageContext(ui: UI, { stage, route, branch }: Focus) {
     }));
 }
 
+const gravityNotes: Record<AttentionMode, [string, string]> = {
+  bell: ['焦点居视野正中，向两侧衰减。', 'The focus sits mid-view and fades to both sides.'],
+  top: ['焦点居上方黄金区，向下衰减。', 'The focus sits in the upper golden zone and fades downward.'],
+  flat: ['等权展示全部需求。', 'Every requirement is shown with equal weight.']
+};
+
 function layerLabel(id: string, label: string) {
   return id.startsWith(ADAPTER_LAYER_PREFIX) ? label : term(label);
 }
@@ -45,11 +52,15 @@ export function layerButton(ui: UI, small = false) {
   const active = layers.definitions.filter(d => layers.enabled?.includes(d.id));
   const preset = layers.activePreset !== 'custom' && layers.activePreset !== 'auto'
     ? presetById(layers.activePreset) : undefined;
-  const mode = layers.enabled == null ? msg('自动') : !layers.enabled.length ? msg('仅阶段')
+  const mode0 = layers.enabled == null ? msg('自动') : !layers.enabled.length ? msg('仅阶段')
     : active.length === 1 && layers.enabled.length === 1 ? layerLabel(active[0].id, active[0].label)
     : preset ? term(preset.label) : String(layers.enabled.length);
+  // One lens: layers and attention gravity share this single control, so the
+  // summary names the active distribution next to the layer choice.
+  const lens = !small && ui.attention && ui.attention.mode !== 'flat' ? attentionModeLabel(ui.attention.mode) : '';
+  const mode = lens ? mode0 + ' · ' + lens : mode0;
   return h('button', { type: 'button', className: 'wn-layer-switch', 'aria-expanded': layers.choosing,
-    'data-map-layers': '', 'data-manual': layers.enabled != null,
+    'data-map-layers': '', 'data-manual': layers.enabled != null, 'data-lens': lens ? ui.attention?.mode : undefined,
     onClick: layers.choose, title: msg('图层') + ' · ' + mode, 'aria-label': msg('图层') },
     icon(h, 'layers', 16), !small && msg('图层'), !small && h('b', null, mode),
     !small && icon(h, 'chevron-down', 14));
@@ -74,6 +85,22 @@ export function layerMenu(ui: UI) {
       icon(h, layer.icon), h('span', null, layerLabel(layer.id, layer.label)), h('b', null, layer.count),
       h('i', null, on && icon(h, 'complete', 15)));
   };
+  const field = ui.attention;
+  const tr = (zh: string, en: string) => language() === 'en' ? en : zh;
+  const modes: AttentionMode[] = ['bell', 'top', 'flat'];
+  const gravity = field && h('div', { key: 'gravity', className: 'wn-lens-gravity', 'data-gravity-panel': '' },
+    h('div', { className: 'wn-layer-section' }, tr('关注分布与引力', 'Attention distribution & gravity')),
+    h('div', { className: 'wn-gravity-modes', role: 'group', 'aria-label': tr('排布与衰减方式', 'Layout and falloff') },
+      modes.map(mode => h('button', { type: 'button', key: mode, 'data-gravity-mode': mode,
+        'aria-pressed': field.mode === mode, onClick: () => ui.setAttentionMode?.(mode) }, attentionModeLabel(mode)))),
+    h('p', { className: 'wn-gravity-desc', 'data-gravity-desc': field.mode },
+      tr(gravityNotes[field.mode][0], gravityNotes[field.mode][1]), ' ',
+      tr('缩小到全局视野时会自动展平。', 'Zooming out flattens it into the global view.')),
+    h('div', { className: 'wn-gravity-factors', role: 'group', 'aria-label': tr('关注引力组合', 'Attention factors') },
+      GRAVITY_FACTORS.map(f => h('button', { type: 'button', key: f, 'data-gravity-factor': f,
+        'aria-pressed': field.factors.includes(f), onClick: () => ui.toggleGravityFactor?.(f) }, gravityFactorLabel(f)))),
+    h('p', { className: 'wn-gravity-quiet' },
+      tr('后台新动态不会在指针下自动重排', 'New background activity never reorders under the pointer')));
   return h('div', { className: 'wn-menu wn-layer-menu' },
     h('div', { className: 'wn-layer-presets', role: 'group', 'aria-label': msg('图层预设') },
       ...visiblePresets.map(preset => h('button', {
@@ -85,12 +112,16 @@ export function layerMenu(ui: UI) {
         title: term(preset.description),
         onClick: () => choosePreset(preset)
       }, icon(h, preset.icon, 14), h('span', null, term(preset.label))))),
-    h('p', null, msg('全图共用。需求、阶段和交付日始终保留。')),
+    h('p', null, (() => {
+      const current = layers.activePreset !== 'custom' ? presetById(layers.activePreset) : undefined;
+      return current ? term(current.description) : msg('全图共用。需求、阶段和交付日始终保留。');
+    })()),
     coreLayers.length > 0 && h('div', { className: 'wn-layer-section' }, msg('核心图层')),
     ...coreLayers.map(renderToggle),
     adapterLayers.length > 0 && h('div', { className: 'wn-layer-section' }, msg('外部适配图层')),
     ...adapterLayers.map(renderToggle),
     req && rowLayerButton(ui, req),
+    gravity,
     h('div', { className: 'wn-layer-actions' },
       h('button', { type: 'button', onClick: layers.choose }, msg('完成'))));
 }

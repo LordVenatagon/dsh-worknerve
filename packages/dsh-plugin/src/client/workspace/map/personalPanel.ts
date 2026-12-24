@@ -1,5 +1,5 @@
 import { md } from '../domain/data.ts';
-import { msg, term } from '../i18n/locale.ts';
+import { language, msg, term } from '../i18n/locale.ts';
 import { mapAssignments } from '../layers/layerModel.ts';
 import { hasWorkScope, mapItem, workReason, workScopeLabel, workScopes, type MineItem, type WorkScope } from '../domain/personal.ts';
 import { captionWidth } from '../domain/rail.ts';
@@ -63,29 +63,26 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
     return change ? [change] : [];
   });
   const lead = pending.find(c => c.reading.complete) ?? pending[0];
-  const subjects = new Map<string, Set<string>>();
-  for (const item of work.all) {
-    const requests = subjects.get(item.shortTitle) ?? new Set<string>();
-    requests.add(item.reqId);
-    subjects.set(item.shortTitle, requests);
-  }
   const row = (item: MineItem) => {
     const hint = workReason(v, item, workScope ?? 'mine');
-    const repeated = !workScope && !mineReq && subjects.get(item.shortTitle)!.size > 1;
-    const subject = repeated ? item.row.r.title : item.shortTitle;
-    const context = repeated ? item.shortTitle : item.row.r.title;
+    // One grammar for every row: the action first, then the requirement it belongs to.
     return h('button', { type: 'button', key: item.id, className: 'wn-mine-row tone-' + item.tone,
       'data-mine-task': item.id, 'data-mine-req': item.reqId, 'data-mine-tone': item.tone,
       title: [item.reqId, item.title, term(item.outcome), ui.nav.caption(item.when), hint].filter(Boolean).join(' · '),
       onClick: () => ui.goTask(item) },
       h('i', { className: 'wn-mine-dot' }),
-      h('span', { className: 'wn-mine-row-main' }, h('strong', null, subject),
-        h('small', null, item.reqId + ' · ' + context + (mineReq ? ' · ' + item.phaseTitle : '')),
+      h('span', { className: 'wn-mine-row-main' }, h('strong', null, item.shortTitle),
+        h('small', null, item.reqId + ' · ' + item.row.r.title + (mineReq ? ' · ' + item.phaseTitle : '')),
         hint && h('small', { 'data-mine-input': item.id, 'data-work-reason': workScope }, hint)),
       h('span', { className: 'wn-mine-row-meta' }, h('b', null, term(item.outcome)), h('small', { 'data-overdue': item.overdueDays > 0 }, ui.nav.caption(item.when)),
         item.pendingAgents.length > 0 && h('small', { className: 'wn-mine-agent-badge', 'data-mine-agent-badge': item.pendingAgents.length,
           title: item.pendingAgents.map(a => a.summary).join(' ') }, msg('Agent 待确认 '), item.pendingAgents.length)));
   };
+  const isUrgent = (item: MineItem) => item.overdueDays > 0 || item.tone === 'blocked' || item.pendingAgents.length > 0;
+  const urgentItems = work.current.filter(isUrgent), normalItems = work.current.filter(item => !isUrgent(item));
+  const split = urgentItems.length > 0 && normalItems.length > 0;
+  const subhead = (label: string, count: number, urgent = false) =>
+    h('div', { className: 'wn-mine-subhead' + (urgent ? ' is-urgent' : '') }, label, ' ', h('b', null, count));
   const selected = mineReq && assignmentsFor(ui, mineReq);
   const asOf = nav.today !== v.today && h('time', { dateTime: v.today }, v.todayLabel + ' ' + md(v.today));
   if (mineReq && selected) return h('div', { className: 'wn-mine-pane', 'data-mine-pane': '', 'data-mine-person': mine.personId },
@@ -117,7 +114,10 @@ export function personalPanel(ui: UI, mineReq: string | undefined, showAll: () =
     h('h3', { className: 'wn-mine-heading' }, msg('现在 '), h('b', null, work.current.length), msg(' 项'), asOf,
       h('em', { className: 'wn-mine-total', 'data-mine-total': work.all.length, 'data-mine-pending': work.pendingAgents.length },
         (work.pendingAgents.length > 0 ? msg('待确认建议 ') + work.pendingAgents.length + ' · ' : '') + msg('共 ') + work.all.length + msg(' 项'))),
-    work.current.length ? h('div', { className: 'wn-mine-rows' }, work.current.map(row))
+    work.current.length ? h('div', { className: 'wn-mine-rows' }, split
+      ? [subhead(language() === 'en' ? 'Needs attention first' : '需优先处理', urgentItems.length, true), urgentItems.map(row),
+        subhead(language() === 'en' ? 'In progress' : '常规推进', normalItems.length), normalItems.map(row)]
+      : work.current.map(row))
       : h('p', { className: 'wn-mine-empty' }, msg(workScope ? '这个工作视角下没有进行中的任务。' : '当前没有明确分配给你的进行中工作。')),
     work.later.length > 0 && h('h3', { className: 'wn-mine-heading' }, msg('接下来 '), h('b', null, work.later.length), msg(' 项')),
     work.later.length > 0 && h('div', { className: 'wn-mine-rows' }, work.later.map(row)));
