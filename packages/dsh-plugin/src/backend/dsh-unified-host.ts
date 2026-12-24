@@ -7,7 +7,7 @@
 //     via `WORKNERVE_ENTERPRISE_ENABLED=1` OR Cordis plugin config
 //     `{ mode: 'enterprise-nextgen', llmMode: 'live', ... }` in `cordis.patch.yml`.
 
-import { attachEnterpriseWorkshop } from './enterprise-workshop-host.ts';
+import { attachEnterpriseWorkshop, resolveDefaultWorkNervePaths } from './enterprise-workshop-host.ts';
 import {
   apply as applyStandardWorkbench,
   inject as standardInject,
@@ -55,20 +55,23 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
 
   if (enterpriseMode) {
     const startEnterprise = async (targetCtx: any) => {
+      const defaults = process.env.WORKNERVE_ENTERPRISE_ENABLED === '1'
+        ? undefined
+        : resolveDefaultWorkNervePaths('worknerve');
       const enterprise = await attachEnterpriseWorkshop(targetCtx, {
         suppressReadyLog: true,
         ...(config?.llmMode ? { llmMode: config.llmMode } : {}),
         ...(config?.subject ? { defaultSubject: config.subject } : {}),
-        ...(config?.businessDbPath ? { businessDbPath: config.businessDbPath } : {}),
-        ...(config?.credentialDbPath ? { credentialDbPath: config.credentialDbPath } : {}),
+        ...(config?.businessDbPath || defaults?.businessDbPath ? { businessDbPath: config?.businessDbPath ?? defaults?.businessDbPath } : {}),
+        ...(config?.credentialDbPath || defaults?.credentialDbPath ? { credentialDbPath: config?.credentialDbPath ?? defaults?.credentialDbPath } : {}),
         ...(config?.skillsDir ? { skillsDir: config.skillsDir } : {}),
-        ...(config?.artifactOutputDir ? { artifactOutputDir: config.artifactOutputDir } : {}),
+        ...(config?.artifactOutputDir || defaults?.artifactOutputDir ? { artifactOutputDir: config?.artifactOutputDir ?? defaults?.artifactOutputDir } : {}),
         ...(config?.cliScriptPath ? { cliScriptPath: config.cliScriptPath } : {}),
         ...(config?.nodeExecutablePath ? { nodeExecutablePath: config.nodeExecutablePath } : {}),
         ...(config?.trace !== undefined ? { trace: config.trace } : {})
       });
       await installWorkbenchWithEnterprise(targetCtx, enterprise, {
-        ...(config?.nextgenDbPath ? { databasePath: config.nextgenDbPath } : {})
+        ...(config?.nextgenDbPath || defaults?.nextgenDbPath ? { databasePath: config?.nextgenDbPath ?? defaults?.nextgenDbPath } : {})
       });
     };
 

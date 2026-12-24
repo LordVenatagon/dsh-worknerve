@@ -4425,6 +4425,21 @@ export type AttachEnterpriseWorkshopOptions = Readonly<{
   trace?: boolean;
 }>;
 
+export function resolveDefaultWorkNervePaths(subdir = 'worknerve') {
+  const dshHome = (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '');
+  const dataDir = join(dshHome, subdir);
+  mkdirSync(dataDir, { recursive: true });
+  const artifactOutputDir = join(dataDir, 'workshop-artifacts');
+  mkdirSync(artifactOutputDir, { recursive: true });
+  return Object.freeze({
+    dataDir,
+    businessDbPath: join(dataDir, 'enterprise-adapter.sqlite'),
+    credentialDbPath: join(dataDir, 'personal-credentials.sqlite'),
+    nextgenDbPath: join(dataDir, 'worknerve-nextgen.sqlite'),
+    artifactOutputDir
+  });
+}
+
 export async function attachEnterpriseWorkshop(
   ctx: any,
   applyOptions?: AttachEnterpriseWorkshopOptions

@@ -55,16 +55,33 @@ await writeFile(resolve(out, 'client.js'), start + client.outputFiles[0].text + 
 
 await writeFile(resolve(out, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-plugin',
-  version: '0.0.0',
+  version: '0.1.0',
+  description: 'DSH WorkNerve 业务地图工作台与企业级 Adapter 工作坊（NextGen 共享时间轴、自定义图层、多平台只读接入与维护者控制台）',
+  license: 'Apache-2.0',
   private: true,
   type: 'module',
+  main: './host.js',
   exports: {
     '.': './host.js',
     './client': './client.js',
     './package.json': './package.json'
   },
-  dsh: { client: { platform: 'web', inject: [] } }
+  dsh: {
+    bundle: { patch: './cordis.patch.yml' },
+    client: { platform: 'web', inject: [] }
+  }
 }, null, 2) + '\n');
+
+await writeFile(resolve(out, 'cordis.patch.yml'), [
+  '# WorkNerve Unified Workbench + Enterprise Adapter Workshop bundle patch',
+  '- insert:',
+  '    - id: worknerve-workbench',
+  '      name: "@worknerve/dsh-plugin"',
+  '      config:',
+  '        mode: enterprise-nextgen',
+  '        llmMode: live',
+  '        subject: zhou'
+].join('\n') + '\n');
 
 // Include the unmodified library's license and source location with the
 // self-contained host build. The declaration-only patch is not bundled.

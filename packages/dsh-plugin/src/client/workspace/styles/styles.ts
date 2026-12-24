@@ -14,7 +14,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   --shadow-sm: 0 1px 2px rgba(15,23,42,.05);
   --shadow-md: 0 2px 8px rgba(15,23,42,.08);
   --soft: color-mix(in srgb, var(--route) 10%, var(--paper));
-  position: absolute; inset: 0; display: flex; flex-direction: column; isolation: isolate;
+  position: relative; width: 100%; height: 100%; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; isolation: isolate;
   font: 14px/1.45 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
   font-variant-numeric: tabular-nums; color: var(--text); background: var(--paper);
   overflow: hidden; text-align: left; container-type: inline-size; color-scheme: light;
