@@ -20,7 +20,7 @@ export type PreviewModel = {
   tipOnly?: boolean;
 };
 
-const shortTime = (iso: string, v: UI['v']) => v.time(iso).slice(5, 16).replace('-', '/');
+const shortTime = (iso: string | undefined, v: UI['v']) => (iso ? v.time(iso).slice(5, 16).replace('-', '/') : '');
 
 function taskPreview(ui: UI, taskId: string, focusNote?: string): PreviewModel | null {
   const { v } = ui;
