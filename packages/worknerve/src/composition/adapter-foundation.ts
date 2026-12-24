@@ -222,6 +222,57 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
     return bound;
   }
 
+  async function checkInstanceConnection(params: Readonly<{
+    subject: string;
+    accessEpoch: string;
+    generation: string;
+    binding: BoundSourceInstance;
+    runId: string;
+    scopeKey: string;
+    signal: AbortSignal;
+  }>) {
+    const isAuth = () => broker.isAuthorized(params.subject, params.accessEpoch, params.generation);
+    if (!isAuth()) {
+      return { ok: false as const, error: { code: 'revoked' as const, message: 'Subject not authorized for this epoch/generation' } };
+    }
+    const observedAt = nowIso();
+    const ctx: RunContext = Object.freeze({
+      runId: params.runId,
+      instanceId: params.binding.instanceId,
+      sourceInstanceId: params.binding.sourceInstanceId,
+      authorizationPartition: `${params.subject}:${params.binding.sourceInstanceId}`,
+      accessEpoch: params.accessEpoch,
+      generation: params.generation,
+      scopeKey: params.scopeKey,
+      observedAt,
+      signal: params.signal
+    });
+    const port = createScopedReadPort({
+      binding: params.binding,
+      isAuthorized: isAuth,
+      resolveCredential: (sourceId, authMode) => broker.resolve(params.subject, sourceId, authMode),
+      transport: async req => {
+        const material = req.credential.mode === 'public'
+          ? undefined
+          : broker.materializeForTrustedTransport(req.credential.handleId);
+        return options.transport(req, material);
+      }
+    });
+    const res = await params.binding.plugin.connector.check(ctx, port);
+    if (!res.ok) return res;
+    const declared = params.binding.targetPlatformVersion;
+    const actual = res.value.serverVersion;
+    const versionDrift = !!(declared && actual && !actual.startsWith(declared.replace(/^[a-z-]+-/, '')));
+    return {
+      ok: true as const,
+      value: Object.freeze({
+        ...res.value,
+        ...(declared ? { targetPlatformVersion: declared } : {}),
+        versionDrift
+      })
+    };
+  }
+
   async function syncInstancePage(params: Readonly<{
     subject: string;
     accessEpoch: string;
@@ -329,6 +380,7 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
     assets,
     installAssetPackage,
     bindTopologyInstance,
+    checkInstanceConnection,
     syncInstancePage,
     querySubjectGraph,
     querySubjectAssets,
