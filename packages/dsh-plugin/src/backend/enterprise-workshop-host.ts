@@ -4426,7 +4426,9 @@ export type AttachEnterpriseWorkshopOptions = Readonly<{
 }>;
 
 export function resolveDefaultWorkNervePaths(subdir = 'worknerve') {
-  const dshHome = (process.env.DSH_HOME || process.env.TEMP || process.cwd()).replace(/[\\/]+$/, '');
+  const envHome = process.env.DSH_HOME?.trim();
+  const userHome = process.env.USERPROFILE?.trim() || process.env.HOME?.trim();
+  const dshHome = (envHome || (userHome ? join(userHome, '.dsh') : (process.env.TEMP || process.cwd()))).replace(/[\\/]+$/, '');
   const dataDir = join(dshHome, subdir);
   mkdirSync(dataDir, { recursive: true });
   const artifactOutputDir = join(dataDir, 'workshop-artifacts');

@@ -307,7 +307,7 @@ export function createWorkspaceClient() {
     if (timeout) signal.addEventListener('abort', () => clearTimeout(timeout), { once: true });
     try {
       const response = await fetch(base + '/control', {
-        method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+        method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
         body: JSON.stringify(action === 'report-schedule' && current.state === 'ready'
           ? { action, version: current.view.snapshot.version, digest: current.view.snapshot.digest,
               receipt: current.view.snapshot.scheduleReview?.reportReceipt } : { action, receipt })

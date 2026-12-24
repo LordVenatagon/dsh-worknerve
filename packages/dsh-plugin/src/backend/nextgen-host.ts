@@ -358,9 +358,22 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   }
   function sameOrigin(request: any): boolean {
     const originHeader = request.headers?.origin;
-    if (typeof originHeader !== 'string' || originHeader.length === 0) return false;
     const host = request.headers?.host;
-    return originHeader === 'http://' + host || originHeader === 'https://' + host;
+    if (typeof originHeader === 'string' && originHeader.length > 0) {
+      if (originHeader === 'http://' + host || originHeader === 'https://' + host) return true;
+      if (enterprise && request.headers?.['x-worknerve-control'] === '1') {
+        const secFetch = request.headers?.['sec-fetch-site'];
+        if (typeof secFetch === 'string' && secFetch === 'cross-site') return false;
+        if (originHeader === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(originHeader)) return true;
+      }
+      return false;
+    }
+    if (enterprise && request.headers?.['x-worknerve-control'] === '1') {
+      const secFetch = request.headers?.['sec-fetch-site'];
+      if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
+      return true;
+    }
+    return false;
   }
   function send(response: any, data: object, status = 200) {
     if (response.destroyed) return;
