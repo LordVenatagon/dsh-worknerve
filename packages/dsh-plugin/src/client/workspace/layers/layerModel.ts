@@ -348,7 +348,7 @@ export function builtinLayerSpecs(): readonly LayerSpec[] {
     {
       id: 'people',
       label: term('协作者/责任人'),
-      icon: 'person',
+      icon: 'people',
       category: 'relations',
       kind: 'summary',
       priority: 68,

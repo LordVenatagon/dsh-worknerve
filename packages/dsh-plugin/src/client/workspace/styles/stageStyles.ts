@@ -13,7 +13,7 @@ export const stageStyles = `
   /* Keep the next button's pixel rounding out of a neighboring one-day span. */
   & button.wn-interval { padding: 0; background: transparent; clip-path: inset(-3px 0) }
   & .wn-interval > span {
-    overflow: hidden; border: 0; border-radius: 7px;
+    overflow: hidden; border: 0; border-radius: 8px;
     color: var(--text); background: var(--past);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
   }
@@ -25,7 +25,9 @@ export const stageStyles = `
   & .wn-interval[data-state=next] > span { color: var(--accent); background-color: var(--accent-bg);
     box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent) }
   & .wn-interval[data-state=current] > span, & .wn-interval[data-ribbon=focus] > span {
-    color: var(--paper); background-color: var(--active); box-shadow: inset 0 1px 0 #ffffff18 }
+    color: var(--paper); background-color: var(--active);
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--active) 26%, transparent), inset 0 1px 0 #ffffff22;
+  }
   & .wn-interval[data-source=tasks] > span {
     background-image: repeating-linear-gradient(-52deg,transparent 0 4px,color-mix(in srgb,currentColor 12%,transparent) 4px 6px) }
   & .wn-interval[data-small=true] > span { border-radius: 3px }
@@ -42,34 +44,63 @@ export const stageStyles = `
   /* Open starts and dated milestones occupy the top and bottom margins,
      respectively. No calendar coordinate competes with the text line. */
   & .wn-interval [data-band-tick]::after { content: ''; position: absolute; left: 2px; bottom: 0; width: 2px;
-    height: clamp(2px,50% - 8px,6px); background: currentColor }
+    height: clamp(3px,50% - 7px,6px); border-radius: 1px; background: currentColor }
   & .wn-interval [data-band-tick][data-planned=true]::after { background: none; left: 1px; width: 4px;
-    box-sizing: border-box; border-inline: 1px solid }
+    border-radius: 1px; box-sizing: border-box; border-inline: 1px solid }
   & .wn-interval:not([data-ribbon=focus]):not(:hover,:focus) [data-repeated=true]::after,
   & .wn-interval[data-small=true] [data-repeated=true]::after { display: none }
   & .wn-interval [data-stage-open] { position: absolute; pointer-events: none; top: 0;
-    width: 6px; height: clamp(2px,50% - 8px,6px); border-left: 2px solid; border-top: 2px solid }
-  & .wn-interval [data-stage-open][data-source=plan] { border-left-style: dashed; border-top-style: dashed }
-  & .wn-interval:hover > span, & .wn-interval:focus-visible > span { box-shadow: inset 0 0 0 2px var(--accent); filter: brightness(.96) }
-  & .wn-legend :is(i.wn-date-actual, i.wn-date-plan) { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid }
+    height: clamp(4px, 50% - 7px, 7px); width: 2.5px; border-radius: 0 0 2px 2px; background: currentColor; opacity: .82 }
+  & .wn-interval [data-stage-open][data-source=plan] {
+    background: repeating-linear-gradient(to bottom, currentColor 0 2.5px, transparent 2.5px 4.5px);
+  }
+  & .wn-interval:hover > span, & .wn-interval:focus-visible > span { box-shadow: inset 0 0 0 1.75px var(--accent); filter: brightness(.97) }
+  & .wn-legend :is(i.wn-date-actual, i.wn-date-plan) {
+    position: relative; width: 8px; height: 8px; border-radius: 2px; border: 1.6px solid currentColor;
+    transform: rotate(45deg); flex: none; margin-inline: 2px;
+  }
   & .wn-legend i.wn-date-actual { background: currentColor }
-  & .wn-legend i.wn-date-open { width: 6px; height: 13px; border: 2px solid; border-right: none }
-  & .wn-legend :is(.wn-date-actual,.wn-date-plan,.wn-date-open) { position: relative; margin-left: 9px }
-  & .wn-legend :is(.wn-date-actual,.wn-date-plan,.wn-date-open)::before {
-    content: ''; position: absolute; right: 100%; margin-right: 5px; top: 50%; transform: translateY(-50%); height: 8px }
-  & .wn-legend .wn-date-actual::before { width: 2px; background: currentColor }
-  & .wn-legend .wn-date-plan::before { width: 2px; border-inline: 1px solid }
-  & .wn-legend .wn-date-open::before { width: 5px; height: 5px; border-left: 2px solid; border-top: 2px solid }
-  & .wn-stage-mark { position: absolute; width: 15px; height: 27px; transform: translate(-50%,-50%); color: var(--route); z-index: 2 }
-  & .wn-stage-mark i { height: 9px; width: 9px; background: currentColor; border-radius: 50%; border: 2px solid }
-  & .wn-stage-mark[data-planned=true] i { background: var(--paper) }
+  & .wn-legend i.wn-date-plan { background: color-mix(in srgb, currentColor 14%, var(--paper)) }
+  & .wn-legend i.wn-date-plan::after {
+    content: ''; position: absolute; inset: 0; margin: auto; width: 2.5px; height: 2.5px;
+    border-radius: 50%; background: currentColor;
+  }
+  & .wn-legend i.wn-date-open {
+    position: relative; width: 13px; height: 10px; flex: none; border-radius: 2px 3px 3px 2px;
+    border-left: 3px solid currentColor;
+    background: linear-gradient(90deg, color-mix(in srgb, currentColor 26%, transparent), color-mix(in srgb, currentColor 4%, transparent));
+  }
+  & .wn-stage-mark { position: absolute; width: 16px; height: 27px; transform: translate(-50%,-50%); color: var(--route); z-index: 2 }
+  & .wn-stage-mark i {
+    position: relative; height: 9px; width: 9px; background: currentColor;
+    border-radius: 2px; border: 1.6px solid currentColor; transform: rotate(45deg);
+    box-shadow: 0 0 0 2px var(--paper); transition: box-shadow 120ms;
+  }
+  & .wn-stage-mark[data-planned=true] i {
+    background: color-mix(in srgb, currentColor 14%, var(--paper));
+  }
+  & .wn-stage-mark[data-planned=true] i::after {
+    content: ''; position: absolute; inset: 0; margin: auto; width: 3px; height: 3px;
+    border-radius: 50%; background: currentColor;
+  }
+  & .wn-stage-mark:is(:hover,:focus-visible) i {
+    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+  }
   & .wn-stage-mark.wn-offset-date { height: 18px }
   & .wn-offset-date[data-small=true] { height: 10px }
-  & .wn-offset-date[data-small=true] i { height: 7px; width: 7px }
-  & .wn-stage-mark[data-stage-open] { height: 20px; width: 11px; box-shadow: 0 0 0 1px var(--paper);
-    color: var(--route); background: var(--paper); border-radius: 2px }
-  & .wn-stage-mark[data-stage-open] i { height: 16px; width: 6px; border-radius: 0; background: transparent; border: 2px solid; border-right: none }
-  & .wn-stage-mark[data-source=plan] i { border-style: dashed }
+  & .wn-offset-date[data-small=true] i { height: 7px; width: 7px; border-radius: 1.5px }
+  & .wn-stage-mark[data-stage-open] { height: 20px; width: 18px; color: var(--route); background: transparent }
+  & .wn-stage-mark[data-stage-open] i {
+    height: 12px; width: 13px; transform: none; border: 0; border-left: 3px solid currentColor;
+    border-radius: 2px 3px 3px 2px; box-shadow: 0 0 0 1.5px var(--paper);
+    background: linear-gradient(90deg, color-mix(in srgb, currentColor 28%, var(--paper)), color-mix(in srgb, currentColor 4%, transparent));
+  }
+  & .wn-stage-mark[data-stage-open][data-source=plan] i {
+    border-left-width: 2.5px; border-left-style: dashed;
+  }
+  & .wn-stage-mark[data-stage-open]:is(:hover,:focus-visible) i {
+    box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent);
+  }
   & .wn-compare-span { position: absolute; height: 22px; color: var(--route); font-size: 12px }
   & .wn-compare-span:before { content: ''; position: absolute; inset: 50% 0 auto; border-top: 2px solid }
   & .wn-compare-span[data-planned=true]:before { border-top-style: dashed }
@@ -81,8 +112,8 @@ export const stageStyles = `
   & .wn-parent-axis:has(.wn-compare-span[data-source=plan]):has(.wn-compare-span[data-source=tasks]) { min-height: 149px }
   & .wn-stage-group {
     transform: translate(-50%, -50%); z-index: 4; background: var(--paper); height: 22px; min-width: 27px;
-    border-radius: 6px; font-weight: 700; font-size: 12px; gap: 2px; padding: 0 5px;
-    border: 1px solid var(--line); color: var(--body); box-shadow: 0 1px 2px #1420380c;
+    border-radius: 7px; font-weight: 700; font-size: 12px; gap: 2px; padding: 0 5px;
+    border: 1px solid var(--line); color: var(--body); box-shadow: 0 1px 3px #14203814;
   }
   & .wn-stage-group[data-small=true] { height: 17px; min-width: 19px; font-size: 11px; padding: 0 3px }
   & .wn-stage-group svg { color: var(--muted); flex: none }

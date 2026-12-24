@@ -78,5 +78,10 @@ export const layerStyles = `
   & .wn-layer-chip[data-risk=true] svg { color: var(--warning) }
   & .wn-layer-chip i { position: absolute; left: var(--tick); height: 4px; width: 2px; top: -2px; border-radius: 1px; background: var(--muted) }
   & .wn-layer-chip:is(:hover,:focus-visible) { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent) }
+  /* Tone and risk tints out-rank the plain hover ring above, so restate it for them. */
+  & .wn-label.wn-layer-chip:is([data-layer-tone],[data-risk=true]):is(:hover,:focus-visible) {
+    color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), 0 1px 4px color-mix(in srgb, var(--accent) 22%, transparent) }
+  & .wn-label.wn-layer-chip { transition: background-color 115ms, box-shadow 115ms, color 115ms }
+  & .wn-pop.pop-overlays { border-radius: 12px }
 }
 `;

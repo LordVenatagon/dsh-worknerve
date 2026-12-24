@@ -98,7 +98,11 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
     if (dow === 1 || px >= 36) line({ x: u, y: 0 }, { x: u, y: h },
       dark ? (dow === 1 ? '#ffffff13' : '#ffffff07') : (dow === 1 ? '#49697a15' : '#49697a08'), 1);
   }
-  line({ x: x(today), y: 0 }, { x: x(today), y: h }, accent + '8c', 1);
+  const todayX = x(today);
+  line({ x: todayX, y: 2 }, { x: todayX, y: h }, accent + 'a6', 1.25);
+  if (todayX >= -8 && todayX <= w + 8) {
+    arc(ctx, { x: todayX, y: 2.5 }, 2.2, accent, paper, 1);
+  }
   ctx.setLineDash([]);
   // A focused phase uses this same calendar grid. Its parent line and
   // branches keep their dates in the interactive foreground.
@@ -249,21 +253,61 @@ export function draw(canvas: HTMLCanvasElement, nav: CameraDriver, dark: boolean
       if (!ownsDate(stop)) continue;
       const pt = point(stop);
       if (!on(pt, 60)) continue;
-      // Intervals own their own ticks. A lone date is just a fine
-      // calendar mark. An undated stage belongs in the named stage list.
+      // Intervals own their own ticks. A lone stage date renders as a softly
+      // rounded diamond milestone with a paper knockout halo (so gridlines
+      // never slice through it): tinted hollow + pinpoint = plan, solid = actual.
       if (!stop.date || stop.timing.bands.some(span => stop.x >= span.from * unit && stop.x < span.to * unit)) continue;
-      const size = clamp(10 * z, 3, 11);
-      line({ x: pt.x, y: pt.y - size }, { x: pt.x, y: pt.y + size }, color, 2);
+      const planned = stop.timing.milestone?.kind === 'plan';
+      const rDiamond = clamp(6 * z, 4.2, 6.8);
+      roundedDiamond(ctx, pt, rDiamond);
+      // Clean 2px paper knockout halo before painting the milestone itself.
+      ctx.strokeStyle = paper;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      if (planned) {
+        ctx.fillStyle = paper;
+        ctx.fill();
+        ctx.fillStyle = color + '24';
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        arc(ctx, pt, 1.5, color);
+      } else {
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
     }
     if (!simple && on(end) && calendarMarksFit(c)) {
+      const flagColor = r.row.late ? late : color;
       const top = end.y - (nav.inlineRows ? 21 : 29);
-      line({ x: end.x, y: end.y }, { x: end.x, y: top }, r.row.late ? late : color, 1.7);
-      ctx.beginPath(); ctx.moveTo(end.x, top); ctx.lineTo(end.x + 13, top + 4);
-      ctx.lineTo(end.x, top + 9); ctx.fillStyle = r.row.late ? late : color; ctx.fill();
+      line({ x: end.x, y: end.y }, { x: end.x, y: top }, flagColor, 1.75);
+      ctx.beginPath();
+      ctx.moveTo(end.x, top);
+      ctx.lineTo(end.x + 12, top + 3.8);
+      ctx.quadraticCurveTo(end.x + 12.6, top + 4.25, end.x + 12, top + 4.7);
+      ctx.lineTo(end.x, top + 8.5);
+      ctx.closePath();
+      ctx.fillStyle = flagColor;
+      ctx.fill();
     }
     ctx.restore();
   }
   ctx.restore();
+}
+
+function roundedDiamond(ctx: Context, p: Point, r: number) {
+  const k = r * 0.28;
+  ctx.beginPath();
+  ctx.moveTo(p.x - k, p.y - r + k);
+  ctx.quadraticCurveTo(p.x, p.y - r, p.x + k, p.y - r + k);
+  ctx.lineTo(p.x + r - k, p.y - k);
+  ctx.quadraticCurveTo(p.x + r, p.y, p.x + r - k, p.y + k);
+  ctx.lineTo(p.x + k, p.y + r - k);
+  ctx.quadraticCurveTo(p.x, p.y + r, p.x - k, p.y + r - k);
+  ctx.lineTo(p.x - r + k, p.y + k);
+  ctx.quadraticCurveTo(p.x - r, p.y, p.x - r + k, p.y - k);
+  ctx.closePath();
 }
 
 function dependency(ctx: Context, a: Point, b: Point, color: string) {

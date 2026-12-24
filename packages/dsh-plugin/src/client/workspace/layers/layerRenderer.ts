@@ -306,7 +306,7 @@ export function buildLayerLabelCandidates(
       'data-under-day': underDay
     };
     const priority = 63 + first.priority;
-    const iconName = risk ? 'alert' : first.target.kind;
+    const iconName = risk ? 'alert' : first.target.kind === 'activity' ? 'agent' : first.target.kind;
 
     candidates.push({
       key,

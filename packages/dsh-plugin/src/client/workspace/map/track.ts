@@ -160,7 +160,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
       (drop > 0 || at != null) && h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M0 -6 V' + (-drop - 6) + (at == null ? '' : ' L' + delta + ' ' + (-drop - 21)), stroke: 'currentColor', fill: 'none' })),
       at != null && h('span', { 'data-caption': id, style: { left: delta + markerSize / 2, maxWidth: width } },
-        m.asset && icon(h, m.asset.kind, 13), text));
+        m.asset && icon(h, m.asset.kind === 'activity' ? 'agent' : m.asset.kind, 13), text));
   });
   const center = clamp(right ?? left ?? w / 2, 52, Math.max(w - 57, 52));
   const fullX = freeLabel(center, w, Math.ceil((captionWidth(datum, 12) - 14) / 2), below);

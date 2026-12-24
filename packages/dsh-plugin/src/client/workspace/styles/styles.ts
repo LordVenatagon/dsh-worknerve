@@ -131,6 +131,11 @@ export const stylesForMotion = (reducedMotion: string) => `
     gap: 8px; border: 1px solid var(--line); background: var(--canvas); color: var(--muted); border-radius: 9px }
   & .wn-search kbd { font: 11px/18px 'Segoe UI',sans-serif; border: 1px solid var(--line); padding: 0 5px;
     border-radius: 4px; margin-left: auto; background: var(--paper); white-space: nowrap }
+  & .wn-search { transition: border-color 115ms, background-color 115ms, box-shadow 115ms }
+  & .wn-search:hover { border-color: var(--accent-line); background: var(--paper) }
+  & .wn-search:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); outline: none }
+  & .wn-search kbd { color: var(--body); box-shadow: 0 1px 0 var(--line) }
+  & .wn-head { box-shadow: 0 1px 0 var(--fine) }
   & .wn-sync, & .wn-updated { color: var(--body); font-size: 13px; padding: 8px }
   & .wn-sync-wait { flex: none; color: var(--warning); font-size: 13px; font-weight: 650 }
   & .wn-head .wn-sync[data-delayed=true],
@@ -146,7 +151,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     height: 26px; min-width: 23px }
   & .wn-date.weekend { color: var(--blue) }
   & .wn-date.major { color: var(--text); font-weight: 650 }
-  & .wn-date.current { font-weight: 600; background: var(--accent); color: var(--paper); padding: 2px 8px; border-radius: 8px }
+  & .wn-date.current { font-weight: 600; background: var(--accent); color: var(--paper); padding: 2px 8px; border-radius: 8px;
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 38%, transparent) }
   & .wn-hour { font-size: 10px; top: 25px; height: 14px; text-align: center }
   & .wn-calendar:has(.wn-hour) .wn-date { height: 21px; top: 3px }
   & .wn-content { display: flex; flex: 1; min-height: 0 }

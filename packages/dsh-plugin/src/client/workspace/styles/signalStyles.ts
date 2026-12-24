@@ -13,13 +13,18 @@ export const signalStyles = (fullMotion: string) => `
   & .wn-updated b { margin-left: 0 }
   & .wn-summary-strip { display: flex; flex: none; align-items: center; justify-content: space-between;
     min-width: 0; height: 39px; gap: 16px; border-bottom: 1px solid var(--line); padding: 0 20px;
-    background: var(--paper); white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--body) }
+    background: var(--rail); white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--body) }
   & .wn-totals { display: flex; gap: 17px; overflow-x: auto; scrollbar-width: none; align-items: center }
   & .wn-totals button { flex: none; gap: 7px; height: 31px; padding: 0 3px }
   & .wn-short-nodes { display: none }
   & .wn-totals button b { font-size: 16px; font-weight: 650 }
   & .wn-totals .is-late { color: var(--danger) }
   & .wn-totals .is-due { color: var(--warning) }
+  & .wn-totals button { border-radius: 7px; transition: background-color 115ms, color 115ms }
+  & .wn-totals button:not(.is-late):not(.is-due) b { color: var(--text); font-weight: 600 }
+  & .wn-totals :is(.is-late,.is-due) b { font-weight: 700 }
+  & .wn-totals .is-late:hover { background: var(--red-bg) }
+  & .wn-totals .is-due:hover { background: var(--warn-bg) }
   & .wn-recent { min-width: 0; flex: 1; justify-content: flex-end; font-size: 13px; height: 30px; color: var(--body) }
   & .wn-recent span { min-width: 0; overflow: hidden; text-overflow: ellipsis }
   & .wn-recent b, & .wn-recent svg { color: var(--accent) }
