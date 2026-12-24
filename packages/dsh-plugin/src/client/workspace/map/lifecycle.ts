@@ -1,4 +1,4 @@
-import { msg, runCount, term } from '../i18n/locale.ts';
+import { language, msg, runCount, term } from '../i18n/locale.ts';
 import { phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { phaseSummary } from '../domain/phaseTime.ts';
 import { intervalLabel } from '../domain/workIntervals.ts';
@@ -22,9 +22,16 @@ function datedMaterial(ui: UI, route: Route, finish: number) {
     const at = x(f.when * unit);
     return at >= 0 && at <= width ? [{ f, at }] : [];
   }).sort((a, b) => a.at - b.at);
+  const en = language() === 'en';
   const caption = (f: Reading) => {
     const d = f.target.kind === 'document' && v.documents.get(f.target.id);
-    return d ? shortDocument(d.title, d.kind) + ' ' + d.version : f.title;
+    if (d) return shortDocument(d.title, d.kind) + ' ' + d.version;
+    if (f.target.kind === 'change') {
+      const idx = Number(f.target.id.split('/').at(-1));
+      const ch = Number.isFinite(idx) ? route.row.r.changes[idx] : undefined;
+      if (ch) return (en ? 'Moved → ' : '改期 → ') + md(ch.next);
+    }
+    return f.title;
   };
   function pack(points: typeof placed, left: number, right: number) {
     if (!points.length || right - left < 70) return [];
@@ -36,14 +43,17 @@ function datedMaterial(ui: UI, route: Route, finish: number) {
       if (last && p.at - last[0].at < stride && p.f.target.kind === last[0].f.target.kind) last.push(p);
       else groups.push([p]);
     }
+    const compact = !nav.gutter;
+    const gap = compact ? 6 : 10;
+    const margin = compact ? 5 : 8;
     // At tight scales combine the nearest labels, never trim the members.
-    const size = (group: typeof placed) => Math.min(room - 12,
-      captionWidth(caption(group.at(-1)!.f), 12) + 18 + (group.length > 1 ? 28 : 0));
-    while (groups.length > 1 && groups.reduce((n, g) => n + size(g) + 6, 6) > room) {
+    const size = (group: typeof placed) => Math.min(room - margin * 2,
+      captionWidth(caption(group.at(-1)!.f), 12) + 24 + (group.length > 1 ? 28 : 0));
+    while (groups.length > 1 && groups.reduce((n, g) => n + size(g) + gap, gap) > room) {
       let nearest = 0, min = Infinity;
       for (let i = 1; i < groups.length; i++) {
-        const gap = groups[i][0].at - groups[i-1].at(-1)!.at;
-        if (gap < min) { nearest = i - 1; min = gap; }
+        const gapDist = groups[i][0].at - groups[i-1].at(-1)!.at;
+        if (gapDist < min) { nearest = i - 1; min = gapDist; }
       }
       groups[nearest].push(...groups.splice(nearest + 1, 1)[0]);
     }
@@ -51,29 +61,32 @@ function datedMaterial(ui: UI, route: Route, finish: number) {
       const { f, at } = group.at(-1)!;
       return { id: f.key, group, f, width: size(group), x: clamp(at - left, 0, room) };
     });
-    const positions = packCaptions(labels, room, 6, 5);
-    return labels.map(({ id, group, f, width: size }) => {
-      const center = left + positions.get(id)!;
+    const positions = packCaptions(labels, room, gap, margin);
+    return labels.flatMap(({ id, group, f, width: size }) => {
+      const pos = positions.get(id);
+      if (pos == null) return [];
+      const center = left + pos;
       const hint = group.map(p => v.time(p.f.at) + ' · ' + p.f.title + ' · ' + p.f.detail).join('；');
       const members = group.slice().reverse().map(p => p.f.target);
-      return h('button', { type: 'button', key: id, className: 'wn-life-material', 'data-place': req,
+      return [h('button', { type: 'button', key: id, className: 'wn-life-material', 'data-place': req,
         'data-life-material': f.target.id, 'data-kind': f.target.kind, 'data-unread': group.some(p => ui.unread.has(p.f.key)),
         style: { left: center, width: size }, 'aria-label': hint,
         onClick: () => open(members.length === 1 ? f.target : { ...f.target, cluster: members }) },
-        icon(h, f.target.kind, 14), h('span', null, caption(f)), members.length > 1 && h('b', null, '+' + (members.length - 1)),
+        icon(h, f.target.kind, 13), h('span', null, caption(f)), members.length > 1 && h('b', null, '+' + (members.length - 1)),
         h('svg', { className: 'wn-fact-stem', 'aria-hidden': true }, group.map(p => {
           const delta = p.at - center;
           return h('g', { key: p.f.key, 'data-life-time': p.f.target.id },
-            h('path', { d: 'M' + clamp(delta,-size/2,size/2) + ' -11 L' + delta + ' -20', fill: 'none', stroke: 'currentColor' }),
+            h('path', { d: 'M' + clamp(delta,-size/2,size/2) + ' -12 L' + delta + ' -20', fill: 'none', stroke: 'currentColor' }),
             h('circle', { cx: delta, cy: -20, r: 2.2, fill: 'currentColor' }));
-        })));
+        })))];
     });
   }
+  const flagGap = nav.gutter ? 42 : 24;
   if (finish <= 0 || finish > width) return pack(placed, 0, width);
-  if (finish < 174) return pack(placed, finish + 14, width);
-  if (width - finish < 174) return pack(placed, 0, finish - 14);
-  return [...pack(placed.filter(p => p.at < finish), 0, finish - 14),
-    ...pack(placed.filter(p => p.at >= finish), finish + 14, width)];
+  if (finish < 174) return pack(placed, finish + flagGap, width);
+  if (width - finish < 174) return pack(placed, 0, finish - flagGap);
+  return [...pack(placed.filter(p => p.at < finish), 0, finish - flagGap),
+    ...pack(placed.filter(p => p.at >= finish), finish + flagGap, width)];
 }
 
 export function lifecycle(ui: UI, route: Route) {
@@ -130,22 +143,29 @@ export function lifecycle(ui: UI, route: Route) {
       ...content, h('small', null, msg('尚未排期')));
     const at = x(n * unit);
     const from = interval ? x(interval.from * unit) : at;
+    const to = interval ? x(interval.to * unit) : at;
+    const barStart = Math.min(at, from);
+    const barEnd = Math.max(at, to);
     const safe = w - (compact ? 8 : 62);
-    const before = from > safe - at;
-    const room = before ? from : safe - at;
-    const off = at < 0 || at > w;
+    const rightRoom = safe - barEnd;
+    const neededRight = Math.min(300, captionWidth(name, 13) + 84);
+    // Keep task labels consistently on the right of their bar/pin whenever
+    // room permits, flipping left only when right room would truncate the label.
+    const before = rightRoom < neededRight && barStart > rightRoom;
+    const room = before ? barStart : rightRoom;
+    const off = barEnd < 0 || barStart > w;
     const dateGap = (t.actualDate ?? t.plannedDate) !== s.date;
-    const anchor = before ? from : at;
+    const anchor = before ? barStart : barEnd;
     const afterHours = observed != null && end != null && Math.floor(observed) > Math.floor(end);
     const later = afterHours ? x(observed * unit) : undefined;
     return h('div', { key: b.id, className: 'wn-life-run', 'data-tone': tone(status), 'data-place': b.id,
       'data-planned': actual == null && end != null, 'data-before': before },
       interval && h('button', { type: 'button', className: 'wn-life-duration', 'data-duration': b.id, 'data-place': b.id,
-        style: { left: from, width: x(interval.to * unit) - from }, onClick: action.onClick, 'aria-label': hint, tabIndex: -1 }),
+        style: { left: from, width: to - from }, onClick: action.onClick, 'aria-label': hint, tabIndex: -1 }),
       !off && h('i', { 'data-life-pin': b.id, 'data-date': n, style: { left: at } }),
       h('button', { ...action, className: 'wn-life-work', style: {
-        [before ? 'right' : 'left']: room < 145 || off ? 8 : before ? w - anchor + 9 : anchor + 9,
-        maxWidth: (room < 145 || off ? safe : room) - 14
+        [before ? 'right' : 'left']: room < 145 || off ? 8 : before ? w - anchor + 10 : anchor + 10,
+        maxWidth: (room < 145 || off ? safe : room) - 16
       } }, at < 0 && '←', ...content,
         (off || dateGap || end == null) && h('small', null, stamp), at > w && '→'),
       later != null && event && ui.layers.includes(r.id, 'event', event.id) && later >= 0 && later <= w && h('button', { type: 'button',
@@ -206,7 +226,8 @@ export function lifecycle(ui: UI, route: Route) {
       h('div', { className: 'wn-parent-axis', 'data-parent-line': r.id },
         ribbon.targets, phaseReferences(ui, route, stops, x, center, ribbon.marked, false, enter),
         callouts.map(caption), datedMaterial(ui, route, final), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
-          onClick: () => open(route.title), title: msg('计划交付 ') + r.currentPlan, style: { left: final } }, icon(h, 'flag', 16)))),
+          onClick: () => open(route.title), 'aria-label': msg('计划交付 ') + r.currentPlan, style: { left: final } },
+          icon(h, 'flag', 13), h('span', null, md(r.currentPlan))))),
     h('div', { className: 'wn-work-scroll', 'data-work-scroll': r.id },
       stops.map(work), !stops.length && h('p', { className: 'wn-no-activities' }, msg('暂无正式阶段记录'))));
 }
