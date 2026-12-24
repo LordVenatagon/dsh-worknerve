@@ -31,7 +31,7 @@ export function createGitHubPlugin(): AdapterPlugin {
       protocolVersion: '1.0.0-rc.2',
       sdkVersion: ADAPTER_SDK_VERSION,
       readOnly: true as const,
-      supportedAuthModes: Object.freeze(['token'] as const),
+      supportedAuthModes: Object.freeze(['token', 'public'] as const),
       operations: Object.freeze([
         { key: 'github.cli.check', method: 'CUSTOM_READ' as const, readOnly: true as const, description: 'Verify local gh CLI login identity without managing CLI installation' },
         { key: 'github.repository.read', method: 'GRAPHQL' as const, readOnly: true as const, description: 'Read authorized GitHub issues and PRs' }

@@ -4,7 +4,7 @@ export {
   evaluateRecoveryGate, admitAtGate, RECOVERY_GATE_VERSION, createNextGenWorkspaceRuntime,
   openPersistentAdapterFoundation, createScopedHttpTransport, createWorkshopSession,
   assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, rebindSubstrateForIntranet, planWorkshopUpdate, validateSafeRollback,
-  computeManifestDigest, createGitLabPlugin, createJenkinsPlugin, createICalendarPlugin, createGitHubPlugin,
+  computeManifestDigest, createConfluencePlugin, createGitLabPlugin, createJenkinsPlugin, createICalendarPlugin, createGitHubPlugin, createMattermostPlugin,
   type ManagedRecoveryOptions, type ManagedRuntimeOptions, type RuntimePorts,
   type InstalledPackageSummary, type LocalCredentialStatusSummary, type PersistentAdapterFoundation,
   type PersistentAdapterFoundationOptions, type SubjectGrantInfo, type StoredPersonalCredential,

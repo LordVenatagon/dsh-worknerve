@@ -51,7 +51,7 @@ export function createGitLabPlugin(): AdapterPlugin {
       protocolVersion: '1.0.0-rc.2',
       sdkVersion: ADAPTER_SDK_VERSION,
       readOnly: true as const,
-      supportedAuthModes: Object.freeze(['token'] as const),
+      supportedAuthModes: Object.freeze(['token', 'public'] as const),
       operations: Object.freeze([
         { key: 'gitlab.version.read', method: 'GET' as const, readOnly: true as const, description: 'Probe GitLab server version' },
         { key: 'gitlab.branches.list', method: 'GET' as const, readOnly: true as const, description: 'Read repository branches' },

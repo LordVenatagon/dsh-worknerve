@@ -994,6 +994,7 @@ async function cmdStartDsh(argv) {
   let useHostDshLlm = false;
   let modelOverride;
   let providerOverride;
+  let reasoningEffortOverride;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1009,6 +1010,7 @@ async function cmdStartDsh(argv) {
     else if (arg === '--use-host-dsh-llm') { useHostDshLlm = true; liveLlm = true; }
     else if (arg === '--model') { modelOverride = takeValue(argv, i++, arg); }
     else if (arg === '--provider') { providerOverride = takeValue(argv, i++, arg); }
+    else if (arg === '--reasoning-effort') { reasoningEffortOverride = takeValue(argv, i++, arg); }
     else { throw new Error(`start-dsh 未知参数: ${arg}`); }
   }
 
@@ -1111,8 +1113,16 @@ async function cmdStartDsh(argv) {
       const hostDshHome = join(userProfile, '.dsh');
       const extracted = await extractHostLlmPatchBlocks(hostDshHome);
       for (const block of extracted) {
-        if ((modelOverride || providerOverride) && /^- id:\s*agent-default-model\b/.test(block)) {
-          continue;
+        if (/^- id:\s*agent-default-model\b/.test(block)) {
+          if (modelOverride || providerOverride) continue;
+          if (reasoningEffortOverride) {
+            const cleaned = block
+              .split(/\r?\n/)
+              .filter(l => !/^\s*reasoningEffort:/.test(l));
+            cleaned.push(`    reasoningEffort: ${reasoningEffortOverride}`);
+            hostLlmBlocks.push(cleaned.join('\n'));
+            continue;
+          }
         }
         hostLlmBlocks.push(block);
       }
@@ -1121,7 +1131,8 @@ async function cmdStartDsh(argv) {
           '- id: agent-default-model',
           '  config:',
           ...(providerOverride ? [`    provider: ${providerOverride}`] : []),
-          ...(modelOverride ? [`    model: ${modelOverride}`] : [])
+          ...(modelOverride ? [`    model: ${modelOverride}`] : []),
+          ...(reasoningEffortOverride ? [`    reasoningEffort: ${reasoningEffortOverride}`] : [])
         ].join('\n'));
       }
       const hostCred = join(hostDshHome, '.credentials.yaml');

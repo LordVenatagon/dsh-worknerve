@@ -107,7 +107,7 @@ export function createJenkinsPlugin(): AdapterPlugin {
       protocolVersion: '1.0.0-rc.2',
       sdkVersion: ADAPTER_SDK_VERSION,
       readOnly: true as const,
-      supportedAuthModes: Object.freeze(['token'] as const),
+      supportedAuthModes: Object.freeze(['token', 'public'] as const),
       operations: Object.freeze([
         { key: 'jenkins.info.read', method: 'GET' as const, readOnly: true as const, description: 'Probe Jenkins version and jobs' },
         { key: 'jenkins.job.builds.list', method: 'GET' as const, readOnly: true as const, description: 'Read job builds with narrow tree projection' }

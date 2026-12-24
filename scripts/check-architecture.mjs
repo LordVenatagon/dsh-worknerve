@@ -18,7 +18,7 @@ const coreRuntimeExports = new Set([
   'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime',
   'openPersistentAdapterFoundation', 'createScopedHttpTransport', 'createWorkshopSession',
   'assembleEnterpriseSubstrate', 'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
-  'computeManifestDigest', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin'
+  'computeManifestDigest', 'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin', 'createMattermostPlugin'
 ]);
 const coreTypeExports = new Set([
   'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',

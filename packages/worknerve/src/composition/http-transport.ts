@@ -266,6 +266,10 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
       if (xJenkins) safeHeaders['x-jenkins'] = xJenkins;
       const xNextPage = response.headers.get('x-next-page');
       if (xNextPage) safeHeaders['x-next-page'] = xNextPage;
+      const xVersionId = response.headers.get('x-version-id');
+      if (xVersionId) safeHeaders['x-version-id'] = xVersionId;
+      const xConfluenceVersion = response.headers.get('x-confluence-version');
+      if (xConfluenceVersion) safeHeaders['x-confluence-version'] = xConfluenceVersion;
 
       if (endpoint.responseKind === 'text') {
         return {

@@ -1791,10 +1791,12 @@ export {
   type ProjectedContextAssets
 } from '../domains/integration/asset-registry.ts';
 export {
+  createConfluencePlugin,
   createGitHubPlugin,
   createGitLabPlugin,
   createICalendarPlugin,
-  createJenkinsPlugin
+  createJenkinsPlugin,
+  createMattermostPlugin
 } from '../domains/adapter/plugins/index.ts';
 export {
   type ICalendarPluginOptions,

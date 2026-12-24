@@ -24,10 +24,12 @@ import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import {
   assembleEnterpriseSubstrate,
   buildMemberOnboardingChecklist,
+  createConfluencePlugin,
   createGitHubPlugin,
   createGitLabPlugin,
   createICalendarPlugin,
   createJenkinsPlugin,
+  createMattermostPlugin,
   createScopedHttpTransport,
   openPersistentAdapterFoundation,
   planWorkshopUpdate,
@@ -659,24 +661,78 @@ function expandInstanceEndpoints(
     });
     out[`${sourceInstanceId}::gitlab.branches.list`] = buildDeclarativeEndpoint({
       method: 'GET', baseUrl: spec.baseUrl, tokenHeader,
-      pathTemplate: '/api/v4/projects/{project}/repository/branches?page={page}'
+      pathTemplate: '/api/v4/projects/{project}/repository/branches?per_page=10&page={page}'
     });
     out[`${sourceInstanceId}::gitlab.merge_requests.list`] = buildDeclarativeEndpoint({
       method: 'GET', baseUrl: spec.baseUrl, tokenHeader,
-      pathTemplate: '/api/v4/projects/{project}/merge_requests'
+      pathTemplate: '/api/v4/projects/{project}/merge_requests?per_page=10'
     });
     out[`${sourceInstanceId}::gitlab.commits.list`] = buildDeclarativeEndpoint({
       method: 'GET', baseUrl: spec.baseUrl, tokenHeader,
-      pathTemplate: '/api/v4/projects/{project}/repository/commits'
+      pathTemplate: '/api/v4/projects/{project}/repository/commits?per_page=10'
     });
   } else if (spec.pluginId === 'public.jenkins') {
     const tokenHeader = spec.tokenHeader ?? 'basic';
     out[`${sourceInstanceId}::jenkins.info.read`] = buildDeclarativeEndpoint({
       method: 'GET', baseUrl: spec.baseUrl, tokenHeader, path: '/api/json?tree=mode,jobs[name]'
     });
-    out[`${sourceInstanceId}::jenkins.job.builds.list`] = buildDeclarativeEndpoint({
+    out[`${sourceInstanceId}::jenkins.job.builds.list`] = Object.freeze({
+      method: 'GET' as const,
+      baseUrl: spec.baseUrl,
+      tokenHeader,
+      buildRequest(params: Readonly<Record<string, unknown>>) {
+        const rawJob = typeof params.job === 'string' ? params.job : 'default';
+        const segments = rawJob.split('/').map(s => s.trim()).filter(Boolean);
+        const jobPath = segments.length > 0
+          ? segments.map(seg => `/job/${encodeURIComponent(seg)}`).join('')
+          : '/job/default';
+        return Object.freeze({
+          path: `${jobPath}/api/json?tree=name,builds[number,result,building,timestamp,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value]]]`
+        });
+      }
+    });
+  } else if (spec.pluginId === 'public.confluence') {
+    const tokenHeader = spec.tokenHeader;
+    const parsedBase = new URL(spec.baseUrl);
+    const origin = parsedBase.origin;
+    const rawPrefix = (spec.path ?? parsedBase.pathname).replace(/\/+$/, '');
+    const prefix = rawPrefix === '/' ? '' : rawPrefix;
+    out[`${sourceInstanceId}::confluence.spaces.list`] = Object.freeze({
+      method: 'GET' as const,
+      baseUrl: origin,
+      ...(tokenHeader ? { tokenHeader } : {}),
+      buildRequest(params: Readonly<Record<string, unknown>>) {
+        const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.min(25, Math.floor(params.limit)) : 5;
+        return Object.freeze({ path: `${prefix}/rest/api/space?limit=${limit}` });
+      }
+    });
+    out[`${sourceInstanceId}::confluence.content.list`] = Object.freeze({
+      method: 'GET' as const,
+      baseUrl: origin,
+      ...(tokenHeader ? { tokenHeader } : {}),
+      buildRequest(params: Readonly<Record<string, unknown>>) {
+        const limit = typeof params.limit === 'number' && params.limit > 0 ? Math.min(25, Math.floor(params.limit)) : 10;
+        const start = typeof params.start === 'string' && /^\d+$/.test(params.start) ? params.start : '0';
+        const type = typeof params.type === 'string' && params.type.length > 0 ? encodeURIComponent(params.type) : 'page';
+        const spaceKey = typeof params.spaceKey === 'string' && params.spaceKey.trim().length > 0
+          ? `&spaceKey=${encodeURIComponent(params.spaceKey.trim())}`
+          : '';
+        return Object.freeze({
+          path: `${prefix}/rest/api/content?type=${type}${spaceKey}&limit=${limit}&start=${start}&expand=version,space`
+        });
+      }
+    });
+  } else if (spec.pluginId === 'public.mattermost') {
+    const tokenHeader = spec.tokenHeader ?? 'bearer';
+    out[`${sourceInstanceId}::mattermost.system.ping`] = buildDeclarativeEndpoint({
+      method: 'GET', baseUrl: spec.baseUrl, tokenHeader, path: '/api/v4/system/ping'
+    });
+    out[`${sourceInstanceId}::mattermost.user.me`] = buildDeclarativeEndpoint({
+      method: 'GET', baseUrl: spec.baseUrl, tokenHeader, path: '/api/v4/users/me'
+    });
+    out[`${sourceInstanceId}::mattermost.channel.posts.list`] = buildDeclarativeEndpoint({
       method: 'GET', baseUrl: spec.baseUrl, tokenHeader,
-      pathTemplate: '/job/{job}/api/json?tree=name,builds[number,result,building,timestamp,actions[_class,lastBuiltRevision[SHA1,branch[name]],parameters[name,value]]]'
+      pathTemplate: '/api/v4/channels/{channelId}/posts?per_page={perPage}&page={page}'
     });
   } else if (spec.pluginId === 'public.ical') {
     out[`${sourceInstanceId}::calendar.feed.read`] = buildDeclarativeEndpoint({
@@ -1165,6 +1221,164 @@ function buildSyncQueryForInstance(
   });
 }
 
+function runReadOnlyGhCli(
+  args: readonly string[],
+  signal: AbortSignal
+): Promise<Readonly<{ ok: true; stdout: string } | { ok: false; code: 'unauthenticated' | 'transient' | 'cancelled'; message: string }>> {
+  return new Promise(resolvePromise => {
+    if (signal.aborted) {
+      resolvePromise({ ok: false, code: 'cancelled', message: 'gh CLI read aborted' });
+      return;
+    }
+    const ghEnv: Record<string, string | undefined> = { ...process.env };
+    delete ghEnv.ELECTRON_RUN_AS_NODE;
+    if (ghEnv.WORKNERVE_PROBE_USERPROFILE) {
+      ghEnv.USERPROFILE = ghEnv.WORKNERVE_PROBE_USERPROFILE;
+      ghEnv.HOME = ghEnv.WORKNERVE_PROBE_USERPROFILE;
+    }
+    if (ghEnv.WORKNERVE_PROBE_APPDATA) {
+      ghEnv.APPDATA = ghEnv.WORKNERVE_PROBE_APPDATA;
+    }
+    if (ghEnv.WORKNERVE_PROBE_LOCALAPPDATA) {
+      ghEnv.LOCALAPPDATA = ghEnv.WORKNERVE_PROBE_LOCALAPPDATA;
+    }
+    const child = spawn('gh', [...args], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: ghEnv
+    });
+    let stdout = '';
+    let stderr = '';
+    const onAbort = () => {
+      try { child.kill(); } catch { /* ignore */ }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+    }, 15_000);
+    child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
+    child.once('error', err => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      resolvePromise({ ok: false, code: 'transient', message: `gh CLI error: ${err.message}` });
+    });
+    child.once('close', code => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      if (signal.aborted) {
+        resolvePromise({ ok: false, code: 'cancelled', message: 'gh CLI read aborted' });
+        return;
+      }
+      if (code !== 0) {
+        const lower = stderr.toLowerCase();
+        const isAuth = lower.includes('auth') || lower.includes('401') || lower.includes('logged in');
+        resolvePromise({
+          ok: false,
+          code: isAuth ? 'unauthenticated' : 'transient',
+          message: stderr.trim().slice(0, 200) || `gh exited ${String(code)}`
+        });
+        return;
+      }
+      resolvePromise({ ok: true, stdout });
+    });
+  });
+}
+
+const SAFE_GH_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function createCompositeEnterpriseTransport(
+  endpoints: Readonly<Record<string, HttpOperationEndpoint>>
+) {
+  const httpTransport = createScopedHttpTransport({
+    endpoints,
+    maxBytes: 4 * 1024 * 1024,
+    timeoutMs: 20_000
+  });
+  return async (req: any, cred: any) => {
+    if (req.operationKey === 'github.cli.check') {
+      const [userRes, verRes] = await Promise.all([
+        runReadOnlyGhCli(['api', 'user'], req.signal),
+        runReadOnlyGhCli(['--version'], req.signal)
+      ]);
+      if (!userRes.ok) {
+        return { ok: false as const, error: { code: userRes.code, message: userRes.message } };
+      }
+      try {
+        const user = JSON.parse(userRes.stdout) as Record<string, unknown>;
+        const verLine = verRes.ok ? verRes.stdout.split(/\r?\n/)[0]?.trim() : undefined;
+        const verMatch = verLine ? /gh version\s+([0-9.]+)/i.exec(verLine) : null;
+        return {
+          ok: true as const,
+          value: Object.freeze({
+            login: typeof user.login === 'string' ? user.login : undefined,
+            cliVersion: verMatch ? `gh-${verMatch[1]}` : verLine
+          })
+        };
+      } catch {
+        return { ok: false as const, error: { code: 'invalid-data' as const, message: 'Invalid JSON from gh api user' } };
+      }
+    }
+    if (req.operationKey === 'github.repository.read') {
+      const repo = typeof req.params?.repo === 'string' ? req.params.repo.trim() : '';
+      if (!SAFE_GH_REPO_RE.test(repo)) {
+        return { ok: false as const, error: { code: 'invalid-data' as const, message: `Invalid GitHub repo identifier: ${repo}` } };
+      }
+      const perPage = typeof req.params?.perPage === 'number' && req.params.perPage > 0
+        ? Math.min(20, Math.floor(req.params.perPage))
+        : 10;
+      const [issuesRes, pullsRes] = await Promise.all([
+        runReadOnlyGhCli([
+          'issue', 'list', '--repo', repo, '--state', 'all', '--limit', String(perPage),
+          '--json', 'number,title,state,stateReason'
+        ], req.signal),
+        runReadOnlyGhCli([
+          'pr', 'list', '--repo', repo, '--state', 'all', '--limit', String(perPage),
+          '--json', 'number,title,state,headRefName,baseRefName,headRefOid,mergeCommit,mergedAt,author'
+        ], req.signal)
+      ]);
+      if (!issuesRes.ok) {
+        return { ok: false as const, error: { code: issuesRes.code, message: issuesRes.message } };
+      }
+      if (!pullsRes.ok) {
+        return { ok: false as const, error: { code: pullsRes.code, message: pullsRes.message } };
+      }
+      try {
+        const rawIssues = JSON.parse(issuesRes.stdout);
+        const rawPulls = JSON.parse(pullsRes.stdout);
+        const issues = Array.isArray(rawIssues)
+          ? rawIssues.map((item: any) => ({
+              number: item.number,
+              title: item.title,
+              state: typeof item.state === 'string' ? item.state.toUpperCase() : 'UNKNOWN',
+              ...(typeof item.stateReason === 'string' && item.stateReason ? { reason: item.stateReason.toUpperCase() } : {})
+            }))
+          : [];
+        const pulls = Array.isArray(rawPulls)
+          ? rawPulls.map((item: any) => ({
+              number: item.number,
+              title: item.title,
+              state: typeof item.state === 'string' ? item.state.toUpperCase() : 'UNKNOWN',
+              headBranch: item.headRefName,
+              baseBranch: item.baseRefName,
+              headSha: item.headRefOid,
+              mergeCommitSha: item.mergeCommit?.oid,
+              mergedAt: item.mergedAt,
+              author: item.author?.login
+            }))
+          : [];
+        return {
+          ok: true as const,
+          value: Object.freeze({ repo, issues, pulls })
+        };
+      } catch {
+        return { ok: false as const, error: { code: 'invalid-data' as const, message: 'Invalid JSON from gh api repos' } };
+      }
+    }
+    return httpTransport(req, cred);
+  };
+}
+
 /**
  * Factory creating the formal DSH Host plugin for Enterprise Adapter & Workshop.
  * All privileged operations (substrate install, grant/revoke, personal tokens &
@@ -1178,7 +1392,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
   const fsOps = deps.fsOps ?? defaultFsOps;
   const pathOps = deps.pathOps ?? defaultPathOps;
   const openFoundation = deps.openFoundation ?? (async ({ businessDbPath, credentialDbPath, plugins, endpoints }) => {
-    const transport = createScopedHttpTransport({ endpoints });
+    const transport = createCompositeEnterpriseTransport(endpoints);
     return openPersistentAdapterFoundation({
       businessDbPath,
       credentialDbPath,
@@ -2042,8 +2256,11 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
               allowedOperations: ['portal.req.query', 'portal.todo.list']
             },
             scopeConfigHints: {
-              'public.gitlab': { project: '<project-slug>' },
-              'public.jenkins': { job: '<job-name>' },
+              'public.gitlab': { project: '<owner/project-slug>' },
+              'public.jenkins': { job: '<job-or-folder/job>' },
+              'public.confluence': { spaceKey: '<optional-space-key>', limit: 10 },
+              'public.mattermost': { channelId: '<channel-id>', perPage: 20 },
+              'public.github': { repo: '<owner/repo>', perPage: 10 },
               'public.ical': {
                 calendarRole: 'public-statutory | enterprise-freeze | enterprise-workday | enterprise-release',
                 from: 'YYYY-MM-DD',
@@ -2941,10 +3158,12 @@ export async function apply(ctx: any): Promise<void> {
     trace,
     endpointsConfig,
     plugins: [
+      createConfluencePlugin(),
       createGitLabPlugin(),
       createJenkinsPlugin(),
       createICalendarPlugin({ parseFeed: parseIcsWithIcalJs }),
       createGitHubPlugin(),
+      createMattermostPlugin(),
       ...resolveConfiguredPortalPlugins(endpointsConfig)
     ],
     createOfflineTrial: llmMode === 'offline' ? createInstalledOfflineTrial : undefined,
