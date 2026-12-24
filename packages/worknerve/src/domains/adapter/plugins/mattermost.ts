@@ -160,6 +160,8 @@ export function createMattermostPlugin(): AdapterPlugin {
         for (const postId of order) {
           const post = asRecord(postsMap[postId]);
           if (!post) continue;
+          const postType = asString(post.type);
+          if (postType && postType.startsWith('system_')) continue;
           const message = asString(post.message);
           if (!message) continue;
           const rev = typeof post.update_at === 'number'

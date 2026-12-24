@@ -669,7 +669,7 @@ function expandInstanceEndpoints(
     });
     out[`${sourceInstanceId}::gitlab.commits.list`] = buildDeclarativeEndpoint({
       method: 'GET', baseUrl: spec.baseUrl, tokenHeader,
-      pathTemplate: '/api/v4/projects/{project}/repository/commits?per_page=10'
+      pathTemplate: '/api/v4/projects/{project}/repository/commits?all=true&per_page=10'
     });
   } else if (spec.pluginId === 'public.jenkins') {
     const tokenHeader = spec.tokenHeader ?? 'basic';
