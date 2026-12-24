@@ -257,15 +257,22 @@ export const signalStyles = (fullMotion: string) => `
 @container (max-width: 780px) {
   .wn .wn-away { display: none }
 }
-.wn .wn-life-material { position: absolute; top: 92px; height: 26px; transform: translateX(-50%);
-  border-radius: 5px; color: var(--doc); background: var(--doc-bg); gap: 4px; font-size: 13px; font-weight: 600;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 16%,transparent); padding: 2px 6px }
-.wn .wn-life-material[data-kind=change] { color: var(--shift); background: var(--warn-bg) }
-.wn .wn-life-material[data-unread=true] { box-shadow: inset 0 0 0 2px var(--accent) }
+.wn .wn-life-material { position: absolute; top: 104px; height: 24px; transform: translateX(-50%);
+  border-radius: 7px; color: var(--text); background: color-mix(in srgb, var(--paper) 94%, transparent);
+  gap: 5px; font-size: 12px; font-weight: 560; padding: 0 8px; font-variant-numeric: tabular-nums;
+  border: 1px solid color-mix(in srgb, var(--doc) 30%, var(--line));
+  box-shadow: inset 2.5px 0 0 var(--doc), 0 1px 4px rgba(15,23,42,.12);
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease }
+.wn .wn-life-material svg { color: var(--doc); flex: none }
+.wn .wn-life-material[data-kind=change] { border-color: color-mix(in srgb, var(--shift) 34%, var(--line));
+  box-shadow: inset 2.5px 0 0 var(--shift), 0 1px 4px rgba(15,23,42,.12) }
+.wn .wn-life-material[data-kind=change] svg { color: var(--shift) }
+.wn .wn-life-material[data-unread=true] { border-color: var(--accent); box-shadow: inset 2.5px 0 0 var(--accent), 0 1px 5px rgba(15,23,42,.16) }
 .wn .wn-life-material span { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis }
-.wn .wn-life-material b { padding-left: 4px; border-left: 1px solid var(--line) }
-.wn .wn-life.narrow .wn-life-material { top: 66px; height: 24px; font-size: 12px }
-.wn .wn-life-material:hover { color: var(--accent); background: var(--accent-bg) }
+.wn .wn-life-material b { padding-left: 5px; border-left: 1px solid var(--fine); color: var(--muted); font-weight: 600 }
+.wn .wn-life.narrow .wn-life-material { top: 66px; height: 24px; font-size: 11.5px }
+.wn .wn-life-material:hover { color: var(--accent); border-color: var(--accent-line); background: var(--paper) }
+.wn .wn-life-material:hover svg { color: var(--accent) }
 @keyframes wn-inline-attention {
   0%,65%,100% { background-color: transparent }
   23%,39% { background-color: color-mix(in srgb,var(--notice) 16%,transparent) }
