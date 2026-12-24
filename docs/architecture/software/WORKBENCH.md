@@ -265,6 +265,8 @@ interface ScenePlan {
 <a id="map-interaction-boundaries"></a>
 **统一工作现场（2026-12-23）。** 按[维护者确认的范围](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7981940018)，从地图、搜索、我的工作、动态或宿主抵达同一对象，基于同一授权视图解析、读取与执行。保留真实来路，允许中断和恢复。查询不产生已读回执，撤权后旧实例失效。先完成现有工作台与输入和界面的解耦，再接入具体职责视图。决定、替代关系与复现路径见 [ADR 0003](../../adr/0003-workspace-operations.md)。
 
+**分层内核、多现场会话与开放声明式图层引擎（2026-12-23）。** 在 ADR 0003 基础上，维护者确认将 NextGen 客户端进一步拆分为零循环依赖的五层纯 TS 架构（`targetResolve`/`scene` → `camera*` → `observation`/`workspaceSessions` → 薄 `surface` 壳层），以单查看者多现场会话管理器提供原子同步撤权与零自由文本 `v1` 持久化，并将全局图层升级为 7 个内置一等层与 `adapter/*` 共享的声明式聚合/避让管线（保留 `NextGenMapLayer` 契约、旧 ID 别名、`auto` 默认预设、Wave 3 `RowGeometrySlice` 接缝及原 R-101 / Atlas 4.5.6 回退）。完整方案比较、边界与核验记录见 [ADR 0004](../../adr/0004-layered-workbench-architecture.md)。
+
 **NextGen 交互职责（2026-12-22，L1 兼容修订）。** [维护者再试用决定](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7941688381)取代 [12 月 21 日任意深度向下滚直接回总览的约定](https://github.com/LordVenatagon/dsh-worknerve/issues/2#issuecomment-7912809988)。总览缩放独立于选择。详情按住 `Ctrl` 向下滚一次恢复实际来路的上一层，直接跳到阶段也按真实来路返回。「返回总览」恢复总览，`Esc` 可恢复进入前的清单、位置和焦点。日期栏独立调时间。下文原型阈值与手势规则供历史对照，沿用冻结的 Atlas 原件和原 P2 验收。
 
 | 职责 | 持有的状态与允许的变化 | 需要防住的回退 |

@@ -1,44 +1,56 @@
-// Scene bookmark of one mounted surface: restore once per session, save on
+// Scene bookmark of one mounted surface: restore once per manager, save on
 // every change that belongs to the reader's place, and flush when the host
-// tears the page down. Reads and writes go through the observation session
-// and its allowed layer ids, so a revoked session cannot write a scene.
+// tears the page down. The single-scene key always holds the active scene;
+// a sibling bundle exists only while more than the default scene is open.
+// Every read and write carries the session's layer and preset allowlists, and
+// goes through the manager, so a revoked manager cannot write a scene.
 import type { WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import type { View } from './data.ts';
 import type { ObservationContext, ObservationSession } from './observation.ts';
-import { loadScene, saveScene } from './scene.ts';
+import { loadSceneBundle, saveSceneBundle, sceneKey } from './scene.ts';
+import type { WorkspaceSessionManager } from './workspaceSessions.ts';
 
 export interface ScenePersistenceInput {
+  manager: WorkspaceSessionManager;
+  // The active scene as of this render.
   session: ObservationSession;
   root: { current: HTMLElement | null };
   v: View;
   // A public replay never restores or competes with a previous tab bookmark.
   replay: unknown;
   canRemember: () => boolean;
-  context: Pick<ObservationContext, 'compared' | 'fixed' | 'details' | 'acknowledged' | 'enabled'>;
+  context: Pick<ObservationContext, 'compared' | 'fixed' | 'details' | 'acknowledged' | 'enabled' | 'layerPreset'>;
 }
 
 export function useScenePersistence(React: WorkbenchReact, input: ScenePersistenceInput) {
-  const { session, root, v, replay, canRemember, context } = input;
-  const { compared, fixed, details, acknowledged, enabled } = context;
+  const { manager, session, root, v, replay, canRemember, context } = input;
+  const { compared, fixed, details, acknowledged, enabled, layerPreset } = context;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const nav = session.camera!;
-  const restored = React.useRef<ObservationSession | null>(null);
+  const restored = React.useRef<WorkspaceSessionManager | null>(null);
   const saveTimer = React.useRef(0);
-  // Restore the scene last left in this tab after the first layout has
+  // Restore the scenes last left in this tab after the first layout has
   // measured the map. Only objects still present in this exact authorized
   // workspace/viewer survive; reset/Home still returns to personal default.
   layout(() => {
-    if (replay || restored.current === session) return;
-    restored.current = session;
-    const saved = loadScene(v, session.allowedLayerIds());
-    if (saved) session.restore(saved);
-  }, [session]);
+    if (replay || restored.current === manager) return;
+    restored.current = manager;
+    const bundle = loadSceneBundle(v, manager.allowedLayerIds(), manager.allowedPresetIds());
+    if (!bundle) return;
+    const [only] = bundle.scenes;
+    // One default scene keeps the live session, exactly as before scenes.
+    if (bundle.scenes.length === 1 && only.id === 'default') session.restore({ ...only.scene, scope: sceneKey(v) });
+    else manager.restoreBundle(bundle);
+  }, [manager]);
+  // Always read the live active scene: a switch or restore replaces it.
   const flush = () => {
-    const saved = restored.current === session && canRemember() && session.scene();
-    if (saved) saveScene(nav.view, saved, session.allowedLayerIds());
+    if (restored.current !== manager || !canRemember()) return;
+    const view = manager.active?.camera?.view;
+    const bundle = view && manager.exportBundle();
+    if (view && bundle) saveSceneBundle(view, bundle, manager.allowedLayerIds(), manager.allowedPresetIds());
   };
   const queueSave = () => {
-    if (restored.current !== session) return;
+    if (restored.current !== manager) return;
     clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(flush, 140);
   };
@@ -49,16 +61,19 @@ export function useScenePersistence(React: WorkbenchReact, input: ScenePersisten
     if (session.status !== 'ready' || el.dataset?.workScroll !== nav.c.key) return;
     if (session.setScroll(el.scrollTop)) queueSave();
   };
-  // `enabled` belongs to the bookmark: toggling a layer must survive a reload.
-  layout(queueSave, [v, nav.c, compared, fixed, details, acknowledged, enabled]);
+  // `enabled`, the preset and the open scenes belong to the bookmark:
+  // toggling a layer or opening a scene must survive a reload.
+  const scenes = manager.list().map(s => s.id).join(',') + '|' + manager.activeId;
+  layout(queueSave, [v, nav.c, compared, fixed, details, acknowledged, enabled, layerPreset, scenes]);
   layout(() => {
     const away = () => { if (document.visibilityState === 'hidden') flush(); };
     // Host teardown can start before pagehide. Capture the real offset
     // here even when a final native scroll notification is still queued.
     const leaving = () => {
       if (!canRemember()) return;
+      const active = manager.active;
       const area = root.current?.querySelector<HTMLElement>('[data-work-scroll]');
-      if (area && area.dataset.workScroll === nav.c.key) session.setScroll(area.scrollTop);
+      if (area && area.dataset.workScroll === active?.camera?.c.key) active?.setScroll(area.scrollTop);
       flush();
     };
     window.addEventListener('beforeunload', leaving);
@@ -71,6 +86,6 @@ export function useScenePersistence(React: WorkbenchReact, input: ScenePersisten
       window.removeEventListener('pagehide', flush);
       document.removeEventListener('visibilitychange', away);
     };
-  }, [session]);
+  }, [manager, session]);
   return { flush, readPosition };
 }

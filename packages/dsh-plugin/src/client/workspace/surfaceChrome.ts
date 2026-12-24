@@ -19,6 +19,7 @@ import type { PersonalWork } from './personal.ts';
 import type { NativeUI } from './native.ts';
 import type { Menu, SourceStatus } from './sourceStatus.ts';
 import type { ScheduleHealth } from './viewClient.ts';
+import { renderNewSceneButton, renderSceneBar, type SceneTabItem } from './sceneSwitcher.ts';
 
 type Session = ReturnType<typeof createObservation>;
 // The only session commands the chrome may issue.
@@ -70,7 +71,23 @@ export function renderConnectionButton(p: {
     !phone && (taskWarning ?? reviewLabel ?? (updating ? msg('正在更新') : blocked ? msg('来源重试中') : schedule ? msg('独立合成源') : msg('合成数据'))), !phone && icon(h, 'chevron-down', 14));
 }
 
+// Same-viewer working scenes. Absent in a public replay.
+export interface SceneChrome {
+  items: readonly SceneTabItem[];
+  canCreate: boolean;
+  onSwitch: (id: string) => void;
+  onCreate: () => void;
+  onClose: (id: string) => void;
+}
+
+// The tab strip exists only once a second scene is open, so a default
+// single-scene load adds no vertical chrome.
+export function renderSceneStrip(h: AtlasH, scenes?: SceneChrome) {
+  return scenes ? renderSceneBar(h, scenes.items, scenes.canCreate, scenes.onSwitch, scenes.onCreate, scenes.onClose) : null;
+}
+
 export interface HeaderProps {
+  scenes?: SceneChrome;
   h: AtlasH;
   v: View;
   nav: CameraDriver;
@@ -105,7 +122,7 @@ export interface HeaderProps {
 export function renderPrimaryHeader(p: HeaderProps) {
   const { h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName, setWorkScope,
     activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
-    indexOpen, setIndex, rootWidth, connection, playButton } = p;
+    indexOpen, setIndex, rootWidth, connection, playButton, scenes } = p;
   const c = nav.c;
   const hasBack = !!(nav.stack.length || c.key) && !local && !whole;
   const toSession = native && h('button', { type: 'button', 'aria-label': msg('返回会话'),
@@ -169,6 +186,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
         h('span', null, msg(' 条未读')))),
     v.snapshot.sourceRevision < 4 && playButton(),
     connection,
+    scenes && renderNewSceneButton(h, scenes.canCreate, scenes.onCreate),
     h(LanguagePicker, { choice }),
     control(h, dark ? 'sun' : 'moon', dark ? msg('浅色模式') : msg('深色模式'), switchTheme),
     control(h, 'help', msg('地图操作'), () => toggle('help')));

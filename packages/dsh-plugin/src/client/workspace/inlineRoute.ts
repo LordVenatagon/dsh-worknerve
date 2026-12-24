@@ -14,14 +14,14 @@ import { icon, type UI } from './ui.ts';
 /** On a tablet or phone the index is a drawer. Keep the same rows and
  * calendar as desktop. Put the name and the work that needs attention
  * above its line, even if every date on that line is outside the viewport. */
-export function inlineRoute(ui: UI, route: Route, y: number) {
-  const { targets, named, marked, grouped, reserved, inlineChoice } = stageMarks(ui, route, 0);
+export function inlineRoute(ui: UI, route: Route, y: number, rowHeight = ui.nav.c.z * rowPitch) {
+  const { targets, named, marked, grouped, reserved, inlineChoice } = stageMarks(ui, route, 0, rowHeight);
   const { h, nav, v } = ui;
   const { row, stops, title, finish } = route;
   const { r, current, late } = row;
   const { x, px } = projection(nav.c, nav.d);
   const w = nav.d.width;
-  const pitch = nav.c.z * rowPitch;
+  const pitch = rowHeight;
   const phone = nav.handset && pitch >= 194;
   const compact = pitch < 124;
   const dense = pitch < 30;

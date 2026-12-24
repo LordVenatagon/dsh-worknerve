@@ -84,6 +84,38 @@ export const stylesForMotion = (reducedMotion: string) => `
     border-bottom: 1px solid var(--line); user-select: none; font-size: 13px; white-space: nowrap;
   }
   & .wn-head { height: 61px; gap: 12px }
+  & .wn-scene-bar {
+    display: flex; align-items: center; gap: 6px; padding: 4px 16px; min-height: 36px; max-width: 100%;
+    flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--rail);
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; user-select: none; white-space: nowrap;
+  }
+  & .wn-scene-item {
+    display: inline-flex; align-items: center; flex: none; max-width: 184px;
+    border-radius: 7px; border: 1px solid transparent; background: var(--wash); color: var(--body);
+  }
+  & .wn-scene-item[data-scene-active=true] {
+    background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent);
+  }
+  & .wn-scene-tab {
+    min-height: 26px; max-width: 154px; padding: 2px 8px; gap: 5px; font-size: 12px; font-weight: 500;
+    color: inherit; border-radius: 6px;
+  }
+  & .wn-scene-tab[aria-selected=true] { font-weight: 600; color: var(--accent) }
+  & .wn-scene-tab:hover { background: transparent; color: var(--text) }
+  & .wn-scene-tab[aria-selected=true]:hover { color: var(--accent) }
+  & .wn-scene-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-scene-badge {
+    flex: none; padding: 0 5px; border-radius: 99px; font-size: 11px; line-height: 16px;
+    background: var(--paper); color: var(--muted);
+  }
+  & .wn-scene-tab[aria-selected=true] .wn-scene-badge { color: var(--accent) }
+  & .wn-scene-close {
+    width: 22px; height: 22px; margin-right: 3px; border-radius: 5px; color: var(--muted); flex: none;
+  }
+  & .wn-scene-close:hover { background: var(--paper); color: var(--text) }
+  & .wn-scene-new { width: 28px; height: 28px; color: var(--muted); flex: none; border-radius: 6px }
+  & .wn-scene-bar .wn-scene-new { border: 1px solid var(--line); background: var(--paper) }
+  & .wn-scene-bar .wn-scene-new:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-line) }
   & .wn-head [data-exit-workspace] { color: var(--accent); font-weight: 600; min-height: 34px; padding-inline: 5px; border-radius: 7px; background: var(--accent-bg) }
   & .wn-logo { display: grid; place-items: center; width: 32px; height: 32px; color: #fff;
     background: #007867; border-radius: 10px; box-shadow: inset 0 1px 1px #ffffff44 }
@@ -608,6 +640,9 @@ export const stylesForMotion = (reducedMotion: string) => `
 @container (max-width: 374px) {
   .wn .wn-head .wn-brand { display: none }
   .wn .wn-head { gap: 1px; padding-inline: 3px }
+  .wn .wn-scene-bar { padding: 4px 6px; gap: 4px }
+  .wn .wn-scene-item { max-width: 146px }
+  .wn .wn-scene-tab { max-width: 118px; padding-inline: 6px }
 }
 
 ${stageStyles}

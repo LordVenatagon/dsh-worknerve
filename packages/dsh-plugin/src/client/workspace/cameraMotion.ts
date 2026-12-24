@@ -70,6 +70,7 @@ export class CameraMotion {
     const ctx = this.ctx;
     const wasMoving = !!this.motion || !!this.recoil;
     const pending = this.pendingNav;
+    const goal = this.destination;
     this.pendingNav = undefined;
     this.stagedNav = undefined;
     ctx.host?.cancel(this.motion);
@@ -80,6 +81,9 @@ export class CameraMotion {
     if (this.motion && this.motionKind === 'zoom') this.zoomPath = undefined;
     this.motion = 0;
     this.destination = null;
+    if (reason === 'done' && goal) {
+      ctx.c = goal;
+    }
     const settle = this.settle;
     this.settle = undefined;
     settle?.(reason);
@@ -99,7 +103,7 @@ export class CameraMotion {
         if (rolledBack || unmoved) ctx.onRollback?.();
       }
     }
-    if (notify && !this.retargeting && reason === 'interrupted' && (rolledBack || wasMoving)) ctx.notify();
+    if (notify && !this.retargeting && ((reason === 'interrupted' && (rolledBack || wasMoving)) || (reason === 'done' && wasMoving))) ctx.notify();
   }
 
   /** Stop the current flight in place while the caller retargets at once. */
@@ -113,11 +117,12 @@ export class CameraMotion {
     }
   }
 
-  remember(onReturn?: () => void) {
+  remember(onReturn?: () => void, preserveInFlight = false) {
     const ctx = this.ctx;
     // Retargeting an active navigation keeps its original origin bookmark so
     // unarrived intermediate destinations never pollute the return stack.
-    if (this.navigating && this.pendingNav) {
+    // Drilling deeper into the in-flight target preserves it as a return stop.
+    if (this.navigating && this.pendingNav && !preserveInFlight) {
       let keepReturn = this.pendingNav.onReturn;
       if (this.pendingNav.pushed && ctx.stack.length === this.pendingNav.stackLength + 1) {
         const top = ctx.stack[this.pendingNav.stackLength];

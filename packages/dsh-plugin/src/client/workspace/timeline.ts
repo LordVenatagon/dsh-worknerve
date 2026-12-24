@@ -65,18 +65,19 @@ export function nameSlot(width: number, title: string, extraWidth: number,
   return { left, width: ideal, above: edge < left + ideal + 6 };
 }
 
-export function timelineLayer(ui: UI, slots?: ReadonlyMap<string, NameSlot>) {
+export function timelineLayer(ui: UI, slots?: ReadonlyMap<string, NameSlot>, rowHeights?: ReadonlyMap<string, number>) {
   const { nav, h } = ui;
   const { y } = projection(nav.lens, nav.d);
-  const pitch = rowPitch * nav.lens.z;
+  const defaultPitch = rowPitch * nav.lens.z;
   const focused = nav.nodes.get(ui.hot ?? '')?.req;
   const entries = nav.visible.filter(route => {
+    const pitch = rowHeights?.get(route.row.r.id) ?? defaultPitch;
     const top = y(route.center.y);
     return nav.visible.length <= 48 || route.row.r.id === focused || top > -pitch * 2 && top < nav.d.height + pitch * 2;
   }).sort((a, b) => a.center.y - b.center.y);
   return h('nav', { className: 'wn-index wn-aligned wn-strip', 'aria-label': msg('需求与当前阶段') },
     h('div', { className: 'wn-index-list' }, entries.map(route =>
-      timelineHeader(ui, route, y(route.center.y), pitch, slots?.get(route.row.r.id)))));
+      timelineHeader(ui, route, y(route.center.y), rowHeights?.get(route.row.r.id) ?? defaultPitch, slots?.get(route.row.r.id)))));
 }
 
 // Keep each heading on a stable reading edge. Panning changes the

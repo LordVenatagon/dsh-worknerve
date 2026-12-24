@@ -198,7 +198,7 @@ export class CameraDriver {
     return true;
   }
   stop(reason: Outcome = 'interrupted', notify = true) { this.motion.stop(reason, notify); }
-  private remember(onReturn?: () => void) { this.motion.remember(onReturn); }
+  private remember(onReturn?: () => void, preserveInFlight = false) { this.motion.remember(onReturn, preserveInFlight); }
   private focus(key?: string, marker?: string, opener?: Bookmark['opener']) { this.motion.focus(key, marker, opener); }
   private move(dest: Camera, ms: number, done?: () => void, anchor?: Point, fly = false): Operation {
     return this.motion.move(dest, ms, done, anchor, fly);
@@ -383,13 +383,24 @@ export class CameraDriver {
     this.c = { ...this.c, x: this.lens.x };
     return this.go(next, false);
   }
+  private isDescendant(parentKey: string, targetNode: Landmark): boolean {
+    if (this.view.phases.has(parentKey)) {
+      return targetNode.kind === 'task' && this.view.tasks.get(targetNode.id)?.phaseId === parentKey;
+    }
+    if (this.view.req.has(parentKey)) {
+      return targetNode.req === parentKey && targetNode.key !== parentKey;
+    }
+    return false;
+  }
   go(target: Target & { key?: string; phase?: string }, remember = true, event?: string, onReturn?: () => void): Operation {
     const node = this.find(target);
     if (!node || (event && !this.view.taskHistory.get(node.key)?.some(e => e.id === event))) return 'unavailable';
     const current = this.world.byId.get(node.req)!;
     const base = this.observation;
     const scope = base.workScope;
-    if (remember) this.remember(onReturn);
+    const drillingDeeper = this.motion.navigating
+      && (!this.motion.observation.key || this.isDescendant(this.motion.observation.key, node));
+    if (remember) this.remember(onReturn, drillingDeeper);
     const inScope = !!scope && this.layout(base.filter, scope).routes.some(r => r.row.r.id === node.req);
     const workScope = inScope ? scope : undefined;
     const filter = inScope ? base.filter
@@ -462,10 +473,11 @@ export class CameraDriver {
   private titleInset(z: number) { return titleInset(z, this.d, this.aligned, this.gutter); }
   private overviewFrame(): Lens | undefined { return overviewFrame(this.world, this.d, this.aligned, this.gutter); }
   fit(): Operation {
-    const frame = this.overviewFrame();
+    const base = this.motion.observation;
+    const frame = overviewFrame(this.layout(base.filter, base.workScope), this.d, this.aligned, this.gutter);
     if (!frame) return 'unavailable';
-    this.remember();
-    return this.move({ ...this.c, ...frame, located: undefined, key: '', event: undefined, scroll: 0 }, 340, undefined, undefined, true);
+    this.remember(undefined, true);
+    return this.move({ ...base, ...frame, located: undefined, key: '', event: undefined, scroll: 0 }, 340, undefined, undefined, true);
   }
   private get frame(): Lens | undefined {
     const focus = this.local, route = this.whole;

@@ -35,14 +35,14 @@ test('one authorized observation from personal work to a document and back, with
   assert.equal(s.visit(doc), 'done');
   assert.equal(s.context().details.at(-1).id, doc.id);
   assert.equal(s.select(['documents']), 'done');
-  assert.equal(s.layers().pick({ req: req.id }).every(x => x.target.kind === 'document'), true);
+  assert.equal(s.layers().pick({ req: req.id }).every(x => x.target.kind === 'document' || x.target.kind === 'evidence'), true);
   s.compare(task);
   s.fix(req.id, doc);
   const saved = s.scene();
   s.select(null);
   s.close();
   assert.equal(s.restore(saved), true);
-  assert.deepEqual(s.layers().enabled, ['documents']);
+  assert.deepEqual(s.layers().enabled, ['deliverables']);
   assert.equal(s.context().details.at(-1).id, doc.id);
   assert.equal(s.context().compared[0].id, task.id);
   assert.equal(s.context().fixed.get(req.id).id, doc.id);
@@ -247,24 +247,64 @@ test('consecutive navigation interruptions keep origin bookmark and rollback cle
   assert.equal(s.camera.c.x, overview.x);
   assert.equal(s.camera.c.y, overview.y);
 
-  // Case E: consecutive navigations Overview -> R-104 [in-flight] -> PH-104-3 [in-flight] -> T-104-3-3 [settles]
-  const p1 = s.visit({ kind: 'requirement', id: 'R-104' });
+  // Case E: lateral sibling retargeting Overview -> R-105 [in-flight] -> R-104 [in-flight] -> R-101 [settles]
+  const p1 = s.visit({ kind: 'requirement', id: 'R-105' });
   const p1Frame = staleFrame;
   p1Frame(host.now() + 80);
-  const p2 = s.visit({ kind: 'phase', id: 'PH-104-3', req: 'R-104' });
+  const p2 = s.visit({ kind: 'requirement', id: 'R-104' });
   host.runNext(host.now() + 80);
-  const p3 = s.visit({ kind: 'task', id: 'T-104-3-3', req: 'R-104', phase: 'PH-104-3' });
+  const p3 = s.visit({ kind: 'requirement', id: 'R-101' });
   p1Frame(host.now() + 1000);
   host.flush();
   assert.equal(await p1, 'interrupted');
   assert.equal(await p2, 'interrupted');
   assert.equal(await p3, 'done');
-  assert.equal(s.context().camera.key, 'T-104-3-3');
+  assert.equal(s.context().camera.key, 'R-101');
   assert.equal(s.camera.stack.length, 1);
   assert.equal(s.camera.stack[0].c.key, '');
   const backToOverview = s.previous();
   host.flush();
   assert.equal(await backToOverview, 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.camera.stack.length, 0);
+  assert.equal(s.context().canGoBack, false);
+
+  // Case E2: hierarchical mid-flight drill-down Overview -> PH-104-4 [in-flight] -> CHECK-T-104-4-4-failed
+  const d1 = s.visit({ kind: 'phase', id: 'PH-104-4', req: 'R-104' });
+  host.runNext(host.now() + 80);
+  assert.equal(s.camera.c.key, 'PH-104-4');
+  const d2 = s.visit({ kind: 'event', id: 'CHECK-T-104-4-4-failed', req: 'R-104' });
+  host.flush();
+  assert.equal(await d1, 'interrupted');
+  assert.equal(await d2, 'done');
+  assert.equal(s.context().camera.key, 'T-104-4-4');
+  assert.equal(s.context().camera.event, 'CHECK-T-104-4-4-failed');
+  assert.deepEqual(s.camera.stack.map(b => b.c.key), ['', 'PH-104-4']);
+  const backToPhase = s.previous();
+  host.flush();
+  assert.equal(await backToPhase, 'done');
+  assert.equal(s.context().camera.key, 'PH-104-4');
+  assert.deepEqual(s.camera.stack.map(b => b.c.key), ['']);
+  const backFromPhase = s.previous();
+  host.flush();
+  assert.equal(await backFromPhase, 'done');
+  assert.equal(s.context().camera.key, '');
+  assert.equal(s.camera.stack.length, 0);
+
+  // Case E2 (stop rollback): Overview -> PH-104-4 [in-flight] -> CHECK-T-104-4-4-failed [in-flight] -> stop() rolls back to PH-104-4
+  const s1 = s.visit({ kind: 'phase', id: 'PH-104-4', req: 'R-104' });
+  host.runNext(host.now() + 80);
+  const s2 = s.visit({ kind: 'event', id: 'CHECK-T-104-4-4-failed', req: 'R-104' });
+  host.runNext(host.now() + 80);
+  assert.equal(s.camera.c.key, 'T-104-4-4');
+  s.stop('interrupted');
+  assert.equal(await s1, 'interrupted');
+  assert.equal(await s2, 'interrupted');
+  assert.equal(s.context().camera.key, 'PH-104-4');
+  assert.deepEqual(s.camera.stack.map(b => b.c.key), ['']);
+  const backAfterStop = s.previous();
+  host.flush();
+  assert.equal(await backAfterStop, 'done');
   assert.equal(s.context().camera.key, '');
   assert.equal(s.camera.stack.length, 0);
   assert.equal(s.context().canGoBack, false);
@@ -993,11 +1033,11 @@ test('W1-C read-only viewport(), allowedLayerIds(), context flags, setScroll() a
   const owner = new AbortController();
   const s = createObservation(v1, custom, owner.signal);
 
-  // allowedLayerIds includes built-ins and valid custom adapter layers
+  // allowedLayerIds includes the 7 built-ins and valid custom adapter layers
   const ids = s.allowedLayerIds();
-  assert.equal(ids.has('tasks'), true);
-  assert.equal(ids.has('documents'), true);
-  assert.equal(ids.has('activity'), true);
+  for (const builtin of ['my-work', 'risks', 'tasks', 'deliverables', 'changes', 'agent-activity', 'people']) {
+    assert.equal(ids.has(builtin), true, 'expected builtin layer ' + builtin);
+  }
   assert.equal(ids.has('adapter/qa.retest'), true);
 
   // Overview context flags & read-only viewport()
@@ -1154,4 +1194,88 @@ test('open inspector follows map dependency visit(follow=true) and back(), rolls
   assert.equal(await pBack, 'done');
   assert.equal(animObs.context().camera.key, 'T-101-2-1');
   assert.deepEqual(animObs.context().details.map(d => d.id), ['T-101-2-1']);
+});
+
+test('W2-C layer presets, legacy alias normalization, workScope soft linkage, and fail-closed restore', () => {
+  const v = make(1);
+  const s = createObservation(v);
+
+  // Initial state is auto; allowedPresetIds includes all 5 presets for bound viewer
+  assert.equal(s.context().layerPreset, 'auto');
+  assert.equal(s.layers().activePreset, 'auto');
+  assert.equal(s.context().enabled, null);
+  for (const id of ['auto', 'my-delivery', 'risks', 'changes-review', 'stages-only']) {
+    assert.equal(s.allowedPresetIds().has(id), true);
+  }
+
+  // Non-destructive workScope soft linkage in auto mode
+  assert.equal(s.setWorkScope('waiting'), 'done');
+  assert.equal(s.context().enabled, null);
+  assert.equal(s.context().layerPreset, 'auto');
+  assert.deepEqual(s.layers().boostedLayers, ['my-work', 'risks']);
+  assert.equal(s.setWorkScope(undefined), 'done');
+  assert.deepEqual(s.layers().boostedLayers, []);
+
+  // applyPreset('my-delivery'), ('risks'), ('changes-review'), ('stages-only'), ('auto')
+  assert.equal(s.applyPreset('my-delivery'), 'done');
+  assert.equal(s.context().layerPreset, 'my-delivery');
+  assert.equal(s.layers().activePreset, 'my-delivery');
+  assert.deepEqual(s.context().enabled, ['my-work', 'deliverables', 'risks']);
+
+  assert.equal(s.applyPreset('risks'), 'done');
+  assert.equal(s.context().layerPreset, 'risks');
+  assert.equal(s.layers().activePreset, 'risks');
+  assert.deepEqual(s.context().enabled, ['risks', 'agent-activity', 'changes']);
+
+  // Explicit selection is NOT overwritten by changing workScope
+  assert.equal(s.setWorkScope('waiting'), 'done');
+  assert.equal(s.context().layerPreset, 'risks');
+  assert.deepEqual(s.layers().boostedLayers, []);
+  assert.equal(s.setWorkScope(undefined), 'done');
+
+  assert.equal(s.applyPreset('changes-review'), 'done');
+  assert.equal(s.context().layerPreset, 'changes-review');
+  assert.deepEqual(s.context().enabled, ['changes', 'deliverables', 'risks']);
+
+  // scene() / restore() preserves layerPreset & rejects unknown presets fail-closed
+  const savedChangesReview = s.scene();
+  assert.equal(savedChangesReview.layerPreset, 'changes-review');
+  assert.equal(s.applyPreset('stages-only'), 'done');
+  assert.equal(s.context().layerPreset, 'stages-only');
+  assert.deepEqual(s.context().enabled, []);
+  assert.equal(s.layers().rows.size, 0);
+  assert.ok(s.layers().definitions.length > 0);
+
+  assert.equal(s.restore(savedChangesReview), true);
+  assert.equal(s.context().layerPreset, 'changes-review');
+  assert.deepEqual(s.context().enabled, ['changes', 'deliverables', 'risks']);
+  assert.equal(s.restore({ ...savedChangesReview, layerPreset: 'invented-preset' }), false);
+  assert.equal(s.context().layerPreset, 'changes-review');
+
+  // Legacy aliases ('documents' -> ['deliverables'], 'activity' -> ['changes', 'agent-activity'])
+  assert.equal(s.select(['activity']), 'done');
+  assert.deepEqual(s.context().enabled, ['changes', 'agent-activity']);
+  assert.equal(s.context().layerPreset, 'custom');
+  assert.equal(s.select(['documents']), 'done');
+  assert.deepEqual(s.context().enabled, ['deliverables']);
+  assert.equal(s.applyPreset('auto'), 'done');
+  assert.equal(s.context().enabled, null);
+  assert.equal(s.context().layerPreset, 'auto');
+
+  // Unknown preset fails closed without mutation
+  assert.equal(s.applyPreset('not-a-preset'), 'unavailable');
+  assert.equal(s.context().layerPreset, 'auto');
+
+  // Anonymous viewer omits viewer-only preset 'my-delivery' and rejects it fail-closed
+  const anon = createObservation(make(1, null));
+  assert.equal(anon.allowedPresetIds().has('my-delivery'), false);
+  assert.equal(anon.applyPreset('my-delivery'), 'unavailable');
+  assert.equal(anon.restore({ ...anon.scene(), layerPreset: 'my-delivery' }), false);
+
+  // Revoked session fails closed on applyPreset & allowedPresetIds
+  const ctrl = new AbortController();
+  const revoked = createObservation(v, [], ctrl.signal);
+  ctrl.abort();
+  assert.equal(revoked.applyPreset('risks'), 'revoked');
+  assert.equal(revoked.allowedPresetIds().size, 0);
 });

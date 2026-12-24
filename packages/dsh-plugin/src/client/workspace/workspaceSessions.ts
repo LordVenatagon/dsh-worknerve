@@ -3,6 +3,7 @@ import type { localClock } from './calendarReference.ts';
 import type { CameraDriver, CameraHost, Outcome } from './camera.ts';
 import type { View } from './data.ts';
 import type { Size } from './geometry.ts';
+import type { LayerPresetId } from './layerSpec.ts';
 import { createObservation, type ObservationContext, type ObservationSession } from './observation.ts';
 import { clearSceneStorage, sanitizeScene, sanitizeSceneBundle, sceneKey, type SceneBundle, type SceneSlot } from './scene.ts';
 
@@ -15,6 +16,7 @@ export type SceneSummary = {
   readonly id: string;
   readonly active: boolean;
   readonly context: ObservationContext | undefined;
+  readonly layerPreset: LayerPresetId | 'custom' | undefined;
 };
 export type WorkspaceSessionManager = ReturnType<typeof createWorkspaceSessionManager>;
 
@@ -41,6 +43,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
   const owner = new AbortController();
   const sessions = new Map<string, ManagedEntry>();
   const emptyLayerIds: ReadonlySet<string> = new Set();
+  const emptyPresetIds: ReadonlySet<LayerPresetId> = new Set();
   let ended: 'revoked' | 'disposed' | undefined;
   let revision = 0;
   let batching = false;
@@ -130,7 +133,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     return register(id, raw);
   }
 
-  function finish(reason: 'revoked' | 'disposed', notify = true) {
+  function finish(reason: 'revoked' | 'disposed', notify = true, clearStorage = reason === 'revoked') {
     if (ended) return;
     ended = reason;
     signal?.removeEventListener('abort', revoke);
@@ -150,7 +153,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
         owner.abort();
       }
       sessions.clear();
-      if (reason === 'revoked') clearSceneStorage();
+      if (clearStorage) clearSceneStorage();
     } finally {
       batching = false;
     }
@@ -159,10 +162,15 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     listeners.clear();
   }
 
-  const revoke = () => finish('revoked');
+  // Only explicit non-revocation host lifecycle teardowns (reload, reconnect,
+  // transport error) preserve the tab bookmark; every other abort fails closed
+  // by wiping sessionStorage synchronously alongside all live scenes.
+  const keepStorageReasons = new Set(['loading', 'recovering', 'error']);
+  const shouldClearOnAbort = () => !(typeof signal?.reason === 'string' && keepStorageReasons.has(signal.reason));
+  const revoke = () => finish('revoked', true, shouldClearOnAbort());
 
   if (signal?.aborted) {
-    finish('revoked', false);
+    finish('revoked', false, shouldClearOnAbort());
   } else {
     spawn(DEFAULT_SCENE_ID, false);
     signal?.addEventListener('abort', revoke, { once: true });
@@ -338,13 +346,18 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     return activeEntry()?.raw.allowedLayerIds() ?? emptyLayerIds;
   }
 
+  function allowedPresetIds(): ReadonlySet<LayerPresetId> {
+    return activeEntry()?.raw.allowedPresetIds() ?? emptyPresetIds;
+  }
+
   function exportBundle(): SceneBundle | undefined {
     if (ended || !sessions.size) return undefined;
     const allowed = allowedLayerIds();
+    const presets = allowedPresetIds();
     const slots: SceneSlot[] = [];
     for (const [id, { raw }] of sessions) {
       const snap = raw.scene();
-      const clean = snap && sanitizeScene(currentView, snap, allowed);
+      const clean = snap && sanitizeScene(currentView, snap, allowed, presets);
       if (clean) slots.push({ id, scene: clean });
     }
     if (!slots.length) return undefined;
@@ -355,7 +368,8 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
   function restoreBundle(bundle: SceneBundle): boolean {
     if (ended) return false;
     const allowed = allowedLayerIds();
-    const clean = sanitizeSceneBundle(currentView, bundle, allowed);
+    const presets = allowedPresetIds();
+    const clean = sanitizeSceneBundle(currentView, bundle, allowed, presets);
     if (!clean || !clean.scenes.length) return false;
     const cfg = captureHostConfig(activeEntry()?.raw);
     const scope = sceneKey(currentView);
@@ -398,11 +412,15 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
 
   function list(): SceneSummary[] {
     if (ended) return [];
-    return [...sessions.entries()].map(([id, { raw }]) => ({
-      id,
-      active: id === activeId,
-      context: raw.context()
-    }));
+    return [...sessions.entries()].map(([id, { raw }]) => {
+      const context = raw.context();
+      return {
+        id,
+        active: id === activeId,
+        context,
+        layerPreset: context?.layerPreset
+      };
+    });
   }
 
   return {
@@ -423,6 +441,7 @@ export function createWorkspaceSessionManager(view: View, custom: readonly NextG
     setClock,
     replace,
     allowedLayerIds,
+    allowedPresetIds,
     exportBundle,
     restoreBundle,
     dispose: () => finish('disposed')

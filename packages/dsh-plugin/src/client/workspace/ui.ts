@@ -2,7 +2,7 @@ import { msg } from './locale.ts';
 import type { LocatedTarget } from './scene.ts';
 import type { Summary } from './signals.ts';
 import type { Spotlight } from './attention.ts';
-import type { LayerSelection, LayerView, FactSet } from './layerModel.ts';
+import type { LayerPresetId, LayerSelection, LayerView, FactSet } from './layerModel.ts';
 import { atlasIcon, type AtlasH } from '../atlas/icons.ts';
 import { type CameraDriver } from './camera.ts';
 import { type Target, type View } from './data.ts';
@@ -55,6 +55,7 @@ export type UI = {
     choosing: boolean;
     choose(): void;
     select(enabled: LayerSelection): void;
+    applyPreset?(id: LayerPresetId): void;
     inspect(set: FactSet): void;
     visit(target: Target): void;
   };

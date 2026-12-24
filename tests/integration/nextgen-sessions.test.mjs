@@ -110,10 +110,10 @@ test('multi-scene lifecycle: create, switchTo, duplicate, close, and MAX_SCENES 
   assert.equal(manager.active.setWorkScope('waiting'), 'done');
   assert.equal(manager.active.select([]), 'done');
 
-  // Switching back to default preserves R-104 and ['documents']
+  // Switching back to default preserves R-104 and ['deliverables'] (from 'documents' alias)
   assert.equal(manager.switchTo('default'), 'done');
   assert.equal(manager.active.context().camera.key, 'R-104');
-  assert.deepEqual(manager.active.context().enabled, ['documents']);
+  assert.deepEqual(manager.active.context().enabled, ['deliverables']);
   assert.equal(manager.active.context().workScope, undefined);
 
   // Duplicate clones active scene independently
@@ -121,7 +121,7 @@ test('multi-scene lifecycle: create, switchTo, duplicate, close, and MAX_SCENES 
   assert.ok(dupId);
   assert.equal(manager.switchTo(dupId), 'done');
   assert.equal(manager.active.context().camera.key, 'R-104');
-  assert.deepEqual(manager.active.context().enabled, ['documents']);
+  assert.deepEqual(manager.active.context().enabled, ['deliverables']);
   // Mutating duplicate does not mutate default
   assert.equal(manager.active.reset(), 'done');
   assert.equal(manager.switchTo('default'), 'done');
@@ -287,7 +287,7 @@ test('exportBundle/restoreBundle round-trip via sessionStorage with zero free-te
 
   assert.equal(restored.switchTo('default'), 'done');
   assert.equal(restored.active.camera.host, host2);
-  assert.deepEqual(restored.active.context().enabled, ['documents']);
+  assert.deepEqual(restored.active.context().enabled, ['deliverables']);
   assert.equal(restored.active.context().details.at(-1).id, doc.id);
   assert.equal(restored.active.context().details.at(-1).match, undefined);
 
@@ -485,4 +485,53 @@ test('managed active proxy enforces revocation fence, safe disposal, host factor
 
   m3.dispose();
   assert.ok(boundCameras.length >= 4);
+});
+
+test('multi-scene bundles persist per-scene layerPreset + enabled and fail closed on revocation', t => {
+  const stored = mockSessionStorage(t);
+  const v = make(1);
+  const ctrl = new AbortController();
+  const manager = createWorkspaceSessionManager(v, [], ctrl.signal);
+
+  assert.equal(manager.active.applyPreset('my-delivery'), 'done');
+  assert.equal(manager.create('risk-review'), 'risk-review');
+  assert.equal(manager.switchTo('risk-review'), 'done');
+  assert.equal(manager.active.applyPreset('risks'), 'done');
+  assert.equal(manager.create('clean-stages'), 'clean-stages');
+  assert.equal(manager.switchTo('clean-stages'), 'done');
+  assert.equal(manager.active.applyPreset('stages-only'), 'done');
+
+  const summaries = manager.list();
+  assert.deepEqual(summaries.map(s => [s.id, s.layerPreset]), [
+    ['default', 'my-delivery'],
+    ['risk-review', 'risks'],
+    ['clean-stages', 'stages-only']
+  ]);
+
+  const bundle = manager.exportBundle();
+  assert.ok(bundle);
+  saveSceneBundle(v, bundle, manager.allowedLayerIds(), manager.allowedPresetIds());
+
+  const loaded = loadSceneBundle(v, manager.allowedLayerIds(), manager.allowedPresetIds());
+  assert.ok(loaded);
+  const restored = createWorkspaceSessionManager(v);
+  assert.equal(restored.restoreBundle(loaded), true);
+  assert.deepEqual(restored.list().map(s => [s.id, s.layerPreset]), [
+    ['default', 'my-delivery'],
+    ['risk-review', 'risks'],
+    ['clean-stages', 'stages-only']
+  ]);
+  assert.deepEqual(restored.active.context().enabled, []);
+  assert.equal(restored.switchTo('risk-review'), 'done');
+  assert.deepEqual(restored.active.context().enabled, ['risks', 'agent-activity', 'changes']);
+  assert.equal(restored.switchTo('default'), 'done');
+  assert.deepEqual(restored.active.context().enabled, ['my-work', 'deliverables', 'risks']);
+  restored.dispose();
+
+  // Revoking manager wipes all scenes & persisted preset bundle synchronously
+  ctrl.abort();
+  assert.equal(manager.status, 'revoked');
+  assert.equal(manager.allowedPresetIds().size, 0);
+  assert.equal(stored.has(sceneKey(v)), false);
+  assert.equal(stored.has(sceneKey(v) + ':scenes'), false);
 });

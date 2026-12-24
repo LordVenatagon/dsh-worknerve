@@ -4,7 +4,13 @@ import { CameraDriver, type Camera, type CameraHost, type Operation, type Outcom
 import { traceInfo } from './connections.ts';
 import { keyOf, type Filter, type Target, type View } from './data.ts';
 import type { Point, Size, Trace, World } from './geometry.ts';
-import { composeLayers, indexLayers, type LayerSelection } from './layerModel.ts';
+import { composeLayers, indexLayers, type LayerPresetId, type LayerSelection } from './layerModel.ts';
+import {
+  LEGACY_LAYER_ALIASES,
+  layerPresets,
+  normalizeLayerSelection,
+  presetById
+} from './layerSpec.ts';
 import { rememberReader, type ReaderPosition, type ReaderTrigger, type ListTrip } from './listReturn.ts';
 import { personalWork, selectWork, workScopes, type WorkList, type WorkScope } from './personal.ts';
 import { observation, sanitizeScene, sceneKey, type LocatedTarget, type Scene } from './scene.ts';
@@ -48,9 +54,17 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   const memory = new Map<string, Target[]>();
   let compared: Target[] = [], fixed = new Map<string, Target>(), acknowledged: string[] = [];
   let enabled: LayerSelection = null;
-  let index = indexLayers(view, nav.world.today.readings.byReq, custom);
+  let layerPreset: LayerPresetId | undefined;
+  let index = indexLayers(view, nav.world.today.readings.byReq, custom, new Set(acknowledged));
   let layerIdSet: ReadonlySet<string> = new Set(index.definitions.map(d => d.id));
   const emptyLayerIds: ReadonlySet<string> = new Set();
+  const buildPresetIds = (): ReadonlySet<LayerPresetId> => new Set(
+    layerPresets
+      .filter(p => !p.requiresViewer || (!!nav.view.viewer && !!nav.work))
+      .map(p => p.id)
+  );
+  let presetIdSet: ReadonlySet<LayerPresetId> = buildPresetIds();
+  const emptyPresetIds: ReadonlySet<LayerPresetId> = new Set();
   let scope: { key: string; calendar: ReturnType<typeof calendarScope> } | undefined;
   let origin: ListTrip | undefined;
   let pendingRestore: { details: Target[]; origin?: ListTrip; key: string; hadMemory: boolean; memory?: Target[] } | undefined;
@@ -103,6 +117,7 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     nav.stack = [];
     memory.clear();
     details = []; compared = []; acknowledged = []; fixed.clear();
+    layerPreset = undefined;
     origin = undefined;
     offsets.clear();
     reader.resume = undefined;
@@ -123,8 +138,6 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     nav.reconcile(v);
     selection = nav.c.key;
     scope = undefined;
-    index = indexLayers(v, nav.world.today.readings.byReq, custom);
-    layerIdSet = new Set(index.definitions.map(d => d.id));
     details = rebind(details);
     for (const [key, path] of memory) {
       if (nav.nodes.has(key)) memory.set(key, rebind(path));
@@ -136,6 +149,14 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
       return current ? [[req, current] as const] : [];
     }));
     acknowledged = acknowledged.filter(id => v.activity.get(id)?.status === 'pending-confirmation');
+    index = indexLayers(v, nav.world.today.readings.byReq, custom, new Set(acknowledged));
+    layerIdSet = new Set(index.definitions.map(d => d.id));
+    presetIdSet = buildPresetIds();
+    if (enabled && enabled.length) {
+      enabled = normalizeLayerSelection(enabled, layerIdSet, { fallbackToAutoIfEmpty: true });
+      if (enabled === null) layerPreset = undefined;
+    }
+    if (layerPreset && !presetIdSet.has(layerPreset)) layerPreset = undefined;
     if (notify) changed();
     return 'done';
   }
@@ -371,11 +392,25 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     const back = returning({ action: t.anchor ?? 'actual' }, list);
     return clearAndRun(() => nav.locate(at.when!, at.req, { ...at.target, anchor: t.anchor }, back));
   }
+  function currentPreset(): LayerPresetId | 'custom' {
+    if (enabled === null) return 'auto';
+    if (enabled.length === 0) return 'stages-only';
+    if (layerPreset && layerPreset !== 'auto' && layerPreset !== 'stages-only') {
+      const spec = presetById(layerPreset);
+      if (spec?.layers?.length) {
+        const expected = normalizeLayerSelection(spec.layers, layerIdSet) ?? [];
+        if (expected.length === enabled.length && expected.every(id => enabled!.includes(id))) {
+          return layerPreset;
+        }
+      }
+    }
+    return 'custom';
+  }
   function layers() {
     const ids = new Set(nav.visible.filter(r => !nav.c.trace || traceInfo(nav, r.row)).map(r => r.row.r.id));
     const focus = nav.local?.route ?? nav.whole;
     if (focus) ids.add(focus.row.r.id);
-    return composeLayers(index, ids, enabled);
+    return composeLayers(index, ids, enabled, currentPreset(), nav.observation.workScope);
   }
   function calendar() {
     const focus = nav.local?.route.row ?? nav.whole?.row;
@@ -389,18 +424,42 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function scene(): Checkpoint | undefined {
     if (ended) return;
-    return { version: 1, scope: sceneKey(nav.view), enabled, camera: { ...nav.observation }, slots: nav.world.slots,
+    return {
+      version: 1,
+      scope: sceneKey(nav.view),
+      enabled,
+      ...(layerPreset ? { layerPreset } : {}),
+      camera: { ...nav.observation },
+      slots: nav.world.slots,
       stack: nav.stack.map(({ c, focus }) => ({ c: { ...c }, focus })),
-      details, compare: compared, fixed: [...fixed], acknowledged };
+      details,
+      compare: compared,
+      fixed: [...fixed],
+      acknowledged
+    };
+  }
+  function validLayerId(id: unknown): id is string {
+    if (typeof id !== 'string') return false;
+    if (layerIdSet.has(id)) return true;
+    if (Object.hasOwn(LEGACY_LAYER_ALIASES, id)) {
+      return LEGACY_LAYER_ALIASES[id].some(mapped => layerIdSet.has(mapped));
+    }
+    return false;
   }
   function validLayers(ids: LayerSelection) {
-    return ids === null || (Array.isArray(ids) && ids.every(id => index.definitions.some(d => d.id === id)));
+    return ids === null || (Array.isArray(ids) && ids.every(validLayerId));
+  }
+  function validPreset(value: unknown): value is LayerPresetId | undefined {
+    return value === undefined || (typeof value === 'string' && presetIdSet.has(value as LayerPresetId));
   }
   function validWorkScope(value: unknown) {
     return value === undefined || (!!nav.work && typeof value === 'string' && (workScopes as readonly string[]).includes(value));
   }
   function allowedLayerIds(): ReadonlySet<string> {
     return ended ? emptyLayerIds : layerIdSet;
+  }
+  function allowedPresetIds(): ReadonlySet<LayerPresetId> {
+    return ended ? emptyPresetIds : presetIdSet;
   }
   function viewport(): ViewportReadState | undefined {
     if (ended) return;
@@ -463,12 +522,25 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
   }
   function restore(raw: Checkpoint) {
     if (ended || raw?.scope !== sceneKey(nav.view) || !validLayers(raw.enabled ?? null)
+        || !validPreset(raw.layerPreset)
         || !validWorkScope(raw?.camera?.workScope)
         || (Array.isArray(raw?.stack) && raw.stack.some(entry => !validWorkScope(entry?.c?.workScope)))) return false;
-    const saved = sanitizeScene(nav.view, raw, allowedLayerIds());
+    const normalizedEnabled = raw.enabled !== undefined && raw.enabled !== null
+      ? normalizeLayerSelection(raw.enabled, layerIdSet) : raw.enabled;
+    const candidate = normalizedEnabled === raw.enabled ? raw : { ...raw, enabled: normalizedEnabled };
+    const saved = sanitizeScene(nav.view, candidate, allowedLayerIds(), allowedPresetIds());
     if (!saved || !nav.restore({ c: saved.camera, stack: saved.stack, slots: saved.slots }, false)) return false;
     pendingRestore = undefined;
-    enabled = saved.enabled ? [...saved.enabled] : null;
+    const restoredPreset = saved.layerPreset as LayerPresetId | undefined;
+    if (saved.enabled !== undefined && saved.enabled !== null) {
+      enabled = [...saved.enabled];
+    } else if (restoredPreset && restoredPreset !== 'auto') {
+      const spec = presetById(restoredPreset);
+      enabled = spec?.layers ? [...(normalizeLayerSelection(spec.layers, layerIdSet) ?? [])] : null;
+    } else {
+      enabled = null;
+    }
+    layerPreset = restoredPreset;
     origin = undefined;
     offsets.clear();
     selection = nav.c.key;
@@ -477,6 +549,9 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     compared = saved.compare;
     fixed = new Map(saved.fixed);
     acknowledged = saved.acknowledged;
+    index = indexLayers(nav.view, nav.world.today.readings.byReq, custom, new Set(acknowledged));
+    layerIdSet = new Set(index.definitions.map(d => d.id));
+    presetIdSet = buildPresetIds();
     changed();
     return true;
   }
@@ -491,13 +566,14 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     context() {
       if (ended) return;
       return { view: nav.view, camera: nav.observation, workScope: nav.observation.workScope, selected: nav.selected, located: nav.located,
-        details, origin, compared, fixed, acknowledged, enabled,
+        details, origin, compared, fixed, acknowledged, enabled, layerPreset: currentPreset(),
         canGoBack: !!(details.length || nav.stack.length || nav.c.key),
         canGoToPhase: !!nav.local?.stage && nav.c.key !== nav.local.stage.key,
         canGoToMap: !!(nav.local || nav.whole) };
     },
     viewport,
     allowedLayerIds,
+    allowedPresetIds,
     search: (query: string) => ended ? [] : nav.view.search(query),
     mine: () => ended ? undefined : personalWork(nav.view, new Set(acknowledged)),
     work(next?: WorkScope): WorkList | undefined {
@@ -511,13 +587,40 @@ export function createObservation(view: View, custom: readonly NextGenMapLayer[]
     select(next: LayerSelection): Outcome {
       if (ended) return ended;
       if (!validLayers(next)) return 'unavailable';
-      enabled = next && [...new Set(next)];
+      if (next === null) {
+        enabled = null;
+        layerPreset = 'auto';
+      } else {
+        const normalized = normalizeLayerSelection(next, layerIdSet);
+        enabled = normalized ? [...normalized] : [];
+        layerPreset = undefined;
+      }
+      changed();
+      return 'done';
+    },
+    applyPreset(id: LayerPresetId): Outcome {
+      if (ended) return ended;
+      const spec = typeof id === 'string' ? presetById(id) : undefined;
+      if (!spec || !presetIdSet.has(spec.id)) return 'unavailable';
+      if (spec.id === 'auto') {
+        enabled = null;
+        layerPreset = 'auto';
+      } else if (spec.id === 'stages-only') {
+        enabled = [];
+        layerPreset = 'stages-only';
+      } else {
+        const resolved = normalizeLayerSelection(spec.layers, layerIdSet);
+        enabled = resolved ? [...resolved] : [];
+        layerPreset = spec.id;
+      }
       changed();
       return 'done';
     },
     acknowledge(id: string) {
       if (ended || nav.view.activity.get(id)?.status !== 'pending-confirmation') return;
       acknowledged = acknowledged.includes(id) ? acknowledged.filter(x => x !== id) : [...acknowledged, id];
+      index = indexLayers(nav.view, nav.world.today.readings.byReq, custom, new Set(acknowledged));
+      layerIdSet = new Set(index.definitions.map(d => d.id));
       changed();
     },
     compare(t?: Target) {

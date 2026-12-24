@@ -1,5 +1,6 @@
 import { nextGenChangeKeys } from '@worknerve/contracts/nextgen';
 import { changeId, keyOf, type Target, type View } from './data.ts';
+import { LEGACY_LAYER_ALIASES } from './layerSpec.ts';
 import { workScopes, type WorkScope } from './personal.ts';
 
 // Observation memory stores only what the reader was looking at: camera,
@@ -190,13 +191,27 @@ const layerIdPattern = /^[a-z0-9][a-z0-9._:/-]{0,87}$/i;
 const presetPattern = /^[a-z][a-z0-9_-]{0,31}$/;
 // Explicit [] means every layer off. A non-empty choice whose layers have all
 // gone (removed adapter, revoked layer) falls back to the automatic default.
+// Legacy layer IDs (`documents`, `activity`) normalize against `allowed` so
+// earlier sessionStorage entries migrate cleanly instead of dropping to auto.
 function layerChoice(raw: unknown, allowed?: ReadonlySet<string>): string[] | undefined {
   if (!Array.isArray(raw)) return;
   if (!raw.length) return [];
   const ids = new Set<string>();
+  const push = (id: string) => {
+    if (ids.size < 32 && layerIdPattern.test(id)) ids.add(id);
+  };
   for (const id of raw) {
     if (ids.size >= 32) break;
-    if (typeof id === 'string' && layerIdPattern.test(id) && (!allowed || allowed.has(id))) ids.add(id);
+    if (typeof id !== 'string' || !layerIdPattern.test(id)) continue;
+    if (!allowed) {
+      push(id);
+    } else if (allowed.has(id)) {
+      push(id);
+    } else if (Object.hasOwn(LEGACY_LAYER_ALIASES, id)) {
+      for (const mapped of LEGACY_LAYER_ALIASES[id]) {
+        if (allowed.has(mapped)) push(mapped);
+      }
+    }
   }
   return ids.size ? [...ids] : undefined;
 }

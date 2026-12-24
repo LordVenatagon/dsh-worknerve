@@ -9,10 +9,13 @@ import { cameraHost } from './cameraHost.ts';
 import { bindLayerIntent, type LayerTip } from './layerIntent.ts';
 import { bindMapInput } from './mapInput.ts';
 import type { ObservationSession } from './observation.ts';
+import type { WorkspaceSessionManager } from './workspaceSessions.ts';
 import { reducedQuery } from './styles.ts';
 import type { Preview } from './wayfinding.ts';
 
 export interface CameraViewportInput {
+  // The manager owns the one host slot shared by every scene.
+  manager: WorkspaceSessionManager;
   session: ObservationSession;
   root: { current: HTMLElement | null };
   plane: { current: HTMLElement | null };
@@ -28,7 +31,7 @@ export interface CameraViewportInput {
 }
 
 export function useCameraViewport(React: WorkbenchReact, input: CameraViewportInput) {
-  const { session, root, plane, replayMotion, setZone, setForeground, onBackground, showTip, showLensTip, hover } = input;
+  const { manager, session, root, plane, replayMotion, setZone, setForeground, onBackground, showTip, showLensTip, hover } = input;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const nav = session.camera!;
   React.useEffect(() => watchClock(time => {
@@ -61,7 +64,9 @@ export function useCameraViewport(React: WorkbenchReact, input: CameraViewportIn
   layout(() => {
     if (session.status !== 'ready') return;
     const el = root.current!, board = plane.current!;
-    session.attachHost(cameraHost(el, nav));
+    // A factory binds the host to whichever scene is active, so a switch
+    // never leaves a host reading the outgoing camera.
+    manager.attachHost(cam => cameraHost(el, cam));
     const unbind = bindMapInput(nav, el, board, { back: session.back, adjacent: session.adjacent, stop: session.stop });
     const unbindIntent = bindLayerIntent(board, nav, showLensTip);
     // The native sidebar keeps focus after opening a panel. Move it once
@@ -110,7 +115,8 @@ export function useCameraViewport(React: WorkbenchReact, input: CameraViewportIn
       unbindIntent();
       unbind();
       session.stop();
-      session.attachHost(undefined);
+      // After a switch the outgoing scene no longer owns the slot.
+      if (manager.active === session) manager.attachHost(undefined);
       observer.disconnect();
     };
   }, [session]);

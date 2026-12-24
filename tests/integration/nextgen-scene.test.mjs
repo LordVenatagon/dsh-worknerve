@@ -350,6 +350,12 @@ test('a layer choice keeps only allowlisted layer ids; explicit none survives, a
   }
   const many = Array.from({ length: 40 }, (_, i) => 'layer-' + i);
   assert.equal(sanitizeScene(v, { ...rawScene(), enabled: many }).enabled.length, 32);
+
+  // Legacy layer IDs from earlier builds migrate cleanly to the 7-layer allowlist.
+  const modern = new Set(['my-work', 'risks', 'tasks', 'deliverables', 'changes', 'agent-activity', 'people']);
+  assert.deepEqual(sanitizeScene(v, { ...rawScene(), enabled: ['documents'] }, modern).enabled, ['deliverables']);
+  assert.deepEqual(sanitizeScene(v, { ...rawScene(), enabled: ['activity'] }, modern).enabled, ['changes', 'agent-activity']);
+  assert.deepEqual(sanitizeScene(v, { ...rawScene(), enabled: ['documents', 'activity', 'deliverables'] }, modern).enabled, ['deliverables', 'changes', 'agent-activity']);
 });
 
 test('a layer preset fails closed without an explicit allowlist and never accepts free text', () => {

@@ -36,7 +36,7 @@ export function stageChoices(ui: UI, keys: string[], close: () => void) {
       risk(ui, s) && h('strong', null, msg('需关注')), icon(h, 'chevron-right'))));
 }
 
-export function stageMarks(ui: UI, route: Route, y: number) {
+export function stageMarks(ui: UI, route: Route, y: number, rowHeight = rowPitch * ui.nav.c.z) {
   const { h, nav } = ui;
   const { width } = nav.d;
   const { x } = projection(nav.c, nav.d);
@@ -84,7 +84,7 @@ export function stageMarks(ui: UI, route: Route, y: number) {
     const center = side ? (before ? left - 22 : right + 22) : clamp(anchor, 19, width - 19);
     // Account for the expanded touch area as well as the paint. If a row
     // reaches both viewport edges, place the chooser above its top lane.
-    const top = side ? y + (small && !phone ? clamp(rowPitch * nav.c.z / 2 - 9, 0, 6) : 0) : nav.aligned && !ui.records && !small
+    const top = side ? y + (small && !phone ? clamp(rowHeight / 2 - 9, 0, 6) : 0) : nav.aligned && !ui.records && !small
       ? Math.max(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
         .map(b => b.y + b.h / 2 + 16)) : Math.min(y, ...reserved.filter(b => Math.abs(b.x - center) < b.w / 2 + 19)
       .map(b => b.y - b.h / 2 - 16));

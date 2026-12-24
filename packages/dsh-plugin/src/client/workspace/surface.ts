@@ -8,7 +8,9 @@ import { explore, phaseRail } from './explore.ts';
 import { exploreStyles } from './exploreStyles.ts';
 import { dayIndex } from './dayIndex.ts';
 import { choiceFor, type Spotlight } from './attention.ts';
-import { createObservation } from './observation.ts';
+import type { createObservation } from './observation.ts';
+import { createWorkspaceSessionManager, MAX_SCENES, type WorkspaceSessionManager } from './workspaceSessions.ts';
+import { deriveSceneLabel } from './sceneSwitcher.ts';
 import { project, kinds, keyOf, type View, type Target } from './data.ts';
 import { projection } from './geometry.ts';
 import { calendar, routes } from './routes.ts';
@@ -32,12 +34,13 @@ import { inspectTime, timelineLayer } from './timeline.ts';
 import { timelineStyles } from './timelineStyles.ts';
 import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import type { FactSet } from './layerModel.ts';
+import { clearRowGroupCache } from './layerRenderer.ts';
 import { layerStyles } from './layerStyles.ts';
 import { layerIntentStyles, layerPreview, type LayerTip } from './layerIntent.ts';
 import type { ZoomAxis } from './viewport.ts';
 import { deriveSourceStatus, requirementFilters, type Menu } from './sourceStatus.ts';
 import { deriveZoomState, renderAxes, renderConnectionButton, renderLegend, renderMinimap, renderPlayButton,
-  renderPrimaryHeader, renderToolbar } from './surfaceChrome.ts';
+  renderPrimaryHeader, renderSceneStrip, renderToolbar, type SceneChrome } from './surfaceChrome.ts';
 import { renderPopover } from './surfacePopovers.ts';
 import { useCameraViewport } from './useCameraViewport.ts';
 import { useScenePersistence } from './useScenePersistence.ts';
@@ -78,6 +81,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   type ReadyProps = Props & {
     v: View;
     session: Session;
+    manager: WorkspaceSessionManager;
     choice: ReturnType<typeof useLanguage>['choice'];
     language: ReturnType<typeof useLanguage>['language'];
     setZone: (zone: string) => void;
@@ -85,7 +89,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -171,7 +175,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const toggle = (name: Menu, req?: string) => {
       setMineReq(name === 'mine' ? req : undefined);
       if (name === menu) return close();
-      session.stop();
+      session.stop('done');
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
       session.close();
@@ -306,6 +310,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
+        applyPreset: id => { session.applyPreset(id); },
         inspect: set => { setBundle(set); toggle('layerItems'); }, visit: target => mapVisit(target) },
       nextTestSample: tests && !schedule && v.viewer?.nativeSession && v.snapshot.sourceRevision < 4
         ? { pending: waiting || playing, advance: () => send('next') } : undefined,
@@ -351,13 +356,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       redraw(n => n + 1);
     };
 
-    useCameraViewport(React, { session, root, plane, replayMotion, setZone, setForeground, showTip, showLensTip, hover,
+    useCameraViewport(React, { manager, session, root, plane, replayMotion, setZone, setForeground, showTip, showLensTip, hover,
       onBackground: () => { setLive(new Set()); play(false); } });
     layout(() => hover(null), [selectionKey]);
-    const { flush, readPosition } = useScenePersistence(React, { session, root, v, replay, canRemember, context });
+    const { flush, readPosition } = useScenePersistence(React, { manager, session, root, v, replay, canRemember, context });
+    // A restored bundle replaces the active scene after this render's effects
+    // were queued. Hold the one-shot destination until the live scene mounts.
+    const nativeFor = (current: Session) => native && { ...native, destination: () => manager.active === current ? native.destination() : undefined } as typeof native;
     useReadingSurface(React, { session, root, canvas, v, pending, unread, setUnread, highlightBatch, mark: setLive, announce,
-      foreground, compared, details, canRemember, viewRecord, dark, hot, records, manualLayers: !!enabled, detail, reading,
-      level, pageKey, position, matchQuery, replay, native, visit });
+      foreground, compared, details, canRemember, viewRecord, dark, hot, records, layers, detail, reading,
+      level, pageKey, position, matchQuery, replay, native: nativeFor(session), visit });
     useSurfaceKeyboard(React, { session, root, menu, detail, detailCount: details.length, reading, local: !!local, activeAxis,
       px: pr.px, results, pick, cursor, setCursor, returning, toggle, previous, open, visit,
       toggleCompare: session.compare, hideTip: () => showTip(null) });
@@ -370,7 +378,23 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const phone = nav.handset;
     const playButton = () => renderPlayButton({ h, v, status, schedule, playing, simulate });
     const connection = renderConnectionButton({ h, phone, menu, toggle, status, schedule, playing });
-    const primary = renderPrimaryHeader({ h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
+    const sceneList = replay ? [] : manager.list();
+    // Nothing local to one scene may leak into the next: panes, tips, return
+    // paths, expanded records and the cached label groups all belong to it.
+    const resetTransient = () => {
+      menuSet(null); hover(null); showTip(null); showLensTip(null);
+      fromMine.current = undefined; range.current = {};
+      setRecords(false); setDayCursor(undefined); toggleOverview(false); setMineReq(undefined);
+      clearRowGroupCache();
+    };
+    const scenes: SceneChrome | undefined = replay ? undefined : {
+      items: sceneList.map((s, i) => ({ id: s.id, active: s.active, label: deriveSceneLabel(s.context, i) })),
+      canCreate: sceneList.length < MAX_SCENES,
+      onSwitch: id => { resetTransient(); manager.switchTo(id); },
+      onCreate: () => { resetTransient(); const id = manager.create(); if (id) manager.switchTo(id); },
+      onClose: id => { if (id === manager.activeId) resetTransient(); manager.close(id); }
+    };
+    const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
       indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
@@ -396,7 +420,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-scroll': c.y, 'data-event': c.event ?? '', 'data-task': selected?.task ?? '', 'data-target': c.key,
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-work-scope': workScope ?? '', 'data-motion': motion && foreground },
-      h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary,
+      h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary, renderSceneStrip(h, scenes),
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
@@ -432,31 +456,37 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         ? sourceView : project(sourceView.snapshot, sourceView.viewer, zone) };
     }
     const v = localView.current.view;
-    const owner = React.useRef<Session | null>(null);
+    const owner = React.useRef<WorkspaceSessionManager | null>(null);
     if (!owner.current || owner.current.status === 'disposed') {
-      owner.current = createObservation(v, customLayers, lifetime);
+      owner.current = createWorkspaceSessionManager(v, customLayers, lifetime);
     }
-    const session = owner.current;
-    React.useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const manager = owner.current;
+    React.useSyncExternalStore(manager.subscribe, manager.getSnapshot);
     // StrictMode replays effect cleanup and setup without re-rendering, so the
     // terminal dispose waits one task: a remount cancels it, a real unmount
-    // lets it run. Revocation by `lifetime` stays synchronous in the session.
+    // lets it run. Revocation by lifetime stays synchronous in the manager.
     const disposeTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     React.useEffect(() => {
       clearTimeout(disposeTimer.current);
       disposeTimer.current = undefined;
       return () => {
-        disposeTimer.current = setTimeout(() => { disposeTimer.current = undefined; session.dispose(); }, 0);
+        disposeTimer.current = setTimeout(() => { disposeTimer.current = undefined; clearRowGroupCache(); manager.dispose(); }, 0);
       };
-    }, [session]);
+    }, [manager]);
     const pending = React.useRef<{ unread: Set<string>; fresh: Reading[] } | null>(null);
     const [temporary, setUnread] = React.useState<Set<string>>(new Set());
-    if (session.status === 'ready' && session.camera!.view !== v) {
-      const before = session.camera!.world.today.readings;
-      if (session.replace(v, false) === 'done' && before.all !== session.camera!.world.today.readings.all)
-        pending.current = changesSince(before, session.camera!.world.today.readings, temporary);
+    const first = manager.active;
+    if (first?.camera && first.camera.view !== v) {
+      const before = first.camera.world.today.readings;
+      if (manager.replace(v, false) === 'done' && manager.active?.camera && before.all !== manager.active.camera.world.today.readings.all)
+        pending.current = changesSince(before, manager.active.camera.world.today.readings, temporary);
     }
-    if (session.status !== 'ready') return null;
-    return h(ReadySurface, { ...props, v, session, choice, language, setZone, pending, temporary, setUnread });
+    const session = manager.active;
+    if (manager.status !== 'ready' || !session || session.status !== 'ready') {
+      // Revoked: no business fact text may stay behind in module memory.
+      clearRowGroupCache();
+      return null;
+    }
+    return h(ReadySurface, { ...props, v, session, manager, choice, language, setZone, pending, temporary, setUnread });
   };
 }

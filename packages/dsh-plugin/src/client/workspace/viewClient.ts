@@ -98,7 +98,7 @@ export function createWorkspaceClient() {
   function reset(state: Panel) {
     expectCommit = undefined;
     expectCalendar = undefined;
-    lifetime.abort();
+    lifetime.abort(state);
     command?.abort();
     command = undefined;
     lifetime = new AbortController();

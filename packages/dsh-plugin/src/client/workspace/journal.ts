@@ -122,9 +122,9 @@ export function chronology(ui: UI, stage: Stop, b: Branch) {
       ? h('div', null,
         h('div', { className: 'wn-layer-empty' },
           h('button', { type: 'button', onClick: () => open(b) }, msg('查看当前对象详情')),
-          !!v.taskHistory.get(b.id)?.length && !ui.layers.enabled.includes('activity') &&
+          !!v.taskHistory.get(b.id)?.length && !ui.layers.isLayerActive('changes') &&
             h('button', { type: 'button', 'data-add-layer': 'activity',
-              onClick: () => ui.layers.select([...ui.layers.enabled!, 'activity']) }, msg('显示任务记录'))),
+              onClick: () => ui.layers.select([...ui.layers.enabled!, 'changes']) }, msg('显示任务记录'))),
         nav.local && stageContext(ui, nav.local))
       : !ui.layers.enabled && !moments.some(m => m.event) && h('p', { className: 'wn-no-activities' }, msg('暂无任务执行记录')),
     !!references.length && h('div', { className: 'wn-references' },

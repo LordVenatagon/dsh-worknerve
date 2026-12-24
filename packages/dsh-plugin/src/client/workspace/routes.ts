@@ -1,6 +1,7 @@
 import { calendarMonth, language, msg, term, weekday } from './locale.ts';
 import { stageMarks } from './stageMarks.ts';
 import { layerLabels } from './layerView.ts';
+import { buildRowGeometrySlice, clearRowGroupCache } from './layerRenderer.ts';
 import { nameSlot, stageRisk, timelineShortcut, type NameSlot } from './timeline.ts';
 import { assignmentsFor, compactAssignment, taskHint } from './personalPanel.ts';
 import { calendarMark, minuteStep, timeLabel } from './calendarReference.ts';
@@ -207,6 +208,7 @@ function labelLayer(ui: UI, labels: Label[], buttons: unknown[], pins: Box[], ov
 }
 
 export function routes(ui: UI, overviewOpen = false) {
+  clearRowGroupCache();
   const { h, v, nav, open, live } = ui;
   const { z, trace } = nav.c;
   const { width, height } = nav.d;
@@ -231,18 +233,20 @@ export function routes(ui: UI, overviewOpen = false) {
     const { r, system, hue, blocked } = row;
     const name = r.title;
     const middle = point(route.center);
+    const rowHeight = rowPitch * z;
+    const slice = buildRowGeometrySlice(route, middle.y, rowHeight);
     if (middle.y < -180 * z - 180 || middle.y > height + 180 * z + 180) continue;
     if (nav.inlineRows && !nav.backdrop) {
-      buttons.push(inlineRoute(ui, route, middle.y));
+      buttons.push(inlineRoute(ui, route, middle.y, slice.heightPx));
       continue;
     }
-    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom, dates } = stageMarks(ui, route, middle.y);
+    const { targets, named, marked, grouped, short, reserved, leftRoom, rightRoom, dates } = stageMarks(ui, route, middle.y, slice.heightPx);
     let slot: NameSlot | undefined;
-    if (nav.aligned && !ui.records && rowPitch * z < 78) {
+    if (nav.aligned && !ui.records && slice.heightPx < 78) {
       const mine = compactAssignment(ui, r.id);
       const extra = (timelineShortcut(ui, r.id) ? 33 : 0) + (mine?.width ?? 0)
         + (ui.layers.enabled && ui.layers.rows.has(r.id) ? 54 : 0);
-      slot = nameSlot(width, name, extra, reserved, dates, rowPitch * z);
+      slot = nameSlot(width, name, extra, reserved, dates, slice.heightPx);
       slot.mine = mine;
       slots.set(r.id, slot);
     }
@@ -324,7 +328,7 @@ export function routes(ui: UI, overviewOpen = false) {
           : '';
         if (note || risk) buttons.push(h('div', { key: 'summary/' + r.id, className: 'wn-far-note',
           'data-summary': r.id, 'data-late': row.late,
-          style: { left: after ? last + 24 : first - 24, top: middle.y, height: Math.min(23, rowPitch * z - 1),
+          style: { left: after ? last + 24 : first - 24, top: middle.y, height: Math.min(23, slice.heightPx - 1),
             transform: 'translate(' + (after ? 0 : -100) + '%,-50%)' } },
           risk && h('button', { type: 'button', 'data-stage-risk': r.id, 'data-place': otherStage ? r.id : pen?.id,
             title: [r.title, stage, risk].filter(Boolean).join(' · '),
@@ -336,7 +340,7 @@ export function routes(ui: UI, overviewOpen = false) {
       if (expanded) {
         // The overview expands *within* the pointed row. Never cover the
         // preceding requirement or move the calendar underneath the cursor.
-        const half = z * rowPitch / 2 - .5;
+        const half = slice.heightPx / 2 - .5;
         const clearance = Math.max(5, ...reserved.filter(b => b.y === middle.y).map(b => b.h / 2 + .75));
         const hLabel = clamp(Math.floor(half - clearance), 11, 22);
         const rail = Math.min(half - hLabel / 2, hLabel / 2 + clearance);
@@ -396,7 +400,7 @@ export function routes(ui: UI, overviewOpen = false) {
     if (!tiny && centered && middle.y > 60 && middle.y < height) pt.y = Math.max(width < 710 ? 45 : 36, pt.y);
     if (!nav.aligned && !(focus && selected?.phase && z > 2.35 && stops.some(s => s.id === selected.phase && s.branches.some(t => t.startX != null))) && centered && on(pt, 40) && (middle.y > -24 || chosenTitle) && (tiny || !quiet || width >= 710 || left.x < width && point(finish).x > width * .33)) labels.push({
       key: r.id, node: title, pt, hue, priority: 98 + (focus ? 22 : 0) + (reason ? 20 : 0),
-      alpha: (chosenTitle ? 1 : overview) * strength, w: titleWidth, h: tiny ? Math.min(22, rowPitch * z - 5) : describe ? 90 : 54,
+      alpha: (chosenTitle ? 1 : overview) * strength, w: titleWidth, h: tiny ? Math.min(22, slice.heightPx - 5) : describe ? 90 : 54,
       className: 'wn-place' + (tiny ? ' tiny' : '') + (live.has(r.id) ? ' is-live' : ''),
       offsets: tiny ? [[0, 0]]
         : [[0, 0], [0, -18], [45, 10], [-36, 10], [0, -43]],
@@ -417,8 +421,8 @@ export function routes(ui: UI, overviewOpen = false) {
         const hint = [name, s.source.title, term(phaseState[s.source.state]), md(s.date)].join(' · ');
         hit(s, point(s), 28, hint, () => ui.visit(s), { 'data-phase': s.id, 'data-parent': r.id, tabIndex: 0 });
       }
-      if (!tiny && middle.y > -rowPitch * z && middle.y < height)
-        labels.push(...layerLabels(ui, route, middle.y));
+      if (!tiny && middle.y > -slice.heightPx && middle.y < height)
+        labels.push(...layerLabels(ui, route, middle.y, slice));
       const peer = stops.find(s => s.dateAnchor && s.id !== s.dateAnchor && grouped.has(s));
       if (peer?.date && !tiny) {
         const text = peer.source.title + '  ' + msg('同日 ') + md(peer.date);
@@ -429,7 +433,7 @@ export function routes(ui: UI, overviewOpen = false) {
       }
       continue;
     }
-    if (nav.aligned && rowPitch * z >= 124) {
+    if (nav.aligned && slice.heightPx >= 124) {
       for (const item of assignmentsFor(ui, r.id)) {
         const task = nav.nodes.get(item.id);
         if (!task || item.at == null) continue;
@@ -467,7 +471,7 @@ export function routes(ui: UI, overviewOpen = false) {
     }
     // Keep the version's own update time even when a current task also
     // recommends the same document. The stem, not the caption, owns time.
-    if (nav.aligned && rowPitch * z >= 105 && (!trace || reason)) {
+    if (nav.aligned && slice.heightPx >= 105 && (!trace || reason)) {
       const docs = (nav.world.today.readings.byReq.get(r.id) ?? [])
         .filter(f => f.target.kind === 'document' && f.when != null && !(locatedHere && f.key === chosen?.key))
         .map(f => ({ f, x: point({ x: f.when! * unit, y: route.center.y }).x }))
@@ -496,7 +500,7 @@ export function routes(ui: UI, overviewOpen = false) {
         const count = group.length;
         const hint = group.map(d => v.time(d.f.at) + ' · ' + d.f.title + ' · ' + d.f.detail).join('；');
         const w = 68 + measure(text, 13) + (count > 1 ? 29 : 0);
-        const lane = Math.min(47, rowPitch * z / 2 - 15);
+        const lane = Math.min(47, slice.heightPx / 2 - 15);
         const rise = Math.max(19, lane - 18);
         const gap = .53 * w + 20;
         const isNew = group.some(d => ui.unread.has(d.f.key));

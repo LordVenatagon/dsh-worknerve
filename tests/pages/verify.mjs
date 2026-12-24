@@ -184,7 +184,7 @@ try {
     await page.keyboard.press('Escape');
     await expect.poll(view).toEqual(overview);
     await expect(myTask).toBeFocused();
-    await choose('documents');
+    await choose('deliverables');
     await expect(layers).toBeFocused();
     await myTask.click({ trial: true });
     if (width === 1440) {
@@ -205,7 +205,7 @@ try {
     await expect(app.locator('[data-layer-item="T-104-4-4"]')).toBeFocused();
     const ids = await items.evaluateAll(list => list.map(el => el.dataset.layerItem));
     assert.equal(new Set(ids).size, ids.length);
-    assert.ok(ids.includes('DOC-104-DESIGN') && ids.every(id => /^(T|DOC)-104-/.test(id)));
+    assert.ok(ids.includes('DOC-104-DESIGN') && ids.every(id => /^(T|DOC|EVD)-104-/.test(id)));
     await page.keyboard.press('Enter');
     await expect(app).toHaveAttribute('data-target', 'T-104-4-4');
     await page.keyboard.press('Escape');
@@ -234,7 +234,7 @@ try {
         await expect(app.locator('[data-mine-task], [data-map-task], [data-row-docs]')).toHaveCount(0);
         await row.click();
         await expect(items.first()).toBeVisible();
-        assert.ok(await items.evaluateAll(all => all.every(e => e.dataset.layerItem.startsWith('DOC-'))));
+        assert.ok(await items.evaluateAll(all => all.every(e => /^(DOC|EVD)-/.test(e.dataset.layerItem))));
         await page.keyboard.press('Escape');
       }
     }

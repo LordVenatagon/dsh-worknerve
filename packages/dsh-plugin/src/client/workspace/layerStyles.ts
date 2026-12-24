@@ -14,13 +14,27 @@ export const layerStyles = `
   & .wn-pop.pop-overlays { top: 100px; right: auto; left: 14px; max-height: calc(100% - 115px); width: min(328px,100% - 28px) }
   & .wn-shade:has(+ .pop-overlays) { background: transparent }
   & .wn-layer-menu button { min-height: 40px; margin-block: 3px; flex-wrap: nowrap }
+  & .wn-layer-menu .wn-layer-presets {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 10px; margin-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  & .wn-layer-menu .wn-layer-presets button {
+    width: auto; min-height: 28px; margin-block: 0; padding: 3px 9px; border-radius: 99px;
+    font-size: 12px; font-weight: 500; background: var(--wash); color: var(--body);
+  }
+  & .wn-layer-menu .wn-layer-presets button[aria-pressed=true] {
+    background: var(--accent-bg); color: var(--accent); font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+  }
+  & .wn-layer-menu .wn-layer-section {
+    padding: 8px 6px 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
+    color: var(--muted);
+  }
   & .wn-layer-menu span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-  & .wn-layer-menu button[data-layer-option=auto] { display: grid; grid-template-columns: 17px 1fr; text-align: left; row-gap: 3px }
-  & .wn-layer-menu small { grid-column: 2; color: var(--muted); white-space: normal; line-height: 1.4 }
   & .wn-layer-menu p { color: var(--muted); font-size: 13px; line-height: 1.5; padding: 12px 7px 4px }
   & .wn-layer-menu i { flex: none; width: 17px; height: 17px; border-radius: 4px; border: 1px solid var(--muted); display: inline-flex }
   & .wn-layer-menu [aria-pressed=true] i { color: var(--paper); background: var(--active); border-color: transparent }
-  & .wn-layer-menu .wn-layer-actions { display: flex; justify-content: space-between; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px }
+  & .wn-layer-menu .wn-layer-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px }
   & .wn-layer-menu .wn-layer-actions button { width: auto; padding-inline: 15px }
   & .wn-layer-menu .wn-layer-actions button:last-child { background: var(--active); color: var(--paper) }
   & .wn-stage-context { background: var(--paper); padding: 6px 12px }

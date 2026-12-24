@@ -1,10 +1,22 @@
-import { clamp, projection, rowPitch, smooth, unit, type Route } from './geometry.ts';
+import { clamp, projection, rowPitch, unit, type Route } from './geometry.ts';
 import { groupAtScale, type FactSet, type MapFact } from './layerModel.ts';
+import {
+  ADAPTER_LAYER_PREFIX,
+  layerPresets,
+  presetById,
+  type LayerPreset,
+  type RowGeometrySlice
+} from './layerSpec.ts';
+import {
+  buildLayerLabelCandidates,
+  buildRowGeometrySlice,
+  getCachedRowGroups,
+  groupLabelKey
+} from './layerRenderer.ts';
 import { phaseState } from './data.ts';
 import { phaseSummary } from './phaseTime.ts';
 import { completion, type Focus } from './progress.ts';
 import { msg, term } from './locale.ts';
-import { captionWidth } from './rail.ts';
 import { icon, type UI } from './ui.ts';
 
 // Even with annotations off, the surrounding stages still tell the
@@ -24,11 +36,18 @@ export function stageContext(ui: UI, { stage, route, branch }: Focus) {
     }));
 }
 
+function layerLabel(id: string, label: string) {
+  return id.startsWith(ADAPTER_LAYER_PREFIX) ? label : term(label);
+}
+
 export function layerButton(ui: UI, small = false) {
   const { layers, h } = ui;
   const active = layers.definitions.filter(d => layers.enabled?.includes(d.id));
+  const preset = layers.activePreset !== 'custom' && layers.activePreset !== 'auto'
+    ? presetById(layers.activePreset) : undefined;
   const mode = layers.enabled == null ? msg('自动') : !layers.enabled.length ? msg('仅阶段')
-    : active.length === 1 && layers.enabled.length === 1 ? active[0].label : String(layers.enabled.length);
+    : active.length === 1 && layers.enabled.length === 1 ? layerLabel(active[0].id, active[0].label)
+    : preset ? term(preset.label) : String(layers.enabled.length);
   return h('button', { type: 'button', className: 'wn-layer-switch', 'aria-expanded': layers.choosing,
     'data-map-layers': '', 'data-manual': layers.enabled != null,
     onClick: layers.choose, title: msg('图层') + ' · ' + mode, 'aria-label': msg('图层') },
@@ -37,31 +56,44 @@ export function layerButton(ui: UI, small = false) {
 }
 
 export function layerMenu(ui: UI) {
-  const { h, layers, nav } = ui;
+  const { h, layers, nav, v } = ui;
   const req = (nav.local?.route ?? nav.whole)?.row.r.id;
   const { enabled, select } = layers;
   const picked = enabled ?? [];
+  const visiblePresets = layerPresets.filter(preset => !preset.requiresViewer || (!!v.viewer && !!ui.mine));
+  const choosePreset = (preset: LayerPreset) => {
+    if (layers.applyPreset) layers.applyPreset(preset.id);
+    else select(preset.layers ? [...preset.layers] : null);
+  };
+  const coreLayers = layers.definitions.filter(d => !d.id.startsWith(ADAPTER_LAYER_PREFIX));
+  const adapterLayers = layers.definitions.filter(d => d.id.startsWith(ADAPTER_LAYER_PREFIX));
+  const renderToggle = (layer: UI['layers']['definitions'][number]) => {
+    const on = picked.includes(layer.id);
+    return h('button', { key: layer.id, type: 'button', 'data-layer-option': layer.id, 'aria-pressed': on,
+      onClick: () => select(on ? picked.filter(k => k !== layer.id) : [...picked, layer.id]) },
+      icon(h, layer.icon), h('span', null, layerLabel(layer.id, layer.label)), h('b', null, layer.count),
+      h('i', null, on && icon(h, 'complete', 15)));
+  };
   return h('div', { className: 'wn-menu wn-layer-menu' },
-    h('button', { type: 'button', 'data-layer-option': 'auto', 'aria-pressed': enabled === null,
-      onClick: () => select(null) }, icon(h, 'map'), msg('自动显示'), h('small', null, msg('靠近时展开，停留时预览。'))),
+    h('div', { className: 'wn-layer-presets', role: 'group', 'aria-label': msg('图层预设') },
+      ...visiblePresets.map(preset => h('button', {
+        key: preset.id,
+        type: 'button',
+        'data-layer-preset': preset.id,
+        'data-layer-option': preset.id === 'auto' ? 'auto' : preset.id === 'stages-only' ? 'none' : undefined,
+        'aria-pressed': layers.activePreset === preset.id,
+        title: term(preset.description),
+        onClick: () => choosePreset(preset)
+      }, icon(h, preset.icon, 14), h('span', null, term(preset.label))))),
     h('p', null, msg('全图共用。需求、阶段和交付日始终保留。')),
-    ...layers.definitions.map(layer => {
-      const on = picked.includes(layer.id);
-      return h('button', { key: layer.id, type: 'button', 'data-layer-option': layer.id, 'aria-pressed': on,
-        onClick: () => select(on ? picked.filter(k => k !== layer.id) : [...picked, layer.id]) },
-        icon(h, layer.icon), h('span', null, layer.label), h('b', null, layer.count),
-        h('i', null, on && icon(h, 'complete', 15)));
-    }),
+    coreLayers.length > 0 && h('div', { className: 'wn-layer-section' }, msg('核心图层')),
+    ...coreLayers.map(renderToggle),
+    adapterLayers.length > 0 && h('div', { className: 'wn-layer-section' }, msg('外部适配图层')),
+    ...adapterLayers.map(renderToggle),
     req && rowLayerButton(ui, req),
     h('div', { className: 'wn-layer-actions' },
-      h('button', { type: 'button', 'data-layer-option': 'none', 'aria-pressed': enabled != null && !picked.length,
-        onClick: () => select([]) }, msg('仅阶段')),
       h('button', { type: 'button', onClick: layers.choose }, msg('完成'))));
 }
-
-// A group can move to a different slot or change its leading fact. Only
-// the same set of occurrences still identifies the original opener.
-const groupLabel = (keys: string[]) => 'layer/' + JSON.stringify([...keys].sort());
 
 // This is also the fallback for undated or suppressed labels. Resolve keys
 // afresh on every view revision instead of retaining business content.
@@ -69,7 +101,7 @@ export function layerList({ h, v, layers }: UI, set: FactSet) {
   const facts = layers.pick(set);
   if (!facts.length) return h('p', { className: 'wn-info' }, msg('当前范围内没有可见记录。'));
   return h('div', { className: 'wn-layer-list', 'data-return-layer': set.req,
-    'data-return-label': set.keys && groupLabel(set.keys) },
+    'data-return-label': set.keys && groupLabelKey(set.keys) },
     h('h3', null, v.req.get(set.req)?.title, ' · ', facts.length),
     ...facts.map(fact => h('button', { type: 'button', key: fact.key, 'data-layer-item': fact.target.id,
       onClick: () => layers.visit(fact.target) }, icon(h, fact.target.kind),
@@ -82,7 +114,7 @@ export function rowLayerButton({ h, layers }: UI, req: string, compact = false) 
   const facts = layers.rows.get(req);
   if (layers.enabled == null || !facts?.length) return null;
   const only = layers.definitions.filter(d => layers.enabled?.includes(d.id));
-  const label = only.length === 1 ? only[0].label : msg('相关内容');
+  const label = only.length === 1 ? layerLabel(only[0].id, only[0].label) : msg('相关内容');
   return h('button', { type: 'button', 'data-layer-row': req, className: 'wn-layer-count',
     'aria-label': label + ' · ' + facts.length, onClick: () => layers.inspect({ req }) },
     icon(h, 'layers', 14), !compact && h('span', null, label), h('b', null, facts.length));
@@ -99,39 +131,14 @@ function groupsFor(ui: UI, req: string) {
 }
 
 export function factsForGroup(ui: UI, req: string, index: number): MapFact[] {
+  const cached = getCachedRowGroups(req);
+  if (cached) return [...(cached[index]?.facts ?? [])];
   return groupsFor(ui, req)[index]?.facts ?? [];
 }
 
 // Return candidates, not positioned DOM. The map's shared collision pass
 // reserves real stage targets and short labels before taking any candidate.
-export function layerLabels(ui: UI, route: Route, y: number) {
-  const { h, nav, layers, dayCursor } = ui;
-  const pitch = rowPitch * nav.c.z;
-  const { x, px } = projection(nav.c, nav.d);
-  const alpha = layers.enabled == null ? smooth(73, 91, px) * smooth(135, 162, pitch) : smooth(87, 109, pitch);
-  if (alpha <= .05 || !layers.rows.has(route.row.r.id)) return [];
-  const req = route.row.r.id;
-  const offset = Math.min(pitch / 2 - 15, 38);
-  return groupsFor(ui, req).flatMap(({ left, width, facts }, i) => {
-    if (width < 43) return [];
-    const first = facts[0];
-    const many = facts.length > 1;
-    const full = width >= 73;
-    const label = first.title;
-    const w = Math.min(width, Math.max(57, captionWidth(label) + (many ? 53 : 26)));
-    const anchor = x(first.when! * unit);
-    const start = clamp(anchor - w / 2, left, left + width - w);
-    const hint = [route.row.r.title, first.title, first.detail, first.stamp,
-      many && msg('图层共 ') + facts.length].filter(Boolean).join(' · ');
-    const keys = facts.map(f => f.key);
-    return [{ key: groupLabel(keys), node: route.title, w, h: 24,
-      pt: { x: start + w / 2, y }, anchorX: anchor, offsets: [[0, offset]], alpha,
-      priority: 63 + first.priority, className: 'wn-layer-chip', hint,
-      props: { 'data-layer-req': req, 'data-layer-group': i, 'data-layer-size': facts.length, 'data-risk': first.priority >= 13,
-        'data-under-day': dayCursor == null ? undefined : facts.some(f => Math.floor(f.when!) === dayCursor) },
-      content: h('span', null, icon(h, first.priority >= 13 ? 'alert' : first.target.kind, 14), full && h('span', null, label),
-        many && h('b', null, '+' + (facts.length - 1)),
-        h('i', { 'aria-hidden': true })),
-      onClick: () => many ? layers.inspect({ req, keys }) : layers.visit(first.target) }];
-  });
+export function layerLabels(ui: UI, route: Route, y: number, slice?: RowGeometrySlice) {
+  const rowSlice = slice ?? buildRowGeometrySlice(route, y, rowPitch * ui.nav.c.z);
+  return buildLayerLabelCandidates(ui, rowSlice).candidates;
 }
