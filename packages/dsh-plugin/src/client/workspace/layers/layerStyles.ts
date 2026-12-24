@@ -14,7 +14,7 @@ export const layerStyles = `
   & .wn-index.wn-strip .wn-entry[data-condensed=true] .wn-layer-count { padding: 0 4px; gap: 3px; height: var(--dense-label) }
   & .wn-layer-count span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   & .wn-layer-count b { font-size: 12px }
-  & .wn-pop.pop-overlays { top: 92px; right: auto; left: 14px; max-height: calc(100% - 107px); width: min(356px,100% - 28px) }
+  & .wn-pop.pop-overlays { top: 92px; right: auto; left: 14px; max-height: calc(100% - 107px); width: min(444px,100% - 28px) }
   & .wn-shade:has(+ .pop-overlays) { background: transparent }
   & .wn-layer-menu button { min-height: 32px; margin-block: 2px; padding: 5px 9px; border-radius: var(--r-md, 8px); flex-wrap: nowrap }
   & .wn-layer-menu .wn-layer-grid {

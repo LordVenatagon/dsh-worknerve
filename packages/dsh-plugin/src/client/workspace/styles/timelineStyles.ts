@@ -70,12 +70,12 @@ export const timelineStyles = `
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 20%, transparent) }
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=near] { opacity: .94 }
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=periphery]:not(:hover, :focus-within, [data-hot=true]) .wn-entry-main [data-requirement] {
-    opacity: .62; transition: opacity 180ms ease 0ms }
+    opacity: .78; transition: opacity 180ms ease 0ms }
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=periphery]:not(:hover, :focus-within, [data-hot=true]) .wn-entry-main [data-requirement] strong {
-    font-size: 13.5px; font-weight: 520; color: var(--muted) }
+    font-size: 13.5px; font-weight: 540; color: var(--body) }
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=periphery]:not(:hover, :focus-within, [data-hot=true]) .wn-entry-main > .wn-assignment,
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=periphery]:not(:hover, :focus-within, [data-hot=true]) .wn-entry-stage > [data-current] {
-    opacity: .34; filter: grayscale(.85); transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
+    opacity: .58; filter: saturate(.5); transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=periphery]:not(:hover, :focus-within, [data-hot=true]) .wn-entry-main > :is([data-change], [data-due]:not([data-attention]), .wn-shortcut, [data-row-docs], [data-row-layers], .wn-focus-pin) {
     opacity: 0; transition: opacity 180ms ease 0ms }
   & .wn-index.wn-strip .wn-entry.wn-progress-entry[data-attention-tier=periphery]:not([data-attention-pop=true]):not(:hover, :focus-within, [data-hot=true]) .wn-risk-wrap {
@@ -110,20 +110,20 @@ export const timelineStyles = `
   & .wn-row-stages > :is(.wn-interval, .wn-stage-mark, .wn-stage-group) {
     transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
   & .wn-row-stages[data-attention-tier=periphery]:not([data-hot=true]) > :is(.wn-interval, .wn-stage-mark, .wn-stage-group):not([data-trace-muted=true]):not(:hover, :focus-visible) {
-    opacity: .44; filter: saturate(.25); transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
+    opacity: .66; filter: saturate(.72); transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
   & .wn-row-stages[data-attention-tier=periphery][data-hot=true] > :is(.wn-interval, .wn-stage-mark, .wn-stage-group):not([data-trace-muted=true]):not(:focus-visible),
   & .wn-row-stages[data-attention-tier=periphery] > :is(.wn-interval, .wn-stage-mark, .wn-stage-group):hover:not(:focus-visible) {
     opacity: 1; filter: none; transition: opacity 200ms ease 140ms, filter 200ms ease 140ms }
   & .wn-row-stages[data-attention-tier=periphery] > :is(.wn-interval, .wn-stage-mark, .wn-stage-group):focus-visible {
     opacity: 1; filter: none; transition: opacity 140ms ease 0ms, filter 140ms ease 0ms }
   & :is(.wn-stage, .wn-short-interval, .wn-lane-note)[data-attention-tier=periphery]:not([data-hot=true], :hover, :focus-visible) {
-    opacity: .34; filter: saturate(.3); transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
+    opacity: .56; filter: saturate(.68); transition: opacity 180ms ease 0ms, filter 180ms ease 0ms }
   & :is(.wn-stage, .wn-short-interval, .wn-lane-note)[data-attention-tier=periphery]:is(:hover, [data-hot=true]):not(:focus-visible) {
     opacity: 1; filter: none; transition: opacity 200ms ease 140ms, filter 200ms ease 140ms }
   & :is(.wn-stage, .wn-short-interval, .wn-lane-note)[data-attention-tier=periphery]:focus-visible {
     opacity: 1; filter: none; transition: opacity 140ms ease 0ms, filter 140ms ease 0ms }
   & .wn-far-note[data-attention-tier=periphery]:not([data-attention-pop=true], [data-hot=true], :hover, :focus-within) {
-    opacity: .36; transition: opacity 180ms ease 0ms }
+    opacity: .58; transition: opacity 180ms ease 0ms }
   & .wn-far-note[data-attention-tier=periphery]:is([data-hot=true], :hover):not(:focus-within) {
     opacity: 1; transition: opacity 200ms ease 140ms }
   & .wn-far-note[data-attention-tier=periphery]:focus-within {
@@ -137,7 +137,7 @@ export const timelineStyles = `
   & .wn-index.wn-strip .wn-entry-main button:hover small { text-decoration: none }
   & .wn-index.wn-strip .wn-entry-main [data-requirement] { color: var(--text); gap: 8px; align-items: center;
     height: 26px; padding: 0 6px 0 2px; border-radius: 6px;
-    width: clamp(206px,23cqw,330px); flex: 0 1 auto; min-width: 9em; max-width: min(32vw, 400px) }
+    width: clamp(204px,18.5cqw,268px); flex: 0 1 auto; min-width: 9em; max-width: min(30vw, 340px) }
   & .wn-index.wn-strip .wn-entry-main [data-requirement] strong { font-weight: 650; font-size: 15px; line-height: 24px;
     letter-spacing: -.015em; text-wrap: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text) }
   & .wn-index.wn-strip .wn-entry-main [data-requirement] small { color: var(--muted); font-weight: 500; font-size: 11.5px;
