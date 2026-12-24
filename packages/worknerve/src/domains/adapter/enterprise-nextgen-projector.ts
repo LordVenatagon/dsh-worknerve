@@ -14,6 +14,7 @@ import type {
 } from '@worknerve/contracts/adapter-sdk';
 import type {
   NextGenCalendarDay,
+  NextGenChange,
   NextGenDocument,
   NextGenEdge,
   NextGenEvent,
@@ -37,11 +38,18 @@ import {
   parseNextGenInstant
 } from './nextgen.ts';
 
+export type EnterpriseScheduleHistoryEntry = Readonly<{
+  originalPlan: string;
+  currentPlan: string;
+  changes: readonly NextGenChange[];
+}>;
+
 export type ProjectEnterpriseToNextGenOptions = Readonly<{
   sourceRevision: number;
   observedAt: string;
   businessTimeZone?: string;
   subjectPersonId?: string;
+  priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>;
 }>;
 
 export type EnterpriseNextGenProjection = Readonly<{
@@ -201,6 +209,14 @@ export function projectEnterpriseToNextGen(
   for (const d of snapshot.deliveryRecords) {
     const t = parseNextGenInstant(d.observedAt);
     if (t && Date.parse(t) > maxMs) maxMs = Date.parse(t);
+  }
+  if (options.priorScheduleHistory) {
+    for (const hist of options.priorScheduleHistory.values()) {
+      for (const ch of hist.changes) {
+        const t = parseNextGenInstant(ch.occurredAt);
+        if (t && Date.parse(t) >= maxMs) maxMs = Date.parse(t) + 1000;
+      }
+    }
   }
   const observedAt = new Date(maxMs).toISOString().replace('.000Z', 'Z');
   const today = localDateOf(observedAt, timeZone);
@@ -786,16 +802,45 @@ export function projectEnterpriseToNextGen(
         })
       : null;
 
+    const priorHist = !shell.bucket.standaloneContainer
+      ? options.priorScheduleHistory?.get(shell.bucket.id)
+      : undefined;
+    let originalPlan = shell.originalPlan;
+    const currentPlan = shell.currentPlan;
+    let changes: readonly NextGenChange[] = Object.freeze([]);
+    if (priorHist && parseNextGenDate(priorHist.originalPlan) && parseNextGenDate(priorHist.currentPlan)) {
+      originalPlan = priorHist.originalPlan;
+      if (currentPlan !== priorHist.currentPlan) {
+        const nextIdx = priorHist.changes.length + 1;
+        const sourceName = shell.bucket.sourceInstanceId ?? 'enterprise-adapter';
+        const change: NextGenChange = Object.freeze({
+          prior: priorHist.currentPlan,
+          next: currentPlan,
+          occurredAt: observedAt,
+          basis: Object.freeze({
+            id: `ENT-${shell.bucket.id}-R${nextIdx}`,
+            label: `来源 ${sourceName} 观察到计划日变更 ${priorHist.currentPlan} → ${currentPlan}`,
+            observedAt,
+            source: sourceName,
+            version: Math.max(1, Math.floor(options.sourceRevision))
+          })
+        });
+        changes = Object.freeze([...priorHist.changes, change]);
+      } else {
+        changes = Object.freeze([...priorHist.changes]);
+      }
+    }
+
     return Object.freeze({
       id: shell.bucket.id,
       title: shell.bucket.title,
       lifecycle: shell.bucket.lifecycle,
       coverage: shell.coverage,
       limitations: Object.freeze(shell.limitations),
-      originalPlan: shell.originalPlan,
-      currentPlan: shell.currentPlan,
+      originalPlan,
+      currentPlan,
       scheduleCoverage: shell.limitations.length > 0 ? ('partial' as const) : ('complete' as const),
-      changes: Object.freeze([]),
+      changes,
       nextNode,
       phases: Object.freeze(phases)
     });

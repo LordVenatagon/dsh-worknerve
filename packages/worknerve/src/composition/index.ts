@@ -1820,6 +1820,7 @@ export {
 export {
   projectEnterpriseToNextGen,
   type EnterpriseNextGenProjection,
+  type EnterpriseScheduleHistoryEntry,
   type ProjectEnterpriseToNextGenOptions
 } from '../domains/adapter/enterprise-nextgen-projector.ts';
 export {

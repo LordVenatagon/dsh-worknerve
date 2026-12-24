@@ -253,4 +253,51 @@ test('projectEnterpriseToNextGen produces valid NextGen observation, standalone 
     assert.ok(spec.id.startsWith(ADAPTER_LAYER_PREFIX));
     assert.ok(layer.targets.length >= 1, `Layer ${layer.id} should contain projected targets`);
   }
+
+  // Verify multi-round reschedule history tracking across syncs (2026-12-28 -> 2026-12-30 -> 2027-01-04)
+  const hist1 = new Map(
+    projected.snapshot.requirements
+      .filter(r => r.id !== 'STANDALONE-TODO')
+      .map(r => [r.id, { originalPlan: r.originalPlan, currentPlan: r.currentPlan, changes: r.changes }])
+  );
+  const shiftedSnap2 = {
+    ...snapshot,
+    requirements: snapshot.requirements.map(r => ({ ...r, plannedDate: '2026-12-30' }))
+  };
+  const proj2 = projectEnterpriseToNextGen(shiftedSnap2, calendars, projectedLayers, {
+    sourceRevision: 2,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou',
+    priorScheduleHistory: hist1
+  });
+  assert.equal(validateAndMapNextGenObservation(proj2.snapshot).status, 'ok');
+  const req2 = proj2.snapshot.requirements.find(r => r.id === 'PAY-2026-01');
+  assert.equal(req2.originalPlan, '2026-12-28');
+  assert.equal(req2.currentPlan, '2026-12-30');
+  assert.equal(req2.changes.length, 1);
+  assert.equal(req2.changes[0].prior, '2026-12-28');
+  assert.equal(req2.changes[0].next, '2026-12-30');
+
+  const hist2 = new Map(
+    proj2.snapshot.requirements
+      .filter(r => r.id !== 'STANDALONE-TODO')
+      .map(r => [r.id, { originalPlan: r.originalPlan, currentPlan: r.currentPlan, changes: r.changes }])
+  );
+  const shiftedSnap3 = {
+    ...snapshot,
+    requirements: snapshot.requirements.map(r => ({ ...r, plannedDate: '2027-01-04' }))
+  };
+  const proj3 = projectEnterpriseToNextGen(shiftedSnap3, calendars, projectedLayers, {
+    sourceRevision: 3,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou',
+    priorScheduleHistory: hist2
+  });
+  assert.equal(validateAndMapNextGenObservation(proj3.snapshot).status, 'ok');
+  const req3 = proj3.snapshot.requirements.find(r => r.id === 'PAY-2026-01');
+  assert.equal(req3.originalPlan, '2026-12-28');
+  assert.equal(req3.currentPlan, '2027-01-04');
+  assert.equal(req3.changes.length, 2);
+  assert.equal(req3.changes[1].prior, '2026-12-30');
+  assert.equal(req3.changes[1].next, '2027-01-04');
 });

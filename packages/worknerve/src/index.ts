@@ -7,7 +7,7 @@ export {
   computeManifestDigest, createConfluencePlugin, createGitLabPlugin, createJenkinsPlugin, createICalendarPlugin, createGitHubPlugin, createMattermostPlugin, projectCustomLayers, projectEnterpriseToNextGen,
   type ManagedRecoveryOptions, type ManagedRuntimeOptions, type RuntimePorts,
   type ProjectCustomLayersInput, type ProjectedLayerItem, type ProjectedLayerView,
-  type EnterpriseNextGenProjection, type ProjectEnterpriseToNextGenOptions,
+  type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type ProjectEnterpriseToNextGenOptions,
   type InstalledPackageSummary, type LocalCredentialStatusSummary, type PersistentAdapterFoundation,
   type PersistentAdapterFoundationOptions, type SubjectGrantInfo, type StoredPersonalCredential,
   type HttpOperationEndpoint, type ScopedHttpTransportOptions,

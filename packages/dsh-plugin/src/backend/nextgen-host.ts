@@ -1,7 +1,11 @@
 // Additive NextGen Host API, enabled only with WORKNERVE_DSH_WORKBENCH_MODE=nextgen.
 // The legacy R-101 workbench routes/mode stay untouched; authentication uses the
 // same Connection.admit owner->synthetic subject A mapping and same-origin control.
-import { createNextGenWorkspaceRuntime, type EnterpriseNextGenProjection } from '@worknerve/core/structure';
+import {
+  createNextGenWorkspaceRuntime,
+  type EnterpriseNextGenProjection,
+  type EnterpriseScheduleHistoryEntry
+} from '@worknerve/core/structure';
 import { parseStrictJson } from '@worknerve/contracts/delta';
 import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
@@ -103,12 +107,35 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   let unsubscribeEnterprise: (() => void) | undefined;
   let suppressingBridgeEvents = 0;
 
+  function readPriorEnterpriseSchedule(
+    active: ReturnType<typeof createNextGenWorkspaceRuntime>
+  ): ReadonlyMap<string, EnterpriseScheduleHistoryEntry> | undefined {
+    const view = active.openView(active.subject);
+    if (!view || active.meta().version === 0) return undefined;
+    const saved = view.query({ kind: 'workspace' });
+    if (saved.status !== 'ok' || !('snapshot' in saved)) return undefined;
+    const history = new Map<string, EnterpriseScheduleHistoryEntry>();
+    for (const req of saved.snapshot.requirements) {
+      if (req.id === 'STANDALONE-TODO' || req.id === 'ENTERPRISE-INIT') continue;
+      history.set(
+        req.id,
+        Object.freeze({
+          originalPlan: req.originalPlan,
+          currentPlan: req.currentPlan,
+          changes: req.changes
+        })
+      );
+    }
+    return history.size > 0 ? history : undefined;
+  }
+
   async function syncEnterpriseProjection(
     active: ReturnType<typeof createNextGenWorkspaceRuntime>,
     stillCurrent?: () => boolean
   ) {
     if (!enterprise || stopping) return { status: 'unavailable' as const };
-    const projected = enterprise.projectNextGen();
+    const priorHistory = readPriorEnterpriseSchedule(active);
+    const projected = enterprise.projectNextGen(undefined, priorHistory);
     if (!projected.ok) {
       latestEnterpriseProjection = undefined;
       if (active.openView(active.subject)) active.revoke(active.subject);

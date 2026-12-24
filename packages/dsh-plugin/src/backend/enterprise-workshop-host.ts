@@ -42,6 +42,7 @@ import {
   type BoundSourceInstance,
   type CorrelationSnapshot,
   type EnterpriseNextGenProjection,
+  type EnterpriseScheduleHistoryEntry,
   type HttpOperationEndpoint,
   type LocalCliProbeStatus,
   type MemberLocalCapabilities,
@@ -120,7 +121,10 @@ export type EnterpriseWorkbenchBridge = Readonly<{
   consoleUrl: string;
   getSubject(): string;
   isAuthorized(subject?: string): boolean;
-  projectNextGen(subject?: string):
+  projectNextGen(
+    subject?: string,
+    priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>
+  ):
     | Readonly<{ ok: true; projection: EnterpriseNextGenProjection }>
     | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
   subscribe(listener: (event: EnterpriseBridgeEvent) => void): () => void;
@@ -4239,7 +4243,7 @@ refreshAll();
       consoleUrl: `${enterpriseBasePath}/console`,
       getSubject: () => activeSubject,
       isAuthorized: (subject = activeSubject) => !closed && Boolean(getActiveGrant(subject)),
-      projectNextGen(subject = activeSubject) {
+      projectNextGen(subject = activeSubject, priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>) {
         if (closed) return { ok: false as const, reason: 'unavailable' as const };
         const grant = getActiveGrant(subject);
         if (!grant) return { ok: false as const, reason: 'revoked' as const };
@@ -4253,7 +4257,8 @@ refreshAll();
         const projection = projectEnterpriseToNextGen(graphRes.value, calRes.value, layerRes.value, {
           sourceRevision: projectionRevision,
           observedAt: nowIso(),
-          subjectPersonId: subject
+          subjectPersonId: subject,
+          ...(priorScheduleHistory && priorScheduleHistory.size > 0 ? { priorScheduleHistory } : {})
         });
         return { ok: true as const, projection };
       },

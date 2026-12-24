@@ -23,7 +23,7 @@ const coreRuntimeExports = new Set([
 const coreTypeExports = new Set([
   'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',
   'ProjectCustomLayersInput', 'ProjectedLayerItem', 'ProjectedLayerView',
-  'EnterpriseNextGenProjection', 'ProjectEnterpriseToNextGenOptions',
+  'EnterpriseNextGenProjection', 'EnterpriseScheduleHistoryEntry', 'ProjectEnterpriseToNextGenOptions',
   'InstalledPackageSummary', 'LocalCredentialStatusSummary', 'PersistentAdapterFoundation',
   'PersistentAdapterFoundationOptions', 'SubjectGrantInfo', 'StoredPersonalCredential',
   'HttpOperationEndpoint', 'ScopedHttpTransportOptions',
