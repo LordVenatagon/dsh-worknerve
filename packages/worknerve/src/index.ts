@@ -2,5 +2,25 @@
 export {
   createManagedWorkNerveRuntime, createStructureProbe, createWorkNerveRuntime, decodeCanonicalSnapshot,
   evaluateRecoveryGate, admitAtGate, RECOVERY_GATE_VERSION, createNextGenWorkspaceRuntime,
-  type ManagedRecoveryOptions, type ManagedRuntimeOptions, type RuntimePorts
+  openPersistentAdapterFoundation, createScopedHttpTransport, createWorkshopSession,
+  buildMemberOnboardingChecklist, rebindSubstrateForIntranet, planWorkshopUpdate, validateSafeRollback,
+  computeManifestDigest, createGitLabPlugin, createJenkinsPlugin, createICalendarPlugin, createGitHubPlugin,
+  type ManagedRecoveryOptions, type ManagedRuntimeOptions, type RuntimePorts,
+  type InstalledPackageSummary, type LocalCredentialStatusSummary, type PersistentAdapterFoundation,
+  type PersistentAdapterFoundationOptions, type SubjectGrantInfo, type StoredPersonalCredential,
+  type HttpOperationEndpoint, type ScopedHttpTransportOptions,
+  type HoldoutVerificationCase, type HoldoutVerificationInput, type HoldoutVerificationReport,
+  type InstanceProbeReport, type WorkshopApprovalInput, type WorkshopConfirmRulesInput,
+  type WorkshopObservedCluesInput, type WorkshopSessionOptions, type WorkshopSessionPhase,
+  type WorkshopSessionSnapshot, type WorkshopStartInput,
+  type IntranetRebindOverrides, type LocalCliProbeStatus, type MemberLocalCapabilities,
+  type MemberLocalCredentialStatus, type MemberOnboardingChecklist, type MemberOnboardingItem,
+  type ReboundSubstrateCandidate, type RollbackHistoryEntry, type RollbackValidationResult,
+  type WorkshopUpdatePlan, type ExternalApprovalRecord, type InstalledAssetPackage,
+  type LayeredStandardEntry, type ProjectedContextAssets,
+  type ICalendarPluginOptions, type IcsFeedParseOptions, type IcsFeedParseResult,
+  type IcsFeedParser, type IcsParsedDay, type IcsParsedEntry,
+  type CorrelationSnapshot, type MultiHopChain, type ResolvedRelation,
+  type BoundSourceInstance, type OpenPluginRegistry,
+  type PersistedAssetHistoryRecord, type PersistedSourceCheckpoint
 } from './composition/index.ts';

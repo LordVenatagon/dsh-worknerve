@@ -29,11 +29,12 @@ import {
   type ExternalApprovalRecord,
   type ProjectedContextAssets
 } from '../domains/integration/asset-registry.ts';
-import type {
-  PersistedAssetHistoryRecord,
-  PersistedSourceCheckpoint,
-  PersistedSyncedEntityInput,
-  PersistedSyncedLinkHintInput
+import {
+  DEFAULT_CHECKPOINT_SCOPE_KEY,
+  type PersistedAssetHistoryRecord,
+  type PersistedSourceCheckpoint,
+  type PersistedSyncedEntityInput,
+  type PersistedSyncedLinkHintInput
 } from '../infrastructure/adapter-foundation-store.ts';
 import { openAdapterFoundationStore } from '../infrastructure/sqlite-foundation.ts';
 import {
@@ -95,10 +96,19 @@ type SubjectHydratedState = {
   calendars: Map<string, CalendarCandidate>;
 };
 
-const MAX_REPLAY_EPOCH = 100_000;
+function normalizeScopeKey(scopeKey: string | undefined): string {
+  if (typeof scopeKey !== 'string') return DEFAULT_CHECKPOINT_SCOPE_KEY;
+  const trimmed = scopeKey.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_CHECKPOINT_SCOPE_KEY;
+}
 
-function checkpointKey(subject: string, sourceInstanceId: string, capability: string): string {
-  return `${subject}::${sourceInstanceId}::${capability}`;
+function checkpointKey(
+  subject: string,
+  sourceInstanceId: string,
+  capability: string,
+  scopeKey: string
+): string {
+  return `${subject}::${sourceInstanceId}::${capability}::${scopeKey}`;
 }
 
 function parseJsonStrict(json: string, label: string): unknown {
@@ -181,7 +191,8 @@ export async function openPersistentAdapterFoundation(
     transport: options.transport,
     extractors: options.extractors,
     clock,
-    nowIso
+    nowIso,
+    manageCorrelationGraph: false
   });
 
   const grants = new Map<string, InternalGrantState>();
@@ -290,29 +301,34 @@ export async function openPersistentAdapterFoundation(
       }
     }
 
-    // Hydrate subject grants into base.broker so exact epoch/generation numbers match across restart.
+    // Hydrate subject grants directly into base.broker without any replay loop.
+    // For inactive/revoked grants, purge any crash-leftover data & skip loading it
+    // so revoked subject state can NEVER resurrect on later re-grant.
+    const inactiveSubjects = new Set<string>();
     for (const row of store.loadGrants()) {
-      if (row.accessEpoch < 1 || row.generation < 1 ||
-          row.accessEpoch !== row.generation || row.accessEpoch > MAX_REPLAY_EPOCH) {
+      if (!Number.isInteger(row.accessEpoch) || row.accessEpoch < 1 ||
+          !Number.isInteger(row.generation) || row.generation < 1 ||
+          row.accessEpoch !== row.generation) {
         throw new Error(`Corrupted persisted subject_grants row for subject ${row.subject}`);
       }
-      for (let i = 1; i < row.accessEpoch; i += 1) {
-        base.broker.grant(row.subject);
-      }
-      if (row.active) {
-        base.broker.grant(row.subject);
-      } else {
-        base.broker.revoke(row.subject);
-      }
+      base.broker.hydrateGrant(row.subject, row.active, row.accessEpoch, row.generation);
       grants.set(row.subject, {
         active: row.active,
         accessEpoch: row.accessEpoch,
         generation: row.generation
       });
+      if (!row.active) {
+        inactiveSubjects.add(row.subject);
+      }
+    }
+
+    for (const subject of inactiveSubjects) {
+      store.purgeInactiveSubjectData(subject);
     }
 
     // Hydrate isolated personal credentials (Auth-A tokens & Auth-B browser SSO cookies).
     for (const row of store.loadCredentials()) {
+      if (inactiveSubjects.has(row.subject)) continue;
       const cred = parseStoredCredential(
         row.authMode,
         row.payloadJson,
@@ -323,12 +339,16 @@ export async function openPersistentAdapterFoundation(
       recordCredentialMeta(row.subject, row.sourceInstanceId, cred);
     }
 
-    // Hydrate checkpoints.
+    // Hydrate checkpoints (keyed by subject, sourceInstanceId, capability, scopeKey).
     for (const cp of store.loadCheckpoints()) {
-      checkpoints.set(checkpointKey(cp.subject, cp.sourceInstanceId, cp.capability), cp);
+      if (inactiveSubjects.has(cp.subject)) continue;
+      checkpoints.set(
+        checkpointKey(cp.subject, cp.sourceInstanceId, cp.capability, cp.scopeKey),
+        cp
+      );
     }
 
-    // Hydrate synced entities and link hints per subject.
+    // Hydrate synced entities and link hints per active subject.
     const synced = store.loadSubjectSyncedState();
     const entitiesBySubject = new Map<string, {
       requirements: RequirementCandidate[];
@@ -354,6 +374,7 @@ export async function openPersistentAdapterFoundation(
     };
 
     for (const row of synced.entities) {
+      if (inactiveSubjects.has(row.subject)) continue;
       const parsed = parseJsonStrict(
         row.payloadJson,
         `synced_entities(${row.subject}:${row.entityKind}:${row.entityId})`
@@ -382,6 +403,7 @@ export async function openPersistentAdapterFoundation(
     }
 
     for (const row of synced.linkHints) {
+      if (inactiveSubjects.has(row.subject)) continue;
       const parsed = parseJsonStrict(row.payloadJson, `synced_link_hints(${row.subject}:${row.hintId})`);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error(`Invalid persisted link hint payload for ${row.subject}:${row.hintId}`);
@@ -457,25 +479,12 @@ export async function openPersistentAdapterFoundation(
       generation: (prev?.generation ?? 0) + 1
     };
 
-    // Persist revocation + purge revoked subject's synced facts, checkpoints & local credentials.
-    store.saveGrant({
-      subject,
-      active: false,
-      accessEpoch: next.accessEpoch,
-      generation: next.generation
-    });
-    store.clearSubjectSyncedState(subject);
-    store.deleteSubjectCredentials(subject);
+    // Single-transaction revocation + purge in businessDb + credential purge in credentialDb.
+    store.revokeSubjectAtomic(subject, next.accessEpoch, next.generation);
 
-    // Clear in-memory state for this subject only (never affecting other subjects).
+    // Immediately abort in-flight reads and clear in-memory state for this subject only.
     base.revokeSubject(subject);
-    const creds = subjectCredentialMeta.get(subject);
-    if (creds) {
-      for (const sourceInstanceId of creds.keys()) {
-        base.broker.clearCredential(subject, sourceInstanceId);
-      }
-      subjectCredentialMeta.delete(subject);
-    }
+    subjectCredentialMeta.delete(subject);
     const state = subjectStates.get(subject);
     if (state) {
       state.engine.clear();
@@ -574,11 +583,17 @@ export async function openPersistentAdapterFoundation(
       };
     }
 
-    const res = await base.installAssetPackage(manifest, approval);
-    if (!res.ok) return res;
+    // Validate manifest, approval, SHA-256 digest, system scope & minVersion BEFORE mutating memory.
+    const prepared = await base.assets.prepareInstall(manifest, approval);
+    if (!prepared.ok) return prepared;
 
-    const installed = res.value.installed;
-    if (knownBad.has(installed.digest)) {
+    if (closed) {
+      return { ok: false as const, error: { code: 'cancelled' as const, message: 'Persistent adapter foundation is closed' } };
+    }
+    const freshHistory = store.loadAssetHistory();
+    const freshKnownBad = new Set(freshHistory.filter(h => h.knownBad || h.revoked).map(h => h.digest));
+    const installed = prepared.value.installed;
+    if (freshKnownBad.has(installed.digest)) {
       return {
         ok: false as const,
         error: {
@@ -588,6 +603,7 @@ export async function openPersistentAdapterFoundation(
       };
     }
 
+    // Persist to SQLite FIRST so DB write failures never diverge from active in-memory registry.
     const slotKey = manifest.scope === 'system' ? manifest.systemId! : 'enterprise';
     store.saveInstalledAsset({
       scope: manifest.scope,
@@ -602,11 +618,12 @@ export async function openPersistentAdapterFoundation(
       installedAt: nowIso()
     });
 
+    const committed = base.assets.commitPreparedInstall(prepared.value);
     if (manifest.scope === 'enterprise') {
       rebuildAllEnginesForActiveRules();
     }
 
-    return res;
+    return { ok: true as const, value: committed };
   }
 
   function unmountSystemPackage(systemId: string): boolean {
@@ -672,11 +689,13 @@ export async function openPersistentAdapterFoundation(
       ...(mapped.calendars ?? []).map(serializeEntity)
     ];
     const hints: PersistedSyncedLinkHintInput[] = (mapped.linkHints ?? []).map(serializeLinkHint);
+    const normalizedScopeKey = normalizeScopeKey(params.scopeKey);
     const checkpoint: PersistedSourceCheckpoint | undefined = res.value.candidateCheckpoint
       ? Object.freeze({
           subject: params.subject,
           sourceInstanceId: params.binding.sourceInstanceId,
           capability: params.request.capabilityKey,
+          scopeKey: normalizedScopeKey,
           cursor: res.value.candidateCheckpoint,
           updatedAt
         })
@@ -710,7 +729,10 @@ export async function openPersistentAdapterFoundation(
       for (const hint of mapped.linkHints) map.set(hint.hintId, hint);
     }
     if (checkpoint) {
-      checkpoints.set(checkpointKey(checkpoint.subject, checkpoint.sourceInstanceId, checkpoint.capability), checkpoint);
+      checkpoints.set(
+        checkpointKey(checkpoint.subject, checkpoint.sourceInstanceId, checkpoint.capability, checkpoint.scopeKey),
+        checkpoint
+      );
     }
 
     return res;
@@ -759,10 +781,26 @@ export async function openPersistentAdapterFoundation(
   function getCheckpoint(
     subject: string,
     sourceInstanceId: string,
-    capability: string
+    capability: string,
+    scopeKey?: string
   ): PersistedSourceCheckpoint | undefined {
     ensureOpen();
-    return checkpoints.get(checkpointKey(subject, sourceInstanceId, capability));
+    if (scopeKey !== undefined) {
+      return checkpoints.get(
+        checkpointKey(subject, sourceInstanceId, capability, normalizeScopeKey(scopeKey))
+      );
+    }
+    const defaultHit = checkpoints.get(
+      checkpointKey(subject, sourceInstanceId, capability, DEFAULT_CHECKPOINT_SCOPE_KEY)
+    );
+    if (defaultHit) return defaultHit;
+    const matches: PersistedSourceCheckpoint[] = [];
+    for (const cp of checkpoints.values()) {
+      if (cp.subject === subject && cp.sourceInstanceId === sourceInstanceId && cp.capability === capability) {
+        matches.push(cp);
+      }
+    }
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   function listCheckpoints(subject?: string): readonly PersistedSourceCheckpoint[] {
@@ -818,7 +856,10 @@ export async function openPersistentAdapterFoundation(
     setCredential,
     clearCredential,
     resolve: base.broker.resolve,
-    materializeForTrustedTransport: base.broker.materializeForTrustedTransport
+    materializeForTrustedTransport: base.broker.materializeForTrustedTransport,
+    consumeForTrustedTransport: base.broker.consumeForTrustedTransport,
+    releaseHandle: base.broker.releaseHandle,
+    activeHandleCount: base.broker.activeHandleCount
   });
 
   const persistingAssets = Object.freeze({

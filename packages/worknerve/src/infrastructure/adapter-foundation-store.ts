@@ -60,10 +60,22 @@ export type PersistedSubjectGrant = Readonly<{
   generation: number;
 }>;
 
+export const DEFAULT_CHECKPOINT_SCOPE_KEY = 'default' as const;
+
+export type PersistedSourceCheckpointInput = Readonly<{
+  subject: string;
+  sourceInstanceId: string;
+  capability: string;
+  scopeKey?: string;
+  cursor: string;
+  updatedAt: string;
+}>;
+
 export type PersistedSourceCheckpoint = Readonly<{
   subject: string;
   sourceInstanceId: string;
   capability: string;
+  scopeKey: string;
   cursor: string;
   updatedAt: string;
 }>;
@@ -117,7 +129,7 @@ export type PersistedSyncBatchInput = Readonly<{
   subject: string;
   entities: readonly PersistedSyncedEntityInput[];
   hints: readonly PersistedSyncedLinkHintInput[];
-  checkpoint?: PersistedSourceCheckpoint;
+  checkpoint?: PersistedSourceCheckpointInput;
   updatedAt: string;
 }>;
 
@@ -185,6 +197,12 @@ function asEntityKind(value: unknown): NormalizedEntityKind {
   throw new Error(`Invalid persisted entity_kind: ${String(value)}`);
 }
 
+function normalizeScopeKey(scopeKey: string | undefined): string {
+  if (typeof scopeKey !== 'string') return DEFAULT_CHECKPOINT_SCOPE_KEY;
+  const trimmed = scopeKey.trim();
+  return trimmed.length > 0 ? trimmed : DEFAULT_CHECKPOINT_SCOPE_KEY;
+}
+
 function initBusinessSchema(businessDb: SqliteDatabaseLike): void {
   businessDb.exec(`
     CREATE TABLE IF NOT EXISTS installed_assets (
@@ -224,9 +242,10 @@ function initBusinessSchema(businessDb: SqliteDatabaseLike): void {
       subject TEXT NOT NULL,
       source_instance_id TEXT NOT NULL,
       capability TEXT NOT NULL,
+      scope_key TEXT NOT NULL DEFAULT 'default',
       cursor TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      PRIMARY KEY (subject, source_instance_id, capability)
+      PRIMARY KEY (subject, source_instance_id, capability, scope_key)
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS synced_entities (
@@ -246,6 +265,30 @@ function initBusinessSchema(businessDb: SqliteDatabaseLike): void {
       PRIMARY KEY (subject, hint_id)
     ) STRICT;
   `);
+
+  // Seamless migration for pre-P0-5 databases that lacked scope_key in source_checkpoints.
+  const cols = businessDb.prepare('PRAGMA table_info(source_checkpoints)').all() as Row[];
+  const hasScopeKey = cols.some(col => col.name === 'scope_key');
+  if (cols.length > 0 && !hasScopeKey) {
+    runInTransaction(businessDb, () => {
+      businessDb.exec(`
+        ALTER TABLE source_checkpoints RENAME TO source_checkpoints_legacy;
+        CREATE TABLE source_checkpoints (
+          subject TEXT NOT NULL,
+          source_instance_id TEXT NOT NULL,
+          capability TEXT NOT NULL,
+          scope_key TEXT NOT NULL DEFAULT 'default',
+          cursor TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (subject, source_instance_id, capability, scope_key)
+        ) STRICT;
+        INSERT INTO source_checkpoints (subject, source_instance_id, capability, scope_key, cursor, updated_at)
+        SELECT subject, source_instance_id, capability, 'default', cursor, updated_at
+        FROM source_checkpoints_legacy;
+        DROP TABLE source_checkpoints_legacy;
+      `);
+    });
+  }
 }
 
 function initCredentialSchema(credentialDb: SqliteDatabaseLike): void {
@@ -264,7 +307,8 @@ function initCredentialSchema(credentialDb: SqliteDatabaseLike): void {
 
 export function createAdapterFoundationStore(
   businessDb: SqliteDatabaseLike,
-  credentialDb: SqliteDatabaseLike
+  credentialDb: SqliteDatabaseLike,
+  onClose?: () => void
 ) {
   initBusinessSchema(businessDb);
   initCredentialSchema(credentialDb);
@@ -354,24 +398,24 @@ export function createAdapterFoundationStore(
   `);
 
   const upsertCheckpointStmt = businessDb.prepare(`
-    INSERT INTO source_checkpoints (subject, source_instance_id, capability, cursor, updated_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(subject, source_instance_id, capability) DO UPDATE SET
+    INSERT INTO source_checkpoints (subject, source_instance_id, capability, scope_key, cursor, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(subject, source_instance_id, capability, scope_key) DO UPDATE SET
       cursor = excluded.cursor,
       updated_at = excluded.updated_at
   `);
 
   const selectAllCheckpointsStmt = businessDb.prepare(`
-    SELECT subject, source_instance_id, capability, cursor, updated_at
+    SELECT subject, source_instance_id, capability, scope_key, cursor, updated_at
     FROM source_checkpoints
-    ORDER BY subject ASC, source_instance_id ASC, capability ASC
+    ORDER BY subject ASC, source_instance_id ASC, capability ASC, scope_key ASC
   `);
 
   const selectSubjectCheckpointsStmt = businessDb.prepare(`
-    SELECT subject, source_instance_id, capability, cursor, updated_at
+    SELECT subject, source_instance_id, capability, scope_key, cursor, updated_at
     FROM source_checkpoints
     WHERE subject = ?
-    ORDER BY source_instance_id ASC, capability ASC
+    ORDER BY source_instance_id ASC, capability ASC, scope_key ASC
   `);
 
   const upsertEntityStmt = businessDb.prepare(`
@@ -567,13 +611,14 @@ export function createAdapterFoundationStore(
     })));
   }
 
-  function saveCheckpoint(record: PersistedSourceCheckpoint): void {
+  function saveCheckpoint(record: PersistedSourceCheckpointInput): void {
     ensureOpen();
     runInTransaction(businessDb, () => {
       upsertCheckpointStmt.run(
         record.subject,
         record.sourceInstanceId,
         record.capability,
+        normalizeScopeKey(record.scopeKey),
         record.cursor,
         record.updatedAt
       );
@@ -589,6 +634,7 @@ export function createAdapterFoundationStore(
       subject: asString(row.subject, 'subject'),
       sourceInstanceId: asString(row.source_instance_id, 'source_instance_id'),
       capability: asString(row.capability, 'capability'),
+      scopeKey: asString(row.scope_key, 'scope_key'),
       cursor: asString(row.cursor, 'cursor'),
       updatedAt: asString(row.updated_at, 'updated_at')
     })));
@@ -650,6 +696,7 @@ export function createAdapterFoundationStore(
           batch.checkpoint.subject,
           batch.checkpoint.sourceInstanceId,
           batch.checkpoint.capability,
+          normalizeScopeKey(batch.checkpoint.scopeKey),
           batch.checkpoint.cursor,
           batch.checkpoint.updatedAt
         );
@@ -693,6 +740,35 @@ export function createAdapterFoundationStore(
       deleteSubjectEntitiesStmt.run(subject);
       deleteSubjectLinkHintsStmt.run(subject);
       deleteSubjectCheckpointsStmt.run(subject);
+    });
+  }
+
+  function revokeSubjectAtomic(
+    subject: string,
+    nextAccessEpoch: number,
+    nextGeneration: number
+  ): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertGrantStmt.run(subject, 0, nextAccessEpoch, nextGeneration);
+      deleteSubjectEntitiesStmt.run(subject);
+      deleteSubjectLinkHintsStmt.run(subject);
+      deleteSubjectCheckpointsStmt.run(subject);
+    });
+    runInTransaction(credentialDb, () => {
+      deleteSubjectCredentialsStmt.run(subject);
+    });
+  }
+
+  function purgeInactiveSubjectData(subject: string): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      deleteSubjectEntitiesStmt.run(subject);
+      deleteSubjectLinkHintsStmt.run(subject);
+      deleteSubjectCheckpointsStmt.run(subject);
+    });
+    runInTransaction(credentialDb, () => {
+      deleteSubjectCredentialsStmt.run(subject);
     });
   }
 
@@ -755,6 +831,13 @@ export function createAdapterFoundationStore(
     } catch (error) {
       if (firstError === undefined) firstError = error;
     }
+    if (onClose) {
+      try {
+        onClose();
+      } catch (error) {
+        if (firstError === undefined) firstError = error;
+      }
+    }
     if (firstError !== undefined) throw firstError;
   }
 
@@ -773,6 +856,8 @@ export function createAdapterFoundationStore(
     commitSyncBatch,
     loadSubjectSyncedState,
     clearSubjectSyncedState,
+    revokeSubjectAtomic,
+    purgeInactiveSubjectData,
     saveCredential,
     deleteCredential,
     deleteSubjectCredentials,

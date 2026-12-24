@@ -1100,6 +1100,16 @@ test('ADR-0005 Step 4 full end-to-end closure: headless L0/L1/L2 exploration -> 
   //          (c) mapping-correction + KnowledgeGuard, (d) safe rollback rejecting known-bad digest
   // =========================================================================
   const grantAfterEvo = foundation.broker.grant('zhou');
+  // P0-1 security invariant: re-grant after revocation must NOT resurrect revoked credentials!
+  const postRevokeRegrantCheck = await foundation.checkInstanceConnection({
+    subject: 'zhou', ...grantAfterEvo, binding: bJenkinsSit,
+    runId: 'chk-sit-post-regrant', scopeKey: 'sit', signal: ac.signal
+  });
+  assert.equal(postRevokeRegrantCheck.ok, false);
+  assert.equal(postRevokeRegrantCheck.error.code, 'unauthenticated');
+  // Explicitly re-bind zhou's credentials under the new grant before topology evolution.
+  foundation.broker.setCredential('zhou', 'acme-jenkins-sit', { mode: 'token', secret: intranet.credentials.jenkinsSitSecret });
+  foundation.broker.setCredential('zhou', 'acme-gitlab', { mode: 'token', secret: intranet.credentials.gitlabToken });
 
   // (a) standard-refresh: update Git commit convention (zero fact quarantine!)
   assert.equal(workshop.startSession({

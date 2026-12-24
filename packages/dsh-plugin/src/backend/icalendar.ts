@@ -2,6 +2,7 @@
 // reader owns transport, credential resolution and response-size limits.
 // Never follow links, alarms, or attachments found inside a calendar.
 import ICAL from 'ical.js';
+import type { CalendarDayKind, CalendarRole } from '@worknerve/contracts/adapter-sdk';
 import type {
   NextGenCalendarDay, NextGenCalendarEntry, NextGenCalendarObservation, NextGenCalendarSubscription
 } from '@worknerve/contracts/nextgen';
@@ -248,4 +249,312 @@ export async function subscribeICalendar(options: ICalendarOptions) {
     async refresh() { await refresh?.(); },
     unsubscribe() { cancelled = true; withdraw?.(); }
   };
+}
+
+export type IcsAdapterParseOptions = Readonly<{
+  from: string;
+  through: string;
+  businessTimeZone: string;
+  role: CalendarRole;
+}>;
+
+export type IcsAdapterParseResult =
+  | Readonly<{
+      ok: true;
+      days: readonly Readonly<{ date: string; kind: CalendarDayKind; label: string }>[];
+      entries: readonly Readonly<{ date: string; time?: string; label: string }>[];
+    }>
+  | Readonly<{ ok: false; reason: string }>;
+
+const VALID_ADAPTER_ROLES = new Set<CalendarRole>([
+  'public-statutory',
+  'enterprise-workday',
+  'enterprise-freeze',
+  'enterprise-release',
+  'personal-private'
+]);
+
+class AdapterIcsParseError extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+function isValidIsoDate(value: string): boolean {
+  if (!datePattern.test(value)) return false;
+  const millis = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 10) === value;
+}
+
+function makeZoneClock(timeZone: string): Intl.DateTimeFormat | undefined {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23'
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveZoneWallToUtc(isoWall: string, zoneClock: Intl.DateTimeFormat): number | undefined {
+  const guess = Date.parse(`${isoWall}Z`);
+  if (!Number.isFinite(guess)) return undefined;
+  const wall1 = zoneClock.format(guess).replace(' ', 'T');
+  const offset1 = Date.parse(`${wall1}Z`) - guess;
+  let instant = guess - offset1;
+  const wall2 = zoneClock.format(instant).replace(' ', 'T');
+  if (wall2 !== isoWall) {
+    const offset2 = Date.parse(`${wall2}Z`) - instant;
+    instant = guess - offset2;
+  }
+  return zoneClock.format(instant).replace(' ', 'T') === isoWall ? instant : undefined;
+}
+
+function classifyAdapterToken(value: string): CalendarDayKind | undefined {
+  const upper = value.trim().toUpperCase();
+  if (!upper) return undefined;
+  if (upper.includes('FREEZE') || upper.includes('封网') || upper.includes('禁发')) return 'freeze';
+  if (upper.includes('RELEASE') || upper.includes('发版窗口') || upper.includes('发布窗口')) return 'release-window';
+  if (upper.includes('WORKDAY') || upper.includes('调休上班') || upper.includes('补班')) return 'workday';
+  if (upper.includes('HOLIDAY') || upper.includes('休假') || upper.includes('放假')) return 'holiday';
+  return undefined;
+}
+
+function classifyAdapterDayKind(
+  categories: readonly string[],
+  summary: string,
+  role: CalendarRole
+): CalendarDayKind {
+  const kinds = new Set<CalendarDayKind>();
+  for (const raw of categories) {
+    for (const part of raw.split(',')) {
+      const k = classifyAdapterToken(part);
+      if (k) kinds.add(k);
+    }
+  }
+  if (kinds.size > 1) throw new AdapterIcsParseError('conflicting-categories');
+  const fromCategory = kinds.values().next().value;
+  if (fromCategory) return fromCategory;
+  const fromSummary = classifyAdapterToken(summary);
+  if (fromSummary) return fromSummary;
+  if (role === 'enterprise-freeze') return 'freeze';
+  if (role === 'enterprise-release') return 'release-window';
+  if (role === 'enterprise-workday') return 'workday';
+  return 'holiday';
+}
+
+function stampAdapter(
+  event: Component,
+  field: string,
+  businessTimeZone: string,
+  clock: Intl.DateTimeFormat,
+  vtimezones: ReadonlyMap<string, InstanceType<typeof ICAL.Timezone>>,
+  tzClockCache: Map<string, Intl.DateTimeFormat | null>
+) {
+  const properties = event.getAllProperties(field);
+  if (properties.length !== 1) throw new AdapterIcsParseError(`invalid-${field}`);
+  const property = properties[0];
+  const value = property.toJSON()[3];
+  const tzid = property.getParameter('tzid');
+  if (typeof value !== 'string') throw new AdapterIcsParseError(`invalid-${field}`);
+  const allDay = property.type === 'date';
+  if (allDay) {
+    if (!datePattern.test(value) || tzid) throw new AdapterIcsParseError('invalid-date-format');
+    const iso = `${value}T00:00:00`;
+    const millis = Date.parse(`${iso}Z`);
+    if (!Number.isFinite(millis) || new Date(millis).toISOString().slice(0, 19) !== iso) {
+      throw new AdapterIcsParseError('invalid-date-format');
+    }
+    return { allDay: true, wall: iso, instant: undefined, date: value, time: '00:00' };
+  }
+  if (property.type !== 'date-time' || !wallPattern.test(value) || (tzid && value.endsWith('Z'))) {
+    throw new AdapterIcsParseError('invalid-datetime-format');
+  }
+  const iso = value.replace(/Z$/, '');
+  const parsedMs = Date.parse(`${iso}Z`);
+  if (!Number.isFinite(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== iso) {
+    throw new AdapterIcsParseError('invalid-datetime-format');
+  }
+  if (value.endsWith('Z')) {
+    const wall = clock.format(parsedMs).replace(' ', 'T');
+    return { allDay: false, wall, instant: parsedMs, date: wall.slice(0, 10), time: wall.slice(11, 16) };
+  }
+  if (typeof tzid === 'string' && tzid.length > 0) {
+    if (tzid === businessTimeZone) {
+      return { allDay: false, wall: iso, instant: undefined, date: iso.slice(0, 10), time: iso.slice(11, 16) };
+    }
+    let tzClock = tzClockCache.get(tzid);
+    if (tzClock === undefined) {
+      tzClock = makeZoneClock(tzid) ?? null;
+      tzClockCache.set(tzid, tzClock);
+    }
+    if (tzClock) {
+      const instant = resolveZoneWallToUtc(iso, tzClock);
+      if (instant === undefined) throw new AdapterIcsParseError('invalid-datetime-format');
+      const wall = clock.format(instant).replace(' ', 'T');
+      return { allDay: false, wall, instant, date: wall.slice(0, 10), time: wall.slice(11, 16) };
+    }
+    const vtz = vtimezones.get(tzid);
+    if (vtz) {
+      const icalTime = ICAL.Time.fromDateTimeString(iso);
+      icalTime.zone = vtz;
+      const instant = icalTime.convertToZone(ICAL.Timezone.utcTimezone).toJSDate().getTime();
+      if (!Number.isFinite(instant)) throw new AdapterIcsParseError('invalid-tzid');
+      const wall = clock.format(instant).replace(' ', 'T');
+      return { allDay: false, wall, instant, date: wall.slice(0, 10), time: wall.slice(11, 16) };
+    }
+    throw new AdapterIcsParseError('invalid-tzid');
+  }
+  if (tzid !== undefined) throw new AdapterIcsParseError('invalid-tzid');
+  // Floating wall time is interpreted in businessTimeZone, never the OS clock.
+  return { allDay: false, wall: iso, instant: undefined, date: iso.slice(0, 10), time: iso.slice(11, 16) };
+}
+
+/**
+ * Full RFC 5545 iCalendar parser for the public `public.ical` adapter plugin,
+ * reusing the repository's audited `ical.js` parser and strict fail-closed
+ * structural validation (`checkedLines`). Designed to be injected into
+ * `createICalendarPlugin({ parseFeed: parseIcsWithIcalJs })` by the DSH host.
+ */
+export function parseIcsWithIcalJs(
+  text: string,
+  options: IcsAdapterParseOptions
+): IcsAdapterParseResult {
+  if (!isValidIsoDate(options.from) || !isValidIsoDate(options.through) || options.from > options.through) {
+    return { ok: false, reason: 'invalid-window' };
+  }
+  if (!VALID_ADAPTER_ROLES.has(options.role)) {
+    return { ok: false, reason: 'invalid-calendar-role' };
+  }
+  const clock = makeZoneClock(options.businessTimeZone);
+  if (!clock) {
+    return { ok: false, reason: 'invalid-timezone' };
+  }
+
+  let normalizedText: string;
+  try {
+    normalizedText = checkedLines(text);
+  } catch {
+    return { ok: false, reason: 'malformed-ics' };
+  }
+
+  try {
+    const root = new ICAL.Component(ICAL.parse(normalizedText));
+    if (root.name !== 'vcalendar') return { ok: false, reason: 'malformed-ics' };
+    if (root.getAllProperties('version').length > 0 && token(root, 'version', ['2.0']) !== '2.0') {
+      return { ok: false, reason: 'unsupported-version' };
+    }
+    const prodids = root.getAllProperties('prodid');
+    if (prodids.length > 1) return { ok: false, reason: 'malformed-ics' };
+    if (prodids.length === 1) {
+      const product = prodids[0].getFirstValue();
+      if (typeof product !== 'string' || !product.trim()) return { ok: false, reason: 'malformed-ics' };
+    }
+    token(root, 'method', ['PUBLISH']);
+    token(root, 'calscale', ['GREGORIAN']);
+
+    const vtimezones = new Map<string, InstanceType<typeof ICAL.Timezone>>();
+    for (const sub of root.getAllSubcomponents('vtimezone')) {
+      const tz = new ICAL.Timezone(sub);
+      if (typeof tz.tzid === 'string' && tz.tzid.trim()) {
+        vtimezones.set(tz.tzid, tz);
+      }
+    }
+
+    const tzClockCache = new Map<string, Intl.DateTimeFormat | null>();
+    const days: Readonly<{ date: string; kind: CalendarDayKind; label: string }>[] = [];
+    const entries: Readonly<{ date: string; time?: string; label: string }>[] = [];
+    const ids = new Set<string>();
+    const { from, through, businessTimeZone, role } = options;
+
+    for (const event of root.getAllSubcomponents()) {
+      if (event.name === 'vtimezone') continue;
+      if (event.name !== 'vevent') return { ok: false, reason: 'unsupported-component' };
+      if (['rrule', 'exrule', 'exdate', 'rdate', 'recurrence-id'].some(field => event.hasProperty(field))) {
+        return { ok: false, reason: 'unsupported-recurrence' };
+      }
+      if (event.hasProperty('duration')) {
+        return { ok: false, reason: 'unsupported-duration' };
+      }
+      const uidProps = event.getAllProperties('uid');
+      if (uidProps.length > 1) return { ok: false, reason: 'duplicate-uid' };
+      if (uidProps.length === 1) {
+        const id = uidProps[0].getFirstValue();
+        if (typeof id !== 'string' || !id.trim() || ids.has(id)) {
+          return { ok: false, reason: 'duplicate-uid' };
+        }
+        ids.add(id);
+      }
+
+      const visibility = token(event, 'class', ['PUBLIC', 'PRIVATE', 'CONFIDENTIAL']);
+      const status = token(event, 'status', ['CANCELLED', 'TENTATIVE', 'CONFIRMED']);
+      if (status === 'CANCELLED') continue;
+      if (role !== 'personal-private' && visibility && visibility !== 'PUBLIC') continue;
+
+      if (event.getAllProperties('summary').length !== 1) return { ok: false, reason: 'incomplete-vevent' };
+      const rawLabel = event.getFirstPropertyValue('summary');
+      if (typeof rawLabel !== 'string' || !rawLabel.trim() || rawLabel.length > 160) {
+        return { ok: false, reason: 'invalid-summary' };
+      }
+      const label = rawLabel.trim();
+
+      const start = stampAdapter(event, 'dtstart', businessTimeZone, clock, vtimezones, tzClockCache);
+      const end = event.hasProperty('dtend')
+        ? stampAdapter(event, 'dtend', businessTimeZone, clock, vtimezones, tzClockCache)
+        : undefined;
+      if (end) {
+        if (start.allDay !== end.allDay) return { ok: false, reason: 'mismatched-dtend-type' };
+        const validRange = start.instant !== undefined && end.instant !== undefined
+          ? end.instant > start.instant
+          : end.wall > start.wall;
+        if (!validRange) return { ok: false, reason: 'invalid-dtend-range' };
+      }
+
+      const categories = event
+        .getAllProperties('categories')
+        .flatMap(p => p.getValues())
+        .filter((v): v is string => typeof v === 'string');
+
+      const isBusinessDayOverride = start.allDay && role !== 'personal-private' && status !== 'TENTATIVE';
+      const kind = isBusinessDayOverride ? classifyAdapterDayKind(categories, label, role) : 'holiday';
+
+      // RFC 5545 DTEND is exclusive. Clip to [from, through] before expansion.
+      for (
+        let date = start.date < from ? from : start.date;
+        date <= through && (end ? `${date}T00:00:00` < end.wall : date === start.date);
+        date = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+      ) {
+        if (isBusinessDayOverride) {
+          days.push(Object.freeze({ date, kind, label }));
+        } else {
+          entries.push(Object.freeze(
+            start.allDay
+              ? { date, label }
+              : { date, time: date === start.date ? start.time : '00:00', label }
+          ));
+        }
+        if (entries.length > 4096 || days.length > 1098) {
+          return { ok: false, reason: 'window-limit-exceeded' };
+        }
+      }
+    }
+
+    days.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label) || a.kind.localeCompare(b.kind));
+    entries.sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? '').localeCompare(b.time ?? '') || a.label.localeCompare(b.label));
+    return Object.freeze({ ok: true as const, days: Object.freeze(days), entries: Object.freeze(entries) });
+  } catch (error) {
+    if (error instanceof AdapterIcsParseError) {
+      return { ok: false, reason: error.reason };
+    }
+    return { ok: false, reason: 'malformed-ics' };
+  }
 }

@@ -135,14 +135,14 @@ export async function captureAuthBCookiesLocally(context, allowedHosts, onAuthBS
 
   const cookieHeader = matching.map(c => `${c.name}=${c.value}`).join('; ');
   const cookieNames = matching.map(c => c.name);
-  const maxExpiresSec = matching.reduce((max, c) => {
+  const minExpiresSec = matching.reduce((min, c) => {
     if (typeof c.expires === 'number' && Number.isFinite(c.expires) && c.expires > 0) {
-      return Math.max(max, c.expires);
+      return Math.min(min, c.expires);
     }
-    return max;
-  }, 0);
-  const expiresAt = maxExpiresSec > 0
-    ? new Date(maxExpiresSec * 1000).toISOString()
+    return min;
+  }, Number.POSITIVE_INFINITY);
+  const expiresAt = Number.isFinite(minExpiresSec)
+    ? new Date(minExpiresSec * 1000).toISOString()
     : new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
   const host = allowedHosts[0];
   const capturedAt = new Date().toISOString();
@@ -469,8 +469,8 @@ export async function runBrowserExplorationSession(options) {
         confirmation
       );
 
-      // By default we do NOT execute L2 mutations even when testing confirmation semantics
-      // unless the caller explicitly requests `executeIfConfirmed: true` AND human confirmation passed.
+      // L2 write guard checks never execute mutations in workshop-browser-probe;
+      // confirmation semantics are evaluated strictly in dry-run guard mode.
       const executed = false;
       l2GuardResults.push(Object.freeze({
         method: checkMethod,

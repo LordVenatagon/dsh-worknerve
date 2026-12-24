@@ -1731,3 +1731,86 @@ export function createManagedWorkNerveRuntime(options: ManagedRuntimeOptions = {
 }
 
 export { createNextGenWorkspaceRuntime } from './nextgen.ts';
+
+// Approved Step 1–4 Enterprise Adapter Foundation & Workshop public composition
+// factories and real TypeScript types exposed through @worknerve/core/structure.
+export {
+  openPersistentAdapterFoundation,
+  type InstalledPackageSummary,
+  type LocalCredentialStatusSummary,
+  type PersistentAdapterFoundation,
+  type PersistentAdapterFoundationOptions,
+  type SubjectGrantInfo
+} from './persistent-adapter-foundation.ts';
+export {
+  type StoredPersonalCredential
+} from './adapter-foundation.ts';
+export {
+  createScopedHttpTransport,
+  type HttpOperationEndpoint,
+  type ScopedHttpTransportOptions
+} from './http-transport.ts';
+export {
+  createWorkshopSession,
+  type HoldoutVerificationCase,
+  type HoldoutVerificationInput,
+  type HoldoutVerificationReport,
+  type InstanceProbeReport,
+  type WorkshopApprovalInput,
+  type WorkshopConfirmRulesInput,
+  type WorkshopObservedCluesInput,
+  type WorkshopSessionOptions,
+  type WorkshopSessionPhase,
+  type WorkshopSessionSnapshot,
+  type WorkshopStartInput
+} from './workshop-session.ts';
+export {
+  buildMemberOnboardingChecklist,
+  planWorkshopUpdate,
+  rebindSubstrateForIntranet,
+  validateSafeRollback,
+  type IntranetRebindOverrides,
+  type LocalCliProbeStatus,
+  type MemberLocalCapabilities,
+  type MemberLocalCredentialStatus,
+  type MemberOnboardingChecklist,
+  type MemberOnboardingItem,
+  type ReboundSubstrateCandidate,
+  type RollbackHistoryEntry,
+  type RollbackValidationResult,
+  type WorkshopUpdatePlan
+} from '../domains/integration/workshop-lifecycle.ts';
+export {
+  computeManifestDigest,
+  type ExternalApprovalRecord,
+  type InstalledAssetPackage,
+  type LayeredStandardEntry,
+  type ProjectedContextAssets
+} from '../domains/integration/asset-registry.ts';
+export {
+  createGitHubPlugin,
+  createGitLabPlugin,
+  createICalendarPlugin,
+  createJenkinsPlugin
+} from '../domains/adapter/plugins/index.ts';
+export {
+  type ICalendarPluginOptions,
+  type IcsFeedParseOptions,
+  type IcsFeedParseResult,
+  type IcsFeedParser,
+  type IcsParsedDay,
+  type IcsParsedEntry
+} from '../domains/adapter/plugins/icalendar.ts';
+export {
+  type CorrelationSnapshot,
+  type MultiHopChain,
+  type ResolvedRelation
+} from '../domains/adapter/correlation-engine.ts';
+export {
+  type BoundSourceInstance,
+  type OpenPluginRegistry
+} from '../domains/adapter/plugin-registry.ts';
+export {
+  type PersistedAssetHistoryRecord,
+  type PersistedSourceCheckpoint
+} from '../infrastructure/adapter-foundation-store.ts';

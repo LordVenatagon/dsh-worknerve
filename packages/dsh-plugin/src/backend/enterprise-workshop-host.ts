@@ -1,3 +1,6 @@
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ADAPTER_SDK_VERSION,
   findForbiddenSecretPath,
@@ -5,14 +8,10 @@ import {
   validateAssetPackageManifest,
   type AdapterCapabilityKey,
   type AdapterPlugin,
-  type AdapterResult,
   type CodeActivityCandidate,
-  type CorrelationRelationType,
   type DeliveryRecordCandidate,
   type LinkHint,
-  type MappingOutput,
   type NormalizedEntityKind,
-  type ReadRequest,
   type RequirementCandidate,
   type SemanticMapper,
   type SourceConnector,
@@ -21,13 +20,38 @@ import {
   type TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
 import type { VerifiedSession } from '@worknerve/contracts/nextgen';
+import {
+  buildMemberOnboardingChecklist,
+  createGitHubPlugin,
+  createGitLabPlugin,
+  createICalendarPlugin,
+  createJenkinsPlugin,
+  createScopedHttpTransport,
+  openPersistentAdapterFoundation,
+  planWorkshopUpdate,
+  validateSafeRollback,
+  type BoundSourceInstance,
+  type CorrelationSnapshot,
+  type HttpOperationEndpoint,
+  type LocalCliProbeStatus,
+  type MemberLocalCapabilities,
+  type MemberOnboardingChecklist,
+  type MultiHopChain,
+  type PersistentAdapterFoundation,
+  type ProjectedContextAssets,
+  type ResolvedRelation,
+  type RollbackHistoryEntry,
+  type RollbackValidationResult,
+  type SubjectGrantInfo,
+  type WorkshopUpdatePlan
+} from '@worknerve/core/structure';
+import { parseIcsWithIcalJs } from './icalendar.ts';
 import { registerTurnTool } from './native-agent.ts';
 
 // Formal DSH Host plugin for the Enterprise Adapter Foundation & Workshop
-// (ADR-0005). Keeps all package-level imports strictly within contracts and
-// sibling backend files so architecture-check passes cleanly; runtime Node,
-// SQLite/WAL, and public plugin dependencies are wired by the build entry in
-// scripts/build-dsh-plugin.mjs (or injected directly in unit tests).
+// (ADR-0005). Imports all official Step 1–4 composition factories & real
+// TypeScript types through @worknerve/core/structure and wires the repository's
+// audited ical.js parser from ./icalendar.ts directly as the esbuild entry.
 
 export const name = 'worknerve-enterprise-workshop';
 export const inject = [
@@ -141,61 +165,6 @@ export type DeclarativeInstanceEndpointSpec = Readonly<{
   path?: string;
 }>;
 
-export type HttpOperationEndpointLike = Readonly<{
-  method: 'GET' | 'POST';
-  baseUrl: string;
-  buildRequest: (params: Readonly<Record<string, unknown>>) => Readonly<{
-    path: string;
-    body?: string;
-    contentType?: string;
-  }>;
-  tokenHeader?: 'private-token' | 'bearer' | 'basic';
-  responseKind?: 'json' | 'text';
-}>;
-
-export type ResolvedRelationLike = Readonly<{
-  relationId: string;
-  status: 'confirmed' | 'candidate';
-  relationType: CorrelationRelationType;
-  fromKind: NormalizedEntityKind;
-  fromId: string;
-  toKind: NormalizedEntityKind;
-  toId?: string;
-  candidateTargetIds?: readonly string[];
-  ruleId: string;
-  matchMode: LinkHint['matchMode'];
-  rawValue: string;
-  evidenceRefs: readonly string[];
-}>;
-
-export type MultiHopChainLike = Readonly<{
-  fromKind: NormalizedEntityKind;
-  fromId: string;
-  toKind: NormalizedEntityKind;
-  toId: string;
-  hops: readonly Readonly<{
-    relationId: string;
-    fromKind: NormalizedEntityKind;
-    fromId: string;
-    toKind: NormalizedEntityKind;
-    toId: string;
-    relationType: CorrelationRelationType;
-    ruleId: string;
-  }>[];
-  evidenceRefs: readonly string[];
-}>;
-
-export type CorrelationSnapshotLike = Readonly<{
-  requirements: readonly RequirementCandidate[];
-  tasks: readonly TaskCandidate[];
-  standaloneTasks: readonly TaskCandidate[];
-  codeActivities: readonly CodeActivityCandidate[];
-  deliveryRecords: readonly DeliveryRecordCandidate[];
-  relations: readonly ResolvedRelationLike[];
-  unresolvedHints: readonly LinkHint[];
-  chains: readonly MultiHopChainLike[];
-}>;
-
 export type MultiHopChainSummary = Readonly<{
   fromKind: NormalizedEntityKind;
   fromId: string;
@@ -213,167 +182,12 @@ export type SummarizedCorrelationGraph = Readonly<{
   linkedTasks: readonly TaskCandidate[];
   codeActivities: readonly CodeActivityCandidate[];
   deliveryRecords: readonly DeliveryRecordCandidate[];
-  relations: readonly ResolvedRelationLike[];
+  relations: readonly ResolvedRelation[];
   unresolvedHints: readonly LinkHint[];
-  chains: readonly MultiHopChainLike[];
+  chains: readonly MultiHopChain[];
+  truncated: boolean;
   multiHopChains: readonly MultiHopChainSummary[];
-  candidateAmbiguities: readonly ResolvedRelationLike[];
-}>;
-
-export type SubjectGrantInfoLike = Readonly<{
-  subject: string;
-  active: boolean;
-  accessEpoch: string;
-  generation: string;
-  accessEpochNumber?: number;
-  generationNumber?: number;
-}>;
-
-export type InstalledPackageSummaryLike = Readonly<{
-  scope: 'enterprise' | 'system';
-  slotKey: string;
-  packageId: string;
-  packageVersion: string;
-  systemId?: string;
-  digest: string;
-  approvedBy: string;
-  approvedAt: string;
-  installedAt: string;
-  manifest: TrustedAssetPackageManifest;
-}>;
-
-export type PersistedCheckpointLike = Readonly<{
-  subject: string;
-  sourceInstanceId: string;
-  capability: string;
-  cursor: string;
-  updatedAt: string;
-}>;
-
-export type PersistedAssetHistoryLike = Readonly<{
-  digest: string;
-  scope: 'enterprise' | 'system';
-  slotKey: string;
-  packageId: string;
-  packageVersion: string;
-  approvedBy: string;
-  approvedAt: string;
-  knownBad: boolean;
-  revoked: boolean;
-}>;
-
-export type LocalCredentialStatusLike = Readonly<{
-  mode: 'token' | 'browser-session';
-  valid: boolean;
-  expiresAt?: string;
-}>;
-
-export type StoredPersonalCredentialLike =
-  | Readonly<{ mode: 'token'; secret: string }>
-  | Readonly<{ mode: 'browser-session'; cookieHeader: string; expiresAt: string }>;
-
-export type BoundSourceInstanceLike = Readonly<{
-  instanceId: string;
-  sourceInstanceId: string;
-  capability: Readonly<{ key: AdapterCapabilityKey }>;
-  plugin: AdapterPlugin;
-  authMode: SourceTopologyInstance['authMode'];
-  allowedHosts: readonly string[];
-  allowedOperations: readonly string[];
-  targetPlatformVersion?: string;
-}>;
-
-export type PersistentFoundationLike = Readonly<{
-  pluginRegistry: Readonly<{
-    resolve(pluginId: string, pluginVersion: string): AdapterPlugin | undefined;
-    list(): readonly Readonly<{ pluginId: string; pluginVersion: string }>[];
-  }>;
-  assets: Readonly<{
-    getEnterprisePackage(): Readonly<{
-      digest: string;
-      approval?: Readonly<{ approvedDigest?: string; approvedBy: string; approvedAt: string }>;
-      approvedBy?: string;
-      approvedAt?: string;
-      manifest: TrustedAssetPackageManifest;
-    }> | undefined;
-    getSystemPackage(systemId: string): Readonly<{
-      digest: string;
-      approval?: Readonly<{ approvedDigest?: string; approvedBy: string; approvedAt: string }>;
-      approvedBy?: string;
-      approvedAt?: string;
-      manifest: TrustedAssetPackageManifest;
-    }> | undefined;
-  }>;
-  installAssetPackage(
-    manifest: TrustedAssetPackageManifest,
-    approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>
-  ): Promise<AdapterResult<Readonly<{
-    installed: Readonly<{
-      digest: string;
-      approval?: Readonly<{ approvedDigest?: string; approvedBy: string; approvedAt: string }>;
-      approvedBy?: string;
-      approvedAt?: string;
-      manifest: TrustedAssetPackageManifest;
-    }>;
-    revisionImpact?: unknown;
-  }>>>;
-  bindTopologyInstance(
-    topology: SourceTopologyInstance,
-    capabilityKey: AdapterCapabilityKey
-  ): AdapterResult<BoundSourceInstanceLike>;
-  checkInstanceConnection(params: Readonly<{
-    subject: string;
-    accessEpoch: string;
-    generation: string;
-    binding: BoundSourceInstanceLike;
-    runId: string;
-    scopeKey: string;
-    signal: AbortSignal;
-  }>): Promise<AdapterResult<Readonly<{
-    status: 'ok' | 'degraded';
-    accountRef?: string;
-    serverVersion?: string;
-    targetPlatformVersion?: string;
-    versionDrift?: boolean;
-    limitations?: readonly string[];
-  }>>>;
-  syncInstancePage(params: Readonly<{
-    subject: string;
-    accessEpoch: string;
-    generation: string;
-    binding: BoundSourceInstanceLike;
-    request: ReadRequest;
-    runId: string;
-    scopeKey: string;
-    signal: AbortSignal;
-  }>): Promise<AdapterResult<Readonly<{
-    mapped: MappingOutput;
-    coverage: 'complete' | 'partial' | 'unknown';
-    candidateCheckpoint?: string;
-  }>>>;
-  querySubjectGraph(
-    subject: string,
-    accessEpoch: string,
-    generation: string
-  ): AdapterResult<CorrelationSnapshotLike>;
-  querySubjectAssets(
-    subject: string,
-    accessEpoch: string,
-    generation: string
-  ): AdapterResult<Readonly<Record<string, unknown>>>;
-  grant(subject: string): Readonly<{ accessEpoch: string; generation: string }>;
-  revokeSubject(subject: string): void;
-  getGrant(subject: string): SubjectGrantInfoLike | undefined;
-  listGrants(): readonly SubjectGrantInfoLike[];
-  setCredential(subject: string, sourceInstanceId: string, credential: StoredPersonalCredentialLike): void;
-  clearCredential(subject: string, sourceInstanceId: string): void;
-  listCredentialStatus(subject: string): Readonly<Record<string, LocalCredentialStatusLike>>;
-  getCheckpoint(subject: string, sourceInstanceId: string, capability: string): PersistedCheckpointLike | undefined;
-  listCheckpoints(subject?: string): readonly PersistedCheckpointLike[];
-  listInstalledPackages(): readonly InstalledPackageSummaryLike[];
-  listAssetHistory(): readonly PersistedAssetHistoryLike[];
-  markDigestKnownBad(digest: string, options?: Readonly<{ revoked?: boolean }>): boolean;
-  close(): void;
+  candidateAmbiguities: readonly ResolvedRelation[];
 }>;
 
 export type EnterpriseNativeTurnRequest = Readonly<{
@@ -413,44 +227,48 @@ export type EnterpriseWorkshopHostDeps = Readonly<{
   trace?: boolean;
   endpointsConfig?: unknown;
   plugins: readonly AdapterPlugin[];
-  fsOps: HostFsOps;
-  pathOps: HostPathOps;
-  openFoundation: (options: Readonly<{
+  fsOps?: HostFsOps;
+  pathOps?: HostPathOps;
+  openFoundation?: (options: Readonly<{
     businessDbPath: string;
     credentialDbPath: string;
     plugins: readonly AdapterPlugin[];
-    endpoints: Readonly<Record<string, HttpOperationEndpointLike>>;
-  }>) => Promise<PersistentFoundationLike>;
-  buildMemberOnboardingChecklist: (
+    endpoints: Readonly<Record<string, HttpOperationEndpoint>>;
+  }>) => Promise<PersistentAdapterFoundation>;
+  buildMemberOnboardingChecklist?: (
     installedManifest: TrustedAssetPackageManifest,
-    localCapabilities?: Readonly<{
-      configuredCredentials?: Readonly<Record<string, LocalCredentialStatusLike>>;
-      cliTools?: Readonly<Record<string, Readonly<{ available: boolean; authenticated?: boolean; accountRef?: string; version?: string }>>>;
-    }>
-  ) => Readonly<Record<string, unknown>>;
-  planWorkshopUpdate: (
+    localCapabilities?: MemberLocalCapabilities
+  ) => MemberOnboardingChecklist;
+  planWorkshopUpdate?: (
     previousManifest: TrustedAssetPackageManifest,
     nextManifest: TrustedAssetPackageManifest
-  ) => Readonly<Record<string, unknown>>;
-  validateSafeRollback: (
+  ) => WorkshopUpdatePlan;
+  validateSafeRollback?: (
     targetDigest: string,
-    history: readonly Readonly<{
-      packageId: string;
-      packageVersion: string;
-      digest: string;
-      approvedBy: string;
-      approvedAt: string;
-      revoked?: boolean;
-      brokenInterpretation?: boolean;
-    }>[],
+    history: readonly RollbackHistoryEntry[],
     knownBadDigests: ReadonlySet<string>,
     options?: Readonly<{ currentDigest?: string; requiredPackageId?: string }>
-  ) => Readonly<Record<string, unknown>>;
+  ) => RollbackValidationResult;
   createOfflineTrial?: EnterpriseOfflineTrialFactory;
   ipc?: EnterpriseIpcChannel;
   nowIso?: () => string;
   log?: (line: string) => void;
 }>;
+
+const defaultFsOps: HostFsOps = Object.freeze({
+  existsSync,
+  lstatSync,
+  realpathSync,
+  readdirSync,
+  readFileSync
+});
+
+const defaultPathOps: HostPathOps = Object.freeze({
+  resolve,
+  join,
+  dirname,
+  sep
+});
 
 const FORBIDDEN_APPROVER_RE = /^(?:agent|assistant|llm|model|bot|workshop[-_]?agent|auto[-_]?approver)(?:[:/._-]|$)/i;
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
@@ -783,7 +601,7 @@ function expandTemplatePath(template: string, params: Readonly<Record<string, un
   });
 }
 
-function buildDeclarativeEndpoint(spec: DeclarativeEndpointSpec): HttpOperationEndpointLike {
+function buildDeclarativeEndpoint(spec: DeclarativeEndpointSpec): HttpOperationEndpoint {
   if (spec.method !== 'GET' && spec.method !== 'POST') {
     throw new Error(`Unsupported HTTP method in endpoint spec: ${String(spec.method)}`);
   }
@@ -815,8 +633,8 @@ function buildDeclarativeEndpoint(spec: DeclarativeEndpointSpec): HttpOperationE
 function expandInstanceEndpoints(
   sourceInstanceId: string,
   spec: DeclarativeInstanceEndpointSpec
-): Record<string, HttpOperationEndpointLike> {
-  const out: Record<string, HttpOperationEndpointLike> = {};
+): Record<string, HttpOperationEndpoint> {
+  const out: Record<string, HttpOperationEndpoint> = {};
   if (spec.pluginId === 'public.gitlab') {
     const tokenHeader = spec.tokenHeader ?? 'private-token';
     out[`${sourceInstanceId}::gitlab.version.read`] = buildDeclarativeEndpoint({
@@ -871,8 +689,8 @@ function expandInstanceEndpoints(
  */
 export function compileDeclarativeEndpoints(
   rawConfig: unknown
-): Readonly<Record<string, HttpOperationEndpointLike>> {
-  const compiled: Record<string, HttpOperationEndpointLike> = {};
+): Readonly<Record<string, HttpOperationEndpoint>> {
+  const compiled: Record<string, HttpOperationEndpoint> = {};
   const root = asRecord(rawConfig);
   if (!root) return Object.freeze(compiled);
 
@@ -1155,7 +973,7 @@ export function resolveConfiguredPortalPlugins(rawConfig: unknown): readonly Ada
  * and candidate ambiguity warnings.
  */
 export function summarizeCorrelationGraph(
-  snapshot: CorrelationSnapshotLike
+  snapshot: CorrelationSnapshot
 ): SummarizedCorrelationGraph {
   const standaloneTasks = snapshot.standaloneTasks.length > 0
     ? snapshot.standaloneTasks
@@ -1197,6 +1015,7 @@ export function summarizeCorrelationGraph(
     relations: snapshot.relations,
     unresolvedHints: snapshot.unresolvedHints,
     chains: snapshot.chains,
+    truncated: snapshot.truncated,
     multiHopChains: Object.freeze(multiHopChains),
     candidateAmbiguities: Object.freeze(candidateAmbiguities)
   });
@@ -1237,30 +1056,24 @@ export function formatSkillsLines(discovery: BundledSkillsDiscovery): readonly s
   return Object.freeze(lines);
 }
 
-export function formatStandardsLines(assets: Readonly<Record<string, unknown>>): readonly string[] {
-  const standards = Array.isArray(assets.standards) ? assets.standards : [];
-  const hints = Array.isArray(assets.consumptionHints) ? assets.consumptionHints : [];
-  const cal = asRecord(assets.calendarPolicy);
+export function formatStandardsLines(assets: ProjectedContextAssets): readonly string[] {
+  const standards = assets.standards;
+  const hints = assets.consumptionHints;
+  const cal = assets.calendarPolicy;
   const lines = [`企业规范与策略（规范 ${standards.length} 项）`];
-  for (const raw of standards) {
-    const entry = asRecord(raw);
-    if (!entry) continue;
-    // ProjectedContextAssets.standards wraps each EnterpriseStandardSpec inside
-    // LayeredStandardEntry (`{ sourceScope, packageId, packageVersion, standard }`).
-    const std = asRecord(entry.standard) ?? entry;
-    const rules = Array.isArray(std.rules) ? std.rules.join('；') : '';
-    lines.push(`${String(std.title ?? std.standardId)} [${String(std.category ?? '')}]：${String(std.summary ?? '')}${rules ? ' · ' + rules : ''}`);
+  for (const entry of standards) {
+    const std = entry.standard;
+    const rules = std.rules.join('；');
+    lines.push(`${std.title || std.standardId} [${std.category}]：${std.summary}${rules ? ' · ' + rules : ''}`);
   }
   if (cal) {
-    const precedence = Array.isArray(cal.precedence) ? cal.precedence.join(' > ') : '';
+    const precedence = cal.precedence.join(' > ');
     lines.push(
-      `企业日历策略：时区 ${String(cal.businessTimeZone ?? '')}，封网禁发=${String(cal.freezeBlocksRelease === true)}，优先级 ${precedence}`
+      `企业日历策略：时区 ${cal.businessTimeZone}，封网禁发=${String(cal.freezeBlocksRelease === true)}，优先级 ${precedence}`
     );
   }
-  for (const raw of hints) {
-    const hint = asRecord(raw);
-    if (!hint) continue;
-    lines.push(`语义提示 ${String(hint.label ?? hint.hintId)}：${String(hint.explanation ?? '')}`);
+  for (const hint of hints) {
+    lines.push(`语义提示 ${hint.label || hint.hintId}：${hint.explanation}`);
   }
   return Object.freeze(lines);
 }
@@ -1290,16 +1103,13 @@ export function formatTodoLines(graph: SummarizedCorrelationGraph): readonly str
   return Object.freeze(lines);
 }
 
-export function formatOnboardingLines(checklist: Readonly<Record<string, unknown>>): readonly string[] {
-  const items = Array.isArray(checklist.items) ? checklist.items : [];
+export function formatOnboardingLines(checklist: MemberOnboardingChecklist): readonly string[] {
   const lines = [
-    `成员接入引导（${String(checklist.packageId ?? '')}@${String(checklist.packageVersion ?? '')}，就绪 ${String(checklist.readyCount ?? 0)}/${String(checklist.totalDeclaredSources ?? items.length)}）`
+    `成员接入引导（${checklist.packageId}@${checklist.packageVersion}，就绪 ${String(checklist.readyCount)}/${String(checklist.totalDeclaredSources)}）`
   ];
-  for (const raw of items) {
-    const item = asRecord(raw);
-    if (!item) continue;
+  for (const item of checklist.items) {
     lines.push(
-      `${String(item.sourceInstanceId)} [${String(item.authChannel)}/${String(item.status)}]：${String(item.actionRequired)} · ${String(item.guidance ?? '')}`
+      `${item.sourceInstanceId} [${item.authChannel}/${item.status}]：${item.actionRequired} · ${item.guidance}`
     );
   }
   return Object.freeze(lines);
@@ -1348,10 +1158,24 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
   const nowIso = deps.nowIso ?? (() => new Date().toISOString());
   const log = deps.log ?? ((line: string) => console.log(line));
   const trace = deps.trace === true;
+  const fsOps = deps.fsOps ?? defaultFsOps;
+  const pathOps = deps.pathOps ?? defaultPathOps;
+  const openFoundation = deps.openFoundation ?? (async ({ businessDbPath, credentialDbPath, plugins, endpoints }) => {
+    const transport = createScopedHttpTransport({ endpoints });
+    return openPersistentAdapterFoundation({
+      businessDbPath,
+      credentialDbPath,
+      plugins,
+      transport
+    });
+  });
+  const buildChecklist = deps.buildMemberOnboardingChecklist ?? buildMemberOnboardingChecklist;
+  const planUpdate = deps.planWorkshopUpdate ?? planWorkshopUpdate;
+  const checkRollback = deps.validateSafeRollback ?? validateSafeRollback;
   const compiledEndpoints = compileDeclarativeEndpoints(deps.endpointsConfig);
 
   async function apply(ctx: any) {
-    const foundation = await deps.openFoundation({
+    const foundation = await openFoundation({
       businessDbPath: deps.businessDbPath,
       credentialDbPath: deps.credentialDbPath,
       plugins: deps.plugins,
@@ -1360,13 +1184,13 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
 
     const skillsDiscovery = discoverBundledSkills(
       deps.skillsDir,
-      deps.fsOps,
-      deps.pathOps,
+      fsOps,
+      pathOps,
       deps.packageRootDir
     );
 
     let activeSubject = deps.defaultSubject || 'zhou';
-    const bindingsByInstance = new Map<string, readonly BoundSourceInstanceLike[]>();
+    const bindingsByInstance = new Map<string, readonly BoundSourceInstance[]>();
     const topologyBySource = new Map<string, SourceTopologyInstance>();
     const activeControllers = new Set<AbortController>();
     let opCounter = 0;
@@ -1390,7 +1214,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           const plugin = foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
           if (!plugin) continue;
           const allowedOps = new Set(inst.allowedOperations);
-          const boundList: BoundSourceInstanceLike[] = [];
+          const boundList: BoundSourceInstance[] = [];
           for (const cap of plugin.manifest.capabilities) {
             const hasMatchingOp = cap.operationKeys.some(op => allowedOps.has(op));
             if (!hasMatchingOp) continue;
@@ -1431,8 +1255,8 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
             skillsDiscovery,
             targetName,
             'SKILL.md',
-            deps.fsOps,
-            deps.pathOps
+            fsOps,
+            pathOps
           );
           if (content === undefined) return undefined;
           const meta = skillsDiscovery.skills.find(s => s.name === targetName);
@@ -1443,11 +1267,11 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           });
         },
         read: (skillName: string) =>
-          readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', deps.fsOps, deps.pathOps),
+          readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
         getSkill: (skillName: string) =>
-          readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', deps.fsOps, deps.pathOps),
+          readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
         readReference: (skillName: string, relativePath: string) =>
-          readVerifiedBundledSkillFile(skillsDiscovery, skillName, relativePath, deps.fsOps, deps.pathOps)
+          readVerifiedBundledSkillFile(skillsDiscovery, skillName, relativePath, fsOps, pathOps)
       });
       try {
         // Installed DSH `@deepseek-ai/dsh-skill` expects `registerProvider((control) => provider)`.
@@ -1462,7 +1286,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       }
     }
 
-    function getActiveGrant(subject: string): SubjectGrantInfoLike | undefined {
+    function getActiveGrant(subject: string): SubjectGrantInfo | undefined {
       const grant = foundation.getGrant(subject);
       return grant && grant.active ? grant : undefined;
     }
@@ -1524,7 +1348,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
 
     function buildOnboardingPayload(
       subject = activeSubject,
-      cliTools?: Readonly<Record<string, Readonly<{ available: boolean; authenticated?: boolean; accountRef?: string; version?: string }>>>
+      cliTools?: Readonly<Record<string, LocalCliProbeStatus>>
     ) {
       const enterprise = foundation.assets.getEnterprisePackage();
       if (!enterprise) {
@@ -1534,7 +1358,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         };
       }
       const configuredCredentials = foundation.listCredentialStatus(subject);
-      const checklist = deps.buildMemberOnboardingChecklist(enterprise.manifest, {
+      const checklist = buildChecklist(enterprise.manifest, {
         configuredCredentials,
         ...(cliTools ? { cliTools } : {})
       });
@@ -1962,7 +1786,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
 
         case 'onboarding': {
           const cliTools = asRecord(payload.cliTools) as
-            | Readonly<Record<string, Readonly<{ available: boolean; authenticated?: boolean; accountRef?: string; version?: string }>>>
+            | Readonly<Record<string, LocalCliProbeStatus>>
             | undefined;
           const res = buildOnboardingPayload(subject, cliTools);
           if (!res.ok) return { ok: false as const, error: res.error };
@@ -2009,8 +1833,8 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
               packageId: instRecord.manifest.packageId,
               packageVersion: instRecord.manifest.packageVersion,
               digest: instRecord.digest,
-              approvedBy: instRecord.approval?.approvedBy ?? instRecord.approvedBy ?? approvedBy,
-              approvedAt: instRecord.approval?.approvedAt ?? instRecord.approvedAt ?? approvedAt,
+              approvedBy: instRecord.approval.approvedBy,
+              approvedAt: instRecord.approval.approvedAt,
               boundInstanceCount: bindingsByInstance.size,
               ...(installed.value.revisionImpact ? { revisionImpact: installed.value.revisionImpact } : {})
             })
@@ -2134,7 +1958,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           if (!valid.ok) {
             return { ok: false as const, error: { code: 'invalid-data', message: valid.reason } };
           }
-          return { ok: true as const, data: deps.planWorkshopUpdate(enterprise.manifest, nextManifest) };
+          return { ok: true as const, data: planUpdate(enterprise.manifest, nextManifest) };
         }
 
         case 'mark-known-bad': {
@@ -2153,7 +1977,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           }
           const historyRows = foundation.listAssetHistory();
           const knownBad = new Set<string>();
-          const history = historyRows.map(row => {
+          const history: RollbackHistoryEntry[] = historyRows.map(row => {
             if (row.knownBad) knownBad.add(row.digest);
             return Object.freeze({
               packageId: row.packageId,
@@ -2166,7 +1990,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
             });
           });
           const active = foundation.assets.getEnterprisePackage();
-          const verdict = deps.validateSafeRollback(targetDigest, history, knownBad, {
+          const verdict = checkRollback(targetDigest, history, knownBad, {
             ...(active ? { currentDigest: active.digest, requiredPackageId: active.manifest.packageId } : {})
           });
           return { ok: true as const, data: verdict };
@@ -2245,15 +2069,153 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
   });
 }
 
-let defaultApply: ((ctx: any) => Promise<void>) | undefined;
+function* recording(toolName: string, render?: () => string) {
+  yield { type: 'block-start', index: 0, blockType: render ? 'text' : 'tool-call' };
+  const block = render === undefined
+    ? { type: 'tool-call', id: globalThis.crypto.randomUUID(), name: toolName, arguments: '{}' }
+    : { type: 'text', text: render() };
+  yield block.type === 'text'
+    ? { type: 'text-delta', index: 0, text: block.text }
+    : { type: 'tool-call-delta', index: 0, id: block.id, name: toolName, argumentsDelta: '{}' };
+  yield { type: 'block-end', index: 0, block };
+  yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+  yield { type: 'finish', reason: { kind: block.type === 'text' ? 'stop' : 'tool-calls' } };
+}
 
-export function registerDefaultEnterpriseWorkshopApply(fn: (ctx: any) => Promise<void>): void {
-  defaultApply = fn;
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const createInstalledOfflineTrial: EnterpriseOfflineTrialFactory = async (toolName, prepare) => {
+  const dshHome = process.env.DSH_HOME || process.cwd();
+  const canonicalHome = realpathSync(dshHome);
+  const namespace = await sha256Hex(canonicalHome);
+  const fallbackText = () => renderChatLines(formatHelpLines());
+  const provider = ENTERPRISE_OFFLINE_PROVIDER;
+  const model = ENTERPRISE_OFFLINE_MODEL;
+
+  const trial = {
+    provider,
+    model,
+    namespace,
+    available() {
+      try {
+        return realpathSync(dshHome) === canonicalHome;
+      } catch {
+        return false;
+      }
+    },
+    install(
+      ctx: any,
+      receive: (sessionId: string, callId: string, content: string) => EnterpriseNativeTurnRequest | undefined
+    ) {
+      const adapter = {
+        providerInfo(p: string) {
+          return { id: p, name: p };
+        },
+        providerRetryPolicy(_p: string) {
+          return undefined;
+        },
+        imageRequestPricing(_p: string, _m: string) {
+          return undefined;
+        },
+        imageRequestTarget(_p: string, _m: string, image: { width: number; height: number; bytes: number }) {
+          return {
+            width: image.width,
+            height: image.height,
+            maxImageBytes: image.bytes,
+            imageTargetBytes: image.bytes
+          };
+        },
+        async listModels(p: string) {
+          return [{ id: model, name: '企业工作坊 · 固定响应', provider: p }];
+        },
+        async resolveModel(p: string, m: string) {
+          return { provider: p, id: m, name: m };
+        },
+        async prepareCall(p: string, m: string) {
+          return {
+            model: await this.resolveModel(p, m),
+            stream: (options: any) => this.stream(options)
+          };
+        },
+        async *stream(req: any) {
+          const last = req.messages?.at(-1);
+          const hasTool = Array.isArray(req.tools) && req.tools.some((t: any) => t.name === toolName);
+          if (req.provider === provider && req.model === model && !req.purpose && req.sessionId &&
+              trial.available() && hasTool) {
+            if (last?.role === 'user') return yield* recording(toolName);
+            if (last?.role === 'tool' && last.content?.length === 1 && last.content[0].type === 'text') {
+              const received = receive(req.sessionId, last.toolCallId, last.content[0].text);
+              const render = await prepare(received);
+              return yield* recording(toolName, render);
+            }
+          }
+          yield* recording(toolName, fallbackText);
+        }
+      };
+      if (ctx.llm.listProviders().length > 0) {
+        throw new Error('Isolated enterprise offline provider required');
+      }
+      ctx.llm.registerAdapter([provider], adapter);
+    }
+  };
+  return trial;
+};
+
+function loadEndpointsConfigFromEnv(): unknown {
+  const filePath = process.env.WORKNERVE_ENTERPRISE_ENDPOINTS_FILE;
+  if (typeof filePath === 'string' && filePath.trim().length > 0 && existsSync(filePath)) {
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+  }
+  const inlineJson = process.env.WORKNERVE_ENTERPRISE_ENDPOINTS_JSON;
+  if (typeof inlineJson === 'string' && inlineJson.trim().length > 0) {
+    return JSON.parse(inlineJson);
+  }
+  return {};
 }
 
 export async function apply(ctx: any): Promise<void> {
-  if (!defaultApply) {
-    throw new Error('Enterprise Workshop Host runtime dependencies not wired; load dist/enterprise-workshop/host.js or call createEnterpriseWorkshopHost(deps)');
-  }
-  return defaultApply(ctx);
+  const packageRootDir = dirname(fileURLToPath(import.meta.url));
+  const configuredSkills = process.env.WORKNERVE_ENTERPRISE_SKILLS_DIR;
+  const skillsDir = typeof configuredSkills === 'string' && configuredSkills.trim().length > 0
+    ? configuredSkills
+    : join(packageRootDir, 'skills');
+  const dshHome = process.env.DSH_HOME || process.env.TEMP || process.cwd();
+  const businessDbPath = process.env.WORKNERVE_ENTERPRISE_DB || join(dshHome, 'enterprise-adapter.sqlite');
+  const credentialDbPath = process.env.WORKNERVE_ENTERPRISE_CRED_DB || join(dshHome, 'personal-credentials.sqlite');
+  const defaultSubject = process.env.WORKNERVE_ENTERPRISE_SUBJECT || 'zhou';
+  const llmMode = process.env.WORKNERVE_ENTERPRISE_LLM_MODE === 'live' ? 'live' : 'offline';
+  const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
+
+  const endpointsConfig = loadEndpointsConfigFromEnv();
+  const host = createEnterpriseWorkshopHost({
+    businessDbPath,
+    credentialDbPath,
+    skillsDir,
+    packageRootDir: configuredSkills ? undefined : packageRootDir,
+    defaultSubject,
+    llmMode,
+    trace,
+    endpointsConfig,
+    plugins: [
+      createGitLabPlugin(),
+      createJenkinsPlugin(),
+      createICalendarPlugin({ parseFeed: parseIcsWithIcalJs }),
+      createGitHubPlugin(),
+      ...resolveConfiguredPortalPlugins(endpointsConfig)
+    ],
+    createOfflineTrial: llmMode === 'offline' ? createInstalledOfflineTrial : undefined,
+    ipc: {
+      connected: () => Boolean(process.connected && typeof process.send === 'function'),
+      onMessage: listener => process.on('message', listener),
+      offMessage: listener => process.off('message', listener),
+      send: message => {
+        if (process.connected && typeof process.send === 'function') process.send(message);
+      }
+    }
+  });
+
+  await host.apply(ctx);
 }

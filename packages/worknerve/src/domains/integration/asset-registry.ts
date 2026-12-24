@@ -134,6 +134,68 @@ export function classifyAssetRevision(
   });
 }
 
+export type PreparedAssetInstall = Readonly<{
+  installed: InstalledAssetPackage;
+  revisionImpact?: AssetRevisionImpact;
+}>;
+
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const NUMERIC_ID_RE = /^\d+$/;
+
+type ParsedSemver = Readonly<{
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: readonly string[];
+}>;
+
+function parseSemver(version: string): ParsedSemver | undefined {
+  const match = SEMVER_RE.exec(version.trim());
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return undefined;
+  }
+  const prerelease = match[4] ? match[4].split('.') : [];
+  if (prerelease.some(part => part.length === 0)) return undefined;
+  return { major, minor, patch, prerelease };
+}
+
+/**
+ * Numeric SemVer 2.0.0 comparator. Returns <0 if a < b, 0 if equal, >0 if a > b,
+ * or undefined when either version is not valid semver.
+ */
+export function compareSemver(a: string, b: string): number | undefined {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return undefined;
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i += 1) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === bi) continue;
+    const aNum = NUMERIC_ID_RE.test(ai);
+    const bNum = NUMERIC_ID_RE.test(bi);
+    if (aNum && bNum) return Number(ai) - Number(bi);
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return aPre.length - bPre.length;
+}
+
 /**
  * Unified Trusted Asset Registry supporting:
  * - 1 active Enterprise Adapter package (cross-platform facts + enterprise-wide standards)
@@ -145,10 +207,10 @@ export function createTrustedAssetRegistry() {
   let enterprisePackage: InstalledAssetPackage | undefined;
   const systemPackages = new Map<string, InstalledAssetPackage>();
 
-  async function installPackage(
+  async function prepareInstall(
     manifest: TrustedAssetPackageManifest,
     approval: ExternalApprovalRecord
-  ): Promise<AdapterResult<Readonly<{ installed: InstalledAssetPackage; revisionImpact?: AssetRevisionImpact }>>> {
+  ): Promise<AdapterResult<PreparedAssetInstall>> {
     const valid = validateAssetPackageManifest(manifest);
     if (!valid.ok) {
       return {
@@ -204,20 +266,63 @@ export function createTrustedAssetRegistry() {
             }
           };
         }
+        const cmp = compareSemver(
+          enterprisePackage.manifest.packageVersion,
+          manifest.dependsOnEnterprise.minVersion
+        );
+        if (cmp === undefined) {
+          return {
+            ok: false,
+            error: {
+              code: 'unsupported',
+              message:
+                `Invalid semver version comparison: enterprise ${enterprisePackage.manifest.packageVersion} ` +
+                `vs minVersion ${manifest.dependsOnEnterprise.minVersion}`
+            }
+          };
+        }
+        if (cmp < 0) {
+          return {
+            ok: false,
+            error: {
+              code: 'unsupported',
+              message:
+                `Enterprise package ${enterprisePackage.manifest.packageId}@${enterprisePackage.manifest.packageVersion} ` +
+                `is older than required minVersion ${manifest.dependsOnEnterprise.minVersion}`
+            }
+          };
+        }
       }
       const systemId = manifest.systemId!;
       const previous = systemPackages.get(systemId)?.manifest;
       const revisionImpact = previous ? classifyAssetRevision(previous, manifest) : undefined;
       const installed: InstalledAssetPackage = Object.freeze({ manifest, digest: actualDigest, approval });
-      systemPackages.set(systemId, installed);
       return { ok: true, value: Object.freeze({ installed, ...(revisionImpact ? { revisionImpact } : {}) }) };
     }
 
     const previous = enterprisePackage?.manifest;
     const revisionImpact = previous ? classifyAssetRevision(previous, manifest) : undefined;
     const installed: InstalledAssetPackage = Object.freeze({ manifest, digest: actualDigest, approval });
-    enterprisePackage = installed;
     return { ok: true, value: Object.freeze({ installed, ...(revisionImpact ? { revisionImpact } : {}) }) };
+  }
+
+  function commitPreparedInstall(prepared: PreparedAssetInstall): PreparedAssetInstall {
+    const manifest = prepared.installed.manifest;
+    if (manifest.scope === 'system') {
+      systemPackages.set(manifest.systemId!, prepared.installed);
+    } else {
+      enterprisePackage = prepared.installed;
+    }
+    return prepared;
+  }
+
+  async function installPackage(
+    manifest: TrustedAssetPackageManifest,
+    approval: ExternalApprovalRecord
+  ): Promise<AdapterResult<PreparedAssetInstall>> {
+    const prepared = await prepareInstall(manifest, approval);
+    if (!prepared.ok) return prepared;
+    return { ok: true, value: commitPreparedInstall(prepared.value) };
   }
 
   function unmountSystemPackage(systemId: string): boolean {
@@ -284,6 +389,8 @@ export function createTrustedAssetRegistry() {
   }
 
   return Object.freeze({
+    prepareInstall,
+    commitPreparedInstall,
     installPackage,
     unmountSystemPackage,
     getEnterprisePackage: () => enterprisePackage,

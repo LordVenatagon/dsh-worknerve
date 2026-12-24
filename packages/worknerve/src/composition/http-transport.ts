@@ -41,14 +41,84 @@ function toBase64(text: string): string {
   return globalThis.btoa(binary);
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const UNSAFE_PATH_CHARS_RE = /[\s\u0000-\u001f\u007f]/;
+
+function validateOriginRelativePath(path: string): string | undefined {
+  if (!path.startsWith('/')) return 'Endpoint path must be origin-relative';
+  if (path.includes('//')) return 'Endpoint path must not contain "//"';
+  if (path.includes('..')) return 'Endpoint path must not contain ".."';
+  if (path.includes('\\')) return 'Endpoint path must not contain "\\"';
+  if (UNSAFE_PATH_CHARS_RE.test(path)) return 'Endpoint path must not contain whitespace or control characters';
+  return undefined;
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number
+): Promise<AdapterResult<string>> {
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number(contentLengthHeader.trim());
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        error: { code: 'invalid-data', message: 'Response Content-Length exceeds bounded size limit' }
+      };
+    }
+  }
+
+  const body = response.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    const parts: string[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return {
+            ok: false,
+            error: { code: 'invalid-data', message: 'Response exceeds bounded size limit' }
+          };
+        }
+        parts.push(decoder.decode(value, { stream: true }));
+      }
+      parts.push(decoder.decode());
+      return { ok: true, value: parts.join('') };
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  if (body === null) {
+    return { ok: true, value: '' };
+  }
+
+  // Fallback only for synthetic mock Response objects lacking a ReadableStream body.
+  const rawText = await response.text();
+  if (new TextEncoder().encode(rawText).byteLength > maxBytes) {
+    return { ok: false, error: { code: 'invalid-data', message: 'Response exceeds bounded size limit' } };
+  }
+  return { ok: true, value: rawText };
+}
+
 /**
  * Zero-dependency, offline/intranet-ready trusted HTTP read transport using
  * Node 26 native fetch (ADR-0005 Step 2).
  *
  * Security invariants enforced on every call:
  * - Plugins never choose raw URLs; routes come exclusively from trusted instance config.
- * - Target URL host must strictly match `req.allowedHosts`.
- * - Redirects are rejected (`redirect: 'error'`) to prevent cross-host SSRF / credential leak.
+ * - Origin-relative paths are strictly validated before URL resolution.
+ * - Target URL host must match `req.allowedHosts` (case-insensitive).
+ * - Redirects are handled manually (`redirect: 'manual'`) and fail closed (no SSRF / credential leak).
+ * - Response bodies are streamed incrementally with a hard byte limit (`maxBytes`).
  * - Personal credentials (Auth-A token / Auth-B local browser cookie) are attached only here
  *   and never echoed in errors or returned payloads.
  */
@@ -76,18 +146,26 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
       };
     }
 
-    if (!built.path.startsWith('/')) {
-      return { ok: false, error: { code: 'forbidden', message: 'Endpoint path must be origin-relative' } };
+    const pathError = validateOriginRelativePath(built.path);
+    if (pathError) {
+      return { ok: false, error: { code: 'forbidden', message: pathError } };
     }
 
+    let baseUrl: URL;
     let targetUrl: URL;
     try {
-      targetUrl = new URL(built.path, endpoint.baseUrl);
+      baseUrl = new URL(endpoint.baseUrl);
+      targetUrl = new URL(built.path, baseUrl);
     } catch {
       return { ok: false, error: { code: 'invalid-data', message: 'Malformed endpoint URL' } };
     }
 
-    if (!req.allowedHosts.includes(targetUrl.host)) {
+    if (targetUrl.origin !== baseUrl.origin) {
+      return { ok: false, error: { code: 'forbidden', message: 'Endpoint path escaped configured base origin' } };
+    }
+
+    const allowedHostSet = new Set(req.allowedHosts.map(h => h.toLowerCase()));
+    if (!allowedHostSet.has(targetUrl.host.toLowerCase())) {
       return {
         ok: false,
         error: { code: 'forbidden', message: `Host ${targetUrl.host} is not in allowedHosts` }
@@ -117,27 +195,47 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
       headers.Cookie = credentialMaterial.cookieHeader;
     }
 
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
-    const onParentAbort = () => timeoutController.abort();
-    req.signal.addEventListener('abort', onParentAbort, { once: true });
+    const combinedSignal = AbortSignal.any([req.signal, AbortSignal.timeout(timeoutMs)]);
 
     try {
       const response = await doFetch(targetUrl.toString(), {
         method: endpoint.method,
         headers,
         ...(endpoint.method === 'POST' && built.body !== undefined ? { body: built.body } : {}),
-        redirect: 'error',
-        signal: timeoutController.signal
+        redirect: 'manual',
+        signal: combinedSignal
       });
 
+      if (REDIRECT_STATUSES.has(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        if (req.credential.mode === 'browser-session') {
+          return {
+            ok: false,
+            error: {
+              code: 'unauthenticated',
+              message: 'Browser SSO session redirected; re-authentication required'
+            }
+          };
+        }
+        return {
+          ok: false,
+          error: {
+            code: 'transient',
+            message: `Upstream redirect (${response.status}) rejected`
+          }
+        };
+      }
+
       if (response.status === 401) {
+        await response.body?.cancel().catch(() => undefined);
         return { ok: false, error: { code: 'unauthenticated', message: 'Upstream returned 401' } };
       }
       if (response.status === 403) {
+        await response.body?.cancel().catch(() => undefined);
         return { ok: false, error: { code: 'forbidden', message: 'Upstream returned 403' } };
       }
       if (response.status === 429) {
+        await response.body?.cancel().catch(() => undefined);
         const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
         return {
           ok: false,
@@ -149,6 +247,7 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
         };
       }
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         return {
           ok: false,
           error: {
@@ -158,10 +257,9 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
         };
       }
 
-      const rawText = await response.text();
-      if (new TextEncoder().encode(rawText).byteLength > maxBytes) {
-        return { ok: false, error: { code: 'invalid-data', message: 'Response exceeds bounded size limit' } };
-      }
+      const bodyResult = await readBoundedResponseText(response, maxBytes);
+      if (!bodyResult.ok) return bodyResult;
+      const rawText = bodyResult.value;
 
       const safeHeaders: Record<string, string> = {};
       const xJenkins = response.headers.get('x-jenkins');
@@ -198,9 +296,6 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
         ok: false,
         error: { code: 'transient', message: error instanceof Error ? error.message : 'HTTP transport failed' }
       };
-    } finally {
-      clearTimeout(timer);
-      req.signal.removeEventListener('abort', onParentAbort);
     }
   };
 }

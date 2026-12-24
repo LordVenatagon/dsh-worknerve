@@ -232,7 +232,8 @@ function openStrictWalDatabase(path: string, label: string): sqlite.DatabaseSync
 
 // Enterprise Adapter Foundation durable store (ADR-0005): two physically
 // separate SQLite/WAL files (business state vs isolated local personal
-// credentials), both using the same strict WAL + FULL sync + FK policy.
+// credentials), both using the same strict WAL + FULL sync + FK policy,
+// guarded by an OS-released `.writer` exclusive lease lock.
 export function openAdapterFoundationStore(businessDbPath: string, credentialDbPath: string) {
   if (!businessDbPath || !credentialDbPath) {
     throw new Error('Adapter Foundation store requires both businessDbPath and credentialDbPath');
@@ -242,14 +243,31 @@ export function openAdapterFoundationStore(businessDbPath: string, credentialDbP
   if (normalizedBusiness === normalizedCredential) {
     throw new Error('Personal credential database must be isolated from business database');
   }
-  const businessDb = openStrictWalDatabase(businessDbPath, 'Adapter Foundation business store');
+  const native = sqlite as typeof sqlite & { Database?: typeof sqlite.DatabaseSync };
+  const Database = native.Database ?? native.DatabaseSync;
+  // The isolated owner holds an OS-released writer lease so two processes
+  // cannot split-brain the same adapter DB.
+  const lease = new Database(businessDbPath + '.writer', { allowExtension: false });
+  let businessDb: sqlite.DatabaseSync | undefined;
   let credentialDb: sqlite.DatabaseSync | undefined;
   try {
+    lease.exec('BEGIN EXCLUSIVE');
+    businessDb = openStrictWalDatabase(businessDbPath, 'Adapter Foundation business store');
     credentialDb = openStrictWalDatabase(credentialDbPath, 'Adapter Foundation credential store');
-    return createAdapterFoundationStore(businessDb, credentialDb);
+    return createAdapterFoundationStore(businessDb, credentialDb, () => {
+      try {
+        if (lease.isTransaction) lease.exec('ROLLBACK');
+      } finally {
+        lease.close();
+      }
+    });
   } catch (error) {
-    credentialDb?.close();
-    businessDb.close();
+    try { credentialDb?.close(); } catch { /* ignore secondary close error */ }
+    try { businessDb?.close(); } catch { /* ignore secondary close error */ }
+    try {
+      if (lease.isTransaction) lease.exec('ROLLBACK');
+    } catch { /* ignore */ }
+    try { lease.close(); } catch { /* ignore */ }
     throw error;
   }
 }

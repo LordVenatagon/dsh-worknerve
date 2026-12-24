@@ -24,9 +24,11 @@ function normalizeGitLabItems(payload: unknown): Readonly<{ items: readonly unkn
   const items = Array.isArray(record.data) ? record.data
     : Array.isArray(record.items) ? record.items
     : [];
+  const headers = asRecord(record.headers);
   const nextPage = asString(record.nextPage) ??
     (typeof record.nextPage === 'number' && Number.isSafeInteger(record.nextPage) && record.nextPage > 0
-      ? String(record.nextPage) : undefined);
+      ? String(record.nextPage) : undefined) ??
+    asString(headers?.['x-next-page']);
   return { items, ...(nextPage ? { nextPage } : {}) };
 }
 
@@ -113,25 +115,61 @@ export function createGitLabPlugin(): AdapterPlugin {
       async readPage(ctx, req, port) {
         const resource = asString(req.query.resource) ?? 'all';
         const project = asString(req.query.project) ?? 'default';
-        const page = req.pageToken ?? '1';
         const observations: RawObservation[] = [];
         let nextPageToken: string | undefined;
 
-        const targets: readonly Readonly<{ op: string; resourceType: string }>[] =
-          resource === 'branches' ? [{ op: 'gitlab.branches.list', resourceType: 'gitlab.branch' }]
-          : resource === 'commits' ? [{ op: 'gitlab.commits.list', resourceType: 'gitlab.commit' }]
-          : resource === 'merge_requests' ? [{ op: 'gitlab.merge_requests.list', resourceType: 'gitlab.merge-request' }]
-          : [
-              { op: 'gitlab.branches.list', resourceType: 'gitlab.branch' },
-              { op: 'gitlab.merge_requests.list', resourceType: 'gitlab.merge-request' },
-              { op: 'gitlab.commits.list', resourceType: 'gitlab.commit' }
-            ];
+        type GitLabTarget = Readonly<{ key: 'branches' | 'merge_requests' | 'commits'; op: string; resourceType: string }>;
+        const allTargets: readonly GitLabTarget[] = [
+          { key: 'branches', op: 'gitlab.branches.list', resourceType: 'gitlab.branch' },
+          { key: 'merge_requests', op: 'gitlab.merge_requests.list', resourceType: 'gitlab.merge-request' },
+          { key: 'commits', op: 'gitlab.commits.list', resourceType: 'gitlab.commit' }
+        ];
 
-        for (const target of targets) {
+        const isComposite = resource !== 'branches' && resource !== 'commits' && resource !== 'merge_requests';
+        let targetsWithPage: Array<Readonly<{ target: GitLabTarget; page: string }>>;
+
+        if (!isComposite) {
+          const singleTarget = allTargets.find(t => t.key === resource)!;
+          targetsWithPage = [{ target: singleTarget, page: req.pageToken ?? '1' }];
+        } else if (req.pageToken && req.pageToken.trim().startsWith('{')) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(req.pageToken);
+          } catch {
+            return { ok: false, error: { code: 'cursor-invalid', message: 'Malformed GitLab composite pageToken' } };
+          }
+          const pageMap = asRecord(parsed);
+          if (!pageMap) {
+            return { ok: false, error: { code: 'cursor-invalid', message: 'Invalid GitLab composite pageToken' } };
+          }
+          targetsWithPage = [];
+          for (const target of allTargets) {
+            const targetPage = asString(pageMap[target.key]);
+            if (targetPage) {
+              targetsWithPage.push({ target, page: targetPage });
+            }
+          }
+          if (targetsWithPage.length === 0) {
+            return { ok: false, error: { code: 'cursor-invalid', message: 'Empty GitLab composite pageToken' } };
+          }
+        } else {
+          const page = req.pageToken ?? '1';
+          targetsWithPage = allTargets.map(target => ({ target, page }));
+        }
+
+        const pendingPages: Record<string, string> = {};
+
+        for (const { target, page } of targetsWithPage) {
           const res = await port.read(target.op, { project, page }, ctx.signal);
           if (!res.ok) return res;
           const normalized = normalizeGitLabItems(res.value);
-          if (targets.length === 1 && normalized.nextPage) nextPageToken = normalized.nextPage;
+          if (normalized.nextPage) {
+            if (!isComposite) {
+              nextPageToken = normalized.nextPage;
+            } else {
+              pendingPages[target.key] = normalized.nextPage;
+            }
+          }
           for (const item of normalized.items) {
             const rec = asRecord(item);
             if (!rec) continue;
@@ -151,6 +189,10 @@ export function createGitLabPlugin(): AdapterPlugin {
               record: Object.freeze({ ...rec, _project: project })
             }));
           }
+        }
+
+        if (isComposite && Object.keys(pendingPages).length > 0) {
+          nextPageToken = JSON.stringify(pendingPages);
         }
 
         return {

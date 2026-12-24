@@ -52,6 +52,7 @@ export type CorrelationSnapshot = Readonly<{
   relations: readonly ResolvedRelation[];
   unresolvedHints: readonly LinkHint[];
   chains: readonly MultiHopChain[];
+  truncated: boolean;
 }>;
 
 export type CorrelationIngestInput = Readonly<{
@@ -66,10 +67,91 @@ export type CorrelationEngineOptions = Readonly<{
   rules?: readonly CorrelationRuleSpec[];
   extractors?: readonly CorrelationExtractor[];
   maxHops?: number;
+  maxChains?: number;
+  maxSteps?: number;
+  maxOutDegree?: number;
+}>;
+
+const MAX_RULE_PATTERN_LENGTH = 256;
+const MAX_REGEX_INPUT_LENGTH = 4096;
+const DEFAULT_MAX_CHAINS = 2000;
+const DEFAULT_MAX_STEPS = 20_000;
+const DEFAULT_MAX_OUT_DEGREE = 64;
+const INTEGER_REVISION_RE = /^-?\d+$/;
+
+type CompiledCorrelationRule = Readonly<{
+  spec: CorrelationRuleSpec;
+  regex?: RegExp;
+}>;
+
+type InvertedIndexes = Readonly<{
+  reqById: ReadonlyMap<string, string>;
+  reqByDisplayId: ReadonlyMap<string, ReadonlySet<string>>;
+  reqByTitle: ReadonlyMap<string, ReadonlySet<string>>;
+  taskById: ReadonlyMap<string, string>;
+  taskByDisplayId: ReadonlyMap<string, ReadonlySet<string>>;
+  taskByTitle: ReadonlyMap<string, ReadonlySet<string>>;
+  codeById: ReadonlyMap<string, string>;
+  codeByBranch: ReadonlyMap<string, ReadonlySet<string>>;
+  codeBySha: ReadonlyMap<string, ReadonlySet<string>>;
+  deliveryById: ReadonlyMap<string, string>;
 }>;
 
 function entityKey(kind: NormalizedEntityKind, id: string): string {
   return `${kind}:${id}`;
+}
+
+function kindScopedKey(kind: NormalizedEntityKind, value: string): string {
+  return `${kind}\0${value}`;
+}
+
+function addToMultiMap(map: Map<string, Set<string>>, key: string, id: string): void {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set<string>();
+    map.set(key, set);
+  }
+  set.add(id);
+}
+
+function parseIntegerRevision(revision: string | undefined): bigint | undefined {
+  if (typeof revision !== 'string') return undefined;
+  const trimmed = revision.trim();
+  if (!INTEGER_REVISION_RE.test(trimmed)) return undefined;
+  return BigInt(trimmed);
+}
+
+function shouldOverwriteEntity<T extends Readonly<{ source: Readonly<{ revision?: string }> }>>(
+  existing: T | undefined,
+  incoming: T
+): boolean {
+  if (!existing) return true;
+  const existingRev = parseIntegerRevision(existing.source.revision);
+  const incomingRev = parseIntegerRevision(incoming.source.revision);
+  if (existingRev !== undefined && incomingRev !== undefined && incomingRev < existingRev) {
+    return false;
+  }
+  return true;
+}
+
+function compileRule(rule: CorrelationRuleSpec): CompiledCorrelationRule {
+  if (rule.pattern === undefined || rule.pattern.length === 0) {
+    return Object.freeze({ spec: rule });
+  }
+  if (rule.pattern.length > MAX_RULE_PATTERN_LENGTH) {
+    throw new Error(
+      `Correlation rule ${rule.ruleId} pattern exceeds maximum length of ${MAX_RULE_PATTERN_LENGTH} characters`
+    );
+  }
+  let regex: RegExp;
+  try {
+    regex = new RegExp(rule.pattern, 'g');
+  } catch (error) {
+    throw new Error(
+      `Correlation rule ${rule.ruleId} has invalid regex pattern: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  return Object.freeze({ spec: rule, regex });
 }
 
 function readFieldValues(record: NormalizedCandidate, fieldPath: string): readonly string[] {
@@ -86,17 +168,21 @@ function readFieldValues(record: NormalizedCandidate, fieldPath: string): readon
   return [];
 }
 
-function extractByRule(record: NormalizedCandidate, rule: CorrelationRuleSpec): readonly LinkHint[] {
+function extractByRule(record: NormalizedCandidate, compiled: CompiledCorrelationRule): readonly LinkHint[] {
+  const rule = compiled.spec;
   if (!rule.fromKinds.includes(record.kind) || !rule.sourceField) return [];
   const rawFields = readFieldValues(record, rule.sourceField);
   if (rawFields.length === 0) return [];
   const extracted: string[] = [];
-  if (rule.pattern) {
-    const regex = new RegExp(rule.pattern, 'g');
+  if (compiled.regex) {
+    const regex = compiled.regex;
     for (const fieldValue of rawFields) {
+      const bounded = fieldValue.length > MAX_REGEX_INPUT_LENGTH
+        ? fieldValue.slice(0, MAX_REGEX_INPUT_LENGTH)
+        : fieldValue;
       regex.lastIndex = 0;
       let match: RegExpExecArray | null;
-      while ((match = regex.exec(fieldValue)) !== null) {
+      while ((match = regex.exec(bounded)) !== null) {
         const captured = (match[1] ?? match[0]).trim();
         if (captured.length > 0) extracted.push(captured);
         if (match[0].length === 0) break;
@@ -123,6 +209,12 @@ function extractByRule(record: NormalizedCandidate, rule: CorrelationRuleSpec): 
   }));
 }
 
+function toSortedIds(hits: ReadonlySet<string> | undefined): readonly string[] {
+  if (!hits || hits.size === 0) return [];
+  if (hits.size === 1) return [...hits];
+  return [...hits].sort();
+}
+
 /**
  * Generic, enterprise-rule-driven asynchronous multi-hop correlation engine.
  *
@@ -139,9 +231,12 @@ function extractByRule(record: NormalizedCandidate, rule: CorrelationRuleSpec): 
  *   requirement or task completion state.
  */
 export function createCorrelationEngine(options: CorrelationEngineOptions = {}) {
-  const rules = Object.freeze([...(options.rules ?? [])]);
+  const compiledRules = Object.freeze((options.rules ?? []).map(compileRule));
   const extractors = Object.freeze([...(options.extractors ?? [])]);
   const maxHops = Math.max(1, Math.min(options.maxHops ?? 4, 8));
+  const maxChains = Math.max(1, Math.floor(options.maxChains ?? DEFAULT_MAX_CHAINS));
+  const maxSteps = Math.max(1, Math.floor(options.maxSteps ?? DEFAULT_MAX_STEPS));
+  const maxOutDegree = Math.max(1, Math.floor(options.maxOutDegree ?? DEFAULT_MAX_OUT_DEGREE));
 
   const requirements = new Map<string, RequirementCandidate>();
   const tasks = new Map<string, TaskCandidate>();
@@ -149,12 +244,43 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
   const deliveryRecords = new Map<string, DeliveryRecordCandidate>();
   const explicitHints = new Map<string, LinkHint>();
 
+  let mutationVersion = 0;
+  let cachedVersion = -1;
+  let cachedSnapshot: CorrelationSnapshot | undefined;
+
   function ingest(input: CorrelationIngestInput): void {
-    for (const req of input.requirements ?? []) requirements.set(req.id, req);
-    for (const task of input.tasks ?? []) tasks.set(task.id, task);
-    for (const code of input.codeActivities ?? []) codeActivities.set(code.id, code);
-    for (const delivery of input.deliveryRecords ?? []) deliveryRecords.set(delivery.id, delivery);
-    for (const hint of input.linkHints ?? []) explicitHints.set(hint.hintId, hint);
+    let mutated = false;
+    for (const req of input.requirements ?? []) {
+      if (shouldOverwriteEntity(requirements.get(req.id), req)) {
+        requirements.set(req.id, req);
+        mutated = true;
+      }
+    }
+    for (const task of input.tasks ?? []) {
+      if (shouldOverwriteEntity(tasks.get(task.id), task)) {
+        tasks.set(task.id, task);
+        mutated = true;
+      }
+    }
+    for (const code of input.codeActivities ?? []) {
+      if (shouldOverwriteEntity(codeActivities.get(code.id), code)) {
+        codeActivities.set(code.id, code);
+        mutated = true;
+      }
+    }
+    for (const delivery of input.deliveryRecords ?? []) {
+      if (shouldOverwriteEntity(deliveryRecords.get(delivery.id), delivery)) {
+        deliveryRecords.set(delivery.id, delivery);
+        mutated = true;
+      }
+    }
+    for (const hint of input.linkHints ?? []) {
+      explicitHints.set(hint.hintId, hint);
+      mutated = true;
+    }
+    if (mutated) {
+      mutationVersion += 1;
+    }
   }
 
   function allRecords(): readonly NormalizedCandidate[] {
@@ -166,63 +292,135 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
     ];
   }
 
-  function matchTargets(hint: LinkHint): readonly string[] {
+  function buildIndexes(): InvertedIndexes {
+    const reqById = new Map<string, string>();
+    const reqByDisplayId = new Map<string, Set<string>>();
+    const reqByTitle = new Map<string, Set<string>>();
+    for (const req of requirements.values()) {
+      reqById.set(req.id, req.id);
+      addToMultiMap(reqByDisplayId, req.id, req.id);
+      if (req.displayId) addToMultiMap(reqByDisplayId, req.displayId, req.id);
+      const trimmedTitle = req.title.trim();
+      if (trimmedTitle) addToMultiMap(reqByTitle, trimmedTitle, req.id);
+    }
+
+    const taskById = new Map<string, string>();
+    const taskByDisplayId = new Map<string, Set<string>>();
+    const taskByTitle = new Map<string, Set<string>>();
+    for (const task of tasks.values()) {
+      taskById.set(kindScopedKey(task.kind, task.id), task.id);
+      addToMultiMap(taskByDisplayId, kindScopedKey(task.kind, task.id), task.id);
+      if (task.displayId) addToMultiMap(taskByDisplayId, kindScopedKey(task.kind, task.displayId), task.id);
+      const trimmedTitle = task.title.trim();
+      if (trimmedTitle) addToMultiMap(taskByTitle, kindScopedKey(task.kind, trimmedTitle), task.id);
+    }
+
+    const codeById = new Map<string, string>();
+    const codeByBranch = new Map<string, Set<string>>();
+    const codeBySha = new Map<string, Set<string>>();
+    for (const code of codeActivities.values()) {
+      codeById.set(kindScopedKey(code.kind, code.id), code.id);
+      if (code.branch) addToMultiMap(codeByBranch, kindScopedKey(code.kind, code.branch), code.id);
+      if (code.commitSha) addToMultiMap(codeBySha, kindScopedKey(code.kind, code.commitSha), code.id);
+      if (code.mergedCommitShas) {
+        for (const sha of code.mergedCommitShas) {
+          if (sha) addToMultiMap(codeBySha, kindScopedKey(code.kind, sha), code.id);
+        }
+      }
+    }
+
+    const deliveryById = new Map<string, string>();
+    for (const delivery of deliveryRecords.values()) {
+      deliveryById.set(kindScopedKey(delivery.kind, delivery.id), delivery.id);
+    }
+
+    return {
+      reqById,
+      reqByDisplayId,
+      reqByTitle,
+      taskById,
+      taskByDisplayId,
+      taskByTitle,
+      codeById,
+      codeByBranch,
+      codeBySha,
+      deliveryById
+    };
+  }
+
+  function matchTargets(hint: LinkHint, indexes: InvertedIndexes): readonly string[] {
     const val = hint.rawValue.trim();
     if (!val) return [];
-    const hits = new Set<string>();
 
     if (hint.targetKind === 'work.requirement') {
-      for (const req of requirements.values()) {
-        if (hint.matchMode === 'exact-id' && req.id === val) hits.add(req.id);
-        else if (hint.matchMode === 'exact-display-id' && (req.displayId === val || req.id === val)) hits.add(req.id);
-        else if (hint.matchMode === 'title-match' && req.title.trim() === val) hits.add(req.id);
+      if (hint.matchMode === 'exact-id') {
+        const hit = indexes.reqById.get(val);
+        return hit ? [hit] : [];
       }
-      return [...hits].sort();
+      if (hint.matchMode === 'exact-display-id') {
+        return toSortedIds(indexes.reqByDisplayId.get(val));
+      }
+      if (hint.matchMode === 'title-match') {
+        return toSortedIds(indexes.reqByTitle.get(val));
+      }
+      return [];
     }
 
     if (hint.targetKind === 'work.task' || hint.targetKind === 'work.defect' ||
         hint.targetKind === 'work.incident' || hint.targetKind === 'work.change') {
-      for (const task of tasks.values()) {
-        if (task.kind !== hint.targetKind) continue;
-        if (hint.matchMode === 'exact-id' && task.id === val) hits.add(task.id);
-        else if (hint.matchMode === 'exact-display-id' && (task.displayId === val || task.id === val)) hits.add(task.id);
-        else if (hint.matchMode === 'title-match' && task.title.trim() === val) hits.add(task.id);
+      const scoped = kindScopedKey(hint.targetKind, val);
+      if (hint.matchMode === 'exact-id') {
+        const hit = indexes.taskById.get(scoped);
+        return hit ? [hit] : [];
       }
-      return [...hits].sort();
+      if (hint.matchMode === 'exact-display-id') {
+        return toSortedIds(indexes.taskByDisplayId.get(scoped));
+      }
+      if (hint.matchMode === 'title-match') {
+        return toSortedIds(indexes.taskByTitle.get(scoped));
+      }
+      return [];
     }
 
     if (hint.targetKind === 'code.branch' || hint.targetKind === 'code.commit' ||
         hint.targetKind === 'code.merge-request') {
-      for (const code of codeActivities.values()) {
-        if (code.kind !== hint.targetKind) continue;
-        if (hint.matchMode === 'exact-id' && code.id === val) hits.add(code.id);
-        else if (hint.matchMode === 'branch-name' && code.branch === val) hits.add(code.id);
-        else if (hint.matchMode === 'commit-sha' &&
-          (code.commitSha === val || code.mergedCommitShas?.includes(val))) {
-          hits.add(code.id);
-        }
+      const scoped = kindScopedKey(hint.targetKind, val);
+      if (hint.matchMode === 'exact-id') {
+        const hit = indexes.codeById.get(scoped);
+        return hit ? [hit] : [];
       }
-      return [...hits].sort();
+      if (hint.matchMode === 'branch-name') {
+        return toSortedIds(indexes.codeByBranch.get(scoped));
+      }
+      if (hint.matchMode === 'commit-sha') {
+        return toSortedIds(indexes.codeBySha.get(scoped));
+      }
+      return [];
     }
 
     if (hint.targetKind === 'delivery.build' || hint.targetKind === 'delivery.deployment') {
-      for (const delivery of deliveryRecords.values()) {
-        if (delivery.kind !== hint.targetKind) continue;
-        if (hint.matchMode === 'exact-id' && delivery.id === val) hits.add(delivery.id);
+      if (hint.matchMode === 'exact-id') {
+        const hit = indexes.deliveryById.get(kindScopedKey(hint.targetKind, val));
+        return hit ? [hit] : [];
       }
-      return [...hits].sort();
+      return [];
     }
 
     return [];
   }
 
   function recompute(): CorrelationSnapshot {
+    if (cachedSnapshot !== undefined && cachedVersion === mutationVersion) {
+      return cachedSnapshot;
+    }
+
     const collectedHints = new Map<string, LinkHint>(explicitHints);
     const records = allRecords();
+    const indexes = buildIndexes();
 
     for (const record of records) {
-      for (const rule of rules) {
-        for (const hint of extractByRule(record, rule)) {
+      for (const compiledRule of compiledRules) {
+        for (const hint of extractByRule(record, compiledRule)) {
           collectedHints.set(hint.hintId, hint);
         }
       }
@@ -238,7 +436,7 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
     const seenRelationKey = new Set<string>();
 
     for (const hint of collectedHints.values()) {
-      const matched = matchTargets(hint);
+      const matched = matchTargets(hint, indexes);
       if (matched.length === 0) {
         unresolvedHints.push(hint);
         continue;
@@ -300,6 +498,8 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
 
     const chains: MultiHopChain[] = [];
     const seenChains = new Set<string>();
+    let truncated = false;
+    let steps = 0;
 
     function walk(
       startKind: NormalizedEntityKind,
@@ -311,8 +511,22 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
       evidences: string[]
     ) {
       if (hops.length >= maxHops) return;
+      if (chains.length >= maxChains || steps >= maxSteps) {
+        truncated = true;
+        return;
+      }
       const outgoing = adjacency.get(entityKey(currentKind, currentId)) ?? [];
-      for (const edge of outgoing) {
+      const degreeLimit = Math.min(outgoing.length, maxOutDegree);
+      if (outgoing.length > maxOutDegree) {
+        truncated = true;
+      }
+      for (let i = 0; i < degreeLimit; i += 1) {
+        if (chains.length >= maxChains || steps >= maxSteps) {
+          truncated = true;
+          return;
+        }
+        steps += 1;
+        const edge = outgoing[i];
         if (!edge.toId) continue;
         const nextKey = entityKey(edge.toKind, edge.toId);
         if (visited.has(nextKey)) continue;
@@ -332,6 +546,10 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
         if (nextHops.length >= 2) {
           const chainKey = `${startKind}:${startId}->${edge.toKind}:${edge.toId}|${nextHops.map(h => h.relationId).join('>')}`;
           if (!seenChains.has(chainKey)) {
+            if (chains.length >= maxChains) {
+              truncated = true;
+              return;
+            }
             seenChains.add(chainKey);
             chains.push(Object.freeze({
               fromKind: startKind,
@@ -351,6 +569,10 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
 
     for (const [startKey, outgoing] of adjacency.entries()) {
       if (outgoing.length === 0) continue;
+      if (chains.length >= maxChains || steps >= maxSteps) {
+        truncated = true;
+        break;
+      }
       const first = outgoing[0];
       const visited = new Set<string>([startKey]);
       walk(first.fromKind, first.fromId, first.fromKind, first.fromId, visited, [], []);
@@ -359,7 +581,7 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
     const allTasks = [...tasks.values()];
     const standaloneTasks = allTasks.filter(t => !taskLinkedToRequirement.has(t.id));
 
-    return Object.freeze({
+    const snapshot: CorrelationSnapshot = Object.freeze({
       requirements: Object.freeze([...requirements.values()]),
       tasks: Object.freeze(allTasks),
       standaloneTasks: Object.freeze(standaloneTasks),
@@ -367,19 +589,31 @@ export function createCorrelationEngine(options: CorrelationEngineOptions = {}) 
       deliveryRecords: Object.freeze([...deliveryRecords.values()]),
       relations: Object.freeze(relations),
       unresolvedHints: Object.freeze(unresolvedHints),
-      chains: Object.freeze(chains)
+      chains: Object.freeze(chains),
+      truncated
     });
+    cachedSnapshot = snapshot;
+    cachedVersion = mutationVersion;
+    return snapshot;
+  }
+
+  function exportExplicitHints(): readonly LinkHint[] {
+    return Object.freeze([...explicitHints.values()]);
   }
 
   return Object.freeze({
     ingest,
     recompute,
+    exportExplicitHints,
     clear() {
       requirements.clear();
       tasks.clear();
       codeActivities.clear();
       deliveryRecords.clear();
       explicitHints.clear();
+      mutationVersion += 1;
+      cachedSnapshot = undefined;
+      cachedVersion = -1;
     }
   });
 }

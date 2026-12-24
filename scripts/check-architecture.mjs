@@ -11,11 +11,35 @@ const canonicalPath = realpathSync.native;
 
 const productPackages = ['contracts', 'presentation', 'worknerve', 'dsh-plugin'];
 const coreEntry = 'worknerve/src/index.ts';
+const enterpriseHostEntry = 'dsh-plugin/src/backend/enterprise-workshop-host.ts';
+const enterpriseHostNodeBuiltins = new Set(['node:fs', 'node:path', 'node:url']);
 const coreRuntimeExports = new Set([
   'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
-  'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime'
+  'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime',
+  'openPersistentAdapterFoundation', 'createScopedHttpTransport', 'createWorkshopSession',
+  'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
+  'computeManifestDigest', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin'
 ]);
-const coreTypeExports = new Set(['ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts']);
+const coreTypeExports = new Set([
+  'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',
+  'InstalledPackageSummary', 'LocalCredentialStatusSummary', 'PersistentAdapterFoundation',
+  'PersistentAdapterFoundationOptions', 'SubjectGrantInfo', 'StoredPersonalCredential',
+  'HttpOperationEndpoint', 'ScopedHttpTransportOptions',
+  'HoldoutVerificationCase', 'HoldoutVerificationInput', 'HoldoutVerificationReport',
+  'InstanceProbeReport', 'WorkshopApprovalInput', 'WorkshopConfirmRulesInput',
+  'WorkshopObservedCluesInput', 'WorkshopSessionOptions', 'WorkshopSessionPhase',
+  'WorkshopSessionSnapshot', 'WorkshopStartInput',
+  'IntranetRebindOverrides', 'LocalCliProbeStatus', 'MemberLocalCapabilities',
+  'MemberLocalCredentialStatus', 'MemberOnboardingChecklist', 'MemberOnboardingItem',
+  'ReboundSubstrateCandidate', 'RollbackHistoryEntry', 'RollbackValidationResult',
+  'WorkshopUpdatePlan', 'ExternalApprovalRecord', 'InstalledAssetPackage',
+  'LayeredStandardEntry', 'ProjectedContextAssets',
+  'ICalendarPluginOptions', 'IcsFeedParseOptions', 'IcsFeedParseResult',
+  'IcsFeedParser', 'IcsParsedDay', 'IcsParsedEntry',
+  'CorrelationSnapshot', 'MultiHopChain', 'ResolvedRelation',
+  'BoundSourceInstance', 'OpenPluginRegistry',
+  'PersistedAssetHistoryRecord', 'PersistedSourceCheckpoint'
+]);
 const sourcePattern = /\.[cm]?[jt]sx?$/;
 const dynamicLoaders = new Set(['require', 'createRequire', 'eval', 'Function']);
 const projectEdges = {
@@ -391,6 +415,7 @@ if (mode !== '--bundle-only') {
     const targets = [];
     for (const specifier of imports) {
       if (externalInputs.get(specifier)?.source === from) continue;
+      if (from === enterpriseHostEntry && enterpriseHostNodeBuiltins.has(specifier)) continue;
       const inputRule = policiesBySource.get(from);
       if (inputRule && Object.hasOwn(inputRule.runtimeImports, specifier)) continue;
       if (inputRule && Object.hasOwn(inputRule.assets, specifier)) {

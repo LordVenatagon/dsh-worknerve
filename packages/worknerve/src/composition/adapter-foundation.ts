@@ -4,10 +4,12 @@ import type {
   AdapterPlugin,
   AdapterResult,
   CorrelationExtractor,
+  LinkHint,
   MappingOutput,
   ReadRequest,
   RunContext,
-  SourceTopologyInstance
+  SourceTopologyInstance,
+  TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
 import {
   createOpenPluginRegistry,
@@ -25,7 +27,6 @@ import {
   type ExternalApprovalRecord,
   type ProjectedContextAssets
 } from '../domains/integration/asset-registry.ts';
-import type { TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
 
 export type StoredPersonalCredential =
   | Readonly<{ mode: 'token'; secret: string }>
@@ -37,6 +38,20 @@ type SubjectGrant = {
   generation: number;
 };
 
+function hasVersionDrift(declared: string | undefined, actual: string | undefined): boolean {
+  if (!declared || !actual) return false;
+  const bare = declared.replace(/^[a-z-]+-/, '');
+  if (!bare) return false;
+  const matches =
+    actual === declared ||
+    actual.startsWith(`${declared}.`) ||
+    actual.startsWith(`${declared}-`) ||
+    actual === bare ||
+    actual.startsWith(`${bare}.`) ||
+    actual.startsWith(`${bare}-`);
+  return !matches;
+}
+
 /**
  * Local personal Credential Broker (ADR-0005).
  * Holds per-subject Auth-A tokens and Auth-B local browser SSO cookies strictly
@@ -45,11 +60,17 @@ type SubjectGrant = {
  */
 export function createLocalCredentialBroker(clock: () => number = () => Date.now()) {
   const grants = new Map<string, SubjectGrant>();
-  const credentials = new Map<string, StoredPersonalCredential>();
+  const credentialsBySubject = new Map<string, Map<string, StoredPersonalCredential>>();
   const handles = new Map<string, Readonly<{ subject: string; sourceInstanceId: string; credential: StoredPersonalCredential }>>();
   let seq = 0;
 
-  const credKey = (subject: string, sourceInstanceId: string) => `${subject}::${sourceInstanceId}`;
+  function clearHandlesFor(subject: string, sourceInstanceId?: string): void {
+    for (const [handleId, entry] of handles.entries()) {
+      if (entry.subject === subject && (sourceInstanceId === undefined || entry.sourceInstanceId === sourceInstanceId)) {
+        handles.delete(handleId);
+      }
+    }
+  }
 
   function grant(subject: string): Readonly<{ accessEpoch: string; generation: string }> {
     const prev = grants.get(subject);
@@ -65,6 +86,23 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
     });
   }
 
+  function hydrateGrant(
+    subject: string,
+    active: boolean,
+    accessEpoch: number,
+    generation: number
+  ): void {
+    if (!Number.isInteger(accessEpoch) || accessEpoch < 1 ||
+        !Number.isInteger(generation) || generation < 1) {
+      throw new Error(`Invalid hydrated grant epoch/generation for subject ${subject}`);
+    }
+    grants.set(subject, { active, accessEpoch, generation });
+    if (!active) {
+      credentialsBySubject.delete(subject);
+      clearHandlesFor(subject);
+    }
+  }
+
   function revoke(subject: string): void {
     const prev = grants.get(subject);
     grants.set(subject, {
@@ -72,9 +110,8 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
       accessEpoch: (prev?.accessEpoch ?? 0) + 1,
       generation: (prev?.generation ?? 0) + 1
     });
-    for (const [handleId, entry] of handles.entries()) {
-      if (entry.subject === subject) handles.delete(handleId);
-    }
+    credentialsBySubject.delete(subject);
+    clearHandlesFor(subject);
   }
 
   function isAuthorized(subject: string, accessEpoch: string, generation: string): boolean {
@@ -85,16 +122,22 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
   }
 
   function setCredential(subject: string, sourceInstanceId: string, credential: StoredPersonalCredential): void {
-    credentials.set(credKey(subject, sourceInstanceId), Object.freeze({ ...credential }));
+    clearHandlesFor(subject, sourceInstanceId);
+    let subjectCreds = credentialsBySubject.get(subject);
+    if (!subjectCreds) {
+      subjectCreds = new Map();
+      credentialsBySubject.set(subject, subjectCreds);
+    }
+    subjectCreds.set(sourceInstanceId, Object.freeze({ ...credential }));
   }
 
   function clearCredential(subject: string, sourceInstanceId: string): void {
-    credentials.delete(credKey(subject, sourceInstanceId));
-    for (const [handleId, entry] of handles.entries()) {
-      if (entry.subject === subject && entry.sourceInstanceId === sourceInstanceId) {
-        handles.delete(handleId);
-      }
+    const subjectCreds = credentialsBySubject.get(subject);
+    if (subjectCreds) {
+      subjectCreds.delete(sourceInstanceId);
+      if (subjectCreds.size === 0) credentialsBySubject.delete(subject);
     }
+    clearHandlesFor(subject, sourceInstanceId);
   }
 
   function resolve(
@@ -103,7 +146,7 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
     authMode: AdapterAuthMode
   ): AdapterResult<ResolvedCredentialHandle> {
     if (authMode === 'public') return { ok: true, value: { mode: 'public' } };
-    const stored = credentials.get(credKey(subject, sourceInstanceId));
+    const stored = credentialsBySubject.get(subject)?.get(sourceInstanceId);
     if (!stored || stored.mode !== authMode) {
       return { ok: false, error: { code: 'unauthenticated', message: `Missing local ${authMode} credential` } };
     }
@@ -132,14 +175,34 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
     return handles.get(handleId)?.credential;
   }
 
+  /** One-time trusted transport consumption: reads and immediately deletes handle. */
+  function consumeForTrustedTransport(handleId: string): StoredPersonalCredential | undefined {
+    const entry = handles.get(handleId);
+    if (!entry) return undefined;
+    handles.delete(handleId);
+    return entry.credential;
+  }
+
+  function releaseHandle(handleId: string): boolean {
+    return handles.delete(handleId);
+  }
+
+  function activeHandleCount(): number {
+    return handles.size;
+  }
+
   return Object.freeze({
     grant,
+    hydrateGrant,
     revoke,
     isAuthorized,
     setCredential,
     clearCredential,
     resolve,
-    materializeForTrustedTransport
+    materializeForTrustedTransport,
+    consumeForTrustedTransport,
+    releaseHandle,
+    activeHandleCount
   });
 }
 
@@ -152,6 +215,8 @@ export type AdapterFoundationOptions = Readonly<{
   extractors?: readonly CorrelationExtractor[];
   clock?: () => number;
   nowIso?: () => string;
+  /** Set false when an outer durable composition root owns the authoritative per-subject CorrelationEngine. */
+  manageCorrelationGraph?: boolean;
 }>;
 
 /**
@@ -165,9 +230,29 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
   const broker = createLocalCredentialBroker(options.clock);
   const assets = createTrustedAssetRegistry();
   const nowIso = options.nowIso ?? (() => new Date((options.clock ?? Date.now)()).toISOString());
+  const manageCorrelationGraph = options.manageCorrelationGraph !== false;
 
   const subjectEngines = new Map<string, ReturnType<typeof createCorrelationEngine>>();
-  const subjectBindings = new Map<string, BoundSourceInstance>();
+  const subjectExplicitHints = new Map<string, Map<string, LinkHint>>();
+  const subjectAbortControllers = new Map<string, Set<AbortController>>();
+
+  function trackSubjectAbortController(subject: string): AbortController {
+    const controller = new AbortController();
+    let set = subjectAbortControllers.get(subject);
+    if (!set) {
+      set = new Set();
+      subjectAbortControllers.set(subject, set);
+    }
+    set.add(controller);
+    return controller;
+  }
+
+  function untrackSubjectAbortController(subject: string, controller: AbortController): void {
+    const set = subjectAbortControllers.get(subject);
+    if (!set) return;
+    set.delete(controller);
+    if (set.size === 0) subjectAbortControllers.delete(subject);
+  }
 
   function getOrCreateEngine(subject: string) {
     let engine = subjectEngines.get(subject);
@@ -183,6 +268,7 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
   }
 
   function rebuildEnginesForActiveRules() {
+    if (!manageCorrelationGraph) return;
     const enterprise = assets.getEnterprisePackage()?.manifest;
     for (const [subject, existing] of subjectEngines.entries()) {
       const snapshot = existing.recompute();
@@ -190,11 +276,13 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
         rules: enterprise?.correlationRules ?? [],
         extractors: options.extractors ?? []
       });
+      const explicitHints = subjectExplicitHints.get(subject);
       rebuilt.ingest({
         requirements: snapshot.requirements,
         tasks: snapshot.tasks,
         codeActivities: snapshot.codeActivities,
-        deliveryRecords: snapshot.deliveryRecords
+        deliveryRecords: snapshot.deliveryRecords,
+        ...(explicitHints && explicitHints.size > 0 ? { linkHints: [...explicitHints.values()] } : {})
       });
       subjectEngines.set(subject, rebuilt);
     }
@@ -215,11 +303,7 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
     topology: SourceTopologyInstance,
     capabilityKey: AdapterCapabilityKey
   ): AdapterResult<BoundSourceInstance> {
-    const bound = pluginRegistry.bindInstance(topology, capabilityKey);
-    if (bound.ok) {
-      subjectBindings.set(`${topology.instanceId}::${capabilityKey}`, bound.value);
-    }
-    return bound;
+    return pluginRegistry.bindInstance(topology, capabilityKey);
   }
 
   async function checkInstanceConnection(params: Readonly<{
@@ -235,6 +319,8 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
     if (!isAuth()) {
       return { ok: false as const, error: { code: 'revoked' as const, message: 'Subject not authorized for this epoch/generation' } };
     }
+    const opController = trackSubjectAbortController(params.subject);
+    const combinedSignal = AbortSignal.any([params.signal, opController.signal]);
     const observedAt = nowIso();
     const ctx: RunContext = Object.freeze({
       runId: params.runId,
@@ -245,32 +331,47 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
       generation: params.generation,
       scopeKey: params.scopeKey,
       observedAt,
-      signal: params.signal
+      signal: combinedSignal
     });
     const port = createScopedReadPort({
       binding: params.binding,
       isAuthorized: isAuth,
       resolveCredential: (sourceId, authMode) => broker.resolve(params.subject, sourceId, authMode),
       transport: async req => {
-        const material = req.credential.mode === 'public'
-          ? undefined
-          : broker.materializeForTrustedTransport(req.credential.handleId);
-        return options.transport(req, material);
+        const handleId = req.credential.mode === 'public' ? undefined : req.credential.handleId;
+        try {
+          const material = handleId === undefined
+            ? undefined
+            : broker.consumeForTrustedTransport(handleId);
+          if (handleId !== undefined && !material) {
+            return { ok: false, error: { code: 'unauthenticated', message: 'Credential handle missing or already consumed' } };
+          }
+          return await options.transport(req, material);
+        } finally {
+          if (handleId !== undefined) broker.releaseHandle(handleId);
+        }
       }
     });
-    const res = await params.binding.plugin.connector.check(ctx, port);
-    if (!res.ok) return res;
-    const declared = params.binding.targetPlatformVersion;
-    const actual = res.value.serverVersion;
-    const versionDrift = !!(declared && actual && !actual.startsWith(declared.replace(/^[a-z-]+-/, '')));
-    return {
-      ok: true as const,
-      value: Object.freeze({
-        ...res.value,
-        ...(declared ? { targetPlatformVersion: declared } : {}),
-        versionDrift
-      })
-    };
+    try {
+      const res = await params.binding.plugin.connector.check(ctx, port);
+      if (!isAuth()) {
+        return { ok: false as const, error: { code: 'revoked' as const, message: 'Authorization revoked while check in flight' } };
+      }
+      if (!res.ok) return res;
+      const declared = params.binding.targetPlatformVersion;
+      const actual = res.value.serverVersion;
+      const versionDrift = hasVersionDrift(declared, actual);
+      return {
+        ok: true as const,
+        value: Object.freeze({
+          ...res.value,
+          ...(declared ? { targetPlatformVersion: declared } : {}),
+          versionDrift
+        })
+      };
+    } finally {
+      untrackSubjectAbortController(params.subject, opController);
+    }
   }
 
   async function syncInstancePage(params: Readonly<{
@@ -287,6 +388,8 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
     if (!isAuth()) {
       return { ok: false, error: { code: 'revoked', message: 'Subject not authorized for this epoch/generation' } };
     }
+    const opController = trackSubjectAbortController(params.subject);
+    const combinedSignal = AbortSignal.any([params.signal, opController.signal]);
     const observedAt = nowIso();
     const ctx: RunContext = Object.freeze({
       runId: params.runId,
@@ -297,52 +400,76 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
       generation: params.generation,
       scopeKey: params.scopeKey,
       observedAt,
-      signal: params.signal
+      signal: combinedSignal
     });
     const port = createScopedReadPort({
       binding: params.binding,
       isAuthorized: isAuth,
       resolveCredential: (sourceId, authMode) => broker.resolve(params.subject, sourceId, authMode),
       transport: async req => {
-        const material = req.credential.mode === 'public'
-          ? undefined
-          : broker.materializeForTrustedTransport(req.credential.handleId);
-        return options.transport(req, material);
+        const handleId = req.credential.mode === 'public' ? undefined : req.credential.handleId;
+        try {
+          const material = handleId === undefined
+            ? undefined
+            : broker.consumeForTrustedTransport(handleId);
+          if (handleId !== undefined && !material) {
+            return { ok: false, error: { code: 'unauthenticated', message: 'Credential handle missing or already consumed' } };
+          }
+          return await options.transport(req, material);
+        } finally {
+          if (handleId !== undefined) broker.releaseHandle(handleId);
+        }
       }
     });
 
-    const pageResult = await params.binding.plugin.connector.readPage(ctx, params.request, port);
-    if (!pageResult.ok) return pageResult;
-    if (!isAuth()) {
-      return { ok: false, error: { code: 'revoked', message: 'Authorization revoked before commit' } };
+    try {
+      const pageResult = await params.binding.plugin.connector.readPage(ctx, params.request, port);
+      if (!isAuth()) {
+        return { ok: false, error: { code: 'revoked', message: 'Authorization revoked before commit' } };
+      }
+      if (!pageResult.ok) return pageResult;
+
+      const enterprise = assets.getEnterprisePackage()?.manifest;
+      const mapped = params.binding.plugin.mapper.map({
+        observations: pageResult.value.observations,
+        observedAt,
+        sourceInstanceId: params.binding.sourceInstanceId,
+        ruleSetRef: enterprise ? `${enterprise.packageId}@${enterprise.packageVersion}` : 'builtin',
+        semanticVersionRef: params.binding.plugin.manifest.mapperVersion
+      });
+
+      if (manageCorrelationGraph) {
+        const engine = getOrCreateEngine(params.subject);
+        engine.ingest({
+          requirements: mapped.requirements,
+          tasks: mapped.tasks,
+          codeActivities: mapped.codeActivities,
+          deliveryRecords: mapped.deliveryRecords,
+          linkHints: mapped.linkHints
+        });
+        if (mapped.linkHints && mapped.linkHints.length > 0) {
+          let hintMap = subjectExplicitHints.get(params.subject);
+          if (!hintMap) {
+            hintMap = new Map();
+            subjectExplicitHints.set(params.subject, hintMap);
+          }
+          for (const hint of mapped.linkHints) {
+            hintMap.set(hint.hintId, hint);
+          }
+        }
+      }
+
+      return {
+        ok: true,
+        value: Object.freeze({
+          mapped,
+          coverage: pageResult.value.coverage,
+          ...(pageResult.value.candidateCheckpoint ? { candidateCheckpoint: pageResult.value.candidateCheckpoint } : {})
+        })
+      };
+    } finally {
+      untrackSubjectAbortController(params.subject, opController);
     }
-
-    const enterprise = assets.getEnterprisePackage()?.manifest;
-    const mapped = params.binding.plugin.mapper.map({
-      observations: pageResult.value.observations,
-      observedAt,
-      sourceInstanceId: params.binding.sourceInstanceId,
-      ruleSetRef: enterprise ? `${enterprise.packageId}@${enterprise.packageVersion}` : 'builtin',
-      semanticVersionRef: params.binding.plugin.manifest.mapperVersion
-    });
-
-    const engine = getOrCreateEngine(params.subject);
-    engine.ingest({
-      requirements: mapped.requirements,
-      tasks: mapped.tasks,
-      codeActivities: mapped.codeActivities,
-      deliveryRecords: mapped.deliveryRecords,
-      linkHints: mapped.linkHints
-    });
-
-    return {
-      ok: true,
-      value: Object.freeze({
-        mapped,
-        coverage: pageResult.value.coverage,
-        ...(pageResult.value.candidateCheckpoint ? { candidateCheckpoint: pageResult.value.candidateCheckpoint } : {})
-      })
-    };
   }
 
   function querySubjectGraph(
@@ -370,8 +497,16 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
 
   function revokeSubject(subject: string): void {
     broker.revoke(subject);
+    const activeControllers = subjectAbortControllers.get(subject);
+    if (activeControllers) {
+      subjectAbortControllers.delete(subject);
+      for (const controller of activeControllers) {
+        controller.abort(new Error('Subject authorization revoked'));
+      }
+    }
     subjectEngines.get(subject)?.clear();
     subjectEngines.delete(subject);
+    subjectExplicitHints.delete(subject);
   }
 
   return Object.freeze({

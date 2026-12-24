@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { ADAPTER_SDK_VERSION } from '../../packages/contracts/src/adapter-sdk.ts';
+import { createAdapterFoundation, createLocalCredentialBroker } from '../../packages/worknerve/src/composition/adapter-foundation.ts';
 import { createScopedHttpTransport } from '../../packages/worknerve/src/composition/http-transport.ts';
 import { openPersistentAdapterFoundation } from '../../packages/worknerve/src/composition/persistent-adapter-foundation.ts';
-import { computeManifestDigest } from '../../packages/worknerve/src/domains/integration/asset-registry.ts';
+import { compareSemver, computeManifestDigest } from '../../packages/worknerve/src/domains/integration/asset-registry.ts';
 import {
   createGitLabPlugin,
   createICalendarPlugin,
@@ -951,5 +952,447 @@ test('Full multi-source sync, checkpoints, multi-hop chains, isolated Auth-A/Aut
     assert.equal(f4.listCredentialStatus('li')['acme-gitlab']?.valid, true);
   } finally {
     f4.close();
+  }
+});
+
+test('P0-1: Broker handle cleanup, consume-once, setCredential stale-handle clear, in-flight abort on revoke, versionDrift boundary, and explicitHints preservation', async () => {
+  // 1) Direct broker unit checks: consumeForTrustedTransport, releaseHandle, setCredential clearing stale handles, hydrateGrant.
+  const broker = createLocalCredentialBroker();
+  broker.hydrateGrant('alice', true, 7, 7);
+  assert.equal(broker.isAuthorized('alice', 'epoch-7', 'gen-7'), true);
+  broker.setCredential('alice', 'src-1', { mode: 'token', secret: 'tok-v1' });
+  const h1 = broker.resolve('alice', 'src-1', 'token');
+  assert.equal(h1.ok, true);
+  assert.equal(broker.activeHandleCount(), 1);
+
+  // Updating credential immediately invalidates stale handles for (subject, sourceInstanceId).
+  broker.setCredential('alice', 'src-1', { mode: 'token', secret: 'tok-v2' });
+  assert.equal(broker.activeHandleCount(), 0);
+  assert.equal(broker.consumeForTrustedTransport(h1.value.handleId), undefined);
+
+  const h2 = broker.resolve('alice', 'src-1', 'token');
+  assert.equal(h2.ok, true);
+  assert.equal(broker.activeHandleCount(), 1);
+  assert.equal(broker.consumeForTrustedTransport(h2.value.handleId)?.secret, 'tok-v2');
+  assert.equal(broker.activeHandleCount(), 0);
+  assert.equal(broker.consumeForTrustedTransport(h2.value.handleId), undefined);
+
+  // revoke() clears both stored credentials and active handles.
+  const h3 = broker.resolve('alice', 'src-1', 'token');
+  assert.equal(h3.ok, true);
+  assert.equal(broker.activeHandleCount(), 1);
+  broker.revoke('alice');
+  assert.equal(broker.activeHandleCount(), 0);
+  assert.equal(broker.resolve('alice', 'src-1', 'token').ok, false);
+
+  // 2) Foundation checkInstanceConnection & syncInstancePage: zero handle leak (including on failure),
+  //    versionDrift boundary (gitlab-15.1 vs 15.11.0), in-flight abort on revokeSubject, and explicitHints preserved.
+  let reportedServerVersion = '15.11.0';
+  let transportMode = 'ok';
+  let transportSignalAborted = false;
+  let releasePending;
+
+  const customPlugin = Object.freeze({
+    manifest: Object.freeze({
+      pluginId: 'public.custom-version',
+      pluginVersion: '1.0.0',
+      protocolVersion: '1.0.0-rc.2',
+      sdkVersion: ADAPTER_SDK_VERSION,
+      readOnly: true,
+      supportedAuthModes: Object.freeze(['token']),
+      operations: Object.freeze([{ key: 'custom.read', method: 'GET', readOnly: true }]),
+      capabilities: Object.freeze([{
+        key: 'requirements.read',
+        streamKey: 'custom-req',
+        dependsOn: Object.freeze([]),
+        modes: Object.freeze(['baseline']),
+        cursorContractVersion: 'custom/1',
+        operationKeys: Object.freeze(['custom.read'])
+      }]),
+      mapperVersion: 'custom-map/1'
+    }),
+    connector: Object.freeze({
+      async check(ctx, port) {
+        const res = await port.read('custom.read', { check: true }, ctx.signal);
+        if (!res.ok) return res;
+        return { ok: true, value: Object.freeze({ status: 'ok', serverVersion: reportedServerVersion }) };
+      },
+      async readPage(ctx, req, port) {
+        const res = await port.read('custom.read', req.query, ctx.signal);
+        if (!res.ok) return res;
+        return {
+          ok: true,
+          value: Object.freeze({
+            observations: Object.freeze([{
+              source: Object.freeze({ sourceInstanceId: ctx.sourceInstanceId, resourceType: 'req', externalId: 'REQ-1' }),
+              record: Object.freeze({ id: 'req-1', displayId: 'REQ-1', title: 'Version Check Req' })
+            }]),
+            coverage: 'complete',
+            candidateCheckpoint: 'cp-1'
+          })
+        };
+      }
+    }),
+    mapper: Object.freeze({
+      map(input) {
+        return Object.freeze({
+          requirements: Object.freeze(input.observations.map(obs => Object.freeze({
+            kind: 'work.requirement',
+            id: obs.record.id,
+            displayId: obs.record.displayId,
+            title: obs.record.title,
+            state: Object.freeze({ completion: 'not-complete', sourceState: 'open' }),
+            source: obs.source,
+            evidenceRefs: Object.freeze(['ev:custom-1']),
+            groupKey: 'req'
+          }))),
+          linkHints: Object.freeze([{
+            hintId: 'explicit-hint-1',
+            fromKind: 'work.requirement',
+            fromId: 'req-1',
+            sourceInstanceId: input.sourceInstanceId,
+            relationType: 'depends_on',
+            targetKind: 'work.requirement',
+            matchMode: 'exact-display-id',
+            rawValue: 'REQ-999',
+            ruleId: 'explicit-mapper',
+            evidenceRef: 'ev:explicit-1'
+          }])
+        });
+      }
+    })
+  });
+
+  const foundation = createAdapterFoundation({
+    plugins: [customPlugin],
+    transport: async req => {
+      if (transportMode === 'fail') {
+        return { ok: false, error: { code: 'transient', message: 'simulated transport error' } };
+      }
+      if (transportMode === 'hang') {
+        return await new Promise(resolve => {
+          req.signal.addEventListener('abort', () => {
+            transportSignalAborted = true;
+            resolve({ ok: false, error: { code: 'cancelled', message: 'aborted' } });
+          }, { once: true });
+          releasePending = () => resolve({ ok: true, value: {} });
+        });
+      }
+      return { ok: true, value: {} };
+    }
+  });
+
+  const binding = foundation.bindTopologyInstance({
+    instanceId: 'inst-gl-151',
+    sourceInstanceId: 'gl-151',
+    pluginId: 'public.custom-version',
+    pluginVersion: '1.0.0',
+    label: 'GitLab 15.1',
+    targetPlatformVersion: 'gitlab-15.1',
+    authMode: 'token',
+    allowedHosts: ['gitlab.internal.example'],
+    allowedOperations: ['custom.read'],
+    scopeConfig: {}
+  }, 'requirements.read');
+  assert.equal(binding.ok, true);
+
+  const g1 = foundation.broker.grant('zhou');
+  foundation.broker.setCredential('zhou', 'gl-151', { mode: 'token', secret: 'glpat-secret' });
+  const ac = new AbortController();
+
+  // versionDrift MUST catch gitlab-15.1 vs 15.11.0 (not falsely match prefix '15.1'!).
+  reportedServerVersion = '15.11.0';
+  const driftRes = await foundation.checkInstanceConnection({
+    subject: 'zhou', ...g1, binding: binding.value, runId: 'chk-drift', scopeKey: 's1', signal: ac.signal
+  });
+  assert.equal(driftRes.ok, true);
+  assert.equal(driftRes.value.versionDrift, true);
+  assert.equal(foundation.broker.activeHandleCount(), 0);
+
+  // Segment-boundary matches: 15.1.0 and 15.1-ee do NOT drift for gitlab-15.1.
+  for (const okVer of ['15.1', '15.1.0', '15.1-ee']) {
+    reportedServerVersion = okVer;
+    const okRes = await foundation.checkInstanceConnection({
+      subject: 'zhou', ...g1, binding: binding.value, runId: `chk-${okVer}`, scopeKey: 's1', signal: ac.signal
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.value.versionDrift, false, `Expected no versionDrift for ${okVer}`);
+    assert.equal(foundation.broker.activeHandleCount(), 0);
+  }
+
+  // Failed transport also releases handle cleanly.
+  transportMode = 'fail';
+  const failedSync = await foundation.syncInstancePage({
+    subject: 'zhou', ...g1, binding: binding.value,
+    request: { capabilityKey: 'requirements.read', mode: 'baseline', query: {} },
+    runId: 'sync-fail', scopeKey: 's1', signal: ac.signal
+  });
+  assert.equal(failedSync.ok, false);
+  assert.equal(foundation.broker.activeHandleCount(), 0);
+
+  // Successful sync records explicitHints; rebuilding enterprise rules preserves them!
+  transportMode = 'ok';
+  const okSync = await foundation.syncInstancePage({
+    subject: 'zhou', ...g1, binding: binding.value,
+    request: { capabilityKey: 'requirements.read', mode: 'baseline', query: {} },
+    runId: 'sync-ok', scopeKey: 's1', signal: ac.signal
+  });
+  assert.equal(okSync.ok, true);
+  assert.equal(foundation.broker.activeHandleCount(), 0);
+
+  const enterpriseManifest = Object.freeze({
+    formatVersion: '1',
+    packageId: 'acme-ent',
+    packageVersion: '1.0.0',
+    scope: 'enterprise',
+    protocolVersion: '1.0.0-rc.2',
+    sdkVersion: ADAPTER_SDK_VERSION,
+    plugins: Object.freeze([{ pluginId: 'public.custom-version', pluginVersion: '1.0.0' }]),
+    topology: Object.freeze([]),
+    semantics: Object.freeze([]),
+    correlationRules: Object.freeze([]),
+    identityRules: Object.freeze([]),
+    standards: Object.freeze([]),
+    authorities: Object.freeze([]),
+    consumptionHints: Object.freeze([]),
+    fixtures: Object.freeze([]),
+    evidenceRefs: Object.freeze(['ev:1'])
+  });
+  const entInstall = await foundation.installAssetPackage(enterpriseManifest, {
+    approvedDigest: await computeManifestDigest(enterpriseManifest),
+    approvedBy: 'maintainer',
+    approvedAt: '2026-12-24T01:00:00Z'
+  });
+  assert.equal(entInstall.ok, true);
+  const afterRebuild = foundation.querySubjectGraph('zhou', g1.accessEpoch, g1.generation);
+  assert.equal(afterRebuild.ok, true);
+  assert.ok(afterRebuild.value.unresolvedHints.some(h => h.hintId === 'explicit-hint-1'));
+
+  // In-flight sync is immediately aborted when revokeSubject('zhou') runs!
+  transportMode = 'hang';
+  const pendingSync = foundation.syncInstancePage({
+    subject: 'zhou', ...g1, binding: binding.value,
+    request: { capabilityKey: 'requirements.read', mode: 'baseline', query: {} },
+    runId: 'sync-hang', scopeKey: 's1', signal: ac.signal
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  foundation.revokeSubject('zhou');
+  const abortedResult = await pendingSync;
+  assert.equal(transportSignalAborted, true);
+  assert.equal(abortedResult.ok, false);
+  assert.equal(abortedResult.error.code, 'revoked');
+  assert.equal(foundation.broker.activeHandleCount(), 0);
+  if (releasePending) releasePending();
+});
+
+test('P0-4 & P0-5: .writer exclusive lock, startup crash-leftover purge, multi-scope checkpoints, and dependsOnEnterprise.minVersion semver', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wn-af-p04-p05-'));
+  const businessDbPath = join(dir, 'enterprise-adapter.sqlite');
+  const credentialDbPath = join(dir, 'personal-credentials.sqlite');
+  const intranet = await startSimulatedIntranet();
+  t.after(async () => {
+    await intranet.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1) Pure numeric semver check sanity.
+  assert.ok(compareSemver('1.2.0', '1.1.0') > 0);
+  assert.ok(compareSemver('1.10.0', '1.2.0') > 0);
+  assert.ok(compareSemver('1.0.0', '1.1.0') < 0);
+  assert.ok(compareSemver('1.1.0-rc.1', '1.1.0') < 0);
+  assert.equal(compareSemver('1.1.0', '1.1.0'), 0);
+
+  // 2) Concurrent second openAdapterFoundationStore is rejected by `.writer` exclusive lock.
+  const store1 = openAdapterFoundationStore(businessDbPath, credentialDbPath);
+  assert.throws(
+    () => openAdapterFoundationStore(businessDbPath, credentialDbPath),
+    /locked|busy/i
+  );
+  store1.close();
+
+  // After close(), reopening succeeds cleanly.
+  const store2 = openAdapterFoundationStore(businessDbPath, credentialDbPath);
+  store2.close();
+
+  // 3) dependsOnEnterprise.minVersion rejects older enterprise version, accepts >= minVersion.
+  const transport = createIntranetTransport(intranet);
+  const plugins = createPlugins();
+  const f1 = await openPersistentAdapterFoundation({ businessDbPath, credentialDbPath, plugins, transport });
+
+  // Concurrent second openPersistentAdapterFoundation also fails closed while f1 holds `.writer`.
+  await assert.rejects(
+    () => openPersistentAdapterFoundation({ businessDbPath, credentialDbPath, plugins, transport }),
+    /locked|busy/i
+  );
+
+  const entV100 = buildEnterpriseManifest(intranet, '1.0.0');
+  const entV100Res = await f1.installAssetPackage(entV100, {
+    approvedDigest: await computeManifestDigest(entV100),
+    approvedBy: 'maintainer-alice',
+    approvedAt: '2026-12-24T01:00:00Z'
+  });
+  assert.equal(entV100Res.ok, true);
+
+  const sysNeedsV110 = Object.freeze({
+    ...buildSystemManifest('billing-core', '1.0.0'),
+    dependsOnEnterprise: Object.freeze({ packageId: 'acme-enterprise-substrate', minVersion: '1.1.0' })
+  });
+  const rejectedSys = await f1.installAssetPackage(sysNeedsV110, {
+    approvedDigest: await computeManifestDigest(sysNeedsV110),
+    approvedBy: 'maintainer-alice',
+    approvedAt: '2026-12-24T01:05:00Z'
+  });
+  assert.equal(rejectedSys.ok, false);
+  assert.equal(rejectedSys.error.code, 'unsupported');
+  assert.equal(f1.assets.getSystemPackage('billing-core'), undefined);
+
+  // Upgrade enterprise to 1.10.0 (>= 1.2.0 and >= 1.1.0 numerically!) and verify system package now installs.
+  const entV1100 = buildEnterpriseManifest(intranet, '1.10.0');
+  const entV1100Res = await f1.installAssetPackage(entV1100, {
+    approvedDigest: await computeManifestDigest(entV1100),
+    approvedBy: 'maintainer-alice',
+    approvedAt: '2026-12-24T01:10:00Z'
+  });
+  assert.equal(entV1100Res.ok, true);
+
+  const sysNeedsV120 = Object.freeze({
+    ...buildSystemManifest('billing-core', '1.0.1'),
+    dependsOnEnterprise: Object.freeze({ packageId: 'acme-enterprise-substrate', minVersion: '1.2.0' })
+  });
+  const acceptedSys = await f1.installAssetPackage(sysNeedsV120, {
+    approvedDigest: await computeManifestDigest(sysNeedsV120),
+    approvedBy: 'maintainer-alice',
+    approvedAt: '2026-12-24T01:12:00Z'
+  });
+  assert.equal(acceptedSys.ok, true);
+
+  // 4) Multi-scope checkpoints (project-a vs project-b) on the SAME sourceInstanceId stay isolated!
+  const zhouGrant = f1.grant('zhou');
+  f1.setCredential('zhou', 'acme-gitlab', { mode: 'token', secret: intranet.credentials.gitlabToken });
+  const gitlabTopology = entV1100.topology.find(item => item.sourceInstanceId === 'acme-gitlab');
+  const gitlabBinding = f1.bindTopologyInstance(gitlabTopology, 'code.read');
+  assert.equal(gitlabBinding.ok, true);
+  const ac = new AbortController();
+
+  const syncA = await f1.syncInstancePage({
+    subject: 'zhou',
+    ...zhouGrant,
+    binding: gitlabBinding.value,
+    request: { capabilityKey: 'code.read', mode: 'baseline', query: { project: 'pay', resource: 'branches' } },
+    runId: 'run-gl-a',
+    scopeKey: 'project-a',
+    signal: ac.signal
+  });
+  assert.equal(syncA.ok, true);
+  assert.equal(f1.broker.activeHandleCount(), 0);
+
+  const syncB = await f1.syncInstancePage({
+    subject: 'zhou',
+    ...zhouGrant,
+    binding: gitlabBinding.value,
+    request: { capabilityKey: 'code.read', mode: 'baseline', query: { project: 'pay', resource: 'commits' } },
+    runId: 'run-gl-b',
+    scopeKey: 'project-b',
+    signal: ac.signal
+  });
+  assert.equal(syncB.ok, true);
+  assert.equal(f1.broker.activeHandleCount(), 0);
+
+  const cpA1 = f1.getCheckpoint('zhou', 'acme-gitlab', 'code.read', 'project-a');
+  const cpB1 = f1.getCheckpoint('zhou', 'acme-gitlab', 'code.read', 'project-b');
+  assert.ok(cpA1);
+  assert.ok(cpB1);
+  assert.equal(cpA1.scopeKey, 'project-a');
+  assert.equal(cpB1.scopeKey, 'project-b');
+  assert.notEqual(cpA1.cursor, cpB1.cursor);
+
+  // Also create and revoke subject 'ghost' to test crash-leftover startup self-healing.
+  f1.grant('ghost');
+  f1.revokeSubject('ghost');
+  f1.close();
+
+  // Simulate a crash leftover in SQLite where grant.active === 0 for 'ghost',
+  // yet synced_entities, synced_link_hints, source_checkpoints, and personal_credentials still have stale rows!
+  const rawBiz = new DatabaseSync(businessDbPath);
+  const rawCred = new DatabaseSync(credentialDbPath);
+  try {
+    rawBiz.prepare(`
+      INSERT INTO synced_entities (subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at)
+      VALUES ('ghost', 'work.requirement', 'req-ghost-1', 'acme-portal', ?, '2026-12-24T01:00:00Z')
+    `).run(JSON.stringify({
+      kind: 'work.requirement',
+      id: 'req-ghost-1',
+      displayId: 'REQ-GHOST-1',
+      title: 'Must Never Resurrect',
+      state: { completion: 'not-complete', sourceState: '30' },
+      source: { sourceInstanceId: 'acme-portal', resourceType: 'portal.requirement', externalId: 'REQ-GHOST-1' },
+      evidenceRefs: ['ev:ghost'],
+      groupKey: 'req-status'
+    }));
+    rawBiz.prepare(`
+      INSERT INTO synced_link_hints (subject, hint_id, payload_json)
+      VALUES ('ghost', 'hint-ghost-1', ?)
+    `).run(JSON.stringify({
+      hintId: 'hint-ghost-1',
+      fromKind: 'work.requirement',
+      fromId: 'req-ghost-1',
+      sourceInstanceId: 'acme-portal',
+      relationType: 'related_to',
+      targetKind: 'work.requirement',
+      matchMode: 'exact-id',
+      rawValue: 'req-ghost-2',
+      ruleId: 'ghost-rule'
+    }));
+    rawBiz.prepare(`
+      INSERT INTO source_checkpoints (subject, source_instance_id, capability, scope_key, cursor, updated_at)
+      VALUES ('ghost', 'acme-portal', 'requirements.read', 'default', 'ghost-cp-1', '2026-12-24T01:00:00Z')
+    `).run();
+    rawCred.prepare(`
+      INSERT INTO personal_credentials (subject, source_instance_id, auth_mode, payload_json, expires_at, updated_at)
+      VALUES ('ghost', 'acme-gitlab', 'token', ?, NULL, '2026-12-24T01:00:00Z')
+    `).run(JSON.stringify({ mode: 'token', secret: 'leaked-ghost-token' }));
+  } finally {
+    rawBiz.close();
+    rawCred.close();
+  }
+
+  // Reopen: startup MUST skip & purge all leftover 'ghost' rows AND preserve both 'project-a' & 'project-b' checkpoints!
+  const f2 = await openPersistentAdapterFoundation({ businessDbPath, credentialDbPath, plugins, transport });
+  try {
+    // Multi-scope checkpoints survived restart independently!
+    const cpA2 = f2.getCheckpoint('zhou', 'acme-gitlab', 'code.read', 'project-a');
+    const cpB2 = f2.getCheckpoint('zhou', 'acme-gitlab', 'code.read', 'project-b');
+    assert.equal(cpA2?.cursor, cpA1.cursor);
+    assert.equal(cpB2?.cursor, cpB1.cursor);
+    assert.equal(cpA2?.scopeKey, 'project-a');
+    assert.equal(cpB2?.scopeKey, 'project-b');
+
+    // 'ghost' remains inactive with zero checkpoints and zero credentials.
+    assert.equal(f2.getGrant('ghost')?.active, false);
+    assert.equal(f2.listCheckpoints('ghost').length, 0);
+    assert.deepEqual(f2.listCredentialStatus('ghost'), {});
+
+    // Even after re-granting 'ghost', ZERO crash-leftover entities/hints/credentials resurrect!
+    const ghostNewGrant = f2.grant('ghost');
+    const ghostGraph = f2.querySubjectGraph('ghost', ghostNewGrant.accessEpoch, ghostNewGrant.generation);
+    assert.equal(ghostGraph.ok, true);
+    assert.equal(ghostGraph.value.requirements.length, 0);
+    assert.equal(ghostGraph.value.unresolvedHints.length, 0);
+    assert.equal(f2.broker.resolve('ghost', 'acme-gitlab', 'token').ok, false);
+  } finally {
+    f2.close();
+  }
+
+  // Verify SQLite tables on disk were actually purged of 'ghost' leftover rows.
+  const verifyBiz = new DatabaseSync(businessDbPath, { readOnly: true });
+  const verifyCred = new DatabaseSync(credentialDbPath, { readOnly: true });
+  try {
+    assert.equal(verifyBiz.prepare("SELECT COUNT(*) AS c FROM synced_entities WHERE subject = 'ghost'").get().c, 0);
+    assert.equal(verifyBiz.prepare("SELECT COUNT(*) AS c FROM synced_link_hints WHERE subject = 'ghost'").get().c, 0);
+    assert.equal(verifyBiz.prepare("SELECT COUNT(*) AS c FROM source_checkpoints WHERE subject = 'ghost'").get().c, 0);
+    assert.equal(verifyCred.prepare("SELECT COUNT(*) AS c FROM personal_credentials WHERE subject = 'ghost'").get().c, 0);
+  } finally {
+    verifyBiz.close();
+    verifyCred.close();
   }
 });
