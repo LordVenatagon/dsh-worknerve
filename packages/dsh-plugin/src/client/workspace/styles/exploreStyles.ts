@@ -30,6 +30,8 @@ export const exploreStyles = `
   & .wn-phase-name { font-weight: 650; font-size: 17px; color: var(--route); overflow-wrap: anywhere }
   & .wn-phase-total { font-size: 12px; color: var(--muted); white-space: nowrap; gap: 2px }
   & .wn-relevant { align-self: flex-start; font-size: 12px; color: var(--accent); gap: 5px; min-height: 22px }
+  & .wn-relevant[data-tone=blocked], & .wn-life-heading .wn-relevant[data-tone=blocked] { color: var(--warning) }
+  & .wn-relevant[data-tone=fail], & .wn-life-heading .wn-relevant[data-tone=fail] { color: var(--danger) }
   & .wn-parent-name button:hover, & .wn-work-name button:hover, & .wn-asset:hover { color: var(--accent); text-decoration: underline }
   & .wn-parent-axis { position: relative; min-width: 0; overflow: hidden; background: color-mix(in srgb,var(--route) 3%,transparent) }
   & .wn-stage-time, & .wn-parent-delivery { top: 3px; height: 26px; position: absolute; transform: translateX(-50%);
@@ -180,6 +182,8 @@ export const exploreStyles = `
   & .wn-life-heading strong { font-size: 18px; line-height: 1.3; color: var(--text) }
   & .wn-life-heading > div { display: flex; gap: 8px; font-size: 12px; align-items: center; flex-wrap: wrap }
   & .wn-life-heading button { color: var(--accent) }
+  & .wn-life-heading button[data-tone=blocked] { color: var(--warning) }
+  & .wn-life-heading button[data-tone=fail] { color: var(--danger) }
   & .wn-life-heading [data-change] { color: var(--warning) }
   & .wn-parent-axis { min-height: 125px }
   & .wn-stage-caption { position: absolute; top: 6px; height: 21px; transform: translateX(-50%);
@@ -258,7 +262,7 @@ export const exploreStyles = `
     opacity: .55; pointer-events: none }
   & .wn-record-caption .wn-leader { top: 100%; color: var(--tone) }
   & .wn-phase-preview { position: absolute; top: 102px; z-index: 4; border: 1px solid var(--line);
-    border-radius: 10px; background: var(--paper); padding: 16px; box-shadow: var(--shadow); width: min(75%,300px);
+    border-radius: 11px; background: var(--paper); padding: 14px 16px; box-shadow: var(--shadow); width: min(75%,300px);
     display: flex; flex-direction: column; align-items: stretch; gap: 7px; pointer-events: none }
   & .wn-phase-preview.wn-phase-edge { width: auto; height: auto; color: var(--muted) }
   & .wn-phase-preview > i { height: 3px; background: var(--route); border-radius: 3px }

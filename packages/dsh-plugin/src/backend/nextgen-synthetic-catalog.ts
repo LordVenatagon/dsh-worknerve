@@ -9,6 +9,10 @@ export type PhaseKind = 'discovery' | 'design' | 'implementation' | 'verificatio
 type TaskPair = readonly [string, string];
 
 const TASK_CATALOG: Readonly<Record<string, Readonly<Partial<Record<PhaseKind, TaskPair>>>>> = {
+  'R-101': {
+    verification: ['跑通候选版本回归验证并归档构件', '复核回退演练日志与缺失证据清单'],
+    release: ['核对发布检查清单全部依据与窗口', '完成候选版本上线审批与值班签收']
+  },
   'R-102': {
     discovery: ['盘点供应商资质变更类型与复用规则', '确认采购复核驳回与到期预警口径'],
     design: ['设计资质材料增量复核状态机', '评审即将到期提醒与历史附件继承方案'],
@@ -27,7 +31,9 @@ const TASK_CATALOG: Readonly<Record<string, Readonly<Partial<Record<PhaseKind, T
   },
   'R-104': {
     discovery: ['核对源库与目标库客户主表字段映射', '确认分批迁移窗口与失败重试上限'],
-    design: ['设计增量批次断点与回执核对方案', '评审全量快照回退与业务停写策略']
+    design: ['设计增量批次断点与回执核对方案', '评审全量快照回退与业务停写策略'],
+    release: ['核对迁移测试结论与发布窗口条件', '完成业务确认与上线审批复核'],
+    operations: ['巡检迁移后首日读写与回执零差异', '归档客户迁移演练与回滚复盘报告']
   },
   'R-105': {
     discovery: ['汇总近两季高优故障发生与恢复时间线', '梳理 MTTR 瓶颈与值班升级断层'],
@@ -86,7 +92,7 @@ const TASK_CATALOG: Readonly<Record<string, Readonly<Partial<Record<PhaseKind, T
   },
   'R-113': {
     discovery: ['盘点身份绑定与解绑审计事件口径', '确认审计留存周期与合规检索要求'],
-    design: ['设计审计日志 Schema 与幂等写入链路', '评审敏感字段脱敏与检索索引方案'],
+    design: ['设计审计日志 Schema 与幂等写入链路', '评审敏感字段脱敏与检索索引'],
     implementation: ['实现身份绑定事件采集与审计落库', '对接审计查询接口与异常绑定告警']
   },
   'R-114': {
@@ -319,6 +325,46 @@ export function syntheticBriefText(reqId: string): string | undefined {
 
 export function syntheticReportInfo(reqId: string): { suffix: string; text: string } | undefined {
   return REPORT_CATALOG[reqId];
+}
+
+const AGENT_SUMMARIES: Readonly<Record<string, string>> = {
+  'R-102': '对照近半年资质变更样本，30 天内未变动的营业执照与合规声明可直接复用；15 天内到期项仍需采购人工复核。',
+  'R-103': '已巡检重复回执与金额差异链路，联合对账键可过滤重复推送；字段冲突条目保持隔离，待财务核销确认。',
+  'R-104': '增量迁移与批次控制台已完成开发交付，当前阻塞集中在迁移测试的数据一致性复测与异常回退演练快照。',
+  'R-105': '告警平台三时点数据已可对齐故障单，复盘改进项的跨组逾期提醒口径仍需可靠性与研发负责人确认。',
+  'R-106': '多区域切换顺序与探针熔断阈值已梳理完毕，主交易区回退责任矩阵及区域验收清单尚待补齐确认。',
+  'R-107': '已识别 18 个高危角色与 6 个服务账号的权限漂移风险，2 个跨区历史服务账号归属仍待团队负责人核实。',
+  'R-108': '分片拉取与去重队列在压测中消除了分页积压，断网续传游标保护需在 5 倍峰值演练后复核最终证据。',
+  'R-109': '30 天热库与 180 天冷归档分层预计降低 42% 热存储占用，清理干跑前仍需核对在途审计单绑定关系。',
+  'R-110': '弱网离线队列已覆盖断网续传与防重提交，单据服务端版本冲突时的手动确认流程仍待试点验证。',
+  'R-111': '合同变更发件箱与死信重放链路已梳理完成，法务与交付侧差异化通知字段待评审定稿。',
+  'R-112': '字段完整度观察模式已隔离缺失负责人与缺失日期样本，未知态保持原样，不自动填充默认值。',
+  'R-113': '审计表分区与幂等写入初稿已完成；敏感身份标识脱敏哈希盐值轮换策略待安全审查员签收后即可启动实施。',
+  'R-114': '已定位 4 处跨团队同步循环依赖，异步契约双写过渡与熔断降级方案待各上游负责人共同确认。',
+  'R-115': '发布窗口主时区换算与封网拦截规则已对齐，P0 紧急变更双人复核留痕流程待流水线联调验证。',
+  'R-116': '该需求来源覆盖尚未完整确认，知识库增量同步范围与排期字段保持未知，待接入补齐后再更新观察。',
+  'R-117': '已核对主视图与抽屉键盘焦点回位路径，深浅主题下边缘对比度与 ARIA 播报记录归档完毕。',
+  'R-118': '近 30 天脱敏样本双跑比对显示核心字段与时区格式一致，旧模板下线前已留存逐条核对记录。',
+  'R-119': '首批 120 万条历史归档事件分片摘要校验一致，只读回查权限边界与响应耗时均在基线以内。',
+  'R-120': '非核心测试环境夜间休眠策略已验证冷启动耗时，压测白名单免休眠锁按期释放且成本报表归因正常。',
+  'R-121': '多租户单点登录回调签名校验与停用会话即时失效已归档复核，应急恢复通道受 MFA 审计保护。',
+  'R-122': '年度四大容灾演练剧本指标已汇总复盘，发布回退中的值班升级延迟项已转入下季可靠性改进清单。'
+};
+
+const SECONDARY_EVIDENCE_LABELS: Readonly<Record<string, string>> = {
+  'R-101': '发布决策 · 候选构建与回退核验记录',
+  'R-106': '发布决策 · 区域灰度闸门核对记录',
+  'R-111': '实施与集成 · 发件箱投递压测记录',
+  'R-116': '运行与复盘 · 同步覆盖抽检记录',
+  'R-121': '实施与集成 · 多租户 SSO 回调验证记录'
+};
+
+export function syntheticAgentSummary(reqId: string, fallback: string): string {
+  return AGENT_SUMMARIES[reqId] ?? fallback;
+}
+
+export function syntheticSecondaryEvidenceLabel(reqId: string, fallback: string): string {
+  return SECONDARY_EVIDENCE_LABELS[reqId] ?? fallback;
 }
 
 export type WorklogSeed = Readonly<{

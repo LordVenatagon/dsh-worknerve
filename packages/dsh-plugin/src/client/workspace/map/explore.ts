@@ -23,8 +23,12 @@ function spot(ui: UI, focus: Focus) {
   // recommendation on its existing material, or here if it lives upstream.
   if (!ui.nav.gutter && focus.branch && !mark.alternative && !mark.fixed
       && focus.branch.leaves.some(l => l.kind !== 'person' && keyOf(l) === keyOf(mark.target))) return null;
+  const mt = mark.target.kind === 'task' ? v.tasks.get(mark.target.id) : undefined;
+  const mTone = mt ? tone(v.result(mt)) : undefined;
+  const risky = mTone === 'fail' || mTone === 'blocked';
   return h('button', { type: 'button', className: 'wn-relevant', 'data-spot': mark.target.id,
-    title: mark.reason, onClick: () => read(mark) }, icon(h, mark.target.kind, 14), mark.label);
+    'data-tone': risky ? mTone : undefined, title: mark.reason, onClick: () => read(mark) },
+    icon(h, risky ? 'alert' : mark.target.kind, 14), mark.label);
 }
 
 export function phaseRail(ui: UI, showAll: () => void, hide: () => void) {

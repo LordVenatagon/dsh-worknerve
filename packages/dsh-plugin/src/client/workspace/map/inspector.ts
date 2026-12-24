@@ -300,7 +300,7 @@ export function inspector(ui: UI, target: Target, back: () => void, close: () =>
       reader && revisions.length > 0 && h('div', { className: 'wn-version-switch' }, revisions),
       h('span', { className: 'wn-fill' }),
       dockable && h('button', { type: 'button', className: 'wn-shortcut wn-dock-toggle', 'data-dock-toggle': '',
-        'aria-pressed': docked, onClick: () => ui.toggleDockedReader?.(),
+        'aria-pressed': !docked, onClick: () => ui.toggleDockedReader?.(),
         title: docked ? (en ? 'Switch to centered reading' : '切换居中阅读') : (en ? 'Dock beside the map to compare' : '贴边对照地图') },
         icon(h, 'expand', 14), docked ? (en ? 'Centered' : '居中阅读') : (en ? 'Dock' : '贴边对照')),
       !replaced && !target.cluster && canCompare(kind) && h('button', { type: 'button', className: 'wn-shortcut wn-compare-toggle',

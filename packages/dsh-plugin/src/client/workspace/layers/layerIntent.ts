@@ -1,5 +1,5 @@
 import type { CameraDriver } from '../camera/camera.ts';
-import { keyOf, md, phaseState, taskName } from '../domain/data.ts';
+import { md, phaseState, taskName } from '../domain/data.ts';
 import { eventText } from '../domain/eventLinks.ts';
 import { clamp } from '../domain/geometry.ts';
 import { tone } from '../domain/moments.ts';
@@ -13,7 +13,7 @@ import { finishLabel } from '../domain/signals.ts';
 import { icon, type UI } from '../shell/ui.ts';
 
 const overviewSubjects = '[data-stage-span],[data-short-span],[data-current],[data-requirement],[data-change],[data-layer-row],[data-layer-group]';
-const exploreSubjects = '[data-duration],[data-map-task],[data-marker],[data-tick],[data-deadline],[data-planned],[data-plan-caption],[data-when],[data-record-group],[data-stage-time],[data-next-task],[data-go]';
+const exploreSubjects = '[data-duration],[data-map-task],[data-marker],[data-tick],[data-deadline],[data-planned],[data-plan-caption],[data-when],[data-record-group],[data-stage-time],[data-next-task],[data-go],[data-life-task],[data-life-material],[data-life-update],[data-phase-field],[data-phase],.wn-life-caption';
 const subjects = overviewSubjects + ',' + exploreSubjects;
 
 let sequence = 0;
@@ -143,6 +143,15 @@ function taskPreview(ui: UI, taskId: string, focusNote?: string): PreviewModel |
   };
 }
 
+function sourceLabel(source: string | undefined, en: boolean): string {
+  if (!source) return '';
+  if (source === 'synthetic-worklog') return en ? 'Worklog' : '工作日志';
+  if (source === 'synthetic-ci') return en ? 'CI check' : 'CI 验证';
+  if (source === 'worknerve-nextgen-synthetic' || source === 'synthetic-event-feed') return en ? 'Source feed' : '系统观察';
+  if (source === 'worknerve-synthetic-requirements') return en ? 'Requirements source' : '需求来源';
+  return source;
+}
+
 function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
   const { nav, v } = ui;
   const data = anchor.dataset;
@@ -163,8 +172,8 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
     };
   }
 
-  // 2. Event or asset marker on a task track
-  const markerId = data.tick || data.marker;
+  // 2. Event or asset marker on a task track or lifecycle timeline
+  const markerId = data.tick || data.marker || data.lifeUpdate || data.lifeMaterial;
   if (markerId) {
     const ev = v.events.get(markerId);
     if (ev) {
@@ -173,14 +182,15 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
       const info = branch?.kind === 'task' ? eventText(v, branch, ev) : undefined;
       const status = info?.state || '';
       const scope = [ev.environment, ev.version].filter(Boolean).join(' · ');
+      const src = sourceLabel(ev.source, en);
       const facts: PreviewFact[] = [];
-      if (scope || ev.source) {
+      if (scope || src) {
         facts.push({
           key: ev.id + '/src',
           id: ev.id,
           icon: ev.type === 'blocked' || ev.type === 'test-failed' ? 'alert' : 'event',
-          title: scope || ev.source || msg('来源记录'),
-          detail: ev.source && scope ? ev.source : v.time(ev.at).slice(11, 16),
+          title: scope || src,
+          detail: scope && src ? src : '',
           risk: ev.type === 'blocked' || ev.type === 'test-failed'
         });
       }
@@ -221,29 +231,51 @@ function explorePreview(ui: UI, anchor: HTMLElement): PreviewModel | null {
     }
     const evd = v.evidence.get(markerId);
     if (evd) {
+      const src = sourceLabel(evd.source, en);
       return {
         target: evd.id,
         title: evd.label,
         badge: msg('证据'),
         meta: evd.observedAt ? v.time(evd.observedAt).slice(5, 16).replace('-', '/') : undefined,
-        summary: evd.source ? tr('来源 · ', 'Source · ') + evd.source : tr('支持任务证据', 'Supporting task evidence'),
+        summary: src ? tr('来源 · ', 'Source · ') + src : tr('支持任务证据', 'Supporting task evidence'),
         facts: []
       };
     }
   }
 
-  // 3. Task duration bar, nameplate, milestone, or date chip
-  const taskId = data.duration ?? data.mapTask ?? data.deadline ?? data.planned ?? data.planCaption ?? data.nextTask
-    ?? (anchor.classList.contains('wn-when') ? anchor.closest<HTMLElement>('[data-task-line]')?.dataset.taskLine : undefined);
+  // 3. Reschedule badge in Lifecycle header
+  if (data.change) {
+    const req = v.req.get(data.change);
+    const last = req?.changes.at(-1);
+    if (req && last) {
+      return {
+        target: req.id + '/change/' + (req.changes.length - 1),
+        title: req.title,
+        badge: tr('改期 ', 'Moved ') + req.changes.length,
+        badgeTone: 'blocked',
+        meta: req.id,
+        summary: `${md(last.prior)} → ${md(last.next)}` + (last.basis?.label ? ' · ' + last.basis.label : ''),
+        facts: []
+      };
+    }
+  }
+
+  // 4. Task duration bar, nameplate, milestone, lifecycle task, or date chip.
+  // Guard `data.planned` with `v.tasks.has(...)` because `.wn-interval` and
+  // `.wn-life-run` emit boolean `data-planned="true"|"false"`.
+  const plannedTaskId = data.planned && v.tasks.has(data.planned) ? data.planned : undefined;
+  const taskId = data.duration ?? data.mapTask ?? data.lifeTask ?? data.deadline ?? plannedTaskId
+    ?? data.planCaption ?? data.nextTask ?? data.when;
   if (taskId) {
-    const note = data.planned || data.planCaption
+    const note = plannedTaskId || data.planCaption
       ? (v.tasks.get(taskId)?.plannedDate ? msg('原计划 ') + md(v.tasks.get(taskId)!.plannedDate!) : undefined)
       : data.nextTask ? tr('后续依赖 · 点击跳转', 'Downstream dependency · click to open') : undefined;
     return taskPreview(ui, taskId, note);
   }
 
-  // 4. Parent stage header / ribbon or adjacent stage / dependency link
-  const stageOrGoId = data.stageTime ?? data.stageSpan ?? data.go;
+  // 5. Parent stage header / ribbon, lifecycle stage row, or adjacent stage / dependency link
+  const stageOrGoId = data.stageTime ?? data.stageSpan ?? data.phaseField ?? data.phase ?? data.go
+    ?? (anchor.classList.contains('wn-life-caption') ? data.label : undefined);
   if (stageOrGoId) {
     const node = nav.nodes.get(stageOrGoId);
     if (node?.kind === 'task') {

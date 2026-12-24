@@ -58,7 +58,7 @@ function datedMaterial(ui: UI, route: Route, finish: number) {
       const members = group.slice().reverse().map(p => p.f.target);
       return h('button', { type: 'button', key: id, className: 'wn-life-material', 'data-place': req,
         'data-life-material': f.target.id, 'data-kind': f.target.kind, 'data-unread': group.some(p => ui.unread.has(p.f.key)),
-        style: { left: center, width: size }, title: hint, 'aria-label': hint,
+        style: { left: center, width: size }, 'aria-label': hint,
         onClick: () => open(members.length === 1 ? f.target : { ...f.target, cluster: members }) },
         icon(h, f.target.kind, 14), h('span', null, caption(f)), members.length > 1 && h('b', null, '+' + (members.length - 1)),
         h('svg', { className: 'wn-fact-stem', 'aria-hidden': true }, group.map(p => {
@@ -99,7 +99,7 @@ export function lifecycle(ui: UI, route: Route) {
     const hint = phaseHint(route, s);
     return h('button', { type: 'button', key: s.id, 'data-place': s.id,
       'data-phase': !ownsDate(s) ? s.id : undefined, 'data-same-day': !ownsDate(s) ? s.dateAnchor : undefined,
-      title: hint, 'aria-label': hint, className: 'wn-stage-caption', style: { left }, onClick: () => enter(s) },
+      'aria-label': hint, className: 'wn-stage-caption', style: { left }, onClick: () => enter(s) },
       h('span', null, s.source.title),
       h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M0 0 L' + (anchor - left) + ' ' + (center - 38), stroke: 'currentColor', fill: 'none' })));
@@ -117,7 +117,7 @@ export function lifecycle(ui: UI, route: Route) {
     const name = taskName(t, s.source);
     const hint = [name, term(status), interval && intervalLabel(interval), stamp, t.ownerIds.map(v.name).join('、')].filter(Boolean).join(' · ');
     const action = { type: 'button', 'data-life-task': b.id, 'data-place': b.id, 'data-tone': tone(status),
-      title: hint, 'aria-label': hint, onClick: () => ui.visit(b) };
+      'aria-label': hint, onClick: () => ui.visit(b) };
     const content = [
       mine && h('small', { className: 'wn-self' }, msg('我')),
       h('b', null, name),
@@ -140,7 +140,7 @@ export function lifecycle(ui: UI, route: Route) {
     const later = afterHours ? x(observed * unit) : undefined;
     return h('div', { key: b.id, className: 'wn-life-run', 'data-tone': tone(status), 'data-place': b.id,
       'data-planned': actual == null && end != null, 'data-before': before },
-      interval && h('button', { type: 'button', className: 'wn-life-duration', 'data-duration': b.id, 'data-place': b.id, title: hint,
+      interval && h('button', { type: 'button', className: 'wn-life-duration', 'data-duration': b.id, 'data-place': b.id,
         style: { left: from, width: x(interval.to * unit) - from }, onClick: action.onClick, 'aria-label': hint, tabIndex: -1 }),
       !off && h('i', { 'data-life-pin': b.id, 'data-date': n, style: { left: at } }),
       h('button', { ...action, className: 'wn-life-work', style: {
@@ -149,7 +149,7 @@ export function lifecycle(ui: UI, route: Route) {
       } }, at < 0 && '←', ...content,
         (off || dateGap || end == null) && h('small', null, stamp), at > w && '→'),
       later != null && event && ui.layers.includes(r.id, 'event', event.id) && later >= 0 && later <= w && h('button', { type: 'button',
-        className: 'wn-life-update', style: { left: later }, title: hint + ' · ' + v.time(event.at) + ' ' + event.label,
+        className: 'wn-life-update', style: { left: later }, 'aria-label': hint + ' · ' + v.time(event.at) + ' ' + event.label,
         'data-life-update': event.id, onClick: () => ui.followEvent(b.id, event.id) },
         icon(h, 'event', 14), w - later > 131 && msg('后续记录 ') + md(v.time(event.at).slice(0, 10))));
   }
@@ -162,7 +162,7 @@ export function lifecycle(ui: UI, route: Route) {
     return h('section', { key: s.id, className: 'wn-life-stage', 'data-life-stage': s.id, 'data-place': s.id,
       'data-state': p.state },
       h('div', { className: 'wn-life-name' },
-        h('button', { className: 'wn-life-caption', type: 'button', title: hint, 'data-label': s.id, 'data-place': s.id, onClick: () => ui.visit(s) },
+        h('button', { className: 'wn-life-caption', type: 'button', 'aria-label': hint, 'data-label': s.id, 'data-place': s.id, onClick: () => ui.visit(s) },
           h('strong', null, h('span', { className: 'wn-order' }, i + 1), p.title, icon(h, 'chevron-right', 15)),
           h('small', null, term(phaseState[p.state]), ' · ', time.caption),
           p.tasks.length > 1 && h('small', null, completion(v, p))),
@@ -172,7 +172,7 @@ export function lifecycle(ui: UI, route: Route) {
           const left = Math.max(0, x(span.from * unit)), right = Math.min(w, x(span.to * unit));
           return right > left && h('button', { className: 'wn-life-field', key: span.from, type: 'button',
             'data-phase-field': s.id, 'data-place': s.id, 'data-source': span.kind,
-            title: hint, 'aria-label': hint, tabIndex: -1, onClick: () => enter(s),
+            'aria-label': hint, tabIndex: -1, onClick: () => enter(s),
             style: { left, width: right - left } });
         }),
         branches.filter(hasClock).map(b => task(s, b)),
@@ -195,8 +195,14 @@ export function lifecycle(ui: UI, route: Route) {
           changes > 0 && ui.layers.includes(r.id, 'change', r.id + '/change/' + (changes - 1)) && h('button', { type: 'button', 'data-change': r.id,
             onClick: () => open({ kind: 'change', id: r.id + '/change/' + (changes - 1), req: r.id }) },
             icon(h, 'change', 14), changeCount(row)),
-          mark && ui.layers.includes(r.id, mark.target.kind, mark.target.id) && h('button', { type: 'button', 'data-spot': mark.target.id, title: mark.reason,
-            onClick: () => ui.read(mark) }, icon(h, mark.target.kind, 14), mark.label))),
+          mark && ui.layers.includes(r.id, mark.target.kind, mark.target.id) && (() => {
+            const mt = mark.target.kind === 'task' ? v.tasks.get(mark.target.id) : undefined;
+            const mTone = mt ? tone(v.result(mt)) : undefined;
+            const risky = mTone === 'fail' || mTone === 'blocked';
+            return h('button', { type: 'button', className: 'wn-relevant', 'data-spot': mark.target.id,
+              'data-tone': risky ? mTone : undefined, title: mark.reason,
+              onClick: () => ui.read(mark) }, icon(h, risky ? 'alert' : mark.target.kind, 14), mark.label);
+          })())),
       h('div', { className: 'wn-parent-axis', 'data-parent-line': r.id },
         ribbon.targets, phaseReferences(ui, route, stops, x, center, ribbon.marked, false, enter),
         callouts.map(caption), datedMaterial(ui, route, final), final > 0 && final <= w && h('button', { type: 'button', className: 'wn-life-finish',
