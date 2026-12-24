@@ -60,7 +60,7 @@ export function createLanguagePicker(React: WorkbenchReact) {
       h('span', null, glyph, label), h('div', null, options));
     return h('div', { ref: wrap, className: 'wn-language', onKeyDown: keys },
       h('button', { type: 'button', ref: trigger, 'data-language': choice, className: 'wn-ctl', 'aria-label': label,
-        title: label, 'aria-haspopup': 'menu', 'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, glyph),
+        'data-tip': label, 'aria-haspopup': 'menu', 'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, glyph),
       expanded && h('div', { className: 'wn-language-options', role: 'menu', 'aria-label': label },
         h('strong', null, label), options));
   };

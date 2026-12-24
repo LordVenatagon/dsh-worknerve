@@ -43,7 +43,7 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
   const assetCaption = expand && language() === 'en' ? 'Files' : msg('交付物');
   const actions = (kind: SummaryKind, name: string, value: number, tone = '') =>
     h('button', { type: 'button', 'data-summary-kind': kind, className: tone,
-      title: term(headings[kind]) + ' · ' + value, onClick: () => summary({ kind }) },
+      'data-tip': term(headings[kind]) + ' · ' + value, onClick: () => summary({ kind }) },
       kind === 'nodes' ? [h('span', { key: 'full', className: 'wn-full-nodes' }, name),
         h('span', { key: 'short', className: 'wn-short-nodes' }, msg('节点预警'))] : name, h('b', null, value));
   const visible = (r: Reading | undefined): r is Reading => !!r && ui.layers.includes(r.req, r.target.kind, r.target.id);
@@ -101,7 +101,7 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
       layerButton(ui, ui.nav.inlineRows),
       focus && rowLayerButton(ui, focus.r.id, true),
       !focus && ui.nav.aligned && h('button', { type: 'button', 'aria-pressed': ui.records, 'data-record-layer': '',
-        title: ui.records ? msg('收起任务与资料') : msg('显示任务与资料'),
+        'data-tip': ui.records ? msg('收起任务与资料') : msg('显示任务与资料'),
         onClick: ui.toggleRecords }, icon(h, ui.records ? 'map' : 'expand', 15), ui.records ? msg('阶段时间线') : msg('任务与资料'))),
     h('div', { className: 'wn-totals', 'data-scoped': !!focus },
       !focus && (!slim || scope.overdue.length > 0) && actions('overdue', msg('交付超期'), scope.overdue.length, scope.overdue.length ? 'is-late' : ''),
@@ -116,15 +116,15 @@ export function summaryStrip(ui: UI, scope: Scope, highlight: string[], focus?: 
       !slim && (!focus || scope.shifts.length > 0) && actions('shift', msg('改期'), focus ? focus.r.changes.length : scope.shifts.length),
       !slim && actions('assets', assetCaption, scope.assets.length),
       slim && h('button', { type: 'button', className: 'wn-digest-btn', 'data-summary-digest': '',
-        title: msg('完整汇总'), 'aria-label': msg('完整汇总'), onClick: () => ui.openDigest?.() },
+        'data-tip': msg('完整汇总'), 'aria-label': msg('完整汇总'), onClick: () => ui.openDigest?.() },
         msg('汇总') + ' · ' + msg('改期') + ' ' + scope.shifts.length + ' · ' + assetCaption + ' ' + scope.assets.length,
         icon(h, 'chevron-down', 13))),
     directions.size > 0 && h('button', { type: 'button', className: 'wn-away', 'data-away': directions.size,
-      title: counts + msg('新变化'), 'aria-label': msg('视野外的新变化 · ') + counts, onClick: () => summary({ kind: 'away' }) },
+      'data-tip': counts + msg('新变化'), 'aria-label': msg('视野外的新变化 · ') + counts, onClick: () => summary({ kind: 'away' }) },
       icon(h, 'map', 15), areas.size > 2 ? msg('视野外 ') + directions.size + msg(' 条') : counts),
     latest && h('button', { type: 'button', className: 'wn-recent', 'data-recent': latest.req,
       'data-unread': !!pending, onClick: () => ui.open(latest.target),
-      title: ui.v.time(latest.at) + ' · ' + recent + (subject ? ' · ' + latest.detail : '') },
+      'data-tip': ui.v.time(latest.at) + ' · ' + recent + (subject ? ' · ' + latest.detail : '') },
       icon(h, 'activity', 16), h('b', { 'data-attention': pending && latest.complete ? 'complete' : undefined }, pending ? msg('新变化') : ui.v.time(latest.at).slice(11, 16)),
       h('span', null, !focus && latest.req + '　', recent),
       icon(h, 'chevron-right', 14)));
@@ -176,7 +176,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
         h('small', null, where(row)),
         h('small', null, r.at ? v.time(r.at) : msg('更新时间未知'))), icon(h, 'chevron-right', 14)),
       r.when != null && h('button', { type: 'button', className: 'wn-find-reading', 'data-locate-reading': r.target.id,
-        'aria-label': where(row) + msg(' · 定位') + r.title, title: msg('在时间线上定位 · ') + v.time(r.at),
+        'aria-label': where(row) + msg(' · 定位') + r.title, 'data-tip': msg('在时间线上定位 · ') + v.time(r.at),
         onClick: () => locate(r.target, r.when!) },
         icon(h, 'map', 16), direction || msg('定位')));
 
@@ -229,7 +229,7 @@ export function summaryList(ui: UI, selection: Summary, scope: Scope, visit: (t:
         icon(h, 'chevron-left', 16), selection.period === 'month' ? msg('返回月汇总') : msg('返回周汇总')));
     }
     const i = new Date(date).getUTCDay();
-    const adjacent = (delta: number) => h('button', { type: 'button', title: delta < 0 ? msg('前一天') : msg('后一天'),
+    const adjacent = (delta: number) => h('button', { type: 'button', 'data-tip': delta < 0 ? msg('前一天') : msg('后一天'),
       'aria-label': delta < 0 ? msg('前一天') : msg('后一天'), onClick: () => ui.summary({ kind: 'date', date: iso(day(date) + delta), period: selection.period }) },
       icon(h, delta < 0 ? 'chevron-left' : 'chevron-right', 17));
     children.push(h('div', { className: 'wn-day-caption' }, adjacent(-1),

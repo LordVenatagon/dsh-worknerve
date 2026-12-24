@@ -83,17 +83,17 @@ export function timeButton(ui: UI, target: LocatedTarget, label: string, text: '
   const stamp = text === 'stamp' ? ui.v.time(location.at) : undefined;
   return ui.h('button', { type: 'button', className: stamp ? 'wn-time-link' : 'wn-locate',
     'aria-label': stamp ? label + ' ' + stamp : label,
-    'data-reader-action': target.anchor ?? 'actual', title: location.hint,
+    'data-reader-action': target.anchor ?? 'actual', 'data-tip': location.hint,
     onClick: () => ui.locateTime({ ...target, req: location.req }, when) },
     stamp ?? (text === 'short' ? msg('定位') : label), icon(ui.h, 'today', 16));
 }
 export function avatar(ui: UI, id: string) {
   const name = ui.v.name(id);
-  return ui.h('span', { className: 'wn-face', key: id, title: name, 'aria-label': name,
+  return ui.h('span', { className: 'wn-face', key: id, 'data-tip': name, 'aria-label': name,
     'data-ink': name.charCodeAt(0) % 5 }, name.slice(0, 1));
 }
 export function control(h: AtlasH, name: string, label: string, click: () => void, extra = {}) {
-  return h('button', { type: 'button', 'aria-label': label, title: label, className: 'wn-ctl', onClick: click, ...extra },
+  return h('button', { type: 'button', 'aria-label': label, 'data-tip': label, className: 'wn-ctl', onClick: click, ...extra },
     icon(h, name, 18));
 }
 export const xy = (x: number, y: number) => `translate(${x}px,${y}px)`;

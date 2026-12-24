@@ -134,7 +134,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
   const track = Math.max(120, width - left - right - 34);
   return h('section', { className: 'wn-compare' + (compact ? ' compact' : ''), 'data-native': '', 'data-compare-bar': '',
     role: 'region', 'aria-label': msg('共同观察'),
-    title: msg('Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。'),
+    'data-tip': msg('Home 或“回到我的工作”只调整观察视角，不会清空这里的临时观察；要结束请点“清空”或各行的 ×。'),
     style: { left, right, bottom } },
     h('header', { className: 'wn-compare-head' },
       icon(h, 'layers', 16), h('b', null, msg('共同观察')),
@@ -167,7 +167,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
       return h('div', { key: f.key, className: 'wn-compare-row tone-' + f.tone, 'data-compare': f.key,
         'data-compare-req': f.req ?? '', 'data-compare-origin': f.origin, 'data-compare-off': outside,
         'data-compare-at': f.at == null ? '' : f.at.toFixed(4), 'data-ink': f.hue,
-        title: hint || undefined },
+        'data-tip': hint || undefined },
         h('i', { className: 'wn-compare-dot', style: { left: anchor } }),
         h('button', { type: 'button', className: 'wn-compare-chip', 'data-compare-open': f.key,
           'aria-label': msg('查看原对象：') + term(kinds[f.kind]) + '，' + f.title + '，' + f.origin + '，' + f.detail,
@@ -176,7 +176,7 @@ export function compareBar(ui: UI, overviewOpen: boolean, inspectorOpen: boolean
           icon(h, f.kind, 15), !compact && f.req && f.kind !== 'requirement' && h('em', { className: 'wn-compare-req' }, f.req),
           h('strong', null, chipTitle), h('small', null, chipDetail)),
         h('button', { type: 'button', className: 'wn-compare-x', 'data-compare-remove': f.key,
-          'aria-label': msg('移出共同观察：') + f.title, title: msg('移出共同观察'), onClick: () => ui.toggleCompare(f.target) },
+          'aria-label': msg('移出共同观察：') + f.title, 'data-tip': msg('移出共同观察'), onClick: () => ui.toggleCompare(f.target) },
           icon(h, 'close', 13)));
     })));
 }

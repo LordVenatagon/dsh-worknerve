@@ -54,7 +54,7 @@ export function renderPlayButton(p: {
   const { tasks, tests, waiting } = status;
   return !schedule && !tasks && h('button', { type: 'button', className: 'wn-play', 'data-playing': playing,
     'aria-label': playing ? msg('暂停演示变化') : msg('播放演示变化'), disabled: !playing && (waiting || v.snapshot.sourceRevision >= 4),
-    onClick: simulate, title: tests ? msg('逐次查看独立验证、来源断连和同目标复测') : msg('仅推进合成来源，逐次显示改期、设计修订、修复和复测') },
+    onClick: simulate, 'data-tip': tests ? msg('逐次查看独立验证、来源断连和同目标复测') : msg('仅推进合成来源，逐次显示改期、设计修订、修复和复测') },
     icon(h, playing ? 'pause' : 'play', 14), playing ? msg('暂停') : msg('演示变化'));
 }
 
@@ -66,7 +66,7 @@ export function renderConnectionButton(p: {
   const { syncing, updating, blocked, taskWarning, syncNote, sourceNote, reviewLabel } = status;
   return h('button', { type: 'button', className: 'wn-sync', onClick: () => toggle('data'),
     'aria-label': msg('合成数据与连接'), 'aria-expanded': menu === 'data', 'aria-busy': syncing, 'data-delayed': updating || blocked || !!taskWarning,
-    title: updating ? syncNote : sourceNote || msg('合成数据与连接') },
+    'data-tip': updating ? syncNote : sourceNote || msg('合成数据与连接') },
     phone ? h('span', null, taskWarning ?? reviewLabel ?? (updating ? msg('更新中') : blocked ? msg('重试中') : schedule ? (schedule === 'connecting' ? msg('核对中') : msg('合成源')) : playing ? msg('演示中') : msg('演示'))) : h('i', null),
     !phone && (taskWarning ?? reviewLabel ?? (updating ? msg('正在更新') : blocked ? msg('来源重试中') : schedule ? msg('独立合成源') : msg('合成数据'))), !phone && icon(h, 'chevron-down', 14));
 }
@@ -169,7 +169,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
       : h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('traces') }, icon(h, 'branch'), msg('追踪关系')),
     mine && h('button', { type: 'button', className: 'wn-mode wn-mine-open', 'data-mine-toggle': '',
       'aria-expanded': menu === 'mine', 'aria-label': msg('我的工作：') + mine.name + '，' + mine.current.length + msg(' 项现在'),
-      title: msg('查看我的工作并回到我的工作（') + (mine.label ?? msg('查看者身份')) + '：' + mine.name + '）',
+      'data-tip': msg('查看我的工作并回到我的工作（') + (mine.label ?? msg('查看者身份')) + '：' + mine.name + '）',
       onClick: () => toggle('mine') }, icon(h, 'person'), h('span', { className: 'wn-mine-name' }, mine.name),
       h('span', { className: 'wn-mine-demo' }, msg('演示')), h('span', { className: 'wn-mine-word' }, msg('我的工作')),
       h('b', null, mine.current.length)),
@@ -181,7 +181,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
       icon(h, 'search', 18), h('span', null, msg('搜索需求、任务、人员或证据')), h('kbd', null, 'Ctrl K')),
     h('button', { type: 'button', className: 'wn-updated', onClick: () => showSummary({ kind: 'activity' }),
       'aria-label': msg('业务动态') + (changes.size ? ' · ' + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看') : ''),
-      title: msg('全部授权范围 · ') + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看'), 'data-pending': changes.size > 0 },
+      'data-tip': msg('全部授权范围 · ') + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看'), 'data-pending': changes.size > 0 },
       icon(h, 'activity'), h('span', null, msg('动态')), changes.size > 0 && h('b', null, unread.size,
         h('span', null, msg(' 条未读')))),
     v.snapshot.sourceRevision < 4 && playButton(),
@@ -194,7 +194,7 @@ export function renderPrimaryHeader(p: HeaderProps) {
 
 export function renderPathButton(h: AtlasH, v: View, visit: (t: Target) => void, n: Landmark) {
   return h('button', { type: 'button', className: 'wn-crumb', key: n.key,
-    title: v.places.get(keyOf(n))?.title, onClick: () => visit(n) },
+    'data-tip': v.places.get(keyOf(n))?.title, onClick: () => visit(n) },
     n.kind === 'requirement' ? n.id : n.kind === 'phase' ? v.phases.get(n.id)?.title : n.id);
 }
 
@@ -216,7 +216,7 @@ export function renderToolbar(p: {
       h('button', { type: 'button', 'aria-label': msg('关联需求'), onClick: () => toggle('links') }, icon(h, 'link'), msg('关联')),
       selected.kind === 'phase' ? h('button', { type: 'button', onClick: () => open(selected) },
         icon(h, 'task'), v.phases.get(selected.id)?.kind === 'verification' ? msg('测试明细') : msg('分项进度'))
-        : h('button', { type: 'button', title: msg('查看当前对象详情'), 'aria-label': msg('查看当前对象详情'),
+        : h('button', { type: 'button', 'data-tip': msg('查看当前对象详情'), 'aria-label': msg('查看当前对象详情'),
           onClick: () => open(selected) }, icon(h, 'info', 18), msg('详情')))) : null;
 }
 
@@ -267,7 +267,7 @@ export function renderZoomControls(p: {
 
 export function renderLocalClock(h: AtlasH, v: View, nav: CameraDriver, session: ChromeSession) {
   return h('button', { type: 'button', className: 'wn-local-clock', 'data-now': '',
-    title: msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => session.now() }, nav.clock.time);
+    'data-tip': msg('定位现在 · ') + v.displayZone, 'aria-label': msg('定位现在'), onClick: () => session.now() }, nav.clock.time);
 }
 
 export function renderLegend(p: {
@@ -312,6 +312,6 @@ export function renderLegend(p: {
         h('span', null, h('i', { className: 'upcoming' }), msg('下一步')),
         h('span', null, h('i', { className: 'future' }), msg('后续'))),
     h('span', { className: 'wn-fill' }),
-    h('button', { type: 'button', className: 'wn-gestures', title: gestures, 'aria-label': gestures,
+    h('button', { type: 'button', className: 'wn-gestures', 'data-tip': gestures, 'aria-label': gestures,
       onClick: () => toggle('help') }, icon(h, 'help', 15), h('span', null, gestures)));
 }

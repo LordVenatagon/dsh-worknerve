@@ -9,7 +9,10 @@ export const stylesForMotion = (reducedMotion: string) => `
   --accent: #0b7a6b; --accent-bg: #e7f5f2; --accent-line: #a7d9cf;
   --warning: #b45309; --warn-bg: #fef3e2; --danger: #c0392b; --red-bg: #fdeceb;
   --blue: #3b6399; --purple: #6b5b9e; --route: var(--accent);
+  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 11px; --float-radius: 11px; --float-z: 40;
   --shadow: 0 12px 32px rgba(15,23,42,.10), 0 2px 6px rgba(15,23,42,.05);
+  --shadow-sm: 0 1px 2px rgba(15,23,42,.05);
+  --shadow-md: 0 2px 8px rgba(15,23,42,.08);
   --soft: color-mix(in srgb, var(--route) 10%, var(--paper));
   position: absolute; inset: 0; display: flex; flex-direction: column; isolation: isolate;
   font: 14px/1.45 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
@@ -45,6 +48,8 @@ export const stylesForMotion = (reducedMotion: string) => `
     --accent: #45c4ab; --accent-bg: #183430; --accent-line: #2c685d;
     --warning: #f0a868; --warn-bg: #36271a; --danger: #f2847d; --red-bg: #3c2225;
     --blue: #8cb4f5; --purple: #b89cf2; --shadow: 0 14px 40px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.25);
+    --shadow-sm: 0 1px 3px rgba(0,0,0,.22);
+    --shadow-md: 0 3px 10px rgba(0,0,0,.30);
   }
   & [data-ink="0"] { --route: var(--accent) }
   & [data-ink="1"] { --route: var(--blue) }
@@ -593,7 +598,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-task.selected strong { font-size: 16px }
   & .wn-thread.dependency > span { color: var(--blue); border-color: color-mix(in srgb,var(--blue) 35%,var(--paper)); font-weight: 600 }
   & .wn-preview, & .wn-trace { position: absolute; z-index: 9; padding: 14px 18px; background: var(--paper);
-    border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow); cursor: default }
+    border: 1px solid var(--line); border-radius: var(--float-radius); box-shadow: var(--shadow); cursor: default }
   & .wn-preview { pointer-events: none; font-size: 13px; animation: wn-enter 130ms ease-out; max-height: 48%; overflow: auto }
   & .wn-preview > strong { color: var(--route); font-size: 14px }
   & .wn-preview > span { display: flex; gap: 9px; align-items: baseline; justify-content: space-between; margin-top: 6px }
@@ -736,8 +741,6 @@ export const stylesForMotion = (reducedMotion: string) => `
 @container (max-width: 760px) {
   .wn .wn-finder-body { grid-template-columns: minmax(0, 1fr); min-height: 0 }
   .wn .wn-finder-preview { display: none }
-  .wn .wn-pop.pop-search { width: min(860px, 96%) }
-  .wn .pop-gravity { left: 12px }
 }
 @media (min-width: 761px) {
   .wn .wn-results span small.wn-result-snippet { -webkit-line-clamp: 2 }
