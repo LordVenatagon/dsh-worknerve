@@ -50,6 +50,20 @@ const OFFLINE_TAPE_DISABLED_PLUGINS = [
   'tool-agent-team', 'tool-skill', 'agent-instructions'
 ];
 
+const LIVE_WORKSHOP_DISABLED_PLUGINS = [
+  'session-title-llm', 'upstream-skills', 'tool-bash', 'tool-pwsh',
+  'tool-web', 'tool-workflow', 'tool-subagent', 'tool-subagent-control',
+  'tool-agent-team', 'agent-instructions'
+];
+
+const LIVE_WORKSHOP_ALLOWED_TOOLS = [
+  'worknerve_workshop_discover',
+  'worknerve_workshop_probe_portal',
+  'worknerve_workshop_assemble_adapter',
+  'worknerve_enterprise_workshop',
+  'skill'
+];
+
 const SELF_APPROVAL_KEYS = ['approval', 'approvedDigest', 'approvedBy', 'selfApproved'];
 const STATIC_ASSET_EXT_RE = /\.(?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot)(?:\?|$)/i;
 const DEFAULT_ALLOWED_LOGIN_PATHS = ['/login', '/api/login', '/sso/login', '/auth/login'];
@@ -820,6 +834,9 @@ async function parseOperatorCommand(line, defaultSubject) {
     const subject = tokens[1] ?? defaultSubject;
     return { cmd: 'status', payload: subject ? { subject } : {} };
   }
+  if (cmd === 'metrics') {
+    return { cmd: 'metrics', payload: {} };
+  }
   if (cmd === 'onboarding') {
     const subject = tokens[1] ?? defaultSubject;
     return { cmd: 'onboarding', payload: subject ? { subject } : {} };
@@ -931,6 +948,42 @@ function formatOperatorOutput(machineJson, payload) {
   console.log(JSON.stringify(payload, null, 2));
 }
 
+/**
+ * Extracts ONLY `llm-pi-ai`, `llm-deepseek`, `llm-deepseek-api-key`, `llm-deepseek-account`,
+ * and `agent-default-model` top-level YAML list entries from the user's host DSH desktop
+ * `cordis.patch.yml` so an isolated `--state` DSH Workshop can reuse the user's configured
+ * model WITHOUT modifying `%USERPROFILE%\.dsh` or loading unrelated MCPs/plugins.
+ * Never prints or logs any line of the extracted YAML.
+ */
+async function extractHostLlmPatchBlocks(hostDshHome) {
+  const patchPath = join(hostDshHome, 'profiles', 'desktop', 'cordis.patch.yml');
+  if (!existsSync(patchPath)) return [];
+  const raw = await readFile(patchPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const blocks = [];
+  let current = [];
+  for (const line of lines) {
+    if (/^- /.test(line)) {
+      if (current.length > 0) blocks.push(current.join('\n'));
+      current = [line];
+    } else if (current.length > 0) {
+      current.push(line);
+    }
+  }
+  if (current.length > 0) blocks.push(current.join('\n'));
+  const allowedIds = new Set([
+    'llm-pi-ai',
+    'llm-deepseek',
+    'llm-deepseek-api-key',
+    'llm-deepseek-account',
+    'agent-default-model'
+  ]);
+  return blocks.filter(block => {
+    const m = /^- id:\s*(\S+)/.exec(block);
+    return Boolean(m && allowedIds.has(m[1]));
+  });
+}
+
 async function cmdStartDsh(argv) {
   let explicitState;
   let endpointsPath;
@@ -938,6 +991,9 @@ async function cmdStartDsh(argv) {
   let machineJson = false;
   let keepState = false;
   let liveLlm = false;
+  let useHostDshLlm = false;
+  let modelOverride;
+  let providerOverride;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -950,6 +1006,9 @@ async function cmdStartDsh(argv) {
     else if (arg === '--machine-json') { machineJson = true; }
     else if (arg === '--keep-state') { keepState = true; }
     else if (arg === '--live-llm') { liveLlm = true; }
+    else if (arg === '--use-host-dsh-llm') { useHostDshLlm = true; liveLlm = true; }
+    else if (arg === '--model') { modelOverride = takeValue(argv, i++, arg); }
+    else if (arg === '--provider') { providerOverride = takeValue(argv, i++, arg); }
     else { throw new Error(`start-dsh 未知参数: ${arg}`); }
   }
 
@@ -1042,8 +1101,36 @@ async function cmdStartDsh(argv) {
 
   const disabledIds = [
     ...DISABLED_TELEMETRY_PLUGINS,
-    ...(!liveLlm ? OFFLINE_TAPE_DISABLED_PLUGINS : [])
+    ...(!liveLlm ? OFFLINE_TAPE_DISABLED_PLUGINS : LIVE_WORKSHOP_DISABLED_PLUGINS)
   ];
+  const hostLlmBlocks = [];
+  let copiedHostCredPath;
+  if (useHostDshLlm) {
+    const userProfile = process.env.USERPROFILE || process.env.HOME;
+    if (userProfile) {
+      const hostDshHome = join(userProfile, '.dsh');
+      const extracted = await extractHostLlmPatchBlocks(hostDshHome);
+      for (const block of extracted) {
+        if ((modelOverride || providerOverride) && /^- id:\s*agent-default-model\b/.test(block)) {
+          continue;
+        }
+        hostLlmBlocks.push(block);
+      }
+      if (modelOverride || providerOverride) {
+        hostLlmBlocks.push([
+          '- id: agent-default-model',
+          '  config:',
+          ...(providerOverride ? [`    provider: ${providerOverride}`] : []),
+          ...(modelOverride ? [`    model: ${modelOverride}`] : [])
+        ].join('\n'));
+      }
+      const hostCred = join(hostDshHome, '.credentials.yaml');
+      if (existsSync(hostCred)) {
+        copiedHostCredPath = join(stateDir, '.credentials.yaml');
+        await cp(hostCred, copiedHostCredPath, { force: true });
+      }
+    }
+  }
   await writeFile(join(profileDir, 'cordis.patch.yml'), [
     ...disabledIds.map(id => `- id: ${id}\n  disabled: true`),
     `- id: workspace-controller\n  config:\n    documentsDirectory: ${JSON.stringify(join(stateDir, 'documents'))}`,
@@ -1052,13 +1139,24 @@ async function cmdStartDsh(argv) {
         `- id: preset-${id}\n  config:\n    id: ${id}\n    order: ${order}\n    plugins: []`),
       '- id: agent-default-model\n  config:\n    provider: worknerve-enterprise-tape\n    model: fixed-responses',
       '- id: tool-registry-native\n  config:\n    allow: ["worknerve_enterprise_workshop"]'
-    ] : []),
+    ] : [
+      ...hostLlmBlocks,
+      `- id: tool-registry-native\n  config:\n    allow: ${JSON.stringify(LIVE_WORKSHOP_ALLOWED_TOOLS)}`
+    ]),
     `- insert:\n    - id: worknerve-enterprise-workshop\n      name: ${JSON.stringify(PACKAGE_NAME)}`
   ].join('\n') + '\n');
 
-  const childEnv = {
+    const childEnv = {
     SystemRoot: process.env.SystemRoot,
     WINDIR: process.env.SystemRoot,
+    SystemDrive: process.env.SystemDrive,
+    ProgramFiles: process.env.ProgramFiles,
+    'ProgramFiles(x86)': process.env['ProgramFiles(x86)'],
+    ALLUSERSPROFILE: process.env.ALLUSERSPROFILE,
+    PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'ms-playwright') : undefined),
+    WORKNERVE_PROBE_USERPROFILE: process.env.USERPROFILE,
+    WORKNERVE_PROBE_LOCALAPPDATA: process.env.LOCALAPPDATA,
+    WORKNERVE_PROBE_APPDATA: process.env.APPDATA,
     PATH: process.env.PATH,
     TEMP: tempDir,
     TMP: tempDir,
@@ -1071,6 +1169,8 @@ async function cmdStartDsh(argv) {
     WORKNERVE_ENTERPRISE_DB: businessDbPath,
     WORKNERVE_ENTERPRISE_CRED_DB: credentialDbPath,
     WORKNERVE_ENTERPRISE_LLM_MODE: liveLlm ? 'live' : 'offline',
+    WORKNERVE_ENTERPRISE_CLI_SCRIPT: fileURLToPath(import.meta.url),
+    WORKNERVE_ENTERPRISE_NODE_BIN: process.execPath,
     ...(endpointsPath ? { WORKNERVE_ENTERPRISE_ENDPOINTS_FILE: endpointsPath } : {}),
     ...(subject ? { WORKNERVE_ENTERPRISE_SUBJECT: subject } : {}),
     ...(process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1' ? { WORKNERVE_DSH_WORKBENCH_TRACE: '1' } : {})
@@ -1152,6 +1252,11 @@ async function cmdStartDsh(argv) {
           try { child.kill('SIGKILL'); } catch { /* ignore */ }
         }
       }
+      if (copiedHostCredPath && existsSync(copiedHostCredPath)) {
+        try {
+          await rm(copiedHostCredPath, { force: true, maxRetries: 5, retryDelay: 100 });
+        } catch { /* ignore */ }
+      }
       if (removeStateOnExit && stateDir && existsSync(stateDir)) {
         try {
           await rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -1179,6 +1284,9 @@ async function cmdStartDsh(argv) {
   process.on('exit', () => {
     if (child && child.exitCode === null && child.signalCode === null) {
       try { child.kill(); } catch { /* ignore */ }
+    }
+    if (copiedHostCredPath && existsSync(copiedHostCredPath)) {
+      try { rmSync(copiedHostCredPath, { force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* ignore */ }
     }
     if (removeStateOnExit && stateDir && existsSync(stateDir)) {
       try { rmSync(stateDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* ignore */ }

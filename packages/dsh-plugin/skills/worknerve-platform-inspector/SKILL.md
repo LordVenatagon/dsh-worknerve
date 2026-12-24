@@ -23,6 +23,12 @@ Inspect target platforms backward from approved user consumption goals and hand 
 - **Do not use for**: Ordinary business queries, daily deterministic sync, editing personal preferences, or approving/activating adapters.
 - **Progressive disclosure**: Load [references/browser-exploration-l0-l2.md](references/browser-exploration-l0-l2.md) on demand for L0/L1/L2 browser capture rules, offline sanitization, Auth-A/B/C handling, and domain-question templates.
 
+## DSH Native Workshop Tools
+
+When running inside DSH Workshop, prefer these compact native tools (keep context small):
+- `worknerve_workshop_discover`: Inspect built-in SDK plugins, exact `allowedOperations`, and rule schemas in one call.
+- `worknerve_workshop_probe_portal`: Run headless L0/L1/L2 browser exploration on a self-built web portal; Auth-B cookies stay strictly local on disk and are never returned to the model.
+
 ## Prerequisites
 
 1. Confirm an explicit approved inspection goal, allowed scope/hosts, and pinned SDK version (`1.0.0-draft`).

@@ -12,12 +12,12 @@ const canonicalPath = realpathSync.native;
 const productPackages = ['contracts', 'presentation', 'worknerve', 'dsh-plugin'];
 const coreEntry = 'worknerve/src/index.ts';
 const enterpriseHostEntry = 'dsh-plugin/src/backend/enterprise-workshop-host.ts';
-const enterpriseHostNodeBuiltins = new Set(['node:fs', 'node:path', 'node:url']);
+const enterpriseHostNodeBuiltins = new Set(['node:child_process', 'node:fs', 'node:path', 'node:url']);
 const coreRuntimeExports = new Set([
   'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
   'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime',
   'openPersistentAdapterFoundation', 'createScopedHttpTransport', 'createWorkshopSession',
-  'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
+  'assembleEnterpriseSubstrate', 'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
   'computeManifestDigest', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin'
 ]);
 const coreTypeExports = new Set([
@@ -29,6 +29,7 @@ const coreTypeExports = new Set([
   'InstanceProbeReport', 'WorkshopApprovalInput', 'WorkshopConfirmRulesInput',
   'WorkshopObservedCluesInput', 'WorkshopSessionOptions', 'WorkshopSessionPhase',
   'WorkshopSessionSnapshot', 'WorkshopStartInput',
+  'AssembleEnterpriseSubstrateInput', 'SubstrateCandidate',
   'IntranetRebindOverrides', 'LocalCliProbeStatus', 'MemberLocalCapabilities',
   'MemberLocalCredentialStatus', 'MemberOnboardingChecklist', 'MemberOnboardingItem',
   'ReboundSubstrateCandidate', 'RollbackHistoryEntry', 'RollbackValidationResult',

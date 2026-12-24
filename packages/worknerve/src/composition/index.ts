@@ -1765,10 +1765,12 @@ export {
   type WorkshopStartInput
 } from './workshop-session.ts';
 export {
+  assembleEnterpriseSubstrate,
   buildMemberOnboardingChecklist,
   planWorkshopUpdate,
   rebindSubstrateForIntranet,
   validateSafeRollback,
+  type AssembleEnterpriseSubstrateInput,
   type IntranetRebindOverrides,
   type LocalCliProbeStatus,
   type MemberLocalCapabilities,
@@ -1778,6 +1780,7 @@ export {
   type ReboundSubstrateCandidate,
   type RollbackHistoryEntry,
   type RollbackValidationResult,
+  type SubstrateCandidate,
   type WorkshopUpdatePlan
 } from '../domains/integration/workshop-lifecycle.ts';
 export {

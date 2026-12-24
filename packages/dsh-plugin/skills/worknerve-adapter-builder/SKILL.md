@@ -22,6 +22,14 @@ Build contract-driven, zero-secret enterprise adapter substrates by reusing offi
 - **Do not use for**: Guessing undocumented APIs without inspector evidence, editing core/SDK schemas, running daily sync, or approving/activating artifacts.
 - **Progressive disclosure**: Load [references/sdk-and-six-layers.md](references/sdk-and-six-layers.md) on demand for public plugin catalogs, `@worknerve/contracts/adapter-sdk` contracts, the 6-layer zero-secret schema, and holdout verification tiers.
 
+## DSH Native Workshop Tools
+
+When running inside DSH Workshop, use this compact 3-step tool loop:
+1. `worknerve_workshop_discover` — get exact SDK plugin IDs, `allowedOperations`, and schema vocabulary (never guess).
+2. `worknerve_workshop_probe_portal` — capture zero-secret structural & semantic clues from self-built portals.
+3. `worknerve_workshop_assemble_adapter` — validate, compute canonical SHA-256 digest, and write `candidate-unapproved` `manifest.json` + `digest.sha256` for external review (never self-approve).
+4. `worknerve_enterprise_workshop` — read-only post-install `check`, `sync`, `todo`, `standards`, and `status`.
+
 ## Prerequisites
 
 1. Verify approved build inputs: inspector Profile/claims, resolved domain questions, target capabilities, and pinned SDK version (`1.0.0-draft`).

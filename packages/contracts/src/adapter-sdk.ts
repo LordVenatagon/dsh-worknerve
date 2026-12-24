@@ -744,7 +744,12 @@ export function validateAssetPackageManifest(
     sourceInstanceIds.add(inst.sourceInstanceId);
   }
   for (const rule of m.correlationRules) {
-    if (!isValidIdentifier(rule.ruleId) || !isValidIdentifier(rule.version) || !isValidIdentifier(rule.groupKey)) {
+    if (!isValidIdentifier(rule.ruleId) || !isValidIdentifier(rule.version) || !isValidIdentifier(rule.groupKey) ||
+        !Array.isArray(rule.fromKinds) || rule.fromKinds.length === 0 ||
+        typeof rule.targetKind !== 'string' || rule.targetKind.length === 0 ||
+        typeof rule.relationType !== 'string' || rule.relationType.length === 0 ||
+        typeof rule.matchMode !== 'string' || rule.matchMode.length === 0 ||
+        typeof rule.sourceField !== 'string' || rule.sourceField.length === 0) {
       return { ok: false, reason: 'invalid-correlation-rule' };
     }
     if (rule.pattern !== undefined) {

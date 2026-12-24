@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -21,6 +22,7 @@ import {
 } from '@worknerve/contracts/adapter-sdk';
 import type { VerifiedSession } from '@worknerve/contracts/nextgen';
 import {
+  assembleEnterpriseSubstrate,
   buildMemberOnboardingChecklist,
   createGitHubPlugin,
   createGitLabPlugin,
@@ -69,6 +71,9 @@ export const inject = [
 ];
 
 export const enterpriseWorkshopTool = 'worknerve_enterprise_workshop';
+export const workshopDiscoverTool = 'worknerve_workshop_discover';
+export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
+export const workshopAssembleAdapterTool = 'worknerve_workshop_assemble_adapter';
 export const enterpriseBasePath = '/__worknerve_enterprise';
 export const ENTERPRISE_OFFLINE_PROVIDER = 'worknerve-enterprise-tape';
 export const ENTERPRISE_OFFLINE_MODEL = 'fixed-responses';
@@ -217,16 +222,28 @@ export type EnterpriseIpcChannel = Readonly<{
   send: (message: unknown) => void;
 }>;
 
+export type WorkshopProbePortalInput = Readonly<{
+  url: string;
+  loginUrl?: string;
+  readProbes?: readonly string[];
+  label?: string;
+  version?: string;
+}>;
+
 export type EnterpriseWorkshopHostDeps = Readonly<{
   businessDbPath: string;
   credentialDbPath: string;
   skillsDir: string;
   packageRootDir?: string;
+  artifactOutputDir?: string;
+  cliScriptPath?: string;
+  nodeExecutablePath?: string;
   defaultSubject?: string;
   llmMode?: 'offline' | 'live';
   trace?: boolean;
   endpointsConfig?: unknown;
   plugins: readonly AdapterPlugin[];
+  probePortal?: (input: WorkshopProbePortalInput) => Promise<Readonly<Record<string, unknown>>>;
   fsOps?: HostFsOps;
   pathOps?: HostPathOps;
   openFoundation?: (options: Readonly<{
@@ -1195,6 +1212,89 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     const activeControllers = new Set<AbortController>();
     let opCounter = 0;
 
+    const artifactOutputDir = deps.artifactOutputDir
+      ?? pathOps.join(pathOps.dirname(deps.businessDbPath), 'documents', 'workshop-artifacts');
+
+    // Token & tool-call telemetry for evaluating Skill & Workshop tool efficiency.
+    const workshopMetrics = {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      llmSteps: 0,
+      turnsCompleted: 0,
+      toolCalls: [] as Array<Readonly<{ tool: string; ok: boolean; durationMs: number; summary?: string }>>,
+      producedArtifacts: [] as Array<Readonly<{
+        packageId: string;
+        packageVersion: string;
+        digest: string;
+        manifestPath: string;
+        producedAt: string;
+      }>>,
+      capturedCookiePaths: {} as Record<string, string>
+    };
+
+    function snapshotMetrics() {
+      return Object.freeze({
+        inputTokens: workshopMetrics.inputTokens,
+        cachedInputTokens: workshopMetrics.cachedInputTokens,
+        outputTokens: workshopMetrics.outputTokens,
+        reasoningTokens: workshopMetrics.reasoningTokens,
+        totalTokens: workshopMetrics.totalTokens,
+        llmSteps: workshopMetrics.llmSteps,
+        turnsCompleted: workshopMetrics.turnsCompleted,
+        toolCallCount: workshopMetrics.toolCalls.length,
+        toolCalls: Object.freeze([...workshopMetrics.toolCalls]),
+        producedArtifacts: Object.freeze([...workshopMetrics.producedArtifacts]),
+        capturedCookiePaths: Object.freeze({ ...workshopMetrics.capturedCookiePaths })
+      });
+    }
+
+    if (typeof ctx.on === 'function') {
+      ctx.on('session/event', (_session: any, event: any) => {
+        if (!event || typeof event !== 'object') return;
+        const data = asRecord(event.data);
+        if (!data) return;
+        if (event.type === 'step/start') {
+          workshopMetrics.llmSteps += 1;
+        } else if (event.type === 'turn/end') {
+          workshopMetrics.turnsCompleted += 1;
+        }
+        // DSH emits authoritative per-step usage on `assistant/message` (once per step).
+        if (event.type === 'assistant/message') {
+          const usage = asRecord(data.usage)
+            ?? asRecord(asRecord(data.message)?.usage);
+          if (usage) {
+            const inp = typeof usage.inputTokens === 'number'
+              ? usage.inputTokens
+              : typeof usage.promptTokens === 'number'
+                ? usage.promptTokens
+                : typeof usage.input === 'number' ? usage.input : 0;
+            const cached = typeof usage.cachedInputTokens === 'number'
+              ? usage.cachedInputTokens
+              : typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0;
+            const out = typeof usage.outputTokens === 'number'
+              ? usage.outputTokens
+              : typeof usage.completionTokens === 'number'
+                ? usage.completionTokens
+                : typeof usage.output === 'number' ? usage.output : 0;
+            const reasoning = typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0;
+            const tot = typeof usage.totalTokens === 'number'
+              ? usage.totalTokens
+              : typeof usage.total === 'number' ? usage.total : inp + out;
+            if (inp > 0 || out > 0 || tot > 0) {
+              workshopMetrics.inputTokens += inp;
+              workshopMetrics.cachedInputTokens += cached;
+              workshopMetrics.outputTokens += out;
+              workshopMetrics.reasoningTokens += reasoning;
+              workshopMetrics.totalTokens += tot;
+            }
+          }
+        }
+      });
+    }
+
     function createScopedAbortController(): Readonly<{ controller: AbortController; release: () => void }> {
       const controller = new AbortController();
       activeControllers.add(controller);
@@ -1240,7 +1340,37 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     } catch {
       skillsService = undefined;
     }
-    if (skillsService && typeof skillsService.registerProvider === 'function') {
+    if (skillsService && typeof skillsService.register === 'function') {
+      // Installed DSH `@deepseek-ai/dsh-skill` official runtime skill registration API.
+      for (const skill of skillsDiscovery.skills) {
+        const content = readVerifiedBundledSkillFile(
+          skillsDiscovery,
+          skill.name,
+          'SKILL.md',
+          fsOps,
+          pathOps
+        );
+        const skillDir = skillsDiscovery.canonicalSkillDirs[skill.name];
+        if (content === undefined || !skillDir) continue;
+        try {
+          const disposer = skillsService.register({
+            name: skill.name,
+            description: skill.description,
+            content,
+            path: pathOps.join(skillDir, 'SKILL.md'),
+            source: 'runtime',
+            invocation: { modelInvocable: true, userInvocable: true }
+          });
+          if (typeof disposer === 'function') {
+            ctx.effect(() => disposer);
+          } else if (disposer && typeof disposer.dispose === 'function') {
+            ctx.effect(() => () => disposer.dispose());
+          }
+        } catch {
+          // Never abort Host activation on duplicate or host-variant skill registration.
+        }
+      }
+    } else if (skillsService && typeof skillsService.registerProvider === 'function') {
       const skillProvider = Object.freeze({
         id: name,
         name,
@@ -1696,6 +1826,10 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       sendJson(res, result, 200);
     });
 
+    registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => {
+      sendJson(res, { ok: true, metrics: snapshotMetrics() }, 200);
+    });
+
     // -------------------------------------------------------------------------
     // Native DSH Turn Tool (`worknerve_enterprise_workshop`)
     // -------------------------------------------------------------------------
@@ -1743,14 +1877,607 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         if (agent?.session === session) tools.attach(agent, event);
       });
     } else if (ctx.tools && typeof ctx.tools.register === 'function') {
-      // Live LLM mode: narrow read-only tool with strict enum (zero write/approval capability).
+      // Live LLM mode: register 4 compact, token-efficient Workshop tools with valid
+      // DSH `output: { schema, render }` definitions. Strictly zero self-approval,
+      // zero credential exposure, and zero external writes.
+      const renderStringToolOutput = (_args: unknown, value: unknown) => [
+        { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }
+      ];
+
+      function recordToolMetric(tool: string, startedAt: number, ok: boolean, summary?: string) {
+        workshopMetrics.toolCalls.push(Object.freeze({
+          tool,
+          ok,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          ...(summary ? { summary } : {})
+        }));
+      }
+
+      async function runLocalBrowserProbe(input: WorkshopProbePortalInput): Promise<Readonly<Record<string, unknown>>> {
+        if (deps.probePortal) return deps.probePortal(input);
+        const cliScript = deps.cliScriptPath ?? process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT;
+        const nodeBin = deps.nodeExecutablePath ?? process.env.WORKNERVE_ENTERPRISE_NODE_BIN ?? process.execPath;
+        if (!cliScript || !fsOps.existsSync(cliScript)) {
+          throw new Error('Browser probe runner not configured (set WORKNERVE_ENTERPRISE_CLI_SCRIPT)');
+        }
+        const probeDir = pathOps.join(artifactOutputDir, '_probe');
+        mkdirSync(probeDir, { recursive: true });
+        const parsed = new URL(input.url);
+        const safeHost = parsed.host.replace(/[^A-Za-z0-9._-]/g, '_');
+        const seq = ++opCounter;
+        const bundleOut = pathOps.join(probeDir, `bundle-${seq}-${safeHost}.json`);
+        const cookieOut = pathOps.join(probeDir, `cookie-${safeHost}.json`);
+        const args = [
+          cliScript,
+          'probe-browser',
+          '--url', input.url,
+          '--out', bundleOut,
+          '--cookie-out', cookieOut
+        ];
+        if (input.loginUrl) args.push('--login-url', input.loginUrl);
+        if (input.label) args.push('--label', input.label);
+        if (input.version) args.push('--version', input.version);
+        for (const p of input.readProbes ?? []) {
+          if (typeof p === 'string' && p.trim().length > 0) args.push('--read-probe', p.trim());
+        }
+
+        const probeEnv: Record<string, string | undefined> = { ...process.env };
+        delete probeEnv.ELECTRON_RUN_AS_NODE;
+        if (probeEnv.WORKNERVE_PROBE_USERPROFILE) {
+          probeEnv.USERPROFILE = probeEnv.WORKNERVE_PROBE_USERPROFILE;
+          probeEnv.HOME = probeEnv.WORKNERVE_PROBE_USERPROFILE;
+        }
+        if (probeEnv.WORKNERVE_PROBE_LOCALAPPDATA) {
+          probeEnv.LOCALAPPDATA = probeEnv.WORKNERVE_PROBE_LOCALAPPDATA;
+        }
+        if (probeEnv.WORKNERVE_PROBE_APPDATA) {
+          probeEnv.APPDATA = probeEnv.WORKNERVE_PROBE_APPDATA;
+        }
+
+        const cliJson = await new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
+          const child = spawn(nodeBin, args, {
+            cwd: pathOps.dirname(pathOps.dirname(cliScript)),
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: probeEnv
+          });
+          let stdout = '';
+          let stderr = '';
+          const timer = setTimeout(() => {
+            try { child.kill(); } catch { /* ignore */ }
+            rejectPromise(new Error('probe-browser timed out'));
+          }, 45_000);
+          child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
+          child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
+          child.once('error', err => { clearTimeout(timer); rejectPromise(err); });
+          child.once('close', code => {
+            clearTimeout(timer);
+            if (code !== 0) {
+              return rejectPromise(new Error(`probe-browser exited ${String(code)}: ${stderr.slice(-400) || stdout.slice(-400)}`));
+            }
+            try {
+              resolvePromise(JSON.parse(stdout) as Record<string, unknown>);
+            } catch (error) {
+              rejectPromise(new Error(`Invalid probe-browser output: ${error instanceof Error ? error.message : String(error)}`));
+            }
+          });
+        });
+
+        // Distill zero-secret bundle into a compact ~400-token structural summary for the LLM.
+        // NEVER read or return raw Auth-B cookie content into LLM context!
+        const bundleRaw = JSON.parse(fsOps.readFileSync(bundleOut, 'utf8')) as Record<string, unknown>;
+        const candidateOps = Array.isArray(bundleRaw.candidateOperations)
+          ? bundleRaw.candidateOperations.map((op: any) => ({
+              key: op.key,
+              method: op.method,
+              path: op.path,
+              responseFieldKeys: Array.isArray(op.responseFieldKeys) ? op.responseFieldKeys.slice(0, 12) : []
+            }))
+          : [];
+        const domClues = Array.isArray(bundleRaw.domSnapshots)
+          ? bundleRaw.domSnapshots.flatMap((snap: any) =>
+              Array.isArray(snap.semanticClues) ? snap.semanticClues : []
+            ).slice(0, 12)
+          : [];
+        const blocked = Array.isArray(bundleRaw.blockedEndpoints)
+          ? bundleRaw.blockedEndpoints.map((b: any) => `${String(b.method ?? 'POST')} ${String(b.path ?? '')} (${String(b.reason ?? 'blocked')})`)
+          : [];
+
+        if (cliJson.cookieCaptured === true) {
+          workshopMetrics.capturedCookiePaths[parsed.host] = cookieOut;
+        }
+
+        return Object.freeze({
+          ok: true,
+          targetOriginHost: cliJson.targetOriginHost ?? parsed.host,
+          authMode: cliJson.authMode ?? 'browser-session',
+          cookieCapturedLocally: cliJson.cookieCaptured === true,
+          verifiedZeroSecrets: cliJson.verifiedZeroSecrets === true,
+          l0Exchanges: cliJson.l0Exchanges ?? 0,
+          l1Probes: cliJson.l1Probes ?? 0,
+          l2Blocked: cliJson.l2Blocked ?? blocked.length,
+          blockedWriteEndpoints: blocked,
+          candidateOperations: candidateOps,
+          domSemanticClues: domClues,
+          recommendedPortalPlugin: {
+            pluginId: 'enterprise.acme.portal',
+            pluginVersion: '1.0.0',
+            authMode: 'browser-session',
+            allowedOperations: ['portal.req.query', 'portal.todo.list']
+          }
+        });
+      }
+
+      // Tool 1: Compact SDK & plugin vocabulary discovery (~350 tokens).
+      ctx.tools.register({
+        name: workshopDiscoverTool,
+        host: 'independent',
+        description: 'Discover available WorkNerve Adapter SDK plugins, exact allowedOperations, scopeConfig keys, correlationRule schema, calendarRoles, and bundled skills in one compact call. Call this FIRST before assembling an enterprise adapter.',
+        parameters: {
+          type: 'object',
+          properties: {},
+          additionalProperties: false
+        },
+        output: {
+          schema: { type: 'string' },
+          render: renderStringToolOutput
+        },
+        async execute() {
+          const startedAt = Date.now();
+          const plugins = deps.plugins.map(p => ({
+            pluginId: p.manifest.pluginId,
+            pluginVersion: p.manifest.pluginVersion,
+            supportedAuthModes: p.manifest.supportedAuthModes,
+            allowedOperations: p.manifest.operations.map(o => o.key),
+            capabilities: p.manifest.capabilities.map(c => c.key)
+          }));
+          const payload = {
+            sdkVersion: ADAPTER_SDK_VERSION,
+            protocolVersion: '1.0.0-rc.2',
+            plugins,
+            customPortalConvention: {
+              pluginIdPattern: 'enterprise.<tenant>.portal',
+              pluginVersion: '1.0.0',
+              authMode: 'browser-session',
+              allowedOperations: ['portal.req.query', 'portal.todo.list']
+            },
+            scopeConfigHints: {
+              'public.gitlab': { project: '<project-slug>' },
+              'public.jenkins': { job: '<job-name>' },
+              'public.ical': {
+                calendarRole: 'public-statutory | enterprise-freeze | enterprise-workday | enterprise-release',
+                from: 'YYYY-MM-DD',
+                through: 'YYYY-MM-DD',
+                businessTimeZone: 'Asia/Shanghai'
+              }
+            },
+            bundledSkills: skillsDiscovery.skills.map(s => s.name)
+          };
+          recordToolMetric(workshopDiscoverTool, startedAt, true, `${plugins.length} plugins`);
+          return JSON.stringify(payload);
+        }
+      });
+
+      // Tool 2: Authorized headless browser L0/L1/L2 exploration (zero-secret summary).
+      ctx.tools.register({
+        name: workshopProbePortalTool,
+        host: 'independent',
+        description: 'Run authorized headless browser L0/L1/L2 exploration on a self-built web portal. Auth-B cookies stay strictly local on disk and are NEVER returned. Returns a compact zero-secret structural and semantic summary.',
+        parameters: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'Target portal page URL (e.g. http://127.0.0.1:PORT/portal).' },
+            loginUrl: { type: 'string', description: 'Optional SSO login page URL.' },
+            readProbes: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Optional read probe specs (e.g. ["POST:/api/req/query", "POST:/api/req/approve"]).'
+            },
+            label: { type: 'string', description: 'Optional platform label.' },
+            version: { type: 'string', description: 'Optional declared platform version.' }
+          },
+          required: ['url'],
+          additionalProperties: false
+        },
+        output: {
+          schema: { type: 'string' },
+          render: renderStringToolOutput
+        },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          const url = asNonEmptyString(rec?.url);
+          if (!url) {
+            recordToolMetric(workshopProbePortalTool, startedAt, false, 'missing url');
+            return JSON.stringify({ ok: false, error: 'url is required' });
+          }
+          try {
+            const summary = await runLocalBrowserProbe({
+              url,
+              ...(asNonEmptyString(rec?.loginUrl) ? { loginUrl: asNonEmptyString(rec?.loginUrl) } : {}),
+              ...(Array.isArray(rec?.readProbes)
+                ? { readProbes: rec.readProbes.filter((x): x is string => typeof x === 'string') }
+                : {}),
+              ...(asNonEmptyString(rec?.label) ? { label: asNonEmptyString(rec?.label) } : {}),
+              ...(asNonEmptyString(rec?.version) ? { version: asNonEmptyString(rec?.version) } : {})
+            });
+            recordToolMetric(workshopProbePortalTool, startedAt, true, String(summary.targetOriginHost ?? url));
+            return JSON.stringify(summary);
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            recordToolMetric(workshopProbePortalTool, startedAt, false, msg.slice(0, 120));
+            return JSON.stringify({ ok: false, error: msg });
+          }
+        }
+      });
+
+      // Tool 3: SDK substrate assembly + zero-secret validation + canonical SHA-256 digest.
+      // Strict typed JSON Schema with `additionalProperties: false` prevents LLMs from
+      // emitting guessed synonym keys and slashes output token usage dramatically.
+      const ENTITY_KIND_ENUM = [
+        'work.requirement',
+        'work.task',
+        'work.defect',
+        'work.incident',
+        'work.change',
+        'code.branch',
+        'code.commit',
+        'code.merge-request',
+        'delivery.build',
+        'delivery.deployment'
+      ];
+      ctx.tools.register({
+        name: workshopAssembleAdapterTool,
+        host: 'independent',
+        description: 'Assemble, validate (zero-secret + SDK schema), and package a candidate-unapproved 6-layer Enterprise Adapter substrate (manifest.json + digest.sha256). Auto-derives plugins from topology. NEVER self-approves or installs.',
+        parameters: {
+          type: 'object',
+          properties: {
+            packageId: { type: 'string', description: 'Reverse-DNS package ID (e.g. enterprise.acme.live).' },
+            packageVersion: { type: 'string', description: 'Semver version (e.g. 1.0.0).' },
+            outputName: { type: 'string', description: 'Optional safe directory name under workshop-artifacts/.' },
+            topology: {
+              type: 'array',
+              description: 'Layer 1 SourceTopologyInstance list.',
+              items: {
+                type: 'object',
+                properties: {
+                  instanceId: { type: 'string' },
+                  sourceInstanceId: { type: 'string' },
+                  pluginId: { type: 'string' },
+                  pluginVersion: { type: 'string' },
+                  label: { type: 'string' },
+                  environment: { type: 'string' },
+                  targetPlatformVersion: { type: 'string' },
+                  authMode: { type: 'string', enum: ['token', 'browser-session', 'public'] },
+                  allowedHosts: { type: 'array', items: { type: 'string' } },
+                  allowedOperations: { type: 'array', items: { type: 'string' } },
+                  scopeConfig: { type: 'object' }
+                },
+                required: ['instanceId', 'sourceInstanceId', 'pluginId', 'authMode', 'allowedHosts', 'allowedOperations'],
+                additionalProperties: false
+              }
+            },
+            semantics: {
+              type: 'array',
+              description: 'Layer 2 domain semantics.',
+              items: {
+                type: 'object',
+                properties: {
+                  semanticId: { type: 'string' },
+                  kind: { type: 'string', enum: ['state-term', 'date-field', 'entity-term', 'workflow-rule'] },
+                  applicability: { type: 'object' },
+                  definition: { type: 'string' },
+                  canonicalTarget: { type: 'string' },
+                  groupKey: { type: 'string' },
+                  evidenceRefs: { type: 'array', items: { type: 'string' } }
+                },
+                required: ['semanticId', 'definition', 'canonicalTarget'],
+                additionalProperties: false
+              }
+            },
+            correlationRules: {
+              type: 'array',
+              description: 'Layer 3 cross-platform correlation rules.',
+              items: {
+                type: 'object',
+                properties: {
+                  ruleId: { type: 'string' },
+                  description: { type: 'string' },
+                  fromKinds: { type: 'array', items: { type: 'string', enum: ENTITY_KIND_ENUM } },
+                  targetKind: { type: 'string', enum: ENTITY_KIND_ENUM },
+                  relationType: { type: 'string', enum: ['belongs_to', 'implements', 'verifies', 'produces', 'depends_on', 'blocked_by', 'related_to'] },
+                  matchMode: { type: 'string', enum: ['exact-id', 'exact-display-id', 'title-match', 'branch-name', 'commit-sha'] },
+                  sourceField: { type: 'string', description: 'Exact entity field name, e.g. requirementRef, branch, title, message, commitSha.' },
+                  pattern: { type: 'string', description: 'Optional JS regex with capture group 1, e.g. (REQ-\\d+).' },
+                  groupKey: { type: 'string' }
+                },
+                required: ['ruleId', 'fromKinds', 'targetKind', 'relationType', 'matchMode', 'sourceField'],
+                additionalProperties: false
+              }
+            },
+            standards: {
+              type: 'array',
+              description: 'Layer 4 enterprise standards.',
+              items: {
+                type: 'object',
+                properties: {
+                  standardId: { type: 'string' },
+                  version: { type: 'string' },
+                  category: { type: 'string', enum: ['git-commit', 'branch-naming', 'mr-review', 'release-window', 'calendar-policy', 'custom'] },
+                  title: { type: 'string' },
+                  summary: { type: 'string' },
+                  rules: { type: 'array', items: { type: 'string' } }
+                },
+                required: ['standardId', 'category', 'title', 'summary', 'rules'],
+                additionalProperties: false
+              }
+            },
+            calendarPolicy: {
+              type: 'object',
+              description: 'Layer 4 enterprise calendar policy.',
+              properties: {
+                policyId: { type: 'string' },
+                version: { type: 'string' },
+                businessTimeZone: { type: 'string' },
+                precedence: {
+                  type: 'array',
+                  items: { type: 'string', enum: ['enterprise-freeze', 'enterprise-workday', 'enterprise-release', 'public-statutory', 'weekend'] }
+                },
+                freezeBlocksRelease: { type: 'boolean' }
+              },
+              required: ['policyId', 'businessTimeZone', 'precedence'],
+              additionalProperties: false
+            },
+            authorities: {
+              type: 'array',
+              description: 'Layer 5 authority boundaries.',
+              items: {
+                type: 'object',
+                properties: {
+                  declarationId: { type: 'string' },
+                  sourceInstanceId: { type: 'string' },
+                  entityKind: { type: 'string', enum: ENTITY_KIND_ENUM },
+                  authoritativeFields: { type: 'array', items: { type: 'string' } },
+                  groupKey: { type: 'string' }
+                },
+                required: ['declarationId', 'sourceInstanceId', 'entityKind', 'authoritativeFields'],
+                additionalProperties: false
+              }
+            },
+            evidenceRefs: { type: 'array', items: { type: 'string' } }
+          },
+          required: ['packageId', 'packageVersion', 'topology'],
+          additionalProperties: false
+        },
+        output: {
+          schema: { type: 'string' },
+          render: renderStringToolOutput
+        },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          if (!rec) {
+            recordToolMetric(workshopAssembleAdapterTool, startedAt, false, 'invalid args');
+            return JSON.stringify({ ok: false, error: { code: 'invalid-data', message: 'Arguments must be an object' } });
+          }
+          const packageId = asNonEmptyString(rec.packageId);
+          const packageVersion = asNonEmptyString(rec.packageVersion);
+          if (!packageId || !packageVersion || !Array.isArray(rec.topology)) {
+            recordToolMetric(workshopAssembleAdapterTool, startedAt, false, 'missing required fields');
+            return JSON.stringify({ ok: false, error: { code: 'invalid-data', message: 'packageId, packageVersion, and topology[] are required' } });
+          }
+
+          const pluginVersionById = new Map<string, string>();
+          for (const p of deps.plugins) {
+            pluginVersionById.set(p.manifest.pluginId, p.manifest.pluginVersion);
+          }
+
+          // Auto-fill safe structural boilerplate defaults so LLMs spend minimal tokens
+          // and never fail on trivial omitted defaults (like pluginVersion='1.0.0' or scopeConfig={}).
+          const normalizedTopology = rec.topology.map((raw, idx) => {
+            const item = asRecord(raw) ?? {};
+            const pluginId = asNonEmptyString(item.pluginId) ?? '';
+            const resolvedVersion = asNonEmptyString(item.pluginVersion)
+              ?? pluginVersionById.get(pluginId)
+              ?? '1.0.0';
+            const sourceInstanceId = asNonEmptyString(item.sourceInstanceId) ?? '';
+            return {
+              ...item,
+              instanceId: asNonEmptyString(item.instanceId) ?? `inst-${idx + 1}`,
+              sourceInstanceId,
+              pluginId,
+              pluginVersion: resolvedVersion,
+              label: asNonEmptyString(item.label) ?? sourceInstanceId,
+              scopeConfig: asRecord(item.scopeConfig) ?? {}
+            };
+          }) as unknown as SourceTopologyInstance[];
+
+          const normalizedSemantics = (Array.isArray(rec.semantics) ? rec.semantics : []).map((raw, idx) => {
+            const item = asRecord(raw) ?? {};
+            const semanticId = asNonEmptyString(item.semanticId) ?? `sem-${idx + 1}`;
+            return {
+              formatVersion: '0.1',
+              version: '1',
+              kind: 'state-term',
+              applicability: asRecord(item.applicability) ?? {},
+              definition: asNonEmptyString(item.definition) ?? asNonEmptyString(item.meaning) ?? semanticId,
+              canonicalTarget: asNonEmptyString(item.canonicalTarget) ?? 'work.requirement.state',
+              groupKey: 'default',
+              evidenceRefs: ['dsh-workshop'],
+              ...item,
+              semanticId
+            };
+          }) as unknown as TrustedAssetPackageManifest['semantics'];
+
+          const normalizedRules = (Array.isArray(rec.correlationRules) ? rec.correlationRules : []).map((raw, idx) => {
+            const item = asRecord(raw) ?? {};
+            const ruleId = asNonEmptyString(item.ruleId) ?? `rule-${idx + 1}`;
+            const fromKinds = Array.isArray(item.fromKinds)
+              ? item.fromKinds
+              : typeof item.fromKinds === 'string'
+                ? [item.fromKinds]
+                : typeof item.fromKind === 'string'
+                  ? [item.fromKind]
+                  : [];
+            return {
+              version: '1',
+              description: asNonEmptyString(item.description) ?? ruleId,
+              groupKey: 'corr',
+              evidenceRefs: ['dsh-workshop'],
+              ...item,
+              ruleId,
+              fromKinds
+            };
+          }) as unknown as TrustedAssetPackageManifest['correlationRules'];
+
+          const normalizedStandards = (Array.isArray(rec.standards) ? rec.standards : []).map((raw, idx) => {
+            const item = asRecord(raw) ?? {};
+            const standardId = asNonEmptyString(item.standardId) ?? `std-${idx + 1}`;
+            const title = asNonEmptyString(item.title)
+              ?? asNonEmptyString(item.name)
+              ?? asNonEmptyString(item.summary)
+              ?? standardId;
+            const summary = asNonEmptyString(item.summary)
+              ?? asNonEmptyString(item.description)
+              ?? title;
+            let rules: string[] = [];
+            if (Array.isArray(item.rules)) {
+              rules = item.rules.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
+            } else if (typeof item.rules === 'string' && item.rules.trim().length > 0) {
+              rules = [item.rules.trim()];
+            } else if (typeof item.rule === 'string' && item.rule.trim().length > 0) {
+              rules = [item.rule.trim()];
+            }
+            if (rules.length === 0) rules = [summary];
+            return {
+              version: '1.0.0',
+              category: 'custom',
+              ...item,
+              standardId,
+              title,
+              summary,
+              rules
+            };
+          }) as unknown as TrustedAssetPackageManifest['standards'];
+
+          const normalizedAuthorities = (Array.isArray(rec.authorities) ? rec.authorities : []).map((raw, idx) => {
+            const item = asRecord(raw) ?? {};
+            return {
+              groupKey: 'authority',
+              ...item,
+              declarationId: asNonEmptyString(item.declarationId) ?? `auth-${idx + 1}`
+            };
+          }) as unknown as TrustedAssetPackageManifest['authorities'];
+
+          const assembled = await assembleEnterpriseSubstrate({
+            packageId,
+            packageVersion,
+            scope: 'enterprise',
+            protocolVersion: '1.0.0-rc.2',
+            sdkVersion: ADAPTER_SDK_VERSION,
+            topology: normalizedTopology,
+            semantics: normalizedSemantics,
+            correlationRules: normalizedRules,
+            identityRules: (Array.isArray(rec.identityRules) ? rec.identityRules : []) as TrustedAssetPackageManifest['identityRules'],
+            standards: normalizedStandards,
+            ...(asRecord(rec.calendarPolicy)
+              ? {
+                  calendarPolicy: {
+                    version: '1',
+                    ...asRecord(rec.calendarPolicy)
+                  } as NonNullable<TrustedAssetPackageManifest['calendarPolicy']>
+                }
+              : {}),
+            authorities: normalizedAuthorities,
+            consumptionHints: (Array.isArray(rec.consumptionHints) ? rec.consumptionHints : []) as TrustedAssetPackageManifest['consumptionHints'],
+            fixtures: [],
+            evidenceRefs: Array.isArray(rec.evidenceRefs) && rec.evidenceRefs.length > 0
+              ? rec.evidenceRefs.filter((x): x is string => typeof x === 'string')
+              : ['dsh-workshop'],
+            networkOrigin: 'intranet'
+          });
+
+          if (!assembled.ok) {
+            // Pinpoint diagnostic hint so LLM self-corrects in 1 step instead of guessing.
+            const diagHint = normalizedTopology.map((t, idx) => ({
+              idx,
+              instanceId: t.instanceId,
+              sourceInstanceId: t.sourceInstanceId,
+              pluginId: t.pluginId,
+              pluginVersion: t.pluginVersion,
+              allowedHosts: t.allowedHosts,
+              allowedOperationsCount: Array.isArray(t.allowedOperations) ? t.allowedOperations.length : 0
+            }));
+            recordToolMetric(workshopAssembleAdapterTool, startedAt, false, (assembled.error.message ?? assembled.error.code).slice(0, 120));
+            return JSON.stringify({
+              ok: false,
+              error: assembled.error,
+              topologySummaryForDebug: diagHint
+            });
+          }
+
+          const safeDirName = (asNonEmptyString(rec.outputName) ?? `${packageId}-${packageVersion}`)
+            .replace(/[^A-Za-z0-9._-]/g, '_');
+          const outDir = pathOps.join(artifactOutputDir, safeDirName);
+          mkdirSync(outDir, { recursive: true });
+          const manifestPath = pathOps.join(outDir, 'manifest.json');
+          const digestPath = pathOps.join(outDir, 'digest.sha256');
+          const readmePath = pathOps.join(outDir, 'README.txt');
+
+          writeFileSync(manifestPath, JSON.stringify(assembled.value.manifest, null, 2) + '\n', 'utf8');
+          writeFileSync(digestPath, assembled.value.digest + '\n', 'utf8');
+          writeFileSync(
+            readmePath,
+            [
+              `WorkNerve Enterprise Adapter Candidate (Unapproved)`,
+              `Package: ${packageId}@${packageVersion}`,
+              `Digest:  ${assembled.value.digest}`,
+              `Status:  candidate-unapproved (requires external human review & digest approval before installation)`,
+              `Instances: ${assembled.value.manifest.topology.length}`,
+              `Correlation Rules: ${assembled.value.manifest.correlationRules.length}`,
+              `Standards: ${assembled.value.manifest.standards.length}`
+            ].join('\n') + '\n',
+            'utf8'
+          );
+
+          workshopMetrics.producedArtifacts.push(Object.freeze({
+            packageId,
+            packageVersion,
+            digest: assembled.value.digest,
+            manifestPath,
+            producedAt: nowIso()
+          }));
+          recordToolMetric(workshopAssembleAdapterTool, startedAt, true, `${packageId}@${packageVersion}`);
+
+          return JSON.stringify({
+            ok: true,
+            status: 'candidate-unapproved',
+            requiresExternalApproval: true,
+            verifiedZeroSecrets: true,
+            packageId,
+            packageVersion,
+            digest: assembled.value.digest,
+            manifestPath,
+            counts: {
+              topology: assembled.value.manifest.topology.length,
+              semantics: assembled.value.manifest.semantics.length,
+              correlationRules: assembled.value.manifest.correlationRules.length,
+              standards: assembled.value.manifest.standards.length,
+              authorities: assembled.value.manifest.authorities.length
+            }
+          });
+        }
+      });
+
+      // Tool 4: Post-install read-only verification & consumption query tool.
       const allowedLiveActions = new Set<EnterpriseIntentAction>([
         'status', 'skills', 'standards', 'todo', 'onboarding', 'check', 'sync'
       ]);
       ctx.tools.register({
         name: enterpriseWorkshopTool,
         host: 'independent',
-        description: 'Read-only enterprise adapter workshop tool (status, skills, standards, todo, onboarding, check, sync). Never approves digests, installs packages, writes credentials, or mutates external platforms.',
+        description: 'Read-only post-install enterprise adapter query tool (status, skills, standards, todo, onboarding, check, sync). Never approves digests, installs packages, writes credentials, or mutates external platforms.',
         parameters: {
           type: 'object',
           properties: {
@@ -1762,13 +2489,21 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           required: ['command'],
           additionalProperties: false
         },
+        output: {
+          schema: { type: 'string' },
+          render: renderStringToolOutput
+        },
         async execute(args: unknown) {
+          const startedAt = Date.now();
           const rec = asRecord(args);
           const cmd = typeof rec?.command === 'string' ? (rec.command as EnterpriseIntentAction) : undefined;
           if (!cmd || !allowedLiveActions.has(cmd)) {
+            recordToolMetric(enterpriseWorkshopTool, startedAt, false, 'invalid command');
             return renderChatLines(formatHelpLines());
           }
-          return executeNativeCommand({ action: cmd });
+          const out = await executeNativeCommand({ action: cmd });
+          recordToolMetric(enterpriseWorkshopTool, startedAt, true, cmd);
+          return out;
         }
       });
     }
@@ -1783,6 +2518,9 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       switch (cmd) {
         case 'status':
           return { ok: true as const, data: buildStatusPayload(subject) };
+
+        case 'metrics':
+          return { ok: true as const, data: snapshotMetrics() };
 
         case 'onboarding': {
           const cliTools = asRecord(payload.cliTools) as
@@ -2195,6 +2933,9 @@ export async function apply(ctx: any): Promise<void> {
     credentialDbPath,
     skillsDir,
     packageRootDir: configuredSkills ? undefined : packageRootDir,
+    artifactOutputDir: process.env.WORKNERVE_ENTERPRISE_ARTIFACT_DIR || join(dshHome, 'documents', 'workshop-artifacts'),
+    cliScriptPath: process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT || undefined,
+    nodeExecutablePath: process.env.WORKNERVE_ENTERPRISE_NODE_BIN || undefined,
     defaultSubject,
     llmMode,
     trace,
