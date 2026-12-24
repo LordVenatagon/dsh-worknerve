@@ -101,6 +101,22 @@ await writeFile(resolve(out, 'graph.json'), JSON.stringify({
 // so enterprise mode works out-of-the-box from a single DSH plugin install.
 await cp(resolve(plugin, 'skills'), resolve(out, 'skills'), { recursive: true });
 
+// Bundle the self-contained worknerve-enterprise CLI helper so browser probe
+// and Auth-B cookie renewal work out-of-the-box from an installed dist/dsh
+// folder without referencing the source repository.
+await build({
+  absWorkingDir: root,
+  entryPoints: ['scripts/worknerve-enterprise.mjs'],
+  outfile: resolve(out, 'worknerve-enterprise.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'es2022',
+  conditions: ['worknerve-source'],
+  external: ['node:*', '@playwright/test', 'playwright', 'playwright-core'],
+  write: true
+});
+
 // Host-only native engineering tool, never copied into the workbench package.
 const workshop = resolve(plugin, 'dist/workshop');
 await build({

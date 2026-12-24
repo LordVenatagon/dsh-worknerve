@@ -75,6 +75,9 @@ interface Props {
   failure: string;
   dynamicLayers?: readonly NextGenMapLayer[];
   enterpriseConsoleUrl?: string;
+  onOpenWorkshop?: () => void;
+  workshopInstalled?: boolean;
+  workshopOverlay?: unknown;
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -95,7 +98,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, workshopInstalled, workshopOverlay }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -478,7 +481,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
-      indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton });
+      indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
     const legend = renderLegend({ h, v, nav, session, toggle, phone, local, whole, records, indexOpen, zoomAxis, setZoomAxis,
@@ -488,7 +491,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       axes: renderAxes({ h, local, whole, zoomAxis, setZoomAxis }), zoomOut, activeAxis, overview, toggleOverview,
       LanguagePicker, choice, dark, switchTheme, row, mine, mineReq, setMineReq, visit, status, schedule, playing, playButton,
       motion, allowMotion, pendingAction, send, RecordWindow, range: range.current, locateRecord, query, filterText, cursor,
-      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl });
+      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl, onOpenWorkshop });
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
@@ -502,6 +505,23 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-work-scope': workScope ?? '', 'data-motion': motion && foreground },
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary, renderSceneStrip(h, scenes),
+      enterpriseConsoleUrl && workshopInstalled === false && onOpenWorkshop && h('div', {
+        className: 'wn-workshop-hint',
+        'data-workshop-setup-banner': '',
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+          padding: '7px 14px', fontSize: '12.5px',
+          background: 'color-mix(in srgb, var(--accent, #2465bd) 10%, var(--paper, #fff))',
+          borderBottom: '1px solid color-mix(in srgb, var(--accent, #2465bd) 24%, transparent)'
+        }
+      },
+        h('span', null, msg('尚未安装企业 Adapter：点击「打开工作坊」复制对话构建指令，或试跑审批候选基板并绑定只读凭据。')),
+        h('button', {
+          type: 'button',
+          className: 'wn-primary',
+          'data-banner-open-workshop': '',
+          onClick: onOpenWorkshop
+        }, msg('打开工作坊'))),
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
@@ -529,6 +549,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       // it floats above header, explore and drawers. Rich map cards stay hidden
       // while a detail or menu is open; compact `[data-tip]` hints still show.
       layerPreview(ui, lensTip, !!(detail || menu)),
+      workshopOverlay,
       h('div', { role: 'status', className: 'wn-sr' }, updating ? syncNote : blocked ? sourceNote : taskWarning ?? arrival));
   }
   return function Surface(props: Props) {

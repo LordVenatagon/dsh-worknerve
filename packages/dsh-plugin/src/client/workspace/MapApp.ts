@@ -6,6 +6,7 @@ import { useColorScheme } from './shell/colorScheme.ts';
 import { createWorkspaceClient } from './session/viewClient.ts';
 import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
+import { createWorkshopStudio } from './shell/workshopStudio.ts';
 import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
 
@@ -15,6 +16,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
   const LanguagePicker = createLanguagePicker(React);
   const Github = createGithubWorkspace(React,theme,native);
   const Surface = createSurface(React, theme, native, layers);
+  const WorkshopStudio = createWorkshopStudio(React);
   return function MapApp() {
     const ref = React.useRef<ReturnType<typeof createWorkspaceClient> | null>(null);
     const { choice, language } = useLanguage(React);
@@ -24,10 +26,46 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [adapterMeta, setAdapterMeta] = React.useState<{
       layers: readonly NextGenMapLayer[];
       consoleUrl?: string;
+      installed?: boolean;
     }>({ layers: [] });
+    const [modeInfo, setModeInfo] = React.useState<{ enterpriseMode: boolean; installed: boolean }>({
+      enterpriseMode: false,
+      installed: false
+    });
+    const [workshopOpen, setWorkshopOpen] = React.useState(false);
+    const [metaTick, setMetaTick] = React.useState(0);
+    const autoEnterWorkshopRef = React.useRef(false);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
+    React.useEffect(() => {
+      const ac = new AbortController();
+      void fetch('/__worknerve_next/mode', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: ac.signal
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then((body: any) => {
+          if (ac.signal.aborted || !body || body.status !== 'ok') return;
+          setModeInfo({
+            enterpriseMode: body.enterpriseMode === true,
+            installed: body.installed === true
+          });
+        })
+        .catch(() => {});
+      return () => ac.abort();
+    }, [snapshot.state, metaTick]);
+    React.useEffect(() => {
+      if (snapshot.state === 'granted' && autoEnterWorkshopRef.current) {
+        void client.reconnect();
+      } else if (snapshot.state === 'ready' && autoEnterWorkshopRef.current) {
+        autoEnterWorkshopRef.current = false;
+        setWorkshopOpen(true);
+      } else if (snapshot.state === 'revoked') {
+        setWorkshopOpen(false);
+      }
+    }, [snapshot.state, client]);
     React.useEffect(() => {
       if (snapshot.state !== 'ready') {
         setAdapterMeta(prev => (prev.layers.length === 0 && !prev.consoleUrl ? prev : { layers: [] }));
@@ -46,11 +84,15 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           const consoleUrl = body.enterpriseMode === true && typeof body.consoleUrl === 'string'
             ? body.consoleUrl
             : undefined;
-          setAdapterMeta({ layers: fetchedLayers, consoleUrl });
+          const installed = Boolean(body.workshop?.installedPackageId);
+          setAdapterMeta({ layers: fetchedLayers, consoleUrl, installed });
+          if (body.enterpriseMode === true) {
+            setModeInfo({ enterpriseMode: true, installed });
+          }
         })
         .catch(() => { /* ignore when endpoint is unavailable or aborted */ });
       return () => ac.abort();
-    }, [snapshot.state, readyVersion, readyDigest]);
+    }, [snapshot.state, readyVersion, readyDigest, metaTick]);
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
@@ -59,11 +101,29 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     if (state === 'ready') return h(Surface, {
       view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
       dynamicLayers: adapterMeta.layers,
-      enterpriseConsoleUrl: adapterMeta.consoleUrl
+      enterpriseConsoleUrl: adapterMeta.consoleUrl,
+      onOpenWorkshop: adapterMeta.consoleUrl ? () => setWorkshopOpen(true) : undefined,
+      workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
+      workshopOverlay: workshopOpen && adapterMeta.consoleUrl
+        ? h(WorkshopStudio, {
+            onClose: () => { setWorkshopOpen(false); setMetaTick(n => n + 1); },
+            onGoToChat: native ? () => { setWorkshopOpen(false); native.exit(); } : undefined,
+            onSyncCompleted: () => setMetaTick(n => n + 1)
+          })
+        : null
     });
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';
-    const [title, note] = {
+    const isEnterpriseFirstRun = revoked && modeInfo.enterpriseMode && !modeInfo.installed;
+    const isEnterpriseRevoked = revoked && modeInfo.enterpriseMode && modeInfo.installed;
+    const [title, note] = isEnterpriseFirstRun
+      ? [
+          msg('欢迎使用 WorkNerve 企业工作台'),
+          msg('首次使用只需启用本机工作区，进入「企业工作坊」复制对话指令组装企业 Adapter，批准热安装并绑定个人只读凭据，即可在业务地图与 DSH 对话中联动使用。')
+        ]
+      : isEnterpriseRevoked
+        ? [msg('企业数据访问已暂停'), msg('已清空本机视图中的所有业务内容，重新授权后即可恢复同步与会话关联。')]
+        : {
       personal: [msg('个人接入尚未连接'), msg('请在试用终端用 status 核对版本、授权和启用状态，确认后重新连接。')],
       quarantined: [msg('排期已隔离'), msg('已隐藏待纠正的排期，保留原始依据。请在启动终端输入 status 核对进度，修正后重新连接。')],
       revoked: [msg('当前没有访问权限'), msg('已清空业务内容。')],
@@ -74,6 +134,15 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       loading: [msg('正在读取业务地图…'), ''],
       error: [msg('无法确认当前授权或连接已中断'), '']
     }[state];
+    const primaryLabel = isEnterpriseFirstRun
+      ? msg('启用本机工作区并进入工作坊')
+      : isEnterpriseRevoked
+        ? msg('恢复企业数据授权')
+        : revoked
+          ? msg('恢复合成授权')
+          : retryRevoke
+            ? msg('重试撤权')
+            : msg('重新连接并读取');
     return h('section', { className: 'wn', lang: language, 'data-theme': dark ? 'dark' : 'light', 'data-mp-state': state },
       h('style', null, styles),
       h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
@@ -84,9 +153,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         !busy && h('button', { className: 'wn-primary', type: 'button', disabled: pendingAction !== null,
           'data-mp-grant': revoked ? '' : undefined, 'data-mp-reconnect': revoked || retryRevoke ? undefined : '',
           onClick: () => {
-            if (revoked) void control('grant');
-            else if (retryRevoke) void control('revoke');
+            if (revoked) {
+              if (isEnterpriseFirstRun) autoEnterWorkshopRef.current = true;
+              void control('grant');
+            } else if (retryRevoke) void control('revoke');
             else void client.reconnect();
-          } }, revoked ? msg('恢复合成授权') : retryRevoke ? msg('重试撤权') : msg('重新连接并读取'))));
+          } }, primaryLabel)));
   };
 }

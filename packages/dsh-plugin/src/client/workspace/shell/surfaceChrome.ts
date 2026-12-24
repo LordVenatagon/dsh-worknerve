@@ -118,12 +118,13 @@ export interface HeaderProps {
   rootWidth: () => number;
   connection: unknown;
   playButton: () => unknown;
+  onOpenWorkshop?: () => void;
 }
 
 export function renderPrimaryHeader(p: HeaderProps) {
   const { h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName, setWorkScope,
     activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
-    indexOpen, setIndex, rootWidth, connection, playButton, scenes } = p;
+    indexOpen, setIndex, rootWidth, connection, playButton, scenes, onOpenWorkshop } = p;
   const c = nav.c;
   const hasBack = !!(nav.stack.length || c.key) && !local && !whole;
   const toSession = native && h('button', { type: 'button', 'aria-label': msg('返回会话'),
@@ -141,6 +142,8 @@ export function renderPrimaryHeader(p: HeaderProps) {
         language === 'en' ? 'Map' : c.filter === 'active' ? '业务' : activeFilter?.[1] ?? '业务',
         language !== 'en' && c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
     connection,
+    onOpenWorkshop && h('button', { type: 'button', className: 'wn-mode', 'data-open-workshop': '',
+      'aria-label': msg('打开企业工作坊'), onClick: onOpenWorkshop }, msg('工作坊')),
     h('span', { className: 'wn-fill' }),
     control(h, 'search', msg('搜索'), () => toggle('search')),
     mine && h('button', { type: 'button', 'data-mine-toggle': '', 'aria-expanded': menu === 'mine',
@@ -186,6 +189,9 @@ export function renderPrimaryHeader(p: HeaderProps) {
       icon(h, 'activity'), h('span', null, msg('动态')), changes.size > 0 && h('b', null, unread.size,
         h('span', null, msg(' 条未读')))),
     v.snapshot.sourceRevision < 4 && playButton(),
+    onOpenWorkshop && h('button', { type: 'button', className: 'wn-mode', 'data-open-workshop': '',
+      'aria-label': msg('打开企业工作坊'), 'data-tip': msg('组装、审批、管理企业 Adapter 凭据与自定义图层'),
+      onClick: onOpenWorkshop }, icon(h, 'branch', 15), msg('工作坊')),
     connection,
     scenes && scenes.items.length <= 1 && renderNewSceneButton(h, scenes.canCreate, scenes.onCreate),
     h(LanguagePicker, { choice }),

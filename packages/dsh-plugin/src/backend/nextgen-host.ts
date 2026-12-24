@@ -10,6 +10,7 @@ import { parseStrictJson } from '@worknerve/contracts/delta';
 import type { NextGenCalendarSubscription, NextGenViewer, NextGenViewerResult } from '@worknerve/contracts/nextgen';
 import { createBuiltinCalendarSource } from './nextgen-calendar.ts';
 import type { EnterpriseWorkbenchBridge } from './enterprise-workshop-host.ts';
+import { createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { createNativeBindings } from './native-bindings.ts';
 import { scheduleFeed } from './nextgen-schedule.ts';
@@ -214,6 +215,8 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
             if (event.kind === 'revoked') {
               latestEnterpriseProjection = undefined;
               created.revoke(created.subject);
+              native?.reset();
+              notifyBindings();
               return;
             }
             enterpriseSyncQueue = enterpriseSyncQueue
@@ -263,8 +266,12 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   });
 
   const notifications = new Set<() => void>();
-  const native = options.native && createNativeBindings(ctx, await ensureRuntime(), options.native,
-    () => { for (const notify of notifications) notify(); });
+  const notifyBindings = () => { for (const notify of notifications) notify(); };
+  const native = options.native
+    ? createNativeBindings(ctx, await ensureRuntime(), options.native, notifyBindings)
+    : enterprise && ctx.sessions && ctx.workspaceRegistry
+      ? createLiveEnterpriseBindings(ctx, await ensureRuntime(), enterprise, notifyBindings)
+      : undefined;
 
   if (github) ctx.effect(() => {
     const listen = async (message: any) => {
@@ -448,8 +455,10 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     if (enterprise) {
       const personId = latestEnterpriseProjection?.viewerPersonId;
       const enterpriseViewer: NextGenViewer | null = personId && result.snapshot.people.some(person => person.id === personId)
-        ? { personId, binding: 'enterprise-subject', label: enterprise.getSubject() }
-        : null;
+        ? { personId, binding: 'enterprise-subject', label: enterprise.getSubject(), ...(native ? { nativeSession: true } : {}) }
+        : native
+          ? { personId: result.snapshot.people[0]?.id ?? 'P-ZHOU', binding: 'enterprise-subject', label: enterprise.getSubject(), nativeSession: true }
+          : null;
       return send(response, { status: 'ok', viewer: enterpriseViewer } satisfies NextGenViewerResult);
     }
     const present = result.snapshot.people.some(person => person.id === demoViewer.personId);
@@ -474,8 +483,77 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
       enterpriseMode: true,
       consoleUrl: enterprise.consoleUrl,
       subject: enterprise.getSubject(),
+      workshop: enterprise.getWorkshopOverview(),
       layers: latestEnterpriseProjection?.mapLayers ?? []
     });
+  });
+
+  // Minimal authenticated mode discovery (contains zero business facts) so the
+  // Day-1 onboarding UI can distinguish Enterprise mode from synthetic demo mode
+  // even before the first grant or after revocation.
+  register(base + '/mode', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const active = await ensureRuntime();
+    const authorized = enterprise
+      ? Boolean(enterprise.isAuthorized() && active.openView(active.subject))
+      : Boolean(active.openView(active.subject));
+    return send(response, {
+      status: 'ok',
+      enterpriseMode: Boolean(enterprise),
+      authorized,
+      ...(enterprise ? { subject: enterprise.getSubject(), installed: Boolean(enterprise.getWorkshopOverview().installedPackageId) } : {})
+    });
+  });
+
+  // Authorized searchable business target list for DSH conversation `业务关联` dialog.
+  register(base + '/bindable-targets', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    if (native && 'listBindableTargets' in native && typeof (native as any).listBindableTargets === 'function') {
+      const targets = (native as any).listBindableTargets();
+      if (!targets) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+      return send(response, { status: 'ok', targets });
+    }
+    const ws = active.query(active.subject, { kind: 'workspace' });
+    if (ws.status !== 'ok' || !('snapshot' in ws)) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const targets: Array<{ kind: 'requirement' | 'task'; id: string; requirementId: string; title: string; state: string; subtitle: string }> = [];
+    for (const req of ws.snapshot.requirements) {
+      targets.push({ kind: 'requirement', id: req.id, requirementId: req.id, title: req.title, state: req.lifecycle, subtitle: `计划 ${req.currentPlan}` });
+      for (const phase of req.phases) {
+        for (const task of phase.tasks) {
+          targets.push({ kind: 'task', id: task.id, requirementId: req.id, title: task.title, state: task.state, subtitle: `${req.id} · ${phase.title}` });
+        }
+      }
+    }
+    return send(response, { status: 'ok', targets });
+  });
+
+  // Transparent preview of the exact `<worknerve-business-context>` automatically
+  // injected into a bound DSH conversation on its next turn.
+  register(base + '/context-preview', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const sessionId = url.searchParams.get('sessionId') ?? '';
+    if (!sessionId || !native || !('previewContextForSession' in native)) {
+      return send(response, { status: 'ok', bound: false, text: '' });
+    }
+    const built = (native as any).previewContextForSession(sessionId);
+    return send(response, { status: 'ok', bound: Boolean(built), text: built?.text ?? '' });
   });
 
   register(base + '/events', async (request: any, response: any) => {

@@ -258,6 +258,7 @@ export interface PopoverContext {
   observing: boolean;
   focusedReq?: string;
   enterpriseConsoleUrl?: string;
+  onOpenWorkshop?: () => void;
 }
 
 export function renderPopover(ctx: PopoverContext) {
@@ -266,7 +267,7 @@ export function renderPopover(ctx: PopoverContext) {
     activeAxis, overview, toggleOverview, LanguagePicker, choice, dark, switchTheme, row, mine, mineReq,
     setMineReq, visit, status, schedule, playing, playButton, motion, allowMotion, pendingAction, send,
     RecordWindow, range, locateRecord, query, filterText, cursor, setCursor, results, pick, observing, focusedReq,
-    enterpriseConsoleUrl } = ctx;
+    enterpriseConsoleUrl, onOpenWorkshop } = ctx;
   const c = nav.c;
   const { syncing, waiting, clock, review, tasks, syncNote, sourceNote } = status;
   const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
@@ -367,13 +368,19 @@ export function renderPopover(ctx: PopoverContext) {
           disabled: waiting || (enterpriseConsoleUrl ? false : tasks ? tasks.every(s => s.state === 'unavailable') : v.snapshot.sourceRevision >= 4),
           onClick: () => { send('next'); close(); } }, enterpriseConsoleUrl ? msg('同步企业数据源') : tasks ? msg('更新已连接的任务来源') : v.snapshot.sourceRevision >= 4 ? msg('已是最新版本') : msg('模拟来源更新')),
         !enterpriseConsoleUrl && v.snapshot.sourceRevision < 4 && playButton(),
+        onOpenWorkshop && h('button', {
+          type: 'button',
+          className: 'wn-primary',
+          'data-open-workshop-menu': '',
+          onClick: () => { close(); onOpenWorkshop(); }
+        }, msg('打开企业工作坊')),
         enterpriseConsoleUrl && h('a', {
           href: enterpriseConsoleUrl,
           target: '_blank',
           rel: 'noopener noreferrer',
           className: 'wn-enterprise-console-link',
           'data-enterprise-console': ''
-        }, msg('打开企业工作坊控制台'))),
+        }, msg('独立控制台页面'))),
       calendarConnection(ui, scope, waiting, () => send('calendar-next')),
       h('button', { type: 'button', className: 'wn-motion-setting', 'aria-pressed': motion,
         'aria-label': motion ? msg('关闭动态提醒动效') : msg('开启动态提醒动效'), onClick: () => allowMotion(!motion) },

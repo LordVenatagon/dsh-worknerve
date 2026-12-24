@@ -8,6 +8,14 @@ import { icon } from '../shell/ui.ts';
 type Choice = NativeAddress & { title: string };
 type Preview = { operation: BindingAction | 'discard'; ticket: string; target?: BindingLabel };
 type BindingReply = { ok: boolean; page?: BindingPage; ticket?: string; receipt?: object };
+type BindableTargetItem = {
+  kind: 'requirement' | 'phase' | 'task';
+  id: string;
+  requirementId: string;
+  title: string;
+  state: string;
+  subtitle: string;
+};
 export type NativeUI = ReturnType<typeof createNativeUI>;
 
 const key = (a: NativeAddress) => JSON.stringify([a.workspaceId, a.sessionId]);
@@ -55,11 +63,16 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const [note, say] = React.useState('');
     const [retry, refresh] = React.useState(0);
     const [busy, setBusy] = React.useState(false);
+    const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
+    const [pickerOpen, setPickerOpen] = React.useState(false);
+    const [pickerQuery, setPickerQuery] = React.useState('');
+    const [ctxOpen, setCtxOpen] = React.useState(false);
+    const [ctxPreview, setCtxPreview] = React.useState<{ loading: boolean; bound: boolean; text: string }>({ loading: false, bound: false, text: '' });
     const lifecycle = React.useRef(0);
     const selected = key(address);
     const request = async (body: object, signal?: AbortSignal): Promise<BindingReply> => {
       if (selected !== current()) throw Error();
-      const res = await fetch(base + '/control', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const res = await fetch(base + '/control', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
         cache: 'no-store', signal, body: JSON.stringify({ action: 'bindings', sessionId: address.sessionId,
           workspaceId: address.workspaceId, ...body }) });
       if (!res.ok) throw Error();
@@ -88,6 +101,33 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       source.onerror = reset;
       return close;
     }, [retry]);
+
+    React.useEffect(() => {
+      if (target) return;
+      const controller = new AbortController();
+      void fetch(base + '/bindable-targets', { cache: 'no-store', signal: controller.signal })
+        .then(r => r.ok ? r.json() : undefined)
+        .then(r => { if (r?.status === 'ok' && Array.isArray(r.targets)) setBindables(r.targets); })
+        .catch(() => {});
+      return () => controller.abort();
+    }, [target, retry, page?.version]);
+
+    React.useEffect(() => {
+      if (!ctxOpen || target) return;
+      const controller = new AbortController();
+      setCtxPreview(prev => ({ ...prev, loading: true }));
+      void fetch(base + '/context-preview?sessionId=' + encodeURIComponent(address.sessionId), {
+        cache: 'no-store',
+        signal: controller.signal
+      })
+        .then(r => r.ok ? r.json() : undefined)
+        .then(r => {
+          if (r?.status === 'ok') setCtxPreview({ loading: false, bound: Boolean(r.bound), text: String(r.text ?? '') });
+          else setCtxPreview({ loading: false, bound: false, text: '' });
+        })
+        .catch(() => setCtxPreview({ loading: false, bound: false, text: '' }));
+      return () => controller.abort();
+    }, [ctxOpen, target, address.sessionId, page?.version, page?.revision]);
 
     async function update(operation: Preview['operation'], business?: BindingLabel, ticket?: string) {
       if (!page || busy || current() !== selected) return;
@@ -181,7 +221,62 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         page.links.length ? page.links.map(link => h('div', { className: 'wn-link-item', key: JSON.stringify(plain(link)) },
           button(display(link) + '　' + link.title, () => void navigate(link), { 'data-open-business': link.id }),
           ...activities(link.activities), commands(link))) :
-        h('p', { key: 'hint' }, msg('从需求、阶段或任务详情选择「关联会话」。')),
+        h('p', { key: 'hint' }, msg('从需求、阶段或任务详情选择「关联会话」，或直接在下方搜索绑定。')),
+        !target && primary && h('div', { key: 'auto-ctx', className: 'wn-auto-ctx' },
+          h('div', { className: 'wn-auto-ctx-head' },
+            h('span', { className: 'wn-auto-ctx-badge' }, msg('✓ 自动上下文注入已启用')),
+            button(ctxOpen ? msg('收起上下文预览') : msg('预览自动注入上下文'), () => setCtxOpen(v => !v), {
+              'data-preview-context': ''
+            })),
+          h('small', null, msg('下一轮发送消息时将自动向模型提供该目标的交付事实、代码/构建证据与企业规范。')),
+          ctxOpen && h('pre', { className: 'wn-ctx-pre', 'data-context-preview-body': '' },
+            ctxPreview.loading ? msg('正在生成上下文预览…') : (ctxPreview.text || msg('当前无已授权上下文。')))),
+        !target && bindables.length > 0 && (() => {
+          const showList = pickerOpen || page.links.length === 0;
+          const q = pickerQuery.trim().toLowerCase();
+          const filtered = bindables.filter(item =>
+            !page.links.some(l => l.kind === item.kind && l.id === item.id && l.requirementId === item.requirementId) &&
+            (!q || item.id.toLowerCase().includes(q) || item.title.toLowerCase().includes(q) || item.subtitle.toLowerCase().includes(q))
+          ).slice(0, 12);
+          return h('div', { key: 'picker', className: 'wn-picker' },
+            h('div', { className: 'wn-link-caption' },
+              h('strong', { style: { fontSize: '13px' } }, msg('快速绑定需求或任务')),
+              page.links.length > 0 && button(showList ? msg('收起') : msg('展开搜索'), () => setPickerOpen(v => !v), {
+                'data-toggle-picker': ''
+              })),
+            showList && h('div', { className: 'wn-picker-body' },
+              h('input', {
+                type: 'search',
+                value: pickerQuery,
+                placeholder: msg('搜索需求 ID、任务编号或标题…'),
+                'data-bind-search': '',
+                className: 'wn-picker-input',
+                onChange: (e: any) => setPickerQuery(e.target.value)
+              }),
+              filtered.length === 0
+                ? h('small', null, msg('没有匹配的未绑定目标。'))
+                : filtered.map(item => {
+                    const labelObj: BindingLabel = {
+                      kind: item.kind,
+                      id: item.id,
+                      requirementId: item.requirementId,
+                      requirement: item.requirementId,
+                      title: item.title
+                    };
+                    return h('div', { key: `${item.kind}:${item.id}`, className: 'wn-picker-row', 'data-bindable-id': item.id },
+                      h('div', { className: 'wn-picker-meta' },
+                        h('span', { className: 'wn-picker-tag' }, item.kind === 'requirement' ? msg('需求') : msg('任务')),
+                        h('strong', null, item.id + ' · ' + item.title),
+                        h('small', null, item.state + ' · ' + item.subtitle)),
+                      h('div', { className: 'wn-link-actions' },
+                        button(msg('设为主目标'), () => void update('focus', labelObj), {
+                          disabled: busy, 'data-pick-focus': item.id
+                        }),
+                        button(msg('只关联'), () => void update('attach', labelObj), {
+                          disabled: busy, 'data-pick-attach': item.id
+                        })));
+                  })));
+        })(),
         !target && h('div', { key: 'discard', className: 'wn-link-actions' },
           button(names.discard, () => void update('discard'), { disabled: busy }))
       ]);
@@ -209,11 +304,23 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const [expanded, expand] = React.useState(false);
     const dialog = React.useRef<HTMLDialogElement | null>(null);
     React.useEffect(() => {
-      const controller = new AbortController();
-      void fetch(base + '/viewer', { cache: 'no-store', signal: controller.signal })
-        .then(r => r.ok ? r.json() : undefined).then(r => show(r?.viewer?.nativeSession === true)).catch(() => {});
-      return () => controller.abort();
-    }, []);
+      let controller: AbortController | undefined;
+      const probe = () => {
+        controller?.abort();
+        controller = new AbortController();
+        void fetch(base + '/viewer', { cache: 'no-store', signal: controller.signal })
+          .then(r => r.ok ? r.json() : undefined)
+          .then(r => show(r?.viewer?.nativeSession === true))
+          .catch(() => {});
+      };
+      probe();
+      const unsubPanel = typeof ctx.layout?.panelInfo?.subscribe === 'function'
+        ? ctx.layout.panelInfo.subscribe(() => {
+            if (ctx.layout.panelInfo.getSnapshot?.().activePanelId === null) probe();
+          })
+        : undefined;
+      return () => { controller?.abort(); unsubPanel?.(); };
+    }, [sessionId]);
     if (!enabled) return null;
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
@@ -255,4 +362,16 @@ const styles = `
 .wn-native button:hover,.wn .wn-binding button:hover { background:color-mix(in srgb,currentColor 10%,transparent) }
 .wn-binding .wn-link-actions button:first-child:hover { background:var(--accent,#2465bd); filter:brightness(.93) }
 .wn-binding button:disabled { opacity:.6; cursor:wait }
+.wn-auto-ctx { margin-top:8px; padding:10px; border-radius:10px; background:color-mix(in srgb,#15803d 10%,transparent); border:1px solid color-mix(in srgb,#15803d 28%,transparent); display:grid; gap:6px }
+.wn-auto-ctx-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+.wn-auto-ctx-badge { font-weight:600; color:#15803d; font-size:12.5px }
+.wn-ctx-pre { margin:4px 0 0; padding:8px; max-height:220px; overflow:auto; font-size:11.5px; line-height:1.45; white-space:pre-wrap; word-break:break-word; background:color-mix(in srgb,Canvas 90%,currentColor 4%); border:1px solid color-mix(in srgb,currentColor 12%,transparent); border-radius:8px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace }
+.wn-picker { margin-top:8px; padding-top:8px; border-top:1px solid color-mix(in srgb,currentColor 14%,transparent); display:grid; gap:6px }
+.wn-picker-body { display:grid; gap:6px; max-height:260px; overflow:auto }
+.wn-picker-input { width:100%; box-sizing:border-box; padding:7px 10px; border-radius:8px; border:1px solid color-mix(in srgb,currentColor 20%,transparent); background:Canvas; color:CanvasText; font-size:13px }
+.wn-picker-row { display:grid; gap:4px; padding:7px 8px; border-radius:8px; border:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 3%,transparent) }
+.wn-picker-meta { display:grid; gap:2px }
+.wn-picker-meta strong { font-size:12.5px }
+.wn-picker-meta small { padding-left:0 !important; opacity:.75; font-size:11.5px }
+.wn-picker-tag { display:inline-block; width:fit-content; padding:1px 6px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb,var(--accent,#2465bd) 14%,transparent); color:var(--accent,#2465bd) }
 `;

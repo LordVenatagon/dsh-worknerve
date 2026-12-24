@@ -117,6 +117,22 @@ export type EnterpriseBridgeEvent = Readonly<{
   subject: string;
 }>;
 
+export type EnterpriseStandardSummary = Readonly<{
+  id: string;
+  category: string;
+  title: string;
+  rules: readonly string[];
+}>;
+
+export type EnterpriseWorkshopOverview = Readonly<{
+  installedPackageId?: string;
+  installedVersion?: string;
+  boundSourceCount: number;
+  expiredAuthSources: readonly string[];
+  skills: readonly Readonly<{ name: string; description: string }>[];
+  layerCount: number;
+}>;
+
 export type EnterpriseWorkbenchBridge = Readonly<{
   consoleUrl: string;
   getSubject(): string;
@@ -127,6 +143,8 @@ export type EnterpriseWorkbenchBridge = Readonly<{
   ):
     | Readonly<{ ok: true; projection: EnterpriseNextGenProjection }>
     | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
+  getStandardsSummary(subject?: string): readonly EnterpriseStandardSummary[];
+  getWorkshopOverview(subject?: string): EnterpriseWorkshopOverview;
   subscribe(listener: (event: EnterpriseBridgeEvent) => void): () => void;
   triggerSync(subject?: string): Promise<Readonly<{ ok: boolean }>>;
   grantSubject(subject?: string): Readonly<{ ok: boolean }>;
@@ -1877,89 +1895,99 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     // Hydrate bindings from SQLite-persisted installed packages on startup/restart!
     rebindInstalledPackages();
 
-    // Register bundled 3 product skills provider if installed DSH exposes a skills service.
-    // Cordis 4.2.0 throws synchronously when reading undeclared properties on `ctx`,
-    // so read via `ctx.get?.('skills')` inside a safe guard instead of bare `ctx.skills`.
-    let skillsService: any;
-    try {
-      skillsService = typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills;
-    } catch {
-      skillsService = undefined;
-    }
-    if (skillsService && typeof skillsService.register === 'function') {
-      // Installed DSH `@deepseek-ai/dsh-skill` official runtime skill registration API.
-      for (const skill of skillsDiscovery.skills) {
-        const content = readVerifiedBundledSkillFile(
-          skillsDiscovery,
-          skill.name,
-          'SKILL.md',
-          fsOps,
-          pathOps
-        );
-        const skillDir = skillsDiscovery.canonicalSkillDirs[skill.name];
-        if (content === undefined || !skillDir) continue;
+    // Register bundled 3 product skills provider whenever installed DSH exposes a skills service.
+    // Supports both immediate availability (`ctx.get('skills')`) and delayed Cordis activation (`ctx.inject(['skills'])`).
+    let skillsRegistered = false;
+    const registerBundledSkills = (skillsService: any) => {
+      if (skillsRegistered || !skillsService) return;
+      if (typeof skillsService.register === 'function') {
+        skillsRegistered = true;
+        // Installed DSH `@deepseek-ai/dsh-skill` official runtime skill registration API.
+        for (const skill of skillsDiscovery.skills) {
+          const content = readVerifiedBundledSkillFile(
+            skillsDiscovery,
+            skill.name,
+            'SKILL.md',
+            fsOps,
+            pathOps
+          );
+          const skillDir = skillsDiscovery.canonicalSkillDirs[skill.name];
+          if (content === undefined || !skillDir) continue;
+          try {
+            const disposer = skillsService.register({
+              name: skill.name,
+              description: skill.description,
+              content,
+              path: pathOps.join(skillDir, 'SKILL.md'),
+              source: 'runtime',
+              invocation: { modelInvocable: true, userInvocable: true }
+            });
+            if (typeof disposer === 'function') {
+              ctx.effect(() => disposer);
+            } else if (disposer && typeof disposer.dispose === 'function') {
+              ctx.effect(() => () => disposer.dispose());
+            }
+          } catch {
+            // Never abort Host activation on duplicate or host-variant skill registration.
+          }
+        }
+      } else if (typeof skillsService.registerProvider === 'function') {
+        skillsRegistered = true;
+        const skillProvider = Object.freeze({
+          id: name,
+          name,
+          list: () => skillsDiscovery.skills,
+          listSkills: () => skillsDiscovery.skills,
+          get: (candidate: unknown) => {
+            const targetName = typeof candidate === 'string'
+              ? candidate
+              : asNonEmptyString(asRecord(candidate)?.name);
+            if (!targetName) return undefined;
+            const content = readVerifiedBundledSkillFile(
+              skillsDiscovery,
+              targetName,
+              'SKILL.md',
+              fsOps,
+              pathOps
+            );
+            if (content === undefined) return undefined;
+            const meta = skillsDiscovery.skills.find(s => s.name === targetName);
+            return Object.freeze({
+              name: targetName,
+              description: meta?.description ?? '',
+              content
+            });
+          },
+          read: (skillName: string) =>
+            readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
+          getSkill: (skillName: string) =>
+            readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
+          readReference: (skillName: string, relativePath: string) =>
+            readVerifiedBundledSkillFile(skillsDiscovery, skillName, relativePath, fsOps, pathOps)
+        });
         try {
-          const disposer = skillsService.register({
-            name: skill.name,
-            description: skill.description,
-            content,
-            path: pathOps.join(skillDir, 'SKILL.md'),
-            source: 'runtime',
-            invocation: { modelInvocable: true, userInvocable: true }
-          });
+          // Installed DSH `@deepseek-ai/dsh-skill` expects `registerProvider((control) => provider)`.
+          const disposer = skillsService.registerProvider(() => skillProvider);
           if (typeof disposer === 'function') {
             ctx.effect(() => disposer);
           } else if (disposer && typeof disposer.dispose === 'function') {
             ctx.effect(() => () => disposer.dispose());
           }
         } catch {
-          // Never abort Host activation on duplicate or host-variant skill registration.
+          // Never abort Host activation if a host variant exposes an incompatible skills provider API.
         }
       }
-    } else if (skillsService && typeof skillsService.registerProvider === 'function') {
-      const skillProvider = Object.freeze({
-        id: name,
-        name,
-        list: () => skillsDiscovery.skills,
-        listSkills: () => skillsDiscovery.skills,
-        get: (candidate: unknown) => {
-          const targetName = typeof candidate === 'string'
-            ? candidate
-            : asNonEmptyString(asRecord(candidate)?.name);
-          if (!targetName) return undefined;
-          const content = readVerifiedBundledSkillFile(
-            skillsDiscovery,
-            targetName,
-            'SKILL.md',
-            fsOps,
-            pathOps
-          );
-          if (content === undefined) return undefined;
-          const meta = skillsDiscovery.skills.find(s => s.name === targetName);
-          return Object.freeze({
-            name: targetName,
-            description: meta?.description ?? '',
-            content
-          });
-        },
-        read: (skillName: string) =>
-          readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
-        getSkill: (skillName: string) =>
-          readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
-        readReference: (skillName: string, relativePath: string) =>
-          readVerifiedBundledSkillFile(skillsDiscovery, skillName, relativePath, fsOps, pathOps)
+    };
+    try {
+      const immediateSkills = typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills;
+      if (immediateSkills) registerBundledSkills(immediateSkills);
+    } catch {
+      /* wait for inject */
+    }
+    if (!skillsRegistered && typeof ctx.inject === 'function') {
+      ctx.inject(['skills'], (sCtx: any) => {
+        registerBundledSkills(sCtx.skills);
       });
-      try {
-        // Installed DSH `@deepseek-ai/dsh-skill` expects `registerProvider((control) => provider)`.
-        const disposer = skillsService.registerProvider(() => skillProvider);
-        if (typeof disposer === 'function') {
-          ctx.effect(() => disposer);
-        } else if (disposer && typeof disposer.dispose === 'function') {
-          ctx.effect(() => () => disposer.dispose());
-        }
-      } catch {
-        // Never abort Host activation if a host variant exposes an incompatible skills provider API.
-      }
     }
 
     function getActiveGrant(subject: string): SubjectGrantInfo | undefined {
@@ -2457,12 +2485,146 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       sendJson(res, result, 200);
     });
 
+    async function discoverCandidateManifests() {
+      const installedPkg = foundation.assets.getEnterprisePackage();
+      const installedDigest = installedPkg?.digest;
+      const results: Array<Readonly<{
+        fileName: string;
+        manifestPath: string;
+        packageId: string;
+        packageVersion: string;
+        digest: string;
+        topologyCount: number;
+        platforms: readonly string[];
+        layerCount: number;
+        standardCount: number;
+        alreadyInstalled: boolean;
+      }>> = [];
+      if (!artifactOutputDir || !fsOps.existsSync(artifactOutputDir)) {
+        return Object.freeze(results);
+      }
+      let entries: readonly string[] = [];
+      try {
+        entries = fsOps.readdirSync(artifactOutputDir);
+      } catch {
+        return Object.freeze(results);
+      }
+      for (const fileName of entries) {
+        if (!fileName.endsWith('.json') || fileName.startsWith('.')) continue;
+        const manifestPath = pathOps.join(artifactOutputDir, fileName);
+        try {
+          const stat = fsOps.lstatSync(manifestPath);
+          if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) continue;
+          const parsed = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8'));
+          if (findForbiddenSecretPath(parsed)) continue;
+          const valid = validateAssetPackageManifest(parsed);
+          if (!valid.ok) continue;
+          const manifest = parsed as TrustedAssetPackageManifest;
+          const digest = await computeManifestDigest(manifest);
+          const platforms = [...new Set(manifest.topology.map(t => t.pluginId))];
+          results.push(Object.freeze({
+            fileName,
+            manifestPath,
+            packageId: manifest.packageId,
+            packageVersion: manifest.packageVersion,
+            digest,
+            topologyCount: manifest.topology.length,
+            platforms: Object.freeze(platforms),
+            layerCount: manifest.layers?.length ?? 0,
+            standardCount: manifest.standards.length,
+            alreadyInstalled: digest === installedDigest
+          }));
+        } catch {
+          /* skip non-manifest JSON files */
+        }
+      }
+      results.sort((a, b) => b.fileName.localeCompare(a.fileName));
+      return Object.freeze(results);
+    }
+
+    registerGetRoute(`${enterpriseBasePath}/candidates`, async (_req, res) => {
+      const candidates = await discoverCandidateManifests();
+      sendJson(res, {
+        ok: true,
+        artifactOutputDir,
+        candidates
+      }, 200);
+    });
+
+    registerGetRoute(`${enterpriseBasePath}/overview`, async (_req, res) => {
+      const status = buildStatusPayload(activeSubject);
+      const grant = getActiveGrant(activeSubject);
+      const authorized = Boolean(grant);
+      const pkg = foundation.assets.getEnterprisePackage();
+      const onboarding = authorized ? buildOnboardingPayload(activeSubject) : undefined;
+      const layersRes = authorized ? readAuthorizedLayers(activeSubject) : undefined;
+      const assetsRes = authorized ? readAuthorizedAssets(activeSubject) : undefined;
+      const candidates = await discoverCandidateManifests();
+      sendJson(res, {
+        ok: true,
+        authorized,
+        subject: activeSubject,
+        artifactOutputDir,
+        installed: pkg
+          ? {
+              packageId: pkg.manifest.packageId,
+              packageVersion: pkg.manifest.packageVersion,
+              digest: pkg.digest,
+              approvedBy: pkg.approval.approvedBy,
+              approvedAt: pkg.approval.approvedAt,
+              topologyCount: pkg.manifest.topology.length
+            }
+          : null,
+        schedule: {
+          intervalSec: syncSchedule.intervalSec,
+          ...(syncSchedule.lastSyncAt ? { lastSyncAt: syncSchedule.lastSyncAt } : {}),
+          ...(syncSchedule.lastSyncOk !== undefined ? { lastSyncOk: syncSchedule.lastSyncOk } : {}),
+          runCount: syncSchedule.runCount,
+          inFlight: syncSchedule.inFlight,
+          expiredAuthSources: [...syncSchedule.expiredAuthSources]
+        },
+        skills: {
+          verified: skillsDiscovery.verified,
+          items: skillsDiscovery.skills.map(s => ({ name: s.name, description: s.description }))
+        },
+        tools: [
+          workshopDiscoverTool,
+          workshopProbePortalTool,
+          workshopAssembleAdapterTool,
+          workshopPreviewCandidateTool,
+          workshopDefineLayerTool,
+          'worknerve_current_business'
+        ],
+        onboarding: onboarding && onboarding.ok ? onboarding.checklist.items : [],
+        layers: layersRes && layersRes.ok ? layersRes.layers.map(l => ({
+          layerId: l.layerId,
+          title: l.title,
+          scope: l.scope,
+          presentation: l.presentation,
+          itemCount: l.items.length
+        })) : [],
+        standards: assetsRes && assetsRes.ok ? assetsRes.assets.standards.map(s => ({
+          standardId: s.standard.standardId,
+          category: s.standard.category,
+          title: s.standard.title,
+          rules: s.standard.rules
+        })) : [],
+        candidates
+      }, 200);
+    });
+
     async function runLocalBrowserProbe(input: WorkshopProbePortalInput): Promise<Readonly<Record<string, unknown>>> {
       if (deps.probePortal) return deps.probePortal(input);
-      const cliScript = deps.cliScriptPath ?? process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT;
+      const bundledCliScript = deps.packageRootDir
+        ? pathOps.join(deps.packageRootDir, 'worknerve-enterprise.mjs')
+        : undefined;
+      const cliScript =
+        deps.cliScriptPath ??
+        process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT ??
+        (bundledCliScript && fsOps.existsSync(bundledCliScript) ? bundledCliScript : undefined);
       const nodeBin = deps.nodeExecutablePath ?? process.env.WORKNERVE_ENTERPRISE_NODE_BIN ?? process.execPath;
       if (!cliScript || !fsOps.existsSync(cliScript)) {
-        throw new Error('Browser probe runner not configured (set WORKNERVE_ENTERPRISE_CLI_SCRIPT)');
+        throw new Error('Browser probe runner not configured (set WORKNERVE_ENTERPRISE_CLI_SCRIPT or ensure worknerve-enterprise.mjs is bundled)');
       }
       const probeDir = pathOps.join(artifactOutputDir, '_probe');
       mkdirSync(probeDir, { recursive: true });
@@ -2487,7 +2649,11 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       }
 
       const probeEnv: Record<string, string | undefined> = { ...process.env };
-      delete probeEnv.ELECTRON_RUN_AS_NODE;
+      if (/DeepSeek Harness\.exe$|electron(?:\.exe)?$/i.test(nodeBin)) {
+        probeEnv.ELECTRON_RUN_AS_NODE = '1';
+      } else {
+        delete probeEnv.ELECTRON_RUN_AS_NODE;
+      }
       if (probeEnv.WORKNERVE_PROBE_USERPROFILE) {
         probeEnv.USERPROFILE = probeEnv.WORKNERVE_PROBE_USERPROFILE;
         probeEnv.HOME = probeEnv.WORKNERVE_PROBE_USERPROFILE;
@@ -4261,6 +4427,39 @@ refreshAll();
           ...(priorScheduleHistory && priorScheduleHistory.size > 0 ? { priorScheduleHistory } : {})
         });
         return { ok: true as const, projection };
+      },
+      getStandardsSummary(subject = activeSubject): readonly EnterpriseStandardSummary[] {
+        if (closed) return Object.freeze([]);
+        const grant = getActiveGrant(subject);
+        if (!grant) return Object.freeze([]);
+        const res = foundation.querySubjectAssets(subject, grant.accessEpoch, grant.generation);
+        if (!res.ok) return Object.freeze([]);
+        return Object.freeze(
+          res.value.standards.map(entry =>
+            Object.freeze({
+              id: entry.standard.standardId,
+              category: entry.standard.category,
+              title: entry.standard.title,
+              rules: Object.freeze([...entry.standard.rules])
+            })
+          )
+        );
+      },
+      getWorkshopOverview(subject = activeSubject): EnterpriseWorkshopOverview {
+        const pkg = foundation.assets.getEnterprisePackage();
+        const grant = getActiveGrant(subject);
+        const layerRes = grant
+          ? foundation.projectSubjectLayers(subject, grant.accessEpoch, grant.generation)
+          : undefined;
+        return Object.freeze({
+          ...(pkg ? { installedPackageId: pkg.manifest.packageId, installedVersion: pkg.manifest.packageVersion } : {}),
+          boundSourceCount: bindingsByInstance.size,
+          expiredAuthSources: Object.freeze([...syncSchedule.expiredAuthSources]),
+          skills: Object.freeze(
+            skillsDiscovery.skills.map(s => Object.freeze({ name: s.name, description: s.description }))
+          ),
+          layerCount: layerRes?.ok ? layerRes.value.length : 0
+        });
       },
       subscribe(listener) {
         bridgeListeners.add(listener);
