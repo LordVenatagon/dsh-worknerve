@@ -183,7 +183,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
         h('small', { style: { transform: 'translateX(' + (startX - left) + 'px)' } }, md(startEvent.date), msg(' 开始'))),
     planned != null && pins.planRow != null && h('button', { type: 'button', 'data-planned': t.id,
       className: 'wn-plan-pin', style: { left: planned, '--drop': pins.planRow * markerSize + 'px' },
-      title: msg('计划 ') + t.plannedDate, 'aria-label': label + ' · ' + planText, onClick: chosen }),
+      title: msg('计划 ') + t.plannedDate, 'aria-label': label + ' · ' + planText, onClick: chosen }, h('i', null)),
     planned != null && planLabel != null && h('button', { type: 'button', className: 'wn-record-caption',
       'data-plan-caption': t.id, tabIndex: pins.planRow == null ? 0 : -1,
       style: { left: planLabel }, title: msg('计划 ') + t.plannedDate, onClick: chosen },
