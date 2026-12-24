@@ -136,15 +136,15 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
         const at = labels.get(id);
         if (at == null) return null;
         return h('button', { type: 'button', key: keyOf(m.target), className: 'wn-record-caption',
-          'data-tick': m.event && id, 'data-place': branch.id, 'data-tone': tone(state),
-          'aria-current': selected && nav.c.event === id ? 'step' : undefined, title: hint, 'aria-label': hint,
+          'data-tick': m.event && id, 'data-marker': id, 'data-place': branch.id, 'data-tone': tone(state),
+          'aria-current': selected && nav.c.event === id ? 'step' : undefined, 'aria-label': hint,
           style: { left: at, maxWidth: width }, onClick: () => opened(m) },
           h('svg', { className: 'wn-leader', 'aria-hidden': true },
             h('path', { d: 'M0 0 L' + (x - at) + ' 18', stroke: 'currentColor', fill: 'none' })),
           h('span', { 'data-caption': id }, text));
       });
       return [...captions, h('button', { type: 'button', key: 'group:' + keys[0], className: 'wn-occurrence wn-record-group',
-        'data-record-group': keys[0], 'data-place': branch.id, 'aria-haspopup': 'dialog', title, 'aria-label': title,
+        'data-record-group': keys[0], 'data-place': branch.id, 'aria-haspopup': 'dialog', 'aria-label': title,
         style, onClick: () => ui.chooseRecord(branch.id, keys) }, keys.length)];
     }
     const { id, m, text, state, hint, width, quiet } = items[0];
@@ -155,7 +155,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
     return h('button', { type: 'button', key: id, className: 'wn-occurrence', 'data-tick': m.event && id,
       'data-marker': id, 'data-quiet': !!quiet || !width, 'data-asset-pin': m.asset?.kind, 'data-track-doc': design ? id : undefined,
       'data-tone': tone(state), 'aria-current': current ? 'step' : undefined,
-      'data-place': branch.id, title: hint, 'aria-label': hint, onClick: () => opened(m), style },
+      'data-place': branch.id, 'aria-label': hint, onClick: () => opened(m), style },
       h('i', null),
       (drop > 0 || at != null) && h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M0 -6 V' + (-drop - 6) + (at == null ? '' : ' L' + delta + ' ' + (-drop - 21)), stroke: 'currentColor', fill: 'none' })),
@@ -172,26 +172,26 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
   const after = right != null && lastObserved != null && lastObserved > right ? lastObserved : undefined;
   return h('div', { className: 'wn-track', style: { '--hit': markerSize + 'px' }, 'data-place': t.id, 'data-task-line': t.id, 'data-tone': tone(observed) },
     interval && h('button', { type: 'button', 'data-duration': t.id, 'data-place': t.id, className: 'wn-duration' + (interval.planned ? ' planned' : ''),
-      style: { left: x(interval.from * unit), width: span }, title: label + ' · ' + intervalLabel(interval), onClick: chosen }, h('i', null)),
+      style: { left: x(interval.from * unit), width: span }, 'aria-label': label + ' · ' + intervalLabel(interval), onClick: chosen }, h('i', null)),
     right != null && after != null && h('i', { className: 'wn-after-plan',
       style: { left: Math.max(0, right), width: Math.max(0, Math.min(after, w) - Math.max(0, right)) } }),
     left != null && startEvent && h('button', { type: 'button', className: 'wn-start-pin', style: { left },
       'data-tick': startEvent.target.id, 'data-marker': startEvent.target.id,
-      onClick: () => opened(startEvent), title: msg('开始 · ') + v.time(startEvent.at), 'aria-label': msg('开始 · ') + v.time(startEvent.at) },
+      onClick: () => opened(startEvent), 'aria-label': msg('开始 · ') + v.time(startEvent.at) },
       (!selected && startX != null && left >= 0 && left <= w && (right == null || span > 144) &&
         (dateX == null || Math.abs(startX - dateX) >= 94 || right == null)) &&
         h('small', { style: { transform: 'translateX(' + (startX - left) + 'px)' } }, md(startEvent.date), msg(' 开始'))),
     planned != null && pins.planRow != null && h('button', { type: 'button', 'data-planned': t.id,
       className: 'wn-plan-pin', style: { left: planned, '--drop': pins.planRow * markerSize + 'px' },
-      title: msg('计划 ') + t.plannedDate, 'aria-label': label + ' · ' + planText, onClick: chosen }, h('i', null)),
+      'aria-label': label + ' · ' + planText, onClick: chosen }, h('i', null)),
     planned != null && planLabel != null && h('button', { type: 'button', className: 'wn-record-caption',
       'data-plan-caption': t.id, tabIndex: pins.planRow == null ? 0 : -1,
-      style: { left: planLabel }, title: msg('计划 ') + t.plannedDate, onClick: chosen },
+      style: { left: planLabel }, 'aria-label': msg('计划 ') + t.plannedDate, onClick: chosen },
       h('svg', { className: 'wn-leader', 'aria-hidden': true },
         h('path', { d: 'M0 0 L' + (planned - planLabel) + ' 19', stroke: 'currentColor', fill: 'none' })),
       planText),
     right != null && h('button', { type: 'button', className: 'wn-end-pin' + (actual == null ? ' planned' : ''),
-      style: { left: right, '--drop': (pins.endRow ?? 0) * markerSize + 'px' }, title: datum, 'aria-label': label + ' · ' + datum,
+      style: { left: right, '--drop': (pins.endRow ?? 0) * markerSize + 'px' }, 'aria-label': label + ' · ' + datum,
       'data-deadline': t.id, onClick: chosen }, h('i', null)),
     right != null && (right < 0 || right > w) && h('button', { type: 'button',
       className: 'wn-offscreen', style: { left: center }, onClick: () => ui.locateDay(end!) },
@@ -199,7 +199,7 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
     // A lone date (no duration bar) keeps its label on the rail even when selected,
     // so the reader never has to look away from the diamond to learn the date.
     (!selected || !interval) && dateX != null && right != null && right >= 0 && right <= w && h('button', { type: 'button', className: 'wn-when',
-      style: { left: dateX }, title: datum, 'aria-label': datum, onClick: chosen },
+      style: { left: dateX }, 'aria-label': datum, onClick: chosen },
       fullX == null ? md(t.actualDate ?? t.plannedDate!) : datum),
     right == null && h('span', { className: 'wn-undated' }, icon(h, 'today', 15), start != null ? msg('结束未知') : msg('尚未排期')),
     marks);

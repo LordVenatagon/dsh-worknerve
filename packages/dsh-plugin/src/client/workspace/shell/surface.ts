@@ -512,7 +512,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
         !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar, !local && !whole && traceKey(ui), minimap,
         compareBar(ui, overview, !!detail),
-        !detail && !menu && (timeline || nav.inlineRows ? layerPreview(ui, lensTip) : preview(ui, tip)),
+        !detail && !menu && (timeline || nav.inlineRows || local || whole ? layerPreview(ui, lensTip) : preview(ui, tip)),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },

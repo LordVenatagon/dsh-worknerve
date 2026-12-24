@@ -130,7 +130,7 @@ export async function signalJourney({ page, app, attr, button, read, assertResto
   const filter = list.getByRole('searchbox', { name: '筛选本清单' });
   await expect(list.locator('.wn-signal-row')).toHaveCount(32);
   await button('最后一组').click();
-  await expect(list.getByRole('status')).toContainText('129–152 / 152');
+  await expect(list.getByRole('status')).toContainText('193–193 / 193');
   await filter.fill('R-101 设计文档 v1.2');
   await expect(list.locator('h3')).toHaveText('来源记录 · 1 条匹配');
   await expect(list.locator('.wn-signal-row')).toHaveCount(1);
