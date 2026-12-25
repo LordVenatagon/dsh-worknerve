@@ -54,6 +54,12 @@ export function createConnectionPopover(React: WorkbenchReact) {
     }, [onClose]);
 
     const startChatAction = onStartWorkshopChat ?? onGoToChat;
+    const handleOpenWorkshopAction = startChatAction
+      ? () => {
+          onClose();
+          startChatAction();
+        }
+      : undefined;
 
     const renderInlineCredentialStrip = (item: SourceRow, renewLabel?: string) => {
       const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
@@ -171,18 +177,19 @@ export function createConnectionPopover(React: WorkbenchReact) {
 
         h('div', { className: 'wn-ap-body' },
           !state.isInstalled && h('div', { className: 'wn-ap-intro' },
-            h('p', null, msg('尚未配置企业平台连接，可通过对话快速探索并组装。')),
+            h('p', null, msg('尚未配置企业平台连接，请在独立的「Adapter 工作坊」中探索、构建并启用。')),
             state.workshopPluginActive === false
               ? h('p', {
                   className: 'wn-ap-plugin-guide',
                   'data-workshop-plugin-inactive': ''
                 }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）'))
-              : startChatAction && h('button', {
+              : handleOpenWorkshopAction && h('button', {
                   type: 'button',
                   className: 'wn-primary',
+                  'data-open-workshop-panel': '',
                   'data-start-workshop-chat': '',
-                  onClick: startChatAction
-                }, msg('开始构建企业连接')),
+                  onClick: handleOpenWorkshopAction
+                }, msg('前往 Adapter 工作坊')),
             renderCandidates(state.visibleCandidates)),
 
           state.isInstalled && state.actionableAuthCount >= 1 && h('div', { className: 'wn-ap-batch', 'data-connect-batch-bar': '' },
@@ -252,15 +259,16 @@ export function createConnectionPopover(React: WorkbenchReact) {
                     showForm && renderInlineCredentialStrip(item));
                 }))),
 
-        (Boolean(state.isInstalled && state.workshopPluginActive !== false && startChatAction) || Boolean(onOpenSpaceDrawer)) && h('footer', { className: 'wn-ap-foot' },
-          state.isInstalled && state.workshopPluginActive !== false && startChatAction && h('button', {
+        (Boolean(state.isInstalled && state.workshopPluginActive !== false && handleOpenWorkshopAction) || Boolean(onOpenSpaceDrawer)) && h('footer', { className: 'wn-ap-foot' },
+          state.isInstalled && state.workshopPluginActive !== false && handleOpenWorkshopAction && h('button', {
             type: 'button',
             className: 'wn-ap-foot-link',
+            'data-open-workshop-panel': '',
             'data-start-workshop-chat': '',
-            onClick: startChatAction
+            onClick: handleOpenWorkshopAction
           },
-            h('span', null, msg('新增或调整平台')),
-            icon(h, 'plus', 13)),
+            h('span', null, msg('构建 / 调整企业连接')),
+            icon(h, 'external', 13)),
           onOpenSpaceDrawer && h('button', {
             type: 'button',
             className: 'wn-ap-foot-link',

@@ -542,6 +542,14 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     });
   }
 
+  function openWorkshopPanel() {
+    if (typeof ctx.layout?.selectPanel === 'function') {
+      ctx.layout.selectPanel('worknerve-workshop');
+      return;
+    }
+    void startWorkshopChat();
+  }
+
   function NewSessionLauncher({ target }: { target: BusinessTarget }) {
     const [candidates, setCandidates] = React.useState<Array<{ workspaceId: string; title: string; cwd: string; score: number; reasons: string[] }>>([]);
     const [selectedWs, setSelectedWs] = React.useState('');
@@ -1506,7 +1514,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   }, BusinessBriefSection));
 
   return {
-    exit, Inspector, startWorkshopChat, startSession, syncSnapshot, listWorkspaces: listDshWorkspaces,
+    exit, Inspector, openWorkshopPanel, startWorkshopChat, startSession, syncSnapshot, listWorkspaces: listDshWorkspaces,
     destination() {
       const pending = locate;
       locate = undefined;

@@ -6,7 +6,6 @@ import { useColorScheme } from './shell/colorScheme.ts';
 import { createWorkspaceClient } from './session/viewClient.ts';
 import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
-import type { ExternalPromptSignal } from './shell/omniBar.ts';
 import type { ApplyCandidateResult } from './shell/SetupTargetCard.ts';
 import type { AdapterTriggerBadge } from './shell/surfaceChrome.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
@@ -45,7 +44,6 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [checklistMode, setChecklistMode] = React.useState(false);
     const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
     const [metaTick, setMetaTick] = React.useState(0);
-    const [externalPromptSignal, setExternalPromptSignal] = React.useState<ExternalPromptSignal>({ id: 0 });
     const autoReconnectAfterGrantRef = React.useRef(false);
     const autoCheckedDigestRef = React.useRef<string | null>(null);
     const suppressAutoPopoverOnceRef = React.useRef(false);
@@ -196,11 +194,13 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     if (state === 'ready' && snapshot.view.snapshot.repository)
       return h(Github,{snapshot:snapshot.view.snapshot,revoke:()=>void control('revoke')});
     const effectiveWorkshopPluginActive = adapterMeta.workshopPluginActive ?? modeInfo.workshopPluginActive;
-    const launchWorkshopChat = () => {
+    const openWorkshopPanel = () => {
       if (effectiveWorkshopPluginActive === false) return;
       setOverlayMode('closed');
       setChecklistMode(false);
-      if (native && 'startWorkshopChat' in native && typeof native.startWorkshopChat === 'function') {
+      if (native && 'openWorkshopPanel' in native && typeof native.openWorkshopPanel === 'function') {
+        native.openWorkshopPanel();
+      } else if (native && 'startWorkshopChat' in native && typeof native.startWorkshopChat === 'function') {
         void native.startWorkshopChat();
       } else if (native?.startSession) {
         const obsWs = native.listWorkspaces?.().find(
@@ -215,19 +215,6 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       } else {
         setOverlayMode('popover');
       }
-    };
-    const triggerInPlaceSetup = () => {
-      if (effectiveWorkshopPluginActive === false) return;
-      setOverlayMode('closed');
-      setChecklistMode(false);
-      const isColdStart = adapterMeta.installed === false
-        && snapshot.state === 'ready'
-        && snapshot.view.snapshot.requirements.length === 0
-        && (snapshot.view.snapshot.standaloneTasks?.length ?? 0) === 0;
-      setExternalPromptSignal(prev => ({
-        id: prev.id + 1,
-        ...(isColdStart ? { prompt: '扫描本机已登录平台', autoRun: true } : {})
-      }));
     };
     const handleSetupApplied = (result: ApplyCandidateResult) => {
       setAdapterMeta(prev => ({ ...prev, installed: true }));
@@ -259,10 +246,9 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             setOverlayMode('closed');
           }
         : undefined,
-      onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? triggerInPlaceSetup : undefined,
-      onEscalateWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false && Boolean(native) ? launchWorkshopChat : undefined,
+      onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
+      onEscalateWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
       onSetupApplied: adapterMeta.consoleUrl ? handleSetupApplied : undefined,
-      externalPromptSignal,
       workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
       workshopPluginActive: adapterMeta.consoleUrl ? effectiveWorkshopPluginActive : undefined,
       adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
@@ -276,7 +262,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             onOpenSpaceDrawer: () => { setChecklistMode(false); setOverlayMode('drawer'); },
             onGoToChat: native ? () => { setOverlayMode('closed'); setChecklistMode(false); native.exit(); } : undefined,
             onStartWorkshopChat: effectiveWorkshopPluginActive !== false
-              ? (overlayMode === 'drawer' ? launchWorkshopChat : triggerInPlaceSetup)
+              ? openWorkshopPanel
               : undefined,
             onSyncCompleted: () => setMetaTick(n => n + 1)
           })

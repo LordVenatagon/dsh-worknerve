@@ -1418,4 +1418,13 @@ export const english = {
   '粘贴公司平台地址（GitLab / Jenkins / 需求门户），回车立即开始…': 'Paste a platform URL (GitLab / Jenkins / portal) and press Enter…',
   '在上方输入框直接粘贴平台地址开始，或选下方快捷项：': 'Paste a platform URL in the bar above to begin, or pick a shortcut below:',
   '新增或调整平台': 'Add or adjust platforms',
+  // Stage A clean workbench handoff to standalone Adapter Workshop panel
+  '尚未配置企业连接': 'Enterprise connection not configured',
+  '等待企业连接就绪': 'Waiting for enterprise connections',
+  '工作台用于日常跟踪需求、风险与上下文；首次接入或改造平台请在独立的「Adapter 工作坊」完成。': 'Use the workbench to track daily requirements, risks, and context. Complete initial onboarding or platform changes in the standalone Adapter Workshop.',
+  '前往 Adapter 工作坊': 'Open Adapter Workshop',
+  '尚未配置企业平台连接，请在独立的「Adapter 工作坊」中探索、构建并启用。': 'No enterprise platform connections configured yet. Explore, build, and enable them in the standalone Adapter Workshop.',
+  '构建 / 调整企业连接': 'Build / adjust enterprise connections',
+  '首次接入或深度定制平台规则': 'Initial setup or custom platform rules',
+  '问需求进展、查风险，或定位需求与任务…': 'Ask about progress, risks, or jump to an item…',
 } as const;

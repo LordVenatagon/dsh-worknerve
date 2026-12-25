@@ -161,15 +161,10 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       && workshopInstalled === false
       && v.snapshot.requirements.length === 0
       && (v.snapshot.standaloneTasks?.length ?? 0) === 0;
-    const showOmniBar = !replay && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
+    const showOmniBar = !replay && !showEnterpriseWelcome && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
     const focusOmniBar = () => {
       if (menu) menuSet(null);
       setOmniFocusSignal(n => n + 1);
-    };
-    const triggerOmniPrompt = (prompt: string, autoRun = true) => {
-      if (menu) menuSet(null);
-      if (workshopOverlay) onDismissWorkshop?.();
-      setOmniPromptSignal({ id: ++promptSeqRef.current, prompt, autoRun });
     };
     React.useEffect(() => {
       if (!externalPromptSignal || externalPromptSignal.id <= 0) return;
@@ -562,6 +557,12 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (details.length) session.close();
       onOpenWorkshop();
     } : undefined;
+    const handleOpenWorkshopPanel = () => {
+      if (workshopOverlay) onDismissWorkshop?.();
+      if (menu) menuSet(null);
+      if (native?.openWorkshopPanel) native.openWorkshopPanel();
+      else onStartWorkshopChat?.();
+    };
     const omni = useOmniBar({
       v,
       search: (q: string) => session.search(q),
@@ -572,7 +573,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       popoverOpen: menu !== null,
       rightLaneBlocked: Boolean(workshopOverlay) || details.length > 0,
       hidden: !showOmniBar,
-      coldStart: showEnterpriseWelcome,
       focusSignal: omniFocusSignal,
       externalPromptSignal: omniPromptSignal,
       onVisit: (target: Target & { snippet?: string }) => {
@@ -590,7 +590,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       },
       onSetupApplied,
       onOpenWorkshop: handleOpenWorkshop,
-      onEscalateWorkshop: workshopPluginActive !== false ? (onEscalateWorkshopChat ?? onStartWorkshopChat) : undefined
+      onEscalateWorkshop: workshopPluginActive !== false ? (onEscalateWorkshopChat ?? onStartWorkshopChat ?? handleOpenWorkshopPanel) : undefined
     });
     const scenesOn = !replay || replay.allowScenes === true;
     const sceneList = scenesOn ? manager.list() : [];
@@ -612,6 +612,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
       indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop: handleOpenWorkshop, adapterBadge,
+      ...(showEnterpriseWelcome ? { hideSearch: true } : {}),
       ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
@@ -626,6 +627,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
+      'data-empty-stage': showEnterpriseWelcome ? 'a' : undefined,
       'data-task-sources': tasks && '',
       'data-scrub': ui.dayCursor === undefined ? undefined : String(ui.dayCursor),
       'data-timeline': !local && !whole && (nav.aligned || nav.inlineRows) ? nav.aligned && records ? 'records' : 'stages' : undefined,
@@ -636,62 +638,58 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-work-scope': workScope ?? '', 'data-motion': motion && foreground },
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary, renderSceneStrip(h, scenes),
-      summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
+      !showEnterpriseWelcome && summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
-        timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
-        indexOpen && !timeline && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
+        !showEnterpriseWelcome && timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
+        !showEnterpriseWelcome && indexOpen && !timeline && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
-        h('div', { className: 'wn-chart' }, ruler,
+        h('div', { className: 'wn-chart' }, !showEnterpriseWelcome && ruler,
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
-        !detail && !menu && inspectTime(ui),
-        timeline && timelineLayer(ui, overviewRows?.slots),
-        local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons,
-        !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar, !local && !whole && traceKey(ui), minimap,
-        compareBar(ui, overview, !!detail),
-        !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
-        scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
+        !showEnterpriseWelcome && !detail && !menu && inspectTime(ui),
+        !showEnterpriseWelcome && timeline && timelineLayer(ui, overviewRows?.slots),
+        !showEnterpriseWelcome && (local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons),
+        !showEnterpriseWelcome && !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar,
+        !showEnterpriseWelcome && !local && !whole && traceKey(ui),
+        !showEnterpriseWelcome && minimap,
+        !showEnterpriseWelcome && compareBar(ui, overview, !!detail),
+        !showEnterpriseWelcome && !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
+        !showEnterpriseWelcome && scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         showEnterpriseWelcome
-          ? !omni.hasSetupOverlay && h('div', { className: 'wn-welcome', 'data-enterprise-welcome': '' },
+          ? h('div', { className: 'wn-welcome', 'data-enterprise-welcome': '' },
               h('div', {
                 className: 'wn-status wn-welcome-inner',
                 role: 'region',
-                'aria-label': msg('接入你的企业研发空间')
+                'aria-label': msg('等待企业连接就绪')
               },
                 h('div', { className: 'wn-welcome-head' },
-                  h('b', null, 'WorkNerve'),
-                  h('h2', null, msg('接入你的企业研发空间'))),
+                  h('span', { className: 'wn-welcome-tag' }, msg('尚未配置企业连接')),
+                  h('h2', null, msg('等待企业连接就绪'))),
                 h('p', { className: 'wn-welcome-lead' },
-                  msg('在上方输入框直接粘贴平台地址开始，或选下方快捷项：')),
+                  msg('工作台用于日常跟踪需求、风险与上下文；首次接入或改造平台请在独立的「Adapter 工作坊」完成。')),
                 workshopPluginActive === false &&
                   h('p', {
                     className: 'wn-welcome-guide',
                     'data-workshop-plugin-inactive': ''
                   }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）')),
-                h('div', { className: 'wn-welcome-chips', 'data-welcome-chips': '' },
-                  h('button', {
+                h('div', { className: 'wn-welcome-actions' },
+                  workshopPluginActive !== false && h('button', {
                     type: 'button',
-                    className: 'wn-welcome-chip',
-                    'data-welcome-chip': 'scan-local',
-                    onClick: () => triggerOmniPrompt('扫描本机已登录平台', true)
-                  }, msg('扫描本机已登录平台')),
-                  h('button', {
-                    type: 'button',
-                    className: 'wn-welcome-chip',
-                    'data-welcome-chip': 'starter-template',
-                    ...(workshopPluginActive !== false ? { 'data-start-workshop-chat': '' } : {}),
-                    onClick: () => triggerOmniPrompt('试用基础企业模板', true)
-                  }, msg('试用基础企业模板')),
+                    className: 'wn-primary wn-welcome-cta',
+                    'data-open-workshop-panel': '',
+                    'data-start-workshop-chat': '',
+                    onClick: handleOpenWorkshopPanel
+                  }, msg('前往 Adapter 工作坊')),
                   handleOpenWorkshop && h('button', {
                     type: 'button',
-                    className: 'wn-welcome-chip subtle',
+                    className: 'wn-welcome-secondary',
                     'data-open-workshop-status': '',
                     onClick: handleOpenWorkshop
                   }, msg('已有团队连接包？查看连接')))))
           : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
               msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
-      legend, detail && inspector(ui, detail, previous, close,
+      !showEnterpriseWelcome && legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       omni.overlay,
