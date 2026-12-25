@@ -100,6 +100,21 @@ test('analyzeSetupIntent & buildSetupAssemblyInput: connect-urls parses GitLab +
   assert.equal(assembled.ok, true, `assemble failed: ${assembled.ok ? '' : JSON.stringify(assembled.error)}`);
 });
 
+test('analyzeSetupIntent: excludes adjacent full-width Chinese brackets and punctuation from URLs', () => {
+  const prompt = '接入 Confluence 知识库 https://wiki.corp.example/wiki（SSO浏览器登录）、【https://gitlab.corp.example/pay/core】；《https://jenkins.corp.example/job/pay-sit》：';
+  const analysis = analyzeSetupIntent(prompt, { hasInstalledEnterprise: false });
+  assert.equal(analysis.kind, 'connect-urls');
+  assert.deepEqual(analysis.rawUrls, [
+    'https://wiki.corp.example/wiki',
+    'https://gitlab.corp.example/pay/core',
+    'https://jenkins.corp.example/job/pay-sit'
+  ]);
+  const confluence = analysis.platforms.find(p => p.pluginId === 'public.confluence');
+  assert.ok(confluence, 'Confluence hint should be detected');
+  assert.equal(confluence.baseUrl, 'https://wiki.corp.example/wiki');
+  assert.equal(confluence.authMode, 'browser-session');
+});
+
 test('analyzeSetupIntent & buildSetupAssemblyInput: add-or-edit-source merges new & edited sources into existing manifest', async () => {
   // Build initial baseline manifest (GitLab + Jenkins)
   const initialAnalysis = analyzeSetupIntent(

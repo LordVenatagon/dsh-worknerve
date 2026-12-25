@@ -1415,5 +1415,7 @@ export const english = {
   '正在探测与准备连接方案…': 'Inspecting platforms and preparing connection plan…',
   '接入方案准备失败，请重试或查看连接。': 'Could not prepare connection plan. Please try again or view connections.',
   '问需求进展、查风险，或输入平台地址接入新系统…': 'Ask about progress or risks, or paste a platform URL to connect…',
+  '粘贴公司平台地址（GitLab / Jenkins / 需求门户），回车立即开始…': 'Paste a platform URL (GitLab / Jenkins / portal) and press Enter…',
+  '在上方输入框直接粘贴平台地址开始，或选下方快捷项：': 'Paste a platform URL in the bar above to begin, or pick a shortcut below:',
   '新增或调整平台': 'Add or adjust platforms',
 } as const;

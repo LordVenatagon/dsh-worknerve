@@ -33,7 +33,7 @@ import { portraitStyles } from '../styles/portraitStyles.ts';
 import { indexStyles } from '../styles/indexStyles.ts';
 import { inspectTime, timelineLayer } from '../map/timeline.ts';
 import { timelineStyles } from '../styles/timelineStyles.ts';
-import type { AskMapSetupCard, NextGenMapLayer } from '@worknerve/contracts/nextgen';
+import type { NextGenMapLayer } from '@worknerve/contracts/nextgen';
 import type { FactSet } from '../layers/layerModel.ts';
 import { clearRowGroupCache } from '../layers/layerRenderer.ts';
 import { layerStyles } from '../layers/layerStyles.ts';
@@ -49,7 +49,7 @@ import { useScenePersistence } from './useScenePersistence.ts';
 import { useReadingSurface } from './useReadingSurface.ts';
 import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
 import { createOmniBar, type ExternalPromptSignal, type OmniMapAction } from './omniBar.ts';
-import { createSetupTargetCard, type ApplyCandidateResult } from './SetupTargetCard.ts';
+import type { ApplyCandidateResult } from './SetupTargetCard.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
@@ -95,7 +95,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
   const useOmniBar = createOmniBar(React);
-  const SetupTargetCard = createSetupTargetCard(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   type Session = ReturnType<typeof createObservation>;
   type ReadyProps = Props & {
@@ -155,87 +154,33 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [dockedReader, setDockedReader] = React.useState(true);
     const [omniFocusSignal, setOmniFocusSignal] = React.useState(0);
     const [highlightedStandaloneId, setHighlightedStandaloneId] = React.useState<string | undefined>(undefined);
-    const [welcomeQuery, setWelcomeQuery] = React.useState('');
-    const [welcomeAsking, setWelcomeAsking] = React.useState(false);
-    const [welcomeReply, setWelcomeReply] = React.useState<{ answer: string; setupCard?: AskMapSetupCard } | null>(null);
-    const [welcomeError, setWelcomeError] = React.useState<string | null>(null);
-    const welcomeInputRef = React.useRef<HTMLInputElement | null>(null);
-    const welcomeAbortRef = React.useRef<AbortController | null>(null);
-    const lastWelcomeSignalRef = React.useRef(0);
+    const promptSeqRef = React.useRef(0);
+    const lastExtSignalIdRef = React.useRef(0);
+    const [omniPromptSignal, setOmniPromptSignal] = React.useState<ExternalPromptSignal | undefined>(undefined);
     const showEnterpriseWelcome = Boolean(enterpriseConsoleUrl)
       && workshopInstalled === false
       && v.snapshot.requirements.length === 0
       && (v.snapshot.standaloneTasks?.length ?? 0) === 0;
-    const showOmniBar = !replay && Boolean(enterpriseConsoleUrl || native) && !showEnterpriseWelcome && !nav.handset;
+    const showOmniBar = !replay && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
     const focusOmniBar = () => {
       if (menu) menuSet(null);
       setOmniFocusSignal(n => n + 1);
     };
-    const runWelcomeAsk = async (promptText: string) => {
-      const q = promptText.trim();
-      if (!q) return;
+    const triggerOmniPrompt = (prompt: string, autoRun = true) => {
+      if (menu) menuSet(null);
       if (workshopOverlay) onDismissWorkshop?.();
-      welcomeAbortRef.current?.abort();
-      const ac = new AbortController();
-      welcomeAbortRef.current = ac;
-      setWelcomeAsking(true);
-      setWelcomeError(null);
-      try {
-        const res = await fetch('/__worknerve_next/ask-map', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
-          cache: 'no-store',
-          signal: ac.signal,
-          body: JSON.stringify({
-            prompt: q,
-            locale: language === 'en' ? 'en' : 'zh',
-            ...(native?.listWorkspaces ? { workspaces: native.listWorkspaces() } : {})
-          })
-        });
-        if (ac.signal.aborted) return;
-        const body = res.ok ? await res.json().catch(() => null) : null;
-        if (ac.signal.aborted) return;
-        const card = body && body.setupCard && typeof body.setupCard === 'object' && typeof body.setupCard.kind === 'string'
-          ? (body.setupCard as AskMapSetupCard)
-          : undefined;
-        if (body && (typeof body.answer === 'string' || card)) {
-          setWelcomeReply({
-            answer: typeof body.answer === 'string' ? body.answer.trim() : '',
-            ...(card ? { setupCard: card } : {})
-          });
-          setWelcomeQuery('');
-        } else {
-          setWelcomeError(msg('接入方案准备失败，请重试或查看连接。'));
-        }
-      } catch {
-        if (!ac.signal.aborted) {
-          setWelcomeError(msg('接入方案准备失败，请重试或查看连接。'));
-        }
-      } finally {
-        if (!ac.signal.aborted) {
-          setWelcomeAsking(false);
-        }
-      }
+      setOmniPromptSignal({ id: ++promptSeqRef.current, prompt, autoRun });
     };
     React.useEffect(() => {
-      if (!showEnterpriseWelcome) {
-        welcomeAbortRef.current?.abort();
-      }
-      return () => { welcomeAbortRef.current?.abort(); };
-    }, [showEnterpriseWelcome]);
-    React.useEffect(() => {
-      if (!showEnterpriseWelcome || !externalPromptSignal || externalPromptSignal.id <= 0) return;
-      if (lastWelcomeSignalRef.current === externalPromptSignal.id) return;
-      lastWelcomeSignalRef.current = externalPromptSignal.id;
-      const nextPrompt = externalPromptSignal.prompt?.trim() ?? '';
-      if (nextPrompt && externalPromptSignal.autoRun) {
-        void runWelcomeAsk(nextPrompt);
-      } else if (typeof externalPromptSignal.prompt === 'string') {
-        setWelcomeQuery(externalPromptSignal.prompt);
-      }
-      requestAnimationFrame(() => welcomeInputRef.current?.focus());
-    }, [showEnterpriseWelcome, externalPromptSignal]);
+      if (!externalPromptSignal || externalPromptSignal.id <= 0) return;
+      if (lastExtSignalIdRef.current === externalPromptSignal.id) return;
+      lastExtSignalIdRef.current = externalPromptSignal.id;
+      setOmniPromptSignal({
+        id: ++promptSeqRef.current,
+        ...(typeof externalPromptSignal.prompt === 'string' ? { prompt: externalPromptSignal.prompt } : {}),
+        ...(externalPromptSignal.autoRun ? { autoRun: true } : {})
+      });
+    }, [externalPromptSignal]);
     const status = deriveSourceStatus({ v, schedule, replaySourceNote: replay?.sourceNote, refreshing, pendingAction, slow });
     const { syncing, updating, waiting, blocked, tests, tasks, taskWarning, sourceNote, syncNote } = status;
     React.useEffect(() => {
@@ -627,8 +572,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       popoverOpen: menu !== null,
       rightLaneBlocked: Boolean(workshopOverlay) || details.length > 0,
       hidden: !showOmniBar,
+      coldStart: showEnterpriseWelcome,
       focusSignal: omniFocusSignal,
-      externalPromptSignal: !showEnterpriseWelcome ? externalPromptSignal : undefined,
+      externalPromptSignal: omniPromptSignal,
       onVisit: (target: Target & { snippet?: string }) => {
         if (workshopOverlay) onDismissWorkshop?.();
         visit(target);
@@ -666,8 +612,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
       indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop: handleOpenWorkshop, adapterBadge,
-      ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}),
-      ...(showEnterpriseWelcome ? { hideSearch: true } : {}) });
+      ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
     const legend = renderLegend({ h, v, nav, session, toggle, phone, local, whole, records, indexOpen, zoomAxis, setZoomAxis,
@@ -708,7 +653,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         showEnterpriseWelcome
-          ? h('div', { className: 'wn-welcome', 'data-enterprise-welcome': '' },
+          ? !omni.hasSetupOverlay && h('div', { className: 'wn-welcome', 'data-enterprise-welcome': '' },
               h('div', {
                 className: 'wn-status wn-welcome-inner',
                 role: 'region',
@@ -717,109 +662,33 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                 h('div', { className: 'wn-welcome-head' },
                   h('b', null, 'WorkNerve'),
                   h('h2', null, msg('接入你的企业研发空间'))),
-                h('ol', { className: 'wn-welcome-steps', 'data-welcome-steps': '' },
-                  h('li', null, msg('1. 扫描或输入平台地址')),
-                  h('li', null, msg('2. 一键确认启用')),
-                  h('li', null, msg('3. 后台自动同步，地图即刻呈现'))),
+                h('p', { className: 'wn-welcome-lead' },
+                  msg('在上方输入框直接粘贴平台地址开始，或选下方快捷项：')),
                 workshopPluginActive === false &&
-                  (!welcomeReply?.setupCard || welcomeReply.setupCard.kind !== 'workshop-disabled') &&
                   h('p', {
                     className: 'wn-welcome-guide',
                     'data-workshop-plugin-inactive': ''
                   }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）')),
-                h('div', {
-                  className: 'wn-ask-capsule wn-welcome-composer' + (welcomeQuery.trim() ? ' has-query' : ''),
-                  'data-welcome-composer': '',
-                  onClick: (e: MouseEvent) => {
-                    if (e.target === e.currentTarget) welcomeInputRef.current?.focus();
-                  }
-                },
-                  h('span', { className: 'wn-ask-icon', 'aria-hidden': true }, icon(h, 'agent', 15)),
-                  h('input', {
-                    ref: welcomeInputRef,
-                    type: 'text',
-                    className: 'wn-ask-input',
-                    'data-welcome-ask-input': '',
-                    value: welcomeQuery,
-                    disabled: welcomeAsking,
-                    placeholder: msg('粘贴公司平台地址（如 GitLab / Jenkins / 需求门户），或描述你想接入的系统，回车立即开始…'),
-                    'aria-label': msg('接入你的企业研发空间'),
-                    onChange: (e: { target: HTMLInputElement }) => {
-                      setWelcomeQuery(e.target.value);
-                      if (welcomeError) setWelcomeError(null);
-                    },
-                    onKeyDown: (e: KeyboardEvent) => {
-                      if (e.key === 'Enter' && !e.isComposing && welcomeQuery.trim()) {
-                        e.preventDefault();
-                        void runWelcomeAsk(welcomeQuery);
-                      }
-                    }
-                  }),
-                  welcomeQuery && h('button', {
-                    type: 'button',
-                    className: 'wn-ask-clear',
-                    'aria-label': msg('清空'),
-                    onClick: () => { setWelcomeQuery(''); welcomeInputRef.current?.focus(); }
-                  }, icon(h, 'close', 12)),
-                  h('button', {
-                    type: 'button',
-                    className: 'wn-ask-send active',
-                    disabled: welcomeAsking || !welcomeQuery.trim(),
-                    'data-welcome-ask-send': '',
-                    'aria-label': msg('发送提问'),
-                    onClick: () => void runWelcomeAsk(welcomeQuery)
-                  }, icon(h, 'arrow', 13))),
                 h('div', { className: 'wn-welcome-chips', 'data-welcome-chips': '' },
                   h('button', {
                     type: 'button',
                     className: 'wn-welcome-chip',
-                    disabled: welcomeAsking,
                     'data-welcome-chip': 'scan-local',
-                    onClick: () => void runWelcomeAsk('扫描本机已登录平台')
+                    onClick: () => triggerOmniPrompt('扫描本机已登录平台', true)
                   }, msg('扫描本机已登录平台')),
                   h('button', {
                     type: 'button',
                     className: 'wn-welcome-chip',
-                    disabled: welcomeAsking,
                     'data-welcome-chip': 'starter-template',
                     ...(workshopPluginActive !== false ? { 'data-start-workshop-chat': '' } : {}),
-                    onClick: () => void runWelcomeAsk('试用基础企业模板')
+                    onClick: () => triggerOmniPrompt('试用基础企业模板', true)
                   }, msg('试用基础企业模板')),
                   handleOpenWorkshop && h('button', {
                     type: 'button',
                     className: 'wn-welcome-chip subtle',
                     'data-open-workshop-status': '',
                     onClick: handleOpenWorkshop
-                  }, msg('已有团队连接包？查看连接'))),
-                welcomeAsking && h('div', {
-                  className: 'wn-welcome-loading',
-                  role: 'status',
-                  'data-welcome-loading': ''
-                }, msg('正在探测与准备连接方案…')),
-                welcomeError && h('div', {
-                  className: 'wn-setup-error',
-                  role: 'alert',
-                  'data-welcome-error': ''
-                }, welcomeError),
-                !welcomeAsking && welcomeReply && h('div', {
-                  className: 'wn-welcome-result',
-                  'data-welcome-result': ''
-                },
-                  welcomeReply.answer &&
-                    (!welcomeReply.setupCard || welcomeReply.answer !== welcomeReply.setupCard.headline) &&
-                    h('p', {
-                      className: 'wn-welcome-answer',
-                      'data-welcome-answer': ''
-                    }, welcomeReply.answer),
-                  welcomeReply.setupCard && h(SetupTargetCard, {
-                    setupCard: welcomeReply.setupCard,
-                    onApplied: (result: ApplyCandidateResult) => {
-                      setWelcomeReply(null);
-                      onSetupApplied?.(result);
-                    },
-                    onOpenConnections: handleOpenWorkshop,
-                    onEscalate: workshopPluginActive !== false ? onEscalateWorkshopChat : undefined
-                  }))))
+                  }, msg('已有团队连接包？查看连接')))))
           : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
               msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,

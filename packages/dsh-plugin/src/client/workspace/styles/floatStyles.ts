@@ -131,7 +131,7 @@ export const floatStyles = `
   margin-top: 20px; padding: 9px 18px; border-radius: 8px; font-size: 13.5px; font-weight: 560;
 }
 
-/* Serene Atlas First-Run In-Place Welcome Canvas */
+/* Serene Atlas First-Run Whisper-Quiet Welcome Prompt (input lives in .wn-head .wn-ask-capsule) */
 .wn .wn-welcome {
   position: absolute; inset: 0; z-index: 6;
   display: grid; place-items: center; padding: 20px 24px 52px;
@@ -141,12 +141,12 @@ export const floatStyles = `
 .wn .wn-status.wn-welcome-inner,
 .wn .wn-welcome-inner {
   pointer-events: auto;
-  width: min(580px, calc(100% - 8px)); max-width: 580px;
+  width: min(500px, calc(100% - 16px)); max-width: 500px;
   text-align: center; padding: 24px 26px;
   border-radius: var(--r-lg, 11px); border: 1px solid var(--line);
   background: color-mix(in srgb, var(--paper) 95%, transparent);
   backdrop-filter: blur(10px); box-shadow: var(--shadow-sm);
-  display: grid; gap: 13px;
+  display: grid; gap: 12px;
 }
 .wn .wn-welcome-head {
   display: grid; gap: 6px; justify-items: center;
@@ -159,39 +159,12 @@ export const floatStyles = `
   font-size: 20px; font-weight: 600; letter-spacing: -.015em; color: var(--text);
   margin: 0; line-height: 1.3;
 }
-.wn .wn-welcome-steps {
-  list-style: none; margin: 0; padding: 7px 12px; border-radius: 8px;
-  background: var(--canvas); border: 1px solid var(--fine);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 5px 12px; font-size: 12px; color: var(--muted); line-height: 1.4;
+.wn .wn-welcome-lead {
+  margin: 0; font-size: 13px; line-height: 1.55; color: var(--muted);
 }
-.wn .wn-welcome-steps li {
-  display: inline-flex; align-items: center; gap: 12px; white-space: nowrap;
-}
-.wn .wn-welcome-steps li + li::before {
-  content: '·'; color: var(--subtle);
-}
-.wn .wn-welcome-composer.wn-ask-capsule {
-  display: flex; flex-direction: row; align-items: center;
-  width: 100%; max-width: 580px; height: 42px; gap: 9px;
-  padding: 0 7px 0 14px; border-radius: 999px;
-  border: 1px solid var(--line); background: var(--rail); color: var(--text);
-  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
-}
-.wn .wn-welcome-composer.wn-ask-capsule:hover:not(:focus-within) {
-  background: var(--wash); border-color: var(--line);
-}
-.wn .wn-welcome-composer.wn-ask-capsule:focus-within {
-  width: 100%;
-  background: var(--paper); border-color: var(--accent-line);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.wn .wn-welcome-composer:focus-within .wn-ask-icon,
-.wn .wn-welcome-composer.has-query .wn-ask-icon { color: var(--accent) }
-.wn .wn-welcome-composer .wn-ask-input { font-size: 13px; line-height: 40px }
-.wn .wn-welcome-composer .wn-ask-send { width: 28px; height: 28px }
 .wn .wn-welcome-chips {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+  padding-top: 2px;
 }
 .wn .wn-welcome-chip {
   padding: 5px 12px; border-radius: 999px;
@@ -206,16 +179,6 @@ export const floatStyles = `
 }
 .wn .wn-welcome-chip.subtle:hover:not(:disabled) {
   background: var(--wash); border-color: var(--line); color: var(--text);
-}
-.wn .wn-welcome-loading {
-  font-size: 12.5px; color: var(--muted); padding: 4px 0;
-}
-.wn .wn-welcome-result {
-  display: grid; gap: 9px; text-align: left; padding-top: 8px; border-top: 1px solid var(--fine);
-}
-.wn .wn-welcome-answer {
-  font-size: 12.5px; line-height: 1.55; color: var(--body); margin: 0;
-  overflow-wrap: anywhere;
 }
 
 /* Shared Structured SetupTargetCard (Cold-Start Canvas + Right-Lane Brief Card) */
@@ -307,6 +270,13 @@ export const floatStyles = `
   background: var(--paper); border-color: var(--accent-line);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
+.wn .wn-head .wn-ask-capsule.wn-ask-capsule--cold {
+  width: clamp(290px, 30cqi, 420px);
+  border-color: var(--line);
+}
+.wn .wn-head .wn-ask-capsule.wn-ask-capsule--cold:focus-within {
+  width: min(460px, 36cqi);
+}
 .wn .wn-ask-icon {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; color: var(--muted);
@@ -360,6 +330,8 @@ export const floatStyles = `
   .wn .wn-head:has(.wn-ask-capsule) .wn-breadcrumb + .wn-mode { margin-left: 2px; padding-left: 9px }
   .wn .wn-head:has(.wn-ask-capsule) .wn-ask-capsule { flex: 0 1 220px; width: auto; min-width: 148px }
   .wn .wn-head:has(.wn-ask-capsule) .wn-ask-capsule:focus-within { flex: 0 1 260px; width: auto }
+  .wn .wn-head:has(.wn-ask-capsule) .wn-ask-capsule.wn-ask-capsule--cold { flex: 0 1 320px; width: auto; min-width: 180px }
+  .wn .wn-head:has(.wn-ask-capsule) .wn-ask-capsule.wn-ask-capsule--cold:focus-within { flex: 0 1 360px; width: auto }
   .wn .wn-head:has(.wn-ask-capsule) .wn-ask-kbd { display: none }
   .wn .wn-head:has(.wn-ask-capsule:focus-within) :is(.wn-mine-word, .wn-updated > span) { display: none }
 }
@@ -372,6 +344,7 @@ export const floatStyles = `
 @container (max-width: 1080px) {
   .wn .wn-head .wn-ask-kbd { display: none }
   .wn .wn-head:has(.wn-ask-capsule) .wn-ask-capsule { flex: 0 1 176px; width: auto; min-width: 132px }
+  .wn .wn-head:has(.wn-ask-capsule) .wn-ask-capsule.wn-ask-capsule--cold { flex: 0 1 240px; width: auto; min-width: 148px }
 }
 @container (max-width: 960px) {
   .wn .wn-head .wn-ask-capsule:not(:focus-within):not(.has-query) {
@@ -406,6 +379,11 @@ export const floatStyles = `
   backdrop-filter: blur(12px); box-shadow: var(--shadow);
   color: var(--text); white-space: normal; user-select: text;
   animation: wn-enter 130ms ease both;
+}
+.wn .wn-omni-reply.wn-brief-card--setup-center {
+  top: 64px; left: 0; right: 0; margin-inline: auto;
+  width: min(560px, calc(100% - 32px));
+  max-height: calc(100% - 96px);
 }
 .wn .wn-omni-reply-head {
   flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 10px 9px 14px;

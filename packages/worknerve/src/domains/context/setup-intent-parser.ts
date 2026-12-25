@@ -59,10 +59,10 @@ const EDIT_VERB_RE = /(?:修改|更换|替换|改成|改为|更新|切换|重绑
 const ADD_VERB_RE = /(?:新增|添加|再接|增加|接入|绑定|add\s+(?:a\s+)?(?:new\s+)?|connect\s+)/i;
 const SOURCE_NOUN_RE = /(?:数据源|平台|地址|域名|接口|\burl\b|\bsource\b|\bendpoint\b)/i;
 const COLD_ONBOARD_RE = /(?:接入|连接|构建|配置|开始使用|connect|onboard|setup|build\s+adapter)/i;
-const URL_TOKEN_RE = /https?:\/\/[^\s"'<>`()[\]{}，。；！？、]+/gi;
+const URL_TOKEN_RE = /https?:\/\/[^\s"'<>`()[\]{}（）【】《》「」『』，。；：！？、]+/gi;
 
 function sanitizeUrl(raw: string): string | undefined {
-  const trimmed = raw.trim().replace(/[.,;:!?)]}+'"]+$/g, '');
+  const trimmed = raw.trim().replace(/[.,;:!?)\]}'"，。；：！？、（）【】《》「」『』]+$/g, '');
   if (!trimmed) return undefined;
   try {
     const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
