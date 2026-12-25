@@ -169,17 +169,19 @@ test('a moving pinch centre translates and zooms in a single transform, then rev
   for (const key of ['x','y','z','time']) near(returned[key], c[key]);
 });
 
-test('one outward delta returns at every detail scale and absorbs only its own tail', () => {
+test('outward wheel zooms cleanly at every detail scale without auto-returning, and settle absorbs tail', () => {
   const zoom = new ZoomIntent();
   assert.equal(zoom.wheel(-120, 0, false), 'zoom');
-  assert.equal(zoom.wheel(.5, 32, false), 'return');
-  assert.equal(zoom.wheel(120, 50, false), 'hold');
+  assert.equal(zoom.wheel(.5, 32, false), 'zoom');
+  assert.equal(zoom.wheel(120, 50, false), 'zoom');
+  zoom.settle();
+  assert.equal(zoom.wheel(120, 90, false), 'hold');
   assert.equal(zoom.wheel(4, 180, true), 'hold');
   assert.equal(zoom.wheel(-10, 200, true), 'zoom');
   assert.equal(zoom.wheel(120, 220, true), 'zoom');
   zoom.settle();
   assert.equal(zoom.wheel(120, 240, true), 'hold');
-  assert.equal(zoom.wheel(120, 550, false), 'return');
+  assert.equal(zoom.wheel(120, 550, false), 'zoom');
   zoom.reset();
   assert.equal(zoom.wheel(120, 555, true), 'zoom');
 });

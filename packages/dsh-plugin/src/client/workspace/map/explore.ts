@@ -178,9 +178,13 @@ function taskNameplate(ui: UI, focus: Focus, b: Branch, links: () => void) {
         route.row.r.title), icon(h, 'chevron-right', 13),
       h('button', { type: 'button', 'data-label': stage.id, 'data-place': stage.id, onClick: () => ui.returnToPhase() },
         stage.source.title), control(h, 'link', msg('关联需求'), links)),
-    h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
-      className: 'wn-work-caption', onClick: () => selected ? open(b) : ui.visit(b), 'aria-label': t.title },
-      h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, term(status))),
+    selected
+      ? h('div', { 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
+        className: 'wn-work-caption wn-work-heading', 'aria-label': t.title },
+        h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, term(status)))
+      : h('button', { type: 'button', 'data-label': t.id, 'data-map-task': t.id, 'data-place': t.id,
+        className: 'wn-work-caption', onClick: () => ui.visit(b), 'aria-label': t.title },
+        h('strong', null, name), h('span', { className: 'wn-work-state', 'data-tone': tone(status) }, term(status))),
     h('div', { className: 'wn-owners' }, !t.ownerIds.length && h('small', null, msg('负责人未知')),
       ...t.ownerIds.map(id => h('button', { type: 'button', key: id, 'data-object': selected ? id : undefined,
         onClick: () => open({ kind: 'person', id, req: b.req }) }, avatar(ui, id), v.name(id))),
@@ -441,7 +445,8 @@ export function explore(ui: UI, focus: Focus, links: () => void) {
   const readiness = !branch && stage.source.kind === 'release'
     ? releaseReadiness(v, route.row.r.id, stage.id) : undefined;
   const releaseBlocked = !!(readiness && (readiness.coverage !== 'complete' || readiness.blockers.length + readiness.other.length > 0));
-  const height = clamp((nav.d.height - 100 - (readiness ? 72 : 0)) / Math.max(4, list.length), 108, 152);
+  const baseHeight = clamp((nav.d.height - 100 - (readiness ? 72 : 0)) / Math.max(4, list.length), 108, 152);
+  const height = clamp(Math.round(baseHeight * nav.detailDensity), 96, 240);
   const key = branch?.key ?? stage.key;
   const shelf = shelfItems(ui, focus);
   const mark = branch ? ui.marks.get(branch.req) : undefined;

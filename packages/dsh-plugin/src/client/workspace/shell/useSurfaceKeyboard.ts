@@ -67,7 +67,7 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
         area.scrollTop = key === 'Home' ? 0 : key === 'End' ? area.scrollHeight
           : area.scrollTop + (key.endsWith('Up') || (key === ' ' && e.shiftKey) ? -step : step);
       }
-    } else if (key === 'Backspace' && !menu) previous();
+    }
     // Recenter/fit are map commands: while reading an Inspector they close
     // the reading context and return the map, instead of being ignored.
     else if (detail && !menu && key === 'Home') { hideTip(); session.reset(); }

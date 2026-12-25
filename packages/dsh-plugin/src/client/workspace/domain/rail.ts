@@ -24,12 +24,13 @@ export function placePins(start?: number, end?: number, plan?: number) {
   return { rows, endRow, planRow };
 }
 
-export function packMarkers<T extends { x: number; priority: number }>(items: T[], pins: [number[], number[]]) {
+export function packMarkers<T extends { x: number; priority: number }>(items: T[], pins: [number[], number[]], maxRows = 2) {
   type Slot = { x: number; row: number; items: T[] };
   const slots: Slot[] = [];
   let pending = [...items].sort((a, b) => b.priority - a.priority || a.x - b.x);
-  for (const row of [0, 1]) {
-    const occupied = [...pins[row]];
+  const rows = Math.max(2, maxRows);
+  for (let row = 0; row < rows; row++) {
+    const occupied = row < pins.length ? [...pins[row]] : [];
     pending = pending.filter(item => {
       if (occupied.some(x => Math.abs(x - item.x) < markerSize)) return true;
       slots.push({ x: item.x, row, items: [item] });
@@ -43,7 +44,7 @@ export function packMarkers<T extends { x: number; priority: number }>(items: T[
   for (const item of pending.sort((a, b) => a.x - b.x)) {
     if (last && item.x - last.x < markerSize) last.items.push(item);
     else {
-      last = { x: item.x, row: 2, items: [item] };
+      last = { x: item.x, row: rows, items: [item] };
       slots.push(last);
     }
   }

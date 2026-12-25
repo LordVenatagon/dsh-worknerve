@@ -550,9 +550,9 @@ test('Stage 4 adversarial regressions: rollback, followEvent, pan/zoom/observati
     s.camera.host = host;
     const overview = { ...s.camera.c };
 
-    // 3a: visit(R-104) [before f1] -> pan(40, 0) leaves empty stack
+    // 3a: visit(R-104) [before f1] -> pan(-40, 0) leaves empty stack
     const p1 = s.visit({ kind: 'requirement', id: 'R-104' });
-    s.camera.pan(40, 0);
+    s.camera.pan(-40, 0);
     assert.equal(await p1, 'interrupted');
     assert.equal(s.camera.stack.length, 0);
     assert.equal(s.camera.c.key, '');
@@ -694,7 +694,7 @@ test('Stage 4 adversarial regressions: rollback, followEvent, pan/zoom/observati
     assert.equal(s.camera.moving, false);
     assert.ok(notices > 0);
 
-    // 6b: back(false, false) clears stale origin, and zoomStep uses onBack callback when atFrame
+    // 6b: zoomStep(< 1) at atFrame stays pure zoom (never triggers onBack); explicit back(false, false) clears stale origin
     const r = s.reset();
     host.flush();
     await r;
@@ -705,7 +705,8 @@ test('Stage 4 adversarial regressions: rollback, followEvent, pan/zoom/observati
     assert.deepEqual(s.context().origin, docList);
     let customBackCalled = 0;
     s.camera.zoomStep(0.8, 'both', () => { customBackCalled++; });
-    assert.equal(customBackCalled, 1);
+    assert.equal(customBackCalled, 0);
+    assert.equal(s.context().camera.key, 'R-104');
     const pBack = s.camera.back(false, false);
     host.flush();
     assert.equal(await pBack, 'done');
@@ -1094,12 +1095,15 @@ test('W1-C read-only viewport(), allowedLayerIds(), context flags, setScroll() a
   assert.equal(notices, beforeScrollNotices);
   assert.equal(s.setScroll(184), false);
 
-  // zoomStep(< 1) at frame invokes back(false, false) and clears open details
+  // zoomStep(< 1) at frame stays pure zoom without exiting; explicit back(false, false) returns and clears open details
   const doc = s.describe({ kind: 'task', id: 'T-104-3-3', req: 'R-104' }).documents[0];
   assert.equal(s.open(doc), 'done');
   assert.equal(s.context().details.length, 1);
   assert.equal(s.viewport().atFrame, true);
   s.zoomStep(0.8, 'both');
+  assert.equal(s.context().camera.key, 'T-104-3-3');
+  assert.equal(s.context().details.length, 1);
+  s.back(false, false);
   assert.equal(s.context().camera.key, 'PH-104-3');
   assert.deepEqual(s.context().details, []);
 

@@ -36,8 +36,13 @@ function annotation(ui: UI, b: Branch, m: Moment, reading: boolean) {
 }
 
 function openMoment(ui: UI, task: string, m: Moment) {
-  if (m.asset || ui.nav.c.event === m.target.id) ui.open(m.target);
-  else ui.followEvent(task, m.target.id);
+  if (m.asset) { ui.open(m.target); return; }
+  if (ui.nav.c.key === task) {
+    if (ui.nav.c.event !== m.target.id) ui.followEvent(task, m.target.id);
+    ui.open(m.target);
+    return;
+  }
+  ui.followEvent(task, m.target.id);
 }
 
 // Keep only identities while the selector is open. A replacement snapshot
@@ -111,7 +116,8 @@ export function track(ui: UI, stage: Stop, branch: Branch, selected: boolean, pl
   const startEvent = moments.find(m => first && m.event === first);
   const planned = plan != null && actual != null && plan !== actual ? x(plan * unit) : undefined;
   const pins = placePins(startEvent ? left : undefined, right, planned);
-  const slots = packMarkers(points, pins.rows);
+  const maxRows = nav.c.z * nav.c.time * unit >= 160 ? 4 : 2;
+  const slots = packMarkers(points, pins.rows, maxRows);
   if (placed) {
     if (startEvent && left != null && left >= 0 && left <= w) placed.add(keyOf(startEvent.target));
     for (const slot of slots) for (const item of slot.items) placed.add(keyOf(item.m.target));

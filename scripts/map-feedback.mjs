@@ -95,8 +95,13 @@ try {
     await snap('stage');
     await page.mouse.move(760, 420);
     await page.keyboard.down('Control');
-    await page.mouse.wheel(0, 8);
+    await page.mouse.wheel(0, -180);
+    await page.waitForTimeout(180);
+    await page.mouse.wheel(0, 180);
     await page.keyboard.up('Control');
+    await page.waitForTimeout(240);
+    await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+    await page.keyboard.press('Escape');
     await page.waitForTimeout(550);
     await snap('back');
     const target = await app.getAttribute('data-target');

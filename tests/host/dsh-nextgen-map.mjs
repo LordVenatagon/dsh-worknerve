@@ -359,20 +359,18 @@ async function regression() {
   await expect(app().locator('.wn-adjacent.prior')).toHaveAttribute('data-go', 'PH-101-1');
   await expect(app().locator('.wn-adjacent.after')).toHaveAttribute('data-go', 'PH-101-3');
   await snap('07-progress');
-  // Shift-wheel previews and commits one adjacent stage; a small preview alone
-  // does not switch. Shift+ArrowLeft returns to the exact prior phase camera.
+  // Shift-wheel pans horizontally inside the stage without accidentally switching stages;
+  // explicit Shift+ArrowRight / Shift+ArrowLeft switches adjacent stages cleanly.
   const progressView = await read();
   const workTrack = await app().locator('[data-work-row="T-101-2-1"] .wn-track').boundingBox();
   assert.ok(workTrack);
   await page.mouse.move(Math.round(workTrack.x + workTrack.width * .55), Math.round(workTrack.y + workTrack.height / 2));
   await page.keyboard.down('Shift');
   await page.mouse.wheel(0, 140);
-  await delay(60);
-  await expect(app().locator('.wn-adjacent.after')).toHaveAttribute('style', /--fill: (?!0%)/);
-  await expect(attr('preview-stage', 'PH-101-3')).toContainText('Verification');
-  await page.mouse.wheel(0, 100); await delay(60);
-  await page.mouse.wheel(0, 100); await delay(620);
+  await delay(120);
   await page.keyboard.up('Shift');
+  assert.equal((await read()).target, 'PH-101-2');
+  await page.keyboard.press('Shift+ArrowRight');
   await delay(480);
   assert.equal((await read()).target, 'PH-101-3');
   await expect(app().locator('.wn-parent-name')).toContainText('Verification');
@@ -398,7 +396,7 @@ async function regression() {
   await expect(neighbor).toContainText('共同参与');
   await neighbor.click(); await delay(510);
   assert.equal((await read()).focus, 'R-103');
-  await key('Backspace');
+  await key('Escape');
   await assertRestored(selected, 'return from neighbor');
   // The open Inspector follows the camera along a real dependency and returns
   // to the original task with it; it never keeps another task on screen.

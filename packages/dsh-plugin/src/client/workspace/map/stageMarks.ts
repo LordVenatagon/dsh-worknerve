@@ -1,6 +1,7 @@
 import { msg, term } from '../i18n/locale.ts';
 import { day, iso, md, phaseState } from '../domain/data.ts';
 import { calendarMarksFit, clamp, ownsDate, projection, rowPitch, unit, type Route, type Stop } from '../domain/geometry.ts';
+import { captionWidth } from '../domain/rail.ts';
 import { phaseHint, phaseReferences, phaseRibbon } from './phaseRibbon.ts';
 import { icon, type UI } from '../shell/ui.ts';
 import { phaseSummary } from '../domain/phaseTime.ts';
@@ -42,12 +43,45 @@ export function stageMarks(ui: UI, route: Route, y: number, rowHeight = rowPitch
   const { x } = projection(nav.c, nav.d);
   const { row, stops } = route;
   const phone = nav.inlineRows;
-  const groups = closeStages(stops, x, width, phone ? 42 : 30);
+  const px = nav.c.z * nav.c.time * unit;
+  // When zoomed in on time or row density, unfold same-day parallel stages
+  // into stacked lane pills instead of trapping them behind a numeric badge.
+  const unfoldSameDay = !phone && (nav.c.z >= 1.15 || px >= 90);
+  const groups = unfoldSameDay ? [] : closeStages(stops, x, width, phone ? 42 : 30);
   const grouped = new Set(groups.flat());
   const { targets, named, marked, short, reserved } = phaseRibbon(ui, route, stops, 'map', x, y, s => ui.visit(s));
   targets.push(...phaseReferences(ui, route, stops, x, y, marked, false, s => ui.visit(s), true));
   const small = nav.c.z < .52;
   const attrs = { type: 'button', 'data-ink': row.hue };
+  if (unfoldSameDay) {
+    const laneStep = clamp(rowHeight * .22, 24, 32);
+    for (const s of stops) {
+      if (named.has(s) || !s.date || s.timing.bands.length) continue;
+      const anchor = x(s.x);
+      if (anchor < 0 || anchor > width) continue;
+      const dateTag = md(s.date);
+      const pillW = Math.min(width - 16, Math.max(96, captionWidth(s.source.title, 13) + captionWidth(dateTag, 11.5) + 16));
+      const left = clamp(anchor - pillW / 2, 8, Math.max(8, width - pillW - 8));
+      const overlapping = reserved.filter(b => Math.abs((left + pillW / 2) - b.x) < (pillW + b.w) / 2 + 4);
+      const top = overlapping.length
+        ? Math.max(...overlapping.map(b => b.y + b.h / 2)) + laneStep / 2 + 3
+        : y;
+      const hint = phaseHint(route, s);
+      targets.push(h('button', { ...attrs, key: 'sameday/' + s.id, className: 'wn-interval wn-same-day-bar',
+        'data-stage-span': s.id, 'data-phase': s.id, 'data-place': s.id, 'data-state': s.source.state,
+        'data-label': s.id, 'data-ribbon': 'map', 'aria-label': hint,
+        style: { top, left, width: pillW, height: laneStep },
+        onMouseEnter: () => { if (!nav.moving) ui.hover(s.key); },
+        onMouseLeave: () => { if (!nav.overviewHover) ui.hover(null); },
+        onFocus: () => ui.hover(s.key), onBlur: () => ui.hover(null),
+        onClick: () => ui.visit(s) },
+        h('span', { style: { left: 0, width: pillW, height: Math.max(20, laneStep - 4) } },
+          h('b', null, h('strong', null, s.source.title), h('small', null, md(s.date))))));
+      named.add(s);
+      marked.add(s);
+      reserved.push({ x: left + pillW / 2, y: top, w: pillW, h: laneStep, reserved: true });
+    }
+  }
   // A milestone can fall inside another stage's interval. Keep the date
   // aligned but put its own target alongside the band, never over it.
   for (const s of stops) {

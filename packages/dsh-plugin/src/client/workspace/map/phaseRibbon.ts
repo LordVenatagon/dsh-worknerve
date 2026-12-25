@@ -90,7 +90,7 @@ export function phaseRibbon(ui: UI, route: Route, stages: Stop[], mode: Mode, x:
   const gap = compact ? 1 : 4;
   const inset = inline ? 2 * nav.rowLift + 5 : 5;
   const roomForTracks = (pitch - inset) / slots;
-  const step = overview ? Math.min(inline && !nav.handset ? 26 : 34, roomForTracks)
+  const step = overview ? Math.min(inline && !nav.handset ? 34 : 38, roomForTracks)
     : Math.min(34, (focus ? 36 : 64) / Math.max(1, ...bands.map(b => b.lanes)));
   const height = Math.max(2, Math.floor(step - Math.min(step / 4, gap)));
   const traceMuted = overview && !!nav.c.trace && !traceInfo(nav, route.row);

@@ -59,6 +59,7 @@ export const exploreStyles = `
   & .wn-work-row:hover .wn-work-name { background: color-mix(in srgb,var(--route) 4%,var(--paper)) }
   & .wn-work-name[data-live=true] { box-shadow: inset 3px 0 var(--accent) }
   & .wn-work-caption { width: 100%; text-align: left; justify-content: space-between; gap: 8px; min-height: 27px }
+  & .wn-work-heading { display: flex; align-items: center; cursor: default }
   & .wn-work-caption strong { color: var(--text); font-size: 15px; overflow-wrap: anywhere }
   & .wn-work-state { display: flex; gap: 5px; align-items: center; color: var(--tone); font-size: 13px; white-space: nowrap; font-weight: 600 }
   & .wn-work-state::before { content: ''; height: 7px; width: 7px; border-radius: 50%; background: currentColor }
@@ -71,7 +72,8 @@ export const exploreStyles = `
   & .wn-track button { position: absolute; white-space: nowrap; font-size: 12px; font-weight: 500; gap: 4px }
   & .wn-duration, & .wn-start-pin, & .wn-end-pin, & .wn-plan-pin, & .wn-occurrence {
     top: var(--axis); height: var(--hit); width: 22px; transform: translate(-50%,-50%); border-radius: 0 }
-  & .wn-duration { transform: translateY(-50%) }
+  & .wn-duration { transform: translateY(-50%); z-index: 1 }
+  & .wn-start-pin, & .wn-end-pin, & .wn-plan-pin, & .wn-occurrence { z-index: 2 }
   & .wn-duration i { display: block; height: 21px; width: 100%; border-radius: 5px;
     background: color-mix(in srgb, currentColor 18%, var(--paper));
     box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 28%,transparent) }

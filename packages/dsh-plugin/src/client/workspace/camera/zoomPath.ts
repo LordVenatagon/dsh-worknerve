@@ -72,8 +72,9 @@ export class ZoomPath {
   }
 }
 
-// A wheel burst can finish a zoom or go back one step. It cannot do
-// both. Ignore the inertial tail even when the content under it changes.
+// Wheel zoom controls viewport scale only; hierarchy return belongs to
+// explicit navigation (Esc, back button, breadcrumb) so reversing a zoom-in
+// never causes a mode-error jump out of the user's current context.
 export class ZoomIntent {
   private previous = -Infinity;
   private sign = 0;
@@ -82,16 +83,11 @@ export class ZoomIntent {
     this.locked = false;
     this.previous = -Infinity;
   }
-  wheel(delta: number, now: number, atOverview: boolean) {
+  wheel(delta: number, now: number, _atOverview = true): 'zoom' | 'hold' | 'return' {
     if (now - this.previous > 240 || Math.sign(delta) !== this.sign) this.reset();
     this.sign = Math.sign(delta);
     this.previous = now;
     if (this.locked) return 'hold';
-    // A detail is a navigation choice, independent of its current scale.
-    if (delta > 0 && !atOverview) {
-      this.locked = true;
-      return 'return';
-    }
     return 'zoom';
   }
   settle() { this.locked = true; }

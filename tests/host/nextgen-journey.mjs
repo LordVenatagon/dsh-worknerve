@@ -213,18 +213,11 @@ export async function migrationJourney({ page, app, attr, button, read, assertRe
   const track = attr('task-line', 'T-104-3-3');
   await page.mouse.move(...await point(track));
   await page.keyboard.down('Shift');
-  await page.mouse.wheel(0, 104);
-  await expect(attr('preview-stage','PH-104-4')).toContainText('数据一致性检查');
-  const filling = app().locator('.wn-adjacent[data-filling]');
-  await expect(filling).toHaveAttribute('data-go', 'PH-104-4');
-  const fraction = await filling.evaluate(el => parseFloat(getComputedStyle(el, '::before').width) / el.offsetWidth);
-  assert.ok(fraction > 0 && fraction < 1, 'only the approached stage shows partial progress');
-  await delay(610);
-  await expect(app().locator('[data-preview-stage]')).toHaveCount(0);
-  await expect(filling).toHaveCount(0);
-  await assertRestored(dev, 'recoil without committing the phase');
-  for (const d of [95, 95, 95, 85, 62, 40, 28, 16, 8]) { await page.mouse.wheel(0, d); await delay(26); }
+  await page.mouse.wheel(0, 140);
+  await delay(120);
   await page.keyboard.up('Shift');
+  await expect(app()).toHaveAttribute('data-target', 'PH-104-3');
+  await key('Shift+ArrowRight');
   await delay(620);
   await expect(app()).toHaveAttribute('data-target', 'PH-104-4');
   await expect(attr('work-row', 'T-104-4-2')).toContainText('缺少全量快照');
