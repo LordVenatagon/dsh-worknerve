@@ -1,4 +1,4 @@
-import { msg, term } from '../i18n/locale.ts';
+import { language, msg, term, useLanguage } from '../i18n/locale.ts';
 import type {
   BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress,
   NextGenFieldProvenance, NextGenHostArtifact, NextGenWorkspaceSnapshot
@@ -123,6 +123,54 @@ type BindableTargetItem = {
   state: string;
   subtitle: string;
 };
+function hasWorkspaceVisible(spaces: any, workspaceId: string): boolean {
+  try {
+    const snap = spaces?.getSnapshot?.();
+    if (!snap || (snap.phase !== undefined && snap.phase !== 'ready') || !Array.isArray(snap.items)) return false;
+    return snap.items.some((w: any) => String(w?.workspaceId ?? w?.id ?? '') === workspaceId);
+  } catch {
+    return false;
+  }
+}
+
+export function waitForWorkspaceVisible(spaces: any, workspaceId: string | undefined, timeoutMs = 1500): Promise<boolean> {
+  if (!workspaceId || !spaces || typeof spaces.getSnapshot !== 'function') {
+    return Promise.resolve(false);
+  }
+  if (hasWorkspaceVisible(spaces, workspaceId)) {
+    return Promise.resolve(true);
+  }
+  if (typeof spaces.subscribe !== 'function') {
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    let unsub: (() => void) | undefined;
+    const finish = (found: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { unsub?.(); } catch { /* ignore */ }
+      resolve(found);
+    };
+    const timer = setTimeout(() => finish(hasWorkspaceVisible(spaces, workspaceId)), timeoutMs);
+    try {
+      unsub = spaces.subscribe(() => {
+        if (hasWorkspaceVisible(spaces, workspaceId)) finish(true);
+      });
+      if (hasWorkspaceVisible(spaces, workspaceId)) finish(true);
+    } catch {
+      finish(hasWorkspaceVisible(spaces, workspaceId));
+    }
+  });
+}
+
+export type WorkshopOpenOptions = Readonly<{
+  cwd?: string;
+  workspaceId?: string;
+  prompt?: string;
+}>;
+
 export type NativeUI = ReturnType<typeof createNativeUI>;
 
 const key = (a: NativeAddress) => JSON.stringify([a.workspaceId, a.sessionId]);
@@ -307,12 +355,12 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             ? msg('如需保留暂时缺席的关联，可回到会话，在「业务关联」中解除一项可见关联。')
             : msg('如需保留暂时缺席的关联，请等目标恢复后再处理。')),
           h('div', { className: 'wn-link-actions' },
-            button(names.discard, () => void update('discard'), { disabled: busy })));
+            button(term(names.discard), () => void update('discard'), { disabled: busy })));
       const operation = (op: BindingAction, label: string = term(names[op])) => button(label, () => void update(op, item), {
         disabled: busy, 'data-binding-action': op, 'data-business-id': item.id
       });
       return h('div', { className: 'wn-link-actions' },
-        active?.primary ? operation('clear') : operation('focus', active ? names.focus : msg('关联并设为主目标')),
+        active?.primary ? operation('clear') : operation('focus', active ? term(names.focus) : msg('关联并设为主目标')),
         active ? operation('detach') : operation('attach'));
     };
     const confirm = preview && h('div', { className: 'wn-link-confirm', role: 'group', 'aria-label': msg('确认业务关联') },
@@ -391,7 +439,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
                       h('div', { className: 'wn-picker-meta' },
                         h('span', { className: 'wn-picker-tag' }, item.kind === 'requirement' ? msg('需求') : msg('任务')),
                         h('strong', null, item.id + ' · ' + item.title),
-                        h('small', null, item.state + ' · ' + item.subtitle)),
+                        h('small', null, term(item.state) + ' · ' + item.subtitle)),
                       h('div', { className: 'wn-link-actions' },
                         button(msg('设为主目标'), () => void update('focus', labelObj), {
                           disabled: busy, 'data-pick-focus': item.id
@@ -402,11 +450,12 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
                   })));
         })(),
         !target && h('div', { key: 'discard', className: 'wn-link-actions' },
-          button(names.discard, () => void update('discard'), { disabled: busy }))
+          button(term(names.discard), () => void update('discard'), { disabled: busy }))
       ]);
   }
 
   function Panel({ target, sessionId }: { target?: BusinessTarget; sessionId?: string }) {
+    useLanguage(React);
     const selected = React.useSyncExternalStore(subscribe, current);
     const address = choice();
     return h('div', { className: 'wn-binding', 'data-native-binding': '' },
@@ -416,15 +465,22 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         h('p', null, msg('请先在 DSH 选择或新建会话。'), target && button(msg('前往会话'), exit)));
   }
 
-  function listDshWorkspaces(): Array<{ workspaceId: string; title: string; cwd?: string }> {
+  function listDshWorkspaces(): Array<{ workspaceId: string; title: string; cwd?: string; path?: string }> {
     try {
       const snap = spaces.getSnapshot();
       if (snap?.phase !== 'ready' || !Array.isArray(snap.items)) return [];
-      return snap.items.map((w: any) => ({
-        workspaceId: String(w.workspaceId),
-        title: String(w.title ?? w.workspaceId),
-        ...(typeof w.cwd === 'string' ? { cwd: w.cwd } : {})
-      }));
+      return snap.items.map((w: any) => {
+        const folderPath = typeof w.path === 'string' && w.path
+          ? w.path
+          : typeof w.cwd === 'string' && w.cwd
+            ? w.cwd
+            : undefined;
+        return {
+          workspaceId: String(w.workspaceId),
+          title: String(w.title ?? w.workspaceId),
+          ...(folderPath ? { cwd: folderPath, path: folderPath } : {})
+        };
+      });
     } catch {
       return [];
     }
@@ -433,7 +489,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   function findLocalObservationWorkspaceId(): string | undefined {
     const list = listDshWorkspaces();
     return list.find(
-      w => w.title === OBSERVATION_WORKSPACE_TITLE || w.title.includes('业务观察')
+      w => w.title === OBSERVATION_WORKSPACE_TITLE || w.title.includes('业务观察') || w.title.includes('Observation')
     )?.workspaceId;
   }
 
@@ -482,6 +538,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         body: JSON.stringify({ workspaceId, target: plain(target) })
       });
     } catch { /* non-fatal */ }
+    await waitForWorkspaceVisible(spaces, workspaceId);
     exit();
     const cleaned = promptText?.trim();
     ctx.uiWorkspace?.startSession?.(
@@ -523,6 +580,9 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         } catch { /* non-fatal */ }
       }
     }
+    if (resolvedWorkspaceId) {
+      await waitForWorkspaceVisible(spaces, resolvedWorkspaceId);
+    }
     exit();
     const cleaned = promptText.trim();
     ctx.uiWorkspace?.startSession?.(
@@ -531,8 +591,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     );
   }
 
-  async function openWorkshopWorkspace(opts?: { workspaceId?: string; cwd?: string }) {
+  async function openWorkshopWorkspace(opts?: WorkshopOpenOptions) {
     const wsList = listDshWorkspaces();
+    const cleanedPrompt = opts?.prompt?.trim();
+    const sessionOpts = cleanedPrompt ? { prompt: cleanedPrompt, whenDraftExists: 'replace' as const } : undefined;
     let endpointUnavailable = false;
     try {
       const res = await fetch('/__worknerve_enterprise/workshop/open-workspace', {
@@ -552,8 +614,9 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       if (res.ok) {
         const data = await res.json().catch(() => null);
         if (data && data.ok === true && typeof data.workspaceId === 'string' && data.workspaceId) {
+          await waitForWorkspaceVisible(spaces, data.workspaceId);
           exit();
-          ctx.uiWorkspace?.startSession?.(data.workspaceId);
+          ctx.uiWorkspace?.startSession?.(data.workspaceId, sessionOpts);
           return;
         }
         return;
@@ -568,19 +631,23 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     }
     if (!endpointUnavailable) return;
     const obsWorkspaceId = await resolveObservationWorkspaceId();
+    if (obsWorkspaceId) {
+      await waitForWorkspaceVisible(spaces, obsWorkspaceId);
+    }
     exit();
-    ctx.uiWorkspace?.startSession?.(obsWorkspaceId);
+    ctx.uiWorkspace?.startSession?.(obsWorkspaceId, sessionOpts);
   }
 
-  async function startWorkshopChat() {
-    await openWorkshopWorkspace();
+  async function startWorkshopChat(opts?: WorkshopOpenOptions) {
+    await openWorkshopWorkspace(opts);
   }
 
-  function openWorkshopPanel(opts?: { workspaceId?: string; cwd?: string }) {
+  function openWorkshopPanel(opts?: WorkshopOpenOptions) {
     void openWorkshopWorkspace(opts);
   }
 
   function NewSessionLauncher({ target }: { target: BusinessTarget }) {
+    useLanguage(React);
     const [candidates, setCandidates] = React.useState<Array<{ workspaceId: string; title: string; cwd: string; score: number; reasons: string[] }>>([]);
     const [selectedWs, setSelectedWs] = React.useState('');
     const [promptText, setPromptText] = React.useState('');
@@ -630,23 +697,23 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     return h('div', { className: 'wn-new-sess', 'data-new-bound-session-box': target.id },
       h('style', null, styles),
       h('div', { className: 'wn-new-sess-head' },
-        h('strong', null, '在此目标下新建会话'),
-        h('small', null, chosen.reasons[0] || '自动匹配工作区')),
+        h('strong', null, msg('在此目标下新建会话')),
+        h('small', null, chosen.reasons[0] ? term(chosen.reasons[0]) : msg('自动匹配工作区'))),
       h('div', { className: 'wn-new-sess-row' },
         h('select', {
           value: selectedWs,
-          'aria-label': '目标工作区文件夹',
+          'aria-label': msg('目标工作区文件夹'),
           'data-workspace-select': '',
           className: 'wn-picker-input',
           onChange: (e: any) => setSelectedWs(e.target.value)
         }, candidates.map(c =>
           h('option', { key: c.workspaceId, value: c.workspaceId },
-            `${c.title}${c.reasons[0] ? ` · ${c.reasons[0]}` : ''}`)))),
+            `${term(c.title)}${c.reasons[0] ? ` · ${term(c.reasons[0])}` : ''}`)))),
       h('div', { className: 'wn-new-sess-row' },
         h('input', {
           type: 'text',
           value: promptText,
-          placeholder: '直接输入问题开启会话（可选），回车创建…',
+          placeholder: msg('直接输入问题开启会话（可选），回车创建…'),
           'data-new-session-prompt': '',
           className: 'wn-picker-input',
           onChange: (e: any) => setPromptText(e.target.value),
@@ -658,7 +725,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           disabled: launching,
           'data-start-bound-session': target.id,
           onClick: () => void go()
-        }, launching ? '创建中…' : '新建关联会话')));
+        }, launching ? msg('创建中…') : msg('新建关联会话'))));
   }
 
   function Inspector({ target }: { target: BusinessTarget }) {
@@ -846,15 +913,16 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   function clueTagsForRecognition(item: SessionRecognitionItem): string[] {
     const tags: string[] = [];
     const joined = item.reasons.join(' ').toLowerCase();
-    if (item.gitBranch || /git|分支|branch/.test(joined)) tags.push('git分支');
-    if (item.sessionTitle && /标题|title/.test(joined)) tags.push('标题');
-    if (/编号|提及|消息|id|mention/.test(joined)) tags.push('提及编号');
-    if (item.workspacePath || /工作区|仓库|folder|workspace|repo/.test(joined)) tags.push('工作区');
-    if (tags.length === 0) tags.push('智能线索');
+    if (item.gitBranch || /git|分支|branch/.test(joined)) tags.push(msg('git分支'));
+    if (item.sessionTitle && /标题|title/.test(joined)) tags.push(msg('标题'));
+    if (/编号|提及|消息|id|mention/.test(joined)) tags.push(msg('提及编号'));
+    if (item.workspacePath || /工作区|仓库|folder|workspace|repo/.test(joined)) tags.push(msg('工作区'));
+    if (tags.length === 0) tags.push(msg('智能线索'));
     return tags;
   }
 
   function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
+    useLanguage(React);
     const [brief, setBrief] = React.useState<SessionBriefPayload | null>(null);
     const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
     const [recognitions, setRecognitions] = React.useState<SessionRecognitionItem[]>([]);
@@ -918,7 +986,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             if (alive && d4?.runtimeHealth) {
               const staleSources = (d4.runtimeHealth.sources ?? [])
                 .filter((s: any) => s.status === 'stale')
-                .map((s: any) => ({ source: s.sourceInstanceId, lastObservedAt: s.lastObservedAt, reason: s.reason || '来源未更新' }));
+                .map((s: any) => ({ source: s.sourceInstanceId, lastObservedAt: s.lastObservedAt, reason: s.reason || msg('来源未更新') }));
               const quarantinedGroups = d4.runtimeHealth.quarantinedGroups ?? [];
               setFallbackQuality({ staleSources, quarantinedGroups });
             }
@@ -935,7 +1003,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     if (!sessionId || !brief) {
       return h('div', { className: 'wn-brief', 'data-business-brief': 'empty' },
         h('style', null, styles),
-        h('small', { className: 'wn-brief-muted' }, '未启用企业数据源或尚未同步需求。'));
+        h('small', { className: 'wn-brief-muted' }, msg('未启用企业数据源或尚未同步需求。')));
     }
 
     async function confirmBind(target: BusinessTarget) {
@@ -999,10 +1067,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           setFbSummary('');
           setFbGroupKey('');
           const qGroup = data?.quarantinedGroupKey ?? data?.data?.quarantinedGroupKey;
-          setFbNotice(qGroup ? `✓ 已记录反馈并局部隔离分组 ${qGroup}` : '✓ 已记录反馈');
+          setFbNotice(qGroup ? msg('✓ 已记录反馈并局部隔离分组 ') + qGroup : msg('✓ 已记录反馈'));
           bump(n => n + 1);
         } else {
-          setFbNotice('提交失败，请重试。');
+          setFbNotice(msg('提交失败，请重试。'));
         }
       } finally {
         setBusy(false);
@@ -1041,13 +1109,13 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               className: 'wn-brief-pill warn',
               'data-quality-badge': 'stale',
               title: s.reason
-            }, `陈旧: ${s.source}`)),
+            }, msg('陈旧：') + s.source)),
             quarantinedGroups.map(q => h('span', {
               key: 'quar:' + q.groupKey,
               className: 'wn-brief-pill err',
               'data-quality-badge': 'quarantined',
               title: q.reason
-            }, `隔离: ${q.groupKey}`)),
+            }, msg('隔离：') + q.groupKey)),
             h('button', {
               type: 'button',
               className: 'wn-brief-batch-btn',
@@ -1069,7 +1137,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             disabled: busy,
             'data-confirm-all-recognitions': '',
             onClick: () => void confirmRecognitions(items)
-          }, '全部确认')),
+          }, msg('全部确认'))),
         items.slice(0, 6).map(item => {
           const tags = clueTagsForRecognition(item);
           return h('div', {
@@ -1080,7 +1148,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             h('div', { className: 'wn-brief-head' },
               h('span', { className: 'wn-picker-tag' }, item.suggestedTarget.id),
               h('span', { className: 'wn-brief-pill ' + (item.confidence === 'high' ? 'ok' : '') },
-                item.confidence === 'high' ? '高置信' : '推荐'),
+                item.confidence === 'high' ? msg('高置信') : msg('推荐')),
               item.sessionId !== sessionId && h('small', { className: 'wn-brief-muted' },
                 item.sessionTitle || short(item.sessionId))),
             h('strong', { style: { fontSize: '12px' } }, item.suggestedTarget.title),
@@ -1094,7 +1162,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               disabled: busy,
               'data-confirm-recognition': item.sessionId,
               onClick: () => void confirmRecognitions([item])
-            }, '确认关联'));
+            }, msg('确认关联')));
         }));
 
     if (brief.bound) {
@@ -1104,32 +1172,33 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         h('style', null, styles),
         h('div', { className: 'wn-brief-head' },
           h('span', { className: 'wn-picker-tag' }, brief.primary.id),
-          req && h('span', { className: 'wn-brief-pill' }, req.lifecycle),
-          req && req.rescheduleCount > 0 && h('span', { className: 'wn-brief-pill warn' }, `改期 ${req.rescheduleCount} 次`)),
+          req && h('span', { className: 'wn-brief-pill' }, term(req.lifecycle)),
+          req && req.rescheduleCount > 0 && h('span', { className: 'wn-brief-pill warn' },
+            language() === 'en' ? `Rescheduled ${req.rescheduleCount}×` : `改期 ${req.rescheduleCount} 次`)),
         h('strong', { className: 'wn-brief-title' }, req?.title || brief.primary.title),
-        req && h('small', { className: 'wn-brief-muted' }, `计划交付 ${req.currentPlan}`),
+        req && h('small', { className: 'wn-brief-muted' }, msg('计划交付 ') + req.currentPlan),
         qualityBadges,
-        h('div', { className: 'wn-brief-ok' }, h('i', { className: 'wn-brief-ok-dot' }), '已自动注入上下文'),
+        h('div', { className: 'wn-brief-ok' }, h('i', { className: 'wn-brief-ok-dot' }), msg('已自动注入上下文')),
         hostArtifacts.length > 0 && h('div', { className: 'wn-brief-block', 'data-brief-host-artifacts': '' },
-          h('small', { className: 'wn-brief-label' }, `本机执行产物 (${hostArtifacts.length})`),
+          h('small', { className: 'wn-brief-label' }, `${msg('本机执行产物')} (${hostArtifacts.length})`),
           hostArtifacts.slice(0, 5).map(art =>
             h('div', { key: art.id, className: 'wn-brief-row', 'data-host-artifact': art.kind },
               h('span', { className: 'wn-brief-clue' }, art.kind),
               h('span', null, art.label + (art.ref ? ` (${art.ref})` : '')))),
-          h('small', { className: 'wn-brief-muted' }, '宿主观察记录，不代表企业正式完成')),
+          h('small', { className: 'wn-brief-muted' }, msg('宿主观察记录，不代表企业正式完成'))),
         brief.tasks.length > 0 && h('div', { className: 'wn-brief-block' },
-          h('small', { className: 'wn-brief-label' }, `关联任务 (${brief.tasks.length})`),
+          h('small', { className: 'wn-brief-label' }, `${msg('关联任务')} (${brief.tasks.length})`),
           brief.tasks.slice(0, 5).map(t =>
             h('div', { key: t.id, className: 'wn-brief-row' },
               h('span', { className: 'wn-brief-dot', 'data-state': t.state }),
               h('span', null, `${t.id} ${t.title}`)))),
         brief.recentEvents.length > 0 && h('div', { className: 'wn-brief-block' },
-          h('small', { className: 'wn-brief-label' }, '代码 / 构建 / 讨论'),
+          h('small', { className: 'wn-brief-label' }, msg('代码 / 构建 / 讨论')),
           brief.recentEvents.slice(0, 4).map(ev =>
             h('div', { key: ev.id, className: 'wn-brief-row' },
               h('small', { className: 'wn-brief-muted' }, `[${ev.type}] ${ev.label}`)))),
         brief.standards.length > 0 && h('div', { className: 'wn-brief-block' },
-          h('small', { className: 'wn-brief-label' }, '企业规范'),
+          h('small', { className: 'wn-brief-label' }, msg('企业规范')),
           brief.standards.slice(0, 3).map(s =>
             h('div', { key: s.id, className: 'wn-brief-row' },
               h('small', null, `[${s.category}] ${s.title}`)))),
@@ -1141,17 +1210,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               locate = { ...plain(brief.primary), from: JSON.stringify([brief.workspaceId, brief.sessionId]) };
               ctx.layout.selectPanel('worknerve');
             }
-          }, '地图查看'),
+          }, msg('地图查看')),
           h('button', {
             type: 'button',
             'data-brief-toggle-ctx': '',
             onClick: () => setShowCtx(v => !v)
-          }, showCtx ? '收起上下文' : '查看上下文'),
+          }, showCtx ? msg('收起上下文') : msg('查看上下文')),
           h('button', {
             type: 'button',
             'data-brief-toggle-feedback': '',
             onClick: () => { setFbOpen(v => !v); setFbNotice(null); }
-          }, fbOpen ? '收起反馈' : '反馈')),
+          }, fbOpen ? msg('收起反馈') : msg('反馈'))),
         showCtx && h('pre', { className: 'wn-ctx-pre', 'data-brief-ctx-pre': '' }, brief.contextText),
         fbOpen && h('div', { className: 'wn-brief-block wn-brief-fb', 'data-brief-feedback': '' },
           h('div', { className: 'wn-brief-head' },
@@ -1160,17 +1229,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               className: 'wn-brief-cat' + (fbCat === 'personal-preference' ? ' active' : ''),
               'data-feedback-cat': 'personal-preference',
               onClick: () => setFbCat('personal-preference')
-            }, '个人偏好 PER-002'),
+            }, msg('个人偏好 PER-002')),
             h('button', {
               type: 'button',
               className: 'wn-brief-cat' + (fbCat === 'enterprise-semantic-error' ? ' active' : ''),
               'data-feedback-cat': 'enterprise-semantic-error',
               onClick: () => setFbCat('enterprise-semantic-error')
-            }, '语义/映射异常 ED-07')),
+            }, msg('语义/映射异常 ED-07'))),
           h('input', {
             type: 'text',
             value: fbSummary,
-            placeholder: fbCat === 'personal-preference' ? '例如：静音某提醒或修改别名…' : '例如：映射字段或日期解释错误…',
+            placeholder: fbCat === 'personal-preference' ? msg('例如：静音某提醒或修改别名…') : msg('例如：映射字段或日期解释错误…'),
             'data-feedback-summary': '',
             className: 'wn-picker-input',
             onChange: (e: any) => setFbSummary(e.target.value)
@@ -1178,7 +1247,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           fbCat === 'enterprise-semantic-error' && h('input', {
             type: 'text',
             value: fbGroupKey,
-            placeholder: '可选 groupKey（触发局部隔离）',
+            placeholder: msg('可选 groupKey（触发局部隔离）'),
             'data-feedback-group': '',
             className: 'wn-picker-input',
             onChange: (e: any) => setFbGroupKey(e.target.value)
@@ -1189,9 +1258,9 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             disabled: busy || !fbSummary.trim(),
             'data-feedback-submit': '',
             onClick: () => void submitBriefFeedback(brief.primary.id)
-          }, '提交反馈'),
+          }, msg('提交反馈')),
           fbNotice && h('small', { className: 'wn-brief-muted', 'data-feedback-status': '' }, fbNotice)),
-        renderRecognitionBlock(otherSessionRecs, '其他待确认会话识别'));
+        renderRecognitionBlock(otherSessionRecs, msg('其他待确认会话识别')));
     }
 
     const q = query.trim().toLowerCase();
@@ -1203,14 +1272,14 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       h('style', null, styles),
       qualityBadges,
       // 4-Dimension Session Recognition Suggestions (current + global batch confirmation)
-      renderRecognitionBlock(currentSessionRecs.length > 0 ? pendingRecs : otherSessionRecs, '4 维会话识别建议'),
+      renderRecognitionBlock(currentSessionRecs.length > 0 ? pendingRecs : otherSessionRecs, msg('4 维会话识别建议')),
       currentSessionRecs.length === 0 && brief.suggestions.length > 0 && h('div', { className: 'wn-brief-suggests', 'data-brief-suggestions': '' },
-        h('small', { className: 'wn-brief-label' }, '识别到可能关联的需求'),
+        h('small', { className: 'wn-brief-label' }, msg('识别到可能关联的需求')),
         brief.suggestions.map(s =>
           h('div', { key: `${s.kind}:${s.id}`, className: 'wn-brief-suggest', 'data-suggestion-id': s.id },
             h('div', { className: 'wn-brief-head' },
               h('span', { className: 'wn-picker-tag' }, s.id),
-              h('span', { className: 'wn-brief-pill ' + (s.confidence === 'high' ? 'ok' : '') }, s.confidence === 'high' ? '高置信识别' : '推荐')),
+              h('span', { className: 'wn-brief-pill ' + (s.confidence === 'high' ? 'ok' : '') }, s.confidence === 'high' ? msg('高置信识别') : msg('推荐'))),
             h('strong', { style: { fontSize: '12.5px' } }, s.title),
             h('small', { className: 'wn-brief-muted' }, s.reasons.join(' · ')),
             h('button', {
@@ -1219,13 +1288,13 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               disabled: busy,
               'data-confirm-suggestion': s.id,
               onClick: () => void confirmBind({ kind: s.kind, id: s.id, requirementId: s.requirementId })
-            }, '确认关联并注入上下文')))),
+            }, msg('确认关联并注入上下文'))))),
       h('div', { className: 'wn-brief-block' },
-        h('small', { className: 'wn-brief-label' }, '或搜索绑定需求 / 任务'),
+        h('small', { className: 'wn-brief-label' }, msg('或搜索绑定需求 / 任务')),
         h('input', {
           type: 'search',
           value: query,
-          placeholder: '搜索编号或标题…',
+          placeholder: msg('搜索编号或标题…'),
           'data-brief-search': '',
           className: 'wn-picker-input',
           onChange: (e: any) => setQuery(e.target.value)
@@ -1238,7 +1307,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               disabled: busy,
               'data-brief-bind': it.id,
               onClick: () => void confirmBind({ kind: it.kind, id: it.id, requirementId: it.requirementId })
-            }, '绑定')))));
+            }, msg('绑定'))))));
   }
 
   type CredPrompt = {
@@ -1272,6 +1341,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   };
 
   function Header({ sessionId }: { sessionId: string }) {
+    useLanguage(React);
     const [enabled, show] = React.useState(false);
     const [expanded, expand] = React.useState(false);
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
@@ -1450,23 +1520,23 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         button(msg('返回需求动态'), () => ctx.layout.selectPanel('worknerve'))),
       h('dialog', {
         ref: credDialog,
-        'aria-label': '安全配置本机凭据',
+        'aria-label': msg('安全配置本机凭据'),
         'data-inline-cred-dialog': credPrompt?.sourceInstanceId ?? '',
         className: 'wn-link-dialog',
         onCancel: (e: any) => { e.preventDefault(); void cancelInlineCred(); }
       },
         credPrompt && h('div', { className: 'wn-link-body' },
           h('div', { className: 'wn-link-caption' },
-            h('strong', null, `安全配置本机凭据 · ${credPrompt.label}`),
-            button('取消', () => void cancelInlineCred(), { 'data-inline-cred-cancel': '' })),
-          h('small', null, `平台 ${credPrompt.pluginId} · 允许主机 ${credPrompt.allowedHosts.join(', ')}`),
-          credPrompt.reason && h('p', null, credPrompt.reason),
+            h('strong', null, `${msg('安全配置本机凭据')} · ${credPrompt.label}`),
+            button(msg('取消'), () => void cancelInlineCred(), { 'data-inline-cred-cancel': '' })),
+          h('small', null, `${msg('平台 ')}${credPrompt.pluginId}${msg(' · 允许主机 ')}${credPrompt.allowedHosts.join(', ')}`),
+          credPrompt.reason && h('p', null, term(credPrompt.reason)),
           h('div', { className: 'wn-auto-ctx' },
-            h('span', { className: 'wn-auto-ctx-badge' }, '✓ 仅直写本机加密 SQLite，绝不进入聊天记录或发送给模型')),
+            h('span', { className: 'wn-auto-ctx-badge' }, msg('✓ 仅直写本机加密 SQLite，绝不进入聊天记录或发送给模型'))),
           h('input', {
             type: 'password',
             value: credVal,
-            placeholder: credPrompt.authMode === 'browser-session' ? '粘贴会话 Cookie Header…' : '粘贴只读 PAT / API Token…',
+            placeholder: credPrompt.authMode === 'browser-session' ? msg('粘贴会话 Cookie Header…') : msg('粘贴只读 PAT / API Token…'),
             'data-inline-cred-input': '',
             className: 'wn-picker-input',
             onChange: (e: any) => setCredVal(e.target.value),
@@ -1479,37 +1549,37 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               disabled: credBusy || !credVal.trim(),
               'data-inline-cred-submit': '',
               onClick: () => void submitInlineCred()
-            }, credBusy ? '保存中…' : '保存并测试连通'),
-            button('取消', () => void cancelInlineCred())))),
+            }, credBusy ? msg('保存中…') : msg('保存并测试连通')),
+            button(msg('取消'), () => void cancelInlineCred())))),
       h('dialog', {
         ref: approvalDialog,
-        'aria-label': '审批企业 Adapter 制品包',
+        'aria-label': msg('审批企业 Adapter 制品包'),
         'data-inline-approval-dialog': approvalPrompt?.approvalId ?? '',
         className: 'wn-link-dialog',
         onCancel: (e: any) => { e.preventDefault(); void submitInlineApproval(false); }
       },
         approvalPrompt && h('div', { className: 'wn-link-body' },
           h('div', { className: 'wn-link-caption' },
-            h('strong', null, '审批并打包企业 Adapter'),
-            button('拒绝', () => void submitInlineApproval(false), { 'data-inline-approval-close': '' })),
+            h('strong', null, msg('审批并打包企业 Adapter')),
+            button(msg('拒绝'), () => void submitInlineApproval(false), { 'data-inline-approval-close': '' })),
           h('div', { className: 'wn-brief-head' },
             h('span', { className: 'wn-picker-tag' }, `${approvalPrompt.packageId}@${approvalPrompt.packageVersion}`),
-            typeof approvalPrompt.topologyCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.topologyCount} 数据源`),
-            typeof approvalPrompt.standardsCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.standardsCount} 规范`),
+            typeof approvalPrompt.topologyCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.topologyCount}${msg(' 数据源')}`),
+            typeof approvalPrompt.standardsCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.standardsCount}${msg(' 规范')}`),
             typeof approvalPrompt.customModulesCount === 'number' && approvalPrompt.customModulesCount > 0 &&
-              h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.customModulesCount} 个 L2 模块`)),
+              h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.customModulesCount}${msg(' 个 L2 模块')}`)),
           h('small', { className: 'wn-brief-code' }, 'SHA-256: ' + approvalPrompt.digest),
           valReport && h('div', { className: 'wn-auto-ctx ' + (valPassed ? '' : 'err'), 'data-inline-approval-validation': valPassed ? 'pass' : 'fail' },
             h('span', { className: 'wn-auto-ctx-badge' },
-              valPassed ? '✓ 独立验证报告通过' : '✕ 独立验证报告存在失败项'),
-            h('small', null, valReport.summary || (typeof valReport.totalCases === 'number' ? `${valReport.passedCases ?? 0}/${valReport.totalCases} 用例通过` : ''))),
+              valPassed ? msg('✓ 独立验证报告通过') : msg('✕ 独立验证报告存在失败项')),
+            h('small', null, valReport.summary || (typeof valReport.totalCases === 'number' ? `${valReport.passedCases ?? 0}/${valReport.totalCases}${msg(' 用例通过')}` : ''))),
           Array.isArray(approvalPrompt.limitations) && approvalPrompt.limitations.length > 0 && h('div', { className: 'wn-brief-block' },
-            h('small', { className: 'wn-brief-label' }, '已知限制说明'),
+            h('small', { className: 'wn-brief-label' }, msg('已知限制说明')),
             approvalPrompt.limitations.map((lim, i) => h('small', { key: i, className: 'wn-brief-muted' }, '• ' + lim))),
           h('input', {
             type: 'text',
             value: approverName,
-            placeholder: '审批人标识（可选，默认当前成员）',
+            placeholder: msg('审批人标识（可选，默认当前成员）'),
             'data-inline-approval-approver': '',
             className: 'wn-picker-input',
             onChange: (e: any) => setApproverName(e.target.value)
@@ -1521,13 +1591,13 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               disabled: approvalBusy,
               'data-inline-approval-accept': '',
               onClick: () => void submitInlineApproval(true)
-            }, approvalBusy ? '处理中…' : '批准并打包'),
+            }, approvalBusy ? msg('处理中…') : msg('批准并打包')),
             h('button', {
               type: 'button',
               disabled: approvalBusy,
               'data-inline-approval-reject': '',
               onClick: () => void submitInlineApproval(false)
-            }, '拒绝')))));
+            }, msg('拒绝'))))));
   }
 
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
@@ -1538,7 +1608,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
     name: 'conversation.session.panel.section',
     id: 'worknerve-business-brief',
-    label: '需求简要',
+    label: msg('需求简要'),
     order: 50,
     inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
   }, BusinessBriefSection));
@@ -1568,7 +1638,7 @@ const styles = `
 .wn-link-caption strong { font-size:15px; font-weight:600 }
 .wn-binding .wn-link-item { display:grid; gap:3px; margin-top:7px; padding-block:7px; border-top:1px solid color-mix(in srgb,currentColor 10%,transparent) }
 .wn-binding small { font-size:12px; opacity:.74; padding-left:8px }
-.wn-binding .wn-link-actions button:first-child { background:var(--accent,#0b7a6b); color:var(--paper,white) }
+.wn-binding .wn-link-actions button:first-child { background:var(--accent,#0b7a6b); color:var(--on-accent,var(--paper,#fff)) }
 .wn-native button:hover,.wn .wn-binding button:hover { background:color-mix(in srgb,currentColor 7%,transparent) }
 .wn-binding .wn-link-actions button:first-child:hover { background:var(--accent,#0b7a6b); filter:brightness(.93) }
 .wn-binding button:disabled { opacity:.55; cursor:wait }
@@ -1588,7 +1658,7 @@ const styles = `
 .wn-new-sess-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap }
 .wn-new-sess-head small { opacity:.7; font-size:11.5px }
 .wn-new-sess-row { display:flex; gap:6px; align-items:center }
-.wn-new-sess-btn { flex:none; padding:5px 10px !important; border-radius:7px !important; border:0 !important; background:var(--accent,#0b7a6b) !important; color:#fff !important; cursor:pointer; font-size:12px; font-weight:560 }
+.wn-new-sess-btn { flex:none; padding:5px 10px !important; border-radius:7px !important; border:0 !important; background:var(--accent,#0b7a6b) !important; color:var(--on-accent,var(--paper,#fff)) !important; cursor:pointer; font-size:12px; font-weight:560 }
 .wn-new-sess-btn:disabled { opacity:.5; cursor:not-allowed }
 
 /* Right-sidebar Business Brief — serene native DSH Environment panel cadence */
@@ -1610,7 +1680,7 @@ const styles = `
 .wn-brief-batch-btn:hover { background:color-mix(in srgb,var(--accent,#0b7a6b) 10%,transparent) }
 .wn-brief-fb { display:grid; gap:6px }
 .wn-brief-cat { padding:3px 7px; border-radius:6px; border:1px solid color-mix(in srgb,currentColor 13%,transparent); background:transparent; color:inherit; cursor:pointer; font-size:11px }
-.wn-brief-cat.active { background:var(--accent,#0b7a6b); border-color:var(--accent,#0b7a6b); color:#fff }
+.wn-brief-cat.active { background:var(--accent,#0b7a6b); border-color:var(--accent,#0b7a6b); color:var(--on-accent,var(--paper,#fff)) }
 .wn-auto-ctx.err { background:color-mix(in srgb,var(--danger,#c0392b) 8%,transparent); border-color:color-mix(in srgb,var(--danger,#c0392b) 24%,transparent) }
 .wn-auto-ctx.err .wn-auto-ctx-badge { color:var(--danger,#c0392b) }
 .wn-brief-ok { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; font-weight:550; color:var(--accent,#0b7a6b) }

@@ -258,9 +258,9 @@ export async function installWorkbenchWithEnterprise(
       return;
     }
     if (event.kind === 'revoked' || event.kind === 'subject-switched') {
-      if (event.kind === 'revoked') native?.reset();
-      for (const fn of bridgeEventListeners) fn('closed', { type: 'closed', reason: 'revoked' });
-      for (const fn of workspaceListeners) fn();
+      native?.reset();
+      for (const fn of [...bridgeEventListeners]) fn('closed', { type: 'closed', reason: 'revoked' });
+      for (const fn of [...workspaceListeners]) fn();
       notifyBindings();
       return;
     }
@@ -309,17 +309,23 @@ export async function installWorkbenchWithEnterprise(
   }
 
   function sameOriginOrLocalOwner(request: any): boolean {
+    const hasCsrfHeader =
+      request.headers?.['x-worknerve-owner-action'] === '1' ||
+      request.headers?.['x-worknerve-control'] === '1';
+    if (!hasCsrfHeader) return false;
     const secFetch = request.headers?.['sec-fetch-site'];
-    if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
     const originHeader = request.headers?.origin;
     const host = request.headers?.host;
     if (typeof originHeader === 'string' && originHeader.length > 0) {
-      if (originHeader === 'http://' + host || originHeader === 'https://' + host) return true;
-      if (/^(?:app|dsh|electron|file):\/\//i.test(originHeader)) return true;
-      if (originHeader === 'null' && request.headers?.['x-worknerve-control'] === '1') return true;
+      if (typeof host === 'string' && host.length > 0 && (originHeader === 'http://' + host || originHeader === 'https://' + host)) {
+        if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
+        return true;
+      }
+      if (typeof secFetch === 'string' && secFetch === 'cross-site') return false;
+      if (originHeader === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(originHeader)) return true;
       return false;
     }
-    // Authenticated local owner requests without browser Origin (e.g. DSH desktop / API clients)
+    if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
     return true;
   }
 
@@ -701,6 +707,8 @@ export async function installWorkbenchWithEnterprise(
       if (receipt) write('seen', { type: 'seen', receipt });
     };
     const onBridgeEvent = (ev: string, payload: object) => {
+      if (!bindingsOnly && ev !== 'closed') return;
+      if (ev === 'closed') lastPushedVersion = 0;
       write(ev, payload);
       if (ev === 'closed') closeStream();
     };
@@ -737,6 +745,7 @@ export async function installWorkbenchWithEnterprise(
         write('approval-request', pendingApproval);
       }
     } else {
+      bridgeEventListeners.add(onBridgeEvent);
       workspaceListeners.add(onWorkspaceChanged);
       seenListeners.add(onSeenReceipt);
       pushSnapshot(false);

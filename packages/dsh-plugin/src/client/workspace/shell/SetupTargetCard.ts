@@ -115,7 +115,7 @@ export function createSetupTargetCard(React: WorkbenchReact) {
         if (!mountedRef.current) return;
         if (!res.ok || !data || data.ok === false) {
           const errText = data?.error?.message || data?.error || data?.reason || msg('启用连接失败，请核对平台地址后重试。');
-          setErrorNote(String(errText));
+          setErrorNote(term(String(errText)));
           return;
         }
         const needsLoginSourceIds: readonly string[] = Array.isArray(data.needsLoginSourceIds)
@@ -158,13 +158,13 @@ export function createSetupTargetCard(React: WorkbenchReact) {
       'data-setup-target-card': setupCard.kind
     },
       h('div', { className: 'wn-setup-head' },
-        h('strong', { className: 'wn-setup-title' }, setupCard.headline),
-        h('span', { className: 'wn-setup-readonly' }, setupCard.readOnlySummary || msg('只读接入'))),
+        h('strong', { className: 'wn-setup-title' }, term(setupCard.headline)),
+        h('span', { className: 'wn-setup-readonly' }, setupCard.readOnlySummary ? term(setupCard.readOnlySummary) : msg('只读接入'))),
 
       isWorkshopDisabled && h('p', {
         className: 'wn-welcome-guide',
         'data-workshop-plugin-inactive': ''
-      }, setupCard.nextStepHint || msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）')),
+      }, setupCard.nextStepHint ? term(setupCard.nextStepHint) : msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）')),
 
       setupCard.platforms.length > 0 && h('div', { className: 'wn-setup-list' },
         setupCard.platforms.map(item => {
@@ -205,11 +205,11 @@ export function createSetupTargetCard(React: WorkbenchReact) {
                 })
               : item.baseUrl && h('small', { className: 'wn-setup-url-static' }, item.baseUrl),
             item.reachabilityReason && (item.status === 'unreachable' || item.reachable === false) &&
-              h('small', { className: 'wn-setup-reason' }, item.reachabilityReason));
+              h('small', { className: 'wn-setup-reason' }, term(item.reachabilityReason)));
         })),
 
       !isWorkshopDisabled && setupCard.nextStepHint &&
-        h('small', { className: 'wn-setup-hint' }, setupCard.nextStepHint),
+        h('small', { className: 'wn-setup-hint' }, term(setupCard.nextStepHint)),
 
       errorNote && h('div', {
         className: 'wn-setup-error',

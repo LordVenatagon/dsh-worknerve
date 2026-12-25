@@ -3,7 +3,7 @@
 // `@worknerve/core/structure` (`createSyncScheduler`), transparently refreshing Auth-B on 401.
 
 import type { CodeActivityCandidate, DeliveryRecordCandidate, DiscussionCandidate, DocumentCandidate, LinkHint, NormalizedEntityKind, RequirementCandidate, SourceTopologyInstance, TaskCandidate } from '@worknerve/contracts/adapter-sdk';
-import { buildSyncQueryForInstance, computeDynamicCalendarWindow, createSyncScheduler, deriveBaseUrlFromTopology, expandInstanceEndpoints, expandSyncUnits, type BoundSourceInstance, type CorrelationSnapshot, type MultiHopChain, type PersistentAdapterFoundation, type ResolvedRelation, type SourceSyncStateSnapshot, type SubjectGrantInfo } from '@worknerve/core/structure';
+import { buildSyncQueryForInstance, computeDynamicCalendarWindow, createSyncScheduler, deriveBaseUrlFromTopology, expandInstanceEndpoints, expandSyncUnits, type BoundSourceInstance, type CorrelationSnapshot, type MultiHopChain, type PersistentAdapterFoundation, type ResolvedRelation, type SourceSyncStateSnapshot, type StoredPersonalCredential, type SubjectGrantInfo } from '@worknerve/core/structure';
 import { detectLocalBrowserExecutable, isBrowserProfileTombstoned, launchInteractiveAuthBLogin, resolveBrowserProfileDir, silentRefreshBrowserCookies, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type LocalAuthDetectionItem, type SourceReachabilityEntry } from './local-auth-detector.ts';
 
@@ -354,36 +354,149 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
     return { ok: true as const, data: Object.freeze({ subject: params.subject, sourceInstanceId: params.sourceInstanceId, renewed: true, expiresAt, mode: params.headed === true ? 'headed-manual-sso' : 'headless' }) };
   }
 
-  function detectLocalAuthForSubject(subject: string, options?: Readonly<{ apply?: boolean; overwrite?: boolean; sourceInstanceIds?: readonly string[] }>) {
+  async function verifyAndPersistTokenCandidate(
+    subject: string,
+    inst: SourceTopologyInstance,
+    candidateSecret: string,
+    preserveExistingOnFailure: boolean
+  ): Promise<Readonly<{ ok: true } | { ok: false; reason: string }>> {
+    if (deps.isClosed()) {
+      return { ok: false, reason: '工作区已关闭，未持久化候选凭据' };
+    }
+    const grant = deps.getActiveGrant(subject);
+    const primary = deps.bindingsByInstance.get(inst.sourceInstanceId)?.[0];
+    if (!grant || !primary) {
+      return { ok: false, reason: '当前主体未授权或数据源未就绪，未持久化候选凭据' };
+    }
+
+    let previousCred: StoredPersonalCredential | undefined;
+    if (preserveExistingOnFailure) {
+      const prevRes = deps.foundation.broker.resolve(subject, inst.sourceInstanceId, 'token');
+      if (prevRes.ok && prevRes.value.mode !== 'public') {
+        const handleId = prevRes.value.handleId;
+        try {
+          previousCred = deps.foundation.broker.consumeForTrustedTransport(handleId);
+        } finally {
+          deps.foundation.broker.releaseHandle(handleId);
+        }
+      }
+    }
+
+    const restoreOrClear = () => {
+      try {
+        if (previousCred) {
+          deps.foundation.setCredential(subject, inst.sourceInstanceId, previousCred);
+        } else {
+          deps.foundation.clearCredential(subject, inst.sourceInstanceId);
+        }
+        clearSourceSyncBackoff(subject, inst.sourceInstanceId);
+      } catch (e) {
+        void e;
+      }
+    };
+
+    const { controller: ac, release } = deps.createScopedAbortController();
+    const timer = setTimeout(() => {
+      try { ac.abort(); } catch (e) { void e; }
+    }, 4_000);
+
+    try {
+      deps.foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: candidateSecret });
+      const checkRes = await deps.foundation.checkInstanceConnection({
+        subject,
+        accessEpoch: grant.accessEpoch,
+        generation: grant.generation,
+        binding: primary,
+        runId: `local-auth-verify-${++checkOpCounter}-${inst.sourceInstanceId}`,
+        scopeKey: inst.sourceInstanceId,
+        signal: ac.signal
+      });
+      if (!checkRes.ok || deps.isClosed() || !deps.getActiveGrant(subject)) {
+        restoreOrClear();
+        const code = !checkRes.ok ? checkRes.error.code : 'unavailable';
+        const reason =
+          code === 'unauthenticated' || code === 'forbidden'
+            ? '检测到本机候选凭据但目标平台拒绝授权，已保留待登录状态'
+            : '检测到本机候选凭据但目标平台当前不可达或校验失败，已保留待登录状态';
+        return { ok: false, reason };
+      }
+      clearSourceSyncBackoff(subject, inst.sourceInstanceId);
+      deps.resolvePendingCredentialPrompt(undefined, inst.sourceInstanceId, { ok: true });
+      return { ok: true };
+    } catch (e) {
+      void e;
+      restoreOrClear();
+      return { ok: false, reason: '检测到本机候选凭据但连接校验异常，已保留待登录状态' };
+    } finally {
+      clearTimeout(timer);
+      release();
+    }
+  }
+
+  async function detectLocalAuthForSubject(
+    subject: string,
+    options?: Readonly<{ apply?: boolean; overwrite?: boolean; sourceInstanceIds?: readonly string[] }>
+  ) {
     const applyCreds = options?.apply !== false;
     const overwrite = options?.overwrite === true;
     const filterIds = options?.sourceInstanceIds?.length ? new Set(options.sourceInstanceIds) : undefined;
     const creds = deps.foundation.listCredentialStatus(subject);
     const expiredSet = new Set(scheduler.getExpiredAuthSources());
-    const results: LocalAuthDetectionItem[] = [];
-    let matchedCount = 0;
 
+    const eligibleInstances: SourceTopologyInstance[] = [];
     for (const inst of deps.topologyBySource.values()) {
       if (inst.authMode !== 'token' || (filterIds && !filterIds.has(inst.sourceInstanceId))) continue;
       if (Boolean(creds[inst.sourceInstanceId]?.valid) && !expiredSet.has(inst.sourceInstanceId) && !overwrite) continue;
-      const det = detectSingleTokenSourceCredential(inst);
-      if (det.matched) {
-        matchedCount += 1;
-        if (applyCreds) {
-          deps.foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: det.secret });
-          clearSourceSyncBackoff(subject, inst.sourceInstanceId);
-          deps.resolvePendingCredentialPrompt(undefined, inst.sourceInstanceId, { ok: true });
-        }
-        results.push(Object.freeze({ sourceInstanceId: inst.sourceInstanceId, label: inst.label, matched: true, channel: det.channel, reason: det.reason }));
-      } else {
-        results.push(Object.freeze({ sourceInstanceId: inst.sourceInstanceId, label: inst.label, matched: false, reason: det.reason }));
-      }
+      eligibleInstances.push(inst);
     }
+
+    const perInstanceOutcomes = await Promise.all(
+      eligibleInstances.map(async (inst): Promise<LocalAuthDetectionItem> => {
+        const det = await detectSingleTokenSourceCredential(inst);
+        if (!det.matched) {
+          return Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId,
+            label: inst.label,
+            matched: false,
+            reason: det.reason
+          });
+        }
+        if (!applyCreds) {
+          return Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId,
+            label: inst.label,
+            matched: true,
+            channel: det.channel,
+            reason: det.reason
+          });
+        }
+        const hadValidNonExpired =
+          Boolean(creds[inst.sourceInstanceId]?.valid) && !expiredSet.has(inst.sourceInstanceId);
+        const verified = await verifyAndPersistTokenCandidate(subject, inst, det.secret, hadValidNonExpired);
+        if (!verified.ok) {
+          return Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId,
+            label: inst.label,
+            matched: false,
+            reason: verified.reason
+          });
+        }
+        return Object.freeze({
+          sourceInstanceId: inst.sourceInstanceId,
+          label: inst.label,
+          matched: true,
+          channel: det.channel,
+          reason: det.reason
+        });
+      })
+    );
+
+    const matchedCount = perInstanceOutcomes.filter(item => item.matched).length;
     if (applyCreds && matchedCount > 0) {
       ensureAutoBackgroundSync(subject, { runNow: true, force: true });
       deps.notifyDataChanged(subject);
     }
-    return Object.freeze({ ok: true as const, matchedCount, results: Object.freeze(results) });
+    return Object.freeze({ ok: true as const, matchedCount, results: Object.freeze(perInstanceOutcomes) });
   }
 
   async function runChainedAuthBSession(params: Readonly<{ subject: string; sources: readonly SourceTopologyInstance[]; headed: boolean; timeoutMs: number; persistentProfileDir: string }>) {
@@ -442,6 +555,8 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
     const pendingBrowserSources: SourceTopologyInstance[] = [];
     let connectedCount = 0, unreachableCount = 0, pendingTokenCount = 0;
 
+    const pendingTokenInstances: SourceTopologyInstance[] = [];
+
     for (const inst of deps.topologyBySource.values()) {
       if (filterIds && !filterIds.has(inst.sourceInstanceId)) continue;
       orderedInstances.push(inst);
@@ -460,19 +575,47 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
         continue;
       }
       if (inst.authMode === 'token') {
-        const det = detectSingleTokenSourceCredential(inst);
-        if (det.matched) {
-          deps.foundation.setCredential(subject, inst.sourceInstanceId, { mode: 'token', secret: det.secret });
-          markSourceConnected(subject, inst.sourceInstanceId);
-          connectedCount += 1;
-          resultsById.set(inst.sourceInstanceId, Object.freeze({ sourceInstanceId: inst.sourceInstanceId, label: inst.label, status: 'connected', channel: det.channel, reason: det.reason }));
-        } else {
-          pendingTokenCount += 1;
-          resultsById.set(inst.sourceInstanceId, Object.freeze({ sourceInstanceId: inst.sourceInstanceId, label: inst.label, status: 'needs-token', reason: '未在本机检测到已有凭据，请粘贴个人 Token' }));
-        }
+        pendingTokenInstances.push(inst);
       } else if (inst.authMode === 'browser-session') {
         pendingBrowserSources.push(inst);
       }
+    }
+
+    if (pendingTokenInstances.length > 0) {
+      await Promise.all(
+        pendingTokenInstances.map(async (inst) => {
+          const det = await detectSingleTokenSourceCredential(inst);
+          if (det.matched) {
+            const verified = await verifyAndPersistTokenCandidate(subject, inst, det.secret, false);
+            if (verified.ok) {
+              connectedCount += 1;
+              resultsById.set(
+                inst.sourceInstanceId,
+                Object.freeze({
+                  sourceInstanceId: inst.sourceInstanceId,
+                  label: inst.label,
+                  status: 'connected',
+                  channel: det.channel,
+                  reason: det.reason
+                })
+              );
+              return;
+            }
+          }
+          pendingTokenCount += 1;
+          resultsById.set(
+            inst.sourceInstanceId,
+            Object.freeze({
+              sourceInstanceId: inst.sourceInstanceId,
+              label: inst.label,
+              status: 'needs-token',
+              reason: det.matched
+                ? '检测到本机候选凭据但连接校验未通过，请粘贴有效个人 Token'
+                : '未在本机检测到已有凭据，请粘贴个人 Token'
+            })
+          );
+        })
+      );
     }
 
     if (pendingBrowserSources.length > 0) {
@@ -491,6 +634,7 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
               resultsById.set(bInst.sourceInstanceId, Object.freeze({ sourceInstanceId: bInst.sourceInstanceId, label: bInst.label, status: 'connected', channel: 'silent-headless-refresh', reason: '已通过持久化浏览器会话静默续期' }));
               continue;
             }
+            deps.foundation.clearCredential(subject, bInst.sourceInstanceId);
           }
           stillPending.push(bInst);
         }

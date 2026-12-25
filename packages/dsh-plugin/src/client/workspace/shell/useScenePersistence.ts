@@ -7,7 +7,7 @@
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import type { View } from '../domain/data.ts';
 import type { ObservationContext, ObservationSession } from '../session/observation.ts';
-import { loadSceneBundle, saveSceneBundle, sceneKey } from '../session/scene.ts';
+import { clearSceneStorage, loadSceneBundle, saveSceneBundle, sceneKey } from '../session/scene.ts';
 import type { WorkspaceSessionManager } from '../session/workspaceSessions.ts';
 
 export interface ScenePersistenceInput {
@@ -20,15 +20,23 @@ export interface ScenePersistenceInput {
   replay: unknown;
   canRemember: () => boolean;
   context: Pick<ObservationContext, 'compared' | 'fixed' | 'details' | 'acknowledged' | 'enabled' | 'layerPreset'>;
+  viewerKey?: string;
+  activeViewerKeyRef?: { readonly current: string | undefined };
 }
 
 export function useScenePersistence(React: WorkbenchReact, input: ScenePersistenceInput) {
-  const { manager, session, root, v, replay, canRemember, context } = input;
+  const { manager, session, root, v, replay, canRemember, context, viewerKey, activeViewerKeyRef } = input;
   const { compared, fixed, details, acknowledged, enabled, layerPreset } = context;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const nav = session.camera!;
   const restored = React.useRef<WorkspaceSessionManager | null>(null);
   const saveTimer = React.useRef(0);
+  const mountedViewerKeyRef = React.useRef(
+    viewerKey ?? (v.viewer ? `${v.viewer.binding}:${v.viewer.personId}` : 'anon')
+  );
+  const isViewerSwitched = () => Boolean(
+    activeViewerKeyRef && activeViewerKeyRef.current !== mountedViewerKeyRef.current
+  );
   // Restore the scenes last left in this tab after the first layout has
   // measured the map. Only objects still present in this exact authorized
   // workspace/viewer survive; reset/Home still returns to personal default.
@@ -43,8 +51,9 @@ export function useScenePersistence(React: WorkbenchReact, input: ScenePersisten
     else manager.restoreBundle(bundle);
   }, [manager]);
   // Always read the live active scene: a switch or restore replaces it.
+  // Never flush when unmounting due to a viewer/subject identity transition.
   const flush = () => {
-    if (restored.current !== manager || !canRemember()) return;
+    if (restored.current !== manager || !canRemember() || isViewerSwitched()) return;
     const view = manager.active?.camera?.view;
     const bundle = view && manager.exportBundle();
     if (view && bundle) saveSceneBundle(view, bundle, manager.allowedLayerIds(), manager.allowedPresetIds());
@@ -81,7 +90,8 @@ export function useScenePersistence(React: WorkbenchReact, input: ScenePersisten
     document.addEventListener('visibilitychange', away);
     return () => {
       clearTimeout(saveTimer.current);
-      flush();
+      if (isViewerSwitched()) clearSceneStorage();
+      else flush();
       window.removeEventListener('beforeunload', leaving);
       window.removeEventListener('pagehide', flush);
       document.removeEventListener('visibilitychange', away);

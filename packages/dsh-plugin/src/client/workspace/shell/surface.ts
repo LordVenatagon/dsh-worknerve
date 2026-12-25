@@ -82,7 +82,7 @@ interface Props {
   onOpenConnectionDrawer?: () => void;
   onStageBSyncCompleted?: () => void;
   onDismissWorkshop?: () => void;
-  onStartWorkshopChat?: () => void;
+  onStartWorkshopChat?: (opts?: { cwd?: string; workspaceId?: string; prompt?: string }) => void;
   onEscalateWorkshopChat?: () => void;
   onSetupApplied?: (result: ApplyCandidateResult) => void;
   externalPromptSignal?: ExternalPromptSignal;
@@ -91,6 +91,9 @@ interface Props {
   workshopOverlay?: unknown;
   adapterBadge?: AdapterTriggerBadge;
   showStageBOnboarding?: boolean;
+  enterpriseEmptyPending?: boolean;
+  viewerKey?: string;
+  activeViewerKeyRef?: { readonly current: string | undefined };
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -113,7 +116,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp, enterpriseEmptyPending, viewerKey, activeViewerKeyRef }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -179,7 +182,14 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       && hasNoSyncedBusinessData
       && ((adapterBadge?.pendingLoginCount ?? 0) > 0 || (adapterBadge?.unreachableCount ?? 0) > 0)
     );
-    const hideEmptyMapChrome = showEnterpriseWelcome || showStageBOnboarding;
+    const showEnterprisePending = Boolean(
+      enterpriseEmptyPending
+      && !showEnterpriseWelcome
+      && !showStageBOnboarding
+      && v.rows.length === 0
+      && hasNoSyncedBusinessData
+    );
+    const hideEmptyMapChrome = showEnterpriseWelcome || showStageBOnboarding || showEnterprisePending;
     const showOmniBar = !replay && !hideEmptyMapChrome && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
     const focusOmniBar = () => {
       if (menu) menuSet(null);
@@ -497,7 +507,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     useCameraViewport(React, { manager, session, root, plane, replayMotion, setZone, setForeground, showTip, showLensTip, hover,
       onBackground: () => { setLive(new Set()); play(false); } });
     layout(() => hover(null), [selectionKey]);
-    const { flush, readPosition } = useScenePersistence(React, { manager, session, root, v, replay, canRemember, context });
+    const { flush, readPosition } = useScenePersistence(React, { manager, session, root, v, replay, canRemember, context, viewerKey, activeViewerKeyRef });
     // A restored bundle replaces the active scene after this render's effects
     // were queued. Hold the one-shot destination until the live scene mounts.
     const nativeFor = (current: Session) => native && { ...native, destination: () => manager.active === current ? native.destination() : undefined } as typeof native;
@@ -581,11 +591,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (details.length) session.close();
       onOpenConnectionDrawer();
     } : handleOpenWorkshop;
-    const handleOpenWorkshopPanel = () => {
+    const handleOpenWorkshopPanel = (opts?: { cwd?: string; workspaceId?: string; prompt?: string }) => {
       if (workshopOverlay) onDismissWorkshop?.();
       if (menu) menuSet(null);
-      if (native?.openWorkshopPanel) native.openWorkshopPanel();
-      else onStartWorkshopChat?.();
+      if (native?.openWorkshopPanel) native.openWorkshopPanel(opts);
+      else onStartWorkshopChat?.(opts);
     };
     const omni = useOmniBar({
       v,
@@ -614,7 +624,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       },
       onSetupApplied,
       onOpenWorkshop: handleOpenWorkshop,
-      onEscalateWorkshop: workshopPluginActive !== false ? (onEscalateWorkshopChat ?? onStartWorkshopChat ?? handleOpenWorkshopPanel) : undefined
+      onEscalateWorkshop: workshopPluginActive !== false
+        ? (onEscalateWorkshopChat ?? (onStartWorkshopChat ? () => onStartWorkshopChat() : () => handleOpenWorkshopPanel()))
+        : undefined
     });
     const scenesOn = !replay || replay.allowScenes === true;
     const sceneList = scenesOn ? manager.list() : [];
@@ -703,7 +715,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                     className: 'wn-primary wn-welcome-cta',
                     'data-open-workshop-panel': '',
                     'data-start-workshop-chat': '',
-                    onClick: handleOpenWorkshopPanel
+                    onClick: () => handleOpenWorkshopPanel()
                   }, msg('打开 Adapter 工作坊工作区')),
                   handleOpenWorkshop && h('button', {
                     type: 'button',
@@ -718,8 +730,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                   onOpenDrawer: handleOpenConnectionDrawer,
                   onSyncCompleted: onStageBSyncCompleted
                 }))
-            : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
-                msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
+            : showEnterprisePending
+              ? h('div', { className: 'wn-status', role: 'status', 'data-enterprise-empty-pending': '' },
+                  msg('正在同步企业数据…'))
+              : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
+                  msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
       !hideEmptyMapChrome && legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
@@ -769,12 +784,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     }, [manager, effectiveCustomLayers]);
     // StrictMode replays effect cleanup and setup without re-rendering, so the
     // terminal dispose waits one task: a remount cancels it, a real unmount
-    // lets it run. Revocation by lifetime stays synchronous in the manager.
+    // lets it run. When viewerKey changes or revocation occurs, MapApp/viewClient
+    // already cleared rowGroupCache synchronously before any replacement Surface
+    // rendered, so dispose immediately without deferred setTimeout cache-wiping.
+    const mountedViewerKeyRef = React.useRef(
+      props.viewerKey ?? (sourceView.viewer ? `${sourceView.viewer.binding}:${sourceView.viewer.personId}` : 'anon')
+    );
     const disposeTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     React.useEffect(() => {
       clearTimeout(disposeTimer.current);
       disposeTimer.current = undefined;
       return () => {
+        const activeRef = props.activeViewerKeyRef;
+        const viewerSwitched = Boolean(activeRef && activeRef.current !== mountedViewerKeyRef.current);
+        if (viewerSwitched || !props.canRemember()) {
+          if (!activeRef?.current) clearRowGroupCache();
+          manager.dispose();
+          return;
+        }
         disposeTimer.current = setTimeout(() => { disposeTimer.current = undefined; clearRowGroupCache(); manager.dispose(); }, 0);
       };
     }, [manager]);

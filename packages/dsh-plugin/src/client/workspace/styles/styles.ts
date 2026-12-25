@@ -6,7 +6,7 @@ export const stylesForMotion = (reducedMotion: string) => `
   --paper: #ffffff; --canvas: #f8fafb; --rail: #f4f6f9; --wash: #edf1f5;
   --line: #dde4ec; --fine: #eaf0f5; --grid: #eef2f6; --weekend: #f4f7fa;
   --text: #111827; --body: #334155; --muted: #64748b; --subtle: #94a3b8;
-  --accent: #0b7a6b; --accent-bg: #e7f5f2; --accent-line: #a7d9cf;
+  --accent: #0b7a6b; --on-accent: #ffffff; --accent-bg: #e7f5f2; --accent-line: #a7d9cf;
   --warning: #b45309; --warn-bg: #fef3e2; --danger: #c0392b; --red-bg: #fdeceb;
   --blue: #3b6399; --purple: #6b5b9e; --route: var(--accent);
   --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 11px; --float-radius: 11px; --float-z: 40;
@@ -45,7 +45,7 @@ export const stylesForMotion = (reducedMotion: string) => `
     color-scheme: dark; --paper: #161b22; --canvas: #11151b; --rail: #191f27; --wash: #222933;
     --line: #2d3744; --fine: #232b36; --grid: #1f2731; --weekend: #171e27;
     --text: #eef3f8; --body: #c3d0dd; --muted: #8b9db0; --subtle: #556577;
-    --accent: #45c4ab; --accent-bg: #183430; --accent-line: #2c685d;
+    --accent: #45c4ab; --on-accent: var(--paper); --accent-bg: #183430; --accent-line: #2c685d;
     --warning: #f0a868; --warn-bg: #36271a; --danger: #f2847d; --red-bg: #3c2225;
     --blue: #8cb4f5; --purple: #b89cf2; --shadow: 0 14px 40px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.25);
     --shadow-sm: 0 1px 3px rgba(0,0,0,.22);
@@ -164,8 +164,9 @@ export const stylesForMotion = (reducedMotion: string) => `
     height: 26px; min-width: 23px }
   & .wn-date.weekend { color: var(--blue) }
   & .wn-date.major { color: var(--text); font-weight: 650 }
-  & .wn-date.current { font-weight: 650; background: var(--accent); color: #fff; padding: 1px 6px; border-radius: 6px;
+  & .wn-date.current { font-weight: 650; background: var(--accent); color: var(--on-accent, var(--paper)); padding: 1px 6px; border-radius: 6px;
     box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 38%, transparent) }
+  &[data-theme=dark] .wn-date.current { color: var(--on-accent, var(--paper)) }
   & .wn-hour { font-size: 10px; top: 25px; height: 14px; text-align: center }
   & .wn-calendar:has(.wn-hour) .wn-date { height: 21px; top: 3px }
   & .wn-content { display: flex; flex: 1; min-height: 0 }

@@ -2,7 +2,6 @@
 // Resolves `subject` explicitly per request (`resolveRequestSubject`) to eliminate
 // closure-global `activeSubject` races, and contains ZERO empty `catch {}` blocks.
 
-import { unlinkSync } from 'node:fs';
 import type { AdapterValidationReport, SourceTopologyInstance, TrustedAssetPackageManifest, WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { NextGenHostArtifact } from '@worknerve/contracts/nextgen';
 import { computeManifestDigest, type PersistentAdapterFoundation, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type UnifiedBusinessContextService } from '@worknerve/core/structure';
@@ -34,11 +33,15 @@ export type WorkshopRepoCandidateSummary = Readonly<{
   reason: string;
   packageId?: string;
 }>;
+export type WorkshopBoundWorkspaceSummary = WorkshopWorkspaceRecord & Readonly<{
+  cwd?: string;
+  workspaceId?: string;
+}>;
 export type WorkshopWorkspacesHttpPayload = Readonly<{
   ok: true;
   workshopPluginActive: boolean;
   defaultWorkspaceDir: string;
-  boundWorkspaces: readonly WorkshopWorkspaceRecord[];
+  boundWorkspaces: readonly WorkshopBoundWorkspaceSummary[];
   candidates: readonly WorkshopRepoCandidateSummary[];
 }>;
 
@@ -196,6 +199,44 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     }));
   };
 
+  const verifyPostCsrfAndOrigin = (
+    request: any,
+    requireOwnerHeader: boolean
+  ): Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }> => {
+    const hasOwnerHeader = request.headers?.['x-worknerve-owner-action'] === '1';
+    const hasControlHeader = request.headers?.['x-worknerve-control'] === '1';
+    if (!hasOwnerHeader && !hasControlHeader) {
+      return {
+        ok: false,
+        error: requireOwnerHeader
+          ? 'Missing X-WorkNerve-Owner-Action header'
+          : 'Missing X-WorkNerve-Owner-Action or X-WorkNerve-Control header'
+      };
+    }
+    const secFetch = request.headers?.['sec-fetch-site'];
+    const originHeader = request.headers?.origin;
+    const host = request.headers?.host;
+    if (typeof originHeader === 'string' && originHeader.length > 0) {
+      if (typeof host === 'string' && host.length > 0 && (originHeader === 'http://' + host || originHeader === 'https://' + host)) {
+        if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
+          return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
+        }
+        return { ok: true };
+      }
+      if (typeof secFetch === 'string' && secFetch === 'cross-site') {
+        return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
+      }
+      if (originHeader === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(originHeader)) {
+        return { ok: true };
+      }
+      return { ok: false, error: 'Origin mismatch rejected' };
+    }
+    if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
+      return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
+    }
+    return { ok: true };
+  };
+
   const registerPostRoute = (path: string, requireOwnerHeader: boolean, handler: (body: Readonly<Record<string, unknown>>, response: any, subject: string) => Promise<void> | void) => {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path,
@@ -204,17 +245,9 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
           const allowed = admit(request);
           if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
           if (request.method !== 'POST') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
-          if (requireOwnerHeader && request.headers?.['x-worknerve-owner-action'] !== '1') {
-            return sendJson(response, { ok: false, code: 'forbidden', error: 'Missing X-WorkNerve-Owner-Action header' }, 403);
-          }
-          const secFetch = request.headers?.['sec-fetch-site'];
-          if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
-            return sendJson(response, { ok: false, code: 'forbidden', error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' }, 403);
-          }
-          const originHeader = request.headers?.origin, host = request.headers?.host;
-          if (!requireOwnerHeader && typeof originHeader === 'string' && originHeader.length > 0) {
-            const okOrigin = originHeader === 'http://' + host || originHeader === 'https://' + host || /^(?:app|dsh|electron|file):\/\//i.test(originHeader) || (originHeader === 'null' && (request.headers?.['x-worknerve-owner-action'] === '1' || request.headers?.['x-worknerve-control'] === '1'));
-            if (!okOrigin) return sendJson(response, { ok: false, code: 'forbidden', error: 'Origin mismatch rejected' }, 403);
+          const csrfCheck = verifyPostCsrfAndOrigin(request, requireOwnerHeader);
+          if (!csrfCheck.ok) {
+            return sendJson(response, { ok: false, code: 'forbidden', error: csrfCheck.error }, 403);
           }
           const body = await readBoundedJsonBody(request);
           await handler(body, response, resolveRequestSubject(request, body, deps.getDefaultSubject()));
@@ -354,7 +387,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/open-workspace`, async (body, res) => {
     const workspaceId = asNonEmptyString(body.workspaceId);
-    const cwd = asNonEmptyString(body.cwd);
+    const cwd = asNonEmptyString(body.cwd) ?? asNonEmptyString(body.workspacePath);
     const outcome = await deps.openWorkshopWorkspace({
       ...(workspaceId ? { workspaceId } : {}),
       ...(cwd ? { cwd } : {})
@@ -365,7 +398,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/bind-workspace`, async (body, res) => {
     const workspaceId = asNonEmptyString(body.workspaceId);
-    const cwd = asNonEmptyString(body.cwd);
+    const cwd = asNonEmptyString(body.cwd) ?? asNonEmptyString(body.workspacePath);
     const label = asNonEmptyString(body.label);
     const outcome = await deps.bindWorkshopWorkspace({
       ...(workspaceId ? { workspaceId } : {}),
@@ -449,7 +482,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/detect-local-auth`, async (body, res, subject) => {
     const rawIds = Array.isArray(body.sourceInstanceIds) ? body.sourceInstanceIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim()) : undefined;
-    sendJson(res, deps.syncRunner.detectLocalAuthForSubject(subject, { apply: body.apply !== false, overwrite: body.overwrite === true, ...(rawIds ? { sourceInstanceIds: rawIds } : {}) }), 200);
+    sendJson(res, await deps.syncRunner.detectLocalAuthForSubject(subject, { apply: body.apply !== false, overwrite: body.overwrite === true, ...(rawIds ? { sourceInstanceIds: rawIds } : {}) }), 200);
   });
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/connect-batch`, async (body, res, subject) => {
@@ -599,16 +632,6 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       if (!envVar || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envVar)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Valid envVar is required' } }, 400);
       const rawVal = process.env[envVar]?.trim();
       return rawVal ? storeRawCred(rawVal) : sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Environment variable ${envVar} is empty` } }, 400);
-    }
-    if (method === 'file') {
-      const filePath = asNonEmptyString(body.filePath);
-      if (!filePath || !deps.fsOps.existsSync(filePath)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file not found' } }, 400);
-      const stat = deps.fsOps.lstatSync(filePath);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file must be a regular file <= 16KB' } }, 400);
-      const rawVal = deps.fsOps.readFileSync(filePath, 'utf8').trim();
-      if (!rawVal) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file is empty' } }, 400);
-      if (body.deleteAfterRead === true) { try { unlinkSync(filePath); } catch (err) { deps.logError('unlink credential file', err); } }
-      return storeRawCred(rawVal);
     }
     sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Unsupported connect-source method: ${method}` } }, 400);
   });

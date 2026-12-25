@@ -5,6 +5,8 @@
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, tr } from '../i18n/locale.ts';
+import { clearRowGroupCache } from '../layers/layerRenderer.ts';
+import { clearSceneStorage } from '../session/scene.ts';
 import { icon } from './ui.ts';
 import {
   evaluateHonestSourceState,
@@ -21,6 +23,8 @@ import {
 
 type BoundWorkshopWorkspace = {
   workspacePath: string;
+  cwd: string;
+  workspaceId?: string;
   label: string;
   mode: 'default' | 'bound-repo' | string;
   boundAt?: string;
@@ -70,7 +74,8 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     onClose,
     onGoToChat,
     onStartWorkshopChat,
-    onSyncCompleted
+    onSyncCompleted,
+    onSubjectSwitched
   }: WorkshopStudioProps) {
     const state = useConnectionCapabilities(React, {
       initialWorkshopPluginActive,
@@ -100,7 +105,19 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
         const data = await res.json().catch(() => null);
         if (!data || data.ok === false || signal?.aborted || !mountedRef.current) return;
         const boundWorkspaces: BoundWorkshopWorkspace[] = Array.isArray(data.boundWorkspaces)
-          ? data.boundWorkspaces.filter((w: any) => w && typeof w.workspacePath === 'string')
+          ? data.boundWorkspaces
+              .filter((w: any) => w && (typeof w.workspacePath === 'string' || typeof w.cwd === 'string'))
+              .map((w: any) => {
+                const workspacePath = typeof w.workspacePath === 'string' && w.workspacePath ? w.workspacePath : String(w.cwd);
+                const cwd = typeof w.cwd === 'string' && w.cwd ? w.cwd : workspacePath;
+                const workspaceId = typeof w.workspaceId === 'string' && w.workspaceId ? w.workspaceId : undefined;
+                return {
+                  ...w,
+                  workspacePath,
+                  cwd,
+                  ...(workspaceId ? { workspaceId } : {})
+                } as BoundWorkshopWorkspace;
+              })
           : [];
         const candidates: CandidateWorkshopWorkspace[] = Array.isArray(data.candidates)
           ? data.candidates.filter((c: any) => c && typeof c.cwd === 'string')
@@ -167,6 +184,28 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     }, [onClose]);
 
     const startChatAction = onStartWorkshopChat ?? onGoToChat;
+
+    async function handleSwitchSubject(nextSubject: string): Promise<boolean> {
+      const cleaned = nextSubject.trim();
+      if (!cleaned || cleaned === state.currentSubject) return false;
+      clearSceneStorage();
+      clearRowGroupCache();
+      state.setSecretInputs({});
+      state.setExpandedAuth({});
+      setPerTarget('');
+      setPerValue('');
+      setFeedbackSummary('');
+      setFeedbackGroupKey('');
+      setConfirmLeave(false);
+      const ok = await state.switchSubject(cleaned);
+      if (ok) {
+        clearSceneStorage();
+        clearRowGroupCache();
+        void loadWorkshopWorkspaces();
+        onSubjectSwitched?.();
+      }
+      return ok;
+    }
     const mutedRuleBySource = new Map(
       state.perceptionRules
         .filter(r => r.kind === 'mute-source')
@@ -218,11 +257,12 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
       const jenkinsHint = !isBrowserAuth && isJenkinsSource(item);
       const inputVal = state.secretInputs[item.sourceInstanceId] ?? '';
+      const isRowSaving = Boolean(state.savingBySource[item.sourceInstanceId]);
       return h('div', { className: 'wn-ap-cred-form' },
         isBrowserAuth && h('button', {
           type: 'button',
           className: 'wn-ap-btn primary full',
-          disabled: state.busy,
+          disabled: state.busy || isRowSaving,
           'data-cred-renew-browser': item.sourceInstanceId,
           onClick: () => void state.renewBrowserCookie(item)
         }, renewLabel ?? msg('浏览器一键登录')),
@@ -241,10 +281,10 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
           h('button', {
             type: 'button',
             className: 'wn-ap-btn primary',
-            disabled: state.busy || !inputVal.trim(),
+            disabled: isRowSaving || !inputVal.trim(),
             'data-cred-save': item.sourceInstanceId,
             onClick: () => void state.saveCredential(item)
-          }, tr('连接', 'Connect'))),
+          }, isRowSaving ? msg('保存中…') : tr('连接', 'Connect'))),
         jenkinsHint && h('small', {
           className: 'wn-ap-cred-hint',
           'data-jenkins-auth-hint': item.sourceInstanceId
@@ -350,7 +390,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 value: state.currentSubject,
                 'data-subject-select': '',
                 disabled: state.busy,
-                onChange: (e: any) => void state.switchSubject(e.target.value)
+                onChange: (e: any) => void handleSwitchSubject(e.target.value)
               }, state.availableSubjects.map(s => h('option', { key: s, value: s }, s)))),
             h('div', { className: 'wn-ap-cred-row' },
               h('input', {
@@ -361,7 +401,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 onChange: (e: any) => setCustomSubject(e.target.value),
                 onKeyDown: (e: any) => {
                   if (e.key === 'Enter' && customSubject.trim()) {
-                    void state.switchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
+                    void handleSwitchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
                   }
                 }
               }),
@@ -371,7 +411,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 disabled: state.busy || !customSubject.trim(),
                 'data-subject-switch-btn': '',
                 onClick: () => {
-                  void state.switchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
+                  void handleSwitchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
                 }
               }, msg('切换')))),
 
@@ -386,10 +426,10 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
             h('button', {
               type: 'button',
               className: 'wn-ap-btn',
-              disabled: state.busy,
+              disabled: state.busy || state.detectingLocalAuth,
               'data-detect-local-auth': '',
               onClick: () => void state.runDetectLocalAuth()
-            }, msg('检测本机登录'))),
+            }, state.detectingLocalAuth ? msg('正在检测本机登录…') : msg('检测本机登录'))),
 
           state.isInstalled
             ? state.sourceRows.length === 0
@@ -427,7 +467,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                           !isPublic && evaluation.kind === 'unreachable' && h('button', {
                             type: 'button',
                             className: 'wn-ap-override-link',
-                            disabled: state.busy,
+                            disabled: Boolean(state.savingBySource[item.sourceInstanceId]),
                             'data-try-login-anyway': item.sourceInstanceId,
                             onClick: () => {
                               if (isExpanded) {
@@ -435,10 +475,12 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                                 return;
                               }
                               state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: true }));
-                              void state.runConnectBatch({
-                                allowUnreachableOverride: true,
-                                sourceIds: [item.sourceInstanceId]
-                              });
+                              if (isBrowserAuth) {
+                                void state.runConnectBatch({
+                                  allowUnreachableOverride: true,
+                                  sourceIds: [item.sourceInstanceId]
+                                });
+                              }
                             }
                           }, isExpanded ? msg('收起') : msg('仍尝试登录')),
                           !isPublic && evaluation.kind !== 'unreachable' && h('button', {
@@ -488,7 +530,11 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                     'data-confirm-leave-space': '',
                     onClick: () => {
                       void state.runLeaveSpace(state.currentSubject).then(ok => {
-                        if (ok) setConfirmLeave(false);
+                        if (ok) {
+                          clearSceneStorage();
+                          clearRowGroupCache();
+                          setConfirmLeave(false);
+                        }
                       });
                     }
                   }, msg('确认退出并清理本机数据')),
@@ -625,7 +671,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 className: 'wn-ap-btn wn-sd-workshop-btn',
                 'data-open-workshop-panel': '',
                 'data-start-workshop-chat': '',
-                onClick: startChatAction
+                onClick: () => startChatAction()
               }, icon(h, 'agent', 14), msg('打开 Adapter 工作坊工作区')),
 
           state.workshopPluginActive !== false && workshopWs && h('div', {
@@ -651,30 +697,41 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                       className: 'wn-ap-btn',
                       disabled: state.busy || Boolean(bindingCwd),
                       'data-open-workshop-workspace': ws.workspacePath,
-                      onClick: startChatAction
+                      onClick: () => {
+                        if (onStartWorkshopChat) {
+                          onStartWorkshopChat({ cwd: ws.cwd, workspaceId: ws.workspaceId });
+                        } else {
+                          onGoToChat?.();
+                        }
+                      }
                     }, msg('打开工作区'))))
               : workshopWs.candidates.length === 0 &&
                 h('small', { className: 'wn-ap-muted' }, msg('尚未初始化工作坊工作区，点击上方按钮将自动创建专属工作区。')),
-            workshopWs.candidates.length > 0 && h('div', { className: 'wn-sd-list-block' },
-              h('small', { className: 'wn-ap-muted' }, msg('检测到本地 Adapter 仓库候选（需确认绑定后生效）')),
-              workshopWs.candidates.map(cand =>
-                h('div', {
-                  key: cand.cwd,
-                  className: 'wn-sd-rule-row',
-                  'data-workshop-candidate': cand.cwd
-                },
-                  h('div', { className: 'wn-sd-row-main' },
-                    h('div', { className: 'wn-ap-row' },
-                      h('strong', null, cand.title || cand.packageId || cand.cwd),
-                      h('span', { className: 'wn-sd-badge' }, msg('候选仓库'))),
-                    h('small', { title: cand.cwd }, [cand.cwd, cand.reason].filter(Boolean).join(' · '))),
-                  h('button', {
-                    type: 'button',
-                    className: 'wn-ap-btn primary',
-                    disabled: state.busy || bindingCwd === cand.cwd,
-                    'data-bind-workshop-workspace': cand.cwd,
-                    onClick: () => void bindWorkshopCandidate(cand)
-                  }, bindingCwd === cand.cwd ? msg('绑定中…') : msg('绑定为工作坊工作区')))))),
+            workshopWs.candidates.length === 0
+              ? h('small', {
+                  className: 'wn-ap-muted',
+                  'data-workshop-bind-empty-hint': ''
+                }, msg('如需绑定本地 Adapter Git 仓库，请先在 DSH 左侧栏添加该目录，随后即可在此处绑定。'))
+              : h('div', { className: 'wn-sd-list-block' },
+                  h('small', { className: 'wn-ap-muted' }, msg('检测到本地 Adapter 仓库候选（需确认绑定后生效）')),
+                  workshopWs.candidates.map(cand =>
+                    h('div', {
+                      key: cand.cwd,
+                      className: 'wn-sd-rule-row',
+                      'data-workshop-candidate': cand.cwd
+                    },
+                      h('div', { className: 'wn-sd-row-main' },
+                        h('div', { className: 'wn-ap-row' },
+                          h('strong', null, cand.title || cand.packageId || cand.cwd),
+                          h('span', { className: 'wn-sd-badge' }, msg('候选仓库'))),
+                        h('small', { title: cand.cwd }, [cand.cwd, cand.reason].filter(Boolean).join(' · '))),
+                      h('button', {
+                        type: 'button',
+                        className: 'wn-ap-btn primary',
+                        disabled: state.busy || bindingCwd === cand.cwd,
+                        'data-bind-workshop-workspace': cand.cwd,
+                        onClick: () => void bindWorkshopCandidate(cand)
+                      }, bindingCwd === cand.cwd ? msg('绑定中…') : msg('绑定为工作坊工作区')))))),
 
           renderCandidates(state.visibleCandidates),
 

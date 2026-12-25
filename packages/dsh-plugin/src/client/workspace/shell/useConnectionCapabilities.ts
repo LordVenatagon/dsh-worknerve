@@ -261,8 +261,9 @@ export interface WorkshopStudioProps {
   onClose: () => void;
   onOpenSpaceDrawer?: () => void;
   onGoToChat?: () => void;
-  onStartWorkshopChat?: () => void;
+  onStartWorkshopChat?: (opts?: { cwd?: string; workspaceId?: string; prompt?: string }) => void;
   onSyncCompleted?: () => void;
+  onSubjectSwitched?: () => void;
   checklistMode?: boolean;
 }
 
@@ -341,6 +342,79 @@ export function evaluateHonestSourceState(
   return { kind: 'healthy' };
 }
 
+const ENTERPRISE_SSE_REFRESH_EVENTS = [
+  'data-changed',
+  'sync',
+  'layers-changed',
+  'granted',
+  'revoked',
+  'subject-switched',
+  'credential-resolved',
+  'approval-resolved'
+] as const;
+
+const ENTERPRISE_SSE_EVENTS = ['message', ...ENTERPRISE_SSE_REFRESH_EVENTS] as const;
+const ENTERPRISE_SSE_REFRESH_EVENT_SET: ReadonlySet<string> = new Set(ENTERPRISE_SSE_REFRESH_EVENTS);
+
+type EnterpriseEventSubscriber = {
+  onMessage: (event: MessageEvent) => void;
+};
+
+let sharedEnterpriseEventSource: EventSource | null = null;
+const enterpriseEventSubscribers = new Set<EnterpriseEventSubscriber>();
+
+function dispatchEnterpriseEvent(event: Event): void {
+  const messageEvent = event as MessageEvent;
+  for (const subscriber of [...enterpriseEventSubscribers]) {
+    try {
+      subscriber.onMessage(messageEvent);
+    } catch {
+      /* isolate subscriber errors */
+    }
+  }
+}
+
+export function subscribeEnterpriseEvents(onMessage: (event: MessageEvent) => void): () => void {
+  if (typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  const entry: EnterpriseEventSubscriber = { onMessage };
+  enterpriseEventSubscribers.add(entry);
+  if (!sharedEnterpriseEventSource) {
+    try {
+      const source = new EventSource('/__worknerve_enterprise/events');
+      for (const evName of ENTERPRISE_SSE_EVENTS) {
+        source.addEventListener(evName, dispatchEnterpriseEvent);
+      }
+      sharedEnterpriseEventSource = source;
+    } catch {
+      sharedEnterpriseEventSource = null;
+    }
+  }
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    enterpriseEventSubscribers.delete(entry);
+    if (enterpriseEventSubscribers.size === 0 && sharedEnterpriseEventSource) {
+      const closing = sharedEnterpriseEventSource;
+      sharedEnterpriseEventSource = null;
+      for (const evName of ENTERPRISE_SSE_EVENTS) {
+        try {
+          closing.removeEventListener(evName, dispatchEnterpriseEvent);
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        closing.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+}
+
 export function useConnectionCapabilities(
   React: WorkbenchReact,
   options: {
@@ -353,6 +427,8 @@ export function useConnectionCapabilities(
   const [caps, setCaps] = React.useState<CapabilitiesPayload | null>(null);
   const [freshReachOverride, setFreshReachOverride] = React.useState<Record<string, ReachabilityInfo> | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [detectingLocalAuth, setDetectingLocalAuth] = React.useState(false);
+  const [savingBySource, setSavingBySource] = React.useState<Record<string, boolean>>({});
   const [refreshingReach, setRefreshingReach] = React.useState(false);
   const [banner, setBanner] = React.useState<{ tone: 'info' | 'ok' | 'err'; text: string } | null>(null);
   const [approver, setApprover] = React.useState('owner');
@@ -360,6 +436,8 @@ export function useConnectionCapabilities(
   const [secretInputs, setSecretInputs] = React.useState<Record<string, string>>({});
   const [expandedAuth, setExpandedAuth] = React.useState<Record<string, boolean>>({});
   const mountedRef = React.useRef(true);
+  const detectingLocalAuthRef = React.useRef(false);
+  const savingSetRef = React.useRef<Set<string>>(new Set());
   const sseRefreshInFlightRef = React.useRef(false);
   const sseRefreshQueuedRef = React.useRef(false);
 
@@ -408,13 +486,6 @@ export function useConnectionCapabilities(
     mountedRef.current = true;
     void loadStateRef.current(false);
 
-    if (typeof EventSource === 'undefined') {
-      return () => {
-        mountedRef.current = false;
-      };
-    }
-
-    let source: EventSource | null = null;
     const scheduleRefresh = () => {
       if (!mountedRef.current) return;
       if (sseRefreshInFlightRef.current) {
@@ -431,36 +502,16 @@ export function useConnectionCapabilities(
       });
     };
 
-    try {
-      source = new EventSource('/__worknerve_enterprise/events');
-      const refreshEvents = [
-        'data-changed',
-        'sync',
-        'layers-changed',
-        'granted',
-        'revoked',
-        'subject-switched',
-        'credential-resolved',
-        'approval-resolved'
-      ];
-      for (const evName of refreshEvents) {
-        source.addEventListener(evName, scheduleRefresh);
+    const unsubscribe = subscribeEnterpriseEvents(ev => {
+      if (ENTERPRISE_SSE_REFRESH_EVENT_SET.has(ev.type)) {
+        scheduleRefresh();
       }
-    } catch (err) {
-      void err;
-      source = null;
-    }
+    });
 
     return () => {
       mountedRef.current = false;
       sseRefreshQueuedRef.current = false;
-      if (source) {
-        try {
-          source.close();
-        } catch (err) {
-          void err;
-        }
-      }
+      unsubscribe();
     };
   }, []);
 
@@ -504,21 +555,50 @@ export function useConnectionCapabilities(
     }
   }
 
-  async function runDetectLocalAuth() {
-    const data = await postEnterprise('/detect-local-auth', { apply: true }, undefined, true);
-    if (!data || data.ok === false) return;
-    const matchedCount = typeof data.matchedCount === 'number' ? data.matchedCount : 0;
-    if (matchedCount > 0) {
-      setBanner({
-        tone: 'ok',
-        text: tr(
-          `已自动复用 ${matchedCount} 项本机登录凭据，后台正在同步`,
-          `Reused ${matchedCount} local credential(s); syncing in the background`
-        )
+  async function runDetectLocalAuth(opts?: { silent?: boolean }) {
+    if (detectingLocalAuthRef.current) return;
+    detectingLocalAuthRef.current = true;
+    setDetectingLocalAuth(true);
+    try {
+      const res = await fetch('/__worknerve_enterprise/detect-local-auth', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify({ apply: true })
       });
-      onSyncCompleted?.();
-    } else {
-      setBanner({ tone: 'info', text: msg('未检测到可用的本机凭据，请点击登录或粘贴个人凭据。') });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        if (!opts?.silent && mountedRef.current) {
+          const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || `HTTP ${res.status}`;
+          setBanner({ tone: 'err', text: String(errMsg) });
+        }
+        return;
+      }
+      const matchedCount = typeof data.matchedCount === 'number' ? data.matchedCount : 0;
+      if (matchedCount > 0) {
+        await loadState(true);
+        if (!mountedRef.current) return;
+        setBanner({
+          tone: 'ok',
+          text: tr(
+            `已自动复用 ${matchedCount} 项本机登录凭据，后台正在同步`,
+            `Reused ${matchedCount} local credential(s); syncing in the background`
+          )
+        });
+        onSyncCompleted?.();
+      } else if (!opts?.silent && mountedRef.current) {
+        setBanner({ tone: 'info', text: msg('未检测到可用的本机凭据，请点击登录或粘贴个人凭据。') });
+      }
+    } catch (err) {
+      if (!opts?.silent && mountedRef.current) {
+        setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('操作失败') });
+      }
+    } finally {
+      detectingLocalAuthRef.current = false;
+      if (mountedRef.current) setDetectingLocalAuth(false);
     }
   }
 
@@ -595,21 +675,55 @@ export function useConnectionCapabilities(
   }
 
   async function saveCredential(item: SourceRow) {
-    const inputVal = (secretInputs[item.sourceInstanceId] ?? '').trim();
-    if (!inputVal || busy) return;
+    const sourceId = item.sourceInstanceId;
+    const inputVal = (secretInputs[sourceId] ?? '').trim();
+    if (!inputVal || savingSetRef.current.has(sourceId)) return;
     const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
-    const res = await postEnterprise(
-      '/owner/credential',
-      isBrowserAuth
-        ? { sourceInstanceId: item.sourceInstanceId, mode: 'browser-session', cookieHeader: inputVal }
-        : { sourceInstanceId: item.sourceInstanceId, mode: 'token', secret: inputVal },
-      msg('已连接，后台正在自动同步最新数据'),
-      true
-    );
-    if (res?.ok !== false) {
-      setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: '' }));
-      setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
-      onSyncCompleted?.();
+    savingSetRef.current.add(sourceId);
+    setSavingBySource(prev => ({ ...prev, [sourceId]: true }));
+    try {
+      const res = await fetch('/__worknerve_enterprise/owner/credential', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify(
+          isBrowserAuth
+            ? { sourceInstanceId: sourceId, mode: 'browser-session', cookieHeader: inputVal }
+            : { sourceInstanceId: sourceId, mode: 'token', secret: inputVal }
+        )
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok !== false) {
+        if (mountedRef.current) {
+          setBanner({ tone: 'ok', text: msg('已连接，后台正在自动同步最新数据') });
+          setSecretInputs(p => ({ ...p, [sourceId]: '' }));
+          setExpandedAuth(p => ({ ...p, [sourceId]: false }));
+        }
+        await loadState(true);
+        if (mountedRef.current) onSyncCompleted?.();
+        return;
+      }
+      if (mountedRef.current) {
+        const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || `HTTP ${res.status}`;
+        setBanner({ tone: 'err', text: String(errMsg) });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('操作失败') });
+      }
+    } finally {
+      savingSetRef.current.delete(sourceId);
+      if (mountedRef.current) {
+        setSavingBySource(prev => {
+          if (!prev[sourceId]) return prev;
+          const next = { ...prev };
+          delete next[sourceId];
+          return next;
+        });
+      }
     }
   }
 
@@ -842,10 +956,15 @@ export function useConnectionCapabilities(
     return [...keys];
   })();
 
+  const savingSourceId: string | null = Object.keys(savingBySource).find(id => savingBySource[id]) ?? null;
+
   return {
     overview,
     caps,
     busy,
+    detectingLocalAuth,
+    savingSourceId,
+    savingBySource,
     refreshingReach,
     banner,
     setBanner,

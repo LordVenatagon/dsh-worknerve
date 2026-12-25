@@ -109,6 +109,7 @@ function createMockHostHarness(tempRoot, options = {}) {
         host: '127.0.0.1:43110',
         origin: 'http://127.0.0.1:43110',
         'sec-fetch-site': 'same-origin',
+        ...(method === 'POST' || method === 'DELETE' ? { 'x-worknerve-owner-action': '1' } : {}),
         ...(payloadBuf ? { 'content-type': 'application/json' } : {}),
         ...extraHeaders
       },
@@ -528,6 +529,7 @@ test('Scoped local env credential auto-detection and one-click connect-batch sto
 
   const savedEnv = {
     GITLAB_TOKEN: process.env.GITLAB_TOKEN,
+    GITLAB_HOST: process.env.GITLAB_HOST,
     GL_TOKEN: process.env.GL_TOKEN,
     WORKNERVE_TOKEN_JENKINS_MAIN: process.env.WORKNERVE_TOKEN_JENKINS_MAIN,
     CONFLUENCE_TOKEN: process.env.CONFLUENCE_TOKEN,
@@ -535,6 +537,7 @@ test('Scoped local env credential auto-detection and one-click connect-batch sto
   };
 
   process.env.GITLAB_TOKEN = canaryGitLabSecret;
+  process.env.GITLAB_HOST = `127.0.0.1:${mockGitLab.port}`;
   delete process.env.GL_TOKEN;
   process.env.WORKNERVE_TOKEN_JENKINS_MAIN = `ci-bot:${canaryJenkinsSecret}`;
   delete process.env.CONFLUENCE_TOKEN;

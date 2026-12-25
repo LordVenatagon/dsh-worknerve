@@ -3,12 +3,15 @@ import { createLanguagePicker } from './shell/languagePicker.ts';
 import { msg, useLanguage } from './i18n/locale.ts';
 import type { ThemeBridge, WorkbenchReact } from '../atlas/WorkbenchApp.ts';
 import { useColorScheme } from './shell/colorScheme.ts';
+import { clearRowGroupCache } from './layers/layerRenderer.ts';
+import { clearSceneStorage } from './session/scene.ts';
 import { createWorkspaceClient } from './session/viewClient.ts';
 import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
 import type { ApplyCandidateResult } from './shell/SetupTargetCard.ts';
 import type { AdapterTriggerBadge } from './shell/surfaceChrome.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
+import { subscribeEnterpriseEvents } from './shell/useConnectionCapabilities.ts';
 import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
 import { floatStyles } from './styles/floatStyles.ts';
@@ -40,6 +43,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       enterpriseMode: false,
       installed: false
     });
+    const [modeLoaded, setModeLoaded] = React.useState(false);
+    const [adapterMetaLoaded, setAdapterMetaLoaded] = React.useState(false);
+    const [capabilitiesLoadedForInstalled, setCapabilitiesLoadedForInstalled] = React.useState<boolean | null>(null);
+    const [syncStatusLoaded, setSyncStatusLoaded] = React.useState(false);
+    const [syncInFlight, setSyncInFlight] = React.useState(false);
     const [overlayMode, setOverlayMode] = React.useState<'closed' | 'popover' | 'drawer'>('closed');
     const [checklistMode, setChecklistMode] = React.useState(false);
     const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
@@ -48,11 +56,38 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const autoReconnectAfterGrantRef = React.useRef(false);
     const autoCheckedDigestRef = React.useRef<string | null>(null);
     const suppressAutoPopoverOnceRef = React.useRef(false);
-    const stageBSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    React.useEffect(() => () => clearTimeout(stageBSyncTimerRef.current), []);
+    const activeViewerKeyRef = React.useRef<string | undefined>(undefined);
+    const prevSnapshotStateRef = React.useRef<string>(snapshot.state);
+    const syncBaselineRunCountRef = React.useRef(0);
+    const lastKnownSyncRunCountRef = React.useRef(0);
+    const syncWaitStartedAtRef = React.useRef(0);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
+    const hasSyncedReadyData = snapshot.state === 'ready' && (
+      snapshot.view.snapshot.requirements.length > 0
+      || (snapshot.view.snapshot.standaloneTasks?.length ?? 0) > 0
+      || (snapshot.view.snapshot.documents?.length ?? 0) > 0
+    );
+    React.useEffect(() => {
+      const prev = prevSnapshotStateRef.current;
+      prevSnapshotStateRef.current = snapshot.state;
+      if (prev === 'ready' && snapshot.state !== 'ready') {
+        activeViewerKeyRef.current = undefined;
+        clearRowGroupCache();
+        setAdapterMetaLoaded(false);
+        setCapabilitiesLoadedForInstalled(null);
+        setSyncStatusLoaded(false);
+        setSyncInFlight(false);
+        setStageBAwaitingSync(false);
+        setMetaTick(n => n + 1);
+      }
+    }, [snapshot.state]);
+    React.useEffect(() => {
+      if (hasSyncedReadyData && stageBAwaitingSync) {
+        setStageBAwaitingSync(false);
+      }
+    }, [hasSyncedReadyData, stageBAwaitingSync]);
     React.useEffect(() => {
       const ac = new AbortController();
       void fetch('/__worknerve_next/mode', {
@@ -62,18 +97,23 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       })
         .then(res => (res.ok ? res.json() : null))
         .then((body: any) => {
-          if (ac.signal.aborted || !body || body.status !== 'ok') return;
-          setModeInfo(prev => ({
-            enterpriseMode: body.enterpriseMode === true,
-            installed: body.installed === true,
-            workshopPluginActive: typeof body.workshopPluginActive === 'boolean'
-              ? body.workshopPluginActive
-              : prev.workshopPluginActive
-          }));
+          if (ac.signal.aborted) return;
+          if (body && body.status === 'ok') {
+            setModeInfo(prev => ({
+              enterpriseMode: body.enterpriseMode === true,
+              installed: body.installed === true,
+              workshopPluginActive: typeof body.workshopPluginActive === 'boolean'
+                ? body.workshopPluginActive
+                : prev.workshopPluginActive
+            }));
+          }
+          setModeLoaded(true);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!ac.signal.aborted) setModeLoaded(true);
+        });
       return () => ac.abort();
-    }, [snapshot.state, metaTick]);
+    }, [metaTick]);
     React.useEffect(() => {
       if (snapshot.state !== 'ready') {
         native?.syncSnapshot?.(null);
@@ -88,6 +128,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     React.useEffect(() => {
       if (snapshot.state !== 'ready') {
         setAdapterMeta(prev => (prev.layers.length === 0 && !prev.consoleUrl ? prev : { layers: [] }));
+        setAdapterMetaLoaded(false);
         return;
       }
       const ac = new AbortController();
@@ -98,39 +139,47 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       })
         .then(res => (res.ok ? res.json() : null))
         .then((body: any) => {
-          if (ac.signal.aborted || !body || body.status !== 'ok') return;
-          const fetchedLayers: readonly NextGenMapLayer[] = Array.isArray(body.layers) ? body.layers : [];
-          const consoleUrl = body.enterpriseMode === true && typeof body.consoleUrl === 'string'
-            ? body.consoleUrl
-            : undefined;
-          const installed = Boolean(body.workshop?.installedPackageId);
-          const pluginActive = typeof body.workshopPluginActive === 'boolean'
-            ? body.workshopPluginActive
-            : typeof body.workshop?.workshopPluginActive === 'boolean'
-              ? body.workshop.workshopPluginActive
+          if (ac.signal.aborted) return;
+          if (body && body.status === 'ok') {
+            const fetchedLayers: readonly NextGenMapLayer[] = Array.isArray(body.layers) ? body.layers : [];
+            const consoleUrl = body.enterpriseMode === true && typeof body.consoleUrl === 'string'
+              ? body.consoleUrl
               : undefined;
-          setAdapterMeta(prev => ({
-            layers: fetchedLayers,
-            consoleUrl,
-            installed,
-            workshopPluginActive: pluginActive ?? prev.workshopPluginActive
-          }));
-          if (body.enterpriseMode === true) {
-            setModeInfo(prev => ({
-              enterpriseMode: true,
+            const installed = Boolean(body.workshop?.installedPackageId);
+            const pluginActive = typeof body.workshopPluginActive === 'boolean'
+              ? body.workshopPluginActive
+              : typeof body.workshop?.workshopPluginActive === 'boolean'
+                ? body.workshop.workshopPluginActive
+                : undefined;
+            setAdapterMeta(prev => ({
+              layers: fetchedLayers,
+              consoleUrl,
               installed,
               workshopPluginActive: pluginActive ?? prev.workshopPluginActive
             }));
+            if (body.enterpriseMode === true) {
+              setModeInfo(prev => ({
+                enterpriseMode: true,
+                installed,
+                workshopPluginActive: pluginActive ?? prev.workshopPluginActive
+              }));
+              setModeLoaded(true);
+            }
           }
+          setAdapterMetaLoaded(true);
         })
-        .catch(() => { /* ignore when endpoint is unavailable or aborted */ });
+        .catch(() => {
+          if (!ac.signal.aborted) setAdapterMetaLoaded(true);
+        });
       return () => ac.abort();
     }, [snapshot.state, readyVersion, readyDigest, metaTick]);
+    const isEnterpriseReady = snapshot.state === 'ready' && Boolean(adapterMeta.consoleUrl || modeInfo.enterpriseMode);
     // Auto-open compact connection popover ONLY when an installed enterprise
     // connection has unauthenticated, expired, or unreachable sources; otherwise stay Figure-Ground quiet.
     React.useEffect(() => {
-      if (snapshot.state !== 'ready' || !adapterMeta.consoleUrl) {
+      if (!isEnterpriseReady) {
         setAdapterBadge(undefined);
+        setCapabilitiesLoadedForInstalled(null);
         return;
       }
       const ac = new AbortController();
@@ -141,7 +190,13 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       })
         .then(res => (res.ok ? res.json() : null))
         .then((caps: CapabilitiesPayload | null) => {
-          if (ac.signal.aborted || !caps) return;
+          if (ac.signal.aborted) return;
+          if (!caps) {
+            setCapabilitiesLoadedForInstalled(
+              adapterMeta.installed ?? (modeInfo.enterpriseMode ? modeInfo.installed : false)
+            );
+            return;
+          }
           if (typeof caps.workshopPluginActive === 'boolean') {
             const activeFlag = caps.workshopPluginActive;
             setAdapterMeta(prev => (prev.workshopPluginActive === activeFlag ? prev : { ...prev, workshopPluginActive: activeFlag }));
@@ -152,6 +207,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           setModeInfo(prev => (prev.installed === installed ? prev : { ...prev, installed }));
           if (!installed) {
             setAdapterBadge({ tone: 'quiet' });
+            setCapabilitiesLoadedForInstalled(false);
             return;
           }
           const reachMap = caps.reachability ?? {};
@@ -180,6 +236,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             staleCount,
             quarantinedCount
           });
+          setCapabilitiesLoadedForInstalled(true);
           const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
           const snapNow = snapshot.view.snapshot;
           const emptyForStageB = snapNow.requirements.length === 0
@@ -194,30 +251,100 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             setOverlayMode('popover');
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!ac.signal.aborted) {
+            setCapabilitiesLoadedForInstalled(
+              adapterMeta.installed ?? (modeInfo.enterpriseMode ? modeInfo.installed : false)
+            );
+          }
+        });
       return () => ac.abort();
-    }, [snapshot.state, adapterMeta.consoleUrl, readyVersion, readyDigest, metaTick]);
+    }, [isEnterpriseReady, readyVersion, readyDigest, metaTick]);
+    const effectiveInstalledForSync = adapterMeta.installed ?? (modeInfo.enterpriseMode ? modeInfo.installed : undefined);
+    React.useEffect(() => {
+      if (!isEnterpriseReady || effectiveInstalledForSync !== true || hasSyncedReadyData) {
+        setSyncInFlight(false);
+        setSyncStatusLoaded(true);
+        return;
+      }
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const checkSyncStatus = async () => {
+        try {
+          const res = await fetch('/__worknerve_enterprise/status', {
+            credentials: 'same-origin',
+            cache: 'no-store'
+          });
+          const body: any = res.ok ? await res.json().catch(() => null) : null;
+          if (cancelled) return;
+          const sched = body?.syncSchedule;
+          if (sched && typeof sched === 'object') {
+            const inFlight = sched.inFlight === true;
+            const runCount = typeof sched.runCount === 'number' ? sched.runCount : 0;
+            lastKnownSyncRunCountRef.current = runCount;
+            setSyncInFlight(inFlight);
+            setSyncStatusLoaded(true);
+            if (stageBAwaitingSync && !inFlight) {
+              const elapsed = Date.now() - syncWaitStartedAtRef.current;
+              const completedRun = runCount > syncBaselineRunCountRef.current;
+              if ((completedRun && elapsed >= 800) || elapsed >= 4500) {
+                setStageBAwaitingSync(false);
+                setMetaTick(n => n + 1);
+                return;
+              }
+            }
+            if (inFlight || stageBAwaitingSync) {
+              timer = setTimeout(() => void checkSyncStatus(), 700);
+            }
+            return;
+          }
+        } catch { /* status endpoint optional in lightweight mocks */ }
+        if (!cancelled) {
+          setSyncStatusLoaded(true);
+          if (stageBAwaitingSync) {
+            if (Date.now() - syncWaitStartedAtRef.current >= 4500) {
+              setStageBAwaitingSync(false);
+            } else {
+              timer = setTimeout(() => void checkSyncStatus(), 700);
+            }
+          }
+        }
+      };
+      void checkSyncStatus();
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }, [isEnterpriseReady, effectiveInstalledForSync, hasSyncedReadyData, stageBAwaitingSync, metaTick]);
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
     if (state === 'ready' && snapshot.view.snapshot.repository)
       return h(Github,{snapshot:snapshot.view.snapshot,revoke:()=>void control('revoke')});
     const effectiveWorkshopPluginActive = adapterMeta.workshopPluginActive ?? modeInfo.workshopPluginActive;
-    const openWorkshopPanel = () => {
+    const openWorkshopPanel = (opts?: { cwd?: string; workspaceId?: string; prompt?: string }) => {
       if (effectiveWorkshopPluginActive === false) return;
+      const cleanOpts = opts && typeof opts === 'object' && !('nativeEvent' in opts) && !('preventDefault' in opts)
+        ? {
+            ...(typeof opts.cwd === 'string' && opts.cwd ? { cwd: opts.cwd } : {}),
+            ...(typeof opts.workspaceId === 'string' && opts.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+            ...(typeof opts.prompt === 'string' && opts.prompt ? { prompt: opts.prompt } : {})
+          }
+        : undefined;
+      const forwardedOpts = cleanOpts && Object.keys(cleanOpts).length > 0 ? cleanOpts : undefined;
       setOverlayMode('closed');
       setChecklistMode(false);
       if (native && 'openWorkshopPanel' in native && typeof native.openWorkshopPanel === 'function') {
-        native.openWorkshopPanel();
+        native.openWorkshopPanel(forwardedOpts);
       } else if (native && 'startWorkshopChat' in native && typeof native.startWorkshopChat === 'function') {
-        void native.startWorkshopChat();
+        void native.startWorkshopChat(forwardedOpts);
       } else if (native?.startSession) {
         const obsWs = native.listWorkspaces?.().find(
           w => w.title === 'WorkNerve 业务观察' || w.title.includes('业务观察')
         );
         void native.startSession(
-          obsWs?.workspaceId,
-          '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。'
+          forwardedOpts?.workspaceId ?? obsWs?.workspaceId,
+          forwardedOpts?.prompt ?? '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。'
         );
       } else if (native?.exit) {
         native.exit();
@@ -244,23 +371,55 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       setMetaTick(n => n + 1);
     };
     const handleStageBSyncCompleted = () => {
-      clearTimeout(stageBSyncTimerRef.current);
+      syncBaselineRunCountRef.current = lastKnownSyncRunCountRef.current;
+      syncWaitStartedAtRef.current = Date.now();
       setStageBAwaitingSync(true);
-      stageBSyncTimerRef.current = setTimeout(() => setStageBAwaitingSync(false), 3500);
       setMetaTick(n => n + 1);
     };
+    const handleSubjectSwitched = () => {
+      clearSceneStorage();
+      clearRowGroupCache();
+      activeViewerKeyRef.current = undefined;
+      autoCheckedDigestRef.current = null;
+      setAdapterBadge(undefined);
+      setCapabilitiesLoadedForInstalled(null);
+      setAdapterMetaLoaded(false);
+      setSyncStatusLoaded(false);
+      setSyncInFlight(false);
+      setStageBAwaitingSync(false);
+      setMetaTick(n => n + 1);
+      void client.reconnect();
+    };
+    const handleSubjectSwitchedRef = React.useRef(handleSubjectSwitched);
+    handleSubjectSwitchedRef.current = handleSubjectSwitched;
+    React.useEffect(() => {
+      if (!isEnterpriseReady) return;
+      return subscribeEnterpriseEvents(ev => {
+        if (ev.type === 'subject-switched') {
+          handleSubjectSwitchedRef.current();
+        }
+      });
+    }, [isEnterpriseReady]);
     if (state === 'ready') {
       const snap = snapshot.view.snapshot;
       const viewerKey = snapshot.view.viewer
         ? `${snapshot.view.viewer.binding}:${snapshot.view.viewer.personId}`
         : 'anon';
-      const isEnterpriseMode = Boolean(adapterMeta.consoleUrl);
-      const hasInstalledEnterprise = Boolean(adapterMeta.installed);
+      if (activeViewerKeyRef.current !== undefined && activeViewerKeyRef.current !== viewerKey) {
+        clearSceneStorage();
+        clearRowGroupCache();
+      }
+      activeViewerKeyRef.current = viewerKey;
+      const isEnterpriseMode = Boolean(adapterMeta.consoleUrl || modeInfo.enterpriseMode);
+      const effectiveConsoleUrl = adapterMeta.consoleUrl ?? (modeInfo.enterpriseMode ? '/__worknerve_enterprise/console' : undefined);
+      const effectiveInstalled = adapterMeta.installed ?? (modeInfo.enterpriseMode ? modeInfo.installed : undefined);
+      const hasInstalledEnterprise = effectiveInstalled === true;
+      const installedCapsLoaded = capabilitiesLoadedForInstalled === true;
       const hasNoSyncedBusinessData = snap.requirements.length === 0
         && (snap.standaloneTasks?.length ?? 0) === 0
         && (snap.documents?.length ?? 0) === 0;
       const showEnterpriseWelcome = isEnterpriseMode
-        && adapterMeta.installed === false
+        && effectiveInstalled === false
         && snap.requirements.length === 0
         && (snap.standaloneTasks?.length ?? 0) === 0;
       const showStageBOnboarding = Boolean(
@@ -270,43 +429,58 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         && snapshot.view.rows.length === 0
         && hasNoSyncedBusinessData
         && (
-          (adapterBadge?.pendingLoginCount ?? 0) > 0
+          !installedCapsLoaded
+          || (adapterBadge?.pendingLoginCount ?? 0) > 0
           || (adapterBadge?.unreachableCount ?? 0) > 0
           || stageBAwaitingSync
         )
       );
+      const enterpriseEmptyPending = Boolean(
+        snapshot.view.rows.length === 0
+        && hasNoSyncedBusinessData
+        && !showEnterpriseWelcome
+        && !showStageBOnboarding
+        && (
+          (!modeLoaded && !adapterMetaLoaded)
+          || (isEnterpriseMode && effectiveInstalled === undefined)
+          || (isEnterpriseMode && hasInstalledEnterprise && (!installedCapsLoaded || !syncStatusLoaded || syncInFlight || stageBAwaitingSync))
+        )
+      );
       return h(Surface, {
         key: viewerKey,
+        viewerKey,
+        activeViewerKeyRef,
         view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
         dynamicLayers: adapterMeta.layers,
-        enterpriseConsoleUrl: adapterMeta.consoleUrl,
+        enterpriseConsoleUrl: effectiveConsoleUrl,
         showStageBOnboarding,
-        onOpenWorkshop: adapterMeta.consoleUrl
+        enterpriseEmptyPending,
+        onOpenWorkshop: effectiveConsoleUrl
           ? () => {
               setChecklistMode(false);
               setOverlayMode(prev => (prev === 'popover' ? 'closed' : 'popover'));
             }
           : undefined,
-        onOpenConnectionDrawer: adapterMeta.consoleUrl
+        onOpenConnectionDrawer: effectiveConsoleUrl
           ? () => {
               setChecklistMode(false);
               setOverlayMode('drawer');
             }
           : undefined,
-        onStageBSyncCompleted: adapterMeta.consoleUrl ? handleStageBSyncCompleted : undefined,
-        onDismissWorkshop: adapterMeta.consoleUrl
+        onStageBSyncCompleted: effectiveConsoleUrl ? handleStageBSyncCompleted : undefined,
+        onDismissWorkshop: effectiveConsoleUrl
           ? () => {
               setChecklistMode(false);
               setOverlayMode('closed');
             }
           : undefined,
-        onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
-        onEscalateWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
-        onSetupApplied: adapterMeta.consoleUrl ? handleSetupApplied : undefined,
-        workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
-        workshopPluginActive: adapterMeta.consoleUrl ? effectiveWorkshopPluginActive : undefined,
-        adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
-        workshopOverlay: overlayMode !== 'closed' && adapterMeta.consoleUrl
+        onStartWorkshopChat: effectiveConsoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
+        onEscalateWorkshopChat: effectiveConsoleUrl && effectiveWorkshopPluginActive !== false ? () => openWorkshopPanel() : undefined,
+        onSetupApplied: effectiveConsoleUrl ? handleSetupApplied : undefined,
+        workshopInstalled: effectiveConsoleUrl ? effectiveInstalled : undefined,
+        workshopPluginActive: effectiveConsoleUrl ? effectiveWorkshopPluginActive : undefined,
+        adapterBadge: effectiveConsoleUrl ? adapterBadge : undefined,
+        workshopOverlay: overlayMode !== 'closed' && effectiveConsoleUrl
           ? h(WorkshopStudio, {
               key: overlayMode,
               surfaceMode: overlayMode,
@@ -318,23 +492,29 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
               onStartWorkshopChat: effectiveWorkshopPluginActive !== false
                 ? openWorkshopPanel
                 : undefined,
-              onSyncCompleted: () => setMetaTick(n => n + 1)
+              onSyncCompleted: () => setMetaTick(n => n + 1),
+              onSubjectSwitched: handleSubjectSwitched
             })
           : null
       });
     }
+    activeViewerKeyRef.current = undefined;
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
-    const busy = state === 'loading' || state === 'recovering' || state === 'revoking';
-    const isEnterpriseFirstRun = revoked && modeInfo.enterpriseMode && !modeInfo.installed;
-    const isEnterpriseRevoked = revoked && modeInfo.enterpriseMode && modeInfo.installed;
-    const [title, note] = isEnterpriseFirstRun
-      ? [
-          msg('启用本机业务地图工作区'),
-          msg('业务事实与个人只读凭据仅保存在本机隔离存储中，不会上传外部服务。确认启用后即可进入画布接入企业数据源。')
-        ]
-      : isEnterpriseRevoked
-        ? [msg('企业数据访问已暂停'), msg('已清空本机视图中的所有业务内容，重新授权后即可恢复同步与会话关联。')]
-        : {
+    const checkingMode = revoked && !modeLoaded;
+    const busy = state === 'loading' || state === 'recovering' || state === 'revoking' || checkingMode;
+    const isEnterpriseFirstRun = revoked && modeLoaded && modeInfo.enterpriseMode && !modeInfo.installed;
+    const isEnterpriseRevoked = revoked && modeLoaded && modeInfo.enterpriseMode && modeInfo.installed;
+    const effectivePanelState = checkingMode ? 'loading' : state;
+    const [title, note] = checkingMode
+      ? [msg('正在核对工作区状态…'), '']
+      : isEnterpriseFirstRun
+        ? [
+            msg('启用本机业务地图工作区'),
+            msg('业务事实与个人只读凭据仅保存在本机隔离存储中，不会上传外部服务。确认启用后即可进入画布接入企业数据源。')
+          ]
+        : isEnterpriseRevoked
+          ? [msg('企业数据访问已暂停'), msg('已清空本机视图中的所有业务内容，重新授权后即可恢复同步与会话关联。')]
+          : {
       personal: [msg('个人接入尚未连接'), msg('请在试用终端用 status 核对版本、授权和启用状态，确认后重新连接。')],
       quarantined: [msg('排期已隔离'), msg('已隐藏待纠正的排期，保留原始依据。请在启动终端输入 status 核对进度，修正后重新连接。')],
       revoked: [msg('当前没有访问权限'), msg('已清空业务内容。')],
@@ -354,9 +534,9 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           : retryRevoke
             ? msg('重试撤权')
             : msg('重新连接并读取');
-    return h('section', { className: 'wn', lang: language, 'data-theme': dark ? 'dark' : 'light', 'data-mp-state': state },
+    return h('section', { className: 'wn', lang: language, 'data-theme': dark ? 'dark' : 'light', 'data-mp-state': effectivePanelState },
       h('style', null, styles + floatStyles),
-      h('div', { className: 'wn-status', 'data-mp-state-panel': state, role: 'status' },
+      h('div', { className: 'wn-status', 'data-mp-state-panel': effectivePanelState, role: 'status' },
         h('div', { className: 'wn-state-bar' },
           h('b', { className: 'wn-state-brand' }, 'WorkNerve'),
           h('div', { className: 'wn-state-tools' },
@@ -368,7 +548,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           'data-mp-grant': revoked ? '' : undefined, 'data-mp-reconnect': revoked || retryRevoke ? undefined : '',
           onClick: () => {
             if (revoked) {
-              if (isEnterpriseFirstRun) autoReconnectAfterGrantRef.current = true;
+              if (isEnterpriseFirstRun || isEnterpriseRevoked) autoReconnectAfterGrantRef.current = true;
               void control('grant');
             } else if (retryRevoke) void control('revoke');
             else void client.reconnect();

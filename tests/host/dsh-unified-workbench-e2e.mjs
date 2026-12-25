@@ -647,11 +647,16 @@ try {
   assert.equal(gRes.status(), 403, 'Enterprise graph must fail closed on revoke');
   assert.equal(lRes.status(), 403, 'Adapter layers must fail closed on revoke');
 
-  // Re-grant -> reconnect -> public sources auto-sync in background while authenticated sources stay fail-closed!
+  // Re-grant -> auto-reconnect (or manual reconnect fallback) -> public sources auto-sync in background while authenticated sources stay fail-closed!
   await revokedPanel.locator('[data-mp-grant]').click();
-  const grantedPanel = page.locator('[data-mp-state="granted"]');
-  await expect(grantedPanel).toBeVisible({ timeout: 10_000 });
-  await grantedPanel.locator('[data-mp-reconnect]').click();
+  const reconnectBtn = page.locator('[data-mp-state="granted"] [data-mp-reconnect]');
+  await Promise.race([
+    mapApp.waitFor({ state: 'visible', timeout: 10_000 }),
+    reconnectBtn.waitFor({ state: 'visible', timeout: 10_000 })
+  ]).catch(() => {});
+  if (!(await mapApp.isVisible().catch(() => false)) && await reconnectBtn.isVisible().catch(() => false)) {
+    await reconnectBtn.click({ timeout: 2_000 }).catch(() => {});
+  }
   await expect(mapApp).toBeVisible({ timeout: 10_000 });
   await expect(mapApp.locator('button[data-open-workshop]')).toContainText('连接');
   // Confluence maps to first-class work.document (never fake work.requirement), so verify

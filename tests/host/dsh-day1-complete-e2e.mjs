@@ -789,9 +789,14 @@ export async function apply(ctx) {
   const regrantBtn = page.locator('[data-mp-grant]').first();
   await expect(regrantBtn).toBeVisible({ timeout: 10_000 });
   await regrantBtn.click();
-  const grantedPanel = page.locator('[data-mp-state="granted"]');
-  await expect(grantedPanel).toBeVisible({ timeout: 10_000 });
-  await grantedPanel.locator('[data-mp-reconnect]').click();
+  const reconnectBtn = page.locator('[data-mp-state="granted"] [data-mp-reconnect]');
+  await Promise.race([
+    mapApp.waitFor({ state: 'visible', timeout: 10_000 }),
+    reconnectBtn.waitFor({ state: 'visible', timeout: 10_000 })
+  ]).catch(() => {});
+  if (!(await mapApp.isVisible().catch(() => false)) && await reconnectBtn.isVisible().catch(() => false)) {
+    await reconnectBtn.click({ timeout: 2_000 }).catch(() => {});
+  }
   await expect(mapApp).toBeVisible({ timeout: 10_000 });
   const openWorkshopTrigger = mapApp.locator('button[data-open-workshop]').first();
   await expect(openWorkshopTrigger).toBeVisible({ timeout: 10_000 });

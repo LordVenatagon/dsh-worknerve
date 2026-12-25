@@ -6,7 +6,7 @@
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, AskMapSetupPlatformItem, NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
@@ -460,18 +460,102 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       return undefined;
     };
 
+    const hasRawParentTraversal = (p: string): boolean =>
+      p.split(/[\\/]+/).some(seg => seg === '..');
+
+    const hasSymlinkOrJunctionInAncestors = (targetPath: string, allowMissingLeaf = false): boolean => {
+      let cur = pathOps.resolve(targetPath);
+      let isLeaf = true;
+      while (true) {
+        if (fsOps.existsSync(cur)) {
+          try {
+            if (fsOps.lstatSync(cur).isSymbolicLink()) return true;
+          } catch {
+            return true;
+          }
+        } else if (isLeaf && !allowMissingLeaf) {
+          return true;
+        }
+        isLeaf = false;
+        const parent = pathOps.dirname(cur);
+        if (!parent || parent === cur) break;
+        cur = parent;
+      }
+      return false;
+    };
+
+    const canonicalizeExistingDirectoryCwd = (
+      rawCwd: string
+    ): Readonly<{ ok: true; canonicalCwd: string }> | Readonly<{ ok: false; message: string }> => {
+      const trimmed = rawCwd.trim();
+      if (!trimmed || !isAbsolute(trimmed) || hasRawParentTraversal(trimmed)) {
+        return Object.freeze({ ok: false as const, message: 'Workspace path must be an absolute path without parent traversal' });
+      }
+      if (!fsOps.existsSync(trimmed)) {
+        return Object.freeze({ ok: false as const, message: `Workspace directory does not exist: ${trimmed}` });
+      }
+      let leafStat: ReturnType<HostFsOps['lstatSync']>;
+      try {
+        leafStat = fsOps.lstatSync(trimmed);
+      } catch {
+        return Object.freeze({ ok: false as const, message: `Unable to stat workspace directory: ${trimmed}` });
+      }
+      if (leafStat.isSymbolicLink() || !leafStat.isDirectory()) {
+        return Object.freeze({ ok: false as const, message: 'Workspace path must be a real non-symlink directory' });
+      }
+      if (hasSymlinkOrJunctionInAncestors(trimmed, false)) {
+        return Object.freeze({ ok: false as const, message: 'Workspace path must not traverse symbolic links or junctions' });
+      }
+      let canonicalCwd: string;
+      try {
+        canonicalCwd = fsOps.realpathSync(trimmed);
+        const canonicalStat = fsOps.lstatSync(canonicalCwd);
+        if (canonicalStat.isSymbolicLink() || !canonicalStat.isDirectory()) {
+          return Object.freeze({ ok: false as const, message: 'Canonical workspace path must be a real directory' });
+        }
+      } catch {
+        return Object.freeze({ ok: false as const, message: 'Failed to canonicalize workspace directory path' });
+      }
+      const resolvedInput = pathOps.resolve(trimmed);
+      if (
+        !resolvedInput.includes('~') &&
+        normalizeWorkshopWorkspacePath(canonicalCwd) !== normalizeWorkshopWorkspacePath(resolvedInput)
+      ) {
+        return Object.freeze({ ok: false as const, message: 'Workspace path canonicalization detected symlink or junction redirection' });
+      }
+      return Object.freeze({ ok: true as const, canonicalCwd });
+    };
+
+    const resolveCanonicalDefaultWorkshopNorm = (): string => {
+      const resolvedDefault = pathOps.resolve(defaultWorkshopDir);
+      if (!fsOps.existsSync(resolvedDefault)) {
+        return normalizeWorkshopWorkspacePath(resolvedDefault);
+      }
+      const checked = canonicalizeExistingDirectoryCwd(resolvedDefault);
+      return checked.ok ? normalizeWorkshopWorkspacePath(checked.canonicalCwd) : '';
+    };
+
     const isTrustedWorkshopWorkspaceCwd = (cwd: string | undefined): boolean => {
       if (!cwd) return false;
-      const norm = normalizeWorkshopWorkspacePath(cwd);
-      if (!norm) return false;
+      const trimmed = cwd.trim();
+      if (!trimmed || !isAbsolute(trimmed) || hasRawParentTraversal(trimmed)) return false;
+      const normDefault = resolveCanonicalDefaultWorkshopNorm();
+      if (!fsOps.existsSync(trimmed)) {
+        if (!normDefault || normalizeWorkshopWorkspacePath(pathOps.resolve(trimmed)) !== normDefault) return false;
+        return !hasSymlinkOrJunctionInAncestors(trimmed, true);
+      }
+      const checked = canonicalizeExistingDirectoryCwd(trimmed);
+      if (!checked.ok) return false;
+      const canonicalCwd = checked.canonicalCwd;
       const trustedPaths = foundation.listWorkshopWorkspaces().map(w => w.workspacePath);
       if (activeWorkshopExtension?.workspaceScope) {
         return (
-          activeWorkshopExtension.workspaceScope.isTrustedWorkshopPath(cwd, defaultWorkshopDir, trustedPaths) ||
-          foundation.isTrustedWorkshopWorkspace(cwd)
+          (Boolean(normDefault) && activeWorkshopExtension.workspaceScope.isTrustedWorkshopPath(canonicalCwd, normDefault, trustedPaths)) ||
+          (!normDefault && activeWorkshopExtension.workspaceScope.isTrustedWorkshopPath(canonicalCwd, '', trustedPaths)) ||
+          foundation.isTrustedWorkshopWorkspace(canonicalCwd)
         );
       }
-      return norm === normalizeWorkshopWorkspacePath(defaultWorkshopDir) || foundation.isTrustedWorkshopWorkspace(cwd);
+      return (Boolean(normDefault) && normalizeWorkshopWorkspacePath(canonicalCwd) === normDefault) || foundation.isTrustedWorkshopWorkspace(canonicalCwd);
     };
 
     const detectLocalHostsSummary = (): readonly string[] => {
@@ -534,9 +618,20 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     };
 
     const listWorkshopWorkspacesPayload = (): WorkshopWorkspacesHttpPayload => {
-      const boundWorkspaces = foundation.listWorkshopWorkspaces();
+      const registryList = listRegistryWorkspaces();
+      const boundWorkspaces = foundation.listWorkshopWorkspaces().map(b => {
+        const normBound = normalizeWorkshopWorkspacePath(b.workspacePath);
+        const regMatch = registryList.find(
+          w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normBound
+        );
+        return Object.freeze({
+          ...b,
+          cwd: b.workspacePath,
+          ...(regMatch?.id !== undefined ? { workspaceId: String(regMatch.id) } : {})
+        });
+      });
       const candidates: WorkshopRepoCandidateSummary[] = [];
-      for (const w of listRegistryWorkspaces()) {
+      for (const w of registryList) {
         if (!w) continue;
         const wCwd = asNonEmptyString(w.cwd ?? w.path);
         if (!wCwd || isTrustedWorkshopWorkspaceCwd(wCwd)) continue;
@@ -555,7 +650,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         ok: true as const,
         workshopPluginActive,
         defaultWorkspaceDir: defaultWorkshopDir,
-        boundWorkspaces,
+        boundWorkspaces: Object.freeze(boundWorkspaces),
         candidates: Object.freeze(candidates)
       });
     };
@@ -564,54 +659,104 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (closed) {
         return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
       }
-      const normDefault = normalizeWorkshopWorkspacePath(defaultWorkshopDir);
+      const registryList = listRegistryWorkspaces();
+      const normResolvedDefault = normalizeWorkshopWorkspacePath(pathOps.resolve(defaultWorkshopDir));
+
       if (input.workspaceId || input.cwd) {
-        const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(input.cwd) : '';
-        const regHit = listRegistryWorkspaces().find(
-          w =>
-            w &&
-            ((input.workspaceId && String(w.id) === input.workspaceId) ||
-              (normInputCwd && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd))
-        );
-        const targetCwd = asNonEmptyString(regHit?.cwd ?? regHit?.path) ?? input.cwd;
-        if (!targetCwd) {
+        if (input.cwd && (!isAbsolute(input.cwd.trim()) || hasRawParentTraversal(input.cwd.trim()))) {
+          return Object.freeze({
+            ok: false as const,
+            status: 400,
+            error: Object.freeze({ code: 'invalid-data', message: 'Workspace path must be an absolute path without parent traversal' })
+          });
+        }
+        const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(pathOps.resolve(input.cwd.trim())) : '';
+        const byId = input.workspaceId
+          ? registryList.find(w => w && String(w.id) === input.workspaceId)
+          : undefined;
+        const byCwd = normInputCwd
+          ? registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd)
+          : undefined;
+        const regHit = input.cwd
+          ? (byId && normalizeWorkshopWorkspacePath(String(byId.cwd ?? byId.path ?? '')) === normInputCwd ? byId : byCwd)
+          : byId;
+        if (!input.cwd && !regHit) {
           return Object.freeze({ ok: false as const, status: 404, error: Object.freeze({ code: 'not-found', message: 'Requested workspace not found' }) });
         }
-        if (!isTrustedWorkshopWorkspaceCwd(targetCwd)) {
+        const rawTargetCwd = input.cwd?.trim() ?? asNonEmptyString(regHit?.cwd ?? regHit?.path);
+        if (!rawTargetCwd) {
+          return Object.freeze({ ok: false as const, status: 404, error: Object.freeze({ code: 'not-found', message: 'Requested workspace not found' }) });
+        }
+        if (!isTrustedWorkshopWorkspaceCwd(rawTargetCwd)) {
           return Object.freeze({
             ok: false as const,
             status: 403,
             error: Object.freeze({ code: 'forbidden', message: 'Workspace is not bound as a trusted Adapter Workshop workspace; bind it first' })
           });
         }
-        if (normalizeWorkshopWorkspacePath(targetCwd) === normDefault) {
-          ensureDefaultWorkshopDir();
+        const isDefaultTarget =
+          normalizeWorkshopWorkspacePath(pathOps.resolve(rawTargetCwd)) === normResolvedDefault ||
+          (Boolean(resolveCanonicalDefaultWorkshopNorm()) &&
+            normalizeWorkshopWorkspacePath(pathOps.resolve(rawTargetCwd)) === resolveCanonicalDefaultWorkshopNorm());
+        if (isDefaultTarget) {
+          const createdDir = ensureDefaultWorkshopDir();
+          const checkedDefault = canonicalizeExistingDirectoryCwd(createdDir);
+          if (!checkedDefault.ok) {
+            return Object.freeze({ ok: false as const, status: 403, error: Object.freeze({ code: 'forbidden', message: checkedDefault.message }) });
+          }
+          const targetCwd = checkedDefault.canonicalCwd;
           if (!foundation.isTrustedWorkshopWorkspace(targetCwd)) {
             foundation.bindWorkshopWorkspace({ workspacePath: targetCwd, label: DEFAULT_WORKSHOP_WORKSPACE_TITLE, mode: 'default' });
           }
+          const effectiveDefaultReg =
+            regHit ??
+            registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normalizeWorkshopWorkspacePath(targetCwd));
+          if (effectiveDefaultReg) {
+            syncLiveWorkshopAgents?.();
+            return Object.freeze({
+              ok: true as const,
+              workspaceId: String(effectiveDefaultReg.id),
+              title: String(effectiveDefaultReg.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+              cwd: targetCwd,
+              created: false
+            });
+          }
+          const reg = await ensureRegisteredInDshWorkspaceRegistry(targetCwd, DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+          syncLiveWorkshopAgents?.();
+          return Object.freeze({ ok: true as const, workspaceId: reg.workspaceId, title: reg.title, cwd: reg.cwd, created: false });
         }
-        if (regHit) {
+
+        const checked = canonicalizeExistingDirectoryCwd(rawTargetCwd);
+        if (!checked.ok) {
+          return Object.freeze({ ok: false as const, status: 403, error: Object.freeze({ code: 'forbidden', message: checked.message }) });
+        }
+        const targetCwd = checked.canonicalCwd;
+        const normTarget = normalizeWorkshopWorkspacePath(targetCwd);
+        const effectiveReg =
+          regHit ??
+          registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normTarget);
+        if (effectiveReg) {
           syncLiveWorkshopAgents?.();
           return Object.freeze({
             ok: true as const,
-            workspaceId: String(regHit.id),
-            title: String(regHit.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+            workspaceId: String(effectiveReg.id),
+            title: String(effectiveReg.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
             cwd: targetCwd,
             created: false
           });
         }
-        const boundRec = foundation.listWorkshopWorkspaces().find(b => normalizeWorkshopWorkspacePath(b.workspacePath) === normalizeWorkshopWorkspacePath(targetCwd));
+        const boundRec = foundation.listWorkshopWorkspaces().find(b => normalizeWorkshopWorkspacePath(b.workspacePath) === normTarget);
         const reg = await ensureRegisteredInDshWorkspaceRegistry(targetCwd, boundRec?.label ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE);
         syncLiveWorkshopAgents?.();
         return Object.freeze({ ok: true as const, workspaceId: reg.workspaceId, title: reg.title, cwd: reg.cwd, created: false });
       }
 
+      const normDefault = resolveCanonicalDefaultWorkshopNorm() || normResolvedDefault;
       const boundByNormPath = new Map(foundation.listWorkshopWorkspaces().map(b => [normalizeWorkshopWorkspacePath(b.workspacePath), b]));
-      const registryList = listRegistryWorkspaces();
       const trustedInRegistry = registryList
         .filter(w => {
           const c = asNonEmptyString(w?.cwd ?? w?.path);
-          if (!c) return false;
+          if (!c || !isTrustedWorkshopWorkspaceCwd(c)) return false;
           const n = normalizeWorkshopWorkspacePath(c);
           return boundByNormPath.has(n) || n === normDefault;
         })
@@ -625,9 +770,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
       const existingWs = trustedInRegistry[0];
       if (existingWs) {
-        const hitCwd = String(existingWs.cwd ?? existingWs.path ?? defaultWorkshopDir);
-        const isDefault = normalizeWorkshopWorkspacePath(hitCwd) === normDefault;
+        const rawHitCwd = String(existingWs.cwd ?? existingWs.path ?? defaultWorkshopDir);
+        const isDefault = normalizeWorkshopWorkspacePath(rawHitCwd) === normDefault;
         if (isDefault) ensureDefaultWorkshopDir();
+        const checkedHit = canonicalizeExistingDirectoryCwd(rawHitCwd);
+        const hitCwd = checkedHit.ok ? checkedHit.canonicalCwd : rawHitCwd;
         if (!foundation.isTrustedWorkshopWorkspace(hitCwd)) {
           foundation.bindWorkshopWorkspace({
             workspacePath: hitCwd,
@@ -646,9 +793,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
 
       const createdDir = ensureDefaultWorkshopDir();
-      const reg = await ensureRegisteredInDshWorkspaceRegistry(createdDir, DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+      const checkedCreated = canonicalizeExistingDirectoryCwd(createdDir);
+      const canonicalDefaultDir = checkedCreated.ok ? checkedCreated.canonicalCwd : createdDir;
+      const reg = await ensureRegisteredInDshWorkspaceRegistry(canonicalDefaultDir, DEFAULT_WORKSHOP_WORKSPACE_TITLE);
       foundation.bindWorkshopWorkspace({
-        workspacePath: createdDir,
+        workspacePath: canonicalDefaultDir,
         label: DEFAULT_WORKSHOP_WORKSPACE_TITLE,
         mode: 'default'
       });
@@ -666,29 +815,38 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (closed) {
         return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
       }
-      const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(input.cwd) : '';
+      if (input.cwd !== undefined) {
+        const trimmedInput = input.cwd.trim();
+        if (!trimmedInput || !isAbsolute(trimmedInput) || hasRawParentTraversal(trimmedInput)) {
+          return Object.freeze({
+            ok: false as const,
+            status: 400,
+            error: Object.freeze({ code: 'invalid-data', message: 'Workspace path must be an absolute path without parent traversal' })
+          });
+        }
+      }
+      const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(pathOps.resolve(input.cwd.trim())) : '';
       const matchedWs = listRegistryWorkspaces().find(
         w =>
           w &&
           ((input.workspaceId && String(w.id) === input.workspaceId) ||
             (normInputCwd && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd))
       );
-      const targetCwd = input.cwd ?? asNonEmptyString(matchedWs?.cwd ?? matchedWs?.path);
-      if (!targetCwd) {
+      const rawTargetCwd = input.cwd?.trim() ?? asNonEmptyString(matchedWs?.cwd ?? matchedWs?.path);
+      if (!rawTargetCwd) {
         return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'cwd is required to bind a Workshop workspace' }) });
       }
-      if (!fsOps.existsSync(targetCwd)) {
-        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: `Workspace directory does not exist: ${targetCwd}` }) });
+      const checked = canonicalizeExistingDirectoryCwd(rawTargetCwd);
+      if (!checked.ok) {
+        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: checked.message }) });
       }
-      const st = fsOps.lstatSync(targetCwd);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'Workspace path must be a real non-symlink directory' }) });
-      }
+      const targetCwd = checked.canonicalCwd;
       if (input.writeMarker === true) {
         writeWorkshopMarker(targetCwd);
       }
       const label = input.label ?? asNonEmptyString(matchedWs?.title) ?? basename(targetCwd) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE;
-      const isDefault = normalizeWorkshopWorkspacePath(targetCwd) === normalizeWorkshopWorkspacePath(defaultWorkshopDir);
+      const normDefault = resolveCanonicalDefaultWorkshopNorm() || normalizeWorkshopWorkspacePath(pathOps.resolve(defaultWorkshopDir));
+      const isDefault = normalizeWorkshopWorkspacePath(targetCwd) === normDefault;
       const workspace: WorkshopWorkspaceRecord = foundation.bindWorkshopWorkspace({
         workspacePath: targetCwd,
         label,
@@ -970,7 +1128,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             const reach = reachability[inst.sourceInstanceId];
             const reachable = reach ? reach.reachable : false;
             const hasValidCred = Boolean(creds[inst.sourceInstanceId]?.valid) && !expiredSet.has(inst.sourceInstanceId);
-            const det = inst.authMode === 'token' && !hasValidCred ? detectSingleTokenSourceCredential(inst) : undefined;
+            const det = inst.authMode === 'token' && !hasValidCred ? await detectSingleTokenSourceCredential(inst) : undefined;
             if (det?.matched) detectedAuthCount += 1;
             const status: AskMapSetupPlatformItem['status'] = !reachable
               ? 'unreachable'
@@ -1013,7 +1171,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
 
         for (const inst of probeAssembly.topology) {
           const hint = probeHints.find(h => h.sourceInstanceId === inst.sourceInstanceId);
-          const det = inst.authMode === 'token' ? detectSingleTokenSourceCredential(inst) : undefined;
+          const det = inst.authMode === 'token' ? await detectSingleTokenSourceCredential(inst) : undefined;
           const reach = probeReach[inst.sourceInstanceId];
           const reachable = Boolean(reach?.reachable);
           const host = inst.allowedHosts[0] ?? '';
@@ -1125,7 +1283,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           const reachable = Boolean(reach?.reachable);
           const hasStoredCred = Boolean(creds[inst.sourceInstanceId]?.valid) && !expiredSet.has(inst.sourceInstanceId);
           const isPlaceholderHost = (inst.allowedHosts[0] ?? '').toLowerCase().endsWith('.corp.internal');
-          const det = inst.authMode === 'token' && !hasStoredCred && !isPlaceholderHost ? detectSingleTokenSourceCredential(inst) : undefined;
+          const det = inst.authMode === 'token' && !hasStoredCred && !isPlaceholderHost ? await detectSingleTokenSourceCredential(inst) : undefined;
           const localAuthDetected = Boolean(det?.matched || hasStoredCred);
           const status: AskMapSetupPlatformItem['status'] = !reachable
             ? 'unreachable'
@@ -1285,7 +1443,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
 
       lifecycle.deleteStagedSetupCandidate(digest);
-      syncRunner.detectLocalAuthForSubject(targetSubject, { apply: true, overwrite: false });
+      await syncRunner.detectLocalAuthForSubject(targetSubject, { apply: true, overwrite: false });
       syncRunner.ensureAutoBackgroundSync(targetSubject, { runNow: true, force: true });
       notifyBridge(Object.freeze({ kind: 'data-changed', subject: targetSubject }));
 
@@ -1727,10 +1885,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           activeSkillsDiscovery = discoverBundledSkills(extension.skillsDir, fsOps, pathOps, extension.packageRootDir);
         }
 
+        const isLiveMode = deps.llmMode === 'live';
         const usePerAgentWorkspaceScope =
-          deps.llmMode === 'live' && typeof ctx.on === 'function' && Boolean(ctx.workspaceRegistry);
+          isLiveMode && typeof ctx.on === 'function' && Boolean(ctx.workspaceRegistry);
 
-        if (!usePerAgentWorkspaceScope) {
+        if (!isLiveMode) {
           if (activeSkillsDiscovery.skills.length > 0) {
             registerBundledSkillsOnCtx(workshopCtx, activeSkillsDiscovery);
           } else if (initialSkills.skills.length > 0) {
@@ -1809,11 +1968,17 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             ...(shouldRegisterNativeCommandTool
               ? { executeNativeCommand: (cmd: EnterpriseIntentAction) => executeNativeCommand({ action: cmd }) }
               : {}),
-            ...(usePerAgentWorkspaceScope
+            ...(isLiveMode
               ? {
                   assertWorkspaceAllowed: (exec: any) => {
                     if (closed || !workshopPluginActive) {
                       return Object.freeze({ ok: false as const, reason: 'Workshop plugin is not active' });
+                    }
+                    if (!ctx?.workspaceRegistry || typeof ctx.on !== 'function') {
+                      return Object.freeze({
+                        ok: false as const,
+                        reason: 'Workshop tools require live workspaceRegistry scoping and fail closed when unavailable'
+                      });
                     }
                     const resolvedCwd = resolveWorkspaceCwdFromCtx(exec?.agent ?? exec ?? boundAgent);
                     if (!isTrustedWorkshopWorkspaceCwd(resolvedCwd)) {
@@ -1939,7 +2104,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
                 try { dispose(); } catch (e) { void e; }
               }
             });
-          } else if (ctx.tools && typeof ctx.tools.register === 'function') {
+          } else if (!isLiveMode && ctx.tools && typeof ctx.tools.register === 'function') {
             const shouldRegisterNativeCommandTool = !turnToolRegistered;
             extension.registerWorkshopTools(workshopCtx, buildWorkshopToolDeps(), ctx.tools);
             workshopToolsRegistered = true;

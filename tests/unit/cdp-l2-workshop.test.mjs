@@ -466,7 +466,7 @@ test('runIndependentAdapterValidator + packageEnterpriseAdapterPlugin verify L2 
     assert.equal(listed[0].customModuleCount, 1);
 
     const profilePkg = JSON.parse(readFileSync(join(profileDir, 'package.json'), 'utf8'));
-    assert.equal(profilePkg.dependencies['@worknerve-enterprise/acme-l2-custom'], '1.2.0');
+    assert.equal(profilePkg.dependencies['@worknerve-enterprise/acme-l2-custom'], `link:${packaged.pluginDir.replace(/\\/g, '/')}`);
     assert.ok(profilePkg.dsh.profile.bundles.includes('@worknerve-enterprise/acme-l2-custom'));
     assert.ok(existsSync(join(profileDir, 'node_modules', '@worknerve-enterprise', 'acme-l2-custom', 'index.mjs')));
   } finally {

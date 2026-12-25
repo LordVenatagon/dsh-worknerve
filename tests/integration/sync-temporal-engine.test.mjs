@@ -88,6 +88,7 @@ function createHostHarness(tempRoot, options = {}) {
         host: '127.0.0.1:43110',
         origin: 'http://127.0.0.1:43110',
         'sec-fetch-site': 'same-origin',
+        ...(method === 'POST' || method === 'DELETE' ? { 'x-worknerve-owner-action': '1' } : {}),
         ...(payloadBuf ? { 'content-type': 'application/json' } : {}),
         ...extraHeaders
       },

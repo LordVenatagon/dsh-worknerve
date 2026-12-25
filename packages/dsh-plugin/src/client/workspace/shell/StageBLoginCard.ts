@@ -33,23 +33,22 @@ export function createStageBLoginCard(React: WorkbenchReact) {
     const autoDetectAttemptedRef = React.useRef(false);
 
     // Silently probe & reuse local CLI credentials (`gh` / `glab` / `git`) once on mount
-    // without surfacing a noisy banner when zero local credentials are present.
+    // without blocking interactive login buttons or surfacing a noisy banner when zero match.
     React.useEffect(() => {
       if (autoDetectAttemptedRef.current) return;
       autoDetectAttemptedRef.current = true;
-      void state.runDetectLocalAuth().then(() => {
-        state.setBanner(prev => (prev?.tone === 'info' ? null : prev));
-      });
+      void state.runDetectLocalAuth({ silent: true });
     }, []);
 
     const renderInlineCredentialForm = (item: SourceRow, isBrowserAuth: boolean) => {
       const jenkinsHint = !isBrowserAuth && isJenkinsSource(item);
       const inputVal = state.secretInputs[item.sourceInstanceId] ?? '';
+      const isRowSaving = Boolean(state.savingBySource[item.sourceInstanceId]);
       return h('div', { className: 'wn-stageb-cred', 'data-stageb-cred-form': item.sourceInstanceId },
         isBrowserAuth && h('button', {
           type: 'button',
           className: 'wn-stageb-login-btn',
-          disabled: state.busy,
+          disabled: state.busy || isRowSaving,
           'data-cred-renew-browser': item.sourceInstanceId,
           onClick: () => void state.renewBrowserCookie(item)
         }, msg('浏览器一键登录')),
@@ -67,7 +66,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
             'data-cred-input': item.sourceInstanceId,
             onChange: (e: any) => state.setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: e.target.value })),
             onKeyDown: (e: KeyboardEvent) => {
-              if (e.key === 'Enter' && inputVal.trim() && !state.busy) {
+              if (e.key === 'Enter' && inputVal.trim() && !isRowSaving) {
                 e.preventDefault();
                 void state.saveCredential(item);
               }
@@ -76,11 +75,11 @@ export function createStageBLoginCard(React: WorkbenchReact) {
           h('button', {
             type: 'button',
             className: 'wn-stageb-save-btn',
-            disabled: state.busy || !inputVal.trim(),
+            disabled: isRowSaving || !inputVal.trim(),
             'data-stageb-save': item.sourceInstanceId,
             'data-cred-save': item.sourceInstanceId,
             onClick: () => void state.saveCredential(item)
-          }, msg('保存并同步'))),
+          }, isRowSaving ? msg('保存中…') : msg('保存并同步'))),
         jenkinsHint && h('small', {
           className: 'wn-stageb-hint',
           'data-jenkins-auth-hint': item.sourceInstanceId
@@ -136,7 +135,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                           !isPublic && h('button', {
                             type: 'button',
                             className: 'wn-stageb-override',
-                            disabled: state.busy,
+                            disabled: Boolean(state.savingBySource[item.sourceInstanceId]),
                             'data-stageb-override': item.sourceInstanceId,
                             'data-try-login-anyway': item.sourceInstanceId,
                             onClick: () => {
@@ -145,10 +144,12 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                                 return;
                               }
                               state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: true }));
-                              void state.runConnectBatch({
-                                allowUnreachableOverride: true,
-                                sourceIds: [item.sourceInstanceId]
-                              });
+                              if (isBrowserAuth) {
+                                void state.runConnectBatch({
+                                  allowUnreachableOverride: true,
+                                  sourceIds: [item.sourceInstanceId]
+                                });
+                              }
                             }
                           }, isExpanded ? msg('收起') : msg('仍尝试登录')))
                       : evaluation.kind === 'needs-login'
@@ -158,7 +159,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                             h('button', {
                               type: 'button',
                               className: 'wn-stageb-login-btn',
-                              disabled: state.busy,
+                              disabled: isBrowserAuth ? state.busy : Boolean(state.savingBySource[item.sourceInstanceId]),
                               'data-stageb-login': item.sourceInstanceId,
                               onClick: () => {
                                 if (isBrowserAuth) {

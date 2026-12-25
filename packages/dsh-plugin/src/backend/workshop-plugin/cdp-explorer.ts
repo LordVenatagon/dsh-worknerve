@@ -433,22 +433,45 @@ async function waitForDevToolsEndpoint(
   }
 }
 
+function isInternalBrowserTargetUrl(rawUrl: string | undefined): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const lower = rawUrl.trim().toLowerCase();
+  return (
+    lower.startsWith('edge://') ||
+    lower.startsWith('chrome://') ||
+    lower.startsWith('devtools://') ||
+    lower.startsWith('chrome-extension://') ||
+    lower.startsWith('extension://')
+  );
+}
+
 async function resolvePageTargetWsUrl(port: number, deadlineMs: number): Promise<string> {
   const listUrl = `http://127.0.0.1:${port}/json/list`;
   while (Date.now() < deadlineMs) {
     try {
       const res = await fetch(listUrl, { signal: AbortSignal.timeout(2_500) });
       if (res.ok) {
-        const targets = (await res.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
-        const pageTarget = targets.find(t => t.type === 'page' && typeof t.webSocketDebuggerUrl === 'string');
+        const targets = (await res.json()) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+        const pageTarget = targets.find(
+          t =>
+            t.type === 'page' &&
+            typeof t.webSocketDebuggerUrl === 'string' &&
+            !isInternalBrowserTargetUrl(t.url)
+        );
         if (pageTarget?.webSocketDebuggerUrl) {
           return pageTarget.webSocketDebuggerUrl;
         }
       }
-      const createRes = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+      let createRes = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
         method: 'PUT',
         signal: AbortSignal.timeout(2_500)
       }).catch(() => undefined);
+      if (createRes?.status === 405) {
+        createRes = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(2_500)
+        }).catch(() => undefined);
+      }
       if (createRes?.ok) {
         const created = (await createRes.json()) as { webSocketDebuggerUrl?: string };
         if (typeof created.webSocketDebuggerUrl === 'string') {
@@ -702,6 +725,7 @@ export async function exploreTargetWithCdp(
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
+    '--disable-fre',
     '--no-default-browser-check',
     '--disable-background-networking',
     '--disable-default-apps',

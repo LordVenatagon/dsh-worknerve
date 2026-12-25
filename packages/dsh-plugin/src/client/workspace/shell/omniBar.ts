@@ -109,18 +109,36 @@ function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
     const alternatives: WorkspaceAlternative[] = Array.isArray(raw.alternatives)
       ? raw.alternatives
           .filter((a: any) => a && typeof a.id === 'string')
-          .map((a: any) => ({
-            id: String(a.id),
-            title: String(a.title || a.id),
-            ...(typeof a.path === 'string' ? { path: a.path } : {})
-          }))
+          .map((a: any) => {
+            const altPath = typeof a.path === 'string' && a.path
+              ? a.path
+              : typeof a.cwd === 'string' && a.cwd
+                ? a.cwd
+                : undefined;
+            return {
+              id: String(a.id),
+              title: String(a.title || a.id),
+              ...(altPath ? { path: altPath } : {})
+            };
+          })
       : [];
+    const wsPath = typeof raw.workspacePath === 'string' && raw.workspacePath
+      ? raw.workspacePath
+      : typeof raw.path === 'string' && raw.path
+        ? raw.path
+        : typeof raw.cwd === 'string' && raw.cwd
+          ? raw.cwd
+          : undefined;
     return {
       intent,
       workspaceId: raw.workspaceId,
-      workspaceTitle: String(raw.workspaceTitle || (intent === 'observation' ? 'WorkNerve 业务观察' : raw.workspaceId)),
-      ...(typeof raw.workspacePath === 'string' ? { workspacePath: raw.workspacePath } : {}),
-      reason: String(raw.reason || (intent === 'observation' ? '业务查询默认进入独立观察空间，不污染代码仓库' : '匹配本地代码工作区')),
+      workspaceTitle: raw.workspaceTitle
+        ? term(String(raw.workspaceTitle))
+        : (intent === 'observation' ? msg('WorkNerve 业务观察') : raw.workspaceId),
+      ...(wsPath ? { workspacePath: wsPath } : {}),
+      reason: raw.reason
+        ? term(String(raw.reason))
+        : (intent === 'observation' ? msg('业务查询默认进入独立观察空间，不污染代码仓库') : msg('匹配本地代码工作区')),
       ...(typeof raw.observationWorkspaceId === 'string' ? { observationWorkspaceId: raw.observationWorkspaceId } : {}),
       alternatives
     };
@@ -128,21 +146,70 @@ function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
   if (Array.isArray(raw.candidates) && raw.candidates.length > 0) {
     const top = raw.candidates.find((c: any) => c.workspaceId === raw.matchedWorkspaceId) ?? raw.candidates[0];
     if (!top?.workspaceId) return null;
-    const isObs = String(top.title ?? '').includes('业务观察');
+    const topTitle = String(top.title ?? '');
+    const isObs = topTitle.includes('业务观察') || topTitle.includes('Observation');
+    const topPath = typeof top.path === 'string' && top.path
+      ? top.path
+      : typeof top.cwd === 'string' && top.cwd
+        ? top.cwd
+        : undefined;
     return {
       intent: isObs ? 'observation' : 'code-execution',
       workspaceId: String(top.workspaceId),
-      workspaceTitle: String(top.title || top.workspaceId),
-      ...(typeof top.cwd === 'string' ? { workspacePath: top.cwd } : {}),
-      reason: Array.isArray(top.reasons) && top.reasons[0] ? String(top.reasons[0]) : '自动匹配工作区',
-      alternatives: raw.candidates.map((c: any) => ({
-        id: String(c.workspaceId),
-        title: String(c.title || c.workspaceId),
-        ...(typeof c.cwd === 'string' ? { path: c.cwd } : {})
-      }))
+      workspaceTitle: top.title ? term(String(top.title)) : String(top.workspaceId),
+      ...(topPath ? { workspacePath: topPath } : {}),
+      reason: Array.isArray(top.reasons) && top.reasons[0] ? term(String(top.reasons[0])) : msg('自动匹配工作区'),
+      alternatives: raw.candidates.map((c: any) => {
+        const cPath = typeof c.path === 'string' && c.path
+          ? c.path
+          : typeof c.cwd === 'string' && c.cwd
+            ? c.cwd
+            : undefined;
+        return {
+          id: String(c.workspaceId),
+          title: String(c.title || c.workspaceId),
+          ...(cPath ? { path: cPath } : {})
+        };
+      })
     };
   }
   return null;
+}
+
+function localizeAskAnswer(answer: string, lang: string): string {
+  if (lang !== 'en' || !answer) return answer;
+  const direct = term(answer);
+  if (direct !== answer) return direct;
+  let m = /^已完成本机扫描：(\d+) 个已配置平台中 (\d+) 个可用(?:（新检测到 (\d+) 项本机凭据）)?。$/.exec(answer);
+  if (m) {
+    const det = m[3] ? ` (${m[3]} new local credential(s) detected)` : '';
+    return `Local scan complete: ${m[2]} of ${m[1]} configured platform(s) ready${det}.`;
+  }
+  m = /^已在本机检测到 (\d+) 个平台（(\d+) 个已有本机凭据），确认后将立即启用并自动同步。$/.exec(answer);
+  if (m) {
+    return `Detected ${m[1]} local platform(s) (${m[2]} with local credentials). Confirm to enable and sync automatically.`;
+  }
+  m = /^已在本机检测到 (\d+) 个平台（(\d+) 个已有本机凭据），启用工作坊插件后即可一键接入。$/.exec(answer);
+  if (m) {
+    return `Detected ${m[1]} local platform(s) (${m[2]} with local credentials). Enable the Workshop plugin to connect in one click.`;
+  }
+  m = /^连接方案未通过校验（(.+)），请检查输入的平台地址后重试。$/.exec(answer);
+  if (m) {
+    return `Connection plan validation failed (${m[1]}). Check the platform URLs and try again.`;
+  }
+  m = /^已生成包含 (\d+) 个平台的基础企业模板（(\d+) 个当前可达），可直接调整地址后确认启用。$/.exec(answer);
+  if (m) {
+    return `Generated starter enterprise template with ${m[1]} platform(s) (${m[2]} currently reachable). Adjust URLs if needed and confirm to enable.`;
+  }
+  m = /^已生成包含 (\d+) 个平台的企业连接方案（(\d+) 个当前可达），确认后将立即启用并在后台自动同步。$/.exec(answer);
+  if (m) {
+    return `Generated enterprise connection plan with ${m[1]} platform(s) (${m[2]} currently reachable). Confirm to enable and sync automatically.`;
+  }
+  m = /^已诊断 (\d+) 个数据源：(\d+) 个就绪，(\d+) 个需登录，(\d+) 个不可达。$/.exec(answer);
+  if (m) {
+    return `Diagnosed ${m[1]} source(s): ${m[2]} ready, ${m[3]} need sign-in, ${m[4]} unreachable.`;
+  }
+  return answer;
 }
 
 const FIRST_ASK_DONE_KEY = 'worknerve.firstAskDone.v1';
@@ -724,7 +791,7 @@ export function createOmniBar(React: WorkbenchReact) {
       if (routing?.observationWorkspaceId) {
         byId.set(routing.observationWorkspaceId, {
           id: routing.observationWorkspaceId,
-          title: 'WorkNerve 业务观察'
+          title: msg('WorkNerve 业务观察')
         });
       }
       if (routing?.workspaceId) {
@@ -738,12 +805,16 @@ export function createOmniBar(React: WorkbenchReact) {
         if (!byId.has(alt.id)) byId.set(alt.id, alt);
       }
       for (const ws of localWs) {
-        if (!byId.has(ws.workspaceId)) {
+        const wsPath = ws.path ?? ws.cwd;
+        const existing = byId.get(ws.workspaceId);
+        if (!existing) {
           byId.set(ws.workspaceId, {
             id: ws.workspaceId,
             title: ws.title,
-            ...(ws.cwd ? { path: ws.cwd } : {})
+            ...(wsPath ? { path: wsPath } : {})
           });
+        } else if (!existing.path && wsPath) {
+          byId.set(ws.workspaceId, { ...existing, path: wsPath });
         }
       }
       return [...byId.values()];
@@ -758,7 +829,8 @@ export function createOmniBar(React: WorkbenchReact) {
     const isObservationRoute = overrideWsId
       ? Boolean(
           (routing?.observationWorkspaceId && overrideWsId === routing.observationWorkspaceId) ||
-          activeWorkspace?.title.includes('业务观察')
+          activeWorkspace?.title.includes('业务观察') ||
+          activeWorkspace?.title.includes('Observation')
         )
       : (routing?.intent ?? 'observation') === 'observation';
 
@@ -1021,7 +1093,7 @@ export function createOmniBar(React: WorkbenchReact) {
             const active = safeCursor === idx;
             if (entry.entryKind === 'standalone') {
               const t = entry.task;
-              const owners = t.ownerIds.map(v.name).join('、');
+              const owners = t.ownerIds.map(v.name).join(language === 'en' ? ', ' : '、');
               const sub = [
                 msg('独立待办'),
                 t.taskType,
@@ -1080,7 +1152,7 @@ export function createOmniBar(React: WorkbenchReact) {
           actionLabel && h('span', {
             className: 'wn-omni-reply-action',
             'data-omni-map-action': reply?.mapAction.kind
-          }, actionLabel),
+          }, term(actionLabel)),
           !asking && reply && !reply.setupCard && h('button', {
             type: 'button',
             className: 'wn-omni-snooze',
@@ -1116,7 +1188,7 @@ export function createOmniBar(React: WorkbenchReact) {
                   reply.answer && (!reply.setupCard || reply.answer !== reply.setupCard.headline)
                 );
                 return [
-                  showAnswerLine && h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, reply.answer),
+                  showAnswerLine && h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, localizeAskAnswer(reply.answer, language)),
                   reply.setupCard && h(SetupTargetCard, {
                     key: 'setup-card',
                     setupCard: reply.setupCard,
@@ -1201,7 +1273,7 @@ export function createOmniBar(React: WorkbenchReact) {
                 onClick: () => { setOverrideWsId(ws.id); setWsMenuOpen(false); }
               },
                 h('span', { className: 'wn-omni-ws-meta' },
-                  h('strong', null, ws.title),
+                  h('strong', null, term(ws.title)),
                   ws.path && h('small', null, ws.path)),
                 selected && icon(h, 'check', 14));
             })),
@@ -1214,7 +1286,7 @@ export function createOmniBar(React: WorkbenchReact) {
             'data-tip': routeReason,
             onClick: () => setWsMenuOpen(prev => !prev)
           },
-            h('span', { className: 'wn-omni-route-label' }, activeWorkspace?.title || 'WorkNerve 业务观察'),
+            h('span', { className: 'wn-omni-route-label' }, activeWorkspace?.title ? term(activeWorkspace.title) : msg('WorkNerve 业务观察')),
             allWorkspaces.length > 1 && icon(h, 'chevron-down', 12)),
           h('button', {
             type: 'button',

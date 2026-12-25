@@ -10,11 +10,15 @@ import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -36,12 +40,14 @@ import {
 
 // Optional neutral schema example (never auto-installed or forced).
 export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
+  formatVersion: '1' as const,
   description: '基础企业 Adapter 模板（6 层零凭据骨架）：直接基于此结构按公司实际平台增删数据源、修改地址/项目/Job、调整关联规则与企业规范即可，无需从零手写。',
   packageId: 'enterprise.myorg.adapter',
   packageVersion: '1.0.0',
   scope: 'enterprise' as const,
   protocolVersion: '1.0.0-rc.2',
   sdkVersion: ADAPTER_SDK_VERSION,
+  plugins: [],
   topology: [
     {
       instanceId: 'portal-main',
@@ -91,6 +97,7 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
       scopeConfig: { baseUrl: 'https://jenkins.corp.internal', jobs: ['service-sit'], environment: 'SIT' }
     }
   ],
+  semantics: [],
   correlationRules: [
     {
       ruleId: 'corr-code-req',
@@ -106,6 +113,7 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
       evidenceRefs: ['starter-template']
     }
   ],
+  identityRules: [],
   standards: [
     {
       standardId: 'std-git-commit',
@@ -116,6 +124,8 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
       rules: ['提交信息格式：feat(<REQ-ID>): <摘要>', '合并前需通过对应环境构建检查']
     }
   ],
+  authorities: [],
+  consumptionHints: [],
   layers: [
     {
       layerId: 'enterprise-delivery-evidence',
@@ -128,7 +138,9 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
       groupKey: 'custom-layers',
       filter: { entityKinds: ['code.commit', 'code.merge-request', 'delivery.build', 'work.requirement'] }
     }
-  ]
+  ],
+  fixtures: [],
+  evidenceRefs: []
 });
 
 export const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -500,6 +512,24 @@ function detectActiveDshProfileDir(): string | undefined {
   return undefined;
 }
 
+function removeNodeModulesEntrySafely(targetNodeModDir: string, resolvedPluginDir: string): void {
+  const existingStat = lstatSync(targetNodeModDir, { throwIfNoEntry: false });
+  if (!existingStat) return;
+  if (existingStat.isSymbolicLink()) {
+    // NEVER call rmSync(..., { recursive: true }) on a symlink / Windows NTFS junction:
+    // inside Electron on Windows, recursive rmSync traverses junctions and wipes the target folder!
+    try {
+      unlinkSync(targetNodeModDir);
+    } catch {
+      rmdirSync(targetNodeModDir);
+    }
+    return;
+  }
+  if (resolve(targetNodeModDir) !== resolvedPluginDir) {
+    rmSync(targetNodeModDir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Registers a packaged `@worknerve-enterprise/<slug>` plugin directory into the
  * target (or auto-detected active) DSH profile so DSH loads it natively on boot.
@@ -520,13 +550,20 @@ export function registerPluginInDshProfile(params: Readonly<{
     const slug = params.pluginName.startsWith('@worknerve-enterprise/')
       ? params.pluginName.slice('@worknerve-enterprise/'.length)
       : slugifyPackageId(params.pluginName);
+    const resolvedPluginDir = resolve(params.pluginDir);
     const targetNodeModDir = join(profileDir, 'node_modules', '@worknerve-enterprise', slug);
-    rmSync(targetNodeModDir, { recursive: true, force: true });
+    removeNodeModulesEntrySafely(targetNodeModDir, resolvedPluginDir);
     mkdirSync(join(profileDir, 'node_modules', '@worknerve-enterprise'), { recursive: true });
-    cpSync(params.pluginDir, targetNodeModDir, { recursive: true });
+    if (resolve(targetNodeModDir) !== resolvedPluginDir) {
+      try {
+        symlinkSync(resolvedPluginDir, targetNodeModDir, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        cpSync(resolvedPluginDir, targetNodeModDir, { recursive: true });
+      }
+    }
 
     profilePkg.dependencies = profilePkg.dependencies ?? {};
-    profilePkg.dependencies[params.pluginName] = params.version;
+    profilePkg.dependencies[params.pluginName] = `link:${params.pluginDir.replace(/\\/g, '/')}`;
     profilePkg.dsh = profilePkg.dsh ?? {};
     profilePkg.dsh.profile = profilePkg.dsh.profile ?? {};
     const bundles: string[] = Array.isArray(profilePkg.dsh.profile.bundles)

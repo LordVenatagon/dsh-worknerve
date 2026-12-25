@@ -2,10 +2,10 @@
 // Parallel Topology Reachability Pre-Check & Local Git Workspace Inspection (ADR-0005).
 // Strictly scoped to manifest-declared `allowedHosts` — zero credential echo, zero Workshop deps.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import type { SourceTopologyInstance } from '@worknerve/contracts/adapter-sdk';
+import { scrubSecretText, type SourceTopologyInstance } from '@worknerve/contracts/adapter-sdk';
 import {
   createScopedHttpTransport,
   deriveBaseUrlFromTopology,
@@ -241,6 +241,47 @@ export function createCompositeEnterpriseTransport(endpoints: Readonly<Record<st
   };
 }
 
+function extractNormalizedHostPair(rawHostOrUrl: string | undefined): Readonly<{ rawHost: string; hostWithoutPort: string }> {
+  const trimmed = rawHostOrUrl?.trim() ?? '';
+  if (!trimmed) return { rawHost: '', hostWithoutPort: '' };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return {
+        rawHost: parsed.host.toLowerCase(),
+        hostWithoutPort: parsed.hostname.toLowerCase()
+      };
+    } catch (e) {
+      void e;
+    }
+  }
+  const cleanHost = (trimmed.split('/')[0] ?? '').trim().toLowerCase();
+  return {
+    rawHost: cleanHost,
+    hostWithoutPort: cleanHost.split(':')[0] ?? cleanHost
+  };
+}
+
+function envHostMatchesInstance(
+  companionEnvVars: readonly string[],
+  rawHost: string,
+  hostWithoutPort: string
+): boolean {
+  if (!rawHost && !hostWithoutPort) return false;
+  for (const envVar of companionEnvVars) {
+    const rawVal = process.env[envVar]?.trim();
+    if (!rawVal) continue;
+    const parsed = extractNormalizedHostPair(rawVal);
+    if (
+      (parsed.rawHost && parsed.rawHost === rawHost) ||
+      (parsed.hostWithoutPort && parsed.hostWithoutPort === hostWithoutPort)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function candidateEnvVarNamesForSource(inst: SourceTopologyInstance): readonly string[] {
   const names: string[] = [];
   const push = (n: string) => { if (n && !names.includes(n)) names.push(n); };
@@ -248,28 +289,157 @@ export function candidateEnvVarNamesForSource(inst: SourceTopologyInstance): rea
   const upperAlnum = inst.sourceInstanceId.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (upperUnderscore) push(`WORKNERVE_TOKEN_${upperUnderscore}`);
   if (upperAlnum && upperAlnum !== upperUnderscore) push(`WORKNERVE_TOKEN_${upperAlnum}`);
-  if (inst.pluginId === 'public.github') { push('GITHUB_TOKEN'); push('GH_TOKEN'); }
-  else if (inst.pluginId === 'public.gitlab') { push('GITLAB_TOKEN'); push('GL_TOKEN'); }
-  else if (inst.pluginId === 'public.jenkins') push('JENKINS_TOKEN');
-  else if (inst.pluginId === 'public.confluence') push('CONFLUENCE_TOKEN');
-  else if (inst.pluginId === 'public.mattermost') push('MATTERMOST_TOKEN');
+
+  const rawDeclaredHost = inst.allowedHosts[0]?.trim() ?? '';
+  const validHost = Boolean(rawDeclaredHost && SAFE_PROBABLE_HOST_RE.test(rawDeclaredHost));
+  const rawHost = validHost ? rawDeclaredHost.toLowerCase() : '';
+  const hostWithoutPort = rawHost ? (rawHost.split(':')[0] ?? rawHost) : '';
+
+  if (validHost) {
+    const rawHostKey = rawHost.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const hostOnlyKey = hostWithoutPort.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    if (rawHostKey) push(`WORKNERVE_TOKEN_HOST_${rawHostKey}`);
+    if (hostOnlyKey && hostOnlyKey !== rawHostKey) push(`WORKNERVE_TOKEN_HOST_${hostOnlyKey}`);
+    if (hostOnlyKey) {
+      if (inst.pluginId === 'public.github') {
+        push(`GITHUB_TOKEN_${hostOnlyKey}`);
+        push(`GH_TOKEN_${hostOnlyKey}`);
+      } else if (inst.pluginId === 'public.gitlab') {
+        push(`GITLAB_TOKEN_${hostOnlyKey}`);
+      } else if (inst.pluginId === 'public.jenkins') {
+        push(`JENKINS_TOKEN_${hostOnlyKey}`);
+      } else if (inst.pluginId === 'public.confluence') {
+        push(`CONFLUENCE_TOKEN_${hostOnlyKey}`);
+      } else if (inst.pluginId === 'public.mattermost') {
+        push(`MATTERMOST_TOKEN_${hostOnlyKey}`);
+      }
+    }
+  }
+
+  // Scope generic environment variables strictly to matching public SaaS hosts
+  // or explicit companion host env vars — never attach generic tokens blindly
+  // to unrelated intranet/enterprise hostnames.
+  if (inst.pluginId === 'public.github') {
+    if (
+      hostWithoutPort === 'github.com' ||
+      hostWithoutPort === 'api.github.com' ||
+      hostWithoutPort.endsWith('.github.com')
+    ) {
+      push('GITHUB_TOKEN');
+      push('GH_TOKEN');
+    } else if (validHost && envHostMatchesInstance(['GH_HOST'], rawHost, hostWithoutPort)) {
+      push('GH_ENTERPRISE_TOKEN');
+    }
+  } else if (inst.pluginId === 'public.gitlab') {
+    if (
+      hostWithoutPort === 'gitlab.com' ||
+      hostWithoutPort.endsWith('.gitlab.com') ||
+      (validHost && envHostMatchesInstance(['GITLAB_HOST', 'GLAB_HOST', 'GITLAB_URL'], rawHost, hostWithoutPort))
+    ) {
+      push('GITLAB_TOKEN');
+      push('GL_TOKEN');
+    }
+  } else if (inst.pluginId === 'public.jenkins') {
+    if (validHost && envHostMatchesInstance(['JENKINS_URL', 'JENKINS_HOST'], rawHost, hostWithoutPort)) {
+      push('JENKINS_TOKEN');
+    }
+  } else if (inst.pluginId === 'public.confluence') {
+    if (
+      hostWithoutPort.endsWith('.atlassian.net') ||
+      (validHost && envHostMatchesInstance(['CONFLUENCE_URL', 'CONFLUENCE_HOST'], rawHost, hostWithoutPort))
+    ) {
+      push('CONFLUENCE_TOKEN');
+    }
+  } else if (inst.pluginId === 'public.mattermost') {
+    if (
+      hostWithoutPort === 'mattermost.com' ||
+      hostWithoutPort.endsWith('.cloud.mattermost.com') ||
+      (validHost && envHostMatchesInstance(['MATTERMOST_URL', 'MATTERMOST_HOST'], rawHost, hostWithoutPort))
+    ) {
+      push('MATTERMOST_TOKEN');
+    }
+  }
   return names;
 }
 
-export function detectSingleTokenSourceCredential(
+function execFileAsyncBounded(
+  cmd: string,
+  args: readonly string[],
+  options?: Readonly<{ timeoutMs?: number; input?: string; env?: NodeJS.ProcessEnv }>
+): Promise<string | undefined> {
+  const timeoutMs = options?.timeoutMs ?? 2_500;
+  return new Promise(resolvePromise => {
+    let settled = false;
+    let child: ReturnType<typeof execFile> | undefined;
+    const finish = (value: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      resolvePromise(value);
+    };
+    const hardTimer = setTimeout(() => {
+      try {
+        child?.stdin?.destroy();
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
+        child?.kill();
+      } catch (e) {
+        void e;
+      }
+      finish(undefined);
+    }, timeoutMs + 150);
+    if (typeof hardTimer.unref === 'function') hardTimer.unref();
+
+    try {
+      child = execFile(
+        cmd,
+        [...args],
+        {
+          windowsHide: true,
+          timeout: timeoutMs,
+          maxBuffer: 256 * 1024,
+          encoding: 'utf8',
+          env: options?.env ?? buildCleanSubprocessEnv()
+        },
+        (err, stdout) => {
+          if (err) return finish(undefined);
+          finish(typeof stdout === 'string' ? stdout : String(stdout ?? ''));
+        }
+      );
+      if (options?.input !== undefined && child.stdin) {
+        child.stdin.on('error', () => {
+          /* ignore EPIPE if subprocess exits before reading stdin */
+        });
+        child.stdin.end(options.input, 'utf8');
+      } else {
+        child.stdin?.end();
+      }
+    } catch (e) {
+      void e;
+      finish(undefined);
+    }
+  });
+}
+
+export async function detectSingleTokenSourceCredential(
   inst: SourceTopologyInstance
-): Readonly<{ matched: true; secret: string; channel: string; reason: string } | { matched: false; reason: string }> {
+): Promise<Readonly<{ matched: true; secret: string; channel: string; reason: string } | { matched: false; reason: string }>> {
   const rawHost = inst.allowedHosts[0]?.trim() ?? '';
   if (!rawHost || !SAFE_PROBABLE_HOST_RE.test(rawHost)) return { matched: false, reason: '未声明有效目标主机' };
   const lowerHost = rawHost.toLowerCase();
   const hostWithoutPort = lowerHost.split(':')[0] ?? lowerHost;
+  const upperUnderscore = inst.sourceInstanceId.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 
   for (const envName of candidateEnvVarNamesForSource(inst)) {
     const val = process.env[envName]?.trim();
     if (val && val.length > 0) {
       let secret = val;
       if (inst.pluginId === 'public.jenkins' && !secret.includes(':')) {
-        const jUser = (process.env.JENKINS_USER ?? process.env.JENKINS_USERNAME)?.trim();
+        const scopedUser = upperUnderscore ? process.env[`WORKNERVE_USER_${upperUnderscore}`]?.trim() : undefined;
+        const genericUser = envHostMatchesInstance(['JENKINS_URL', 'JENKINS_HOST'], lowerHost, hostWithoutPort)
+          ? (process.env.JENKINS_USER ?? process.env.JENKINS_USERNAME)?.trim()
+          : undefined;
+        const jUser = scopedUser || genericUser;
         if (jUser) secret = `${jUser}:${secret}`;
       }
       return { matched: true, secret, channel: `env:${envName}`, reason: `已复用本机环境变量 ${envName}` };
@@ -280,36 +450,52 @@ export function detectSingleTokenSourceCredential(
     const ghesHost = resolveGitHubEnterpriseHost(rawHost);
     const ghArgs = ghesHost ? ['auth', 'token', '--hostname', ghesHost] : ['auth', 'token'];
     const ghEnv: Record<string, string> = { GH_PROMPT_DISABLED: '1', ...(ghesHost ? { GH_HOST: ghesHost } : {}) };
-    try {
-      const out = execFileSync('gh', ghArgs, {
-        windowsHide: true, timeout: 2500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: buildCleanSubprocessEnv(ghEnv)
-      }).trim();
-      if (out.length > 0) {
-        return { matched: true, secret: out, channel: 'cli:gh', reason: ghesHost ? `已复用本机 GitHub CLI (${ghesHost}) 登录态` : '已复用本机 GitHub CLI 登录态' };
-      }
-    } catch (e) { void e; }
-  }
-
-  if (inst.pluginId === 'public.gitlab') {
-    for (const candidateHost of rawHost === hostWithoutPort ? [rawHost] : [rawHost, hostWithoutPort]) {
-      try {
-        const out = execFileSync('glab', ['config', 'get', 'token', '--host', candidateHost], {
-          windowsHide: true, timeout: 2500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: buildCleanSubprocessEnv({ GLAB_NO_PROMPT: '1' })
-        }).trim();
-        if (out.length > 0) return { matched: true, secret: out, channel: 'cli:glab', reason: '已复用本机 GitLab CLI 登录态' };
-      } catch (e) { void e; }
+    const ghOut = (await execFileAsyncBounded('gh', ghArgs, {
+      timeoutMs: 2_500,
+      env: buildCleanSubprocessEnv(ghEnv)
+    }))?.trim();
+    if (ghOut && ghOut.length > 0) {
+      return {
+        matched: true,
+        secret: ghOut,
+        channel: 'cli:gh',
+        reason: ghesHost ? `已复用本机 GitHub CLI (${ghesHost}) 登录态` : '已复用本机 GitHub CLI 登录态'
+      };
     }
   }
 
-  try {
-    const out = execFileSync('git', ['credential', 'fill'], {
-      input: `protocol=https\nhost=${rawHost}\n\n`,
-      windowsHide: true, timeout: 2500, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'],
-      env: buildCleanSubprocessEnv({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GCM_GUI_PROMPT: 'false', SSH_ASKPASS_REQUIRE: 'never' })
-    });
+  if (inst.pluginId === 'public.gitlab') {
+    const candidateHosts = rawHost === hostWithoutPort ? [rawHost] : [rawHost, hostWithoutPort];
+    const glabOutputs = await Promise.all(
+      candidateHosts.map(candidateHost =>
+        execFileAsyncBounded('glab', ['config', 'get', 'token', '--host', candidateHost], {
+          timeoutMs: 2_500,
+          env: buildCleanSubprocessEnv({ GLAB_NO_PROMPT: '1' })
+        })
+      )
+    );
+    for (const rawOut of glabOutputs) {
+      const out = rawOut?.trim();
+      if (out && out.length > 0) {
+        return { matched: true, secret: out, channel: 'cli:glab', reason: '已复用本机 GitLab CLI 登录态' };
+      }
+    }
+  }
+
+  const gitCredOut = await execFileAsyncBounded('git', ['credential', 'fill'], {
+    input: `protocol=https\nhost=${rawHost}\n\n`,
+    timeoutMs: 2_500,
+    env: buildCleanSubprocessEnv({
+      GIT_TERMINAL_PROMPT: '0',
+      GCM_INTERACTIVE: 'never',
+      GCM_GUI_PROMPT: 'false',
+      SSH_ASKPASS_REQUIRE: 'never'
+    })
+  });
+  if (gitCredOut) {
     let username = '';
     let password = '';
-    for (const line of out.split(/\r?\n/)) {
+    for (const line of gitCredOut.split(/\r?\n/)) {
       const eq = line.indexOf('=');
       if (eq <= 0) continue;
       const k = line.slice(0, eq).trim();
@@ -322,7 +508,7 @@ export function detectSingleTokenSourceCredential(
       const secret = isBasic && username.length > 0 && !password.includes(':') ? `${username}:${password}` : password;
       return { matched: true, secret, channel: 'git-credential', reason: '已复用本机 Git 凭据' };
     }
-  } catch (e) { void e; }
+  }
 
   return { matched: false, reason: '未在本机检测到已有凭据' };
 }
@@ -394,6 +580,32 @@ export function createReachabilityChecker(params: Readonly<{ getTopology: () => 
   return Object.freeze({ checkTopologyReachability, invalidate: () => { cache = undefined; } });
 }
 
+export function sanitizeGitRemoteUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let stripped = trimmed;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.password.length > 0) {
+        parsed.username = '';
+        parsed.password = '';
+      } else if (parsed.username && /^(?:ghp|gho|ghu|ghs|ghr|glpat)[_-]/i.test(parsed.username)) {
+        parsed.username = '';
+      }
+      stripped = parsed.toString();
+    } catch (e) {
+      void e;
+      stripped = trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/\s]+@/i, '$1');
+    }
+  } else {
+    stripped = trimmed
+      .replace(/^[^/\s:@]+:[^/\s@]+@/, '')
+      .replace(/^(?:ghp|gho|ghu|ghs|ghr|glpat)[_-][A-Za-z0-9_-]+@/i, '');
+  }
+  return scrubSecretText(stripped);
+}
+
 export function createWorkspaceGitInspector(fsOps: HostFsOps) {
   const gitInfoCache = new Map<string, { at: number; info: WorkspaceGitInfo }>();
   const runGit = (cwd: string, args: readonly string[]) =>
@@ -405,10 +617,21 @@ export function createWorkspaceGitInspector(fsOps: HostFsOps) {
     const now = Date.now();
     if (cached && now - cached.at < 5000) return cached.info;
     try {
-      const branch = runGit(cwd, ['branch', '--show-current']).trim();
-      let remoteUrl = '';
-      try { remoteUrl = runGit(cwd, ['config', '--get', 'remote.origin.url']).trim(); } catch (e) { void e; }
-      const repoName = remoteUrl ? remoteUrl.replace(/\.git$/i, '').split(/[/:]/).filter(Boolean).pop() : undefined;
+      const branch = scrubSecretText(runGit(cwd, ['branch', '--show-current']).trim());
+      let rawRemoteUrl = '';
+      try { rawRemoteUrl = runGit(cwd, ['config', '--get', 'remote.origin.url']).trim(); } catch (e) { void e; }
+      const remoteUrl = rawRemoteUrl ? sanitizeGitRemoteUrl(rawRemoteUrl) : '';
+      const repoName = remoteUrl
+        ? scrubSecretText(
+            remoteUrl
+              .replace(/[?#].*$/, '')
+              .replace(/\/+$/, '')
+              .replace(/\.git$/i, '')
+              .split(/[/:]/)
+              .filter(Boolean)
+              .pop() ?? ''
+          ) || undefined
+        : undefined;
       const info: WorkspaceGitInfo = Object.freeze({
         isGitRepo: true,
         ...(branch ? { branch } : {}),
@@ -428,7 +651,7 @@ export function createWorkspaceGitInspector(fsOps: HostFsOps) {
   function inspectWorkspaceGitActivity(cwd: string): WorkspaceGitActivity {
     if (!cwd || !fsOps.existsSync(cwd)) return Object.freeze({ isGitRepo: false, changedFiles: Object.freeze([]) });
     try {
-      const branch = runGit(cwd, ['branch', '--show-current']).trim();
+      const branch = scrubSecretText(runGit(cwd, ['branch', '--show-current']).trim());
       let latestCommitSha: string | undefined;
       let latestCommitSubject: string | undefined;
       try {
@@ -436,7 +659,7 @@ export function createWorkspaceGitInspector(fsOps: HostFsOps) {
         if (logLine) {
           const [sha, subj] = logLine.split('\x1f');
           if (sha) latestCommitSha = sha.trim().slice(0, 12);
-          if (subj) latestCommitSubject = subj.trim().slice(0, 140);
+          if (subj) latestCommitSubject = scrubSecretText(subj.trim()).slice(0, 140);
         }
       } catch (e) { void e; }
       let changedFiles: string[] = [];

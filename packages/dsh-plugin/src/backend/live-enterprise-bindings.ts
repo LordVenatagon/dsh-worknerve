@@ -7,6 +7,7 @@
 // Strictly fail-closed on revocation; zero secrets ever enter context; host artifacts
 // never alter official enterprise completion.
 
+import { scrubSecretText } from '@worknerve/contracts/adapter-sdk';
 import type {
   AskMapSetupCard,
   BindingAction,
@@ -162,10 +163,24 @@ function isOpenEndedAnalyticalQuestion(prompt: string, action: AskMapAction): bo
   return true;
 }
 
+function scrubArtifactSnippet(value: string): string {
+  if (!value) return '';
+  return scrubSecretText(value)
+    .replace(
+      /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|API_KEY|COOKIE)\s*=\s*)(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`|[^\s,;'"}]+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(--(?:token|password|secret|api-key|apikey|pat)(?:=|\s+))(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`|[^\s,;'"}]+)/gi,
+      '$1[REDACTED]'
+    );
+}
+
 function extractPrArtifactsFromText(text: string, out: Map<string, { ref: string; label: string }>): void {
   if (!text) return;
   for (const match of text.matchAll(PR_URL_RE)) {
-    const url = match[0].replace(/[.,;:!?]+$/, '');
+    const rawUrl = match[0].replace(/[.,;:!?]+$/, '');
+    const url = scrubArtifactSnippet(rawUrl);
     const numMatch = /\/(?:pull|merge_requests)\/(\d+)/i.exec(url);
     const kindTag = /\/-\/merge_requests\//i.test(url) ? 'MR !' : 'PR #';
     const key = numMatch ? `${kindTag}${numMatch[1]}` : url.slice(-40);
@@ -173,12 +188,14 @@ function extractPrArtifactsFromText(text: string, out: Map<string, { ref: string
     void key;
   }
   for (const match of text.matchAll(GH_PR_CREATE_RE)) {
-    const cmd = match[0].trim();
-    const titleMatch = /--title(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cmd);
-    const title = titleMatch?.[1] ?? titleMatch?.[2] ?? titleMatch?.[3];
-    const ref = `cmd:${cmd.slice(0, 80)}`;
+    const cleanCmd = scrubArtifactSnippet(match[0].trim());
+    const titleMatch = /--title(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(cleanCmd);
+    const rawTitle = titleMatch?.[1] ?? titleMatch?.[2] ?? titleMatch?.[3];
+    const cleanTitle = rawTitle ? scrubArtifactSnippet(rawTitle) : undefined;
+    const cliLabel = /^glab\b/i.test(cleanCmd) ? 'glab mr create' : 'gh pr create';
+    const ref = `cmd:${cleanCmd.slice(0, 80)}`;
     if (out.size === 0 && !out.has(ref)) {
-      out.set(ref, { ref, label: title ? `gh pr create「${title.slice(0, 60)}」` : 'gh pr create 命令执行' });
+      out.set(ref, { ref, label: cleanTitle ? `${cliLabel}「${cleanTitle.slice(0, 60)}」` : `${cliLabel} 命令执行` });
     }
   }
 }
@@ -574,10 +591,13 @@ export function createLiveEnterpriseBindings(
           artifactId: `${sessionId}:branch:${git.branch}`, sessionId, workspaceId: verified.workspaceId,
           targetId, kind: 'branch', label: `Host分支 ${git.branch}（本机执行痕迹，非企业官方完成）`, ref: git.branch, observedAt: now
         }).ok) recorded += 1;
-        if (git.latestCommitSha && enterprise.recordHostArtifact({
-          artifactId: `${sessionId}:commit:${git.latestCommitSha}`, sessionId, workspaceId: verified.workspaceId,
-          targetId, kind: 'commit', label: `Host提交 ${git.latestCommitSha}${git.latestCommitSubject ? ` · ${git.latestCommitSubject}` : ''}（本机执行痕迹）`, ref: git.latestCommitSha, observedAt: now
-        }).ok) recorded += 1;
+        if (git.latestCommitSha) {
+          const cleanSubject = git.latestCommitSubject ? scrubArtifactSnippet(git.latestCommitSubject) : '';
+          if (enterprise.recordHostArtifact({
+            artifactId: `${sessionId}:commit:${git.latestCommitSha}`, sessionId, workspaceId: verified.workspaceId,
+            targetId, kind: 'commit', label: `Host提交 ${git.latestCommitSha}${cleanSubject ? ` · ${cleanSubject}` : ''}（本机执行痕迹）`, ref: git.latestCommitSha, observedAt: now
+          }).ok) recorded += 1;
+        }
         if (git.changedFiles.length > 0) {
           const sample = git.changedFiles.slice(0, 5).join(', ');
           if (enterprise.recordHostArtifact({
@@ -593,9 +613,12 @@ export function createLiveEnterpriseBindings(
       const prHits = new Map<string, { ref: string; label: string }>();
       for (const ev of events.slice(-40)) extractPrArtifactsFromText(collectTextFromEvent(ev), prHits);
       for (const [prKey, hit] of prHits) {
+        const cleanKey = scrubArtifactSnippet(prKey);
+        const cleanLabel = scrubArtifactSnippet(hit.label);
+        const cleanRef = scrubArtifactSnippet(hit.ref);
         if (enterprise.recordHostArtifact({
-          artifactId: `${sessionId}:pr:${prKey.slice(-48)}`, sessionId, workspaceId: verified.workspaceId,
-          targetId, kind: 'pr', label: `${hit.label}（本机执行痕迹，非企业官方完成）`, ref: hit.ref, observedAt: now
+          artifactId: `${sessionId}:pr:${cleanKey.slice(-48)}`, sessionId, workspaceId: verified.workspaceId,
+          targetId, kind: 'pr', label: `${cleanLabel}（本机执行痕迹，非企业官方完成）`, ref: cleanRef, observedAt: now
         }).ok) recorded += 1;
       }
     } catch { /* isolate session transcript scan */ }
@@ -1372,12 +1395,24 @@ export function createLiveEnterpriseBindings(
       } catch { return {}; }
     };
     const sameOriginLocal = (req: any): boolean => {
+      const hasCsrfHeader =
+        req.headers?.['x-worknerve-owner-action'] === '1' ||
+        req.headers?.['x-worknerve-control'] === '1';
+      if (!hasCsrfHeader) return false;
       const secFetch = req.headers?.['sec-fetch-site'];
-      if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
       const origin = req.headers?.origin;
-      if (typeof origin !== 'string' || !origin) return true;
-      return origin === 'http://' + req.headers?.host || origin === 'https://' + req.headers?.host ||
-        /^(?:app|dsh|electron|file):\/\//i.test(origin) || (origin === 'null' && req.headers?.['x-worknerve-control'] === '1');
+      const host = req.headers?.host;
+      if (typeof origin === 'string' && origin.length > 0) {
+        if (typeof host === 'string' && host.length > 0 && (origin === 'http://' + host || origin === 'https://' + host)) {
+          if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
+          return true;
+        }
+        if (typeof secFetch === 'string' && secFetch === 'cross-site') return false;
+        if (origin === 'null' || /^(?:app|dsh|electron|file):\/\//i.test(origin)) return true;
+        return false;
+      }
+      if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
+      return true;
     };
 
     ctx.effect(() => ctx.webServer.register({
