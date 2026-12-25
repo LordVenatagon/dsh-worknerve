@@ -252,8 +252,16 @@ export function createConnectionPopover(React: WorkbenchReact) {
                     showForm && renderInlineCredentialStrip(item));
                 }))),
 
-        onOpenSpaceDrawer && h('footer', { className: 'wn-ap-foot' },
-          h('button', {
+        (Boolean(state.isInstalled && state.workshopPluginActive !== false && startChatAction) || Boolean(onOpenSpaceDrawer)) && h('footer', { className: 'wn-ap-foot' },
+          state.isInstalled && state.workshopPluginActive !== false && startChatAction && h('button', {
+            type: 'button',
+            className: 'wn-ap-foot-link',
+            'data-start-workshop-chat': '',
+            onClick: startChatAction
+          },
+            h('span', null, msg('新增或调整平台')),
+            icon(h, 'plus', 13)),
+          onOpenSpaceDrawer && h('button', {
             type: 'button',
             className: 'wn-ap-foot-link',
             'data-open-space-drawer': '',

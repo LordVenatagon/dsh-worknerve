@@ -7,11 +7,12 @@
 //      Atlas brief reply card in the Right Reading Lane (`top: 148px; right: 14px`) below the Date Ruler
 //      while synchronizing the map camera/scope in real time, with 1-click escalation to full DSH chat.
 
-import type { NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
+import type { AskMapSetupCard, NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, term } from '../i18n/locale.ts';
 import { kinds, keyOf, taskState, type Filter, type Place, type Target, type View } from '../domain/data.ts';
 import { icon } from './ui.ts';
+import { createSetupTargetCard, type ApplyCandidateResult } from './SetupTargetCard.ts';
 import {
   isTargetAlertSnoozed,
   snoozeTargetAlert,
@@ -55,9 +56,17 @@ export type OmniMapAction =
   | { kind: 'reset'; label: string }
   | { kind: 'none' };
 
+export type ExternalPromptSignal = Readonly<{
+  id: number;
+  prompt?: string;
+  autoRun?: boolean;
+}>;
+
 type AskMapReply = Readonly<{
   question: string;
+  mode?: 'setup' | 'map';
   answer: string;
+  setupCard?: AskMapSetupCard;
   highlights: readonly OmniHighlight[];
   mapAction: OmniMapAction;
   suggestedWorkspace: RoutingSuggestion | null;
@@ -79,9 +88,13 @@ export interface OmniBarProps {
   rightLaneBlocked?: boolean;
   hidden?: boolean;
   focusSignal: number;
+  externalPromptSignal?: ExternalPromptSignal;
   onVisit: (target: Target & { snippet?: string }) => void;
   onOpenStandalone: (taskId?: string) => void;
   onMapAction?: (action: OmniMapAction) => void;
+  onSetupApplied?: (result: ApplyCandidateResult) => void;
+  onOpenWorkshop?: () => void;
+  onEscalateWorkshop?: () => void;
 }
 
 export interface OmniBarParts {
@@ -132,7 +145,7 @@ function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
   return null;
 }
 
-const NL_QUESTION_RE = /[?？]|什么|哪些|进展|进度|风险|阻塞|卡住|延期|超期|改期|怎么|为什么|帮我|查看|汇总|总结|概览|总览|待办|我的|变化|动态|重置|全图|检查|分析|排查|代码|单测|\b(what|how|why|which|risk|blocked|overdue|delay|status|summary|progress|overview|my|mine|todo|standalone|recent|change|reset|check|test|fix)\b/i;
+const NL_QUESTION_RE = /https?:\/\/|[?？]|什么|哪些|进展|进度|风险|阻塞|卡住|延期|超期|改期|怎么|为什么|帮我|查看|汇总|总结|概览|总览|待办|我的|变化|动态|重置|全图|检查|分析|排查|代码|单测|接入|连接|扫描|探测|模板|新增|添加|调整|平台|配置|\b(what|how|why|which|risk|blocked|overdue|delay|status|summary|progress|overview|my|mine|todo|standalone|recent|change|reset|check|test|fix|connect|scan|setup|template|gitlab|jenkins|confluence|mattermost)\b/i;
 
 function looksLikeQuestion(text: string, entries: readonly OmniEntry[]): boolean {
   if (!text) return false;
@@ -265,6 +278,7 @@ function buildSessionCarryOver(
 
 export function createOmniBar(React: WorkbenchReact) {
   const h = React.createElement;
+  const SetupTargetCard = createSetupTargetCard(React);
 
   const upArrowIcon = () => h('svg', {
     width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none',
@@ -285,14 +299,19 @@ export function createOmniBar(React: WorkbenchReact) {
     rightLaneBlocked = false,
     hidden = false,
     focusSignal,
+    externalPromptSignal,
     onVisit,
     onOpenStandalone,
-    onMapAction
+    onMapAction,
+    onSetupApplied,
+    onOpenWorkshop,
+    onEscalateWorkshop
   }: OmniBarProps): OmniBarParts {
     const inputRef = React.useRef<HTMLInputElement | null>(null);
     const capsuleRef = React.useRef<HTMLDivElement | null>(null);
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
     const askAbortRef = React.useRef<AbortController | null>(null);
+    const lastExternalSignalRef = React.useRef(0);
     const [query, setQuery] = React.useState('');
     const [open, setOpen] = React.useState(false);
     const [cursor, setCursor] = React.useState(0);
@@ -318,6 +337,31 @@ export function createOmniBar(React: WorkbenchReact) {
         inputRef.current?.select();
       });
     }, [focusSignal, hidden]);
+
+    // External in-place prompt trigger (e.g. ConnectionPopover `新增或调整平台`) focuses or runs in place.
+    React.useEffect(() => {
+      if (!externalPromptSignal || externalPromptSignal.id <= 0 || hidden) return;
+      if (lastExternalSignalRef.current === externalPromptSignal.id) return;
+      lastExternalSignalRef.current = externalPromptSignal.id;
+      setWsMenuOpen(false);
+      const nextPrompt = externalPromptSignal.prompt?.trim() ?? '';
+      if (nextPrompt && externalPromptSignal.autoRun) {
+        setQuery(nextPrompt);
+        void askMap(nextPrompt);
+        requestAnimationFrame(() => inputRef.current?.focus());
+        return;
+      }
+      if (typeof externalPromptSignal.prompt === 'string') {
+        setQuery(externalPromptSignal.prompt);
+        setCursor(0);
+        setUserNavigated(false);
+      }
+      setOpen(true);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        if (!externalPromptSignal.prompt) inputRef.current?.select();
+      });
+    }, [externalPromptSignal, hidden]);
 
     // Right-lane mutual exclusion: auto-dismiss brief reply card when AdapterPopover or Inspector opens.
     React.useEffect(() => {
@@ -470,15 +514,18 @@ export function createOmniBar(React: WorkbenchReact) {
         }
         const body = await res.json().catch(() => null);
         if (ac.signal.aborted) return;
-        if (body && typeof body.answer === 'string') {
+        const rawSetupCard = body && body.setupCard && typeof body.setupCard === 'object' && typeof body.setupCard.kind === 'string'
+          ? (body.setupCard as AskMapSetupCard)
+          : undefined;
+        if (body && (typeof body.answer === 'string' || rawSetupCard)) {
           const mapAction: OmniMapAction = body.mapAction && typeof body.mapAction.kind === 'string'
             ? body.mapAction
             : { kind: 'none' };
           const rawQualityNote = typeof body.dataQualityNote === 'string' && body.dataQualityNote.trim()
             ? body.dataQualityNote.trim()
             : undefined;
-          let cleanAnswer = body.answer.trim();
-          if (rawQualityNote) {
+          let cleanAnswer = typeof body.answer === 'string' ? body.answer.trim() : '';
+          if (rawQualityNote && cleanAnswer) {
             const deduped = cleanAnswer
               .split('\n')
               .filter((line: string) => line.trim() !== rawQualityNote)
@@ -486,9 +533,14 @@ export function createOmniBar(React: WorkbenchReact) {
               .trim();
             if (deduped) cleanAnswer = deduped;
           }
+          const mode: 'setup' | 'map' | undefined = body.mode === 'setup' || body.mode === 'map'
+            ? body.mode
+            : undefined;
           const parsedReply: AskMapReply = {
             question: q,
+            ...(mode ? { mode } : {}),
             answer: cleanAnswer,
+            ...(rawSetupCard ? { setupCard: rawSetupCard } : {}),
             highlights: Array.isArray(body.highlights) ? body.highlights : [],
             mapAction,
             suggestedWorkspace: normalizeRoutingResponse(body.suggestedWorkspace),
@@ -731,7 +783,7 @@ export function createOmniBar(React: WorkbenchReact) {
         'data-omni-input': '',
         'data-ask-input': '',
         value: query,
-        placeholder: msg('提问或定位需求、风险…'),
+        placeholder: msg('问需求进展、查风险，或输入平台地址接入新系统…'),
         'aria-label': msg('搜索业务对象'),
         'aria-expanded': showLocateDropdown,
         'aria-controls': !searchMenuOpen ? 'wn-results' : undefined,
@@ -845,7 +897,7 @@ export function createOmniBar(React: WorkbenchReact) {
             className: 'wn-omni-reply-action',
             'data-omni-map-action': reply?.mapAction.kind
           }, actionLabel),
-          !asking && reply && h('button', {
+          !asking && reply && !reply.setupCard && h('button', {
             type: 'button',
             className: 'wn-omni-snooze',
             'data-omni-snooze': '',
@@ -876,8 +928,23 @@ export function createOmniBar(React: WorkbenchReact) {
                 const visibleHighlights = reply.highlights.filter(item =>
                   !isTargetAlertSnoozed(item.id, currentRevisionKey)
                 );
+                const showAnswerLine = Boolean(
+                  reply.answer && (!reply.setupCard || reply.answer !== reply.setupCard.headline)
+                );
                 return [
-                  h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, reply.answer),
+                  showAnswerLine && h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, reply.answer),
+                  reply.setupCard && h(SetupTargetCard, {
+                    key: 'setup-card',
+                    setupCard: reply.setupCard,
+                    compact: true,
+                    onApplied: (result: ApplyCandidateResult) => {
+                      setReply(null);
+                      setWsMenuOpen(false);
+                      onSetupApplied?.(result);
+                    },
+                    onOpenConnections: onOpenWorkshop,
+                    onEscalate: onEscalateWorkshop ?? (native?.startSession ? () => void continueInFullChat() : undefined)
+                  }),
                   reply.dataQualityNote && h('small', { key: 'dq', className: 'wn-omni-reply-quality' }, reply.dataQualityNote),
                   visibleHighlights.length > 0 && h('div', { key: 'hl', className: 'wn-omni-chips' },
                     visibleHighlights.map(item =>
@@ -907,7 +974,7 @@ export function createOmniBar(React: WorkbenchReact) {
                 ];
               })()),
 
-        !asking && reply && native?.startSession && h('footer', { className: 'wn-omni-reply-foot' },
+        !asking && reply && !reply.setupCard && native?.startSession && h('footer', { className: 'wn-omni-reply-foot' },
           wsMenuOpen && allWorkspaces.length > 0 && h('div', {
             className: 'wn-omni-ws-menu',
             role: 'menu',

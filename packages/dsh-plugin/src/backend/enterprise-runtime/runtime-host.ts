@@ -9,14 +9,14 @@ import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findForbiddenSecretPath, isValidSha256Digest, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
-import type { NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
-import { buildMemberOnboardingChecklist, compileDeclarativeEndpoints, createConfluencePlugin, createGitHubPlugin, createGitLabPlugin, createICalendarPlugin, createJenkinsPlugin, createMattermostPlugin, createUnifiedBusinessContext, evaluateKnowledgeGuardTransition, openPersistentAdapterFoundation, planWorkshopUpdate, projectCustomLayers, projectEnterpriseToNextGen, resolveConfiguredPortalPlugins, validateSafeRollback, type BoundSourceInstance, type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseOptions, type BusinessTraverseResult, type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type HttpOperationEndpoint, type LocalCliProbeStatus, type MemberLocalCapabilities, type MemberOnboardingChecklist, type PersistentAdapterFoundation, type ProjectedContextAssets, type RollbackHistoryEntry, type RollbackValidationResult, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult, type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult, type WorkshopUpdatePlan } from '@worknerve/core/structure';
+import type { AskMapSetupCard, AskMapSetupPlatformItem, NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
+import { analyzeSetupIntent, assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, buildSetupAssemblyInput, compileDeclarativeEndpoints, createConfluencePlugin, createGitHubPlugin, createGitLabPlugin, createICalendarPlugin, createJenkinsPlugin, createMattermostPlugin, createUnifiedBusinessContext, deriveBaseUrlFromTopology, evaluateKnowledgeGuardTransition, openPersistentAdapterFoundation, planWorkshopUpdate, projectCustomLayers, projectEnterpriseToNextGen, resolveConfiguredPortalPlugins, validateSafeRollback, type BoundSourceInstance, type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseOptions, type BusinessTraverseResult, type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type HttpOperationEndpoint, type LocalCliProbeStatus, type MemberLocalCapabilities, type MemberOnboardingChecklist, type ParsedPlatformHint, type PersistentAdapterFoundation, type ProjectedContextAssets, type RollbackHistoryEntry, type RollbackValidationResult, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult, type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult, type WorkshopUpdatePlan } from '@worknerve/core/structure';
 import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import type { AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, type DynamicWorkshopBridge, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
 import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry } from './enterprise-http-router.ts';
-import { createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
+import { createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
 export { enterpriseBasePath, summarizeCorrelationGraph, type ApprovalRequestPayload, type BatchConnectResultItem, type CredentialPromptPayload, type EnterpriseBridgeEvent, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type MultiHopChainSummary, type PersistedSessionBindingRecord, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
@@ -37,10 +37,34 @@ export type EnterpriseStandardSummary = Readonly<{ id: string; category: string;
 export type EnterpriseTopologyHint = Readonly<{ sourceInstanceId: string; pluginId: string; label: string; projects: readonly string[]; jobs: readonly string[] }>;
 export type EnterpriseWorkshopOverview = Readonly<{ installedPackageId?: string; installedVersion?: string; installedPluginName?: string; workshopPluginActive: boolean; boundSourceCount: number; expiredAuthSources: readonly string[]; skills: readonly Readonly<{ name: string; description: string }>[]; layerCount: number }>;
 
+export type InPlaceSetupPromptOutcome =
+  | Readonly<{ handled: false }>
+  | Readonly<{ handled: true; ok: false; reason: 'revoked' | 'unavailable' }>
+  | Readonly<{ handled: true; ok: true; answer: string; setupCard: AskMapSetupCard }>;
+
+export type ApplySetupCandidateResult =
+  | Readonly<{
+      ok: true;
+      packageId: string;
+      packageVersion: string;
+      manifestDigest: string;
+      needsLoginSourceIds: readonly string[];
+      installedSources: readonly Readonly<{
+        sourceInstanceId: string;
+        pluginId: string;
+        label: string;
+        authMode: 'public' | 'token' | 'browser-session';
+        baseUrl: string | null;
+        status: 'ready' | 'action-required';
+      }>[];
+    }>
+  | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
+
 type BridgeRes<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
 export type EnterpriseWorkbenchBridge = Readonly<{
   consoleUrl: string; getSubject(): string; getActiveSubject(): string; getLlmMode(): 'live' | 'offline';
-  listAvailableSubjects(): readonly string[]; isAuthorized(subject?: string): boolean; getAuthGeneration(subject?: string): number;
+  listAvailableSubjects(): readonly string[]; isAuthorized(subject?: string): boolean; isExplicitlyRevoked(subject?: string): boolean; getAuthGeneration(subject?: string): number;
+  runInPlaceSetupPrompt(prompt: string, subject?: string, options?: Readonly<{ locale?: 'zh' | 'en' }>): Promise<InPlaceSetupPromptOutcome>;
   queryUnifiedWorkspace(subject?: string, options?: UnifiedBusinessQueryOptions): Readonly<{ ok: true; result: UnifiedBusinessQueryResult }> | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
   projectNextGen(subject?: string, priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>): Readonly<{ ok: true; projection: EnterpriseNextGenProjection }> | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
   traverse(startId: string, options?: BusinessTraverseOptions, subject?: string): BridgeRes<BusinessTraverseResult>;
@@ -330,6 +354,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const g = foundation.getGrant(subject);
       return g && g.active ? g : undefined;
     };
+    const isExplicitlyRevoked = (subject = activeSubject): boolean => {
+      if (closed) return true;
+      const g = foundation.getGrant(subject);
+      return Boolean(g && !g.active);
+    };
     const createScopedAbortController = () => {
       const controller = new AbortController();
       activeControllers.add(controller);
@@ -479,6 +508,438 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     const leaveSpaceBase = (subject: string) => { businessContext.leaveSpace(subject); syncRunner.clearSubjectSourceSyncState(subject); clearSubjectCookies(subject); };
     const leaveSpaceSync = (subject = activeSubject) => { leaveSpaceBase(subject); lifecycle.purgeSubjectBrowserProfileSync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
     const leaveSpaceAsync = async (subject = activeSubject) => { leaveSpaceBase(subject); await lifecycle.purgeSubjectBrowserProfileAsync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
+
+    const isLocalProbeHost = (host: string): boolean => {
+      const clean = host.toLowerCase().split(':')[0] ?? '';
+      return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+    };
+
+    const buildLocalScanProbeHints = (): readonly ParsedPlatformHint[] => {
+      const envUrl = (key: string): string | undefined => {
+        const val = process.env[key]?.trim();
+        return val && /^https?:\/\//i.test(val) ? val.replace(/\/+$/, '') : undefined;
+      };
+      return Object.freeze([
+        Object.freeze({ pluginId: 'public.github', sourceInstanceId: 'github-main', displayName: 'GitHub 代码与事项', baseUrl: envUrl('WORKNERVE_GITHUB_URL') ?? 'https://github.com', authMode: 'token' as const, capabilities: Object.freeze(['requirements.read', 'code.read']) }),
+        Object.freeze({ pluginId: 'public.gitlab', sourceInstanceId: 'gitlab-main', displayName: 'GitLab 代码仓', baseUrl: envUrl('WORKNERVE_GITLAB_URL') ?? envUrl('GITLAB_URL') ?? 'https://gitlab.com', authMode: 'token' as const, capabilities: Object.freeze(['code.read']) }),
+        Object.freeze({ pluginId: 'public.jenkins', sourceInstanceId: 'jenkins-main', displayName: 'Jenkins 构建发布', baseUrl: envUrl('WORKNERVE_JENKINS_URL') ?? envUrl('JENKINS_URL') ?? 'http://127.0.0.1:8080', authMode: 'token' as const, capabilities: Object.freeze(['deployments.read']) }),
+        Object.freeze({ pluginId: 'public.confluence', sourceInstanceId: 'confluence-main', displayName: 'Confluence 知识库', baseUrl: envUrl('WORKNERVE_CONFLUENCE_URL') ?? envUrl('CONFLUENCE_URL') ?? 'http://127.0.0.1:8090', authMode: 'token' as const, capabilities: Object.freeze(['requirements.read']) }),
+        Object.freeze({ pluginId: 'public.mattermost', sourceInstanceId: 'mattermost-main', displayName: 'Mattermost 协作频道', baseUrl: envUrl('WORKNERVE_MATTERMOST_URL') ?? envUrl('MATTERMOST_URL') ?? 'http://127.0.0.1:8065', authMode: 'token' as const, capabilities: Object.freeze(['tasks.read']) })
+      ]);
+    };
+
+    const capabilitiesForTopology = (inst: SourceTopologyInstance, hints?: readonly ParsedPlatformHint[]): readonly string[] => {
+      const matchedHint = hints?.find(h => h.sourceInstanceId === inst.sourceInstanceId || h.pluginId === inst.pluginId);
+      if (matchedHint && matchedHint.capabilities.length > 0) return matchedHint.capabilities;
+      const plugin = foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
+      if (plugin) {
+        const allowedOps = new Set(inst.allowedOperations);
+        const caps = plugin.manifest.capabilities.filter(c => c.operationKeys.some(op => allowedOps.has(op))).map(c => c.key);
+        if (caps.length > 0) return Object.freeze(caps);
+      }
+      return Object.freeze([...inst.allowedOperations]);
+    };
+
+    async function runInPlaceSetupPrompt(
+      prompt: string,
+      subject = activeSubject,
+      _options?: Readonly<{ locale?: 'zh' | 'en' }>
+    ): Promise<InPlaceSetupPromptOutcome> {
+      if (closed) return Object.freeze({ handled: true as const, ok: false as const, reason: 'unavailable' as const });
+      const targetSubject = subject || activeSubject;
+      if (isExplicitlyRevoked(targetSubject)) return Object.freeze({ handled: true as const, ok: false as const, reason: 'revoked' as const });
+
+      const installedPkg = foundation.assets.getEnterprisePackage();
+      const hasInstalledEnterprise = Boolean(installedPkg);
+      const activeGrant = getActiveGrant(targetSubject);
+      if (hasInstalledEnterprise && !activeGrant) return Object.freeze({ handled: true as const, ok: false as const, reason: 'revoked' as const });
+
+      const existingSources = [...topologyBySource.values()].map(inst => Object.freeze({
+        sourceInstanceId: inst.sourceInstanceId,
+        pluginId: inst.pluginId,
+        displayName: inst.label || inst.sourceInstanceId,
+        ...(deriveBaseUrlFromTopology(inst) ? { baseUrl: deriveBaseUrlFromTopology(inst) } : {})
+      }));
+      const analysis = analyzeSetupIntent(prompt, { hasInstalledEnterprise, existingSources });
+
+      if (analysis.kind === 'none') {
+        if (hasInstalledEnterprise) return Object.freeze({ handled: false as const });
+        if (!workshopPluginActive) {
+          return Object.freeze({
+            handled: true as const, ok: true as const,
+            answer: '尚未启用工作坊插件，暂无法生成新的企业连接方案。',
+            setupCard: Object.freeze({
+              kind: 'workshop-disabled' as const, headline: '尚未启用工作坊插件',
+              platforms: Object.freeze([]), canApprove: false,
+              nextStepHint: '请在 DSH 插件中启用「WorkNerve 企业工作坊」插件后重试，或点击「连接」使用已有团队连接包。'
+            })
+          });
+        }
+        return Object.freeze({
+          handled: true as const, ok: true as const,
+          answer: '请粘贴公司平台地址（如 GitLab / Jenkins / 需求门户），或点击下方按钮扫描本机或试用基础模板。',
+          setupCard: Object.freeze({
+            kind: 'local-scan' as const, headline: '开始连接你的企业研发空间',
+            platforms: Object.freeze([]), canApprove: false,
+            nextStepHint: '可直接输入平台 URL，或选择「扫描本机已登录平台」/「试用基础企业模板」。'
+          })
+        });
+      }
+
+      if (analysis.kind === 'scan-local') {
+        const creds = foundation.listCredentialStatus(targetSubject);
+        const expiredSet = new Set(syncRunner.snapshotSyncSchedule().expiredAuthSources);
+        if (hasInstalledEnterprise && topologyBySource.size > 0) {
+          const reachability = await reachabilityChecker.checkTopologyReachability({ force: true });
+          const platforms: AskMapSetupPlatformItem[] = [];
+          const needsLoginSourceIds: string[] = [];
+          let detectedAuthCount = 0;
+          for (const inst of topologyBySource.values()) {
+            const reach = reachability[inst.sourceInstanceId];
+            const reachable = reach ? reach.reachable : false;
+            const hasValidCred = Boolean(creds[inst.sourceInstanceId]?.valid) && !expiredSet.has(inst.sourceInstanceId);
+            const det = inst.authMode === 'token' && !hasValidCred ? detectSingleTokenSourceCredential(inst) : undefined;
+            if (det?.matched) detectedAuthCount += 1;
+            const status: AskMapSetupPlatformItem['status'] = !reachable
+              ? 'unreachable'
+              : (inst.authMode === 'public' || hasValidCred)
+                ? 'ready'
+                : det?.matched
+                  ? 'detected'
+                  : 'needs-login';
+            if (status === 'needs-login') needsLoginSourceIds.push(inst.sourceInstanceId);
+            const baseUrl = deriveBaseUrlFromTopology(inst);
+            platforms.push(Object.freeze({
+              sourceInstanceId: inst.sourceInstanceId, pluginId: inst.pluginId, displayName: inst.label || inst.sourceInstanceId,
+              ...(baseUrl ? { baseUrl } : {}), authMode: inst.authMode, reachable,
+              ...(reach?.reason ? { reachabilityReason: reach.reason } : {}),
+              localAuthDetected: Boolean(det?.matched || hasValidCred),
+              ...(det?.matched ? { localAuthSource: det.channel } : hasValidCred ? { localAuthSource: 'stored-credential' } : {}),
+              status, editableUrl: false, readCapabilities: capabilitiesForTopology(inst)
+            }));
+          }
+          const readyCount = platforms.filter(p => p.status === 'ready' || p.status === 'detected').length;
+          return Object.freeze({
+            handled: true as const, ok: true as const,
+            answer: `已完成本机扫描：${platforms.length} 个已配置平台中 ${readyCount} 个可用${detectedAuthCount > 0 ? `（新检测到 ${detectedAuthCount} 项本机凭据）` : ''}。`,
+            setupCard: Object.freeze({
+              kind: 'local-scan' as const, headline: '本机凭据与已配置平台扫描',
+              platforms: Object.freeze(platforms),
+              ...(installedPkg ? { packageId: installedPkg.manifest.packageId, packageVersion: installedPkg.manifest.packageVersion } : {}),
+              canApprove: false, needsLoginSourceIds: Object.freeze(needsLoginSourceIds),
+              ...(needsLoginSourceIds.length > 0 ? { nextStepHint: '可点击顶部「连接」一键自动复用本机凭据或完成登录。' } : {})
+            })
+          });
+        }
+
+        const probeHints = buildLocalScanProbeHints();
+        const probeAssembly = buildSetupAssemblyInput({ kind: 'connect-urls', platforms: probeHints, rawUrls: Object.freeze([]), reason: 'local-scan-probe' });
+        const probeReach = await createReachabilityChecker({ getTopology: () => probeAssembly.topology, nowIso }).checkTopologyReachability({ force: true });
+        const detectedHints: ParsedPlatformHint[] = [];
+        const platforms: AskMapSetupPlatformItem[] = [];
+        const needsLoginSourceIds: string[] = [];
+
+        for (const inst of probeAssembly.topology) {
+          const hint = probeHints.find(h => h.sourceInstanceId === inst.sourceInstanceId);
+          const det = inst.authMode === 'token' ? detectSingleTokenSourceCredential(inst) : undefined;
+          const reach = probeReach[inst.sourceInstanceId];
+          const reachable = Boolean(reach?.reachable);
+          const host = inst.allowedHosts[0] ?? '';
+          const envConfigured = Boolean(hint && !['https://github.com', 'https://gitlab.com', 'http://127.0.0.1:8080', 'http://127.0.0.1:8090', 'http://127.0.0.1:8065'].includes(hint.baseUrl));
+          const shouldInclude = Boolean(det?.matched) || (reachable && (isLocalProbeHost(host) || envConfigured));
+          if (!shouldInclude || !hint) continue;
+          detectedHints.push(hint);
+          const status: AskMapSetupPlatformItem['status'] = det?.matched ? 'detected' : reachable ? 'needs-login' : 'unreachable';
+          if (status === 'needs-login') needsLoginSourceIds.push(inst.sourceInstanceId);
+          const baseUrl = deriveBaseUrlFromTopology(inst) ?? hint.baseUrl;
+          platforms.push(Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId, pluginId: inst.pluginId, displayName: hint.displayName,
+            baseUrl, authMode: inst.authMode, reachable,
+            ...(reach?.reason ? { reachabilityReason: reach.reason } : {}),
+            localAuthDetected: Boolean(det?.matched),
+            ...(det?.matched ? { localAuthSource: det.channel } : {}),
+            status, editableUrl: true, readCapabilities: hint.capabilities
+          }));
+        }
+
+        let candidateDigest: string | undefined;
+        let packageId: string | undefined;
+        let packageVersion: string | undefined;
+        if (workshopPluginActive && detectedHints.length > 0) {
+          const scanAnalysis = Object.freeze({ kind: 'connect-urls' as const, platforms: Object.freeze(detectedHints), rawUrls: Object.freeze(detectedHints.map(h => h.baseUrl)), reason: 'local-scan-candidate' });
+          const assembled = await assembleEnterpriseSubstrate(buildSetupAssemblyInput(scanAnalysis));
+          if (assembled.ok) {
+            candidateDigest = assembled.value.digest;
+            packageId = assembled.value.manifest.packageId;
+            packageVersion = assembled.value.manifest.packageVersion;
+            lifecycle.stageSetupCandidate({ manifest: assembled.value.manifest, digest: assembled.value.digest, analysis: scanAnalysis, createdAt: nowIso() });
+          }
+        }
+
+        if (platforms.length === 0) {
+          return Object.freeze({
+            handled: true as const, ok: true as const,
+            answer: '未在本机检测到已登录的研发 CLI 凭据或可达本地服务，可直接输入公司平台地址或试用基础模板。',
+            setupCard: Object.freeze({
+              kind: 'local-scan' as const, headline: '本机环境扫描完成',
+              platforms: Object.freeze([]), canApprove: false,
+              nextStepHint: '粘贴公司 GitLab / Jenkins / 需求门户地址，或点击「试用基础企业模板」快速开始。'
+            })
+          });
+        }
+        const authCount = platforms.filter(p => p.localAuthDetected).length;
+        const canApprove = Boolean(workshopPluginActive && candidateDigest && platforms.length > 0);
+        return Object.freeze({
+          handled: true as const, ok: true as const,
+          answer: canApprove
+            ? `已在本机检测到 ${platforms.length} 个平台（${authCount} 个已有本机凭据），确认后将立即启用并自动同步。`
+            : `已在本机检测到 ${platforms.length} 个平台（${authCount} 个已有本机凭据），启用工作坊插件后即可一键接入。`,
+          setupCard: Object.freeze({
+            kind: 'local-scan' as const, headline: '本机已检测到的研发平台',
+            platforms: Object.freeze(platforms),
+            ...(candidateDigest ? { candidateDigest } : {}),
+            ...(packageId ? { packageId } : {}),
+            ...(packageVersion ? { packageVersion } : {}),
+            readOnlySummary: '纯只读接入，本地复用已检测凭据，不修改外部平台数据。',
+            canApprove, needsLoginSourceIds: Object.freeze(needsLoginSourceIds),
+            ...(canApprove ? { primaryActionLabel: '确认并启用连接' } : { nextStepHint: '请在 DSH 插件中启用「WorkNerve 企业工作坊」插件后重试，或点击「连接」使用已有团队连接包。' })
+          })
+        });
+      }
+
+      if (analysis.kind === 'starter-template' || analysis.kind === 'connect-urls' || analysis.kind === 'add-or-edit-source') {
+        if (!workshopPluginActive) {
+          return Object.freeze({
+            handled: true as const, ok: true as const,
+            answer: '当前尚未启用工作坊插件，无法生成或修改企业连接方案。',
+            setupCard: Object.freeze({
+              kind: 'workshop-disabled' as const, headline: '尚未启用工作坊插件',
+              platforms: Object.freeze([]), canApprove: false,
+              nextStepHint: '请在 DSH 插件中启用「WorkNerve 企业工作坊」插件后重试，或点击「连接」使用已有团队连接包。'
+            })
+          });
+        }
+        const assemblyInput = buildSetupAssemblyInput(analysis, {
+          ...(installedPkg ? { existingManifest: installedPkg.manifest } : {}),
+          ...(analysis.enterpriseName ? { enterpriseName: analysis.enterpriseName } : {})
+        });
+        const assembled = await assembleEnterpriseSubstrate(assemblyInput);
+        if (!assembled.ok) {
+          return Object.freeze({
+            handled: true as const, ok: true as const,
+            answer: `连接方案未通过校验（${assembled.error.message ?? assembled.error.code}），请检查输入的平台地址后重试。`,
+            setupCard: Object.freeze({
+              kind: 'candidate-preview' as const, headline: '连接方案校验未通过',
+              platforms: Object.freeze([]), canApprove: false,
+              nextStepHint: assembled.error.message ?? assembled.error.code
+            })
+          });
+        }
+
+        const manifest = assembled.value.manifest;
+        const reachability = await createReachabilityChecker({ getTopology: () => manifest.topology, nowIso }).checkTopologyReachability({ force: true });
+        const creds = foundation.listCredentialStatus(targetSubject);
+        const expiredSet = new Set(syncRunner.snapshotSyncSchedule().expiredAuthSources);
+        lifecycle.stageSetupCandidate({
+          manifest, digest: assembled.value.digest, analysis,
+          ...(analysis.enterpriseName ? { enterpriseName: analysis.enterpriseName } : {}),
+          createdAt: nowIso()
+        });
+
+        const platforms: AskMapSetupPlatformItem[] = [];
+        const needsLoginSourceIds: string[] = [];
+        for (const inst of manifest.topology) {
+          const reach = reachability[inst.sourceInstanceId];
+          const reachable = Boolean(reach?.reachable);
+          const hasStoredCred = Boolean(creds[inst.sourceInstanceId]?.valid) && !expiredSet.has(inst.sourceInstanceId);
+          const isPlaceholderHost = (inst.allowedHosts[0] ?? '').toLowerCase().endsWith('.corp.internal');
+          const det = inst.authMode === 'token' && !hasStoredCred && !isPlaceholderHost ? detectSingleTokenSourceCredential(inst) : undefined;
+          const localAuthDetected = Boolean(det?.matched || hasStoredCred);
+          const status: AskMapSetupPlatformItem['status'] = !reachable
+            ? 'unreachable'
+            : (inst.authMode === 'public' || hasStoredCred)
+              ? 'ready'
+              : det?.matched
+                ? 'detected'
+                : 'needs-login';
+          if (inst.authMode !== 'public' && !localAuthDetected) needsLoginSourceIds.push(inst.sourceInstanceId);
+          const baseUrl = deriveBaseUrlFromTopology(inst);
+          platforms.push(Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId, pluginId: inst.pluginId, displayName: inst.label || inst.sourceInstanceId,
+            ...(baseUrl ? { baseUrl } : {}), authMode: inst.authMode, reachable,
+            ...(reach?.reason ? { reachabilityReason: reach.reason } : {}),
+            localAuthDetected,
+            ...(det?.matched ? { localAuthSource: det.channel } : hasStoredCred ? { localAuthSource: 'stored-credential' } : {}),
+            status, editableUrl: true, readCapabilities: capabilitiesForTopology(inst, analysis.platforms)
+          }));
+        }
+
+        const reachableCount = platforms.filter(p => p.reachable === true).length;
+        const isStarter = analysis.kind === 'starter-template';
+        const answer = isStarter
+          ? `已生成包含 ${platforms.length} 个平台的基础企业模板（${reachableCount} 个当前可达），可直接调整地址后确认启用。`
+          : `已生成包含 ${platforms.length} 个平台的企业连接方案（${reachableCount} 个当前可达），确认后将立即启用并在后台自动同步。`;
+
+        return Object.freeze({
+          handled: true as const, ok: true as const, answer,
+          setupCard: Object.freeze({
+            kind: isStarter ? ('starter-template' as const) : ('candidate-preview' as const),
+            headline: isStarter ? '基础企业连接模板' : analysis.kind === 'add-or-edit-source' ? '更新企业数据源方案' : '企业连接方案预览',
+            platforms: Object.freeze(platforms),
+            candidateDigest: assembled.value.digest,
+            packageId: manifest.packageId, packageVersion: manifest.packageVersion,
+            ...(analysis.enterpriseName ? { enterpriseName: analysis.enterpriseName } : {}),
+            readOnlySummary: '纯只读接入，不修改外部平台数据；确认后本地持久化并自动后台同步。',
+            canApprove: true, needsLoginSourceIds: Object.freeze(needsLoginSourceIds),
+            primaryActionLabel: '确认并启用连接'
+          })
+        });
+      }
+
+      // diagnose-connection
+      if (!hasInstalledEnterprise || topologyBySource.size === 0) {
+        return Object.freeze({
+          handled: true as const, ok: true as const,
+          answer: '当前尚未安装企业连接包，暂无已配置数据源可诊断。',
+          setupCard: Object.freeze({
+            kind: workshopPluginActive ? ('local-scan' as const) : ('workshop-disabled' as const),
+            headline: '尚未配置企业数据源', platforms: Object.freeze([]), canApprove: false,
+            nextStepHint: workshopPluginActive
+              ? '请先输入公司平台地址、扫描本机已登录平台，或试用基础企业模板。'
+              : '请在 DSH 插件中启用「WorkNerve 企业工作坊」插件，或点击「连接」加载已有团队连接包。'
+          })
+        });
+      }
+
+      const [reachability, onboarding] = await Promise.all([
+        reachabilityChecker.checkTopologyReachability({ force: true }),
+        Promise.resolve(buildOnboardingPayload(targetSubject))
+      ]);
+      const capRes = activeGrant ? businessContext.capabilities(targetSubject, activeGrant.accessEpoch, activeGrant.generation) : undefined;
+      const healthBySource = new Map((capRes?.ok ? capRes.value.runtimeHealth.sources : []).map(s => [s.sourceInstanceId, s]));
+      const onboardingBySource = new Map((onboarding.ok ? onboarding.checklist.items : []).map(it => [it.sourceInstanceId, it]));
+      const expiredSet = new Set(syncRunner.snapshotSyncSchedule().expiredAuthSources);
+      const platforms: AskMapSetupPlatformItem[] = [];
+      const needsLoginSourceIds: string[] = [];
+
+      for (const inst of topologyBySource.values()) {
+        const reach = reachability[inst.sourceInstanceId];
+        const reachable = reach ? reach.reachable : false;
+        const obItem = onboardingBySource.get(inst.sourceInstanceId);
+        const health = healthBySource.get(inst.sourceInstanceId);
+        const needsLogin = expiredSet.has(inst.sourceInstanceId) || obItem?.status === 'action-required';
+        const status: AskMapSetupPlatformItem['status'] = !reachable ? 'unreachable' : needsLogin ? 'needs-login' : 'ready';
+        if (status === 'needs-login') needsLoginSourceIds.push(inst.sourceInstanceId);
+        const reason = !reachable
+          ? (reach?.reason ?? '服务不可达')
+          : needsLogin
+            ? (expiredSet.has(inst.sourceInstanceId) ? '登录会话已过期，需重新登录' : (obItem?.guidance ?? '需要配置个人凭据'))
+            : (health?.reason ?? undefined);
+        const baseUrl = deriveBaseUrlFromTopology(inst);
+        platforms.push(Object.freeze({
+          sourceInstanceId: inst.sourceInstanceId, pluginId: inst.pluginId, displayName: inst.label || inst.sourceInstanceId,
+          ...(baseUrl ? { baseUrl } : {}), authMode: inst.authMode, reachable,
+          ...(reason ? { reachabilityReason: reason } : {}),
+          status, editableUrl: false, readCapabilities: capabilitiesForTopology(inst)
+        }));
+      }
+
+      const readyCount = platforms.filter(p => p.status === 'ready').length;
+      const unreachableCount = platforms.filter(p => p.status === 'unreachable').length;
+      const loginCount = needsLoginSourceIds.length;
+      return Object.freeze({
+        handled: true as const, ok: true as const,
+        answer: `已诊断 ${platforms.length} 个数据源：${readyCount} 个就绪，${loginCount} 个需登录，${unreachableCount} 个不可达。`,
+        setupCard: Object.freeze({
+          kind: 'installed-ready' as const, headline: '企业数据源连接诊断',
+          platforms: Object.freeze(platforms),
+          ...(installedPkg ? { packageId: installedPkg.manifest.packageId, packageVersion: installedPkg.manifest.packageVersion } : {}),
+          canApprove: false, needsLoginSourceIds: Object.freeze(needsLoginSourceIds),
+          ...(loginCount > 0 ? { nextStepHint: '可点击顶部「连接」完成凭据配置或续期登录。' } : unreachableCount > 0 ? { nextStepHint: '请确认内网服务地址与端口可达，或直接输入新地址更新数据源。' } : {})
+        })
+      });
+    }
+
+    async function applyStagedSetupCandidate(params: Readonly<{
+      candidateDigest: string;
+      subject?: string;
+      editedUrls?: Readonly<Record<string, string>>;
+      enterpriseName?: string;
+    }>): Promise<ApplySetupCandidateResult> {
+      if (closed) return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      const targetSubject = params.subject || activeSubject;
+      if (isExplicitlyRevoked(targetSubject)) {
+        return Object.freeze({ ok: false as const, status: 403, error: Object.freeze({ code: 'revoked', message: `Subject ${targetSubject} is explicitly revoked` }) });
+      }
+      const digest = params.candidateDigest.trim();
+      const staged = lifecycle.getStagedSetupCandidate(digest);
+      if (!staged) {
+        return Object.freeze({ ok: false as const, status: 404, error: Object.freeze({ code: 'not-found', message: 'Staged setup candidate not found or expired' }) });
+      }
+
+      let manifest = staged.manifest;
+      let manifestDigest = staged.digest;
+      const hasEditedUrls = Boolean(params.editedUrls && Object.keys(params.editedUrls).length > 0);
+      const nextEnterpriseName = params.enterpriseName?.trim() || staged.enterpriseName;
+      if (hasEditedUrls || nextEnterpriseName !== staged.enterpriseName) {
+        const installedPkg = foundation.assets.getEnterprisePackage();
+        const rebuiltInput = buildSetupAssemblyInput(staged.analysis, {
+          ...(installedPkg ? { existingManifest: installedPkg.manifest } : {}),
+          ...(nextEnterpriseName ? { enterpriseName: nextEnterpriseName } : {}),
+          ...(hasEditedUrls ? { editedUrls: params.editedUrls } : {})
+        });
+        const assembled = await assembleEnterpriseSubstrate(rebuiltInput);
+        if (!assembled.ok) {
+          return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: assembled.error.code, message: assembled.error.message ?? assembled.error.code }) });
+        }
+        manifest = assembled.value.manifest;
+        manifestDigest = assembled.value.digest;
+      }
+
+      if (!getActiveGrant(targetSubject)) {
+        foundation.grant(targetSubject);
+        activeSubject = targetSubject;
+        knownSubjects.add(targetSubject);
+        notifyBridge(Object.freeze({ kind: 'granted', subject: targetSubject }));
+      }
+
+      const approvedBy = `owner:${targetSubject}`;
+      const outcome = await lifecycle.approveAndPackageAdapter({
+        manifest, approvedDigest: manifestDigest, approvedBy, subject: targetSubject,
+        packageAsPlugin: true, registerInProfile: true
+      });
+      if (!outcome.ok) {
+        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: outcome.error.code, message: outcome.error.message }) });
+      }
+
+      lifecycle.deleteStagedSetupCandidate(digest);
+      syncRunner.detectLocalAuthForSubject(targetSubject, { apply: true, overwrite: false });
+      syncRunner.ensureAutoBackgroundSync(targetSubject, { runNow: true, force: true });
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject: targetSubject }));
+
+      const onboarding = buildOnboardingPayload(targetSubject);
+      const statusBySource = new Map((onboarding.ok ? onboarding.checklist.items : []).map(it => [it.sourceInstanceId, it.status]));
+      const needsLoginSourceIds = onboarding.ok
+        ? onboarding.checklist.items.filter(it => it.status === 'action-required').map(it => it.sourceInstanceId)
+        : [];
+      const installedSources = manifest.topology.map(inst => Object.freeze({
+        sourceInstanceId: inst.sourceInstanceId,
+        pluginId: inst.pluginId,
+        label: inst.label,
+        authMode: inst.authMode,
+        baseUrl: deriveBaseUrlFromTopology(inst) ?? null,
+        status: (statusBySource.get(inst.sourceInstanceId) ?? (inst.authMode === 'public' ? 'ready' : 'action-required')) as 'ready' | 'action-required'
+      }));
+
+      return Object.freeze({
+        ok: true as const,
+        packageId: outcome.data.packageId,
+        packageVersion: outcome.data.packageVersion,
+        manifestDigest: outcome.data.digest,
+        needsLoginSourceIds: Object.freeze(needsLoginSourceIds),
+        installedSources: Object.freeze(installedSources)
+      });
+    }
 
     async function executeNativeCommand(choice: EnterpriseIntent): Promise<string> {
       if (choice.action === 'skills') return renderChatLines(formatSkillsLines(activeSkillsDiscovery));
@@ -647,7 +1108,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       getBaseTemplate: () => activeWorkshopExtension?.packager?.BASE_ENTERPRISE_ADAPTER_TEMPLATE ?? null,
       buildStatusPayload, buildOnboardingPayload, readAuthorizedAssets, readAuthorizedGraph, readAuthorizedLayers,
       listHostArtifacts, recordSeenReceipt, checkTopologyReachability: reachabilityChecker.checkTopologyReachability,
-      handleOperatorCommand, leaveSpaceAsync, snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
+      handleOperatorCommand, leaveSpaceAsync, applyStagedSetupCandidate, snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
       resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
     });
@@ -811,7 +1272,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       consoleUrl: `${enterpriseBasePath}/console`,
       getSubject: () => activeSubject, getActiveSubject: () => activeSubject, getLlmMode: () => deps.llmMode ?? 'offline',
       listAvailableSubjects, isAuthorized: (subject = activeSubject) => !closed && Boolean(getActiveGrant(subject)),
+      isExplicitlyRevoked,
       getAuthGeneration: (subject = activeSubject) => closed ? 0 : (getActiveGrant(subject)?.generationNumber ?? 0),
+      runInPlaceSetupPrompt,
       queryUnifiedWorkspace(subject = activeSubject, options?: UnifiedBusinessQueryOptions) {
         if (closed) return { ok: false as const, reason: 'unavailable' as const };
         const g = getActiveGrant(subject);

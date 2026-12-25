@@ -541,3 +541,33 @@ export type NextGenObserveEvent =
     }>
   | Readonly<{ type: 'invalidate'; reason: 'source-updated'; version: number }>
   | Readonly<{ type: 'closed'; reason: 'revoked' | 'cancelled' | 'closed' | 'schedule-quarantined' }>;
+
+export type AskMapSetupPlatformItem = Readonly<{
+  sourceInstanceId: string;
+  pluginId: string;
+  displayName: string;
+  baseUrl?: string;
+  authMode: 'public' | 'token' | 'browser-session';
+  reachable?: boolean;
+  reachabilityReason?: string;
+  localAuthDetected?: boolean;
+  localAuthSource?: string;
+  status: 'ready' | 'needs-login' | 'unreachable' | 'planned' | 'detected';
+  editableUrl?: boolean;
+  readCapabilities?: readonly string[];
+}>;
+
+export type AskMapSetupCard = Readonly<{
+  kind: 'local-scan' | 'candidate-preview' | 'starter-template' | 'installed-ready' | 'workshop-disabled';
+  headline: string;
+  platforms: readonly AskMapSetupPlatformItem[];
+  candidateDigest?: string;
+  packageId?: string;
+  packageVersion?: string;
+  enterpriseName?: string;
+  readOnlySummary?: string;
+  canApprove?: boolean;
+  needsLoginSourceIds?: readonly string[];
+  nextStepHint?: string;
+  primaryActionLabel?: string;
+}>;

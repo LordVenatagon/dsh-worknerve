@@ -8,6 +8,7 @@
 // never alter official enterprise completion.
 
 import type {
+  AskMapSetupCard,
   BindingAction,
   BindingPage,
   BusinessTarget,
@@ -55,6 +56,8 @@ export {
 };
 
 export type AskMapCarryOverResponse = AskMapResponse & Readonly<{
+  mode?: 'setup' | 'map';
+  setupCard?: AskMapSetupCard;
   carryOverSummary: string;
   appliedScope: string;
   answerSource: 'llm' | 'deterministic';
@@ -1259,11 +1262,51 @@ export function createLiveEnterpriseBindings(
   }
 
   async function askMap(input: AskMapRequest): Promise<AskMapCarryOverOutcome> {
-    if (stopped || !enterprise.isAuthorized()) return Object.freeze({ ok: false as const, reason: 'revoked' as const });
+    if (stopped || enterprise.isExplicitlyRevoked?.() === true) return Object.freeze({ ok: false as const, reason: 'revoked' as const });
+    const promptText = String(input.prompt ?? '').trim();
+
+    if (typeof enterprise.runInPlaceSetupPrompt === 'function') {
+      const setupOutcome = await enterprise.runInPlaceSetupPrompt(promptText, undefined, {
+        ...(input.locale ? { locale: input.locale } : {})
+      });
+      if (setupOutcome.handled) {
+        if (!setupOutcome.ok) return Object.freeze({ ok: false as const, reason: setupOutcome.reason });
+        const suggestion = await suggestWorkspace({ prompt: promptText });
+        const suggestedWorkspace: AskMapSuggestedWorkspace | null = suggestion && suggestion.workspaceId
+          ? Object.freeze({
+              intent: suggestion.intent, workspaceId: suggestion.workspaceId, workspaceTitle: suggestion.workspaceTitle,
+              ...(suggestion.workspacePath ? { workspacePath: suggestion.workspacePath } : {}),
+              reason: suggestion.reason, alternatives: suggestion.alternatives
+            })
+          : null;
+        const platformNote = setupOutcome.setupCard.platforms.length > 0
+          ? setupOutcome.setupCard.platforms.map(p => `${p.displayName}(${p.baseUrl ?? p.sourceInstanceId}:${p.status})`).join('；')
+          : undefined;
+        const carryOverSummary = buildCarryOverSummary(
+          setupOutcome.answer,
+          [],
+          'setup',
+          [platformNote, setupOutcome.setupCard.nextStepHint].filter(Boolean).join(' · ') || undefined
+        );
+        return Object.freeze({
+          ok: true as const,
+          mode: 'setup' as const,
+          answer: setupOutcome.answer,
+          setupCard: setupOutcome.setupCard,
+          highlights: Object.freeze([]),
+          mapAction: Object.freeze({ kind: 'none' as const }),
+          suggestedWorkspace,
+          carryOverSummary,
+          appliedScope: 'setup',
+          answerSource: 'deterministic' as const
+        });
+      }
+    }
+
+    if (!enterprise.isAuthorized()) return Object.freeze({ ok: false as const, reason: 'revoked' as const });
     const queried = enterprise.queryUnifiedWorkspace();
     if (!queried.ok) return Object.freeze({ ok: false as const, reason: queried.reason });
     const snapshot = queried.result.snapshot;
-    const promptText = String(input.prompt ?? '').trim();
     const matched = matchEntityInPrompt(snapshot, promptText, input.focusedReqId);
     const suggestion = await suggestWorkspace({
       prompt: promptText,
@@ -1298,7 +1341,7 @@ export function createLiveEnterpriseBindings(
     const answerSource: 'llm' | 'deterministic' = llmAnswer ? 'llm' : 'deterministic';
     const appliedScope = deriveAppliedScope(deterministic.mapAction);
     const carryOverSummary = buildCarryOverSummary(answer, deterministic.highlights, appliedScope, deterministic.dataQualityNote);
-    return Object.freeze({ ...deterministic, answer, carryOverSummary, appliedScope, answerSource });
+    return Object.freeze({ ...deterministic, mode: 'map' as const, answer, carryOverSummary, appliedScope, answerSource });
   }
 
   if (ctx.webServer && typeof ctx.webServer.register === 'function' && ctx.connection && typeof ctx.connection.admit === 'function') {

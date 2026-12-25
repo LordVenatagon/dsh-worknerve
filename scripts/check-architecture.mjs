@@ -39,6 +39,7 @@ const coreRuntimeExports = new Set([
   'DEFAULT_STANDARD_CADENCE_MS', 'DEFAULT_CALENDAR_CADENCE_MS', 'MAX_SYNC_BACKOFF_MS', 'DEFAULT_MAX_PAGES_PER_UNIT',
   'isCalendarSource', 'computeSourceCadenceMs', 'computeExponentialBackoffMs', 'entityKindsForSyncCapability', 'createSyncScheduler',
   'analyzeEnterpriseAskMap', 'buildAskMapLlmContext', 'collectRequirementHostArtifacts', 'matchEntityInPrompt',
+  'analyzeSetupIntent', 'buildSetupAssemblyInput', 'buildSetupIntentLlmPrompt',
   'DEFAULT_MAX_CONTEXT_CHARS', 'truncateContextText', 'resolveTargetLabelFromSnapshot', 'formatSnapshotContextForTarget', 'formatPortfolioOverviewContext',
   'MAX_LINKS_PER_SESSION', 'sameBusinessTarget', 'canResolveTargetInSnapshot', 'scoreSessionAgainstSnapshot', 'createSessionBindingTransition',
   'projectCustomLayers', 'projectEnterpriseToNextGen', 'createUnifiedBusinessContext'
@@ -78,6 +79,7 @@ const coreTypeExports = new Set([
   'AskMapHighlight', 'AskMapAction', 'AskMapSuggestedWorkspace', 'AskMapRequest',
   'AskMapResponse', 'AskMapOutcome', 'AskMapRuntimeHealth', 'AskMapDirectSnapshotInput',
   'AskMapBridgePort', 'AskMapDataSource', 'AskMapLlmPromptPayload', 'MatchedAskEntity',
+  'SetupIntentKind', 'ParsedPlatformHint', 'SetupIntentAnalysis',
   'ContextStandardSummary', 'FormatPortfolioOverviewOptions',
   'SessionSearchContextText', 'WorkspaceGitClue', 'TopologyRepoHint', 'SessionTargetSuggestion',
   'StoredSessionLink', 'SessionBindingMutationAction', 'SessionBindingTransitionInput', 'SessionBindingTransitionResult',

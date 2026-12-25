@@ -131,40 +131,162 @@ export const floatStyles = `
   margin-top: 20px; padding: 9px 18px; border-radius: 8px; font-size: 13.5px; font-weight: 560;
 }
 
-/* Serene Atlas First-Run Welcome Canvas */
+/* Serene Atlas First-Run In-Place Welcome Canvas */
 .wn .wn-welcome {
   position: absolute; inset: 0; z-index: 6;
-  display: grid; place-items: center; padding: 28px 24px 92px;
+  display: grid; place-items: center; padding: 20px 24px 52px;
+  overflow-y: auto; overscroll-behavior: contain;
   pointer-events: none;
 }
+.wn .wn-status.wn-welcome-inner,
 .wn .wn-welcome-inner {
   pointer-events: auto;
-  max-width: 420px; text-align: center; padding: 28px 24px;
-  border-radius: var(--r-lg, 11px);
-  background: color-mix(in srgb, var(--paper) 92%, transparent);
-  backdrop-filter: blur(8px);
+  width: min(580px, calc(100% - 8px)); max-width: 580px;
+  text-align: center; padding: 24px 26px;
+  border-radius: var(--r-lg, 11px); border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 95%, transparent);
+  backdrop-filter: blur(10px); box-shadow: var(--shadow-sm);
+  display: grid; gap: 13px;
+}
+.wn .wn-welcome-head {
+  display: grid; gap: 6px; justify-items: center;
 }
 .wn .wn-welcome-inner b {
-  display: inline-block; color: var(--accent); font-size: 13px; font-weight: 600;
+  display: inline-block; color: var(--accent); font-size: 12.5px; font-weight: 600;
   letter-spacing: .02em;
 }
 .wn .wn-welcome-inner h2 {
-  font-size: 21px; font-weight: 600; letter-spacing: -.015em; color: var(--text);
-  margin: 10px 0 10px; line-height: 1.3;
+  font-size: 20px; font-weight: 600; letter-spacing: -.015em; color: var(--text);
+  margin: 0; line-height: 1.3;
 }
-.wn .wn-welcome-inner p {
-  font-size: 13.5px; line-height: 1.65; color: var(--muted);
+.wn .wn-welcome-steps {
+  list-style: none; margin: 0; padding: 7px 12px; border-radius: 8px;
+  background: var(--canvas); border: 1px solid var(--fine);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 5px 12px; font-size: 12px; color: var(--muted); line-height: 1.4;
 }
-.wn .wn-welcome-actions {
-  display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 22px;
+.wn .wn-welcome-steps li {
+  display: inline-flex; align-items: center; gap: 12px; white-space: nowrap;
 }
-.wn .wn-welcome-actions .wn-primary {
-  margin-top: 0; padding: 9px 18px; border-radius: 9px; font-size: 13.5px; font-weight: 560;
+.wn .wn-welcome-steps li + li::before {
+  content: '·'; color: var(--subtle);
 }
-.wn .wn-welcome-link {
-  padding: 5px 10px; font-size: 12.5px; color: var(--muted); border-radius: 7px;
+.wn .wn-welcome-composer.wn-ask-capsule {
+  display: flex; flex-direction: row; align-items: center;
+  width: 100%; max-width: 580px; height: 42px; gap: 9px;
+  padding: 0 7px 0 14px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--rail); color: var(--text);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
-.wn .wn-welcome-link:hover { color: var(--text); background: var(--wash) }
+.wn .wn-welcome-composer.wn-ask-capsule:hover:not(:focus-within) {
+  background: var(--wash); border-color: var(--line);
+}
+.wn .wn-welcome-composer.wn-ask-capsule:focus-within {
+  width: 100%;
+  background: var(--paper); border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.wn .wn-welcome-composer:focus-within .wn-ask-icon,
+.wn .wn-welcome-composer.has-query .wn-ask-icon { color: var(--accent) }
+.wn .wn-welcome-composer .wn-ask-input { font-size: 13px; line-height: 40px }
+.wn .wn-welcome-composer .wn-ask-send { width: 28px; height: 28px }
+.wn .wn-welcome-chips {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+}
+.wn .wn-welcome-chip {
+  padding: 5px 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--paper);
+  font-size: 12px; font-weight: 530; color: var(--body);
+}
+.wn .wn-welcome-chip:hover:not(:disabled) {
+  border-color: var(--accent-line); background: var(--accent-bg); color: var(--accent);
+}
+.wn .wn-welcome-chip.subtle {
+  background: transparent; border-color: var(--fine); color: var(--muted);
+}
+.wn .wn-welcome-chip.subtle:hover:not(:disabled) {
+  background: var(--wash); border-color: var(--line); color: var(--text);
+}
+.wn .wn-welcome-loading {
+  font-size: 12.5px; color: var(--muted); padding: 4px 0;
+}
+.wn .wn-welcome-result {
+  display: grid; gap: 9px; text-align: left; padding-top: 8px; border-top: 1px solid var(--fine);
+}
+.wn .wn-welcome-answer {
+  font-size: 12.5px; line-height: 1.55; color: var(--body); margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Shared Structured SetupTargetCard (Cold-Start Canvas + Right-Lane Brief Card) */
+.wn .wn-setup-card {
+  display: grid; gap: 9px; padding: 12px 13px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--canvas); color: var(--text);
+  text-align: left;
+}
+.wn .wn-setup-card.compact { padding: 10px 11px; gap: 8px }
+.wn .wn-setup-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.wn .wn-setup-title {
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-setup-readonly {
+  flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 550;
+  color: var(--muted); background: var(--wash); white-space: nowrap;
+}
+.wn .wn-setup-list { display: grid; gap: 6px }
+.wn .wn-setup-row {
+  display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--fine); background: var(--paper); min-width: 0;
+}
+.wn .wn-setup-row-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.wn .wn-setup-name {
+  font-size: 12.5px; font-weight: 560; color: var(--text);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-setup-pill {
+  flex: none; display: inline-flex; align-items: center;
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 560;
+  color: var(--muted); background: var(--wash); white-space: nowrap;
+}
+.wn .wn-setup-pill.teal { color: var(--accent); background: var(--accent-bg) }
+.wn .wn-setup-pill.warn { color: var(--warning); background: var(--warn-bg) }
+.wn .wn-setup-url-input {
+  width: 100%; min-width: 0; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--canvas); color: var(--text);
+  font-size: 12px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.wn .wn-setup-url-input:focus-visible {
+  outline: none; background: var(--paper); border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.wn .wn-setup-url-static {
+  font-size: 11.5px; color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-setup-reason {
+  font-size: 11.5px; color: var(--warning); line-height: 1.4; overflow-wrap: anywhere;
+}
+.wn .wn-setup-hint {
+  font-size: 11.5px; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere;
+}
+.wn .wn-setup-error {
+  padding: 6px 9px; border-radius: 7px; background: var(--red-bg); color: var(--danger);
+  font-size: 12px; line-height: 1.45; text-align: left; overflow-wrap: anywhere;
+}
+.wn .wn-setup-foot {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px;
+}
+.wn .wn-setup-escalate {
+  margin-left: auto; padding: 4px 7px; border-radius: 6px;
+  font-size: 11.5px; font-weight: 500; color: var(--muted);
+}
+.wn .wn-setup-escalate:hover { color: var(--accent); background: var(--accent-bg) }
 
 /* Topbar Unified Ask/Locate Capsule (in .wn-head, 32px single-row, 0px² canvas occlusion) */
 .wn .wn-head .wn-ask-capsule,
@@ -501,7 +623,7 @@ export const floatStyles = `
 .wn .wn-ap-btn.danger-solid { border-color: transparent; background: var(--danger); color: var(--paper) }
 .wn .wn-ap-btn.danger-solid:hover:not(:disabled) { background: var(--danger); color: var(--paper); filter: brightness(.94) }
 .wn .wn-ap-foot {
-  flex: none; padding: 7px 10px; border-top: 1px solid var(--fine);
+  flex: none; display: grid; gap: 2px; padding: 7px 10px; border-top: 1px solid var(--fine);
   background: color-mix(in srgb, var(--canvas) 72%, var(--paper));
 }
 .wn .wn-ap-foot-link {

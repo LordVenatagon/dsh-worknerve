@@ -106,6 +106,12 @@ export type EnterpriseHttpRouterDeps = Readonly<{
   recordSeenReceipt: (subject: string, targetKey: string, revision?: number, receipt?: string) => Readonly<{ ok: boolean; seenRevision?: number; error?: string }>;
   checkTopologyReachability: (opts?: Readonly<{ force?: boolean }>) => Promise<Readonly<Record<string, SourceReachabilityEntry>>>;
   handleOperatorCommand: (cmd: string, payload: unknown) => Promise<any>; leaveSpaceAsync: (subject: string) => Promise<void>;
+  applyStagedSetupCandidate: (params: Readonly<{
+    candidateDigest: string;
+    subject?: string;
+    editedUrls?: Readonly<Record<string, string>>;
+    enterpriseName?: string;
+  }>) => Promise<Readonly<{ ok: true; [k: string]: unknown }> | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>>;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
@@ -418,6 +424,34 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       ...(body.markCurrentBad === true ? { markCurrentBad: true } : {})
     });
     sendJson(res, outcome, outcome.ok ? 200 : 400);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/setup/apply-candidate`, async (body, res, subject) => {
+    const candidateDigest = asNonEmptyString(body.candidateDigest);
+    if (!candidateDigest) {
+      return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'candidateDigest is required' } }, 400);
+    }
+    const rawEdited = asRecord(body.editedUrls);
+    let editedUrls: Record<string, string> | undefined;
+    if (rawEdited) {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawEdited)) {
+        const cleanVal = asNonEmptyString(v);
+        if (k.trim() && cleanVal) cleaned[k.trim()] = cleanVal;
+      }
+      if (Object.keys(cleaned).length > 0) editedUrls = cleaned;
+    }
+    const enterpriseName = asNonEmptyString(body.enterpriseName);
+    const outcome = await deps.applyStagedSetupCandidate({
+      candidateDigest,
+      subject,
+      ...(editedUrls ? { editedUrls } : {}),
+      ...(enterpriseName ? { enterpriseName } : {})
+    });
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    sendJson(res, outcome, 200);
   });
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/approve-package`, async (body, res, subject) => {

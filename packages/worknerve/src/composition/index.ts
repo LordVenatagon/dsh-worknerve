@@ -1889,6 +1889,14 @@ export {
   type MatchedAskEntity
 } from '../domains/context/ask-map-analyzer.ts';
 export {
+  analyzeSetupIntent,
+  buildSetupAssemblyInput,
+  buildSetupIntentLlmPrompt,
+  type ParsedPlatformHint,
+  type SetupIntentAnalysis,
+  type SetupIntentKind
+} from '../domains/context/setup-intent-parser.ts';
+export {
   DEFAULT_MAX_CONTEXT_CHARS,
   formatPortfolioOverviewContext,
   formatSnapshotContextForTarget,

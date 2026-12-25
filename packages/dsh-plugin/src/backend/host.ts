@@ -498,7 +498,7 @@ export async function installWorkbenchWithEnterprise(
     const allowed = admit(request);
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
     if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
-    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    if (enterprise.isExplicitlyRevoked?.() === true) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
     const body = await readJson(request);
     const prompt = typeof body.prompt === 'string'
       ? body.prompt
@@ -509,9 +509,50 @@ export async function installWorkbenchWithEnterprise(
       ? body.focusedReqId.trim()
       : undefined;
     const locale = body.locale === 'en' ? 'en' : 'zh';
-    const outcome = native
-      ? await native.askMap({ prompt, ...(focusedReqId ? { focusedReqId } : {}), locale })
-      : analyzeEnterpriseAskMap(enterprise, { prompt, ...(focusedReqId ? { focusedReqId } : {}), locale }, null);
+    if (native) {
+      const outcome = await native.askMap({ prompt, ...(focusedReqId ? { focusedReqId } : {}), locale });
+      if (!outcome.ok) {
+        return send(
+          response,
+          { status: 'unavailable', reason: outcome.reason === 'revoked' ? 'grant-required' : 'unavailable' },
+          403
+        );
+      }
+      return send(response, outcome, 200);
+    }
+    if (typeof enterprise.runInPlaceSetupPrompt === 'function') {
+      const setupOutcome = await enterprise.runInPlaceSetupPrompt(prompt, undefined, { locale });
+      if (setupOutcome.handled) {
+        if (!setupOutcome.ok) {
+          return send(
+            response,
+            { status: 'unavailable', reason: setupOutcome.reason === 'revoked' ? 'grant-required' : 'unavailable' },
+            403
+          );
+        }
+        const platformNote = setupOutcome.setupCard.platforms.length > 0
+          ? setupOutcome.setupCard.platforms.map(p => `${p.displayName}(${p.baseUrl ?? p.sourceInstanceId}:${p.status})`).join('；')
+          : undefined;
+        const carryOverSummary = [setupOutcome.answer, platformNote, setupOutcome.setupCard.nextStepHint]
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 1800);
+        return send(response, {
+          ok: true,
+          mode: 'setup',
+          answer: setupOutcome.answer,
+          setupCard: setupOutcome.setupCard,
+          highlights: [],
+          mapAction: { kind: 'none' },
+          suggestedWorkspace: null,
+          carryOverSummary,
+          appliedScope: 'setup',
+          answerSource: 'deterministic'
+        }, 200);
+      }
+    }
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const outcome = analyzeEnterpriseAskMap(enterprise, { prompt, ...(focusedReqId ? { focusedReqId } : {}), locale }, null);
     if (!outcome.ok) {
       return send(
         response,
@@ -519,7 +560,7 @@ export async function installWorkbenchWithEnterprise(
         403
       );
     }
-    return send(response, outcome, 200);
+    return send(response, { ...outcome, mode: 'map' }, 200);
   });
 
   // Two-Tier Workspace Routing (`observation` -> WorkNerve 业务观察; `code-execution` -> matched project repo)

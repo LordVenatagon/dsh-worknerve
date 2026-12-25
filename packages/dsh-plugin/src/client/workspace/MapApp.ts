@@ -6,6 +6,8 @@ import { useColorScheme } from './shell/colorScheme.ts';
 import { createWorkspaceClient } from './session/viewClient.ts';
 import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
+import type { ExternalPromptSignal } from './shell/omniBar.ts';
+import type { ApplyCandidateResult } from './shell/SetupTargetCard.ts';
 import type { AdapterTriggerBadge } from './shell/surfaceChrome.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
 import { createGithubWorkspace } from './map/github.ts';
@@ -43,8 +45,10 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [checklistMode, setChecklistMode] = React.useState(false);
     const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
     const [metaTick, setMetaTick] = React.useState(0);
+    const [externalPromptSignal, setExternalPromptSignal] = React.useState<ExternalPromptSignal>({ id: 0 });
     const autoReconnectAfterGrantRef = React.useRef(false);
     const autoCheckedDigestRef = React.useRef<string | null>(null);
+    const suppressAutoPopoverOnceRef = React.useRef(false);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
@@ -174,7 +178,10 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             quarantinedCount
           });
           const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
-          if ((reachablePendingAuth.length > 0 || unreachableCount > 0) && autoCheckedDigestRef.current !== pkgKey) {
+          if (suppressAutoPopoverOnceRef.current) {
+            suppressAutoPopoverOnceRef.current = false;
+            autoCheckedDigestRef.current = pkgKey;
+          } else if ((reachablePendingAuth.length > 0 || unreachableCount > 0) && autoCheckedDigestRef.current !== pkgKey) {
             autoCheckedDigestRef.current = pkgKey;
             setChecklistMode(true);
             setOverlayMode('popover');
@@ -209,6 +216,33 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         setOverlayMode('popover');
       }
     };
+    const triggerInPlaceSetup = () => {
+      if (effectiveWorkshopPluginActive === false) return;
+      setOverlayMode('closed');
+      setChecklistMode(false);
+      const isColdStart = adapterMeta.installed === false
+        && snapshot.state === 'ready'
+        && snapshot.view.snapshot.requirements.length === 0
+        && (snapshot.view.snapshot.standaloneTasks?.length ?? 0) === 0;
+      setExternalPromptSignal(prev => ({
+        id: prev.id + 1,
+        ...(isColdStart ? { prompt: '扫描本机已登录平台', autoRun: true } : {})
+      }));
+    };
+    const handleSetupApplied = (result: ApplyCandidateResult) => {
+      setAdapterMeta(prev => ({ ...prev, installed: true }));
+      setModeInfo(prev => ({ ...prev, installed: true }));
+      if (result.needsLoginSourceIds.length > 0) {
+        suppressAutoPopoverOnceRef.current = false;
+        setChecklistMode(true);
+        setOverlayMode('popover');
+      } else {
+        suppressAutoPopoverOnceRef.current = true;
+        setChecklistMode(false);
+        setOverlayMode('closed');
+      }
+      setMetaTick(n => n + 1);
+    };
     if (state === 'ready') return h(Surface, {
       view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
       dynamicLayers: adapterMeta.layers,
@@ -225,7 +259,10 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             setOverlayMode('closed');
           }
         : undefined,
-      onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? launchWorkshopChat : undefined,
+      onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? triggerInPlaceSetup : undefined,
+      onEscalateWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false && Boolean(native) ? launchWorkshopChat : undefined,
+      onSetupApplied: adapterMeta.consoleUrl ? handleSetupApplied : undefined,
+      externalPromptSignal,
       workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
       workshopPluginActive: adapterMeta.consoleUrl ? effectiveWorkshopPluginActive : undefined,
       adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
@@ -238,7 +275,9 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             onClose: () => { setOverlayMode('closed'); setChecklistMode(false); setMetaTick(n => n + 1); },
             onOpenSpaceDrawer: () => { setChecklistMode(false); setOverlayMode('drawer'); },
             onGoToChat: native ? () => { setOverlayMode('closed'); setChecklistMode(false); native.exit(); } : undefined,
-            onStartWorkshopChat: effectiveWorkshopPluginActive !== false ? launchWorkshopChat : undefined,
+            onStartWorkshopChat: effectiveWorkshopPluginActive !== false
+              ? (overlayMode === 'drawer' ? launchWorkshopChat : triggerInPlaceSetup)
+              : undefined,
             onSyncCompleted: () => setMetaTick(n => n + 1)
           })
         : null
