@@ -48,15 +48,10 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     shortcut.clear();
     locked = false;
   };
-  const horizontal = (delta: number, wheel: boolean) => {
-    const excess = nav.pan(delta, 0);
-    if (!nav.local) return;
-    // A deliberate reversal cancels the pull even if the return motion
-    // is fully consumed by the calendar and has no remaining excess.
-    if (nav.preview * delta < 0) { cancel(); return; }
-    if (Math.abs(excess) < .01) return;
-    const amount = swipe.pull(nav.c.key, excess, nav.d.width, performance.now(), wheel);
-    nav.previewStage(amount * readyProgress);
+  const horizontal = (delta: number, _wheel: boolean) => {
+    // Horizontal pan stops cleanly at the stage boundary without silently
+    // switching to an adjacent stage (prevents overshoot mode errors).
+    nav.pan(delta, 0);
   };
   const settle = () => {
     clearTimeout(timer);
@@ -74,7 +69,7 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
     const ruler = !!el.closest('[data-ruler]');
     const phase = nav.local && el.closest('[data-plane]');
     const linked = (e.ctrlKey || e.metaKey) && !e.altKey;
-    const onBoard = linked && el.closest('.wn-content') && !el.closest('[data-pane],.wn-compare');
+    const onBoard = (linked || e.altKey) && el.closest('.wn-content') && !el.closest('[data-pane],.wn-compare');
     if (!onBoard && !index && !map(el) && !reading(el) && !(phase && e.shiftKey)) return;
     const ratio = [1, 16, nav.d.height * .8][e.deltaMode] ?? 1;
     const dx = e.deltaX * ratio, dy = e.deltaY * ratio;
@@ -104,22 +99,8 @@ export function bindMapInput(nav: CameraDriver, root: HTMLElement, board: HTMLEl
       }
       return;
     }
-    if (phase && !ruler && (e.shiftKey || !vertical) && performance.now() < ignoreTailUntil) {
-      ignoreTailUntil = performance.now() + coastMs;
-      return;
-    }
-    if (e.shiftKey && phase && !ruler) {
-      if (!locked) {
-        const { step, progress } = shortcut.feed(vertical ? dy : dx, nav.d.width, performance.now());
-        if (step) { locked = true; commit(step); }
-        else nav.previewStage(progress);
-      }
-      settle();
-      return;
-    }
     if (!vertical && phase && !ruler) {
       horizontal(dx, true);
-      settle();
       return;
     }
     cancel();

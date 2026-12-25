@@ -50,5 +50,5 @@ export function keepSubjectVisible(c: Lens, width: number, left: number, right: 
   return clamp(c.x, left - margin, right + margin);
 }
 
-export const overviewDensity = (handset: boolean) => handset ? 1.41 : 1.23;
+export const overviewDensity = (handset: boolean) => handset ? 1.85 : 2.15;
 export const restoredDensity = (z: number) => clamp(z, minZoom, maxZoom);

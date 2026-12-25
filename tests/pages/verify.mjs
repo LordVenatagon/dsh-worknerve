@@ -371,8 +371,18 @@ try {
       await page.waitForTimeout(170);
       const zoomed = await app.evaluate(el => +el.dataset.depth * +el.dataset.timeScale * 48);
       assert.ok(zoomed > pixels * 1.5);
-      await page.mouse.wheel(0, 8);
+      // Zooming back out returns cleanly to the stage frame without leaving PH-104-4.
+      await page.mouse.wheel(0, 180);
+      await page.waitForTimeout(220);
+      await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+      const restored = await app.evaluate(el => +el.dataset.depth * +el.dataset.timeScale * 48);
+      assert.ok(restored < zoomed * 0.9, 'ctrl+wheel down zooms timeline back out inside stage');
+      await page.mouse.wheel(0, 120);
       await page.keyboard.up('Control');
+      await page.waitForTimeout(220);
+      await expect(app).toHaveAttribute('data-target', 'PH-104-4');
+      // Explicit Esc returns one level to the requirement.
+      await page.keyboard.press('Escape');
       await page.waitForTimeout(480);
     }
     assert.deepEqual(await view(), parent, 'restore the requirement from a nested stage');

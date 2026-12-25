@@ -484,6 +484,8 @@ export class CameraDriver {
     if (focus) return phaseWindow(this.view, this.d, focus, this.c.time);
     if (route) return { ...route.center, z: this.routeScale(route), time: 1 };
   }
+  private _detailDensity = 1;
+  get detailDensity() { return this.local || this.whole ? this._detailDensity : 1; }
   get atFrame() {
     const frame = this.frame;
     return !!frame && pixels(this.motion.destination ?? this.c) <= pixels(frame) + .01;
@@ -496,8 +498,15 @@ export class CameraDriver {
     const motion = this.motion;
     const frame = this.frame;
     const linked = axis === 'both';
+    const densityOnly = axis === 'density';
     if (frame) {
-      if (axis === 'density') return false;
+      if (densityOnly) {
+        const next = clamp(this._detailDensity * factor, .78, 1.85);
+        if (Math.abs(next - this._detailDensity) < 1e-4) return false;
+        this._detailDensity = next;
+        this.notify();
+        return false;
+      }
       axis = 'time';
       point = { x: point.x < 0 ? this.middle.x : clamp(point.x, 0, this.d.width), y: this.middle.y };
       if (to) to = { x: to.x, y: this.middle.y };
@@ -538,13 +547,9 @@ export class CameraDriver {
     this.move({ ...this.c, ...lens }, direct ? 0 : 105, undefined, point);
     return settled;
   }
-  zoomStep(factor: number, axis: ZoomAxis, onBack?: () => void) {
-    if (this.local || this.whole) {
-      if (factor < 1 && this.atFrame) {
-        if (onBack) onBack();
-        else this.back(false, false);
-      } else this.zoom(this.middle, factor);
-    } else this.zoom(this.middle, factor, axis);
+  zoomStep(factor: number, axis: ZoomAxis, _onBack?: () => void) {
+    if (this.local || this.whole) this.zoom(this.middle, factor);
+    else this.zoom(this.middle, factor, axis);
   }
   previewStage(progress: number) { this.motion.previewStage(progress); }
   /** Explicitly apply a validated lane-slot permutation (e.g. when user changes

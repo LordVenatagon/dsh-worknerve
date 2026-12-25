@@ -135,7 +135,15 @@ export const stylesForMotion = (reducedMotion: string) => `
   & .wn-brand { font-size: 16px; gap: 9px; letter-spacing: -.4px; padding-right: 4px }
   & .wn-brand b { font-weight: 680 }
   & .wn-separator { color: var(--subtle); font-size: 16px; font-weight: 300 }
-  & .wn-breadcrumb { font-size: 15px; font-weight: 600; padding: 4px 4px }
+  & .wn-breadcrumb { font-size: 15px; font-weight: 600; padding: 4px 4px; flex: none }
+  & .wn-crumb-trail { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: clamp(200px, 38vw, 540px); overflow: hidden; font-size: 13px }
+  & .wn-crumb-sep { color: var(--subtle); flex: none; user-select: none }
+  & .wn-crumb-step { min-width: 0; max-width: 190px; padding: 2px 5px; border-radius: 6px; color: var(--muted); font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block }
+  & .wn-crumb-step:hover { color: var(--accent); background: var(--accent-bg) }
+  & .wn-crumb-current { min-width: 0; max-width: 190px; color: var(--text); font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & .wn-head:has(.wn-crumb-trail) .wn-search { width: clamp(148px, 14%, 220px) }
   & .wn-crumb { display: flex; align-items: center; gap: 10px; color: var(--muted); font-weight: 500 }
   & .wn-search { width: clamp(235px,22%,340px); height: 30px; padding: 0 8px 0 12px; font-size: 13px;
     gap: 8px; border: 1px solid transparent; background: var(--rail); color: var(--muted); border-radius: 99px;

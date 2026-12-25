@@ -4,7 +4,7 @@
 // (and unit tested) with any `h` implementation.
 import { msg } from '../i18n/locale.ts';
 import { control, icon, type UI } from './ui.ts';
-import { keyOf, type Filter, type View, type Target } from '../domain/data.ts';
+import { keyOf, taskName, type Filter, type View, type Target } from '../domain/data.ts';
 import type { Node as Landmark, projection } from '../domain/geometry.ts';
 import { colors } from '../map/network.ts';
 import { traceInfo } from '../domain/connections.ts';
@@ -23,7 +23,7 @@ import { renderNewSceneButton, renderSceneBar, type SceneTabItem } from './scene
 
 type Session = ReturnType<typeof createObservation>;
 // The only session commands the chrome may issue.
-export type ChromeSession = Pick<Session, 'back' | 'reset' | 'returnToMap' | 'trace' | 'fit' | 'now' | 'zoomStep'>;
+export type ChromeSession = Pick<Session, 'back' | 'reset' | 'returnToMap' | 'returnToPhase' | 'visit' | 'trace' | 'fit' | 'now' | 'zoomStep'>;
 export type ActiveFilter = [Filter, string, string] | undefined;
 type Local = CameraDriver['local'];
 type Whole = CameraDriver['whole'];
@@ -42,7 +42,7 @@ export function deriveZoomState(nav: CameraDriver, zoomAxis: ZoomAxis): ZoomStat
   const scoped = !!local || !!whole;
   const activeAxis = scoped ? 'time' : zoomAxis;
   const atFrame = scoped && nav.atFrame;
-  const zoomOut = atFrame ? msg('返回上一级') : msg('拉远');
+  const zoomOut = msg('拉远');
   return { scoped, activeAxis, atFrame, zoomOut };
 }
 
@@ -162,6 +162,27 @@ export function renderPrimaryHeader(p: HeaderProps) {
     h('button', { type: 'button', className: 'wn-breadcrumb',
       onClick: () => scoped ? session.returnToMap() : session.reset() },
       scoped ? msg('返回总览') : msg('业务地图')),
+    scoped && (() => {
+      const route = local?.route ?? whole;
+      if (!route) return null;
+      const reqTitle = route.row.r.title;
+      const stage = local?.stage;
+      const branch = local?.branch;
+      return h('nav', { className: 'wn-crumb-trail', 'aria-label': msg('当前位置') },
+        h('span', { className: 'wn-crumb-sep', 'aria-hidden': true }, '›'),
+        stage
+          ? h('button', { type: 'button', className: 'wn-crumb-step', 'data-crumb': route.row.r.id,
+            'data-tip': reqTitle, onClick: () => session.visit(route.title) }, reqTitle)
+          : h('span', { className: 'wn-crumb-current', 'aria-current': 'page', 'data-tip': reqTitle }, reqTitle),
+        stage && h('span', { className: 'wn-crumb-sep', 'aria-hidden': true }, '›'),
+        stage && (branch
+          ? h('button', { type: 'button', className: 'wn-crumb-step', 'data-crumb': stage.id,
+            'data-tip': stage.source.title, onClick: () => session.returnToPhase() }, stage.source.title)
+          : h('span', { className: 'wn-crumb-current', 'aria-current': 'page', 'data-tip': stage.source.title }, stage.source.title)),
+        branch && h('span', { className: 'wn-crumb-sep', 'aria-hidden': true }, '›'),
+        branch && h('span', { className: 'wn-crumb-current', 'aria-current': 'page',
+          'data-tip': taskName(branch.source, stage!.source) }, taskName(branch.source, stage!.source)));
+    })(),
     h('button', { className: 'wn-mode', type: 'button', onClick: () => toggle('layers'), 'aria-expanded': menu === 'layers' },
       icon(h, 'layers'), activeFilter?.[1] ?? msg('全部需求'), h('b', null, nav.visible.length), icon(h, 'chevron-down', 14)),
     c.trace ? h('button', { className: 'wn-mode tracing', type: 'button', onClick: () => session.trace(null) },
@@ -287,7 +308,7 @@ export function renderLegend(p: {
     : c.z * c.time / (nav.origin.z * nav.origin.time)).toFixed(2) + '×';
   const zoomControls = renderZoomControls({ h, nav, session, activeAxis, zoomOut, overview, toggleOverview });
   const localClockButton = renderLocalClock(h, v, nav, session);
-  const gestures = scoped ? msg('Ctrl + 滚轮 ↓ 或 Esc 逐级返回') : msg('滚轮浏览　Ctrl + 滚轮缩放　Esc 返回');
+  const gestures = scoped ? msg('Shift + 滚轮横移　Ctrl + 滚轮缩放　Esc 返回') : msg('滚轮浏览　Shift + 滚轮横移　Ctrl + 滚轮缩放');
   const timeline = nav.aligned && !records && !whole && !local;
   return pocket ? h('footer', { className: 'wn-legend wn-mobile-legend' },
     h('button', { type: 'button', onClick: () => toggle('help') }, icon(h, 'help', 15), msg('操作')),
