@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import { buildBuiltinNextGenRevision } from '@worknerve/dsh-plugin/backend';
 import { createWorkspaceClient } from '../../packages/dsh-plugin/src/client/workspace/session/viewClient.ts';
+import { createMapApp } from '../../packages/dsh-plugin/src/client/workspace/MapApp.ts';
+import { buildRealDataAskHints } from '../../packages/dsh-plugin/src/client/workspace/shell/omniBar.ts';
+import { project } from '../../packages/dsh-plugin/src/client/workspace/domain/data.ts';
 
 // Protocol fault injection only. The host journeys cover the installed DSH
 // transport and the real SQLite projection.
@@ -628,4 +631,489 @@ test('a day wake cannot alter a plan, falsify a state, change clock or cross a w
       assert.equal(stream.closed, true);
     });
   }
+});
+
+function createKeyedReactHarness() {
+  const depsChanged = (prev, next) => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+  let rootInst = null;
+  let rootTree = null;
+  let currentInst = null;
+  let hookIdx = 0;
+  let scheduled = false;
+  const pendingEffects = [];
+
+  function scheduleRender() {
+    if (scheduled || !rootInst) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (rootInst) renderRoot();
+    });
+  }
+
+  function unmountInst(inst) {
+    for (const child of inst.children.values()) unmountInst(child);
+    inst.children.clear();
+    for (const h of inst.hooks) {
+      if (h && typeof h.cleanup === 'function') {
+        try { h.cleanup(); } catch { /* ignore test teardown errors */ }
+        h.cleanup = undefined;
+      }
+      if (h && typeof h.unsub === 'function') {
+        try { h.unsub(); } catch { /* ignore test teardown errors */ }
+        h.unsub = undefined;
+      }
+    }
+    inst.mounted = false;
+  }
+
+  function reconcileNode(node, parentInst, slotPath, nextChildren) {
+    if (node == null || typeof node === 'boolean') return null;
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) {
+      return node.map((child, idx) => reconcileNode(child, parentInst, `${slotPath}[${idx}]`, nextChildren));
+    }
+    if (typeof node === 'object' && 'type' in node) {
+      if (typeof node.type === 'function') {
+        const keyPart = node.key != null ? `k:${String(node.key)}` : `p:${slotPath}`;
+        const existing = parentInst.children.get(keyPart);
+        let inst;
+        if (existing && existing.type === node.type && existing.key === node.key) {
+          inst = existing;
+        } else {
+          if (existing) unmountInst(existing);
+          inst = { type: node.type, key: node.key, hooks: [], children: new Map(), mounted: true };
+        }
+        nextChildren.set(keyPart, inst);
+        const prevInst = currentInst;
+        const prevIdx = hookIdx;
+        currentInst = inst;
+        hookIdx = 0;
+        let rendered;
+        try {
+          rendered = inst.type(node.props ?? {});
+        } finally {
+          currentInst = prevInst;
+          hookIdx = prevIdx;
+        }
+        const childMap = new Map();
+        const resolved = reconcileNode(rendered, inst, '0', childMap);
+        for (const [k, oldChild] of inst.children.entries()) {
+          if (!childMap.has(k)) unmountInst(oldChild);
+        }
+        inst.children = childMap;
+        return resolved;
+      }
+      const props = node.props ?? {};
+      if (props.ref && typeof props.ref === 'object' && !props.ref.current) {
+        const hostEl = Object.assign(new globalThis.HTMLElement(), {
+          ownerDocument: globalThis.document,
+          clientWidth: 1440,
+          clientHeight: 820,
+          style: {},
+          dataset: {},
+          isConnected: true,
+          addEventListener() {},
+          removeEventListener() {},
+          getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 820, width: 1440, height: 820 }),
+          getClientRects: () => [{ left: 0, top: 0, right: 1440, bottom: 820, width: 1440, height: 820 }],
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          matches: () => false,
+          closest: () => null,
+          setAttribute() {},
+          removeAttribute() {},
+          getRootNode: () => globalThis.document,
+          getContext: () => null,
+          contains: () => false,
+          focus() {},
+          blur() {},
+          select() {}
+        });
+        props.ref.current = hostEl;
+      }
+      const resolvedChildren = (node.children ?? []).map((child, idx) =>
+        reconcileNode(child, parentInst, `${slotPath}.${idx}`, nextChildren)
+      );
+      return { type: node.type, props, children: resolvedChildren };
+    }
+    return null;
+  }
+
+  function flushEffects() {
+    while (pendingEffects.length > 0) {
+      const item = pendingEffects.shift();
+      if (!item.inst.mounted) continue;
+      if (typeof item.hook.cleanup === 'function') {
+        try { item.hook.cleanup(); } catch { /* ignore */ }
+        item.hook.cleanup = undefined;
+      }
+      const cleanup = item.fn();
+      if (typeof cleanup === 'function') item.hook.cleanup = cleanup;
+    }
+  }
+
+  function renderRoot() {
+    const nextChildren = new Map();
+    rootTree = reconcileNode(rootInst.el, rootInst, 'root', nextChildren);
+    for (const [k, oldChild] of rootInst.children.entries()) {
+      if (!nextChildren.has(k)) unmountInst(oldChild);
+    }
+    rootInst.children = nextChildren;
+    flushEffects();
+  }
+
+  const React = {
+    createElement(type, props, ...children) {
+      const normalized = props ? { ...props } : {};
+      const key = normalized.key ?? null;
+      if ('key' in normalized) delete normalized.key;
+      const flat = children.length === 1 ? [children[0]] : children;
+      if (flat.length > 0 && normalized.children === undefined) {
+        normalized.children = flat.length === 1 ? flat[0] : flat;
+      }
+      return { type, key, props: normalized, children: flat };
+    },
+    useState(initial) {
+      const inst = currentInst;
+      const idx = hookIdx++;
+      if (!(idx in inst.hooks)) {
+        inst.hooks[idx] = { value: typeof initial === 'function' ? initial() : initial };
+      }
+      const hook = inst.hooks[idx];
+      const setState = next => {
+        if (!inst.mounted) return;
+        const val = typeof next === 'function' ? next(hook.value) : next;
+        if (!Object.is(val, hook.value)) {
+          hook.value = val;
+          scheduleRender();
+        }
+      };
+      return [hook.value, setState];
+    },
+    useRef(initial) {
+      const inst = currentInst;
+      const idx = hookIdx++;
+      if (!(idx in inst.hooks)) {
+        inst.hooks[idx] = { current: initial };
+      }
+      return inst.hooks[idx];
+    },
+    useEffect(fn, deps) {
+      const inst = currentInst;
+      const idx = hookIdx++;
+      const existing = inst.hooks[idx];
+      if (!existing) {
+        const hook = { deps, cleanup: undefined };
+        inst.hooks[idx] = hook;
+        pendingEffects.push({ inst, hook, fn });
+      } else if (deps === undefined || depsChanged(existing.deps, deps)) {
+        existing.deps = deps;
+        pendingEffects.push({ inst, hook: existing, fn });
+      }
+    },
+    useLayoutEffect(fn, deps) {
+      return React.useEffect(fn, deps);
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const inst = currentInst;
+      const idx = hookIdx++;
+      const value = getSnapshot();
+      const existing = inst.hooks[idx];
+      if (!existing) {
+        const hook = { subscribe, value, unsub: undefined };
+        inst.hooks[idx] = hook;
+        hook.unsub = subscribe(() => {
+          if (!inst.mounted) return;
+          const next = getSnapshot();
+          if (!Object.is(next, hook.value)) {
+            hook.value = next;
+            scheduleRender();
+          }
+        });
+      } else {
+        existing.value = value;
+        if (existing.subscribe !== subscribe) {
+          if (typeof existing.unsub === 'function') existing.unsub();
+          existing.subscribe = subscribe;
+          existing.unsub = subscribe(() => {
+            if (!inst.mounted) return;
+            const next = getSnapshot();
+            if (!Object.is(next, existing.value)) {
+              existing.value = next;
+              scheduleRender();
+            }
+          });
+        }
+      }
+      return value;
+    }
+  };
+
+  function collectText(node, out = []) {
+    if (node == null) return out;
+    if (typeof node === 'string') { out.push(node); return out; }
+    if (Array.isArray(node)) { for (const c of node) collectText(c, out); return out; }
+    if (typeof node === 'object') {
+      if (node.type === 'style') return out;
+      for (const c of node.children ?? []) collectText(c, out);
+    }
+    return out;
+  }
+
+  function findNode(node, pred) {
+    if (node == null || typeof node === 'string') return null;
+    if (Array.isArray(node)) {
+      for (const c of node) {
+        const hit = findNode(c, pred);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (typeof node === 'object') {
+      if (pred(node)) return node;
+      for (const c of node.children ?? []) {
+        const hit = findNode(c, pred);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  return {
+    React,
+    mount(Comp) {
+      rootInst = { el: React.createElement(Comp, null), children: new Map(), hooks: [], mounted: true };
+      renderRoot();
+    },
+    getTree: () => rootTree,
+    text: () => collectText(rootTree).join(' '),
+    find: pred => findNode(rootTree, pred),
+    rerender: () => { if (rootInst) renderRoot(); },
+    unmount() {
+      if (rootInst) {
+        unmountInst(rootInst);
+        rootInst = null;
+        rootTree = null;
+      }
+    }
+  };
+}
+
+test('MapApp cleanly dissolves Stage B to Stage C when viewer transitions from anon to matched enterprise person', async t => {
+  const mockMatchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const mockLocalStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const managedKeys = [
+    'fetch', 'EventSource', 'location', 'window', 'document',
+    'matchMedia', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame',
+    'IntersectionObserver', 'ResizeObserver', 'MutationObserver', 'Node', 'Element', 'HTMLElement'
+  ];
+  const savedGlobals = managedKeys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  const streams = [];
+  globalThis.location = { hash: '' };
+  globalThis.matchMedia = mockMatchMedia;
+  globalThis.localStorage = mockLocalStorage;
+  globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  globalThis.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  globalThis.Node = class {};
+  globalThis.Element = class extends globalThis.Node {};
+  globalThis.HTMLElement = class extends globalThis.Element {};
+  globalThis.window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    navigator: { language: 'zh-CN', languages: ['zh-CN'] },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: mockMatchMedia,
+    localStorage: mockLocalStorage
+  };
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    documentElement: { setAttribute() {}, style: {} }
+  };
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.EventSource = class extends EventTarget {
+    constructor(url) { super(); this.url = url; streams.push(this); }
+    close() { this.closed = true; }
+    emit(data) { this.dispatchEvent(new MessageEvent(data.type, { data: JSON.stringify(data) })); }
+  };
+
+  const emptySnap = {
+    schema: 'worknerve.nextgen.workspace.v1',
+    version: 1,
+    digest: 'stage-b-empty-v1',
+    command: 'enterprise-init',
+    committedAt: '2026-12-25T09:00:00Z',
+    sourceRevision: 1,
+    observedAt: '2026-12-25T09:00:00Z',
+    businessTimeZone: 'Asia/Shanghai',
+    stats: { requirements: 0, activeRequirements: 0, tasks: 0, documents: 0, people: 0, systems: 0, events: 0, evidence: 0 },
+    requirements: [],
+    standaloneTasks: [],
+    documents: [],
+    people: [],
+    systems: [],
+    events: [],
+    evidence: [],
+    agentActivities: [],
+    edges: []
+  };
+
+  const populatedSnap = {
+    ...structuredClone(buildBuiltinNextGenRevision(2)),
+    schema: 'worknerve.nextgen.workspace.v1',
+    version: 2,
+    digest: 'stage-c-populated-v2',
+    sourceRevision: 2
+  };
+  populatedSnap.requirements[0].title = '支付渠道自动切流与对账闭环';
+
+  let synced = false;
+  globalThis.fetch = async url => {
+    const pathname = String(url).split('?')[0];
+    if (pathname.endsWith('/__worknerve_next/workspace')) {
+      return Response.json({ status: 'ok', snapshot: synced ? populatedSnap : emptySnap });
+    }
+    if (pathname.endsWith('/__worknerve_next/viewer')) {
+      return Response.json({
+        status: 'ok',
+        viewer: { personId: 'P-ZHOU', binding: 'enterprise-subject', label: '周岚', nativeSession: true }
+      });
+    }
+    if (pathname.endsWith('/__worknerve_next/mode')) {
+      return Response.json({ status: 'ok', enterpriseMode: true, installed: true, workshopPluginActive: true });
+    }
+    if (pathname.endsWith('/__worknerve_next/adapter-layers')) {
+      return Response.json({
+        status: 'ok',
+        enterpriseMode: true,
+        consoleUrl: '/__worknerve_enterprise/console',
+        layers: [],
+        workshop: { installedPackageId: 'enterprise.acme.adapter', workshopPluginActive: true },
+        workshopPluginActive: true
+      });
+    }
+    if (pathname.endsWith('/__worknerve_enterprise/capabilities')) {
+      return Response.json({
+        ok: true,
+        workshopPluginActive: true,
+        installation: {
+          installed: true,
+          enterprise: { packageId: 'enterprise.acme.adapter', packageVersion: '1.2.0', digest: 'sha256:acme-v120' }
+        },
+        reachability: { 'jenkins-main': { reachable: true, statusCode: 401, endpoint: 'https://ci.acme.internal' } },
+        personalAuth: [{
+          sourceInstanceId: 'jenkins-main',
+          label: 'Jenkins 交付构建',
+          authMode: 'token',
+          status: synced ? 'ready' : 'action-required'
+        }],
+        runtimeHealth: { sources: [{ sourceInstanceId: 'jenkins-main', status: synced ? 'fresh' : 'unknown' }], quarantinedGroups: [] }
+      });
+    }
+    if (pathname.endsWith('/__worknerve_enterprise/overview')) {
+      return Response.json({
+        ok: true,
+        authorized: true,
+        onboarding: [{
+          sourceInstanceId: 'jenkins-main',
+          pluginId: 'public.jenkins',
+          label: 'Jenkins 交付构建',
+          authMode: 'token',
+          authChannel: 'Auth-A',
+          status: synced ? 'ready' : 'action-required'
+        }]
+      });
+    }
+    return Response.json({ ok: true });
+  };
+
+  const ui = createKeyedReactHarness();
+  t.after(async () => {
+    ui.unmount();
+    await new Promise(r => setTimeout(r, 10));
+    for (const [key, desc] of savedGlobals) {
+      if (desc) Object.defineProperty(globalThis, key, desc);
+      else delete globalThis[key];
+    }
+  });
+
+  const MapApp = createMapApp(ui.React, () => null);
+  ui.mount(MapApp);
+  await turn();
+  await turn();
+
+  const nextStream = streams.find(s => String(s.url).includes('/__worknerve_next/events'));
+  assert.ok(nextStream, 'MapApp should open the NextGen SSE stream');
+
+  // 1) Empty enterprise snapshot (people: []) -> viewer projects to undefined ('anon'), Stage B renders.
+  nextStream.emit({
+    type: 'snapshot',
+    snapshot: emptySnap,
+    basis: { version: 1, digest: emptySnap.digest, sourceRevision: 1, query: { kind: 'workspace' } }
+  });
+  await turn();
+  await turn();
+  await turn();
+
+  assert.ok(ui.getTree(), 'Stage B surface must render');
+  assert.ok(
+    ui.find(n => n.props?.['data-empty-stage'] === 'b'),
+    'Empty installed enterprise snapshot should enter Stage B'
+  );
+  assert.ok(
+    ui.find(n => 'data-stage-b-onboarding' in (n.props ?? {})),
+    'Stage B onboarding card should be visible before first sync'
+  );
+
+  // 2) Populated SSE snapshot arrives containing P-ZHOU -> viewer flips undefined -> enterprise-subject:P-ZHOU.
+  // Surface must remount cleanly via viewerKey (NOT revoke/blank out) and render the synced requirement!
+  synced = true;
+  nextStream.emit({
+    type: 'snapshot',
+    snapshot: populatedSnap,
+    basis: { version: 2, digest: populatedSnap.digest, sourceRevision: 2, query: { kind: 'workspace' } }
+  });
+  await turn();
+  await turn();
+  await turn();
+
+  assert.ok(ui.getTree(), 'Stage B -> Stage C dissolve must NOT blank out / revoke Surface');
+  assert.equal(ui.find(n => n.props?.['data-empty-stage'] === 'b'), null, 'Stage B empty marker must clear');
+  assert.equal(ui.find(n => 'data-stage-b-onboarding' in (n.props ?? {})), null, 'Stage B card must dissolve');
+  assert.ok(ui.find(n => 'data-ask-capsule' in (n.props ?? {})), 'Stage C topbar ask capsule must appear');
+  assert.ok(ui.text().includes('支付渠道自动切流与对账闭环'), 'Synced requirement title must render on the map');
+});
+
+test('buildRealDataAskHints keeps concise display labels while preserving full askMap prompts', () => {
+  const raw = structuredClone(buildBuiltinNextGenRevision(2));
+  raw.requirements[0].id = 'PAY-2026-01';
+  raw.requirements[0].title = '支付渠道自动切流与对账闭环';
+  raw.requirements[0].phases[0].tasks[0].state = 'blocked';
+  const view = project({ ...raw, schema: 'worknerve.nextgen.workspace.v1', version: 2, digest: 'd2' });
+
+  const zhHints = buildRealDataAskHints(view, 'zh-CN');
+  assert.equal(zhHints.length, 3);
+  assert.equal(zhHints[0].prompt, '「PAY-2026-01 支付渠道自动切流与对账闭环」为什么有风险？');
+  assert.ok(zhHints[0].label.includes('PAY-2026-01'), 'label should include requirement code');
+  assert.ok(zhHints[0].label.endsWith('」为什么有风险？'), `label must keep question verb intact, got: ${zhHints[0].label}`);
+  assert.ok(zhHints[0].label.length < zhHints[0].prompt.length, 'long title label should be compacted for 380px dropdown');
+
+  const enHints = buildRealDataAskHints(view, 'en');
+  assert.equal(enHints[0].prompt, 'Why is "PAY-2026-01 支付渠道自动切流与对账闭环" at risk?');
+  assert.ok(enHints[0].label.endsWith('" at risk?'), `English label must keep question verb intact, got: ${enHints[0].label}`);
 });

@@ -50,6 +50,7 @@ import { useReadingSurface } from './useReadingSurface.ts';
 import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
 import { createOmniBar, type ExternalPromptSignal, type OmniMapAction } from './omniBar.ts';
 import type { ApplyCandidateResult } from './SetupTargetCard.ts';
+import { createStageBLoginCard } from './StageBLoginCard.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
@@ -78,6 +79,8 @@ interface Props {
   dynamicLayers?: readonly NextGenMapLayer[];
   enterpriseConsoleUrl?: string;
   onOpenWorkshop?: () => void;
+  onOpenConnectionDrawer?: () => void;
+  onStageBSyncCompleted?: () => void;
   onDismissWorkshop?: () => void;
   onStartWorkshopChat?: () => void;
   onEscalateWorkshopChat?: () => void;
@@ -87,6 +90,7 @@ interface Props {
   workshopPluginActive?: boolean;
   workshopOverlay?: unknown;
   adapterBadge?: AdapterTriggerBadge;
+  showStageBOnboarding?: boolean;
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -95,6 +99,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
   const useOmniBar = createOmniBar(React);
+  const StageBLoginCard = createStageBLoginCard(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   type Session = ReturnType<typeof createObservation>;
   type ReadyProps = Props & {
@@ -108,7 +113,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopOverlay, adapterBadge }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -157,11 +162,25 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const promptSeqRef = React.useRef(0);
     const lastExtSignalIdRef = React.useRef(0);
     const [omniPromptSignal, setOmniPromptSignal] = React.useState<ExternalPromptSignal | undefined>(undefined);
-    const showEnterpriseWelcome = Boolean(enterpriseConsoleUrl)
+    const isEnterpriseMode = Boolean(enterpriseConsoleUrl);
+    const hasInstalledEnterprise = workshopInstalled === true;
+    const hasNoSyncedBusinessData = v.snapshot.requirements.length === 0
+      && (v.snapshot.standaloneTasks?.length ?? 0) === 0
+      && (v.snapshot.documents?.length ?? 0) === 0;
+    const showEnterpriseWelcome = isEnterpriseMode
       && workshopInstalled === false
       && v.snapshot.requirements.length === 0
       && (v.snapshot.standaloneTasks?.length ?? 0) === 0;
-    const showOmniBar = !replay && !showEnterpriseWelcome && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
+    const showStageBOnboarding = showStageBOnboardingProp ?? Boolean(
+      isEnterpriseMode
+      && !showEnterpriseWelcome
+      && hasInstalledEnterprise
+      && v.rows.length === 0
+      && hasNoSyncedBusinessData
+      && ((adapterBadge?.pendingLoginCount ?? 0) > 0 || (adapterBadge?.unreachableCount ?? 0) > 0)
+    );
+    const hideEmptyMapChrome = showEnterpriseWelcome || showStageBOnboarding;
+    const showOmniBar = !replay && !hideEmptyMapChrome && Boolean(enterpriseConsoleUrl || native) && !nav.handset;
     const focusOmniBar = () => {
       if (menu) menuSet(null);
       setOmniFocusSignal(n => n + 1);
@@ -557,6 +576,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (details.length) session.close();
       onOpenWorkshop();
     } : undefined;
+    const handleOpenConnectionDrawer = onOpenConnectionDrawer ? () => {
+      if (menu) menuSet(null);
+      if (details.length) session.close();
+      onOpenConnectionDrawer();
+    } : handleOpenWorkshop;
     const handleOpenWorkshopPanel = () => {
       if (workshopOverlay) onDismissWorkshop?.();
       if (menu) menuSet(null);
@@ -612,7 +636,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
       indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop: handleOpenWorkshop, adapterBadge,
-      ...(showEnterpriseWelcome ? { hideSearch: true } : {}),
+      ...(hideEmptyMapChrome ? { hideSearch: true } : {}),
       ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
@@ -627,7 +651,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
-      'data-empty-stage': showEnterpriseWelcome ? 'a' : undefined,
+      'data-empty-stage': showEnterpriseWelcome ? 'a' : showStageBOnboarding ? 'b' : undefined,
       'data-task-sources': tasks && '',
       'data-scrub': ui.dayCursor === undefined ? undefined : String(ui.dayCursor),
       'data-timeline': !local && !whole && (nav.aligned || nav.inlineRows) ? nav.aligned && records ? 'records' : 'stages' : undefined,
@@ -638,23 +662,23 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-work-scope': workScope ?? '', 'data-motion': motion && foreground },
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary, renderSceneStrip(h, scenes),
-      !showEnterpriseWelcome && summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
+      !hideEmptyMapChrome && summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
-        !showEnterpriseWelcome && timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
-        !showEnterpriseWelcome && indexOpen && !timeline && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
+        !hideEmptyMapChrome && timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
+        !hideEmptyMapChrome && indexOpen && !timeline && (local || whole ? phaseRail(ui, () => toggle('index'), () => setIndex(false))
           : dayIndex(ui, () => setIndex(false), activeFilter?.[1] ?? '', false, () => toggle('index'), overviewRows?.placed)),
-        h('div', { className: 'wn-chart' }, !showEnterpriseWelcome && ruler,
+        h('div', { className: 'wn-chart' }, !hideEmptyMapChrome && ruler,
       h('div', { className: 'wn-plane', 'data-plane': '', ref: plane, onScrollCapture: readPosition },
         h('canvas', { ref: canvas, 'aria-hidden': true }),
-        !showEnterpriseWelcome && !detail && !menu && inspectTime(ui),
-        !showEnterpriseWelcome && timeline && timelineLayer(ui, overviewRows?.slots),
-        !showEnterpriseWelcome && (local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons),
-        !showEnterpriseWelcome && !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar,
-        !showEnterpriseWelcome && !local && !whole && traceKey(ui),
-        !showEnterpriseWelcome && minimap,
-        !showEnterpriseWelcome && compareBar(ui, overview, !!detail),
-        !showEnterpriseWelcome && !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
-        !showEnterpriseWelcome && scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
+        !hideEmptyMapChrome && !detail && !menu && inspectTime(ui),
+        !hideEmptyMapChrome && timeline && timelineLayer(ui, overviewRows?.slots),
+        !hideEmptyMapChrome && (local ? explore(ui, local, () => toggle('links')) : whole ? lifecycle(ui, whole) : overviewRows?.buttons),
+        !hideEmptyMapChrome && !phone && !local && !whole && !timeline && !nav.inlineRows && toolbar,
+        !hideEmptyMapChrome && !local && !whole && traceKey(ui),
+        !hideEmptyMapChrome && minimap,
+        !hideEmptyMapChrome && compareBar(ui, overview, !!detail),
+        !hideEmptyMapChrome && !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
+        !hideEmptyMapChrome && scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
         showEnterpriseWelcome
           ? h('div', { className: 'wn-welcome', 'data-enterprise-welcome': '' },
@@ -687,9 +711,16 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                     'data-open-workshop-status': '',
                     onClick: handleOpenWorkshop
                   }, msg('已有团队连接包？查看连接')))))
-          : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
-              msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
-      !showEnterpriseWelcome && legend, detail && inspector(ui, detail, previous, close,
+          : showStageBOnboarding
+            ? h('div', { className: 'wn-welcome', 'data-stage-b-welcome': '' },
+                h(StageBLoginCard, {
+                  workshopPluginActive,
+                  onOpenDrawer: handleOpenConnectionDrawer,
+                  onSyncCompleted: onStageBSyncCompleted
+                }))
+            : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
+                msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
+      !hideEmptyMapChrome && legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
       omni.overlay,

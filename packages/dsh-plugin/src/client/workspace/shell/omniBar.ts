@@ -145,6 +145,142 @@ function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
   return null;
 }
 
+const FIRST_ASK_DONE_KEY = 'worknerve.firstAskDone.v1';
+const FIRST_ESCALATE_DONE_KEY = 'worknerve.firstEscalateDone.v1';
+const memoryStickyFlags = new Set<string>();
+
+function readStickyFlag(key: string): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(key) === '1';
+    }
+  } catch { /* localStorage may be unavailable in embedded or headless contexts */ }
+  return memoryStickyFlags.has(key);
+}
+
+function markStickyFlag(key: string): void {
+  memoryStickyFlags.add(key);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, '1');
+    }
+  } catch { /* in-memory fallback remains active */ }
+}
+
+export type RealDataAskHint = Readonly<{
+  id: string;
+  label: string;
+  prompt: string;
+}>;
+
+function visualUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+  }
+  return units;
+}
+
+function truncateToUnits(text: string, maxUnits: number): string {
+  let units = 0;
+  let out = '';
+  for (const ch of text) {
+    const w = ch.charCodeAt(0) > 0x7f ? 2 : 1;
+    if (units + w > maxUnits) return `${out.trimEnd()}…`;
+    out += ch;
+    units += w;
+  }
+  return out;
+}
+
+function formatHintDisplayTarget(id: string, title: string, maxUnits = 26): string {
+  const cleanId = id.replace(/\s+/g, ' ').trim();
+  const cleanTitle = title.replace(/\s+/g, ' ').trim();
+  if (!cleanTitle || cleanTitle === cleanId) return cleanId;
+  const combined = `${cleanId} ${cleanTitle}`;
+  if (visualUnits(combined) <= maxUnits) return combined;
+  const remaining = maxUnits - visualUnits(cleanId) - 1;
+  if (remaining < 10) return cleanId;
+  return `${cleanId} ${truncateToUnits(cleanTitle, remaining - 2)}`;
+}
+
+export function buildRealDataAskHints(v: View, lang?: string): readonly RealDataAskHint[] {
+  const standaloneCount = v.snapshot.standaloneTasks?.length ?? 0;
+  if (v.rows.length === 0 && standaloneCount === 0) return [];
+  const isEn = (lang ?? v.language) === 'en';
+  const hints: RealDataAskHint[] = [];
+
+  const riskyRows = v.rows.filter(row => row.late || row.blocked.length > 0);
+  const activeRows = v.rows.filter(row => row.r.lifecycle !== 'completed');
+  const primaryRisk = riskyRows[0];
+  const primaryActive = activeRows[0] ?? v.rows[0];
+
+  if (primaryRisk) {
+    const fullTitle = primaryRisk.r.title.replace(/\s+/g, ' ').trim();
+    const fullTarget = fullTitle && fullTitle !== primaryRisk.r.id
+      ? `${primaryRisk.r.id} ${fullTitle}`
+      : primaryRisk.r.id;
+    const displayTarget = formatHintDisplayTarget(primaryRisk.r.id, fullTitle);
+    hints.push({
+      id: `risk:${primaryRisk.r.id}`,
+      label: isEn
+        ? `Why is "${displayTarget}" at risk?`
+        : `「${displayTarget}」为什么有风险？`,
+      prompt: isEn
+        ? `Why is "${fullTarget}" at risk?`
+        : `「${fullTarget}」为什么有风险？`
+    });
+  } else if (primaryActive) {
+    const fullTitle = primaryActive.r.title.replace(/\s+/g, ' ').trim();
+    const fullTarget = fullTitle && fullTitle !== primaryActive.r.id
+      ? `${primaryActive.r.id} ${fullTitle}`
+      : primaryActive.r.id;
+    const displayTarget = formatHintDisplayTarget(primaryActive.r.id, fullTitle);
+    hints.push({
+      id: `progress:${primaryActive.r.id}`,
+      label: isEn
+        ? `Progress on "${displayTarget}"?`
+        : `「${displayTarget}」目前进展如何？`,
+      prompt: isEn
+        ? `Summarize progress and delivery evidence for "${fullTarget}"`
+        : `汇总「${fullTarget}」最新进展与交付证据`
+    });
+  }
+
+  if (v.rows.length > 1 || riskyRows.length > 0) {
+    const text = isEn
+      ? 'Which items are overdue or blocked right now?'
+      : '当前有哪些超期或受阻风险？';
+    hints.push({
+      id: 'risks-overview',
+      label: isEn ? 'Overdue or blocked items?' : text,
+      prompt: text
+    });
+  } else {
+    const text = isEn
+      ? 'What are the key deliveries and changes this week?'
+      : '本周有哪些重点交付与变更？';
+    hints.push({
+      id: 'weekly-deliveries',
+      label: isEn ? 'Key deliveries this week?' : text,
+      prompt: text
+    });
+  }
+
+  if (standaloneCount > 0 || v.rows.length > 0) {
+    const text = isEn
+      ? 'What are my priority tasks and standalone items right now?'
+      : '我当前有哪些优先任务和待办？';
+    hints.push({
+      id: 'my-priorities',
+      label: isEn ? 'My priority tasks & todos?' : text,
+      prompt: text
+    });
+  }
+
+  return hints.slice(0, 3);
+}
+
 const NL_QUESTION_RE = /https?:\/\/|[?？]|什么|哪些|进展|进度|风险|阻塞|卡住|延期|超期|改期|怎么|为什么|帮我|查看|汇总|总结|概览|总览|待办|我的|变化|动态|重置|全图|检查|分析|排查|代码|单测|接入|连接|扫描|探测|模板|新增|添加|调整|平台|配置|\b(what|how|why|which|risk|blocked|overdue|delay|status|summary|progress|overview|my|mine|todo|standalone|recent|change|reset|check|test|fix|connect|scan|setup|template|gitlab|jenkins|confluence|mattermost)\b/i;
 
 function looksLikeQuestion(text: string, entries: readonly OmniEntry[]): boolean {
@@ -324,8 +460,20 @@ export function createOmniBar(React: WorkbenchReact) {
     const [launching, setLaunching] = React.useState(false);
     const [statusNote, setStatusNote] = React.useState<string | null>(null);
     const [snoozeVersion, setSnoozeVersion] = React.useState(0);
+    const [firstAskDone, setFirstAskDone] = React.useState<boolean>(readStickyFlag(FIRST_ASK_DONE_KEY));
+    const [firstEscalateDone, setFirstEscalateDone] = React.useState<boolean>(readStickyFlag(FIRST_ESCALATE_DONE_KEY));
     const statusTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     void snoozeVersion;
+
+    const completeFirstAsk = () => {
+      markStickyFlag(FIRST_ASK_DONE_KEY);
+      setFirstAskDone(true);
+    };
+
+    const completeFirstEscalate = () => {
+      markStickyFlag(FIRST_ESCALATE_DONE_KEY);
+      setFirstEscalateDone(true);
+    };
 
     // External Ctrl+K / topbar trigger focuses the topbar Ask/Locate capsule.
     React.useEffect(() => {
@@ -347,7 +495,7 @@ export function createOmniBar(React: WorkbenchReact) {
       const nextPrompt = externalPromptSignal.prompt?.trim() ?? '';
       if (nextPrompt && externalPromptSignal.autoRun) {
         setQuery(nextPrompt);
-        void askMap(nextPrompt);
+        void askMap(nextPrompt, { markFirstAsk: v.rows.length > 0 || (v.snapshot.standaloneTasks?.length ?? 0) > 0 });
         requestAnimationFrame(() => inputRef.current?.focus());
         return;
       }
@@ -480,9 +628,12 @@ export function createOmniBar(React: WorkbenchReact) {
       });
     }
 
-    async function askMap(promptText: string) {
+    async function askMap(promptText: string, options?: { markFirstAsk?: boolean }) {
       const q = promptText.trim();
       if (!q) return;
+      if (options?.markFirstAsk !== false) {
+        completeFirstAsk();
+      }
       askAbortRef.current?.abort();
       const ac = new AbortController();
       askAbortRef.current = ac;
@@ -643,6 +794,7 @@ export function createOmniBar(React: WorkbenchReact) {
       if (!native?.startSession || launching) return;
       const rawQuestion = reply?.question || trimmed;
       if (!rawQuestion) return;
+      completeFirstEscalate();
       setLaunching(true);
       setStatusNote(null);
       try {
@@ -730,7 +882,15 @@ export function createOmniBar(React: WorkbenchReact) {
       }
     };
 
-    const showLocateDropdown = !hidden && open && !searchMenuOpen && !popoverOpen && entries.length > 0 && !asking && !(reply && !trimmed);
+    const hasRealMapData = v.rows.length > 0 || standaloneTasks.length > 0;
+    const askHintsDismissed = firstAskDone || readStickyFlag(FIRST_ASK_DONE_KEY);
+    const escalateHintDismissed = firstEscalateDone || readStickyFlag(FIRST_ESCALATE_DONE_KEY);
+    const realDataHints = !askHintsDismissed && !trimmed && hasRealMapData
+      ? buildRealDataAskHints(v, language)
+      : [];
+    const showStageCHints = realDataHints.length > 0;
+    const showLocateDropdown = !hidden && open && !searchMenuOpen && !popoverOpen
+      && (entries.length > 0 || showStageCHints) && !asking && !(reply && !trimmed);
     const showReplyCard = !hidden && !showLocateDropdown && !searchMenuOpen && !popoverOpen && !rightLaneBlocked && (asking || Boolean(reply));
     const actionLabel = reply?.mapAction && reply.mapAction.kind !== 'none' ? reply.mapAction.label : null;
     const openWorkshopAction = onEscalateWorkshop ?? (native?.openWorkshopPanel ? () => native.openWorkshopPanel() : undefined);
@@ -834,6 +994,29 @@ export function createOmniBar(React: WorkbenchReact) {
           className: 'wn-omni-results',
           'aria-label': msg('搜索业务对象')
         },
+          showStageCHints && h('div', {
+            className: 'wn-ask-hints',
+            'data-stage-c-hints': '',
+            role: 'group',
+            'aria-label': msg('试试直接问地图')
+          },
+            h('div', { className: 'wn-ask-hints-head' },
+              h('span', { className: 'wn-ask-hints-label' }, msg('试试直接问地图'))),
+            h('div', { className: 'wn-ask-hints-list' },
+              realDataHints.map(chip =>
+                h('button', {
+                  key: chip.id,
+                  type: 'button',
+                  className: 'wn-ask-hint-chip',
+                  title: chip.prompt !== chip.label ? chip.prompt : undefined,
+                  'data-stage-c-hint-chip': chip.id,
+                  onClick: () => {
+                    completeFirstAsk();
+                    void askMap(chip.prompt);
+                  }
+                },
+                  icon(h, 'agent', 12),
+                  h('span', null, chip.label))))),
           entries.map((entry, idx) => {
             const active = safeCursor === idx;
             if (entry.entryKind === 'standalone') {
@@ -990,7 +1173,9 @@ export function createOmniBar(React: WorkbenchReact) {
             msg('前往 Adapter 工作坊'),
             icon(h, 'external', 12))),
 
-        !asking && reply && !reply.setupCard && native?.startSession && h('footer', { className: 'wn-omni-reply-foot' },
+        !asking && reply && !reply.setupCard && native?.startSession && h('footer', {
+          className: 'wn-omni-reply-foot' + (!escalateHintDismissed ? ' has-escalate-hint' : '')
+        },
           wsMenuOpen && allWorkspaces.length > 0 && h('div', {
             className: 'wn-omni-ws-menu',
             role: 'menu',
@@ -1039,7 +1224,11 @@ export function createOmniBar(React: WorkbenchReact) {
             onClick: () => void continueInFullChat()
           },
             launching ? msg('发起中…') : msg('在完整会话中继续'),
-            !launching && icon(h, 'external', 12)))),
+            !launching && icon(h, 'external', 12)),
+          !escalateHintDismissed && h('span', {
+            className: 'wn-omni-escalate-hint',
+            'data-stage-c-escalate-hint': ''
+          }, msg('自动带入业务事实与代码上下文，无需复制粘贴')))),
 
       statusNote && h('div', { className: 'wn-omni-note', role: 'status' }, statusNote));
 

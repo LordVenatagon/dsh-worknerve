@@ -131,15 +131,23 @@ export const floatStyles = `
   margin-top: 20px; padding: 9px 18px; border-radius: 8px; font-size: 13.5px; font-weight: 560;
 }
 
-/* Pure Stage A empty handoff canvas: hide premature 0-count map chrome & center on --canvas */
-.wn[data-empty-stage="a"] { background: var(--canvas) }
-.wn[data-empty-stage="a"] .wn-head { background: var(--paper) }
-.wn[data-empty-stage="a"] .wn-head :is(.wn-mode, .wn-expand, .wn-updated, [data-mine-toggle], .wn-search, .wn-ask-capsule) { display: none }
-.wn[data-empty-stage="a"] :is(.wn-summary-strip, .wn-calendar, .wn-legend, .wn-index, .wn-minimap, .wn-map-tools, .wn-trace) { display: none }
+/* Pure Stage A & Stage B empty canvases: hide premature 0-count map chrome & center on --canvas */
+.wn[data-empty-stage="a"],
+.wn[data-empty-stage="b"] { background: var(--canvas) }
+.wn[data-empty-stage="a"] .wn-head,
+.wn[data-empty-stage="b"] .wn-head { background: var(--paper) }
+.wn[data-empty-stage="a"] .wn-head :is(.wn-mode, .wn-expand, .wn-updated, [data-mine-toggle], .wn-search, .wn-ask-capsule),
+.wn[data-empty-stage="b"] .wn-head :is(.wn-mode, .wn-expand, .wn-updated, [data-mine-toggle], .wn-search, .wn-ask-capsule) { display: none }
+.wn[data-empty-stage="a"] :is(.wn-summary-strip, .wn-calendar, .wn-legend, .wn-index, .wn-minimap, .wn-map-tools, .wn-trace),
+.wn[data-empty-stage="b"] :is(.wn-summary-strip, .wn-calendar, .wn-legend, .wn-index, .wn-minimap, .wn-map-tools, .wn-trace) { display: none }
 .wn[data-empty-stage="a"] .wn-content,
 .wn[data-empty-stage="a"] .wn-chart,
-.wn[data-empty-stage="a"] .wn-plane { background: var(--canvas) }
-.wn[data-empty-stage="a"] .wn-plane > canvas { visibility: hidden; pointer-events: none }
+.wn[data-empty-stage="a"] .wn-plane,
+.wn[data-empty-stage="b"] .wn-content,
+.wn[data-empty-stage="b"] .wn-chart,
+.wn[data-empty-stage="b"] .wn-plane { background: var(--canvas) }
+.wn[data-empty-stage="a"] .wn-plane > canvas,
+.wn[data-empty-stage="b"] .wn-plane > canvas { visibility: hidden; pointer-events: none }
 
 /* Serene Atlas Stage A Whisper-Quiet Handoff Card */
 .wn .wn-welcome {
@@ -193,6 +201,124 @@ export const floatStyles = `
 }
 .wn .wn-welcome-inner .wn-welcome-guide {
   width: 100%; margin: 0;
+}
+
+/* Stage B Member Day-1 Login Guidance Card ([data-stage-b-onboarding]) */
+.wn .wn-status.wn-welcome-inner.wn-stageb-card,
+.wn .wn-stageb-card {
+  width: min(480px, calc(100% - 16px)); max-width: 480px;
+  padding: 24px 26px 22px; text-align: left;
+  display: grid; gap: 14px; justify-items: stretch;
+}
+.wn .wn-stageb-head {
+  display: grid; gap: 8px; justify-items: start;
+}
+.wn .wn-stageb-tag { justify-self: start }
+.wn .wn-stageb-title {
+  font-size: 19px; font-weight: 600; letter-spacing: -.015em; line-height: 1.32;
+  color: var(--text); margin: 0;
+}
+.wn .wn-stageb-trust {
+  margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted);
+}
+.wn .wn-stageb-banner {
+  padding: 8px 11px; border-radius: 8px; border: 1px solid var(--fine);
+  font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.wn .wn-stageb-banner.ok { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent) }
+.wn .wn-stageb-banner.info { background: var(--canvas); color: var(--body) }
+.wn .wn-stageb-banner.err { background: var(--red-bg); color: var(--danger) }
+.wn .wn-stageb-list {
+  display: grid; gap: 0; border-radius: 9px; border: 1px solid var(--fine);
+  background: var(--canvas); padding: 2px 12px; min-width: 0;
+}
+.wn .wn-stageb-empty {
+  padding: 14px 4px; font-size: 12.5px; color: var(--muted); text-align: center;
+}
+.wn .wn-stageb-row {
+  display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid var(--fine); min-width: 0;
+}
+.wn .wn-stageb-row:first-child { border-top: 0 }
+.wn .wn-stageb-row-main {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0;
+}
+.wn .wn-stageb-source-meta {
+  min-width: 0; flex: 1 1 auto; display: grid; gap: 2px;
+}
+.wn .wn-stageb-source-name {
+  font-size: 13px; font-weight: 560; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-stageb-sub {
+  font-size: 11.5px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere;
+}
+.wn .wn-stageb-sub.warn { color: var(--warning) }
+.wn .wn-stageb-actions {
+  display: inline-flex; align-items: center; gap: 7px; flex: none;
+}
+.wn .wn-stageb-state {
+  flex: none; font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap;
+}
+.wn .wn-stageb-state.warn { color: var(--warning); font-weight: 550 }
+.wn .wn-stageb-pill {
+  flex: none; display: inline-flex; align-items: center;
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 560;
+  background: var(--wash); color: var(--muted); white-space: nowrap;
+}
+.wn .wn-stageb-login-btn {
+  flex: none; padding: 3px 10px; border-radius: 7px; font-size: 12px; font-weight: 560;
+  color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line);
+}
+.wn .wn-stageb-login-btn:hover:not(:disabled) {
+  background: var(--accent); color: var(--paper); border-color: var(--accent);
+}
+.wn .wn-stageb-override {
+  flex: none; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 500;
+  color: var(--muted); text-decoration: underline; text-underline-offset: 2px;
+}
+.wn .wn-stageb-override:hover:not(:disabled) {
+  color: var(--text); background: var(--wash); text-decoration: none;
+}
+.wn .wn-stageb-cred {
+  display: grid; gap: 6px; padding-top: 2px; min-width: 0;
+}
+.wn .wn-stageb-cred > .wn-stageb-login-btn { justify-self: start }
+.wn .wn-stageb-cred-row {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.wn .wn-stageb-input {
+  flex: 1 1 auto; min-width: 0; padding: 6px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--paper); color: var(--text);
+  font-size: 12.5px;
+}
+.wn .wn-stageb-input:focus-visible {
+  outline: none; border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.wn .wn-stageb-save-btn {
+  flex: none; padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 560;
+  border: 1px solid transparent; background: var(--accent); color: var(--paper);
+}
+.wn .wn-stageb-save-btn:hover:not(:disabled) {
+  background: var(--accent); color: var(--paper); filter: brightness(.94);
+}
+.wn .wn-stageb-save-btn:disabled { opacity: .48; cursor: default }
+.wn .wn-stageb-hint {
+  font-size: 11px; color: var(--muted); line-height: 1.4;
+}
+.wn .wn-stageb-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding-top: 4px;
+}
+.wn .wn-stageb-cta {
+  margin-top: 0; padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 560;
+}
+.wn .wn-stageb-secondary {
+  padding: 6px 8px; border-radius: 7px; font-size: 12.5px; font-weight: 520;
+  color: var(--muted); background: transparent;
+}
+.wn .wn-stageb-secondary:hover:not(:disabled) {
+  color: var(--text); background: var(--wash);
 }
 
 /* Shared Structured SetupTargetCard (Cold-Start Canvas + Right-Lane Brief Card) */
@@ -450,6 +576,56 @@ export const floatStyles = `
   font-size: 12px; font-weight: 560; color: var(--accent);
 }
 .wn .wn-omni-continue:hover { background: var(--accent-bg); color: var(--accent) }
+.wn .wn-omni-reply-foot.has-escalate-hint {
+  flex-wrap: wrap; row-gap: 4px;
+}
+.wn .wn-omni-escalate-hint {
+  flex: 1 0 100%; min-width: 0;
+  font-size: 11px; line-height: 1.35; color: var(--muted);
+  text-align: right; padding: 0 2px;
+  white-space: normal; overflow-wrap: anywhere;
+}
+
+/* Stage C First-Map Real-Data Micro-Hints (auto-fades permanently after first ask) */
+.wn .wn-ask-hints {
+  display: grid; gap: 6px; padding: 6px 6px 8px; margin-bottom: 4px;
+  border-bottom: 1px solid var(--fine); min-width: 0;
+}
+.wn .wn-ask-hints-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 2px;
+}
+.wn .wn-ask-hints-label {
+  font-size: 11px; font-weight: 560; color: var(--muted); letter-spacing: .01em;
+}
+.wn .wn-ask-hints-list {
+  display: flex; flex-wrap: wrap; gap: 5px; min-width: 0;
+}
+.wn .wn-omni-results .wn-ask-hint-chip,
+.wn .wn-ask-hint-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  width: auto; max-width: 100%; min-width: 0;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--canvas); color: var(--body);
+  font-size: 12px; line-height: 1.35; font-weight: 500;
+  justify-content: flex-start; text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.wn .wn-omni-results .wn-ask-hint-chip svg,
+.wn .wn-ask-hint-chip svg { flex: none; color: var(--muted); transition: color 120ms ease }
+.wn .wn-omni-results .wn-ask-hint-chip span,
+.wn .wn-ask-hint-chip span {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-omni-results .wn-ask-hint-chip:hover,
+.wn .wn-omni-results .wn-ask-hint-chip:focus-visible,
+.wn .wn-ask-hint-chip:hover,
+.wn .wn-ask-hint-chip:focus-visible {
+  border-color: var(--accent-line); background: var(--accent-bg); color: var(--accent);
+}
+.wn .wn-omni-results .wn-ask-hint-chip:hover svg,
+.wn .wn-omni-results .wn-ask-hint-chip:focus-visible svg,
+.wn .wn-ask-hint-chip:hover svg,
+.wn .wn-ask-hint-chip:focus-visible svg { color: var(--accent) }
 
 /* Quiet Instant Locate Dropdown (top: 52px; right: 14px) & Inline Workspace Override Menu */
 .wn .wn-omni-drop {

@@ -43,10 +43,13 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [overlayMode, setOverlayMode] = React.useState<'closed' | 'popover' | 'drawer'>('closed');
     const [checklistMode, setChecklistMode] = React.useState(false);
     const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
+    const [stageBAwaitingSync, setStageBAwaitingSync] = React.useState(false);
     const [metaTick, setMetaTick] = React.useState(0);
     const autoReconnectAfterGrantRef = React.useRef(false);
     const autoCheckedDigestRef = React.useRef<string | null>(null);
     const suppressAutoPopoverOnceRef = React.useRef(false);
+    const stageBSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    React.useEffect(() => () => clearTimeout(stageBSyncTimerRef.current), []);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
@@ -145,6 +148,8 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             setModeInfo(prev => (prev.workshopPluginActive === activeFlag ? prev : { ...prev, workshopPluginActive: activeFlag }));
           }
           const installed = caps.installation?.installed === true;
+          setAdapterMeta(prev => (prev.installed === installed ? prev : { ...prev, installed }));
+          setModeInfo(prev => (prev.installed === installed ? prev : { ...prev, installed }));
           if (!installed) {
             setAdapterBadge({ tone: 'quiet' });
             return;
@@ -176,7 +181,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             quarantinedCount
           });
           const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
-          if (suppressAutoPopoverOnceRef.current) {
+          const snapNow = snapshot.view.snapshot;
+          const emptyForStageB = snapNow.requirements.length === 0
+            && (snapNow.standaloneTasks?.length ?? 0) === 0
+            && (snapNow.documents?.length ?? 0) === 0;
+          if (suppressAutoPopoverOnceRef.current || emptyForStageB) {
             suppressAutoPopoverOnceRef.current = false;
             autoCheckedDigestRef.current = pkgKey;
           } else if ((reachablePendingAuth.length > 0 || unreachableCount > 0) && autoCheckedDigestRef.current !== pkgKey) {
@@ -187,7 +196,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         })
         .catch(() => {});
       return () => ac.abort();
-    }, [snapshot.state, adapterMeta.consoleUrl, metaTick]);
+    }, [snapshot.state, adapterMeta.consoleUrl, readyVersion, readyDigest, metaTick]);
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
@@ -219,7 +228,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const handleSetupApplied = (result: ApplyCandidateResult) => {
       setAdapterMeta(prev => ({ ...prev, installed: true }));
       setModeInfo(prev => ({ ...prev, installed: true }));
-      if (result.needsLoginSourceIds.length > 0) {
+      const emptyNow = snapshot.state === 'ready'
+        && snapshot.view.snapshot.requirements.length === 0
+        && (snapshot.view.snapshot.standaloneTasks?.length ?? 0) === 0
+        && (snapshot.view.snapshot.documents?.length ?? 0) === 0;
+      if (result.needsLoginSourceIds.length > 0 && !emptyNow) {
         suppressAutoPopoverOnceRef.current = false;
         setChecklistMode(true);
         setOverlayMode('popover');
@@ -230,44 +243,86 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       }
       setMetaTick(n => n + 1);
     };
-    if (state === 'ready') return h(Surface, {
-      view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
-      dynamicLayers: adapterMeta.layers,
-      enterpriseConsoleUrl: adapterMeta.consoleUrl,
-      onOpenWorkshop: adapterMeta.consoleUrl
-        ? () => {
-            setChecklistMode(false);
-            setOverlayMode(prev => (prev === 'popover' ? 'closed' : 'popover'));
-          }
-        : undefined,
-      onDismissWorkshop: adapterMeta.consoleUrl
-        ? () => {
-            setChecklistMode(false);
-            setOverlayMode('closed');
-          }
-        : undefined,
-      onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
-      onEscalateWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
-      onSetupApplied: adapterMeta.consoleUrl ? handleSetupApplied : undefined,
-      workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
-      workshopPluginActive: adapterMeta.consoleUrl ? effectiveWorkshopPluginActive : undefined,
-      adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
-      workshopOverlay: overlayMode !== 'closed' && adapterMeta.consoleUrl
-        ? h(WorkshopStudio, {
-            key: overlayMode,
-            surfaceMode: overlayMode,
-            checklistMode,
-            workshopPluginActive: effectiveWorkshopPluginActive,
-            onClose: () => { setOverlayMode('closed'); setChecklistMode(false); setMetaTick(n => n + 1); },
-            onOpenSpaceDrawer: () => { setChecklistMode(false); setOverlayMode('drawer'); },
-            onGoToChat: native ? () => { setOverlayMode('closed'); setChecklistMode(false); native.exit(); } : undefined,
-            onStartWorkshopChat: effectiveWorkshopPluginActive !== false
-              ? openWorkshopPanel
-              : undefined,
-            onSyncCompleted: () => setMetaTick(n => n + 1)
-          })
-        : null
-    });
+    const handleStageBSyncCompleted = () => {
+      clearTimeout(stageBSyncTimerRef.current);
+      setStageBAwaitingSync(true);
+      stageBSyncTimerRef.current = setTimeout(() => setStageBAwaitingSync(false), 3500);
+      setMetaTick(n => n + 1);
+    };
+    if (state === 'ready') {
+      const snap = snapshot.view.snapshot;
+      const viewerKey = snapshot.view.viewer
+        ? `${snapshot.view.viewer.binding}:${snapshot.view.viewer.personId}`
+        : 'anon';
+      const isEnterpriseMode = Boolean(adapterMeta.consoleUrl);
+      const hasInstalledEnterprise = Boolean(adapterMeta.installed);
+      const hasNoSyncedBusinessData = snap.requirements.length === 0
+        && (snap.standaloneTasks?.length ?? 0) === 0
+        && (snap.documents?.length ?? 0) === 0;
+      const showEnterpriseWelcome = isEnterpriseMode
+        && adapterMeta.installed === false
+        && snap.requirements.length === 0
+        && (snap.standaloneTasks?.length ?? 0) === 0;
+      const showStageBOnboarding = Boolean(
+        isEnterpriseMode
+        && !showEnterpriseWelcome
+        && hasInstalledEnterprise
+        && snapshot.view.rows.length === 0
+        && hasNoSyncedBusinessData
+        && (
+          (adapterBadge?.pendingLoginCount ?? 0) > 0
+          || (adapterBadge?.unreachableCount ?? 0) > 0
+          || stageBAwaitingSync
+        )
+      );
+      return h(Surface, {
+        key: viewerKey,
+        view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
+        dynamicLayers: adapterMeta.layers,
+        enterpriseConsoleUrl: adapterMeta.consoleUrl,
+        showStageBOnboarding,
+        onOpenWorkshop: adapterMeta.consoleUrl
+          ? () => {
+              setChecklistMode(false);
+              setOverlayMode(prev => (prev === 'popover' ? 'closed' : 'popover'));
+            }
+          : undefined,
+        onOpenConnectionDrawer: adapterMeta.consoleUrl
+          ? () => {
+              setChecklistMode(false);
+              setOverlayMode('drawer');
+            }
+          : undefined,
+        onStageBSyncCompleted: adapterMeta.consoleUrl ? handleStageBSyncCompleted : undefined,
+        onDismissWorkshop: adapterMeta.consoleUrl
+          ? () => {
+              setChecklistMode(false);
+              setOverlayMode('closed');
+            }
+          : undefined,
+        onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
+        onEscalateWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? openWorkshopPanel : undefined,
+        onSetupApplied: adapterMeta.consoleUrl ? handleSetupApplied : undefined,
+        workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
+        workshopPluginActive: adapterMeta.consoleUrl ? effectiveWorkshopPluginActive : undefined,
+        adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
+        workshopOverlay: overlayMode !== 'closed' && adapterMeta.consoleUrl
+          ? h(WorkshopStudio, {
+              key: overlayMode,
+              surfaceMode: overlayMode,
+              checklistMode,
+              workshopPluginActive: effectiveWorkshopPluginActive,
+              onClose: () => { setOverlayMode('closed'); setChecklistMode(false); setMetaTick(n => n + 1); },
+              onOpenSpaceDrawer: () => { setChecklistMode(false); setOverlayMode('drawer'); },
+              onGoToChat: native ? () => { setOverlayMode('closed'); setChecklistMode(false); native.exit(); } : undefined,
+              onStartWorkshopChat: effectiveWorkshopPluginActive !== false
+                ? openWorkshopPanel
+                : undefined,
+              onSyncCompleted: () => setMetaTick(n => n + 1)
+            })
+          : null
+      });
+    }
     const revoked = state === 'revoked', retryRevoke = state === 'revoke-failed';
     const busy = state === 'loading' || state === 'recovering' || state === 'revoking';
     const isEnterpriseFirstRun = revoked && modeInfo.enterpriseMode && !modeInfo.installed;

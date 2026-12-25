@@ -1441,4 +1441,15 @@ export const english = {
   '绑定中…': 'Binding…',
   '已绑定为工作坊工作区。': 'Bound as a workshop workspace.',
   '绑定工作坊工作区失败。': 'Failed to bind workshop workspace.',
+  // Stage B member day-1 login guidance
+  '企业空间已就绪': 'Enterprise space ready',
+  '登录个人只读凭据，点亮业务地图': 'Sign in with personal read-only credentials to light up your work map',
+  '仅本机只读访问 · 自动复用本机已登录工具 · 登录后后台自动同步': 'Local read-only access · Reuses local signed-in tools · Syncs automatically in the background',
+  '保存并同步': 'Save & sync',
+  '一键连接可达平台': 'Connect reachable platforms',
+  '查看全部连接设置': 'View all connection settings',
+  '正在读取平台连接状态…': 'Checking platform connection status…',
+  // Stage C first-map real-data fading micro-hints
+  '试试直接问地图': 'Try asking the map',
+  '自动带入业务事实与代码上下文，无需复制粘贴': 'Auto-attaches live facts & code context — no copy-paste',
 } as const;
