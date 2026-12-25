@@ -1,18 +1,19 @@
-// In-App WorkNerve Enterprise Adapter Inspector & Personal Connections Drawer.
-// Belongs to `@worknerve/dsh-plugin` (Workbench Core):
-//   - Tab 1 (`sources`): Per-source personal read-only credentials (Auth-A Token /
-//     Auth-B browser SSO login), connectivity checks, manual/scheduled sync, grant/revoke.
-//   - Tab 2 (`adapter`): Transparent view of everything inside the installed Enterprise
-//     Adapter package (platforms, allowed read-only ops, correlation rules, standards,
-//     authorities, layers, installed DSH plugin package info). When `@worknerve/dsh-workshop-plugin`
-//     is installed, also provides direct native conversation launch (ZERO copy-paste!)
-//     and candidate dry-run preview + approve-and-package-as-plugin actions.
+// Lightweight Enterprise Adapter Connection Checklist & Transparent Popover.
+// Replaces the heavy full-page Workshop Studio overlay drawer with a compact,
+// floating popover card anchored below the topbar:
+//   - 4-state health header (`安装` / `信任` / `个人认证` / `运行健康`)
+//   - Tab 1 (`sources`): Compact connection checklist with 1-click Token / Browser
+//     SSO login, freshness/staleness & KnowledgeGuard quarantined group indicators,
+//     and sync controls.
+//   - Tab 2 (`adapter`): Transparent view of installed Adapter contents (package ID,
+//     version, SHA-256 digest, topology, correlation rules, enterprise standards,
+//     custom layers, L2 customModules & validationReport summary) plus feedback,
+//     subject switch, safe rollback, leaveSpace, and Workshop candidate approvals.
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
+import { msg } from '../i18n/locale.ts';
 
-const msg = (text: string) => text;
-
-type DrawerTab = 'sources' | 'adapter';
+type PopoverTab = 'sources' | 'adapter';
 
 type CandidateSummary = {
   fileName: string;
@@ -34,29 +35,47 @@ type OnboardingItem = {
   label?: string;
   authMode?: string;
   authChannel: 'Auth-A' | 'Auth-B' | 'Auth-C' | string;
-  status?: 'ready' | 'action-required';
+  status?: 'ready' | 'action-required' | 'expired';
   actionRequired?: string;
   guidance?: string;
+};
+
+type CustomModuleSummary = {
+  entry: string;
+  kind?: string;
+  pluginId?: string;
+  sha256?: string;
+  description?: string;
+};
+
+type ValidationReportSummary = {
+  passed: boolean;
+  totalCases?: number;
+  passedCases?: number;
+  failedCases?: number;
+  summary?: string;
+  validatedAt?: string;
+  limitations?: string[];
 };
 
 type AdapterDetails = {
   packageId: string;
   packageVersion: string;
   digest: string;
-  approvedBy: string;
-  approvedAt: string;
-  installedAt: string;
-  installedPluginName: string | null;
-  protocolVersion: string;
-  sdkVersion: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  installedAt?: string;
+  installedPluginName?: string | null;
+  protocolVersion?: string;
+  sdkVersion?: string;
   topology: Array<{
-    instanceId: string;
+    instanceId?: string;
     sourceInstanceId: string;
     pluginId: string;
-    pluginVersion: string;
+    pluginVersion?: string;
     label: string;
-    environment: string | null;
-    targetPlatformVersion: string | null;
+    environment?: string | null;
+    targetPlatformVersion?: string | null;
     authMode: string;
     allowedHosts: string[];
     allowedOperations: string[];
@@ -68,17 +87,17 @@ type AdapterDetails = {
     targetKind: string;
     relationType: string;
     matchMode: string;
-    sourceField: string;
-    pattern: string | null;
+    sourceField?: string;
+    pattern?: string | null;
   }>;
   standards: Array<{
     standardId: string;
     category: string;
     title: string;
-    summary: string;
+    summary?: string;
     rules: string[];
   }>;
-  authorities: Array<{
+  authorities?: Array<{
     declarationId: string;
     sourceInstanceId: string;
     entityKind: string;
@@ -87,10 +106,54 @@ type AdapterDetails = {
   layers: Array<{
     layerId: string;
     title: string;
-    description: string;
+    description?: string;
     presentation: string;
-    defaultVisible: boolean;
+    defaultVisible?: boolean;
   }>;
+  customModules?: CustomModuleSummary[];
+  validationReport?: ValidationReportSummary | null;
+};
+
+export type CapabilitiesPayload = {
+  ok?: boolean;
+  installation?: {
+    installed: boolean;
+    enterprise?: { packageId: string; packageVersion: string; digest: string };
+    systemPackages?: Array<{ systemId: string; packageId: string; packageVersion: string; digest: string }>;
+  };
+  trust?: {
+    verified: boolean;
+    digest?: string;
+    approvedBy?: string;
+    approvedAt?: string;
+    knownBadCount: number;
+  };
+  personalAuth?: Array<{
+    sourceInstanceId: string;
+    label: string;
+    authMode: 'token' | 'browser-session' | 'public' | string;
+    status: 'ready' | 'action-required' | 'expired';
+    expiresAt?: string;
+  }>;
+  runtimeHealth?: {
+    sources: Array<{
+      sourceInstanceId: string;
+      status: 'fresh' | 'stale' | 'unknown';
+      lastObservedAt?: string;
+      reason?: string;
+    }>;
+    quarantinedGroups: Array<{
+      groupKey: string;
+      reason: string;
+      feedbackId?: string;
+      quarantinedAt?: string;
+    }>;
+  };
+  personalPerceptionRulesCount?: number;
+  openFeedbackCount?: number;
+  adapterDetails?: Partial<AdapterDetails> | null;
+  currentSubject?: string;
+  availableSubjects?: string[];
 };
 
 type OverviewPayload = {
@@ -117,11 +180,6 @@ type OverviewPayload = {
     inFlight: boolean;
     expiredAuthSources: string[];
   };
-  skills?: {
-    verified: boolean;
-    items: Array<{ name: string; description: string }>;
-  };
-  tools?: string[];
   onboarding: OnboardingItem[];
   layers: Array<{ layerId: string; title: string; scope: string; presentation: string; itemCount: number }>;
   standards: Array<{ standardId: string; category: string; title: string; rules: string[] }>;
@@ -133,46 +191,77 @@ export interface WorkshopStudioProps {
   onGoToChat?: () => void;
   onStartWorkshopChat?: () => void;
   onSyncCompleted?: () => void;
-  initialTab?: DrawerTab;
+  initialTab?: PopoverTab;
+  checklistMode?: boolean;
 }
 
 export function createWorkshopStudio(React: WorkbenchReact) {
   const h = React.createElement;
 
-  return function AdapterConnectionsDrawer({
+  return function AdapterPopover({
     onClose,
     onGoToChat,
     onStartWorkshopChat,
     onSyncCompleted,
-    initialTab
+    initialTab,
+    checklistMode
   }: WorkshopStudioProps) {
-    const [tab, setTab] = React.useState<DrawerTab>(initialTab ?? 'sources');
+    const [tab, setTab] = React.useState<PopoverTab>(initialTab ?? 'sources');
     const [overview, setOverview] = React.useState<OverviewPayload | null>(null);
+    const [caps, setCaps] = React.useState<CapabilitiesPayload | null>(null);
     const [loading, setLoading] = React.useState(true);
     const [busy, setBusy] = React.useState(false);
     const [banner, setBanner] = React.useState<{ tone: 'info' | 'ok' | 'err'; text: string } | null>(null);
     const [approver, setApprover] = React.useState('owner');
     const [previewMap, setPreviewMap] = React.useState<Record<string, unknown>>({});
-    const [manualPath, setManualPath] = React.useState('');
-    const [manualDigest, setManualDigest] = React.useState('');
     const [secretInputs, setSecretInputs] = React.useState<Record<string, string>>({});
+    const [expandedAuth, setExpandedAuth] = React.useState<Record<string, boolean>>({});
     const [intervalSec, setIntervalSec] = React.useState<number>(0);
+    const [feedbackOpen, setFeedbackOpen] = React.useState(false);
+    const [feedbackCategory, setFeedbackCategory] = React.useState<'personal-preference' | 'enterprise-semantic-error'>('personal-preference');
+    const [feedbackSummary, setFeedbackSummary] = React.useState('');
+    const [feedbackGroupKey, setFeedbackGroupKey] = React.useState('');
+    const [confirmLeave, setConfirmLeave] = React.useState(false);
+    const [customSubject, setCustomSubject] = React.useState('');
+    const popRef = React.useRef<HTMLElement | null>(null);
 
-    async function loadOverview() {
+    // Non-blocking dismissal on Escape or clicking outside the popover card
+    // (never intercepts pointer events to topbar controls or the map canvas).
+    React.useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') onClose();
+      };
+      const onPointerDown = (e: PointerEvent) => {
+        if (!(e.target instanceof Node)) return;
+        if (popRef.current?.contains(e.target)) return;
+        if (e.target instanceof Element && e.target.closest('[data-open-workshop]')) return;
+        onClose();
+      };
+      document.addEventListener('keydown', onKeyDown);
+      document.addEventListener('pointerdown', onPointerDown);
+      return () => {
+        document.removeEventListener('keydown', onKeyDown);
+        document.removeEventListener('pointerdown', onPointerDown);
+      };
+    }, [onClose]);
+
+    async function loadState() {
       setLoading(true);
       try {
-        const res = await fetch('/__worknerve_enterprise/overview', {
-          credentials: 'same-origin',
-          cache: 'no-store'
-        });
-        const data = (await res.json()) as OverviewPayload;
-        if (data?.ok) {
-          setOverview(data);
-          setIntervalSec(data.schedule?.intervalSec ?? 0);
-          if (!initialTab && !data.installed) {
+        const [capRes, ovRes] = await Promise.all([
+          fetch('/__worknerve_enterprise/capabilities', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
+          fetch('/__worknerve_enterprise/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+        ]);
+        const capData = capRes && capRes.ok ? ((await capRes.json()) as CapabilitiesPayload) : null;
+        const ovData = ovRes && ovRes.ok ? ((await ovRes.json()) as OverviewPayload) : null;
+        if (capData) setCaps(capData);
+        if (ovData?.ok) {
+          setOverview(ovData);
+          setIntervalSec(ovData.schedule?.intervalSec ?? 0);
+          if (!initialTab && !checklistMode && !ovData.installed && !capData?.installation?.installed) {
             setTab('adapter');
           }
-        } else {
+        } else if (!capData) {
           setBanner({ tone: 'err', text: msg('无法读取企业 Adapter 状态，请确认插件已启用。') });
         }
       } catch (err) {
@@ -183,13 +272,13 @@ export function createWorkshopStudio(React: WorkbenchReact) {
     }
 
     React.useEffect(() => {
-      void loadOverview();
+      void loadState();
     }, []);
 
-    async function postOwner(path: string, body: Record<string, unknown>, okMessage?: string) {
+    async function postEnterprise(path: string, body: Record<string, unknown>, okMessage?: string) {
       setBusy(true);
       try {
-        const res = await fetch('/__worknerve_enterprise/owner' + path, {
+        const res = await fetch('/__worknerve_enterprise' + path, {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
@@ -198,13 +287,13 @@ export function createWorkshopStudio(React: WorkbenchReact) {
           },
           body: JSON.stringify(body)
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.ok && data?.ok !== false) {
           if (okMessage) setBanner({ tone: 'ok', text: okMessage });
-          await loadOverview();
+          await loadState();
           return data;
         }
-        const errMsg = data?.error?.message || data?.error || data?.code || `HTTP ${res.status}`;
+        const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || `HTTP ${res.status}`;
         setBanner({ tone: 'err', text: String(errMsg) });
         return data;
       } catch (err) {
@@ -216,7 +305,7 @@ export function createWorkshopStudio(React: WorkbenchReact) {
     }
 
     async function runPreview(manifestPath: string) {
-      const data = await postOwner('/preview-candidate', { manifestPath }, msg('试跑预览完成，请核对下方映射样例后再批准。'));
+      const data = await postEnterprise('/owner/preview-candidate', { manifestPath }, msg('试跑预览完成，请核对下方映射样例后再批准。'));
       if (data?.ok) {
         setPreviewMap(prev => ({ ...prev, [manifestPath]: data.data ?? data }));
       }
@@ -224,8 +313,8 @@ export function createWorkshopStudio(React: WorkbenchReact) {
 
     async function runApprove(manifestPath: string, digest: string) {
       const who = approver.trim() || 'owner';
-      const data = await postOwner(
-        '/approve-install',
+      const data = await postEnterprise(
+        '/owner/approve-install',
         { manifestPath, approvedDigest: digest, approvedBy: who, packageAsPlugin: true },
         msg('已批准并热生效！同时已打包为独立企业 Adapter 插件包。现在请完成各平台登录/凭据配置并同步。')
       );
@@ -236,391 +325,567 @@ export function createWorkshopStudio(React: WorkbenchReact) {
     }
 
     async function runSync() {
-      const data = await postOwner('/sync', {}, msg('同步完成！业务地图与会话需求简要已更新为最新事实。'));
+      const data = await postEnterprise('/owner/sync', {}, msg('同步完成！业务地图与会话需求简要已更新为最新事实。'));
       if (data?.ok) onSyncCompleted?.();
     }
 
-    const installed = overview?.installed ?? null;
-    const details = overview?.adapterDetails ?? null;
+    async function submitFeedback() {
+      const summary = feedbackSummary.trim();
+      if (!summary || busy) return;
+      const payload: Record<string, unknown> = {
+        summary,
+        category: feedbackCategory,
+        ...(feedbackGroupKey.trim() ? { groupKey: feedbackGroupKey.trim() } : {})
+      };
+      const res = await postEnterprise('/feedback', payload, msg('已提交反馈并完成自动分流。'));
+      if (res?.ok !== false) {
+        setFeedbackSummary('');
+        setFeedbackGroupKey('');
+        setFeedbackOpen(false);
+        onSyncCompleted?.();
+      }
+    }
+
+    async function switchSubject(nextSubject: string) {
+      const cleaned = nextSubject.trim();
+      if (!cleaned || busy) return;
+      const res = await postEnterprise('/switch-subject', { subject: cleaned }, msg('已切换当前成员身份：') + cleaned);
+      if (res?.ok !== false) {
+        setCustomSubject('');
+        onSyncCompleted?.();
+      }
+    }
+
+    async function runRollback() {
+      const res = await postEnterprise('/rollback', {}, msg('已回滚至上一已批准的稳定 Adapter 版本。'));
+      if (res?.ok !== false) onSyncCompleted?.();
+    }
+
+    async function runLeaveSpace() {
+      const res = await postEnterprise('/leave-space', { subject: currentSubject }, msg('已退出当前企业空间并原子清理本机缓存与凭据。'));
+      if (res?.ok !== false) {
+        setConfirmLeave(false);
+        onSyncCompleted?.();
+      }
+    }
+
+    // Merge capability + overview data cleanly.
+    const installedPkg = caps?.installation?.enterprise ?? overview?.installed ?? null;
+    const isInstalled = Boolean(caps?.installation?.installed ?? installedPkg);
+    const trust = caps?.trust;
+    const currentSubject = caps?.currentSubject ?? overview?.subject ?? 'local-member';
+    const availableSubjects = Array.isArray(caps?.availableSubjects) && caps.availableSubjects.length > 0
+      ? caps.availableSubjects
+      : [currentSubject];
+    const runtimeSources = caps?.runtimeHealth?.sources ?? [];
+    const runtimeSourceById = new Map(runtimeSources.map(s => [s.sourceInstanceId, s]));
+    const quarantinedGroups = caps?.runtimeHealth?.quarantinedGroups ?? [];
+    const expiredSet = new Set(overview?.schedule?.expiredAuthSources ?? []);
+
+    // Build unified source checklist combining capabilities.personalAuth and overview.onboarding.
+    const onboardingById = new Map((overview?.onboarding ?? []).map(o => [o.sourceInstanceId, o]));
+    const sourceRows: Array<{
+      sourceInstanceId: string;
+      label: string;
+      pluginId: string;
+      authMode: string;
+      authChannel: string;
+      status: 'ready' | 'action-required' | 'expired';
+      expiresAt?: string;
+    }> = [];
+    const seenSources = new Set<string>();
+    for (const pa of caps?.personalAuth ?? []) {
+      seenSources.add(pa.sourceInstanceId);
+      const ob = onboardingById.get(pa.sourceInstanceId);
+      sourceRows.push({
+        sourceInstanceId: pa.sourceInstanceId,
+        label: pa.label || ob?.label || pa.sourceInstanceId,
+        pluginId: ob?.pluginId ?? pa.authMode,
+        authMode: pa.authMode,
+        authChannel: ob?.authChannel ?? (pa.authMode === 'browser-session' ? 'Auth-B' : pa.authMode === 'public' ? 'Public' : 'Auth-A'),
+        status: expiredSet.has(pa.sourceInstanceId) ? 'expired' : pa.status,
+        expiresAt: pa.expiresAt
+      });
+    }
+    for (const ob of overview?.onboarding ?? []) {
+      if (seenSources.has(ob.sourceInstanceId)) continue;
+      seenSources.add(ob.sourceInstanceId);
+      const isExp = expiredSet.has(ob.sourceInstanceId) || ob.status === 'expired';
+      sourceRows.push({
+        sourceInstanceId: ob.sourceInstanceId,
+        label: ob.label || ob.sourceInstanceId,
+        pluginId: ob.pluginId,
+        authMode: ob.authMode ?? (ob.authChannel === 'Auth-B' ? 'browser-session' : 'token'),
+        authChannel: ob.authChannel,
+        status: isExp ? 'expired' : ob.status === 'ready' || ob.authMode === 'public' ? 'ready' : 'action-required'
+      });
+    }
+
+    const unauthCount = sourceRows.filter(s => s.authMode !== 'public' && s.status !== 'ready').length;
+    const staleCount = runtimeSources.filter(s => s.status === 'stale').length;
+
+    const rawDetails: Partial<AdapterDetails> | null =
+      (caps?.adapterDetails && Object.keys(caps.adapterDetails).length > 0 ? caps.adapterDetails : null)
+      ?? overview?.adapterDetails
+      ?? null;
+    const topology = rawDetails?.topology ?? overview?.adapterDetails?.topology ?? [];
+    const correlationRules = rawDetails?.correlationRules ?? overview?.adapterDetails?.correlationRules ?? [];
+    const standards = rawDetails?.standards ?? overview?.adapterDetails?.standards ?? [];
+    const layers = rawDetails?.layers ?? overview?.adapterDetails?.layers ?? [];
+    const customModules = rawDetails?.customModules ?? [];
+    const validationReport = rawDetails?.validationReport ?? null;
+    const digest = installedPkg?.digest ?? trust?.digest ?? overview?.adapterDetails?.digest ?? '';
+
     const candidates = overview?.candidates ?? [];
     const pendingCandidates = candidates.filter(c => !c.alreadyInstalled);
-    const onboarding = overview?.onboarding ?? [];
-    const expiredSet = new Set(overview?.schedule?.expiredAuthSources ?? []);
     const workshopActive = overview?.workshopPluginActive === true;
 
-    return h('section', { className: 'wn-studio', 'data-workshop-studio': '', 'aria-label': msg('企业 Adapter 与数据源连接') },
-      h('style', null, drawerStyles),
-      h('header', { className: 'wn-studio-head' },
-        h('div', { className: 'wn-studio-title' },
-          h('strong', null, msg('企业 Adapter 与数据源连接')),
-          h('span', { className: 'wn-studio-pill ' + (installed ? 'ok' : 'warn') },
-            installed
-              ? `${installed.packageId}@${installed.packageVersion}`
-              : msg('尚未安装企业 Adapter')),
-          overview?.installedPluginName && h('span', { className: 'wn-studio-pill info', 'data-installed-plugin-badge': '' },
-            'DSH 插件: ' + overview.installedPluginName)),
-        h('div', { className: 'wn-studio-head-actions' },
-          h('button', { type: 'button', onClick: () => void loadOverview(), disabled: loading || busy }, msg('刷新')),
-          workshopActive && onStartWorkshopChat && h('button', {
+    return h('div', { className: 'wn-adapter-pop-wrap' },
+      h('section', {
+        ref: popRef,
+        role: 'dialog',
+        className: 'wn-adapter-pop',
+        'data-workshop-studio': '',
+        'data-checklist-mode': checklistMode ? 'true' : undefined,
+        'aria-label': msg('企业 Adapter 与数据源连接')
+      },
+        // Compact header
+        h('header', { className: 'wn-ap-head' },
+          h('div', { className: 'wn-ap-title' },
+            h('strong', null, checklistMode ? msg('连接检查单') : msg('企业 Adapter 与连接')),
+            h('span', { className: 'wn-ap-pill ' + (isInstalled ? 'ok' : 'warn') },
+              installedPkg ? `${installedPkg.packageId}@${installedPkg.packageVersion}` : msg('未安装')),
+            overview?.installedPluginName && h('span', {
+              className: 'wn-ap-pill info',
+              'data-installed-plugin-badge': ''
+            }, overview.installedPluginName)),
+          h('div', { className: 'wn-ap-actions' },
+            h('button', { type: 'button', onClick: () => void loadState(), disabled: loading || busy, title: msg('刷新') }, msg('刷新')),
+            workshopActive && onStartWorkshopChat && h('button', {
+              type: 'button',
+              'data-start-workshop-chat': '',
+              onClick: onStartWorkshopChat
+            }, isInstalled ? msg('改造 Adapter') : msg('构建 Adapter')),
+            onGoToChat && h('button', { type: 'button', onClick: onGoToChat, 'data-studio-go-chat': '' }, msg('对话')),
+            h('button', { type: 'button', className: 'wn-ap-close', onClick: onClose, 'data-studio-close': '', 'aria-label': msg('关闭') }, '×'))),
+
+        // 4-state health strip (`安装` / `信任` / `个人认证` / `运行健康`)
+        h('div', { className: 'wn-ap-health', 'data-adapter-health-strip': '' },
+          h('div', { className: 'wn-ap-hcell', 'data-health-axis': 'installation' },
+            h('small', null, msg('安装')),
+            h('b', { className: isInstalled ? 'ok' : 'warn' },
+              isInstalled ? (installedPkg?.packageVersion ?? msg('已安装')) : msg('未安装'))),
+          h('div', { className: 'wn-ap-hcell', 'data-health-axis': 'trust' },
+            h('small', null, msg('信任')),
+            h('b', { className: trust?.verified ? 'ok' : isInstalled ? 'info' : 'warn' },
+              trust?.verified
+                ? msg('已签名校验')
+                : digest
+                  ? digest.slice(0, 10) + '…'
+                  : msg('待审批'))),
+          h('div', { className: 'wn-ap-hcell', 'data-health-axis': 'personalAuth' },
+            h('small', null, msg('个人认证')),
+            h('b', { className: unauthCount > 0 ? 'warn' : 'ok' },
+              sourceRows.length === 0
+                ? msg('无来源')
+                : unauthCount > 0
+                  ? `${unauthCount} ${msg('项待认证')}`
+                  : `${sourceRows.length}/${sourceRows.length} ${msg('就绪')}`)),
+          h('div', { className: 'wn-ap-hcell', 'data-health-axis': 'runtimeHealth' },
+            h('small', null, msg('运行健康')),
+            h('b', { className: quarantinedGroups.length > 0 ? 'err' : staleCount > 0 ? 'warn' : 'ok' },
+              quarantinedGroups.length > 0
+                ? `${quarantinedGroups.length} ${msg('隔离')}`
+                : staleCount > 0
+                  ? `${staleCount} ${msg('陈旧')}`
+                  : msg('健康')))),
+
+        // Compact tab bar
+        h('nav', { className: 'wn-ap-tabs', role: 'tablist' },
+          h('button', {
             type: 'button',
-            'data-start-workshop-chat': '',
-            onClick: onStartWorkshopChat
-          }, installed ? msg('对话演化 Adapter') : msg('基于基础模板改造 Adapter')),
-          onGoToChat && h('button', { type: 'button', onClick: onGoToChat, 'data-studio-go-chat': '' }, msg('前往对话')),
-          h('button', { type: 'button', className: 'wn-studio-primary', onClick: onClose, 'data-studio-close': '' }, msg('返回业务地图')))),
+            role: 'tab',
+            'aria-selected': tab === 'sources',
+            'data-studio-tab': 'sources',
+            className: 'wn-ap-tab' + (tab === 'sources' ? ' active' : ''),
+            onClick: () => setTab('sources')
+          }, msg('连接检查单') + (unauthCount > 0 ? ` (${unauthCount})` : sourceRows.length ? ` (${sourceRows.length})` : '')),
+          h('button', {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': tab === 'adapter',
+            'data-studio-tab': 'adapter',
+            className: 'wn-ap-tab' + (tab === 'adapter' ? ' active' : ''),
+            onClick: () => setTab('adapter')
+          }, msg('Adapter 透明总览') + (pendingCandidates.length ? ` (${pendingCandidates.length})` : ''))),
 
-      h('nav', { className: 'wn-studio-tabs', role: 'tablist' },
-        h('button', {
-          type: 'button',
-          role: 'tab',
-          'aria-selected': tab === 'sources',
-          'data-studio-tab': 'sources',
-          className: 'wn-studio-tab' + (tab === 'sources' ? ' active' : ''),
-          onClick: () => setTab('sources')
-        }, msg('数据源连接与登录') + (onboarding.length ? ` (${onboarding.length})` : '')),
-        h('button', {
-          type: 'button',
-          role: 'tab',
-          'aria-selected': tab === 'adapter',
-          'data-studio-tab': 'adapter',
-          className: 'wn-studio-tab' + (tab === 'adapter' ? ' active' : ''),
-          onClick: () => setTab('adapter')
-        }, msg('Adapter 内容与制品') + (pendingCandidates.length ? ` (${pendingCandidates.length} 待审批)` : ''))),
+        banner && h('div', { className: 'wn-ap-banner ' + banner.tone, role: 'status', 'data-studio-banner': '' },
+          h('span', null, banner.text),
+          h('button', { type: 'button', onClick: () => setBanner(null), 'aria-label': msg('关闭') }, '×')),
 
-      banner && h('div', { className: 'wn-studio-banner ' + banner.tone, role: 'status', 'data-studio-banner': '' },
-        h('span', null, banner.text),
-        h('button', { type: 'button', onClick: () => setBanner(null), 'aria-label': msg('关闭提示') }, '×')),
-
-      h('div', { className: 'wn-studio-body' },
-        tab === 'sources' && h('div', { className: 'wn-studio-stack' },
-          h('div', { className: 'wn-studio-card' },
-            h('div', { className: 'wn-studio-row between' },
-              h('div', null,
-                h('h3', null, msg('同步控制与授权状态')),
-                h('small', { className: 'wn-studio-muted' },
-                  (overview?.authorized ? msg('已授权 · 主体 ') : msg('未授权 · 主体 ')) + (overview?.subject ?? 'zhou') +
-                  (overview?.schedule?.lastSyncAt ? msg(' · 上次同步 ') + overview.schedule.lastSyncAt : ''))),
-              h('div', { className: 'wn-studio-row' },
+        h('div', { className: 'wn-ap-body' },
+          // TAB 1: Compact Connection Checklist & Health
+          tab === 'sources' && h('div', { className: 'wn-ap-stack' },
+            // Sync + subject strip
+            h('div', { className: 'wn-ap-row between' },
+              h('small', { className: 'wn-ap-muted' },
+                `${msg('成员')}: ${currentSubject}` +
+                (overview?.schedule?.lastSyncAt ? ` · ${msg('上次同步')} ${overview.schedule.lastSyncAt.slice(11, 19)}` : '')),
+              h('div', { className: 'wn-ap-row' },
                 h('button', {
                   type: 'button',
-                  disabled: busy || !installed,
+                  disabled: busy || !isInstalled,
                   'data-studio-check': '',
-                  onClick: () => void postOwner('/check', {}, msg('连通性检查已完成。'))
-                }, msg('检查全部连通性')),
+                  onClick: () => void postEnterprise('/owner/check', {}, msg('连通性检查已完成。'))
+                }, msg('检查连通')),
                 h('button', {
                   type: 'button',
-                  className: 'wn-studio-primary',
-                  disabled: busy || !installed || !overview?.authorized,
+                  className: 'wn-ap-primary',
+                  disabled: busy || !isInstalled || overview?.authorized === false,
                   'data-studio-sync': '',
                   onClick: () => void runSync()
-                }, msg('立即同步全部')),
-                overview?.authorized
-                  ? h('button', {
-                      type: 'button',
-                      className: 'wn-studio-danger',
-                      disabled: busy,
-                      'data-studio-revoke': '',
-                      onClick: () => void postOwner('/revoke', {}, msg('已撤销本机企业数据授权（fail-closed）。'))
-                    }, msg('撤销授权'))
-                  : h('button', {
-                      type: 'button',
-                      className: 'wn-studio-primary',
-                      disabled: busy,
-                      'data-studio-grant': '',
-                      onClick: () => void postOwner('/grant', {}, msg('已恢复本机企业数据授权。'))
-                    }, msg('恢复授权')))),
-            h('div', { className: 'wn-studio-row', style: { marginTop: '6px' } },
-              h('label', { className: 'wn-studio-inline-label' },
-                msg('后台定时同步'),
+                }, msg('立即同步')))),
+
+            // Source connection checklist
+            sourceRows.length === 0
+              ? h('div', { className: 'wn-ap-empty' },
+                  h('p', null, isInstalled ? msg('当前 Adapter 未声明需要个人认证的数据源。') : msg('尚未安装企业 Adapter。点击「Adapter 透明总览」查看或通过对话构建。')))
+              : h('div', { className: 'wn-ap-list' },
+                  sourceRows.map(item => {
+                    const isPublic = item.authMode === 'public';
+                    const isReady = isPublic || item.status === 'ready';
+                    const isExpired = item.status === 'expired';
+                    const health = runtimeSourceById.get(item.sourceInstanceId);
+                    const inputVal = secretInputs[item.sourceInstanceId] ?? '';
+                    const showInput = expandedAuth[item.sourceInstanceId] || !isReady;
+                    return h('div', {
+                      key: item.sourceInstanceId,
+                      className: 'wn-ap-item',
+                      'data-source-card': item.sourceInstanceId
+                    },
+                      h('div', { className: 'wn-ap-row between' },
+                        h('div', { className: 'wn-ap-row' },
+                          h('strong', null, item.label),
+                          h('span', { className: 'wn-ap-pill' }, item.pluginId),
+                          health?.status === 'stale' && h('span', {
+                            className: 'wn-ap-pill warn',
+                            title: health.reason || msg('来源陈旧')
+                          }, msg('陈旧'))),
+                        h('div', { className: 'wn-ap-row' },
+                          h('span', { className: 'wn-ap-pill ' + (isReady ? 'ok' : isExpired ? 'err' : 'warn') },
+                            isPublic ? msg('免凭据') : isExpired ? msg('已过期') : isReady ? msg('✓ 就绪') : msg('待认证')),
+                          !isPublic && isReady && h('button', {
+                            type: 'button',
+                            className: 'wn-ap-link',
+                            onClick: () => setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: !p[item.sourceInstanceId] }))
+                          }, showInput ? msg('收起') : msg('更新')))),
+
+                      !isPublic && showInput && (item.authMode === 'browser-session' || item.authChannel === 'Auth-B') && h('div', { className: 'wn-ap-stack-xs' },
+                        h('div', { className: 'wn-ap-row' },
+                          h('button', {
+                            type: 'button',
+                            className: 'wn-ap-primary',
+                            disabled: busy,
+                            'data-cred-renew-browser': item.sourceInstanceId,
+                            onClick: () => void postEnterprise('/owner/renew-cookie', {
+                              sourceInstanceId: item.sourceInstanceId,
+                              headed: true
+                            }, `${msg('已完成浏览器登录捕获：')}${item.label}`)
+                          }, msg('一键浏览器登录')),
+                          h('input', {
+                            type: 'password',
+                            value: inputVal,
+                            placeholder: msg('或粘贴 Cookie Header…'),
+                            'data-cred-input': item.sourceInstanceId,
+                            onChange: (e: any) => setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: e.target.value }))
+                          }),
+                          h('button', {
+                            type: 'button',
+                            disabled: busy || !inputVal.trim(),
+                            'data-cred-save': item.sourceInstanceId,
+                            onClick: async () => {
+                              const res = await postEnterprise('/owner/credential', {
+                                sourceInstanceId: item.sourceInstanceId,
+                                mode: 'browser-session',
+                                cookieHeader: inputVal.trim()
+                              }, `${msg('已保存会话 Cookie：')}${item.label}`);
+                              if (res?.ok !== false) {
+                                setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: '' }));
+                                setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
+                              }
+                            }
+                          }, msg('保存')))),
+
+                      !isPublic && showInput && item.authMode !== 'browser-session' && item.authChannel !== 'Auth-B' && h('div', { className: 'wn-ap-row' },
+                        h('input', {
+                          type: 'password',
+                          value: inputVal,
+                          placeholder: msg('粘贴只读 PAT / API Token（直写加密 SQLite）…'),
+                          'data-cred-input': item.sourceInstanceId,
+                          onChange: (e: any) => setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: e.target.value }))
+                        }),
+                        h('button', {
+                          type: 'button',
+                          className: 'wn-ap-primary',
+                          disabled: busy || !inputVal.trim(),
+                          'data-cred-save': item.sourceInstanceId,
+                          onClick: async () => {
+                            const res = await postEnterprise('/owner/credential', {
+                              sourceInstanceId: item.sourceInstanceId,
+                              mode: 'token',
+                              secret: inputVal.trim()
+                            }, `${msg('已保存只读 Token：')}${item.label}`);
+                            if (res?.ok !== false) {
+                              setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: '' }));
+                              setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
+                            }
+                          }
+                        }, msg('保存 Token'))));
+                  })),
+
+            // KnowledgeGuard Quarantined Groups
+            quarantinedGroups.length > 0 && h('div', { className: 'wn-ap-quarantine', 'data-quarantined-groups': '' },
+              h('strong', null, msg('KnowledgeGuard 局部隔离组') + ` (${quarantinedGroups.length})`),
+              h('small', { className: 'wn-ap-muted' }, msg('仅隔离受影响分组，其余健康数据正常展示。')),
+              quarantinedGroups.map(q =>
+                h('div', { key: q.groupKey, className: 'wn-ap-qrow', 'data-quarantine-group': q.groupKey },
+                  h('span', { className: 'wn-ap-pill err' }, q.groupKey),
+                  h('span', null, q.reason)))),
+
+            // Background schedule compact row
+            h('div', { className: 'wn-ap-row between wn-ap-foot-row' },
+              h('label', { className: 'wn-ap-inline' },
+                msg('定时同步'),
                 h('select', {
                   value: String(intervalSec),
                   onChange: (e: any) => {
                     const next = Number(e.target.value) || 0;
                     setIntervalSec(next);
-                    void postOwner('/schedule', { intervalSec: next }, next > 0 ? msg(`已启用每 ${next} 秒定时同步`) : msg('已切换为手动同步'));
+                    void postEnterprise('/owner/schedule', { intervalSec: next },
+                      next > 0 ? `${msg('已启用定时同步：')}${next}s` : msg('已切换为手动同步'));
                   }
                 },
-                  h('option', { value: '0' }, msg('仅手动同步')),
+                  h('option', { value: '0' }, msg('仅手动')),
                   h('option', { value: '60' }, msg('每 60 秒')),
                   h('option', { value: '300' }, msg('每 5 分钟')),
                   h('option', { value: '900' }, msg('每 15 分钟')))),
-              h('small', { className: 'wn-studio-muted' },
-                msg('提示：也可在任意 DSH 对话里直接说「帮我配一下 XXX 凭据」或「帮我登录自研平台」，系统会在对话内弹出本机安全输入框或拉起浏览器登录。')))),
+              h('small', { className: 'wn-ap-muted' },
+                `${msg('个人规则')} ${caps?.personalPerceptionRulesCount ?? 0} · ${msg('待处理反馈')} ${caps?.openFeedbackCount ?? 0}`))),
 
-          h('div', { className: 'wn-studio-card' },
-            h('h3', null, msg('数据源与个人只读凭据（仅存本机加密 SQLite，绝不进入模型或仓库）')),
-            onboarding.length === 0
-              ? h('div', { className: 'wn-studio-empty' },
-                  h('p', null, installed ? msg('当前已安装 Adapter 未声明需要登录的数据源，或请先启用授权。') : msg('尚未安装企业 Adapter。请安装团队分发的企业 Adapter 插件包，或切换到「Adapter 内容与制品」基于基础模板在对话中改造。')),
-                  !installed && h('button', { type: 'button', className: 'wn-studio-primary', onClick: () => setTab('adapter') }, msg('查看 Adapter 制品与改造入口')))
-              : h('div', { className: 'wn-studio-list' },
-                  onboarding.map(item => {
-                    const expired = expiredSet.has(item.sourceInstanceId);
-                    const isPublic = item.authMode === 'public';
-                    const configured = item.status === 'ready' && !expired;
-                    const inputVal = secretInputs[item.sourceInstanceId] ?? '';
-                    return h('div', { key: item.sourceInstanceId, className: 'wn-studio-item', 'data-source-card': item.sourceInstanceId },
-                      h('div', { className: 'wn-studio-row between' },
-                        h('div', null,
-                          h('strong', null, item.label || item.sourceInstanceId),
-                          ' ',
-                          h('span', { className: 'wn-studio-pill' }, item.pluginId),
-                          ' ',
-                          h('span', { className: 'wn-studio-pill info' }, isPublic ? 'Public' : item.authChannel)),
-                        h('span', { className: 'wn-studio-pill ' + (isPublic || configured ? 'ok' : expired ? 'err' : 'warn') },
-                          isPublic
-                            ? msg('免凭据')
-                            : expired
-                              ? msg('凭据已过期')
-                              : configured
-                                ? msg('✓ 已配置')
-                                : msg('待配置'))),
-                      item.authChannel === 'Auth-A' && h('div', { className: 'wn-studio-row' },
-                        h('input', {
-                          type: 'password',
-                          value: inputVal,
-                          placeholder: msg('粘贴只读 PAT / API Token…'),
-                          'data-cred-input': item.sourceInstanceId,
-                          onChange: (e: any) => setSecretInputs(prev => ({ ...prev, [item.sourceInstanceId]: e.target.value }))
-                        }),
-                        h('button', {
-                          type: 'button',
-                          className: 'wn-studio-primary',
-                          disabled: busy || !inputVal.trim(),
-                          'data-cred-save': item.sourceInstanceId,
-                          onClick: async () => {
-                            const res = await postOwner('/credential', {
-                              sourceInstanceId: item.sourceInstanceId,
-                              mode: 'token',
-                              secret: inputVal.trim()
-                            }, msg(`已保存 ${item.sourceInstanceId} 的只读 Token。`));
-                            if (res?.ok) setSecretInputs(prev => ({ ...prev, [item.sourceInstanceId]: '' }));
-                          }
-                        }, msg('保存 Token'))),
-                      item.authChannel === 'Auth-B' && h('div', { className: 'wn-studio-stack-sm' },
-                        h('div', { className: 'wn-studio-row' },
-                          h('button', {
-                            type: 'button',
-                            disabled: busy,
-                            'data-cred-renew-browser': item.sourceInstanceId,
-                            onClick: () => void postOwner('/renew-cookie', {
-                              sourceInstanceId: item.sourceInstanceId,
-                              headed: true
-                            }, msg(`已完成 ${item.sourceInstanceId} 浏览器 Cookie 捕获并保存。`))
-                          }, msg('拉起浏览器登录捕获 Cookie'))),
-                        h('div', { className: 'wn-studio-row' },
-                          h('input', {
-                            type: 'password',
-                            value: inputVal,
-                            placeholder: msg('或直接粘贴 Cookie Header（例如 SESSION=...）'),
-                            'data-cred-input': item.sourceInstanceId,
-                            onChange: (e: any) => setSecretInputs(prev => ({ ...prev, [item.sourceInstanceId]: e.target.value }))
-                          }),
-                          h('button', {
-                            type: 'button',
-                            className: 'wn-studio-primary',
-                            disabled: busy || !inputVal.trim(),
-                            'data-cred-save': item.sourceInstanceId,
-                            onClick: async () => {
-                              const res = await postOwner('/credential', {
-                                sourceInstanceId: item.sourceInstanceId,
-                                mode: 'browser-session',
-                                cookieHeader: inputVal.trim()
-                              }, msg(`已保存 ${item.sourceInstanceId} 的会话 Cookie。`));
-                              if (res?.ok) setSecretInputs(prev => ({ ...prev, [item.sourceInstanceId]: '' }));
-                            }
-                          }, msg('保存 Cookie')))));
-                  })))),
+          // TAB 2: Transparent Adapter Overview + Governance Controls
+          tab === 'adapter' && h('div', { className: 'wn-ap-stack' },
+            h('div', { className: 'wn-ap-card', 'data-adapter-details-card': '' },
+              h('div', { className: 'wn-ap-row between' },
+                h('strong', null, msg('已安装企业 Adapter 透明档案')),
+                digest && h('code', { className: 'wn-ap-digest', title: digest }, 'sha256:' + digest.slice(0, 16) + '…')),
+              !isInstalled
+                ? h('small', { className: 'wn-ap-muted' },
+                    workshopActive
+                      ? msg('尚未安装企业 Adapter。点右上角「构建 Adapter」在对话中直接组装并打包。')
+                      : msg('尚未安装企业 Adapter。请安装团队分发的 @worknerve-enterprise/* 插件包。'))
+                : h('div', { className: 'wn-ap-stack-xs' },
+                    trust?.approvedBy && h('small', { className: 'wn-ap-muted' },
+                      `${msg('审批人')}: ${trust.approvedBy}` +
+                      (trust.approvedAt ? ` · ${trust.approvedAt.slice(0, 19)}` : '') +
+                      (trust.knownBadCount > 0 ? ` · ${msg('已拦截已知坏包')} ${trust.knownBadCount}` : '')),
 
-        tab === 'adapter' && h('div', { className: 'wn-studio-stack' },
-          // Section 1: Transparent contents of the currently installed Enterprise Adapter!
-          h('div', { className: 'wn-studio-card', 'data-adapter-details-card': '' },
-            h('div', { className: 'wn-studio-row between' },
-              h('div', null,
-                h('h3', null, msg('当前已安装企业 Adapter 内容总览')),
-                details && h('small', { className: 'wn-studio-muted wn-studio-mono' },
-                  `${details.packageId}@${details.packageVersion} · 审批人 ${details.approvedBy} · ${details.digest.slice(0, 24)}…`)),
-              workshopActive && onStartWorkshopChat && h('button', {
-                type: 'button',
-                className: 'wn-studio-primary',
-                'data-adapter-customize-btn': '',
-                onClick: onStartWorkshopChat
-              }, details ? msg('在对话中改造此 Adapter') : msg('在对话中基于基础模板构建 Adapter'))),
+                    // Validation report summary
+                    validationReport && h('div', {
+                      className: 'wn-ap-val ' + (validationReport.passed ? 'ok' : 'err'),
+                      'data-validation-report': ''
+                    },
+                      h('strong', null, validationReport.passed ? msg('✓ 独立验证通过') : msg('✕ 独立验证未通过')),
+                      h('small', null,
+                        validationReport.summary ||
+                        (typeof validationReport.totalCases === 'number'
+                          ? `${validationReport.passedCases ?? 0}/${validationReport.totalCases} 用例通过`
+                          : ''))),
 
-            !details
-              ? h('div', { className: 'wn-studio-empty' },
-                  h('p', null, msg('本机尚未安装企业 Adapter 制品包。')),
-                  workshopActive
-                    ? h('p', null, msg('已检测到独立插件「@worknerve/dsh-workshop-plugin」，点击右上角按钮即可直接在 DSH 对话中基于基础模板改造并打包你的企业 Adapter。'))
-                    : h('p', null, msg('可直接安装团队分发的 @worknerve-enterprise/* 插件包，或在 DSH「插件」中启用 @worknerve/dsh-workshop-plugin 来构建自己的企业 Adapter。')))
-              : h('div', { className: 'wn-studio-stack-sm' },
-                  h('div', null,
-                    h('strong', null, msg(`接入平台与只读能力（${details.topology.length} 个数据源）`)),
-                    h('div', { className: 'wn-studio-list', style: { marginTop: '6px' } },
-                      details.topology.map(t =>
-                        h('div', { key: t.sourceInstanceId, className: 'wn-studio-item' },
-                          h('div', { className: 'wn-studio-row between' },
-                            h('span', null,
-                              h('strong', null, t.label || t.sourceInstanceId),
-                              ' ',
-                              h('span', { className: 'wn-studio-pill' }, t.pluginId),
-                              ' ',
-                              h('span', { className: 'wn-studio-pill info' }, t.authMode)),
-                            h('small', { className: 'wn-studio-muted' }, '主机: ' + t.allowedHosts.join(', '))),
-                          h('div', { className: 'wn-studio-chips' },
-                            t.allowedOperations.map(op => h('span', { key: op, className: 'wn-studio-pill' }, op))))))),
+                    // Topology summary
+                    topology.length > 0 && h('details', { open: true },
+                      h('summary', null, `${msg('接入拓扑')} (${topology.length})`),
+                      h('div', { className: 'wn-ap-list' },
+                        topology.map(t =>
+                          h('div', { key: t.sourceInstanceId, className: 'wn-ap-mini' },
+                            h('div', { className: 'wn-ap-row between' },
+                              h('strong', null, `${t.label || t.sourceInstanceId} (${t.pluginId})`),
+                              h('span', { className: 'wn-ap-pill info' }, t.authMode)),
+                            h('small', { className: 'wn-ap-muted' },
+                              `${t.allowedHosts.join(', ')} · ${t.allowedOperations.join(', ')}`))))),
 
-                  details.correlationRules.length > 0 && h('div', { style: { marginTop: '8px' } },
-                    h('strong', null, msg(`跨平台关联规则（${details.correlationRules.length} 条）`)),
-                    h('div', { className: 'wn-studio-list', style: { marginTop: '6px' } },
-                      details.correlationRules.map(r =>
-                        h('div', { key: r.ruleId, className: 'wn-studio-item' },
-                          h('strong', null, r.description || r.ruleId),
-                          h('small', { className: 'wn-studio-muted' },
-                            `${r.fromKinds.join(', ')} → ${r.targetKind} (${r.relationType} / ${r.matchMode}${r.pattern ? ` · /${r.pattern}/` : ''})`))))),
+                    // Correlation rules
+                    correlationRules.length > 0 && h('details', null,
+                      h('summary', null, `${msg('跨平台关联规则')} (${correlationRules.length})`),
+                      h('div', { className: 'wn-ap-list' },
+                        correlationRules.map(r =>
+                          h('div', { key: r.ruleId, className: 'wn-ap-mini' },
+                            h('strong', null, r.description || r.ruleId),
+                            h('small', { className: 'wn-ap-muted' },
+                              `${r.fromKinds.join(', ')} → ${r.targetKind} (${r.relationType}/${r.matchMode})`))))),
 
-                  details.standards.length > 0 && h('div', { style: { marginTop: '8px' } },
-                    h('strong', null, msg(`生效企业规范（${details.standards.length} 条）`)),
-                    h('div', { className: 'wn-studio-list', style: { marginTop: '6px' } },
-                      details.standards.map(s =>
-                        h('div', { key: s.standardId, className: 'wn-studio-item' },
-                          h('strong', null, `[${s.category}] ${s.title}`),
-                          h('small', { className: 'wn-studio-muted' }, s.rules.join('；')))))),
+                    // Enterprise standards
+                    standards.length > 0 && h('details', null,
+                      h('summary', null, `${msg('生效企业规范')} (${standards.length})`),
+                      h('div', { className: 'wn-ap-list' },
+                        standards.map(s =>
+                          h('div', { key: s.standardId, className: 'wn-ap-mini' },
+                            h('strong', null, `[${s.category}] ${s.title}`),
+                            h('small', { className: 'wn-ap-muted' }, s.rules.join('；')))))),
 
-                  details.layers.length > 0 && h('div', { style: { marginTop: '8px' } },
-                    h('strong', null, msg(`声明的自定义图层（${details.layers.length} 个）`)),
-                    h('div', { className: 'wn-studio-chips', style: { marginTop: '6px' } },
-                      details.layers.map(l =>
-                        h('span', { key: l.layerId, className: 'wn-studio-pill ok' }, `${l.title} (${l.presentation})`)))))),
+                    // Custom layers
+                    layers.length > 0 && h('details', null,
+                      h('summary', null, `${msg('自定义图层')} (${layers.length})`),
+                      h('div', { className: 'wn-ap-chips' },
+                        layers.map(l =>
+                          h('span', { key: l.layerId, className: 'wn-ap-pill ok' }, `${l.title} (${l.presentation})`)))),
 
-          // Section 2: Candidate approval & packaging as independent DSH plugin (when candidates exist or Workshop is active)
-          (workshopActive || candidates.length > 0) && h('div', { className: 'wn-studio-card' },
-            h('div', { className: 'wn-studio-row between' },
-              h('div', null,
-                h('h3', null, msg('工作坊候选制品审批与插件打包')),
-                h('small', { className: 'wn-studio-muted' },
-                  (workshopActive ? msg('独立工作坊插件已启用 · ') : '') +
-                  msg('候选目录：') + (overview?.artifactOutputDir ?? ''))),
-              h('div', { className: 'wn-studio-row' },
-                h('label', { className: 'wn-studio-inline-label' },
-                  msg('审批人'),
-                  h('input', {
-                    type: 'text',
-                    value: approver,
-                    'data-studio-approver': '',
-                    onChange: (e: any) => setApprover(e.target.value)
-                  })),
-                h('button', { type: 'button', onClick: () => void loadOverview(), disabled: busy }, msg('重新扫描')))),
+                    // Custom L2 modules
+                    customModules.length > 0 && h('details', { open: true, 'data-custom-modules': '' },
+                      h('summary', null, `${msg('L2 自定义模块')} (${customModules.length})`),
+                      h('div', { className: 'wn-ap-list' },
+                        customModules.map(m =>
+                          h('div', { key: m.entry, className: 'wn-ap-mini' },
+                            h('strong', null, m.entry),
+                            h('small', { className: 'wn-ap-muted wn-ap-mono' },
+                              [m.kind, m.pluginId, m.sha256 ? m.sha256.slice(0, 14) + '…' : ''].filter(Boolean).join(' · ')))))))),
 
-            candidates.length === 0
-              ? h('div', { className: 'wn-studio-empty' },
-                  h('p', null, msg('当前暂无待审批候选制品。直接在 DSH 对话中改造基础模板并组装后，候选包会自动出现在这里。')))
-              : h('div', { className: 'wn-studio-list' },
-                  candidates.map(cand => {
-                    const previewData = previewMap[cand.manifestPath];
-                    return h('div', { key: cand.manifestPath, className: 'wn-studio-item', 'data-candidate-pkg': cand.packageId },
-                      h('div', { className: 'wn-studio-row between' },
-                        h('div', null,
-                          h('strong', null, `${cand.packageId}@${cand.packageVersion}`),
-                          ' ',
-                          cand.alreadyInstalled && h('span', { className: 'wn-studio-pill ok' }, msg('当前已生效'))),
-                        h('small', { className: 'wn-studio-muted' }, cand.fileName)),
-                      h('div', { className: 'wn-studio-chips' },
-                        h('span', { className: 'wn-studio-pill info' }, `${cand.topologyCount} 个数据源`),
-                        h('span', { className: 'wn-studio-pill info' }, `${cand.layerCount} 个图层`),
-                        h('span', { className: 'wn-studio-pill info' }, `${cand.standardCount} 条规范`),
-                        ...cand.platforms.map(p => h('span', { key: p, className: 'wn-studio-pill' }, p))),
-                      h('small', { className: 'wn-studio-muted wn-studio-mono' }, 'SHA-256: ' + cand.digest),
-                      h('div', { className: 'wn-studio-row' },
-                        h('button', {
-                          type: 'button',
-                          disabled: busy,
-                          'data-studio-preview': cand.packageId,
-                          onClick: () => void runPreview(cand.manifestPath)
-                        }, msg('① 试跑预览')),
-                        h('button', {
-                          type: 'button',
-                          className: 'wn-studio-primary',
-                          disabled: busy,
-                          'data-studio-approve': cand.packageId,
-                          onClick: () => void runApprove(cand.manifestPath, cand.digest)
-                        }, cand.alreadyInstalled ? msg('重新打包并热生效') : msg('② 批准、打包为独立插件并热生效'))),
-                      previewData && h('pre', { className: 'wn-studio-code', 'data-studio-preview-result': cand.packageId },
-                        JSON.stringify(previewData, null, 2)));
-                  })),
-
-            h('details', { style: { marginTop: '6px' } },
-              h('summary', null, msg('高级：手动指定离线清单路径与 SHA-256 摘要')),
-              h('div', { className: 'wn-studio-form' },
+            // Candidate packages (Workshop)
+            candidates.length > 0 && h('div', { className: 'wn-ap-card' },
+              h('div', { className: 'wn-ap-row between' },
+                h('strong', null, msg('候选制品审批')),
                 h('input', {
                   type: 'text',
-                  value: manualPath,
-                  placeholder: msg('清单文件绝对路径（.json）'),
-                  onChange: (e: any) => setManualPath(e.target.value)
-                }),
+                  value: approver,
+                  placeholder: msg('审批人'),
+                  'data-studio-approver': '',
+                  className: 'wn-ap-sm-input',
+                  onChange: (e: any) => setApprover(e.target.value)
+                })),
+              h('div', { className: 'wn-ap-list' },
+                candidates.map(cand => {
+                  const previewData = previewMap[cand.manifestPath];
+                  return h('div', { key: cand.manifestPath, className: 'wn-ap-item', 'data-candidate-pkg': cand.packageId },
+                    h('div', { className: 'wn-ap-row between' },
+                      h('strong', null, `${cand.packageId}@${cand.packageVersion}`),
+                      cand.alreadyInstalled && h('span', { className: 'wn-ap-pill ok' }, msg('已生效'))),
+                    h('small', { className: 'wn-ap-muted wn-ap-mono' }, 'SHA-256: ' + cand.digest.slice(0, 28) + '…'),
+                    h('div', { className: 'wn-ap-row' },
+                      h('button', {
+                        type: 'button',
+                        disabled: busy,
+                        'data-studio-preview': cand.packageId,
+                        onClick: () => void runPreview(cand.manifestPath)
+                      }, msg('试跑预览')),
+                      h('button', {
+                        type: 'button',
+                        className: 'wn-ap-primary',
+                        disabled: busy,
+                        'data-studio-approve': cand.packageId,
+                        onClick: () => void runApprove(cand.manifestPath, cand.digest)
+                      }, cand.alreadyInstalled ? msg('重新打包生效') : msg('批准并打包'))),
+                    previewData && h('pre', { className: 'wn-ap-code', 'data-studio-preview-result': cand.packageId },
+                      JSON.stringify(previewData, null, 2)));
+                }))),
+
+            // Governance controls: feedback, switch-subject, rollback, leaveSpace
+            h('div', { className: 'wn-ap-card', 'data-adapter-governance': '' },
+              h('strong', null, msg('反馈、账号与生命周期控制')),
+
+              // Switch subject
+              h('div', { className: 'wn-ap-row' },
+                h('label', { className: 'wn-ap-inline' },
+                  msg('当前成员'),
+                  h('select', {
+                    value: currentSubject,
+                    'data-subject-select': '',
+                    disabled: busy,
+                    onChange: (e: any) => void switchSubject(e.target.value)
+                  }, availableSubjects.map(s => h('option', { key: s, value: s }, s)))),
                 h('input', {
                   type: 'text',
-                  value: manualDigest,
-                  placeholder: msg('64 位十六进制 SHA-256 摘要'),
-                  onChange: (e: any) => setManualDigest(e.target.value)
+                  value: customSubject,
+                  placeholder: msg('切换到其他账号…'),
+                  'data-subject-input': '',
+                  className: 'wn-ap-sm-input',
+                  onChange: (e: any) => setCustomSubject(e.target.value),
+                  onKeyDown: (e: any) => { if (e.key === 'Enter' && customSubject.trim()) void switchSubject(customSubject); }
                 }),
-                h('div', { className: 'wn-studio-row' },
+                customSubject.trim() && h('button', {
+                  type: 'button',
+                  disabled: busy,
+                  'data-subject-switch-btn': '',
+                  onClick: () => void switchSubject(customSubject)
+                }, msg('切换'))),
+
+              // Action buttons
+              h('div', { className: 'wn-ap-row' },
+                h('button', {
+                  type: 'button',
+                  'data-toggle-feedback': '',
+                  onClick: () => setFeedbackOpen(v => !v)
+                }, feedbackOpen ? msg('收起反馈') : msg('提交偏差 / 偏好反馈')),
+                h('button', {
+                  type: 'button',
+                  disabled: busy || !isInstalled,
+                  'data-adapter-rollback': '',
+                  onClick: () => void runRollback()
+                }, msg('安全回滚上版')),
+                !confirmLeave
+                  ? h('button', {
+                      type: 'button',
+                      className: 'wn-ap-danger',
+                      disabled: busy,
+                      'data-leave-space': '',
+                      onClick: () => setConfirmLeave(true)
+                    }, msg('退出空间 (LeaveSpace)'))
+                  : h('div', { className: 'wn-ap-row' },
+                      h('button', {
+                        type: 'button',
+                        className: 'wn-ap-danger-solid',
+                        disabled: busy,
+                        'data-confirm-leave-space': '',
+                        onClick: () => void runLeaveSpace()
+                      }, msg('确认原子清理退出')),
+                      h('button', {
+                        type: 'button',
+                        onClick: () => setConfirmLeave(false)
+                      }, msg('取消')))),
+
+              // Compact feedback form
+              feedbackOpen && h('div', { className: 'wn-ap-fb', 'data-adapter-feedback-form': '' },
+                h('div', { className: 'wn-ap-row' },
                   h('button', {
                     type: 'button',
-                    disabled: busy || !manualPath.trim(),
-                    onClick: () => void runPreview(manualPath.trim())
-                  }, msg('试跑预览')),
+                    className: 'wn-ap-pill-btn' + (feedbackCategory === 'personal-preference' ? ' active' : ''),
+                    onClick: () => setFeedbackCategory('personal-preference')
+                  }, msg('个人偏好 (PER-002)')),
                   h('button', {
                     type: 'button',
-                    className: 'wn-studio-primary',
-                    disabled: busy || !manualPath.trim() || !manualDigest.trim(),
-                    onClick: () => void runApprove(manualPath.trim(), manualDigest.trim())
-                  }, msg('批准并安装')))))))));
+                    className: 'wn-ap-pill-btn' + (feedbackCategory === 'enterprise-semantic-error' ? ' active' : ''),
+                    onClick: () => setFeedbackCategory('enterprise-semantic-error')
+                  }, msg('企业语义/映射异常 (ED-07)'))),
+                h('input', {
+                  type: 'text',
+                  value: feedbackSummary,
+                  placeholder: feedbackCategory === 'personal-preference'
+                    ? msg('例如：静音某告警源或设置显示别名…')
+                    : msg('例如：日期字段映射到验收日而非交付日…'),
+                  'data-adapter-feedback-summary': '',
+                  onChange: (e: any) => setFeedbackSummary(e.target.value)
+                }),
+                feedbackCategory === 'enterprise-semantic-error' && h('input', {
+                  type: 'text',
+                  value: feedbackGroupKey,
+                  placeholder: msg('可选：受影响分组 groupKey（将仅隔离该分组）'),
+                  'data-adapter-feedback-group': '',
+                  onChange: (e: any) => setFeedbackGroupKey(e.target.value)
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'wn-ap-primary',
+                  disabled: busy || !feedbackSummary.trim(),
+                  'data-adapter-feedback-submit': '',
+                  onClick: () => void submitFeedback()
+                }, msg('提交反馈'))))))));
   };
 }
-
-const drawerStyles = `
-.wn-studio { position:absolute; inset:0; z-index:40; display:flex; flex-direction:column; background:var(--paper,#fff); color:var(--text,#18212f); font-size:13px; overflow:hidden; }
-.wn-studio-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent); flex-wrap:wrap; }
-.wn-studio-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.wn-studio-title strong { font-size:15.5px; }
-.wn-studio-head-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.wn-studio-tabs { display:flex; gap:6px; padding:8px 16px; border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 2.5%,transparent); flex-wrap:wrap; }
-.wn-studio-tab { padding:6px 12px; border-radius:8px; border:1px solid transparent; background:transparent; color:inherit; cursor:pointer; font-size:13px; font-weight:500; }
-.wn-studio-tab.active { background:var(--accent,#2465bd); color:#fff; }
-.wn-studio-tab:not(.active):hover { background:color-mix(in srgb,currentColor 8%,transparent); }
-.wn-studio-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 16px; font-size:13px; border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent); }
-.wn-studio-banner.ok { background:color-mix(in srgb,#15803d 12%,transparent); color:#15803d; }
-.wn-studio-banner.err { background:color-mix(in srgb,#dc2626 12%,transparent); color:#b91c1c; }
-.wn-studio-banner.info { background:color-mix(in srgb,#2465bd 10%,transparent); color:#1d4ed8; }
-.wn-studio-banner button { background:transparent; border:0; color:inherit; font-size:16px; cursor:pointer; padding:0 6px; }
-.wn-studio-body { flex:1 1 auto; overflow:auto; padding:16px; }
-.wn-studio-stack { display:grid; gap:14px; max-width:980px; margin:0 auto; }
-.wn-studio-stack-sm { display:grid; gap:8px; margin-top:4px; }
-.wn-studio-card { border:1px solid color-mix(in srgb,currentColor 12%,transparent); border-radius:12px; padding:14px; background:color-mix(in srgb,currentColor 2%,transparent); display:grid; gap:10px; }
-.wn-studio-card h3 { margin:0; font-size:14.5px; }
-.wn-studio-code { margin:0; padding:8px 10px; border-radius:8px; background:color-mix(in srgb,currentColor 5%,transparent); font-size:11.5px; line-height:1.45; white-space:pre-wrap; word-break:break-word; max-height:180px; overflow:auto; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
-.wn-studio-list { display:grid; gap:8px; }
-.wn-studio-item { padding:10px 11px; border-radius:10px; border:1px solid color-mix(in srgb,currentColor 12%,transparent); background:var(--paper,#fff); display:grid; gap:6px; }
-.wn-studio-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.wn-studio-row.between { justify-content:space-between; }
-.wn-studio-chips { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-.wn-studio-pill { display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:600; background:color-mix(in srgb,currentColor 9%,transparent); }
-.wn-studio-pill.ok { background:color-mix(in srgb,#15803d 14%,transparent); color:#15803d; }
-.wn-studio-pill.warn { background:color-mix(in srgb,#b45309 14%,transparent); color:#b45309; }
-.wn-studio-pill.err { background:color-mix(in srgb,#dc2626 14%,transparent); color:#b91c1c; }
-.wn-studio-pill.info { background:color-mix(in srgb,#2465bd 12%,transparent); color:#2465bd; }
-.wn-studio-muted { opacity:.72; font-size:12px; }
-.wn-studio-mono { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; word-break:break-all; }
-.wn-studio-empty { padding:14px; text-align:center; display:grid; gap:8px; justify-items:center; opacity:.85; }
-.wn-studio-form { display:grid; gap:8px; margin-top:10px; }
-.wn-studio-inline-label { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; }
-.wn-studio button { padding:6px 11px; border-radius:8px; border:1px solid color-mix(in srgb,currentColor 18%,transparent); background:var(--paper,#fff); color:inherit; cursor:pointer; font-size:12.5px; font-weight:500; font-family:inherit; }
-.wn-studio button:hover:not(:disabled) { background:color-mix(in srgb,currentColor 7%,transparent); }
-.wn-studio button:disabled { opacity:.5; cursor:not-allowed; }
-.wn-studio button.wn-studio-primary { background:var(--accent,#2465bd); border-color:var(--accent,#2465bd); color:#fff; }
-.wn-studio button.wn-studio-primary:hover:not(:disabled) { filter:brightness(.93); background:var(--accent,#2465bd); }
-.wn-studio button.wn-studio-danger { border-color:color-mix(in srgb,#dc2626 40%,transparent); color:#b91c1c; }
-.wn-studio input, .wn-studio select { padding:6px 9px; border-radius:8px; border:1px solid color-mix(in srgb,currentColor 20%,transparent); background:var(--paper,#fff); color:inherit; font-size:12.5px; min-width:180px; }
-.wn-studio summary { cursor:pointer; font-weight:600; }
-`;

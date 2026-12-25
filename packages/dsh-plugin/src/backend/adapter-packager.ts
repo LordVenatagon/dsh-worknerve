@@ -1,17 +1,37 @@
 // Generates a real, self-contained, installable DSH plugin package
-// (`@worknerve-enterprise/<slug>-adapter`) from a human-approved zero-secret
-// Enterprise Adapter manifest, and optionally registers it into the active
-// DSH profile so it appears natively in DSH `插件 -> 已安装插件`.
+// (`@worknerve-enterprise/<slug>`) from a human-approved zero-secret
+// Enterprise Adapter manifest (plus optional L2 custom ESM Connector/Mapper
+// modules and independent subprocess Holdout validation report), and optionally
+// registers it into the active DSH profile so it appears natively in DSH
+// `插件 -> 已安装插件`.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
   ADAPTER_SDK_VERSION,
+  canonicalStableJson,
   findForbiddenSecretPath,
   validateAssetPackageManifest,
+  type AdapterValidationCaseResult,
+  type AdapterValidationReport,
+  type CustomConnectorModuleSpec,
   type TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
 
+// Optional neutral schema example (never auto-installed or forced).
 export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
   description: '基础企业 Adapter 模板（6 层零凭据骨架）：直接基于此结构按公司实际平台增删数据源、修改地址/项目/Job、调整关联规则与企业规范即可，无需从零手写。',
   packageId: 'enterprise.myorg.adapter',
@@ -108,6 +128,132 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
   ]
 });
 
+const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const SAFE_RELATIVE_ENTRY_RE = /^[A-Za-z0-9._/-]+\.(?:mjs|js|ts)$/;
+
+const SOURCE_SECRET_PATTERNS: readonly Readonly<{ name: string; re: RegExp }>[] = [
+  {
+    name: 'hardcoded-secret-assignment',
+    re: /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|pat|password|passwd|client[_-]?secret|private[_-]?key|cookie|authorization)\b\s*[:=]\s*['"`][^'"`\r\n]{6,}['"`]/i
+  },
+  {
+    name: 'bearer-token-literal',
+    re: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i
+  },
+  {
+    name: 'platform-pat-prefix',
+    re: /\b(?:ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp)-[A-Za-z0-9_-]{10,}/
+  },
+  {
+    name: 'private-key-block',
+    re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+  },
+  {
+    name: 'embedded-url-credentials',
+    re: /[a-z]+:\/\/[^/\s:@'"`]+:[^/\s@'"`]+@/i
+  },
+  {
+    name: 'query-string-secret',
+    re: /[?&](?:token|access_token|api_key|apikey|secret|password|sig)=[^&\s'"`]+/i
+  }
+];
+
+function computeSha256Digest(content: string): string {
+  return `sha256:${createHash('sha256').update(content, 'utf8').digest('hex')}`;
+}
+
+function scanCustomSourceForSecrets(source: string): string | undefined {
+  const pathHit = findForbiddenSecretPath(source);
+  if (pathHit) return `forbidden-secret-pattern:${pathHit}`;
+  for (const rule of SOURCE_SECRET_PATTERNS) {
+    if (rule.re.test(source)) return `forbidden-source-secret:${rule.name}`;
+  }
+  return undefined;
+}
+
+function normalizeConnectorRelPath(entry: string): string {
+  const normalized = entry.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized || normalized.startsWith('/') || normalized.includes('..') || !SAFE_RELATIVE_ENTRY_RE.test(normalized)) {
+    throw new Error(`Unsafe custom module entry path: ${entry}`);
+  }
+  const base = basename(normalized).replace(/\.(?:js|ts)$/, '.mjs');
+  const relPath = normalized.startsWith('connectors/')
+    ? normalized.replace(/\.(?:js|ts)$/, '.mjs')
+    : `connectors/${base}`;
+  if (relPath.includes('..') || !relPath.startsWith('connectors/') || !relPath.endsWith('.mjs')) {
+    throw new Error(`Custom module path must resolve under connectors/*.mjs: ${entry}`);
+  }
+  return relPath;
+}
+
+function ensureContainedPath(rootDir: string, relPath: string): string {
+  const canonicalRoot = resolve(rootDir);
+  const fullPath = resolve(canonicalRoot, relPath);
+  if (fullPath !== canonicalRoot && !fullPath.startsWith(canonicalRoot + sep)) {
+    throw new Error(`Path escapes target package directory: ${relPath}`);
+  }
+  return fullPath;
+}
+
+function isTypeScriptCustomModule(mod: CustomConnectorModuleSpec): boolean {
+  return mod.language === 'ts' || mod.entry.toLowerCase().endsWith('.ts');
+}
+
+function compileCustomModuleToEsm(mod: CustomConnectorModuleSpec, source: string): string {
+  if (!isTypeScriptCustomModule(mod)) {
+    return source;
+  }
+  const compiled = stripTypeScriptTypes(source, { mode: 'strip' });
+  const compiledSecretHit = scanCustomSourceForSecrets(compiled);
+  if (compiledSecretHit) {
+    throw new Error(`Forbidden secret detected in compiled custom module ${mod.moduleId}: ${compiledSecretHit}`);
+  }
+  return compiled;
+}
+
+function verifyCustomModulesForPackaging(
+  customModules: readonly CustomConnectorModuleSpec[] | undefined,
+  customModulesSource: Readonly<Record<string, string>> | undefined
+): readonly Readonly<{ spec: CustomConnectorModuleSpec; relPath: string; source: string }>[] {
+  if (!customModules || customModules.length === 0) return [];
+  const verified: Array<Readonly<{ spec: CustomConnectorModuleSpec; relPath: string; source: string }>> = [];
+  const seenPaths = new Set<string>();
+
+  for (const mod of customModules) {
+    if (!JS_IDENTIFIER_RE.test(mod.exportName)) {
+      throw new Error(`Invalid custom module exportName for ${mod.moduleId}: ${mod.exportName}`);
+    }
+    const source = customModulesSource?.[mod.entry];
+    if (typeof source !== 'string' || source.trim().length === 0) {
+      throw new Error(`Missing source code for custom module ${mod.moduleId} (${mod.entry})`);
+    }
+    const actualDigest = computeSha256Digest(source);
+    if (actualDigest !== mod.sha256) {
+      throw new Error(`SHA-256 mismatch for custom module ${mod.moduleId} (${mod.entry}): expected ${mod.sha256}, got ${actualDigest}`);
+    }
+    const secretHit = scanCustomSourceForSecrets(source);
+    if (secretHit) {
+      throw new Error(`Forbidden secret detected in custom module ${mod.moduleId} (${mod.entry}): ${secretHit}`);
+    }
+    const relPath = normalizeConnectorRelPath(mod.entry);
+    if (seenPaths.has(relPath)) {
+      throw new Error(`Duplicate custom module output path: ${relPath}`);
+    }
+    let runnableSource: string;
+    try {
+      runnableSource = compileCustomModuleToEsm(mod, source);
+    } catch (err) {
+      throw new Error(
+        `TypeScript compilation failed for custom module ${mod.moduleId} (${mod.entry}): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    seenPaths.add(relPath);
+    verified.push(Object.freeze({ spec: mod, relPath, source: runnableSource }));
+  }
+
+  return verified;
+}
+
 export function slugifyPackageId(packageId: string): string {
   const cleaned = packageId
     .toLowerCase()
@@ -125,16 +271,68 @@ export type PackagedAdapterResult = Readonly<{
   digest: string;
   registeredInProfile: boolean;
   profilePath?: string;
+  customModulesCount: number;
+  validationReportPath?: string;
 }>;
 
-function renderAdapterPluginHostJs(pluginName: string): string {
+export type PackagedPluginSummary = Readonly<{
+  pluginName: string;
+  pluginDir: string;
+  version: string;
+  packageId?: string;
+  digest?: string;
+  hasValidationReport: boolean;
+  customModuleCount: number;
+}>;
+
+export type IndependentHoldoutCase = Readonly<{
+  caseId: string;
+  kind: 'positive' | 'counterexample';
+  groupKey: string;
+  pluginId?: string;
+  input: unknown;
+  expectedMinItems?: number;
+  expectReject?: boolean;
+}>;
+
+export type IndependentAdapterValidatorOptions = Readonly<{
+  manifest: TrustedAssetPackageManifest;
+  customModulesSource?: Readonly<Record<string, string>>;
+  holdoutCases?: readonly IndependentHoldoutCase[];
+  nodeExecutablePath?: string;
+  timeoutMs?: number;
+}>;
+
+function renderAdapterPluginIndexMjs(
+  pluginName: string,
+  customModules: readonly Readonly<{ spec: CustomConnectorModuleSpec; relPath: string }>[]
+): string {
+  const staticImports = customModules
+    .map((m, idx) => `import { ${m.spec.exportName} as __customPlugin${idx} } from ${JSON.stringify(`./${m.relPath}`)};`)
+    .join('\n');
+
+  const registerCalls = customModules
+    .map(
+      (m, idx) => `  if (typeof ctx.worknerveEnterprise?.registerCustomPlugin === 'function') {
+    const __plugin${idx} = typeof __customPlugin${idx} === 'function' ? __customPlugin${idx}() : __customPlugin${idx};
+    await ctx.worknerveEnterprise.registerCustomPlugin(__plugin${idx}, {
+      pluginName: name,
+      moduleId: ${JSON.stringify(m.spec.moduleId)},
+      pluginId: ${JSON.stringify(m.spec.pluginId)},
+      sha256: ${JSON.stringify(m.spec.sha256)}
+    });
+  }`
+    )
+    .join('\n');
+
   return `// Auto-generated installable WorkNerve Enterprise Adapter DSH Plugin.
-// Strictly declarative & zero-secret: loads ./manifest.json and registers
-// it into the installed @worknerve/dsh-plugin runtime service.
-import { readFileSync } from 'node:fs';
+// Strictly declarative & zero-secret: loads ./manifest.json, registers any
+// verified L2 custom connector/mapper plugins via static ESM imports, and
+// attaches the approved package to the installed @worknerve/dsh-plugin runtime.
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
+${staticImports ? `${staticImports}\n` : ''}
 export const name = ${JSON.stringify(pluginName)};
 export const inject = ['worknerveEnterprise'];
 
@@ -142,13 +340,25 @@ export async function apply(ctx) {
   const root = dirname(fileURLToPath(import.meta.url));
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
   const approval = JSON.parse(readFileSync(join(root, 'approval.json'), 'utf8'));
+  const reportPath = join(root, 'validation-report.json');
+  const validationReport = existsSync(reportPath)
+    ? JSON.parse(readFileSync(reportPath, 'utf8'))
+    : undefined;
+${registerCalls ? `\n${registerCalls}\n` : ''}
   await ctx.worknerveEnterprise.registerAdapterPlugin({
     pluginName: name,
     pluginDir: root,
     manifest,
-    approval
+    approval,
+    ...(validationReport ? { validationReport } : {})
   });
 }
+`;
+}
+
+function renderAdapterPluginHostJs(): string {
+  return `// Compatibility entry re-exporting ./index.mjs
+export { name, inject, apply } from './index.mjs';
 `;
 }
 
@@ -171,7 +381,7 @@ function detectActiveDshProfileDir(): string | undefined {
   }
   try {
     const candidates = readdirSync(profilesDir).filter(d => existsSync(join(profilesDir, d, 'package.json')));
-    if (candidates.length === 1) return join(profilesDir, candidates[0]);
+    if (candidates.length === 1) return join(profilesDir, candidates[0]!);
   } catch {
     /* ignore */
   }
@@ -179,8 +389,659 @@ function detectActiveDshProfileDir(): string | undefined {
 }
 
 /**
- * Packages an approved zero-secret Enterprise Adapter manifest into a real,
- * self-contained DSH plugin directory (`@worknerve-enterprise/<slug>-adapter`)
+ * Registers a packaged `@worknerve-enterprise/<slug>` plugin directory into the
+ * target (or auto-detected active) DSH profile so DSH loads it natively on boot.
+ */
+export function registerPluginInDshProfile(params: Readonly<{
+  pluginName: string;
+  pluginDir: string;
+  version: string;
+  profileDir?: string;
+}>): Readonly<{ registeredInProfile: boolean; profilePath?: string }> {
+  const profileDir = params.profileDir ?? detectActiveDshProfileDir();
+  if (!profileDir) return Object.freeze({ registeredInProfile: false });
+
+  try {
+    const pkgJsonPath = join(profileDir, 'package.json');
+    if (!existsSync(pkgJsonPath)) return Object.freeze({ registeredInProfile: false });
+    const profilePkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as Record<string, any>;
+    const slug = params.pluginName.startsWith('@worknerve-enterprise/')
+      ? params.pluginName.slice('@worknerve-enterprise/'.length)
+      : slugifyPackageId(params.pluginName);
+    const targetNodeModDir = join(profileDir, 'node_modules', '@worknerve-enterprise', slug);
+    rmSync(targetNodeModDir, { recursive: true, force: true });
+    mkdirSync(join(profileDir, 'node_modules', '@worknerve-enterprise'), { recursive: true });
+    cpSync(params.pluginDir, targetNodeModDir, { recursive: true });
+
+    profilePkg.dependencies = profilePkg.dependencies ?? {};
+    profilePkg.dependencies[params.pluginName] = params.version;
+    profilePkg.dsh = profilePkg.dsh ?? {};
+    profilePkg.dsh.profile = profilePkg.dsh.profile ?? {};
+    const bundles: string[] = Array.isArray(profilePkg.dsh.profile.bundles)
+      ? [...profilePkg.dsh.profile.bundles]
+      : [];
+    if (!bundles.includes(params.pluginName)) {
+      bundles.push(params.pluginName);
+      profilePkg.dsh.profile.bundles = bundles;
+    }
+    writeFileSync(pkgJsonPath, JSON.stringify(profilePkg, null, 2) + '\n', 'utf8');
+    return Object.freeze({ registeredInProfile: true, profilePath: pkgJsonPath });
+  } catch {
+    return Object.freeze({ registeredInProfile: false });
+  }
+}
+
+/**
+ * Lists all packaged `@worknerve-enterprise/*` plugin directories under `adaptersRootDir`.
+ */
+export function listPackagedEnterprisePlugins(adaptersRootDir: string): readonly PackagedPluginSummary[] {
+  if (!adaptersRootDir || !existsSync(adaptersRootDir)) return Object.freeze([]);
+  const out: PackagedPluginSummary[] = [];
+  try {
+    for (const entry of readdirSync(adaptersRootDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pluginDir = resolve(adaptersRootDir, entry.name);
+      const pkgPath = join(pluginDir, 'package.json');
+      if (!existsSync(pkgPath)) continue;
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: string; version?: string };
+        if (typeof pkg.name !== 'string' || !pkg.name.startsWith('@worknerve-enterprise/')) continue;
+        const manifestPath = join(pluginDir, 'manifest.json');
+        const approvalPath = join(pluginDir, 'approval.json');
+        const manifest = existsSync(manifestPath)
+          ? (JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<TrustedAssetPackageManifest>)
+          : undefined;
+        const approval = existsSync(approvalPath)
+          ? (JSON.parse(readFileSync(approvalPath, 'utf8')) as { approvedDigest?: string })
+          : undefined;
+        out.push(Object.freeze({
+          pluginName: pkg.name,
+          pluginDir,
+          version: typeof pkg.version === 'string' ? pkg.version : (manifest?.packageVersion ?? '0.0.0'),
+          ...(manifest?.packageId ? { packageId: manifest.packageId } : {}),
+          ...(approval?.approvedDigest ? { digest: approval.approvedDigest } : {}),
+          hasValidationReport: existsSync(join(pluginDir, 'validation-report.json')),
+          customModuleCount: Array.isArray(manifest?.customModules) ? manifest.customModules.length : 0
+        }));
+      } catch {
+        /* ignore malformed subdirectory */
+      }
+    }
+  } catch {
+    /* ignore unreadable root */
+  }
+  return Object.freeze(out);
+}
+
+function buildIsolatedValidatorHarness(
+  verifiedModules: readonly Readonly<{ spec: CustomConnectorModuleSpec; relPath: string }>[]
+): string {
+  const staticImports = verifiedModules
+    .map((m, idx) => `import { ${m.spec.exportName} as __mod${idx} } from ${JSON.stringify(`./${m.relPath}`)};`)
+    .join('\n');
+
+  const moduleEntries = verifiedModules
+    .map((m, idx) => `  { spec: ${JSON.stringify(m.spec)}, exported: __mod${idx} }`)
+    .join(',\n');
+
+  return `// Isolated Independent Holdout & Security Gate Validator Harness (zero credentials env).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+${staticImports ? `${staticImports}\n` : ''}
+const FORBIDDEN_SECRET_KEYS = new Set([
+  'token', 'accesstoken', 'refreshtoken', 'apitoken', 'pat', 'password', 'passwd',
+  'secret', 'clientsecret', 'cookie', 'cookies', 'set-cookie', 'authorization',
+  'privatekey', 'credential', 'credentials'
+]);
+const SECRET_VALUE_PATTERNS = [
+  /^[a-z]+:\\/\\/[^/\\s:@]+:[^/\\s@]+@/i,
+  /[?&](?:token|access_token|api_key|apikey|secret|password|key|sig)=[^&\\s]+/i,
+  /^Bearer\\s+[A-Za-z0-9._~+/=-]{8,}$/i,
+  /^(?:ghp|gho|ghu|ghs|ghr|glpat)-[A-Za-z0-9_-]{12,}$/i
+];
+const ALLOWED_READ_METHODS = new Set(['GET', 'POST', 'GRAPHQL', 'ICAL', 'CUSTOM_READ']);
+
+function findSecret(value, path = '$') {
+  if (typeof value === 'string') {
+    for (const pattern of SECRET_VALUE_PATTERNS) {
+      if (pattern.test(value)) return path;
+    }
+    return undefined;
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = findSecret(value[i], path + '[' + i + ']');
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    const norm = k.toLowerCase().replace(/[_-]/g, '');
+    if (FORBIDDEN_SECRET_KEYS.has(norm) || FORBIDDEN_SECRET_KEYS.has(k.toLowerCase())) {
+      return path + '.' + k;
+    }
+    const hit = findSecret(v, path + '.' + k);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function countOutputItems(output) {
+  if (!output || typeof output !== 'object') return 0;
+  return (
+    (Array.isArray(output.requirements) ? output.requirements.length : 0) +
+    (Array.isArray(output.tasks) ? output.tasks.length : 0) +
+    (Array.isArray(output.codeActivities) ? output.codeActivities.length : 0) +
+    (Array.isArray(output.deliveryRecords) ? output.deliveryRecords.length : 0) +
+    (Array.isArray(output.calendars) ? output.calendars.length : 0)
+  );
+}
+
+function validateLoadedPlugin(plugin, spec) {
+  if (!plugin || typeof plugin !== 'object') return 'Export did not resolve to an AdapterPlugin object';
+  if (!plugin.manifest || typeof plugin.manifest !== 'object') return 'Missing plugin.manifest';
+  if (plugin.manifest.pluginId !== spec.pluginId) {
+    return 'pluginId mismatch: expected ' + spec.pluginId + ', got ' + String(plugin.manifest.pluginId);
+  }
+  if (plugin.manifest.readOnly !== true) return 'Custom plugin manifest.readOnly must be strictly true';
+  if (!Array.isArray(plugin.manifest.operations) || plugin.manifest.operations.length === 0) {
+    return 'Custom plugin must declare at least one read-only operation';
+  }
+  for (const op of plugin.manifest.operations) {
+    if (!op || op.readOnly !== true || !ALLOWED_READ_METHODS.has(op.method)) {
+      return 'Non-read-only or unsupported operation in custom plugin: ' + String(op?.key ?? 'unknown');
+    }
+  }
+  if (!plugin.connector || typeof plugin.connector.check !== 'function' || typeof plugin.connector.readPage !== 'function') {
+    return 'Custom plugin missing connector.check / connector.readPage';
+  }
+  if (!plugin.mapper || typeof plugin.mapper.map !== 'function') {
+    return 'Custom plugin missing mapper.map';
+  }
+  const secretHit = findSecret(plugin.manifest);
+  if (secretHit) return 'Secret found in custom plugin manifest at ' + secretHit;
+  return undefined;
+}
+
+async function runHoldoutCase(testCase, pluginsById) {
+  const plugin = testCase.pluginId
+    ? pluginsById.get(testCase.pluginId)
+    : (pluginsById.size === 1 ? [...pluginsById.values()][0] : undefined);
+
+  if (!plugin) {
+    return {
+      caseId: testCase.caseId,
+      kind: testCase.kind,
+      groupKey: testCase.groupKey,
+      passed: false,
+      detail: 'Target custom plugin not loaded or failed integrity gate: ' + String(testCase.pluginId ?? '(default)')
+    };
+  }
+
+  try {
+    let observations;
+    let connectorRejected = false;
+    const input = testCase.input;
+
+    if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.capabilityKey === 'string') {
+      const mockResponses = (input.mockPortResponses && typeof input.mockPortResponses === 'object')
+        ? input.mockPortResponses
+        : {};
+      const readPort = {
+        async read(operationKey) {
+          if (Object.prototype.hasOwnProperty.call(mockResponses, operationKey)) {
+            return { ok: true, value: mockResponses[operationKey] };
+          }
+          return { ok: false, error: { code: 'unsupported', message: 'No holdout mock for ' + operationKey } };
+        }
+      };
+      const controller = new AbortController();
+      const readRes = await plugin.connector.readPage(
+        {
+          runId: 'holdout-' + testCase.caseId,
+          instanceId: 'holdout-inst',
+          sourceInstanceId: 'holdout-src',
+          authorizationPartition: 'holdout',
+          accessEpoch: '1',
+          generation: '1',
+          scopeKey: 'default',
+          observedAt: '2026-01-01T00:00:00.000Z',
+          signal: controller.signal
+        },
+        {
+          capabilityKey: input.capabilityKey,
+          mode: input.mode ?? 'baseline',
+          query: (input.query && typeof input.query === 'object') ? input.query : {}
+        },
+        readPort
+      );
+      if (!readRes || readRes.ok !== true) {
+        connectorRejected = true;
+        observations = [];
+      } else {
+        observations = Array.isArray(readRes.value?.observations) ? readRes.value.observations : [];
+      }
+    } else if (input && typeof input === 'object' && !Array.isArray(input) && Array.isArray(input.observations)) {
+      observations = input.observations;
+    } else if (Array.isArray(input)) {
+      observations = input.map((record, i) => ({
+        source: { sourceInstanceId: 'holdout-src', resourceType: 'record', externalId: testCase.caseId + '-' + i },
+        record
+      }));
+    } else {
+      observations = [{
+        source: { sourceInstanceId: 'holdout-src', resourceType: 'record', externalId: testCase.caseId },
+        record: input
+      }];
+    }
+
+    if (connectorRejected) {
+      const expectReject = testCase.expectReject === true || (testCase.kind === 'counterexample' && testCase.expectedMinItems === undefined);
+      return {
+        caseId: testCase.caseId,
+        kind: testCase.kind,
+        groupKey: testCase.groupKey,
+        passed: expectReject,
+        detail: expectReject ? 'Connector rejected counterexample as expected' : 'Connector unexpectedly rejected positive input'
+      };
+    }
+
+    const mapped = plugin.mapper.map({
+      observations,
+      observedAt: (input && typeof input === 'object' && !Array.isArray(input) && typeof input.observedAt === 'string')
+        ? input.observedAt
+        : '2026-01-01T00:00:00.000Z',
+      sourceInstanceId: (input && typeof input === 'object' && !Array.isArray(input) && typeof input.sourceInstanceId === 'string')
+        ? input.sourceInstanceId
+        : 'holdout-src',
+      ruleSetRef: 'holdout-rules',
+      semanticVersionRef: 'holdout-sem'
+    });
+
+    const outputSecret = findSecret(mapped);
+    if (outputSecret) {
+      return {
+        caseId: testCase.caseId,
+        kind: testCase.kind,
+        groupKey: testCase.groupKey,
+        passed: false,
+        detail: 'Mapper output leaked forbidden secret at ' + outputSecret
+      };
+    }
+
+    const itemCount = countOutputItems(mapped);
+    const diagCount = Array.isArray(mapped?.diagnostics) ? mapped.diagnostics.length : 0;
+
+    if (testCase.expectReject === true) {
+      const passed = itemCount === 0;
+      return {
+        caseId: testCase.caseId,
+        kind: testCase.kind,
+        groupKey: testCase.groupKey,
+        passed,
+        detail: passed
+          ? 'Counterexample rejected cleanly (0 items emitted, diagnostics=' + diagCount + ')'
+          : 'Expected rejection (0 items), but mapper emitted ' + itemCount + ' items'
+      };
+    }
+
+    if (typeof testCase.expectedMinItems === 'number') {
+      const passed = testCase.kind === 'counterexample' && testCase.expectedMinItems === 0
+        ? itemCount === 0
+        : itemCount >= testCase.expectedMinItems;
+      return {
+        caseId: testCase.caseId,
+        kind: testCase.kind,
+        groupKey: testCase.groupKey,
+        passed,
+        detail: 'Emitted ' + itemCount + ' items (expected ' + (testCase.kind === 'counterexample' && testCase.expectedMinItems === 0 ? '0' : '>=' + testCase.expectedMinItems) + ')'
+      };
+    }
+
+    if (testCase.kind === 'counterexample') {
+      const passed = itemCount === 0;
+      return {
+        caseId: testCase.caseId,
+        kind: testCase.kind,
+        groupKey: testCase.groupKey,
+        passed,
+        detail: passed
+          ? 'Counterexample produced 0 items (diagnostics=' + diagCount + ')'
+          : 'Counterexample unexpectedly emitted ' + itemCount + ' items'
+      };
+    }
+
+    const passed = itemCount >= 1;
+    return {
+      caseId: testCase.caseId,
+      kind: testCase.kind,
+      groupKey: testCase.groupKey,
+      passed,
+      detail: passed ? 'Mapped ' + itemCount + ' normalized items' : 'Positive case emitted 0 items'
+    };
+  } catch (err) {
+    const expectReject = testCase.expectReject === true || (testCase.kind === 'counterexample' && testCase.expectedMinItems === undefined);
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      caseId: testCase.caseId,
+      kind: testCase.kind,
+      groupKey: testCase.groupKey,
+      passed: expectReject,
+      detail: expectReject ? 'Rejected with error as expected: ' + msg : 'Unexpected exception: ' + msg
+    };
+  }
+}
+
+async function main() {
+  const root = dirname(fileURLToPath(import.meta.url));
+  const payload = JSON.parse(readFileSync(join(root, 'input.json'), 'utf8'));
+  const cases = [...payload.preflightCases];
+  const pluginsById = new Map();
+
+  const loadedModules = [
+${moduleEntries}
+  ];
+
+  for (const item of loadedModules) {
+    try {
+      const plugin = typeof item.exported === 'function' ? item.exported() : item.exported;
+      const err = validateLoadedPlugin(plugin, item.spec);
+      if (err) {
+        cases.push({
+          caseId: 'gate:custom-module:' + item.spec.moduleId,
+          kind: 'security-gate',
+          groupKey: item.spec.groupKey,
+          passed: false,
+          detail: err
+        });
+      } else {
+        pluginsById.set(item.spec.pluginId, plugin);
+        cases.push({
+          caseId: 'gate:custom-module:' + item.spec.moduleId,
+          kind: 'security-gate',
+          groupKey: item.spec.groupKey,
+          passed: true,
+          detail: 'Verified SHA-256, zero-secret, and read-only AdapterPlugin exports for ' + item.spec.pluginId
+        });
+      }
+    } catch (err) {
+      cases.push({
+        caseId: 'gate:custom-module:' + item.spec.moduleId,
+        kind: 'security-gate',
+        groupKey: item.spec.groupKey,
+        passed: false,
+        detail: 'Failed instantiating custom module: ' + (err instanceof Error ? err.message : String(err))
+      });
+    }
+  }
+
+  for (const hc of payload.holdoutCases) {
+    cases.push(await runHoldoutCase(hc, pluginsById));
+  }
+
+  const passedCases = cases.filter(c => c.passed).length;
+  const failedCases = cases.length - passedCases;
+  const report = {
+    reportVersion: '1',
+    packageId: payload.packageId,
+    packageVersion: payload.packageVersion,
+    manifestDigest: payload.manifestDigest,
+    validatedAt: new Date().toISOString(),
+    validatorMode: 'independent-subprocess',
+    passed: failedCases === 0,
+    totalCases: cases.length,
+    passedCases,
+    failedCases,
+    cases,
+    limitations: payload.limitations
+  };
+  process.stdout.write(JSON.stringify(report));
+}
+
+main().catch((err) => {
+  process.stderr.write(err instanceof Error ? (err.stack || err.message) : String(err));
+  process.exit(1);
+});
+`;
+}
+
+function buildMinimalCleanEnv(nodeExec: string): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { NODE_ENV: 'validation' };
+  for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP']) {
+    const val = process.env[key];
+    if (val) clean[key] = val;
+  }
+  const versions = process.versions as Record<string, string | undefined>;
+  const isElectronBinary =
+    nodeExec === process.execPath &&
+    (Boolean(versions.electron) || process.env.ELECTRON_RUN_AS_NODE === '1');
+  if (isElectronBinary) {
+    clean.ELECTRON_RUN_AS_NODE = '1';
+  }
+  return clean;
+}
+
+/**
+ * Runs an independent Holdout & Security Gate validator in an isolated Node
+ * subprocess with a clean zero-credential environment. Verifies manifest schema,
+ * zero-secret gate, custom module SHA-256 & read-only AdapterPlugin contract,
+ * and every Holdout positive & counterexample case.
+ */
+export async function runIndependentAdapterValidator(
+  options: IndependentAdapterValidatorOptions
+): Promise<AdapterValidationReport> {
+  const validatedAt = new Date().toISOString();
+  let manifestDigest = 'sha256:' + '0'.repeat(64);
+  try {
+    manifestDigest = computeSha256Digest(canonicalStableJson(options.manifest));
+  } catch {
+    /* fallback digest for malformed non-canonical manifest */
+  }
+
+  const preflightCases: AdapterValidationCaseResult[] = [];
+  const limitations: string[] = [];
+
+  // 1. Manifest schema gate
+  const schemaCheck = validateAssetPackageManifest(options.manifest);
+  preflightCases.push(Object.freeze({
+    caseId: 'gate:manifest-schema',
+    kind: 'schema-gate',
+    groupKey: 'manifest',
+    passed: schemaCheck.ok,
+    detail: schemaCheck.ok
+      ? 'TrustedAssetPackageManifest schema valid'
+      : `Invalid manifest schema: ${schemaCheck.reason}${schemaCheck.path ? ` (${schemaCheck.path})` : ''}`
+  }));
+
+  // 2. Zero-secret gate (manifest + custom sources)
+  const manifestSecret = findForbiddenSecretPath(options.manifest);
+  const sourceSecretHits: string[] = [];
+  for (const [entry, src] of Object.entries(options.customModulesSource ?? {})) {
+    const hit = scanCustomSourceForSecrets(src);
+    if (hit) sourceSecretHits.push(`${entry}: ${hit}`);
+  }
+  const secretGatePassed = !manifestSecret && sourceSecretHits.length === 0;
+  preflightCases.push(Object.freeze({
+    caseId: 'gate:zero-secret',
+    kind: 'security-gate',
+    groupKey: 'security',
+    passed: secretGatePassed,
+    detail: secretGatePassed
+      ? 'Zero inline secrets in manifest and custom module sources'
+      : [
+          ...(manifestSecret ? [`manifest secret at ${manifestSecret}`] : []),
+          ...sourceSecretHits
+        ].join('; ')
+  }));
+
+  // 3. Verify custom modules SHA-256, safe path, exportName, secret cleanliness, and TS->ESM transpilation before staging into temp dir
+  const verifiedModules: Array<Readonly<{ spec: CustomConnectorModuleSpec; relPath: string; source: string }>> = [];
+  const seenRelPaths = new Set<string>();
+  for (const mod of options.manifest.customModules ?? []) {
+    const src = options.customModulesSource?.[mod.entry];
+    let errorReason: string | undefined;
+    let relPath: string | undefined;
+    let runnableSource: string | undefined;
+
+    if (!JS_IDENTIFIER_RE.test(mod.exportName)) {
+      errorReason = `Invalid exportName: ${mod.exportName}`;
+    } else if (typeof src !== 'string' || src.trim().length === 0) {
+      errorReason = `Missing source for declared custom module ${mod.entry}`;
+    } else {
+      const actualDigest = computeSha256Digest(src);
+      if (actualDigest !== mod.sha256) {
+        errorReason = `SHA-256 mismatch for ${mod.entry}: expected ${mod.sha256}, got ${actualDigest}`;
+      } else {
+        const srcSecret = scanCustomSourceForSecrets(src);
+        if (srcSecret) {
+          errorReason = `Secret detected in ${mod.entry}: ${srcSecret}`;
+        } else {
+          try {
+            relPath = normalizeConnectorRelPath(mod.entry);
+            if (seenRelPaths.has(relPath)) {
+              errorReason = `Duplicate output module path: ${relPath}`;
+            } else {
+              runnableSource = compileCustomModuleToEsm(mod, src);
+            }
+          } catch (err) {
+            errorReason = isTypeScriptCustomModule(mod)
+              ? `TypeScript compilation failed for ${mod.entry}: ${err instanceof Error ? err.message : String(err)}`
+              : (err instanceof Error ? err.message : String(err));
+          }
+        }
+      }
+    }
+
+    if (errorReason || !relPath || typeof runnableSource !== 'string') {
+      preflightCases.push(Object.freeze({
+        caseId: `gate:custom-module:${mod.moduleId}`,
+        kind: 'security-gate',
+        groupKey: mod.groupKey,
+        passed: false,
+        detail: errorReason ?? 'Custom module failed preflight integrity check'
+      }));
+    } else {
+      seenRelPaths.add(relPath);
+      verifiedModules.push(Object.freeze({ spec: mod, relPath, source: runnableSource }));
+    }
+  }
+
+  if ((options.holdoutCases?.length ?? 0) === 0) {
+    limitations.push('No explicit Holdout cases supplied; validated manifest schema, zero-secret gate, and module contracts only.');
+  }
+
+  const tempDir = mkdtempSync(join(tmpdir(), 'worknerve-validator-'));
+  try {
+    for (const mod of verifiedModules) {
+      const outPath = ensureContainedPath(tempDir, mod.relPath);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, mod.source, 'utf8');
+    }
+
+    writeFileSync(
+      join(tempDir, 'input.json'),
+      JSON.stringify({
+        packageId: options.manifest.packageId ?? 'unknown',
+        packageVersion: options.manifest.packageVersion ?? '0.0.0',
+        manifestDigest,
+        preflightCases,
+        holdoutCases: options.holdoutCases ?? [],
+        limitations
+      }),
+      'utf8'
+    );
+
+    const harnessPath = join(tempDir, 'harness.mjs');
+    writeFileSync(harnessPath, buildIsolatedValidatorHarness(verifiedModules), 'utf8');
+
+    const nodeExec = options.nodeExecutablePath || process.execPath;
+    const timeoutMs = Math.max(2_000, Math.min(options.timeoutMs ?? 15_000, 60_000));
+
+    const runResult = await new Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolvePromise) => {
+      const child = spawn(nodeExec, [harnessPath], {
+        cwd: tempDir,
+        env: buildMinimalCleanEnv(nodeExec),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+
+      child.stdout.on('data', (chunk: Buffer | string) => {
+        stdout += chunk.toString();
+      });
+      child.stderr.on('data', (chunk: Buffer | string) => {
+        stderr += chunk.toString();
+      });
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }, timeoutMs);
+
+      child.once('close', (code) => {
+        clearTimeout(timer);
+        resolvePromise({ code, stdout, stderr, timedOut });
+      });
+      child.once('error', (err) => {
+        clearTimeout(timer);
+        resolvePromise({ code: 1, stdout, stderr: err.message, timedOut });
+      });
+    });
+
+    if (runResult.timedOut || runResult.code !== 0) {
+      const errDetail = runResult.timedOut
+        ? `Independent validator subprocess timed out after ${timeoutMs}ms`
+        : `Independent validator subprocess failed (code=${runResult.code}): ${runResult.stderr.trim().slice(0, 400)}`;
+      const failedCasesList: AdapterValidationCaseResult[] = [
+        ...preflightCases,
+        Object.freeze({
+          caseId: 'gate:subprocess-execution',
+          kind: 'security-gate',
+          groupKey: 'runtime',
+          passed: false,
+          detail: errDetail
+        })
+      ];
+      const passedCount = failedCasesList.filter(c => c.passed).length;
+      return Object.freeze({
+        reportVersion: '1',
+        packageId: options.manifest.packageId ?? 'unknown',
+        packageVersion: options.manifest.packageVersion ?? '0.0.0',
+        manifestDigest,
+        validatedAt,
+        validatorMode: 'independent-subprocess',
+        passed: false,
+        totalCases: failedCasesList.length,
+        passedCases: passedCount,
+        failedCases: failedCasesList.length - passedCount,
+        cases: Object.freeze(failedCasesList),
+        limitations: Object.freeze(limitations)
+      });
+    }
+
+    const parsed = JSON.parse(runResult.stdout) as AdapterValidationReport;
+    return Object.freeze({
+      ...parsed,
+      cases: Object.freeze(parsed.cases.map(c => Object.freeze(c))),
+      limitations: Object.freeze([...parsed.limitations])
+    });
+  } finally {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      /* ignore temp cleanup race */
+    }
+  }
+}
+
+/**
+ * Packages an approved zero-secret Enterprise Adapter manifest (plus optional
+ * verified L2 custom ESM Connector/Mapper modules and validation report) into
+ * a real, self-contained DSH plugin directory (`@worknerve-enterprise/<slug>`)
  * and registers it into the active DSH profile when available.
  */
 export function packageEnterpriseAdapterPlugin(params: Readonly<{
@@ -190,6 +1051,9 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
   approvedAt: string;
   adaptersRootDir: string;
   registerInProfile?: boolean;
+  profileDir?: string;
+  customModulesSource?: Readonly<Record<string, string>>;
+  validationReport?: AdapterValidationReport;
 }>): PackagedAdapterResult {
   const secretHit = findForbiddenSecretPath(params.manifest);
   if (secretHit) {
@@ -199,14 +1063,52 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
   if (!valid.ok) {
     throw new Error(`Invalid manifest: ${valid.reason}`);
   }
+  if (params.validationReport) {
+    const reportSecret = findForbiddenSecretPath(params.validationReport);
+    if (reportSecret) {
+      throw new Error(`Forbidden secret in validationReport at ${reportSecret}`);
+    }
+  }
+
+  const verifiedCustomModules = verifyCustomModulesForPackaging(
+    params.manifest.customModules,
+    params.customModulesSource
+  );
 
   const slug = slugifyPackageId(params.manifest.packageId);
   const pluginName = `@worknerve-enterprise/${slug}`;
   const pluginDir = resolve(params.adaptersRootDir, slug);
   mkdirSync(pluginDir, { recursive: true });
 
+  // Clean stale connectors directory before writing current verified modules
+  const connectorsDir = join(pluginDir, 'connectors');
+  rmSync(connectorsDir, { recursive: true, force: true });
+  for (const mod of verifiedCustomModules) {
+    const targetPath = ensureContainedPath(pluginDir, mod.relPath);
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, mod.source, 'utf8');
+  }
+
   const platforms = [...new Set(params.manifest.topology.map(t => t.label || t.pluginId))].slice(0, 6).join(' / ');
   const description = `WorkNerve 企业 Adapter 制品（${params.manifest.packageId} · ${params.manifest.topology.length} 个数据源：${platforms}）`;
+
+  const exportsMap: Record<string, string> = {
+    '.': './index.mjs',
+    './index.mjs': './index.mjs',
+    './host.js': './host.js',
+    './manifest.json': './manifest.json',
+    './package.json': './package.json'
+  };
+
+  let validationReportPath: string | undefined;
+  const reportFilePath = join(pluginDir, 'validation-report.json');
+  if (params.validationReport) {
+    writeFileSync(reportFilePath, JSON.stringify(params.validationReport, null, 2) + '\n', 'utf8');
+    validationReportPath = reportFilePath;
+    exportsMap['./validation-report.json'] = './validation-report.json';
+  } else if (existsSync(reportFilePath)) {
+    rmSync(reportFilePath, { force: true });
+  }
 
   writeFileSync(
     join(pluginDir, 'package.json'),
@@ -218,12 +1120,8 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
         license: 'Apache-2.0',
         private: true,
         type: 'module',
-        main: './host.js',
-        exports: {
-          '.': './host.js',
-          './manifest.json': './manifest.json',
-          './package.json': './package.json'
-        },
+        main: './index.mjs',
+        exports: exportsMap,
         dsh: {
           bundle: { patch: './cordis.patch.yml' }
         }
@@ -259,40 +1157,25 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
     ) + '\n',
     'utf8'
   );
-  writeFileSync(join(pluginDir, 'host.js'), renderAdapterPluginHostJs(pluginName), 'utf8');
+  writeFileSync(
+    join(pluginDir, 'index.mjs'),
+    renderAdapterPluginIndexMjs(pluginName, verifiedCustomModules),
+    'utf8'
+  );
+  writeFileSync(join(pluginDir, 'host.js'), renderAdapterPluginHostJs(), 'utf8');
 
   let registeredInProfile = false;
   let profilePath: string | undefined;
 
   if (params.registerInProfile !== false) {
-    const profileDir = detectActiveDshProfileDir();
-    if (profileDir) {
-      try {
-        const pkgJsonPath = join(profileDir, 'package.json');
-        const profilePkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as Record<string, any>;
-        const targetNodeModDir = join(profileDir, 'node_modules', '@worknerve-enterprise', slug);
-        rmSync(targetNodeModDir, { recursive: true, force: true });
-        mkdirSync(join(profileDir, 'node_modules', '@worknerve-enterprise'), { recursive: true });
-        cpSync(pluginDir, targetNodeModDir, { recursive: true });
-
-        profilePkg.dependencies = profilePkg.dependencies ?? {};
-        profilePkg.dependencies[pluginName] = params.manifest.packageVersion;
-        profilePkg.dsh = profilePkg.dsh ?? {};
-        profilePkg.dsh.profile = profilePkg.dsh.profile ?? {};
-        const bundles: string[] = Array.isArray(profilePkg.dsh.profile.bundles)
-          ? [...profilePkg.dsh.profile.bundles]
-          : [];
-        if (!bundles.includes(pluginName)) {
-          bundles.push(pluginName);
-          profilePkg.dsh.profile.bundles = bundles;
-        }
-        writeFileSync(pkgJsonPath, JSON.stringify(profilePkg, null, 2) + '\n', 'utf8');
-        registeredInProfile = true;
-        profilePath = pkgJsonPath;
-      } catch {
-        /* non-fatal if profile directory is read-only */
-      }
-    }
+    const reg = registerPluginInDshProfile({
+      pluginName,
+      pluginDir,
+      version: params.manifest.packageVersion,
+      ...(params.profileDir ? { profileDir: params.profileDir } : {})
+    });
+    registeredInProfile = reg.registeredInProfile;
+    profilePath = reg.profilePath;
   }
 
   return Object.freeze({
@@ -301,6 +1184,8 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
     version: params.manifest.packageVersion,
     digest: params.approvedDigest,
     registeredInProfile,
-    ...(profilePath ? { profilePath } : {})
+    ...(profilePath ? { profilePath } : {}),
+    customModulesCount: verifiedCustomModules.length,
+    ...(validationReportPath ? { validationReportPath } : {})
   });
 }

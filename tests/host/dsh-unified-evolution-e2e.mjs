@@ -695,8 +695,15 @@ try {
   assert.ok(r2Pay01.changes[0].basis?.id?.startsWith('ENT-PAY-2026-01-R1'));
   const blockedTask = r2Pay01.phases.flatMap(p => p.tasks).find(t => t.id === 'TASK-109');
   assert.equal(blockedTask?.state, 'blocked', 'New TASK-109 must be projected as blocked');
-  const standaloneR2 = ws2.requirements.find(r => r.id === 'STANDALONE-TODO');
-  assert.ok(standaloneR2.phases.flatMap(p => p.tasks).some(t => t.id === 'INC-901'), 'New INC-901 must appear in STANDALONE-TODO');
+  assert.equal(
+    ws2.requirements.some(r => r.id === 'STANDALONE-TODO' || r.id === 'ENTERPRISE-INIT'),
+    false,
+    'Must never synthesize fake STANDALONE-TODO or ENTERPRISE-INIT requirements'
+  );
+  assert.ok(
+    (ws2.standaloneTasks ?? []).some(t => t.id === 'INC-901'),
+    'New INC-901 must appear in first-class standaloneTasks'
+  );
 
   // Verify Confluence v2 is searchable via Ctrl+K
   await page.keyboard.press('Control+k');
@@ -737,12 +744,14 @@ try {
   const r3Risk03 = ws3.requirements.find(r => r.id === 'RISK-2026-03');
   assert.equal(r3Risk03.lifecycle, 'completed', 'RISK-2026-03 must transition to completed');
 
-  // Open Unified Lens popover and verify newly hot-upgraded 3rd enterprise layer `生产灰度发布层`!
+  // Open Unified Lens popover and verify newly hot-upgraded enterprise layer `生产灰度发布层`!
+  // (Standalone tasks TODO-801 / INC-901 are now first-class `snapshot.standaloneTasks` instead of a fake STANDALONE-TODO requirement row.)
+  assert.ok((ws3.standaloneTasks ?? []).some(t => t.id === 'TODO-801'), 'TODO-801 must be preserved in first-class standaloneTasks');
+  assert.ok((ws3.standaloneTasks ?? []).some(t => t.id === 'INC-901'), 'INC-901 must be preserved in first-class standaloneTasks');
   await mapApp.getByRole('button', { name: /图层|Layers/i }).first().click();
   const lensDialog = page.locator('[data-pane].pop-overlays');
   await expect(lensDialog).toBeVisible({ timeout: 5_000 });
   await expect(lensDialog).toContainText('SIT 失败构建告警');
-  await expect(lensDialog).toContainText('独立运维待办');
   await expect(lensDialog).toContainText('生产灰度发布层');
   if (screenshotDir) {
     await page.waitForTimeout(250);

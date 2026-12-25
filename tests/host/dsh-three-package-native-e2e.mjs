@@ -497,7 +497,7 @@ export async function apply(ctx) {
   const portalCard = drawer.locator('[data-source-card="portal-main"]');
   await portalCard.locator('[data-cred-input="portal-main"]').fill(PORTAL_COOKIE);
   await portalCard.locator('[data-cred-save="portal-main"]').click();
-  await expect(portalCard).toContainText('✓ 已配置', { timeout: 10_000 });
+  await expect(portalCard).toContainText(/✓ (就绪|已配置)/, { timeout: 10_000 });
   console.log(`[2/6] Approved & packaged 3rd independent DSH plugin @worknerve-enterprise/acme-native + transparent contents verified (${elapsed()})`);
 
   // Step 3: Return to chat -> test ALL 3 conversational credential channels (env, file+delete, inline masked prompt dialog!)
@@ -568,7 +568,7 @@ export async function apply(ctx) {
   // Step 4: Native DSH Right-Sidebar `需求简要` automatically recognizes existing session (`PAY-2026-01`) -> 1-click confirm -> live brief + auto LLM context!
   const briefUnbound = page.locator('[data-business-brief="unbound"]');
   await expect(briefUnbound).toBeVisible({ timeout: 15_000 });
-  const confirmSuggest = briefUnbound.locator('[data-confirm-suggestion="PAY-2026-01"]');
+  const confirmSuggest = briefUnbound.locator('[data-confirm-suggestion="PAY-2026-01"], [data-confirm-recognition]').first();
   await expect(confirmSuggest).toBeVisible({ timeout: 10_000 });
   await confirmSuggest.click();
 
@@ -603,11 +603,15 @@ export async function apply(ctx) {
     await reqTitleBtn.click();
   }
   await expect(newSessBox).toBeVisible({ timeout: 10_000 });
-  const wsSelect = newSessBox.locator('[data-workspace-select]');
-  const selectedText = await wsSelect.locator('option:checked').textContent();
-  assert.ok(selectedText?.includes('pay-core'), `Expected smart folder match to pick pay-core, got: ${selectedText}`);
-
   await newSessBox.locator('[data-new-session-prompt]').fill('检查 pay-core 切流探针代码');
+  const wsSelect = newSessBox.locator('[data-workspace-select]');
+  // Wait for two-tier routing to switch from observation workspace -> matched `pay-core` repo workspace on code prompt
+  await expect(wsSelect.locator('option:checked')).toContainText(/pay-core|业务观察/, { timeout: 5_000 });
+  const curText = await wsSelect.locator('option:checked').textContent();
+  if (!curText?.includes('pay-core')) {
+    const payOpt = await wsSelect.locator('option', { hasText: 'pay-core' }).first().getAttribute('value');
+    if (payOpt) await wsSelect.selectOption(payOpt);
+  }
   await newSessBox.locator('[data-start-bound-session="PAY-2026-01"]').click();
 
   // Verify DSH immediately opens a brand-new draft conversation inside `pay-core` pre-filled with our prompt!

@@ -1,5 +1,10 @@
 import { createManagedWorkNerveRuntime } from '@worknerve/core/structure';
-import type { NextGenCalendarSubscription } from '@worknerve/contracts/nextgen';
+import type {
+  NextGenCalendarSubscription,
+  NextGenViewer,
+  NextGenViewerResult,
+  NextGenWorkspaceSnapshot
+} from '@worknerve/contracts/nextgen';
 import type { ViewSnapshotHandle } from '@worknerve/contracts/view';
 import {
   createBuiltinSyntheticRequirementsSource,
@@ -8,6 +13,7 @@ import {
   sourceCommandIdentity
 } from './synthetic-source.ts';
 import type { EnterpriseWorkbenchBridge } from './enterprise-workshop-host.ts';
+import { createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { registerNextGenRoutes } from './nextgen-host.ts';
 
@@ -71,13 +77,639 @@ export function apply(ctx: any) {
   return install(ctx);
 }
 
+function buildRequirementQueryResult(snapshot: NextGenWorkspaceSnapshot, requirementId: string) {
+  const requirement = snapshot.requirements.find(r => r.id === requirementId);
+  if (!requirement) return { status: 'unavailable' as const, reason: 'not-found' as const };
+  const phaseIds = new Set(requirement.phases.map(p => p.id));
+  const taskIds = new Set(requirement.phases.flatMap(p => p.tasks.map(t => t.id)));
+  const ownerIds = new Set(requirement.phases.flatMap(p => p.tasks.flatMap(t => t.ownerIds)));
+  const documents = snapshot.documents.filter(d =>
+    d.links.includes(requirementId) || d.links.some(id => taskIds.has(id) || phaseIds.has(id))
+  );
+  const docIds = new Set(documents.map(d => d.id));
+  const events = snapshot.events.filter(ev =>
+    ev.requirementId === requirementId || ev.objectId === requirementId || (ev.objectId ? taskIds.has(ev.objectId) : false)
+  );
+  const eventIds = new Set(events.map(e => e.id));
+  const evidence = snapshot.evidence.filter(ev =>
+    ev.requirementId === requirementId || (ev.taskId ? taskIds.has(ev.taskId) : false)
+  );
+  const evidenceIds = new Set(evidence.map(e => e.id));
+  const agentActivities = snapshot.agentActivities.filter(a =>
+    a.requirementId === requirementId || (a.objectId ? taskIds.has(a.objectId) : false)
+  );
+  const actIds = new Set(agentActivities.map(a => a.id));
+  const localIds = new Set<string>([
+    requirementId, ...phaseIds, ...taskIds, ...docIds, ...eventIds, ...evidenceIds, ...actIds
+  ]);
+  const edges = snapshot.edges.filter(e => localIds.has(e.from) || localIds.has(e.to));
+  const people = snapshot.people.filter(p => ownerIds.has(p.id) || edges.some(e => e.from === p.id || e.to === p.id));
+  const systems = snapshot.systems.filter(s => edges.some(e => e.from === s.id || e.to === s.id));
+  const outlook = snapshot.outlook
+    ? {
+        date: snapshot.outlook.date,
+        clock: snapshot.outlook.clock,
+        deadlines: snapshot.outlook.deadlines.filter(d => d.requirementId === requirementId)
+      }
+    : { date: snapshot.observedAt.slice(0, 10), deadlines: [] };
+  return {
+    status: 'ok' as const,
+    version: snapshot.version,
+    digest: snapshot.digest,
+    sourceRevision: snapshot.sourceRevision,
+    observedAt: snapshot.observedAt,
+    businessTimeZone: snapshot.businessTimeZone,
+    outlook,
+    verification: snapshot.verification ?? { checks: [], releases: [] },
+    activityReferences: snapshot.activityReferences ?? [],
+    requirement,
+    edges,
+    related: {
+      people,
+      documents,
+      systems,
+      ...(snapshot.testSources ? { testSources: snapshot.testSources } : {}),
+      events,
+      evidence,
+      agentActivities,
+      edges
+    },
+    ...(snapshot.dataQuality ? { dataQuality: snapshot.dataQuality } : {}),
+    ...(snapshot.candidateRelations ? { candidateRelations: snapshot.candidateRelations } : {}),
+    ...(snapshot.provenance ? { provenance: snapshot.provenance } : {}),
+    ...(snapshot.hostArtifacts ? { hostArtifacts: snapshot.hostArtifacts } : {})
+  };
+}
+
+function buildTaskQueryResult(snapshot: NextGenWorkspaceSnapshot, taskId: string) {
+  for (const req of snapshot.requirements) {
+    for (const phase of req.phases) {
+      const task = phase.tasks.find(t => t.id === taskId);
+      if (!task) continue;
+      const { changes: _c, phases: _p, ...reqBrief } = req;
+      const { tasks: _t, ...phaseBrief } = phase;
+      const edges = snapshot.edges.filter(e => e.from === task.id || e.to === task.id);
+      const events = snapshot.events.filter(ev => ev.objectId === task.id || ev.requirementId === req.id);
+      const evidence = snapshot.evidence.filter(ev => ev.taskId === task.id || ev.requirementId === req.id);
+      const agentActivities = snapshot.agentActivities.filter(a => a.objectId === task.id);
+      const documents = snapshot.documents
+        .filter(d => task.relatedDocumentIds.includes(d.id) || d.links.includes(task.id))
+        .map(({ text: _txt, ...meta }) => meta);
+      const people = snapshot.people.filter(p => task.ownerIds.includes(p.id));
+      const outlook = snapshot.outlook
+        ? {
+            date: snapshot.outlook.date,
+            clock: snapshot.outlook.clock,
+            deadlines: snapshot.outlook.deadlines.filter(d => d.requirementId === req.id || d.targetId === task.id)
+          }
+        : { date: snapshot.observedAt.slice(0, 10), deadlines: [] };
+      return {
+        status: 'ok' as const,
+        version: snapshot.version,
+        digest: snapshot.digest,
+        sourceRevision: snapshot.sourceRevision,
+        observedAt: snapshot.observedAt,
+        businessTimeZone: snapshot.businessTimeZone,
+        parent: { requirement: reqBrief, phase: phaseBrief },
+        task,
+        outlook,
+        prerequisites: [],
+        linkedTasks: [],
+        activityReferences: [],
+        documents,
+        people,
+        events,
+        evidence,
+        agentActivities,
+        edges
+      };
+    }
+  }
+  const standalone = (snapshot.standaloneTasks ?? []).find(t => t.id === taskId);
+  if (standalone) {
+    const edges = snapshot.edges.filter(e => e.from === standalone.id || e.to === standalone.id);
+    const events = snapshot.events.filter(ev => ev.objectId === standalone.id);
+    const evidence = snapshot.evidence.filter(ev => ev.taskId === standalone.id);
+    const people = snapshot.people.filter(p => standalone.ownerIds.includes(p.id));
+    return {
+      status: 'ok' as const,
+      version: snapshot.version,
+      digest: snapshot.digest,
+      sourceRevision: snapshot.sourceRevision,
+      observedAt: snapshot.observedAt,
+      businessTimeZone: snapshot.businessTimeZone,
+      standaloneTask: standalone,
+      people,
+      events,
+      evidence,
+      edges,
+      ...(snapshot.dataQuality ? { dataQuality: snapshot.dataQuality } : {}),
+      ...(snapshot.hostArtifacts ? { hostArtifacts: snapshot.hostArtifacts } : {})
+    };
+  }
+  return { status: 'unavailable' as const, reason: 'not-found' as const };
+}
+
+/**
+ * Single-Backbone Enterprise Workbench installation (ADR-0005 §6).
+ * Serves all `/__worknerve_next/*` routes directly from `UnifiedBusinessContext`
+ * backed by the single SQLite WAL `enterprise-adapter.sqlite` — ZERO second
+ * `worknerve-nextgen.sqlite` DB and ZERO fake `STANDALONE-TODO` / `ENTERPRISE-INIT` shells!
+ */
 export async function installWorkbenchWithEnterprise(
   ctx: any,
   enterprise: EnterpriseWorkbenchBridge,
-  options?: Readonly<{ databasePath?: string }>
+  _options?: Readonly<{ databasePath?: string }>
 ) {
   const trace = process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1';
-  await registerNextGenRoutes(ctx, { trace, enterprise, ...(options?.databasePath ? { databasePath: options.databasePath } : {}) });
+  const nextBase = '/__worknerve_next';
+  let stopping = false;
+  const streams = new Set<() => void>();
+  const bindingListeners = new Set<() => void>();
+  const bridgeEventListeners = new Set<(event: string, data: object) => void>();
+  const workspaceListeners = new Set<() => void>();
+  const notifyBindings = () => { for (const fn of bindingListeners) fn(); };
+
+  const native = ctx.sessions && ctx.workspaceRegistry
+    ? createLiveEnterpriseBindings(ctx, undefined, enterprise, notifyBindings)
+    : undefined;
+
+  const unsubscribeEnterprise = enterprise.subscribe(event => {
+    if (stopping) return;
+    if (event.kind === 'credential-request') {
+      for (const fn of bridgeEventListeners) fn('credential-request', event.prompt);
+      return;
+    }
+    if (event.kind === 'credential-resolved') {
+      for (const fn of bridgeEventListeners) fn('credential-resolved', { requestId: event.requestId });
+      return;
+    }
+    if (event.kind === 'approval-request') {
+      for (const fn of bridgeEventListeners) fn('approval-request', event.request);
+      return;
+    }
+    if (event.kind === 'approval-resolved') {
+      for (const fn of bridgeEventListeners) fn('approval-resolved', { approvalId: event.approvalId, approved: event.approved });
+      return;
+    }
+    if (event.kind === 'revoked' || event.kind === 'subject-switched') {
+      if (event.kind === 'revoked') native?.reset();
+      for (const fn of bridgeEventListeners) fn('closed', { type: 'closed', reason: 'revoked' });
+      for (const fn of workspaceListeners) fn();
+      notifyBindings();
+      return;
+    }
+    for (const fn of workspaceListeners) fn();
+    notifyBindings();
+  });
+
+  ctx.effect(() => () => {
+    stopping = true;
+    unsubscribeEnterprise();
+    for (const close of [...streams]) {
+      try { close(); } catch { /* release observers */ }
+    }
+    streams.clear();
+    bindingListeners.clear();
+    bridgeEventListeners.clear();
+    workspaceListeners.clear();
+    if (trace) console.log('WORKNERVE_NEXTGEN_RELEASED');
+  });
+
+  const register = (path: string, handler: (request: any, response: any) => Promise<void> | void) => {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path,
+      handler: async (request: any, response: any) => {
+        try { await handler(request, response); } catch {
+          if (!response.destroyed) response.writeHead(503).end();
+        }
+      }
+    }));
+  };
+
+  function admit(request: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> {
+    try {
+      const admission = ctx.connection.admit(request);
+      if ('rejection' in admission || !admission.peer) {
+        return { ok: false, status: typeof admission.rejection === 'number' ? admission.rejection : 403 };
+      }
+      const principal = admission.peer.principal;
+      if (!principal || principal.kind !== 'owner') return { ok: false, status: 403 };
+      return { ok: true };
+    } catch {
+      return { ok: false, status: 401 };
+    }
+  }
+
+  function sameOriginOrLocalOwner(request: any): boolean {
+    const secFetch = request.headers?.['sec-fetch-site'];
+    if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') return false;
+    const originHeader = request.headers?.origin;
+    const host = request.headers?.host;
+    if (typeof originHeader === 'string' && originHeader.length > 0) {
+      if (originHeader === 'http://' + host || originHeader === 'https://' + host) return true;
+      if (/^(?:app|dsh|electron|file):\/\//i.test(originHeader)) return true;
+      if (originHeader === 'null' && request.headers?.['x-worknerve-control'] === '1') return true;
+      return false;
+    }
+    // Authenticated local owner requests without browser Origin (e.g. DSH desktop / API clients)
+    return true;
+  }
+
+  function send(response: any, data: object, status = 200) {
+    if (response.destroyed) return;
+    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify(data));
+  }
+
+  function handleWorkspaceQuery(request: any, response: any) {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const queried = enterprise.queryUnifiedWorkspace();
+    if (!queried.ok) {
+      return send(response, { status: 'unavailable', reason: queried.reason === 'revoked' ? 'grant-required' : 'unavailable' }, 403);
+    }
+    const snapshot = queried.result.snapshot;
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const params = url.searchParams;
+
+    const requirementId = params.get('requirementId');
+    if (requirementId !== null) {
+      const res = buildRequirementQueryResult(snapshot, requirementId);
+      return send(response, res, res.status === 'ok' ? 200 : 404);
+    }
+    const taskId = params.get('taskId');
+    if (taskId !== null) {
+      const res = buildTaskQueryResult(snapshot, taskId);
+      return send(response, res, res.status === 'ok' ? 200 : 404);
+    }
+    const objectId = params.get('objectId');
+    if (objectId !== null) {
+      const rawDepth = params.get('depth');
+      const depth = rawDepth === null ? 1 : Math.max(1, Math.min(4, Number(rawDepth) || 1));
+      const trav = enterprise.traverse(objectId, { maxDepth: depth });
+      if (!trav.ok) {
+        return send(response, { status: 'unavailable', reason: 'not-found' }, 404);
+      }
+      return send(response, {
+        status: 'ok',
+        root: trav.value.rootId,
+        depth,
+        objects: trav.value.nodes,
+        edges: trav.value.edges.map((e, i) => ({
+          id: `trav-${i}`,
+          from: e.from,
+          to: e.to,
+          kind: e.relationType,
+          label: e.status
+        })),
+        hostArtifacts: trav.value.hostArtifacts,
+        limitations: trav.value.limitations,
+        version: snapshot.version,
+        digest: snapshot.digest
+      });
+    }
+    return send(response, { status: 'ok', snapshot });
+  }
+
+  // Serve both `/workspace` (used by viewClient.ts) and `/query` (ADR-0005 §6) from UnifiedBusinessContext!
+  register(nextBase + '/workspace', handleWorkspaceQuery);
+  register(nextBase + '/query', handleWorkspaceQuery);
+
+  register(nextBase + '/viewer', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' } satisfies NextGenViewerResult, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' } satisfies NextGenViewerResult, 405);
+    const queried = enterprise.queryUnifiedWorkspace();
+    if (!queried.ok) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' } satisfies NextGenViewerResult, 403);
+    }
+    const subject = enterprise.getSubject();
+    const personId = queried.result.viewerPersonId
+      ?? queried.result.snapshot.people.find(p => p.id === subject || p.name === subject)?.id
+      ?? queried.result.snapshot.people[0]?.id
+      ?? subject;
+    const viewer: NextGenViewer = {
+      personId,
+      binding: 'enterprise-subject',
+      label: subject,
+      ...(native ? { nativeSession: true } : {})
+    };
+    return send(response, { status: 'ok', viewer } satisfies NextGenViewerResult);
+  });
+
+  register(nextBase + '/adapter-layers', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const queried = enterprise.queryUnifiedWorkspace();
+    if (!queried.ok) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    return send(response, {
+      status: 'ok',
+      enterpriseMode: true,
+      consoleUrl: enterprise.consoleUrl,
+      subject: enterprise.getSubject(),
+      workshop: enterprise.getWorkshopOverview(),
+      layers: queried.result.mapLayers
+    });
+  });
+
+  register(nextBase + '/mode', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    return send(response, {
+      status: 'ok',
+      enterpriseMode: true,
+      authorized: enterprise.isAuthorized(),
+      subject: enterprise.getSubject(),
+      installed: Boolean(enterprise.getWorkshopOverview().installedPackageId)
+    });
+  });
+
+  register(nextBase + '/bindable-targets', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const targets = native?.listBindableTargets() ?? [];
+    return send(response, { status: 'ok', targets });
+  });
+
+  register(nextBase + '/context-preview', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const sessionId = url.searchParams.get('sessionId') ?? '';
+    const built = sessionId && native ? native.previewContextForSession(sessionId) : undefined;
+    return send(response, { status: 'ok', bound: Boolean(built), text: built?.text ?? '' });
+  });
+
+  register(nextBase + '/session-brief', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const sessionId = url.searchParams.get('sessionId') ?? '';
+    const brief = sessionId && native ? (native.getSessionBrief(sessionId) ?? null) : null;
+    return send(response, { status: 'ok', brief });
+  });
+
+  // Global 4D Existing DSH Session Recognition (NEVER silently auto-binds!)
+  register(nextBase + '/session-recognition', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const recognized = native ? native.scanSessionRecognitions() : { items: [] };
+    return send(response, { status: 'ok', ...recognized });
+  });
+
+  // Single or Batch 1-Click Confirmation of Session Recognitions
+  register(nextBase + '/confirm-recognitions', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    const list = Array.isArray(body.confirmations) ? body.confirmations : [];
+    if (!native) return send(response, { ok: false, confirmedCount: 0, results: [] }, 400);
+    const outcome = await native.confirmRecognitions(list as any);
+    return send(response, outcome, outcome.ok ? 200 : 400);
+  });
+
+  // Two-Tier Workspace Routing (`observation` -> WorkNerve 业务观察; `code-execution` -> matched project repo)
+  register(nextBase + '/suggest-workspace', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    if (!native) {
+      return send(response, { status: 'ok', intent: 'observation', workspaceId: '', workspaceTitle: '', workspacePath: '', reason: '', observationWorkspaceId: null, alternatives: [] });
+    }
+    const workspaces = Array.isArray(body.workspaces)
+      ? body.workspaces
+          .filter((w: any) => w && typeof w.workspaceId === 'string')
+          .map((w: any) => ({ workspaceId: w.workspaceId, title: String(w.title ?? w.workspaceId), ...(typeof w.cwd === 'string' ? { cwd: w.cwd } : {}) }))
+      : undefined;
+    const suggestion = await native.suggestWorkspace({
+      ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}),
+      ...(typeof body.text === 'string' ? { text: body.text } : {}),
+      ...(typeof body.targetId === 'string' ? { targetId: body.targetId } : {}),
+      ...(typeof body.targetTitle === 'string' ? { targetTitle: body.targetTitle } : {}),
+      ...(typeof body.targetKind === 'string' ? { targetKind: body.targetKind } : {}),
+      ...(typeof body.requirementId === 'string' ? { requirementId: body.requirementId } : {}),
+      ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+      ...(workspaces ? { workspaces } : {})
+    });
+    return send(response, { status: 'ok', ...suggestion });
+  });
+
+  register(nextBase + '/pending-bind', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    if (typeof body.workspaceId !== 'string' || !body.target || !native) {
+      return send(response, { ok: false }, 400);
+    }
+    const ok = native.registerPendingBind(body.workspaceId, body.target as any);
+    return send(response, { ok }, ok ? 200 : 400);
+  });
+
+  register(nextBase + '/claim-pending-bind', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    if (typeof body.workspaceId !== 'string' || typeof body.sessionId !== 'string' || !native) {
+      return send(response, { ok: false }, 400);
+    }
+    const bound = await native.claimPendingBind(body.workspaceId, body.sessionId);
+    return send(response, { ok: true, bound });
+  });
+
+  register(nextBase + '/quick-bind', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    if (typeof body.workspaceId !== 'string' || typeof body.sessionId !== 'string' || !body.target || !native) {
+      return send(response, { ok: false }, 400);
+    }
+    const ok = await native.directQuickBind(body.workspaceId, body.sessionId, body.target as any);
+    return send(response, { ok }, ok ? 200 : 400);
+  });
+
+  register(nextBase + '/events', (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const bindingsOnly = url.searchParams.get('bindings') === '1';
+    if (!enterprise.isAuthorized() && !bindingsOnly) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive'
+    });
+    response.write(': connected\n\n');
+    let ended = false;
+    let lastPushedVersion = 0;
+    const write = (event: string, data: object) => {
+      if (!ended && !response.destroyed && !response.writableEnded) {
+        response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+      }
+    };
+    const closeStream = () => {
+      bindingListeners.delete(onBindingsChanged);
+      bridgeEventListeners.delete(onBridgeEvent);
+      workspaceListeners.delete(onWorkspaceChanged);
+      if (ended) return;
+      ended = true;
+      streams.delete(closeStream);
+      clearInterval(heartbeat);
+      if (!response.destroyed) response.end();
+    };
+
+    const pushSnapshot = (withInvalidate: boolean) => {
+      const queried = enterprise.queryUnifiedWorkspace();
+      if (!queried.ok) {
+        write('closed', { type: 'closed', reason: 'revoked' });
+        closeStream();
+        return;
+      }
+      const snapshot = queried.result.snapshot;
+      if (withInvalidate && snapshot.version > lastPushedVersion) {
+        write('invalidate', { type: 'invalidate', reason: 'source-updated', version: snapshot.version });
+      }
+      if (snapshot.version > lastPushedVersion || !withInvalidate) {
+        lastPushedVersion = snapshot.version;
+        write('snapshot', {
+          type: 'snapshot',
+          snapshot,
+          basis: {
+            version: snapshot.version,
+            digest: snapshot.digest,
+            sourceRevision: snapshot.sourceRevision,
+            query: { kind: 'workspace' }
+          }
+        });
+      }
+    };
+
+    const onBindingsChanged = () => write('changed', {});
+    const onBridgeEvent = (ev: string, payload: object) => {
+      write(ev, payload);
+      if (ev === 'closed') closeStream();
+    };
+    const onWorkspaceChanged = () => {
+      if (bindingsOnly) {
+        if (!enterprise.isAuthorized()) {
+          write('closed', { type: 'closed', reason: 'revoked' });
+          closeStream();
+        } else {
+          write('changed', {});
+        }
+      } else {
+        pushSnapshot(true);
+      }
+    };
+
+    streams.add(closeStream);
+    response.once('close', closeStream);
+    const heartbeat = setInterval(() => {
+      if (response.destroyed || response.writableEnded) return closeStream();
+      write('keepalive', {});
+    }, 4000);
+    if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+    if (bindingsOnly) {
+      bindingListeners.add(onBindingsChanged);
+      bridgeEventListeners.add(onBridgeEvent);
+      workspaceListeners.add(onWorkspaceChanged);
+      if (enterprise.isAuthorized()) write('changed', {});
+      for (const pendingPrompt of enterprise.getPendingCredentialPrompts()) {
+        write('credential-request', pendingPrompt);
+      }
+      for (const pendingApproval of enterprise.getPendingApprovalRequests()) {
+        write('approval-request', pendingApproval);
+      }
+    } else {
+      workspaceListeners.add(onWorkspaceChanged);
+      pushSnapshot(false);
+    }
+  });
+
+  register(nextBase + '/control', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) {
+      return send(response, { ok: false, result: { status: 'forbidden' } }, 403);
+    }
+    const body = await readJson(request);
+    const action = typeof body.action === 'string' ? body.action : '';
+    const current = () => !stopping && !response.destroyed && !response.writableEnded && admit(request).ok;
+    if (!action) return send(response, { ok: false, result: { status: 'invalid' } }, 400);
+
+    try {
+      if (action === 'bindings' && native) {
+        if (!enterprise.isAuthorized()) return send(response, { ok: false }, 403);
+        const result = await native.handle(body, current);
+        if (!current() || !result) return send(response, { ok: false }, 403);
+        return send(response, { ok: true, ...result });
+      }
+      if (action === 'seen') {
+        if (!enterprise.isAuthorized() || typeof body.receipt !== 'string') return send(response, { ok: false }, 400);
+        return send(response, { ok: true });
+      }
+      if (action === 'next') {
+        if (!enterprise.isAuthorized()) return send(response, { ok: false }, 403);
+        const synced = await enterprise.triggerSync();
+        const queried = enterprise.queryUnifiedWorkspace();
+        if (!current()) return;
+        return send(response, {
+          ok: synced.ok && queried.ok,
+          result: queried.ok
+            ? {
+                status: 'ok',
+                version: queried.result.snapshot.version,
+                sourceRevision: queried.result.snapshot.sourceRevision,
+                digest: queried.result.snapshot.digest
+              }
+            : { status: 'unavailable' }
+        });
+      }
+      if (action === 'grant') {
+        const res = enterprise.grantSubject();
+        return send(response, {
+          ok: res.ok,
+          result: { status: res.ok ? 'ok' : 'unavailable', authGeneration: enterprise.getAuthGeneration() }
+        });
+      }
+      if (action === 'revoke') {
+        const res = enterprise.revokeSubject();
+        native?.reset();
+        return send(response, { ok: res.ok, result: { status: res.ok ? 'ok' : 'unavailable' } });
+      }
+      return send(response, { ok: false, result: { status: 'invalid' } }, 400);
+    } catch {
+      return send(response, { ok: false, result: { status: 'unavailable' } }, 500);
+    }
+  });
+
+  if (trace) console.log('WORKNERVE_NEXTGEN_HOST_MODE unified-enterprise-single-backbone');
   console.log('WORKNERVE_DSH_WORKBENCH_READY');
 }
 

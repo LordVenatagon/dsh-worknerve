@@ -167,6 +167,72 @@ export type NextGenTask = Readonly<{
   agentActivityIds: readonly string[];
 }>;
 
+/** First-class standalone task (rc.2 `work.task`) without requiring a parent requirement. */
+export type NextGenStandaloneTask = Readonly<{
+  id: string;
+  reference?: TaskReference;
+  taskType?: string;
+  title: string;
+  state: NextGenTaskState;
+  plannedDate?: string;
+  actualDate?: string;
+  ownerIds: readonly string[];
+  dependsOn: readonly string[];
+  relatedDocumentIds: readonly string[];
+  evidenceIds: readonly string[];
+  agentActivityIds: readonly string[];
+  sourceInstanceId?: string;
+  groupKey?: string;
+}>;
+
+/** Field-level provenance for transparent enterprise fact attribution (T04/T06). */
+export type NextGenFieldProvenance = Readonly<{
+  source: string;
+  observedAt: string;
+  ruleVersion?: string;
+  authoritative: boolean;
+  conflict?: string;
+}>;
+
+/** Ambiguous or unconfirmed cross-platform correlation preserved explicitly (ADR-0005). */
+export type NextGenCandidateRelation = Readonly<{
+  id: string;
+  fromId: string;
+  toId: string;
+  relationType: string;
+  reason: string;
+  sourceInstanceId?: string;
+  groupKey?: string;
+}>;
+
+/** Host execution artifact observed from DSH native sessions (never official enterprise completion). */
+export type NextGenHostArtifact = Readonly<{
+  id: string;
+  sessionId: string;
+  workspaceId?: string;
+  targetId: string;
+  kind: 'branch' | 'commit' | 'pr' | 'files';
+  label: string;
+  ref?: string;
+  observedAt: string;
+}>;
+
+/** Explicit source freshness & KnowledgeGuard partial-quarantine status (T04/T06/C08). */
+export type NextGenDataQuality = Readonly<{
+  freshSources: readonly string[];
+  staleSources: readonly Readonly<{
+    source: string;
+    lastObservedAt?: string;
+    reason: string;
+  }>[];
+  quarantinedGroups: readonly Readonly<{
+    groupKey: string;
+    reason: string;
+    feedbackId?: string;
+    quarantinedAt?: string;
+  }>[];
+}>;
+
 /** Supplied by the source. Civil dates include the end day. Instants use
  * [start, end). An absent end is unknown, never "until now" or the due date. */
 export type NextGenPhaseWindow = Readonly<{ start: string; end?: string }>;
@@ -365,6 +431,8 @@ export type NextGenSourceSnapshot = Readonly<{
   /** Provider-declared exceptions for display. They never shift a plan or change the counting policy. */
   calendar?: readonly NextGenCalendarDay[];
   requirements: readonly NextGenRequirement[];
+  /** First-class standalone tasks without any fabricated parent requirement shell (ADR-0005 §6). */
+  standaloneTasks?: readonly NextGenStandaloneTask[];
   people: readonly NextGenPerson[];
   documents: readonly NextGenDocument[];
   systems: readonly NextGenSystem[];
@@ -373,11 +441,19 @@ export type NextGenSourceSnapshot = Readonly<{
   evidence: readonly NextGenEvidence[];
   agentActivities: readonly NextGenAgentActivity[];
   edges: readonly NextGenEdge[];
+  /** Optional explicit freshness and KnowledgeGuard partial-quarantine markers. */
+  dataQuality?: NextGenDataQuality;
+  /** Optional ambiguous candidate relations preserved without forcing false links. */
+  candidateRelations?: readonly NextGenCandidateRelation[];
+  /** Optional attribute-level provenance keyed by `<entityId>.<field>` or `<entityId>`. */
+  provenance?: Readonly<Record<string, NextGenFieldProvenance>>;
+  /** Optional host execution artifacts observed from bound DSH sessions. */
+  hostArtifacts?: readonly NextGenHostArtifact[];
 }>;
 
 export type NextGenWorkspaceStats = Readonly<{
   requirements: number; activeRequirements: number; completedRequirements: number;
-  phases: number; tasks: number; people: number; documents: number; systems: number;
+  phases: number; tasks: number; standaloneTasks?: number; people: number; documents: number; systems: number;
   events: number; evidence: number; agentActivities: number; edges: number;
 }>;
 

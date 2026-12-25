@@ -14,18 +14,23 @@ const coreEntry = 'worknerve/src/index.ts';
 const enterpriseHostEntries = new Set([
   'dsh-plugin/src/backend/enterprise-workshop-host.ts',
   'dsh-plugin/src/backend/adapter-packager.ts',
-  'dsh-plugin/src/backend/dsh-workshop-plugin.ts'
+  'dsh-plugin/src/backend/dsh-workshop-plugin.ts',
+  'dsh-plugin/src/backend/cdp-browser-probe.ts'
 ]);
-const enterpriseHostNodeBuiltins = new Set(['node:child_process', 'node:fs', 'node:path', 'node:url']);
+const enterpriseHostNodeBuiltins = new Set(['node:child_process', 'node:crypto', 'node:fs', 'node:module', 'node:os', 'node:path', 'node:url']);
 const coreRuntimeExports = new Set([
   'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
   'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime',
   'openPersistentAdapterFoundation', 'createScopedHttpTransport', 'createWorkshopSession',
   'assembleEnterpriseSubstrate', 'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
-  'computeManifestDigest', 'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin', 'createMattermostPlugin', 'projectCustomLayers', 'projectEnterpriseToNextGen'
+  'computeManifestDigest', 'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin', 'createMattermostPlugin', 'projectCustomLayers', 'projectEnterpriseToNextGen', 'createUnifiedBusinessContext'
 ]);
 const coreTypeExports = new Set([
   'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',
+  'BusinessCapabilitiesReport', 'BusinessEvidenceResult', 'BusinessTraverseEdge', 'BusinessTraverseNode',
+  'BusinessTraverseOptions', 'BusinessTraverseResult', 'InstallWithRollbackResult',
+  'SubmitBusinessFeedbackInput', 'SubmitBusinessFeedbackResult',
+  'UnifiedBusinessContextService', 'UnifiedBusinessQueryOptions', 'UnifiedBusinessQueryResult',
   'ProjectCustomLayersInput', 'ProjectedLayerItem', 'ProjectedLayerView',
   'EnterpriseNextGenProjection', 'EnterpriseScheduleHistoryEntry', 'ProjectEnterpriseToNextGenOptions',
   'InstalledPackageSummary', 'LocalCredentialStatusSummary', 'PersistentAdapterFoundation',
@@ -45,7 +50,9 @@ const coreTypeExports = new Set([
   'IcsFeedParser', 'IcsParsedDay', 'IcsParsedEntry',
   'CorrelationSnapshot', 'MultiHopChain', 'ResolvedRelation',
   'BoundSourceInstance', 'OpenPluginRegistry',
-  'PersistedAssetHistoryRecord', 'PersistedSourceCheckpoint'
+  'PersistedAssetHistoryRecord', 'PersistedFeedbackRecord', 'PersistedHostArtifactRecord',
+  'PersistedPerceptionRuleRecord', 'PersistedQuarantineRecord', 'PersistedScheduleHistoryRecord',
+  'PersistedSourceCheckpoint', 'PersistedSourceHealthRecord'
 ]);
 const sourcePattern = /\.[cm]?[jt]sx?$/;
 const dynamicLoaders = new Set(['require', 'createRequire', 'eval', 'Function']);

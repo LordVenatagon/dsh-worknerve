@@ -1829,5 +1829,26 @@ export {
 } from '../domains/adapter/plugin-registry.ts';
 export {
   type PersistedAssetHistoryRecord,
-  type PersistedSourceCheckpoint
+  type PersistedFeedbackRecord,
+  type PersistedHostArtifactRecord,
+  type PersistedPerceptionRuleRecord,
+  type PersistedQuarantineRecord,
+  type PersistedScheduleHistoryRecord,
+  type PersistedSourceCheckpoint,
+  type PersistedSourceHealthRecord
 } from '../infrastructure/adapter-foundation-store.ts';
+export {
+  createUnifiedBusinessContext,
+  type BusinessCapabilitiesReport,
+  type BusinessEvidenceResult,
+  type BusinessTraverseEdge,
+  type BusinessTraverseNode,
+  type BusinessTraverseOptions,
+  type BusinessTraverseResult,
+  type InstallWithRollbackResult,
+  type SubmitBusinessFeedbackInput,
+  type SubmitBusinessFeedbackResult,
+  type UnifiedBusinessContextService,
+  type UnifiedBusinessQueryOptions,
+  type UnifiedBusinessQueryResult
+} from './unified-business-context.ts';

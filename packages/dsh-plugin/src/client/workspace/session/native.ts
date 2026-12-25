@@ -323,6 +323,25 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     );
   }
 
+  async function startSession(workspaceId: string | undefined, promptText: string, target?: BusinessTarget) {
+    if (workspaceId && target) {
+      try {
+        await fetch(base + '/pending-bind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+          cache: 'no-store',
+          body: JSON.stringify({ workspaceId, target: plain(target) })
+        });
+      } catch { /* non-fatal */ }
+    }
+    exit();
+    const cleaned = promptText.trim();
+    ctx.uiWorkspace?.startSession?.(
+      workspaceId,
+      cleaned ? { prompt: cleaned, whenDraftExists: 'replace' } : undefined
+    );
+  }
+
   function startWorkshopChat() {
     exit();
     ctx.uiWorkspace?.startSession?.(undefined, {
@@ -421,6 +440,36 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       h(NewSessionLauncher, { target }));
   }
 
+  type HostArtifactItem = {
+    id: string;
+    sessionId: string;
+    workspaceId?: string;
+    targetId: string;
+    kind: 'branch' | 'commit' | 'pr' | 'files' | string;
+    label: string;
+    ref?: string;
+    observedAt: string;
+  };
+
+  type BriefDataQuality = {
+    freshSources?: string[];
+    staleSources?: Array<{ source: string; lastObservedAt?: string; reason: string }>;
+    quarantinedGroups?: Array<{ groupKey: string; reason: string; feedbackId?: string; quarantinedAt?: string }>;
+  };
+
+  type SessionRecognitionItem = {
+    sessionId: string;
+    workspaceId: string;
+    workspacePath?: string;
+    gitBranch?: string;
+    gitRemote?: string;
+    sessionTitle?: string;
+    suggestedTarget: { kind: BusinessTarget['kind']; requirementId: string; id: string; title: string };
+    confidence: 'high' | 'medium' | 'low' | string;
+    reasons: string[];
+    alreadyBound: boolean;
+  };
+
   type SessionBriefPayload =
     | {
         bound: true;
@@ -432,22 +481,43 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         recentEvents: Array<{ id: string; type: string; label: string; at: string | null; source: string | null; environment: string | null }>;
         documents: Array<{ id: string; title: string; kind: string; version: string }>;
         standards: Array<{ id: string; category: string; title: string; rules: string[] }>;
+        dataQuality?: BriefDataQuality;
+        hostArtifacts?: HostArtifactItem[];
         contextText: string;
       }
     | {
         bound: false;
         workspaceId: string;
         sessionId: string;
+        dataQuality?: BriefDataQuality;
         suggestions: Array<{ kind: 'requirement' | 'task'; id: string; requirementId: string; title: string; state: string; confidence: 'high' | 'medium'; reasons: string[] }>;
       };
+
+  function clueTagsForRecognition(item: SessionRecognitionItem): string[] {
+    const tags: string[] = [];
+    const joined = item.reasons.join(' ').toLowerCase();
+    if (item.gitBranch || /git|分支|branch/.test(joined)) tags.push('git分支');
+    if (item.sessionTitle && /标题|title/.test(joined)) tags.push('标题');
+    if (/编号|提及|消息|id|mention/.test(joined)) tags.push('提及编号');
+    if (item.workspacePath || /工作区|仓库|folder|workspace|repo/.test(joined)) tags.push('工作区');
+    if (tags.length === 0) tags.push('智能线索');
+    return tags;
+  }
 
   function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
     const [brief, setBrief] = React.useState<SessionBriefPayload | null>(null);
     const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
+    const [recognitions, setRecognitions] = React.useState<SessionRecognitionItem[]>([]);
+    const [fallbackQuality, setFallbackQuality] = React.useState<BriefDataQuality | null>(null);
     const [query, setQuery] = React.useState('');
     const [showCtx, setShowCtx] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
     const [tick, bump] = React.useState(0);
+    const [fbOpen, setFbOpen] = React.useState(false);
+    const [fbCat, setFbCat] = React.useState<'personal-preference' | 'enterprise-semantic-error'>('personal-preference');
+    const [fbSummary, setFbSummary] = React.useState('');
+    const [fbGroupKey, setFbGroupKey] = React.useState('');
+    const [fbNotice, setFbNotice] = React.useState<string | null>(null);
 
     React.useEffect(() => {
       if (!sessionId) return;
@@ -477,10 +547,29 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           if (alive) setBrief(null);
         }
         try {
-          const r2 = await fetch(base + '/bindable-targets', { cache: 'no-store' });
-          if (r2.ok) {
-            const d2 = await r2.json();
+          const [r2, r3, r4] = await Promise.all([
+            fetch(base + '/bindable-targets', { cache: 'no-store' }).catch(() => null),
+            fetch(base + '/session-recognition', { cache: 'no-store' }).catch(() => null),
+            fetch('/__worknerve_enterprise/capabilities', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+          ]);
+          if (r2 && r2.ok) {
+            const d2 = await r2.json().catch(() => null);
             if (alive && d2?.status === 'ok' && Array.isArray(d2.targets)) setBindables(d2.targets);
+          }
+          if (r3 && r3.ok) {
+            const d3 = await r3.json().catch(() => null);
+            const items = Array.isArray(d3?.items) ? d3.items : [];
+            if (alive) setRecognitions(items);
+          }
+          if (r4 && r4.ok) {
+            const d4 = await r4.json().catch(() => null);
+            if (alive && d4?.runtimeHealth) {
+              const staleSources = (d4.runtimeHealth.sources ?? [])
+                .filter((s: any) => s.status === 'stale')
+                .map((s: any) => ({ source: s.sourceInstanceId, lastObservedAt: s.lastObservedAt, reason: s.reason || '来源未更新' }));
+              const quarantinedGroups = d4.runtimeHealth.quarantinedGroups ?? [];
+              setFallbackQuality({ staleSources, quarantinedGroups });
+            }
           }
         } catch { /* ignore */ }
       };
@@ -513,8 +602,126 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       }
     }
 
+    async function confirmRecognitions(items: readonly SessionRecognitionItem[]) {
+      if (busy || items.length === 0) return;
+      setBusy(true);
+      try {
+        await fetch(base + '/confirm-recognitions', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+          cache: 'no-store',
+          body: JSON.stringify({
+            confirmations: items.map(it => ({
+              sessionId: it.sessionId,
+              workspaceId: it.workspaceId,
+              target: plain(it.suggestedTarget)
+            }))
+          })
+        });
+        bump(n => n + 1);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function submitBriefFeedback(targetId?: string) {
+      const summary = fbSummary.trim();
+      if (!summary || busy) return;
+      setBusy(true);
+      setFbNotice(null);
+      try {
+        const res = await fetch('/__worknerve_enterprise/feedback', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
+          body: JSON.stringify({
+            summary,
+            category: fbCat,
+            ...(targetId ? { targetId } : {}),
+            ...(fbCat === 'enterprise-semantic-error' && fbGroupKey.trim() ? { groupKey: fbGroupKey.trim() } : {})
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok !== false) {
+          setFbSummary('');
+          setFbGroupKey('');
+          const qGroup = data?.quarantinedGroupKey ?? data?.data?.quarantinedGroupKey;
+          setFbNotice(qGroup ? `✓ 已记录反馈并局部隔离分组 ${qGroup}` : '✓ 已记录反馈');
+          bump(n => n + 1);
+        } else {
+          setFbNotice('提交失败，请重试。');
+        }
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    const quality = brief.dataQuality ?? fallbackQuality ?? undefined;
+    const staleSources = quality?.staleSources ?? [];
+    const quarantinedGroups = quality?.quarantinedGroups ?? [];
+    const pendingRecs = recognitions.filter(r => !r.alreadyBound);
+    const currentSessionRecs = pendingRecs.filter(r => r.sessionId === sessionId);
+    const otherSessionRecs = pendingRecs.filter(r => r.sessionId !== sessionId);
+
+    const qualityBadges = (staleSources.length > 0 || quarantinedGroups.length > 0) && h('div', {
+      className: 'wn-brief-quality',
+      'data-brief-data-quality': ''
+    },
+      staleSources.map(s => h('span', {
+        key: 'stale:' + s.source,
+        className: 'wn-brief-pill warn',
+        'data-quality-badge': 'stale',
+        title: s.reason
+      }, `陈旧: ${s.source}`)),
+      quarantinedGroups.map(q => h('span', {
+        key: 'quar:' + q.groupKey,
+        className: 'wn-brief-pill err',
+        'data-quality-badge': 'quarantined',
+        title: q.reason
+      }, `隔离: ${q.groupKey}`)));
+
+    const renderRecognitionBlock = (items: readonly SessionRecognitionItem[], title: string) =>
+      items.length > 0 && h('div', { className: 'wn-brief-block wn-brief-suggests', 'data-session-recognition-list': '' },
+        h('div', { className: 'wn-brief-head between' },
+          h('small', { className: 'wn-brief-label' }, `${title} (${items.length})`),
+          items.length > 1 && h('button', {
+            type: 'button',
+            className: 'wn-brief-batch-btn',
+            disabled: busy,
+            'data-confirm-all-recognitions': '',
+            onClick: () => void confirmRecognitions(items)
+          }, '全部确认')),
+        items.slice(0, 6).map(item => {
+          const tags = clueTagsForRecognition(item);
+          return h('div', {
+            key: `${item.sessionId}:${item.suggestedTarget.id}`,
+            className: 'wn-brief-suggest',
+            'data-recognition-session': item.sessionId
+          },
+            h('div', { className: 'wn-brief-head' },
+              h('span', { className: 'wn-picker-tag' }, item.suggestedTarget.id),
+              h('span', { className: 'wn-brief-pill ' + (item.confidence === 'high' ? 'ok' : '') },
+                item.confidence === 'high' ? '高置信' : '推荐'),
+              item.sessionId !== sessionId && h('small', { className: 'wn-brief-muted' },
+                item.sessionTitle || short(item.sessionId))),
+            h('strong', { style: { fontSize: '12px' } }, item.suggestedTarget.title),
+            h('div', { className: 'wn-brief-clues' },
+              tags.map(tag => h('span', { key: tag, className: 'wn-brief-clue' }, tag)),
+              item.gitBranch && h('code', { className: 'wn-brief-code' }, item.gitBranch)),
+            item.reasons.length > 0 && h('small', { className: 'wn-brief-muted' }, item.reasons.join(' · ')),
+            h('button', {
+              type: 'button',
+              className: 'wn-new-sess-btn',
+              disabled: busy,
+              'data-confirm-recognition': item.sessionId,
+              onClick: () => void confirmRecognitions([item])
+            }, '确认关联'));
+        }));
+
     if (brief.bound) {
       const req = brief.requirement;
+      const hostArtifacts = brief.hostArtifacts ?? [];
       return h('div', { className: 'wn-brief', 'data-business-brief': 'bound' },
         h('style', null, styles),
         h('div', { className: 'wn-brief-head' },
@@ -523,7 +730,15 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           req && req.rescheduleCount > 0 && h('span', { className: 'wn-brief-pill warn' }, `改期 ${req.rescheduleCount} 次`)),
         h('strong', { className: 'wn-brief-title' }, req?.title || brief.primary.title),
         req && h('small', { className: 'wn-brief-muted' }, `计划交付 ${req.currentPlan}`),
+        qualityBadges,
         h('div', { className: 'wn-brief-ok' }, '✓ 已自动注入本会话上下文'),
+        hostArtifacts.length > 0 && h('div', { className: 'wn-brief-block', 'data-brief-host-artifacts': '' },
+          h('small', { className: 'wn-brief-label' }, `本机执行产物 (${hostArtifacts.length})`),
+          hostArtifacts.slice(0, 5).map(art =>
+            h('div', { key: art.id, className: 'wn-brief-row', 'data-host-artifact': art.kind },
+              h('span', { className: 'wn-brief-clue' }, art.kind),
+              h('span', null, art.label + (art.ref ? ` (${art.ref})` : '')))),
+          h('small', { className: 'wn-brief-muted' }, '宿主观察记录，不代表企业正式完成')),
         brief.tasks.length > 0 && h('div', { className: 'wn-brief-block' },
           h('small', { className: 'wn-brief-label' }, `关联任务 (${brief.tasks.length})`),
           brief.tasks.slice(0, 5).map(t =>
@@ -553,8 +768,52 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             type: 'button',
             'data-brief-toggle-ctx': '',
             onClick: () => setShowCtx(v => !v)
-          }, showCtx ? '收起上下文' : '查看注入上下文')),
-        showCtx && h('pre', { className: 'wn-ctx-pre', 'data-brief-ctx-pre': '' }, brief.contextText));
+          }, showCtx ? '收起上下文' : '查看注入上下文'),
+          h('button', {
+            type: 'button',
+            'data-brief-toggle-feedback': '',
+            onClick: () => { setFbOpen(v => !v); setFbNotice(null); }
+          }, fbOpen ? '收起反馈' : '一键反馈')),
+        showCtx && h('pre', { className: 'wn-ctx-pre', 'data-brief-ctx-pre': '' }, brief.contextText),
+        fbOpen && h('div', { className: 'wn-brief-block wn-brief-fb', 'data-brief-feedback': '' },
+          h('div', { className: 'wn-brief-head' },
+            h('button', {
+              type: 'button',
+              className: 'wn-brief-cat' + (fbCat === 'personal-preference' ? ' active' : ''),
+              'data-feedback-cat': 'personal-preference',
+              onClick: () => setFbCat('personal-preference')
+            }, '个人偏好 PER-002'),
+            h('button', {
+              type: 'button',
+              className: 'wn-brief-cat' + (fbCat === 'enterprise-semantic-error' ? ' active' : ''),
+              'data-feedback-cat': 'enterprise-semantic-error',
+              onClick: () => setFbCat('enterprise-semantic-error')
+            }, '语义/映射异常 ED-07')),
+          h('input', {
+            type: 'text',
+            value: fbSummary,
+            placeholder: fbCat === 'personal-preference' ? '例如：静音某提醒或修改别名…' : '例如：映射字段或日期解释错误…',
+            'data-feedback-summary': '',
+            className: 'wn-picker-input',
+            onChange: (e: any) => setFbSummary(e.target.value)
+          }),
+          fbCat === 'enterprise-semantic-error' && h('input', {
+            type: 'text',
+            value: fbGroupKey,
+            placeholder: '可选 groupKey（触发局部隔离）',
+            'data-feedback-group': '',
+            className: 'wn-picker-input',
+            onChange: (e: any) => setFbGroupKey(e.target.value)
+          }),
+          h('button', {
+            type: 'button',
+            className: 'wn-new-sess-btn',
+            disabled: busy || !fbSummary.trim(),
+            'data-feedback-submit': '',
+            onClick: () => void submitBriefFeedback(brief.primary.id)
+          }, '提交反馈'),
+          fbNotice && h('small', { className: 'wn-brief-muted', 'data-feedback-status': '' }, fbNotice)),
+        renderRecognitionBlock(otherSessionRecs, '其他待确认会话识别'));
     }
 
     const q = query.trim().toLowerCase();
@@ -564,7 +823,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
     return h('div', { className: 'wn-brief', 'data-business-brief': 'unbound' },
       h('style', null, styles),
-      brief.suggestions.length > 0 && h('div', { className: 'wn-brief-suggests', 'data-brief-suggestions': '' },
+      qualityBadges,
+      // 4-Dimension Session Recognition Suggestions (current + global batch confirmation)
+      renderRecognitionBlock(currentSessionRecs.length > 0 ? pendingRecs : otherSessionRecs, '4 维会话识别建议'),
+      currentSessionRecs.length === 0 && brief.suggestions.length > 0 && h('div', { className: 'wn-brief-suggests', 'data-brief-suggestions': '' },
         h('small', { className: 'wn-brief-label' }, '识别到可能关联的需求'),
         brief.suggestions.map(s =>
           h('div', { key: `${s.kind}:${s.id}`, className: 'wn-brief-suggest', 'data-suggestion-id': s.id },
@@ -612,14 +874,37 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     reason?: string;
   };
 
+  type ApprovalPrompt = {
+    type?: 'approval-request';
+    approvalId: string;
+    packageId: string;
+    packageVersion: string;
+    digest: string;
+    validationReport?: {
+      passed?: boolean;
+      summary?: string;
+      totalCases?: number;
+      passedCases?: number;
+      failedCases?: number;
+    } | null;
+    topologyCount?: number;
+    standardsCount?: number;
+    customModulesCount?: number;
+    limitations?: string[];
+  };
+
   function Header({ sessionId }: { sessionId: string }) {
     const [enabled, show] = React.useState(false);
     const [expanded, expand] = React.useState(false);
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
     const [credVal, setCredVal] = React.useState('');
     const [credBusy, setCredBusy] = React.useState(false);
+    const [approvalPrompt, setApprovalPrompt] = React.useState<ApprovalPrompt | null>(null);
+    const [approvalBusy, setApprovalBusy] = React.useState(false);
+    const [approverName, setApproverName] = React.useState('');
     const dialog = React.useRef<HTMLDialogElement | null>(null);
     const credDialog = React.useRef<HTMLDialogElement | null>(null);
+    const approvalDialog = React.useRef<HTMLDialogElement | null>(null);
 
     React.useEffect(() => {
       let controller: AbortController | undefined;
@@ -641,7 +926,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     }, [sessionId]);
 
     // Auto-claim any pending bind created from Workbench `startSession`, AND subscribe to
-    // conversational `credential-request` SSE events for inline masked credential entry!
+    // conversational `credential-request` & `approval-request` SSE events for lightweight inline dialogs!
     React.useEffect(() => {
       if (!enabled || !sessionId) return;
       const wsList = spaces.getSnapshot();
@@ -656,6 +941,20 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           body: JSON.stringify({ workspaceId: wsMatch.workspaceId, sessionId })
         }).catch(() => {});
       }
+      const openApproval = (payload: ApprovalPrompt) => {
+        if (!payload?.approvalId) return;
+        setApprovalPrompt(payload);
+        setTimeout(() => { try { approvalDialog.current?.showModal(); } catch { /* ignore */ } }, 0);
+      };
+      const closeApprovalIfMatches = (approvalId?: string) => {
+        setApprovalPrompt(prev => {
+          if (prev && (!approvalId || prev.approvalId === approvalId)) {
+            try { approvalDialog.current?.close(); } catch { /* ignore */ }
+            return null;
+          }
+          return prev;
+        });
+      };
       const es = new EventSource(base + '/events?bindings=1');
       es.addEventListener('credential-request', (ev: any) => {
         try {
@@ -679,8 +978,47 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           });
         } catch { /* ignore */ }
       });
+      es.addEventListener('approval-request', (ev: any) => {
+        try { openApproval(JSON.parse(ev.data) as ApprovalPrompt); } catch { /* ignore */ }
+      });
+      es.addEventListener('approval-resolved', (ev: any) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          closeApprovalIfMatches(payload?.approvalId);
+        } catch { /* ignore */ }
+      });
+      es.onmessage = (ev: any) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (payload?.type === 'approval-request') openApproval(payload as ApprovalPrompt);
+          else if (payload?.type === 'approval-resolved') closeApprovalIfMatches(payload?.approvalId);
+        } catch { /* ignore */ }
+      };
       return () => es.close();
     }, [enabled, sessionId]);
+
+    async function submitInlineApproval(approved: boolean) {
+      if (!approvalPrompt || approvalBusy) return;
+      setApprovalBusy(true);
+      try {
+        const res = await fetch('/__worknerve_enterprise/approve-package', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
+          body: JSON.stringify({
+            approvalId: approvalPrompt.approvalId,
+            approved,
+            ...(approverName.trim() ? { approvedBy: approverName.trim() } : {})
+          })
+        });
+        if (res.ok || !approved) {
+          setApprovalPrompt(null);
+          try { approvalDialog.current?.close(); } catch { /* ignore */ }
+        }
+      } finally {
+        setApprovalBusy(false);
+      }
+    }
 
     async function submitInlineCred() {
       if (!credPrompt || !credVal.trim() || credBusy) return;
@@ -723,6 +1061,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     }
 
     if (!enabled) return null;
+    const valReport = approvalPrompt?.validationReport;
+    const valPassed = valReport?.passed !== false;
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
       button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
@@ -762,7 +1102,54 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               'data-inline-cred-submit': '',
               onClick: () => void submitInlineCred()
             }, credBusy ? '保存中…' : '保存并测试连通'),
-            button('取消', () => void cancelInlineCred())))));
+            button('取消', () => void cancelInlineCred())))),
+      h('dialog', {
+        ref: approvalDialog,
+        'aria-label': '审批企业 Adapter 制品包',
+        'data-inline-approval-dialog': approvalPrompt?.approvalId ?? '',
+        className: 'wn-link-dialog',
+        onCancel: (e: any) => { e.preventDefault(); void submitInlineApproval(false); }
+      },
+        approvalPrompt && h('div', { className: 'wn-link-body' },
+          h('div', { className: 'wn-link-caption' },
+            h('strong', null, '审批并打包企业 Adapter'),
+            button('拒绝', () => void submitInlineApproval(false), { 'data-inline-approval-close': '' })),
+          h('div', { className: 'wn-brief-head' },
+            h('span', { className: 'wn-picker-tag' }, `${approvalPrompt.packageId}@${approvalPrompt.packageVersion}`),
+            typeof approvalPrompt.topologyCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.topologyCount} 数据源`),
+            typeof approvalPrompt.standardsCount === 'number' && h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.standardsCount} 规范`),
+            typeof approvalPrompt.customModulesCount === 'number' && approvalPrompt.customModulesCount > 0 &&
+              h('span', { className: 'wn-brief-pill' }, `${approvalPrompt.customModulesCount} 个 L2 模块`)),
+          h('small', { className: 'wn-brief-code' }, 'SHA-256: ' + approvalPrompt.digest),
+          valReport && h('div', { className: 'wn-auto-ctx ' + (valPassed ? '' : 'err'), 'data-inline-approval-validation': valPassed ? 'pass' : 'fail' },
+            h('span', { className: 'wn-auto-ctx-badge' },
+              valPassed ? '✓ 独立验证报告通过' : '✕ 独立验证报告存在失败项'),
+            h('small', null, valReport.summary || (typeof valReport.totalCases === 'number' ? `${valReport.passedCases ?? 0}/${valReport.totalCases} 用例通过` : ''))),
+          Array.isArray(approvalPrompt.limitations) && approvalPrompt.limitations.length > 0 && h('div', { className: 'wn-brief-block' },
+            h('small', { className: 'wn-brief-label' }, '已知限制说明'),
+            approvalPrompt.limitations.map((lim, i) => h('small', { key: i, className: 'wn-brief-muted' }, '• ' + lim))),
+          h('input', {
+            type: 'text',
+            value: approverName,
+            placeholder: '审批人标识（可选，默认当前成员）',
+            'data-inline-approval-approver': '',
+            className: 'wn-picker-input',
+            onChange: (e: any) => setApproverName(e.target.value)
+          }),
+          h('div', { className: 'wn-link-actions' },
+            h('button', {
+              type: 'button',
+              className: 'wn-new-sess-btn',
+              disabled: approvalBusy,
+              'data-inline-approval-accept': '',
+              onClick: () => void submitInlineApproval(true)
+            }, approvalBusy ? '处理中…' : '批准并打包'),
+            h('button', {
+              type: 'button',
+              disabled: approvalBusy,
+              'data-inline-approval-reject': '',
+              onClick: () => void submitInlineApproval(false)
+            }, '拒绝')))));
   }
 
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
@@ -779,7 +1166,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   }, BusinessBriefSection));
 
   return {
-    exit, Inspector, startWorkshopChat,
+    exit, Inspector, startWorkshopChat, startSession, listWorkspaces: listDshWorkspaces,
     destination() {
       const pending = locate;
       locate = undefined;
@@ -833,6 +1220,18 @@ const styles = `
 .wn-brief-pill { padding:1px 6px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb,currentColor 9%,transparent) }
 .wn-brief-pill.ok { background:color-mix(in srgb,#15803d 14%,transparent); color:#15803d }
 .wn-brief-pill.warn { background:color-mix(in srgb,#b45309 14%,transparent); color:#b45309 }
+.wn-brief-pill.err { background:color-mix(in srgb,#dc2626 14%,transparent); color:#b91c1c }
+.wn-brief-head.between { justify-content:space-between }
+.wn-brief-quality { display:flex; flex-wrap:wrap; gap:4px }
+.wn-brief-clues { display:flex; flex-wrap:wrap; gap:4px; align-items:center }
+.wn-brief-clue { padding:1px 5px; border-radius:4px; font-size:10.5px; font-weight:600; background:color-mix(in srgb,var(--accent,#2465bd) 12%,transparent); color:var(--accent,#2465bd) }
+.wn-brief-code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; opacity:.8; word-break:break-all }
+.wn-brief-batch-btn { padding:2px 7px; border-radius:6px; border:1px solid color-mix(in srgb,var(--accent,#2465bd) 40%,transparent); background:transparent; color:var(--accent,#2465bd); cursor:pointer; font-size:11px; font-weight:600 }
+.wn-brief-fb { display:grid; gap:6px }
+.wn-brief-cat { padding:3px 7px; border-radius:6px; border:1px solid color-mix(in srgb,currentColor 18%,transparent); background:transparent; color:inherit; cursor:pointer; font-size:11px }
+.wn-brief-cat.active { background:var(--accent,#2465bd); border-color:var(--accent,#2465bd); color:#fff }
+.wn-auto-ctx.err { background:color-mix(in srgb,#dc2626 10%,transparent); border-color:color-mix(in srgb,#dc2626 30%,transparent) }
+.wn-auto-ctx.err .wn-auto-ctx-badge { color:#b91c1c }
 .wn-brief-ok { padding:5px 8px; border-radius:7px; font-size:11.5px; font-weight:600; color:#15803d; background:color-mix(in srgb,#15803d 10%,transparent) }
 .wn-brief-block { display:grid; gap:4px; padding-top:6px; border-top:1px solid color-mix(in srgb,currentColor 10%,transparent) }
 .wn-brief-row { display:flex; align-items:flex-start; gap:6px; font-size:12px }

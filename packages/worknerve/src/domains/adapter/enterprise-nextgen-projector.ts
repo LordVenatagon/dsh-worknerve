@@ -9,22 +9,28 @@ import type {
   CalendarCandidate,
   CodeActivityCandidate,
   NormalizedState,
+  PersonalPerceptionRule,
   RequirementCandidate,
   TaskCandidate
 } from '@worknerve/contracts/adapter-sdk';
 import type {
   NextGenCalendarDay,
+  NextGenCandidateRelation,
   NextGenChange,
+  NextGenDataQuality,
   NextGenDocument,
   NextGenEdge,
   NextGenEvent,
   NextGenEvidence,
+  NextGenFieldProvenance,
+  NextGenHostArtifact,
   NextGenMapLayer,
   NextGenPerson,
   NextGenPhase,
   NextGenPhaseState,
   NextGenRequirement,
   NextGenSourceSnapshot,
+  NextGenStandaloneTask,
   NextGenSystem,
   NextGenTask,
   NextGenTaskState,
@@ -50,6 +56,26 @@ export type ProjectEnterpriseToNextGenOptions = Readonly<{
   businessTimeZone?: string;
   subjectPersonId?: string;
   priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>;
+  /** KnowledgeGuard locally quarantined groupKeys (C08 / ED-07). */
+  quarantinedGroups?: readonly Readonly<{
+    groupKey: string;
+    reason: string;
+    feedbackId?: string;
+    quarantinedAt?: string;
+  }>[];
+  /** Explicit source freshness/staleness diagnostics (T04). */
+  sourceHealth?: readonly Readonly<{
+    source: string;
+    status: 'fresh' | 'stale' | 'unknown';
+    lastObservedAt?: string;
+    reason?: string;
+  }>[];
+  /** Personal perception rules applied strictly on read projection for this subject (T03 PER-002). */
+  personalPerceptionRules?: readonly PersonalPerceptionRule[];
+  /** Host execution artifacts observed from bound DSH sessions (T04). */
+  hostArtifacts?: readonly NextGenHostArtifact[];
+  /** Optional enterprise adapter package version stamped into field provenance. */
+  ruleVersion?: string;
 }>;
 
 export type EnterpriseNextGenProjection = Readonly<{
@@ -279,7 +305,37 @@ export function projectEnterpriseToNextGen(
     viewerPersonId = ensurePerson(options.subjectPersonId, 'engineering');
   }
 
-  // 3) Requirements
+  const quarantinedSet = new Set((options.quarantinedGroups ?? []).map(q => q.groupKey));
+  const perceptionRules = options.personalPerceptionRules ?? [];
+  const mutedSources = new Set(
+    perceptionRules.filter(r => r.kind === 'mute-source').map(r => r.target.trim().toLowerCase())
+  );
+  const labelAliases = new Map<string, string>();
+  for (const r of perceptionRules) {
+    if (r.kind === 'label-alias' && r.value && r.value.trim().length > 0) {
+      labelAliases.set(r.target.trim(), r.value.trim());
+    }
+  }
+  const isMutedSource = (sourceInstanceId: string | undefined): boolean =>
+    Boolean(sourceInstanceId && mutedSources.has(sourceInstanceId.trim().toLowerCase()));
+  const applyLabelAlias = (id: string, title: string): string => labelAliases.get(id) ?? title;
+
+  const provenance: Record<string, NextGenFieldProvenance> = {};
+  const recordProvenance = (
+    key: string,
+    source: string,
+    at: string,
+    authoritative: boolean
+  ): void => {
+    provenance[key] = Object.freeze({
+      source,
+      observedAt: at,
+      ...(options.ruleVersion ? { ruleVersion: options.ruleVersion } : {}),
+      authoritative
+    });
+  };
+
+  // 3) Requirements (filter quarantined groups & muted sources; ZERO fake requirement shells)
   const reqIdByLookup = new Map<string, string>();
   const projectedReqOrder: Array<{
     raw?: RequirementCandidate;
@@ -291,11 +347,11 @@ export function projectEnterpriseToNextGen(
     ownerRef?: string;
     sourceInstanceId?: string;
     groupKey?: string;
-    standaloneContainer?: boolean;
     tasks: TaskCandidate[];
   }> = [];
 
   for (const req of snapshot.requirements) {
+    if (quarantinedSet.has(req.groupKey) || isMutedSource(req.source.sourceInstanceId)) continue;
     const id = allocId(req.displayId ?? req.id, 'REQ');
     reqIdByLookup.set(req.id, id);
     if (req.displayId) reqIdByLookup.set(req.displayId, id);
@@ -304,10 +360,14 @@ export function projectEnterpriseToNextGen(
     if (req.displayId) entityIdMap[req.displayId] = entityIdMap[req.id];
     ensurePerson(req.ownerRef, 'product');
     ensureSystem(req.groupKey || req.source.sourceInstanceId, req.groupKey || req.source.sourceInstanceId, 'requirement-platform');
+    const title = applyLabelAlias(id, req.title.trim() || id);
+    recordProvenance(`${id}.title`, req.source.sourceInstanceId, observedAt, true);
+    recordProvenance(`${id}.state`, req.source.sourceInstanceId, observedAt, true);
+    if (req.plannedDate) recordProvenance(`${id}.plannedDate`, req.source.sourceInstanceId, observedAt, true);
     projectedReqOrder.push({
       raw: req,
       id,
-      title: req.title.trim() || id,
+      title,
       lifecycle: req.state.completion === 'complete' ? 'completed' : 'active',
       plannedDate: coerceValidDate(req.plannedDate),
       actualDate: coerceValidDate(req.actualDate),
@@ -320,11 +380,11 @@ export function projectEnterpriseToNextGen(
 
   const reqBucketByProjectedId = new Map(projectedReqOrder.map(r => [r.id, r]));
 
-  // Index direct relations AND multi-hop chains to requirements
+  // Index direct confirmed relations AND multi-hop chains to requirements
   const linkedReqByEntity = new Map<string, string>();
   const linkedTaskByEntity = new Map<string, string>();
   for (const rel of snapshot.relations) {
-    if (!rel.toId) continue;
+    if (rel.status !== 'confirmed' || !rel.toId) continue;
     const fromReq = reqIdByLookup.get(rel.fromId);
     const toReq = reqIdByLookup.get(rel.toId);
     if (fromReq && !toReq) linkedReqByEntity.set(rel.toId, fromReq);
@@ -341,9 +401,10 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  // Assign tasks to requirements or an explicit standalone container
-  const standaloneTasks: TaskCandidate[] = [];
+  // Assign tasks to requirements or preserve natively as first-class standaloneTasks (NO fake STANDALONE-TODO requirement)
+  const rawStandaloneTasks: TaskCandidate[] = [];
   for (const task of snapshot.tasks) {
+    if (quarantinedSet.has(task.groupKey) || isMutedSource(task.source.sourceInstanceId)) continue;
     ensurePerson(task.ownerRef, 'engineering');
     ensureSystem(task.groupKey || task.source.sourceInstanceId, task.groupKey || task.source.sourceInstanceId, 'task-platform');
     const directReq =
@@ -353,38 +414,39 @@ export function projectEnterpriseToNextGen(
     if (bucket) {
       bucket.tasks.push(task);
     } else {
-      standaloneTasks.push(task);
+      rawStandaloneTasks.push(task);
     }
   }
 
-  if (standaloneTasks.length > 0) {
-    const standaloneId = allocId('STANDALONE-TODO', 'REQ');
-    const bucket = {
-      id: standaloneId,
-      title: '独立待办与跨系统事项',
-      lifecycle: (standaloneTasks.every(t => t.state.completion === 'complete') ? 'completed' : 'active') as 'active' | 'completed',
-      plannedDate: standaloneTasks.map(t => coerceValidDate(t.plannedDate)).filter((d): d is string => Boolean(d)).sort().at(-1),
-      standaloneContainer: true,
-      tasks: standaloneTasks
-    };
-    projectedReqOrder.push(bucket);
-    reqBucketByProjectedId.set(standaloneId, bucket);
-  }
+  const standaloneTasks: NextGenStandaloneTask[] = rawStandaloneTasks.map(task => {
+    const taskId = allocId(task.displayId ?? task.id, 'T');
+    const ownerId = ensurePerson(task.ownerRef, 'engineering');
+    const state = mapTaskState(task.state);
+    const plannedDate = coerceValidDate(task.plannedDate);
+    const actualDate = coerceValidDate(task.actualDate);
+    const title = applyLabelAlias(taskId, task.title.trim() || taskId);
+    recordProvenance(`${taskId}.title`, task.source.sourceInstanceId, observedAt, true);
+    recordProvenance(`${taskId}.state`, task.source.sourceInstanceId, observedAt, true);
+    entityIdMap[task.id] = Object.freeze({ kind: 'task', id: taskId, requirementId: '' });
+    if (task.displayId) entityIdMap[task.displayId] = entityIdMap[task.id];
+    return Object.freeze({
+      id: taskId,
+      ...(task.taskType ? { taskType: task.taskType } : {}),
+      title,
+      state,
+      ...(plannedDate ? { plannedDate } : {}),
+      ...(actualDate ? { actualDate } : {}),
+      ownerIds: Object.freeze(ownerId ? [ownerId] : []),
+      dependsOn: Object.freeze([]),
+      relatedDocumentIds: Object.freeze([]),
+      evidenceIds: Object.freeze([]),
+      agentActivityIds: Object.freeze([]),
+      sourceInstanceId: task.source.sourceInstanceId,
+      groupKey: task.groupKey
+    });
+  });
 
-  if (projectedReqOrder.length === 0) {
-    const emptyId = allocId('ENTERPRISE-INIT', 'REQ');
-    const bucket = {
-      id: emptyId,
-      title: '企业工作坊已就绪（待同步首个需求来源）',
-      lifecycle: 'active' as const,
-      standaloneContainer: true,
-      tasks: [] as TaskCandidate[]
-    };
-    projectedReqOrder.push(bucket);
-    reqBucketByProjectedId.set(emptyId, bucket);
-  }
-
-  // 4) Build Phases & Tasks
+  // 4) Build Phases & Tasks (phaseless requirements preserve empty `phases: []` when source has no phase)
   const projectedTaskByRawId = new Map<string, { id: string; requirementId: string; phaseId: string; phaseKind: PhaseKind }>();
   const taskMutableById = new Map<
     string,
@@ -429,9 +491,6 @@ export function projectEnterpriseToNextGen(
 
   for (const bucket of projectedReqOrder) {
     const limitations: string[] = [];
-    if (bucket.standaloneContainer) {
-      limitations.push('独立待办未绑定主需求，工作台仅分组呈现，不虚构需求归属。');
-    }
     const taskDates = bucket.tasks
       .map(t => coerceValidDate(t.plannedDate))
       .filter((d): d is string => Boolean(d))
@@ -451,8 +510,10 @@ export function projectEnterpriseToNextGen(
       grouped.set(kind, list);
     }
 
-    if (grouped.size === 0) {
-      const kind = normalizePhaseKind(bucket.raw?.state.phase);
+    // Only emit a phase when tasks exist OR the requirement explicitly declared a phase.
+    // Phaseless requirements keep `phases: []` instead of fabricating a synthetic default phase.
+    if (grouped.size === 0 && bucket.raw?.state.phase && bucket.raw.state.phase.trim().length > 0) {
+      const kind = normalizePhaseKind(bucket.raw.state.phase);
       grouped.set(kind, []);
     }
 
@@ -615,6 +676,7 @@ export function projectEnterpriseToNextGen(
 
   // 5a) Code Activities (GitLab / GitHub / Confluence / Mattermost)
   for (const code of snapshot.codeActivities) {
+    if (quarantinedSet.has(code.groupKey) || isMutedSource(code.source.sourceInstanceId)) continue;
     const sysId = ensureSystem(code.source.sourceInstanceId, code.source.sourceInstanceId, code.source.resourceType);
     ensurePerson(code.authorRef, 'engineering');
     const anchor = resolveAnchor(code.id);
@@ -693,6 +755,7 @@ export function projectEnterpriseToNextGen(
   // `testSources`/`verificationRuns`, so fail-closed revocation purge, scope
   // edits, and adapter rollbacks never deadlock NextGen's monotonic test feed check.
   for (const delivery of snapshot.deliveryRecords) {
+    if (quarantinedSet.has(delivery.groupKey) || isMutedSource(delivery.source.sourceInstanceId)) continue;
     const sysId = ensureSystem(delivery.source.sourceInstanceId, delivery.source.sourceInstanceId, 'ci-cd');
     const anchor = resolveAnchor(delivery.id);
     const at = coerceValidInstant(delivery.observedAt, observedAt) ?? observedAt;
@@ -748,8 +811,27 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  // 5c) Cross-entity Resolved Relations -> Edges
+  // 5c) Cross-entity Resolved Relations -> Edges & Explicit Candidate Relations
+  const candidateRelations: NextGenCandidateRelation[] = [];
   for (const rel of snapshot.relations) {
+    if (rel.status === 'candidate') {
+      const fromMapped = entityIdMap[rel.fromId];
+      const candidates = rel.candidateTargetIds ?? [];
+      for (const candId of candidates) {
+        const toMapped = entityIdMap[candId];
+        candidateRelations.push(
+          Object.freeze({
+            id: `${rel.relationId}:${candId}`,
+            fromId: fromMapped?.id ?? rel.fromId,
+            toId: toMapped?.id ?? candId,
+            relationType: rel.relationType,
+            reason: `歧义匹配 (${rel.matchMode}: "${rel.rawValue}")，需人工确认`,
+            groupKey: rel.ruleId
+          })
+        );
+      }
+      continue;
+    }
     if (!rel.toId) continue;
     const fromMapped = entityIdMap[rel.fromId];
     const toMapped = entityIdMap[rel.toId];
@@ -802,9 +884,7 @@ export function projectEnterpriseToNextGen(
         })
       : null;
 
-    const priorHist = !shell.bucket.standaloneContainer
-      ? options.priorScheduleHistory?.get(shell.bucket.id)
-      : undefined;
+    const priorHist = options.priorScheduleHistory?.get(shell.bucket.id);
     let originalPlan = shell.originalPlan;
     const currentPlan = shell.currentPlan;
     let changes: readonly NextGenChange[] = Object.freeze([]);
@@ -895,6 +975,7 @@ export function projectEnterpriseToNextGen(
       kind: 'task' | 'document' | 'event' | 'evidence' | 'activity',
       targetId: string
     ) => {
+      if (!requirementId) return;
       const key = `${requirementId}|${kind}|${targetId}`;
       if (targetDedup.has(key)) return;
       targetDedup.add(key);
@@ -921,6 +1002,46 @@ export function projectEnterpriseToNextGen(
     );
   }
 
+  const freshSources: string[] = [];
+  const staleSources: Array<{ source: string; lastObservedAt?: string; reason: string }> = [];
+  if (options.sourceHealth && options.sourceHealth.length > 0) {
+    for (const h of options.sourceHealth) {
+      if (h.status === 'stale') {
+        staleSources.push(
+          Object.freeze({
+            source: h.source,
+            ...(h.lastObservedAt ? { lastObservedAt: h.lastObservedAt } : {}),
+            reason: h.reason?.trim() || '来源暂时不可用，保留历史已提交事实'
+          })
+        );
+      } else if (h.status === 'fresh') {
+        freshSources.push(h.source);
+      }
+    }
+  } else {
+    const observedSources = new Set<string>();
+    for (const r of snapshot.requirements) observedSources.add(r.source.sourceInstanceId);
+    for (const t of snapshot.tasks) observedSources.add(t.source.sourceInstanceId);
+    for (const c of snapshot.codeActivities) observedSources.add(c.source.sourceInstanceId);
+    for (const d of snapshot.deliveryRecords) observedSources.add(d.source.sourceInstanceId);
+    freshSources.push(...[...observedSources].sort());
+  }
+
+  const dataQuality: NextGenDataQuality = Object.freeze({
+    freshSources: Object.freeze(freshSources),
+    staleSources: Object.freeze(staleSources),
+    quarantinedGroups: Object.freeze(
+      (options.quarantinedGroups ?? []).map(q =>
+        Object.freeze({
+          groupKey: q.groupKey,
+          reason: q.reason,
+          ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}),
+          ...(q.quarantinedAt ? { quarantinedAt: q.quarantinedAt } : {})
+        })
+      )
+    )
+  });
+
   const nextGenSnapshot: NextGenSourceSnapshot = Object.freeze({
     schema: 'worknerve.nextgen.source.v1',
     sourceRevision: Math.max(1, Math.floor(options.sourceRevision)),
@@ -931,13 +1052,20 @@ export function projectEnterpriseToNextGen(
       ? { testSources: Object.freeze([...testSourcesByName.values()].sort((a, b) => a.source.localeCompare(b.source))) }
       : {}),
     requirements: Object.freeze(requirements),
+    ...(standaloneTasks.length > 0 ? { standaloneTasks: Object.freeze(standaloneTasks) } : {}),
     people: Object.freeze([...peopleByRef.values()]),
     documents: Object.freeze(documents),
     systems: Object.freeze([...systemsByKey.values()]),
     events: Object.freeze(events),
     evidence: Object.freeze(evidence),
     agentActivities: Object.freeze([]),
-    edges: Object.freeze(edges)
+    edges: Object.freeze(edges),
+    dataQuality,
+    ...(candidateRelations.length > 0 ? { candidateRelations: Object.freeze(candidateRelations) } : {}),
+    ...(Object.keys(provenance).length > 0 ? { provenance: Object.freeze(provenance) } : {}),
+    ...(options.hostArtifacts && options.hostArtifacts.length > 0
+      ? { hostArtifacts: Object.freeze(options.hostArtifacts) }
+      : {})
   });
 
   return Object.freeze({

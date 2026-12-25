@@ -4,7 +4,7 @@
 // and its callbacks into elements, with no React hooks.
 import { msg, term } from '../i18n/locale.ts';
 import { control, icon, type UI } from './ui.ts';
-import { day, md, kinds, keyOf, neighbors, phaseState, activityState, type Filter, type Row, type Target, type View } from '../domain/data.ts';
+import { day, md, kinds, keyOf, neighbors, phaseState, activityState, taskState, type Filter, type Row, type Target, type View } from '../domain/data.ts';
 import { dayIndex } from '../map/dayIndex.ts';
 import { layerMenu, layerList } from '../layers/layerView.ts';
 import { recordChoices } from '../map/track.ts';
@@ -259,6 +259,8 @@ export interface PopoverContext {
   focusedReq?: string;
   enterpriseConsoleUrl?: string;
   onOpenWorkshop?: () => void;
+  native?: import('../session/native.ts').NativeUI;
+  highlightedStandaloneId?: string;
 }
 
 export function renderPopover(ctx: PopoverContext) {
@@ -267,7 +269,7 @@ export function renderPopover(ctx: PopoverContext) {
     activeAxis, overview, toggleOverview, LanguagePicker, choice, dark, switchTheme, row, mine, mineReq,
     setMineReq, visit, status, schedule, playing, playButton, motion, allowMotion, pendingAction, send,
     RecordWindow, range, locateRecord, query, filterText, cursor, setCursor, results, pick, observing, focusedReq,
-    enterpriseConsoleUrl, onOpenWorkshop } = ctx;
+    enterpriseConsoleUrl, onOpenWorkshop, native, highlightedStandaloneId } = ctx;
   const c = nav.c;
   const { syncing, waiting, clock, review, tasks, syncNote, sourceNote } = status;
   const mapTool = (glyph: string, label: string, caption: string, run: () => void, pressed?: boolean) =>
@@ -277,7 +279,8 @@ export function renderPopover(ctx: PopoverContext) {
   if (menu === 'index') return h('section', { role: 'dialog', 'aria-label': msg('需求索引'), 'data-pane': '',
     className: 'wn-pop pop-index' }, dayIndex(ui, close, activeFilter?.[1] ?? '', true));
   const title = { overlays: msg('图层'), layerItems: msg('图层内容'), records: msg('选择记录'), stages: msg('选择阶段'), tools: msg('地图工具'), digest: msg('完整汇总'), data: msg('合成数据'), help: msg('地图操作'), search: msg('查找业务对象'), updates: term(headings[summary.kind]),
-    links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作') }[menu];
+    links: msg('关联需求'), layers: msg('观察范围'), traces: msg('沿关系探索'), mine: msg('我的工作'),
+    standalone: msg('独立待办'), quality: msg('数据质量与候选关系') }[menu];
   return h('section', { role: 'dialog', 'aria-label': title, 'data-native': '', 'data-pane': '',
     className: 'wn-pop pop-' + menu },
     menu !== 'search' && h('div', { className: 'wn-pop-title' },
@@ -325,6 +328,65 @@ export function renderPopover(ctx: PopoverContext) {
         onClick: () => ui.trace('system', s.id) }, icon(h, 'system'), s.name))),
     menu === 'mine' && personalPanel(ui, mineReq, () => setMineReq(undefined),
       () => { close(); session.reset(); }),
+    menu === 'standalone' && h('div', { className: 'wn-info wn-standalone-pop', 'data-standalone-panel': '' },
+      h('small', { className: 'wn-pop-note' }, msg('一等独立待办（不归属任何虚拟需求外壳）')),
+      !(v.snapshot.standaloneTasks?.length)
+        ? h('p', null, msg('当前没有独立待办任务。'))
+        : h('div', { className: 'wn-standalone-list' },
+            v.snapshot.standaloneTasks.map(t => {
+              const owners = t.ownerIds.length ? t.ownerIds.map(v.name).join('、') : msg('负责人未知');
+              const isHighlighted = highlightedStandaloneId === t.id;
+              return h('div', {
+                key: t.id,
+                className: 'wn-standalone-card' + (isHighlighted ? ' highlighted' : ''),
+                'data-standalone-task': t.id
+              },
+                h('div', { className: 'wn-standalone-head' },
+                  h('strong', null, `${t.id} · ${t.title}`),
+                  h('span', { className: 'wn-standalone-state', 'data-state': t.state }, term(taskState[t.state] ?? t.state))),
+                h('small', null, [
+                  t.taskType,
+                  owners,
+                  t.plannedDate ? msg('计划 ') + t.plannedDate : null,
+                  t.actualDate ? msg('实际 ') + t.actualDate : null,
+                  t.sourceInstanceId
+                ].filter(Boolean).join(' · ')),
+                native?.startSession && h('div', { className: 'wn-standalone-actions' },
+                  h('button', {
+                    type: 'button',
+                    'data-standalone-chat': t.id,
+                    onClick: () => {
+                      close();
+                      void native.startSession(undefined, `请帮我查看独立待办 ${t.id}（${t.title}）的状态与下一步处理建议`);
+                    }
+                  }, msg('发起观察会话'))));
+            }))),
+    menu === 'quality' && h('div', { className: 'wn-info wn-quality-pop', 'data-quality-panel': '' },
+      (v.snapshot.dataQuality?.freshSources?.length ?? 0) > 0 && h('div', { className: 'wn-q-section' },
+        h('h3', null, msg('健康数据源')),
+        h('div', { className: 'wn-q-chips' },
+          v.snapshot.dataQuality!.freshSources.map(src =>
+            h('span', { key: src, className: 'wn-q-chip ok' }, src)))),
+      (v.snapshot.dataQuality?.staleSources?.length ?? 0) > 0 && h('div', { className: 'wn-q-section', 'data-stale-sources': '' },
+        h('h3', null, msg('陈旧数据源（保留已有事实）')),
+        v.snapshot.dataQuality!.staleSources.map(s =>
+          h('div', { key: s.source, className: 'wn-q-card warn', 'data-stale-source': s.source },
+            h('strong', null, s.source),
+            h('small', null, s.reason + (s.lastObservedAt ? ` · ${v.time(s.lastObservedAt)}` : ''))))),
+      (v.snapshot.dataQuality?.quarantinedGroups?.length ?? 0) > 0 && h('div', { className: 'wn-q-section', 'data-quality-quarantines': '' },
+        h('h3', null, msg('KnowledgeGuard 局部隔离')),
+        v.snapshot.dataQuality!.quarantinedGroups.map(q =>
+          h('div', { key: q.groupKey, className: 'wn-q-card err', 'data-quality-quarantine': q.groupKey },
+            h('strong', null, q.groupKey),
+            h('small', null, q.reason + (q.quarantinedAt ? ` · ${v.time(q.quarantinedAt)}` : ''))))),
+      (v.snapshot.candidateRelations?.length ?? 0) > 0 && h('div', { className: 'wn-q-section', 'data-candidate-relations': '' },
+        h('h3', null, msg('待确认候选关系（未强行合并）')),
+        v.snapshot.candidateRelations!.map(rel =>
+          h('div', { key: rel.id, className: 'wn-q-card info', 'data-candidate-relation': rel.id },
+            h('strong', null, `${rel.fromId} → ${rel.toId} (${rel.relationType})`),
+            h('small', null, rel.reason + (rel.sourceInstanceId ? ` · ${rel.sourceInstanceId}` : ''))))),
+      !(v.snapshot.dataQuality?.staleSources?.length) && !(v.snapshot.dataQuality?.quarantinedGroups?.length) && !(v.snapshot.candidateRelations?.length) &&
+        h('p', null, msg('所有数据源健康，暂无隔离组或待确认候选关系。'))),
     menu === 'links' && row && h('div', { className: 'wn-menu' },
       h('h3', null, row.r.id + ' · ' + row.r.title),
       neighbors(v, row).map(({ row: o, links }) => h('button', { type: 'button', key: o.r.id, 'data-mp-neighbor': o.r.id,

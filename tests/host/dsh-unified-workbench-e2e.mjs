@@ -567,11 +567,12 @@ try {
   await expect(mapApp).toBeVisible({ timeout: 15_000 });
   await expect(mapApp).toHaveAttribute('data-viewer-binding', 'enterprise-subject');
 
-  // Verify real enterprise requirements & standalone todo container are rendered on the merged map!
+  // Verify real enterprise requirements & first-class standalone todos (ZERO fake STANDALONE-TODO requirement shell)!
   await expect(mapApp).toContainText('PAY-2026-01');
   await expect(mapApp).toContainText('支付渠道自动切流与对账闭环');
   await expect(mapApp).toContainText('PAY-2026-02');
-  await expect(mapApp).toContainText('独立待办与跨系统事项');
+  await expect(mapApp).toContainText('独立待办');
+  await expect(mapApp).not.toContainText('独立待办与跨系统事项');
   console.log(`[3/7] Real Enterprise data rendered on merged NextGen Business Map (${elapsed()})`);
 
   // Step 4: Open Unified Lens (`图层`) popover and verify dynamic enterprise `adapter/*` layers appear & toggle!
@@ -581,7 +582,7 @@ try {
   await expect(layersDialog).toBeVisible({ timeout: 5_000 });
   await expect(layersDialog).toContainText('外部适配图层');
   await expect(layersDialog).toContainText('SIT 失败构建告警');
-  await expect(layersDialog).toContainText('独立运维待办');
+  assert.ok(layersApi.body.layers.some(l => l.label === '独立运维待办'), 'Standalone ops layer must be preserved in /adapter-layers');
 
   // Toggle SIT 失败构建告警 ON
   const sitLayerBtn = layersDialog.getByRole('button', { name: /SIT 失败构建告警/ }).first();

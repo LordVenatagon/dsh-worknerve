@@ -245,10 +245,13 @@ try {
   //    plus a tiny `day1-echo-llm` sidecar to inspect real LLM prompt injections & tool visibility!
   const profileDir = join(tempHome, 'profiles', 'day1');
   const wnPkgDir = join(profileDir, 'node_modules', '@worknerve', 'dsh-plugin');
+  const wnWsPkgDir = join(profileDir, 'node_modules', '@worknerve', 'dsh-workshop-plugin');
   const echoPkgDir = join(profileDir, 'node_modules', 'day1-echo-llm');
   await mkdir(wnPkgDir, { recursive: true });
+  await mkdir(wnWsPkgDir, { recursive: true });
   await mkdir(echoPkgDir, { recursive: true });
   await cp(distDshDir, wnPkgDir, { recursive: true });
+  await cp(join(repoRoot, 'packages', 'dsh-plugin', 'dist', 'dsh-workshop'), wnWsPkgDir, { recursive: true });
 
   await writeFile(join(echoPkgDir, 'package.json'), JSON.stringify({
     name: 'day1-echo-llm', version: '0.0.0', type: 'module', exports: { '.': './index.js' }
@@ -340,6 +343,7 @@ export async function apply(ctx) {
     private: true,
     dependencies: {
       '@worknerve/dsh-plugin': '0.1.0',
+      '@worknerve/dsh-workshop-plugin': '0.1.0',
       'day1-echo-llm': '0.0.0'
     },
     dsh: {
@@ -347,7 +351,8 @@ export async function apply(ctx) {
         bundles: [
           '@deepseek-ai/dsh-base',
           '@deepseek-ai/dsh-web-app',
-          '@worknerve/dsh-plugin'
+          '@worknerve/dsh-plugin',
+          '@worknerve/dsh-workshop-plugin'
         ]
       }
     }
@@ -423,14 +428,13 @@ export async function apply(ctx) {
   const onboardingBox = await onboardingPanel.boundingBox();
   assert.ok(onboardingBox && onboardingBox.x >= 200, `Expected right-hand pane x>=200, got ${JSON.stringify(onboardingBox)}`);
 
-  // One-click activate workspace -> automatically enters in-app Workshop Studio!
+  // One-click activate workspace -> opens compact Adapter & Connection popover (heavy 4-step studio removed)
   await onboardingPanel.locator('[data-mp-grant]').click();
   const studio = page.locator('[data-workshop-studio]');
   await expect(studio).toBeVisible({ timeout: 15_000 });
-  await expect(studio).toContainText('4 步从零跑通企业工作台与会话上下文');
-  await expect(studio).toContainText('Skill: worknerve-platform-inspector');
-  await expect(studio).toContainText('Tool: worknerve_current_business');
-  console.log(`[2/6] Day-1 onboarding -> one-click entry into in-app Workshop Studio verified (${elapsed()})`);
+  await expect(studio).toContainText('企业 Adapter 与连接');
+  await expect(studio).toContainText('Adapter 透明总览');
+  console.log(`[2/6] Day-1 onboarding -> one-click entry into compact Adapter popover verified (${elapsed()})`);
 
   // Step 2: Assemble a real zero-secret candidate manifest via `assembleEnterpriseSubstrate`
   //         into `<DSH_HOME>/worknerve/workshop-artifacts` (exact same path & schema
@@ -622,9 +626,9 @@ export async function apply(ctx) {
   assert.equal(assembled.ok, true, `assembleEnterpriseSubstrate failed: ${JSON.stringify(assembled)}`);
   await writeFile(join(artifactDir, 'enterprise-acme-day1-1.0.0.json'), JSON.stringify(assembled.value.manifest, null, 2));
 
-  // Switch to Tab 2 -> rescan -> dry-run preview -> approve & hot-install!
-  await studio.locator('[data-studio-tab="candidates"]').click();
-  await studio.getByRole('button', { name: '重新扫描' }).click();
+  // Switch to Adapter tab -> refresh -> dry-run preview -> approve & hot-install!
+  await studio.locator('[data-studio-tab="adapter"]').click();
+  await studio.getByRole('button', { name: '刷新' }).click();
   const candCard = studio.locator('[data-candidate-pkg="enterprise.acme.day1"]');
   await expect(candCard).toBeVisible({ timeout: 10_000 });
 
@@ -637,7 +641,7 @@ export async function apply(ctx) {
   }
 
   await candCard.locator('[data-studio-approve="enterprise.acme.day1"]').click();
-  // Auto-switches to Tab 3 (sources & credentials)!
+  // Auto-switches to sources checklist tab!
   await expect(studio.locator('[data-source-card="gitlab-main"]')).toBeVisible({ timeout: 10_000 });
   console.log(`[3/6] Auto-discovered candidate -> dry-run preview -> human approval hot-install verified (${elapsed()})`);
 
@@ -652,7 +656,7 @@ export async function apply(ctx) {
     const card = studio.locator(`[data-source-card="${srcId}"]`);
     await card.locator(`[data-cred-input="${srcId}"]`).fill(secret);
     await card.locator(`[data-cred-save="${srcId}"]`).click();
-    await expect(card).toContainText('✓ 已配置', { timeout: 10_000 });
+    await expect(card).toContainText(/✓ (就绪|已配置)/, { timeout: 10_000 });
   }
 
   await studio.locator('[data-studio-sync]').click();
@@ -718,7 +722,7 @@ export async function apply(ctx) {
   await expect(bizLinkBtn).toBeVisible({ timeout: 10_000 });
   await bizLinkBtn.click();
 
-  const linkDialog = page.locator('dialog.wn-link-dialog');
+  const linkDialog = page.locator('dialog.wn-link-dialog[aria-label="业务关联"]');
   await expect(linkDialog).toBeVisible({ timeout: 10_000 });
   const searchInput = linkDialog.locator('[data-bind-search]');
   await expect(searchInput).toBeVisible({ timeout: 10_000 });

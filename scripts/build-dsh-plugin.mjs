@@ -80,8 +80,7 @@ await writeFile(resolve(out, 'cordis.patch.yml'), [
   '      config:',
   '        mode: enterprise-nextgen',
   '        role: workbench',
-  '        llmMode: live',
-  '        subject: zhou'
+  '        llmMode: live'
 ].join('\n') + '\n');
 
 // Include the unmodified library's license and source location with the
@@ -100,23 +99,8 @@ await writeFile(resolve(out, 'graph.json'), JSON.stringify({
 
 // Bundle the 3 WorkNerve Workshop skills alongside the unified dist/dsh host
 // so enterprise mode works out-of-the-box from a single DSH plugin install.
+// Browser exploration & Auth-B login use the built-in pure-CDP engine (zero Playwright).
 await cp(resolve(plugin, 'skills'), resolve(out, 'skills'), { recursive: true });
-
-// Bundle the self-contained worknerve-enterprise CLI helper so browser probe
-// and Auth-B cookie renewal work out-of-the-box from an installed dist/dsh
-// folder without referencing the source repository.
-await build({
-  absWorkingDir: root,
-  entryPoints: ['scripts/worknerve-enterprise.mjs'],
-  outfile: resolve(out, 'worknerve-enterprise.mjs'),
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'es2022',
-  conditions: ['worknerve-source'],
-  external: ['node:*', '@playwright/test', 'playwright', 'playwright-core'],
-  write: true
-});
 
 // Host-only native engineering tool, never copied into the workbench package.
 const workshop = resolve(plugin, 'dist/workshop');
@@ -214,19 +198,6 @@ await writeFile(resolve(workshopPluginOut, 'cordis.patch.yml'), [
 ].join('\n') + '\n');
 
 await cp(resolve(plugin, 'skills'), resolve(workshopPluginOut, 'skills'), { recursive: true });
-
-await build({
-  absWorkingDir: root,
-  entryPoints: ['scripts/worknerve-enterprise.mjs'],
-  outfile: resolve(workshopPluginOut, 'worknerve-enterprise.mjs'),
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  target: 'es2022',
-  conditions: ['worknerve-source'],
-  external: ['node:*', '@playwright/test', 'playwright', 'playwright-core'],
-  write: true
-});
 
 console.log('Built DSH workbench package at ' + out);
 console.log('Built DSH workshop plugin package at ' + workshopPluginOut);

@@ -48,6 +48,7 @@ import { useCameraViewport } from './useCameraViewport.ts';
 import { useScenePersistence } from './useScenePersistence.ts';
 import { useReadingSurface } from './useReadingSurface.ts';
 import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
+import { createOmniBar } from './omniBar.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
@@ -78,6 +79,7 @@ interface Props {
   onOpenWorkshop?: () => void;
   workshopInstalled?: boolean;
   workshopOverlay?: unknown;
+  adapterBadge?: { tone: 'ok' | 'warn' | 'err'; count?: number };
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -85,6 +87,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const h = React.createElement;
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
+  const OmniBar = createOmniBar(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   type Session = ReturnType<typeof createObservation>;
   type ReadyProps = Props & {
@@ -98,7 +101,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, workshopInstalled, workshopOverlay }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, workshopInstalled, workshopOverlay, adapterBadge }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -142,6 +145,13 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [gravityFactors, setGravityFactorsState] = React.useState<readonly GravityFactor[]>(DEFAULT_GRAVITY_FACTORS);
     const [pinnedFocusReq, setPinnedFocusReq] = React.useState<string | undefined>(undefined);
     const [dockedReader, setDockedReader] = React.useState(true);
+    const [omniFocusSignal, setOmniFocusSignal] = React.useState(0);
+    const [highlightedStandaloneId, setHighlightedStandaloneId] = React.useState<string | undefined>(undefined);
+    const showOmniBar = !replay && Boolean(enterpriseConsoleUrl || native);
+    const focusOmniBar = () => {
+      if (menu) menuSet(null);
+      setOmniFocusSignal(n => n + 1);
+    };
     const status = deriveSourceStatus({ v, schedule, replaySourceNote: replay?.sourceNote, refreshing, pendingAction, slow });
     const { syncing, updating, waiting, blocked, tests, tasks, taskWarning, sourceNote, syncNote } = status;
     React.useEffect(() => {
@@ -452,7 +462,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     layout(() => { visitedDestination.current = replay?.destination; }, [replay?.destination]);
     useSurfaceKeyboard(React, { session, root, menu, detail, detailCount: details.length, reading, local: !!local, activeAxis,
       px: pr.px, results, pick, cursor, setCursor, returning, toggle, previous, open, visit,
-      toggleCompare: session.compare, hideTip: () => showTip(null) });
+      toggleCompare: session.compare, hideTip: () => showTip(null),
+      ...(showOmniBar ? { onFocusOmni: focusOmniBar } : {}) });
     React.useEffect(() => {
       if (menu === 'search') root.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     }, [cursor, query]);
@@ -481,7 +492,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
-      indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop });
+      indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop, adapterBadge,
+      ...(showOmniBar ? { onFocusOmni: focusOmniBar } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
     const legend = renderLegend({ h, v, nav, session, toggle, phone, local, whole, records, indexOpen, zoomAxis, setZoomAxis,
@@ -491,7 +503,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       axes: renderAxes({ h, local, whole, zoomAxis, setZoomAxis }), zoomOut, activeAxis, overview, toggleOverview,
       LanguagePicker, choice, dark, switchTheme, row, mine, mineReq, setMineReq, visit, status, schedule, playing, playButton,
       motion, allowMotion, pendingAction, send, RecordWindow, range: range.current, locateRecord, query, filterText, cursor,
-      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl, onOpenWorkshop });
+      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl, onOpenWorkshop, native, highlightedStandaloneId });
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
@@ -543,6 +555,20 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
+      showOmniBar && h(OmniBar, {
+        v,
+        search: (q: string) => session.search(q),
+        focusedReq,
+        language,
+        native,
+        searchMenuOpen: menu === 'search',
+        focusSignal: omniFocusSignal,
+        onVisit: (target: Target & { snippet?: string }) => visit(target),
+        onOpenStandalone: (taskId?: string) => {
+          setHighlightedStandaloneId(taskId);
+          menuSet('standalone');
+        }
+      }),
       menu && h('div', { className: 'wn-shade', onClick: close }), popover,
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
       // Mounted in the app root so its coordinates match the intent engine and

@@ -6,7 +6,7 @@ import { useColorScheme } from './shell/colorScheme.ts';
 import { createWorkspaceClient } from './session/viewClient.ts';
 import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
-import { createWorkshopStudio } from './shell/workshopStudio.ts';
+import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
 import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
 
@@ -33,8 +33,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       installed: false
     });
     const [workshopOpen, setWorkshopOpen] = React.useState(false);
+    const [checklistMode, setChecklistMode] = React.useState(false);
+    const [adapterBadge, setAdapterBadge] = React.useState<{ tone: 'ok' | 'warn' | 'err'; count?: number } | undefined>(undefined);
     const [metaTick, setMetaTick] = React.useState(0);
     const autoEnterWorkshopRef = React.useRef(false);
+    const autoCheckedDigestRef = React.useRef<string | null>(null);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
@@ -93,6 +96,44 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         .catch(() => { /* ignore when endpoint is unavailable or aborted */ });
       return () => ac.abort();
     }, [snapshot.state, readyVersion, readyDigest, metaTick]);
+    // Auto-open compact connection checklist ONLY when an installed enterprise
+    // adapter has unauthenticated or expired sources; otherwise stay tucked behind topbar trigger.
+    React.useEffect(() => {
+      if (snapshot.state !== 'ready' || !adapterMeta.consoleUrl) {
+        setAdapterBadge(undefined);
+        return;
+      }
+      const ac = new AbortController();
+      void fetch('/__worknerve_enterprise/capabilities', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: ac.signal
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then((caps: CapabilitiesPayload | null) => {
+          if (ac.signal.aborted || !caps) return;
+          const installed = caps.installation?.installed === true;
+          const authList = Array.isArray(caps.personalAuth) ? caps.personalAuth : [];
+          const pendingAuth = authList.filter(a => a.authMode !== 'public' && (a.status === 'action-required' || a.status === 'expired'));
+          const quarantined = caps.runtimeHealth?.quarantinedGroups?.length ?? 0;
+          const stale = caps.runtimeHealth?.sources?.filter(s => s.status === 'stale').length ?? 0;
+          if (quarantined > 0 || pendingAuth.some(a => a.status === 'expired')) {
+            setAdapterBadge({ tone: 'err', count: pendingAuth.length + quarantined });
+          } else if (pendingAuth.length > 0 || stale > 0 || !installed) {
+            setAdapterBadge({ tone: 'warn', count: pendingAuth.length + stale || undefined });
+          } else {
+            setAdapterBadge({ tone: 'ok' });
+          }
+          const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
+          if (installed && pendingAuth.length > 0 && autoCheckedDigestRef.current !== pkgKey) {
+            autoCheckedDigestRef.current = pkgKey;
+            setChecklistMode(true);
+            setWorkshopOpen(true);
+          }
+        })
+        .catch(() => {});
+      return () => ac.abort();
+    }, [snapshot.state, adapterMeta.consoleUrl, metaTick]);
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
@@ -102,14 +143,16 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
       dynamicLayers: adapterMeta.layers,
       enterpriseConsoleUrl: adapterMeta.consoleUrl,
-      onOpenWorkshop: adapterMeta.consoleUrl ? () => setWorkshopOpen(true) : undefined,
+      onOpenWorkshop: adapterMeta.consoleUrl ? () => { setChecklistMode(false); setWorkshopOpen(prev => !prev); } : undefined,
       workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
+      adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
       workshopOverlay: workshopOpen && adapterMeta.consoleUrl
         ? h(WorkshopStudio, {
-            onClose: () => { setWorkshopOpen(false); setMetaTick(n => n + 1); },
-            onGoToChat: native ? () => { setWorkshopOpen(false); native.exit(); } : undefined,
+            checklistMode,
+            onClose: () => { setWorkshopOpen(false); setChecklistMode(false); setMetaTick(n => n + 1); },
+            onGoToChat: native ? () => { setWorkshopOpen(false); setChecklistMode(false); native.exit(); } : undefined,
             onStartWorkshopChat: native && 'startWorkshopChat' in native
-              ? () => { setWorkshopOpen(false); (native as any).startWorkshopChat(); }
+              ? () => { setWorkshopOpen(false); setChecklistMode(false); (native as any).startWorkshopChat(); }
               : undefined,
             onSyncCompleted: () => setMetaTick(n => n + 1)
           })

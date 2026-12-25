@@ -99,3 +99,32 @@
 2. **交互式 IM（如 Mattermost 全功能收件箱/直接回复）独立立项边界**：
    - WorkNerve 保持以研发交付观察与时间线工作台为核心，企业 Adapter 严格保持 `readOnly: true`；`public.mattermost` 仅作为可选只读讨论线索来源。
    - 以“不再打开 MM 客户端”为目标的双向消息交互与受控回复能力不混入 WorkNerve 只读内核，留待独立项目/插件演进。
+
+## 6. 统一主干、独立三包与 DSH 原生深度融合决策（2026-12-25 维护者 `/grill-me` 确认）
+
+为消除早期原型中出现的双库拍扁胶水、假需求壳、重型前端大抽屉与硬编码身份偏差，维护者逐项确认以下 8 项正式工程决策，作为当前阶段及后续交付的权威基准（取代 §2.4 中“暂不演进 `nextgen.ts`”的临时过渡约束，同时对已有 R-101/NextGen 合成回归保持向后兼容）：
+
+1. **统一单一数据主干，废除双库全量拍扁胶水**：
+   - 升级 `packages/contracts/src/nextgen.ts` 与 `packages/contracts/src/adapter-sdk.ts`，以单一 SQLite WAL 存储（`enterprise-adapter.sqlite`）配合 `C08 KnowledgeGuard` 与统一 `BusinessContextService` 作为唯一授权消费主干；
+   - 彻底废除 `STANDALONE-TODO` 与 `ENTERPRISE-INIT` 假需求壳，原生承载一等 `standaloneTasks`、无阶段需求（允许空 `phases`）、属性级 `provenance`、`dataQuality`（`fresh`/`stale`/`quarantined`）、`candidateRelations` 歧义边与 `hostArtifacts` 宿主执行产物引用。
+2. **三层独立 DSH 插件包（无硬塞预设基础企业包）**：
+   - `@worknerve/dsh-plugin`：日常精简工作台底座（工作台 UI + 公共平台插件 + 统一 Business Context + 个人凭据 + 透明企业包视图，不含工作坊构建器）；
+   - `@worknerve/dsh-workshop-plugin`：独立可装卸接入工作坊插件（负责零 Playwright 依赖的纯 CDP 本地 Chrome/Edge L0/L1/L2 浏览器探索、L1 声明式配置 + **L2 自定义 TS/JS Connector/Mapper 工程编译与独立 Holdout/Oracle 验证器**、双网离线重绑定与插件打包）；
+   - `@worknerve-enterprise/<org>-adapter`：工作坊产出的独立标准 DSH 插件包（携带 `manifest.json`、编译后的 L2 自定义 Connector（如有）、独立验证报告 `ValidationReport` 与外部人工批准 SHA-256 摘要，在 DSH `插件 -> 已安装插件` 原生可见并可升级/回滚/卸载）。
+3. **动态主体身份去硬编码 + 移除重型大抽屉**：
+   - 移除 `cordis.patch.yml` 中的 `subject: zhou` 硬编码；运行时按当前连接源账号/本机身份动态绑定并严格按主体隔离授权分区，支持换号切换与 `leaveSpace` 原子清理；
+   - 移除重型全屏 `workshopStudio.ts` 抽屉；工作台首次进入在需要登录时仅展示轻量「连接清单」与透明已安装 Adapter 内容，工作坊审批打包与 Auth-A 凭据输入统一收敛为 DSH 对话内原生轻量确认/掩码弹窗。
+4. **底部常驻统一 Omni-Bar（融合 `Ctrl+K` 检索 + 直接发会话 + 双轨工作区路由）**：
+   - 底部轻量常驻输入栏同时承接对象检索定位（保留 P2 `I-04`）与直接发起原生 DSH 会话（`startSession(workspaceId, { prompt })`）；
+   - **双轨工作区路由**：纯需求观察、进度汇总或临时业务询问自动归入 WorkNerve 自动维护的专用观察工作区 **`WorkNerve 业务观察`**（`~/.dsh/worknerve/observation-workspace`），避免污染真实代码仓库工作区；仅在明确需要操作/排查具体代码仓库并命中本机项目文件夹时路由至对应真实项目工作区（支持下拉手动改选），首轮即自动绑定业务目标。
+5. **全局已有 DSH 会话 4 维客观识别**：
+   - 后台扫描本地已有 DSH 会话，综合 `git branch --show-current` / `git remote`、会话标题、会话内提及的需求/任务编号与工作区路径生成带依据的待确认关联推荐，在原生右侧栏 **`需求简要`**（`conversation.session.panel.section`）与工作台提供单条/批量确认，绝不静默错绑。
+6. **完整 T04 统一 Business Context 与宿主执行证据回流**：
+   - 通过 DSH 官方 `systemPrompt.context()` 自动注入精炼主目标上下文（含来源、时效、缺口限制与企业规范，撤权即空串 fail-closed）；
+   - `worknerve_current_business` 升级为有界按需图谱遍历（`traverse`）、属性级证据溯源（`evidence`）、4 态能力诊断（`capabilities`）与反馈入口（`feedback`）；
+   - DSH 会话轮次状态与工作区 git 分支/提交/PR/变更文件引用作为 `hostArtifacts` 回流业务地图，严格区别于企业正式完成态。
+7. **贯通 T06 / ED-07 / PER-002 / T05 全链路闭环**：
+   - 统一反馈入口自动分流为个人感知规则 `PER-002`（按主体持久化并支持撤权清理）与企业语义/映射异常 `ED-07`（脱敏候选 → `KnowledgeGuard` 按 `groupKey` 精准局部隔离 → 工作坊修订与独立验证器回放 → 升级恢复）；
+   - 接通升级失败自动回滚、失信摘要阻断（`known_bad_digests`）、双用户严格隔离与 `leaveSpace` 原子清理。
+8. **并行前端边界**：
+   - 保持工作台地图画布核心渲染与手势模块（`map/`、`camera/`、`layers/`）最小改动，仅通过干净的契约扩展与外围壳层对接，保障与并行前端工作台会话平滑合流。

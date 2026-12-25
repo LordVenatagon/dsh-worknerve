@@ -500,6 +500,85 @@ export type AdapterTestFixture = Readonly<{
 }>;
 
 /**
+ * L2 custom TS/JS Connector/Mapper module declaration inside an enterprise adapter package (ADR-0005 §2.2 & §6).
+ * Executed in isolated independent verification / child-process host boundaries with ReadPort-only access.
+ */
+export type CustomConnectorModuleSpec = Readonly<{
+  moduleId: string;
+  pluginId: string;
+  /** Safe relative module path inside the packaged enterprise adapter (e.g. 'connectors/selfbuilt-req.mjs'). */
+  entry: string;
+  exportName: string;
+  sha256: string;
+  language: 'esm' | 'ts';
+  description?: string;
+  groupKey: string;
+}>;
+
+/** Independent Holdout/Oracle validator case result attached to an enterprise adapter release. */
+export type AdapterValidationCaseResult = Readonly<{
+  caseId: string;
+  kind: 'positive' | 'counterexample' | 'security-gate' | 'schema-gate';
+  groupKey: string;
+  passed: boolean;
+  detail: string;
+}>;
+
+export type AdapterValidationReport = Readonly<{
+  reportVersion: '1';
+  packageId: string;
+  packageVersion: string;
+  manifestDigest: string;
+  validatedAt: string;
+  validatorMode: 'independent-subprocess' | 'independent-inprocess';
+  passed: boolean;
+  totalCases: number;
+  passedCases: number;
+  failedCases: number;
+  cases: readonly AdapterValidationCaseResult[];
+  limitations: readonly string[];
+}>;
+
+/** T03 PER-002 personal perception preference stored locally per subject (never enters shared enterprise manifest). */
+export type PersonalPerceptionRuleKind =
+  | 'mute-source'
+  | 'highlight-task-type'
+  | 'pin-target'
+  | 'label-alias'
+  | 'focus-filter';
+
+export type PersonalPerceptionRule = Readonly<{
+  ruleId: string;
+  subject: string;
+  kind: PersonalPerceptionRuleKind;
+  target: string;
+  value?: string;
+  reason: string;
+  confirmedAt: string;
+}>;
+
+/** T06 / ED-07 unified feedback triage record separating personal preferences from enterprise semantic defects. */
+export type FeedbackTriageCategory =
+  | 'personal-preference'
+  | 'enterprise-semantic-error'
+  | 'mapping-drift'
+  | 'correlation-error';
+
+export type FeedbackTriageRecord = Readonly<{
+  feedbackId: string;
+  subject: string;
+  category: FeedbackTriageCategory;
+  targetId?: string;
+  groupKey?: string;
+  summary: string;
+  sanitizedDetail: string;
+  status: 'confirmed-local' | 'quarantined' | 'resolved';
+  createdAt: string;
+  resolvedAt?: string;
+  resolutionNote?: string;
+}>;
+
+/**
  * Optional non-secret resource reference slot reserved for future System-level
  * Adapter outbound tool plugins (e.g. DB, SSH, workflow plugins). Execution
  * protocols remain deferred to the System Adapter phase; secrets are forbidden.
@@ -523,6 +602,8 @@ export type TrustedAssetPackageManifest = Readonly<{
   protocolVersion: string;
   sdkVersion: string;
   plugins: readonly Readonly<{ pluginId: string; pluginVersion: string }>[];
+  /** Optional L2 custom Connector/Mapper modules bundled with the enterprise package (zero inline secrets). */
+  customModules?: readonly CustomConnectorModuleSpec[];
   topology: readonly SourceTopologyInstance[];
   semantics: readonly SemanticDescriptor[];
   correlationRules: readonly CorrelationRuleSpec[];
@@ -843,6 +924,33 @@ export function validateAssetPackageManifest(
         typeof std.title !== 'string' || std.title.trim().length === 0 ||
         !Array.isArray(std.rules) || std.rules.length === 0) {
       return { ok: false, reason: 'invalid-enterprise-standard' };
+    }
+  }
+  if (m.customModules !== undefined) {
+    if (!Array.isArray(m.customModules)) return { ok: false, reason: 'invalid-custom-modules-array' };
+    const seenModules = new Set<string>();
+    for (let i = 0; i < m.customModules.length; i += 1) {
+      const mod = m.customModules[i];
+      if (!mod || typeof mod !== 'object' || Array.isArray(mod)) {
+        return { ok: false, reason: 'invalid-custom-module', path: `customModules[${i}]` };
+      }
+      if (!isValidIdentifier(mod.moduleId) || !isValidIdentifier(mod.pluginId) ||
+          !isValidIdentifier(mod.exportName) || !isValidIdentifier(mod.groupKey) ||
+          seenModules.has(mod.moduleId)) {
+        return { ok: false, reason: 'invalid-or-duplicate-custom-module', path: `customModules[${i}]` };
+      }
+      if (typeof mod.entry !== 'string' || mod.entry.length === 0 ||
+          mod.entry.startsWith('/') || mod.entry.startsWith('\\') || mod.entry.includes('..') ||
+          !/^[A-Za-z0-9._/-]+\.(?:mjs|js|ts)$/.test(mod.entry)) {
+        return { ok: false, reason: 'unsafe-custom-module-entry', path: `customModules[${i}].entry` };
+      }
+      if (!isValidSha256Digest(mod.sha256)) {
+        return { ok: false, reason: 'invalid-custom-module-sha256', path: `customModules[${i}].sha256` };
+      }
+      if (mod.language !== 'esm' && mod.language !== 'ts') {
+        return { ok: false, reason: 'invalid-custom-module-language', path: `customModules[${i}].language` };
+      }
+      seenModules.add(mod.moduleId);
     }
   }
   if (m.layers !== undefined) {

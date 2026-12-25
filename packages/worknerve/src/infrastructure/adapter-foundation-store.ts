@@ -133,6 +133,67 @@ export type PersistedSyncBatchInput = Readonly<{
   updatedAt: string;
 }>;
 
+export type PersistedQuarantineRecord = Readonly<{
+  groupKey: string;
+  reason: string;
+  feedbackId: string | null;
+  quarantinedAt: string;
+}>;
+
+export type PersistedPerceptionRuleRecord = Readonly<{
+  subject: string;
+  ruleId: string;
+  kind: string;
+  target: string;
+  value: string | null;
+  reason: string;
+  confirmedAt: string;
+}>;
+
+export type PersistedFeedbackRecord = Readonly<{
+  feedbackId: string;
+  subject: string;
+  category: string;
+  targetId: string | null;
+  groupKey: string | null;
+  summary: string;
+  sanitizedDetail: string;
+  status: 'confirmed-local' | 'quarantined' | 'resolved';
+  createdAt: string;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+}>;
+
+export type PersistedHostArtifactRecord = Readonly<{
+  subject: string;
+  artifactId: string;
+  sessionId: string;
+  workspaceId: string | null;
+  targetId: string;
+  kind: 'branch' | 'commit' | 'pr' | 'files';
+  label: string;
+  ref: string | null;
+  observedAt: string;
+}>;
+
+export type PersistedSourceHealthRecord = Readonly<{
+  subject: string;
+  sourceInstanceId: string;
+  status: 'fresh' | 'stale' | 'unknown';
+  lastObservedAt: string | null;
+  reason: string | null;
+  updatedAt: string;
+}>;
+
+export type PersistedScheduleHistoryRecord = Readonly<{
+  subject: string;
+  requirementId: string;
+  originalPlan: string;
+  currentPlan: string;
+  changesJson: string;
+  updatedAt: string;
+}>;
+
 export type AdapterFoundationStore = ReturnType<typeof createAdapterFoundationStore>;
 
 type Row = Readonly<Record<string, unknown>>;
@@ -271,6 +332,71 @@ function initBusinessSchema(businessDb: SqliteDatabaseLike): void {
       spec_json TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (subject, layer_id)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS knowledge_quarantines (
+      group_key TEXT PRIMARY KEY,
+      reason TEXT NOT NULL,
+      feedback_id TEXT,
+      quarantined_at TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS personal_perception_rules (
+      subject TEXT NOT NULL,
+      rule_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      target TEXT NOT NULL,
+      value TEXT,
+      reason TEXT NOT NULL,
+      confirmed_at TEXT NOT NULL,
+      PRIMARY KEY (subject, rule_id)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS feedback_triage (
+      feedback_id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      category TEXT NOT NULL,
+      target_id TEXT,
+      group_key TEXT,
+      summary TEXT NOT NULL,
+      sanitized_detail TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolution_note TEXT
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS host_artifacts (
+      subject TEXT NOT NULL,
+      artifact_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      workspace_id TEXT,
+      target_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      ref TEXT,
+      observed_at TEXT NOT NULL,
+      PRIMARY KEY (subject, artifact_id)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS source_health (
+      subject TEXT NOT NULL,
+      source_instance_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      last_observed_at TEXT,
+      reason TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (subject, source_instance_id)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS schedule_history (
+      subject TEXT NOT NULL,
+      requirement_id TEXT NOT NULL,
+      original_plan TEXT NOT NULL,
+      current_plan TEXT NOT NULL,
+      changes_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (subject, requirement_id)
     ) STRICT;
   `);
 
@@ -501,6 +627,146 @@ export function createAdapterFoundationStore(
 
   const deleteSubjectCheckpointsStmt = businessDb.prepare(`
     DELETE FROM source_checkpoints WHERE subject = ?
+  `);
+
+  const upsertQuarantineStmt = businessDb.prepare(`
+    INSERT INTO knowledge_quarantines (group_key, reason, feedback_id, quarantined_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(group_key) DO UPDATE SET
+      reason = excluded.reason,
+      feedback_id = excluded.feedback_id,
+      quarantined_at = excluded.quarantined_at
+  `);
+
+  const deleteQuarantineStmt = businessDb.prepare(`
+    DELETE FROM knowledge_quarantines WHERE group_key = ?
+  `);
+
+  const selectQuarantinesStmt = businessDb.prepare(`
+    SELECT group_key, reason, feedback_id, quarantined_at
+    FROM knowledge_quarantines
+    ORDER BY quarantined_at ASC, group_key ASC
+  `);
+
+  const upsertPerceptionRuleStmt = businessDb.prepare(`
+    INSERT INTO personal_perception_rules (subject, rule_id, kind, target, value, reason, confirmed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(subject, rule_id) DO UPDATE SET
+      kind = excluded.kind,
+      target = excluded.target,
+      value = excluded.value,
+      reason = excluded.reason,
+      confirmed_at = excluded.confirmed_at
+  `);
+
+  const deletePerceptionRuleStmt = businessDb.prepare(`
+    DELETE FROM personal_perception_rules WHERE subject = ? AND rule_id = ?
+  `);
+
+  const deleteSubjectPerceptionRulesStmt = businessDb.prepare(`
+    DELETE FROM personal_perception_rules WHERE subject = ?
+  `);
+
+  const selectSubjectPerceptionRulesStmt = businessDb.prepare(`
+    SELECT subject, rule_id, kind, target, value, reason, confirmed_at
+    FROM personal_perception_rules
+    WHERE subject = ?
+    ORDER BY confirmed_at ASC, rule_id ASC
+  `);
+
+  const upsertFeedbackStmt = businessDb.prepare(`
+    INSERT INTO feedback_triage (
+      feedback_id, subject, category, target_id, group_key,
+      summary, sanitized_detail, status, created_at, resolved_at, resolution_note
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(feedback_id) DO UPDATE SET
+      status = excluded.status,
+      resolved_at = excluded.resolved_at,
+      resolution_note = excluded.resolution_note
+  `);
+
+  const resolveFeedbackByGroupStmt = businessDb.prepare(`
+    UPDATE feedback_triage
+    SET status = 'resolved', resolved_at = ?, resolution_note = ?
+    WHERE group_key = ? AND status = 'quarantined'
+  `);
+
+  const selectFeedbackStmt = businessDb.prepare(`
+    SELECT feedback_id, subject, category, target_id, group_key,
+           summary, sanitized_detail, status, created_at, resolved_at, resolution_note
+    FROM feedback_triage
+    ORDER BY created_at DESC, feedback_id ASC
+  `);
+
+  const deleteSubjectFeedbackStmt = businessDb.prepare(`
+    DELETE FROM feedback_triage WHERE subject = ? AND category = 'personal-preference'
+  `);
+
+  const upsertHostArtifactStmt = businessDb.prepare(`
+    INSERT INTO host_artifacts (
+      subject, artifact_id, session_id, workspace_id, target_id, kind, label, ref, observed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(subject, artifact_id) DO UPDATE SET
+      session_id = excluded.session_id,
+      workspace_id = excluded.workspace_id,
+      target_id = excluded.target_id,
+      kind = excluded.kind,
+      label = excluded.label,
+      ref = excluded.ref,
+      observed_at = excluded.observed_at
+  `);
+
+  const selectSubjectHostArtifactsStmt = businessDb.prepare(`
+    SELECT subject, artifact_id, session_id, workspace_id, target_id, kind, label, ref, observed_at
+    FROM host_artifacts
+    WHERE subject = ?
+    ORDER BY observed_at DESC, artifact_id ASC
+  `);
+
+  const deleteSubjectHostArtifactsStmt = businessDb.prepare(`
+    DELETE FROM host_artifacts WHERE subject = ?
+  `);
+
+  const upsertSourceHealthStmt = businessDb.prepare(`
+    INSERT INTO source_health (subject, source_instance_id, status, last_observed_at, reason, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(subject, source_instance_id) DO UPDATE SET
+      status = excluded.status,
+      last_observed_at = COALESCE(excluded.last_observed_at, source_health.last_observed_at),
+      reason = excluded.reason,
+      updated_at = excluded.updated_at
+  `);
+
+  const selectSubjectSourceHealthStmt = businessDb.prepare(`
+    SELECT subject, source_instance_id, status, last_observed_at, reason, updated_at
+    FROM source_health
+    WHERE subject = ?
+    ORDER BY source_instance_id ASC
+  `);
+
+  const deleteSubjectSourceHealthStmt = businessDb.prepare(`
+    DELETE FROM source_health WHERE subject = ?
+  `);
+
+  const upsertScheduleHistoryStmt = businessDb.prepare(`
+    INSERT INTO schedule_history (subject, requirement_id, original_plan, current_plan, changes_json, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(subject, requirement_id) DO UPDATE SET
+      original_plan = excluded.original_plan,
+      current_plan = excluded.current_plan,
+      changes_json = excluded.changes_json,
+      updated_at = excluded.updated_at
+  `);
+
+  const selectSubjectScheduleHistoryStmt = businessDb.prepare(`
+    SELECT subject, requirement_id, original_plan, current_plan, changes_json, updated_at
+    FROM schedule_history
+    WHERE subject = ?
+    ORDER BY requirement_id ASC
+  `);
+
+  const deleteSubjectScheduleHistoryStmt = businessDb.prepare(`
+    DELETE FROM schedule_history WHERE subject = ?
   `);
 
   // Isolated Personal Credential DB prepared statements
@@ -786,6 +1052,11 @@ export function createAdapterFoundationStore(
       deleteSubjectLinkHintsStmt.run(subject);
       deleteSubjectCheckpointsStmt.run(subject);
       deleteSubjectPersonalLayersStmt.run(subject);
+      deleteSubjectPerceptionRulesStmt.run(subject);
+      deleteSubjectFeedbackStmt.run(subject);
+      deleteSubjectHostArtifactsStmt.run(subject);
+      deleteSubjectSourceHealthStmt.run(subject);
+      deleteSubjectScheduleHistoryStmt.run(subject);
     });
     runInTransaction(credentialDb, () => {
       deleteSubjectCredentialsStmt.run(subject);
@@ -799,10 +1070,222 @@ export function createAdapterFoundationStore(
       deleteSubjectLinkHintsStmt.run(subject);
       deleteSubjectCheckpointsStmt.run(subject);
       deleteSubjectPersonalLayersStmt.run(subject);
+      deleteSubjectPerceptionRulesStmt.run(subject);
+      deleteSubjectFeedbackStmt.run(subject);
+      deleteSubjectHostArtifactsStmt.run(subject);
+      deleteSubjectSourceHealthStmt.run(subject);
+      deleteSubjectScheduleHistoryStmt.run(subject);
     });
     runInTransaction(credentialDb, () => {
       deleteSubjectCredentialsStmt.run(subject);
     });
+  }
+
+  function saveQuarantine(record: PersistedQuarantineRecord): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertQuarantineStmt.run(record.groupKey, record.reason, record.feedbackId, record.quarantinedAt);
+    });
+  }
+
+  function clearQuarantine(groupKey: string, resolvedAt?: string, resolutionNote?: string): boolean {
+    ensureOpen();
+    return runInTransaction(businessDb, () => {
+      const res = deleteQuarantineStmt.run(groupKey);
+      if (resolvedAt) {
+        resolveFeedbackByGroupStmt.run(resolvedAt, resolutionNote ?? 'Resolved by adapter upgrade/replay', groupKey);
+      }
+      return Number(res.changes) > 0;
+    });
+  }
+
+  function loadQuarantines(): readonly PersistedQuarantineRecord[] {
+    ensureOpen();
+    const rows = selectQuarantinesStmt.all() as Row[];
+    return Object.freeze(rows.map(row => Object.freeze({
+      groupKey: asString(row.group_key, 'group_key'),
+      reason: asString(row.reason, 'reason'),
+      feedbackId: asNullableString(row.feedback_id, 'feedback_id'),
+      quarantinedAt: asString(row.quarantined_at, 'quarantined_at')
+    })));
+  }
+
+  function savePerceptionRule(record: PersistedPerceptionRuleRecord): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertPerceptionRuleStmt.run(
+        record.subject,
+        record.ruleId,
+        record.kind,
+        record.target,
+        record.value,
+        record.reason,
+        record.confirmedAt
+      );
+    });
+  }
+
+  function deletePerceptionRule(subject: string, ruleId: string): boolean {
+    ensureOpen();
+    return runInTransaction(businessDb, () => {
+      const res = deletePerceptionRuleStmt.run(subject, ruleId);
+      return Number(res.changes) > 0;
+    });
+  }
+
+  function loadPerceptionRules(subject: string): readonly PersistedPerceptionRuleRecord[] {
+    ensureOpen();
+    const rows = selectSubjectPerceptionRulesStmt.all(subject) as Row[];
+    return Object.freeze(rows.map(row => Object.freeze({
+      subject: asString(row.subject, 'subject'),
+      ruleId: asString(row.rule_id, 'rule_id'),
+      kind: asString(row.kind, 'kind'),
+      target: asString(row.target, 'target'),
+      value: asNullableString(row.value, 'value'),
+      reason: asString(row.reason, 'reason'),
+      confirmedAt: asString(row.confirmed_at, 'confirmed_at')
+    })));
+  }
+
+  function saveFeedback(record: PersistedFeedbackRecord): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertFeedbackStmt.run(
+        record.feedbackId,
+        record.subject,
+        record.category,
+        record.targetId,
+        record.groupKey,
+        record.summary,
+        record.sanitizedDetail,
+        record.status,
+        record.createdAt,
+        record.resolvedAt,
+        record.resolutionNote
+      );
+    });
+  }
+
+  function loadFeedback(): readonly PersistedFeedbackRecord[] {
+    ensureOpen();
+    const rows = selectFeedbackStmt.all() as Row[];
+    return Object.freeze(rows.map(row => {
+      const status = asString(row.status, 'status');
+      const normalizedStatus: PersistedFeedbackRecord['status'] =
+        status === 'confirmed-local' || status === 'quarantined' || status === 'resolved'
+          ? status
+          : 'quarantined';
+      return Object.freeze({
+        feedbackId: asString(row.feedback_id, 'feedback_id'),
+        subject: asString(row.subject, 'subject'),
+        category: asString(row.category, 'category'),
+        targetId: asNullableString(row.target_id, 'target_id'),
+        groupKey: asNullableString(row.group_key, 'group_key'),
+        summary: asString(row.summary, 'summary'),
+        sanitizedDetail: asString(row.sanitized_detail, 'sanitized_detail'),
+        status: normalizedStatus,
+        createdAt: asString(row.created_at, 'created_at'),
+        resolvedAt: asNullableString(row.resolved_at, 'resolved_at'),
+        resolutionNote: asNullableString(row.resolution_note, 'resolution_note')
+      });
+    }));
+  }
+
+  function saveHostArtifact(record: PersistedHostArtifactRecord): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertHostArtifactStmt.run(
+        record.subject,
+        record.artifactId,
+        record.sessionId,
+        record.workspaceId,
+        record.targetId,
+        record.kind,
+        record.label,
+        record.ref,
+        record.observedAt
+      );
+    });
+  }
+
+  function loadHostArtifacts(subject: string): readonly PersistedHostArtifactRecord[] {
+    ensureOpen();
+    const rows = selectSubjectHostArtifactsStmt.all(subject) as Row[];
+    return Object.freeze(rows.map(row => {
+      const kind = asString(row.kind, 'kind');
+      const normalizedKind: PersistedHostArtifactRecord['kind'] =
+        kind === 'branch' || kind === 'commit' || kind === 'pr' || kind === 'files' ? kind : 'files';
+      return Object.freeze({
+        subject: asString(row.subject, 'subject'),
+        artifactId: asString(row.artifact_id, 'artifact_id'),
+        sessionId: asString(row.session_id, 'session_id'),
+        workspaceId: asNullableString(row.workspace_id, 'workspace_id'),
+        targetId: asString(row.target_id, 'target_id'),
+        kind: normalizedKind,
+        label: asString(row.label, 'label'),
+        ref: asNullableString(row.ref, 'ref'),
+        observedAt: asString(row.observed_at, 'observed_at')
+      });
+    }));
+  }
+
+  function saveSourceHealth(record: PersistedSourceHealthRecord): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertSourceHealthStmt.run(
+        record.subject,
+        record.sourceInstanceId,
+        record.status,
+        record.lastObservedAt,
+        record.reason,
+        record.updatedAt
+      );
+    });
+  }
+
+  function loadSourceHealth(subject: string): readonly PersistedSourceHealthRecord[] {
+    ensureOpen();
+    const rows = selectSubjectSourceHealthStmt.all(subject) as Row[];
+    return Object.freeze(rows.map(row => {
+      const status = asString(row.status, 'status');
+      const normalizedStatus: PersistedSourceHealthRecord['status'] =
+        status === 'fresh' || status === 'stale' ? status : 'unknown';
+      return Object.freeze({
+        subject: asString(row.subject, 'subject'),
+        sourceInstanceId: asString(row.source_instance_id, 'source_instance_id'),
+        status: normalizedStatus,
+        lastObservedAt: asNullableString(row.last_observed_at, 'last_observed_at'),
+        reason: asNullableString(row.reason, 'reason'),
+        updatedAt: asString(row.updated_at, 'updated_at')
+      });
+    }));
+  }
+
+  function saveScheduleHistory(record: PersistedScheduleHistoryRecord): void {
+    ensureOpen();
+    runInTransaction(businessDb, () => {
+      upsertScheduleHistoryStmt.run(
+        record.subject,
+        record.requirementId,
+        record.originalPlan,
+        record.currentPlan,
+        record.changesJson,
+        record.updatedAt
+      );
+    });
+  }
+
+  function loadScheduleHistory(subject: string): readonly PersistedScheduleHistoryRecord[] {
+    ensureOpen();
+    const rows = selectSubjectScheduleHistoryStmt.all(subject) as Row[];
+    return Object.freeze(rows.map(row => Object.freeze({
+      subject: asString(row.subject, 'subject'),
+      requirementId: asString(row.requirement_id, 'requirement_id'),
+      originalPlan: asString(row.original_plan, 'original_plan'),
+      currentPlan: asString(row.current_plan, 'current_plan'),
+      changesJson: asString(row.changes_json, 'changes_json'),
+      updatedAt: asString(row.updated_at, 'updated_at')
+    })));
   }
 
   function savePersonalLayer(subject: string, layerId: string, specJson: string, updatedAt: string): void {
@@ -925,6 +1408,20 @@ export function createAdapterFoundationStore(
     savePersonalLayer,
     deletePersonalLayer,
     loadPersonalLayers,
+    saveQuarantine,
+    clearQuarantine,
+    loadQuarantines,
+    savePerceptionRule,
+    deletePerceptionRule,
+    loadPerceptionRules,
+    saveFeedback,
+    loadFeedback,
+    saveHostArtifact,
+    loadHostArtifacts,
+    saveSourceHealth,
+    loadSourceHealth,
+    saveScheduleHistory,
+    loadScheduleHistory,
     saveCredential,
     deleteCredential,
     deleteSubjectCredentials,

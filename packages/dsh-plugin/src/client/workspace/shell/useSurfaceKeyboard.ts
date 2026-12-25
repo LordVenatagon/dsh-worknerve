@@ -32,13 +32,14 @@ export interface SurfaceKeyboardInput {
   visit: (t: Target) => void;
   toggleCompare: (t: Target) => void;
   hideTip: () => void;
+  onFocusOmni?: () => void;
 }
 
 export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboardInput) {
   const { session, root, menu, detail, detailCount, returning } = input;
   const layout = React.useLayoutEffect ?? React.useEffect;
   const navKeys = (e: KeyboardEvent) => {
-    const { reading, local, activeAxis, px, results, pick, setCursor, toggle, previous, open, visit, toggleCompare, hideTip } = input;
+    const { reading, local, activeAxis, px, results, pick, setCursor, toggle, previous, open, visit, toggleCompare, hideTip, onFocusOmni } = input;
     const key = e.key;
     const picker = (e.target as Element).closest('.wn-language');
     if (picker && (picker.querySelector('[role=menu]') || ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key))) return;
@@ -50,7 +51,10 @@ export function useSurfaceKeyboard(React: WorkbenchReact, input: SurfaceKeyboard
       if (e.shiftKey && e.target === options[0]) end?.focus();
       else if (!e.shiftKey && e.target === end) options[0]?.focus();
       else return;
-    } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'k') toggle('search');
+    } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'k') {
+      if (onFocusOmni) onFocusOmni();
+      else toggle('search');
+    }
     else if (key === 'Escape') { hideTip(); previous(); }
     else if (menu === 'search') {
       if (key === 'ArrowDown' || key === 'ArrowUp') setCursor(i => Math.max(0, Math.min(results.length - 1, i + (key === 'ArrowDown' ? 1 : -1))));

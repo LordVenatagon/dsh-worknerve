@@ -119,14 +119,22 @@ export interface HeaderProps {
   connection: unknown;
   playButton: () => unknown;
   onOpenWorkshop?: () => void;
+  adapterBadge?: { tone: 'ok' | 'warn' | 'err'; count?: number };
+  onFocusOmni?: () => void;
 }
 
 export function renderPrimaryHeader(p: HeaderProps) {
   const { h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName, setWorkScope,
     activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
-    indexOpen, setIndex, rootWidth, connection, playButton, scenes, onOpenWorkshop } = p;
+    indexOpen, setIndex, rootWidth, connection, playButton, scenes, onOpenWorkshop, adapterBadge, onFocusOmni } = p;
   const c = nav.c;
   const hasBack = !!(nav.stack.length || c.key) && !local && !whole;
+  const standaloneCount = v.snapshot.standaloneTasks?.length ?? 0;
+  const staleCount = v.snapshot.dataQuality?.staleSources?.length ?? 0;
+  const quarantinedCount = v.snapshot.dataQuality?.quarantinedGroups?.length ?? 0;
+  const candidateRelCount = v.snapshot.candidateRelations?.length ?? 0;
+  const qualityIssuesCount = staleCount + quarantinedCount + candidateRelCount;
+  const qualityTone = quarantinedCount > 0 ? 'err' : staleCount > 0 ? 'warn' : 'info';
   const toSession = native && h('button', { type: 'button', 'aria-label': msg('返回会话'),
     'data-exit-workspace': '', onClick: () => { flush(); native.exit(); } }, msg('会话'));
   const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
@@ -142,10 +150,19 @@ export function renderPrimaryHeader(p: HeaderProps) {
         language === 'en' ? 'Map' : c.filter === 'active' ? '业务' : activeFilter?.[1] ?? '业务',
         language !== 'en' && c.filter === 'active' && h('span', null, '地图'), icon(h, 'chevron-down', 15)),
     connection,
-    onOpenWorkshop && h('button', { type: 'button', className: 'wn-mode', 'data-open-workshop': '',
-      'aria-label': msg('Adapter 与凭据'), onClick: onOpenWorkshop }, msg('Adapter')),
+    standaloneCount > 0 && h('button', { type: 'button', className: 'wn-mode', 'data-standalone-toggle': '',
+      'aria-expanded': menu === 'standalone', 'aria-label': msg('独立待办') + ' ' + standaloneCount,
+      onClick: () => toggle('standalone') }, icon(h, 'task', 14), h('b', null, standaloneCount)),
+    qualityIssuesCount > 0 && h('button', { type: 'button', className: 'wn-mode wn-quality-btn ' + qualityTone,
+      'data-quality-toggle': '', 'aria-expanded': menu === 'quality',
+      'aria-label': msg('数据质量与候选关系'), onClick: () => toggle('quality') },
+      icon(h, 'alert', 14), h('b', null, qualityIssuesCount)),
+    onOpenWorkshop && h('button', { type: 'button', className: 'wn-mode wn-adapter-trigger', 'data-open-workshop': '',
+      'aria-label': msg('Adapter 与凭据'), onClick: onOpenWorkshop },
+      adapterBadge && h('i', { className: 'wn-status-dot ' + adapterBadge.tone, 'aria-hidden': true }),
+      msg('Adapter')),
     h('span', { className: 'wn-fill' }),
-    control(h, 'search', msg('搜索'), () => toggle('search')),
+    control(h, 'search', msg('搜索'), () => onFocusOmni ? onFocusOmni() : toggle('search')),
     mine && h('button', { type: 'button', 'data-mine-toggle': '', 'aria-expanded': menu === 'mine',
       'aria-label': msg('我的工作：') + mine.name + '，' + mine.current.length + msg(' 项现在'),
       onClick: () => toggle('mine') }, icon(h, 'person', 19), !!mine.current.length && h('b', null, mine.current.length)),
@@ -180,8 +197,20 @@ export function renderPrimaryHeader(p: HeaderProps) {
     scopeName && h('button', { type: 'button', className: 'wn-mode wn-scope-active', 'data-work-scope-clear': '',
       'aria-label': scopeName + ' · ' + msg('返回全图'), onClick: () => setWorkScope(undefined) },
       icon(h, 'person'), scopeName, icon(h, 'close')),
+    standaloneCount > 0 && h('button', { type: 'button', className: 'wn-mode', 'data-standalone-toggle': '',
+      'aria-expanded': menu === 'standalone',
+      'data-tip': msg('查看不隶属任何需求的独立待办任务'),
+      onClick: () => toggle('standalone') },
+      icon(h, 'task', 15), msg('独立待办'), h('b', null, standaloneCount)),
+    qualityIssuesCount > 0 && h('button', { type: 'button', className: 'wn-mode wn-quality-btn ' + qualityTone,
+      'data-quality-toggle': '', 'aria-expanded': menu === 'quality',
+      'data-tip': msg('查看陈旧来源、KnowledgeGuard 局部隔离与待确认候选关系'),
+      onClick: () => toggle('quality') },
+      icon(h, 'alert', 15),
+      quarantinedCount > 0 ? msg('局部隔离') : staleCount > 0 ? msg('来源陈旧') : msg('候选关系'),
+      h('b', null, qualityIssuesCount)),
     h('span', { className: 'wn-fill' }),
-    h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': msg('搜索') },
+    !onFocusOmni && h('button', { className: 'wn-search', type: 'button', onClick: () => toggle('search'), 'aria-label': msg('搜索') },
       icon(h, 'search', 18), h('span', null, msg('搜索需求、任务、人员或证据')), h('kbd', null, 'Ctrl K')),
     h('button', { type: 'button', className: 'wn-updated', onClick: () => showSummary({ kind: 'activity' }),
       'aria-label': msg('业务动态') + (changes.size ? ' · ' + changes.size + msg(' 条需求 · ') + unread.size + msg(' 条未查看') : ''),
@@ -189,9 +218,13 @@ export function renderPrimaryHeader(p: HeaderProps) {
       icon(h, 'activity'), h('span', null, msg('动态')), changes.size > 0 && h('b', null, unread.size,
         h('span', null, msg(' 条未读')))),
     v.snapshot.sourceRevision < 4 && playButton(),
-    onOpenWorkshop && h('button', { type: 'button', className: 'wn-mode', 'data-open-workshop': '',
+    onOpenWorkshop && h('button', { type: 'button', className: 'wn-mode wn-adapter-trigger', 'data-open-workshop': '',
       'aria-label': msg('Adapter 与凭据'), 'data-tip': msg('查看已安装企业 Adapter 内容、配置个人凭据与同步'),
-      onClick: onOpenWorkshop }, icon(h, 'branch', 15), msg('Adapter 与凭据')),
+      onClick: onOpenWorkshop },
+      adapterBadge && h('i', { className: 'wn-status-dot ' + adapterBadge.tone, 'aria-hidden': true }),
+      icon(h, 'branch', 15),
+      msg('Adapter'),
+      adapterBadge?.count ? h('b', null, adapterBadge.count) : null),
     connection,
     scenes && scenes.items.length <= 1 && renderNewSceneButton(h, scenes.canCreate, scenes.onCreate),
     h(LanguagePicker, { choice }),

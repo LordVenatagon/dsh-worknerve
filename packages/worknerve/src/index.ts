@@ -4,8 +4,15 @@ export {
   evaluateRecoveryGate, admitAtGate, RECOVERY_GATE_VERSION, createNextGenWorkspaceRuntime,
   openPersistentAdapterFoundation, createScopedHttpTransport, createWorkshopSession,
   assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, rebindSubstrateForIntranet, planWorkshopUpdate, validateSafeRollback,
-  computeManifestDigest, createConfluencePlugin, createGitLabPlugin, createJenkinsPlugin, createICalendarPlugin, createGitHubPlugin, createMattermostPlugin, projectCustomLayers, projectEnterpriseToNextGen,
+  computeManifestDigest, createConfluencePlugin, createGitLabPlugin, createJenkinsPlugin, createICalendarPlugin, createGitHubPlugin, createMattermostPlugin, projectCustomLayers, projectEnterpriseToNextGen, createUnifiedBusinessContext,
   type ManagedRecoveryOptions, type ManagedRuntimeOptions, type RuntimePorts,
+  type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseEdge, type BusinessTraverseNode,
+  type BusinessTraverseOptions, type BusinessTraverseResult, type InstallWithRollbackResult,
+  type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult,
+  type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult,
+  type PersistedAssetHistoryRecord, type PersistedFeedbackRecord, type PersistedHostArtifactRecord,
+  type PersistedPerceptionRuleRecord, type PersistedQuarantineRecord, type PersistedScheduleHistoryRecord,
+  type PersistedSourceCheckpoint, type PersistedSourceHealthRecord,
   type ProjectCustomLayersInput, type ProjectedLayerItem, type ProjectedLayerView,
   type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type ProjectEnterpriseToNextGenOptions,
   type InstalledPackageSummary, type LocalCredentialStatusSummary, type PersistentAdapterFoundation,
@@ -24,6 +31,5 @@ export {
   type ICalendarPluginOptions, type IcsFeedParseOptions, type IcsFeedParseResult,
   type IcsFeedParser, type IcsParsedDay, type IcsParsedEntry,
   type CorrelationSnapshot, type MultiHopChain, type ResolvedRelation,
-  type BoundSourceInstance, type OpenPluginRegistry,
-  type PersistedAssetHistoryRecord, type PersistedSourceCheckpoint
+  type BoundSourceInstance, type OpenPluginRegistry
 } from './composition/index.ts';

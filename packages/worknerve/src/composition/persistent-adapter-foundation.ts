@@ -38,7 +38,13 @@ import {
 import {
   DEFAULT_CHECKPOINT_SCOPE_KEY,
   type PersistedAssetHistoryRecord,
+  type PersistedFeedbackRecord,
+  type PersistedHostArtifactRecord,
+  type PersistedPerceptionRuleRecord,
+  type PersistedQuarantineRecord,
+  type PersistedScheduleHistoryRecord,
   type PersistedSourceCheckpoint,
+  type PersistedSourceHealthRecord,
   type PersistedSyncedEntityInput,
   type PersistedSyncedLinkHintInput
 } from '../infrastructure/adapter-foundation-store.ts';
@@ -678,7 +684,19 @@ export async function openPersistentAdapterFoundation(
       return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
     const res = await base.syncInstancePage(params);
-    if (!res.ok) return res;
+    if (!res.ok) {
+      if (base.broker.isAuthorized(params.subject, params.accessEpoch, params.generation)) {
+        store.saveSourceHealth({
+          subject: params.subject,
+          sourceInstanceId: params.binding.sourceInstanceId,
+          status: 'stale',
+          lastObservedAt: null,
+          reason: res.error.message ?? res.error.code,
+          updatedAt: nowIso()
+        });
+      }
+      return res;
+    }
 
     // Re-check authorization right before committing to durable storage.
     if (!base.broker.isAuthorized(params.subject, params.accessEpoch, params.generation)) {
@@ -687,6 +705,14 @@ export async function openPersistentAdapterFoundation(
 
     const mapped = res.value.mapped;
     const updatedAt = nowIso();
+    store.saveSourceHealth({
+      subject: params.subject,
+      sourceInstanceId: params.binding.sourceInstanceId,
+      status: 'fresh',
+      lastObservedAt: updatedAt,
+      reason: null,
+      updatedAt
+    });
     const entities: PersistedSyncedEntityInput[] = [
       ...(mapped.requirements ?? []).map(serializeEntity),
       ...(mapped.tasks ?? []).map(serializeEntity),
@@ -932,6 +958,192 @@ export async function openPersistentAdapterFoundation(
     return store.markDigestKnownBad(digest, markOptions);
   }
 
+  function quarantineGroup(groupKey: string, reason: string, feedbackId?: string): PersistedQuarantineRecord {
+    ensureOpen();
+    const record: PersistedQuarantineRecord = Object.freeze({
+      groupKey,
+      reason,
+      feedbackId: feedbackId ?? null,
+      quarantinedAt: nowIso()
+    });
+    store.saveQuarantine(record);
+    return record;
+  }
+
+  function clearQuarantine(groupKey: string, resolutionNote?: string): boolean {
+    ensureOpen();
+    return store.clearQuarantine(groupKey, nowIso(), resolutionNote);
+  }
+
+  function listQuarantines(): readonly PersistedQuarantineRecord[] {
+    ensureOpen();
+    return store.loadQuarantines();
+  }
+
+  function upsertPerceptionRule(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    rule: Readonly<{ ruleId: string; kind: string; target: string; value?: string; reason: string }>
+  ): AdapterResult<PersistedPerceptionRuleRecord> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    const record: PersistedPerceptionRuleRecord = Object.freeze({
+      subject,
+      ruleId: rule.ruleId,
+      kind: rule.kind,
+      target: rule.target,
+      value: rule.value ?? null,
+      reason: rule.reason,
+      confirmedAt: nowIso()
+    });
+    store.savePerceptionRule(record);
+    return { ok: true, value: record };
+  }
+
+  function deletePerceptionRule(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    ruleId: string
+  ): AdapterResult<Readonly<{ deleted: boolean }>> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: Object.freeze({ deleted: store.deletePerceptionRule(subject, ruleId) }) };
+  }
+
+  function listPerceptionRules(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly PersistedPerceptionRuleRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.loadPerceptionRules(subject) };
+  }
+
+  function saveFeedbackRecord(record: PersistedFeedbackRecord): void {
+    ensureOpen();
+    store.saveFeedback(record);
+  }
+
+  function listFeedbackRecords(): readonly PersistedFeedbackRecord[] {
+    ensureOpen();
+    return store.loadFeedback();
+  }
+
+  function recordHostArtifact(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    artifact: Readonly<{
+      artifactId: string;
+      sessionId: string;
+      workspaceId?: string;
+      targetId: string;
+      kind: 'branch' | 'commit' | 'pr' | 'files';
+      label: string;
+      ref?: string;
+      observedAt?: string;
+    }>
+  ): AdapterResult<PersistedHostArtifactRecord> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    const record: PersistedHostArtifactRecord = Object.freeze({
+      subject,
+      artifactId: artifact.artifactId,
+      sessionId: artifact.sessionId,
+      workspaceId: artifact.workspaceId ?? null,
+      targetId: artifact.targetId,
+      kind: artifact.kind,
+      label: artifact.label,
+      ref: artifact.ref ?? null,
+      observedAt: artifact.observedAt ?? nowIso()
+    });
+    store.saveHostArtifact(record);
+    return { ok: true, value: record };
+  }
+
+  function listHostArtifacts(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly PersistedHostArtifactRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.loadHostArtifacts(subject) };
+  }
+
+  function recordSourceHealth(
+    subject: string,
+    sourceInstanceId: string,
+    status: 'fresh' | 'stale' | 'unknown',
+    reason?: string
+  ): void {
+    ensureOpen();
+    const at = nowIso();
+    store.saveSourceHealth({
+      subject,
+      sourceInstanceId,
+      status,
+      lastObservedAt: status === 'fresh' ? at : null,
+      reason: reason ?? null,
+      updatedAt: at
+    });
+  }
+
+  function listSourceHealth(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly PersistedSourceHealthRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.loadSourceHealth(subject) };
+  }
+
+  function saveScheduleHistory(
+    subject: string,
+    requirementId: string,
+    originalPlan: string,
+    currentPlan: string,
+    changesJson: string
+  ): void {
+    ensureOpen();
+    store.saveScheduleHistory({
+      subject,
+      requirementId,
+      originalPlan,
+      currentPlan,
+      changesJson,
+      updatedAt: nowIso()
+    });
+  }
+
+  function listScheduleHistory(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly PersistedScheduleHistoryRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.loadScheduleHistory(subject) };
+  }
+
   function close(): void {
     if (closed) return;
     closed = true;
@@ -990,6 +1202,20 @@ export async function openPersistentAdapterFoundation(
     listInstalledPackages,
     listAssetHistory,
     markDigestKnownBad,
+    quarantineGroup,
+    clearQuarantine,
+    listQuarantines,
+    upsertPerceptionRule,
+    deletePerceptionRule,
+    listPerceptionRules,
+    saveFeedbackRecord,
+    listFeedbackRecords,
+    recordHostArtifact,
+    listHostArtifacts,
+    recordSourceHealth,
+    listSourceHealth,
+    saveScheduleHistory,
+    listScheduleHistory,
     close
   });
 }

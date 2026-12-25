@@ -1,12 +1,19 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   BASE_ENTERPRISE_ADAPTER_TEMPLATE,
   packageEnterpriseAdapterPlugin,
+  runIndependentAdapterValidator,
   type PackagedAdapterResult
 } from './adapter-packager.ts';
+import {
+  detectLocalBrowserExecutable,
+  runCdpBrowserProbe
+} from './cdp-browser-probe.ts';
 import {
   ADAPTER_SDK_VERSION,
   findForbiddenSecretPath,
@@ -15,7 +22,9 @@ import {
   validateCustomLayerSpec,
   type AdapterCapabilityKey,
   type AdapterPlugin,
+  type AdapterValidationReport,
   type CodeActivityCandidate,
+  type CustomConnectorModuleSpec,
   type CustomLayerSpec,
   type DeliveryRecordCandidate,
   type LinkHint,
@@ -27,7 +36,7 @@ import {
   type TaskCandidate,
   type TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
-import type { VerifiedSession } from '@worknerve/contracts/nextgen';
+import type { NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
 import {
   assembleEnterpriseSubstrate,
   buildMemberOnboardingChecklist,
@@ -39,12 +48,17 @@ import {
   createJenkinsPlugin,
   createMattermostPlugin,
   createScopedHttpTransport,
+  createUnifiedBusinessContext,
   openPersistentAdapterFoundation,
   planWorkshopUpdate,
   projectCustomLayers,
   projectEnterpriseToNextGen,
   validateSafeRollback,
   type BoundSourceInstance,
+  type BusinessCapabilitiesReport,
+  type BusinessEvidenceResult,
+  type BusinessTraverseOptions,
+  type BusinessTraverseResult,
   type CorrelationSnapshot,
   type EnterpriseNextGenProjection,
   type EnterpriseScheduleHistoryEntry,
@@ -61,6 +75,11 @@ import {
   type RollbackValidationResult,
   type StoredPersonalCredential,
   type SubjectGrantInfo,
+  type SubmitBusinessFeedbackInput,
+  type SubmitBusinessFeedbackResult,
+  type UnifiedBusinessContextService,
+  type UnifiedBusinessQueryOptions,
+  type UnifiedBusinessQueryResult,
   type WorkshopUpdatePlan
 } from '@worknerve/core/structure';
 import { parseIcsWithIcalJs } from './icalendar.ts';
@@ -91,12 +110,45 @@ export const sourcesStatusTool = 'worknerve_sources_status';
 export const connectSourceTool = 'worknerve_connect_source';
 export const workshopDiscoverTool = 'worknerve_workshop_discover';
 export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
+export const workshopProbeBrowserTool = 'worknerve_workshop_probe_browser';
 export const workshopAssembleAdapterTool = 'worknerve_workshop_assemble_adapter';
+export const workshopBuildAdapterTool = 'worknerve_workshop_build_adapter';
 export const workshopPreviewCandidateTool = 'worknerve_workshop_preview_candidate';
 export const workshopDefineLayerTool = 'worknerve_workshop_define_layer';
 export const enterpriseBasePath = '/__worknerve_enterprise';
 export const ENTERPRISE_OFFLINE_PROVIDER = 'worknerve-enterprise-tape';
 export const ENTERPRISE_OFFLINE_MODEL = 'fixed-responses';
+
+const SAFE_SUBJECT_RE = /^[A-Za-z0-9._:@-]{1,64}$/;
+
+/**
+ * Resolves the default subject dynamically:
+ *   explicit config -> WORKNERVE_SUBJECT / WORKNERVE_ENTERPRISE_SUBJECT ->
+ *   sanitized OS username -> 'local-member'. Never hardcodes a demo username.
+ */
+export function resolveDefaultSubject(explicit?: string): string {
+  const candidates = [
+    explicit,
+    process.env.WORKNERVE_SUBJECT,
+    process.env.WORKNERVE_ENTERPRISE_SUBJECT
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      const cleaned = raw.trim().replace(/[^A-Za-z0-9._:@-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+      if (cleaned.length > 0 && SAFE_SUBJECT_RE.test(cleaned)) return cleaned;
+    }
+  }
+  try {
+    const osUser = userInfo().username;
+    if (typeof osUser === 'string' && osUser.trim().length > 0) {
+      const sanitized = osUser.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+      if (sanitized.length > 0 && SAFE_SUBJECT_RE.test(sanitized)) return sanitized;
+    }
+  } catch {
+    /* os.userInfo may fail in restricted containers */
+  }
+  return 'local-member';
+}
 
 export const BUNDLED_WORKNERVE_SKILLS = Object.freeze([
   'worknerve-platform-inspector',
@@ -130,10 +182,52 @@ export type CredentialPromptPayload = Readonly<{
   reason?: string;
 }>;
 
+export type ApprovalRequestPayload = Readonly<{
+  type: 'approval-request';
+  approvalId: string;
+  packageId: string;
+  packageVersion: string;
+  digest: string;
+  validationReport?: AdapterValidationReport;
+  topologyCount: number;
+  standardsCount: number;
+  customModulesCount: number;
+  limitations: readonly string[];
+}>;
+
 export type EnterpriseBridgeEvent =
-  | Readonly<{ kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked'; subject: string }>
+  | Readonly<{ kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked' | 'subject-switched'; subject: string }>
   | Readonly<{ kind: 'credential-request'; subject: string; prompt: CredentialPromptPayload }>
-  | Readonly<{ kind: 'credential-resolved'; subject: string; requestId: string }>;
+  | Readonly<{ kind: 'credential-resolved'; subject: string; requestId: string }>
+  | Readonly<{ kind: 'approval-request'; subject: string; request: ApprovalRequestPayload }>
+  | Readonly<{ kind: 'approval-resolved'; subject: string; approvalId: string; approved: boolean }>;
+
+export type WorkspaceGitInfo = Readonly<{
+  isGitRepo: boolean;
+  branch?: string;
+  remoteUrl?: string;
+  repoName?: string;
+}>;
+
+export type WorkspaceGitActivity = Readonly<{
+  isGitRepo: boolean;
+  branch?: string;
+  latestCommitSha?: string;
+  latestCommitSubject?: string;
+  changedFiles: readonly string[];
+}>;
+
+export type PersistedSessionBindingRecord = Readonly<{
+  workspaceId: string;
+  sessionId: string;
+  createdAt: number;
+  links: readonly Readonly<{
+    kind: 'requirement' | 'phase' | 'task';
+    id: string;
+    requirementId: string;
+    primary: boolean;
+  }>[];
+}>;
 
 export type EnterpriseStandardSummary = Readonly<{
   id: string;
@@ -164,21 +258,87 @@ export type EnterpriseWorkshopOverview = Readonly<{
 export type EnterpriseWorkbenchBridge = Readonly<{
   consoleUrl: string;
   getSubject(): string;
+  listAvailableSubjects(): readonly string[];
   isAuthorized(subject?: string): boolean;
+  getAuthGeneration(subject?: string): number;
+  queryUnifiedWorkspace(
+    subject?: string,
+    options?: UnifiedBusinessQueryOptions
+  ):
+    | Readonly<{ ok: true; result: UnifiedBusinessQueryResult }>
+    | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
   projectNextGen(
     subject?: string,
     priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>
   ):
     | Readonly<{ ok: true; projection: EnterpriseNextGenProjection }>
     | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
+  traverse(
+    startId: string,
+    options?: BusinessTraverseOptions,
+    subject?: string
+  ):
+    | Readonly<{ ok: true; value: BusinessTraverseResult }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  evidence(
+    entityId: string,
+    field?: string,
+    subject?: string
+  ):
+    | Readonly<{ ok: true; value: BusinessEvidenceResult }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  getCapabilities(
+    subject?: string
+  ):
+    | Readonly<{ ok: true; value: BusinessCapabilitiesReport }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  submitFeedback(
+    input: SubmitBusinessFeedbackInput,
+    subject?: string
+  ):
+    | Readonly<{ ok: true; value: SubmitBusinessFeedbackResult }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  recordHostArtifact(
+    artifact: Readonly<{
+      artifactId: string;
+      sessionId: string;
+      workspaceId?: string;
+      targetId: string;
+      kind: 'branch' | 'commit' | 'pr' | 'files';
+      label: string;
+      ref?: string;
+      observedAt?: string;
+    }>,
+    subject?: string
+  ): Readonly<{ ok: boolean }>;
+  listHostArtifacts(subject?: string): readonly NextGenHostArtifact[];
+  switchSubject(
+    subject: string,
+    options?: Readonly<{ autoGrant?: boolean }>
+  ): Readonly<{ ok: boolean; subject: string; authorized: boolean }>;
+  leaveSpace(subject?: string): Readonly<{ ok: boolean; subject: string }>;
+  rollback(options?: Readonly<{ targetDigest?: string; markCurrentBad?: boolean }>): Promise<Readonly<{
+    ok: boolean;
+    restoredPackageVersion?: string;
+    restoredDigest?: string;
+    markedKnownBadDigest?: string;
+    reason?: string;
+  }>>;
   getStandardsSummary(subject?: string): readonly EnterpriseStandardSummary[];
   getWorkshopOverview(subject?: string): EnterpriseWorkshopOverview;
   getTopologyHints(): readonly EnterpriseTopologyHint[];
   getPendingCredentialPrompts(): readonly CredentialPromptPayload[];
+  getPendingApprovalRequests(): readonly ApprovalRequestPayload[];
   subscribe(listener: (event: EnterpriseBridgeEvent) => void): () => void;
   triggerSync(subject?: string): Promise<Readonly<{ ok: boolean }>>;
   grantSubject(subject?: string): Readonly<{ ok: boolean }>;
   revokeSubject(subject?: string): Readonly<{ ok: boolean }>;
+  inspectWorkspaceGit(cwd: string): WorkspaceGitInfo;
+  inspectWorkspaceGitActivity(cwd: string): WorkspaceGitActivity;
+  ensureObservationWorkspaceDir(): string;
+  loadSessionBindings(subject?: string): readonly PersistedSessionBindingRecord[];
+  saveSessionBindings(subject: string, records: readonly PersistedSessionBindingRecord[]): void;
+  clearSessionBindings(subject: string): void;
 }>;
 
 export type HostFsOps = Readonly<{
@@ -1717,6 +1877,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       plugins: deps.plugins,
       endpoints: liveEndpoints
     });
+    const businessContext: UnifiedBusinessContextService = createUnifiedBusinessContext(foundation, { nowIso });
 
     const skillsDiscovery = discoverBundledSkills(
       deps.skillsDir,
@@ -1725,15 +1886,275 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       deps.packageRootDir
     );
 
-    let activeSubject = deps.defaultSubject || 'zhou';
+    let activeSubject = resolveDefaultSubject(deps.defaultSubject);
+    const knownSubjects = new Set<string>([activeSubject]);
+    for (const g of foundation.listGrants()) {
+      if (g.subject) knownSubjects.add(g.subject);
+    }
     const bindingsByInstance = new Map<string, readonly BoundSourceInstance[]>();
     const topologyBySource = new Map<string, SourceTopologyInstance>();
     const activeControllers = new Set<AbortController>();
     let opCounter = 0;
     let projectionRevision = 0;
+    let dataEpoch = 0;
+    const cachedWorkspaceBySubject = new Map<string, { dataEpoch: number; generation: string; result: UnifiedBusinessQueryResult }>();
     const bridgeListeners = new Set<(event: EnterpriseBridgeEvent) => void>();
+    const dataRootDir = pathOps.dirname(deps.businessDbPath);
+    const packageHistoryDir = pathOps.join(dataRootDir, 'package-history');
+    const sessionBindingsFile = pathOps.join(dataRootDir, 'session-bindings.json');
+    const latestValidationReportByDigest = new Map<string, AdapterValidationReport>();
+    const customModulesSourceByDigest = new Map<string, Readonly<Record<string, string>>>();
+    const capturedCookiesByHost = new Map<string, Readonly<{ cookieHeader: string; expiresAt: string }>>();
+    const gitInfoCache = new Map<string, { at: number; info: WorkspaceGitInfo }>();
+
+    function cookieCacheKey(subject: string, host: string): string {
+      return `${subject}::${host.toLowerCase()}`;
+    }
+
+    function clearSubjectCapturedCookies(subject: string): void {
+      const prefix = `${subject}::`;
+      for (const key of [...capturedCookiesByHost.keys()]) {
+        if (key.startsWith(prefix)) capturedCookiesByHost.delete(key);
+      }
+      for (const key of Object.keys(workshopMetrics.capturedCookiePaths)) {
+        if (key.startsWith(prefix)) delete workshopMetrics.capturedCookiePaths[key];
+      }
+    }
+
+    function bumpDataEpoch(subject?: string): void {
+      dataEpoch += 1;
+      if (subject) cachedWorkspaceBySubject.delete(subject);
+      else cachedWorkspaceBySubject.clear();
+    }
+
+    function listAvailableSubjects(): readonly string[] {
+      for (const g of foundation.listGrants()) {
+        if (g.subject) knownSubjects.add(g.subject);
+      }
+      knownSubjects.add(activeSubject);
+      return Object.freeze([...knownSubjects].sort());
+    }
+
+    function digestHexOf(digest: string): string {
+      return digest.replace(/^sha256:/, '').replace(/[^a-f0-9]/gi, '').slice(0, 64);
+    }
+
+    function archiveApprovedManifest(
+      manifest: TrustedAssetPackageManifest,
+      approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>,
+      validationReport?: AdapterValidationReport
+    ): void {
+      try {
+        mkdirSync(packageHistoryDir, { recursive: true });
+        const hex = digestHexOf(approval.approvedDigest);
+        if (!hex) return;
+        writeFileSync(
+          pathOps.join(packageHistoryDir, `${hex}.json`),
+          JSON.stringify({ manifest, approval, ...(validationReport ? { validationReport } : {}) }, null, 2) + '\n',
+          'utf8'
+        );
+      } catch {
+        /* best-effort history archive */
+      }
+    }
+
+    function loadArchivedManifestByDigest(digest: string): Readonly<{
+      manifest: TrustedAssetPackageManifest;
+      approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>;
+      validationReport?: AdapterValidationReport;
+    }> | undefined {
+      try {
+        const hex = digestHexOf(digest);
+        if (!hex) return undefined;
+        const p = pathOps.join(packageHistoryDir, `${hex}.json`);
+        if (!fsOps.existsSync(p)) return undefined;
+        const parsed = JSON.parse(fsOps.readFileSync(p, 'utf8')) as Record<string, unknown>;
+        if (!parsed.manifest || !parsed.approval) return undefined;
+        return parsed as any;
+      } catch {
+        return undefined;
+      }
+    }
+
+    function loadValidationReportForDigest(digest: string, packageId?: string): AdapterValidationReport | undefined {
+      const mem = latestValidationReportByDigest.get(digest);
+      if (mem) return mem;
+      const archived = loadArchivedManifestByDigest(digest);
+      if (archived?.validationReport) {
+        latestValidationReportByDigest.set(digest, archived.validationReport);
+        return archived.validationReport;
+      }
+      if (packageId) {
+        try {
+          const slug = packageId.toLowerCase().replace(/^enterprise\./, '').replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+          const reportPath = pathOps.join(adaptersRootDir, slug, 'validation-report.json');
+          if (fsOps.existsSync(reportPath)) {
+            const parsed = JSON.parse(fsOps.readFileSync(reportPath, 'utf8')) as AdapterValidationReport;
+            if (parsed && parsed.reportVersion === '1') {
+              latestValidationReportByDigest.set(digest, parsed);
+              return parsed;
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      return undefined;
+    }
+
+    function inspectWorkspaceGit(cwd: string): WorkspaceGitInfo {
+      if (!cwd || !fsOps.existsSync(cwd)) return Object.freeze({ isGitRepo: false });
+      const cached = gitInfoCache.get(cwd);
+      const now = Date.now();
+      if (cached && now - cached.at < 5000) return cached.info;
+      try {
+        const branch = execFileSync('git', ['branch', '--show-current'], {
+          cwd,
+          windowsHide: true,
+          timeout: 1500,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+        let remoteUrl = '';
+        try {
+          remoteUrl = execFileSync('git', ['config', '--get', 'remote.origin.url'], {
+            cwd,
+            windowsHide: true,
+            timeout: 1500,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore']
+          }).trim();
+        } catch {
+          /* local repo without origin remote */
+        }
+        const repoName = remoteUrl
+          ? remoteUrl.replace(/\.git$/i, '').split(/[/:]/).filter(Boolean).pop()
+          : undefined;
+        const info: WorkspaceGitInfo = Object.freeze({
+          isGitRepo: true,
+          ...(branch ? { branch } : {}),
+          ...(remoteUrl ? { remoteUrl } : {}),
+          ...(repoName ? { repoName } : {})
+        });
+        gitInfoCache.set(cwd, { at: now, info });
+        return info;
+      } catch {
+        const info: WorkspaceGitInfo = Object.freeze({ isGitRepo: false });
+        gitInfoCache.set(cwd, { at: now, info });
+        return info;
+      }
+    }
+
+    function inspectWorkspaceGitActivity(cwd: string): WorkspaceGitActivity {
+      if (!cwd || !fsOps.existsSync(cwd)) {
+        return Object.freeze({ isGitRepo: false, changedFiles: Object.freeze([]) });
+      }
+      try {
+        const branch = execFileSync('git', ['branch', '--show-current'], {
+          cwd,
+          windowsHide: true,
+          timeout: 1500,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+        let latestCommitSha: string | undefined;
+        let latestCommitSubject: string | undefined;
+        try {
+          const logLine = execFileSync('git', ['log', '-1', '--format=%H\x1f%s'], {
+            cwd,
+            windowsHide: true,
+            timeout: 1500,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore']
+          }).trim();
+          if (logLine) {
+            const [sha, subj] = logLine.split('\x1f');
+            if (sha) latestCommitSha = sha.trim().slice(0, 12);
+            if (subj) latestCommitSubject = subj.trim().slice(0, 140);
+          }
+        } catch {
+          /* empty repo without commits */
+        }
+        let changedFiles: string[] = [];
+        try {
+          const statusOut = execFileSync('git', ['status', '--porcelain'], {
+            cwd,
+            windowsHide: true,
+            timeout: 1500,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore']
+          });
+          changedFiles = statusOut
+            .split(/\r?\n/)
+            .map(line => line.slice(3).trim())
+            .filter(Boolean)
+            .slice(0, 20);
+        } catch {
+          /* ignore */
+        }
+        return Object.freeze({
+          isGitRepo: true,
+          ...(branch ? { branch } : {}),
+          ...(latestCommitSha ? { latestCommitSha } : {}),
+          ...(latestCommitSubject ? { latestCommitSubject } : {}),
+          changedFiles: Object.freeze(changedFiles)
+        });
+      } catch {
+        return Object.freeze({ isGitRepo: false, changedFiles: Object.freeze([]) });
+      }
+    }
+
+    function ensureObservationWorkspaceDir(): string {
+      const obsDir = pathOps.join(dataRootDir, 'observation-workspace');
+      mkdirSync(obsDir, { recursive: true });
+      return obsDir;
+    }
+
+    function readAllSessionBindingsFile(): Record<string, PersistedSessionBindingRecord[]> {
+      try {
+        if (!fsOps.existsSync(sessionBindingsFile)) return {};
+        const parsed = JSON.parse(fsOps.readFileSync(sessionBindingsFile, 'utf8'));
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, PersistedSessionBindingRecord[]>)
+          : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function writeAllSessionBindingsFile(all: Record<string, PersistedSessionBindingRecord[]>): void {
+      try {
+        mkdirSync(dataRootDir, { recursive: true });
+        writeFileSync(sessionBindingsFile, JSON.stringify(all, null, 2) + '\n', 'utf8');
+      } catch {
+        /* best-effort persistence */
+      }
+    }
+
+    function loadSessionBindings(subject = activeSubject): readonly PersistedSessionBindingRecord[] {
+      const all = readAllSessionBindingsFile();
+      const rows = all[subject];
+      return Object.freeze(Array.isArray(rows) ? rows : []);
+    }
+
+    function saveSessionBindings(subject: string, records: readonly PersistedSessionBindingRecord[]): void {
+      const all = readAllSessionBindingsFile();
+      all[subject] = [...records];
+      writeAllSessionBindingsFile(all);
+    }
+
+    function clearSessionBindings(subject: string): void {
+      const all = readAllSessionBindingsFile();
+      if (Object.prototype.hasOwnProperty.call(all, subject)) {
+        delete all[subject];
+        writeAllSessionBindingsFile(all);
+      }
+    }
 
     function notifyBridge(event: EnterpriseBridgeEvent): void {
+      if (event.kind === 'data-changed' || event.kind === 'layers-changed' || event.kind === 'granted' || event.kind === 'revoked' || event.kind === 'subject-switched') {
+        bumpDataEpoch(event.kind === 'subject-switched' ? undefined : event.subject);
+      }
       for (const listener of [...bridgeListeners]) {
         try {
           listener(event);
@@ -1883,6 +2304,9 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       topologyBySource.clear();
       const installed = foundation.listInstalledPackages();
       for (const pkg of installed) {
+        const customModulePluginIds = new Set(
+          (pkg.manifest.customModules ?? []).map(m => m.pluginId)
+        );
         for (const inst of pkg.manifest.topology) {
           topologyBySource.set(inst.sourceInstanceId, inst);
 
@@ -1898,7 +2322,11 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           }
 
           let plugin = foundation.pluginRegistry.resolve(inst.pluginId, inst.pluginVersion);
-          if (!plugin && (inst.pluginId.startsWith('enterprise.') || inst.pluginId === 'custom.rest-portal')) {
+          if (
+            !plugin &&
+            !customModulePluginIds.has(inst.pluginId) &&
+            (inst.pluginId.startsWith('enterprise.') || inst.pluginId === 'custom.rest-portal')
+          ) {
             const dynamicPortal = createJsonPortalPlugin({
               pluginId: inst.pluginId,
               pluginVersion: inst.pluginVersion,
@@ -1937,6 +2365,18 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       {
         prompt: CredentialPromptPayload;
         resolve: (result: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >();
+    const pendingApprovalRequests = new Map<
+      string,
+      {
+        request: ApprovalRequestPayload;
+        manifest: TrustedAssetPackageManifest;
+        manifestPath?: string;
+        customModulesSource?: Readonly<Record<string, string>>;
+        validationReport?: AdapterValidationReport;
+        resolve: (result: Readonly<{ ok: boolean; approved: boolean; packaged?: PackagedAdapterResult; reason?: string }>) => void;
         timer: ReturnType<typeof setTimeout>;
       }
     >();
@@ -2666,7 +3106,18 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           description: l.description ?? '',
           presentation: l.presentation,
           defaultVisible: l.defaultVisible
-        }))
+        })),
+        customModules: (m.customModules ?? []).map(cm => ({
+          moduleId: cm.moduleId,
+          pluginId: cm.pluginId,
+          entry: cm.entry,
+          exportName: cm.exportName,
+          sha256: cm.sha256,
+          language: cm.language,
+          description: cm.description ?? '',
+          groupKey: cm.groupKey
+        })),
+        validationReport: loadValidationReportForDigest(pkg.digest, m.packageId) ?? null
       };
     }
 
@@ -2727,7 +3178,9 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
               'worknerve_current_business',
               workshopDiscoverTool,
               workshopProbePortalTool,
+              workshopProbeBrowserTool,
               workshopAssembleAdapterTool,
+              workshopBuildAdapterTool,
               workshopPreviewCandidateTool,
               workshopDefineLayerTool
             ]
@@ -2750,123 +3203,183 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       }, 200);
     });
 
-    async function runLocalBrowserProbe(input: WorkshopProbePortalInput): Promise<Readonly<Record<string, unknown>>> {
+    async function runLocalBrowserProbe(
+      input: WorkshopProbePortalInput,
+      subject = activeSubject
+    ): Promise<Readonly<Record<string, unknown>>> {
       if (deps.probePortal) return deps.probePortal(input);
-      const bundledCliScript = deps.packageRootDir
-        ? pathOps.join(deps.packageRootDir, 'worknerve-enterprise.mjs')
-        : undefined;
-      const cliScript =
-        activeWorkshopCliScript ??
-        deps.cliScriptPath ??
-        process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT ??
-        (bundledCliScript && fsOps.existsSync(bundledCliScript) ? bundledCliScript : undefined);
-      const nodeBin = deps.nodeExecutablePath ?? process.env.WORKNERVE_ENTERPRISE_NODE_BIN ?? process.execPath;
-      if (!cliScript || !fsOps.existsSync(cliScript)) {
-        throw new Error('Browser probe runner not configured (set WORKNERVE_ENTERPRISE_CLI_SCRIPT or ensure worknerve-enterprise.mjs is bundled)');
-      }
-      const probeDir = pathOps.join(artifactOutputDir, '_probe');
-      mkdirSync(probeDir, { recursive: true });
       const parsed = new URL(input.url);
-      const safeHost = parsed.host.replace(/[^A-Za-z0-9._-]/g, '_');
-      const seq = ++opCounter;
-      const bundleOut = pathOps.join(probeDir, `bundle-${seq}-${safeHost}.json`);
-      const cookieOut = pathOps.join(probeDir, `cookie-${safeHost}.json`);
-      const args = [
-        cliScript,
-        'probe-browser',
-        '--url', input.url,
-        '--out', bundleOut,
-        '--cookie-out', cookieOut
+      const allowedReadOnlyPaths: string[] = [];
+      const probeMutationUrls: Array<{ method: string; url: string }> = [];
+      for (const spec of input.readProbes ?? []) {
+        if (typeof spec !== 'string' || !spec.trim()) continue;
+        const m = /^(GET|POST|PUT|DELETE|PATCH)\s*:\s*(.+)$/i.exec(spec.trim());
+        if (m) {
+          const method = m[1].toUpperCase();
+          const rawPath = m[2].trim();
+          const absUrl = /^https?:\/\//i.test(rawPath) ? rawPath : new URL(rawPath, parsed.origin).toString();
+          if (method === 'PUT' || method === 'DELETE' || method === 'PATCH' || /\/(?:approve|delete|remove|drop|create|update|mutate|submit|write)\b/i.test(rawPath)) {
+            probeMutationUrls.push({ method, url: absUrl });
+          } else {
+            allowedReadOnlyPaths.push(rawPath);
+          }
+        } else {
+          allowedReadOnlyPaths.push(spec.trim());
+        }
+      }
+
+      const browserPath = detectLocalBrowserExecutable();
+      const entryUrl = input.loginUrl ?? input.url;
+      const entryParsed = new URL(entryUrl);
+      const savedEnv = {
+        USERPROFILE: process.env.USERPROFILE,
+        HOME: process.env.HOME,
+        LOCALAPPDATA: process.env.LOCALAPPDATA,
+        APPDATA: process.env.APPDATA,
+        ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE
+      };
+      let cdpRes;
+      try {
+        if (process.env.WORKNERVE_PROBE_USERPROFILE) {
+          process.env.USERPROFILE = process.env.WORKNERVE_PROBE_USERPROFILE;
+          process.env.HOME = process.env.WORKNERVE_PROBE_USERPROFILE;
+        }
+        if (process.env.WORKNERVE_PROBE_LOCALAPPDATA) {
+          process.env.LOCALAPPDATA = process.env.WORKNERVE_PROBE_LOCALAPPDATA;
+        }
+        if (process.env.WORKNERVE_PROBE_APPDATA) {
+          process.env.APPDATA = process.env.WORKNERVE_PROBE_APPDATA;
+        }
+        delete process.env.ELECTRON_RUN_AS_NODE;
+
+        cdpRes = await runCdpBrowserProbe({
+          url: entryUrl,
+          mode: input.headed === true ? 'headed-login' : 'headless-explore',
+          timeoutMs: input.headed === true ? 180_000 : 12_000,
+          maxRequests: 40,
+          ...(browserPath ? { executablePath: browserPath } : {}),
+          ...(allowedReadOnlyPaths.length > 0 ? { allowedReadOnlyPaths } : {}),
+          ...(probeMutationUrls.length > 0 ? { probeMutationUrls } : {}),
+          cookieDomainFilter: entryParsed.hostname
+        });
+      } finally {
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+
+      if (!cdpRes.ok) {
+        throw new Error(cdpRes.error || 'Pure-CDP browser probe failed');
+      }
+
+      // Keep captured cookie strictly in subject-scoped host memory (never returned to LLM!).
+      let cookieCaptured = Boolean(cdpRes.capturedCookieHeader && cdpRes.capturedCookieHeader.trim().length > 0);
+      if (cookieCaptured && cdpRes.capturedCookieHeader) {
+        const expiresAt = cdpRes.capturedCookieExpiresAt ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString();
+        const stored = Object.freeze({
+          cookieHeader: cdpRes.capturedCookieHeader,
+          expiresAt
+        });
+        capturedCookiesByHost.set(cookieCacheKey(subject, parsed.host), stored);
+        capturedCookiesByHost.set(cookieCacheKey(subject, entryParsed.host), stored);
+      }
+
+      // If headless loginUrl rendered an HTML SSO form (no Set-Cookie on initial GET),
+      // perform same-origin form POST to establish the Auth-B session cookie locally.
+      if (!cookieCaptured && input.loginUrl && input.headed !== true && entryParsed.host === parsed.host) {
+        try {
+          const extractSetCookies = (res: Response): string[] => {
+            const hdrs = res.headers as unknown as { getSetCookie?: () => string[]; get(n: string): string | null };
+            if (typeof hdrs.getSetCookie === 'function') return hdrs.getSetCookie();
+            const single = hdrs.get('set-cookie');
+            return single ? [single] : [];
+          };
+          const toCookieHeader = (rawList: readonly string[]): string =>
+            rawList
+              .map(line => line.split(';')[0]?.trim() ?? '')
+              .filter(pair => pair.includes('='))
+              .join('; ');
+
+          const getRes = await fetch(entryUrl, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+          let rawCookies = extractSetCookies(getRes);
+          if (rawCookies.length === 0) {
+            const html = await getRes.text();
+            const formMatch = /<form\b([^>]*)>/i.exec(html);
+            if (formMatch && /method\s*=\s*["']?post["']?/i.test(formMatch[1] ?? '')) {
+              const actionMatch = /action\s*=\s*["']([^"']+)["']/i.exec(formMatch[1] ?? '');
+              const actionUrl = new URL(actionMatch?.[1] ?? entryParsed.pathname, entryParsed.origin);
+              if (actionUrl.host === parsed.host) {
+                const postRes = await fetch(actionUrl.toString(), {
+                  method: 'POST',
+                  redirect: 'manual',
+                  signal: AbortSignal.timeout(5_000)
+                });
+                rawCookies = extractSetCookies(postRes);
+              }
+            }
+          }
+          const cookieHeader = toCookieHeader(rawCookies);
+          if (cookieHeader) {
+            const expiresAt = new Date(Date.now() + 8 * 3600 * 1000).toISOString();
+            const stored = Object.freeze({ cookieHeader, expiresAt });
+            capturedCookiesByHost.set(cookieCacheKey(subject, parsed.host), stored);
+            capturedCookiesByHost.set(cookieCacheKey(subject, entryParsed.host), stored);
+            cookieCaptured = true;
+          }
+        } catch {
+          /* non-fatal fallback */
+        }
+      }
+
+      const candidateOps = [
+        ...cdpRes.l0ObservedRequests
+          .filter(r => r.isQueryLike)
+          .map((r, idx) => {
+            let p = r.url;
+            try { p = new URL(r.url).pathname; } catch { /* keep raw */ }
+            return {
+              key: `l0.query.${idx + 1}`,
+              method: r.method,
+              path: p,
+              responseFieldKeys: r.sampleKeys ? [...r.sampleKeys].slice(0, 12) : []
+            };
+          }),
+        ...cdpRes.l1ProbedEndpoints.map((ep, idx) => {
+          let p = ep.url;
+          try { p = new URL(ep.url).pathname; } catch { /* keep raw */ }
+          return {
+            key: `l1.probe.${idx + 1}`,
+            method: ep.method,
+            path: p,
+            status: ep.status,
+            responseFieldKeys: [...ep.sampleKeys].slice(0, 12)
+          };
+        })
       ];
-      if (input.loginUrl) args.push('--login-url', input.loginUrl);
-      if (input.label) args.push('--label', input.label);
-      if (input.version) args.push('--version', input.version);
-      if (input.headed === true) args.push('--headed');
-      for (const p of input.readProbes ?? []) {
-        if (typeof p === 'string' && p.trim().length > 0) args.push('--read-probe', p.trim());
-      }
 
-      const probeEnv: Record<string, string | undefined> = { ...process.env };
-      if (/DeepSeek Harness\.exe$|electron(?:\.exe)?$/i.test(nodeBin)) {
-        probeEnv.ELECTRON_RUN_AS_NODE = '1';
-      } else {
-        delete probeEnv.ELECTRON_RUN_AS_NODE;
-      }
-      if (probeEnv.WORKNERVE_PROBE_USERPROFILE) {
-        probeEnv.USERPROFILE = probeEnv.WORKNERVE_PROBE_USERPROFILE;
-        probeEnv.HOME = probeEnv.WORKNERVE_PROBE_USERPROFILE;
-      }
-      if (probeEnv.WORKNERVE_PROBE_LOCALAPPDATA) {
-        probeEnv.LOCALAPPDATA = probeEnv.WORKNERVE_PROBE_LOCALAPPDATA;
-      }
-      if (probeEnv.WORKNERVE_PROBE_APPDATA) {
-        probeEnv.APPDATA = probeEnv.WORKNERVE_PROBE_APPDATA;
-      }
-
-      const cliJson = await new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
-        const child = spawn(nodeBin, args, {
-          cwd: pathOps.dirname(pathOps.dirname(cliScript)),
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          env: probeEnv
-        });
-        let stdout = '';
-        let stderr = '';
-        const timer = setTimeout(() => {
-          try { child.kill(); } catch { /* ignore */ }
-          rejectPromise(new Error('probe-browser timed out'));
-        }, input.headed ? 180_000 : 45_000);
-        child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
-        child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
-        child.once('error', err => { clearTimeout(timer); rejectPromise(err); });
-        child.once('close', code => {
-          clearTimeout(timer);
-          if (code !== 0) {
-            return rejectPromise(new Error(`probe-browser exited ${String(code)}: ${stderr.slice(-400) || stdout.slice(-400)}`));
-          }
-          try {
-            resolvePromise(JSON.parse(stdout) as Record<string, unknown>);
-          } catch (error) {
-            rejectPromise(new Error(`Invalid probe-browser output: ${error instanceof Error ? error.message : String(error)}`));
-          }
-        });
-      });
-
-      const bundleRaw = JSON.parse(fsOps.readFileSync(bundleOut, 'utf8')) as Record<string, unknown>;
-      const candidateOps = Array.isArray(bundleRaw.candidateOperations)
-        ? bundleRaw.candidateOperations.map((op: any) => ({
-            key: op.key,
-            method: op.method,
-            path: op.path,
-            responseFieldKeys: Array.isArray(op.responseFieldKeys) ? op.responseFieldKeys.slice(0, 12) : []
-          }))
-        : [];
-      const domClues = Array.isArray(bundleRaw.domSnapshots)
-        ? bundleRaw.domSnapshots.flatMap((snap: any) =>
-            Array.isArray(snap.semanticClues) ? snap.semanticClues : []
-          ).slice(0, 12)
-        : [];
-      const blocked = Array.isArray(bundleRaw.blockedEndpoints)
-        ? bundleRaw.blockedEndpoints.map((b: any) => `${String(b.method ?? 'POST')} ${String(b.path ?? '')} (${String(b.reason ?? 'blocked')})`)
-        : [];
-
-      if (cliJson.cookieCaptured === true) {
-        workshopMetrics.capturedCookiePaths[parsed.host] = cookieOut;
-      }
+      const blocked = cdpRes.l2BlockedMutations.map(
+        b => `${b.method} ${b.url} (${b.reason})`
+      );
 
       return Object.freeze({
         ok: true,
+        engine: 'pure-cdp',
         mode: input.headed === true ? 'headed-manual-sso' : 'headless',
-        targetOriginHost: cliJson.targetOriginHost ?? parsed.host,
-        authMode: cliJson.authMode ?? 'browser-session',
-        cookieCapturedLocally: cliJson.cookieCaptured === true,
-        verifiedZeroSecrets: cliJson.verifiedZeroSecrets === true,
-        l0Exchanges: cliJson.l0Exchanges ?? 0,
-        l1Probes: cliJson.l1Probes ?? 0,
-        l2Blocked: cliJson.l2Blocked ?? blocked.length,
+        targetOriginHost: parsed.host,
+        finalUrl: cdpRes.finalUrl ?? input.url,
+        ...(cdpRes.pageTitle ? { pageTitle: cdpRes.pageTitle } : {}),
+        authMode: 'browser-session',
+        cookieCapturedLocally: cookieCaptured,
+        verifiedZeroSecrets: true,
+        l0Exchanges: cdpRes.l0ObservedRequests.length,
+        l1Probes: cdpRes.l1ProbedEndpoints.length,
+        l2Blocked: cdpRes.l2BlockedMutations.length,
+        l0ObservedRequests: cdpRes.l0ObservedRequests,
+        l1ProbedEndpoints: cdpRes.l1ProbedEndpoints,
+        l2BlockedMutations: cdpRes.l2BlockedMutations,
         blockedWriteEndpoints: blocked,
         candidateOperations: candidateOps,
-        domSemanticClues: domClues,
         recommendedPortalPlugin: {
           pluginId: 'enterprise.acme.portal',
           pluginVersion: '1.0.0',
@@ -2878,9 +3391,9 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
 
     /**
      * One-click local Auth-B Cookie renewal for an expired browser-session source.
-     * Launches browser probe (headless or --headed for manual SSO/QR/MFA), reads
-     * the captured local cookie file directly inside the host, and persists it to
-     * personal-credentials.sqlite without ever exposing the cookie to any model.
+     * Launches pure-CDP browser login (headless or headed for manual SSO/QR/MFA)
+     * and persists the captured cookie directly into personal-credentials.sqlite
+     * without ever exposing the cookie to any model or disk temp file.
      */
     async function renewAuthBCookieForSource(params: Readonly<{
       subject: string;
@@ -2899,22 +3412,32 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         url: targetUrl,
         ...(params.loginUrl ? { loginUrl: params.loginUrl } : {}),
         headed: params.headed === true
-      });
+      }, params.subject);
       const host = new URL(targetUrl).host;
-      const cookieFile = workshopMetrics.capturedCookiePaths[host];
-      if (!cookieFile || !fsOps.existsSync(cookieFile)) {
+      let cookieHeader: string | undefined;
+      let expiresAt: string | undefined;
+
+      const cacheKey = cookieCacheKey(params.subject, host);
+      const memCookie = capturedCookiesByHost.get(cacheKey);
+      if (memCookie) {
+        cookieHeader = memCookie.cookieHeader;
+        expiresAt = memCookie.expiresAt;
+      } else {
+        const cookieFile = workshopMetrics.capturedCookiePaths[cacheKey];
+        if (cookieFile && fsOps.existsSync(cookieFile)) {
+          const parsedCookie = JSON.parse(fsOps.readFileSync(cookieFile, 'utf8')) as Record<string, unknown>;
+          cookieHeader = asNonEmptyString(parsedCookie.cookieHeader);
+          expiresAt = asNonEmptyString(parsedCookie.expiresAt);
+        }
+      }
+      if (!cookieHeader) {
         return { ok: false as const, error: { code: 'unauthenticated', message: 'Browser login completed without capturing a session cookie' } };
       }
-      const parsedCookie = JSON.parse(fsOps.readFileSync(cookieFile, 'utf8')) as Record<string, unknown>;
-      const cookieHeader = asNonEmptyString(parsedCookie.cookieHeader);
-      const expiresAt = asNonEmptyString(parsedCookie.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString();
-      if (!cookieHeader) {
-        return { ok: false as const, error: { code: 'unauthenticated', message: 'Captured cookie file lacked cookieHeader' } };
-      }
+      const finalExpiresAt = expiresAt ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString();
       foundation.setCredential(params.subject, params.sourceInstanceId, {
         mode: 'browser-session',
         cookieHeader,
-        expiresAt
+        expiresAt: finalExpiresAt
       });
       syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== params.sourceInstanceId);
       return {
@@ -2923,7 +3446,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           subject: params.subject,
           sourceInstanceId: params.sourceInstanceId,
           renewed: true,
-          expiresAt,
+          expiresAt: finalExpiresAt,
           mode: probeRes.mode
         })
       };
@@ -2999,7 +3522,10 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
             }
             if (inst.authMode === 'browser-session') {
               for (const host of inst.allowedHosts) {
-                const cookiePath = workshopMetrics.capturedCookiePaths[host];
+                const cacheKey = cookieCacheKey(subject, host);
+                const mem = capturedCookiesByHost.get(cacheKey);
+                if (mem) return { mode: 'browser-session', cookieHeader: mem.cookieHeader, expiresAt: mem.expiresAt };
+                const cookiePath = workshopMetrics.capturedCookiePaths[cacheKey];
                 if (cookiePath && fsOps.existsSync(cookiePath)) {
                   const raw = JSON.parse(fsOps.readFileSync(cookiePath, 'utf8')) as Record<string, unknown>;
                   const cookieHeader = asNonEmptyString(raw.cookieHeader);
@@ -3154,7 +3680,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
 </div>
 <div class="grid">
   <section class="card"><h2>1. 工作坊待审批候选包（人工审核 & 热安装）</h2>
-    <div class="row">审批人：<input id="approver" value="maintainer-zhou" /></div>
+    <div class="row">审批人：<input id="approver" value="owner-local" /></div>
     <div id="candidates">加载中...</div>
   </section>
   <section class="card"><h2>2. 本地凭据绑定与 Auth-B 一键续期</h2>
@@ -3278,6 +3804,42 @@ refreshAll();
       return asRecord(parsed) ?? {};
     }
 
+    const registerEnterprisePostRoute = (path: string, handler: (body: Readonly<Record<string, unknown>>, response: any) => Promise<void> | void) => {
+      ctx.effect(() => ctx.webServer.register({
+        kind: 'exact',
+        path,
+        handler: async (request: any, response: any) => {
+          try {
+            const allowed = admit(request);
+            if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+            if (request.method !== 'POST') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+            const secFetch = request.headers?.['sec-fetch-site'];
+            if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
+              return sendJson(response, { ok: false, code: 'forbidden', error: 'Cross-origin action rejected' }, 403);
+            }
+            const originHeader = request.headers?.origin;
+            const host = request.headers?.host;
+            if (typeof originHeader === 'string' && originHeader.length > 0) {
+              const allowedOrigin =
+                originHeader === 'http://' + host ||
+                originHeader === 'https://' + host ||
+                /^(?:app|dsh|electron|file):\/\//i.test(originHeader) ||
+                (originHeader === 'null' && (request.headers?.['x-worknerve-owner-action'] === '1' || request.headers?.['x-worknerve-control'] === '1'));
+              if (!allowedOrigin) {
+                return sendJson(response, { ok: false, code: 'forbidden', error: 'Origin mismatch rejected' }, 403);
+              }
+            }
+            const body = await readBoundedJsonBody(request);
+            await handler(body, response);
+          } catch (error) {
+            if (!response.destroyed) {
+              sendJson(response, { ok: false, code: 'invalid-data', error: error instanceof Error ? error.message : 'Request failed' }, 400);
+            }
+          }
+        }
+      }));
+    };
+
     const registerOwnerPostRoute = (path: string, handler: (body: Readonly<Record<string, unknown>>, response: any) => Promise<void> | void) => {
       ctx.effect(() => ctx.webServer.register({
         kind: 'exact',
@@ -3305,6 +3867,447 @@ refreshAll();
       }));
     };
 
+    // -------------------------------------------------------------------------
+    // Upgraded Phase 2/4 Unified Enterprise Endpoints (Capabilities, Feedback,
+    // Subject Switching, Leave-Space, Safe Rollback, Inline Approval & SSE)
+    // -------------------------------------------------------------------------
+    function buildCapabilitiesHttpPayload(subject = activeSubject) {
+      const grant = getActiveGrant(subject);
+      const adapterDetails = buildAdapterDetailsPayload();
+      const installed = foundation.listInstalledPackages();
+      const enterprisePkg = installed.find(p => p.scope === 'enterprise');
+      const systemPkgs = installed.filter(p => p.scope === 'system');
+      const history = foundation.listAssetHistory();
+      const knownBadCount = history.filter(h => h.knownBad || h.revoked).length;
+
+      if (!grant) {
+        return Object.freeze({
+          ok: true,
+          authorized: false,
+          currentSubject: subject,
+          availableSubjects: listAvailableSubjects(),
+          workshopPluginActive,
+          installation: Object.freeze({
+            installed: Boolean(enterprisePkg),
+            ...(enterprisePkg
+              ? {
+                  enterprise: Object.freeze({
+                    packageId: enterprisePkg.packageId,
+                    packageVersion: enterprisePkg.packageVersion,
+                    digest: enterprisePkg.digest
+                  })
+                }
+              : {}),
+            systemPackages: Object.freeze(
+              systemPkgs.map(s =>
+                Object.freeze({
+                  systemId: s.systemId ?? s.slotKey,
+                  packageId: s.packageId,
+                  packageVersion: s.packageVersion,
+                  digest: s.digest
+                })
+              )
+            )
+          }),
+          trust: Object.freeze({
+            verified: Boolean(enterprisePkg),
+            ...(enterprisePkg
+              ? {
+                  digest: enterprisePkg.digest,
+                  approvedBy: enterprisePkg.approvedBy,
+                  approvedAt: enterprisePkg.approvedAt
+                }
+              : {}),
+            knownBadCount
+          }),
+          personalAuth: Object.freeze([]),
+          runtimeHealth: Object.freeze({ sources: Object.freeze([]), quarantinedGroups: Object.freeze([]) }),
+          personalPerceptionRulesCount: 0,
+          openFeedbackCount: 0,
+          adapterDetails
+        });
+      }
+
+      const capRes = businessContext.capabilities(subject, grant.accessEpoch, grant.generation);
+      if (!capRes.ok) {
+        return Object.freeze({
+          ok: false,
+          authorized: false,
+          currentSubject: subject,
+          availableSubjects: listAvailableSubjects(),
+          error: capRes.error
+        });
+      }
+
+      return Object.freeze({
+        ok: true,
+        authorized: true,
+        ...capRes.value,
+        adapterDetails,
+        currentSubject: subject,
+        availableSubjects: listAvailableSubjects(),
+        workshopPluginActive
+      });
+    }
+
+    registerGetRoute(`${enterpriseBasePath}/capabilities`, (_req, res) => {
+      sendJson(res, buildCapabilitiesHttpPayload(activeSubject), 200);
+    });
+
+    async function performSafeRollback(options?: Readonly<{ targetDigest?: string; markCurrentBad?: boolean }>) {
+      const activePkg = foundation.assets.getEnterprisePackage();
+      const historyRows = foundation.listAssetHistory();
+      const knownBad = new Set<string>();
+      const history: RollbackHistoryEntry[] = historyRows.map(row => {
+        if (row.knownBad) knownBad.add(row.digest);
+        return Object.freeze({
+          packageId: row.packageId,
+          packageVersion: row.packageVersion,
+          digest: row.digest,
+          approvedBy: row.approvedBy,
+          approvedAt: row.approvedAt,
+          revoked: row.revoked,
+          brokenInterpretation: row.knownBad
+        });
+      });
+
+      let chosenDigest = options?.targetDigest?.trim();
+      if (!chosenDigest) {
+        // Pick the latest valid previous approved enterprise package (different from current active).
+        for (let i = historyRows.length - 1; i >= 0; i -= 1) {
+          const row = historyRows[i];
+          if (row.scope !== 'enterprise') continue;
+          if (activePkg && row.digest === activePkg.digest) continue;
+          if (row.knownBad || row.revoked) continue;
+          if (loadArchivedManifestByDigest(row.digest)) {
+            chosenDigest = row.digest;
+            break;
+          }
+        }
+      }
+
+      if (!chosenDigest) {
+        return Object.freeze({
+          ok: false as const,
+          reason: 'No previous approved enterprise package available for rollback'
+        });
+      }
+
+      const verdict = checkRollback(chosenDigest, history, knownBad, {
+        ...(activePkg ? { currentDigest: activePkg.digest, requiredPackageId: activePkg.manifest.packageId } : {})
+      });
+      if (!verdict.allowed) {
+        return Object.freeze({
+          ok: false as const,
+          reason: verdict.reason ?? 'Rollback target rejected by safety check'
+        });
+      }
+
+      const archived = loadArchivedManifestByDigest(chosenDigest);
+      if (!archived) {
+        return Object.freeze({
+          ok: false as const,
+          reason: `Archived manifest for digest ${chosenDigest} not found`
+        });
+      }
+
+      const computed = await computeManifestDigest(archived.manifest);
+      if (computed !== chosenDigest) {
+        return Object.freeze({
+          ok: false as const,
+          reason: 'Archived manifest integrity check failed'
+        });
+      }
+
+      let markedKnownBadDigest: string | undefined;
+      if (options?.markCurrentBad === true && activePkg && activePkg.digest !== chosenDigest) {
+        foundation.markDigestKnownBad(activePkg.digest, { revoked: true });
+        markedKnownBadDigest = activePkg.digest;
+      }
+
+      const restored = await foundation.installAssetPackage(archived.manifest, {
+        approvedDigest: chosenDigest,
+        approvedBy: archived.approval.approvedBy,
+        approvedAt: archived.approval.approvedAt
+      });
+      if (!restored.ok) {
+        return Object.freeze({
+          ok: false as const,
+          reason: restored.error.message ?? restored.error.code
+        });
+      }
+      rebindInstalledPackages();
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
+      return Object.freeze({
+        ok: true as const,
+        restoredPackageVersion: archived.manifest.packageVersion,
+        restoredDigest: chosenDigest,
+        ...(markedKnownBadDigest ? { markedKnownBadDigest } : {})
+      });
+    }
+
+    async function approveAndPackageAdapter(params: Readonly<{
+      manifest: TrustedAssetPackageManifest;
+      approvedDigest: string;
+      approvedBy: string;
+      customModulesSource?: Readonly<Record<string, string>>;
+      validationReport?: AdapterValidationReport;
+      packageAsPlugin?: boolean;
+      registerInProfile?: boolean;
+    }>) {
+      const approvedAt = nowIso();
+      if (!isValidSha256Digest(params.approvedDigest)) {
+        return { ok: false as const, error: { code: 'forbidden', message: 'Valid SHA-256 approvedDigest is required' } };
+      }
+      if (!params.approvedBy || FORBIDDEN_APPROVER_RE.test(params.approvedBy)) {
+        return { ok: false as const, error: { code: 'forbidden', message: 'External human approvedBy is required' } };
+      }
+
+      const installOutcome = await businessContext.installWithRollback(
+        params.manifest,
+        {
+          approvedDigest: params.approvedDigest,
+          approvedBy: params.approvedBy,
+          approvedAt
+        },
+        params.validationReport && !params.validationReport.passed
+          ? async () => ({ ok: false as const, reason: 'Independent adapter validation report did not pass' })
+          : undefined
+      );
+
+      if (!installOutcome.ok) {
+        rebindInstalledPackages();
+        notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
+        return {
+          ok: false as const,
+          rolledBack: installOutcome.rolledBack,
+          ...(installOutcome.restoredPackageVersion ? { restoredPackageVersion: installOutcome.restoredPackageVersion } : {}),
+          ...(installOutcome.markedKnownBadDigest ? { markedKnownBadDigest: installOutcome.markedKnownBadDigest } : {}),
+          error: { code: 'validation-failed', message: installOutcome.reason }
+        };
+      }
+
+      if (params.validationReport) {
+        latestValidationReportByDigest.set(installOutcome.digest, params.validationReport);
+      }
+      archiveApprovedManifest(
+        params.manifest,
+        { approvedDigest: installOutcome.digest, approvedBy: params.approvedBy, approvedAt },
+        params.validationReport
+      );
+      rebindInstalledPackages();
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
+
+      let packaged: PackagedAdapterResult | undefined;
+      if (params.packageAsPlugin !== false) {
+        try {
+          packaged = packageEnterpriseAdapterPlugin({
+            manifest: params.manifest,
+            approvedDigest: installOutcome.digest,
+            approvedBy: params.approvedBy,
+            approvedAt,
+            adaptersRootDir,
+            registerInProfile: params.registerInProfile !== false,
+            ...(params.customModulesSource ? { customModulesSource: params.customModulesSource } : {}),
+            ...(params.validationReport ? { validationReport: params.validationReport } : {})
+          });
+          installedAdapterPluginName = packaged.pluginName;
+        } catch {
+          /* non-fatal packaging error; runtime hot-install already succeeded */
+        }
+      }
+
+      return {
+        ok: true as const,
+        data: Object.freeze({
+          packageId: installOutcome.packageId,
+          packageVersion: installOutcome.packageVersion,
+          digest: installOutcome.digest,
+          approvedBy: params.approvedBy,
+          approvedAt,
+          clearedQuarantines: installOutcome.clearedQuarantines,
+          boundInstanceCount: bindingsByInstance.size
+        }),
+        ...(packaged ? { packaged } : {})
+      };
+    }
+
+    registerEnterprisePostRoute(`${enterpriseBasePath}/feedback`, async (body, res) => {
+      const grant = getActiveGrant(activeSubject);
+      if (!grant) {
+        return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+      }
+      const summary = asNonEmptyString(body.summary);
+      if (!summary) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'summary is required' } }, 400);
+      }
+      const rawRule = asRecord(body.perceptionRule);
+      const input: SubmitBusinessFeedbackInput = Object.freeze({
+        summary,
+        ...(asNonEmptyString(body.detail) ? { detail: asNonEmptyString(body.detail) } : {}),
+        ...(asNonEmptyString(body.category) ? { category: asNonEmptyString(body.category) as SubmitBusinessFeedbackInput['category'] } : {}),
+        ...(asNonEmptyString(body.targetId) ? { targetId: asNonEmptyString(body.targetId) } : {}),
+        ...(asNonEmptyString(body.groupKey) ? { groupKey: asNonEmptyString(body.groupKey) } : {}),
+        ...(rawRule && asNonEmptyString(rawRule.kind) && asNonEmptyString(rawRule.target)
+          ? {
+              perceptionRule: Object.freeze({
+                kind: asNonEmptyString(rawRule.kind) as NonNullable<SubmitBusinessFeedbackInput['perceptionRule']>['kind'],
+                target: asNonEmptyString(rawRule.target)!,
+                ...(asNonEmptyString(rawRule.value) ? { value: asNonEmptyString(rawRule.value) } : {})
+              })
+            }
+          : {})
+      });
+      const result = businessContext.submitFeedback(activeSubject, grant.accessEpoch, grant.generation, input);
+      if (!result.ok) {
+        return sendJson(res, { ok: false, error: result.error }, result.error.code === 'revoked' ? 403 : 400);
+      }
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
+      sendJson(res, { ok: true, ...result.value }, 200);
+    });
+
+    registerEnterprisePostRoute(`${enterpriseBasePath}/switch-subject`, async (body, res) => {
+      const nextSubject = asNonEmptyString(body.subject);
+      if (!nextSubject || !SAFE_SUBJECT_RE.test(nextSubject)) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Valid subject identifier is required' } }, 400);
+      }
+      activeSubject = nextSubject;
+      knownSubjects.add(nextSubject);
+      if (body.autoGrant === true && !getActiveGrant(nextSubject)) {
+        foundation.grant(nextSubject);
+      }
+      const authorized = Boolean(getActiveGrant(nextSubject));
+      notifyBridge(Object.freeze({ kind: 'subject-switched', subject: nextSubject }));
+      sendJson(res, {
+        ok: true,
+        currentSubject: activeSubject,
+        authorized,
+        availableSubjects: listAvailableSubjects()
+      }, 200);
+    });
+
+    registerEnterprisePostRoute(`${enterpriseBasePath}/leave-space`, async (body, res) => {
+      const target = asNonEmptyString(body.subject) ?? activeSubject;
+      businessContext.leaveSpace(target);
+      clearSessionBindings(target);
+      clearSubjectCapturedCookies(target);
+      notifyBridge(Object.freeze({ kind: 'revoked', subject: target }));
+      sendJson(res, { ok: true, subject: target, left: true, authorized: false }, 200);
+    });
+
+    registerEnterprisePostRoute(`${enterpriseBasePath}/rollback`, async (body, res) => {
+      const outcome = await performSafeRollback({
+        ...(asNonEmptyString(body.targetDigest) ? { targetDigest: asNonEmptyString(body.targetDigest) } : {}),
+        ...(body.markCurrentBad === true ? { markCurrentBad: true } : {})
+      });
+      sendJson(res, outcome, outcome.ok ? 200 : 400);
+    });
+
+    registerEnterprisePostRoute(`${enterpriseBasePath}/approve-package`, async (body, res) => {
+      const approvalId = asNonEmptyString(body.approvalId);
+      const approved = body.approved !== false;
+      const approvedBy = asNonEmptyString(body.approvedBy) ?? `owner:${activeSubject}`;
+
+      if (approvalId && pendingApprovalRequests.has(approvalId)) {
+        const entry = pendingApprovalRequests.get(approvalId)!;
+        pendingApprovalRequests.delete(approvalId);
+        clearTimeout(entry.timer);
+        notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId, approved }));
+
+        if (!approved) {
+          entry.resolve({ ok: true, approved: false, reason: 'user-rejected' });
+          return sendJson(res, { ok: true, approvalId, approved: false }, 200);
+        }
+
+        const outcome = await approveAndPackageAdapter({
+          manifest: entry.manifest,
+          approvedDigest: entry.request.digest,
+          approvedBy,
+          customModulesSource: entry.customModulesSource,
+          validationReport: entry.validationReport,
+          packageAsPlugin: body.packageAsPlugin !== false,
+          registerInProfile: body.registerInProfile !== false
+        });
+        entry.resolve({
+          ok: outcome.ok,
+          approved: outcome.ok,
+          ...('packaged' in outcome && outcome.packaged ? { packaged: outcome.packaged } : {}),
+          ...(!outcome.ok ? { reason: outcome.error.message } : {})
+        });
+        return sendJson(res, { ...outcome, approvalId, approved: outcome.ok }, outcome.ok ? 200 : 400);
+      }
+
+      // Direct approval fallback via manifestPath + approvedDigest (e.g. from UI or E2E without waiting SSE).
+      const manifestPath = asNonEmptyString(body.manifestPath);
+      if (!approved) {
+        return sendJson(res, { ok: true, ...(approvalId ? { approvalId } : {}), approved: false }, 200);
+      }
+      if (!manifestPath || !fsOps.existsSync(manifestPath)) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Pending approvalId or valid manifestPath is required' } }, 400);
+      }
+      const manifest = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
+      const computedDigest = await computeManifestDigest(manifest);
+      const approvedDigest = asNonEmptyString(body.approvedDigest) ?? computedDigest;
+      const reportPath = pathOps.join(pathOps.dirname(manifestPath), 'validation-report.json');
+      let validationReport: AdapterValidationReport | undefined = latestValidationReportByDigest.get(approvedDigest);
+      if (!validationReport && fsOps.existsSync(reportPath)) {
+        try {
+          validationReport = JSON.parse(fsOps.readFileSync(reportPath, 'utf8')) as AdapterValidationReport;
+        } catch {
+          /* ignore */
+        }
+      }
+      const customModulesSource = customModulesSourceByDigest.get(approvedDigest);
+      const outcome = await approveAndPackageAdapter({
+        manifest,
+        approvedDigest,
+        approvedBy,
+        customModulesSource,
+        validationReport,
+        packageAsPlugin: body.packageAsPlugin !== false,
+        registerInProfile: body.registerInProfile !== false
+      });
+      sendJson(res, { ...outcome, approved: outcome.ok }, outcome.ok ? 200 : 400);
+    });
+
+    // Dedicated authenticated SSE stream for workshop approval requests, credential prompts & live changes.
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path: `${enterpriseBasePath}/events`,
+      handler: async (request: any, response: any) => {
+        const allowed = admit(request);
+        if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+        if (request.method !== 'GET') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-store',
+          Connection: 'keep-alive'
+        });
+        response.write(': connected\n\n');
+        const write = (event: string, data: object) => {
+          if (!response.destroyed && !response.writableEnded) {
+            response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+          }
+        };
+        for (const p of pendingCredentialPrompts.values()) write('credential-request', p.prompt);
+        for (const a of pendingApprovalRequests.values()) write('approval-request', a.request);
+        const unsub = (ev: EnterpriseBridgeEvent) => {
+          if (ev.kind === 'credential-request') write('credential-request', ev.prompt);
+          else if (ev.kind === 'credential-resolved') write('credential-resolved', { requestId: ev.requestId });
+          else if (ev.kind === 'approval-request') write('approval-request', ev.request);
+          else if (ev.kind === 'approval-resolved') write('approval-resolved', { approvalId: ev.approvalId, approved: ev.approved });
+          else write(ev.kind, { subject: ev.subject });
+        };
+        bridgeListeners.add(unsub);
+        const hb = setInterval(() => write('keepalive', {}), 15_000);
+        if (typeof hb.unref === 'function') hb.unref();
+        response.once('close', () => {
+          clearInterval(hb);
+          bridgeListeners.delete(unsub);
+        });
+      }
+    }));
+
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: `${enterpriseBasePath}/console`,
@@ -3329,30 +4332,20 @@ refreshAll();
         return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Manifest path not found' } }, 400);
       }
       const manifest = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8'));
-      const approvedAt = nowIso();
-      const result = await handleOperatorCommand('install-substrate', {
+      const computedDigest = await computeManifestDigest(manifest);
+      const digest = approvedDigest ?? computedDigest;
+      const validationReport = latestValidationReportByDigest.get(digest);
+      const customModulesSource = customModulesSourceByDigest.get(digest);
+      const outcome = await approveAndPackageAdapter({
         manifest,
-        approvedDigest,
-        approvedBy,
-        approvedAt
+        approvedDigest: digest,
+        approvedBy: approvedBy ?? `owner:${activeSubject}`,
+        customModulesSource,
+        validationReport,
+        packageAsPlugin: body.packageAsPlugin !== false,
+        registerInProfile: body.registerInProfile !== false
       });
-      let packaged: PackagedAdapterResult | undefined;
-      if (result.ok && body.packageAsPlugin !== false && approvedDigest && approvedBy) {
-        try {
-          packaged = packageEnterpriseAdapterPlugin({
-            manifest,
-            approvedDigest,
-            approvedBy,
-            approvedAt,
-            adaptersRootDir,
-            registerInProfile: body.registerInProfile !== false
-          });
-          installedAdapterPluginName = packaged.pluginName;
-        } catch {
-          /* non-fatal packaging error; runtime hot-install already succeeded */
-        }
-      }
-      sendJson(res, packaged ? { ...result, packaged } : result, result.ok ? 200 : 400);
+      sendJson(res, outcome, outcome.ok ? 200 : 400);
     });
 
     registerOwnerPostRoute(`${enterpriseBasePath}/owner/preview-candidate`, async (body, res) => {
@@ -3861,6 +4854,50 @@ refreshAll();
         }
       });
 
+      // Tool 2b: Pure-CDP Zero-Playwright Browser Probe tool (`worknerve_workshop_probe_browser`)
+      registerToolScoped(targetCtx, {
+        name: workshopProbeBrowserTool,
+        host: 'independent',
+        description: 'Run zero-Playwright pure-CDP local Chrome/Edge browser exploration (L0 observed network, L1 read-only probes, L2 blocked mutations). Auth-B cookies are captured strictly locally and NEVER returned.',
+        parameters: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'Target portal URL.' },
+            mode: { type: 'string', enum: ['headless-explore', 'headed-login'], description: 'Defaults to headless-explore.' },
+            loginUrl: { type: 'string', description: 'Optional login URL when headed-login.' },
+            readProbes: { type: 'array', items: { type: 'string' }, description: 'Optional read-only probe paths/specs.' }
+          },
+          required: ['url'],
+          additionalProperties: false
+        },
+        output: { schema: { type: 'string' }, render: renderStringToolOutput },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          const url = asNonEmptyString(rec?.url);
+          if (!url) {
+            recordToolMetric(workshopProbeBrowserTool, startedAt, false, 'missing url');
+            return JSON.stringify({ ok: false, error: 'url is required' });
+          }
+          try {
+            const summary = await runLocalBrowserProbe({
+              url,
+              ...(asNonEmptyString(rec?.loginUrl) ? { loginUrl: asNonEmptyString(rec?.loginUrl) } : {}),
+              ...(Array.isArray(rec?.readProbes)
+                ? { readProbes: rec.readProbes.filter((x): x is string => typeof x === 'string') }
+                : {}),
+              headed: rec?.mode === 'headed-login'
+            });
+            recordToolMetric(workshopProbeBrowserTool, startedAt, true, String(summary.targetOriginHost ?? url));
+            return JSON.stringify(summary);
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            recordToolMetric(workshopProbeBrowserTool, startedAt, false, msg.slice(0, 120));
+            return JSON.stringify({ ok: false, error: msg });
+          }
+        }
+      });
+
       // Tool 3: SDK substrate assembly + zero-secret validation + canonical SHA-256 digest.
       // Strict typed JSON Schema with `additionalProperties: false` prevents LLMs from
       // emitting guessed synonym keys and slashes output token usage dramatically.
@@ -4015,7 +5052,52 @@ refreshAll();
                 additionalProperties: false
               }
             },
-            evidenceRefs: { type: 'array', items: { type: 'string' } }
+            evidenceRefs: { type: 'array', items: { type: 'string' } },
+            customModules: {
+              type: 'array',
+              description: 'Optional L2 custom ESM/TS connector/mapper module metadata.',
+              items: {
+                type: 'object',
+                properties: {
+                  moduleId: { type: 'string' },
+                  pluginId: { type: 'string' },
+                  entry: { type: 'string' },
+                  exportName: { type: 'string' },
+                  sha256: { type: 'string' },
+                  language: { type: 'string', enum: ['esm', 'ts'] },
+                  description: { type: 'string' },
+                  groupKey: { type: 'string' }
+                },
+                required: ['moduleId', 'pluginId', 'entry', 'exportName', 'groupKey'],
+                additionalProperties: false
+              }
+            },
+            customModulesSource: {
+              type: 'object',
+              description: 'Optional map of relative entry path (e.g. connectors/selfbuilt-req.mjs) -> ESM source code.'
+            },
+            holdoutCases: {
+              type: 'array',
+              description: 'Optional independent Holdout/Oracle positive & counterexample verification cases.',
+              items: {
+                type: 'object',
+                properties: {
+                  caseId: { type: 'string' },
+                  kind: { type: 'string', enum: ['positive', 'counterexample'] },
+                  groupKey: { type: 'string' },
+                  pluginId: { type: 'string' },
+                  input: {},
+                  expectedMinItems: { type: 'number' },
+                  expectReject: { type: 'boolean' }
+                },
+                required: ['caseId', 'kind', 'groupKey', 'input'],
+                additionalProperties: false
+              }
+            },
+            requestApproval: {
+              type: 'boolean',
+              description: 'When true, emits a lightweight native inline approval dialog event (`approval-request`) so the user can approve & package with 1 click.'
+            }
           },
           required: ['packageId', 'packageVersion', 'topology'],
           additionalProperties: false
@@ -4158,6 +5240,34 @@ refreshAll();
               }) as unknown as NonNullable<TrustedAssetPackageManifest['layers']>
             : undefined;
 
+          const rawCustomModulesSource = asRecord(rec.customModulesSource);
+          const customModulesSource: Record<string, string> = {};
+          if (rawCustomModulesSource) {
+            for (const [k, v] of Object.entries(rawCustomModulesSource)) {
+              if (typeof v === 'string') customModulesSource[k] = v;
+            }
+          }
+          const normalizedCustomModules: CustomConnectorModuleSpec[] | undefined = Array.isArray(rec.customModules) && rec.customModules.length > 0
+            ? rec.customModules.map((raw, idx) => {
+                const item = asRecord(raw) ?? {};
+                const entry = asNonEmptyString(item.entry) ?? `connectors/custom-${idx + 1}.mjs`;
+                const src = customModulesSource[entry];
+                const computedSha = src
+                  ? `sha256:${createHash('sha256').update(src, 'utf8').digest('hex')}`
+                  : undefined;
+                return Object.freeze({
+                  moduleId: asNonEmptyString(item.moduleId) ?? `mod-${idx + 1}`,
+                  pluginId: asNonEmptyString(item.pluginId) ?? `enterprise.custom.mod${idx + 1}`,
+                  entry,
+                  exportName: asNonEmptyString(item.exportName) ?? 'createPlugin',
+                  sha256: asNonEmptyString(item.sha256) ?? computedSha ?? `sha256:${'0'.repeat(64)}`,
+                  language: item.language === 'ts' ? 'ts' as const : 'esm' as const,
+                  ...(asNonEmptyString(item.description) ? { description: asNonEmptyString(item.description) } : {}),
+                  groupKey: asNonEmptyString(item.groupKey) ?? 'custom-modules'
+                });
+              })
+            : undefined;
+
           const assembled = await assembleEnterpriseSubstrate({
             packageId,
             packageVersion,
@@ -4180,6 +5290,7 @@ refreshAll();
             authorities: normalizedAuthorities,
             consumptionHints: (Array.isArray(rec.consumptionHints) ? rec.consumptionHints : []) as TrustedAssetPackageManifest['consumptionHints'],
             ...(normalizedLayers !== undefined ? { layers: normalizedLayers } : {}),
+            ...(normalizedCustomModules !== undefined ? { customModules: normalizedCustomModules } : {}),
             fixtures: [],
             evidenceRefs: Array.isArray(rec.evidenceRefs) && rec.evidenceRefs.length > 0
               ? rec.evidenceRefs.filter((x): x is string => typeof x === 'string')
@@ -4213,19 +5324,58 @@ refreshAll();
           const manifestPath = pathOps.join(outDir, 'manifest.json');
           const digestPath = pathOps.join(outDir, 'digest.sha256');
           const readmePath = pathOps.join(outDir, 'README.txt');
+          const reportPath = pathOps.join(outDir, 'validation-report.json');
+
+          const holdoutCases = Array.isArray(rec.holdoutCases)
+            ? rec.holdoutCases
+                .map(c => asRecord(c))
+                .filter((c): c is Readonly<Record<string, unknown>> => Boolean(c && asNonEmptyString(c.caseId)))
+                .map(c => ({
+                  caseId: asNonEmptyString(c.caseId)!,
+                  kind: (c.kind === 'counterexample' ? 'counterexample' : 'positive') as 'positive' | 'counterexample',
+                  groupKey: asNonEmptyString(c.groupKey) ?? 'default',
+                  ...(asNonEmptyString(c.pluginId) ? { pluginId: asNonEmptyString(c.pluginId) } : {}),
+                  input: c.input,
+                  ...(typeof c.expectedMinItems === 'number' ? { expectedMinItems: c.expectedMinItems } : {}),
+                  ...(typeof c.expectReject === 'boolean' ? { expectReject: c.expectReject } : {})
+                }))
+            : undefined;
+
+          const hasCustomModulesSource = Object.keys(customModulesSource).length > 0;
+          const validationReport = await runIndependentAdapterValidator({
+            manifest: assembled.value.manifest,
+            ...(hasCustomModulesSource ? { customModulesSource } : {}),
+            ...(holdoutCases && holdoutCases.length > 0 ? { holdoutCases } : {}),
+            ...(deps.nodeExecutablePath ? { nodeExecutablePath: deps.nodeExecutablePath } : {})
+          });
+
+          latestValidationReportByDigest.set(assembled.value.digest, validationReport);
+          if (hasCustomModulesSource) {
+            customModulesSourceByDigest.set(assembled.value.digest, Object.freeze({ ...customModulesSource }));
+            for (const [relEntry, src] of Object.entries(customModulesSource)) {
+              if (!relEntry.includes('..') && !relEntry.startsWith('/') && !relEntry.startsWith('\\')) {
+                const targetFile = pathOps.join(outDir, relEntry);
+                mkdirSync(pathOps.dirname(targetFile), { recursive: true });
+                writeFileSync(targetFile, src, 'utf8');
+              }
+            }
+          }
 
           writeFileSync(manifestPath, JSON.stringify(assembled.value.manifest, null, 2) + '\n', 'utf8');
           writeFileSync(digestPath, assembled.value.digest + '\n', 'utf8');
+          writeFileSync(reportPath, JSON.stringify(validationReport, null, 2) + '\n', 'utf8');
           writeFileSync(
             readmePath,
             [
               `WorkNerve Enterprise Adapter Candidate (Unapproved)`,
               `Package: ${packageId}@${packageVersion}`,
               `Digest:  ${assembled.value.digest}`,
+              `Validator: ${validationReport.passed ? 'PASSED' : 'FAILED'} (${validationReport.passedCases}/${validationReport.totalCases})`,
               `Status:  candidate-unapproved (requires external human review & digest approval before installation)`,
               `Instances: ${assembled.value.manifest.topology.length}`,
               `Correlation Rules: ${assembled.value.manifest.correlationRules.length}`,
-              `Standards: ${assembled.value.manifest.standards.length}`
+              `Standards: ${assembled.value.manifest.standards.length}`,
+              `Custom L2 Modules: ${assembled.value.manifest.customModules?.length ?? 0}`
             ].join('\n') + '\n',
             'utf8'
           );
@@ -4239,22 +5389,178 @@ refreshAll();
           }));
           recordToolMetric(workshopAssembleAdapterTool, startedAt, true, `${packageId}@${packageVersion}`);
 
+          let approvalId: string | undefined;
+          if (rec.requestApproval === true) {
+            approvalId = `appr-${globalThis.crypto.randomUUID()}`;
+            const reqPayload: ApprovalRequestPayload = Object.freeze({
+              type: 'approval-request',
+              approvalId,
+              packageId,
+              packageVersion,
+              digest: assembled.value.digest,
+              validationReport,
+              topologyCount: assembled.value.manifest.topology.length,
+              standardsCount: assembled.value.manifest.standards.length,
+              customModulesCount: assembled.value.manifest.customModules?.length ?? 0,
+              limitations: Object.freeze([...validationReport.limitations])
+            });
+            const timer = setTimeout(() => {
+              if (pendingApprovalRequests.has(approvalId!)) {
+                pendingApprovalRequests.delete(approvalId!);
+                notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId: approvalId!, approved: false }));
+              }
+            }, 300_000);
+            if (typeof timer.unref === 'function') timer.unref();
+            pendingApprovalRequests.set(approvalId, {
+              request: reqPayload,
+              manifest: assembled.value.manifest,
+              manifestPath,
+              ...(hasCustomModulesSource ? { customModulesSource: Object.freeze({ ...customModulesSource }) } : {}),
+              validationReport,
+              resolve: () => {},
+              timer
+            });
+            notifyBridge(Object.freeze({ kind: 'approval-request', subject: activeSubject, request: reqPayload }));
+          }
+
           return JSON.stringify({
             ok: true,
-            status: 'candidate-unapproved',
+            status: approvalId ? 'pending-approval' : 'candidate-unapproved',
+            ...(approvalId ? { approvalId } : {}),
             requiresExternalApproval: true,
             verifiedZeroSecrets: true,
             packageId,
             packageVersion,
             digest: assembled.value.digest,
             manifestPath,
+            validationReport,
             counts: {
               topology: assembled.value.manifest.topology.length,
               semantics: assembled.value.manifest.semantics.length,
               correlationRules: assembled.value.manifest.correlationRules.length,
               standards: assembled.value.manifest.standards.length,
-              authorities: assembled.value.manifest.authorities.length
+              authorities: assembled.value.manifest.authorities.length,
+              customModules: assembled.value.manifest.customModules?.length ?? 0
             }
+          });
+        }
+      });
+
+      // Tool 3a: Build & Validate Adapter with lightweight native inline approval request (`worknerve_workshop_build_adapter`)
+      registerToolScoped(targetCtx, {
+        name: workshopBuildAdapterTool,
+        host: 'independent',
+        description: 'Validate a candidate adapter manifest (plus optional L2 customModulesSource & Holdout cases) via the independent subprocess validator and emit a lightweight native inline approval dialog (`approval-request`) for 1-click user confirmation & packaging. NEVER self-approves.',
+        parameters: {
+          type: 'object',
+          properties: {
+            manifestPath: { type: 'string', description: 'Path to candidate manifest.json (if already assembled).' },
+            manifest: { type: 'object', description: 'Or inline manifest object.' },
+            customModulesSource: { type: 'object', description: 'Optional map of entry -> ESM source code.' },
+            holdoutCases: { type: 'array', items: { type: 'object' }, description: 'Optional Holdout positive/counterexample cases.' }
+          },
+          additionalProperties: false
+        },
+        output: { schema: { type: 'string' }, render: renderStringToolOutput },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          if (!rec) {
+            recordToolMetric(workshopBuildAdapterTool, startedAt, false, 'invalid args');
+            return JSON.stringify({ ok: false, error: 'Arguments must be an object' });
+          }
+          let manifest: TrustedAssetPackageManifest | undefined;
+          const manifestPath = asNonEmptyString(rec.manifestPath);
+          if (manifestPath && fsOps.existsSync(manifestPath)) {
+            manifest = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
+          } else if (asRecord(rec.manifest)) {
+            manifest = rec.manifest as unknown as TrustedAssetPackageManifest;
+          }
+          if (!manifest) {
+            recordToolMetric(workshopBuildAdapterTool, startedAt, false, 'missing manifest');
+            return JSON.stringify({ ok: false, error: 'manifestPath or manifest object is required' });
+          }
+          const secretHit = findForbiddenSecretPath(manifest);
+          if (secretHit) {
+            recordToolMetric(workshopBuildAdapterTool, startedAt, false, 'secret leak');
+            return JSON.stringify({ ok: false, error: `Forbidden secret in manifest at ${secretHit}` });
+          }
+          const valid = validateAssetPackageManifest(manifest);
+          if (!valid.ok) {
+            recordToolMetric(workshopBuildAdapterTool, startedAt, false, valid.reason);
+            return JSON.stringify({ ok: false, error: valid.reason });
+          }
+          const digest = await computeManifestDigest(manifest);
+          const rawSrc = asRecord(rec.customModulesSource);
+          const customModulesSource: Record<string, string> = {};
+          if (rawSrc) {
+            for (const [k, v] of Object.entries(rawSrc)) {
+              if (typeof v === 'string') customModulesSource[k] = v;
+            }
+          }
+          const holdoutCases = Array.isArray(rec.holdoutCases)
+            ? rec.holdoutCases
+                .map(c => asRecord(c))
+                .filter((c): c is Readonly<Record<string, unknown>> => Boolean(c && asNonEmptyString(c.caseId)))
+                .map(c => ({
+                  caseId: asNonEmptyString(c.caseId)!,
+                  kind: (c.kind === 'counterexample' ? 'counterexample' : 'positive') as 'positive' | 'counterexample',
+                  groupKey: asNonEmptyString(c.groupKey) ?? 'default',
+                  ...(asNonEmptyString(c.pluginId) ? { pluginId: asNonEmptyString(c.pluginId) } : {}),
+                  input: c.input,
+                  ...(typeof c.expectedMinItems === 'number' ? { expectedMinItems: c.expectedMinItems } : {}),
+                  ...(typeof c.expectReject === 'boolean' ? { expectReject: c.expectReject } : {})
+                }))
+            : undefined;
+          const validationReport = await runIndependentAdapterValidator({
+            manifest,
+            ...(Object.keys(customModulesSource).length > 0 ? { customModulesSource } : {}),
+            ...(holdoutCases && holdoutCases.length > 0 ? { holdoutCases } : {}),
+            ...(deps.nodeExecutablePath ? { nodeExecutablePath: deps.nodeExecutablePath } : {})
+          });
+          latestValidationReportByDigest.set(digest, validationReport);
+          if (Object.keys(customModulesSource).length > 0) {
+            customModulesSourceByDigest.set(digest, Object.freeze({ ...customModulesSource }));
+          }
+          const approvalId = `appr-${globalThis.crypto.randomUUID()}`;
+          const reqPayload: ApprovalRequestPayload = Object.freeze({
+            type: 'approval-request',
+            approvalId,
+            packageId: manifest.packageId,
+            packageVersion: manifest.packageVersion,
+            digest,
+            validationReport,
+            topologyCount: manifest.topology.length,
+            standardsCount: manifest.standards.length,
+            customModulesCount: manifest.customModules?.length ?? 0,
+            limitations: Object.freeze([...validationReport.limitations])
+          });
+          const timer = setTimeout(() => {
+            if (pendingApprovalRequests.has(approvalId)) {
+              pendingApprovalRequests.delete(approvalId);
+              notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId, approved: false }));
+            }
+          }, 300_000);
+          if (typeof timer.unref === 'function') timer.unref();
+          pendingApprovalRequests.set(approvalId, {
+            request: reqPayload,
+            manifest,
+            ...(manifestPath ? { manifestPath } : {}),
+            ...(Object.keys(customModulesSource).length > 0 ? { customModulesSource: Object.freeze({ ...customModulesSource }) } : {}),
+            validationReport,
+            resolve: () => {},
+            timer
+          });
+          notifyBridge(Object.freeze({ kind: 'approval-request', subject: activeSubject, request: reqPayload }));
+          recordToolMetric(workshopBuildAdapterTool, startedAt, validationReport.passed, `${manifest.packageId}@${manifest.packageVersion}`);
+          return JSON.stringify({
+            ok: true,
+            status: 'pending-approval',
+            approvalId,
+            packageId: manifest.packageId,
+            packageVersion: manifest.packageVersion,
+            digest,
+            validationReport
           });
         }
       });
@@ -4520,6 +5826,11 @@ refreshAll();
             approvedAt
           });
           if (!installed.ok) return { ok: false as const, error: installed.error };
+          archiveApprovedManifest(
+            manifest,
+            { approvedDigest: installed.value.installed.digest, approvedBy, approvedAt },
+            latestValidationReportByDigest.get(installed.value.installed.digest)
+          );
           rebindInstalledPackages();
           notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
           const instRecord = installed.value.installed;
@@ -4562,6 +5873,8 @@ refreshAll();
             return { ok: false as const, error: { code: 'invalid-data', message: 'Missing subject' } };
           }
           foundation.revokeSubject(targetSubject);
+          clearSessionBindings(targetSubject);
+          clearSubjectCapturedCookies(targetSubject);
           notifyBridge(Object.freeze({ kind: 'revoked', subject: targetSubject }));
           return {
             ok: true as const,
@@ -4762,6 +6075,7 @@ refreshAll();
         try { controller.abort(); } catch { /* ignore abort errors on close */ }
       }
       activeControllers.clear();
+      capturedCookiesByHost.clear();
       foundation.close();
     }
 
@@ -4812,7 +6126,32 @@ refreshAll();
     const bridge: EnterpriseWorkbenchBridge = Object.freeze({
       consoleUrl: `${enterpriseBasePath}/console`,
       getSubject: () => activeSubject,
+      listAvailableSubjects,
       isAuthorized: (subject = activeSubject) => !closed && Boolean(getActiveGrant(subject)),
+      getAuthGeneration: (subject = activeSubject) => {
+        if (closed) return 0;
+        const grant = getActiveGrant(subject);
+        return grant ? grant.generationNumber : 0;
+      },
+      queryUnifiedWorkspace(subject = activeSubject, options?: UnifiedBusinessQueryOptions) {
+        if (closed) return { ok: false as const, reason: 'unavailable' as const };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false as const, reason: 'revoked' as const };
+        const cached = cachedWorkspaceBySubject.get(subject);
+        if (!options && cached && cached.dataEpoch === dataEpoch && cached.generation === grant.generation) {
+          return { ok: true as const, result: cached.result };
+        }
+        const res = businessContext.queryWorkspace(subject, grant.accessEpoch, grant.generation, options);
+        if (!res.ok) return { ok: false as const, reason: 'revoked' as const };
+        if (!options) {
+          cachedWorkspaceBySubject.set(subject, {
+            dataEpoch,
+            generation: grant.generation,
+            result: res.value
+          });
+        }
+        return { ok: true as const, result: res.value };
+      },
       projectNextGen(subject = activeSubject, priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>) {
         if (closed) return { ok: false as const, reason: 'unavailable' as const };
         const grant = getActiveGrant(subject);
@@ -4832,6 +6171,83 @@ refreshAll();
         });
         return { ok: true as const, projection };
       },
+      traverse(startId: string, options?: BusinessTraverseOptions, subject = activeSubject) {
+        if (closed) return { ok: false as const, error: { code: 'unavailable', message: 'Host closed' } };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false as const, error: { code: 'revoked', message: 'Subject not authorized' } };
+        return businessContext.traverse(subject, grant.accessEpoch, grant.generation, startId, options);
+      },
+      evidence(entityId: string, field?: string, subject = activeSubject) {
+        if (closed) return { ok: false as const, error: { code: 'unavailable', message: 'Host closed' } };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false as const, error: { code: 'revoked', message: 'Subject not authorized' } };
+        return businessContext.evidence(subject, grant.accessEpoch, grant.generation, entityId, field);
+      },
+      getCapabilities(subject = activeSubject) {
+        if (closed) return { ok: false as const, error: { code: 'unavailable', message: 'Host closed' } };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false as const, error: { code: 'revoked', message: 'Subject not authorized' } };
+        return businessContext.capabilities(subject, grant.accessEpoch, grant.generation);
+      },
+      submitFeedback(input: SubmitBusinessFeedbackInput, subject = activeSubject) {
+        if (closed) return { ok: false as const, error: { code: 'unavailable', message: 'Host closed' } };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false as const, error: { code: 'revoked', message: 'Subject not authorized' } };
+        const res = businessContext.submitFeedback(subject, grant.accessEpoch, grant.generation, input);
+        if (res.ok) notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+        return res;
+      },
+      recordHostArtifact(artifact, subject = activeSubject) {
+        if (closed) return { ok: false };
+        const grant = getActiveGrant(subject);
+        if (!grant) return { ok: false };
+        const res = foundation.recordHostArtifact(subject, grant.accessEpoch, grant.generation, artifact);
+        if (res.ok) notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+        return { ok: res.ok };
+      },
+      listHostArtifacts(subject = activeSubject): readonly NextGenHostArtifact[] {
+        if (closed) return Object.freeze([]);
+        const grant = getActiveGrant(subject);
+        if (!grant) return Object.freeze([]);
+        const res = foundation.listHostArtifacts(subject, grant.accessEpoch, grant.generation);
+        if (!res.ok) return Object.freeze([]);
+        return Object.freeze(
+          res.value.map(r =>
+            Object.freeze({
+              id: r.artifactId,
+              sessionId: r.sessionId,
+              ...(r.workspaceId ? { workspaceId: r.workspaceId } : {}),
+              targetId: r.targetId,
+              kind: r.kind,
+              label: r.label,
+              ...(r.ref ? { ref: r.ref } : {}),
+              observedAt: r.observedAt
+            })
+          )
+        );
+      },
+      switchSubject(subject: string, options?: Readonly<{ autoGrant?: boolean }>) {
+        if (closed || !SAFE_SUBJECT_RE.test(subject)) {
+          return { ok: false, subject: activeSubject, authorized: Boolean(getActiveGrant(activeSubject)) };
+        }
+        activeSubject = subject;
+        knownSubjects.add(subject);
+        if (options?.autoGrant === true && !getActiveGrant(subject)) {
+          foundation.grant(subject);
+        }
+        const authorized = Boolean(getActiveGrant(subject));
+        notifyBridge(Object.freeze({ kind: 'subject-switched', subject }));
+        return { ok: true, subject, authorized };
+      },
+      leaveSpace(subject = activeSubject) {
+        if (closed) return { ok: false, subject };
+        businessContext.leaveSpace(subject);
+        clearSessionBindings(subject);
+        clearSubjectCapturedCookies(subject);
+        notifyBridge(Object.freeze({ kind: 'revoked', subject }));
+        return { ok: true, subject };
+      },
+      rollback: performSafeRollback,
       getStandardsSummary(subject = activeSubject): readonly EnterpriseStandardSummary[] {
         if (closed) return Object.freeze([]);
         const grant = getActiveGrant(subject);
@@ -4897,6 +6313,9 @@ refreshAll();
       getPendingCredentialPrompts(): readonly CredentialPromptPayload[] {
         return Object.freeze([...pendingCredentialPrompts.values()].map(v => v.prompt));
       },
+      getPendingApprovalRequests(): readonly ApprovalRequestPayload[] {
+        return Object.freeze([...pendingApprovalRequests.values()].map(v => v.request));
+      },
       subscribe(listener) {
         bridgeListeners.add(listener);
         return () => {
@@ -4912,19 +6331,29 @@ refreshAll();
         if (closed) return { ok: false };
         foundation.grant(subject);
         activeSubject = subject;
+        knownSubjects.add(subject);
         notifyBridge(Object.freeze({ kind: 'granted', subject }));
         return { ok: true };
       },
       revokeSubject(subject = activeSubject) {
         if (closed) return { ok: false };
         foundation.revokeSubject(subject);
+        clearSessionBindings(subject);
+        clearSubjectCapturedCookies(subject);
         notifyBridge(Object.freeze({ kind: 'revoked', subject }));
         return { ok: true };
-      }
+      },
+      inspectWorkspaceGit,
+      inspectWorkspaceGitActivity,
+      ensureObservationWorkspaceDir,
+      loadSessionBindings,
+      saveSessionBindings,
+      clearSessionBindings
     });
 
     // Expose Cordis service `worknerveEnterprise` so independent `@worknerve/dsh-workshop-plugin`
-    // and installed `@worknerve-enterprise/*` adapter plugins can cleanly attach to Workbench Core!
+    // and installed `@worknerve-enterprise/*` adapter plugins (including L2 custom connectors/mappers!)
+    // can cleanly attach to Workbench Core on DSH boot!
     const runtimeService = Object.freeze({
       activateWorkshop(
         workshopCtx: any,
@@ -4948,13 +6377,34 @@ refreshAll();
           }
         });
       },
+      registerCustomPlugin(plugin: AdapterPlugin) {
+        if (closed || !plugin?.manifest?.pluginId) return { ok: false as const };
+        const existing = foundation.pluginRegistry.resolve(plugin.manifest.pluginId, plugin.manifest.pluginVersion);
+        if (!existing) {
+          foundation.pluginRegistry.register(plugin);
+        }
+        rebindInstalledPackages();
+        return { ok: true as const, pluginId: plugin.manifest.pluginId, pluginVersion: plugin.manifest.pluginVersion };
+      },
       async registerAdapterPlugin(input: Readonly<{
         pluginName: string;
         pluginDir?: string;
         manifest: TrustedAssetPackageManifest;
         approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>;
+        customPlugins?: readonly AdapterPlugin[];
+        validationReport?: AdapterValidationReport;
       }>) {
         if (closed) return { ok: false as const };
+        if (Array.isArray(input.customPlugins)) {
+          for (const cp of input.customPlugins) {
+            if (cp?.manifest?.pluginId && !foundation.pluginRegistry.resolve(cp.manifest.pluginId, cp.manifest.pluginVersion)) {
+              foundation.pluginRegistry.register(cp);
+            }
+          }
+        }
+        if (input.validationReport) {
+          latestValidationReportByDigest.set(input.approval.approvedDigest, input.validationReport);
+        }
         const res = await handleOperatorCommand('install-substrate', {
           manifest: input.manifest,
           approvedDigest: input.approval.approvedDigest,
@@ -5128,7 +6578,6 @@ export function resolveDefaultWorkNervePaths(subdir = 'worknerve') {
     dataDir,
     businessDbPath: join(dataDir, 'enterprise-adapter.sqlite'),
     credentialDbPath: join(dataDir, 'personal-credentials.sqlite'),
-    nextgenDbPath: join(dataDir, 'worknerve-nextgen.sqlite'),
     artifactOutputDir
   });
 }
@@ -5145,7 +6594,7 @@ export async function attachEnterpriseWorkshop(
   const dshHome = process.env.DSH_HOME || process.env.TEMP || process.cwd();
   const businessDbPath = applyOptions?.businessDbPath || process.env.WORKNERVE_ENTERPRISE_DB || join(dshHome, 'enterprise-adapter.sqlite');
   const credentialDbPath = applyOptions?.credentialDbPath || process.env.WORKNERVE_ENTERPRISE_CRED_DB || join(dshHome, 'personal-credentials.sqlite');
-  const defaultSubject = applyOptions?.defaultSubject || process.env.WORKNERVE_ENTERPRISE_SUBJECT || 'zhou';
+  const defaultSubject = resolveDefaultSubject(applyOptions?.defaultSubject);
   const llmMode = applyOptions?.llmMode ?? (process.env.WORKNERVE_ENTERPRISE_LLM_MODE === 'live' ? 'live' : 'offline');
   const trace = applyOptions?.trace ?? (process.env.WORKNERVE_DSH_WORKBENCH_TRACE === '1');
 

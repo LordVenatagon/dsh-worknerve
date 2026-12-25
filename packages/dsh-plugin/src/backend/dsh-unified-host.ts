@@ -41,7 +41,6 @@ export type UnifiedWorkbenchConfig = Readonly<{
   subject?: string;
   businessDbPath?: string;
   credentialDbPath?: string;
-  nextgenDbPath?: string;
   skillsDir?: string;
   artifactOutputDir?: string;
   cliScriptPath?: string;
@@ -75,9 +74,9 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
         ...(config?.nodeExecutablePath ? { nodeExecutablePath: config.nodeExecutablePath } : {}),
         ...(config?.trace !== undefined ? { trace: config.trace } : {})
       });
-      await installWorkbenchWithEnterprise(targetCtx, enterprise, {
-        ...(config?.nextgenDbPath || defaults?.nextgenDbPath ? { databasePath: config?.nextgenDbPath ?? defaults?.nextgenDbPath } : {})
-      });
+      // Single-Backbone: served directly from UnifiedBusinessContext over enterprise-adapter.sqlite
+      // (zero second worknerve-nextgen.sqlite DB!).
+      await installWorkbenchWithEnterprise(targetCtx, enterprise);
     };
 
     if (process.env.WORKNERVE_ENTERPRISE_ENABLED === '1') {
@@ -88,7 +87,9 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
     // In Desktop profile (loaded via cordis.patch.yml config without env vars),
     // wait for DSH's native tools/agents/sessions/llm services via ctx.inject.
     ctx.inject([...ENTERPRISE_EXTRA_INJECT], (innerCtx: any) => {
-      void startEnterprise(innerCtx);
+      void startEnterprise(innerCtx).catch((err: unknown) => {
+        console.error('[worknerve] enterprise startup failed:', err);
+      });
     });
     return;
   }

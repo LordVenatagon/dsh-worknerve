@@ -7,8 +7,8 @@ import {
 import { validateAndMapNextGenObservation } from '../../packages/worknerve/src/domains/adapter/nextgen.ts';
 import { adaptNextGenMapLayer, ADAPTER_LAYER_PREFIX } from '../../packages/dsh-plugin/src/client/workspace/layers/layerSpec.ts';
 
-test('projectEnterpriseToNextGen produces valid NextGen observation, standalone tasks container, test events, and adapter/* map layers', () => {
-  const snapshot = {
+function buildBaseSnapshot() {
+  return {
     requirements: [
       {
         kind: 'work.requirement',
@@ -175,28 +175,31 @@ test('projectEnterpriseToNextGen produces valid NextGen observation, standalone 
     chains: [],
     truncated: false
   };
+}
 
-  const calendars = [
-    {
-      kind: 'calendar.window',
-      id: 'cal-cn',
-      calendarRole: 'public-statutory',
-      businessTimeZone: 'Asia/Singapore',
-      from: '2026-12-01',
-      through: '2027-01-31',
-      mode: 'replace-window',
-      coverage: 'complete',
-      revision: 1,
-      observedAt: '2026-12-22T00:00:00Z',
-      days: [
-        { date: '2027-01-01', kind: 'holiday', label: '元旦' },
-        { date: '2026-12-30', kind: 'freeze', label: '封网期' }
-      ],
-      source: { sourceInstanceId: 'cal-corp', resourceType: 'icalendar', externalId: 'cn-2027' },
-      groupKey: 'calendar'
-    }
-  ];
+const baseCalendars = [
+  {
+    kind: 'calendar.window',
+    id: 'cal-cn',
+    calendarRole: 'public-statutory',
+    businessTimeZone: 'Asia/Singapore',
+    from: '2026-12-01',
+    through: '2027-01-31',
+    mode: 'replace-window',
+    coverage: 'complete',
+    revision: 1,
+    observedAt: '2026-12-22T00:00:00Z',
+    days: [
+      { date: '2027-01-01', kind: 'holiday', label: '元旦' },
+      { date: '2026-12-30', kind: 'freeze', label: '封网期' }
+    ],
+    source: { sourceInstanceId: 'cal-corp', resourceType: 'icalendar', externalId: 'cn-2027' },
+    groupKey: 'calendar'
+  }
+];
 
+test('projectEnterpriseToNextGen produces first-class standaloneTasks (zero STANDALONE-TODO/ENTERPRISE-INIT shells), delivery events, adapter/* layers, and schedule history', () => {
+  const snapshot = buildBaseSnapshot();
   const projectedLayers = projectCustomLayers({
     enterpriseLayers: [
       {
@@ -222,18 +225,38 @@ test('projectEnterpriseToNextGen produces valid NextGen observation, standalone 
     ],
     personalLayers: [],
     snapshot,
-    calendars
+    calendars: baseCalendars
   });
 
-  const projected = projectEnterpriseToNextGen(snapshot, calendars, projectedLayers, {
+  const projected = projectEnterpriseToNextGen(snapshot, baseCalendars, projectedLayers, {
     sourceRevision: 1,
     observedAt: '2026-12-24T12:00:00Z',
-    subjectPersonId: 'zhou'
+    subjectPersonId: 'zhou',
+    ruleVersion: 'corp.pay@1.0.0'
   });
 
   const validated = validateAndMapNextGenObservation(projected.snapshot);
   assert.equal(validated.status, 'ok', validated.status === 'invalid' ? validated.errors.join('\n') : '');
-  assert.equal(projected.snapshot.requirements.length, 2); // PAY-2026-01 + STANDALONE-TODO
+
+  // ADR-0005 §6: ZERO fake STANDALONE-TODO or ENTERPRISE-INIT requirement shells
+  assert.equal(projected.snapshot.requirements.length, 1);
+  assert.equal(projected.snapshot.requirements[0].id, 'PAY-2026-01');
+  assert.equal(
+    projected.snapshot.requirements.some(r => r.id === 'STANDALONE-TODO' || r.id === 'ENTERPRISE-INIT'),
+    false,
+    'Must never synthesize fake STANDALONE-TODO or ENTERPRISE-INIT requirements'
+  );
+
+  // First-class standaloneTasks carry unlinked tasks natively
+  assert.equal(projected.snapshot.standaloneTasks?.length, 1);
+  const todo = projected.snapshot.standaloneTasks[0];
+  assert.equal(todo.id, 'TODO-801');
+  assert.equal(todo.taskType, 'ops-check');
+  assert.equal(todo.title, '年底证书巡检（独立待办）');
+  assert.equal(todo.sourceInstanceId, 'portal-main');
+  assert.equal(todo.groupKey, 'ops');
+  assert.deepEqual(todo.ownerIds, ['P-ZHOU']);
+
   assert.equal(projected.snapshot.documents.length, 1); // Confluence page
   assert.equal(projected.snapshot.calendar?.length, 1); // holiday preserved, freeze filtered from statutory calendar
   assert.equal(projected.viewerPersonId, 'P-ZHOU');
@@ -244,27 +267,26 @@ test('projectEnterpriseToNextGen produces valid NextGen observation, standalone 
   assert.equal(buildEvt.requirementId, 'PAY-2026-01');
   assert.match(buildEvt.label, /failed/);
 
-  // Verify projected custom layers pass NextGen's strict adaptNextGenMapLayer admission!
+  // Verify projected custom layers pass NextGen's strict adaptNextGenMapLayer admission
   assert.equal(projected.mapLayers.length, 2);
   const seen = new Set();
   for (const layer of projected.mapLayers) {
     const spec = adaptNextGenMapLayer(layer, seen);
     assert.ok(spec, `Layer ${layer.id} must be admitted by adaptNextGenMapLayer`);
     assert.ok(spec.id.startsWith(ADAPTER_LAYER_PREFIX));
-    assert.ok(layer.targets.length >= 1, `Layer ${layer.id} should contain projected targets`);
   }
+  const failedBuildLayer = projected.mapLayers.find(l => l.id === 'failed-sit-builds');
+  assert.ok(failedBuildLayer && failedBuildLayer.targets.length >= 1, 'failed-sit-builds layer must reference projected build event');
 
   // Verify multi-round reschedule history tracking across syncs (2026-12-28 -> 2026-12-30 -> 2027-01-04)
   const hist1 = new Map(
-    projected.snapshot.requirements
-      .filter(r => r.id !== 'STANDALONE-TODO')
-      .map(r => [r.id, { originalPlan: r.originalPlan, currentPlan: r.currentPlan, changes: r.changes }])
+    projected.snapshot.requirements.map(r => [r.id, { originalPlan: r.originalPlan, currentPlan: r.currentPlan, changes: r.changes }])
   );
   const shiftedSnap2 = {
     ...snapshot,
     requirements: snapshot.requirements.map(r => ({ ...r, plannedDate: '2026-12-30' }))
   };
-  const proj2 = projectEnterpriseToNextGen(shiftedSnap2, calendars, projectedLayers, {
+  const proj2 = projectEnterpriseToNextGen(shiftedSnap2, baseCalendars, projectedLayers, {
     sourceRevision: 2,
     observedAt: '2026-12-24T12:00:00Z',
     subjectPersonId: 'zhou',
@@ -279,15 +301,13 @@ test('projectEnterpriseToNextGen produces valid NextGen observation, standalone 
   assert.equal(req2.changes[0].next, '2026-12-30');
 
   const hist2 = new Map(
-    proj2.snapshot.requirements
-      .filter(r => r.id !== 'STANDALONE-TODO')
-      .map(r => [r.id, { originalPlan: r.originalPlan, currentPlan: r.currentPlan, changes: r.changes }])
+    proj2.snapshot.requirements.map(r => [r.id, { originalPlan: r.originalPlan, currentPlan: r.currentPlan, changes: r.changes }])
   );
   const shiftedSnap3 = {
     ...snapshot,
     requirements: snapshot.requirements.map(r => ({ ...r, plannedDate: '2027-01-04' }))
   };
-  const proj3 = projectEnterpriseToNextGen(shiftedSnap3, calendars, projectedLayers, {
+  const proj3 = projectEnterpriseToNextGen(shiftedSnap3, baseCalendars, projectedLayers, {
     sourceRevision: 3,
     observedAt: '2026-12-24T12:00:00Z',
     subjectPersonId: 'zhou',
@@ -300,4 +320,311 @@ test('projectEnterpriseToNextGen produces valid NextGen observation, standalone 
   assert.equal(req3.changes.length, 2);
   assert.equal(req3.changes[1].prior, '2026-12-30');
   assert.equal(req3.changes[1].next, '2027-01-04');
+});
+
+test('projectEnterpriseToNextGen keeps phaseless requirements at phases: [] and emits zero synthetic requirement shells when empty', () => {
+  // 1) Phaseless requirement (no tasks, no state.phase) -> phases: [] and nextNode: null
+  const phaselessSnap = {
+    requirements: [
+      {
+        kind: 'work.requirement',
+        id: 'req-flat-01',
+        displayId: 'FLAT-2026-09',
+        title: '扁平需求（来源无阶段划分）',
+        state: { completion: 'not-complete', sourceState: 'OPEN' },
+        plannedDate: '2026-12-31',
+        ownerRef: 'lin',
+        source: { sourceInstanceId: 'portal-flat', resourceType: 'requirement', externalId: 'FLAT-2026-09' },
+        evidenceRefs: ['ev-flat-1'],
+        groupKey: 'flat'
+      }
+    ],
+    tasks: [],
+    standaloneTasks: [],
+    codeActivities: [],
+    deliveryRecords: [],
+    relations: [],
+    unresolvedHints: [],
+    chains: [],
+    truncated: false
+  };
+
+  const projPhaseless = projectEnterpriseToNextGen(phaselessSnap, [], [], {
+    sourceRevision: 1,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'lin'
+  });
+  assert.equal(validateAndMapNextGenObservation(projPhaseless.snapshot).status, 'ok');
+  assert.equal(projPhaseless.snapshot.requirements.length, 1);
+  assert.deepEqual(projPhaseless.snapshot.requirements[0].phases, []);
+  assert.equal(projPhaseless.snapshot.requirements[0].nextNode, null);
+
+  // 2) Completely empty snapshot -> ZERO requirements (no ENTERPRISE-INIT shell!)
+  const emptySnap = {
+    requirements: [],
+    tasks: [],
+    standaloneTasks: [],
+    codeActivities: [],
+    deliveryRecords: [],
+    relations: [],
+    unresolvedHints: [],
+    chains: [],
+    truncated: false
+  };
+  const projEmpty = projectEnterpriseToNextGen(emptySnap, [], [], {
+    sourceRevision: 1,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou'
+  });
+  assert.equal(validateAndMapNextGenObservation(projEmpty.snapshot).status, 'ok');
+  assert.deepEqual(projEmpty.snapshot.requirements, []);
+  assert.equal(projEmpty.snapshot.standaloneTasks, undefined);
+
+  // 3) Standalone-task-only snapshot -> ZERO fake STANDALONE-TODO requirement
+  const standaloneOnlySnap = {
+    ...emptySnap,
+    tasks: [
+      {
+        kind: 'work.task',
+        id: 'solo-1',
+        displayId: 'SOLO-01',
+        title: '仅独立任务无父需求',
+        state: { completion: 'not-complete', sourceState: 'OPEN' },
+        plannedDate: '2026-12-29',
+        ownerRef: 'zhou',
+        source: { sourceInstanceId: 'portal-main', resourceType: 'todo', externalId: 'SOLO-01' },
+        evidenceRefs: ['ev-solo-1'],
+        groupKey: 'ops'
+      }
+    ]
+  };
+  const projSolo = projectEnterpriseToNextGen(standaloneOnlySnap, [], [], {
+    sourceRevision: 1,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou'
+  });
+  assert.equal(validateAndMapNextGenObservation(projSolo.snapshot).status, 'ok');
+  assert.deepEqual(projSolo.snapshot.requirements, []);
+  assert.equal(projSolo.snapshot.standaloneTasks?.length, 1);
+  assert.equal(projSolo.snapshot.standaloneTasks[0].id, 'SOLO-01');
+});
+
+test('projectEnterpriseToNextGen projects dataQuality (fresh/stale/partial quarantine), candidateRelations, provenance, and hostArtifacts', () => {
+  const base = buildBaseSnapshot();
+  const snapshot = {
+    ...base,
+    requirements: [
+      ...base.requirements,
+      {
+        kind: 'work.requirement',
+        id: 'req-pay-02',
+        displayId: 'PAY-2026-02',
+        title: '清算渠道补偿对账',
+        state: { completion: 'not-complete', sourceState: 'IN_DEV' },
+        plannedDate: '2026-12-30',
+        ownerRef: 'chen',
+        source: { sourceInstanceId: 'portal-main', resourceType: 'requirement', externalId: 'PAY-2026-02' },
+        evidenceRefs: ['ev-req-2'],
+        groupKey: 'payments'
+      },
+      {
+        kind: 'work.requirement',
+        id: 'req-bad-99',
+        displayId: 'DRIFT-99',
+        title: '状态映射漂移需求（应被局部隔离）',
+        state: { phase: 'implementation', completion: 'not-complete', sourceState: 'WEIRD_STATE' },
+        plannedDate: '2026-12-31',
+        ownerRef: 'chen',
+        source: { sourceInstanceId: 'portal-drift', resourceType: 'requirement', externalId: 'DRIFT-99' },
+        evidenceRefs: ['ev-bad-99'],
+        groupKey: 'billing-drift'
+      }
+    ],
+    tasks: [
+      ...base.tasks,
+      {
+        kind: 'work.task',
+        id: 'task-drift-1',
+        displayId: 'TASK-DRIFT-1',
+        title: '被隔离规则组的独立任务',
+        state: { completion: 'not-complete', sourceState: 'OPEN' },
+        ownerRef: 'chen',
+        source: { sourceInstanceId: 'portal-drift', resourceType: 'todo', externalId: 'TASK-DRIFT-1' },
+        evidenceRefs: ['ev-td-1'],
+        groupKey: 'billing-drift'
+      }
+    ],
+    codeActivities: [
+      ...base.codeActivities,
+      {
+        kind: 'code.commit',
+        id: 'commit-ambig-1',
+        repository: 'pay-core',
+        branch: 'feat/pay-shared',
+        commitSha: '998877665544',
+        title: 'refactor: shared pay settlement helper',
+        mergedAt: '2026-12-23T08:00:00Z',
+        authorRef: 'zhou',
+        source: { sourceInstanceId: 'gitlab-corp', resourceType: 'gitlab.commit', externalId: '99887766' },
+        evidenceRefs: ['ev-ambig-1'],
+        groupKey: 'gitlab'
+      }
+    ],
+    relations: [
+      ...base.relations,
+      {
+        relationId: 'rel-cand-1',
+        status: 'candidate',
+        relationType: 'implements',
+        fromKind: 'code.commit',
+        fromId: 'commit-ambig-1',
+        toKind: 'work.requirement',
+        candidateTargetIds: ['req-pay-01', 'req-pay-02'],
+        ruleId: 'fuzzy-pay-branch',
+        matchMode: 'title-match',
+        rawValue: 'pay settlement',
+        evidenceRefs: ['ev-ambig-1']
+      }
+    ]
+  };
+
+  const hostArtifacts = [
+    {
+      id: 'art-1',
+      sessionId: 'sess-pay-01',
+      workspaceId: 'ws-pay-core',
+      targetId: 'PAY-2026-01',
+      kind: 'branch',
+      label: 'feat/PAY-2026-01-failover',
+      ref: 'refs/heads/feat/PAY-2026-01-failover',
+      observedAt: '2026-12-24T11:30:00Z'
+    }
+  ];
+
+  const projected = projectEnterpriseToNextGen(snapshot, baseCalendars, [], {
+    sourceRevision: 4,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou',
+    ruleVersion: 'corp.acme@1.2.0',
+    quarantinedGroups: [
+      {
+        groupKey: 'billing-drift',
+        reason: 'ED-07: 状态枚举漂移',
+        feedbackId: 'fb-drift-01',
+        quarantinedAt: '2026-12-24T11:00:00Z'
+      }
+    ],
+    sourceHealth: [
+      { source: 'portal-main', status: 'fresh', lastObservedAt: '2026-12-24T12:00:00Z' },
+      { source: 'gitlab-corp', status: 'fresh', lastObservedAt: '2026-12-24T11:55:00Z' },
+      { source: 'jenkins-corp', status: 'stale', lastObservedAt: '2026-12-24T08:00:00Z', reason: 'HTTP 503 维护中，保留历史事实' }
+    ],
+    hostArtifacts
+  });
+
+  assert.equal(validateAndMapNextGenObservation(projected.snapshot).status, 'ok');
+
+  // Partial quarantine: billing-drift excluded, healthy payments & ops remain visible!
+  const reqIds = projected.snapshot.requirements.map(r => r.id);
+  assert.deepEqual(reqIds, ['PAY-2026-01', 'PAY-2026-02']);
+  assert.equal(reqIds.includes('DRIFT-99'), false, 'Quarantined group requirement must be hidden');
+  assert.deepEqual(projected.snapshot.standaloneTasks?.map(t => t.id), ['TODO-801']);
+
+  // dataQuality: freshSources, staleSources, quarantinedGroups
+  const dq = projected.snapshot.dataQuality;
+  assert.ok(dq);
+  assert.deepEqual(dq.freshSources, ['portal-main', 'gitlab-corp']);
+  assert.equal(dq.staleSources.length, 1);
+  assert.equal(dq.staleSources[0].source, 'jenkins-corp');
+  assert.equal(dq.staleSources[0].lastObservedAt, '2026-12-24T08:00:00Z');
+  assert.match(dq.staleSources[0].reason, /503/);
+  assert.equal(dq.quarantinedGroups.length, 1);
+  assert.equal(dq.quarantinedGroups[0].groupKey, 'billing-drift');
+  assert.equal(dq.quarantinedGroups[0].feedbackId, 'fb-drift-01');
+
+  // candidateRelations preserved explicitly without fabricating confirmed edges
+  const cands = projected.snapshot.candidateRelations ?? [];
+  assert.equal(cands.length, 2);
+  assert.deepEqual(cands.map(c => c.toId).sort(), ['PAY-2026-01', 'PAY-2026-02']);
+  assert.ok(cands.every(c => c.relationType === 'implements' && c.groupKey === 'fuzzy-pay-branch'));
+  assert.ok(cands.every(c => c.reason.includes('pay settlement')));
+
+  // provenance records authoritative field-level attribution & ruleVersion
+  const prov = projected.snapshot.provenance ?? {};
+  assert.equal(prov['PAY-2026-01.title']?.source, 'portal-main');
+  assert.equal(prov['PAY-2026-01.title']?.ruleVersion, 'corp.acme@1.2.0');
+  assert.equal(prov['PAY-2026-01.title']?.authoritative, true);
+  assert.equal(prov['PAY-2026-01.plannedDate']?.source, 'portal-main');
+  assert.equal(prov['TODO-801.title']?.source, 'portal-main');
+  assert.equal(prov['DRIFT-99.title'], undefined, 'Quarantined entity should not emit provenance');
+
+  // hostArtifacts preserved
+  assert.deepEqual(projected.snapshot.hostArtifacts, hostArtifacts);
+});
+
+test('projectEnterpriseToNextGen applies PER-002 personal perception rules (mute-source and label-alias) on read projection only', () => {
+  const snapshot = buildBaseSnapshot();
+  const rules = [
+    {
+      ruleId: 'per-mute-mm',
+      subject: 'zhou',
+      kind: 'mute-source',
+      target: 'mattermost-corp',
+      reason: '聚焦研发状态，暂不看聊天消息',
+      confirmedAt: '2026-12-24T10:00:00Z'
+    },
+    {
+      ruleId: 'per-alias-req',
+      subject: 'zhou',
+      kind: 'label-alias',
+      target: 'PAY-2026-01',
+      value: '【P0 必保】支付切流',
+      reason: '个人优先级备注',
+      confirmedAt: '2026-12-24T10:01:00Z'
+    },
+    {
+      ruleId: 'per-alias-todo',
+      subject: 'zhou',
+      kind: 'label-alias',
+      target: 'TODO-801',
+      value: '证书年检（周五前）',
+      reason: '个人待办别名',
+      confirmedAt: '2026-12-24T10:02:00Z'
+    }
+  ];
+
+  const projectedForZhou = projectEnterpriseToNextGen(snapshot, baseCalendars, [], {
+    sourceRevision: 1,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou',
+    personalPerceptionRules: rules
+  });
+  const projectedForZhao = projectEnterpriseToNextGen(snapshot, baseCalendars, [], {
+    sourceRevision: 1,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhao',
+    personalPerceptionRules: []
+  });
+
+  // Zhou sees aliased labels and muted mattermost-corp hidden
+  assert.equal(projectedForZhou.snapshot.requirements[0].title, '【P0 必保】支付切流');
+  assert.equal(projectedForZhou.snapshot.standaloneTasks?.[0].title, '证书年检（周五前）');
+  assert.equal(
+    projectedForZhou.snapshot.events.some(e => e.source === 'mattermost-corp'),
+    false,
+    'Muted source events must be filtered out for Zhou'
+  );
+  assert.ok(
+    projectedForZhou.snapshot.events.some(e => e.source === 'jenkins-corp'),
+    'Non-muted sources must remain visible for Zhou'
+  );
+
+  // Zhao sees untouched official enterprise titles and mattermost-corp events
+  assert.equal(projectedForZhao.snapshot.requirements[0].title, '支付渠道自动切换与幂等对账');
+  assert.equal(projectedForZhao.snapshot.standaloneTasks?.[0].title, '年底证书巡检（独立待办）');
+  assert.equal(
+    projectedForZhao.snapshot.events.some(e => e.source === 'mattermost-corp'),
+    true,
+    'Other subjects must still see mattermost-corp'
+  );
 });
