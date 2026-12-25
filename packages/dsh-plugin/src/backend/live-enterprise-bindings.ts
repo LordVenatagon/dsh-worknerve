@@ -170,6 +170,10 @@ export function createLiveEnterpriseBindings(
 ) {
   const tickets = new Map<string, Proposal>();
   const lastInjectedBySession = new Map<string, string>();
+  const pendingAutoBinds = new Map<
+    string,
+    { target: BusinessTarget; existingSessionIds: Set<string>; until: number }
+  >();
   const activeTurnBySession = new Map<
     string,
     { end: (outcome: Exclude<NativeOutcome, 'running'>, observation?: 'observed' | 'unknown') => void }
@@ -335,6 +339,9 @@ export function createLiveEnterpriseBindings(
       if (stopped || !session || typeof session.id !== 'string' || !event) return;
       const sessionId = session.id;
       try {
+        if (pendingAutoBinds.size > 0) {
+          void tryAutoBindSession(sessionId);
+        }
         if (event.type === 'turn/start') {
           const prev = activeTurnBySession.get(sessionId);
           if (prev) {
@@ -373,8 +380,13 @@ export function createLiveEnterpriseBindings(
         /* isolate live activity tracking */
       }
     });
+    const offAgentCreated = ctx.on('agent/created', ({ agent }: any) => {
+      if (stopped || !agent?.id || pendingAutoBinds.size === 0) return;
+      void tryAutoBindSession(agent.id);
+    });
     ctx.effect(() => () => {
       try { offSessionEvent?.(); } catch { /* ignore */ }
+      try { offAgentCreated?.(); } catch { /* ignore */ }
     });
   }
 
@@ -592,11 +604,407 @@ export function createLiveEnterpriseBindings(
     return Object.freeze(targets);
   }
 
+  function quickFocusBind(verified: VerifiedSession, target: BusinessTarget): boolean {
+    if (stopped || !enterprise.isAuthorized()) return false;
+    const scope = runtime.openSession(verified);
+    if (!scope) return false;
+    const page = scope.page(target);
+    if (!page || page.additionLimit) return false;
+    const receipt = scope.mutate({
+      requestId: globalThis.crypto.randomUUID(),
+      action: 'focus',
+      target,
+      revision: page.revision,
+      version: page.version
+    });
+    if (!receipt) return false;
+    lastInjectedBySession.delete(verified.sessionId);
+    changed();
+    return true;
+  }
+
+  function registerPendingBind(workspaceId: string, target: BusinessTarget): boolean {
+    if (stopped || !enterprise.isAuthorized() || !validId(workspaceId) || !isTarget(target)) return false;
+    const ws = ctx.workspaceRegistry?.list?.().find((w: any) => w.id === workspaceId);
+    const existing = new Set<string>(Array.isArray(ws?.sessionIds) ? ws.sessionIds : []);
+    pendingAutoBinds.set(workspaceId, {
+      target,
+      existingSessionIds: existing,
+      until: Date.now() + 45_000
+    });
+    return true;
+  }
+
+  async function tryAutoBindSession(sessionId: string, explicitWorkspaceId?: string): Promise<boolean> {
+    if (stopped || !enterprise.isAuthorized() || pendingAutoBinds.size === 0) return false;
+    const now = Date.now();
+    for (const [k, v] of pendingAutoBinds) if (v.until <= now) pendingAutoBinds.delete(k);
+    const matches = ctx.workspaceRegistry?.list?.().filter((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId)) ?? [];
+    const workspaceId = explicitWorkspaceId ?? (matches.length === 1 ? matches[0].id : undefined);
+    if (!workspaceId) return false;
+    const pending = pendingAutoBinds.get(workspaceId);
+    if (!pending) return false;
+    if (pending.existingSessionIds.has(sessionId)) return false;
+    const verified = resolveLiveVerified(sessionId) ?? (await resolve({ workspaceId, sessionId }));
+    if (!verified) return false;
+    pendingAutoBinds.delete(workspaceId);
+    return quickFocusBind(verified, pending.target);
+  }
+
+  async function claimPendingBind(workspaceId: string, sessionId: string): Promise<boolean> {
+    if (!validId(workspaceId) || !validId(sessionId)) return false;
+    const now = Date.now();
+    for (const [k, v] of pendingAutoBinds) if (v.until <= now) pendingAutoBinds.delete(k);
+    const pending = pendingAutoBinds.get(workspaceId);
+    if (!pending) return false;
+    const verified = resolveLiveVerified(sessionId) ?? (await resolve({ workspaceId, sessionId }));
+    if (!verified) return false;
+    pendingAutoBinds.delete(workspaceId);
+    return quickFocusBind(verified, pending.target);
+  }
+
+  async function directQuickBind(workspaceId: string, sessionId: string, target: BusinessTarget): Promise<boolean> {
+    if (!validId(workspaceId) || !validId(sessionId) || !isTarget(target)) return false;
+    const verified = resolveLiveVerified(sessionId) ?? (await resolve({ workspaceId, sessionId }));
+    if (!verified) return false;
+    return quickFocusBind(verified, target);
+  }
+
+  function extractSessionSearchText(sessionId: string): { title: string; workspaceTitle: string; workspaceCwd: string; recentText: string } {
+    const ws = ctx.workspaceRegistry?.list?.().find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId));
+    const live = ctx.sessions?.get?.(sessionId);
+    let title = String(live?.header?.title ?? '');
+    const workspaceTitle = String(ws?.title ?? '');
+    const workspaceCwd = String(ws?.cwd ?? ws?.path ?? '');
+    let recentText = '';
+    try {
+      const events = typeof live?.snapshotEvents === 'function' ? live.snapshotEvents() : [];
+      const userChunks: string[] = [];
+      for (const ev of events) {
+        if (ev?.type === 'session/title' || ev?.type === 'session/rename') {
+          const t = ev?.data?.title ?? ev?.data?.name;
+          if (typeof t === 'string' && t.trim()) title = t.trim();
+        }
+        if (ev?.type === 'user/message' && ev?.data?.source?.kind === 'user') {
+          const content = ev.data.content;
+          if (Array.isArray(content)) {
+            for (const block of content) {
+              if (block?.type === 'text' && typeof block.text === 'string') userChunks.push(block.text);
+            }
+          }
+        }
+      }
+      // Keep first user message (topic anchor) + latest 5 user messages so early IDs are never truncated!
+      const selected = userChunks.length <= 6 ? userChunks : [userChunks[0], ...userChunks.slice(-5)];
+      recentText = selected.join('\n');
+    } catch { /* ignore */ }
+    return { title, workspaceTitle, workspaceCwd, recentText };
+  }
+
+  function getSessionBrief(sessionId: string) {
+    if (stopped || !enterprise.isAuthorized()) return undefined;
+    const verified = resolveLiveVerified(sessionId);
+    if (!verified) return undefined;
+    const scope = runtime.openSession(verified);
+    if (!scope) return undefined;
+    const page = scope.page();
+    if (!page) return undefined;
+
+    const primary = page.links.find(l => l.primary) ?? page.links[0];
+    if (primary) {
+      const branch = runtime.query(runtime.subject, { kind: 'requirement', requirementId: primary.requirementId });
+      const req = branch.status === 'ok' && 'requirement' in branch ? branch.requirement : undefined;
+      const related = branch.status === 'ok' && 'related' in branch ? branch.related : undefined;
+      const peopleById = new Map((related?.people ?? []).map(p => [p.id, p.name]));
+      const tasks = req
+        ? req.phases.flatMap(phase =>
+            phase.tasks.map(t => ({
+              id: t.id,
+              title: t.title,
+              state: t.state,
+              phaseTitle: phase.title,
+              plannedDate: t.plannedDate ?? null,
+              owners: t.ownerIds.map(id => peopleById.get(id) ?? id)
+            }))
+          )
+        : [];
+      const recentEvents = [...(related?.events ?? [])]
+        .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
+        .slice(0, 6)
+        .map(ev => ({
+          id: ev.id,
+          type: ev.type,
+          label: ev.label,
+          at: ev.at ?? null,
+          source: ev.source ?? null,
+          environment: ev.environment ?? null
+        }));
+      const documents = (related?.documents ?? []).slice(0, 5).map(d => ({
+        id: d.id,
+        title: d.title,
+        kind: d.kind,
+        version: d.version
+      }));
+      const standards = enterprise.getStandardsSummary();
+      const built = buildBoundContextForSession(sessionId);
+      return Object.freeze({
+        bound: true as const,
+        workspaceId: verified.workspaceId,
+        sessionId: verified.sessionId,
+        primary: {
+          kind: primary.kind,
+          id: primary.id,
+          requirementId: primary.requirementId,
+          title: primary.title
+        },
+        links: page.links.map(l => ({
+          kind: l.kind,
+          id: l.id,
+          requirementId: l.requirementId,
+          title: l.title,
+          primary: l.primary
+        })),
+        requirement: req
+          ? {
+              id: req.id,
+              title: req.title,
+              lifecycle: req.lifecycle,
+              currentPlan: req.currentPlan,
+              originalPlan: req.originalPlan,
+              rescheduleCount: req.changes.length,
+              changes: req.changes.slice(-3)
+            }
+          : null,
+        tasks,
+        recentEvents,
+        documents,
+        standards,
+        contextText: built?.text ?? ''
+      });
+    }
+
+    const wsRes = runtime.query(runtime.subject, { kind: 'workspace' });
+    const suggestions: Array<{
+      kind: 'requirement' | 'task';
+      id: string;
+      requirementId: string;
+      title: string;
+      state: string;
+      confidence: 'high' | 'medium';
+      score: number;
+      reasons: string[];
+    }> = [];
+
+    if (wsRes.status === 'ok' && 'snapshot' in wsRes) {
+      const ctxText = extractSessionSearchText(sessionId);
+      const titleLower = ctxText.title.toLowerCase();
+      const msgLower = ctxText.recentText.toLowerCase();
+      const wsLower = `${ctxText.workspaceTitle} ${ctxText.workspaceCwd}`.toLowerCase();
+      const hints = enterprise.getTopologyHints();
+      const repoTokens = hints.flatMap(h => [...h.projects, ...h.jobs]).map(s => s.split('/').pop()!.toLowerCase()).filter(s => s.length >= 3);
+
+      for (const req of wsRes.snapshot.requirements) {
+        if (req.id === 'ENTERPRISE-INIT') continue;
+        const reqIdLower = req.id.toLowerCase();
+        const reasons: string[] = [];
+        let score = 0;
+
+        if (req.id !== 'STANDALONE-TODO' && titleLower.includes(reqIdLower)) {
+          score += 100;
+          reasons.push(`会话标题直接命中编号 ${req.id}`);
+        } else if (req.id !== 'STANDALONE-TODO' && msgLower.includes(reqIdLower)) {
+          score += 90;
+          reasons.push(`会话消息提及编号 ${req.id}`);
+        }
+
+        const branch = runtime.query(runtime.subject, { kind: 'requirement', requirementId: req.id });
+        const branchText = branch.status === 'ok' && 'related' in branch
+          ? [
+              req.title,
+              ...branch.related.events.map(e => `${e.label} ${e.source ?? ''}`),
+              ...branch.related.evidence.map(e => `${e.label} ${e.source ?? ''}`)
+            ].join(' ').toLowerCase()
+          : req.title.toLowerCase();
+
+        for (const repo of repoTokens) {
+          if (wsLower.includes(repo) && branchText.includes(repo)) {
+            score += 55;
+            reasons.push(`当前工作区匹配关联仓库 ${repo}`);
+            break;
+          }
+        }
+
+        const cleanReqTitle = req.title.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+        if (cleanReqTitle.length >= 4) {
+          const seg = cleanReqTitle.slice(0, Math.min(8, cleanReqTitle.length));
+          if (titleLower.includes(seg) || msgLower.includes(seg)) {
+            score += 45;
+            reasons.push('会话内容匹配需求主题');
+          }
+        }
+
+        if (score >= 45) {
+          suggestions.push({
+            kind: 'requirement',
+            id: req.id,
+            requirementId: req.id,
+            title: req.title,
+            state: req.lifecycle,
+            confidence: score >= 85 ? 'high' : 'medium',
+            score,
+            reasons
+          });
+        }
+
+        for (const phase of req.phases) {
+          for (const task of phase.tasks) {
+            const tidLower = task.id.toLowerCase();
+            if (titleLower.includes(tidLower) || msgLower.includes(tidLower)) {
+              suggestions.push({
+                kind: 'task',
+                id: task.id,
+                requirementId: req.id,
+                title: task.title,
+                state: task.state,
+                confidence: 'high',
+                score: 105,
+                reasons: [`会话内容直接命中任务编号 ${task.id}`]
+              });
+            }
+          }
+        }
+      }
+    }
+
+    suggestions.sort((a, b) => b.score - a.score);
+    return Object.freeze({
+      bound: false as const,
+      workspaceId: verified.workspaceId,
+      sessionId: verified.sessionId,
+      suggestions: suggestions.slice(0, 5)
+    });
+  }
+
+  function suggestWorkspace(input: Readonly<{
+    requirementId?: string;
+    taskId?: string;
+    text?: string;
+    workspaces: readonly Readonly<{ workspaceId: string; title: string; cwd?: string }>[];
+  }>) {
+    const candidates: Array<{
+      workspaceId: string;
+      title: string;
+      cwd: string;
+      score: number;
+      reasons: string[];
+    }> = [];
+
+    const hints = enterprise.getTopologyHints();
+    const repoTokens = new Set<string>();
+    for (const h of hints) {
+      for (const p of [...h.projects, ...h.jobs]) {
+        const base = p.split('/').pop()?.trim().toLowerCase();
+        if (base && base.length >= 2) repoTokens.add(base);
+        const full = p.trim().toLowerCase();
+        if (full && full.length >= 2) repoTokens.add(full);
+      }
+    }
+
+    let reqText = (input.text ?? '').toLowerCase();
+    const matchedBoundWorkspaces = new Set<string>();
+    if (input.requirementId && enterprise.isAuthorized()) {
+      const branch = runtime.query(runtime.subject, { kind: 'requirement', requirementId: input.requirementId });
+      if (branch.status === 'ok' && 'requirement' in branch) {
+        reqText += ' ' + [
+          branch.requirement.id,
+          branch.requirement.title,
+          ...branch.related.events.map(e => `${e.label} ${e.source ?? ''}`),
+          ...branch.related.evidence.map(e => `${e.label} ${e.source ?? ''}`),
+          ...branch.related.systems.map(s => s.name)
+        ].join(' ').toLowerCase();
+      }
+      const wsList = ctx.workspaceRegistry?.list?.() ?? [];
+      for (const w of wsList) {
+        for (const sid of (Array.isArray(w.sessionIds) ? w.sessionIds : [])) {
+          const v = resolveLiveVerified(sid);
+          if (!v) continue;
+          const p = runtime.openSession(v)?.page();
+          if (p?.links.some(l => l.requirementId === input.requirementId)) {
+            matchedBoundWorkspaces.add(w.id);
+          }
+        }
+      }
+    }
+
+    const serverWsById = new Map<string, any>();
+    for (const w of (ctx.workspaceRegistry?.list?.() ?? [])) {
+      if (w?.id) serverWsById.set(w.id, w);
+    }
+
+    const effectiveList = input.workspaces.length > 0
+      ? input.workspaces
+      : [...serverWsById.values()].map(w => ({
+          workspaceId: String(w.id),
+          title: String(w.title ?? w.id),
+          cwd: String(w.cwd ?? w.path ?? '')
+        }));
+
+    for (const ws of effectiveList) {
+      const srv = serverWsById.get(ws.workspaceId);
+      const cwd = String(ws.cwd ?? srv?.cwd ?? srv?.path ?? '');
+      const title = String(ws.title ?? srv?.title ?? ws.workspaceId);
+      const folderBase = cwd ? cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() ?? '' : '';
+      const wsTokens = [title.toLowerCase(), folderBase].filter(t => t.length >= 2 && t !== 'default-workspace' && t !== '默认工作区');
+      const reasons: string[] = [];
+      let score = 0;
+
+      if (matchedBoundWorkspaces.has(ws.workspaceId)) {
+        score += 70;
+        reasons.push('该需求的已有会话位于此工作区');
+      }
+
+      for (const tok of wsTokens) {
+        if (reqText.includes(tok)) {
+          score += 60;
+          reasons.push(`文件夹「${tok}」匹配需求关联仓库/主题`);
+          break;
+        }
+        for (const repo of repoTokens) {
+          if (tok.includes(repo) || repo.includes(tok)) {
+            score += 50;
+            reasons.push(`工作区匹配已配置仓库 ${repo}`);
+            break;
+          }
+        }
+      }
+
+      if (score === 0 && wsTokens.length > 0) {
+        score = 5;
+        reasons.push('本机已有项目工作区');
+      } else if (score === 0) {
+        score = 1;
+        reasons.push('默认工作区');
+      }
+
+      candidates.push({ workspaceId: ws.workspaceId, title, cwd, score, reasons });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    return Object.freeze({
+      matchedWorkspaceId: candidates[0]?.workspaceId ?? null,
+      candidates
+    });
+  }
+
   return {
     handle,
     reset,
-    // Exposed for deterministic testing, UI context preview & in-dialog binding picker
     previewContextForSession: buildBoundContextForSession,
-    listBindableTargets
+    listBindableTargets,
+    getSessionBrief,
+    suggestWorkspace,
+    registerPendingBind,
+    claimPendingBind,
+    directQuickBind
   };
 }

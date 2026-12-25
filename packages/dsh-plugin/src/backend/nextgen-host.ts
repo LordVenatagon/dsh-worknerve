@@ -212,6 +212,14 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
         if (enterprise && !unsubscribeEnterprise) {
           unsubscribeEnterprise = enterprise.subscribe(event => {
             if (stopping || runtime !== created || suppressingBridgeEvents > 0) return;
+            if (event.kind === 'credential-request') {
+              for (const fn of credentialListeners) fn('credential-request', event.prompt);
+              return;
+            }
+            if (event.kind === 'credential-resolved') {
+              for (const fn of credentialListeners) fn('credential-resolved', { requestId: event.requestId });
+              return;
+            }
             if (event.kind === 'revoked') {
               latestEnterpriseProjection = undefined;
               created.revoke(created.subject);
@@ -266,6 +274,7 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
   });
 
   const notifications = new Set<() => void>();
+  const credentialListeners = new Set<(event: string, data: object) => void>();
   const notifyBindings = () => { for (const notify of notifications) notify(); };
   const native = options.native
     ? createNativeBindings(ctx, await ensureRuntime(), options.native, notifyBindings)
@@ -537,6 +546,25 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     return send(response, { status: 'ok', targets });
   });
 
+  async function readJsonBody(request: any, maxBytes = 64 * 1024): Promise<JsonObject | undefined> {
+    try {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const input = request.iterator?.({ destroyOnReturn: false }) ?? request;
+      for await (const chunk of input) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.byteLength;
+        if (total > maxBytes) return undefined;
+        chunks.push(buf);
+      }
+      if (total === 0) return {};
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as JsonObject) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   // Transparent preview of the exact `<worknerve-business-context>` automatically
   // injected into a bound DSH conversation on its next turn.
   register(base + '/context-preview', async (request: any, response: any) => {
@@ -554,6 +582,102 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     }
     const built = (native as any).previewContextForSession(sessionId);
     return send(response, { status: 'ok', bound: Boolean(built), text: built?.text ?? '' });
+  });
+
+  // Native DSH right-sidebar `需求简要` structured data (bound brief OR explainable recognition suggestions).
+  register(base + '/session-brief', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const sessionId = url.searchParams.get('sessionId') ?? '';
+    if (!sessionId || !native || !('getSessionBrief' in native)) {
+      return send(response, { status: 'ok', brief: null });
+    }
+    const brief = (native as any).getSessionBrief(sessionId) ?? null;
+    return send(response, { status: 'ok', brief });
+  });
+
+  // Smart DSH workspace folder recognition when starting a conversation from the Workbench.
+  register(base + '/suggest-workspace', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const body = await readJsonBody(request);
+    if (!body || !native || !('suggestWorkspace' in native)) {
+      return send(response, { status: 'ok', matchedWorkspaceId: null, candidates: [] });
+    }
+    const workspaces = Array.isArray(body.workspaces)
+      ? body.workspaces
+          .filter((w: any) => w && typeof w.workspaceId === 'string')
+          .map((w: any) => ({ workspaceId: w.workspaceId, title: String(w.title ?? w.workspaceId), ...(typeof w.cwd === 'string' ? { cwd: w.cwd } : {}) }))
+      : [];
+    const suggestion = (native as any).suggestWorkspace({
+      ...(typeof body.requirementId === 'string' ? { requirementId: body.requirementId } : {}),
+      ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+      ...(typeof body.text === 'string' ? { text: body.text } : {}),
+      workspaces
+    });
+    return send(response, { status: 'ok', ...suggestion });
+  });
+
+  // Register a short-lived pending auto-bind right before calling `ctx.uiWorkspace.startSession(workspaceId, ...)`.
+  register(base + '/pending-bind', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const body = await readJsonBody(request);
+    if (!body || typeof body.workspaceId !== 'string' || !body.target || !native || !('registerPendingBind' in native)) {
+      return send(response, { ok: false }, 400);
+    }
+    const ok = (native as any).registerPendingBind(body.workspaceId, body.target);
+    return send(response, { ok }, ok ? 200 : 400);
+  });
+
+  // Claim a pending auto-bind as soon as the newly created DSH session mounts.
+  register(base + '/claim-pending-bind', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const body = await readJsonBody(request);
+    if (!body || typeof body.workspaceId !== 'string' || typeof body.sessionId !== 'string' || !native || !('claimPendingBind' in native)) {
+      return send(response, { ok: false }, 400);
+    }
+    const bound = await (native as any).claimPendingBind(body.workspaceId, body.sessionId);
+    return send(response, { ok: true, bound });
+  });
+
+  // 1-click confirmed focus bind from right-sidebar recognition suggestion.
+  register(base + '/quick-bind', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOrigin(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
+    const active = await ensureRuntime();
+    if (!active.openView(active.subject) || (enterprise && !enterprise.isAuthorized())) {
+      return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    }
+    const body = await readJsonBody(request);
+    if (!body || typeof body.workspaceId !== 'string' || typeof body.sessionId !== 'string' || !body.target || !native || !('directQuickBind' in native)) {
+      return send(response, { ok: false }, 400);
+    }
+    const ok = await (native as any).directQuickBind(body.workspaceId, body.sessionId, body.target);
+    return send(response, { ok }, ok ? 200 : 400);
   });
 
   register(base + '/events', async (request: any, response: any) => {
@@ -576,9 +700,17 @@ export async function registerNextGenRoutes(ctx: any, options: { trace: boolean;
     let handle: { cancel(): void; reassess(): void } | undefined;
     const write = (event: string, data: object) => { if (!ended && !response.destroyed) response.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
     const notify = () => write('changed', {});
-    if (bindingsOnly) notifications.add(notify);
+    const onCredEvent = (ev: string, payload: object) => write(ev, payload);
+    if (bindingsOnly) {
+      notifications.add(notify);
+      credentialListeners.add(onCredEvent);
+      for (const pendingPrompt of (enterprise?.getPendingCredentialPrompts() ?? [])) {
+        write('credential-request', pendingPrompt);
+      }
+    }
     const closeStream = () => {
       notifications.delete(notify);
+      credentialListeners.delete(onCredEvent);
       if (ended) return;
       ended = true; streams.delete(closeStream);
       clearInterval(heartbeat);

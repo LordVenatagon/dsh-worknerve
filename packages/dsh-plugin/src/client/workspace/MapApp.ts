@@ -108,6 +108,9 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         ? h(WorkshopStudio, {
             onClose: () => { setWorkshopOpen(false); setMetaTick(n => n + 1); },
             onGoToChat: native ? () => { setWorkshopOpen(false); native.exit(); } : undefined,
+            onStartWorkshopChat: native && 'startWorkshopChat' in native
+              ? () => { setWorkshopOpen(false); (native as any).startWorkshopChat(); }
+              : undefined,
             onSyncCompleted: () => setMetaTick(n => n + 1)
           })
         : null

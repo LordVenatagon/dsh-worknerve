@@ -11,7 +11,11 @@ const canonicalPath = realpathSync.native;
 
 const productPackages = ['contracts', 'presentation', 'worknerve', 'dsh-plugin'];
 const coreEntry = 'worknerve/src/index.ts';
-const enterpriseHostEntry = 'dsh-plugin/src/backend/enterprise-workshop-host.ts';
+const enterpriseHostEntries = new Set([
+  'dsh-plugin/src/backend/enterprise-workshop-host.ts',
+  'dsh-plugin/src/backend/adapter-packager.ts',
+  'dsh-plugin/src/backend/dsh-workshop-plugin.ts'
+]);
 const enterpriseHostNodeBuiltins = new Set(['node:child_process', 'node:fs', 'node:path', 'node:url']);
 const coreRuntimeExports = new Set([
   'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
@@ -418,7 +422,7 @@ if (mode !== '--bundle-only') {
     const targets = [];
     for (const specifier of imports) {
       if (externalInputs.get(specifier)?.source === from) continue;
-      if (from === enterpriseHostEntry && enterpriseHostNodeBuiltins.has(specifier)) continue;
+      if (enterpriseHostEntries.has(from) && enterpriseHostNodeBuiltins.has(specifier)) continue;
       const inputRule = policiesBySource.get(from);
       if (inputRule && Object.hasOwn(inputRule.runtimeImports, specifier)) continue;
       if (inputRule && Object.hasOwn(inputRule.assets, specifier)) {

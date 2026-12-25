@@ -56,7 +56,7 @@ await writeFile(resolve(out, 'client.js'), start + client.outputFiles[0].text + 
 await writeFile(resolve(out, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-plugin',
   version: '0.1.0',
-  description: 'DSH WorkNerve 业务地图工作台与企业级 Adapter 工作坊（NextGen 共享时间轴、自定义图层、多平台只读接入与维护者控制台）',
+  description: 'DSH WorkNerve 工作台底座（需求动态业务地图、对话右侧需求简要、会话自动业务上下文注入、个人数据源凭据与企业 Adapter 运行时）',
   license: 'Apache-2.0',
   private: true,
   type: 'module',
@@ -73,12 +73,13 @@ await writeFile(resolve(out, 'package.json'), JSON.stringify({
 }, null, 2) + '\n');
 
 await writeFile(resolve(out, 'cordis.patch.yml'), [
-  '# WorkNerve Unified Workbench + Enterprise Adapter Workshop bundle patch',
+  '# WorkNerve Workbench Core bundle patch (lean everyday runtime; workshop is a separate plugin)',
   '- insert:',
   '    - id: worknerve-workbench',
   '      name: "@worknerve/dsh-plugin"',
   '      config:',
   '        mode: enterprise-nextgen',
+  '        role: workbench',
   '        llmMode: live',
   '        subject: zhou'
 ].join('\n') + '\n');
@@ -169,5 +170,64 @@ await writeFile(resolve(enterpriseOut, 'NOTICE-ical.js.md'), [
 
 await cp(resolve(plugin, 'skills'), resolve(enterpriseOut, 'skills'), { recursive: true });
 
+// Standalone WorkNerve Enterprise Workshop DSH Plugin (`@worknerve/dsh-workshop-plugin`).
+// Independently installable & toggleable alongside `@worknerve/dsh-plugin` in DSH `插件`.
+const workshopPluginOut = resolve(plugin, 'dist/dsh-workshop');
+await rm(workshopPluginOut, { recursive: true, force: true });
+await mkdir(workshopPluginOut, { recursive: true });
+
+await build({
+  absWorkingDir: plugin,
+  entryPoints: ['src/backend/dsh-workshop-plugin.ts'],
+  outfile: resolve(workshopPluginOut, 'host.js'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'es2022',
+  conditions: ['worknerve-source'],
+  external: ['node:*'],
+  write: true
+});
+
+await writeFile(resolve(workshopPluginOut, 'package.json'), JSON.stringify({
+  name: '@worknerve/dsh-workshop-plugin',
+  version: '0.1.0',
+  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立插件：内置基础企业模板、3 个工作坊技能、只读探测与独立企业 Adapter 制品打包）',
+  license: 'Apache-2.0',
+  private: true,
+  type: 'module',
+  main: './host.js',
+  exports: {
+    '.': './host.js',
+    './package.json': './package.json'
+  },
+  dsh: {
+    bundle: { patch: './cordis.patch.yml' }
+  }
+}, null, 2) + '\n');
+
+await writeFile(resolve(workshopPluginOut, 'cordis.patch.yml'), [
+  '# WorkNerve Independent Enterprise Workshop Plugin bundle patch',
+  '- insert:',
+  '    - id: worknerve-workshop-plugin',
+  '      name: "@worknerve/dsh-workshop-plugin"'
+].join('\n') + '\n');
+
+await cp(resolve(plugin, 'skills'), resolve(workshopPluginOut, 'skills'), { recursive: true });
+
+await build({
+  absWorkingDir: root,
+  entryPoints: ['scripts/worknerve-enterprise.mjs'],
+  outfile: resolve(workshopPluginOut, 'worknerve-enterprise.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'es2022',
+  conditions: ['worknerve-source'],
+  external: ['node:*', '@playwright/test', 'playwright', 'playwright-core'],
+  write: true
+});
+
 console.log('Built DSH workbench package at ' + out);
+console.log('Built DSH workshop plugin package at ' + workshopPluginOut);
 console.log('Built DSH enterprise-workshop package at ' + enterpriseOut);

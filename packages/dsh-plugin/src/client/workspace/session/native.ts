@@ -291,18 +291,336 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         h(Links, { key: selected + JSON.stringify(target), address, target }) :
         h('p', null, msg('请先在 DSH 选择或新建会话。'), target && button(msg('前往会话'), exit)));
   }
+
+  function listDshWorkspaces(): Array<{ workspaceId: string; title: string; cwd?: string }> {
+    try {
+      const snap = spaces.getSnapshot();
+      if (snap?.phase !== 'ready' || !Array.isArray(snap.items)) return [];
+      return snap.items.map((w: any) => ({
+        workspaceId: String(w.workspaceId),
+        title: String(w.title ?? w.workspaceId),
+        ...(typeof w.cwd === 'string' ? { cwd: w.cwd } : {})
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function launchBoundSession(target: BusinessTarget, workspaceId: string, promptText?: string) {
+    try {
+      await fetch(base + '/pending-bind', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+        cache: 'no-store',
+        body: JSON.stringify({ workspaceId, target: plain(target) })
+      });
+    } catch { /* non-fatal */ }
+    exit();
+    const cleaned = promptText?.trim();
+    ctx.uiWorkspace?.startSession?.(
+      workspaceId,
+      cleaned ? { prompt: cleaned, whenDraftExists: 'replace' } : undefined
+    );
+  }
+
+  function startWorkshopChat() {
+    exit();
+    ctx.uiWorkspace?.startSession?.(undefined, {
+      prompt: '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。',
+      whenDraftExists: 'replace'
+    });
+  }
+
+  function NewSessionLauncher({ target }: { target: BusinessTarget }) {
+    const [candidates, setCandidates] = React.useState<Array<{ workspaceId: string; title: string; cwd: string; score: number; reasons: string[] }>>([]);
+    const [selectedWs, setSelectedWs] = React.useState('');
+    const [promptText, setPromptText] = React.useState('');
+    const [launching, setLaunching] = React.useState(false);
+    const [ready, setReady] = React.useState(false);
+
+    React.useEffect(() => {
+      const wsList = listDshWorkspaces();
+      if (wsList.length === 0) return;
+      const controller = new AbortController();
+      void fetch(base + '/suggest-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+        cache: 'no-store',
+        signal: controller.signal,
+        body: JSON.stringify({
+          requirementId: target.requirementId,
+          ...(target.kind === 'task' ? { taskId: target.id } : {}),
+          workspaces: wsList
+        })
+      })
+        .then(r => r.ok ? r.json() : undefined)
+        .then(r => {
+          if (r?.status === 'ok' && Array.isArray(r.candidates) && r.candidates.length > 0) {
+            setCandidates(r.candidates);
+            setSelectedWs(r.matchedWorkspaceId || r.candidates[0].workspaceId);
+            setReady(true);
+          }
+        })
+        .catch(() => {});
+      return () => controller.abort();
+    }, [target.kind, target.id, target.requirementId]);
+
+    if (!ready || candidates.length === 0) return null;
+    const chosen = candidates.find(c => c.workspaceId === selectedWs) ?? candidates[0];
+
+    async function go() {
+      if (!chosen || launching) return;
+      setLaunching(true);
+      try {
+        await launchBoundSession(target, chosen.workspaceId, promptText);
+      } finally {
+        setLaunching(false);
+      }
+    }
+
+    return h('div', { className: 'wn-new-sess', 'data-new-bound-session-box': target.id },
+      h('style', null, styles),
+      h('div', { className: 'wn-new-sess-head' },
+        h('strong', null, '在此目标下新建会话'),
+        h('small', null, chosen.reasons[0] || '自动匹配工作区')),
+      h('div', { className: 'wn-new-sess-row' },
+        h('select', {
+          value: selectedWs,
+          'aria-label': '目标工作区文件夹',
+          'data-workspace-select': '',
+          className: 'wn-picker-input',
+          onChange: (e: any) => setSelectedWs(e.target.value)
+        }, candidates.map(c =>
+          h('option', { key: c.workspaceId, value: c.workspaceId },
+            `${c.title}${c.reasons[0] ? ` · ${c.reasons[0]}` : ''}`)))),
+      h('div', { className: 'wn-new-sess-row' },
+        h('input', {
+          type: 'text',
+          value: promptText,
+          placeholder: '直接输入问题开启会话（可选），回车创建…',
+          'data-new-session-prompt': '',
+          className: 'wn-picker-input',
+          onChange: (e: any) => setPromptText(e.target.value),
+          onKeyDown: (e: any) => { if (e.key === 'Enter') { e.preventDefault(); void go(); } }
+        }),
+        h('button', {
+          type: 'button',
+          className: 'wn-new-sess-btn',
+          disabled: launching,
+          'data-start-bound-session': target.id,
+          onClick: () => void go()
+        }, launching ? '创建中…' : '新建关联会话')));
+  }
+
   function Inspector({ target }: { target: BusinessTarget }) {
     const [expanded, toggle] = React.useState(false);
     return h('section', { className: 'wn-link-panel' },
       h('button', { type: 'button', className: 'wn-locate', 'aria-expanded': expanded, 'data-associate': target.id,
         onClick: () => toggle(v => !v) }, icon(h, 'link'), msg('关联会话'), icon(h, expanded ? 'chevron-up' : 'chevron-down')),
-      expanded && h(Panel, { target }));
+      expanded && h(Panel, { target }),
+      h(NewSessionLauncher, { target }));
   }
+
+  type SessionBriefPayload =
+    | {
+        bound: true;
+        workspaceId: string;
+        sessionId: string;
+        primary: { kind: BusinessTarget['kind']; id: string; requirementId: string; title: string };
+        requirement: { id: string; title: string; lifecycle: string; currentPlan: string; originalPlan: string; rescheduleCount: number } | null;
+        tasks: Array<{ id: string; title: string; state: string; phaseTitle: string; plannedDate: string | null; owners: string[] }>;
+        recentEvents: Array<{ id: string; type: string; label: string; at: string | null; source: string | null; environment: string | null }>;
+        documents: Array<{ id: string; title: string; kind: string; version: string }>;
+        standards: Array<{ id: string; category: string; title: string; rules: string[] }>;
+        contextText: string;
+      }
+    | {
+        bound: false;
+        workspaceId: string;
+        sessionId: string;
+        suggestions: Array<{ kind: 'requirement' | 'task'; id: string; requirementId: string; title: string; state: string; confidence: 'high' | 'medium'; reasons: string[] }>;
+      };
+
+  function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
+    const [brief, setBrief] = React.useState<SessionBriefPayload | null>(null);
+    const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
+    const [query, setQuery] = React.useState('');
+    const [showCtx, setShowCtx] = React.useState(false);
+    const [busy, setBusy] = React.useState(false);
+    const [tick, bump] = React.useState(0);
+
+    React.useEffect(() => {
+      if (!sessionId) return;
+      let alive = true;
+      const wsList = spaces.getSnapshot();
+      const wsMatch = wsList?.phase === 'ready'
+        ? wsList.items.find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId))
+        : undefined;
+
+      const load = async () => {
+        if (wsMatch?.workspaceId) {
+          try {
+            await fetch(base + '/claim-pending-bind', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+              cache: 'no-store',
+              body: JSON.stringify({ workspaceId: wsMatch.workspaceId, sessionId })
+            });
+          } catch { /* ignore */ }
+        }
+        try {
+          const res = await fetch(base + '/session-brief?sessionId=' + encodeURIComponent(sessionId), { cache: 'no-store' });
+          if (!res.ok) { if (alive) setBrief(null); return; }
+          const data = await res.json();
+          if (alive && data?.status === 'ok') setBrief(data.brief ?? null);
+        } catch {
+          if (alive) setBrief(null);
+        }
+        try {
+          const r2 = await fetch(base + '/bindable-targets', { cache: 'no-store' });
+          if (r2.ok) {
+            const d2 = await r2.json();
+            if (alive && d2?.status === 'ok' && Array.isArray(d2.targets)) setBindables(d2.targets);
+          }
+        } catch { /* ignore */ }
+      };
+
+      void load();
+      const es = new EventSource(base + '/events?bindings=1');
+      es.addEventListener('changed', () => { if (alive) void load(); });
+      return () => { alive = false; es.close(); };
+    }, [sessionId, tick]);
+
+    if (!sessionId || !brief) {
+      return h('div', { className: 'wn-brief', 'data-business-brief': 'empty' },
+        h('style', null, styles),
+        h('small', { className: 'wn-brief-muted' }, '未启用企业数据源或尚未同步需求。'));
+    }
+
+    async function confirmBind(target: BusinessTarget) {
+      if (!brief || busy) return;
+      setBusy(true);
+      try {
+        await fetch(base + '/quick-bind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+          cache: 'no-store',
+          body: JSON.stringify({ workspaceId: brief.workspaceId, sessionId: brief.sessionId, target: plain(target) })
+        });
+        bump(n => n + 1);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    if (brief.bound) {
+      const req = brief.requirement;
+      return h('div', { className: 'wn-brief', 'data-business-brief': 'bound' },
+        h('style', null, styles),
+        h('div', { className: 'wn-brief-head' },
+          h('span', { className: 'wn-picker-tag' }, brief.primary.id),
+          req && h('span', { className: 'wn-brief-pill' }, req.lifecycle),
+          req && req.rescheduleCount > 0 && h('span', { className: 'wn-brief-pill warn' }, `改期 ${req.rescheduleCount} 次`)),
+        h('strong', { className: 'wn-brief-title' }, req?.title || brief.primary.title),
+        req && h('small', { className: 'wn-brief-muted' }, `计划交付 ${req.currentPlan}`),
+        h('div', { className: 'wn-brief-ok' }, '✓ 已自动注入本会话上下文'),
+        brief.tasks.length > 0 && h('div', { className: 'wn-brief-block' },
+          h('small', { className: 'wn-brief-label' }, `关联任务 (${brief.tasks.length})`),
+          brief.tasks.slice(0, 5).map(t =>
+            h('div', { key: t.id, className: 'wn-brief-row' },
+              h('span', { className: 'wn-brief-dot', 'data-state': t.state }),
+              h('span', null, `${t.id} ${t.title}`)))),
+        brief.recentEvents.length > 0 && h('div', { className: 'wn-brief-block' },
+          h('small', { className: 'wn-brief-label' }, '代码 / 构建 / 讨论'),
+          brief.recentEvents.slice(0, 4).map(ev =>
+            h('div', { key: ev.id, className: 'wn-brief-row' },
+              h('small', { className: 'wn-brief-muted' }, `[${ev.type}] ${ev.label}`)))),
+        brief.standards.length > 0 && h('div', { className: 'wn-brief-block' },
+          h('small', { className: 'wn-brief-label' }, '企业规范'),
+          brief.standards.slice(0, 3).map(s =>
+            h('div', { key: s.id, className: 'wn-brief-row' },
+              h('small', null, `[${s.category}] ${s.title}`)))),
+        h('div', { className: 'wn-brief-actions' },
+          h('button', {
+            type: 'button',
+            'data-brief-jump-map': brief.primary.id,
+            onClick: () => {
+              locate = { ...plain(brief.primary), from: JSON.stringify([brief.workspaceId, brief.sessionId]) };
+              ctx.layout.selectPanel('worknerve');
+            }
+          }, '在地图查看'),
+          h('button', {
+            type: 'button',
+            'data-brief-toggle-ctx': '',
+            onClick: () => setShowCtx(v => !v)
+          }, showCtx ? '收起上下文' : '查看注入上下文')),
+        showCtx && h('pre', { className: 'wn-ctx-pre', 'data-brief-ctx-pre': '' }, brief.contextText));
+    }
+
+    const q = query.trim().toLowerCase();
+    const filtered = bindables.filter(it =>
+      !q || it.id.toLowerCase().includes(q) || it.title.toLowerCase().includes(q) || it.subtitle.toLowerCase().includes(q)
+    ).slice(0, 6);
+
+    return h('div', { className: 'wn-brief', 'data-business-brief': 'unbound' },
+      h('style', null, styles),
+      brief.suggestions.length > 0 && h('div', { className: 'wn-brief-suggests', 'data-brief-suggestions': '' },
+        h('small', { className: 'wn-brief-label' }, '识别到可能关联的需求'),
+        brief.suggestions.map(s =>
+          h('div', { key: `${s.kind}:${s.id}`, className: 'wn-brief-suggest', 'data-suggestion-id': s.id },
+            h('div', { className: 'wn-brief-head' },
+              h('span', { className: 'wn-picker-tag' }, s.id),
+              h('span', { className: 'wn-brief-pill ' + (s.confidence === 'high' ? 'ok' : '') }, s.confidence === 'high' ? '高置信识别' : '推荐')),
+            h('strong', { style: { fontSize: '12.5px' } }, s.title),
+            h('small', { className: 'wn-brief-muted' }, s.reasons.join(' · ')),
+            h('button', {
+              type: 'button',
+              className: 'wn-new-sess-btn',
+              disabled: busy,
+              'data-confirm-suggestion': s.id,
+              onClick: () => void confirmBind({ kind: s.kind, id: s.id, requirementId: s.requirementId })
+            }, '确认关联并注入上下文')))),
+      h('div', { className: 'wn-brief-block' },
+        h('small', { className: 'wn-brief-label' }, '或搜索绑定需求 / 任务'),
+        h('input', {
+          type: 'search',
+          value: query,
+          placeholder: '搜索编号或标题…',
+          'data-brief-search': '',
+          className: 'wn-picker-input',
+          onChange: (e: any) => setQuery(e.target.value)
+        }),
+        filtered.map(it =>
+          h('div', { key: `${it.kind}:${it.id}`, className: 'wn-brief-pick' },
+            h('span', null, `${it.id} · ${it.title}`),
+            h('button', {
+              type: 'button',
+              disabled: busy,
+              'data-brief-bind': it.id,
+              onClick: () => void confirmBind({ kind: it.kind, id: it.id, requirementId: it.requirementId })
+            }, '绑定')))));
+  }
+
+  type CredPrompt = {
+    requestId: string;
+    sourceInstanceId: string;
+    label: string;
+    pluginId: string;
+    authMode: string;
+    authChannel: string;
+    allowedHosts: string[];
+    reason?: string;
+  };
 
   function Header({ sessionId }: { sessionId: string }) {
     const [enabled, show] = React.useState(false);
     const [expanded, expand] = React.useState(false);
+    const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
+    const [credVal, setCredVal] = React.useState('');
+    const [credBusy, setCredBusy] = React.useState(false);
     const dialog = React.useRef<HTMLDialogElement | null>(null);
+    const credDialog = React.useRef<HTMLDialogElement | null>(null);
+
     React.useEffect(() => {
       let controller: AbortController | undefined;
       const probe = () => {
@@ -321,6 +639,89 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         : undefined;
       return () => { controller?.abort(); unsubPanel?.(); };
     }, [sessionId]);
+
+    // Auto-claim any pending bind created from Workbench `startSession`, AND subscribe to
+    // conversational `credential-request` SSE events for inline masked credential entry!
+    React.useEffect(() => {
+      if (!enabled || !sessionId) return;
+      const wsList = spaces.getSnapshot();
+      const wsMatch = wsList?.phase === 'ready'
+        ? wsList.items.find((w: any) => Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId))
+        : undefined;
+      if (wsMatch?.workspaceId) {
+        void fetch(base + '/claim-pending-bind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+          cache: 'no-store',
+          body: JSON.stringify({ workspaceId: wsMatch.workspaceId, sessionId })
+        }).catch(() => {});
+      }
+      const es = new EventSource(base + '/events?bindings=1');
+      es.addEventListener('credential-request', (ev: any) => {
+        try {
+          const payload = JSON.parse(ev.data) as CredPrompt;
+          if (payload?.requestId) {
+            setCredVal('');
+            setCredPrompt(payload);
+            setTimeout(() => { try { credDialog.current?.showModal(); } catch { /* ignore */ } }, 0);
+          }
+        } catch { /* ignore */ }
+      });
+      es.addEventListener('credential-resolved', (ev: any) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          setCredPrompt(prev => {
+            if (prev && prev.requestId === payload?.requestId) {
+              try { credDialog.current?.close(); } catch { /* ignore */ }
+              return null;
+            }
+            return prev;
+          });
+        } catch { /* ignore */ }
+      });
+      return () => es.close();
+    }, [enabled, sessionId]);
+
+    async function submitInlineCred() {
+      if (!credPrompt || !credVal.trim() || credBusy) return;
+      setCredBusy(true);
+      try {
+        const isCookie = credPrompt.authMode === 'browser-session';
+        const res = await fetch('/__worknerve_enterprise/owner/credential', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
+          body: JSON.stringify(
+            isCookie
+              ? { sourceInstanceId: credPrompt.sourceInstanceId, mode: 'browser-session', cookieHeader: credVal.trim(), requestId: credPrompt.requestId }
+              : { sourceInstanceId: credPrompt.sourceInstanceId, mode: 'token', secret: credVal.trim(), requestId: credPrompt.requestId }
+          )
+        });
+        if (res.ok) {
+          setCredVal('');
+          setCredPrompt(null);
+          credDialog.current?.close();
+        }
+      } finally {
+        setCredBusy(false);
+      }
+    }
+
+    async function cancelInlineCred() {
+      const active = credPrompt;
+      setCredVal('');
+      setCredPrompt(null);
+      try { credDialog.current?.close(); } catch { /* ignore */ }
+      if (active) {
+        await fetch('/__worknerve_enterprise/owner/credential-cancel', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Owner-Action': '1' },
+          body: JSON.stringify({ requestId: active.requestId, sourceInstanceId: active.sourceInstanceId })
+        }).catch(() => {});
+      }
+    }
+
     if (!enabled) return null;
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
@@ -328,13 +729,57 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       h('dialog', { ref: dialog, 'aria-label': msg('业务关联'), onClose: () => expand(false), className: 'wn-link-dialog' },
         h('div', { className: 'wn-link-caption' }, h('strong', null, msg('业务关联')), button(msg('关闭'), () => dialog.current?.close())),
         expanded && h(Panel, { sessionId }),
-        button(msg('返回需求动态'), () => ctx.layout.selectPanel('worknerve'))));
+        button(msg('返回需求动态'), () => ctx.layout.selectPanel('worknerve'))),
+      h('dialog', {
+        ref: credDialog,
+        'aria-label': '安全配置本机凭据',
+        'data-inline-cred-dialog': credPrompt?.sourceInstanceId ?? '',
+        className: 'wn-link-dialog',
+        onCancel: (e: any) => { e.preventDefault(); void cancelInlineCred(); }
+      },
+        credPrompt && h('div', { className: 'wn-link-body' },
+          h('div', { className: 'wn-link-caption' },
+            h('strong', null, `安全配置本机凭据 · ${credPrompt.label}`),
+            button('取消', () => void cancelInlineCred(), { 'data-inline-cred-cancel': '' })),
+          h('small', null, `平台 ${credPrompt.pluginId} · 允许主机 ${credPrompt.allowedHosts.join(', ')}`),
+          credPrompt.reason && h('p', null, credPrompt.reason),
+          h('div', { className: 'wn-auto-ctx' },
+            h('span', { className: 'wn-auto-ctx-badge' }, '✓ 仅直写本机加密 SQLite，绝不进入聊天记录或发送给模型')),
+          h('input', {
+            type: 'password',
+            value: credVal,
+            placeholder: credPrompt.authMode === 'browser-session' ? '粘贴会话 Cookie Header…' : '粘贴只读 PAT / API Token…',
+            'data-inline-cred-input': '',
+            className: 'wn-picker-input',
+            onChange: (e: any) => setCredVal(e.target.value),
+            onKeyDown: (e: any) => { if (e.key === 'Enter') { e.preventDefault(); void submitInlineCred(); } }
+          }),
+          h('div', { className: 'wn-link-actions' },
+            h('button', {
+              type: 'button',
+              className: 'wn-new-sess-btn',
+              disabled: credBusy || !credVal.trim(),
+              'data-inline-cred-submit': '',
+              onClick: () => void submitInlineCred()
+            }, credBusy ? '保存中…' : '保存并测试连通'),
+            button('取消', () => void cancelInlineCred())))));
   }
+
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'worknerve-links', inject: (sessionId: string) => ({ sessionId })
   }, Header));
+
+  // Mount native `需求简要` section directly in DSH's right-hand context panel (right below `环境`).
+  ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
+    name: 'conversation.session.panel.section',
+    id: 'worknerve-business-brief',
+    label: '需求简要',
+    order: 50,
+    inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
+  }, BusinessBriefSection));
+
   return {
-    exit, Inspector,
+    exit, Inspector, startWorkshopChat,
     destination() {
       const pending = locate;
       locate = undefined;
@@ -374,4 +819,30 @@ const styles = `
 .wn-picker-meta strong { font-size:12.5px }
 .wn-picker-meta small { padding-left:0 !important; opacity:.75; font-size:11.5px }
 .wn-picker-tag { display:inline-block; width:fit-content; padding:1px 6px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb,var(--accent,#2465bd) 14%,transparent); color:var(--accent,#2465bd) }
+.wn-new-sess { margin-top:8px; padding:10px; border-radius:10px; border:1px solid color-mix(in srgb,currentColor 12%,transparent); background:color-mix(in srgb,currentColor 2.5%,transparent); display:grid; gap:6px; font-size:12.5px }
+.wn-new-sess-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap }
+.wn-new-sess-head small { opacity:.75; font-size:11.5px }
+.wn-new-sess-row { display:flex; gap:6px; align-items:center }
+.wn-new-sess-btn { flex:none; padding:6px 10px !important; border-radius:8px !important; border:0 !important; background:var(--accent,#2465bd) !important; color:#fff !important; cursor:pointer; font-size:12.5px; font-weight:500 }
+.wn-new-sess-btn:disabled { opacity:.55; cursor:not-allowed }
+.wn-brief { display:grid; gap:7px; font-size:12.5px; line-height:1.45; color:inherit }
+.wn-brief-head { display:flex; align-items:center; gap:5px; flex-wrap:wrap }
+.wn-brief-title { font-size:13px; line-height:1.35 }
+.wn-brief-muted { opacity:.72; font-size:11.5px }
+.wn-brief-label { opacity:.68; font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.02em }
+.wn-brief-pill { padding:1px 6px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb,currentColor 9%,transparent) }
+.wn-brief-pill.ok { background:color-mix(in srgb,#15803d 14%,transparent); color:#15803d }
+.wn-brief-pill.warn { background:color-mix(in srgb,#b45309 14%,transparent); color:#b45309 }
+.wn-brief-ok { padding:5px 8px; border-radius:7px; font-size:11.5px; font-weight:600; color:#15803d; background:color-mix(in srgb,#15803d 10%,transparent) }
+.wn-brief-block { display:grid; gap:4px; padding-top:6px; border-top:1px solid color-mix(in srgb,currentColor 10%,transparent) }
+.wn-brief-row { display:flex; align-items:flex-start; gap:6px; font-size:12px }
+.wn-brief-dot { width:6px; height:6px; border-radius:50%; margin-top:6px; flex:none; background:var(--accent,#2465bd) }
+.wn-brief-dot[data-state="done"] { background:#15803d }
+.wn-brief-dot[data-state="blocked"] { background:#dc2626 }
+.wn-brief-actions { display:flex; gap:6px; flex-wrap:wrap; padding-top:4px }
+.wn-brief-actions button,.wn-brief-pick button { padding:4px 8px; border-radius:6px; border:1px solid color-mix(in srgb,currentColor 16%,transparent); background:transparent; color:inherit; cursor:pointer; font-size:11.5px }
+.wn-brief-actions button:hover,.wn-brief-pick button:hover { background:color-mix(in srgb,currentColor 8%,transparent) }
+.wn-brief-suggests { display:grid; gap:6px }
+.wn-brief-suggest { display:grid; gap:4px; padding:8px; border-radius:8px; border:1px solid color-mix(in srgb,var(--accent,#2465bd) 28%,transparent); background:color-mix(in srgb,var(--accent,#2465bd) 6%,transparent) }
+.wn-brief-pick { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 0; font-size:12px }
 `;

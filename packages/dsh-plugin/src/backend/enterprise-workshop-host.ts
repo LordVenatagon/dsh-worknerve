@@ -1,7 +1,12 @@
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  BASE_ENTERPRISE_ADAPTER_TEMPLATE,
+  packageEnterpriseAdapterPlugin,
+  type PackagedAdapterResult
+} from './adapter-packager.ts';
 import {
   ADAPTER_SDK_VERSION,
   findForbiddenSecretPath,
@@ -82,6 +87,8 @@ export const inject = [
 ];
 
 export const enterpriseWorkshopTool = 'worknerve_enterprise_workshop';
+export const sourcesStatusTool = 'worknerve_sources_status';
+export const connectSourceTool = 'worknerve_connect_source';
 export const workshopDiscoverTool = 'worknerve_workshop_discover';
 export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
 export const workshopAssembleAdapterTool = 'worknerve_workshop_assemble_adapter';
@@ -112,10 +119,21 @@ export type EnterpriseIntentAction =
 
 export type EnterpriseIntent = Readonly<{ action: EnterpriseIntentAction }>;
 
-export type EnterpriseBridgeEvent = Readonly<{
-  kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked';
-  subject: string;
+export type CredentialPromptPayload = Readonly<{
+  requestId: string;
+  sourceInstanceId: string;
+  label: string;
+  pluginId: string;
+  authMode: string;
+  authChannel: string;
+  allowedHosts: readonly string[];
+  reason?: string;
 }>;
+
+export type EnterpriseBridgeEvent =
+  | Readonly<{ kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked'; subject: string }>
+  | Readonly<{ kind: 'credential-request'; subject: string; prompt: CredentialPromptPayload }>
+  | Readonly<{ kind: 'credential-resolved'; subject: string; requestId: string }>;
 
 export type EnterpriseStandardSummary = Readonly<{
   id: string;
@@ -124,9 +142,19 @@ export type EnterpriseStandardSummary = Readonly<{
   rules: readonly string[];
 }>;
 
+export type EnterpriseTopologyHint = Readonly<{
+  sourceInstanceId: string;
+  pluginId: string;
+  label: string;
+  projects: readonly string[];
+  jobs: readonly string[];
+}>;
+
 export type EnterpriseWorkshopOverview = Readonly<{
   installedPackageId?: string;
   installedVersion?: string;
+  installedPluginName?: string;
+  workshopPluginActive: boolean;
   boundSourceCount: number;
   expiredAuthSources: readonly string[];
   skills: readonly Readonly<{ name: string; description: string }>[];
@@ -145,6 +173,8 @@ export type EnterpriseWorkbenchBridge = Readonly<{
     | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
   getStandardsSummary(subject?: string): readonly EnterpriseStandardSummary[];
   getWorkshopOverview(subject?: string): EnterpriseWorkshopOverview;
+  getTopologyHints(): readonly EnterpriseTopologyHint[];
+  getPendingCredentialPrompts(): readonly CredentialPromptPayload[];
   subscribe(listener: (event: EnterpriseBridgeEvent) => void): () => void;
   triggerSync(subject?: string): Promise<Readonly<{ ok: boolean }>>;
   grantSubject(subject?: string): Readonly<{ ok: boolean }>;
@@ -294,6 +324,7 @@ export type EnterpriseWorkshopHostDeps = Readonly<{
   nodeExecutablePath?: string;
   defaultSubject?: string;
   llmMode?: 'offline' | 'live';
+  role?: 'workbench' | 'unified';
   trace?: boolean;
   endpointsConfig?: unknown;
   plugins: readonly AdapterPlugin[];
@@ -1895,99 +1926,127 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     // Hydrate bindings from SQLite-persisted installed packages on startup/restart!
     rebindInstalledPackages();
 
-    // Register bundled 3 product skills provider whenever installed DSH exposes a skills service.
-    // Supports both immediate availability (`ctx.get('skills')`) and delayed Cordis activation (`ctx.inject(['skills'])`).
-    let skillsRegistered = false;
-    const registerBundledSkills = (skillsService: any) => {
-      if (skillsRegistered || !skillsService) return;
-      if (typeof skillsService.register === 'function') {
-        skillsRegistered = true;
-        // Installed DSH `@deepseek-ai/dsh-skill` official runtime skill registration API.
-        for (const skill of skillsDiscovery.skills) {
-          const content = readVerifiedBundledSkillFile(
-            skillsDiscovery,
-            skill.name,
-            'SKILL.md',
-            fsOps,
-            pathOps
-          );
-          const skillDir = skillsDiscovery.canonicalSkillDirs[skill.name];
-          if (content === undefined || !skillDir) continue;
-          try {
-            const disposer = skillsService.register({
-              name: skill.name,
-              description: skill.description,
-              content,
-              path: pathOps.join(skillDir, 'SKILL.md'),
-              source: 'runtime',
-              invocation: { modelInvocable: true, userInvocable: true }
-            });
-            if (typeof disposer === 'function') {
-              ctx.effect(() => disposer);
-            } else if (disposer && typeof disposer.dispose === 'function') {
-              ctx.effect(() => () => disposer.dispose());
-            }
-          } catch {
-            // Never abort Host activation on duplicate or host-variant skill registration.
+    const hostRole = deps.role ?? 'unified';
+    let workshopPluginActive = hostRole !== 'workbench';
+    let activeWorkshopCliScript: string | undefined;
+    let activeSkillsDiscovery: BundledSkillsDiscovery = skillsDiscovery;
+    let installedAdapterPluginName: string | undefined;
+    const adaptersRootDir = pathOps.join(pathOps.dirname(deps.businessDbPath), 'installed-adapters');
+    const pendingCredentialPrompts = new Map<
+      string,
+      {
+        prompt: CredentialPromptPayload;
+        resolve: (result: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >();
+
+    function resolvePendingCredentialPrompt(
+      requestId: string | undefined,
+      sourceInstanceId: string,
+      outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>
+    ) {
+      let matchedId = requestId;
+      if (!matchedId) {
+        for (const [id, entry] of pendingCredentialPrompts.entries()) {
+          if (entry.prompt.sourceInstanceId === sourceInstanceId) {
+            matchedId = id;
+            break;
           }
-        }
-      } else if (typeof skillsService.registerProvider === 'function') {
-        skillsRegistered = true;
-        const skillProvider = Object.freeze({
-          id: name,
-          name,
-          list: () => skillsDiscovery.skills,
-          listSkills: () => skillsDiscovery.skills,
-          get: (candidate: unknown) => {
-            const targetName = typeof candidate === 'string'
-              ? candidate
-              : asNonEmptyString(asRecord(candidate)?.name);
-            if (!targetName) return undefined;
-            const content = readVerifiedBundledSkillFile(
-              skillsDiscovery,
-              targetName,
-              'SKILL.md',
-              fsOps,
-              pathOps
-            );
-            if (content === undefined) return undefined;
-            const meta = skillsDiscovery.skills.find(s => s.name === targetName);
-            return Object.freeze({
-              name: targetName,
-              description: meta?.description ?? '',
-              content
-            });
-          },
-          read: (skillName: string) =>
-            readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
-          getSkill: (skillName: string) =>
-            readVerifiedBundledSkillFile(skillsDiscovery, skillName, 'SKILL.md', fsOps, pathOps),
-          readReference: (skillName: string, relativePath: string) =>
-            readVerifiedBundledSkillFile(skillsDiscovery, skillName, relativePath, fsOps, pathOps)
-        });
-        try {
-          // Installed DSH `@deepseek-ai/dsh-skill` expects `registerProvider((control) => provider)`.
-          const disposer = skillsService.registerProvider(() => skillProvider);
-          if (typeof disposer === 'function') {
-            ctx.effect(() => disposer);
-          } else if (disposer && typeof disposer.dispose === 'function') {
-            ctx.effect(() => () => disposer.dispose());
-          }
-        } catch {
-          // Never abort Host activation if a host variant exposes an incompatible skills provider API.
         }
       }
-    };
-    try {
-      const immediateSkills = typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills;
-      if (immediateSkills) registerBundledSkills(immediateSkills);
-    } catch {
-      /* wait for inject */
+      if (!matchedId) return;
+      const entry = pendingCredentialPrompts.get(matchedId);
+      if (!entry) return;
+      pendingCredentialPrompts.delete(matchedId);
+      clearTimeout(entry.timer);
+      notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId: matchedId }));
+      entry.resolve(outcome);
     }
-    if (!skillsRegistered && typeof ctx.inject === 'function') {
-      ctx.inject(['skills'], (sCtx: any) => {
-        registerBundledSkills(sCtx.skills);
-      });
+
+    function registerBundledSkillsOnCtx(targetCtx: any, discovery: BundledSkillsDiscovery) {
+      let registered = false;
+      const attach = (skillsService: any) => {
+        if (registered || !skillsService) return;
+        if (typeof skillsService.register === 'function') {
+          registered = true;
+          for (const skill of discovery.skills) {
+            const content = readVerifiedBundledSkillFile(discovery, skill.name, 'SKILL.md', fsOps, pathOps);
+            const skillDir = discovery.canonicalSkillDirs[skill.name];
+            if (content === undefined || !skillDir) continue;
+            try {
+              const disposer = skillsService.register({
+                name: skill.name,
+                description: skill.description,
+                content,
+                path: pathOps.join(skillDir, 'SKILL.md'),
+                source: 'runtime',
+                invocation: { modelInvocable: true, userInvocable: true }
+              });
+              if (typeof disposer === 'function') {
+                targetCtx.effect(() => disposer);
+              } else if (disposer && typeof disposer.dispose === 'function') {
+                targetCtx.effect(() => () => disposer.dispose());
+              }
+            } catch {
+              // Never abort Host activation on duplicate or host-variant skill registration.
+            }
+          }
+        } else if (typeof skillsService.registerProvider === 'function') {
+          registered = true;
+          const skillProvider = Object.freeze({
+            id: `${name}:${targetCtx?.name ?? 'runtime'}`,
+            name,
+            list: () => discovery.skills,
+            listSkills: () => discovery.skills,
+            get: (candidate: unknown) => {
+              const targetName = typeof candidate === 'string'
+                ? candidate
+                : asNonEmptyString(asRecord(candidate)?.name);
+              if (!targetName) return undefined;
+              const content = readVerifiedBundledSkillFile(discovery, targetName, 'SKILL.md', fsOps, pathOps);
+              if (content === undefined) return undefined;
+              const meta = discovery.skills.find(s => s.name === targetName);
+              return Object.freeze({
+                name: targetName,
+                description: meta?.description ?? '',
+                content
+              });
+            },
+            read: (skillName: string) =>
+              readVerifiedBundledSkillFile(discovery, skillName, 'SKILL.md', fsOps, pathOps),
+            getSkill: (skillName: string) =>
+              readVerifiedBundledSkillFile(discovery, skillName, 'SKILL.md', fsOps, pathOps),
+            readReference: (skillName: string, relativePath: string) =>
+              readVerifiedBundledSkillFile(discovery, skillName, relativePath, fsOps, pathOps)
+          });
+          try {
+            const disposer = skillsService.registerProvider(() => skillProvider);
+            if (typeof disposer === 'function') {
+              targetCtx.effect(() => disposer);
+            } else if (disposer && typeof disposer.dispose === 'function') {
+              targetCtx.effect(() => () => disposer.dispose());
+            }
+          } catch {
+            // Never abort Host activation if a host variant exposes an incompatible skills provider API.
+          }
+        }
+      };
+      try {
+        const immediateSkills = typeof targetCtx.get === 'function' ? targetCtx.get('skills') : targetCtx.skills;
+        if (immediateSkills) attach(immediateSkills);
+      } catch {
+        /* wait for inject */
+      }
+      if (!registered && typeof targetCtx.inject === 'function') {
+        targetCtx.inject(['skills'], (sCtx: any) => {
+          attach(sCtx.skills);
+        });
+      }
+    }
+
+    if (hostRole !== 'workbench') {
+      registerBundledSkillsOnCtx(ctx, skillsDiscovery);
     }
 
     function getActiveGrant(subject: string): SubjectGrantInfo | undefined {
@@ -2551,8 +2610,77 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       }, 200);
     });
 
+    function buildAdapterDetailsPayload() {
+      const pkg = foundation.assets.getEnterprisePackage();
+      if (!pkg) return null;
+      const m = pkg.manifest;
+      return {
+        packageId: m.packageId,
+        packageVersion: m.packageVersion,
+        digest: pkg.digest,
+        approvedBy: pkg.approval.approvedBy,
+        approvedAt: pkg.approval.approvedAt,
+        installedAt: pkg.approval.approvedAt,
+        installedPluginName: installedAdapterPluginName ?? null,
+        protocolVersion: m.protocolVersion,
+        sdkVersion: m.sdkVersion,
+        topology: m.topology.map(inst => ({
+          instanceId: inst.instanceId,
+          sourceInstanceId: inst.sourceInstanceId,
+          pluginId: inst.pluginId,
+          pluginVersion: inst.pluginVersion,
+          label: inst.label,
+          environment: inst.environment ?? null,
+          targetPlatformVersion: inst.targetPlatformVersion ?? null,
+          authMode: inst.authMode,
+          allowedHosts: inst.allowedHosts,
+          allowedOperations: inst.allowedOperations
+        })),
+        correlationRules: m.correlationRules.map(r => ({
+          ruleId: r.ruleId,
+          description: r.description,
+          fromKinds: r.fromKinds,
+          targetKind: r.targetKind,
+          relationType: r.relationType,
+          matchMode: r.matchMode,
+          sourceField: r.sourceField,
+          pattern: r.pattern ?? null
+        })),
+        standards: m.standards.map(s => ({
+          standardId: s.standardId,
+          category: s.category,
+          title: s.title,
+          summary: s.summary,
+          rules: s.rules
+        })),
+        calendarPolicy: m.calendarPolicy ?? null,
+        authorities: m.authorities.map(a => ({
+          declarationId: a.declarationId,
+          sourceInstanceId: a.sourceInstanceId,
+          entityKind: a.entityKind,
+          authoritativeFields: a.authoritativeFields
+        })),
+        layers: (m.layers ?? []).map(l => ({
+          layerId: l.layerId,
+          title: l.title,
+          description: l.description ?? '',
+          presentation: l.presentation,
+          defaultVisible: l.defaultVisible
+        }))
+      };
+    }
+
+    registerGetRoute(`${enterpriseBasePath}/adapter-details`, (_req, res) => {
+      sendJson(res, {
+        ok: true,
+        workshopPluginActive,
+        installedPluginName: installedAdapterPluginName ?? null,
+        adapter: buildAdapterDetailsPayload(),
+        baseTemplate: BASE_ENTERPRISE_ADAPTER_TEMPLATE
+      }, 200);
+    });
+
     registerGetRoute(`${enterpriseBasePath}/overview`, async (_req, res) => {
-      const status = buildStatusPayload(activeSubject);
       const grant = getActiveGrant(activeSubject);
       const authorized = Boolean(grant);
       const pkg = foundation.assets.getEnterprisePackage();
@@ -2564,6 +2692,8 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         ok: true,
         authorized,
         subject: activeSubject,
+        workshopPluginActive,
+        installedPluginName: installedAdapterPluginName ?? null,
         artifactOutputDir,
         installed: pkg
           ? {
@@ -2575,6 +2705,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
               topologyCount: pkg.manifest.topology.length
             }
           : null,
+        adapterDetails: buildAdapterDetailsPayload(),
         schedule: {
           intervalSec: syncSchedule.intervalSec,
           ...(syncSchedule.lastSyncAt ? { lastSyncAt: syncSchedule.lastSyncAt } : {}),
@@ -2584,17 +2715,23 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           expiredAuthSources: [...syncSchedule.expiredAuthSources]
         },
         skills: {
-          verified: skillsDiscovery.verified,
-          items: skillsDiscovery.skills.map(s => ({ name: s.name, description: s.description }))
+          verified: workshopPluginActive && activeSkillsDiscovery.verified,
+          items: workshopPluginActive
+            ? activeSkillsDiscovery.skills.map(s => ({ name: s.name, description: s.description }))
+            : []
         },
-        tools: [
-          workshopDiscoverTool,
-          workshopProbePortalTool,
-          workshopAssembleAdapterTool,
-          workshopPreviewCandidateTool,
-          workshopDefineLayerTool,
-          'worknerve_current_business'
-        ],
+        tools: workshopPluginActive
+          ? [
+              sourcesStatusTool,
+              connectSourceTool,
+              'worknerve_current_business',
+              workshopDiscoverTool,
+              workshopProbePortalTool,
+              workshopAssembleAdapterTool,
+              workshopPreviewCandidateTool,
+              workshopDefineLayerTool
+            ]
+          : [sourcesStatusTool, connectSourceTool, 'worknerve_current_business'],
         onboarding: onboarding && onboarding.ok ? onboarding.checklist.items : [],
         layers: layersRes && layersRes.ok ? layersRes.layers.map(l => ({
           layerId: l.layerId,
@@ -2619,6 +2756,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         ? pathOps.join(deps.packageRootDir, 'worknerve-enterprise.mjs')
         : undefined;
       const cliScript =
+        activeWorkshopCliScript ??
         deps.cliScriptPath ??
         process.env.WORKNERVE_ENTERPRISE_CLI_SCRIPT ??
         (bundledCliScript && fsOps.existsSync(bundledCliScript) ? bundledCliScript : undefined);
@@ -3191,13 +3329,30 @@ refreshAll();
         return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Manifest path not found' } }, 400);
       }
       const manifest = JSON.parse(fsOps.readFileSync(manifestPath, 'utf8'));
+      const approvedAt = nowIso();
       const result = await handleOperatorCommand('install-substrate', {
         manifest,
         approvedDigest,
         approvedBy,
-        approvedAt: nowIso()
+        approvedAt
       });
-      sendJson(res, result, result.ok ? 200 : 400);
+      let packaged: PackagedAdapterResult | undefined;
+      if (result.ok && body.packageAsPlugin !== false && approvedDigest && approvedBy) {
+        try {
+          packaged = packageEnterpriseAdapterPlugin({
+            manifest,
+            approvedDigest,
+            approvedBy,
+            approvedAt,
+            adaptersRootDir,
+            registerInProfile: body.registerInProfile !== false
+          });
+          installedAdapterPluginName = packaged.pluginName;
+        } catch {
+          /* non-fatal packaging error; runtime hot-install already succeeded */
+        }
+      }
+      sendJson(res, packaged ? { ...result, packaged } : result, result.ok ? 200 : 400);
     });
 
     registerOwnerPostRoute(`${enterpriseBasePath}/owner/preview-candidate`, async (body, res) => {
@@ -3210,8 +3365,12 @@ refreshAll();
     registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential`, async (body, res) => {
       const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
       const mode = asNonEmptyString(body.mode);
+      const requestId = asNonEmptyString(body.requestId);
       if (mode === 'token') {
         const result = await handleOperatorCommand('set-token', { subject: activeSubject, sourceInstanceId, secret: body.secret });
+        if (result.ok && sourceInstanceId) {
+          resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+        }
         return sendJson(res, result, result.ok ? 200 : 400);
       }
       if (mode === 'browser-session') {
@@ -3221,9 +3380,19 @@ refreshAll();
           cookieHeader: body.cookieHeader,
           expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
         });
+        if (result.ok && sourceInstanceId) {
+          resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+        }
         return sendJson(res, result, result.ok ? 200 : 400);
       }
       sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Unsupported credential mode' } }, 400);
+    });
+
+    registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential-cancel`, async (body, res) => {
+      const requestId = asNonEmptyString(body.requestId);
+      const sourceInstanceId = asNonEmptyString(body.sourceInstanceId) ?? '';
+      resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: false, cancelled: true, reason: 'user-cancelled' });
+      sendJson(res, { ok: true }, 200);
     });
 
     registerOwnerPostRoute(`${enterpriseBasePath}/owner/renew-cookie`, async (body, res) => {
@@ -3276,6 +3445,8 @@ refreshAll();
     // -------------------------------------------------------------------------
     // Native DSH Turn Tool (`worknerve_enterprise_workshop`)
     // -------------------------------------------------------------------------
+    let registerWorkshopToolsOnCtx: ((targetCtx: any) => void) | undefined;
+
     if (deps.llmMode !== 'live' && deps.createOfflineTrial) {
       const trial = await deps.createOfflineTrial(enterpriseWorkshopTool, async request => {
         if (!request?.live()) return () => UNAVAILABLE_TURN_REPLY;
@@ -3320,9 +3491,6 @@ refreshAll();
         if (agent?.session === session) tools.attach(agent, event);
       });
     } else if (ctx.tools && typeof ctx.tools.register === 'function') {
-      // Live LLM mode: register 4 compact, token-efficient Workshop tools with valid
-      // DSH `output: { schema, render }` definitions. Strictly zero self-approval,
-      // zero credential exposure, and zero external writes.
       const renderStringToolOutput = (_args: unknown, value: unknown) => [
         { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }
       ];
@@ -3336,11 +3504,240 @@ refreshAll();
         }));
       }
 
-      // Tool 1: Compact SDK & plugin vocabulary discovery (~350 tokens).
-      ctx.tools.register({
+      const registerToolScoped = (targetCtx: any, def: any) => {
+        const disposer = ctx.tools.register(def);
+        if (typeof disposer === 'function') {
+          targetCtx.effect(() => disposer);
+        } else if (disposer && typeof disposer.dispose === 'function') {
+          targetCtx.effect(() => () => disposer.dispose());
+        }
+      };
+
+      // Everyday Workbench Base Tools (always lean — available even when Workshop plugin is not installed):
+      // 1) `worknerve_sources_status`: inspect installed Enterprise Adapter contents & per-source credential status.
+      registerToolScoped(ctx, {
+        name: sourcesStatusTool,
+        host: 'independent',
+        description: '只读查看当前已安装企业 Adapter 的内容概览（接入平台、关联规则、企业规范）及各数据源个人凭据/登录连通状态。绝不返回任何密钥或 Cookie 明文。',
+        parameters: { type: 'object', properties: {}, additionalProperties: false },
+        output: { schema: { type: 'string' }, render: renderStringToolOutput },
+        async execute() {
+          const startedAt = Date.now();
+          const onboarding = buildOnboardingPayload(activeSubject);
+          const details = buildAdapterDetailsPayload();
+          recordToolMetric(sourcesStatusTool, startedAt, true, details ? `${details.packageId}@${details.packageVersion}` : 'not-installed');
+          return JSON.stringify({
+            ok: true,
+            authorized: Boolean(getActiveGrant(activeSubject)),
+            workshopPluginActive,
+            installedPluginName: installedAdapterPluginName ?? null,
+            adapter: details,
+            sources: onboarding.ok ? onboarding.checklist.items : [],
+            expiredAuthSources: [...syncSchedule.expiredAuthSources],
+            lastSyncAt: syncSchedule.lastSyncAt ?? null
+          });
+        }
+      });
+
+      // 2) `worknerve_connect_source`: conversational personal credential configuration (zero secrets in LLM context!).
+      //    Supports:
+      //      - method="browser-login" (Auth-B): launches local browser SSO login & captures cookie directly to SQLite
+      //      - method="prompt" (Auth-A/B): pops up a masked local secure dialog right inside the active DSH conversation
+      //      - method="env" (Auth-A/B): reads a named local environment variable directly in host
+      //      - method="file" (Auth-A/B): reads a local token/cookie file directly in host (optional deleteAfterRead)
+      registerToolScoped(ctx, {
+        name: connectSourceTool,
+        host: 'independent',
+        description:
+          '在对话中安全协助用户配置或续期某个企业数据源的个人只读凭据（凭据直写本机加密 SQLite，绝不回传明文给模型）。' +
+          'Auth-B 浏览器会话平台用 method="browser-login" 直接拉起本机登录；' +
+          'Auth-A Token 平台优先支持 method="prompt"（在当前对话内弹出本机掩码安全输入框）、method="env"（读取本机环境变量名）或 method="file"（读取本机文件，可选读后删除）。配置成功后自动检查连通并同步。',
+        parameters: {
+          type: 'object',
+          properties: {
+            sourceInstanceId: { type: 'string', description: '目标数据源 ID（可先调用 worknerve_sources_status 查看）' },
+            method: { type: 'string', enum: ['browser-login', 'prompt', 'env', 'file'] },
+            envVar: { type: 'string', description: 'method="env" 时的本机环境变量名（如 GITLAB_TOKEN）' },
+            filePath: { type: 'string', description: 'method="file" 时的本机文件路径' },
+            deleteAfterRead: { type: 'boolean', description: 'method="file" 读取落库后是否立即删除临时文件' },
+            loginUrl: { type: 'string', description: '可选：method="browser-login" 的登录页 URL' },
+            reason: { type: 'string', description: '可选：在对话弹窗中向用户展示的简短提示' },
+            autoSync: { type: 'boolean', description: '默认 true：凭据保存后自动执行连通检查并同步' }
+          },
+          required: ['sourceInstanceId', 'method'],
+          additionalProperties: false
+        },
+        output: { schema: { type: 'string' }, render: renderStringToolOutput },
+        async execute(args: unknown) {
+          const startedAt = Date.now();
+          const rec = asRecord(args);
+          const sourceInstanceId = asNonEmptyString(rec?.sourceInstanceId);
+          const method = asNonEmptyString(rec?.method);
+          const autoSync = rec?.autoSync !== false;
+          if (!sourceInstanceId || !method) {
+            recordToolMetric(connectSourceTool, startedAt, false, 'missing args');
+            return JSON.stringify({ ok: false, error: 'sourceInstanceId and method are required' });
+          }
+          const inst = topologyBySource.get(sourceInstanceId);
+          if (!inst) {
+            recordToolMetric(connectSourceTool, startedAt, false, 'unknown source');
+            return JSON.stringify({
+              ok: false,
+              error: `Unknown sourceInstanceId "${sourceInstanceId}". Known sources: ${[...topologyBySource.keys()].join(', ')}`
+            });
+          }
+
+          if (method === 'browser-login') {
+            const renewed = await renewAuthBCookieForSource({
+              subject: activeSubject,
+              sourceInstanceId,
+              ...(asNonEmptyString(rec?.loginUrl) ? { loginUrl: asNonEmptyString(rec?.loginUrl) } : {}),
+              headed: true
+            });
+            if (!renewed.ok) {
+              recordToolMetric(connectSourceTool, startedAt, false, renewed.error.message);
+              return JSON.stringify({ ok: false, error: renewed.error.message });
+            }
+            const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
+            recordToolMetric(connectSourceTool, startedAt, true, `browser-login ${sourceInstanceId}`);
+            return JSON.stringify({
+              ok: true,
+              sourceInstanceId,
+              method,
+              stored: true,
+              synced: synced ? synced.ok && synced.allOk : false
+            });
+          }
+
+          if (method === 'env') {
+            const envVar = asNonEmptyString(rec?.envVar);
+            if (!envVar || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envVar)) {
+              recordToolMetric(connectSourceTool, startedAt, false, 'invalid envVar');
+              return JSON.stringify({ ok: false, error: 'Valid envVar name is required (e.g. GITLAB_TOKEN)' });
+            }
+            const rawVal = process.env[envVar]?.trim();
+            if (!rawVal) {
+              recordToolMetric(connectSourceTool, startedAt, false, 'envVar empty');
+              return JSON.stringify({ ok: false, error: `Local environment variable ${envVar} is not set or empty` });
+            }
+            if (inst.authMode === 'browser-session') {
+              foundation.setCredential(activeSubject, sourceInstanceId, {
+                mode: 'browser-session',
+                cookieHeader: rawVal,
+                expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+              });
+            } else {
+              foundation.setCredential(activeSubject, sourceInstanceId, { mode: 'token', secret: rawVal });
+            }
+            syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
+            recordToolMetric(connectSourceTool, startedAt, true, `env ${sourceInstanceId}`);
+            return JSON.stringify({
+              ok: true,
+              sourceInstanceId,
+              method,
+              envVar,
+              stored: true,
+              synced: synced ? synced.ok && synced.allOk : false
+            });
+          }
+
+          if (method === 'file') {
+            const filePath = asNonEmptyString(rec?.filePath);
+            if (!filePath || !fsOps.existsSync(filePath)) {
+              recordToolMetric(connectSourceTool, startedAt, false, 'file not found');
+              return JSON.stringify({ ok: false, error: 'Specified local credential file does not exist' });
+            }
+            const stat = fsOps.lstatSync(filePath);
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024) {
+              recordToolMetric(connectSourceTool, startedAt, false, 'invalid file');
+              return JSON.stringify({ ok: false, error: 'Credential file must be a regular file <= 16KB' });
+            }
+            const rawVal = fsOps.readFileSync(filePath, 'utf8').trim();
+            if (!rawVal) {
+              recordToolMetric(connectSourceTool, startedAt, false, 'empty file');
+              return JSON.stringify({ ok: false, error: 'Credential file is empty' });
+            }
+            if (inst.authMode === 'browser-session') {
+              foundation.setCredential(activeSubject, sourceInstanceId, {
+                mode: 'browser-session',
+                cookieHeader: rawVal,
+                expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+              });
+            } else {
+              foundation.setCredential(activeSubject, sourceInstanceId, { mode: 'token', secret: rawVal });
+            }
+            let deletedFile = false;
+            if (rec?.deleteAfterRead === true) {
+              try {
+                unlinkSync(filePath);
+                deletedFile = true;
+              } catch { /* ignore */ }
+            }
+            syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
+            recordToolMetric(connectSourceTool, startedAt, true, `file ${sourceInstanceId}`);
+            return JSON.stringify({
+              ok: true,
+              sourceInstanceId,
+              method,
+              stored: true,
+              deletedFile,
+              synced: synced ? synced.ok && synced.allOk : false
+            });
+          }
+
+          if (method === 'prompt') {
+            const requestId = `cred-${globalThis.crypto.randomUUID()}`;
+            const prompt: CredentialPromptPayload = Object.freeze({
+              requestId,
+              sourceInstanceId,
+              label: inst.label || sourceInstanceId,
+              pluginId: inst.pluginId,
+              authMode: inst.authMode,
+              authChannel: inst.authMode === 'browser-session' ? 'Auth-B' : inst.authMode === 'token' ? 'Auth-A' : 'public',
+              allowedHosts: Object.freeze([...inst.allowedHosts]),
+              ...(asNonEmptyString(rec?.reason) ? { reason: asNonEmptyString(rec?.reason) } : {})
+            });
+            const outcome = await new Promise<Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>>(resolvePromise => {
+              const timer = setTimeout(() => {
+                if (pendingCredentialPrompts.has(requestId)) {
+                  pendingCredentialPrompts.delete(requestId);
+                  notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId }));
+                  resolvePromise({ ok: false, reason: 'timed-out-waiting-for-user-input' });
+                }
+              }, 120_000);
+              pendingCredentialPrompts.set(requestId, { prompt, resolve: resolvePromise, timer });
+              notifyBridge(Object.freeze({ kind: 'credential-request', subject: activeSubject, prompt }));
+            });
+            if (!outcome.ok) {
+              recordToolMetric(connectSourceTool, startedAt, false, outcome.reason ?? 'cancelled');
+              return JSON.stringify({ ...outcome, ok: false, sourceInstanceId, method });
+            }
+            syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
+            recordToolMetric(connectSourceTool, startedAt, true, `prompt ${sourceInstanceId}`);
+            return JSON.stringify({
+              ok: true,
+              sourceInstanceId,
+              method,
+              stored: true,
+              synced: synced ? synced.ok && synced.allOk : false
+            });
+          }
+
+          return JSON.stringify({ ok: false, error: `Unsupported method: ${method}` });
+        }
+      });
+
+      // Workshop Builder Tools (registered immediately in unified mode, OR dynamically when
+      // independent `@worknerve/dsh-workshop-plugin` activates!).
+      registerWorkshopToolsOnCtx = (targetCtx: any) => {
+      // Tool 1: Compact SDK, starter base template & plugin vocabulary discovery.
+      registerToolScoped(targetCtx, {
         name: workshopDiscoverTool,
         host: 'independent',
-        description: 'Discover available WorkNerve Adapter SDK plugins, exact allowedOperations, scopeConfig keys, correlationRule schema, calendarRoles, and bundled skills in one compact call. Call this FIRST before assembling an enterprise adapter.',
+        description: 'Discover available WorkNerve Adapter SDK plugins, starterBaseTemplate (ready-to-customize 6-layer skeleton), exact allowedOperations, scopeConfig keys, correlationRule schema, calendarRoles, and bundled skills in one compact call. Call this FIRST before assembling or customizing an enterprise adapter.',
         parameters: {
           type: 'object',
           properties: {},
@@ -3362,6 +3759,8 @@ refreshAll();
           const payload = {
             sdkVersion: ADAPTER_SDK_VERSION,
             protocolVersion: '1.0.0-rc.2',
+            starterBaseTemplate: BASE_ENTERPRISE_ADAPTER_TEMPLATE,
+            currentInstalledAdapter: buildAdapterDetailsPayload(),
             plugins,
             customPortalConvention: {
               pluginIdPattern: 'enterprise.<tenant>.portal',
@@ -3408,7 +3807,7 @@ refreshAll();
       });
 
       // Tool 2: Authorized headless browser L0/L1/L2 exploration (zero-secret summary).
-      ctx.tools.register({
+      registerToolScoped(targetCtx, {
         name: workshopProbePortalTool,
         host: 'independent',
         description: 'Run authorized headless browser L0/L1/L2 exploration on a self-built web portal. Auth-B cookies stay strictly local on disk and are NEVER returned. Returns a compact zero-secret structural and semantic summary.',
@@ -3477,7 +3876,7 @@ refreshAll();
         'delivery.build',
         'delivery.deployment'
       ];
-      ctx.tools.register({
+      registerToolScoped(targetCtx, {
         name: workshopAssembleAdapterTool,
         host: 'independent',
         description: 'Assemble, validate (zero-secret + SDK schema), and package a candidate-unapproved 6-layer Enterprise Adapter substrate (manifest.json + digest.sha256). Auto-derives plugins from topology. NEVER self-approves or installs.',
@@ -3861,7 +4260,7 @@ refreshAll();
       });
 
       // Tool 3b: Ephemeral read-only dry-run preview of an unapproved candidate manifest!
-      ctx.tools.register({
+      registerToolScoped(targetCtx, {
         name: workshopPreviewCandidateTool,
         host: 'independent',
         description: 'Run an ephemeral read-only dry-run preview of an unapproved candidate manifest.json (check + 3 sample records per source) WITHOUT installing or self-approving, so the user can verify custom field mappings before approving.',
@@ -3899,7 +4298,7 @@ refreshAll();
       // Tool 4: Workshop declarative custom layer authoring & live preview.
       // Supports saving per-subject personal layers to SQLite (never mutating shared
       // enterprise manifests) and validating/previewing enterprise layer candidates.
-      ctx.tools.register({
+      registerToolScoped(targetCtx, {
         name: workshopDefineLayerTool,
         host: 'independent',
         description: 'Design, validate, preview, or save a declarative custom workbench layer over already-authorized facts. Use mode="personal-save" for a user-local layer (saved to SQLite), mode="personal-delete" to remove a personal layer, or mode="enterprise-preview" to validate & preview a layer candidate for inclusion in assemble_adapter.',
@@ -4027,7 +4426,7 @@ refreshAll();
       const allowedLiveActions = new Set<EnterpriseIntentAction>([
         'status', 'skills', 'standards', 'todo', 'layers', 'onboarding', 'check', 'sync'
       ]);
-      ctx.tools.register({
+      registerToolScoped(targetCtx, {
         name: enterpriseWorkshopTool,
         host: 'independent',
         description: 'Read-only post-install enterprise adapter query tool (status, skills, standards, todo, layers, onboarding, check, sync). Never approves digests, installs packages, writes credentials, or mutates external platforms.',
@@ -4059,6 +4458,11 @@ refreshAll();
           return out;
         }
       });
+      };
+
+      if (hostRole !== 'workbench') {
+        registerWorkshopToolsOnCtx(ctx);
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -4453,13 +4857,45 @@ refreshAll();
           : undefined;
         return Object.freeze({
           ...(pkg ? { installedPackageId: pkg.manifest.packageId, installedVersion: pkg.manifest.packageVersion } : {}),
+          ...(installedAdapterPluginName ? { installedPluginName: installedAdapterPluginName } : {}),
+          workshopPluginActive,
           boundSourceCount: bindingsByInstance.size,
           expiredAuthSources: Object.freeze([...syncSchedule.expiredAuthSources]),
           skills: Object.freeze(
-            skillsDiscovery.skills.map(s => Object.freeze({ name: s.name, description: s.description }))
+            workshopPluginActive
+              ? activeSkillsDiscovery.skills.map(s => Object.freeze({ name: s.name, description: s.description }))
+              : []
           ),
           layerCount: layerRes?.ok ? layerRes.value.length : 0
         });
+      },
+      getTopologyHints(): readonly EnterpriseTopologyHint[] {
+        const hints: EnterpriseTopologyHint[] = [];
+        for (const inst of topologyBySource.values()) {
+          const cfg = asRecord(inst.scopeConfig) ?? {};
+          const projects: string[] = [];
+          if (typeof cfg.project === 'string' && cfg.project.trim()) projects.push(cfg.project.trim());
+          if (Array.isArray(cfg.projects)) {
+            for (const p of cfg.projects) if (typeof p === 'string' && p.trim()) projects.push(p.trim());
+          }
+          if (typeof cfg.repo === 'string' && cfg.repo.trim()) projects.push(cfg.repo.trim());
+          const jobs: string[] = [];
+          if (typeof cfg.job === 'string' && cfg.job.trim()) jobs.push(cfg.job.trim());
+          if (Array.isArray(cfg.jobs)) {
+            for (const j of cfg.jobs) if (typeof j === 'string' && j.trim()) jobs.push(j.trim());
+          }
+          hints.push(Object.freeze({
+            sourceInstanceId: inst.sourceInstanceId,
+            pluginId: inst.pluginId,
+            label: inst.label,
+            projects: Object.freeze([...new Set(projects)]),
+            jobs: Object.freeze([...new Set(jobs)])
+          }));
+        }
+        return Object.freeze(hints);
+      },
+      getPendingCredentialPrompts(): readonly CredentialPromptPayload[] {
+        return Object.freeze([...pendingCredentialPrompts.values()].map(v => v.prompt));
       },
       subscribe(listener) {
         bridgeListeners.add(listener);
@@ -4486,6 +4922,61 @@ refreshAll();
         return { ok: true };
       }
     });
+
+    // Expose Cordis service `worknerveEnterprise` so independent `@worknerve/dsh-workshop-plugin`
+    // and installed `@worknerve-enterprise/*` adapter plugins can cleanly attach to Workbench Core!
+    const runtimeService = Object.freeze({
+      activateWorkshop(
+        workshopCtx: any,
+        opts: Readonly<{ pluginName?: string; packageRootDir?: string; skillsDir?: string; cliScriptPath?: string }>
+      ) {
+        if (closed) return;
+        workshopPluginActive = true;
+        if (opts.cliScriptPath && fsOps.existsSync(opts.cliScriptPath)) {
+          activeWorkshopCliScript = opts.cliScriptPath;
+        }
+        if (opts.skillsDir && fsOps.existsSync(opts.skillsDir)) {
+          const discovered = discoverBundledSkills(opts.skillsDir, fsOps, pathOps, opts.packageRootDir);
+          activeSkillsDiscovery = discovered;
+          registerBundledSkillsOnCtx(workshopCtx, discovered);
+        }
+        registerWorkshopToolsOnCtx?.(workshopCtx);
+        workshopCtx.effect(() => () => {
+          if (hostRole === 'workbench') {
+            workshopPluginActive = false;
+            activeWorkshopCliScript = undefined;
+          }
+        });
+      },
+      async registerAdapterPlugin(input: Readonly<{
+        pluginName: string;
+        pluginDir?: string;
+        manifest: TrustedAssetPackageManifest;
+        approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>;
+      }>) {
+        if (closed) return { ok: false as const };
+        const res = await handleOperatorCommand('install-substrate', {
+          manifest: input.manifest,
+          approvedDigest: input.approval.approvedDigest,
+          approvedBy: input.approval.approvedBy,
+          approvedAt: input.approval.approvedAt
+        });
+        if (res.ok) {
+          installedAdapterPluginName = input.pluginName;
+        }
+        return res;
+      },
+      getAdapterDetails: buildAdapterDetailsPayload,
+      bridge
+    });
+
+    if (typeof ctx.provide === 'function') {
+      try {
+        ctx.provide('worknerveEnterprise', runtimeService);
+      } catch {
+        /* ignore if already provided in test harness */
+      }
+    }
 
     if (trace) {
       log(`WORKNERVE_ENTERPRISE_SKILLS verified=${String(skillsDiscovery.verified)} count=${skillsDiscovery.skills.length}`);
@@ -4616,6 +5107,7 @@ export type AttachEnterpriseWorkshopOptions = Readonly<{
   credentialDbPath?: string;
   defaultSubject?: string;
   llmMode?: 'live' | 'offline';
+  role?: 'workbench' | 'unified';
   skillsDir?: string;
   artifactOutputDir?: string;
   cliScriptPath?: string;
@@ -4668,6 +5160,7 @@ export async function attachEnterpriseWorkshop(
     nodeExecutablePath: applyOptions?.nodeExecutablePath || process.env.WORKNERVE_ENTERPRISE_NODE_BIN || undefined,
     defaultSubject,
     llmMode,
+    ...(applyOptions?.role ? { role: applyOptions.role } : {}),
     trace,
     endpointsConfig,
     plugins: [

@@ -36,6 +36,7 @@ export const inject = process.env.WORKNERVE_ENTERPRISE_ENABLED === '1'
 
 export type UnifiedWorkbenchConfig = Readonly<{
   mode?: 'standard' | 'enterprise-nextgen';
+  role?: 'workbench' | 'unified';
   llmMode?: 'live' | 'offline';
   subject?: string;
   businessDbPath?: string;
@@ -58,8 +59,12 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
       const defaults = process.env.WORKNERVE_ENTERPRISE_ENABLED === '1'
         ? undefined
         : resolveDefaultWorkNervePaths('worknerve');
+      const role = process.env.WORKNERVE_ENTERPRISE_ENABLED === '1'
+        ? 'unified'
+        : (config?.role ?? 'workbench');
       const enterprise = await attachEnterpriseWorkshop(targetCtx, {
         suppressReadyLog: true,
+        role,
         ...(config?.llmMode ? { llmMode: config.llmMode } : {}),
         ...(config?.subject ? { defaultSubject: config.subject } : {}),
         ...(config?.businessDbPath || defaults?.businessDbPath ? { businessDbPath: config?.businessDbPath ?? defaults?.businessDbPath } : {}),
