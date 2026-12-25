@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { findForbiddenSecretPath, isValidSha256Digest, validateAssetPackageManifest, type AdapterPlugin, type AdapterPluginManifest, type AdapterValidationReport, type CustomConnectorModuleSpec, type MappingInput, type MappingOutput, type ReadPort, type ReadRequest, type RunContext, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, validateAssetPackageManifest, type AdapterPlugin, type AdapterPluginManifest, type AdapterValidationReport, type CustomConnectorModuleSpec, type MappingInput, type MappingOutput, type ReadPort, type ReadRequest, type RunContext, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
 import { computeManifestDigest, createJsonPortalPlugin, deriveEndpointsForTopologyInstance, expandSyncUnits, type BoundSourceInstance, type HttpOperationEndpoint, type PersistentAdapterFoundation, type RollbackHistoryEntry, type RollbackValidationResult, type SetupIntentAnalysis, type StoredPersonalCredential, type SubjectGrantInfo, type UnifiedBusinessContextService } from '@worknerve/core/structure';
 import { purgeBrowserProfileSafe, purgeBrowserProfileSafeSync, sweepInactiveBrowserProfiles, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { createCompositeEnterpriseTransport, type HostFsOps, type HostPathOps } from './local-auth-detector.ts';
@@ -27,6 +27,13 @@ export type StagedSetupCandidate = Readonly<{
 export type DynamicWorkshopBridge = Readonly<{
   packager?: Readonly<{ BASE_ENTERPRISE_ADAPTER_TEMPLATE: unknown; packageEnterpriseAdapterPlugin: (input: any) => Readonly<{ pluginName: string; pluginDir: string; [k: string]: unknown }> }>;
   l2HotLoader?: Readonly<{ compileAndLoadL2CustomModules: (manifest: TrustedAssetPackageManifest, options?: any) => Promise<readonly LoadedL2Handle[]>; hotRegisterL2CustomModules: (manifest: TrustedAssetPackageManifest, registry: any, options?: any) => Promise<readonly LoadedL2Handle[]> }>;
+  workspaceScope?: Readonly<{
+    syncAdapterSourcesToWorkspace: (
+      workspaceCwd: string,
+      manifest: TrustedAssetPackageManifest,
+      customModulesSource?: Readonly<Record<string, string>>
+    ) => void;
+  }>;
 }>;
 
 export const FORBIDDEN_APPROVER_RE = /^(?:agent|assistant|llm|model|bot|workshop[-_]?agent|auto[-_]?approver)(?:[:/._-]|$)/i;
@@ -329,6 +336,7 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
     manifest: TrustedAssetPackageManifest; approvedDigest: string; approvedBy: string; manifestDir?: string;
     customModulesSource?: Readonly<Record<string, string>>; validationReport?: AdapterValidationReport;
     packageAsPlugin?: boolean; registerInProfile?: boolean; subject?: string;
+    activeWorkshopWorkspaceCwd?: string;
   }>) {
     const subject = params.subject ?? deps.getDefaultSubject();
     const approvedAt = deps.nowIso();
@@ -358,6 +366,49 @@ export function createEnterpriseAssetLifecycle(deps: AssetLifecycleDeps) {
         const warning = `packageEnterpriseAdapterPlugin failed for ${params.manifest.packageId}@${params.manifest.packageVersion}: ${detail}`;
         warnings.push(warning);
         console.warn(`[worknerve-asset-lifecycle] ${warning}`);
+      }
+    }
+    if (ext?.workspaceScope) {
+      const targetWorkspaceCwds: string[] = [];
+      const explicitCwd = params.activeWorkshopWorkspaceCwd?.trim();
+      const defaultWorkshopDir = deps.pathOps.join(deps.dataRootDir, 'adapter-workshop');
+      if (
+        explicitCwd &&
+        (deps.foundation.isTrustedWorkshopWorkspace(explicitCwd) ||
+          normalizeWorkshopWorkspacePath(explicitCwd) === normalizeWorkshopWorkspacePath(defaultWorkshopDir))
+      ) {
+        targetWorkspaceCwds.push(explicitCwd);
+      } else {
+        const boundRepos = deps.foundation
+          .listWorkshopWorkspaces()
+          .filter(w => w.mode === 'bound-repo' && deps.fsOps.existsSync(w.workspacePath));
+        if (boundRepos.length > 0) {
+          const matchingPkg = boundRepos.filter(w => {
+            try {
+              const mp = deps.pathOps.join(w.workspacePath, 'manifest.json');
+              if (!deps.fsOps.existsSync(mp)) return false;
+              const parsed = JSON.parse(deps.fsOps.readFileSync(mp, 'utf8')) as { packageId?: unknown };
+              return parsed?.packageId === params.manifest.packageId;
+            } catch (e) {
+              void e;
+              return false;
+            }
+          });
+          const chosen = matchingPkg.length > 0 ? matchingPkg : [boundRepos[boundRepos.length - 1]!];
+          for (const item of chosen) targetWorkspaceCwds.push(item.workspacePath);
+        }
+      }
+
+      const resolvedSource = params.customModulesSource ?? customModulesSourceByDigest.get(installOutcome.digest);
+      for (const wsCwd of targetWorkspaceCwds) {
+        try {
+          ext.workspaceScope.syncAdapterSourcesToWorkspace(wsCwd, params.manifest, resolvedSource);
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          const warning = `syncAdapterSourcesToWorkspace failed for ${wsCwd}: ${detail}`;
+          warnings.push(warning);
+          console.warn(`[worknerve-asset-lifecycle] ${warning}`);
+        }
       }
     }
     const rebindResult = await rebindInstalledPackagesAsync(params.manifestDir);

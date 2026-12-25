@@ -4,18 +4,18 @@
 // `worknerve_connect_source`), and dynamic `activateWorkshop(targetCtx, extension)` —
 // with ZERO static imports of `adapter-packager`, `cdp-explorer`, `workshop-tools`, or `l2-hot-loader`!
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findForbiddenSecretPath, isValidSha256Digest, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, AskMapSetupPlatformItem, NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
 import { analyzeSetupIntent, assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, buildSetupAssemblyInput, compileDeclarativeEndpoints, createConfluencePlugin, createGitHubPlugin, createGitLabPlugin, createICalendarPlugin, createJenkinsPlugin, createMattermostPlugin, createUnifiedBusinessContext, deriveBaseUrlFromTopology, evaluateKnowledgeGuardTransition, openPersistentAdapterFoundation, planWorkshopUpdate, projectCustomLayers, projectEnterpriseToNextGen, resolveConfiguredPortalPlugins, validateSafeRollback, type BoundSourceInstance, type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseOptions, type BusinessTraverseResult, type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type HttpOperationEndpoint, type LocalCliProbeStatus, type MemberLocalCapabilities, type MemberOnboardingChecklist, type ParsedPlatformHint, type PersistentAdapterFoundation, type ProjectedContextAssets, type RollbackHistoryEntry, type RollbackValidationResult, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult, type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult, type WorkshopUpdatePlan } from '@worknerve/core/structure';
 import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import type { AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, type DynamicWorkshopBridge, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry } from './enterprise-http-router.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry, type WorkshopRepoCandidateSummary, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
@@ -102,7 +102,25 @@ export type BundledSkillsDiscovery = Readonly<{ verified: boolean; rootPath?: st
 export type EnterpriseNativeTurnRequest = Readonly<{ address: VerifiedSession; choice: EnterpriseIntent; live: () => boolean }>;
 export type EnterpriseOfflineTrialFactory = (toolName: string, prepare: (request: EnterpriseNativeTurnRequest | undefined) => Promise<() => string> | (() => string)) => Promise<Readonly<{ provider: string; model: string; namespace: string; available(): boolean; install(ctx: any, receive: (sessionId: string, callId: string, content: string) => EnterpriseNativeTurnRequest | undefined): void }>>;
 export type EnterpriseIpcChannel = Readonly<{ connected: () => boolean; onMessage: (l: (m: unknown) => void) => void; offMessage: (l: (m: unknown) => void) => void; send: (m: unknown) => void }>;
-export type DynamicWorkshopActivationInput = DynamicWorkshopBridge & Readonly<{ pluginName?: string; packageRootDir?: string; packageVersion?: string; skillsDir?: string; cliScriptPath?: string; toolNames?: readonly string[]; cdpExplorer?: Readonly<{ summarizeWorkshopPortalProbe: (input: any, hooks?: any) => Promise<Readonly<Record<string, unknown>>> }>; registerWorkshopTools?: (targetCtx: any, deps: any, toolsService?: any) => readonly unknown[] }>;
+export type DynamicWorkshopWorkspaceScopeBridge = Readonly<{
+  DEFAULT_WORKSHOP_WORKSPACE_TITLE: string;
+  WORKSHOP_MARKER_FILE: string;
+  normalizeWorkspacePath: (p: string) => string;
+  writeWorkshopWorkspaceMarker: (workspaceDir: string, packageId?: string) => void;
+  ensureDefaultWorkshopWorkspaceDir: (worknerveRootDir: string) => string;
+  detectAdapterRepoCandidate: (cwd: string) => Readonly<{ isCandidate: boolean; reason?: string; packageId?: string }>;
+  resolveAgentWorkspaceCwd: (ctx: any, agentOrSession: any) => string | undefined;
+  isTrustedWorkshopPath: (cwd: string | undefined, defaultWorkshopDir: string, trustedPaths: readonly string[]) => boolean;
+  buildWorkshopWorkspacePromptContext: (input: any) => string;
+  syncAdapterSourcesToWorkspace: (workspaceCwd: string, manifest: TrustedAssetPackageManifest, customModulesSource?: Readonly<Record<string, string>>) => void;
+}>;
+export type DynamicWorkshopActivationInput = DynamicWorkshopBridge & Readonly<{
+  pluginName?: string; packageRootDir?: string; packageVersion?: string; skillsDir?: string; cliScriptPath?: string;
+  toolNames?: readonly string[];
+  cdpExplorer?: Readonly<{ summarizeWorkshopPortalProbe: (input: any, hooks?: any) => Promise<Readonly<Record<string, unknown>>> }>;
+  workspaceScope?: DynamicWorkshopWorkspaceScopeBridge;
+  registerWorkshopTools?: (targetCtx: any, deps: any, toolsService?: any, onDisposer?: (dispose: () => void) => void) => readonly unknown[];
+}>;
 export type EnterpriseWorkshopHostDeps = Readonly<{
   businessDbPath: string; credentialDbPath: string; skillsDir?: string; packageRootDir?: string; artifactOutputDir?: string;
   cliScriptPath?: string; nodeExecutablePath?: string; defaultSubject?: string; llmMode?: 'offline' | 'live'; role?: 'workbench' | 'unified';
@@ -118,6 +136,9 @@ export type EnterpriseWorkshopHostDeps = Readonly<{
 export type AttachEnterpriseWorkshopOptions = Readonly<{ suppressReadyLog?: boolean; businessDbPath?: string; credentialDbPath?: string; defaultSubject?: string; llmMode?: 'live' | 'offline'; role?: 'workbench' | 'unified'; skillsDir?: string; artifactOutputDir?: string; cliScriptPath?: string; nodeExecutablePath?: string; syncIntervalSec?: number; trace?: boolean }>;
 
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const DEFAULT_WORKSHOP_WORKSPACE_TITLE = 'WorkNerve Adapter 工作坊';
+const WORKSHOP_MARKER_FILE = 'worknerve-adapter.workspace.json';
+const WORKSHOP_MARKER_SCHEMA_VERSION = 'worknerve.workshop-workspace/v1';
 const UNAVAILABLE_TURN_REPLY = '本轮未取得企业工作坊只读凭单。请在当前会话发送「状态」「技能」「规范」「待办」「引导」「检查连接」或「同步」。';
 const asRecord = (v: unknown): Readonly<Record<string, unknown>> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? (v as Readonly<Record<string, unknown>>) : undefined;
 const asNonEmptyString = (v: unknown): string | undefined => typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
@@ -329,11 +350,362 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
     const pendingApprovalRequests = new Map<string, PendingApprovalEntry>();
 
     const dataRootDir = pathOps.dirname(deps.businessDbPath);
+    const defaultWorkshopDir = pathOps.join(dataRootDir, 'adapter-workshop');
     const browserProfilesRootDir = pathOps.join(dataRootDir, 'browser-profiles');
     const adaptersRootDir = pathOps.join(dataRootDir, 'installed-adapters');
     const artifactOutputDir = deps.artifactOutputDir ?? pathOps.join(dataRootDir, 'documents', 'workshop-artifacts');
     const gitInspector = createWorkspaceGitInspector(fsOps);
     const reachabilityChecker = createReachabilityChecker({ getTopology: () => topologyBySource.values(), nowIso });
+    let syncLiveWorkshopAgents: (() => void) | undefined;
+    let localHostsCache: { expiresAt: number; hosts: readonly string[] } | undefined;
+
+    const listRegistryWorkspaces = (): readonly any[] => {
+      const raw = typeof ctx?.workspaceRegistry?.list === 'function' ? ctx.workspaceRegistry.list() : [];
+      return Array.isArray(raw) ? raw : [];
+    };
+
+    const listLiveAgents = (): readonly any[] => {
+      const ags = ctx?.agents;
+      if (!ags) return [];
+      if (typeof ags.values === 'function') return [...ags.values()];
+      if (typeof ags.list === 'function') return [...ags.list()];
+      if (Array.isArray(ags)) return ags;
+      return [];
+    };
+
+    const ensureDefaultWorkshopDir = (): string => {
+      if (activeWorkshopExtension?.workspaceScope) {
+        return activeWorkshopExtension.workspaceScope.ensureDefaultWorkshopWorkspaceDir(dataRootDir);
+      }
+      mkdirSync(defaultWorkshopDir, { recursive: true });
+      const markerPath = pathOps.join(defaultWorkshopDir, WORKSHOP_MARKER_FILE);
+      if (!fsOps.existsSync(markerPath)) {
+        writeFileSync(markerPath, JSON.stringify({ schemaVersion: WORKSHOP_MARKER_SCHEMA_VERSION, role: 'adapter-workshop' }, null, 2) + '\n', 'utf8');
+      }
+      const readmePath = pathOps.join(defaultWorkshopDir, 'README.md');
+      if (!fsOps.existsSync(readmePath)) {
+        writeFileSync(readmePath, `# ${DEFAULT_WORKSHOP_WORKSPACE_TITLE}\n\n零凭据 Enterprise Adapter 构建与演进工作区。\n`, 'utf8');
+      }
+      return defaultWorkshopDir;
+    };
+
+    const writeWorkshopMarker = (targetDir: string): void => {
+      if (activeWorkshopExtension?.workspaceScope) {
+        activeWorkshopExtension.workspaceScope.writeWorkshopWorkspaceMarker(targetDir);
+        return;
+      }
+      mkdirSync(targetDir, { recursive: true });
+      const markerPath = pathOps.join(targetDir, WORKSHOP_MARKER_FILE);
+      if (fsOps.existsSync(markerPath) && fsOps.lstatSync(markerPath).isSymbolicLink()) {
+        throw new Error('Refusing to overwrite symlink workshop marker');
+      }
+      writeFileSync(markerPath, JSON.stringify({ schemaVersion: WORKSHOP_MARKER_SCHEMA_VERSION, role: 'adapter-workshop' }, null, 2) + '\n', 'utf8');
+    };
+
+    const detectRepoCandidate = (cwd: string): Readonly<{ isCandidate: boolean; reason?: string; packageId?: string }> => {
+      if (activeWorkshopExtension?.workspaceScope) {
+        return activeWorkshopExtension.workspaceScope.detectAdapterRepoCandidate(cwd);
+      }
+      if (!cwd || !fsOps.existsSync(cwd)) return Object.freeze({ isCandidate: false });
+      const readObj = (rel: string): Readonly<Record<string, unknown>> | undefined => {
+        const fp = pathOps.join(cwd, rel);
+        if (!fsOps.existsSync(fp)) return undefined;
+        try {
+          const st = fsOps.lstatSync(fp);
+          if (st.isSymbolicLink() || !st.isFile() || st.size > 524288) return undefined;
+          return asRecord(JSON.parse(fsOps.readFileSync(fp, 'utf8')));
+        } catch (e) { void e; return undefined; }
+      };
+      const manifestObj = readObj('manifest.json');
+      const mPkg = asNonEmptyString(manifestObj?.packageId);
+      const markerObj = readObj(WORKSHOP_MARKER_FILE);
+      if (markerObj && (markerObj.schemaVersion === WORKSHOP_MARKER_SCHEMA_VERSION || markerObj.role === 'adapter-workshop')) {
+        const pkgId = asNonEmptyString(markerObj.packageId) ?? mPkg;
+        return Object.freeze({ isCandidate: true, reason: WORKSHOP_MARKER_FILE, ...(pkgId ? { packageId: pkgId } : {}) });
+      }
+      if (manifestObj && (manifestObj.schemaVersion === 'worknerve.asset-package/v1' || (manifestObj.formatVersion === '1' && Boolean(mPkg) && Array.isArray(manifestObj.topology)))) {
+        return Object.freeze({ isCandidate: true, reason: 'manifest.json', ...(mPkg ? { packageId: mPkg } : {}) });
+      }
+      const pkgObj = readObj('package.json');
+      const pkgName = asNonEmptyString(pkgObj?.name);
+      if (pkgObj && ((pkgName && pkgName.startsWith('@worknerve-enterprise/')) || pkgObj.worknerveAdapter === true)) {
+        return Object.freeze({ isCandidate: true, reason: 'package.json', ...(mPkg ? { packageId: mPkg } : pkgName ? { packageId: pkgName } : {}) });
+      }
+      return Object.freeze({ isCandidate: false });
+    };
+
+    const resolveWorkspaceCwdFromCtx = (agentOrSession: any): string | undefined => {
+      if (activeWorkshopExtension?.workspaceScope) {
+        return activeWorkshopExtension.workspaceScope.resolveAgentWorkspaceCwd(ctx, agentOrSession);
+      }
+      if (!agentOrSession || typeof agentOrSession !== 'object') return undefined;
+      const direct =
+        asNonEmptyString(agentOrSession.cwd) ??
+        asNonEmptyString(agentOrSession.options?.cwd) ??
+        asNonEmptyString(agentOrSession.session?.header?.cwd) ??
+        asNonEmptyString(agentOrSession.header?.cwd) ??
+        asNonEmptyString(agentOrSession.agent?.cwd) ??
+        asNonEmptyString(agentOrSession.agent?.options?.cwd);
+      if (direct) return direct;
+      const sessionId =
+        asNonEmptyString(agentOrSession.session?.id) ??
+        asNonEmptyString(agentOrSession.sessionId) ??
+        asNonEmptyString(agentOrSession.agent?.id) ??
+        asNonEmptyString(agentOrSession.id);
+      if (sessionId) {
+        const hit = listRegistryWorkspaces().find(w => w && Array.isArray(w.sessionIds) && w.sessionIds.includes(sessionId));
+        const fromWs = asNonEmptyString(hit?.cwd ?? hit?.path);
+        if (fromWs) return fromWs;
+      }
+      return undefined;
+    };
+
+    const isTrustedWorkshopWorkspaceCwd = (cwd: string | undefined): boolean => {
+      if (!cwd) return false;
+      const norm = normalizeWorkshopWorkspacePath(cwd);
+      if (!norm) return false;
+      const trustedPaths = foundation.listWorkshopWorkspaces().map(w => w.workspacePath);
+      if (activeWorkshopExtension?.workspaceScope) {
+        return (
+          activeWorkshopExtension.workspaceScope.isTrustedWorkshopPath(cwd, defaultWorkshopDir, trustedPaths) ||
+          foundation.isTrustedWorkshopWorkspace(cwd)
+        );
+      }
+      return norm === normalizeWorkshopWorkspacePath(defaultWorkshopDir) || foundation.isTrustedWorkshopWorkspace(cwd);
+    };
+
+    const detectLocalHostsSummary = (): readonly string[] => {
+      const now = Date.now();
+      if (localHostsCache && localHostsCache.expiresAt > now) return localHostsCache.hosts;
+      const found = new Set<string>();
+      const addHost = (prefix: 'gh' | 'glab', raw: string | undefined) => {
+        const h = raw?.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0] ?? '';
+        if (h && /^[a-z0-9.-]+(?::\d{1,5})?$/.test(h)) found.add(`${prefix}:${h}`);
+      };
+      if (process.env.GH_HOST) addHost('gh', process.env.GH_HOST);
+      else if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN) addHost('gh', 'github.com');
+      if (process.env.GITLAB_HOST) addHost('glab', process.env.GITLAB_HOST);
+      else if (process.env.WORKNERVE_GITLAB_URL || process.env.GITLAB_URL) addHost('glab', process.env.WORKNERVE_GITLAB_URL ?? process.env.GITLAB_URL);
+      else if (process.env.GITLAB_TOKEN || process.env.GL_TOKEN) addHost('glab', 'gitlab.com');
+      for (const inst of topologyBySource.values()) {
+        if (inst.pluginId === 'public.github') addHost('gh', inst.allowedHosts[0] ?? 'github.com');
+        else if (inst.pluginId === 'public.gitlab') addHost('glab', inst.allowedHosts[0]);
+      }
+      const hosts = Object.freeze([...found]);
+      localHostsCache = { expiresAt: now + 60_000, hosts };
+      return hosts;
+    };
+
+    const ensureRegisteredInDshWorkspaceRegistry = async (
+      targetCwd: string,
+      preferredTitle: string
+    ): Promise<Readonly<{ workspaceId: string; title: string; cwd: string; createdInRegistry: boolean }>> => {
+      const normTarget = normalizeWorkshopWorkspacePath(targetCwd);
+      const existing = listRegistryWorkspaces().find(
+        w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normTarget
+      );
+      if (existing) {
+        return Object.freeze({
+          workspaceId: String(existing.id),
+          title: String(existing.title ?? preferredTitle),
+          cwd: String(existing.cwd ?? existing.path ?? targetCwd),
+          createdInRegistry: false
+        });
+      }
+      if (typeof ctx?.workspaceRegistry?.create === 'function') {
+        const created = await ctx.workspaceRegistry.create(targetCwd, preferredTitle);
+        const createdId = typeof created === 'string' ? created : asNonEmptyString(created?.id);
+        const refreshed = listRegistryWorkspaces().find(
+          w => w && ((createdId && String(w.id) === createdId) || normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normTarget)
+        );
+        if (refreshed) {
+          return Object.freeze({
+            workspaceId: String(refreshed.id),
+            title: String(refreshed.title ?? preferredTitle),
+            cwd: String(refreshed.cwd ?? refreshed.path ?? targetCwd),
+            createdInRegistry: true
+          });
+        }
+        if (createdId) {
+          return Object.freeze({ workspaceId: createdId, title: preferredTitle, cwd: targetCwd, createdInRegistry: true });
+        }
+      }
+      return Object.freeze({ workspaceId: 'adapter-workshop-default', title: preferredTitle, cwd: targetCwd, createdInRegistry: true });
+    };
+
+    const listWorkshopWorkspacesPayload = (): WorkshopWorkspacesHttpPayload => {
+      const boundWorkspaces = foundation.listWorkshopWorkspaces();
+      const candidates: WorkshopRepoCandidateSummary[] = [];
+      for (const w of listRegistryWorkspaces()) {
+        if (!w) continue;
+        const wCwd = asNonEmptyString(w.cwd ?? w.path);
+        if (!wCwd || isTrustedWorkshopWorkspaceCwd(wCwd)) continue;
+        const det = detectRepoCandidate(wCwd);
+        if (det.isCandidate) {
+          candidates.push(Object.freeze({
+            workspaceId: String(w.id ?? ''),
+            title: asNonEmptyString(w.title) ?? basename(wCwd) ?? wCwd,
+            cwd: wCwd,
+            reason: det.reason ?? 'adapter-repo-candidate',
+            ...(det.packageId ? { packageId: det.packageId } : {})
+          }));
+        }
+      }
+      return Object.freeze({
+        ok: true as const,
+        workshopPluginActive,
+        defaultWorkspaceDir: defaultWorkshopDir,
+        boundWorkspaces,
+        candidates: Object.freeze(candidates)
+      });
+    };
+
+    const openWorkshopWorkspace = async (input: Readonly<{ workspaceId?: string; cwd?: string }>) => {
+      if (closed) {
+        return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      }
+      const normDefault = normalizeWorkshopWorkspacePath(defaultWorkshopDir);
+      if (input.workspaceId || input.cwd) {
+        const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(input.cwd) : '';
+        const regHit = listRegistryWorkspaces().find(
+          w =>
+            w &&
+            ((input.workspaceId && String(w.id) === input.workspaceId) ||
+              (normInputCwd && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd))
+        );
+        const targetCwd = asNonEmptyString(regHit?.cwd ?? regHit?.path) ?? input.cwd;
+        if (!targetCwd) {
+          return Object.freeze({ ok: false as const, status: 404, error: Object.freeze({ code: 'not-found', message: 'Requested workspace not found' }) });
+        }
+        if (!isTrustedWorkshopWorkspaceCwd(targetCwd)) {
+          return Object.freeze({
+            ok: false as const,
+            status: 403,
+            error: Object.freeze({ code: 'forbidden', message: 'Workspace is not bound as a trusted Adapter Workshop workspace; bind it first' })
+          });
+        }
+        if (normalizeWorkshopWorkspacePath(targetCwd) === normDefault) {
+          ensureDefaultWorkshopDir();
+          if (!foundation.isTrustedWorkshopWorkspace(targetCwd)) {
+            foundation.bindWorkshopWorkspace({ workspacePath: targetCwd, label: DEFAULT_WORKSHOP_WORKSPACE_TITLE, mode: 'default' });
+          }
+        }
+        if (regHit) {
+          syncLiveWorkshopAgents?.();
+          return Object.freeze({
+            ok: true as const,
+            workspaceId: String(regHit.id),
+            title: String(regHit.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+            cwd: targetCwd,
+            created: false
+          });
+        }
+        const boundRec = foundation.listWorkshopWorkspaces().find(b => normalizeWorkshopWorkspacePath(b.workspacePath) === normalizeWorkshopWorkspacePath(targetCwd));
+        const reg = await ensureRegisteredInDshWorkspaceRegistry(targetCwd, boundRec?.label ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+        syncLiveWorkshopAgents?.();
+        return Object.freeze({ ok: true as const, workspaceId: reg.workspaceId, title: reg.title, cwd: reg.cwd, created: false });
+      }
+
+      const boundByNormPath = new Map(foundation.listWorkshopWorkspaces().map(b => [normalizeWorkshopWorkspacePath(b.workspacePath), b]));
+      const registryList = listRegistryWorkspaces();
+      const trustedInRegistry = registryList
+        .filter(w => {
+          const c = asNonEmptyString(w?.cwd ?? w?.path);
+          if (!c) return false;
+          const n = normalizeWorkshopWorkspacePath(c);
+          return boundByNormPath.has(n) || n === normDefault;
+        })
+        .sort((a, b) => {
+          const recA = boundByNormPath.get(normalizeWorkshopWorkspacePath(String(a.cwd ?? a.path ?? '')));
+          const recB = boundByNormPath.get(normalizeWorkshopWorkspacePath(String(b.cwd ?? b.path ?? '')));
+          const scoreA = recA?.mode === 'bound-repo' ? 2 : recA ? 1 : 0;
+          const scoreB = recB?.mode === 'bound-repo' ? 2 : recB ? 1 : 0;
+          return scoreB - scoreA;
+        });
+
+      const existingWs = trustedInRegistry[0];
+      if (existingWs) {
+        const hitCwd = String(existingWs.cwd ?? existingWs.path ?? defaultWorkshopDir);
+        const isDefault = normalizeWorkshopWorkspacePath(hitCwd) === normDefault;
+        if (isDefault) ensureDefaultWorkshopDir();
+        if (!foundation.isTrustedWorkshopWorkspace(hitCwd)) {
+          foundation.bindWorkshopWorkspace({
+            workspacePath: hitCwd,
+            label: String(existingWs.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+            mode: isDefault ? 'default' : 'bound-repo'
+          });
+        }
+        syncLiveWorkshopAgents?.();
+        return Object.freeze({
+          ok: true as const,
+          workspaceId: String(existingWs.id),
+          title: String(existingWs.title ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE),
+          cwd: hitCwd,
+          created: false
+        });
+      }
+
+      const createdDir = ensureDefaultWorkshopDir();
+      const reg = await ensureRegisteredInDshWorkspaceRegistry(createdDir, DEFAULT_WORKSHOP_WORKSPACE_TITLE);
+      foundation.bindWorkshopWorkspace({
+        workspacePath: createdDir,
+        label: DEFAULT_WORKSHOP_WORKSPACE_TITLE,
+        mode: 'default'
+      });
+      syncLiveWorkshopAgents?.();
+      return Object.freeze({
+        ok: true as const,
+        workspaceId: reg.workspaceId,
+        title: reg.title,
+        cwd: reg.cwd,
+        created: true
+      });
+    };
+
+    const bindWorkshopWorkspace = async (input: Readonly<{ workspaceId?: string; cwd?: string; label?: string; writeMarker?: boolean }>) => {
+      if (closed) {
+        return Object.freeze({ ok: false as const, status: 503, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      }
+      const normInputCwd = input.cwd ? normalizeWorkshopWorkspacePath(input.cwd) : '';
+      const matchedWs = listRegistryWorkspaces().find(
+        w =>
+          w &&
+          ((input.workspaceId && String(w.id) === input.workspaceId) ||
+            (normInputCwd && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normInputCwd))
+      );
+      const targetCwd = input.cwd ?? asNonEmptyString(matchedWs?.cwd ?? matchedWs?.path);
+      if (!targetCwd) {
+        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'cwd is required to bind a Workshop workspace' }) });
+      }
+      if (!fsOps.existsSync(targetCwd)) {
+        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: `Workspace directory does not exist: ${targetCwd}` }) });
+      }
+      const st = fsOps.lstatSync(targetCwd);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return Object.freeze({ ok: false as const, status: 400, error: Object.freeze({ code: 'invalid-data', message: 'Workspace path must be a real non-symlink directory' }) });
+      }
+      if (input.writeMarker === true) {
+        writeWorkshopMarker(targetCwd);
+      }
+      const label = input.label ?? asNonEmptyString(matchedWs?.title) ?? basename(targetCwd) ?? DEFAULT_WORKSHOP_WORKSPACE_TITLE;
+      const isDefault = normalizeWorkshopWorkspacePath(targetCwd) === normalizeWorkshopWorkspacePath(defaultWorkshopDir);
+      const workspace: WorkshopWorkspaceRecord = foundation.bindWorkshopWorkspace({
+        workspacePath: targetCwd,
+        label,
+        mode: isDefault ? 'default' : 'bound-repo'
+      });
+      const reg = matchedWs
+        ? { workspaceId: String(matchedWs.id) }
+        : typeof ctx?.workspaceRegistry?.create === 'function'
+          ? await ensureRegisteredInDshWorkspaceRegistry(targetCwd, label)
+          : undefined;
+      syncLiveWorkshopAgents?.();
+      return Object.freeze({
+        ok: true as const,
+        workspace,
+        ...(reg?.workspaceId ? { workspaceId: reg.workspaceId } : {})
+      });
+    };
 
     const cookieKey = (subject: string, host: string) => `${subject}::${host.toLowerCase()}`;
     const clearSubjectCookies = (subject: string) => {
@@ -1108,7 +1480,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       getBaseTemplate: () => activeWorkshopExtension?.packager?.BASE_ENTERPRISE_ADAPTER_TEMPLATE ?? null,
       buildStatusPayload, buildOnboardingPayload, readAuthorizedAssets, readAuthorizedGraph, readAuthorizedLayers,
       listHostArtifacts, recordSeenReceipt, checkTopologyReachability: reachabilityChecker.checkTopologyReachability,
-      handleOperatorCommand, leaveSpaceAsync, applyStagedSetupCandidate, snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
+      handleOperatorCommand, leaveSpaceAsync, applyStagedSetupCandidate,
+      listWorkshopWorkspacesPayload, openWorkshopWorkspace, bindWorkshopWorkspace,
+      snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
       resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
     });
@@ -1351,13 +1725,22 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         activeWorkshopExtension = extension;
         if (extension.skillsDir && fsOps.existsSync(extension.skillsDir)) {
           activeSkillsDiscovery = discoverBundledSkills(extension.skillsDir, fsOps, pathOps, extension.packageRootDir);
-          registerBundledSkillsOnCtx(workshopCtx, activeSkillsDiscovery);
-        } else if (initialSkills.skills.length > 0) {
-          registerBundledSkillsOnCtx(workshopCtx, initialSkills);
         }
-        if (!workshopToolsRegistered && typeof extension.registerWorkshopTools === 'function' && ctx.tools && typeof ctx.tools.register === 'function') {
+
+        const usePerAgentWorkspaceScope =
+          deps.llmMode === 'live' && typeof ctx.on === 'function' && Boolean(ctx.workspaceRegistry);
+
+        if (!usePerAgentWorkspaceScope) {
+          if (activeSkillsDiscovery.skills.length > 0) {
+            registerBundledSkillsOnCtx(workshopCtx, activeSkillsDiscovery);
+          } else if (initialSkills.skills.length > 0) {
+            registerBundledSkillsOnCtx(workshopCtx, initialSkills);
+          }
+        }
+
+        const buildWorkshopToolDeps = (boundAgent?: any) => {
           const shouldRegisterNativeCommandTool = !turnToolRegistered;
-          extension.registerWorkshopTools(workshopCtx, {
+          return {
             getPlugins: () => deps.plugins,
             getBundledSkillNames: () => activeSkillsDiscovery.skills.map(s => s.name),
             getActiveSubject: () => activeSubject,
@@ -1381,7 +1764,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
               });
               const timer = setTimeout(() => { if (pendingApprovalRequests.delete(approvalId)) notifyBridge(Object.freeze({ kind: 'approval-resolved', subject: activeSubject, approvalId, approved: false })); }, 300_000);
               if (typeof timer.unref === 'function') timer.unref();
-              pendingApprovalRequests.set(approvalId, { request: reqPayload, manifest: reg.manifest, ...(reg.manifestPath ? { manifestPath: reg.manifestPath } : {}), ...(reg.customModulesSource ? { customModulesSource: reg.customModulesSource } : {}), validationReport: reg.validationReport, resolve: () => {}, timer });
+              pendingApprovalRequests.set(approvalId, {
+                request: reqPayload, manifest: reg.manifest,
+                ...(reg.manifestPath ? { manifestPath: reg.manifestPath } : {}),
+                ...(reg.workspaceCwd ? { workspaceCwd: reg.workspaceCwd } : {}),
+                ...(reg.customModulesSource ? { customModulesSource: reg.customModulesSource } : {}),
+                validationReport: reg.validationReport, resolve: () => {}, timer
+              });
               notifyBridge(Object.freeze({ kind: 'approval-request', subject: activeSubject, request: reqPayload }));
               return approvalId;
             },
@@ -1419,12 +1808,143 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
             },
             ...(shouldRegisterNativeCommandTool
               ? { executeNativeCommand: (cmd: EnterpriseIntentAction) => executeNativeCommand({ action: cmd }) }
+              : {}),
+            ...(usePerAgentWorkspaceScope
+              ? {
+                  assertWorkspaceAllowed: (exec: any) => {
+                    if (closed || !workshopPluginActive) {
+                      return Object.freeze({ ok: false as const, reason: 'Workshop plugin is not active' });
+                    }
+                    const resolvedCwd = resolveWorkspaceCwdFromCtx(exec?.agent ?? exec ?? boundAgent);
+                    if (!isTrustedWorkshopWorkspaceCwd(resolvedCwd)) {
+                      return Object.freeze({
+                        ok: false as const,
+                        reason: 'Workshop tools are restricted to trusted WorkNerve Adapter Workshop workspaces'
+                      });
+                    }
+                    return Object.freeze({ ok: true as const, ...(resolvedCwd ? { workspaceCwd: resolvedCwd } : {}) });
+                  }
+                }
               : {})
-          }, ctx.tools);
-          workshopToolsRegistered = true;
-          if (shouldRegisterNativeCommandTool) turnToolRegistered = true;
-          if (typeof workshopCtx?.effect === 'function') {
-            workshopCtx.effect(() => () => {
+          };
+        };
+
+        const bindWorkshopCleanup = (cleanupFn: () => void) => {
+          if (typeof workshopCtx?.effect === 'function') workshopCtx.effect(() => cleanupFn);
+          else if (typeof ctx?.effect === 'function') ctx.effect(() => cleanupFn);
+        };
+
+        if (!workshopToolsRegistered && typeof extension.registerWorkshopTools === 'function') {
+          if (usePerAgentWorkspaceScope) {
+            const attachedAgents = new WeakSet<object>();
+            const perAgentDisposers: Array<() => void> = [];
+
+            const maybeAttachWorkshopToAgent = (agent: any) => {
+              if (closed || !workshopPluginActive || !agent || typeof agent !== 'object' || attachedAgents.has(agent)) return;
+              const cwd = resolveWorkspaceCwdFromCtx(agent);
+              if (!isTrustedWorkshopWorkspaceCwd(cwd)) return;
+              const agentTools = agent.ctx?.tools;
+              if (!agentTools || typeof agentTools.register !== 'function') return;
+              attachedAgents.add(agent);
+              if (activeSkillsDiscovery.skills.length > 0 && agent.ctx) {
+                registerBundledSkillsOnCtx(agent.ctx, activeSkillsDiscovery);
+              }
+              extension.registerWorkshopTools!(
+                agent.ctx,
+                buildWorkshopToolDeps(agent),
+                agentTools,
+                dispose => { perAgentDisposers.push(dispose); }
+              );
+            };
+
+            const attachEligibleLiveAgents = () => {
+              for (const ag of listLiveAgents()) maybeAttachWorkshopToAgent(ag);
+            };
+            syncLiveWorkshopAgents = attachEligibleLiveAgents;
+            attachEligibleLiveAgents();
+
+            const offAgentCreated = ctx.on('agent/created', ({ agent }: any) => {
+              maybeAttachWorkshopToAgent(agent);
+            });
+            const offSessionTurn = ctx.on('session/event', (session: any, ev: any) => {
+              if (ev?.type !== 'turn/start' && ev?.type !== 'agent/inbox/spliced') return;
+              const sid = asNonEmptyString(session?.id);
+              const ag = sid && typeof ctx.agents?.get === 'function' ? ctx.agents.get(sid) : undefined;
+              if (ag) maybeAttachWorkshopToAgent(ag);
+            });
+
+            let promptCtxRegistered = false;
+            let promptCtxDisposer: (() => void) | undefined;
+            const attachWorkshopPromptContext = (sp: any) => {
+              if (promptCtxRegistered || !sp || typeof sp.context !== 'function') return;
+              promptCtxRegistered = true;
+              try {
+                const d = sp.context({
+                  name: 'worknerve-workshop-context',
+                  order: 55,
+                  interpolate: false,
+                  text(assemblyCtx: any) {
+                    if (closed || !workshopPluginActive || !extension.workspaceScope) return '';
+                    const cwd = resolveWorkspaceCwdFromCtx(assemblyCtx?.agent ?? assemblyCtx?.session ?? assemblyCtx);
+                    if (!cwd || !isTrustedWorkshopWorkspaceCwd(cwd)) return '';
+                    const pkg = foundation.assets.getEnterprisePackage();
+                    const openFbCount = businessContext.listFeedbackRecords({ openOnly: true }).length;
+                    const quarantines = businessContext
+                      .listQuarantines({ includeResolved: false })
+                      .map(q => Object.freeze({ groupKey: q.groupKey, status: q.status, reason: q.reason }));
+                    return extension.workspaceScope.buildWorkshopWorkspacePromptContext({
+                      workspaceCwd: cwd,
+                      installedAdapter: pkg
+                        ? Object.freeze({
+                            packageId: pkg.manifest.packageId,
+                            packageVersion: pkg.manifest.packageVersion,
+                            digest: pkg.digest,
+                            topologyCount: pkg.manifest.topology.length,
+                            platforms: Object.freeze([...new Set(pkg.manifest.topology.map(t => t.pluginId))])
+                          })
+                        : null,
+                      localHosts: detectLocalHostsSummary(),
+                      openFeedbackCount: openFbCount,
+                      quarantines,
+                      skillsDir: activeSkillsDiscovery.rootPath ?? extension.skillsDir,
+                      skillNames: activeSkillsDiscovery.skills.map(s => s.name)
+                    });
+                  }
+                });
+                if (typeof d === 'function') promptCtxDisposer = d;
+                else if (d && typeof d.dispose === 'function') promptCtxDisposer = () => d.dispose();
+              } catch (e) { void e; }
+            };
+            try {
+              const immSp =
+                (typeof workshopCtx?.get === 'function' ? workshopCtx.get('systemPrompt') : workshopCtx?.systemPrompt) ??
+                (typeof ctx.get === 'function' ? ctx.get('systemPrompt') : ctx.systemPrompt);
+              if (immSp) attachWorkshopPromptContext(immSp);
+            } catch (e) { void e; }
+            if (!promptCtxRegistered) {
+              const injTarget = typeof workshopCtx?.inject === 'function' ? workshopCtx : ctx;
+              if (typeof injTarget?.inject === 'function') {
+                injTarget.inject(['systemPrompt'], (spCtx: any) => attachWorkshopPromptContext(spCtx.systemPrompt));
+              }
+            }
+
+            workshopToolsRegistered = true;
+            bindWorkshopCleanup(() => {
+              workshopToolsRegistered = false;
+              if (syncLiveWorkshopAgents === attachEligibleLiveAgents) syncLiveWorkshopAgents = undefined;
+              try { offAgentCreated?.(); } catch (e) { void e; }
+              try { offSessionTurn?.(); } catch (e) { void e; }
+              try { promptCtxDisposer?.(); } catch (e) { void e; }
+              for (const dispose of perAgentDisposers.splice(0)) {
+                try { dispose(); } catch (e) { void e; }
+              }
+            });
+          } else if (ctx.tools && typeof ctx.tools.register === 'function') {
+            const shouldRegisterNativeCommandTool = !turnToolRegistered;
+            extension.registerWorkshopTools(workshopCtx, buildWorkshopToolDeps(), ctx.tools);
+            workshopToolsRegistered = true;
+            if (shouldRegisterNativeCommandTool) turnToolRegistered = true;
+            bindWorkshopCleanup(() => {
               workshopToolsRegistered = false;
               if (shouldRegisterNativeCommandTool) turnToolRegistered = false;
             });

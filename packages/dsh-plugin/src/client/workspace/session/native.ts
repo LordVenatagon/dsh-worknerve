@@ -26,8 +26,6 @@ export type SessionCarryOverMeta = Readonly<{
 }>;
 
 const OBSERVATION_WORKSPACE_TITLE = 'WorkNerve 业务观察';
-const WORKSHOP_DISCOVER_PROMPT =
-  '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。';
 const SNOOZE_STORAGE_KEY = 'worknerve.prospectiveSnooze.v1';
 const SNOOZE_TTL_MS = 3_600_000;
 const memorySnoozeMap = new Map<string, number>();
@@ -533,21 +531,53 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     );
   }
 
-  async function startWorkshopChat() {
-    const obsWorkspaceId = await resolveObservationWorkspaceId(WORKSHOP_DISCOVER_PROMPT);
+  async function openWorkshopWorkspace(opts?: { workspaceId?: string; cwd?: string }) {
+    const wsList = listDshWorkspaces();
+    let endpointUnavailable = false;
+    try {
+      const res = await fetch('/__worknerve_enterprise/workshop/open-workspace', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        cache: 'no-store',
+        body: JSON.stringify({
+          ...(opts?.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+          ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+          ...(wsList.length > 0 ? { workspaces: wsList } : {})
+        })
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.ok === true && typeof data.workspaceId === 'string' && data.workspaceId) {
+          exit();
+          ctx.uiWorkspace?.startSession?.(data.workspaceId);
+          return;
+        }
+        return;
+      }
+      if (res.status === 404 || res.status === 501 || res.status === 503) {
+        endpointUnavailable = true;
+      } else {
+        return;
+      }
+    } catch {
+      endpointUnavailable = true;
+    }
+    if (!endpointUnavailable) return;
+    const obsWorkspaceId = await resolveObservationWorkspaceId();
     exit();
-    ctx.uiWorkspace?.startSession?.(obsWorkspaceId, {
-      prompt: WORKSHOP_DISCOVER_PROMPT,
-      whenDraftExists: 'replace'
-    });
+    ctx.uiWorkspace?.startSession?.(obsWorkspaceId);
   }
 
-  function openWorkshopPanel() {
-    if (typeof ctx.layout?.selectPanel === 'function') {
-      ctx.layout.selectPanel('worknerve-workshop');
-      return;
-    }
-    void startWorkshopChat();
+  async function startWorkshopChat() {
+    await openWorkshopWorkspace();
+  }
+
+  function openWorkshopPanel(opts?: { workspaceId?: string; cwd?: string }) {
+    void openWorkshopWorkspace(opts);
   }
 
   function NewSessionLauncher({ target }: { target: BusinessTarget }) {
@@ -1514,7 +1544,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   }, BusinessBriefSection));
 
   return {
-    exit, Inspector, openWorkshopPanel, startWorkshopChat, startSession, syncSnapshot, listWorkspaces: listDshWorkspaces,
+    exit, Inspector, openWorkshopPanel, openWorkshopWorkspace, startWorkshopChat, startSession, syncSnapshot, listWorkspaces: listDshWorkspaces,
     destination() {
       const pending = locate;
       locate = undefined;

@@ -667,7 +667,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                   h('span', { className: 'wn-welcome-tag' }, msg('尚未配置企业连接')),
                   h('h2', null, msg('等待企业连接就绪'))),
                 h('p', { className: 'wn-welcome-lead' },
-                  msg('工作台用于日常跟踪需求、风险与上下文；首次接入或改造平台请在独立的「Adapter 工作坊」完成。')),
+                  msg('工作台用于日常跟踪需求与风险；进入专属「Adapter 工作坊」工作区后，直接用自然语言接入或改造平台即可。')),
                 workshopPluginActive === false &&
                   h('p', {
                     className: 'wn-welcome-guide',
@@ -680,7 +680,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                     'data-open-workshop-panel': '',
                     'data-start-workshop-chat': '',
                     onClick: handleOpenWorkshopPanel
-                  }, msg('前往 Adapter 工作坊')),
+                  }, msg('打开 Adapter 工作坊工作区')),
                   handleOpenWorkshop && h('button', {
                     type: 'button',
                     className: 'wn-welcome-secondary',

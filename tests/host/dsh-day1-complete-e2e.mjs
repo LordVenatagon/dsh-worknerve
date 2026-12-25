@@ -288,7 +288,7 @@ export async function apply(ctx) {
           const isMainTurn = !req.purpose && toolNames.length > 0;
           if (isMainTurn) {
             const messages = Array.isArray(req.messages) ? req.messages : [];
-            const raw = JSON.stringify(messages);
+            const raw = JSON.stringify({ system: req.system ?? null, messages });
             const allTexts = messages.map(msg =>
               typeof msg.content === 'string'
                 ? msg.content
@@ -306,8 +306,10 @@ export async function apply(ctx) {
             calls.push({
               at: Date.now(),
               toolNames,
+              workshopToolNames: toolNames.filter(n => n.startsWith('worknerve_workshop_')),
               runtimeCount: runtimeSnapshots.length,
               rawHasBizContext: raw.includes('<worknerve-business-context'),
+              rawHasWorkshopContext: raw.includes('<worknerve-workshop-context'),
               rawHasBundledSkills:
                 raw.includes('worknerve-platform-inspector') &&
                 raw.includes('worknerve-adapter-builder') &&
@@ -698,23 +700,19 @@ export async function apply(ctx) {
   const t1 = await waitCalls(1);
   assert.equal(t1.calls[0].latestRuntimeHasBizContext, false, 'Unbound session must NOT inject business context');
   for (const requiredTool of [
-    'worknerve_workshop_discover',
-    'worknerve_workshop_probe_portal',
-    'worknerve_workshop_assemble_adapter',
-    'worknerve_workshop_preview_candidate',
-    'worknerve_workshop_define_layer',
+    'worknerve_connect_source',
+    'worknerve_sources_status',
     'worknerve_current_business'
   ]) {
-    assert.ok(t1.calls[0].toolNames.includes(requiredTool), `Missing LLM tool ${requiredTool} in ${t1.calls[0].toolNames.join(',')}`);
+    assert.ok(t1.calls[0].toolNames.includes(requiredTool), `Missing member LLM tool ${requiredTool} in ${t1.calls[0].toolNames.join(',')}`);
   }
-  assert.equal(t1.calls[0].rawHasBundledSkills, true, 'LLM skill-catalog MUST include all 3 bundled WorkNerve skills');
-  for (const requiredSkill of [
-    'worknerve-platform-inspector',
-    'worknerve-adapter-builder',
-    'worknerve-adapter-evolution'
-  ]) {
-    assert.ok(t1.skillNames.includes(requiredSkill), `Missing registered skill ${requiredSkill} in ${t1.skillNames.join(',')}`);
-  }
+  assert.deepEqual(
+    t1.calls[0].workshopToolNames,
+    [],
+    `Ordinary default workspace MUST receive 0 worknerve_workshop_* tools, got: ${t1.calls[0].workshopToolNames.join(',')}`
+  );
+  assert.equal(t1.calls[0].rawHasWorkshopContext, false, 'Ordinary default workspace MUST receive 0 <worknerve-workshop-context> tokens');
+  assert.equal(t1.calls[0].rawHasBundledSkills, false, 'Ordinary default workspace MUST NOT leak Workshop bundled skills');
 
   // Open `业务关联` directly in the conversation header!
   const bizLinkBtn = page.getByRole('button', { name: '业务关联' }).first();
@@ -785,7 +783,45 @@ export async function apply(ctx) {
   const t3 = await waitCalls(3);
   assert.equal(t3.calls[2].latestRuntimeHasBizContext, false, 'Revoked session MUST immediately clear business context (fail-closed)');
   assert.equal(t3.calls[2].latestRuntimeCleared, true, 'DSH runtime-context must supersede cleared snapshot on revocation');
-  console.log(`[6/6] Fail-closed revocation + automatic LLM context clearing verified (${elapsed()})`);
+
+  // Verify `WorkNerve Adapter 工作坊` workspace activates all Workshop tools + <worknerve-workshop-context> + deferred skills!
+  await navBtn.click();
+  const regrantBtn = page.locator('[data-mp-grant]').first();
+  await expect(regrantBtn).toBeVisible({ timeout: 10_000 });
+  await regrantBtn.click();
+  const grantedPanel = page.locator('[data-mp-state="granted"]');
+  await expect(grantedPanel).toBeVisible({ timeout: 10_000 });
+  await grantedPanel.locator('[data-mp-reconnect]').click();
+  await expect(mapApp).toBeVisible({ timeout: 10_000 });
+  const openWorkshopTrigger = mapApp.locator('button[data-open-workshop]').first();
+  await expect(openWorkshopTrigger).toBeVisible({ timeout: 10_000 });
+  const wsPop = page.locator('[data-workshop-studio]');
+  await openWorkshopTrigger.click();
+  if (!(await wsPop.isVisible().catch(() => false))) {
+    await page.waitForTimeout(300);
+    if (!(await wsPop.isVisible().catch(() => false))) {
+      await openWorkshopTrigger.click();
+    }
+  }
+  await expect(wsPop).toBeVisible({ timeout: 10_000 });
+  await wsPop.locator('[data-start-workshop-chat]').first().click();
+
+  const wsComposer = page.locator('[data-composer-input="true"]').first();
+  await expect(wsComposer).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByRole('button', { name: '选择工作区' })).toContainText('WorkNerve Adapter 工作坊', { timeout: 10_000 });
+  assert.equal(((await wsComposer.textContent()) ?? '').trim(), '', 'Workshop workspace composer must open empty');
+  await wsComposer.click();
+  await page.keyboard.type('检查 Adapter 工作坊工作区工具与上下文');
+  await page.keyboard.press('Enter');
+
+  const t4 = await waitCalls(4);
+  const wsCall = t4.calls[3];
+  assert.ok(wsCall.toolNames.includes('worknerve_workshop_discover'), `Workshop workspace MUST expose worknerve_workshop_discover, got: ${wsCall.toolNames.join(',')}`);
+  assert.equal(wsCall.workshopToolNames.length, 8, `Workshop workspace MUST expose all 8 worknerve_workshop_* tools, got: ${wsCall.workshopToolNames.join(',')}`);
+  assert.equal(wsCall.rawHasWorkshopContext, true, 'Workshop workspace MUST inject <worknerve-workshop-context>');
+  assert.equal(wsCall.rawHasBundledSkills, true, 'Workshop workspace MUST include deferred bundled skills index');
+
+  console.log(`[6/6] Fail-closed revocation + automatic LLM context clearing + strict Workshop workspace scoping verified (${elapsed()})`);
   console.log('DAY1_COMPLETE_E2E_PASS');
 } finally {
   if (browser) await browser.close().catch(() => {});

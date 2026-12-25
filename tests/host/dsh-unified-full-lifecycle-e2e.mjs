@@ -667,9 +667,12 @@ export async function apply(ctx) {
               t => t.includes('describes your current session. It replaces earlier versions of this context') || t.includes('<worknerve-business-context')
             );
             const latestRuntime = runtimeSnapshots.at(-1) || '';
+            const raw = JSON.stringify({ system: req.system ?? null, messages });
             calls.push({
               at: Date.now(),
               toolNames,
+              workshopToolNames: toolNames.filter(n => n.startsWith('worknerve_workshop_')),
+              rawHasWorkshopContext: raw.includes('<worknerve-workshop-context'),
               latestRuntimeHasBizContext: latestRuntime.includes('<worknerve-business-context'),
               latestRuntimeSnippet: latestRuntime.slice(0, 1600)
             });
@@ -829,7 +832,28 @@ export async function apply(ctx) {
   assert.equal(grantA.status, 200);
   console.log(`[1/8] Booted real DSH with 2 independent plugins; dynamic subject=${subjectA} (${elapsed()})`);
 
-  // === STEP 2: Pure-CDP Zero-Playwright Browser Exploration via Workshop tool ===
+  const openWorkshopWorkspaceInUi = async () => {
+    await page.getByRole('button', { name: '需求动态' }).first().click();
+    await expect(page.locator('[data-mp-app]')).toBeVisible({ timeout: 15_000 });
+    const directBtn = page.locator('[data-start-workshop-chat]').first();
+    if (await directBtn.isVisible().catch(() => false)) {
+      await directBtn.click();
+    } else {
+      await page.locator('[data-open-workshop]').first().click();
+      const pop = page.locator('[data-workshop-studio]');
+      await expect(pop).toBeVisible({ timeout: 10_000 });
+      await pop.locator('[data-start-workshop-chat]').first().click();
+    }
+    const wsComposer = page.locator('[data-composer-input="true"]').first();
+    await expect(wsComposer).toBeVisible({ timeout: 12_000 });
+    await expect(page.getByRole('button', { name: '选择工作区' })).toContainText('WorkNerve Adapter 工作坊', { timeout: 10_000 });
+    const prefill = ((await wsComposer.textContent()) ?? '').trim();
+    assert.equal(prefill, '', `Workshop workspace composer must open empty, got: ${JSON.stringify(prefill)}`);
+  };
+
+  // === STEP 2: Open `WorkNerve Adapter 工作坊` -> Pure-CDP Zero-Playwright Browser Exploration via Workshop tool ===
+  await openWorkshopWorkspaceInUi();
+  const probeCallsBefore = (await (await context.request.get(`${origin}/__full_control`)).json()).calls.length;
   const probeOut = await invokeToolViaChat(
     'worknerve_workshop_probe_browser',
     {
@@ -839,6 +863,11 @@ export async function apply(ctx) {
     },
     '请使用纯 CDP 探测自研门户 API'
   );
+  const probeTelemetry = await (await context.request.get(`${origin}/__full_control`)).json();
+  const workshopProbeCall = probeTelemetry.calls.slice(probeCallsBefore).at(-1);
+  assert.ok(workshopProbeCall?.toolNames.includes('worknerve_workshop_probe_browser'), 'Workshop workspace must expose worknerve_workshop_probe_browser');
+  assert.equal(workshopProbeCall?.workshopToolNames?.length, 8, `Expected all 8 workshop tools in Workshop workspace, got: ${workshopProbeCall?.workshopToolNames?.join(',')}`);
+  assert.equal(workshopProbeCall?.rawHasWorkshopContext, true, 'Workshop workspace must inject <worknerve-workshop-context>');
   assert.equal(probeOut.ok, true, `Pure-CDP probe failed: ${JSON.stringify(probeOut)}`);
   const probeStr = JSON.stringify(probeOut);
   assert.equal(probeStr.includes('acme_full_sso_session_991'), false, 'Captured Auth-B cookie MUST NEVER leak into LLM tool output!');
@@ -1039,7 +1068,10 @@ export async function apply(ctx) {
   const newComposer = page.locator('[data-composer-input="true"]').first();
   await expect(newComposer).toContainText('帮我检查 pay-core 代码改动并跑单测', { timeout: 10_000 });
   await page.getByRole('button', { name: '发送消息' }).click();
-  await waitControl(b => b.calls.length > callsBeforeGitSess);
+  const afterGitSess = await waitControl(b => b.calls.length > callsBeforeGitSess);
+  const gitSessCall = afterGitSess.calls.at(-1);
+  assert.deepEqual(gitSessCall.workshopToolNames, [], `pay-core MUST have 0 worknerve_workshop_* tools, got: ${gitSessCall.workshopToolNames.join(',')}`);
+  assert.equal(gitSessCall.rawHasWorkshopContext, false, 'pay-core MUST have 0 <worknerve-workshop-context> tokens');
   await expect(page.locator('body')).toContainText('FULL_E2E_OK', { timeout: 10_000 });
   await page.waitForTimeout(200);
 
@@ -1061,7 +1093,10 @@ export async function apply(ctx) {
   await unboundComposer.click();
   await page.keyboard.type('查看当前分支改动情况');
   await page.keyboard.press('Enter');
-  await waitControl(b => b.calls.length > callsBeforeUnbound);
+  const afterUnbound = await waitControl(b => b.calls.length > callsBeforeUnbound);
+  const unboundCall = afterUnbound.calls.at(-1);
+  assert.deepEqual(unboundCall.workshopToolNames, [], `Unbound pay-core session MUST have 0 worknerve_workshop_* tools, got: ${unboundCall.workshopToolNames.join(',')}`);
+  assert.equal(unboundCall.rawHasWorkshopContext, false, 'Unbound pay-core session MUST have 0 <worknerve-workshop-context> tokens');
   await page.waitForTimeout(200);
 
   // Query 4D Global Session Recognition!
@@ -1101,6 +1136,7 @@ export async function apply(ctx) {
   console.log(`[6/8] 4D global session recognition (real git branch feat/PAY-2026-01-settlement) + batch confirm + hostArtifacts verified (${elapsed()})`);
 
   // === STEP 7: Upgraded `worknerve_current_business` (`traverse`, `evidence`, `capabilities`, `feedback`) ===
+  const step7CallsBefore = (await (await context.request.get(`${origin}/__full_control`)).json()).calls.length;
   const travOut = await invokeToolViaChat(
     'worknerve_current_business',
     { action: 'traverse', targetId: 'PAY-2026-01', maxDepth: 2, maxEntities: 15 },
@@ -1148,7 +1184,14 @@ export async function apply(ctx) {
   assert.equal(fbPerOut.appliedPersonalRule?.kind, 'label-alias');
   const wsAliased = (await apiGet('/__worknerve_next/workspace')).body.snapshot;
   assert.equal(wsAliased.requirements.find(r => r.id === 'PAY-2026-01')?.title, '【个人置顶】支付清算切流');
-  console.log(`[7/8] Upgraded worknerve_current_business (traverse, evidence, capabilities, PER-002 feedback) verified (${elapsed()})`);
+  const step7Telemetry = await (await context.request.get(`${origin}/__full_control`)).json();
+  const step7Calls = step7Telemetry.calls.slice(step7CallsBefore);
+  assert.ok(step7Calls.length >= 4, `Expected >= 4 Step-7 LLM calls in pay-core, got ${step7Calls.length}`);
+  for (const c of step7Calls) {
+    assert.deepEqual(c.workshopToolNames, [], `Step 7 pay-core turn MUST have 0 worknerve_workshop_* tools, got: ${c.workshopToolNames.join(',')}`);
+    assert.equal(c.rawHasWorkshopContext, false, 'Step 7 pay-core turn MUST have 0 <worknerve-workshop-context> tokens');
+  }
+  console.log(`[7/8] Upgraded worknerve_current_business (traverse, evidence, capabilities, PER-002 feedback) + pay-core 0 workshop leakage verified (${elapsed()})`);
 
   // === STEP 8: ED-07/KnowledgeGuard Local Quarantine -> Auto-Rollback + knownBad Blocking -> Upgrade Recovery -> Dual-User Isolation & leaveSpace Atomic Cleanup ===
   // 8a) ED-07 enterprise semantic error: secret scrubbing + KnowledgeGuard partial quarantine ONLY on `billing`
@@ -1169,7 +1212,8 @@ export async function apply(ctx) {
   assert.ok(wsQuar.requirements.some(r => r.id === 'PAY-2026-01'), 'Healthy payments group must remain visible');
   assert.ok((wsQuar.standaloneTasks ?? []).some(t => t.id === 'TODO-801'), 'Healthy ops group must remain visible');
 
-  // 8b) Auto-rollback + knownBad blocking via failed independent validation report on bad v1.1.0-bad upgrade!
+  // 8b) Switch back to `WorkNerve Adapter 工作坊` -> Auto-rollback + knownBad blocking via failed independent validation report on bad v1.1.0-bad upgrade!
+  await openWorkshopWorkspaceInUi();
   const manifestBad = buildEnterpriseManifest('1.1.0-bad', mockBase, mockHost, customSha);
   const buildBad = await invokeToolViaChat(
     'worknerve_workshop_build_adapter',

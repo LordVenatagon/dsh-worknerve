@@ -3,7 +3,7 @@
 // closure-global `activeSubject` races, and contains ZERO empty `catch {}` blocks.
 
 import { unlinkSync } from 'node:fs';
-import type { AdapterValidationReport, SourceTopologyInstance, TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
+import type { AdapterValidationReport, SourceTopologyInstance, TrustedAssetPackageManifest, WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { NextGenHostArtifact } from '@worknerve/contracts/nextgen';
 import { computeManifestDigest, type PersistentAdapterFoundation, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type UnifiedBusinessContextService } from '@worknerve/core/structure';
 import type { createEnterpriseAssetLifecycle } from './asset-lifecycle.ts';
@@ -22,11 +22,25 @@ export type EnterpriseBridgeEvent =
   | Readonly<{ kind: 'approval-request'; subject: string; request: ApprovalRequestPayload }>
   | Readonly<{ kind: 'approval-resolved'; subject: string; approvalId: string; approved: boolean }>;
 export type PendingApprovalEntry = {
-  request: ApprovalRequestPayload; manifest: TrustedAssetPackageManifest; manifestPath?: string;
+  request: ApprovalRequestPayload; manifest: TrustedAssetPackageManifest; manifestPath?: string; workspaceCwd?: string;
   customModulesSource?: Readonly<Record<string, string>>; validationReport?: AdapterValidationReport;
   resolve: (result: Readonly<{ ok: boolean; approved: boolean; packaged?: unknown; reason?: string }>) => void;
   timer: ReturnType<typeof setTimeout>;
 };
+export type WorkshopRepoCandidateSummary = Readonly<{
+  workspaceId: string;
+  title: string;
+  cwd: string;
+  reason: string;
+  packageId?: string;
+}>;
+export type WorkshopWorkspacesHttpPayload = Readonly<{
+  ok: true;
+  workshopPluginActive: boolean;
+  defaultWorkspaceDir: string;
+  boundWorkspaces: readonly WorkshopWorkspaceRecord[];
+  candidates: readonly WorkshopRepoCandidateSummary[];
+}>;
 
 const asRecord = (v: unknown): Readonly<Record<string, unknown>> | undefined =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Readonly<Record<string, unknown>>) : undefined;
@@ -112,6 +126,15 @@ export type EnterpriseHttpRouterDeps = Readonly<{
     editedUrls?: Readonly<Record<string, string>>;
     enterpriseName?: string;
   }>) => Promise<Readonly<{ ok: true; [k: string]: unknown }> | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>>;
+  listWorkshopWorkspacesPayload: () => WorkshopWorkspacesHttpPayload;
+  openWorkshopWorkspace: (input: Readonly<{ workspaceId?: string; cwd?: string }>) => Promise<
+    | Readonly<{ ok: true; workspaceId: string; title: string; cwd: string; created: boolean }>
+    | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>
+  >;
+  bindWorkshopWorkspace: (input: Readonly<{ workspaceId?: string; cwd?: string; label?: string; writeMarker?: boolean }>) => Promise<
+    | Readonly<{ ok: true; workspace: WorkshopWorkspaceRecord; workspaceId?: string }>
+    | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>
+  >;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
@@ -327,6 +350,32 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
   registerGetRoute(`${enterpriseBasePath}/reachability`, async (req, res) => sendJson(res, { ok: true, reachability: await deps.checkTopologyReachability({ force: isFresh(req) }) }, 200));
   registerGetRoute(`${enterpriseBasePath}/capabilities`, async (req, res, subject) => sendJson(res, buildCapabilitiesHttpPayload(subject, await deps.checkTopologyReachability({ force: isFresh(req) })), 200));
   registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => sendJson(res, { ok: true, metrics: deps.snapshotMetrics() }, 200));
+  registerGetRoute(`${enterpriseBasePath}/workshop/workspaces`, (_req, res) => sendJson(res, deps.listWorkshopWorkspacesPayload(), 200));
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/open-workspace`, async (body, res) => {
+    const workspaceId = asNonEmptyString(body.workspaceId);
+    const cwd = asNonEmptyString(body.cwd);
+    const outcome = await deps.openWorkshopWorkspace({
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(cwd ? { cwd } : {})
+    });
+    if (!outcome.ok) return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    sendJson(res, outcome, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/bind-workspace`, async (body, res) => {
+    const workspaceId = asNonEmptyString(body.workspaceId);
+    const cwd = asNonEmptyString(body.cwd);
+    const label = asNonEmptyString(body.label);
+    const outcome = await deps.bindWorkshopWorkspace({
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(label ? { label } : {}),
+      ...(body.writeMarker === true ? { writeMarker: true } : {})
+    });
+    if (!outcome.ok) return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    sendJson(res, outcome, 200);
+  });
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/perception-rules/delete`, async (body, res, subject) => {
     const grant = deps.getActiveGrant(subject);
@@ -468,9 +517,11 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
         entry.resolve({ ok: true, approved: false, reason: 'user-rejected' });
         return sendJson(res, { ok: true, approvalId, approved: false }, 200);
       }
+      const activeWsCwd = entry.workspaceCwd ?? asNonEmptyString(body.workspaceCwd);
       const outcome = await deps.lifecycle.approveAndPackageAdapter({
         manifest: entry.manifest, approvedDigest: entry.request.digest, approvedBy, subject,
         ...(entry.manifestPath ? { manifestDir: deps.pathOps.dirname(entry.manifestPath) } : {}),
+        ...(activeWsCwd ? { activeWorkshopWorkspaceCwd: activeWsCwd } : {}),
         customModulesSource: entry.customModulesSource, validationReport: entry.validationReport,
         packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
       });
@@ -491,8 +542,10 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       try { validationReport = JSON.parse(deps.fsOps.readFileSync(reportPath, 'utf8')) as AdapterValidationReport; }
       catch (err) { deps.logError('read validation-report.json', err); }
     }
+    const explicitWsCwd = asNonEmptyString(body.workspaceCwd);
     const outcome = await deps.lifecycle.approveAndPackageAdapter({
       manifest, approvedDigest, approvedBy, subject, manifestDir: deps.pathOps.dirname(manifestPath),
+      ...(explicitWsCwd ? { activeWorkshopWorkspaceCwd: explicitWsCwd } : {}),
       customModulesSource: deps.lifecycle.customModulesSourceByDigest.get(approvedDigest),
       validationReport, packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
     });
@@ -607,9 +660,11 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     if (!manifestPath || !deps.fsOps.existsSync(manifestPath)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Manifest path not found' } }, 400);
     const manifest = JSON.parse(deps.fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
     const digest = asNonEmptyString(body.approvedDigest) ?? (await computeManifestDigest(manifest));
+    const ownerWsCwd = asNonEmptyString(body.workspaceCwd);
     const outcome = await deps.lifecycle.approveAndPackageAdapter({
       manifest, approvedDigest: digest, approvedBy: asNonEmptyString(body.approvedBy) ?? `owner:${subject}`,
       subject, manifestDir: deps.pathOps.dirname(manifestPath),
+      ...(ownerWsCwd ? { activeWorkshopWorkspaceCwd: ownerWsCwd } : {}),
       customModulesSource: deps.lifecycle.customModulesSourceByDigest.get(digest),
       validationReport: deps.lifecycle.latestValidationReportByDigest.get(digest),
       packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false

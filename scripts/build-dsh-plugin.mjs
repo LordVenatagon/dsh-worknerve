@@ -156,6 +156,7 @@ await cp(resolve(plugin, 'skills'), resolve(enterpriseOut, 'skills'), { recursiv
 
 // Standalone WorkNerve Enterprise Workshop DSH Plugin (`@worknerve/dsh-workshop-plugin`).
 // Independently installable & toggleable alongside `@worknerve/dsh-plugin` in DSH `插件`.
+// Pure headless workspace-scoped plugin: `host.js` + `cordis.patch.yml` + `skills/`.
 const workshopPluginOut = resolve(plugin, 'dist/dsh-workshop');
 await rm(workshopPluginOut, { recursive: true, force: true });
 await mkdir(workshopPluginOut, { recursive: true });
@@ -173,46 +174,20 @@ await build({
   write: true
 });
 
-const workshopClient = await build({
-  absWorkingDir: plugin,
-  entryPoints: ['src/client/workshop-panel.ts'],
-  bundle: true,
-  format: 'cjs',
-  platform: 'browser',
-  target: 'es2022',
-  conditions: ['worknerve-source'],
-  external: [],
-  write: false,
-  metafile: true
-});
-
-const workshopStart = 'window.__ModuleLoader__.load({ id: "@worknerve/dsh-workshop-plugin", factory(require) {\n' +
-  'const React = require("react");\n' +
-  'const module = { exports: {} };\n';
-const workshopEnd = '\nconst plugin = module.exports.createWorkshopPanelPlugin(React);\n' +
-  'module.exports = plugin;\n' +
-  'return module.exports;\n}});\n';
-await writeFile(
-  resolve(workshopPluginOut, 'client.js'),
-  workshopStart + workshopClient.outputFiles[0].text + workshopEnd
-);
-
 await writeFile(resolve(workshopPluginOut, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-workshop-plugin',
   version: '0.1.0',
-  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立插件：Adapter 工作坊独立面板、内置基础企业模板、4 个工作坊与成员接入技能、纯 CDP 只读探测、L2 热加载与独立企业 Adapter 制品打包）',
+  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立无头工作区插件：仅在可信 Adapter 工作坊工作区激活、内置基础企业模板、4 个工作坊与成员接入技能、纯 CDP 只读探测、L2 热加载与独立企业 Adapter 制品打包）',
   license: 'Apache-2.0',
   private: true,
   type: 'module',
   main: './host.js',
   exports: {
     '.': './host.js',
-    './client': './client.js',
     './package.json': './package.json'
   },
   dsh: {
-    bundle: { patch: './cordis.patch.yml' },
-    client: { platform: 'web', inject: [] }
+    bundle: { patch: './cordis.patch.yml' }
   }
 }, null, 2) + '\n');
 

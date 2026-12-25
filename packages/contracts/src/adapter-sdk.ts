@@ -814,6 +814,32 @@ export type SeenReceiptRecord = Readonly<{
   seenAt: string;
 }>;
 
+export type WorkshopWorkspaceRecord = Readonly<{
+  workspacePath: string;
+  label: string;
+  mode: 'default' | 'bound-repo';
+  boundAt: string;
+}>;
+
+/**
+ * Normalizes a local Adapter Workshop workspace path into a canonical lookup key:
+ * - Converts backslashes to forward slashes and trims trailing slashes (preserving '/' and 'c:/').
+ * - Lowercases Windows drive paths (e.g. 'D:/Repo' -> 'd:/repo') and UNC paths ('//host/share')
+ *   for case-insensitive matching while preserving POSIX path case.
+ */
+export function normalizeWorkshopWorkspacePath(workspacePath: string): string {
+  if (typeof workspacePath !== 'string') return '';
+  const slashes = workspacePath.trim().replace(/\\/g, '/');
+  if (slashes.length === 0) return '';
+  if (/^\/+$/.test(slashes)) return '/';
+  if (/^[A-Za-z]:\/+$/.test(slashes)) return `${slashes.slice(0, 2).toLowerCase()}/`;
+  const stripped = slashes.replace(/\/+$/, '');
+  if (/^[A-Za-z]:(?:\/|$)/.test(stripped) || stripped.startsWith('//')) {
+    return stripped.toLowerCase();
+  }
+  return stripped;
+}
+
 // ============================================================================
 // Pure Deterministic Validation & Canonicalization Helpers
 // ============================================================================

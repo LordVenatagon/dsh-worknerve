@@ -266,11 +266,13 @@ export async function apply(ctx) {
               t => t.includes('describes your current session. It replaces earlier versions of this context') || t.includes('<worknerve-business-context')
             );
             const latestRuntime = runtimeSnapshots.at(-1) || '';
-            const raw = JSON.stringify(messages);
+            const raw = JSON.stringify({ system: req.system ?? null, messages });
             calls.push({
               at: Date.now(),
               toolNames,
+              workshopToolNames: toolNames.filter(n => n.startsWith('worknerve_workshop_')),
               rawHasBundledSkills: raw.includes('worknerve-platform-inspector') && raw.includes('worknerve-adapter-builder'),
+              rawHasWorkshopContext: raw.includes('<worknerve-workshop-context'),
               latestRuntimeHasBizContext: latestRuntime.includes('<worknerve-business-context'),
               latestRuntimeSnippet: latestRuntime.slice(0, 1400)
             });
@@ -543,9 +545,16 @@ export async function apply(ctx) {
   const afterEnv = await waitControl(b => typeof b.lastToolOutput === 'string');
   assert.ok(afterEnv.lastToolOutput.includes('"stored":true'), `env connect failed: ${afterEnv.lastToolOutput}`);
   assert.ok(!afterEnv.lastToolOutput.includes(JENKINS_TOKEN), 'Token MUST NEVER leak to LLM!');
-  assert.equal(afterEnv.calls[0].rawHasBundledSkills, true, 'Independent workshop plugin MUST register 3 skills!');
-  assert.ok(afterEnv.calls[0].toolNames.includes('worknerve_connect_source'));
-  assert.ok(afterEnv.calls[0].toolNames.includes('worknerve_workshop_discover'));
+  assert.ok(afterEnv.calls[0].toolNames.includes('worknerve_connect_source'), 'Member tool worknerve_connect_source MUST be present in ordinary workspace');
+  assert.ok(afterEnv.calls[0].toolNames.includes('worknerve_sources_status'), 'Member tool worknerve_sources_status MUST be present in ordinary workspace');
+  assert.ok(afterEnv.calls[0].toolNames.includes('worknerve_current_business'), 'Member tool worknerve_current_business MUST be present in ordinary workspace');
+  assert.deepEqual(
+    afterEnv.calls[0].workshopToolNames,
+    [],
+    `Ordinary workspace MUST receive 0 worknerve_workshop_* tools, got: ${afterEnv.calls[0].workshopToolNames.join(',')}`
+  );
+  assert.equal(afterEnv.calls[0].rawHasWorkshopContext, false, 'Ordinary workspace MUST NOT receive <worknerve-workshop-context>');
+  assert.equal(afterEnv.calls[0].rawHasBundledSkills, false, 'Ordinary workspace MUST NOT leak Workshop bundled skills');
 
   // 3b: Conversational `method: 'file', deleteAfterRead: true` for confluence-main
   await context.request.post(`${origin}/__n3_control`, {
@@ -643,7 +652,59 @@ export async function apply(ctx) {
   await expect(page.locator('[data-business-brief="bound"]')).toContainText('支付渠道自动切流与对账闭环', { timeout: 15_000 });
   const afterNewSess = await waitControl(b => b.calls.length > beforeNewSessCalls);
   assert.equal(afterNewSess.calls.at(-1).latestRuntimeHasBizContext, true, 'Brand-new session started from Workbench MUST receive <worknerve-business-context> on Turn 1!');
-  console.log(`[5/6] Workbench smart folder recognition (pay-core) + direct startSession auto-bind + Turn-1 context verified (${elapsed()})`);
+  assert.deepEqual(
+    afterNewSess.calls.at(-1).workshopToolNames,
+    [],
+    `pay-core workspace MUST receive 0 worknerve_workshop_* tools, got: ${afterNewSess.calls.at(-1).workshopToolNames.join(',')}`
+  );
+  assert.equal(afterNewSess.calls.at(-1).rawHasWorkshopContext, false, 'pay-core workspace MUST NOT receive <worknerve-workshop-context>');
+  console.log(`[5/6] Workbench smart folder recognition (pay-core) + direct startSession auto-bind + Turn-1 context + 0 workshop leakage verified (${elapsed()})`);
+
+  // Step 5b: Click `打开 Adapter 工作坊工作区` (`[data-start-workshop-chat]`) -> verify empty composer (no robot prefill)
+  // and verify `worknerve_workshop_discover` + `<worknerve-workshop-context>` ARE active inside `WorkNerve Adapter 工作坊`!
+  await page.getByRole('button', { name: '需求动态' }).first().click();
+  await expect(page.locator('[data-mp-app]')).toBeVisible({ timeout: 10_000 });
+  await page.locator('[data-open-workshop]').first().click();
+  const wsPopover = page.locator('[data-workshop-studio]');
+  await expect(wsPopover).toBeVisible({ timeout: 10_000 });
+  const openWorkshopBtn = wsPopover.locator('[data-start-workshop-chat]').first();
+  await expect(openWorkshopBtn).toBeVisible({ timeout: 10_000 });
+  await expect(openWorkshopBtn).toContainText('打开 Adapter 工作坊工作区');
+  await openWorkshopBtn.click();
+
+  const wsComposer = page.locator('[data-composer-input="true"]').first();
+  await expect(wsComposer).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByRole('button', { name: '选择工作区' })).toContainText('WorkNerve Adapter 工作坊', { timeout: 10_000 });
+  const prefillText = ((await wsComposer.textContent()) ?? '').trim();
+  assert.equal(prefillText, '', `Workshop workspace composer MUST open empty (no robot prefill), got: ${JSON.stringify(prefillText)}`);
+  assert.equal(prefillText.includes('请先调用 worknerve_workshop_discover'), false);
+
+  const beforeWorkshopCalls = (await (await context.request.get(`${origin}/__n3_control`)).json()).calls.length;
+  await wsComposer.click();
+  await page.keyboard.type('检查当前工作坊工具与上下文');
+  await page.keyboard.press('Enter');
+  const afterWorkshopCall = await waitControl(b => b.calls.length > beforeWorkshopCalls);
+  const wsCall = afterWorkshopCall.calls.at(-1);
+  assert.ok(
+    wsCall.toolNames.includes('worknerve_workshop_discover'),
+    `Workshop workspace MUST expose worknerve_workshop_discover, got: ${wsCall.toolNames.join(',')}`
+  );
+  assert.equal(
+    wsCall.workshopToolNames.length,
+    8,
+    `Workshop workspace MUST expose all 8 worknerve_workshop_* tools, got: ${wsCall.workshopToolNames.join(',')}`
+  );
+  assert.equal(
+    wsCall.rawHasWorkshopContext,
+    true,
+    'Workshop workspace MUST inject <worknerve-workshop-context>'
+  );
+  assert.equal(
+    wsCall.rawHasBundledSkills,
+    true,
+    'Workshop workspace MUST include deferred bundled skills index'
+  );
+  console.log(`[5b/6] Strict workspace isolation verified: Adapter 工作坊 workspace has empty composer + all 8 workshop tools + <worknerve-workshop-context> (${elapsed()})`);
 
   // Step 6: Restart DSH on same DSH_HOME -> verify ALL 3 independent plugins show up in DSH `插件 -> 已安装插件`!
   await browser.close();

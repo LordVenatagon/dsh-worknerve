@@ -177,7 +177,7 @@ export function createConnectionPopover(React: WorkbenchReact) {
 
         h('div', { className: 'wn-ap-body' },
           !state.isInstalled && h('div', { className: 'wn-ap-intro' },
-            h('p', null, msg('尚未配置企业平台连接，请在独立的「Adapter 工作坊」中探索、构建并启用。')),
+            h('p', null, msg('尚未配置企业平台连接，请在专属「Adapter 工作坊」工作区中直接用自然语言探索、构建并启用。')),
             state.workshopPluginActive === false
               ? h('p', {
                   className: 'wn-ap-plugin-guide',
@@ -189,7 +189,7 @@ export function createConnectionPopover(React: WorkbenchReact) {
                   'data-open-workshop-panel': '',
                   'data-start-workshop-chat': '',
                   onClick: handleOpenWorkshopAction
-                }, msg('前往 Adapter 工作坊')),
+                }, msg('打开 Adapter 工作坊工作区')),
             renderCandidates(state.visibleCandidates)),
 
           state.isInstalled && state.actionableAuthCount >= 1 && h('div', { className: 'wn-ap-batch', 'data-connect-batch-bar': '' },
@@ -267,7 +267,7 @@ export function createConnectionPopover(React: WorkbenchReact) {
             'data-start-workshop-chat': '',
             onClick: handleOpenWorkshopAction
           },
-            h('span', null, msg('构建 / 调整企业连接')),
+            h('span', null, msg('打开 Adapter 工作坊工作区')),
             icon(h, 'external', 13)),
           onOpenSpaceDrawer && h('button', {
             type: 'button',

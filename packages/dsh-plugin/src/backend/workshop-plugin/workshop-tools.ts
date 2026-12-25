@@ -141,10 +141,15 @@ export type WorkshopInlineApprovalRegistration = Readonly<{
   manifest: TrustedAssetPackageManifest;
   digest: string;
   manifestPath?: string;
+  workspaceCwd?: string;
   customModulesSource?: Readonly<Record<string, string>>;
   loadedCustomPlugins?: readonly LoadedL2CustomPlugin[];
   validationReport: AdapterValidationReport;
 }>;
+
+export type WorkshopWorkspaceGuardResult =
+  | Readonly<{ ok: true; workspaceCwd?: string }>
+  | Readonly<{ ok: false; reason: string }>;
 
 export type WorkshopPreviewCandidateOptions = Readonly<{
   customPlugins?: readonly AdapterPlugin[];
@@ -234,6 +239,7 @@ export type WorkshopToolsDeps = Readonly<{
   executeNativeCommand?: (
     cmd: 'status' | 'skills' | 'standards' | 'todo' | 'layers' | 'onboarding' | 'check' | 'sync'
   ) => Promise<string>;
+  assertWorkspaceAllowed?: (exec: any) => WorkshopWorkspaceGuardResult;
 }>;
 
 export type DshWorkshopToolDefinition = Readonly<{
@@ -245,7 +251,7 @@ export type DshWorkshopToolDefinition = Readonly<{
     schema: Readonly<{ type: string }>;
     render: (args: unknown, value: unknown) => readonly Readonly<{ type: 'text'; text: string }>[];
   }>;
-  execute: (args?: unknown) => Promise<string>;
+  execute: (args?: unknown, exec?: any) => Promise<string>;
 }>;
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> | undefined {
@@ -311,8 +317,38 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
   const nowIso = deps.nowIso ?? (() => new Date().toISOString());
   const localCustomSourceByDigest = new Map<string, Readonly<Record<string, string>>>();
 
+  let activeExecutionWorkspaceCwd: string | undefined;
+
   const recordMetric = (tool: string, startedAt: number, ok: boolean, summary?: string) => {
     deps.recordToolMetric?.(tool, startedAt, ok, summary);
+  };
+
+  const guardToolDefinition = (def: DshWorkshopToolDefinition): DshWorkshopToolDefinition => {
+    if (!deps.assertWorkspaceAllowed) return def;
+    return Object.freeze({
+      ...def,
+      async execute(args?: unknown, exec?: any): Promise<string> {
+        const startedAt = Date.now();
+        const verdict = deps.assertWorkspaceAllowed!(exec);
+        if (!verdict.ok) {
+          recordMetric(def.name, startedAt, false, 'workspace-not-trusted');
+          return JSON.stringify({
+            ok: false,
+            error: {
+              code: 'forbidden',
+              message: verdict.reason
+            }
+          });
+        }
+        const prevWorkspaceCwd = activeExecutionWorkspaceCwd;
+        activeExecutionWorkspaceCwd = verdict.workspaceCwd;
+        try {
+          return await def.execute(args, exec);
+        } finally {
+          activeExecutionWorkspaceCwd = prevWorkspaceCwd;
+        }
+      }
+    });
   };
 
   const executeProbe = async (input: WorkshopPortalProbeInput) => {
@@ -1174,6 +1210,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           manifest: finalManifest,
           digest: finalDigest,
           manifestPath,
+          ...(activeExecutionWorkspaceCwd ? { workspaceCwd: activeExecutionWorkspaceCwd } : {}),
           ...(hasCustomModulesSource ? { customModulesSource: Object.freeze({ ...customModulesSource }) } : {}),
           ...(loadedCustomPlugins ? { loadedCustomPlugins } : {}),
           validationReport
@@ -1310,6 +1347,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         manifest,
         digest,
         ...(manifestPath ? { manifestPath } : {}),
+        ...(activeExecutionWorkspaceCwd ? { workspaceCwd: activeExecutionWorkspaceCwd } : {}),
         ...(hasCustomSource ? { customModulesSource: Object.freeze({ ...customModulesSource }) } : {}),
         ...(loadedCustomPlugins ? { loadedCustomPlugins } : {}),
         validationReport
@@ -2034,7 +2072,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     }));
   }
 
-  return Object.freeze(tools);
+  return Object.freeze(tools.map(guardToolDefinition));
 }
 
 /**
@@ -2045,7 +2083,8 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
 export function registerWorkshopTools(
   targetCtx: any,
   deps: WorkshopToolsDeps,
-  toolsService?: Readonly<{ register: (def: DshWorkshopToolDefinition) => unknown }>
+  toolsService?: Readonly<{ register: (def: DshWorkshopToolDefinition) => unknown }>,
+  onDisposer?: (dispose: () => void) => void
 ): readonly DshWorkshopToolDefinition[] {
   const registrar = toolsService ?? targetCtx?.tools;
   const definitions = createWorkshopTools(deps);
@@ -2055,11 +2094,22 @@ export function registerWorkshopTools(
 
   for (const def of definitions) {
     const disposer = registrar.register(def);
-    if (typeof targetCtx?.effect === 'function') {
-      if (typeof disposer === 'function') {
-        targetCtx.effect(() => disposer);
-      } else if (disposer && typeof (disposer as { dispose?: () => void }).dispose === 'function') {
-        targetCtx.effect(() => () => (disposer as { dispose: () => void }).dispose());
+    const cleanup =
+      typeof disposer === 'function'
+        ? disposer
+        : disposer && typeof (disposer as { dispose?: () => void }).dispose === 'function'
+          ? () => (disposer as { dispose: () => void }).dispose()
+          : undefined;
+    if (cleanup) {
+      let called = false;
+      const onceCleanup = () => {
+        if (called) return;
+        called = true;
+        cleanup();
+      };
+      onDisposer?.(onceCleanup);
+      if (typeof targetCtx?.effect === 'function') {
+        targetCtx.effect(() => onceCleanup);
       }
     }
   }

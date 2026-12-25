@@ -38,8 +38,26 @@ import {
   type DshWorkshopToolDefinition,
   type WorkshopInlineApprovalRegistration,
   type WorkshopPreviewCandidateOptions,
-  type WorkshopToolsDeps
+  type WorkshopToolsDeps,
+  type WorkshopWorkspaceGuardResult
 } from './workshop-plugin/workshop-tools.ts';
+import {
+  DEFAULT_WORKSHOP_WORKSPACE_TITLE,
+  WORKSHOP_MARKER_FILE,
+  WORKSHOP_MARKER_SCHEMA_VERSION,
+  buildWorkshopWorkspacePromptContext,
+  detectAdapterRepoCandidate,
+  ensureDefaultWorkshopWorkspaceDir,
+  isTrustedWorkshopPath,
+  normalizeWorkspacePath,
+  resolveAgentWorkspaceCwd,
+  syncAdapterSourcesToWorkspace,
+  writeWorkshopWorkspaceMarker,
+  type AdapterRepoCandidateDetection,
+  type WorkshopPromptContextInput,
+  type WorkshopPromptInstalledAdapterSummary,
+  type WorkshopPromptQuarantineSummary
+} from './workshop-plugin/workshop-workspace-scope.ts';
 
 export const name = '@worknerve/dsh-workshop-plugin';
 export const inject = ['worknerveEnterprise'];
@@ -65,6 +83,20 @@ export type WorkshopL2HotLoaderApi = Readonly<{
   hotRegisterL2CustomModules: typeof hotRegisterL2CustomModules;
 }>;
 
+export type WorkshopWorkspaceScopeApi = Readonly<{
+  DEFAULT_WORKSHOP_WORKSPACE_TITLE: typeof DEFAULT_WORKSHOP_WORKSPACE_TITLE;
+  WORKSHOP_MARKER_FILE: typeof WORKSHOP_MARKER_FILE;
+  WORKSHOP_MARKER_SCHEMA_VERSION: typeof WORKSHOP_MARKER_SCHEMA_VERSION;
+  normalizeWorkspacePath: typeof normalizeWorkspacePath;
+  writeWorkshopWorkspaceMarker: typeof writeWorkshopWorkspaceMarker;
+  ensureDefaultWorkshopWorkspaceDir: typeof ensureDefaultWorkshopWorkspaceDir;
+  detectAdapterRepoCandidate: typeof detectAdapterRepoCandidate;
+  resolveAgentWorkspaceCwd: typeof resolveAgentWorkspaceCwd;
+  isTrustedWorkshopPath: typeof isTrustedWorkshopPath;
+  buildWorkshopWorkspacePromptContext: typeof buildWorkshopWorkspacePromptContext;
+  syncAdapterSourcesToWorkspace: typeof syncAdapterSourcesToWorkspace;
+}>;
+
 export type WorkshopExtension = Readonly<{
   pluginName: string;
   packageRootDir: string;
@@ -75,15 +107,35 @@ export type WorkshopExtension = Readonly<{
   cdpExplorer: WorkshopCdpExplorerApi;
   packager: WorkshopPackagerApi;
   l2HotLoader: WorkshopL2HotLoaderApi;
+  workspaceScope: WorkshopWorkspaceScopeApi;
   createWorkshopTools: typeof createWorkshopTools;
   registerWorkshopTools: typeof registerWorkshopTools;
 }>;
 
+export {
+  DEFAULT_WORKSHOP_WORKSPACE_TITLE,
+  WORKSHOP_MARKER_FILE,
+  WORKSHOP_MARKER_SCHEMA_VERSION,
+  buildWorkshopWorkspacePromptContext,
+  detectAdapterRepoCandidate,
+  ensureDefaultWorkshopWorkspaceDir,
+  isTrustedWorkshopPath,
+  normalizeWorkspacePath,
+  resolveAgentWorkspaceCwd,
+  syncAdapterSourcesToWorkspace,
+  writeWorkshopWorkspaceMarker
+};
+
 export type {
+  AdapterRepoCandidateDetection,
   DshWorkshopToolDefinition,
   WorkshopInlineApprovalRegistration,
   WorkshopPreviewCandidateOptions,
-  WorkshopToolsDeps
+  WorkshopPromptContextInput,
+  WorkshopPromptInstalledAdapterSummary,
+  WorkshopPromptQuarantineSummary,
+  WorkshopToolsDeps,
+  WorkshopWorkspaceGuardResult
 };
 
 const workshopCdpExplorerApi: WorkshopCdpExplorerApi = Object.freeze({
@@ -105,6 +157,20 @@ const workshopPackagerApi: WorkshopPackagerApi = Object.freeze({
 const workshopL2HotLoaderApi: WorkshopL2HotLoaderApi = Object.freeze({
   compileAndLoadL2CustomModules,
   hotRegisterL2CustomModules
+});
+
+const workshopWorkspaceScopeApi: WorkshopWorkspaceScopeApi = Object.freeze({
+  DEFAULT_WORKSHOP_WORKSPACE_TITLE,
+  WORKSHOP_MARKER_FILE,
+  WORKSHOP_MARKER_SCHEMA_VERSION,
+  normalizeWorkspacePath,
+  writeWorkshopWorkspaceMarker,
+  ensureDefaultWorkshopWorkspaceDir,
+  detectAdapterRepoCandidate,
+  resolveAgentWorkspaceCwd,
+  isTrustedWorkshopPath,
+  buildWorkshopWorkspacePromptContext,
+  syncAdapterSourcesToWorkspace
 });
 
 function readPackageVersion(packageRootDir: string): string | undefined {
@@ -136,6 +202,7 @@ export function createWorkshopExtension(explicitPackageRootDir?: string): Worksh
     cdpExplorer: workshopCdpExplorerApi,
     packager: workshopPackagerApi,
     l2HotLoader: workshopL2HotLoaderApi,
+    workspaceScope: workshopWorkspaceScopeApi,
     createWorkshopTools,
     registerWorkshopTools
   });

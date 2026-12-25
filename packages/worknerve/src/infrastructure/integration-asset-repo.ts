@@ -1,10 +1,12 @@
-// Integration Domain SQLite Repository (installed_assets, asset_history, asset_manifest_archive).
+// Integration Domain SQLite Repository (installed_assets, asset_history, asset_manifest_archive, workshop_workspaces).
 // Shares the single business WAL SQLite connection and transaction kernel.
 
-import type {
-  ArchivedAssetManifestRecord,
-  AssetHistoryEntry,
-  AssetScope
+import {
+  normalizeWorkshopWorkspacePath,
+  type ArchivedAssetManifestRecord,
+  type AssetHistoryEntry,
+  type AssetScope,
+  type WorkshopWorkspaceRecord
 } from '@worknerve/contracts/adapter-sdk';
 import {
   runSqliteTransaction,
@@ -72,6 +74,11 @@ function asScope(value: unknown): AssetScope {
   throw new Error(`Invalid persisted asset scope: ${String(value)}`);
 }
 
+function asWorkshopWorkspaceMode(value: unknown): WorkshopWorkspaceRecord['mode'] {
+  if (value === 'default' || value === 'bound-repo') return value;
+  throw new Error(`Invalid persisted workshop workspace mode: ${String(value)}`);
+}
+
 export function initIntegrationAssetSchema(businessDb: SqliteRepoDatabaseLike): void {
   businessDb.exec(`
     CREATE TABLE IF NOT EXISTS installed_assets (
@@ -107,6 +114,13 @@ export function initIntegrationAssetSchema(businessDb: SqliteRepoDatabaseLike): 
       manifest_json TEXT NOT NULL,
       validation_report_json TEXT,
       archived_at TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS workshop_workspaces (
+      workspace_path TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      bound_at TEXT NOT NULL
     ) STRICT;
   `);
 }
@@ -206,6 +220,30 @@ export function createIntegrationAssetRepo(
     FROM asset_manifest_archive
     WHERE package_id = ?
     ORDER BY archived_at DESC, manifest_digest ASC
+  `);
+
+  const upsertWorkshopWorkspaceStmt = businessDb.prepare(`
+    INSERT INTO workshop_workspaces (
+      workspace_path, label, mode, bound_at
+    ) VALUES (?, ?, ?, ?)
+    ON CONFLICT(workspace_path) DO UPDATE SET
+      label = excluded.label,
+      mode = excluded.mode,
+      bound_at = excluded.bound_at
+  `);
+
+  const deleteWorkshopWorkspaceStmt = businessDb.prepare(`
+    DELETE FROM workshop_workspaces WHERE workspace_path = ?
+  `);
+
+  const selectWorkshopWorkspacesStmt = businessDb.prepare(`
+    SELECT workspace_path, label, mode, bound_at
+    FROM workshop_workspaces
+    ORDER BY CASE WHEN mode = 'default' THEN 0 ELSE 1 END, bound_at ASC, workspace_path ASC
+  `);
+
+  const selectWorkshopWorkspaceExistsStmt = businessDb.prepare(`
+    SELECT 1 AS present FROM workshop_workspaces WHERE workspace_path = ?
   `);
 
   function mapArchiveRow(row: Row): ArchivedAssetManifestRecord {
@@ -347,6 +385,65 @@ export function createIntegrationAssetRepo(
     return Object.freeze(rows.map(mapArchiveRow));
   }
 
+  function bindWorkshopWorkspace(
+    record: Omit<WorkshopWorkspaceRecord, 'boundAt'> & Readonly<{ boundAt?: string }>
+  ): WorkshopWorkspaceRecord {
+    ensureOpen();
+    const workspacePath = normalizeWorkshopWorkspacePath(record.workspacePath);
+    if (workspacePath.length === 0) {
+      throw new Error('Invalid workshop workspace path');
+    }
+    const mode = asWorkshopWorkspaceMode(record.mode);
+    const trimmedLabel = typeof record.label === 'string' ? record.label.trim() : '';
+    const label = trimmedLabel.length > 0 ? trimmedLabel : workspacePath;
+    const boundAt = typeof record.boundAt === 'string' && record.boundAt.length > 0
+      ? record.boundAt
+      : new Date().toISOString();
+    const frozen: WorkshopWorkspaceRecord = Object.freeze({
+      workspacePath,
+      label,
+      mode,
+      boundAt
+    });
+    runSqliteTransaction(businessDb, () => {
+      upsertWorkshopWorkspaceStmt.run(
+        frozen.workspacePath,
+        frozen.label,
+        frozen.mode,
+        frozen.boundAt
+      );
+    });
+    return frozen;
+  }
+
+  function unbindWorkshopWorkspace(workspacePath: string): boolean {
+    ensureOpen();
+    const normalized = normalizeWorkshopWorkspacePath(workspacePath);
+    if (normalized.length === 0) return false;
+    return runSqliteTransaction(businessDb, () => {
+      const res = deleteWorkshopWorkspaceStmt.run(normalized);
+      return Number(res.changes) > 0;
+    });
+  }
+
+  function listWorkshopWorkspaces(): readonly WorkshopWorkspaceRecord[] {
+    ensureOpen();
+    const rows = selectWorkshopWorkspacesStmt.all() as Row[];
+    return Object.freeze(rows.map(row => Object.freeze({
+      workspacePath: asString(row.workspace_path, 'workspace_path'),
+      label: asString(row.label, 'label'),
+      mode: asWorkshopWorkspaceMode(row.mode),
+      boundAt: asString(row.bound_at, 'bound_at')
+    })));
+  }
+
+  function isTrustedWorkshopWorkspace(workspacePath: string): boolean {
+    ensureOpen();
+    const normalized = normalizeWorkshopWorkspacePath(workspacePath);
+    if (normalized.length === 0) return false;
+    return selectWorkshopWorkspaceExistsStmt.get(normalized) !== undefined;
+  }
+
   return Object.freeze({
     saveInstalledAsset,
     loadInstalledAssets,
@@ -355,6 +452,10 @@ export function createIntegrationAssetRepo(
     loadAssetHistory,
     archiveAssetManifest,
     loadArchivedAssetManifest,
-    listArchivedAssetManifests
+    listArchivedAssetManifests,
+    bindWorkshopWorkspace,
+    unbindWorkshopWorkspace,
+    listWorkshopWorkspaces,
+    isTrustedWorkshopWorkspace
   });
 }

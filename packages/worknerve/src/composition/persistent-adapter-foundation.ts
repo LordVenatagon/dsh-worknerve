@@ -31,7 +31,8 @@ import {
   type SourceHealthEntry,
   type SourceTopologyInstance,
   type TaskCandidate,
-  type TrustedAssetPackageManifest
+  type TrustedAssetPackageManifest,
+  type WorkshopWorkspaceRecord
 } from '@worknerve/contracts/adapter-sdk';
 import type { NextGenChange } from '@worknerve/contracts/nextgen';
 import {
@@ -2042,6 +2043,31 @@ export async function openPersistentAdapterFoundation(
     return { ok: true, value: store.loadScheduleHistory(subject) };
   }
 
+  function bindWorkshopWorkspace(
+    record: Omit<WorkshopWorkspaceRecord, 'boundAt'> & Readonly<{ boundAt?: string }>
+  ): WorkshopWorkspaceRecord {
+    ensureOpen();
+    return store.bindWorkshopWorkspace({
+      ...record,
+      boundAt: record.boundAt ?? nowIso()
+    });
+  }
+
+  function unbindWorkshopWorkspace(workspacePath: string): boolean {
+    ensureOpen();
+    return store.unbindWorkshopWorkspace(workspacePath);
+  }
+
+  function listWorkshopWorkspaces(): readonly WorkshopWorkspaceRecord[] {
+    ensureOpen();
+    return store.listWorkshopWorkspaces();
+  }
+
+  function isTrustedWorkshopWorkspace(workspacePath: string): boolean {
+    if (closed) return false;
+    return store.isTrustedWorkshopWorkspace(workspacePath);
+  }
+
   function close(): void {
     if (closed) return;
     closed = true;
@@ -2132,6 +2158,10 @@ export async function openPersistentAdapterFoundation(
     listSourceHealth,
     saveScheduleHistory,
     listScheduleHistory,
+    bindWorkshopWorkspace,
+    unbindWorkshopWorkspace,
+    listWorkshopWorkspaces,
+    isTrustedWorkshopWorkspace,
     close
   });
 }

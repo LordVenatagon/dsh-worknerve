@@ -19,6 +19,26 @@ import {
   type WorkshopStudioProps
 } from './useConnectionCapabilities.ts';
 
+type BoundWorkshopWorkspace = {
+  workspacePath: string;
+  label: string;
+  mode: 'default' | 'bound-repo' | string;
+  boundAt?: string;
+};
+
+type CandidateWorkshopWorkspace = {
+  workspaceId?: string;
+  title?: string;
+  cwd: string;
+  reason?: string;
+  packageId?: string;
+};
+
+type WorkshopWorkspacesState = {
+  boundWorkspaces: readonly BoundWorkshopWorkspace[];
+  candidates: readonly CandidateWorkshopWorkspace[];
+};
+
 const PER_002_KINDS: readonly PerceptionRuleKind[] = [
   'mute-source',
   'label-alias',
@@ -64,7 +84,76 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const [feedbackGroupKey, setFeedbackGroupKey] = React.useState('');
     const [confirmLeave, setConfirmLeave] = React.useState(false);
     const [customSubject, setCustomSubject] = React.useState('');
+    const [workshopWs, setWorkshopWs] = React.useState<WorkshopWorkspacesState | null>(null);
+    const [bindingCwd, setBindingCwd] = React.useState<string | null>(null);
     const panelRef = React.useRef<HTMLElement | null>(null);
+    const mountedRef = React.useRef(true);
+
+    async function loadWorkshopWorkspaces(signal?: AbortSignal) {
+      try {
+        const res = await fetch('/__worknerve_enterprise/workshop/workspaces', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!data || data.ok === false || signal?.aborted || !mountedRef.current) return;
+        const boundWorkspaces: BoundWorkshopWorkspace[] = Array.isArray(data.boundWorkspaces)
+          ? data.boundWorkspaces.filter((w: any) => w && typeof w.workspacePath === 'string')
+          : [];
+        const candidates: CandidateWorkshopWorkspace[] = Array.isArray(data.candidates)
+          ? data.candidates.filter((c: any) => c && typeof c.cwd === 'string')
+          : [];
+        setWorkshopWs({ boundWorkspaces, candidates });
+      } catch {
+        /* graceful no-op when workshop workspaces endpoint is unavailable */
+      }
+    }
+
+    React.useEffect(() => {
+      mountedRef.current = true;
+      const ac = new AbortController();
+      void loadWorkshopWorkspaces(ac.signal);
+      return () => {
+        mountedRef.current = false;
+        ac.abort();
+      };
+    }, []);
+
+    async function bindWorkshopCandidate(cand: CandidateWorkshopWorkspace) {
+      if (!cand.cwd || bindingCwd) return;
+      setBindingCwd(cand.cwd);
+      try {
+        const res = await fetch('/__worknerve_enterprise/workshop/bind-workspace', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-WorkNerve-Owner-Action': '1'
+          },
+          body: JSON.stringify({
+            ...(cand.workspaceId ? { workspaceId: cand.workspaceId } : {}),
+            cwd: cand.cwd,
+            label: cand.title || cand.packageId || cand.cwd,
+            writeMarker: true
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok !== false) {
+          state.setBanner({ tone: 'ok', text: msg('已绑定为工作坊工作区。') });
+          await loadWorkshopWorkspaces();
+          onSyncCompleted?.();
+        } else {
+          const errMsg = data?.error?.message || data?.error || msg('绑定工作坊工作区失败。');
+          state.setBanner({ tone: 'err', text: String(errMsg) });
+        }
+      } catch (err) {
+        state.setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('绑定工作坊工作区失败。') });
+      } finally {
+        setBindingCwd(null);
+      }
+    }
 
     React.useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
@@ -534,9 +623,58 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
             : startChatAction && h('button', {
                 type: 'button',
                 className: 'wn-ap-btn wn-sd-workshop-btn',
+                'data-open-workshop-panel': '',
                 'data-start-workshop-chat': '',
                 onClick: startChatAction
-              }, icon(h, 'agent', 14), msg('构建或升级企业连接')),
+              }, icon(h, 'agent', 14), msg('打开 Adapter 工作坊工作区')),
+
+          state.workshopPluginActive !== false && workshopWs && h('div', {
+            className: 'wn-sd-cap-block',
+            'data-workshop-workspaces': ''
+          },
+            h('h4', null, msg('工作坊工作区')),
+            workshopWs.boundWorkspaces.length > 0
+              ? workshopWs.boundWorkspaces.map(ws =>
+                  h('div', {
+                    key: ws.workspacePath,
+                    className: 'wn-sd-rule-row',
+                    'data-bound-workshop-workspace': ws.workspacePath
+                  },
+                    h('div', { className: 'wn-sd-row-main' },
+                      h('div', { className: 'wn-ap-row' },
+                        h('strong', null, ws.label || ws.workspacePath),
+                        h('span', { className: 'wn-sd-badge ok' },
+                          ws.mode === 'bound-repo' ? msg('已绑定仓库') : msg('默认工作区'))),
+                      h('small', { title: ws.workspacePath }, ws.workspacePath)),
+                    startChatAction && h('button', {
+                      type: 'button',
+                      className: 'wn-ap-btn',
+                      disabled: state.busy || Boolean(bindingCwd),
+                      'data-open-workshop-workspace': ws.workspacePath,
+                      onClick: startChatAction
+                    }, msg('打开工作区'))))
+              : workshopWs.candidates.length === 0 &&
+                h('small', { className: 'wn-ap-muted' }, msg('尚未初始化工作坊工作区，点击上方按钮将自动创建专属工作区。')),
+            workshopWs.candidates.length > 0 && h('div', { className: 'wn-sd-list-block' },
+              h('small', { className: 'wn-ap-muted' }, msg('检测到本地 Adapter 仓库候选（需确认绑定后生效）')),
+              workshopWs.candidates.map(cand =>
+                h('div', {
+                  key: cand.cwd,
+                  className: 'wn-sd-rule-row',
+                  'data-workshop-candidate': cand.cwd
+                },
+                  h('div', { className: 'wn-sd-row-main' },
+                    h('div', { className: 'wn-ap-row' },
+                      h('strong', null, cand.title || cand.packageId || cand.cwd),
+                      h('span', { className: 'wn-sd-badge' }, msg('候选仓库'))),
+                    h('small', { title: cand.cwd }, [cand.cwd, cand.reason].filter(Boolean).join(' · '))),
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-ap-btn primary',
+                    disabled: state.busy || bindingCwd === cand.cwd,
+                    'data-bind-workshop-workspace': cand.cwd,
+                    onClick: () => void bindWorkshopCandidate(cand)
+                  }, bindingCwd === cand.cwd ? msg('绑定中…') : msg('绑定为工作坊工作区')))))),
 
           renderCandidates(state.visibleCandidates),
 
