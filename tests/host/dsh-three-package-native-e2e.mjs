@@ -221,6 +221,7 @@ export const name = 'native3-echo-llm';
 export const inject = ['llm', 'webServer', 'workspaceRegistry', 'tools'];
 export async function apply(ctx) {
   const calls = [];
+  const seenToolResults = new Set();
   let nextToolCall = null;
   let lastToolOutput = null;
 
@@ -239,11 +240,17 @@ export async function apply(ctx) {
           const isMain = !req.purpose && toolNames.length > 0;
           if (isMain) {
             const messages = Array.isArray(req.messages) ? req.messages : [];
-            const last = messages.at(-1);
-            if (last?.role === 'tool') {
-              lastToolOutput = typeof last.content === 'string'
-                ? last.content
-                : Array.isArray(last.content) ? last.content.map(c => c.text || '').join('') : JSON.stringify(last.content);
+            const unseenToolMsg = [...messages].reverse().find((m, idx) => {
+              if (m?.role !== 'tool') return false;
+              const key = String(m.toolCallId || m.tool_call_id || m.id || ('pos-' + (messages.length - 1 - idx)));
+              return !seenToolResults.has(key);
+            });
+            if (unseenToolMsg) {
+              const key = String(unseenToolMsg.toolCallId || unseenToolMsg.tool_call_id || unseenToolMsg.id || ('pos-' + messages.indexOf(unseenToolMsg)));
+              seenToolResults.add(key);
+              lastToolOutput = typeof unseenToolMsg.content === 'string'
+                ? unseenToolMsg.content
+                : Array.isArray(unseenToolMsg.content) ? unseenToolMsg.content.map(c => c.text || '').join('') : JSON.stringify(unseenToolMsg.content);
               yield { type: 'block-start', index: 0, blockType: 'text' };
               yield { type: 'text-delta', index: 0, text: 'TOOL_DONE' };
               yield { type: 'block-end', index: 0, block: { type: 'text', text: 'TOOL_DONE' } };
@@ -472,35 +479,41 @@ export async function apply(ctx) {
   await expect(page.locator('[data-start-workshop-chat]').first()).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('[data-mp-app]')).not.toContainText('一键复制对话构建指令');
 
-  // Open calm 340px Adapter popover from single unified topbar trigger
+  // Open Layer 1 Connection popover from unified topbar trigger
   await page.locator('[data-open-workshop]').first().click();
-  const drawer = page.locator('[data-workshop-studio]');
-  await expect(drawer).toBeVisible({ timeout: 15_000 });
-  const candCard = drawer.locator('[data-candidate-pkg="enterprise.acme.native"]');
+  const popover = page.locator('[data-workshop-studio]');
+  await expect(popover).toBeVisible({ timeout: 15_000 });
+  const candCard = popover.locator('[data-candidate-pkg="enterprise.acme.native"]');
   await expect(candCard).toBeVisible({ timeout: 10_000 });
   await candCard.locator('[data-studio-approve="enterprise.acme.native"]').click();
+  await expect(popover.locator('[data-source-card="portal-main"]')).toBeVisible({ timeout: 10_000 });
 
-  // Expand transparent Adapter contents disclosure & verify 3rd independent DSH plugin `@worknerve-enterprise/acme-native`
-  await drawer.locator('summary', { hasText: '查看 Adapter 包含的能力与规则' }).click();
-  const installedPluginBadge = drawer.locator('[data-installed-plugin-badge]');
-  await expect(installedPluginBadge).toContainText('@worknerve-enterprise/acme-native', { timeout: 10_000 });
-  assert.equal(existsSync(join(profileDir, 'node_modules', '@worknerve-enterprise', 'acme-native', 'host.js')), true);
+  // Open Layer 2 Space Governance drawer to inspect transparent Adapter contents & 3rd independent DSH plugin `@worknerve-enterprise/acme-native`
+  await popover.locator('[data-open-space-drawer]').click();
+  const spaceDrawer = page.locator('[data-space-drawer]');
+  await expect(spaceDrawer).toBeVisible({ timeout: 10_000 });
 
-  const detailsCard = drawer.locator('[data-adapter-details-card]');
-  await expect(detailsCard).toContainText('自研需求门户');
+  const detailsCard = spaceDrawer.locator('[data-adapter-details-card]');
+  await expect(detailsCard).toContainText('自研需求门户', { timeout: 10_000 });
   await expect(detailsCard).toContainText('代码提交/分支编号关联需求');
   await expect(detailsCard).toContainText('支付核心仓提交必须包含需求编号');
   await expect(detailsCard).toContainText('支付交付证据层');
 
+  await spaceDrawer.locator('summary', { hasText: '技术与校验信息' }).click();
+  const installedPluginBadge = spaceDrawer.locator('[data-installed-plugin-badge]');
+  await expect(installedPluginBadge).toContainText('@worknerve-enterprise/acme-native', { timeout: 10_000 });
+  assert.equal(existsSync(join(profileDir, 'node_modules', '@worknerve-enterprise', 'acme-native', 'host.js')), true);
+
   // Bind portal-main Auth-B cookie inline (expand login row -> save -> auto-syncs in background!)
-  const portalCard = drawer.locator('[data-source-card="portal-main"]');
+  const portalCard = spaceDrawer.locator('[data-source-card="portal-main"]');
   const portalInput = portalCard.locator('[data-cred-input="portal-main"]');
   if (!(await portalInput.isVisible().catch(() => false))) {
-    await portalCard.getByRole('button', { name: /登录|已过期|已连接/ }).first().click();
+    await portalCard.getByRole('button', { name: /登录|已过期|已连接|更新凭据/ }).first().click();
   }
   await portalInput.fill(PORTAL_COOKIE);
   await portalCard.locator('[data-cred-save="portal-main"]').click();
-  await expect(portalCard).toContainText(/已连接|✓ (就绪|已配置)/, { timeout: 10_000 });
+  await expect(portalCard).toContainText(/正常|已连接|✓ (就绪|已配置)/, { timeout: 10_000 });
+  await spaceDrawer.locator('[data-space-drawer-close]').click();
   console.log(`[2/6] Approved & packaged 3rd independent DSH plugin @worknerve-enterprise/acme-native + transparent contents verified (${elapsed()})`);
 
   // Step 3: Return to chat -> test ALL 3 conversational credential channels (env, file+delete, inline masked prompt dialog!)
@@ -510,13 +523,14 @@ export async function apply(ctx) {
 
   const waitControl = async (pred) => {
     const s = Date.now();
-    while (Date.now() - s < 15_000) {
+    let lastBody;
+    while (Date.now() - s < 20_000) {
       const r = await context.request.get(`${origin}/__n3_control`);
-      const body = await r.json();
-      if (pred(body)) return body;
+      lastBody = await r.json();
+      if (pred(lastBody)) return lastBody;
       await new Promise(res => setTimeout(res, 200));
     }
-    throw new Error('Timed out waiting for telemetry condition');
+    throw new Error(`Timed out waiting for telemetry condition; lastToolOutput=${JSON.stringify(lastBody?.lastToolOutput)} calls=${lastBody?.calls?.length}`);
   };
 
   // 3a: Conversational `method: 'env'` for jenkins-main (also mentions PAY-2026-01 so this session becomes a realistic existing session!)

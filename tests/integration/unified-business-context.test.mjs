@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { ADAPTER_SDK_VERSION } from '../../packages/contracts/src/adapter-sdk.ts';
+import { ADAPTER_SDK_VERSION, scrubSecretText } from '../../packages/contracts/src/adapter-sdk.ts';
 import {
+  assembleEnterpriseSubstrate,
   computeManifestDigest,
+  createScopedHttpTransport,
   createUnifiedBusinessContext,
   openPersistentAdapterFoundation
 } from '../../packages/worknerve/src/index.ts';
@@ -892,7 +896,8 @@ test('UnifiedBusinessContext: submitFeedback auto-triage (PER-002 personal isola
   assert.equal(retryBad.rolledBack, false);
   assert.match(retryBad.reason, /known-bad|revoked/i);
 
-  // 4) Good upgrade addressing 'billing' groupKey recovers KnowledgeGuard quarantine cleanly!
+  // 4) J02-A: Good upgrade addressing 'billing' groupKey moves quarantine to 'pending-verification' on install,
+  //    keeping unverified stale data guarded until post-upgrade sync/replay verifies clean records!
   const manifestV2 = buildEnterpriseManifest('1.2.0', {
     semantics: [
       {
@@ -916,9 +921,20 @@ test('UnifiedBusinessContext: submitFeedback auto-triage (PER-002 personal isola
   );
   assert.equal(goodUpgrade.ok, true);
   assert.equal(goodUpgrade.packageVersion, '1.2.0');
-  assert.deepEqual(goodUpgrade.clearedQuarantines, ['billing']);
+  assert.deepEqual(goodUpgrade.pendingQuarantines, ['billing']);
+  assert.deepEqual(goodUpgrade.clearedQuarantines, []);
 
-  // Verify 'billing' requirement is immediately visible again after upgrade recovery!
+  // Before post-upgrade sync runs, 'billing' remains guarded in 'pending-verification' (J02-A: install != repair complete)!
+  const alicePendingVerify = ubc.queryWorkspace('alice', aliceGrant.accessEpoch, aliceGrant.generation);
+  assert.equal(alicePendingVerify.ok, true);
+  assert.deepEqual(alicePendingVerify.value.snapshot.requirements.map(r => r.id), ['PAY-2026-01']);
+  assert.equal(ubc.listQuarantines()[0]?.status, 'pending-verification');
+
+  // Post-upgrade sync delivers fresh 'billing' records -> verifies & resolves 'pending-verification' quarantine atomically!
+  const postUpgradeSync = await syncAllForSubject(foundation, manifestV2, 'alice', aliceGrant);
+  assert.equal(postUpgradeSync.r1.ok, true);
+  assert.deepEqual(postUpgradeSync.r1.value.resolvedQuarantines, ['billing']);
+
   const aliceRecovered = ubc.queryWorkspace('alice', aliceGrant.accessEpoch, aliceGrant.generation);
   assert.equal(aliceRecovered.ok, true);
   assert.deepEqual(aliceRecovered.value.snapshot.requirements.map(r => r.id).sort(), ['BILL-2026-03', 'PAY-2026-01']);
@@ -985,6 +1001,375 @@ test('UnifiedBusinessContext: submitFeedback auto-triage (PER-002 personal isola
   assert.equal(bobReopenQ.ok, true);
   assert.equal(bobReopenQ.value.snapshot.requirements.length, 2);
   assert.equal(bobReopenQ.value.snapshot.hostArtifacts?.length, 1);
+
+  // Verify shared ED-07 feedback_triage record survived leaveSpace('alice') with subject anonymized to '[revoked]'!
+  const feedbackAfterLeave = ubc.listFeedbackRecords();
+  const ed07Row = feedbackAfterLeave.find(f => f.groupKey === 'billing');
+  assert.ok(ed07Row, 'Shared ED-07 feedback record must remain available for enterprise evolution');
+  assert.equal(ed07Row.subject, '[revoked]', 'Departed subject must be anonymized to [revoked]');
+  assert.equal(feedbackAfterLeave.some(f => f.subject === 'alice'), false);
+  } finally {
+    foundation?.close();
+    await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Core Invariants: P0-1.1 customModules assembly, P0-3 CQRS pure read & corrupted schedule_history fail-closed, 4-repo SQLite tables (session_bindings, asset_manifest_archive, seen_receipts), DocumentCandidate/DiscussionCandidate cross-links, and HTTP transport 3xx/404/429', async () => {
+  // 1) P0-1.1: assembleEnterpriseSubstrate preserves customModules & computes digest over them
+  const baseInput = {
+    packageId: 'corp.l2.test',
+    packageVersion: '1.0.0',
+    topology: [
+      {
+        instanceId: 'inst-l2',
+        sourceInstanceId: 'l2-portal',
+        pluginId: 'enterprise.l2-portal',
+        pluginVersion: '1.0.0',
+        label: 'L2 TS Portal',
+        authMode: 'public',
+        allowedHosts: ['127.0.0.1'],
+        allowedOperations: ['l2.read'],
+        scopeConfig: {}
+      }
+    ],
+    semantics: [],
+    correlationRules: [],
+    identityRules: [],
+    standards: [],
+    authorities: [],
+    consumptionHints: [],
+    fixtures: [],
+    evidenceRefs: ['ev-l2'],
+    customModules: [
+      {
+        moduleId: 'mod-l2-portal',
+        pluginId: 'enterprise.l2-portal',
+        entry: 'connectors/l2-portal.ts',
+        exportName: 'createL2PortalPlugin',
+        sha256: 'sha256:' + 'a'.repeat(64),
+        language: 'ts',
+        groupKey: 'l2-group'
+      }
+    ]
+  };
+  const assembled = await assembleEnterpriseSubstrate(baseInput);
+  assert.equal(assembled.ok, true);
+  assert.equal(assembled.value.manifest.customModules?.length, 1);
+  assert.equal(assembled.value.manifest.customModules[0].moduleId, 'mod-l2-portal');
+  assert.equal(scrubSecretText('Authorization: Bearer secret-token-xyz12345'), 'Authorization: [REDACTED]');
+
+  // 2) HTTP transport: safe same-host 3xx redirect (up to 3 hops), 404 -> not-found, 429 <=2500ms single retry
+  let retryHits = 0;
+  let redirectChainHits = 0;
+  const server = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (u.pathname === '/hop1') {
+      redirectChainHits += 1;
+      res.writeHead(302, { location: '/hop2' }).end();
+      return;
+    }
+    if (u.pathname === '/hop2') {
+      redirectChainHits += 1;
+      res.writeHead(307, { location: '/final-json' }).end();
+      return;
+    }
+    if (u.pathname === '/final-json') {
+      redirectChainHits += 1;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, hopped: 2 }));
+      return;
+    }
+    if (u.pathname === '/missing') {
+      res.writeHead(404).end('not here');
+      return;
+    }
+    if (u.pathname === '/flaky-429') {
+      retryHits += 1;
+      if (retryHits === 1) {
+        res.writeHead(429, { 'retry-after': '0' }).end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ retried: true }));
+      return;
+    }
+    res.writeHead(500).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const host = `127.0.0.1:${port}`;
+  const baseUrl = `http://${host}`;
+
+  try {
+    const httpTransport = createScopedHttpTransport({
+      endpoints: {
+        's::redir': { method: 'GET', baseUrl, buildRequest: () => ({ path: '/hop1' }) },
+        's::missing': { method: 'GET', baseUrl, buildRequest: () => ({ path: '/missing' }) },
+        's::retry429': { method: 'GET', baseUrl, buildRequest: () => ({ path: '/flaky-429' }) }
+      }
+    });
+    const ac = new AbortController();
+
+    const redirRes = await httpTransport({
+      sourceInstanceId: 's',
+      operationKey: 'redir',
+      params: {},
+      allowedHosts: [host],
+      credential: { mode: 'public' },
+      signal: ac.signal
+    });
+    assert.equal(redirRes.ok, true);
+    assert.equal(redirRes.value.data.hopped, 2);
+    assert.equal(redirectChainHits, 3);
+
+    const notFoundRes = await httpTransport({
+      sourceInstanceId: 's',
+      operationKey: 'missing',
+      params: {},
+      allowedHosts: [host],
+      credential: { mode: 'public' },
+      signal: ac.signal
+    });
+    assert.equal(notFoundRes.ok, false);
+    assert.equal(notFoundRes.error.code, 'not-found');
+
+    const retry429Res = await httpTransport({
+      sourceInstanceId: 's',
+      operationKey: 'retry429',
+      params: {},
+      allowedHosts: [host],
+      credential: { mode: 'public' },
+      signal: ac.signal
+    });
+    assert.equal(retry429Res.ok, true);
+    assert.equal(retry429Res.value.data.retried, true);
+    assert.equal(retryHits, 2);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+
+  // 3) CQRS pure read queryWorkspace, corrupted schedule_history fail-closed, 4-repo tables, and Document/Discussion persistence
+  const workDir = await createTempDir();
+  const businessDbPath = join(workDir, 'enterprise-adapter.sqlite');
+  const credentialDbPath = join(workDir, 'personal-credentials.sqlite');
+
+  const docDiscPlugin = {
+    manifest: {
+      pluginId: 'enterprise.doc-disc',
+      pluginVersion: '1.0.0',
+      protocolVersion: '1.0.0-rc.2',
+      sdkVersion: ADAPTER_SDK_VERSION,
+      readOnly: true,
+      supportedAuthModes: ['public'],
+      operations: [{ key: 'dd.read', method: 'GET', readOnly: true }],
+      capabilities: [
+        {
+          key: 'requirements.read',
+          streamKey: 'dd',
+          dependsOn: [],
+          modes: ['baseline'],
+          cursorContractVersion: '1',
+          operationKeys: ['dd.read']
+        }
+      ],
+      mapperVersion: '1'
+    },
+    connector: {
+      async check() { return { ok: true, value: { status: 'ok' } }; },
+      async readPage(ctx) {
+        return {
+          ok: true,
+          value: {
+            observations: [{ source: { sourceInstanceId: ctx.sourceInstanceId, resourceType: 'bundle', externalId: '1' }, record: {} }],
+            coverage: 'complete',
+            candidateCheckpoint: 'cp-dd-1'
+          }
+        };
+      }
+    },
+    mapper: {
+      map(input) {
+        return {
+          requirements: [
+            {
+              kind: 'work.requirement',
+              id: 'req-doc-1',
+              displayId: 'REQ-777',
+              title: '跨域文档关联需求',
+              state: { phase: 'implementation', completion: 'not-complete', sourceState: 'OPEN' },
+              plannedDate: '2026-12-28',
+              source: { sourceInstanceId: input.sourceInstanceId, resourceType: 'req', externalId: 'REQ-777', revision: '1' },
+              evidenceRefs: ['ev-req-777'],
+              groupKey: 'core-docs'
+            }
+          ],
+          documents: [
+            {
+              kind: 'work.document',
+              entityId: 'doc-wiki-777',
+              sourceInstanceId: input.sourceInstanceId,
+              resourceType: 'confluence.page',
+              title: 'REQ-777 架构设计方案',
+              summary: '详细说明 REQ-777 的接口与权限边界',
+              version: '3',
+              updatedAt: '2026-12-25T06:00:00Z',
+              spaceKey: 'ARCH',
+              linkedEntityIds: ['REQ-777'],
+              groupKey: 'core-docs'
+            }
+          ],
+          discussions: [
+            {
+              kind: 'work.discussion',
+              entityId: 'disc-chat-777',
+              sourceInstanceId: input.sourceInstanceId,
+              resourceType: 'mattermost.post',
+              title: '关于 REQ-777 联调排期确认',
+              body: '确认本周完成联调',
+              occurredAt: '2026-12-25T06:30:00Z',
+              channelName: 'arch-sync',
+              groupKey: 'core-docs'
+            }
+          ]
+        };
+      }
+    }
+  };
+
+  let foundation;
+  try {
+    foundation = await openPersistentAdapterFoundation({
+      businessDbPath,
+      credentialDbPath,
+      plugins: [docDiscPlugin],
+      transport: async () => ({ ok: true, value: {} })
+    });
+    let ubc = createUnifiedBusinessContext(foundation);
+
+    const manifest = {
+      formatVersion: '1',
+      packageId: 'corp.dd.pkg',
+      packageVersion: '1.0.0',
+      scope: 'enterprise',
+      protocolVersion: '1.0.0-rc.2',
+      sdkVersion: ADAPTER_SDK_VERSION,
+      plugins: [{ pluginId: 'enterprise.doc-disc', pluginVersion: '1.0.0' }],
+      topology: [
+        {
+          instanceId: 'inst-dd',
+          sourceInstanceId: 'dd-main',
+          pluginId: 'enterprise.doc-disc',
+          pluginVersion: '1.0.0',
+          label: 'Doc & Chat',
+          authMode: 'public',
+          allowedHosts: ['corp.local'],
+          allowedOperations: ['dd.read'],
+          scopeConfig: {}
+        }
+      ],
+      semantics: [],
+      correlationRules: [],
+      identityRules: [],
+      standards: [],
+      authorities: [],
+      consumptionHints: [],
+      fixtures: [],
+      evidenceRefs: ['ev-dd']
+    };
+    const digest = await computeManifestDigest(manifest);
+    assert.equal((await foundation.installAssetPackage(manifest, {
+      approvedDigest: digest,
+      approvedBy: 'maintainer',
+      approvedAt: '2026-12-25T06:00:00Z'
+    })).ok, true);
+
+    // Archive manifest & retrieve from SQLite asset_manifest_archive
+    foundation.archiveAssetManifest({
+      packageId: 'corp.dd.pkg',
+      version: '1.0.0',
+      manifestDigest: digest,
+      manifestJson: JSON.stringify(manifest),
+      validationReportJson: JSON.stringify({ passed: true }),
+      archivedAt: '2026-12-25T06:00:00Z'
+    });
+    assert.equal(foundation.loadArchivedAssetManifest(digest)?.packageId, 'corp.dd.pkg');
+
+    const g = foundation.grant('chen');
+    const binding = foundation.bindTopologyInstance(manifest.topology[0], 'requirements.read');
+    assert.equal(binding.ok, true);
+    const synced = await foundation.syncInstancePage({
+      subject: 'chen',
+      accessEpoch: g.accessEpoch,
+      generation: g.generation,
+      binding: binding.value,
+      request: { capabilityKey: 'requirements.read', mode: 'baseline', query: {} },
+      runId: 'run-dd-1',
+      scopeKey: 'default',
+      signal: new AbortController().signal
+    });
+    assert.equal(synced.ok, true);
+
+    // Session bindings & seen receipts persisted in SQLite
+    assert.equal(foundation.saveSessionBinding('chen', g.accessEpoch, g.generation, {
+      sessionId: 'sess-chen-1',
+      targetKind: 'requirement',
+      targetId: 'REQ-777',
+      requirementId: 'REQ-777',
+      workspacePath: 'D:/repo',
+      status: 'bound',
+      confidence: 0.95,
+      payloadJson: '{"primary":true}'
+    }).ok, true);
+    assert.equal(foundation.listSessionBindings('chen', g.accessEpoch, g.generation).value.length, 1);
+
+    assert.equal(ubc.recordSeenReceipt('chen', g.accessEpoch, g.generation, 'REQ-777', 1).ok, true);
+    assert.equal(ubc.listSeenReceipts('chen', g.accessEpoch, g.generation).value.length, 1);
+
+    // CQRS pure read: repeated queryWorkspace calls NEVER increment version or sourceRevision!
+    const read1 = ubc.queryWorkspace('chen', g.accessEpoch, g.generation, { nowIso: '2026-12-25T07:00:00Z' });
+    const read2 = ubc.queryWorkspace('chen', g.accessEpoch, g.generation, { nowIso: '2026-12-25T07:00:00Z' });
+    assert.equal(read1.ok, true);
+    assert.equal(read2.ok, true);
+    assert.equal(read1.value.snapshot.version, read2.value.snapshot.version, 'Pure read must NEVER bump snapshot.version');
+    assert.equal(read1.value.snapshot.sourceRevision, read2.value.snapshot.sourceRevision);
+
+    // Document & Discussion cross-links resolved in CorrelationEngine + traverse + evidence
+    const graph = foundation.querySubjectGraph('chen', g.accessEpoch, g.generation);
+    assert.equal(graph.ok, true);
+    assert.equal(graph.value.documents.length, 1);
+    assert.equal(graph.value.discussions.length, 1);
+    const trav = ubc.traverse('chen', g.accessEpoch, g.generation, 'REQ-777');
+    assert.equal(trav.ok, true);
+    assert.ok(trav.value.nodes.some(n => n.id === 'doc-wiki-777'), 'Document cross-link must connect to REQ-777');
+    assert.ok(trav.value.nodes.some(n => n.id === 'disc-chat-777'), 'Discussion token cross-link must connect to REQ-777');
+    assert.equal(ubc.evidence('chen', g.accessEpoch, g.generation, 'doc-wiki-777').ok, true);
+
+    // Close, corrupt schedule_history.changes_json in SQLite, reopen, and verify fail-closed scheduleCoverage === 'unknown'!
+    foundation.close();
+    const rawDb = new DatabaseSync(businessDbPath);
+    try {
+      rawDb.prepare("UPDATE schedule_history SET changes_json = '{corrupted-json' WHERE subject = 'chen'").run();
+    } finally {
+      rawDb.close();
+    }
+
+    foundation = await openPersistentAdapterFoundation({
+      businessDbPath,
+      credentialDbPath,
+      plugins: [docDiscPlugin],
+      transport: async () => ({ ok: true, value: {} })
+    });
+    ubc = createUnifiedBusinessContext(foundation);
+
+    // Verify Document/Discussion + session_bindings + seen_receipts survived reopen
+    assert.equal(foundation.querySubjectGraph('chen', g.accessEpoch, g.generation).value.documents.length, 1);
+    assert.equal(foundation.listSessionBindings('chen', g.accessEpoch, g.generation).value.length, 1);
+    assert.equal(ubc.listSeenReceipts('chen', g.accessEpoch, g.generation).value.length, 1);
+
+    const corruptedRead = ubc.queryWorkspace('chen', g.accessEpoch, g.generation);
+    assert.equal(corruptedRead.ok, true);
+    const req777 = corruptedRead.value.snapshot.requirements.find(r => r.id === 'REQ-777');
+    assert.ok(req777);
+    assert.equal(req777.scheduleCoverage, 'unknown', 'Corrupted schedule_history JSON must fail closed to unknown');
+    assert.ok(req777.limitations.some(l => l.includes('scheduleCoverage=unknown')));
   } finally {
     foundation?.close();
     await rm(workDir, { recursive: true, force: true });

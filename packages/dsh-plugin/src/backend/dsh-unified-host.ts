@@ -1,13 +1,14 @@
-// Unified DSH Loader entry for `dist/dsh/host.js`.
-// Keeps `@worknerve/dsh-plugin/backend` (`src/backend/host.ts`) completely pure
-// of Node child_process/fs host bindings while allowing a single installed DSH
-// plugin package to run either:
-//   - standard Workbench (R-101 / NextGen synthetic), OR
-//   - unified Enterprise Adapter + Workshop + NextGen Workbench mode
-//     via `WORKNERVE_ENTERPRISE_ENABLED=1` OR Cordis plugin config
-//     `{ mode: 'enterprise-nextgen', llmMode: 'live', ... }` in `cordis.patch.yml`.
+// Lean Everyday Workbench DSH Loader Entry for `dist/dsh/host.js` (ADR-0005, P1-4).
+// Imports ONLY `./enterprise-runtime/runtime-host.ts` and `./host.ts` —
+// ZERO static import of `enterprise-workshop-host.ts`, `dsh-workshop-plugin.ts`,
+// `adapter-packager.ts`, `cdp-explorer.ts`, `workshop-tools.ts`, or `stripTypeScriptTypes`!
+// Heavy Workshop authoring/L2 packaging attaches dynamically ONLY when the user
+// installs & enables `@worknerve/dsh-workshop-plugin`.
 
-import { attachEnterpriseWorkshop, resolveDefaultWorkNervePaths } from './enterprise-workshop-host.ts';
+import {
+  attachEnterpriseRuntime,
+  resolveDefaultWorkNervePaths
+} from './enterprise-runtime/runtime-host.ts';
 import {
   apply as applyStandardWorkbench,
   inject as standardInject,
@@ -58,10 +59,8 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
       const defaults = process.env.WORKNERVE_ENTERPRISE_ENABLED === '1'
         ? undefined
         : resolveDefaultWorkNervePaths('worknerve');
-      const role = process.env.WORKNERVE_ENTERPRISE_ENABLED === '1'
-        ? 'unified'
-        : (config?.role ?? 'workbench');
-      const enterprise = await attachEnterpriseWorkshop(targetCtx, {
+      const role = config?.role ?? 'workbench';
+      const enterprise = await attachEnterpriseRuntime(targetCtx, {
         suppressReadyLog: true,
         role,
         ...(config?.llmMode ? { llmMode: config.llmMode } : {}),
@@ -74,8 +73,6 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
         ...(config?.nodeExecutablePath ? { nodeExecutablePath: config.nodeExecutablePath } : {}),
         ...(config?.trace !== undefined ? { trace: config.trace } : {})
       });
-      // Single-Backbone: served directly from UnifiedBusinessContext over enterprise-adapter.sqlite
-      // (zero second worknerve-nextgen.sqlite DB!).
       await installWorkbenchWithEnterprise(targetCtx, enterprise);
     };
 
@@ -84,8 +81,6 @@ export async function apply(ctx: any, config?: UnifiedWorkbenchConfig) {
       return;
     }
 
-    // In Desktop profile (loaded via cordis.patch.yml config without env vars),
-    // wait for DSH's native tools/agents/sessions/llm services via ctx.inject.
     ctx.inject([...ENTERPRISE_EXTRA_INJECT], (innerCtx: any) => {
       void startEnterprise(innerCtx).catch((err: unknown) => {
         console.error('[worknerve] enterprise startup failed:', err);

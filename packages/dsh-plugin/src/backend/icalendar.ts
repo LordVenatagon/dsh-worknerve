@@ -263,8 +263,12 @@ export type IcsAdapterParseResult =
       ok: true;
       days: readonly Readonly<{ date: string; kind: CalendarDayKind; label: string }>[];
       entries: readonly Readonly<{ date: string; time?: string; label: string }>[];
+      warnings?: readonly string[];
     }>
   | Readonly<{ ok: false; reason: string }>;
+
+const MAX_RECURRENCE_OCCURRENCES_PER_EVENT = 120;
+const MAX_RECURRENCE_ITERATION_STEPS = 2500;
 
 const VALID_ADAPTER_ROLES = new Set<CalendarRole>([
   'public-statutory',
@@ -282,10 +286,29 @@ class AdapterIcsParseError extends Error {
   }
 }
 
+type AdapterTimeStamp = Readonly<{
+  allDay: boolean;
+  wall: string;
+  instant: number | undefined;
+  date: string;
+  time: string;
+}>;
+
+type AdapterPropertyTime = Readonly<{
+  stamp: AdapterTimeStamp;
+  icalTime: InstanceType<typeof ICAL.Time>;
+  tzid: string | undefined;
+  isUtc: boolean;
+}>;
+
 function isValidIsoDate(value: string): boolean {
   if (!datePattern.test(value)) return false;
   const millis = Date.parse(`${value}T00:00:00Z`);
   return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 10) === value;
+}
+
+function addDaysIsoDate(isoDate: string, deltaDays: number): string {
+  return new Date(Date.parse(`${isoDate}T00:00:00Z`) + deltaDays * 86_400_000).toISOString().slice(0, 10);
 }
 
 function makeZoneClock(timeZone: string): Intl.DateTimeFormat | undefined {
@@ -352,39 +375,36 @@ function classifyAdapterDayKind(
   return 'holiday';
 }
 
-function stampAdapter(
-  event: Component,
-  field: string,
+function stampIcalTimeValue(
+  icalTime: InstanceType<typeof ICAL.Time>,
+  tzid: string | undefined,
+  isUtc: boolean,
   businessTimeZone: string,
   clock: Intl.DateTimeFormat,
   vtimezones: ReadonlyMap<string, InstanceType<typeof ICAL.Timezone>>,
   tzClockCache: Map<string, Intl.DateTimeFormat | null>
-) {
-  const properties = event.getAllProperties(field);
-  if (properties.length !== 1) throw new AdapterIcsParseError(`invalid-${field}`);
-  const property = properties[0];
-  const value = property.toJSON()[3];
-  const tzid = property.getParameter('tzid');
-  if (typeof value !== 'string') throw new AdapterIcsParseError(`invalid-${field}`);
-  const allDay = property.type === 'date';
-  if (allDay) {
-    if (!datePattern.test(value) || tzid) throw new AdapterIcsParseError('invalid-date-format');
-    const iso = `${value}T00:00:00`;
-    const millis = Date.parse(`${iso}Z`);
-    if (!Number.isFinite(millis) || new Date(millis).toISOString().slice(0, 19) !== iso) {
-      throw new AdapterIcsParseError('invalid-date-format');
-    }
-    return { allDay: true, wall: iso, instant: undefined, date: value, time: '00:00' };
+): AdapterTimeStamp {
+  const y = String(icalTime.year).padStart(4, '0');
+  const mo = String(icalTime.month).padStart(2, '0');
+  const d = String(icalTime.day).padStart(2, '0');
+  if (icalTime.isDate) {
+    if (tzid) throw new AdapterIcsParseError('invalid-date-format');
+    const date = `${y}-${mo}-${d}`;
+    if (!isValidIsoDate(date)) throw new AdapterIcsParseError('invalid-date-format');
+    return { allDay: true, wall: `${date}T00:00:00`, instant: undefined, date, time: '00:00' };
   }
-  if (property.type !== 'date-time' || !wallPattern.test(value) || (tzid && value.endsWith('Z'))) {
+  if (tzid && isUtc) {
     throw new AdapterIcsParseError('invalid-datetime-format');
   }
-  const iso = value.replace(/Z$/, '');
+  const h = String(icalTime.hour).padStart(2, '0');
+  const mi = String(icalTime.minute).padStart(2, '0');
+  const s = String(icalTime.second).padStart(2, '0');
+  const iso = `${y}-${mo}-${d}T${h}:${mi}:${s}`;
   const parsedMs = Date.parse(`${iso}Z`);
   if (!Number.isFinite(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== iso) {
     throw new AdapterIcsParseError('invalid-datetime-format');
   }
-  if (value.endsWith('Z')) {
+  if (isUtc) {
     const wall = clock.format(parsedMs).replace(' ', 'T');
     return { allDay: false, wall, instant: parsedMs, date: wall.slice(0, 10), time: wall.slice(11, 16) };
   }
@@ -405,24 +425,208 @@ function stampAdapter(
     }
     const vtz = vtimezones.get(tzid);
     if (vtz) {
-      const icalTime = ICAL.Time.fromDateTimeString(iso);
-      icalTime.zone = vtz;
-      const instant = icalTime.convertToZone(ICAL.Timezone.utcTimezone).toJSDate().getTime();
+      const zoned = ICAL.Time.fromDateTimeString(iso);
+      zoned.zone = vtz;
+      const instant = zoned.convertToZone(ICAL.Timezone.utcTimezone).toJSDate().getTime();
       if (!Number.isFinite(instant)) throw new AdapterIcsParseError('invalid-tzid');
       const wall = clock.format(instant).replace(' ', 'T');
       return { allDay: false, wall, instant, date: wall.slice(0, 10), time: wall.slice(11, 16) };
     }
     throw new AdapterIcsParseError('invalid-tzid');
   }
-  if (tzid !== undefined) throw new AdapterIcsParseError('invalid-tzid');
   // Floating wall time is interpreted in businessTimeZone, never the OS clock.
   return { allDay: false, wall: iso, instant: undefined, date: iso.slice(0, 10), time: iso.slice(11, 16) };
+}
+
+function readAdapterPropertyTime(
+  event: Component,
+  field: string,
+  businessTimeZone: string,
+  clock: Intl.DateTimeFormat,
+  vtimezones: ReadonlyMap<string, InstanceType<typeof ICAL.Timezone>>,
+  tzClockCache: Map<string, Intl.DateTimeFormat | null>
+): AdapterPropertyTime {
+  const properties = event.getAllProperties(field);
+  if (properties.length !== 1) throw new AdapterIcsParseError(`invalid-${field}`);
+  const property = properties[0];
+  const value = property.toJSON()[3];
+  const rawTzid = property.getParameter('tzid');
+  if (typeof value !== 'string') throw new AdapterIcsParseError(`invalid-${field}`);
+  if (rawTzid !== undefined && (typeof rawTzid !== 'string' || rawTzid.length === 0)) {
+    throw new AdapterIcsParseError('invalid-tzid');
+  }
+  const tzid = typeof rawTzid === 'string' ? rawTzid : undefined;
+  const allDay = property.type === 'date';
+  if (allDay) {
+    if (!datePattern.test(value) || tzid || !isValidIsoDate(value)) {
+      throw new AdapterIcsParseError('invalid-date-format');
+    }
+    const icalTime = ICAL.Time.fromDateString(value);
+    const stamp = stampIcalTimeValue(icalTime, undefined, false, businessTimeZone, clock, vtimezones, tzClockCache);
+    return { stamp, icalTime, tzid: undefined, isUtc: false };
+  }
+  if (property.type !== 'date-time' || !wallPattern.test(value) || (tzid && value.endsWith('Z'))) {
+    throw new AdapterIcsParseError('invalid-datetime-format');
+  }
+  const rawIso = value.replace(/Z$/, '');
+  const rawMs = Date.parse(`${rawIso}Z`);
+  if (!Number.isFinite(rawMs) || new Date(rawMs).toISOString().slice(0, 19) !== rawIso) {
+    throw new AdapterIcsParseError('invalid-datetime-format');
+  }
+  const isUtc = value.endsWith('Z');
+  const icalTime = ICAL.Time.fromDateTimeString(value);
+  const stamp = stampIcalTimeValue(icalTime, tzid, isUtc, businessTimeZone, clock, vtimezones, tzClockCache);
+  return { stamp, icalTime, tzid, isUtc };
+}
+
+function readAdapterDuration(
+  event: Component,
+  startAllDay: boolean
+): InstanceType<typeof ICAL.Duration> | undefined {
+  const durProps = event.getAllProperties('duration');
+  if (durProps.length === 0) return undefined;
+  if (durProps.length > 1) throw new AdapterIcsParseError('duplicate-duration');
+  if (event.hasProperty('dtend')) throw new AdapterIcsParseError('conflicting-dtend-and-duration');
+  const firstVal = durProps[0].getFirstValue();
+  let dur: InstanceType<typeof ICAL.Duration>;
+  if (firstVal instanceof ICAL.Duration) {
+    dur = firstVal.clone();
+  } else if (typeof firstVal === 'string' && ICAL.Duration.isValueString(firstVal)) {
+    dur = ICAL.Duration.fromString(firstVal);
+  } else {
+    throw new AdapterIcsParseError('invalid-duration');
+  }
+  if (dur.isNegative || dur.toSeconds() <= 0) {
+    throw new AdapterIcsParseError('invalid-duration');
+  }
+  if (startAllDay && (dur.hours !== 0 || dur.minutes !== 0 || dur.seconds !== 0)) {
+    throw new AdapterIcsParseError('mismatched-duration-type');
+  }
+  return dur;
+}
+
+function validateEndAgainstStart(start: AdapterTimeStamp, end: AdapterTimeStamp | undefined): void {
+  if (!end) return;
+  if (start.allDay !== end.allDay) {
+    throw new AdapterIcsParseError('mismatched-dtend-type');
+  }
+  const validRange = start.instant !== undefined && end.instant !== undefined
+    ? end.instant > start.instant
+    : end.wall > start.wall;
+  if (!validRange) {
+    throw new AdapterIcsParseError('invalid-dtend-range');
+  }
+}
+
+/**
+ * Strips any individual VEVENT block whose RRULE string cannot be parsed by
+ * `ICAL.Recur.fromString`, recording an explicit non-fatal warning instead of
+ * failing `ICAL.parse` for the entire calendar feed. Structural, date, and
+ * header integrity was already verified fail-closed by `checkedLines`.
+ */
+function stripMalformedRruleVevents(normalizedText: string, warnings: string[]): string {
+  const lines = normalizedText.split('\r\n');
+  const out: string[] = [];
+  let veventLines: string[] | undefined;
+  let subDepth = 0;
+  let hasMalformedRrule = false;
+  let veventUid: string | undefined;
+
+  for (const line of lines) {
+    const upper = line.toUpperCase();
+    if (!veventLines) {
+      if (upper === 'BEGIN:VEVENT') {
+        veventLines = [line];
+        subDepth = 0;
+        hasMalformedRrule = false;
+        veventUid = undefined;
+      } else {
+        out.push(line);
+      }
+      continue;
+    }
+
+    veventLines.push(line);
+    if (upper.startsWith('BEGIN:')) {
+      subDepth += 1;
+      continue;
+    }
+    if (upper.startsWith('END:')) {
+      if (upper === 'END:VEVENT' && subDepth === 0) {
+        if (hasMalformedRrule) {
+          warnings.push(`skipped-malformed-rrule:${veventUid ?? 'vevent'}`);
+        } else {
+          out.push(...veventLines);
+        }
+        veventLines = undefined;
+      } else {
+        subDepth = Math.max(0, subDepth - 1);
+      }
+      continue;
+    }
+
+    if (subDepth === 0) {
+      const uidMatch = /^UID(?:;[^:]*)?:(.*)$/i.exec(line);
+      if (uidMatch && uidMatch[1].trim()) {
+        veventUid = uidMatch[1].trim().slice(0, 64);
+      }
+      const rruleMatch = /^RRULE(?:;[^:]*)?:(.*)$/i.exec(line);
+      if (rruleMatch) {
+        const rawRule = rruleMatch[1].trim();
+        if (!rawRule) {
+          hasMalformedRrule = true;
+        } else {
+          try {
+            ICAL.Recur.fromString(rawRule);
+          } catch {
+            hasMalformedRrule = true;
+          }
+        }
+      }
+    }
+  }
+
+  return out.join('\r\n');
+}
+
+function emitClippedOccurrence(
+  start: AdapterTimeStamp,
+  end: AdapterTimeStamp | undefined,
+  label: string,
+  isBusinessDayOverride: boolean,
+  kind: CalendarDayKind,
+  from: string,
+  through: string,
+  days: Readonly<{ date: string; kind: CalendarDayKind; label: string }>[],
+  entries: Readonly<{ date: string; time?: string; label: string }>[]
+): void {
+  // RFC 5545 DTEND is exclusive. Clip to [from, through] before expansion.
+  for (
+    let date = start.date < from ? from : start.date;
+    date <= through && (end ? `${date}T00:00:00` < end.wall : date === start.date);
+    date = addDaysIsoDate(date, 1)
+  ) {
+    if (isBusinessDayOverride) {
+      days.push(Object.freeze({ date, kind, label }));
+    } else {
+      entries.push(Object.freeze(
+        start.allDay
+          ? { date, label }
+          : { date, time: date === start.date ? start.time : '00:00', label }
+      ));
+    }
+    if (entries.length > 4096 || days.length > 1098) {
+      throw new AdapterIcsParseError('window-limit-exceeded');
+    }
+  }
 }
 
 /**
  * Full RFC 5545 iCalendar parser for the public `public.ical` adapter plugin,
  * reusing the repository's audited `ical.js` parser and strict fail-closed
- * structural validation (`checkedLines`). Designed to be injected into
+ * structural validation (`checkedLines`), while supporting `DURATION` and
+ * bounded `RRULE` / `RDATE` / `EXDATE` / `RECURRENCE-ID` expansion inside
+ * `[from, through]`. Designed to be injected into
  * `createICalendarPlugin({ parseFeed: parseIcsWithIcalJs })` by the DSH host.
  */
 export function parseIcsWithIcalJs(
@@ -447,8 +651,11 @@ export function parseIcsWithIcalJs(
     return { ok: false, reason: 'malformed-ics' };
   }
 
+  const warnings: string[] = [];
+  const sanitizedText = stripMalformedRruleVevents(normalizedText, warnings);
+
   try {
-    const root = new ICAL.Component(ICAL.parse(normalizedText));
+    const root = new ICAL.Component(ICAL.parse(sanitizedText));
     if (root.name !== 'vcalendar') return { ok: false, reason: 'malformed-ics' };
     if (root.getAllProperties('version').length > 0 && token(root, 'version', ['2.0']) !== '2.0') {
       return { ok: false, reason: 'unsupported-version' };
@@ -473,84 +680,296 @@ export function parseIcsWithIcalJs(
     const tzClockCache = new Map<string, Intl.DateTimeFormat | null>();
     const days: Readonly<{ date: string; kind: CalendarDayKind; label: string }>[] = [];
     const entries: Readonly<{ date: string; time?: string; label: string }>[] = [];
-    const ids = new Set<string>();
     const { from, through, businessTimeZone, role } = options;
 
-    for (const event of root.getAllSubcomponents()) {
-      if (event.name === 'vtimezone') continue;
-      if (event.name !== 'vevent') return { ok: false, reason: 'unsupported-component' };
-      if (['rrule', 'exrule', 'exdate', 'rdate', 'recurrence-id'].some(field => event.hasProperty(field))) {
-        return { ok: false, reason: 'unsupported-recurrence' };
-      }
-      if (event.hasProperty('duration')) {
-        return { ok: false, reason: 'unsupported-duration' };
-      }
-      const uidProps = event.getAllProperties('uid');
+    // Pass 1: Validate component types, UID uniqueness, and RECURRENCE-ID pairings.
+    const masterUids = new Set<string>();
+    const recurringMasterUids = new Set<string>();
+    const exceptionKeys = new Set<string>();
+
+    for (const sub of root.getAllSubcomponents()) {
+      if (sub.name === 'vtimezone') continue;
+      if (sub.name !== 'vevent') return { ok: false, reason: 'unsupported-component' };
+
+      const uidProps = sub.getAllProperties('uid');
       if (uidProps.length > 1) return { ok: false, reason: 'duplicate-uid' };
-      if (uidProps.length === 1) {
-        const id = uidProps[0].getFirstValue();
-        if (typeof id !== 'string' || !id.trim() || ids.has(id)) {
-          return { ok: false, reason: 'duplicate-uid' };
+      const rawUid = uidProps.length === 1 ? uidProps[0].getFirstValue() : undefined;
+      if (uidProps.length === 1 && (typeof rawUid !== 'string' || !rawUid.trim())) {
+        return { ok: false, reason: 'duplicate-uid' };
+      }
+      const uid = typeof rawUid === 'string' ? rawUid.trim() : undefined;
+
+      const recIdProps = sub.getAllProperties('recurrence-id');
+      if (recIdProps.length > 1) return { ok: false, reason: 'invalid-recurrence-id' };
+
+      if (recIdProps.length === 1) {
+        if (!uid) return { ok: false, reason: 'incomplete-vevent' };
+        readAdapterPropertyTime(sub, 'recurrence-id', businessTimeZone, clock, vtimezones, tzClockCache);
+        const exKey = `${uid}::${String(recIdProps[0].toJSON()[3])}`;
+        if (exceptionKeys.has(exKey)) return { ok: false, reason: 'duplicate-uid' };
+        exceptionKeys.add(exKey);
+      } else if (uid) {
+        if (masterUids.has(uid)) return { ok: false, reason: 'duplicate-uid' };
+        masterUids.add(uid);
+        if (sub.hasProperty('rrule') || sub.hasProperty('rdate')) {
+          recurringMasterUids.add(uid);
         }
-        ids.add(id);
+      }
+    }
+
+    const stopAfterDate = addDaysIsoDate(through, 2);
+
+    // Helper to validate a VEVENT's summary, categories, dtstart, and dtend/duration.
+    const validateEventDefinition = (comp: Component, fallbackLabel?: string) => {
+      const visibility = token(comp, 'class', ['PUBLIC', 'PRIVATE', 'CONFIDENTIAL']);
+      const status = token(comp, 'status', ['CANCELLED', 'TENTATIVE', 'CONFIRMED']);
+      if (status === 'CANCELLED') {
+        return { skipped: true as const };
+      }
+      if (role !== 'personal-private' && visibility && visibility !== 'PUBLIC') {
+        return { skipped: true as const };
+      }
+      const summaryProps = comp.getAllProperties('summary');
+      let label: string;
+      if (summaryProps.length === 0 && fallbackLabel !== undefined) {
+        label = fallbackLabel;
+      } else {
+        if (summaryProps.length !== 1) throw new AdapterIcsParseError('incomplete-vevent');
+        const rawLabel = comp.getFirstPropertyValue('summary');
+        if (typeof rawLabel !== 'string' || !rawLabel.trim() || rawLabel.length > 160) {
+          throw new AdapterIcsParseError('invalid-summary');
+        }
+        label = rawLabel.trim();
       }
 
-      const visibility = token(event, 'class', ['PUBLIC', 'PRIVATE', 'CONFIDENTIAL']);
-      const status = token(event, 'status', ['CANCELLED', 'TENTATIVE', 'CONFIRMED']);
-      if (status === 'CANCELLED') continue;
-      if (role !== 'personal-private' && visibility && visibility !== 'PUBLIC') continue;
-
-      if (event.getAllProperties('summary').length !== 1) return { ok: false, reason: 'incomplete-vevent' };
-      const rawLabel = event.getFirstPropertyValue('summary');
-      if (typeof rawLabel !== 'string' || !rawLabel.trim() || rawLabel.length > 160) {
-        return { ok: false, reason: 'invalid-summary' };
+      const startInfo = readAdapterPropertyTime(comp, 'dtstart', businessTimeZone, clock, vtimezones, tzClockCache);
+      const durationObj = readAdapterDuration(comp, startInfo.stamp.allDay);
+      let endInfo: AdapterPropertyTime | undefined;
+      let endStamp: AdapterTimeStamp | undefined;
+      if (comp.hasProperty('dtend')) {
+        endInfo = readAdapterPropertyTime(comp, 'dtend', businessTimeZone, clock, vtimezones, tzClockCache);
+        endStamp = endInfo.stamp;
+      } else if (durationObj) {
+        const computedEnd = startInfo.icalTime.clone();
+        computedEnd.addDuration(durationObj);
+        endStamp = stampIcalTimeValue(
+          computedEnd,
+          startInfo.tzid,
+          startInfo.isUtc,
+          businessTimeZone,
+          clock,
+          vtimezones,
+          tzClockCache
+        );
       }
-      const label = rawLabel.trim();
+      validateEndAgainstStart(startInfo.stamp, endStamp);
 
-      const start = stampAdapter(event, 'dtstart', businessTimeZone, clock, vtimezones, tzClockCache);
-      const end = event.hasProperty('dtend')
-        ? stampAdapter(event, 'dtend', businessTimeZone, clock, vtimezones, tzClockCache)
-        : undefined;
-      if (end) {
-        if (start.allDay !== end.allDay) return { ok: false, reason: 'mismatched-dtend-type' };
-        const validRange = start.instant !== undefined && end.instant !== undefined
-          ? end.instant > start.instant
-          : end.wall > start.wall;
-        if (!validRange) return { ok: false, reason: 'invalid-dtend-range' };
-      }
-
-      const categories = event
+      const categories = comp
         .getAllProperties('categories')
         .flatMap(p => p.getValues())
         .filter((v): v is string => typeof v === 'string');
-
-      const isBusinessDayOverride = start.allDay && role !== 'personal-private' && status !== 'TENTATIVE';
+      const isBusinessDayOverride = startInfo.stamp.allDay && role !== 'personal-private' && status !== 'TENTATIVE';
       const kind = isBusinessDayOverride ? classifyAdapterDayKind(categories, label, role) : 'holiday';
 
-      // RFC 5545 DTEND is exclusive. Clip to [from, through] before expansion.
-      for (
-        let date = start.date < from ? from : start.date;
-        date <= through && (end ? `${date}T00:00:00` < end.wall : date === start.date);
-        date = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
-      ) {
-        if (isBusinessDayOverride) {
-          days.push(Object.freeze({ date, kind, label }));
-        } else {
-          entries.push(Object.freeze(
-            start.allDay
-              ? { date, label }
-              : { date, time: date === start.date ? start.time : '00:00', label }
-          ));
+      return {
+        skipped: false as const,
+        label,
+        status,
+        startInfo,
+        endInfo,
+        durationObj,
+        endStamp,
+        isBusinessDayOverride,
+        kind
+      };
+    };
+
+    // Pass 2: Validate all VEVENTs (including attached RECURRENCE-ID exceptions) and expand within [from, through].
+    for (const event of root.getAllSubcomponents()) {
+      if (event.name === 'vtimezone') continue;
+
+      const uidVal = event.getFirstPropertyValue('uid');
+      const uid = typeof uidVal === 'string' && uidVal.trim() ? uidVal.trim() : undefined;
+      const isAttachedException = event.hasProperty('recurrence-id') && uid !== undefined && recurringMasterUids.has(uid);
+      if (isAttachedException) {
+        // Validate exception VEVENT structure fail-closed; actual emission happens when its master series iterates.
+        validateEventDefinition(event);
+        continue;
+      }
+
+      if (event.hasProperty('exrule')) {
+        warnings.push(`skipped-unsupported-exrule:${uid ?? 'vevent'}`);
+        continue;
+      }
+
+      const baseDef = validateEventDefinition(event);
+      if (baseDef.skipped) continue;
+
+      const isRecurring = event.hasProperty('rrule') || event.hasProperty('rdate');
+      if (!isRecurring) {
+        // Single event (still honor EXDATE if present on a single VEVENT).
+        if (event.hasProperty('exdate')) {
+          const singleEv = new ICAL.Event(event);
+          if (!singleEv.iterator().next()) continue;
         }
-        if (entries.length > 4096 || days.length > 1098) {
-          return { ok: false, reason: 'window-limit-exceeded' };
+        emitClippedOccurrence(
+          baseDef.startInfo.stamp,
+          baseDef.endStamp,
+          baseDef.label,
+          baseDef.isBusinessDayOverride,
+          baseDef.kind,
+          from,
+          through,
+          days,
+          entries
+        );
+        continue;
+      }
+
+      // Bounded RRULE / RDATE expansion via ical.js Event.iterator().
+      const eventRef = uid ?? baseDef.label;
+      let icalEvent: InstanceType<typeof ICAL.Event>;
+      try {
+        icalEvent = new ICAL.Event(event);
+      } catch {
+        warnings.push(`skipped-malformed-rrule:${eventRef}`);
+        continue;
+      }
+
+      const recTypes = icalEvent.getRecurrenceTypes() as Record<string, boolean>;
+      if (recTypes.SECONDLY || recTypes.MINUTELY) {
+        warnings.push(`skipped-subhourly-rrule:${eventRef}`);
+        continue;
+      }
+
+      let iterator: ReturnType<InstanceType<typeof ICAL.Event>['iterator']>;
+      try {
+        iterator = icalEvent.iterator();
+      } catch {
+        warnings.push(`skipped-malformed-rrule:${eventRef}`);
+        continue;
+      }
+
+      let steps = 0;
+      let emittedOccurrences = 0;
+      while (steps < MAX_RECURRENCE_ITERATION_STEPS) {
+        let nextTime: InstanceType<typeof ICAL.Time> | null;
+        try {
+          nextTime = iterator.next();
+        } catch {
+          warnings.push(`skipped-malformed-rrule:${eventRef}`);
+          break;
         }
+        if (!nextTime) break;
+        steps += 1;
+
+        const occ = icalEvent.getOccurrenceDetails(nextTime);
+        const occComp = occ.item.component;
+        const isExceptionOccurrence = occComp !== event;
+
+        if (isExceptionOccurrence) {
+          const exDef = validateEventDefinition(occComp, baseDef.label);
+          if (exDef.skipped) continue;
+          const lastRelevantDate = exDef.endStamp ? exDef.endStamp.wall.slice(0, 10) : exDef.startInfo.stamp.date;
+          if (lastRelevantDate < from || exDef.startInfo.stamp.date > through) {
+            continue;
+          }
+          if (emittedOccurrences >= MAX_RECURRENCE_OCCURRENCES_PER_EVENT) {
+            warnings.push(`recurrence-capped:${eventRef}:max-${MAX_RECURRENCE_OCCURRENCES_PER_EVENT}`);
+            break;
+          }
+          emittedOccurrences += 1;
+          emitClippedOccurrence(
+            exDef.startInfo.stamp,
+            exDef.endStamp,
+            exDef.label,
+            exDef.isBusinessDayOverride,
+            exDef.kind,
+            from,
+            through,
+            days,
+            entries
+          );
+          continue;
+        }
+
+        const occStart = stampIcalTimeValue(
+          occ.startDate,
+          baseDef.startInfo.tzid,
+          baseDef.startInfo.isUtc,
+          businessTimeZone,
+          clock,
+          vtimezones,
+          tzClockCache
+        );
+        if (occStart.date > stopAfterDate) {
+          break;
+        }
+
+        let occEnd: AdapterTimeStamp | undefined;
+        if (baseDef.endInfo) {
+          occEnd = stampIcalTimeValue(
+            occ.endDate,
+            baseDef.endInfo.tzid,
+            baseDef.endInfo.isUtc,
+            businessTimeZone,
+            clock,
+            vtimezones,
+            tzClockCache
+          );
+          validateEndAgainstStart(occStart, occEnd);
+        } else if (baseDef.durationObj) {
+          const computedOccEnd = occ.startDate.clone();
+          computedOccEnd.addDuration(baseDef.durationObj);
+          occEnd = stampIcalTimeValue(
+            computedOccEnd,
+            baseDef.startInfo.tzid,
+            baseDef.startInfo.isUtc,
+            businessTimeZone,
+            clock,
+            vtimezones,
+            tzClockCache
+          );
+          validateEndAgainstStart(occStart, occEnd);
+        }
+
+        const lastRelevantDate = occEnd ? occEnd.wall.slice(0, 10) : occStart.date;
+        if (lastRelevantDate < from || occStart.date > through) {
+          continue;
+        }
+
+        if (emittedOccurrences >= MAX_RECURRENCE_OCCURRENCES_PER_EVENT) {
+          warnings.push(`recurrence-capped:${eventRef}:max-${MAX_RECURRENCE_OCCURRENCES_PER_EVENT}`);
+          break;
+        }
+        emittedOccurrences += 1;
+
+        emitClippedOccurrence(
+          occStart,
+          occEnd,
+          baseDef.label,
+          baseDef.isBusinessDayOverride,
+          baseDef.kind,
+          from,
+          through,
+          days,
+          entries
+        );
+      }
+
+      if (steps >= MAX_RECURRENCE_ITERATION_STEPS) {
+        warnings.push(`recurrence-iteration-limit:${eventRef}:max-${MAX_RECURRENCE_ITERATION_STEPS}`);
       }
     }
 
     days.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label) || a.kind.localeCompare(b.kind));
     entries.sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? '').localeCompare(b.time ?? '') || a.label.localeCompare(b.label));
-    return Object.freeze({ ok: true as const, days: Object.freeze(days), entries: Object.freeze(entries) });
+    return Object.freeze({
+      ok: true as const,
+      days: Object.freeze(days),
+      entries: Object.freeze(entries),
+      ...(warnings.length > 0 ? { warnings: Object.freeze(warnings) } : {})
+    });
   } catch (error) {
     if (error instanceof AdapterIcsParseError) {
       return { ok: false, reason: error.reason };

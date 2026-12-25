@@ -94,13 +94,13 @@ await writeFile(resolve(out, 'NOTICE-ical.js.md'), [
 
 await writeFile(resolve(out, 'graph.json'), JSON.stringify({
   host: Object.keys(host.metafile.inputs).length,
-  client: Object.keys(client.metafile.inputs).length
+  client: Object.keys(client.metafile.inputs).length,
+  hostInputs: Object.keys(host.metafile.inputs)
 }, null, 2) + '\n');
 
-// Bundle the 3 WorkNerve Workshop skills alongside the unified dist/dsh host
-// so enterprise mode works out-of-the-box from a single DSH plugin install.
-// Browser exploration & Auth-B login use the built-in pure-CDP engine (zero Playwright).
-await cp(resolve(plugin, 'skills'), resolve(out, 'skills'), { recursive: true });
+// Physical split (ADR-0005, P1-4): bundled Workshop skills belong strictly to
+// `dist/dsh-workshop/skills` (and legacy `dist/enterprise-workshop/skills`),
+// keeping `dist/dsh` a lean everyday Workbench & Member runtime.
 
 // Host-only native engineering tool, never copied into the workbench package.
 const workshop = resolve(plugin, 'dist/workshop');
@@ -176,7 +176,7 @@ await build({
 await writeFile(resolve(workshopPluginOut, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-workshop-plugin',
   version: '0.1.0',
-  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立插件：内置基础企业模板、3 个工作坊技能、只读探测与独立企业 Adapter 制品打包）',
+  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立插件：内置基础企业模板、4 个工作坊与成员接入技能、纯 CDP 只读探测、L2 热加载与独立企业 Adapter 制品打包）',
   license: 'Apache-2.0',
   private: true,
   type: 'module',

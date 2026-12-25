@@ -32,6 +32,15 @@ export type StoredPersonalCredential =
   | Readonly<{ mode: 'token'; secret: string }>
   | Readonly<{ mode: 'browser-session'; cookieHeader: string; expiresAt: string }>;
 
+export type BrokerGrantInfo = Readonly<{
+  subject: string;
+  active: boolean;
+  accessEpoch: string;
+  generation: string;
+  accessEpochNumber: number;
+  generationNumber: number;
+}>;
+
 type SubjectGrant = {
   active: boolean;
   accessEpoch: number;
@@ -112,6 +121,28 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
     });
     credentialsBySubject.delete(subject);
     clearHandlesFor(subject);
+  }
+
+  function formatGrantInfo(subject: string, state: SubjectGrant): BrokerGrantInfo {
+    return Object.freeze({
+      subject,
+      active: state.active,
+      accessEpoch: `epoch-${state.accessEpoch}`,
+      generation: `gen-${state.generation}`,
+      accessEpochNumber: state.accessEpoch,
+      generationNumber: state.generation
+    });
+  }
+
+  function getGrant(subject: string): BrokerGrantInfo | undefined {
+    const state = grants.get(subject);
+    return state ? formatGrantInfo(subject, state) : undefined;
+  }
+
+  function listGrants(): readonly BrokerGrantInfo[] {
+    return Object.freeze(
+      [...grants.entries()].map(([subject, state]) => formatGrantInfo(subject, state))
+    );
   }
 
   function isAuthorized(subject: string, accessEpoch: string, generation: string): boolean {
@@ -195,6 +226,8 @@ export function createLocalCredentialBroker(clock: () => number = () => Date.now
     grant,
     hydrateGrant,
     revoke,
+    getGrant,
+    listGrants,
     isAuthorized,
     setCredential,
     clearCredential,
@@ -282,6 +315,8 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
         tasks: snapshot.tasks,
         codeActivities: snapshot.codeActivities,
         deliveryRecords: snapshot.deliveryRecords,
+        documents: snapshot.documents,
+        discussions: snapshot.discussions,
         ...(explicitHints && explicitHints.size > 0 ? { linkHints: [...explicitHints.values()] } : {})
       });
       subjectEngines.set(subject, rebuilt);
@@ -383,7 +418,7 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
     runId: string;
     scopeKey: string;
     signal: AbortSignal;
-  }>): Promise<AdapterResult<Readonly<{ mapped: MappingOutput; coverage: 'complete' | 'partial' | 'unknown'; candidateCheckpoint?: string }>>> {
+  }>): Promise<AdapterResult<Readonly<{ mapped: MappingOutput; coverage: 'complete' | 'partial' | 'unknown'; candidateCheckpoint?: string; nextPageToken?: string }>>> {
     const isAuth = () => broker.isAuthorized(params.subject, params.accessEpoch, params.generation);
     if (!isAuth()) {
       return { ok: false, error: { code: 'revoked', message: 'Subject not authorized for this epoch/generation' } };
@@ -445,6 +480,8 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
           tasks: mapped.tasks,
           codeActivities: mapped.codeActivities,
           deliveryRecords: mapped.deliveryRecords,
+          documents: mapped.documents,
+          discussions: mapped.discussions,
           linkHints: mapped.linkHints
         });
         if (mapped.linkHints && mapped.linkHints.length > 0) {
@@ -464,7 +501,8 @@ export function createAdapterFoundation(options: AdapterFoundationOptions) {
         value: Object.freeze({
           mapped,
           coverage: pageResult.value.coverage,
-          ...(pageResult.value.candidateCheckpoint ? { candidateCheckpoint: pageResult.value.candidateCheckpoint } : {})
+          ...(pageResult.value.candidateCheckpoint ? { candidateCheckpoint: pageResult.value.candidateCheckpoint } : {}),
+          ...(pageResult.value.nextPageToken ? { nextPageToken: pageResult.value.nextPageToken } : {})
         })
       };
     } finally {

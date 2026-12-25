@@ -619,19 +619,23 @@ try {
   await expect(page.locator('[data-mp-app]')).toContainText('PAY-2026-01 渠道切流容灾设计文档');
   await page.keyboard.press('Escape');
 
-  // Unified single Adapter entry (duplicate 企业数据 dropdown removed!)
+  // Unified single Connection entry (duplicate 企业数据 dropdown removed!)
   const connBtn = mapApp.locator('button[data-open-workshop]');
-  await expect(connBtn).toContainText('Adapter');
+  await expect(connBtn).toContainText('连接');
   await connBtn.click();
   const adapterPop = page.locator('[data-workshop-studio]');
   await expect(adapterPop).toBeVisible({ timeout: 5_000 });
-  await expect(adapterPop).toContainText('corp.unified.workbench.substrate');
-  console.log(`[6/7] Ctrl+K search + Inspector + unified Adapter popover verified (${elapsed()})`);
+  await expect(adapterPop).toContainText('自研需求与待办平台');
+  await adapterPop.locator('[data-open-space-drawer]').click();
+  const spaceDrawer = page.locator('[data-space-drawer]');
+  await expect(spaceDrawer).toBeVisible({ timeout: 5_000 });
+  await spaceDrawer.locator('details.wn-sd-tech summary').click();
+  await expect(spaceDrawer).toContainText('corp.unified.workbench.substrate');
+  console.log(`[6/7] Ctrl+K search + Inspector + Layer 1 Connection popover & Layer 2 Space drawer verified (${elapsed()})`);
 
-  // Step 7: Trigger LeaveSpace/Revoke from unified Adapter popover -> fail-closed across BOTH NextGen & Enterprise Workshop, then re-grant!
-  await adapterPop.locator('[data-adapter-governance] summary').click();
-  await adapterPop.locator('[data-leave-space]').click();
-  await adapterPop.locator('[data-confirm-leave-space]').click();
+  // Step 7: Trigger LeaveSpace/Revoke from Layer 2 Space drawer -> fail-closed across BOTH NextGen & Enterprise Workshop, then re-grant!
+  await spaceDrawer.locator('[data-leave-space]').click();
+  await spaceDrawer.locator('[data-confirm-leave-space]').click();
   const revokedPanel = page.locator('[data-mp-state="revoked"]');
   await expect(revokedPanel).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('body')).not.toContainText('支付渠道自动切流与对账闭环');
@@ -649,8 +653,24 @@ try {
   await expect(grantedPanel).toBeVisible({ timeout: 10_000 });
   await grantedPanel.locator('[data-mp-reconnect]').click();
   await expect(mapApp).toBeVisible({ timeout: 10_000 });
-  await expect(mapApp.locator('button[data-open-workshop]')).toContainText('Adapter');
-  await expect(mapApp).toContainText('PAY-2026-01 渠道切流容灾设计文档', { timeout: 10_000 });
+  await expect(mapApp.locator('button[data-open-workshop]')).toContainText('连接');
+  // Confluence maps to first-class work.document (never fake work.requirement), so verify
+  // public-source auto-sync via live NextGen workspace documents & Ctrl+K Finder while
+  // authenticated PMS requirements remain fail-closed!
+  await expect.poll(async () => {
+    const r = await context.request.get(`${origin}/__worknerve_next/workspace`);
+    if (r.status() !== 200) return false;
+    const body = await r.json();
+    return (body.snapshot?.documents ?? []).some(d => String(d.title ?? '').includes('PAY-2026-01 渠道切流容灾设计文档'));
+  }, { timeout: 10_000 }).toBe(true);
+  if (await page.locator('[data-workshop-studio]').isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+  }
+  await page.keyboard.press('Control+k');
+  await expect(finderInput).toBeVisible({ timeout: 5_000 });
+  await finderInput.fill('容灾设计文档');
+  await expect(page.locator('#wn-results')).toContainText('PAY-2026-01 渠道切流容灾设计文档', { timeout: 5_000 });
+  await page.keyboard.press('Escape');
   await expect(mapApp).not.toContainText('支付渠道自动切流与对账闭环');
 
   // Re-bind personal credentials via API -> automatic background sync recovers authenticated requirements with ZERO manual sync click!

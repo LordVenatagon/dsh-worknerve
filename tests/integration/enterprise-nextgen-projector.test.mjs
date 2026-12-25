@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createConfluencePlugin,
+  createMattermostPlugin,
   projectCustomLayers,
   projectEnterpriseToNextGen
 } from '../../packages/worknerve/src/index.ts';
+import { createCorrelationEngine } from '../../packages/worknerve/src/domains/adapter/correlation-engine.ts';
 import { validateAndMapNextGenObservation } from '../../packages/worknerve/src/domains/adapter/nextgen.ts';
 import { adaptNextGenMapLayer, ADAPTER_LAYER_PREFIX } from '../../packages/dsh-plugin/src/client/workspace/layers/layerSpec.ts';
 
@@ -258,7 +261,14 @@ test('projectEnterpriseToNextGen produces first-class standaloneTasks (zero STAN
   assert.deepEqual(todo.ownerIds, ['P-ZHOU']);
 
   assert.equal(projected.snapshot.documents.length, 1); // Confluence page
-  assert.equal(projected.snapshot.calendar?.length, 1); // holiday preserved, freeze filtered from statutory calendar
+  assert.equal(projected.snapshot.calendar?.length, 2); // Both statutory holiday and enterprise freeze preserved
+  assert.deepEqual(
+    projected.snapshot.calendar.map(d => ({ date: d.date, kind: d.kind, label: d.label })),
+    [
+      { date: '2026-12-30', kind: 'holiday', label: '封网期' },
+      { date: '2027-01-01', kind: 'holiday', label: '元旦' }
+    ]
+  );
   assert.equal(projected.viewerPersonId, 'P-ZHOU');
 
   // Verify Jenkins failure mapped cleanly to delivery-build event + evidence
@@ -627,4 +637,172 @@ test('projectEnterpriseToNextGen applies PER-002 personal perception rules (mute
     true,
     'Other subjects must still see mattermost-corp'
   );
+});
+
+test('projectEnterpriseToNextGen real-plugin pipeline: real Confluence + Mattermost mapper outputs (zero fake codeActivities) and freeze/release-window calendar days', () => {
+  const confluence = createConfluencePlugin();
+  const mattermost = createMattermostPlugin();
+
+  const confMapped = confluence.mapper.map({
+    sourceInstanceId: 'confluence-real',
+    observedAt: '2026-12-24T10:00:00Z',
+    ruleSetRef: 'corp@1.0.0',
+    semanticVersionRef: confluence.manifest.mapperVersion,
+    observations: [
+      {
+        source: {
+          sourceInstanceId: 'confluence-real',
+          resourceType: 'confluence.page',
+          externalId: '8801',
+          resourceScope: 'PAY',
+          revision: '4',
+          locator: '/display/PAY/PAY-2026-01'
+        },
+        record: {
+          id: '8801',
+          type: 'page',
+          status: 'current',
+          title: 'PAY-2026-01 支付幂等架构评审文档',
+          space: { key: 'PAY', name: 'Payments' },
+          version: { number: 4, when: '2026-12-23T08:00:00Z', by: { username: 'zhou' } },
+          body: { storage: { value: '<p>针对 PAY-2026-01 与 TASK-101 的幂等设计方案。</p>' } },
+          _links: { base: 'https://cwiki.corp.local', webui: '/display/PAY/PAY-2026-01' },
+          _spaceKey: 'PAY'
+        }
+      }
+    ]
+  });
+
+  const mmMapped = mattermost.mapper.map({
+    sourceInstanceId: 'mattermost-real',
+    observedAt: '2026-12-24T10:30:00Z',
+    ruleSetRef: 'corp@1.0.0',
+    semanticVersionRef: mattermost.manifest.mapperVersion,
+    observations: [
+      {
+        source: {
+          sourceInstanceId: 'mattermost-real',
+          resourceType: 'mattermost.post',
+          externalId: 'post-771',
+          resourceScope: 'ch-pay',
+          revision: '1798108200000'
+        },
+        record: {
+          id: 'post-771',
+          user_id: 'u-zhao',
+          username: 'zhao',
+          create_at: Date.parse('2026-12-24T09:30:00Z'),
+          message: 'PAY-2026-01 回调超时已定位，封网前可合入主干',
+          _channelId: 'ch-pay',
+          _channelName: 'pay-warroom'
+        }
+      }
+    ]
+  });
+
+  // Verify real plugin ACL isolation before correlation/projection
+  assert.equal(confMapped.requirements, undefined);
+  assert.equal(confMapped.documents?.length, 1);
+  assert.equal(confMapped.documents[0].kind, 'work.document');
+  assert.equal(mmMapped.tasks, undefined);
+  assert.equal(mmMapped.discussions?.length, 1);
+  assert.equal(mmMapped.discussions[0].kind, 'work.discussion');
+
+  const engine = createCorrelationEngine();
+  engine.ingest({
+    requirements: [
+      {
+        kind: 'work.requirement',
+        id: 'req-pay-01',
+        displayId: 'PAY-2026-01',
+        title: '支付渠道自动切换与幂等对账',
+        state: { phase: 'verification', completion: 'not-complete', sourceState: 'IN_QA' },
+        plannedDate: '2026-12-28',
+        ownerRef: 'zhou',
+        source: { sourceInstanceId: 'portal-main', resourceType: 'requirement', externalId: 'PAY-2026-01' },
+        evidenceRefs: ['ev-req-1'],
+        groupKey: 'payments'
+      }
+    ],
+    tasks: [
+      {
+        kind: 'work.task',
+        id: 'task-101',
+        displayId: 'TASK-101',
+        title: '幂等对账核心实现',
+        state: { phase: 'implementation', completion: 'not-complete', sourceState: 'IN_DEV' },
+        requirementRef: 'req-pay-01',
+        plannedDate: '2026-12-26',
+        ownerRef: 'zhou',
+        source: { sourceInstanceId: 'portal-main', resourceType: 'task', externalId: 'TASK-101' },
+        evidenceRefs: ['ev-task-101'],
+        groupKey: 'payments'
+      }
+    ],
+    documents: confMapped.documents,
+    discussions: mmMapped.discussions,
+    linkHints: [...(confMapped.linkHints ?? []), ...(mmMapped.linkHints ?? [])]
+  });
+
+  const corrSnap = engine.recompute();
+  assert.equal(corrSnap.codeActivities.length, 0, 'Must not use fake mocked codeActivities for docs/discussions');
+  assert.equal(corrSnap.documents.length, 1);
+  assert.equal(corrSnap.discussions.length, 1);
+
+  const calendarsWithRelease = [
+    ...baseCalendars,
+    {
+      kind: 'calendar.window',
+      id: 'cal-release',
+      calendarRole: 'enterprise-release',
+      businessTimeZone: 'Asia/Singapore',
+      from: '2026-12-01',
+      through: '2027-01-31',
+      mode: 'replace-window',
+      coverage: 'complete',
+      revision: 1,
+      observedAt: '2026-12-22T00:00:00Z',
+      days: [
+        { date: '2027-01-08', kind: 'release-window', label: '一月常规窗口' }
+      ],
+      source: { sourceInstanceId: 'cal-release-corp', resourceType: 'icalendar', externalId: 'rel-2027' },
+      groupKey: 'calendar'
+    }
+  ];
+
+  const projected = projectEnterpriseToNextGen(corrSnap, calendarsWithRelease, [], {
+    sourceRevision: 1,
+    observedAt: '2026-12-24T12:00:00Z',
+    subjectPersonId: 'zhou',
+    ruleVersion: 'corp.pay@2.0.0'
+  });
+
+  const validated = validateAndMapNextGenObservation(projected.snapshot);
+  assert.equal(validated.status, 'ok', validated.status === 'invalid' ? validated.errors.join('\n') : '');
+
+  // Only the 1 real requirement exists (zero fake +7d Confluence requirements) and 0 fake standalone tasks
+  assert.equal(projected.snapshot.requirements.length, 1);
+  assert.equal(projected.snapshot.requirements[0].id, 'PAY-2026-01');
+  assert.equal(projected.snapshot.standaloneTasks, undefined);
+
+  // Confluence document landed natively in snapshot.documents linked to PAY-2026-01
+  assert.equal(projected.snapshot.documents.length, 1);
+  assert.equal(projected.snapshot.documents[0].kind, 'confluence');
+  assert.equal(projected.snapshot.documents[0].version, 'v4');
+  assert.ok(projected.snapshot.documents[0].links.includes('PAY-2026-01'));
+
+  // Mattermost discussion landed natively as a discussion event linked to PAY-2026-01
+  const discEvt = projected.snapshot.events.find(e => e.type === 'discussion' && e.source === 'mattermost-real');
+  assert.ok(discEvt, 'Real Mattermost post must project to a discussion event');
+  assert.equal(discEvt.requirementId, 'PAY-2026-01');
+  assert.match(discEvt.label, /\[#pay-warroom\]/);
+
+  // Freeze + release-window + statutory holiday days all preserved
+  assert.equal(projected.snapshot.calendar?.length, 3);
+  const releaseDay = projected.snapshot.calendar.find(d => d.date === '2027-01-08');
+  assert.ok(releaseDay);
+  assert.equal(releaseDay.kind, 'workday');
+  assert.match(releaseDay.label, /发布窗口/);
+  assert.equal(projected.snapshot.provenance?.['calendar:2026-12-30']?.source, 'cal-corp');
+  assert.equal(projected.snapshot.provenance?.['calendar:2027-01-08']?.source, 'cal-release-corp');
 });

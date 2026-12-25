@@ -87,6 +87,14 @@ export function renderSceneStrip(h: AtlasH, scenes?: SceneChrome) {
   return scenes ? renderSceneBar(h, scenes.items, scenes.canCreate, scenes.onSwitch, scenes.onCreate, scenes.onClose) : null;
 }
 
+export interface AdapterTriggerBadge {
+  tone: 'quiet' | 'warn' | 'err';
+  pendingLoginCount?: number;
+  unreachableCount?: number;
+  staleCount?: number;
+  quarantinedCount?: number;
+}
+
 export interface HeaderProps {
   scenes?: SceneChrome;
   h: AtlasH;
@@ -119,7 +127,7 @@ export interface HeaderProps {
   connection: unknown;
   playButton: () => unknown;
   onOpenWorkshop?: () => void;
-  adapterBadge?: { tone: 'ok' | 'idle' | 'warn' | 'err'; count?: number };
+  adapterBadge?: AdapterTriggerBadge;
   onFocusOmni?: () => void;
   omniCapsule?: unknown;
   hideSearch?: boolean;
@@ -138,15 +146,34 @@ export function renderPrimaryHeader(p: HeaderProps) {
   const candidateRelCount = v.snapshot.candidateRelations?.length ?? 0;
   const actionableQualityCount = quarantinedCount + candidateRelCount;
   const qualityTone = quarantinedCount > 0 ? 'err' : 'info';
-  const baseAdapterTone = adapterBadge?.tone ?? 'ok';
-  const effectiveAdapterTone = baseAdapterTone === 'err' || quarantinedCount > 0
-    ? 'err'
-    : baseAdapterTone === 'warn' || (baseAdapterTone === 'ok' && staleCount > 0)
-      ? 'warn'
-      : baseAdapterTone;
-  const adapterTip = staleCount > 0
-    ? `${msg('查看已安装企业 Adapter 内容、配置个人凭据与同步')}（${msg('来源陈旧')} ${staleCount}）`
-    : msg('查看已安装企业 Adapter 内容、配置个人凭据与同步');
+  const effQuarantined = Math.max(adapterBadge?.quarantinedCount ?? 0, quarantinedCount);
+  const effStale = Math.max(adapterBadge?.staleCount ?? 0, staleCount);
+  const effPendingLogin = adapterBadge?.pendingLoginCount ?? 0;
+  const effUnreachable = adapterBadge?.unreachableCount ?? 0;
+  const effectiveAdapterTone: 'quiet' | 'warn' | 'err' =
+    effQuarantined > 0 || (adapterBadge?.tone === 'err' && effPendingLogin === 0 && effUnreachable === 0 && effStale === 0)
+      ? 'err'
+      : effPendingLogin > 0 || effUnreachable > 0 || effStale > 0 || adapterBadge?.tone === 'warn'
+        ? 'warn'
+        : 'quiet';
+  const hasAdapterException = effectiveAdapterTone !== 'quiet';
+  const adapterHint = !hasAdapterException
+    ? ''
+    : effQuarantined > 0
+      ? msg('局部隔离')
+      : effPendingLogin > 0
+        ? `${effPendingLogin} ${msg('待登录')}`
+        : effUnreachable > 0
+          ? (effUnreachable === 1 ? msg('不可达') : `${effUnreachable} ${msg('不可达')}`)
+          : effStale > 0
+            ? (effStale === 1 ? msg('暂不可达') : `${effStale} ${msg('暂不可达')}`)
+            : '';
+  const adapterLabel = hasAdapterException && adapterHint
+    ? `${msg('连接')} · ${adapterHint}`
+    : msg('连接');
+  const adapterTip = hasAdapterException && adapterHint
+    ? `${msg('查看平台连接状态、登录与空间管理')}（${adapterHint}）`
+    : msg('查看平台连接状态、登录与空间管理');
   const toSession = native && h('button', { type: 'button', 'aria-label': msg('返回会话'),
     'data-exit-workspace': '', onClick: () => { flush(); native.exit(); } }, msg('会话'));
   const phoneHead = phone && h('header', { className: 'wn-head wn-phone-head' },
@@ -170,9 +197,11 @@ export function renderPrimaryHeader(p: HeaderProps) {
       'aria-label': msg('数据质量与候选关系'), onClick: () => toggle('quality') },
       icon(h, 'alert', 14), h('b', null, actionableQualityCount)),
     onOpenWorkshop && h('button', { type: 'button', className: 'wn-sync wn-adapter-trigger', 'data-open-workshop': '',
-      'aria-label': msg('Adapter 与凭据'), onClick: onOpenWorkshop },
-      h('i', { className: 'wn-status-dot ' + effectiveAdapterTone, 'aria-hidden': true }),
-      msg('Adapter')),
+      'aria-label': adapterLabel, onClick: onOpenWorkshop },
+      hasAdapterException
+        ? h('i', { className: 'wn-status-dot ' + effectiveAdapterTone, 'aria-hidden': true })
+        : icon(h, 'link', 14),
+      h('span', null, msg('连接'))),
     h('span', { className: 'wn-fill' }),
     !hideSearch && control(h, 'search', msg('搜索'), () => toggle('search')),
     mine && h('button', { type: 'button', 'data-mine-toggle': '', 'aria-expanded': menu === 'mine',
@@ -233,10 +262,13 @@ export function renderPrimaryHeader(p: HeaderProps) {
         h('span', null, msg(' 条未读')))),
     v.snapshot.sourceRevision < 4 && playButton(),
     onOpenWorkshop && h('button', { type: 'button', className: 'wn-sync wn-adapter-trigger', 'data-open-workshop': '',
-      'aria-label': msg('Adapter 与凭据'), 'data-tip': adapterTip,
+      'aria-label': adapterLabel, 'data-tip': adapterTip,
       onClick: onOpenWorkshop },
-      h('i', { className: 'wn-status-dot ' + effectiveAdapterTone, 'aria-hidden': true }),
-      msg('Adapter')),
+      hasAdapterException
+        ? h('i', { className: 'wn-status-dot ' + effectiveAdapterTone, 'aria-hidden': true })
+        : icon(h, 'link', 14),
+      h('span', null, msg('连接')),
+      hasAdapterException && adapterHint && h('span', { className: 'wn-adapter-hint ' + effectiveAdapterTone }, ' · ' + adapterHint)),
     connection,
     scenes && scenes.items.length <= 1 && renderNewSceneButton(h, scenes.canCreate, scenes.onCreate),
     h(LanguagePicker, { choice }),

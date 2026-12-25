@@ -14,6 +14,7 @@ import {
   type CalendarPolicySpec,
   type ConsumptionHint,
   type CorrelationRuleSpec,
+  type CustomModuleSpec,
   type EnterpriseStandardSpec,
   type IdentityAlignmentRule,
   type SemanticDescriptor,
@@ -45,6 +46,7 @@ export type AssembleEnterpriseSubstrateInput = Readonly<{
   sdkVersion?: string;
   networkOrigin?: NetworkOrigin;
   plugins?: readonly Readonly<{ pluginId: string; pluginVersion: string }>[];
+  customModules?: readonly CustomModuleSpec[];
   topology: readonly SourceTopologyInstance[];
   semantics: readonly SemanticDescriptor[];
   correlationRules: readonly CorrelationRuleSpec[];
@@ -352,6 +354,9 @@ export async function assembleEnterpriseSubstrate(
     protocolVersion: input.protocolVersion ?? '1.0.0-rc.2',
     sdkVersion: input.sdkVersion ?? ADAPTER_SDK_VERSION,
     plugins,
+    ...(input.customModules !== undefined
+      ? { customModules: Object.freeze([...input.customModules]) }
+      : {}),
     topology: Object.freeze([...input.topology]),
     semantics: Object.freeze([...input.semantics]),
     correlationRules: Object.freeze([...input.correlationRules]),
@@ -719,6 +724,20 @@ export function planWorkshopUpdate(
     }
   }
 
+  const customModulesChanged =
+    canonicalStableJson(previousManifest.customModules ?? []) !==
+    canonicalStableJson(nextManifest.customModules ?? []);
+  if (customModulesChanged) {
+    changedSections.push('customModules');
+    for (const g of collectChangedGroupKeys(
+      previousManifest.customModules ?? [],
+      nextManifest.customModules ?? [],
+      m => m.moduleId
+    )) {
+      affectedGroups.add(g);
+    }
+  }
+
   // Check plugin upgrades affecting preserved or existing instances.
   const prevPluginVersions = new Map<string, Set<string>>();
   for (const p of previousManifest.plugins) {
@@ -748,6 +767,7 @@ export function planWorkshopUpdate(
     correlationChanged ||
     identityChanged ||
     authoritiesChanged ||
+    customModulesChanged ||
     modifiedInstances.length > 0 ||
     existingPluginChanged ||
     standalonePluginChange;

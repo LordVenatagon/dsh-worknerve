@@ -239,7 +239,58 @@ test('parseIcsWithIcalJs keeps CLASS:PRIVATE on personal-private calendars as en
   ]);
 });
 
-test('parseIcsWithIcalJs fails closed on invalid dates, truncated feeds, unknown TZID, conflicting categories, and recurrences', async () => {
+test('parseIcsWithIcalJs supports bounded RRULE + DURATION + EXDATE + RDATE expansion within query window', async () => {
+  const plugin = createICalendarPlugin({ parseFeed: parseIcsWithIcalJs });
+  const recurringFeed = ics(
+    vevent(
+      'UID:weekly-freeze',
+      'DTSTART;VALUE=DATE:20270105',
+      'DURATION:P2D',
+      'RRULE:FREQ=WEEKLY;COUNT=3',
+      'EXDATE;VALUE=DATE:20270112',
+      'SUMMARY:周度封网演练',
+      'CATEGORIES:FREEZE'
+    ),
+    vevent(
+      'UID:daily-standup',
+      'DTSTART:20270106T013000Z',
+      'DURATION:PT1H',
+      'RRULE:FREQ=DAILY;COUNT=2',
+      'SUMMARY:发版晨会'
+    )
+  );
+
+  const direct = parseIcsWithIcalJs(recurringFeed, {
+    from: '2027-01-01',
+    through: '2027-01-31',
+    businessTimeZone: 'Asia/Shanghai',
+    role: 'enterprise-freeze'
+  });
+  assert.equal(direct.ok, true);
+  assert.deepEqual(direct.days, [
+    { date: '2027-01-05', kind: 'freeze', label: '周度封网演练' },
+    { date: '2027-01-06', kind: 'freeze', label: '周度封网演练' },
+    // 2027-01-12/13 skipped by EXDATE
+    { date: '2027-01-19', kind: 'freeze', label: '周度封网演练' },
+    { date: '2027-01-20', kind: 'freeze', label: '周度封网演练' }
+  ]);
+  assert.deepEqual(direct.entries, [
+    { date: '2027-01-06', time: '09:30', label: '发版晨会' },
+    { date: '2027-01-07', time: '09:30', label: '发版晨会' }
+  ]);
+
+  const viaPlugin = await syncCalendarWithPlugin(plugin, recurringFeed, {
+    from: '2027-01-01',
+    through: '2027-01-31',
+    businessTimeZone: 'Asia/Shanghai',
+    calendarRole: 'enterprise-freeze'
+  });
+  assert.equal(viaPlugin.ok, true);
+  assert.deepEqual(viaPlugin.value.mapped.calendars[0].days, direct.days);
+  assert.deepEqual(viaPlugin.value.mapped.calendars[0].entries, direct.entries);
+});
+
+test('parseIcsWithIcalJs fails closed on invalid dates, truncated feeds, unknown TZID, conflicting categories, conflicting DTEND+DURATION, and negative duration', async () => {
   const plugin = createICalendarPlugin({ parseFeed: parseIcsWithIcalJs });
   const baseQuery = {
     from: '2026-01-01',
@@ -262,8 +313,12 @@ test('parseIcsWithIcalJs fails closed on invalid dates, truncated feeds, unknown
     ics(vevent('DTSTART;TZID=Unknown/Elsewhere:20270105T100000', 'SUMMARY:未知时区')),
     // Conflicting explicit categories
     ics(vevent('DTSTART;VALUE=DATE:20270105', 'SUMMARY:冲突标签', 'CATEGORIES:FREEZE,WORKDAY')),
-    // Unexpanded recurrence
-    ics(vevent('DTSTART;VALUE=DATE:20270105', 'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:周期事件'))
+    // Conflicting DTEND + DURATION
+    ics(vevent('UID:conflict-dur', 'DTSTART;VALUE=DATE:20270105', 'DTEND;VALUE=DATE:20270107', 'DURATION:P2D', 'SUMMARY:冲突时长')),
+    // Negative DURATION
+    ics(vevent('UID:neg-dur', 'DTSTART;VALUE=DATE:20270105', 'DURATION:-P1D', 'SUMMARY:负时长')),
+    // Sub-day DURATION on VALUE=DATE event
+    ics(vevent('UID:mismatch-dur', 'DTSTART;VALUE=DATE:20270105', 'DURATION:PT2H', 'SUMMARY:全天事件小时时长'))
   ];
 
   for (const bad of invalidFeeds) {
@@ -281,7 +336,7 @@ test('parseIcsWithIcalJs fails closed on invalid dates, truncated feeds, unknown
   }
 });
 
-test('hardened pure-TS fallback parseStrictIcsWindow: multi-day DTEND, CANCELLED, CLASS:PRIVATE, real date checks, truncated feed, and fail-closed RRULE/RDATE/EXDATE', async () => {
+test('hardened pure-TS fallback parseStrictIcsWindow: multi-day DTEND, CANCELLED, CLASS:PRIVATE, bounded RRULE+DURATION, and fail-closed validation', async () => {
   // 1) Multi-day exclusive DTEND (both shorthand DTSTART:20270101 and explicit VALUE=DATE),
   //    STATUS:CANCELLED skipped, CLASS:PRIVATE & CLASS:CONFIDENTIAL skipped on enterprise,
   //    VTIMEZONE with RRULE inside STANDARD allowed, VALARM ignored.
@@ -378,30 +433,65 @@ test('hardened pure-TS fallback parseStrictIcsWindow: multi-day DTEND, CANCELLED
   assert.equal(truncated.ok, false);
   assert.equal(truncated.reason, 'unbalanced-vcalendar');
 
-  // 4) RRULE / RDATE / EXDATE explicitly rejected fail-closed with unsupported-recurrence-in-fallback
-  for (const recurrenceLine of [
-    'RRULE:FREQ=WEEKLY;COUNT=4',
-    'RDATE;VALUE=DATE:20270108,20270115',
-    'EXDATE;VALUE=DATE:20270102'
-  ]) {
-    const recFeed = ics(vevent('DTSTART;VALUE=DATE:20270101', recurrenceLine, 'SUMMARY:重复事件'));
-    const res = parseStrictIcsWindow(recFeed, {
-      from: '2027-01-01',
-      through: '2027-01-31',
-      role: 'enterprise-freeze'
-    });
-    assert.equal(res.ok, false, `Expected fallback to reject ${recurrenceLine}`);
-    assert.equal(res.reason, 'unsupported-recurrence-in-fallback');
+  // 4) Bounded RRULE + DURATION + EXDATE + RDATE expansion succeeds cleanly in pure-TS fallback & default plugin
+  const recFeed = ics(
+    vevent(
+      'DTSTART;VALUE=DATE:20270101',
+      'DURATION:P2D',
+      'RRULE:FREQ=WEEKLY;COUNT=4',
+      'EXDATE;VALUE=DATE:20270108',
+      'RDATE;VALUE=DATE:20270129',
+      'SUMMARY:周期封网',
+      'CATEGORIES:FREEZE'
+    )
+  );
+  const recParsed = parseStrictIcsWindow(recFeed, {
+    from: '2027-01-01',
+    through: '2027-01-31',
+    role: 'enterprise-freeze'
+  });
+  assert.equal(recParsed.ok, true);
+  assert.deepEqual(recParsed.days, [
+    { date: '2027-01-01', kind: 'freeze', label: '周期封网' },
+    { date: '2027-01-02', kind: 'freeze', label: '周期封网' },
+    // 2027-01-08/09 excluded via EXDATE
+    { date: '2027-01-15', kind: 'freeze', label: '周期封网' },
+    { date: '2027-01-16', kind: 'freeze', label: '周期封网' },
+    { date: '2027-01-22', kind: 'freeze', label: '周期封网' },
+    { date: '2027-01-23', kind: 'freeze', label: '周期封网' },
+    // 2027-01-29/30 added via RDATE with DURATION:P2D
+    { date: '2027-01-29', kind: 'freeze', label: '周期封网' },
+    { date: '2027-01-30', kind: 'freeze', label: '周期封网' }
+  ]);
 
-    // Also verify default createICalendarPlugin() uses fallback and fails closed with inconsistent-page
-    const viaDefaultPlugin = await syncCalendarWithPlugin(createICalendarPlugin(), recFeed, {
-      from: '2027-01-01',
-      through: '2027-01-31',
-      businessTimeZone: 'Asia/Shanghai',
-      calendarRole: 'enterprise-freeze'
-    });
-    assert.equal(viaDefaultPlugin.ok, false);
-    assert.equal(viaDefaultPlugin.error.code, 'inconsistent-page');
-    assert.match(viaDefaultPlugin.error.message ?? '', /unsupported-recurrence-in-fallback/);
-  }
+  const viaDefaultPlugin = await syncCalendarWithPlugin(createICalendarPlugin(), recFeed, {
+    from: '2027-01-01',
+    through: '2027-01-31',
+    businessTimeZone: 'Asia/Shanghai',
+    calendarRole: 'enterprise-freeze'
+  });
+  assert.equal(viaDefaultPlugin.ok, true);
+  assert.deepEqual(viaDefaultPlugin.value.mapped.calendars[0].days, recParsed.days);
+
+  // 5) Conflicting DTEND+DURATION, negative DURATION, and malformed TZID still fail closed in fallback
+  const conflictDur = parseStrictIcsWindow(
+    ics(vevent('DTSTART;VALUE=DATE:20270101', 'DTEND;VALUE=DATE:20270103', 'DURATION:P2D', 'SUMMARY:冲突时长')),
+    { from: '2027-01-01', through: '2027-01-31', role: 'enterprise-freeze' }
+  );
+  assert.equal(conflictDur.ok, false);
+  assert.equal(conflictDur.reason, 'conflicting-dtend-and-duration');
+
+  const negDur = parseStrictIcsWindow(
+    ics(vevent('DTSTART;VALUE=DATE:20270101', 'DURATION:-P1D', 'SUMMARY:负时长')),
+    { from: '2027-01-01', through: '2027-01-31', role: 'enterprise-freeze' }
+  );
+  assert.equal(negDur.ok, false);
+  assert.equal(negDur.reason, 'invalid-dtend-range');
+
+  const badTz = parseStrictIcsWindow(
+    ics(vevent('DTSTART;TZID=Invalid/Nowhere:20270105T100000', 'SUMMARY:非法时区')),
+    { from: '2027-01-01', through: '2027-01-31', businessTimeZone: 'Asia/Shanghai', role: 'enterprise-freeze' }
+  );
+  assert.equal(badTz.ok, false);
+  assert.equal(badTz.reason, 'invalid-tzid');
 });

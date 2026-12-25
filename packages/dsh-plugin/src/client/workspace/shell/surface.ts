@@ -42,7 +42,7 @@ import { layerPreview, type LayerTip } from '../layers/layerIntent.ts';
 import type { ZoomAxis } from '../camera/viewport.ts';
 import { deriveSourceStatus, requirementFilters, type Menu } from './sourceStatus.ts';
 import { deriveZoomState, renderAxes, renderConnectionButton, renderLegend, renderMinimap, renderPlayButton,
-  renderPrimaryHeader, renderSceneStrip, renderToolbar, type SceneChrome } from './surfaceChrome.ts';
+  renderPrimaryHeader, renderSceneStrip, renderToolbar, type AdapterTriggerBadge, type SceneChrome } from './surfaceChrome.ts';
 import { renderPopover } from './surfacePopovers.ts';
 import { useCameraViewport } from './useCameraViewport.ts';
 import { useScenePersistence } from './useScenePersistence.ts';
@@ -77,10 +77,12 @@ interface Props {
   dynamicLayers?: readonly NextGenMapLayer[];
   enterpriseConsoleUrl?: string;
   onOpenWorkshop?: () => void;
+  onDismissWorkshop?: () => void;
   onStartWorkshopChat?: () => void;
   workshopInstalled?: boolean;
+  workshopPluginActive?: boolean;
   workshopOverlay?: unknown;
-  adapterBadge?: { tone: 'ok' | 'idle' | 'warn' | 'err'; count?: number };
+  adapterBadge?: AdapterTriggerBadge;
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -102,7 +104,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onStartWorkshopChat, workshopInstalled, workshopOverlay, adapterBadge }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onDismissWorkshop, onStartWorkshopChat, workshopInstalled, workshopPluginActive, workshopOverlay, adapterBadge }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -203,6 +205,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const toggle = (name: Menu, req?: string) => {
       setMineReq(name === 'mine' ? req : undefined);
       if (name === menu) return close();
+      if (workshopOverlay) onDismissWorkshop?.();
       session.stop('done');
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
@@ -245,6 +248,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       menuSet(trip.menu);
     };
     const showReading = (t: Target) => {
+      if (workshopOverlay) onDismissWorkshop?.();
       viewRecord(t);
       showTip(null);
       if (!details.length && !menu) origin.current = document.activeElement as HTMLElement;
@@ -254,6 +258,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       if (session.open(t, listOrigin(t)) === 'done') showReading(t);
     };
     const previous = () => {
+      if (workshopOverlay && onDismissWorkshop) { onDismissWorkshop(); return; }
       if (menu === 'updates' && fromMine.current) return session.reader.resume?.({ menu: 'mine', place: fromMine.current });
       if (menu || (details.length === 1 && !fromRecords)) return close();
       session.previous();
@@ -374,6 +379,9 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const rowGeom = timeline && attentionField.focusStrength > 0.01
       ? computeRowGeometry(nav.visible, attentionField, pr.y, rowPitch * nav.lens.z)
       : undefined;
+    if (native?.syncSnapshot) {
+      native.syncSnapshot(v.viewer?.nativeSession ? v.snapshot : null);
+    }
     const ui: UI = { h, v, nav, dayCursor: nav.aligned && !records && !nav.moving && !menu && !details.length ? dayCursor : undefined, records, toggleRecords: () => setRecords(b => !b), native: v.viewer?.nativeSession ? native : undefined,
       layers: { ...layers, choosing: menu === 'overlays', choose: () => toggle('overlays'), select: session.select,
         applyPreset: id => { session.applyPreset(id); },
@@ -527,6 +535,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         session.reset();
       }
     };
+    const handleOpenWorkshop = onOpenWorkshop ? () => {
+      if (menu) menuSet(null);
+      if (details.length) session.close();
+      onOpenWorkshop();
+    } : undefined;
     const omni = useOmniBar({
       v,
       search: (q: string) => session.search(q),
@@ -538,12 +551,19 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       rightLaneBlocked: Boolean(workshopOverlay) || details.length > 0,
       hidden: !showOmniBar,
       focusSignal: omniFocusSignal,
-      onVisit: (target: Target & { snippet?: string }) => visit(target),
+      onVisit: (target: Target & { snippet?: string }) => {
+        if (workshopOverlay) onDismissWorkshop?.();
+        visit(target);
+      },
       onOpenStandalone: (taskId?: string) => {
+        if (workshopOverlay) onDismissWorkshop?.();
         setHighlightedStandaloneId(taskId);
         menuSet('standalone');
       },
-      onMapAction: handleOmniMapAction
+      onMapAction: action => {
+        if (workshopOverlay) onDismissWorkshop?.();
+        handleOmniMapAction(action);
+      }
     });
     const scenesOn = !replay || replay.allowScenes === true;
     const sceneList = scenesOn ? manager.list() : [];
@@ -564,7 +584,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     };
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
-      indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop, adapterBadge,
+      indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop: handleOpenWorkshop, adapterBadge,
       ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}),
       ...(showEnterpriseWelcome ? { hideSearch: true } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
@@ -576,7 +596,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       axes: renderAxes({ h, local, whole, zoomAxis, setZoomAxis }), zoomOut, activeAxis, overview, toggleOverview,
       LanguagePicker, choice, dark, switchTheme, row, mine, mineReq, setMineReq, visit, status, schedule, playing, playButton,
       motion, allowMotion, pendingAction, send, RecordWindow, range: range.current, locateRecord, query, filterText, cursor,
-      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl, onOpenWorkshop, native, highlightedStandaloneId });
+      setCursor, results, pick, observing, focusedReq, enterpriseConsoleUrl, onOpenWorkshop: handleOpenWorkshop, native, highlightedStandaloneId });
     const overviewRows = !local && !whole ? routes(ui, overview) : undefined;
     const selected = nav.selected;
     return h('section', { className: 'wn', lang: language, tabIndex: -1, ref: root, 'data-mp-app': '', 'aria-label': msg('WorkNerve 业务地图'),
@@ -611,23 +631,28 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
               h('div', { className: 'wn-status wn-welcome-inner', role: 'status' },
                 h('b', null, 'WorkNerve'),
                 h('h2', null, msg('接入你的企业研发空间')),
-                h('p', null, msg('通过对话探索需求、代码与发布平台，自动沉淀为可复用的企业 Adapter；连接后数据将在后台自动保持更新。')),
+                h('p', null, msg('通过对话探索需求、代码与发布平台，自动沉淀为可复用的企业连接；连接后数据将在后台自动保持更新。')),
                 h('div', { className: 'wn-welcome-actions' },
-                  h('button', {
-                    type: 'button',
-                    className: 'wn-primary',
-                    'data-start-workshop-chat': '',
-                    onClick: () => {
-                      if (onStartWorkshopChat) onStartWorkshopChat();
-                      else if (onOpenWorkshop) onOpenWorkshop();
-                    }
-                  }, msg('开始构建企业 Adapter')),
-                  onOpenWorkshop && h('button', {
+                  workshopPluginActive === false
+                    ? h('p', {
+                        className: 'wn-welcome-guide',
+                        'data-workshop-plugin-inactive': ''
+                      }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）'))
+                    : h('button', {
+                        type: 'button',
+                        className: 'wn-primary',
+                        'data-start-workshop-chat': '',
+                        onClick: () => {
+                          if (onStartWorkshopChat) onStartWorkshopChat();
+                          else if (handleOpenWorkshop) handleOpenWorkshop();
+                        }
+                      }, msg('开始构建企业连接')),
+                  handleOpenWorkshop && h('button', {
                     type: 'button',
                     className: 'wn-welcome-link',
                     'data-open-workshop-status': '',
-                    onClick: onOpenWorkshop
-                  }, msg('已有团队 Adapter 包？查看状态')))))
+                    onClick: handleOpenWorkshop
+                  }, msg('已有团队连接包？查看连接')))))
           : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
               msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,

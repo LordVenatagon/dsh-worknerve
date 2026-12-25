@@ -357,7 +357,14 @@ export function renderPopover(ctx: PopoverContext) {
                     'data-standalone-chat': t.id,
                     onClick: () => {
                       close();
-                      void native.startSession(undefined, `请帮我查看独立待办 ${t.id}（${t.title}）的状态与下一步处理建议`);
+                      const obsWs = native.listWorkspaces?.().find(
+                        w => w.title === 'WorkNerve 业务观察' || w.title.includes('业务观察')
+                      );
+                      void native.startSession(
+                        obsWs?.workspaceId,
+                        `请帮我查看独立待办 ${t.id}（${t.title}）的状态与下一步处理建议`,
+                        { kind: 'task', id: t.id, requirementId: undefined }
+                      );
                     }
                   }, msg('发起观察会话'))));
             }))),

@@ -7,12 +7,19 @@
 //      Atlas brief reply card in the Right Reading Lane (`top: 148px; right: 14px`) below the Date Ruler
 //      while synchronizing the map camera/scope in real time, with 1-click escalation to full DSH chat.
 
-import type { BusinessTarget, NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
+import type { NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, term } from '../i18n/locale.ts';
 import { kinds, keyOf, taskState, type Filter, type Place, type Target, type View } from '../domain/data.ts';
 import { icon } from './ui.ts';
-import type { NativeUI } from '../session/native.ts';
+import {
+  isTargetAlertSnoozed,
+  snoozeTargetAlert,
+  unsnoozeTargetAlert,
+  type NativeUI,
+  type SessionBindTarget,
+  type SessionCarryOverMeta
+} from '../session/native.ts';
 
 type RouteIntent = 'observation' | 'code-execution';
 
@@ -138,70 +145,122 @@ function looksLikeQuestion(text: string, entries: readonly OmniEntry[]): boolean
   return NL_QUESTION_RE.test(text);
 }
 
-function buildFallbackAskReply(prompt: string, v: View, language: string): AskMapReply {
+function buildOfflineDegradationReply(prompt: string, v: View, language: string): AskMapReply {
   const active = v.rows.filter(r => r.r.lifecycle !== 'completed');
   const blocked = v.filtered('blocked');
   const late = v.filtered('late');
   const standaloneCount = v.snapshot.standaloneTasks?.length ?? 0;
   const isEn = language === 'en';
-  if (/风险|阻塞|超期|延期|卡住|risk|blocked|overdue/i.test(prompt)) {
-    const highlights: OmniHighlight[] = [...late, ...blocked].slice(0, 4).map(r => ({
-      kind: 'requirement',
-      id: r.r.id,
-      requirementId: r.r.id,
-      title: r.r.title,
-      badge: r.late ? (isEn ? 'Overdue' : '超期') : (isEn ? 'Blocked' : '受阻')
-    }));
-    return {
-      question: prompt,
-      answer: isEn
-        ? `Found ${late.length} overdue and ${blocked.length} blocked requirement(s) in the current view.`
-        : `当前视图共有 ${late.length} 项超期需求、${blocked.length} 项存在受阻任务的需求。`,
-      highlights,
-      mapAction: { kind: 'apply-scope', scope: 'risk', label: isEn ? 'Highlighted risks & blockers' : '已高亮风险与阻塞' },
-      suggestedWorkspace: null
-    };
-  }
-  const first = active[0];
   return {
     question: prompt,
     answer: isEn
-      ? `Currently tracking ${active.length} active requirement(s) and ${standaloneCount} standalone task(s).`
-      : `当前共跟踪 ${active.length} 项进行中需求、${standaloneCount} 项独立待办，${late.length} 项超期、${blocked.length} 项受阻。`,
-    highlights: active.slice(0, 3).map(r => ({
+      ? `Currently tracking ${active.length} active requirement(s) and ${standaloneCount} standalone task(s) (${late.length} overdue, ${blocked.length} blocked).`
+      : `当前共跟踪 ${active.length} 项进行中需求、${standaloneCount} 项独立待办，其中 ${late.length} 项超期、${blocked.length} 项存在受阻任务。`,
+    highlights: active.slice(0, 4).map(r => ({
       kind: 'requirement',
       id: r.r.id,
       requirementId: r.r.id,
       title: r.r.title,
       badge: r.r.currentPlan
     })),
-    mapAction: first
-      ? { kind: 'focus-target', target: { kind: 'requirement', id: first.r.id, req: first.r.id }, openInspector: false, label: (isEn ? 'Focused · ' : '地图已聚焦 · ') + first.r.title }
-      : { kind: 'none' },
-    suggestedWorkspace: null
+    mapAction: { kind: 'none' },
+    suggestedWorkspace: null,
+    dataQualityNote: msg('离线摘要（网络暂不可用，仅汇总当前本机视图）')
   };
 }
 
-function targetFromReply(reply: AskMapReply | null, focusedReq: string | undefined, v: View): BusinessTarget | undefined {
-  if (reply?.mapAction.kind === 'focus-target') {
+function buildSessionCarryOver(
+  reply: AskMapReply | null,
+  rawQuestion: string,
+  focusedReq: string | undefined,
+  v: View,
+  language: string
+): {
+  promptText: string;
+  primaryTarget?: SessionBindTarget;
+  carryOver: SessionCarryOverMeta;
+} {
+  if (!reply) {
+    const fallbackTarget: SessionBindTarget | undefined = focusedReq && v.req.has(focusedReq)
+      ? { kind: 'requirement', id: focusedReq, requirementId: focusedReq }
+      : undefined;
+    return {
+      promptText: rawQuestion,
+      primaryTarget: fallbackTarget,
+      carryOver: {
+        scope: fallbackTarget ? 'target' : 'portfolio',
+        question: rawQuestion
+      }
+    };
+  }
+
+  const isExplicitSingleFocus = reply.mapAction.kind === 'focus-target';
+  const isPortfolioScope = !isExplicitSingleFocus && reply.highlights.length > 1;
+
+  let primaryTarget: SessionBindTarget | undefined;
+  if (reply.mapAction.kind === 'focus-target') {
     const t = reply.mapAction.target;
-    if (t.kind === 'requirement') return { kind: 'requirement', id: t.id, requirementId: t.id };
-    if ((t.kind === 'task' || t.kind === 'phase') && t.req) {
-      return { kind: t.kind, id: t.id, requirementId: t.req };
+    if (t.kind === 'requirement') {
+      primaryTarget = { kind: 'requirement', id: t.id, requirementId: t.id };
+    } else if (t.kind === 'task' || t.kind === 'phase') {
+      primaryTarget = { kind: t.kind, id: t.id, requirementId: t.req };
+    } else if (t.req) {
+      primaryTarget = { kind: 'requirement', id: t.req, requirementId: t.req };
     }
-    if (t.req) return { kind: 'requirement', id: t.req, requirementId: t.req };
+  } else if (!isPortfolioScope && reply.highlights.length === 1) {
+    const only = reply.highlights[0];
+    if (only.kind === 'requirement') {
+      primaryTarget = { kind: 'requirement', id: only.id, requirementId: only.id };
+    } else if (only.kind === 'task') {
+      primaryTarget = { kind: 'task', id: only.id, requirementId: only.requirementId };
+    } else if (only.kind === 'standalone-task') {
+      primaryTarget = { kind: 'task', id: only.id, requirementId: undefined };
+    } else if (only.requirementId) {
+      primaryTarget = { kind: 'requirement', id: only.requirementId, requirementId: only.requirementId };
+    }
+  } else if (!isPortfolioScope && reply.highlights.length === 0 && focusedReq && v.req.has(focusedReq)) {
+    primaryTarget = { kind: 'requirement', id: focusedReq, requirementId: focusedReq };
   }
-  const firstHl = reply?.highlights.find(h => h.kind === 'requirement' || (h.kind === 'task' && h.requirementId));
-  if (firstHl?.kind === 'requirement') {
-    return { kind: 'requirement', id: firstHl.id, requirementId: firstHl.id };
+
+  const isEn = language === 'en';
+  const promptLines: string[] = [reply.question];
+  if (reply.answer) {
+    promptLines.push('');
+    promptLines.push((isEn ? '[Map Brief] ' : '【业务地图摘要】') + reply.answer);
   }
-  if (firstHl?.kind === 'task' && firstHl.requirementId) {
-    return { kind: 'task', id: firstHl.id, requirementId: firstHl.requirementId };
+  if (reply.dataQualityNote) {
+    promptLines.push((isEn ? '[Data Quality] ' : '【数据质量提示】') + reply.dataQualityNote);
   }
-  if (focusedReq && v.req.has(focusedReq)) {
-    return { kind: 'requirement', id: focusedReq, requirementId: focusedReq };
+  if (reply.highlights.length > 0) {
+    const scopeHeader = isPortfolioScope
+      ? (isEn ? '[Portfolio Scope · Highlighted Targets] ' : '【组合范围 · 涉及目标】')
+      : (isEn ? '[Highlighted Target] ' : '【关联目标】');
+    const summaryItems = reply.highlights
+      .map(h => `${h.id} (${h.title}${h.badge ? ' · ' + h.badge : ''})`)
+      .join('；');
+    promptLines.push(scopeHeader + summaryItems);
   }
-  return undefined;
+
+  const carryOver: SessionCarryOverMeta = {
+    scope: isPortfolioScope ? 'portfolio' : (primaryTarget ? 'target' : 'portfolio'),
+    question: reply.question,
+    ...(reply.answer ? { briefSummary: reply.answer } : {}),
+    ...(reply.dataQualityNote ? { dataQualityNote: reply.dataQualityNote } : {}),
+    ...(reply.highlights.length > 0 ? {
+      highlightedTargets: reply.highlights.map(h => ({
+        kind: h.kind,
+        id: h.id,
+        ...(h.requirementId ? { requirementId: h.requirementId } : {}),
+        title: h.title
+      }))
+    } : {})
+  };
+
+  return {
+    promptText: promptLines.join('\n'),
+    primaryTarget,
+    carryOver
+  };
 }
 
 export function createOmniBar(React: WorkbenchReact) {
@@ -245,6 +304,9 @@ export function createOmniBar(React: WorkbenchReact) {
     const [overrideWsId, setOverrideWsId] = React.useState<string | null>(null);
     const [launching, setLaunching] = React.useState(false);
     const [statusNote, setStatusNote] = React.useState<string | null>(null);
+    const [snoozeVersion, setSnoozeVersion] = React.useState(0);
+    const statusTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    void snoozeVersion;
 
     // External Ctrl+K / topbar trigger focuses the topbar Ask/Locate capsule.
     React.useEffect(() => {
@@ -269,7 +331,10 @@ export function createOmniBar(React: WorkbenchReact) {
     }, [rightLaneBlocked]);
 
     // Cleanup in-flight ask request on unmount.
-    React.useEffect(() => () => { askAbortRef.current?.abort(); }, []);
+    React.useEffect(() => () => {
+      askAbortRef.current?.abort();
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    }, []);
 
     // Dismiss transient locate dropdown / workspace picker when clicking outside.
     React.useEffect(() => {
@@ -400,10 +465,7 @@ export function createOmniBar(React: WorkbenchReact) {
         });
         if (ac.signal.aborted) return;
         if (!res.ok) {
-          const fallback = buildFallbackAskReply(q, v, language);
-          setReply(fallback);
-          onMapAction?.(fallback.mapAction);
-          setQuery('');
+          setStatusNote(msg('暂未收到回复，请重试。'));
           return;
         }
         const body = await res.json().catch(() => null);
@@ -440,9 +502,8 @@ export function createOmniBar(React: WorkbenchReact) {
         }
       } catch {
         if (ac.signal.aborted) return;
-        const fallback = buildFallbackAskReply(q, v, language);
-        setReply(fallback);
-        onMapAction?.(fallback.mapAction);
+        const offline = buildOfflineDegradationReply(q, v, language);
+        setReply(offline);
         setQuery('');
       } finally {
         if (!ac.signal.aborted) {
@@ -502,15 +563,45 @@ export function createOmniBar(React: WorkbenchReact) {
       ? msg('已手动指定目标工作区')
       : routing?.reason ?? msg('查询与总结默认路由至 WorkNerve 业务观察空间，避免污染代码仓库');
 
+    const currentRevisionKey = `r${v.snapshot.sourceRevision}`;
+    const replyTargetIdsForSnooze = (r: AskMapReply | null): string[] => {
+      if (!r) return [];
+      const ids = r.highlights.map(item => item.id).filter(Boolean);
+      if (ids.length > 0) return ids;
+      if (r.mapAction.kind === 'focus-target') return [r.mapAction.target.id];
+      if (focusedReq) return [focusedReq];
+      return ['portfolio'];
+    };
+
+    function handleSnoozeReply() {
+      if (!reply) return;
+      const ids = replyTargetIdsForSnooze(reply);
+      snoozeTargetAlert(ids, currentRevisionKey);
+      setSnoozeVersion(n => n + 1);
+      setReply(null);
+      setWsMenuOpen(false);
+      setStatusNote(msg('已暂缓 1 小时（有新版本变化时自动恢复提醒）'));
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = setTimeout(() => {
+        setStatusNote(prev => prev === msg('已暂缓 1 小时（有新版本变化时自动恢复提醒）') ? null : prev);
+      }, 2800);
+    }
+
     async function continueInFullChat() {
       if (!native?.startSession || launching) return;
-      const promptText = reply?.question || trimmed;
-      if (!promptText) return;
+      const rawQuestion = reply?.question || trimmed;
+      if (!rawQuestion) return;
       setLaunching(true);
       setStatusNote(null);
       try {
-        const target = targetFromReply(reply, focusedReq, v);
-        await native.startSession(activeWorkspace?.id, promptText, target);
+        const { promptText, primaryTarget, carryOver } = buildSessionCarryOver(
+          reply,
+          rawQuestion,
+          focusedReq,
+          v,
+          language
+        );
+        await native.startSession(activeWorkspace?.id, promptText, primaryTarget, carryOver);
         setOpen(false);
         setWsMenuOpen(false);
         setReply(null);
@@ -621,6 +712,7 @@ export function createOmniBar(React: WorkbenchReact) {
       ref: capsuleRef,
       className: capsuleClass,
       'data-omni-bar': '',
+      'data-ask-capsule': '',
       'data-native': '',
       onClick: (e: MouseEvent) => {
         if (e.target === e.currentTarget || (e.target instanceof Element && e.target.closest('.wn-ask-icon'))) {
@@ -637,6 +729,7 @@ export function createOmniBar(React: WorkbenchReact) {
         role: 'combobox',
         className: 'wn-ask-input',
         'data-omni-input': '',
+        'data-ask-input': '',
         value: query,
         placeholder: msg('提问或定位需求、风险…'),
         'aria-label': msg('搜索业务对象'),
@@ -752,6 +845,13 @@ export function createOmniBar(React: WorkbenchReact) {
             className: 'wn-omni-reply-action',
             'data-omni-map-action': reply?.mapAction.kind
           }, actionLabel),
+          !asking && reply && h('button', {
+            type: 'button',
+            className: 'wn-omni-snooze',
+            'data-omni-snooze': '',
+            'data-tip': msg('已暂缓 1 小时（有新版本变化时自动恢复提醒）'),
+            onClick: handleSnoozeReply
+          }, icon(h, 'clock', 12), h('span', null, msg('暂缓 1 小时'))),
           h('button', {
             type: 'button',
             className: 'wn-omni-reply-close',
@@ -769,21 +869,43 @@ export function createOmniBar(React: WorkbenchReact) {
         h('div', { className: 'wn-omni-reply-body' },
           asking
             ? h('div', { className: 'wn-omni-reply-loading' }, msg('正在结合业务地图分析…'))
-            : reply && [
-                h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, reply.answer),
-                reply.dataQualityNote && h('small', { key: 'dq', className: 'wn-omni-reply-quality' }, reply.dataQualityNote),
-                reply.highlights.length > 0 && h('div', { key: 'hl', className: 'wn-omni-chips' },
-                  reply.highlights.map(item =>
+            : reply && (() => {
+                const snoozedHighlights = reply.highlights.filter(item =>
+                  isTargetAlertSnoozed(item.id, currentRevisionKey)
+                );
+                const visibleHighlights = reply.highlights.filter(item =>
+                  !isTargetAlertSnoozed(item.id, currentRevisionKey)
+                );
+                return [
+                  h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, reply.answer),
+                  reply.dataQualityNote && h('small', { key: 'dq', className: 'wn-omni-reply-quality' }, reply.dataQualityNote),
+                  visibleHighlights.length > 0 && h('div', { key: 'hl', className: 'wn-omni-chips' },
+                    visibleHighlights.map(item =>
+                      h('button', {
+                        key: `${item.kind}:${item.id}`,
+                        type: 'button',
+                        className: 'wn-omni-chip',
+                        'data-omni-highlight': item.id,
+                        onClick: () => activateHighlight(item)
+                      },
+                        h('span', null, item.title),
+                        item.badge && h('small', null, item.badge)))),
+                  snoozedHighlights.length > 0 && h('div', {
+                    key: 'snoozed',
+                    className: 'wn-omni-snoozed-note',
+                    'data-omni-snoozed-summary': ''
+                  },
+                    h('span', null, `${msg('已暂缓提醒')} (${snoozedHighlights.length})`),
                     h('button', {
-                      key: `${item.kind}:${item.id}`,
                       type: 'button',
-                      className: 'wn-omni-chip',
-                      'data-omni-highlight': item.id,
-                      onClick: () => activateHighlight(item)
-                    },
-                      h('span', null, item.title),
-                      item.badge && h('small', null, item.badge))))
-              ]),
+                      'data-omni-unsnooze': '',
+                      onClick: () => {
+                        unsnoozeTargetAlert(snoozedHighlights.map(s => s.id), currentRevisionKey);
+                        setSnoozeVersion(n => n + 1);
+                      }
+                    }, msg('恢复提醒')))
+                ];
+              })()),
 
         !asking && reply && native?.startSession && h('footer', { className: 'wn-omni-reply-foot' },
           wsMenuOpen && allWorkspaces.length > 0 && h('div', {

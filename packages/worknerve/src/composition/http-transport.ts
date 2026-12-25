@@ -22,6 +22,8 @@ export type ScopedHttpTransportOptions = Readonly<{
   endpoints: Readonly<Record<string, HttpOperationEndpoint>>;
   maxBytes?: number;
   timeoutMs?: number;
+  maxRedirects?: number;
+  max429RetryDelayMs?: number;
   fetchImpl?: typeof globalThis.fetch;
 }>;
 
@@ -43,6 +45,8 @@ function toBase64(text: string): string {
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const UNSAFE_PATH_CHARS_RE = /[\s\u0000-\u001f\u007f]/;
+const DEFAULT_MAX_REDIRECT_HOPS = 3;
+const DEFAULT_MAX_429_RETRY_MS = 2500;
 
 function validateOriginRelativePath(path: string): string | undefined {
   if (!path.startsWith('/')) return 'Endpoint path must be origin-relative';
@@ -51,6 +55,21 @@ function validateOriginRelativePath(path: string): string | undefined {
   if (path.includes('\\')) return 'Endpoint path must not contain "\\"';
   if (UNSAFE_PATH_CHARS_RE.test(path)) return 'Endpoint path must not contain whitespace or control characters';
   return undefined;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 async function readBoundedResponseText(
@@ -116,8 +135,11 @@ async function readBoundedResponseText(
  * Security invariants enforced on every call:
  * - Plugins never choose raw URLs; routes come exclusively from trusted instance config.
  * - Origin-relative paths are strictly validated before URL resolution.
- * - Target URL host must match `req.allowedHosts` (case-insensitive).
- * - Redirects are handled manually (`redirect: 'manual'`) and fail closed (no SSRF / credential leak).
+ * - Target URL host must match `req.allowedHosts` (case-insensitive) on initial request
+ *   AND on every redirect hop (up to 3 hops; cross-host redirects fail closed without following).
+ * - Auth-B `browser-session` redirects fail closed immediately as `unauthenticated` (SSO re-auth).
+ * - HTTP 404 maps distinctly to `'not-found'`, and HTTP 429 performs a bounded single retry
+ *   when `Retry-After <= 2500ms`.
  * - Response bodies are streamed incrementally with a hard byte limit (`maxBytes`).
  * - Personal credentials (Auth-A token / Auth-B local browser cookie) are attached only here
  *   and never echoed in errors or returned payloads.
@@ -125,6 +147,8 @@ async function readBoundedResponseText(
 export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
   const maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
   const timeoutMs = options.timeoutMs ?? 15_000;
+  const maxRedirects = Math.max(0, Math.min(options.maxRedirects ?? DEFAULT_MAX_REDIRECT_HOPS, 5));
+  const max429RetryDelayMs = Math.max(0, Math.min(options.max429RetryDelayMs ?? DEFAULT_MAX_429_RETRY_MS, 2500));
   const doFetch = options.fetchImpl ?? globalThis.fetch;
 
   return async function transport(
@@ -133,7 +157,10 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
   ): Promise<AdapterResult<unknown>> {
     const endpoint = options.endpoints[`${req.sourceInstanceId}::${req.operationKey}`];
     if (!endpoint) {
-      return { ok: false, error: { code: 'unsupported', message: `No trusted endpoint for ${req.sourceInstanceId}::${req.operationKey}` } };
+      return {
+        ok: false,
+        error: { code: 'unsupported', message: `No trusted endpoint for ${req.sourceInstanceId}::${req.operationKey}` }
+      };
     }
 
     let built: Readonly<{ path: string; body?: string; contentType?: string }>;
@@ -152,78 +179,159 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
     }
 
     let baseUrl: URL;
-    let targetUrl: URL;
+    let initialUrl: URL;
     try {
       baseUrl = new URL(endpoint.baseUrl);
-      targetUrl = new URL(built.path, baseUrl);
+      initialUrl = new URL(built.path, baseUrl);
     } catch {
       return { ok: false, error: { code: 'invalid-data', message: 'Malformed endpoint URL' } };
     }
 
-    if (targetUrl.origin !== baseUrl.origin) {
+    if (initialUrl.origin !== baseUrl.origin) {
       return { ok: false, error: { code: 'forbidden', message: 'Endpoint path escaped configured base origin' } };
     }
 
     const allowedHostSet = new Set(req.allowedHosts.map(h => h.toLowerCase()));
-    if (!allowedHostSet.has(targetUrl.host.toLowerCase())) {
+    if (!allowedHostSet.has(initialUrl.host.toLowerCase())) {
       return {
         ok: false,
-        error: { code: 'forbidden', message: `Host ${targetUrl.host} is not in allowedHosts` }
+        error: { code: 'forbidden', message: `Host ${initialUrl.host} is not in allowedHosts` }
       };
     }
 
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       Accept: endpoint.responseKind === 'text' ? 'text/calendar, text/plain' : 'application/json'
     };
-    if (built.contentType) headers['Content-Type'] = built.contentType;
+    if (built.contentType) baseHeaders['Content-Type'] = built.contentType;
 
     if (req.credential.mode === 'token') {
       if (!credentialMaterial || credentialMaterial.mode !== 'token') {
         return { ok: false, error: { code: 'unauthenticated', message: 'Missing token credential material' } };
       }
       if (endpoint.tokenHeader === 'private-token') {
-        headers['PRIVATE-TOKEN'] = credentialMaterial.secret;
+        baseHeaders['PRIVATE-TOKEN'] = credentialMaterial.secret;
       } else if (endpoint.tokenHeader === 'basic') {
-        headers.Authorization = `Basic ${toBase64(credentialMaterial.secret)}`;
+        baseHeaders.Authorization = `Basic ${toBase64(credentialMaterial.secret)}`;
       } else {
-        headers.Authorization = `Bearer ${credentialMaterial.secret}`;
+        baseHeaders.Authorization = `Bearer ${credentialMaterial.secret}`;
       }
     } else if (req.credential.mode === 'browser-session') {
       if (!credentialMaterial || credentialMaterial.mode !== 'browser-session') {
         return { ok: false, error: { code: 'unauthenticated', message: 'Missing local browser session cookie' } };
       }
-      headers.Cookie = credentialMaterial.cookieHeader;
+      baseHeaders.Cookie = credentialMaterial.cookieHeader;
     }
 
     const combinedSignal = AbortSignal.any([req.signal, AbortSignal.timeout(timeoutMs)]);
 
     try {
-      const response = await doFetch(targetUrl.toString(), {
-        method: endpoint.method,
-        headers,
-        ...(endpoint.method === 'POST' && built.body !== undefined ? { body: built.body } : {}),
-        redirect: 'manual',
-        signal: combinedSignal
-      });
+      let currentUrl = initialUrl;
+      let currentMethod: 'GET' | 'POST' = endpoint.method;
+      let currentBody = endpoint.method === 'POST' ? built.body : undefined;
+      let currentHeaders = { ...baseHeaders };
+      let redirectHops = 0;
+      let retried429 = false;
+      let response: Response;
 
-      if (REDIRECT_STATUSES.has(response.status)) {
-        await response.body?.cancel().catch(() => undefined);
-        if (req.credential.mode === 'browser-session') {
+      while (true) {
+        response = await doFetch(currentUrl.toString(), {
+          method: currentMethod,
+          headers: currentHeaders,
+          ...(currentMethod === 'POST' && currentBody !== undefined ? { body: currentBody } : {}),
+          redirect: 'manual',
+          signal: combinedSignal
+        });
+
+        if (REDIRECT_STATUSES.has(response.status)) {
+          const locationHeader = response.headers.get('location');
+          await response.body?.cancel().catch(() => undefined);
+
+          if (req.credential.mode === 'browser-session') {
+            return {
+              ok: false,
+              error: {
+                code: 'unauthenticated',
+                message: 'Browser SSO session redirected; re-authentication required'
+              }
+            };
+          }
+
+          if (!locationHeader || !locationHeader.trim() || redirectHops >= maxRedirects) {
+            return {
+              ok: false,
+              error: {
+                code: 'transient',
+                message: `Upstream redirect (${response.status}) rejected`
+              }
+            };
+          }
+
+          let nextUrl: URL;
+          try {
+            nextUrl = new URL(locationHeader.trim(), currentUrl);
+          } catch {
+            return {
+              ok: false,
+              error: {
+                code: 'transient',
+                message: `Upstream redirect (${response.status}) Location malformed`
+              }
+            };
+          }
+
+          if (
+            (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') ||
+            (currentUrl.protocol === 'https:' && nextUrl.protocol !== 'https:') ||
+            !allowedHostSet.has(nextUrl.host.toLowerCase()) ||
+            nextUrl.pathname.includes('..') ||
+            nextUrl.pathname.includes('\\') ||
+            UNSAFE_PATH_CHARS_RE.test(nextUrl.pathname)
+          ) {
+            return {
+              ok: false,
+              error: {
+                code: 'transient',
+                message: `Upstream redirect (${response.status}) rejected by allowedHosts policy`
+              }
+            };
+          }
+
+          redirectHops += 1;
+          currentUrl = nextUrl;
+          if ((response.status === 301 || response.status === 302 || response.status === 303) && currentMethod === 'POST') {
+            currentMethod = 'GET';
+            currentBody = undefined;
+            const { ['Content-Type']: _omitContentType, ...restHeaders } = currentHeaders;
+            currentHeaders = restHeaders;
+          }
+          continue;
+        }
+
+        if (response.status === 429) {
+          const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+          await response.body?.cancel().catch(() => undefined);
+          const delayMs = retryAfterMs ?? 250;
+          if (!retried429 && delayMs <= max429RetryDelayMs && !combinedSignal.aborted) {
+            retried429 = true;
+            await sleepAbortable(delayMs, combinedSignal);
+            if (req.signal.aborted) {
+              return { ok: false, error: { code: 'cancelled', message: 'HTTP read aborted' } };
+            }
+            if (!combinedSignal.aborted) {
+              continue;
+            }
+          }
           return {
             ok: false,
             error: {
-              code: 'unauthenticated',
-              message: 'Browser SSO session redirected; re-authentication required'
+              code: 'rate-limited',
+              message: 'Upstream returned 429',
+              ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
             }
           };
         }
-        return {
-          ok: false,
-          error: {
-            code: 'transient',
-            message: `Upstream redirect (${response.status}) rejected`
-          }
-        };
+
+        break;
       }
 
       if (response.status === 401) {
@@ -234,17 +342,9 @@ export function createScopedHttpTransport(options: ScopedHttpTransportOptions) {
         await response.body?.cancel().catch(() => undefined);
         return { ok: false, error: { code: 'forbidden', message: 'Upstream returned 403' } };
       }
-      if (response.status === 429) {
+      if (response.status === 404) {
         await response.body?.cancel().catch(() => undefined);
-        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
-        return {
-          ok: false,
-          error: {
-            code: 'rate-limited',
-            message: 'Upstream returned 429',
-            ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
-          }
-        };
+        return { ok: false, error: { code: 'not-found', message: 'Upstream returned 404' } };
       }
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);

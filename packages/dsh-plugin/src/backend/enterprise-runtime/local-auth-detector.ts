@@ -1,0 +1,460 @@
+// Scoped Local Auth Auto-Detection, GHES-Aware Read-Only `gh` CLI Transport,
+// Parallel Topology Reachability Pre-Check & Local Git Workspace Inspection (ADR-0005).
+// Strictly scoped to manifest-declared `allowedHosts` — zero credential echo, zero Workshop deps.
+
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import type { SourceTopologyInstance } from '@worknerve/contracts/adapter-sdk';
+import {
+  createScopedHttpTransport,
+  deriveBaseUrlFromTopology,
+  type HttpOperationEndpoint,
+  type StoredPersonalCredential
+} from '@worknerve/core/structure';
+
+export type HostFsOps = Readonly<{
+  existsSync(path: string): boolean;
+  lstatSync(path: string): Readonly<{ isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean; size: number }>;
+  realpathSync(path: string): string;
+  readdirSync(path: string): readonly string[];
+  readFileSync(path: string, encoding: 'utf8'): string;
+}>;
+
+export type HostPathOps = Readonly<{
+  resolve(...paths: string[]): string;
+  join(...paths: string[]): string;
+  dirname(path: string): string;
+  sep: string;
+}>;
+
+export const defaultFsOps: HostFsOps = Object.freeze({ existsSync, lstatSync, realpathSync, readdirSync, readFileSync });
+export const defaultPathOps: HostPathOps = Object.freeze({ resolve, join, dirname, sep });
+
+export type SourceReachabilityEntry = Readonly<{
+  reachable: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  endpoint: string;
+  reason?: string;
+  failureKind?: 'invalid-url' | 'tls' | 'timeout' | 'network';
+  checkedAt: string;
+}>;
+
+export type LocalAuthDetectionItem = Readonly<{
+  sourceInstanceId: string;
+  label: string;
+  matched: boolean;
+  channel?: string;
+  reason: string;
+}>;
+
+export type BatchConnectResultItem = Readonly<{
+  sourceInstanceId: string;
+  label: string;
+  status: 'connected' | 'already-connected' | 'unreachable' | 'needs-token' | 'needs-browser';
+  channel?: string;
+  reason?: string;
+}>;
+
+export type WorkspaceGitInfo = Readonly<{ isGitRepo: boolean; branch?: string; remoteUrl?: string; repoName?: string }>;
+export type WorkspaceGitActivity = Readonly<{
+  isGitRepo: boolean;
+  branch?: string;
+  latestCommitSha?: string;
+  latestCommitSubject?: string;
+  changedFiles: readonly string[];
+}>;
+
+const SAFE_PROBABLE_HOST_RE = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+const SAFE_GH_HOST_RE = /^[a-z0-9.-]+$/;
+const SAFE_GH_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const DEFAULT_REACHABILITY_TTL_MS = 15_000;
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+/** Extracts a GitHub Enterprise Server hostname when non-`github.com` (Fix P0-4.3). */
+export function resolveGitHubEnterpriseHost(rawHost: string | undefined): string | undefined {
+  const cleaned = rawHost?.trim().toLowerCase() ?? '';
+  if (!cleaned || !SAFE_PROBABLE_HOST_RE.test(cleaned)) return undefined;
+  const hostWithoutPort = cleaned.split(':')[0] ?? '';
+  if (!hostWithoutPort || !SAFE_GH_HOST_RE.test(hostWithoutPort)) return undefined;
+  if (hostWithoutPort === 'github.com' || hostWithoutPort === 'api.github.com') return undefined;
+  return hostWithoutPort;
+}
+
+export function buildCleanSubprocessEnv(extra?: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  if (childEnv.WORKNERVE_PROBE_USERPROFILE) {
+    childEnv.USERPROFILE = childEnv.WORKNERVE_PROBE_USERPROFILE;
+    childEnv.HOME = childEnv.WORKNERVE_PROBE_USERPROFILE;
+  }
+  if (childEnv.WORKNERVE_PROBE_APPDATA) childEnv.APPDATA = childEnv.WORKNERVE_PROBE_APPDATA;
+  if (childEnv.WORKNERVE_PROBE_LOCALAPPDATA) childEnv.LOCALAPPDATA = childEnv.WORKNERVE_PROBE_LOCALAPPDATA;
+  if (extra) Object.assign(childEnv, extra);
+  return childEnv;
+}
+
+function buildGhesAwareGhArgs(args: readonly string[], ghesHost: string | undefined): readonly string[] {
+  if (!ghesHost || args.length === 0) return args;
+  const sub = args[0];
+  if ((sub === 'api' || sub === 'auth') && !args.includes('--hostname')) {
+    return [sub, '--hostname', ghesHost, ...args.slice(1)];
+  }
+  if (sub === 'issue' || sub === 'pr') {
+    const out = [...args];
+    const repoIdx = out.indexOf('--repo');
+    if (repoIdx >= 0 && repoIdx + 1 < out.length && SAFE_GH_REPO_RE.test(out[repoIdx + 1] ?? '')) {
+      out[repoIdx + 1] = `${ghesHost}/${out[repoIdx + 1]}`;
+    }
+    return out;
+  }
+  return args;
+}
+
+export function runReadOnlyGhCli(
+  args: readonly string[],
+  signal: AbortSignal,
+  options?: Readonly<{ host?: string; token?: string }>
+): Promise<Readonly<{ ok: true; stdout: string } | { ok: false; code: 'unauthenticated' | 'transient' | 'cancelled'; message: string }>> {
+  return new Promise(resolvePromise => {
+    if (signal.aborted) return resolvePromise({ ok: false, code: 'cancelled', message: 'gh CLI read aborted' });
+    const ghesHost = resolveGitHubEnterpriseHost(options?.host);
+    const extraEnv: Record<string, string> = { GH_PROMPT_DISABLED: '1' };
+    if (ghesHost) {
+      extraEnv.GH_HOST = ghesHost;
+      if (options?.token) extraEnv.GH_ENTERPRISE_TOKEN = options.token;
+    } else if (options?.token) {
+      extraEnv.GH_TOKEN = options.token;
+    }
+    const child = spawn('gh', [...buildGhesAwareGhArgs(args, ghesHost)], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: buildCleanSubprocessEnv(extraEnv)
+    });
+    let stdout = '';
+    let stderr = '';
+    const killSafe = () => { try { child.kill(); } catch (e) { void e; } };
+    signal.addEventListener('abort', killSafe, { once: true });
+    const timer = setTimeout(killSafe, 15_000);
+    child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
+    child.once('error', err => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', killSafe);
+      resolvePromise({ ok: false, code: 'transient', message: `gh CLI error: ${err.message}` });
+    });
+    child.once('close', code => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', killSafe);
+      if (signal.aborted) return resolvePromise({ ok: false, code: 'cancelled', message: 'gh CLI read aborted' });
+      if (code !== 0) {
+        const lower = stderr.toLowerCase();
+        const isAuth = lower.includes('auth') || lower.includes('401') || lower.includes('logged in');
+        return resolvePromise({
+          ok: false,
+          code: isAuth ? 'unauthenticated' : 'transient',
+          message: stderr.trim().slice(0, 200) || `gh exited ${String(code)}`
+        });
+      }
+      resolvePromise({ ok: true, stdout });
+    });
+  });
+}
+
+export function createCompositeEnterpriseTransport(endpoints: Readonly<Record<string, HttpOperationEndpoint>>) {
+  const httpTransport = createScopedHttpTransport({ endpoints, maxBytes: 4 * 1024 * 1024, timeoutMs: 20_000 });
+  return async (req: any, cred?: StoredPersonalCredential) => {
+    const primaryHost = Array.isArray(req.allowedHosts) && typeof req.allowedHosts[0] === 'string' ? req.allowedHosts[0] : undefined;
+    const token = cred?.mode === 'token' ? cred.secret : undefined;
+    const ghOpts = { ...(primaryHost ? { host: primaryHost } : {}), ...(token ? { token } : {}) };
+
+    if (req.operationKey === 'github.cli.check') {
+      const [userRes, verRes] = await Promise.all([
+        runReadOnlyGhCli(['api', 'user'], req.signal, ghOpts),
+        runReadOnlyGhCli(['--version'], req.signal, ghOpts)
+      ]);
+      if (!userRes.ok) return { ok: false as const, error: { code: userRes.code, message: userRes.message } };
+      try {
+        const user = JSON.parse(userRes.stdout) as Record<string, unknown>;
+        const verLine = verRes.ok ? verRes.stdout.split(/\r?\n/)[0]?.trim() : undefined;
+        const verMatch = verLine ? /gh version\s+([0-9.]+)/i.exec(verLine) : null;
+        const ghes = resolveGitHubEnterpriseHost(primaryHost);
+        return {
+          ok: true as const,
+          value: Object.freeze({
+            login: typeof user.login === 'string' ? user.login : undefined,
+            cliVersion: verMatch ? `gh-${verMatch[1]}` : verLine,
+            ...(ghes ? { enterpriseHost: ghes } : {})
+          })
+        };
+      } catch (err) {
+        return { ok: false as const, error: { code: 'invalid-data' as const, message: `Invalid JSON from gh api user (${err instanceof Error ? err.message : 'parse'})` } };
+      }
+    }
+
+    if (req.operationKey === 'github.repository.read') {
+      const repo = typeof req.params?.repo === 'string' ? req.params.repo.trim() : '';
+      if (!SAFE_GH_REPO_RE.test(repo)) {
+        return { ok: false as const, error: { code: 'invalid-data' as const, message: `Invalid GitHub repo identifier: ${repo}` } };
+      }
+      const perPage = typeof req.params?.perPage === 'number' && req.params.perPage > 0 ? Math.min(20, Math.floor(req.params.perPage)) : 10;
+      const [issuesRes, pullsRes] = await Promise.all([
+        runReadOnlyGhCli(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', String(perPage), '--json', 'number,title,state,stateReason'], req.signal, ghOpts),
+        runReadOnlyGhCli(['pr', 'list', '--repo', repo, '--state', 'all', '--limit', String(perPage), '--json', 'number,title,state,headRefName,baseRefName,headRefOid,mergeCommit,mergedAt,author'], req.signal, ghOpts)
+      ]);
+      if (!issuesRes.ok) return { ok: false as const, error: { code: issuesRes.code, message: issuesRes.message } };
+      if (!pullsRes.ok) return { ok: false as const, error: { code: pullsRes.code, message: pullsRes.message } };
+      try {
+        const rawIssues = JSON.parse(issuesRes.stdout);
+        const rawPulls = JSON.parse(pullsRes.stdout);
+        const issues = Array.isArray(rawIssues)
+          ? rawIssues.map((it: any) => ({
+              number: it.number,
+              title: it.title,
+              state: typeof it.state === 'string' ? it.state.toUpperCase() : 'UNKNOWN',
+              ...(typeof it.stateReason === 'string' && it.stateReason ? { reason: it.stateReason.toUpperCase() } : {})
+            }))
+          : [];
+        const pulls = Array.isArray(rawPulls)
+          ? rawPulls.map((it: any) => ({
+              number: it.number,
+              title: it.title,
+              state: typeof it.state === 'string' ? it.state.toUpperCase() : 'UNKNOWN',
+              headBranch: it.headRefName,
+              baseBranch: it.baseRefName,
+              headSha: it.headRefOid,
+              mergeCommitSha: it.mergeCommit?.oid,
+              mergedAt: it.mergedAt,
+              author: it.author?.login
+            }))
+          : [];
+        return { ok: true as const, value: Object.freeze({ repo, issues, pulls }) };
+      } catch (err) {
+        return { ok: false as const, error: { code: 'invalid-data' as const, message: `Invalid JSON from gh repo read (${err instanceof Error ? err.message : 'parse'})` } };
+      }
+    }
+    return httpTransport(req, cred);
+  };
+}
+
+export function candidateEnvVarNamesForSource(inst: SourceTopologyInstance): readonly string[] {
+  const names: string[] = [];
+  const push = (n: string) => { if (n && !names.includes(n)) names.push(n); };
+  const upperUnderscore = inst.sourceInstanceId.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const upperAlnum = inst.sourceInstanceId.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (upperUnderscore) push(`WORKNERVE_TOKEN_${upperUnderscore}`);
+  if (upperAlnum && upperAlnum !== upperUnderscore) push(`WORKNERVE_TOKEN_${upperAlnum}`);
+  if (inst.pluginId === 'public.github') { push('GITHUB_TOKEN'); push('GH_TOKEN'); }
+  else if (inst.pluginId === 'public.gitlab') { push('GITLAB_TOKEN'); push('GL_TOKEN'); }
+  else if (inst.pluginId === 'public.jenkins') push('JENKINS_TOKEN');
+  else if (inst.pluginId === 'public.confluence') push('CONFLUENCE_TOKEN');
+  else if (inst.pluginId === 'public.mattermost') push('MATTERMOST_TOKEN');
+  return names;
+}
+
+export function detectSingleTokenSourceCredential(
+  inst: SourceTopologyInstance
+): Readonly<{ matched: true; secret: string; channel: string; reason: string } | { matched: false; reason: string }> {
+  const rawHost = inst.allowedHosts[0]?.trim() ?? '';
+  if (!rawHost || !SAFE_PROBABLE_HOST_RE.test(rawHost)) return { matched: false, reason: '未声明有效目标主机' };
+  const lowerHost = rawHost.toLowerCase();
+  const hostWithoutPort = lowerHost.split(':')[0] ?? lowerHost;
+
+  for (const envName of candidateEnvVarNamesForSource(inst)) {
+    const val = process.env[envName]?.trim();
+    if (val && val.length > 0) {
+      let secret = val;
+      if (inst.pluginId === 'public.jenkins' && !secret.includes(':')) {
+        const jUser = (process.env.JENKINS_USER ?? process.env.JENKINS_USERNAME)?.trim();
+        if (jUser) secret = `${jUser}:${secret}`;
+      }
+      return { matched: true, secret, channel: `env:${envName}`, reason: `已复用本机环境变量 ${envName}` };
+    }
+  }
+
+  if (inst.pluginId === 'public.github' || lowerHost === 'github.com' || lowerHost.endsWith('.github.com')) {
+    const ghesHost = resolveGitHubEnterpriseHost(rawHost);
+    const ghArgs = ghesHost ? ['auth', 'token', '--hostname', ghesHost] : ['auth', 'token'];
+    const ghEnv: Record<string, string> = { GH_PROMPT_DISABLED: '1', ...(ghesHost ? { GH_HOST: ghesHost } : {}) };
+    try {
+      const out = execFileSync('gh', ghArgs, {
+        windowsHide: true, timeout: 2500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: buildCleanSubprocessEnv(ghEnv)
+      }).trim();
+      if (out.length > 0) {
+        return { matched: true, secret: out, channel: 'cli:gh', reason: ghesHost ? `已复用本机 GitHub CLI (${ghesHost}) 登录态` : '已复用本机 GitHub CLI 登录态' };
+      }
+    } catch (e) { void e; }
+  }
+
+  if (inst.pluginId === 'public.gitlab') {
+    for (const candidateHost of rawHost === hostWithoutPort ? [rawHost] : [rawHost, hostWithoutPort]) {
+      try {
+        const out = execFileSync('glab', ['config', 'get', 'token', '--host', candidateHost], {
+          windowsHide: true, timeout: 2500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: buildCleanSubprocessEnv({ GLAB_NO_PROMPT: '1' })
+        }).trim();
+        if (out.length > 0) return { matched: true, secret: out, channel: 'cli:glab', reason: '已复用本机 GitLab CLI 登录态' };
+      } catch (e) { void e; }
+    }
+  }
+
+  try {
+    const out = execFileSync('git', ['credential', 'fill'], {
+      input: `protocol=https\nhost=${rawHost}\n\n`,
+      windowsHide: true, timeout: 2500, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'],
+      env: buildCleanSubprocessEnv({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GCM_GUI_PROMPT: 'false', SSH_ASKPASS_REQUIRE: 'never' })
+    });
+    let username = '';
+    let password = '';
+    for (const line of out.split(/\r?\n/)) {
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const k = line.slice(0, eq).trim();
+      const v = line.slice(eq + 1).trim();
+      if (k === 'username') username = v;
+      else if (k === 'password') password = v;
+    }
+    if (password.length > 0) {
+      const isBasic = inst.pluginId === 'public.jenkins' || asNonEmptyString(inst.scopeConfig?.tokenHeader) === 'basic';
+      const secret = isBasic && username.length > 0 && !password.includes(':') ? `${username}:${password}` : password;
+      return { matched: true, secret, channel: 'git-credential', reason: '已复用本机 Git 凭据' };
+    }
+  } catch (e) { void e; }
+
+  return { matched: false, reason: '未在本机检测到已有凭据' };
+}
+
+function classifyFetchFailure(err: unknown, host: string): Readonly<{ reason: string; failureKind: 'tls' | 'timeout' | 'network' }> {
+  const msg = err instanceof Error ? `${err.name} ${err.message} ${String((err as { cause?: unknown }).cause ?? '')}` : String(err);
+  if (/cert|tls|ssl|self[-_ ]signed|unable to verify/i.test(msg)) return { reason: `服务未启动或不可达 (${host} · TLS 证书校验失败)`, failureKind: 'tls' };
+  if (/timeout|timed?\s*out|aborted/i.test(msg)) return { reason: `服务未启动或不可达 (${host} · 连接超时)`, failureKind: 'timeout' };
+  return { reason: `服务未启动或不可达 (${host})`, failureKind: 'network' };
+}
+
+export function createReachabilityChecker(params: Readonly<{ getTopology: () => Iterable<SourceTopologyInstance>; nowIso: () => string; ttlMs?: number }>) {
+  const ttlMs = params.ttlMs ?? DEFAULT_REACHABILITY_TTL_MS;
+  let cache: { expiresAtMs: number; signature: string; map: Readonly<Record<string, SourceReachabilityEntry>> } | undefined;
+  let inFlight: Promise<Readonly<Record<string, SourceReachabilityEntry>>> | undefined;
+
+  async function checkTopologyReachability(options?: Readonly<{ force?: boolean }>): Promise<Readonly<Record<string, SourceReachabilityEntry>>> {
+    const instances = [...params.getTopology()];
+    if (instances.length === 0) return Object.freeze({});
+    const force = options?.force === true;
+    const sig = instances.map(inst => `${inst.sourceInstanceId}@${deriveBaseUrlFromTopology(inst) ?? inst.allowedHosts[0] ?? ''}`).join('|');
+    if (!force && cache && cache.expiresAtMs > Date.now() && cache.signature === sig) return cache.map;
+    if (!force && inFlight) return inFlight;
+
+    const runProbe = async (): Promise<Readonly<Record<string, SourceReachabilityEntry>>> => {
+      const entries = await Promise.all(
+        instances.map(async (inst): Promise<readonly [string, SourceReachabilityEntry]> => {
+          const startedAt = Date.now();
+          const checkedAt = params.nowIso();
+          const fallbackHost = inst.allowedHosts[0] ?? 'unknown';
+          if (inst.pluginId === 'public.github' && !inst.scopeConfig?.baseUrl) {
+            const ghes = resolveGitHubEnterpriseHost(fallbackHost);
+            return [inst.sourceInstanceId, Object.freeze({ reachable: true, latencyMs: 0, endpoint: ghes ? `https://${fallbackHost}/api/v3` : 'https://api.github.com', checkedAt })];
+          }
+          const baseUrl = deriveBaseUrlFromTopology(inst);
+          if (!baseUrl) {
+            return [inst.sourceInstanceId, Object.freeze({ reachable: false, latencyMs: 0, endpoint: '', reason: `服务未启动或不可达 (${fallbackHost})`, failureKind: 'invalid-url', checkedAt })];
+          }
+          let parsed: URL;
+          try { parsed = new URL(baseUrl); } catch (e) {
+            void e;
+            return [inst.sourceInstanceId, Object.freeze({ reachable: false, latencyMs: 0, endpoint: baseUrl, reason: `服务未启动或不可达 (${fallbackHost})`, failureKind: 'invalid-url', checkedAt })];
+          }
+          const host = parsed.host || fallbackHost;
+          const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+          const endpoint = `${parsed.origin}${cleanPath}`;
+          try {
+            const res = await fetch(`${parsed.origin}${parsed.pathname || '/'}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(1200) });
+            try { await res.body?.cancel(); } catch (e) { void e; }
+            return [inst.sourceInstanceId, Object.freeze({ reachable: true, statusCode: res.status, latencyMs: Math.max(0, Date.now() - startedAt), endpoint, checkedAt })];
+          } catch (err) {
+            const classified = classifyFetchFailure(err, host);
+            return [inst.sourceInstanceId, Object.freeze({ reachable: false, latencyMs: Math.max(0, Date.now() - startedAt), endpoint, reason: classified.reason, failureKind: classified.failureKind, checkedAt })];
+          }
+        })
+      );
+      const out: Record<string, SourceReachabilityEntry> = {};
+      for (const [id, entry] of entries) out[id] = entry;
+      const frozen = Object.freeze(out);
+      cache = { expiresAtMs: Date.now() + ttlMs, signature: sig, map: frozen };
+      return frozen;
+    };
+
+    const promise = runProbe();
+    if (!force) inFlight = promise;
+    try { return await promise; } finally { if (inFlight === promise) inFlight = undefined; }
+  }
+
+  return Object.freeze({ checkTopologyReachability, invalidate: () => { cache = undefined; } });
+}
+
+export function createWorkspaceGitInspector(fsOps: HostFsOps) {
+  const gitInfoCache = new Map<string, { at: number; info: WorkspaceGitInfo }>();
+  const runGit = (cwd: string, args: readonly string[]) =>
+    execFileSync('git', [...args], { cwd, windowsHide: true, timeout: 1500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+
+  function inspectWorkspaceGit(cwd: string): WorkspaceGitInfo {
+    if (!cwd || !fsOps.existsSync(cwd)) return Object.freeze({ isGitRepo: false });
+    const cached = gitInfoCache.get(cwd);
+    const now = Date.now();
+    if (cached && now - cached.at < 5000) return cached.info;
+    try {
+      const branch = runGit(cwd, ['branch', '--show-current']).trim();
+      let remoteUrl = '';
+      try { remoteUrl = runGit(cwd, ['config', '--get', 'remote.origin.url']).trim(); } catch (e) { void e; }
+      const repoName = remoteUrl ? remoteUrl.replace(/\.git$/i, '').split(/[/:]/).filter(Boolean).pop() : undefined;
+      const info: WorkspaceGitInfo = Object.freeze({
+        isGitRepo: true,
+        ...(branch ? { branch } : {}),
+        ...(remoteUrl ? { remoteUrl } : {}),
+        ...(repoName ? { repoName } : {})
+      });
+      gitInfoCache.set(cwd, { at: now, info });
+      return info;
+    } catch (e) {
+      void e;
+      const info: WorkspaceGitInfo = Object.freeze({ isGitRepo: false });
+      gitInfoCache.set(cwd, { at: now, info });
+      return info;
+    }
+  }
+
+  function inspectWorkspaceGitActivity(cwd: string): WorkspaceGitActivity {
+    if (!cwd || !fsOps.existsSync(cwd)) return Object.freeze({ isGitRepo: false, changedFiles: Object.freeze([]) });
+    try {
+      const branch = runGit(cwd, ['branch', '--show-current']).trim();
+      let latestCommitSha: string | undefined;
+      let latestCommitSubject: string | undefined;
+      try {
+        const logLine = runGit(cwd, ['log', '-1', '--format=%H\x1f%s']).trim();
+        if (logLine) {
+          const [sha, subj] = logLine.split('\x1f');
+          if (sha) latestCommitSha = sha.trim().slice(0, 12);
+          if (subj) latestCommitSubject = subj.trim().slice(0, 140);
+        }
+      } catch (e) { void e; }
+      let changedFiles: string[] = [];
+      try {
+        changedFiles = runGit(cwd, ['status', '--porcelain']).split(/\r?\n/).map(l => l.slice(3).trim()).filter(Boolean).slice(0, 20);
+      } catch (e) { void e; }
+      return Object.freeze({
+        isGitRepo: true,
+        ...(branch ? { branch } : {}),
+        ...(latestCommitSha ? { latestCommitSha } : {}),
+        ...(latestCommitSubject ? { latestCommitSubject } : {}),
+        changedFiles: Object.freeze(changedFiles)
+      });
+    } catch (e) {
+      void e;
+      return Object.freeze({ isGitRepo: false, changedFiles: Object.freeze([]) });
+    }
+  }
+
+  return Object.freeze({ inspectWorkspaceGit, inspectWorkspaceGitActivity });
+}

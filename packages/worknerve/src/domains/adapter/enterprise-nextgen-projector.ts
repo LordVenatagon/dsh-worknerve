@@ -7,7 +7,10 @@
 
 import type {
   CalendarCandidate,
+  CalendarDayKind,
   CodeActivityCandidate,
+  DiscussionCandidate,
+  DocumentCandidate,
   NormalizedState,
   PersonalPerceptionRule,
   RequirementCandidate,
@@ -25,6 +28,7 @@ import type {
   NextGenFieldProvenance,
   NextGenHostArtifact,
   NextGenMapLayer,
+  NextGenNotice,
   NextGenPerson,
   NextGenPhase,
   NextGenPhaseState,
@@ -43,6 +47,12 @@ import {
   parseNextGenDate,
   parseNextGenInstant
 } from './nextgen.ts';
+
+export type ProjectableCorrelationSnapshot = Omit<CorrelationSnapshot, 'documents' | 'discussions'> &
+  Readonly<{
+    documents?: readonly DocumentCandidate[];
+    discussions?: readonly DiscussionCandidate[];
+  }>;
 
 export type EnterpriseScheduleHistoryEntry = Readonly<{
   originalPlan: string;
@@ -76,12 +86,29 @@ export type ProjectEnterpriseToNextGenOptions = Readonly<{
   hostArtifacts?: readonly NextGenHostArtifact[];
   /** Optional enterprise adapter package version stamped into field provenance. */
   ruleVersion?: string;
+  /** Optional per-target seen revision receipts (`targetKey -> seenRevision`) for honest unread tracking. */
+  seenReceipts?: ReadonlyMap<string, number>;
+}>;
+
+export type EnterpriseClockSkewWarning = Readonly<{
+  source: string;
+  aheadMs: number;
+  aheadMinutes: number;
+  rawObservedAt: string;
+  upstreamObservedAt: string;
+  message: string;
 }>;
 
 export type EnterpriseNextGenProjection = Readonly<{
   snapshot: NextGenSourceSnapshot;
   mapLayers: readonly NextGenMapLayer[];
   viewerPersonId?: string;
+  clockSkewWarnings?: readonly EnterpriseClockSkewWarning[];
+  unread?: readonly NextGenNotice[];
+  unreadCount?: number;
+  pinnedTargetIds?: readonly string[];
+  highlightedTaskTypes?: readonly string[];
+  focusedScopeTargets?: readonly string[];
   entityIdMap: Readonly<
     Record<
       string,
@@ -89,6 +116,10 @@ export type EnterpriseNextGenProjection = Readonly<{
     >
   >;
 }>;
+
+const CLOCK_SKEW_THRESHOLD_MS = 60_000;
+const FREEZE_LABEL_RE = /(?:封网|封版|禁发|freeze)/i;
+const RELEASE_WINDOW_LABEL_RE = /(?:发布窗口|发版窗口|可发版|release[\s_-]*window|release)/i;
 
 type PhaseKind = 'discovery' | 'design' | 'implementation' | 'verification' | 'release' | 'operations';
 
@@ -203,38 +234,207 @@ function coerceValidInstant(raw: string | undefined, maxInstant?: string): strin
   return parsed;
 }
 
-function isDocumentCodeActivity(code: CodeActivityCandidate): boolean {
-  return (
-    code.source.resourceType === 'wiki.page' ||
-    code.source.resourceType === 'confluence.page' ||
-    code.source.sourceInstanceId.toLowerCase().includes('confluence')
-  );
+// Backwards-compatible legacy fallback strictly by explicit `resourceType` (ZERO vendor-name string sniffing).
+function isLegacyDocumentCodeActivity(code: CodeActivityCandidate): boolean {
+  return code.source.resourceType === 'wiki.page' || code.source.resourceType === 'confluence.page';
 }
 
-function isDiscussionCodeActivity(code: CodeActivityCandidate): boolean {
-  return (
-    code.source.resourceType === 'chat.message' ||
-    code.source.resourceType === 'mattermost.post' ||
-    code.source.sourceInstanceId.toLowerCase().includes('mattermost')
-  );
+function isLegacyDiscussionCodeActivity(code: CodeActivityCandidate): boolean {
+  return code.source.resourceType === 'chat.message' || code.source.resourceType === 'mattermost.post';
+}
+
+function deriveDocumentKind(resourceType: string): string {
+  const prefix = resourceType.split('.')[0]?.trim().toLowerCase();
+  if (!prefix || prefix === 'work' || prefix === 'wiki') return 'document';
+  return prefix;
+}
+
+function formatDocumentVersion(raw: string | undefined): string {
+  if (!raw || raw.trim().length === 0) return 'v1';
+  const trimmed = raw.trim();
+  return /^\d+$/.test(trimmed) ? `v${trimmed}` : trimmed;
+}
+
+function parseNumericVersion(raw: string | undefined, fallback = 1): number {
+  if (!raw) return fallback;
+  const m = /(\d+)/.exec(raw);
+  if (!m) return fallback;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+}
+
+function calendarKindPrecedence(kind: CalendarDayKind): number {
+  switch (kind) {
+    case 'freeze':
+      return 4;
+    case 'release-window':
+      return 3;
+    case 'workday':
+      return 2;
+    case 'holiday':
+      return 1;
+  }
+}
+
+function mapCalendarDayToNextGen(
+  validDate: string,
+  kind: CalendarDayKind,
+  rawLabel: string
+): NextGenCalendarDay {
+  const trimmed = rawLabel.trim();
+  if (kind === 'freeze') {
+    const label = trimmed
+      ? (FREEZE_LABEL_RE.test(trimmed) ? trimmed : `封网 · ${trimmed}`)
+      : '封网期';
+    return Object.freeze({ date: validDate, kind: 'holiday', label });
+  }
+  if (kind === 'release-window') {
+    const label = trimmed
+      ? (RELEASE_WINDOW_LABEL_RE.test(trimmed) ? trimmed : `发布窗口 · ${trimmed}`)
+      : '发布窗口';
+    return Object.freeze({ date: validDate, kind: 'workday', label });
+  }
+  if (kind === 'workday') {
+    return Object.freeze({ date: validDate, kind: 'workday', label: trimmed || '班' });
+  }
+  return Object.freeze({ date: validDate, kind: 'holiday', label: trimmed || '休' });
 }
 
 export function projectEnterpriseToNextGen(
-  snapshot: CorrelationSnapshot,
+  snapshot: ProjectableCorrelationSnapshot,
   calendars: readonly CalendarCandidate[],
   projectedLayers: readonly ProjectedLayerView[],
   options: ProjectEnterpriseToNextGenOptions
 ): EnterpriseNextGenProjection {
+  const snapshotDocuments = snapshot.documents ?? [];
+  const snapshotDiscussions = snapshot.discussions ?? [];
+  const quarantinedSet = new Set((options.quarantinedGroups ?? []).map(q => q.groupKey));
+  const perceptionRules = options.personalPerceptionRules ?? [];
+
+  // PER-002: All 5 personal perception rule kinds
+  const mutedSources = new Set(
+    perceptionRules
+      .filter(r => r.kind === 'mute-source' && r.target.trim().length > 0)
+      .map(r => r.target.trim().toLowerCase())
+  );
+  const labelAliases = new Map<string, string>();
+  const pinnedTargetsLower = new Set<string>();
+  const highlightTaskTypes = new Map<string, string>();
+  const focusFilterTargets: string[] = [];
+
+  for (const r of perceptionRules) {
+    const targetTrim = r.target.trim();
+    if (!targetTrim) continue;
+    if (r.kind === 'label-alias' && r.value && r.value.trim().length > 0) {
+      labelAliases.set(targetTrim, r.value.trim());
+      labelAliases.set(targetTrim.toLowerCase(), r.value.trim());
+    } else if (r.kind === 'pin-target') {
+      pinnedTargetsLower.add(targetTrim.toLowerCase());
+    } else if (r.kind === 'highlight-task-type') {
+      highlightTaskTypes.set(
+        targetTrim.toLowerCase(),
+        r.value && r.value.trim().length > 0 ? r.value.trim() : targetTrim
+      );
+    } else if (r.kind === 'focus-filter') {
+      focusFilterTargets.push(targetTrim.toLowerCase());
+    }
+  }
+
+  const isMutedSource = (sourceInstanceId: string | undefined): boolean =>
+    Boolean(sourceInstanceId && mutedSources.has(sourceInstanceId.trim().toLowerCase()));
+
+  const resolveAlias = (candidates: readonly (string | undefined)[], fallbackTitle: string): string => {
+    for (const key of candidates) {
+      if (!key) continue;
+      const exactHit = labelAliases.get(key.trim());
+      if (exactHit) return exactHit;
+      const lowerHit = labelAliases.get(key.trim().toLowerCase());
+      if (lowerHit) return lowerHit;
+    }
+    return fallbackTitle;
+  };
+
+  const isPinnedKey = (...candidates: readonly (string | undefined)[]): boolean =>
+    candidates.some(c => Boolean(c && pinnedTargetsLower.has(c.trim().toLowerCase())));
+
+  const matchHighlightTaskType = (
+    taskType: string | undefined,
+    entityKind?: string
+  ): string | undefined => {
+    if (highlightTaskTypes.size === 0) return undefined;
+    if (taskType) {
+      const hit = highlightTaskTypes.get(taskType.trim().toLowerCase());
+      if (hit) return hit;
+    }
+    if (entityKind) {
+      const shortKind = entityKind.replace(/^work\./, '').toLowerCase();
+      const hit = highlightTaskTypes.get(shortKind) ?? highlightTaskTypes.get(entityKind.toLowerCase());
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+
+  const matchesFocusFilter = (tokens: readonly (string | undefined)[]): boolean => {
+    if (focusFilterTargets.length === 0) return false;
+    const corpus = tokens
+      .filter((t): t is string => Boolean(t && t.trim().length > 0))
+      .map(t => t.trim().toLowerCase());
+    if (corpus.length === 0) return false;
+    return focusFilterTargets.some(needle => corpus.some(hay => hay === needle || hay.includes(needle)));
+  };
+
+  const getCandidateGroupKey = (
+    explicitGroupKey: string | undefined,
+    rawMeta: Readonly<Record<string, unknown>> | undefined
+  ): string | undefined => {
+    if (explicitGroupKey && explicitGroupKey.trim().length > 0) return explicitGroupKey.trim();
+    const metaGroup = rawMeta?.groupKey;
+    return typeof metaGroup === 'string' && metaGroup.trim().length > 0 ? metaGroup.trim() : undefined;
+  };
+
   const timeZone = isValidNextGenTimeZone(options.businessTimeZone) ?? 'Asia/Singapore';
   const rawObserved = parseNextGenInstant(options.observedAt) ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-  let maxMs = Date.parse(rawObserved);
+  const rawObservedMs = Date.parse(rawObserved);
+  let maxMs = rawObservedMs;
+  const skewBySource = new Map<string, { aheadMs: number; upstreamObservedAt: string }>();
+  const skewedEntitySourceById = new Map<string, string>();
+
+  const observeUpstreamInstant = (
+    entityId: string,
+    sourceInstanceId: string,
+    rawInstant: string | undefined
+  ): void => {
+    const parsed = parseNextGenInstant(rawInstant);
+    if (!parsed) return;
+    const instantMs = Date.parse(parsed);
+    if (instantMs > maxMs) maxMs = instantMs;
+    const aheadMs = instantMs - rawObservedMs;
+    if (aheadMs > CLOCK_SKEW_THRESHOLD_MS) {
+      skewedEntitySourceById.set(entityId, sourceInstanceId);
+      const prev = skewBySource.get(sourceInstanceId);
+      if (!prev || aheadMs > prev.aheadMs) {
+        skewBySource.set(sourceInstanceId, { aheadMs, upstreamObservedAt: parsed });
+      }
+    }
+  };
+
+  for (const doc of snapshotDocuments) {
+    const gk = getCandidateGroupKey(doc.groupKey, doc.rawMeta);
+    if ((gk && quarantinedSet.has(gk)) || isMutedSource(doc.sourceInstanceId)) continue;
+    observeUpstreamInstant(doc.entityId, doc.sourceInstanceId, doc.updatedAt);
+  }
+  for (const disc of snapshotDiscussions) {
+    const gk = getCandidateGroupKey(disc.groupKey, disc.rawMeta);
+    if ((gk && quarantinedSet.has(gk)) || isMutedSource(disc.sourceInstanceId)) continue;
+    observeUpstreamInstant(disc.entityId, disc.sourceInstanceId, disc.occurredAt);
+  }
   for (const c of snapshot.codeActivities) {
-    const t = parseNextGenInstant(c.mergedAt);
-    if (t && Date.parse(t) > maxMs) maxMs = Date.parse(t);
+    if (quarantinedSet.has(c.groupKey) || isMutedSource(c.source.sourceInstanceId)) continue;
+    observeUpstreamInstant(c.id, c.source.sourceInstanceId, c.mergedAt);
   }
   for (const d of snapshot.deliveryRecords) {
-    const t = parseNextGenInstant(d.observedAt);
-    if (t && Date.parse(t) > maxMs) maxMs = Date.parse(t);
+    if (quarantinedSet.has(d.groupKey) || isMutedSource(d.source.sourceInstanceId)) continue;
+    observeUpstreamInstant(d.id, d.source.sourceInstanceId, d.observedAt);
   }
   if (options.priorScheduleHistory) {
     for (const hist of options.priorScheduleHistory.values()) {
@@ -247,6 +447,24 @@ export function projectEnterpriseToNextGen(
   const observedAt = new Date(maxMs).toISOString().replace('.000Z', 'Z');
   const today = localDateOf(observedAt, timeZone);
   const fallbackPlanDate = addDays(today, 7);
+
+  const clockSkewMessageBySource = new Map<string, string>();
+  const clockSkewWarnings: EnterpriseClockSkewWarning[] = [];
+  for (const [src, info] of [...skewBySource.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const aheadMinutes = Math.max(1, Math.round(info.aheadMs / 60_000));
+    const message = `时钟偏差提示：来源 ${src} 上报时间超前本机时钟约 ${aheadMinutes} 分钟，已保留原事件顺序并标明偏差`;
+    clockSkewMessageBySource.set(src, message);
+    clockSkewWarnings.push(
+      Object.freeze({
+        source: src,
+        aheadMs: info.aheadMs,
+        aheadMinutes,
+        rawObservedAt: rawObserved,
+        upstreamObservedAt: info.upstreamObservedAt,
+        message
+      })
+    );
+  }
 
   const usedIds = new Set<string>();
   const allocId = (preferred: string | undefined, prefix: string): string => {
@@ -305,35 +523,39 @@ export function projectEnterpriseToNextGen(
     viewerPersonId = ensurePerson(options.subjectPersonId, 'engineering');
   }
 
-  const quarantinedSet = new Set((options.quarantinedGroups ?? []).map(q => q.groupKey));
-  const perceptionRules = options.personalPerceptionRules ?? [];
-  const mutedSources = new Set(
-    perceptionRules.filter(r => r.kind === 'mute-source').map(r => r.target.trim().toLowerCase())
-  );
-  const labelAliases = new Map<string, string>();
-  for (const r of perceptionRules) {
-    if (r.kind === 'label-alias' && r.value && r.value.trim().length > 0) {
-      labelAliases.set(r.target.trim(), r.value.trim());
-    }
-  }
-  const isMutedSource = (sourceInstanceId: string | undefined): boolean =>
-    Boolean(sourceInstanceId && mutedSources.has(sourceInstanceId.trim().toLowerCase()));
-  const applyLabelAlias = (id: string, title: string): string => labelAliases.get(id) ?? title;
-
   const provenance: Record<string, NextGenFieldProvenance> = {};
   const recordProvenance = (
     key: string,
     source: string,
     at: string,
-    authoritative: boolean
+    authoritative: boolean,
+    conflict?: string
   ): void => {
     provenance[key] = Object.freeze({
       source,
       observedAt: at,
       ...(options.ruleVersion ? { ruleVersion: options.ruleVersion } : {}),
-      authoritative
+      authoritative,
+      ...(conflict ? { conflict } : {})
     });
   };
+
+  for (const warn of clockSkewWarnings) {
+    recordProvenance(
+      `clockSkew:${warn.source}`,
+      warn.source,
+      warn.upstreamObservedAt,
+      false,
+      warn.message
+    );
+  }
+
+  const matchedPinnedTargetIds = new Set<string>();
+  const matchedHighlightedTaskTypes = new Set<string>();
+  const matchedFocusScopeIds = new Set<string>();
+  const pinnedLayerTargets: Array<{ requirementId: string; kind: 'task' | 'document' | 'event' | 'evidence' | 'activity'; id: string }> = [];
+  const highlightLayerTargets: Array<{ requirementId: string; kind: 'task' | 'document' | 'event' | 'evidence' | 'activity'; id: string }> = [];
+  const focusLayerTargets: Array<{ requirementId: string; kind: 'task' | 'document' | 'event' | 'evidence' | 'activity'; id: string }> = [];
 
   // 3) Requirements (filter quarantined groups & muted sources; ZERO fake requirement shells)
   const reqIdByLookup = new Map<string, string>();
@@ -347,6 +569,8 @@ export function projectEnterpriseToNextGen(
     ownerRef?: string;
     sourceInstanceId?: string;
     groupKey?: string;
+    pinned: boolean;
+    focused: boolean;
     tasks: TaskCandidate[];
   }> = [];
 
@@ -354,13 +578,33 @@ export function projectEnterpriseToNextGen(
     if (quarantinedSet.has(req.groupKey) || isMutedSource(req.source.sourceInstanceId)) continue;
     const id = allocId(req.displayId ?? req.id, 'REQ');
     reqIdByLookup.set(req.id, id);
+    reqIdByLookup.set(id, id);
     if (req.displayId) reqIdByLookup.set(req.displayId, id);
     reqIdByLookup.set(req.source.externalId, id);
     entityIdMap[req.id] = Object.freeze({ kind: 'requirement', id, requirementId: id });
     if (req.displayId) entityIdMap[req.displayId] = entityIdMap[req.id];
     ensurePerson(req.ownerRef, 'product');
     ensureSystem(req.groupKey || req.source.sourceInstanceId, req.groupKey || req.source.sourceInstanceId, 'requirement-platform');
-    const title = applyLabelAlias(id, req.title.trim() || id);
+    const title = resolveAlias([id, req.id, req.displayId, req.source.externalId], req.title.trim() || id);
+    const pinned = isPinnedKey(id, req.id, req.displayId, req.source.externalId);
+    const focused = matchesFocusFilter([
+      id,
+      req.id,
+      req.displayId,
+      req.title,
+      title,
+      req.groupKey,
+      req.source.sourceInstanceId,
+      req.ownerRef
+    ]);
+    if (pinned) {
+      matchedPinnedTargetIds.add(id);
+      recordProvenance(`${id}.pinned`, 'personal-perception', observedAt, false);
+    }
+    if (focused) {
+      matchedFocusScopeIds.add(id);
+      recordProvenance(`${id}.focusedScope`, 'personal-perception', observedAt, false);
+    }
     recordProvenance(`${id}.title`, req.source.sourceInstanceId, observedAt, true);
     recordProvenance(`${id}.state`, req.source.sourceInstanceId, observedAt, true);
     if (req.plannedDate) recordProvenance(`${id}.plannedDate`, req.source.sourceInstanceId, observedAt, true);
@@ -374,6 +618,8 @@ export function projectEnterpriseToNextGen(
       ownerRef: req.ownerRef,
       sourceInstanceId: req.source.sourceInstanceId,
       groupKey: req.groupKey,
+      pinned,
+      focused,
       tasks: []
     });
   }
@@ -401,7 +647,7 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  // Assign tasks to requirements or preserve natively as first-class standaloneTasks (NO fake STANDALONE-TODO requirement)
+  // Assign tasks to requirements or preserve natively as first-class standaloneTasks
   const rawStandaloneTasks: TaskCandidate[] = [];
   for (const task of snapshot.tasks) {
     if (quarantinedSet.has(task.groupKey) || isMutedSource(task.source.sourceInstanceId)) continue;
@@ -418,33 +664,77 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  const standaloneTasks: NextGenStandaloneTask[] = rawStandaloneTasks.map(task => {
+  const pendingHighlightEvents: Array<{
+    eventIdPreferred: string;
+    label: string;
+    requirementId?: string;
+    objectId?: string;
+  }> = [];
+
+  const standaloneWithRank: Array<{ item: NextGenStandaloneTask; rank: number; index: number }> = [];
+  for (const [idx, task] of rawStandaloneTasks.entries()) {
     const taskId = allocId(task.displayId ?? task.id, 'T');
     const ownerId = ensurePerson(task.ownerRef, 'engineering');
     const state = mapTaskState(task.state);
     const plannedDate = coerceValidDate(task.plannedDate);
     const actualDate = coerceValidDate(task.actualDate);
-    const title = applyLabelAlias(taskId, task.title.trim() || taskId);
+    const title = resolveAlias([taskId, task.id, task.displayId, task.source.externalId], task.title.trim() || taskId);
+    const pinned = isPinnedKey(taskId, task.id, task.displayId, task.source.externalId);
+    const focused = matchesFocusFilter([
+      taskId,
+      task.id,
+      task.displayId,
+      task.title,
+      title,
+      task.taskType,
+      task.groupKey,
+      task.source.sourceInstanceId,
+      task.ownerRef
+    ]);
+    const highlightBadge = matchHighlightTaskType(task.taskType, task.kind);
+    if (pinned) {
+      matchedPinnedTargetIds.add(taskId);
+      recordProvenance(`${taskId}.pinned`, 'personal-perception', observedAt, false);
+    }
+    if (focused) {
+      matchedFocusScopeIds.add(taskId);
+      recordProvenance(`${taskId}.focusedScope`, 'personal-perception', observedAt, false);
+    }
+    if (highlightBadge) {
+      matchedHighlightedTaskTypes.add(task.taskType ?? task.kind);
+      recordProvenance(`${taskId}.highlightedTaskType`, 'personal-perception', observedAt, false);
+      pendingHighlightEvents.push({
+        eventIdPreferred: `EV-HL-${taskId}`,
+        label: `[${highlightBadge}] ${title}`
+      });
+    }
     recordProvenance(`${taskId}.title`, task.source.sourceInstanceId, observedAt, true);
     recordProvenance(`${taskId}.state`, task.source.sourceInstanceId, observedAt, true);
     entityIdMap[task.id] = Object.freeze({ kind: 'task', id: taskId, requirementId: '' });
     if (task.displayId) entityIdMap[task.displayId] = entityIdMap[task.id];
-    return Object.freeze({
-      id: taskId,
-      ...(task.taskType ? { taskType: task.taskType } : {}),
-      title,
-      state,
-      ...(plannedDate ? { plannedDate } : {}),
-      ...(actualDate ? { actualDate } : {}),
-      ownerIds: Object.freeze(ownerId ? [ownerId] : []),
-      dependsOn: Object.freeze([]),
-      relatedDocumentIds: Object.freeze([]),
-      evidenceIds: Object.freeze([]),
-      agentActivityIds: Object.freeze([]),
-      sourceInstanceId: task.source.sourceInstanceId,
-      groupKey: task.groupKey
+    const rank = pinned ? 2 : focused ? 1 : 0;
+    standaloneWithRank.push({
+      rank,
+      index: idx,
+      item: Object.freeze({
+        id: taskId,
+        ...(task.taskType ? { taskType: task.taskType } : {}),
+        title,
+        state,
+        ...(plannedDate ? { plannedDate } : {}),
+        ...(actualDate ? { actualDate } : {}),
+        ownerIds: Object.freeze(ownerId ? [ownerId] : []),
+        dependsOn: Object.freeze([]),
+        relatedDocumentIds: Object.freeze([]),
+        evidenceIds: Object.freeze([]),
+        agentActivityIds: Object.freeze([]),
+        sourceInstanceId: task.source.sourceInstanceId,
+        groupKey: task.groupKey
+      })
     });
-  });
+  }
+  standaloneWithRank.sort((a, b) => (b.rank - a.rank) || (a.index - b.index));
+  const standaloneTasks: NextGenStandaloneTask[] = standaloneWithRank.map(x => x.item);
 
   // 4) Build Phases & Tasks (phaseless requirements preserve empty `phases: []` when source has no phase)
   const projectedTaskByRawId = new Map<string, { id: string; requirementId: string; phaseId: string; phaseKind: PhaseKind }>();
@@ -463,6 +753,8 @@ export function projectEnterpriseToNextGen(
       relatedDocumentIds: string[];
       evidenceIds: string[];
       agentActivityIds: string[];
+      pinned: boolean;
+      focused: boolean;
     }
   >();
 
@@ -473,8 +765,10 @@ export function projectEnterpriseToNextGen(
     bucket: (typeof projectedReqOrder)[number];
     originalPlan: string;
     currentPlan: string;
-    coverage: 'complete' | 'partial' | 'unknown';
+    hasScheduleGap: boolean;
     limitations: string[];
+    orderRank: number;
+    originalIndex: number;
     phases: Array<{
       id: string;
       requirementId: string;
@@ -489,7 +783,7 @@ export function projectEnterpriseToNextGen(
     }>;
   }> = [];
 
-  for (const bucket of projectedReqOrder) {
+  for (const [reqIdx, bucket] of projectedReqOrder.entries()) {
     const limitations: string[] = [];
     const taskDates = bucket.tasks
       .map(t => coerceValidDate(t.plannedDate))
@@ -498,8 +792,15 @@ export function projectEnterpriseToNextGen(
     const resolvedPlan = bucket.plannedDate ?? taskDates.at(-1);
     const currentPlan = resolvedPlan ?? fallbackPlanDate;
     const originalPlan = currentPlan;
-    if (!resolvedPlan) {
+    const hasScheduleGap = !resolvedPlan;
+    if (hasScheduleGap) {
       limitations.push('来源未提供原始交付日期，暂按当前观察窗口展示。');
+    }
+    if (bucket.sourceInstanceId) {
+      const ownSkewMsg = clockSkewMessageBySource.get(bucket.sourceInstanceId);
+      if (ownSkewMsg && !limitations.includes(ownSkewMsg)) {
+        limitations.push(ownSkewMsg);
+      }
     }
 
     const grouped = new Map<PhaseKind, TaskCandidate[]>();
@@ -511,30 +812,77 @@ export function projectEnterpriseToNextGen(
     }
 
     // Only emit a phase when tasks exist OR the requirement explicitly declared a phase.
-    // Phaseless requirements keep `phases: []` instead of fabricating a synthetic default phase.
     if (grouped.size === 0 && bucket.raw?.state.phase && bucket.raw.state.phase.trim().length > 0) {
       const kind = normalizePhaseKind(bucket.raw.state.phase);
       grouped.set(kind, []);
     }
+
+    let childTaskPinned = false;
+    let childTaskFocused = false;
 
     const phases: (typeof reqShells)[number]['phases'] = [];
     for (const kind of PHASE_ORDER) {
       const phaseTasks = grouped.get(kind);
       if (!phaseTasks) continue;
       const phaseId = allocId(`PH-${bucket.id}-${kind}`, 'PH');
-      const taskIds: string[] = [];
+      const rankedTaskIds: Array<{ taskId: string; rank: number; idx: number }> = [];
       const builtTasks: NextGenTask[] = [];
-      for (const task of phaseTasks) {
+
+      for (const [tIdx, task] of phaseTasks.entries()) {
         const taskId = allocId(task.displayId ?? task.id, 'T');
         const ownerId = ensurePerson(task.ownerRef ?? bucket.ownerRef, 'engineering');
         const state = mapTaskState(task.state);
         const plannedDate = coerceValidDate(task.plannedDate) ?? (resolvedPlan ? currentPlan : undefined);
         const actualDate = coerceValidDate(task.actualDate);
+        const taskTitle = resolveAlias([taskId, task.id, task.displayId, task.source.externalId], task.title.trim() || taskId);
+        const taskPinned = isPinnedKey(taskId, task.id, task.displayId, task.source.externalId);
+        const taskFocused = matchesFocusFilter([
+          taskId,
+          task.id,
+          task.displayId,
+          task.title,
+          taskTitle,
+          task.taskType,
+          task.groupKey,
+          task.source.sourceInstanceId,
+          task.ownerRef
+        ]);
+        const highlightBadge = matchHighlightTaskType(task.taskType, task.kind);
+
+        if (taskPinned) {
+          childTaskPinned = true;
+          matchedPinnedTargetIds.add(taskId);
+          recordProvenance(`${taskId}.pinned`, 'personal-perception', observedAt, false);
+          pinnedLayerTargets.push({ requirementId: bucket.id, kind: 'task', id: taskId });
+        }
+        if (taskFocused || bucket.focused) {
+          if (taskFocused) {
+            childTaskFocused = true;
+            matchedFocusScopeIds.add(taskId);
+            recordProvenance(`${taskId}.focusedScope`, 'personal-perception', observedAt, false);
+          }
+          focusLayerTargets.push({ requirementId: bucket.id, kind: 'task', id: taskId });
+        }
+        if (bucket.pinned && !taskPinned) {
+          pinnedLayerTargets.push({ requirementId: bucket.id, kind: 'task', id: taskId });
+        }
+        if (highlightBadge) {
+          matchedHighlightedTaskTypes.add(task.taskType ?? task.kind);
+          recordProvenance(`${taskId}.highlightedTaskType`, 'personal-perception', observedAt, false);
+          highlightLayerTargets.push({ requirementId: bucket.id, kind: 'task', id: taskId });
+          pendingHighlightEvents.push({
+            eventIdPreferred: `EV-HL-${taskId}`,
+            label: `[${highlightBadge}] ${taskTitle}`,
+            requirementId: bucket.id,
+            objectId: taskId
+          });
+        }
+
         const mutable = {
           id: taskId,
           phaseId,
           requirementId: bucket.id,
-          title: task.title.trim() || taskId,
+          title: taskTitle,
           state,
           ...(plannedDate ? { plannedDate } : {}),
           ...(actualDate ? { actualDate } : {}),
@@ -542,22 +890,34 @@ export function projectEnterpriseToNextGen(
           dependsOn: [] as string[],
           relatedDocumentIds: [] as string[],
           evidenceIds: [] as string[],
-          agentActivityIds: [] as string[]
+          agentActivityIds: [] as string[],
+          pinned: taskPinned,
+          focused: taskFocused
         };
         taskMutableById.set(taskId, mutable);
-        projectedTaskByRawId.set(task.id, { id: taskId, requirementId: bucket.id, phaseId, phaseKind: kind });
+        const mappedInfo = { id: taskId, requirementId: bucket.id, phaseId, phaseKind: kind };
+        projectedTaskByRawId.set(task.id, mappedInfo);
+        projectedTaskByRawId.set(taskId, mappedInfo);
         if (task.displayId) {
-          projectedTaskByRawId.set(task.displayId, { id: taskId, requirementId: bucket.id, phaseId, phaseKind: kind });
+          projectedTaskByRawId.set(task.displayId, mappedInfo);
         }
+        projectedTaskByRawId.set(task.source.externalId, mappedInfo);
         entityIdMap[task.id] = Object.freeze({ kind: 'task', id: taskId, requirementId: bucket.id });
         if (task.displayId) entityIdMap[task.displayId] = entityIdMap[task.id];
         if (!primaryTaskByReq.has(bucket.id)) primaryTaskByReq.set(bucket.id, taskId);
         if (kind === 'verification' && !verificationTaskByReq.has(bucket.id)) {
           verificationTaskByReq.set(bucket.id, { taskId, phaseId });
         }
-        taskIds.push(taskId);
+        rankedTaskIds.push({
+          taskId,
+          rank: taskPinned ? 2 : taskFocused ? 1 : 0,
+          idx: tIdx
+        });
         builtTasks.push(mutable as unknown as NextGenTask);
       }
+
+      rankedTaskIds.sort((a, b) => (b.rank - a.rank) || (a.idx - b.idx));
+      const taskIds = rankedTaskIds.map(x => x.taskId);
 
       const phasePlannedDates = builtTasks.map(t => t.plannedDate).filter((d): d is string => Boolean(d)).sort();
       const phaseActualDates = builtTasks.map(t => t.actualDate).filter((d): d is string => Boolean(d)).sort();
@@ -593,15 +953,35 @@ export function projectEnterpriseToNextGen(
       });
     }
 
+    const effectivePinned = bucket.pinned || childTaskPinned;
+    const effectiveFocused = bucket.focused || childTaskFocused;
+    const orderRank = effectivePinned ? 2 : effectiveFocused ? 1 : 0;
+
     reqShells.push({
       bucket,
       originalPlan,
       currentPlan,
-      coverage: limitations.length > 0 ? 'partial' : 'complete',
+      hasScheduleGap,
       limitations,
+      orderRank,
+      originalIndex: reqIdx,
       phases
     });
   }
+
+  // Apply PER-002 pin-target & focus-filter prioritization to requirements order
+  reqShells.sort((a, b) => (b.orderRank - a.orderRank) || (a.originalIndex - b.originalIndex));
+
+  const reqShellById = new Map(reqShells.map(s => [s.bucket.id, s]));
+  const attachClockSkewToRequirement = (requirementId: string | undefined, sourceInstanceId: string): void => {
+    if (!requirementId) return;
+    const msg = clockSkewMessageBySource.get(sourceInstanceId);
+    if (!msg) return;
+    const shell = reqShellById.get(requirementId);
+    if (shell && !shell.limitations.includes(msg)) {
+      shell.limitations.push(msg);
+    }
+  };
 
   // Link direct relations & multi-hop chains to tasks
   for (const rel of snapshot.relations) {
@@ -626,17 +1006,53 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  const resolveAnchor = (rawId: string): { requirementId?: string; taskId?: string } => {
+  const resolveAnchor = (
+    rawId: string,
+    linkedKeys?: readonly string[]
+  ): { requirementId?: string; taskId?: string; allRequirementIds: readonly string[]; allTaskIds: readonly string[] } => {
+    const reqIds = new Set<string>();
+    const taskIds = new Set<string>();
+
     const directTaskId = linkedTaskByEntity.get(rawId);
     if (directTaskId) {
       const task = taskMutableById.get(directTaskId);
-      if (task) return { requirementId: task.requirementId, taskId: task.id };
+      if (task) {
+        reqIds.add(task.requirementId);
+        taskIds.add(task.id);
+      }
     }
     const directReqId = linkedReqByEntity.get(rawId);
     if (directReqId) {
-      return { requirementId: directReqId, taskId: primaryTaskByReq.get(directReqId) };
+      reqIds.add(directReqId);
+      const primaryTid = primaryTaskByReq.get(directReqId);
+      if (primaryTid && taskIds.size === 0) taskIds.add(primaryTid);
     }
-    return {};
+
+    for (const key of linkedKeys ?? []) {
+      const trimmed = key.trim();
+      if (!trimmed) continue;
+      const hitTask = projectedTaskByRawId.get(trimmed);
+      if (hitTask) {
+        taskIds.add(hitTask.id);
+        reqIds.add(hitTask.requirementId);
+      }
+      const hitReq = reqIdByLookup.get(trimmed);
+      if (hitReq) {
+        reqIds.add(hitReq);
+      }
+    }
+
+    const reqList = [...reqIds];
+    const taskList = [...taskIds];
+    const primaryReq = reqList[0];
+    const primaryTask = taskList[0] ?? (primaryReq ? primaryTaskByReq.get(primaryReq) : undefined);
+
+    return {
+      ...(primaryReq ? { requirementId: primaryReq } : {}),
+      ...(primaryTask ? { taskId: primaryTask } : {}),
+      allRequirementIds: reqList,
+      allTaskIds: taskList
+    };
   };
 
   // 5) Documents, Events, Evidence, TestSources, Edges
@@ -674,26 +1090,180 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  // 5a) Code Activities (GitLab / GitHub / Confluence / Mattermost)
+  // Emit PER-002 highlight-task-type signal events
+  for (const hl of pendingHighlightEvents) {
+    const eventId = allocId(hl.eventIdPreferred, 'EV');
+    events.push(
+      Object.freeze({
+        id: eventId,
+        type: 'task-highlight',
+        label: hl.label,
+        at: observedAt,
+        ...(hl.requirementId ? { requirementId: hl.requirementId } : {}),
+        ...(hl.objectId && usedIds.has(hl.objectId) ? { objectId: hl.objectId } : {}),
+        source: 'personal-perception'
+      })
+    );
+  }
+
+  // 5a-1) First-class DocumentCandidates (`correlation.documents`)
+  const projectedDocumentEntityIds = new Set<string>();
+  for (const doc of snapshotDocuments) {
+    const gk = getCandidateGroupKey(doc.groupKey, doc.rawMeta);
+    if ((gk && quarantinedSet.has(gk)) || isMutedSource(doc.sourceInstanceId)) continue;
+    projectedDocumentEntityIds.add(doc.entityId);
+
+    ensureSystem(doc.sourceInstanceId, doc.sourceInstanceId, doc.resourceType);
+    ensurePerson(doc.author, 'product');
+    const anchor = resolveAnchor(doc.entityId, doc.linkedEntityIds);
+    const at = coerceValidInstant(doc.updatedAt, observedAt) ?? observedAt;
+    const extId = typeof doc.rawMeta?.externalId === 'string' && doc.rawMeta.externalId.trim().length > 0
+      ? doc.rawMeta.externalId.trim()
+      : doc.entityId;
+    const rawDisplayId = typeof doc.rawMeta?.displayId === 'string' ? doc.rawMeta.displayId : undefined;
+    const docId = allocId(`DOC-${extId}`, 'DOC');
+    const docSkewSource = skewedEntitySourceById.get(doc.entityId);
+    if (docSkewSource) {
+      for (const reqId of anchor.allRequirementIds) {
+        attachClockSkewToRequirement(reqId, docSkewSource);
+      }
+      const skewMsg = clockSkewMessageBySource.get(docSkewSource);
+      if (skewMsg) recordProvenance(`${docId}.updatedAt`, doc.sourceInstanceId, at, false, skewMsg);
+    }
+
+    const links: string[] = [];
+    for (const reqId of anchor.allRequirementIds) {
+      if (usedIds.has(reqId)) links.push(reqId);
+    }
+    for (const tid of anchor.allTaskIds) {
+      if (usedIds.has(tid)) links.push(tid);
+    }
+    if (anchor.taskId && usedIds.has(anchor.taskId) && !links.includes(anchor.taskId)) {
+      links.push(anchor.taskId);
+    }
+
+    const docTitle = resolveAlias([docId, doc.entityId, rawDisplayId, extId], doc.title.trim() || docId);
+    const docSummary = doc.summary && doc.summary.trim().length > 0 ? doc.summary.trim() : undefined;
+    recordProvenance(`${docId}.title`, doc.sourceInstanceId, at, true);
+
+    documents.push(
+      Object.freeze({
+        id: docId,
+        title: docTitle,
+        kind: deriveDocumentKind(doc.resourceType),
+        version: formatDocumentVersion(doc.version ?? doc.source?.revision),
+        updatedAt: at,
+        ...(docSummary ? { text: docSummary } : {}),
+        links: Object.freeze([...new Set(links)])
+      })
+    );
+
+    const targetTasks = anchor.allTaskIds.length > 0
+      ? anchor.allTaskIds
+      : (anchor.taskId ? [anchor.taskId] : []);
+    for (const tid of targetTasks) {
+      const task = taskMutableById.get(tid);
+      if (task && !task.relatedDocumentIds.includes(docId)) {
+        task.relatedDocumentIds.push(docId);
+      }
+    }
+
+    if (anchor.requirementId) {
+      entityIdMap[doc.entityId] = Object.freeze({ kind: 'document', id: docId, requirementId: anchor.requirementId });
+      if (rawDisplayId) entityIdMap[rawDisplayId] = entityIdMap[doc.entityId];
+      for (const reqId of anchor.allRequirementIds) {
+        pushEdge(reqId, docId, 'references-document', '关联文档');
+      }
+    }
+  }
+
+  // 5a-2) First-class DiscussionCandidates (`correlation.discussions`)
+  const projectedDiscussionEntityIds = new Set<string>();
+  for (const disc of snapshotDiscussions) {
+    const gk = getCandidateGroupKey(disc.groupKey, disc.rawMeta);
+    if ((gk && quarantinedSet.has(gk)) || isMutedSource(disc.sourceInstanceId)) continue;
+    projectedDiscussionEntityIds.add(disc.entityId);
+
+    const sysId = ensureSystem(disc.sourceInstanceId, disc.sourceInstanceId, disc.resourceType);
+    ensurePerson(disc.author, 'engineering');
+    const anchor = resolveAnchor(disc.entityId, disc.linkedEntityIds);
+    const at = coerceValidInstant(disc.occurredAt, observedAt) ?? observedAt;
+    const extId = typeof disc.rawMeta?.externalId === 'string' && disc.rawMeta.externalId.trim().length > 0
+      ? disc.rawMeta.externalId.trim()
+      : disc.entityId;
+    const eventId = allocId(`EV-${disc.sourceInstanceId}-${extId}`, 'EV');
+
+    const discSkewSource = skewedEntitySourceById.get(disc.entityId);
+    if (discSkewSource) {
+      attachClockSkewToRequirement(anchor.requirementId, discSkewSource);
+      const skewMsg = clockSkewMessageBySource.get(discSkewSource);
+      if (skewMsg) recordProvenance(`${eventId}.at`, disc.sourceInstanceId, at, false, skewMsg);
+    }
+
+    const baseText = (disc.title || disc.body || extId).trim();
+    const channelPrefix = disc.channelName && disc.channelName.trim().length > 0 && !baseText.startsWith('[#')
+      ? `[#${disc.channelName.trim()}] `
+      : '';
+    const label = resolveAlias([eventId, disc.entityId, extId], `${channelPrefix}${baseText}`);
+    const objectId =
+      anchor.taskId && usedIds.has(anchor.taskId)
+        ? anchor.taskId
+        : anchor.requirementId && usedIds.has(anchor.requirementId)
+          ? anchor.requirementId
+          : undefined;
+
+    events.push(
+      Object.freeze({
+        id: eventId,
+        type: 'discussion',
+        label,
+        at,
+        ...(anchor.requirementId ? { requirementId: anchor.requirementId } : {}),
+        ...(objectId ? { objectId } : {}),
+        source: disc.sourceInstanceId
+      })
+    );
+
+    if (anchor.requirementId) {
+      entityIdMap[disc.entityId] = Object.freeze({ kind: 'event', id: eventId, requirementId: anchor.requirementId });
+      pushEdge(anchor.requirementId, sysId, 'uses-system');
+      if (anchor.taskId) {
+        pushEdge(anchor.taskId, eventId, 'discussed-in');
+      }
+    }
+  }
+
+  // 5b) Code Activities (GitLab / GitHub + backwards-compatible fallback for legacy `resourceType === 'confluence.page' | 'mattermost.post'`)
   for (const code of snapshot.codeActivities) {
     if (quarantinedSet.has(code.groupKey) || isMutedSource(code.source.sourceInstanceId)) continue;
+    if (projectedDocumentEntityIds.has(code.id) || projectedDiscussionEntityIds.has(code.id)) continue;
+
     const sysId = ensureSystem(code.source.sourceInstanceId, code.source.sourceInstanceId, code.source.resourceType);
     ensurePerson(code.authorRef, 'engineering');
     const anchor = resolveAnchor(code.id);
     const at = coerceValidInstant(code.mergedAt, observedAt) ?? observedAt;
     const displayTitle = (code.title ?? code.message ?? code.branch ?? code.source.externalId).trim();
+    const codeSkewSource = skewedEntitySourceById.get(code.id);
+    if (codeSkewSource) {
+      attachClockSkewToRequirement(anchor.requirementId, codeSkewSource);
+    }
 
-    if (isDocumentCodeActivity(code)) {
+    if (isLegacyDocumentCodeActivity(code)) {
       const docId = allocId(`DOC-${code.source.externalId}`, 'DOC');
+      if (codeSkewSource) {
+        const skewMsg = clockSkewMessageBySource.get(codeSkewSource);
+        if (skewMsg) recordProvenance(`${docId}.updatedAt`, code.source.sourceInstanceId, at, false, skewMsg);
+      }
       const links: string[] = [];
-      if (anchor.requirementId) links.push(anchor.requirementId);
-      if (anchor.taskId) links.push(anchor.taskId);
+      if (anchor.requirementId && usedIds.has(anchor.requirementId)) links.push(anchor.requirementId);
+      if (anchor.taskId && usedIds.has(anchor.taskId)) links.push(anchor.taskId);
+      const docTitle = resolveAlias([docId, code.id, code.source.externalId], displayTitle || docId);
       documents.push(
         Object.freeze({
           id: docId,
-          title: displayTitle || docId,
-          kind: 'confluence',
-          version: code.source.revision ?? 'v1',
+          title: docTitle,
+          kind: deriveDocumentKind(code.source.resourceType),
+          version: formatDocumentVersion(code.source.revision),
           updatedAt: at,
           links: Object.freeze([...new Set(links)])
         })
@@ -709,14 +1279,22 @@ export function projectEnterpriseToNextGen(
       continue;
     }
 
-    const eventType = isDiscussionCodeActivity(code) ? 'discussion' : 'code-activity';
+    const eventType = isLegacyDiscussionCodeActivity(code) ? 'discussion' : 'code-activity';
     const eventId = allocId(`EV-${code.source.sourceInstanceId}-${code.source.externalId}`, 'EV');
     const labelPrefix = code.branch ? `[${code.branch}] ` : '';
+    if (codeSkewSource) {
+      const skewMsg = clockSkewMessageBySource.get(codeSkewSource);
+      if (skewMsg) recordProvenance(`${eventId}.at`, code.source.sourceInstanceId, at, false, skewMsg);
+    }
+    const eventLabel = resolveAlias(
+      [eventId, code.id, code.source.externalId],
+      `${labelPrefix}${displayTitle || code.source.externalId}`
+    );
     events.push(
       Object.freeze({
         id: eventId,
         type: eventType,
-        label: `${labelPrefix}${displayTitle || code.source.externalId}`,
+        label: eventLabel,
         at,
         ...(anchor.requirementId ? { requirementId: anchor.requirementId } : {}),
         ...(anchor.taskId ? { objectId: anchor.taskId } : anchor.requirementId ? { objectId: anchor.requirementId } : {}),
@@ -750,21 +1328,26 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  // 5b) Delivery Records (Jenkins builds / deployments)
-  // Emitted as `delivery-build` events + linked evidence rather than immutable
-  // `testSources`/`verificationRuns`, so fail-closed revocation purge, scope
-  // edits, and adapter rollbacks never deadlock NextGen's monotonic test feed check.
+  // 5c) Delivery Records (Jenkins builds / deployments)
   for (const delivery of snapshot.deliveryRecords) {
     if (quarantinedSet.has(delivery.groupKey) || isMutedSource(delivery.source.sourceInstanceId)) continue;
     const sysId = ensureSystem(delivery.source.sourceInstanceId, delivery.source.sourceInstanceId, 'ci-cd');
     const anchor = resolveAnchor(delivery.id);
     const at = coerceValidInstant(delivery.observedAt, observedAt) ?? observedAt;
+    const deliverySkewSource = skewedEntitySourceById.get(delivery.id);
+    if (deliverySkewSource) {
+      attachClockSkewToRequirement(anchor.requirementId, deliverySkewSource);
+    }
     const verifyAnchor = anchor.requirementId ? verificationTaskByReq.get(anchor.requirementId) : undefined;
     const targetTask =
       (anchor.taskId ? taskMutableById.get(anchor.taskId) : undefined) ??
       (verifyAnchor ? taskMutableById.get(verifyAnchor.taskId) : undefined);
 
     const eventId = allocId(`EV-DEL-${delivery.source.sourceInstanceId}-${delivery.source.externalId}`, 'EV');
+    if (deliverySkewSource) {
+      const skewMsg = clockSkewMessageBySource.get(deliverySkewSource);
+      if (skewMsg) recordProvenance(`${eventId}.at`, delivery.source.sourceInstanceId, at, false, skewMsg);
+    }
     const envLabel = delivery.environment ? `[${delivery.environment}] ` : '';
     const statusLabel = delivery.status ? ` (${delivery.status})` : '';
     const deliveryTitle = `${delivery.jobName} #${delivery.source.externalId}`.trim();
@@ -811,7 +1394,7 @@ export function projectEnterpriseToNextGen(
     }
   }
 
-  // 5c) Cross-entity Resolved Relations -> Edges & Explicit Candidate Relations
+  // 5d) Cross-entity Resolved Relations -> Edges & Explicit Candidate Relations
   const candidateRelations: NextGenCandidateRelation[] = [];
   for (const rel of snapshot.relations) {
     if (rel.status === 'candidate') {
@@ -915,37 +1498,39 @@ export function projectEnterpriseToNextGen(
       id: shell.bucket.id,
       title: shell.bucket.title,
       lifecycle: shell.bucket.lifecycle,
-      coverage: shell.coverage,
+      coverage: shell.limitations.length > 0 ? ('partial' as const) : ('complete' as const),
       limitations: Object.freeze(shell.limitations),
       originalPlan,
       currentPlan,
-      scheduleCoverage: shell.limitations.length > 0 ? ('partial' as const) : ('complete' as const),
+      scheduleCoverage: shell.hasScheduleGap ? ('partial' as const) : ('complete' as const),
       changes,
       nextNode,
       phases: Object.freeze(phases)
     });
   });
 
-  // 7) Enterprise Calendar Days (statutory holiday / workday only; freeze/release windows stay in custom layers)
-  const calDaysByDate = new Map<string, NextGenCalendarDay>();
+  // 7) Enterprise Calendar Days (statutory holiday, workday, freeze, and release-window preserved!)
+  const calDaysByDate = new Map<string, { day: NextGenCalendarDay; precedence: number }>();
   for (const cal of calendars) {
+    if (quarantinedSet.has(cal.groupKey) || isMutedSource(cal.source.sourceInstanceId)) continue;
     for (const day of cal.days) {
-      if (day.kind !== 'holiday' && day.kind !== 'workday') continue;
       const validDate = parseNextGenDate(day.date);
-      if (!validDate || calDaysByDate.has(validDate)) continue;
-      calDaysByDate.set(
-        validDate,
-        Object.freeze({
-          date: validDate,
-          kind: day.kind,
-          label: day.label.trim() || (day.kind === 'holiday' ? '休' : '班')
-        })
-      );
+      if (!validDate) continue;
+      const precedence = calendarKindPrecedence(day.kind);
+      const existing = calDaysByDate.get(validDate);
+      if (existing && existing.precedence >= precedence) continue;
+      const mapped = mapCalendarDayToNextGen(validDate, day.kind, day.label);
+      calDaysByDate.set(validDate, { day: mapped, precedence });
+      if (day.kind === 'freeze' || day.kind === 'release-window') {
+        recordProvenance(`calendar:${validDate}`, cal.source.sourceInstanceId, observedAt, true);
+      }
     }
   }
-  const calendar = [...calDaysByDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const calendar = [...calDaysByDate.values()]
+    .map(entry => entry.day)
+    .sort((a, b) => a.date.localeCompare(b.date));
 
-  // 8) Project Custom Workbench Layers -> Equal-Citizen NextGenMapLayer[]
+  // 8) Project Custom Workbench Layers + PER-002 Personal Perception Layers -> Equal-Citizen NextGenMapLayer[]
   const reqTasksByReqId = new Map<string, string[]>();
   for (const r of requirements) {
     reqTasksByReqId.set(
@@ -955,9 +1540,18 @@ export function projectEnterpriseToNextGen(
   }
   const seenLayerIds = new Set<string>();
   const mapLayers: NextGenMapLayer[] = [];
-  for (const [index, layer] of projectedLayers.entries()) {
-    if (!layer.visible) continue;
-    let id = slugifyLayerId(layer.layerId, index);
+
+  const pushUniqueMapLayer = (
+    rawLayerId: string,
+    index: number,
+    label: string,
+    rawTargets: readonly Readonly<{
+      requirementId: string;
+      kind: 'task' | 'document' | 'event' | 'evidence' | 'activity';
+      id: string;
+    }>[]
+  ) => {
+    let id = slugifyLayerId(rawLayerId, index);
     let suffix = 2;
     while (seenLayerIds.has(id)) {
       id = `${id.slice(0, 74)}-${suffix++}`;
@@ -970,48 +1564,69 @@ export function projectEnterpriseToNextGen(
       id: string;
     }> = [];
     const targetDedup = new Set<string>();
-    const addTarget = (
-      requirementId: string,
-      kind: 'task' | 'document' | 'event' | 'evidence' | 'activity',
-      targetId: string
-    ) => {
-      if (!requirementId) return;
-      const key = `${requirementId}|${kind}|${targetId}`;
-      if (targetDedup.has(key)) return;
+    for (const t of rawTargets) {
+      if (!t.requirementId) continue;
+      const key = `${t.requirementId}|${t.kind}|${t.id}`;
+      if (targetDedup.has(key)) continue;
       targetDedup.add(key);
-      targets.push(Object.freeze({ requirementId, kind, id: targetId }));
-    };
+      targets.push(Object.freeze({ requirementId: t.requirementId, kind: t.kind, id: t.id }));
+    }
+    mapLayers.push(
+      Object.freeze({
+        id,
+        label: label.trim() || id,
+        targets: Object.freeze(targets)
+      })
+    );
+  };
+
+  for (const [index, layer] of projectedLayers.entries()) {
+    if (!layer.visible) continue;
+    const rawTargets: Array<{
+      requirementId: string;
+      kind: 'task' | 'document' | 'event' | 'evidence' | 'activity';
+      id: string;
+    }> = [];
 
     for (const item of layer.items) {
       const mapped = entityIdMap[item.id] ?? (item.displayId ? entityIdMap[item.displayId] : undefined);
       if (!mapped) continue;
       if (mapped.kind === 'requirement') {
         const reqTasks = reqTasksByReqId.get(mapped.id) ?? [];
-        for (const tid of reqTasks) addTarget(mapped.id, 'task', tid);
+        for (const tid of reqTasks) rawTargets.push({ requirementId: mapped.id, kind: 'task', id: tid });
       } else {
-        addTarget(mapped.requirementId, mapped.kind, mapped.id);
+        rawTargets.push({ requirementId: mapped.requirementId, kind: mapped.kind, id: mapped.id });
       }
     }
 
-    mapLayers.push(
-      Object.freeze({
-        id,
-        label: layer.title.trim() || id,
-        targets: Object.freeze(targets)
-      })
-    );
+    pushUniqueMapLayer(layer.layerId, index, layer.title, rawTargets);
   }
 
+  if (pinnedLayerTargets.length > 0) {
+    pushUniqueMapLayer('per-pinned-targets', mapLayers.length, '个人置顶关注', pinnedLayerTargets);
+  }
+  if (highlightLayerTargets.length > 0) {
+    pushUniqueMapLayer('per-highlight-task-type', mapLayers.length, '个人高亮任务类型', highlightLayerTargets);
+  }
+  if (focusLayerTargets.length > 0) {
+    pushUniqueMapLayer('per-focus-filter', mapLayers.length, '个人焦点范围', focusLayerTargets);
+  }
+
+  // 9) Source Freshness & KnowledgeGuard Quarantine DataQuality
   const freshSources: string[] = [];
   const staleSources: Array<{ source: string; lastObservedAt?: string; reason: string }> = [];
   if (options.sourceHealth && options.sourceHealth.length > 0) {
     for (const h of options.sourceHealth) {
       if (h.status === 'stale') {
+        const skewNote = clockSkewMessageBySource.get(h.source);
+        const baseReason = h.reason?.trim() || '来源暂时不可用，保留历史已提交事实';
+        const combinedReason =
+          skewNote && !baseReason.includes(skewNote) ? `${baseReason}；${skewNote}` : baseReason;
         staleSources.push(
           Object.freeze({
             source: h.source,
             ...(h.lastObservedAt ? { lastObservedAt: h.lastObservedAt } : {}),
-            reason: h.reason?.trim() || '来源暂时不可用，保留历史已提交事实'
+            reason: combinedReason
           })
         );
       } else if (h.status === 'fresh') {
@@ -1024,6 +1639,8 @@ export function projectEnterpriseToNextGen(
     for (const t of snapshot.tasks) observedSources.add(t.source.sourceInstanceId);
     for (const c of snapshot.codeActivities) observedSources.add(c.source.sourceInstanceId);
     for (const d of snapshot.deliveryRecords) observedSources.add(d.source.sourceInstanceId);
+    for (const doc of snapshotDocuments) observedSources.add(doc.sourceInstanceId);
+    for (const disc of snapshotDiscussions) observedSources.add(disc.sourceInstanceId);
     freshSources.push(...[...observedSources].sort());
   }
 
@@ -1041,6 +1658,88 @@ export function projectEnterpriseToNextGen(
       )
     )
   });
+
+  // 10) Honest Unread Notice Calculation from `options.seenReceipts`
+  let unreadNotices: readonly NextGenNotice[] | undefined;
+  if (options.seenReceipts !== undefined) {
+    const receipts = options.seenReceipts;
+    const currentRev = Math.max(1, Math.floor(options.sourceRevision));
+    const notices: NextGenNotice[] = [];
+
+    const readSeenRevision = (...keys: readonly (string | undefined)[]): number | undefined => {
+      let best: number | undefined;
+      for (const k of keys) {
+        if (!k) continue;
+        const rev = receipts.get(k);
+        if (typeof rev === 'number' && Number.isFinite(rev)) {
+          best = best === undefined ? rev : Math.max(best, rev);
+        }
+      }
+      return best;
+    };
+
+    for (const req of requirements) {
+      for (const [idx, ch] of req.changes.entries()) {
+        const changeId = `${req.id}/change/${idx}`;
+        const changeRev = ch.basis?.version ?? currentRev;
+        const seenRev = readSeenRevision(`change/${changeId}`, changeId, req.id);
+        if (seenRev === undefined || seenRev < changeRev) {
+          notices.push(
+            Object.freeze({
+              kind: 'change',
+              id: changeId,
+              receipt: `change/${changeId}@${changeRev}`
+            })
+          );
+        }
+      }
+    }
+
+    for (const doc of documents) {
+      const docRev = parseNumericVersion(doc.version, 1);
+      const seenRev = readSeenRevision(`document/${doc.id}`, doc.id, ...doc.links);
+      if (seenRev === undefined || seenRev < docRev) {
+        notices.push(
+          Object.freeze({
+            kind: 'document',
+            id: doc.id,
+            receipt: `document/${doc.id}@${docRev}`
+          })
+        );
+      }
+    }
+
+    for (const ev of events) {
+      if (ev.source === 'personal-perception') continue;
+      const evRev = ev.version ? parseNumericVersion(ev.version, 1) : 1;
+      const seenRev = readSeenRevision(`event/${ev.id}`, ev.id, ev.requirementId);
+      if (seenRev === undefined || seenRev < evRev) {
+        notices.push(
+          Object.freeze({
+            kind: 'event',
+            id: ev.id,
+            receipt: `event/${ev.id}@${evRev}`
+          })
+        );
+      }
+    }
+
+    for (const evid of evidence) {
+      const evidRev = evid.version ?? 1;
+      const seenRev = readSeenRevision(`evidence/${evid.id}`, evid.id, evid.requirementId);
+      if (seenRev === undefined || seenRev < evidRev) {
+        notices.push(
+          Object.freeze({
+            kind: 'evidence',
+            id: evid.id,
+            receipt: `evidence/${evid.id}@${evidRev}`
+          })
+        );
+      }
+    }
+
+    unreadNotices = Object.freeze(notices);
+  }
 
   const nextGenSnapshot: NextGenSourceSnapshot = Object.freeze({
     schema: 'worknerve.nextgen.source.v1',
@@ -1072,6 +1771,19 @@ export function projectEnterpriseToNextGen(
     snapshot: nextGenSnapshot,
     mapLayers: Object.freeze(mapLayers),
     ...(viewerPersonId ? { viewerPersonId } : {}),
+    ...(clockSkewWarnings.length > 0 ? { clockSkewWarnings: Object.freeze(clockSkewWarnings) } : {}),
+    ...(unreadNotices !== undefined
+      ? { unread: unreadNotices, unreadCount: unreadNotices.length }
+      : {}),
+    ...(matchedPinnedTargetIds.size > 0
+      ? { pinnedTargetIds: Object.freeze([...matchedPinnedTargetIds]) }
+      : {}),
+    ...(matchedHighlightedTaskTypes.size > 0
+      ? { highlightedTaskTypes: Object.freeze([...matchedHighlightedTaskTypes]) }
+      : {}),
+    ...(matchedFocusScopeIds.size > 0
+      ? { focusedScopeTargets: Object.freeze([...matchedFocusScopeIds]) }
+      : {}),
     entityIdMap: Object.freeze(entityIdMap)
   });
 }

@@ -1,9 +1,118 @@
 import { msg, term } from '../i18n/locale.ts';
 import type {
-  BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress
+  BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress,
+  NextGenFieldProvenance, NextGenHostArtifact, NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { icon } from '../shell/ui.ts';
+
+export type SessionBindTarget = Readonly<{
+  kind: 'requirement' | 'phase' | 'task';
+  id: string;
+  requirementId?: string;
+}>;
+
+export type SessionCarryOverMeta = Readonly<{
+  scope: 'target' | 'portfolio';
+  question: string;
+  briefSummary?: string;
+  dataQualityNote?: string;
+  highlightedTargets?: readonly Readonly<{
+    kind: string;
+    id: string;
+    requirementId?: string;
+    title: string;
+  }>[];
+}>;
+
+const OBSERVATION_WORKSPACE_TITLE = 'WorkNerve 业务观察';
+const WORKSHOP_DISCOVER_PROMPT =
+  '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。';
+const SNOOZE_STORAGE_KEY = 'worknerve.prospectiveSnooze.v1';
+const SNOOZE_TTL_MS = 3_600_000;
+const memorySnoozeMap = new Map<string, number>();
+
+function makeSnoozeKey(targetId: string, revision: string | number): string {
+  return `${targetId}@${revision}`;
+}
+
+function loadSnoozeRecords(): Record<string, number> {
+  const merged: Record<string, number> = {};
+  const now = Date.now();
+  for (const [k, until] of memorySnoozeMap) {
+    if (until > now) merged[k] = until;
+    else memorySnoozeMap.delete(k);
+  }
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const raw = window.sessionStorage.getItem(SNOOZE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, val] of Object.entries(parsed)) {
+            if (typeof val === 'number' && val > now) {
+              merged[k] = val;
+              memorySnoozeMap.set(k, val);
+            }
+          }
+        }
+      }
+    }
+  } catch { /* sessionStorage may be unavailable in headless or isolated contexts */ }
+  return merged;
+}
+
+function persistSnoozeRecords(records: Record<string, number>): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(SNOOZE_STORAGE_KEY, JSON.stringify(records));
+    }
+  } catch { /* in-memory fallback remains active */ }
+}
+
+export function snoozeTargetAlert(targetIds: readonly string[], revision: string | number, ttlMs = SNOOZE_TTL_MS): void {
+  const records = loadSnoozeRecords();
+  const until = Date.now() + ttlMs;
+  for (const id of targetIds) {
+    if (!id) continue;
+    const k = makeSnoozeKey(id, revision);
+    records[k] = until;
+    memorySnoozeMap.set(k, until);
+  }
+  persistSnoozeRecords(records);
+}
+
+export function unsnoozeTargetAlert(targetIds: readonly string[], revision: string | number): void {
+  const records = loadSnoozeRecords();
+  for (const id of targetIds) {
+    const k = makeSnoozeKey(id, revision);
+    delete records[k];
+    memorySnoozeMap.delete(k);
+  }
+  persistSnoozeRecords(records);
+}
+
+export function isTargetAlertSnoozed(targetId: string, revision: string | number): boolean {
+  if (!targetId) return false;
+  const records = loadSnoozeRecords();
+  const until = records[makeSnoozeKey(targetId, revision)];
+  return typeof until === 'number' && until > Date.now();
+}
+
+function formatCompactTime(iso?: string): string {
+  if (!iso) return '';
+  const cleaned = iso.replace('T', ' ');
+  return cleaned.length >= 16 ? cleaned.slice(0, 16) : cleaned;
+}
+
+function humanizeProvenanceField(field: string): string {
+  if (!field) return msg('实体');
+  if (field === 'title') return msg('标题');
+  if (field === 'plannedDate') return msg('计划日期');
+  if (field === 'actualDate') return msg('实际日期');
+  if (field === 'state') return msg('状态');
+  return field;
+}
 
 type Choice = NativeAddress & { title: string };
 type Preview = { operation: BindingAction | 'discard'; ticket: string; target?: BindingLabel };
@@ -21,6 +130,11 @@ export type NativeUI = ReturnType<typeof createNativeUI>;
 const key = (a: NativeAddress) => JSON.stringify([a.workspaceId, a.sessionId]);
 const short = (id: string) => id.replace(/^session-/, '').slice(0, 8);
 const plain = (t: BusinessTarget): BusinessTarget => ({ kind: t.kind, id: t.id, requirementId: t.requirementId });
+const wireTarget = (t: SessionBindTarget): BusinessTarget => ({
+  kind: t.kind,
+  id: t.id,
+  requirementId: t.requirementId || t.id
+});
 const same = (t: BusinessTarget, other: BusinessTarget) => t.kind === other.kind && t.id === other.id && t.requirementId === other.requirementId;
 const names = { focus: '设为主目标', attach: '只关联', clear: '取消主目标', detach: '解除关联', discard: '解除不可用关联' };
 const display = (label: BindingLabel) => label.reference ? label.reference.source + ' · ' + label.reference.number
@@ -34,6 +148,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   const sessions = ctx.sessions.list, spaces = ctx.workspaces.list;
   const exit = () => ctx.layout.selectPanel(null);
   let locate: (BusinessTarget & { from: string }) | undefined;
+  let liveSnapshot: NextGenWorkspaceSnapshot | null = null;
+  const snapshotListeners = new Set<() => void>();
+  function syncSnapshot(next: NextGenWorkspaceSnapshot | null) {
+    if (liveSnapshot === next) return;
+    liveSnapshot = next;
+    for (const fn of [...snapshotListeners]) fn();
+  }
+  const subscribeSnapshot = (fn: () => void) => {
+    snapshotListeners.add(fn);
+    return () => { snapshotListeners.delete(fn); };
+  };
+  const getLiveSnapshot = () => liveSnapshot;
   function choice(): Choice | undefined {
     const active = Object.values(sessions.getSnapshot().byId).filter((s: any) => s.retainedBy?.mainView > 0) as { id: string }[];
     const list = spaces.getSnapshot();
@@ -306,6 +432,49 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     }
   }
 
+  function findLocalObservationWorkspaceId(): string | undefined {
+    const list = listDshWorkspaces();
+    return list.find(
+      w => w.title === OBSERVATION_WORKSPACE_TITLE || w.title.includes('业务观察')
+    )?.workspaceId;
+  }
+
+  async function resolveObservationWorkspaceId(
+    promptText?: string,
+    target?: SessionBindTarget
+  ): Promise<string | undefined> {
+    const wsList = listDshWorkspaces();
+    try {
+      const res = await fetch(base + '/suggest-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          ...(promptText ? { prompt: promptText } : {}),
+          ...(target ? {
+            targetId: target.id,
+            targetKind: target.kind,
+            ...(target.requirementId ? { requirementId: target.requirementId } : {}),
+            ...(target.kind === 'task' ? { taskId: target.id } : {})
+          } : {}),
+          ...(wsList.length > 0 ? { workspaces: wsList } : {})
+        })
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && typeof data === 'object') {
+          if (typeof data.observationWorkspaceId === 'string' && data.observationWorkspaceId) {
+            return data.observationWorkspaceId;
+          }
+          if (typeof data.workspaceId === 'string' && data.workspaceId) {
+            return data.workspaceId;
+          }
+        }
+      }
+    } catch { /* fallback to local workspace list */ }
+    return findLocalObservationWorkspaceId();
+  }
+
   async function launchBoundSession(target: BusinessTarget, workspaceId: string, promptText?: string) {
     try {
       await fetch(base + '/pending-bind', {
@@ -323,29 +492,52 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     );
   }
 
-  async function startSession(workspaceId: string | undefined, promptText: string, target?: BusinessTarget) {
-    if (workspaceId && target) {
-      try {
-        await fetch(base + '/pending-bind', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
-          cache: 'no-store',
-          body: JSON.stringify({ workspaceId, target: plain(target) })
-        });
-      } catch { /* non-fatal */ }
+  async function startSession(
+    workspaceId: string | undefined,
+    promptText: string,
+    target?: SessionBindTarget,
+    carryOver?: SessionCarryOverMeta
+  ) {
+    const resolvedWorkspaceId = workspaceId || (await resolveObservationWorkspaceId(promptText, target));
+    const portfolioTargets: BusinessTarget[] = (carryOver?.highlightedTargets ?? [])
+      .filter(t => t.kind === 'requirement' || t.kind === 'phase' || t.kind === 'task' || t.kind === 'standalone-task')
+      .map(t => ({
+        kind: (t.kind === 'standalone-task' ? 'task' : t.kind) as BusinessTarget['kind'],
+        id: t.id,
+        requirementId: t.requirementId || t.id
+      }));
+
+    if (resolvedWorkspaceId && (target || portfolioTargets.length > 0 || carryOver)) {
+      const bindPayload: Record<string, unknown> = {
+        workspaceId: resolvedWorkspaceId,
+        ...(target ? { target: wireTarget(target) } : {}),
+        ...(portfolioTargets.length > 0 ? { targets: portfolioTargets } : {}),
+        ...(carryOver ? { carryOver } : {})
+      };
+      if (target || portfolioTargets.length > 0) {
+        try {
+          await fetch(base + '/pending-bind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
+            cache: 'no-store',
+            body: JSON.stringify(bindPayload)
+          });
+        } catch { /* non-fatal */ }
+      }
     }
     exit();
     const cleaned = promptText.trim();
     ctx.uiWorkspace?.startSession?.(
-      workspaceId,
+      resolvedWorkspaceId,
       cleaned ? { prompt: cleaned, whenDraftExists: 'replace' } : undefined
     );
   }
 
-  function startWorkshopChat() {
+  async function startWorkshopChat() {
+    const obsWorkspaceId = await resolveObservationWorkspaceId(WORKSHOP_DISCOVER_PROMPT);
     exit();
-    ctx.uiWorkspace?.startSession?.(undefined, {
-      prompt: '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。',
+    ctx.uiWorkspace?.startSession?.(obsWorkspaceId, {
+      prompt: WORKSHOP_DISCOVER_PROMPT,
       whenDraftExists: 'replace'
     });
   }
@@ -433,11 +625,131 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function Inspector({ target }: { target: BusinessTarget }) {
     const [expanded, toggle] = React.useState(false);
+    const liveSnap = React.useSyncExternalStore(subscribeSnapshot, getLiveSnapshot);
+    const [fetchedSnap, setFetchedSnap] = React.useState<NextGenWorkspaceSnapshot | null>(null);
+
+    React.useEffect(() => {
+      if (liveSnap) return;
+      const ac = new AbortController();
+      void fetch(base + '/workspace', { cache: 'no-store', signal: ac.signal })
+        .then(r => (r.ok ? r.json() : null))
+        .then((body: any) => {
+          if (!ac.signal.aborted && body?.status === 'ok' && body.snapshot) {
+            setFetchedSnap(body.snapshot as NextGenWorkspaceSnapshot);
+          }
+        })
+        .catch(() => {});
+      return () => ac.abort();
+    }, [liveSnap, target.id]);
+
+    const snap = liveSnap ?? fetchedSnap;
+
+    const matchedArtifacts: readonly NextGenHostArtifact[] = (() => {
+      const all = snap?.hostArtifacts;
+      if (!all || all.length === 0) return [];
+      const matchingIds = new Set<string>([target.id]);
+      if (target.kind === 'requirement') {
+        const req = snap?.requirements.find(r => r.id === target.id);
+        if (req) {
+          for (const ph of req.phases) {
+            matchingIds.add(ph.id);
+            for (const tk of ph.tasks) matchingIds.add(tk.id);
+          }
+        }
+      } else if (target.kind === 'phase') {
+        const req = snap?.requirements.find(r => r.id === target.requirementId);
+        const ph = req?.phases.find(p => p.id === target.id);
+        if (ph) {
+          for (const tk of ph.tasks) matchingIds.add(tk.id);
+        }
+      }
+      const seen = new Set<string>();
+      const out: NextGenHostArtifact[] = [];
+      for (const art of all) {
+        if (!matchingIds.has(art.targetId) || seen.has(art.id)) continue;
+        seen.add(art.id);
+        out.push(art);
+      }
+      out.sort((a, b) => (b.observedAt ?? '').localeCompare(a.observedAt ?? ''));
+      return out;
+    })();
+
+    const matchedProvenance: Array<{ field: string; entry: NextGenFieldProvenance }> = (() => {
+      const provMap = snap?.provenance;
+      if (!provMap) return [];
+      const prefix = target.id + '.';
+      const rows: Array<{ field: string; entry: NextGenFieldProvenance }> = [];
+      for (const [k, entry] of Object.entries(provMap)) {
+        if (!entry) continue;
+        if (k === target.id) {
+          rows.push({ field: '', entry });
+        } else if (k.startsWith(prefix)) {
+          rows.push({ field: k.slice(prefix.length), entry });
+        }
+      }
+      return rows;
+    })();
+
+    const uniqueProvSources = [...new Set(matchedProvenance.map(p => p.entry.source).filter(Boolean))];
+
     return h('section', { className: 'wn-link-panel' },
+      h('style', null, styles),
       h('button', { type: 'button', className: 'wn-locate', 'aria-expanded': expanded, 'data-associate': target.id,
         onClick: () => toggle(v => !v) }, icon(h, 'link'), msg('关联会话'), icon(h, expanded ? 'chevron-up' : 'chevron-down')),
       expanded && h(Panel, { target }),
-      h(NewSessionLauncher, { target }));
+      h(NewSessionLauncher, { target }),
+      matchedArtifacts.length > 0 && h('div', {
+        className: 'wn-insp-artifacts',
+        'data-inspector-host-artifacts': target.id
+      },
+        h('div', { className: 'wn-insp-art-head' },
+          h('strong', null, `${msg('本机执行痕迹')} (${matchedArtifacts.length})`),
+          h('span', {
+            className: 'wn-insp-nonauth',
+            'data-non-authoritative-badge': ''
+          }, msg('本机执行痕迹 · 非企业正式完成'))),
+        h('div', { className: 'wn-insp-art-list' },
+          matchedArtifacts.map(art =>
+            h('div', {
+              key: art.id,
+              className: 'wn-insp-art-row',
+              'data-inspector-host-artifact': art.kind,
+              'data-artifact-kind': art.kind
+            },
+              h('span', { className: 'wn-brief-clue' }, art.kind),
+              h('span', { className: 'wn-insp-art-label' },
+                art.label + (art.ref ? ` (${art.ref})` : ''),
+                art.targetId !== target.id && h('em', { className: 'wn-insp-art-child' }, ` · ${art.targetId}`)),
+              art.observedAt && h('time', {
+                className: 'wn-insp-art-time',
+                dateTime: art.observedAt
+              }, formatCompactTime(art.observedAt)))))),
+      matchedProvenance.length > 0 && h('details', {
+        className: 'wn-prov-details',
+        'data-inspector-provenance': target.id
+      },
+        h('summary', null,
+          h('span', null, msg('来源溯源')),
+          uniqueProvSources.length > 0 && h('small', { className: 'wn-prov-sources' }, uniqueProvSources.join(', '))),
+        h('div', { className: 'wn-prov-list' },
+          matchedProvenance.map(({ field, entry }) =>
+            h('div', {
+              key: field || '_entity',
+              className: 'wn-prov-row',
+              'data-provenance-field': field || 'entity'
+            },
+              h('div', { className: 'wn-prov-row-top' },
+                h('strong', null, humanizeProvenanceField(field)),
+                h('span', { className: 'wn-prov-src' }, entry.source),
+                h('span', { className: 'wn-brief-pill ' + (entry.authoritative ? 'ok' : '') },
+                  entry.authoritative ? msg('权威源') : msg('辅助参考'))),
+              h('div', { className: 'wn-prov-row-sub' },
+                entry.observedAt && h('time', { dateTime: entry.observedAt }, formatCompactTime(entry.observedAt)),
+                entry.ruleVersion && h('span', null,
+                  entry.ruleVersion.includes('@') || /^v/i.test(entry.ruleVersion)
+                    ? entry.ruleVersion
+                    : `v${entry.ruleVersion}`),
+                entry.conflict && h('span', { className: 'wn-prov-conflict' }, entry.conflict)))))));
   }
 
   type HostArtifactItem = {
@@ -518,6 +830,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const [fbSummary, setFbSummary] = React.useState('');
     const [fbGroupKey, setFbGroupKey] = React.useState('');
     const [fbNotice, setFbNotice] = React.useState<string | null>(null);
+    const [snoozeTick, bumpSnooze] = React.useState(0);
+    void snoozeTick;
 
     React.useEffect(() => {
       if (!sessionId) return;
@@ -663,23 +977,49 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const pendingRecs = recognitions.filter(r => !r.alreadyBound);
     const currentSessionRecs = pendingRecs.filter(r => r.sessionId === sessionId);
     const otherSessionRecs = pendingRecs.filter(r => r.sessionId !== sessionId);
+    const briefAlertTargetId = brief.bound ? brief.primary.id : (sessionId || 'session');
+    const briefRevisionKey = `${staleSources.length}:${quarantinedGroups.length}:${brief.bound ? (brief.requirement?.rescheduleCount ?? 0) : pendingRecs.length}`;
+    const isQualitySnoozed = isTargetAlertSnoozed(briefAlertTargetId, briefRevisionKey);
 
-    const qualityBadges = (staleSources.length > 0 || quarantinedGroups.length > 0) && h('div', {
-      className: 'wn-brief-quality',
-      'data-brief-data-quality': ''
-    },
-      staleSources.map(s => h('span', {
-        key: 'stale:' + s.source,
-        className: 'wn-brief-pill warn',
-        'data-quality-badge': 'stale',
-        title: s.reason
-      }, `陈旧: ${s.source}`)),
-      quarantinedGroups.map(q => h('span', {
-        key: 'quar:' + q.groupKey,
-        className: 'wn-brief-pill err',
-        'data-quality-badge': 'quarantined',
-        title: q.reason
-      }, `隔离: ${q.groupKey}`)));
+    const qualityBadges = (staleSources.length > 0 || quarantinedGroups.length > 0) && (
+      isQualitySnoozed
+        ? h('div', { className: 'wn-brief-snooze-bar', 'data-brief-snoozed': '' },
+            h('small', { className: 'wn-brief-muted' }, msg('已暂缓提醒')),
+            h('button', {
+              type: 'button',
+              className: 'wn-brief-batch-btn',
+              'data-brief-unsnooze': '',
+              onClick: () => {
+                unsnoozeTargetAlert([briefAlertTargetId], briefRevisionKey);
+                bumpSnooze(n => n + 1);
+              }
+            }, msg('恢复提醒')))
+        : h('div', {
+            className: 'wn-brief-quality',
+            'data-brief-data-quality': ''
+          },
+            staleSources.map(s => h('span', {
+              key: 'stale:' + s.source,
+              className: 'wn-brief-pill warn',
+              'data-quality-badge': 'stale',
+              title: s.reason
+            }, `陈旧: ${s.source}`)),
+            quarantinedGroups.map(q => h('span', {
+              key: 'quar:' + q.groupKey,
+              className: 'wn-brief-pill err',
+              'data-quality-badge': 'quarantined',
+              title: q.reason
+            }, `隔离: ${q.groupKey}`)),
+            h('button', {
+              type: 'button',
+              className: 'wn-brief-batch-btn',
+              'data-brief-snooze': '',
+              onClick: () => {
+                snoozeTargetAlert([briefAlertTargetId], briefRevisionKey);
+                bumpSnooze(n => n + 1);
+              }
+            }, msg('暂缓 1 小时')))
+    );
 
     const renderRecognitionBlock = (items: readonly SessionRecognitionItem[], title: string) =>
       items.length > 0 && h('div', { className: 'wn-brief-block wn-brief-suggests', 'data-session-recognition-list': '' },
@@ -1166,7 +1506,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   }, BusinessBriefSection));
 
   return {
-    exit, Inspector, startWorkshopChat, startSession, listWorkspaces: listDshWorkspaces,
+    exit, Inspector, startWorkshopChat, startSession, syncSnapshot, listWorkspaces: listDshWorkspaces,
     destination() {
       const pending = locate;
       locate = undefined;
@@ -1250,4 +1590,26 @@ const styles = `
 .wn-brief-suggest .wn-new-sess-btn { justify-self:start; padding:4px 9px !important; font-size:11.5px }
 .wn-brief-pick { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 0; font-size:12px; border-top:1px solid color-mix(in srgb,currentColor 6%,transparent) }
 .wn-brief-pick:first-of-type { border-top:0 }
+.wn-brief-snooze-bar { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:3px 7px; border-radius:6px; background:color-mix(in srgb,currentColor 4%,transparent) }
+.wn-insp-artifacts { margin-top:8px; padding:9px 10px; border-radius:9px; border:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 2.5%,transparent); display:grid; gap:7px; font-size:12px }
+.wn-insp-art-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap }
+.wn-insp-art-head strong { font-size:12px; font-weight:600 }
+.wn-insp-nonauth { padding:1px 6px; border-radius:5px; font-size:10.5px; font-weight:560; background:color-mix(in srgb,var(--warning,#b45309) 12%,transparent); color:var(--warning,#b45309) }
+.wn-insp-art-list { display:grid; gap:5px }
+.wn-insp-art-row { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; font-size:12px; line-height:1.4 }
+.wn-insp-art-label { flex:1 1 auto; min-width:0; overflow-wrap:anywhere }
+.wn-insp-art-child { font-style:normal; opacity:.68; font-size:11px }
+.wn-insp-art-time { flex:none; font-size:11px; opacity:.64; font-variant-numeric:tabular-nums }
+.wn-prov-details { margin-top:8px; padding:8px 10px; border-radius:9px; border:1px solid color-mix(in srgb,currentColor 9%,transparent); background:color-mix(in srgb,currentColor 2%,transparent); font-size:12px }
+.wn-prov-details summary { cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; font-weight:560; opacity:.82 }
+.wn-prov-details summary::-webkit-details-marker { display:none }
+.wn-prov-details summary:hover { opacity:1 }
+.wn-prov-sources { font-size:11px; opacity:.68; font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.wn-prov-list { display:grid; gap:6px; margin-top:8px; padding-top:8px; border-top:1px solid color-mix(in srgb,currentColor 8%,transparent) }
+.wn-prov-row { display:grid; gap:2px }
+.wn-prov-row-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+.wn-prov-row-top strong { font-size:11.5px; font-weight:560 }
+.wn-prov-src { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; opacity:.8 }
+.wn-prov-row-sub { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; opacity:.68; font-variant-numeric:tabular-nums }
+.wn-prov-conflict { color:var(--warning,#b45309); opacity:1 }
 `;

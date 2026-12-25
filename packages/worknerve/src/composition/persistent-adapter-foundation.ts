@@ -5,23 +5,44 @@ import {
   type AdapterCapabilityKey,
   type AdapterPlugin,
   type AdapterResult,
+  type ArchivedAssetManifestRecord,
+  type AssetHistoryEntry,
+  type AssetRevisionImpact,
   type CalendarCandidate,
   type CodeActivityCandidate,
   type CorrelationExtractor,
   type CustomLayerSpec,
   type DeliveryRecordCandidate,
+  type DiscussionCandidate,
+  type DocumentCandidate,
+  type FeedbackTriageEntry,
+  type HostArtifactEntry,
   type LinkHint,
   type MappingOutput,
+  type NormalizedEntityKind,
+  type PerceptionRuleEntry,
+  type QuarantineRecordEntry,
   type ReadRequest,
   type RequirementCandidate,
+  type ScheduleHistoryEntry,
+  type SeenReceiptRecord,
+  type SessionBindingRecord,
+  type SourceCheckpointEntry,
+  type SourceHealthEntry,
   type SourceTopologyInstance,
   type TaskCandidate,
   type TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
+import type { NextGenChange } from '@worknerve/contracts/nextgen';
 import {
   createCorrelationEngine,
+  shouldOverwriteEntity,
   type CorrelationSnapshot
 } from '../domains/adapter/correlation-engine.ts';
+import {
+  projectEnterpriseToNextGen,
+  type EnterpriseScheduleHistoryEntry
+} from '../domains/adapter/enterprise-nextgen-projector.ts';
 import {
   projectCustomLayers,
   type ProjectedLayerView
@@ -31,26 +52,29 @@ import type {
   ScopedTransportRequest
 } from '../domains/adapter/plugin-registry.ts';
 import {
+  evaluateKnowledgeGuardTransition,
+  isQuarantineBlocking
+} from '../domains/evolution/index.ts';
+import {
   computeManifestDigest,
   type ExternalApprovalRecord,
+  type InstalledAssetPackage,
   type ProjectedContextAssets
 } from '../domains/integration/asset-registry.ts';
 import {
   DEFAULT_CHECKPOINT_SCOPE_KEY,
-  type PersistedAssetHistoryRecord,
-  type PersistedFeedbackRecord,
-  type PersistedHostArtifactRecord,
-  type PersistedPerceptionRuleRecord,
-  type PersistedQuarantineRecord,
-  type PersistedScheduleHistoryRecord,
-  type PersistedSourceCheckpoint,
-  type PersistedSourceHealthRecord,
-  type PersistedSyncedEntityInput,
-  type PersistedSyncedLinkHintInput
+  type SyncedEntityInput,
+  type SyncedLinkHintInput
 } from '../infrastructure/adapter-foundation-store.ts';
 import { openAdapterFoundationStore } from '../infrastructure/sqlite-foundation.ts';
+import { createRevisionJournal } from '../kernels/reactive/index.ts';
+import {
+  assertEpochFence,
+  EpochFenceError
+} from '../kernels/transaction/index.ts';
 import {
   createAdapterFoundation,
+  type BrokerGrantInfo,
   type StoredPersonalCredential
 } from './adapter-foundation.ts';
 
@@ -80,14 +104,7 @@ export type InstalledPackageSummary = Readonly<{
   manifest: TrustedAssetPackageManifest;
 }>;
 
-export type SubjectGrantInfo = Readonly<{
-  subject: string;
-  active: boolean;
-  accessEpoch: string;
-  generation: string;
-  accessEpochNumber: number;
-  generationNumber: number;
-}>;
+export type SubjectGrantInfo = BrokerGrantInfo;
 
 export type LocalCredentialStatusSummary = Readonly<{
   mode: 'token' | 'browser-session';
@@ -95,13 +112,22 @@ export type LocalCredentialStatusSummary = Readonly<{
   expiresAt?: string;
 }>;
 
-export type PersistentAdapterFoundation = Awaited<ReturnType<typeof openPersistentAdapterFoundation>>;
+export type StagedAssetPackageInstall = Readonly<{
+  digest: string;
+  installed: InstalledAssetPackage;
+  revisionImpact?: AssetRevisionImpact;
+  commit: () => Readonly<{
+    installed: InstalledAssetPackage;
+    revisionImpact?: AssetRevisionImpact;
+  }>;
+}>;
 
-type InternalGrantState = {
-  active: boolean;
-  accessEpoch: number;
-  generation: number;
-};
+export type EpochFenceInput = Readonly<{
+  accessEpoch: string;
+  generation: string;
+}>;
+
+export type PersistentAdapterFoundation = Awaited<ReturnType<typeof openPersistentAdapterFoundation>>;
 
 type SubjectHydratedState = {
   engine: ReturnType<typeof createCorrelationEngine>;
@@ -148,9 +174,13 @@ function parseStoredCredential(
     }
     return Object.freeze({ mode: 'token', secret: rec.secret });
   }
-  if (rec.mode !== 'browser-session' ||
-      typeof rec.cookieHeader !== 'string' || rec.cookieHeader.length === 0 ||
-      typeof rec.expiresAt !== 'string' || rec.expiresAt.length === 0) {
+  if (
+    rec.mode !== 'browser-session' ||
+    typeof rec.cookieHeader !== 'string' ||
+    rec.cookieHeader.length === 0 ||
+    typeof rec.expiresAt !== 'string' ||
+    rec.expiresAt.length === 0
+  ) {
     throw new Error(`Invalid browser-session credential payload in ${label}`);
   }
   if (expiresAt !== null && expiresAt !== rec.expiresAt) {
@@ -163,7 +193,11 @@ function parseStoredCredential(
   });
 }
 
-function serializeEntity(entity: { kind: PersistedSyncedEntityInput['entityKind']; id: string; source: { sourceInstanceId: string } }): PersistedSyncedEntityInput {
+function serializeStandardEntity(entity: {
+  kind: SyncedEntityInput['entityKind'];
+  id: string;
+  source: { sourceInstanceId: string };
+}): SyncedEntityInput {
   return Object.freeze({
     entityKind: entity.kind,
     entityId: entity.id,
@@ -172,24 +206,103 @@ function serializeEntity(entity: { kind: PersistedSyncedEntityInput['entityKind'
   });
 }
 
-function serializeLinkHint(hint: LinkHint): PersistedSyncedLinkHintInput {
+function serializeDocOrDiscussion(
+  entity: DocumentCandidate | DiscussionCandidate
+): SyncedEntityInput {
+  const entityId = entity.entityId || entity.id || '';
+  const sourceInstanceId = entity.source?.sourceInstanceId ?? entity.sourceInstanceId;
+  return Object.freeze({
+    entityKind: entity.kind,
+    entityId,
+    sourceInstanceId,
+    payloadJson: JSON.stringify(entity)
+  });
+}
+
+function serializeLinkHint(hint: LinkHint): SyncedLinkHintInput {
   return Object.freeze({
     hintId: hint.hintId,
     payloadJson: JSON.stringify(hint)
   });
 }
 
+function shouldOverwriteDocOrDisc<
+  T extends DocumentCandidate | DiscussionCandidate
+>(existing: T | undefined, incoming: T): boolean {
+  if (!existing) return true;
+  const exRev =
+    existing.source?.revision ??
+    (existing.kind === 'work.document' ? (existing.version ?? existing.updatedAt) : existing.occurredAt);
+  const inRev =
+    incoming.source?.revision ??
+    (incoming.kind === 'work.document' ? (incoming.version ?? incoming.updatedAt) : incoming.occurredAt);
+  return shouldOverwriteEntity(
+    { source: { ...(exRev !== undefined ? { revision: exRev } : {}) } },
+    { source: { ...(inRev !== undefined ? { revision: inRev } : {}) } }
+  );
+}
+
+function defaultEntityKindsForCapability(
+  capabilityKey: AdapterCapabilityKey,
+  mapped: MappingOutput
+): readonly NormalizedEntityKind[] {
+  const kinds = new Set<NormalizedEntityKind>();
+  if (capabilityKey === 'requirements.read') {
+    kinds.add('work.requirement');
+  } else if (capabilityKey === 'tasks.read') {
+    kinds.add('work.task');
+    kinds.add('work.defect');
+    kinds.add('work.incident');
+    kinds.add('work.change');
+  } else if (capabilityKey === 'code.read') {
+    kinds.add('code.branch');
+    kinds.add('code.commit');
+    kinds.add('code.merge-request');
+  } else if (capabilityKey === 'deployments.read') {
+    kinds.add('delivery.build');
+    kinds.add('delivery.deployment');
+  } else if (capabilityKey === 'calendar.read' || capabilityKey === 'calendar.subscribe') {
+    kinds.add('calendar.window');
+  }
+  for (const r of mapped.requirements ?? []) kinds.add(r.kind);
+  for (const t of mapped.tasks ?? []) kinds.add(t.kind);
+  for (const c of mapped.codeActivities ?? []) kinds.add(c.kind);
+  for (const d of mapped.deliveryRecords ?? []) kinds.add(d.kind);
+  for (const cal of mapped.calendars ?? []) kinds.add(cal.kind);
+  for (const doc of mapped.documents ?? []) kinds.add(doc.kind);
+  for (const disc of mapped.discussions ?? []) kinds.add(disc.kind);
+  return Object.freeze([...kinds]);
+}
+
+function collectVerifiedGroupKeysFromAccepted(params: Readonly<{
+  requirements: readonly RequirementCandidate[];
+  tasks: readonly TaskCandidate[];
+  codeActivities: readonly CodeActivityCandidate[];
+  deliveryRecords: readonly DeliveryRecordCandidate[];
+  calendars: readonly CalendarCandidate[];
+  documents: readonly DocumentCandidate[];
+  discussions: readonly DiscussionCandidate[];
+}>): ReadonlySet<string> {
+  const groups = new Set<string>();
+  for (const r of params.requirements) if (r.groupKey) groups.add(r.groupKey);
+  for (const t of params.tasks) if (t.groupKey) groups.add(t.groupKey);
+  for (const c of params.codeActivities) if (c.groupKey) groups.add(c.groupKey);
+  for (const d of params.deliveryRecords) if (d.groupKey) groups.add(d.groupKey);
+  for (const cal of params.calendars) if (cal.groupKey) groups.add(cal.groupKey);
+  for (const doc of params.documents) if (doc.groupKey) groups.add(doc.groupKey);
+  for (const disc of params.discussions) if (disc.groupKey) groups.add(disc.groupKey);
+  return groups;
+}
+
 /**
  * Durable SQLite/WAL composition root for the Enterprise Adapter Foundation (ADR-0005).
  *
- * Startup guarantees:
- * - Verifies every persisted installed asset manifest's SHA-256 digest and schema
- *   BEFORE loading into TrustedAssetRegistry (fails closed on disk tamper).
- * - Reloads subject grants, isolated local personal credentials (Auth-A tokens &
- *   Auth-B browser SSO cookies), source checkpoints, synced entities, and link hints.
- * - Persists every asset install, grant, revocation (clearing revoked subject data &
- *   credentials without affecting other subjects), credential change, and sync page
- *   atomically to SQLite/WAL.
+ * Core invariants:
+ * - Single epoch authority: `base.broker` hydrated from SQLite `subject_grants` (zero dual epoch maps).
+ * - Fenced atomic sync commit: `synced_entities`, `synced_link_hints`, `source_checkpoints`,
+ *   `source_health`, `schedule_history`, J02-A post-upgrade quarantine verification, and
+ *   `subject_revisions` commit inside ONE SQLite WAL transaction after verifying `accessEpoch`.
+ * - Monotonic commit revision journal (`createRevisionJournal()`): advances ONLY on writes, never on read.
  */
 export async function openPersistentAdapterFoundation(
   options: PersistentAdapterFoundationOptions
@@ -207,28 +320,159 @@ export async function openPersistentAdapterFoundation(
     manageCorrelationGraph: false
   });
 
-  const grants = new Map<string, InternalGrantState>();
-  const checkpoints = new Map<string, PersistedSourceCheckpoint>();
+  const revisionJournal = createRevisionJournal();
+  const checkpoints = new Map<string, SourceCheckpointEntry>();
   const subjectStates = new Map<string, SubjectHydratedState>();
   const subjectExplicitHints = new Map<string, Map<string, LinkHint>>();
   const subjectCredentialMeta = new Map<string, Map<string, StoredPersonalCredential>>();
   let closed = false;
+  let startupHydrated = false;
 
   function ensureOpen(): void {
     if (closed) throw new Error('Persistent adapter foundation is closed');
   }
 
+  function assertSubjectFenceInDb(
+    subject: string,
+    fence: EpochFenceInput | undefined,
+    context: string
+  ): void {
+    const dbGrant = store.loadGrant(subject);
+    const memGrant = base.broker.getGrant(subject);
+    if (fence) {
+      if (!base.broker.isAuthorized(subject, fence.accessEpoch, fence.generation)) {
+        throw new EpochFenceError(`Subject revoked or stale epoch during ${context}`);
+      }
+      assertEpochFence(
+        fence,
+        dbGrant
+          ? {
+              active: dbGrant.active,
+              accessEpoch: `epoch-${dbGrant.accessEpoch}`,
+              generation: `gen-${dbGrant.generation}`
+            }
+          : undefined,
+        context
+      );
+      return;
+    }
+    if ((dbGrant && !dbGrant.active) || (memGrant && !memGrant.active)) {
+      throw new EpochFenceError(`Subject ${subject} is revoked during ${context}`);
+    }
+  }
+
+  function createEmptySubjectState(): SubjectHydratedState {
+    const enterprise = base.assets.getEnterprisePackage()?.manifest;
+    return {
+      engine: createCorrelationEngine({
+        rules: enterprise?.correlationRules ?? [],
+        extractors: options.extractors ?? []
+      }),
+      calendars: new Map()
+    };
+  }
+
+  function hydrateSubjectFromStore(subject: string): SubjectHydratedState {
+    const state = createEmptySubjectState();
+    const synced = store.loadSubjectSyncedState(subject);
+    const requirements: RequirementCandidate[] = [];
+    const tasks: TaskCandidate[] = [];
+    const codeActivities: CodeActivityCandidate[] = [];
+    const deliveryRecords: DeliveryRecordCandidate[] = [];
+    const calendars: CalendarCandidate[] = [];
+    const documents: DocumentCandidate[] = [];
+    const discussions: DiscussionCandidate[] = [];
+
+    for (const row of synced.entities) {
+      const parsed = parseJsonStrict(
+        row.payloadJson,
+        `synced_entities(${row.subject}:${row.entityKind}:${row.entityId})`
+      );
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Invalid persisted entity payload for ${row.subject}:${row.entityKind}:${row.entityId}`);
+      }
+      const record = parsed as Record<string, unknown>;
+      const recId = typeof record.id === 'string' && record.id.length > 0
+        ? record.id
+        : typeof record.entityId === 'string'
+          ? record.entityId
+          : undefined;
+      if (record.kind !== row.entityKind || recId !== row.entityId) {
+        throw new Error(`Persisted entity identity mismatch for ${row.subject}:${row.entityKind}:${row.entityId}`);
+      }
+      if (row.entityKind === 'work.requirement') {
+        requirements.push(parsed as RequirementCandidate);
+      } else if (
+        row.entityKind === 'work.task' ||
+        row.entityKind === 'work.defect' ||
+        row.entityKind === 'work.incident' ||
+        row.entityKind === 'work.change'
+      ) {
+        tasks.push(parsed as TaskCandidate);
+      } else if (
+        row.entityKind === 'code.branch' ||
+        row.entityKind === 'code.commit' ||
+        row.entityKind === 'code.merge-request'
+      ) {
+        codeActivities.push(parsed as CodeActivityCandidate);
+      } else if (row.entityKind === 'delivery.build' || row.entityKind === 'delivery.deployment') {
+        deliveryRecords.push(parsed as DeliveryRecordCandidate);
+      } else if (row.entityKind === 'calendar.window') {
+        calendars.push(parsed as CalendarCandidate);
+      } else if (row.entityKind === 'work.document') {
+        documents.push(parsed as DocumentCandidate);
+      } else if (row.entityKind === 'work.discussion') {
+        discussions.push(parsed as DiscussionCandidate);
+      }
+    }
+
+    const hintsMap = new Map<string, LinkHint>();
+    for (const row of synced.linkHints) {
+      const parsed = parseJsonStrict(row.payloadJson, `synced_link_hints(${row.subject}:${row.hintId})`);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Invalid persisted link hint payload for ${row.subject}:${row.hintId}`);
+      }
+      const hint = parsed as LinkHint;
+      if (hint.hintId !== row.hintId) {
+        throw new Error(`Persisted link hint identity mismatch for ${row.subject}:${row.hintId}`);
+      }
+      hintsMap.set(hint.hintId, hint);
+    }
+    if (hintsMap.size > 0) {
+      subjectExplicitHints.set(subject, hintsMap);
+    } else {
+      subjectExplicitHints.delete(subject);
+    }
+
+    if (
+      requirements.length > 0 ||
+      tasks.length > 0 ||
+      codeActivities.length > 0 ||
+      deliveryRecords.length > 0 ||
+      documents.length > 0 ||
+      discussions.length > 0 ||
+      hintsMap.size > 0
+    ) {
+      state.engine.ingest({
+        requirements,
+        tasks,
+        codeActivities,
+        deliveryRecords,
+        documents,
+        discussions,
+        ...(hintsMap.size > 0 ? { linkHints: [...hintsMap.values()] } : {})
+      });
+    }
+    for (const cal of calendars) {
+      state.calendars.set(cal.id, cal);
+    }
+    return state;
+  }
+
   function getOrCreateSubjectState(subject: string): SubjectHydratedState {
     let state = subjectStates.get(subject);
     if (!state) {
-      const enterprise = base.assets.getEnterprisePackage()?.manifest;
-      state = {
-        engine: createCorrelationEngine({
-          rules: enterprise?.correlationRules ?? [],
-          extractors: options.extractors ?? []
-        }),
-        calendars: new Map()
-      };
+      state = startupHydrated ? hydrateSubjectFromStore(subject) : createEmptySubjectState();
       subjectStates.set(subject, state);
     }
     return state;
@@ -248,6 +492,8 @@ export async function openPersistentAdapterFoundation(
         tasks: snapshot.tasks,
         codeActivities: snapshot.codeActivities,
         deliveryRecords: snapshot.deliveryRecords,
+        documents: snapshot.documents,
+        discussions: snapshot.discussions,
         ...(hints && hints.size > 0 ? { linkHints: [...hints.values()] } : {})
       });
       existing.engine = rebuilt;
@@ -293,11 +539,13 @@ export async function openPersistentAdapterFoundation(
           `expected ${row.digest}, computed ${computedDigest}`
         );
       }
-      if (manifest.scope !== row.scope ||
-          manifest.packageId !== row.packageId ||
-          manifest.packageVersion !== row.packageVersion ||
-          (row.scope === 'enterprise' && (row.slotKey !== 'enterprise' || row.systemId !== null)) ||
-          (row.scope === 'system' && (manifest.systemId !== row.slotKey || row.systemId !== row.slotKey))) {
+      if (
+        manifest.scope !== row.scope ||
+        manifest.packageId !== row.packageId ||
+        manifest.packageVersion !== row.packageVersion ||
+        (row.scope === 'enterprise' && (row.slotKey !== 'enterprise' || row.systemId !== null)) ||
+        (row.scope === 'system' && (manifest.systemId !== row.slotKey || row.systemId !== row.slotKey))
+      ) {
         throw new Error(`Persisted asset metadata mismatch for ${row.scope}:${row.slotKey}`);
       }
       const installed = await base.installAssetPackage(manifest, Object.freeze({
@@ -313,22 +561,19 @@ export async function openPersistentAdapterFoundation(
       }
     }
 
-    // Hydrate subject grants directly into base.broker without any replay loop.
-    // For inactive/revoked grants, purge any crash-leftover data & skip loading it
-    // so revoked subject state can NEVER resurrect on later re-grant.
+    // Hydrate subject grants solely into base.broker (single source of truth!).
     const inactiveSubjects = new Set<string>();
     for (const row of store.loadGrants()) {
-      if (!Number.isInteger(row.accessEpoch) || row.accessEpoch < 1 ||
-          !Number.isInteger(row.generation) || row.generation < 1 ||
-          row.accessEpoch !== row.generation) {
+      if (
+        !Number.isInteger(row.accessEpoch) ||
+        row.accessEpoch < 1 ||
+        !Number.isInteger(row.generation) ||
+        row.generation < 1 ||
+        row.accessEpoch !== row.generation
+      ) {
         throw new Error(`Corrupted persisted subject_grants row for subject ${row.subject}`);
       }
       base.broker.hydrateGrant(row.subject, row.active, row.accessEpoch, row.generation);
-      grants.set(row.subject, {
-        active: row.active,
-        accessEpoch: row.accessEpoch,
-        generation: row.generation
-      });
       if (!row.active) {
         inactiveSubjects.add(row.subject);
       }
@@ -336,6 +581,12 @@ export async function openPersistentAdapterFoundation(
 
     for (const subject of inactiveSubjects) {
       store.purgeInactiveSubjectData(subject);
+    }
+
+    for (const [subject, rev] of Object.entries(store.loadAllCommitRevisions())) {
+      if (!inactiveSubjects.has(subject)) {
+        revisionJournal.hydrate(subject, rev);
+      }
     }
 
     // Hydrate isolated personal credentials (Auth-A tokens & Auth-B browser SSO cookies).
@@ -351,7 +602,7 @@ export async function openPersistentAdapterFoundation(
       recordCredentialMeta(row.subject, row.sourceInstanceId, cred);
     }
 
-    // Hydrate checkpoints (keyed by subject, sourceInstanceId, capability, scopeKey).
+    // Hydrate checkpoints.
     for (const cp of store.loadCheckpoints()) {
       if (inactiveSubjects.has(cp.subject)) continue;
       checkpoints.set(
@@ -368,6 +619,8 @@ export async function openPersistentAdapterFoundation(
       codeActivities: CodeActivityCandidate[];
       deliveryRecords: DeliveryRecordCandidate[];
       calendars: CalendarCandidate[];
+      documents: DocumentCandidate[];
+      discussions: DiscussionCandidate[];
     }>();
 
     const ensureBucket = (subject: string) => {
@@ -378,7 +631,9 @@ export async function openPersistentAdapterFoundation(
           tasks: [],
           codeActivities: [],
           deliveryRecords: [],
-          calendars: []
+          calendars: [],
+          documents: [],
+          discussions: []
         };
         entitiesBySubject.set(subject, bucket);
       }
@@ -395,22 +650,38 @@ export async function openPersistentAdapterFoundation(
         throw new Error(`Invalid persisted entity payload for ${row.subject}:${row.entityKind}:${row.entityId}`);
       }
       const record = parsed as Record<string, unknown>;
-      if (record.kind !== row.entityKind || record.id !== row.entityId) {
+      const recId = typeof record.id === 'string' && record.id.length > 0
+        ? record.id
+        : typeof record.entityId === 'string'
+          ? record.entityId
+          : undefined;
+      if (record.kind !== row.entityKind || recId !== row.entityId) {
         throw new Error(`Persisted entity identity mismatch for ${row.subject}:${row.entityKind}:${row.entityId}`);
       }
       const bucket = ensureBucket(row.subject);
       if (row.entityKind === 'work.requirement') {
         bucket.requirements.push(parsed as RequirementCandidate);
-      } else if (row.entityKind === 'work.task' || row.entityKind === 'work.defect' ||
-                 row.entityKind === 'work.incident' || row.entityKind === 'work.change') {
+      } else if (
+        row.entityKind === 'work.task' ||
+        row.entityKind === 'work.defect' ||
+        row.entityKind === 'work.incident' ||
+        row.entityKind === 'work.change'
+      ) {
         bucket.tasks.push(parsed as TaskCandidate);
-      } else if (row.entityKind === 'code.branch' || row.entityKind === 'code.commit' ||
-                 row.entityKind === 'code.merge-request') {
+      } else if (
+        row.entityKind === 'code.branch' ||
+        row.entityKind === 'code.commit' ||
+        row.entityKind === 'code.merge-request'
+      ) {
         bucket.codeActivities.push(parsed as CodeActivityCandidate);
       } else if (row.entityKind === 'delivery.build' || row.entityKind === 'delivery.deployment') {
         bucket.deliveryRecords.push(parsed as DeliveryRecordCandidate);
       } else if (row.entityKind === 'calendar.window') {
         bucket.calendars.push(parsed as CalendarCandidate);
+      } else if (row.entityKind === 'work.document') {
+        bucket.documents.push(parsed as DocumentCandidate);
+      } else if (row.entityKind === 'work.discussion') {
+        bucket.discussions.push(parsed as DiscussionCandidate);
       }
     }
 
@@ -441,61 +712,52 @@ export async function openPersistentAdapterFoundation(
         tasks: bucket.tasks,
         codeActivities: bucket.codeActivities,
         deliveryRecords: bucket.deliveryRecords,
+        documents: bucket.documents,
+        discussions: bucket.discussions,
         ...(hintsMap && hintsMap.size > 0 ? { linkHints: [...hintsMap.values()] } : {})
       });
       for (const cal of bucket.calendars) {
         state.calendars.set(cal.id, cal);
       }
     }
+    startupHydrated = true;
   } catch (error) {
     store.close();
     throw error;
   }
 
-  function formatGrant(subject: string, state: InternalGrantState): SubjectGrantInfo {
-    return Object.freeze({
-      subject,
-      active: state.active,
-      accessEpoch: `epoch-${state.accessEpoch}`,
-      generation: `gen-${state.generation}`,
-      accessEpochNumber: state.accessEpoch,
-      generationNumber: state.generation
-    });
-  }
-
   function grant(subject: string): Readonly<{ accessEpoch: string; generation: string }> {
     ensureOpen();
-    const prev = grants.get(subject);
-    const next: InternalGrantState = {
-      active: true,
-      accessEpoch: (prev?.accessEpoch ?? 0) + 1,
-      generation: (prev?.generation ?? 0) + 1
-    };
+    const prev = base.broker.getGrant(subject);
+    const nextEpoch = (prev?.accessEpochNumber ?? 0) + 1;
+    const nextGen = (prev?.generationNumber ?? 0) + 1;
     store.saveGrant({
       subject,
       active: true,
-      accessEpoch: next.accessEpoch,
-      generation: next.generation
+      accessEpoch: nextEpoch,
+      generation: nextGen
     });
-    const issued = base.broker.grant(subject);
-    grants.set(subject, next);
-    return issued;
+    base.broker.hydrateGrant(subject, true, nextEpoch, nextGen);
+    revisionJournal.hydrate(subject, store.getCommitRevision(subject));
+    return Object.freeze({
+      accessEpoch: `epoch-${nextEpoch}`,
+      generation: `gen-${nextGen}`
+    });
   }
 
   function revokeSubject(subject: string): void {
     ensureOpen();
-    const prev = grants.get(subject);
-    const next: InternalGrantState = {
-      active: false,
-      accessEpoch: (prev?.accessEpoch ?? 0) + 1,
-      generation: (prev?.generation ?? 0) + 1
-    };
+    const prev = base.broker.getGrant(subject);
+    const nextEpoch = (prev?.accessEpochNumber ?? 0) + 1;
+    const nextGen = (prev?.generationNumber ?? 0) + 1;
 
-    // Single-transaction revocation + purge in businessDb + credential purge in credentialDb.
-    store.revokeSubjectAtomic(subject, next.accessEpoch, next.generation);
+    // Single-transaction revocation + purge + feedback_triage anonymization in businessDb + credential purge.
+    store.revokeSubjectAtomic(subject, nextEpoch, nextGen);
 
-    // Immediately abort in-flight reads and clear in-memory state for this subject only.
+    // Immediately abort in-flight reads and update base.broker (single source of truth).
     base.revokeSubject(subject);
+    base.broker.hydrateGrant(subject, false, nextEpoch, nextGen);
+    revisionJournal.clear(subject);
     subjectCredentialMeta.delete(subject);
     const state = subjectStates.get(subject);
     if (state) {
@@ -507,7 +769,6 @@ export async function openPersistentAdapterFoundation(
     for (const [key, cp] of checkpoints.entries()) {
       if (cp.subject === subject) checkpoints.delete(key);
     }
-    grants.set(subject, next);
   }
 
   function isAuthorized(subject: string, accessEpoch: string, generation: string): boolean {
@@ -517,13 +778,22 @@ export async function openPersistentAdapterFoundation(
 
   function getGrant(subject: string): SubjectGrantInfo | undefined {
     ensureOpen();
-    const state = grants.get(subject);
-    return state ? formatGrant(subject, state) : undefined;
+    return base.broker.getGrant(subject);
   }
 
   function listGrants(): readonly SubjectGrantInfo[] {
     ensureOpen();
-    return Object.freeze([...grants.entries()].map(([subject, state]) => formatGrant(subject, state)));
+    return base.broker.listGrants();
+  }
+
+  function getCommitRevision(subject: string): number {
+    ensureOpen();
+    return revisionJournal.currentRevision(subject);
+  }
+
+  function bumpSubjectCommitRevision(subject: string): number {
+    const rev = store.bumpCommitRevision(subject, nowIso());
+    return revisionJournal.hydrate(subject, rev);
   }
 
   function setCredential(
@@ -541,6 +811,12 @@ export async function openPersistentAdapterFoundation(
       expiresAt: frozen.mode === 'browser-session' ? frozen.expiresAt : null,
       updatedAt: nowIso()
     });
+    const priorHealth = store
+      .loadSourceHealth(subject)
+      .find(h => h.sourceInstanceId === sourceInstanceId);
+    if (priorHealth && priorHealth.status !== 'fresh') {
+      store.clearSourceHealth(subject, sourceInstanceId);
+    }
     base.broker.setCredential(subject, sourceInstanceId, frozen);
     recordCredentialMeta(subject, sourceInstanceId, frozen);
   }
@@ -576,65 +852,91 @@ export async function openPersistentAdapterFoundation(
     return Object.freeze(summary);
   }
 
-  async function installAssetPackage(
+  /**
+   * Stages and validates an asset package install (digest, schema, secrets, knownBad check)
+   * WITHOUT mutating SQLite or live `base.assets` until `commit()` is called.
+   */
+  async function stageAssetPackageInstall(
     manifest: TrustedAssetPackageManifest,
     approval: ExternalApprovalRecord
-  ) {
+  ): Promise<AdapterResult<StagedAssetPackageInstall>> {
     if (closed) {
-      return { ok: false as const, error: { code: 'cancelled' as const, message: 'Persistent adapter foundation is closed' } };
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
     const history = store.loadAssetHistory();
     const knownBad = new Set(history.filter(h => h.knownBad || h.revoked).map(h => h.digest));
     if (approval && isValidSha256Digest(approval.approvedDigest) && knownBad.has(approval.approvedDigest)) {
       return {
-        ok: false as const,
+        ok: false,
         error: {
-          code: 'forbidden' as const,
+          code: 'forbidden',
           message: `Asset digest ${approval.approvedDigest} is marked known-bad/revoked and cannot be installed`
         }
       };
     }
 
-    // Validate manifest, approval, SHA-256 digest, system scope & minVersion BEFORE mutating memory.
     const prepared = await base.assets.prepareInstall(manifest, approval);
     if (!prepared.ok) return prepared;
 
     if (closed) {
-      return { ok: false as const, error: { code: 'cancelled' as const, message: 'Persistent adapter foundation is closed' } };
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
     const freshHistory = store.loadAssetHistory();
     const freshKnownBad = new Set(freshHistory.filter(h => h.knownBad || h.revoked).map(h => h.digest));
     const installed = prepared.value.installed;
     if (freshKnownBad.has(installed.digest)) {
       return {
-        ok: false as const,
+        ok: false,
         error: {
-          code: 'forbidden' as const,
+          code: 'forbidden',
           message: `Asset digest ${installed.digest} is marked known-bad/revoked and cannot be installed`
         }
       };
     }
 
-    // Persist to SQLite FIRST so DB write failures never diverge from active in-memory registry.
-    const slotKey = manifest.scope === 'system' ? manifest.systemId! : 'enterprise';
-    store.saveInstalledAsset({
-      scope: manifest.scope,
-      slotKey,
-      packageId: manifest.packageId,
-      packageVersion: manifest.packageVersion,
-      systemId: manifest.scope === 'system' ? manifest.systemId! : null,
-      digest: installed.digest,
-      manifestJson: canonicalStableJson(manifest),
-      approvedBy: approval.approvedBy,
-      approvedAt: approval.approvedAt,
-      installedAt: nowIso()
-    });
+    return {
+      ok: true,
+      value: Object.freeze({
+        digest: installed.digest,
+        installed,
+        ...(prepared.value.revisionImpact ? { revisionImpact: prepared.value.revisionImpact } : {}),
+        commit() {
+          ensureOpen();
+          const recheckHistory = store.loadAssetHistory();
+          const recheckKnownBad = new Set(recheckHistory.filter(h => h.knownBad || h.revoked).map(h => h.digest));
+          if (recheckKnownBad.has(installed.digest)) {
+            throw new Error(`Asset digest ${installed.digest} was marked known-bad before commit`);
+          }
+          const slotKey = manifest.scope === 'system' ? manifest.systemId! : 'enterprise';
+          store.saveInstalledAsset({
+            scope: manifest.scope,
+            slotKey,
+            packageId: manifest.packageId,
+            packageVersion: manifest.packageVersion,
+            systemId: manifest.scope === 'system' ? manifest.systemId! : null,
+            digest: installed.digest,
+            manifestJson: canonicalStableJson(manifest),
+            approvedBy: approval.approvedBy,
+            approvedAt: approval.approvedAt,
+            installedAt: nowIso()
+          });
+          const committed = base.assets.commitPreparedInstall(prepared.value);
+          if (manifest.scope === 'enterprise') {
+            rebuildAllEnginesForActiveRules();
+          }
+          return committed;
+        }
+      })
+    };
+  }
 
-    const committed = base.assets.commitPreparedInstall(prepared.value);
-    if (manifest.scope === 'enterprise') {
-      rebuildAllEnginesForActiveRules();
-    }
-
+  async function installAssetPackage(
+    manifest: TrustedAssetPackageManifest,
+    approval: ExternalApprovalRecord
+  ) {
+    const staged = await stageAssetPackageInstall(manifest, approval);
+    if (!staged.ok) return staged;
+    const committed = staged.value.commit();
     return { ok: true as const, value: committed };
   }
 
@@ -670,6 +972,172 @@ export async function openPersistentAdapterFoundation(
     return base.checkInstanceConnection(params);
   }
 
+  function reconcileSourceBaseline(params: Readonly<{
+    subject: string;
+    accessEpoch: string;
+    generation: string;
+    sourceInstanceId: string;
+    entityKinds: readonly NormalizedEntityKind[];
+    retainEntityIds: readonly string[];
+  }>): AdapterResult<Readonly<{ prunedEntityIds: readonly string[] }>> {
+    if (closed) {
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    }
+    if (!base.broker.isAuthorized(params.subject, params.accessEpoch, params.generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    const retainSet = new Set(params.retainEntityIds);
+    const kindSet = new Set<NormalizedEntityKind>(params.entityKinds);
+
+    let dbPruned: readonly string[];
+    try {
+      dbPruned = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(
+          params.subject,
+          { accessEpoch: params.accessEpoch, generation: params.generation },
+          'reconcileSourceBaseline'
+        );
+        const pruned = store.pruneSourceEntities(
+          params.subject,
+          params.sourceInstanceId,
+          params.entityKinds,
+          retainSet
+        );
+        if (pruned.length > 0) {
+          const rev = store.bumpCommitRevision(params.subject, nowIso());
+          revisionJournal.hydrate(params.subject, rev);
+        }
+        return pruned;
+      });
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+
+    const state = getOrCreateSubjectState(params.subject);
+    const memPruned = state.engine.pruneBySource(params.sourceInstanceId, kindSet, retainSet);
+    const calPruned: string[] = [];
+    if (kindSet.has('calendar.window')) {
+      for (const [calId, cal] of state.calendars.entries()) {
+        if (cal.source.sourceInstanceId === params.sourceInstanceId && !retainSet.has(calId)) {
+          state.calendars.delete(calId);
+          calPruned.push(calId);
+        }
+      }
+    }
+    const allPruned = [...new Set([...dbPruned, ...memPruned, ...calPruned])];
+    if (allPruned.length > 0) {
+      const prunedSet = new Set(allPruned);
+      const hintMap = subjectExplicitHints.get(params.subject);
+      if (hintMap) {
+        for (const [hintId, hint] of hintMap.entries()) {
+          if (
+            hint.sourceInstanceId === params.sourceInstanceId &&
+            kindSet.has(hint.fromKind) &&
+            prunedSet.has(hint.fromId)
+          ) {
+            hintMap.delete(hintId);
+          }
+        }
+      }
+    }
+    return {
+      ok: true,
+      value: Object.freeze({ prunedEntityIds: Object.freeze(allPruned) })
+    };
+  }
+
+  function clearCheckpoint(
+    subject: string,
+    sourceInstanceId: string,
+    capability: string,
+    scopeKey?: string
+  ): boolean {
+    ensureOpen();
+    const normalizedScopeKey = normalizeScopeKey(scopeKey);
+    const deletedInStore = store.deleteCheckpoint(subject, sourceInstanceId, capability, normalizedScopeKey);
+    const deletedInMem = checkpoints.delete(
+      checkpointKey(subject, sourceInstanceId, capability, normalizedScopeKey)
+    );
+    return deletedInStore || deletedInMem;
+  }
+
+  function computePostSyncScheduleUpdates(
+    subject: string,
+    state: SubjectHydratedState,
+    observedAt: string,
+    nextRevision: number
+  ): readonly ScheduleHistoryEntry[] {
+    const existingRows = store.loadScheduleHistory(subject);
+    const priorScheduleHistory = new Map<string, EnterpriseScheduleHistoryEntry>();
+    const corruptedIds = new Set<string>();
+    for (const row of existingRows) {
+      try {
+        const parsed = JSON.parse(row.changesJson);
+        if (!Array.isArray(parsed)) {
+          corruptedIds.add(row.requirementId);
+          continue;
+        }
+        priorScheduleHistory.set(
+          row.requirementId,
+          Object.freeze({
+            originalPlan: row.originalPlan,
+            currentPlan: row.currentPlan,
+            changes: Object.freeze(parsed as NextGenChange[])
+          })
+        );
+      } catch {
+        // Never overwrite corrupted schedule_history rows silently; preserve corruption for fail-closed reads.
+        corruptedIds.add(row.requirementId);
+      }
+    }
+
+    const enterprisePkg = base.assets.getEnterprisePackage();
+    const businessTimeZone =
+      enterprisePkg?.manifest.calendarPolicy?.businessTimeZone ?? 'Asia/Singapore';
+    const blockingQuarantines = store.loadQuarantines().filter(isQuarantineBlocking);
+
+    const projected = projectEnterpriseToNextGen(
+      state.engine.recompute(),
+      [...state.calendars.values()],
+      [],
+      {
+        sourceRevision: nextRevision,
+        observedAt,
+        businessTimeZone,
+        subjectPersonId: subject,
+        priorScheduleHistory,
+        quarantinedGroups: blockingQuarantines.map(q => ({
+          groupKey: q.groupKey,
+          reason: q.reason,
+          ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}),
+          quarantinedAt: q.quarantinedAt
+        }))
+      }
+    );
+
+    const updates: ScheduleHistoryEntry[] = [];
+    for (const req of projected.snapshot.requirements) {
+      if (corruptedIds.has(req.id)) continue;
+      const prior = priorScheduleHistory.get(req.id);
+      if (!prior || prior.currentPlan !== req.currentPlan || prior.changes.length !== req.changes.length) {
+        updates.push(
+          Object.freeze({
+            subject,
+            requirementId: req.id,
+            originalPlan: req.originalPlan,
+            currentPlan: req.currentPlan,
+            changesJson: JSON.stringify(req.changes),
+            updatedAt: observedAt
+          })
+        );
+      }
+    }
+    return updates;
+  }
+
   async function syncInstancePage(params: Readonly<{
     subject: string;
     accessEpoch: string;
@@ -679,79 +1147,212 @@ export async function openPersistentAdapterFoundation(
     runId: string;
     scopeKey: string;
     signal: AbortSignal;
-  }>): Promise<AdapterResult<Readonly<{ mapped: MappingOutput; coverage: 'complete' | 'partial' | 'unknown'; candidateCheckpoint?: string }>>> {
+    reconcileBaseline?: boolean;
+    reconcileEntityKinds?: readonly NormalizedEntityKind[];
+  }>): Promise<
+    AdapterResult<
+      Readonly<{
+        mapped: MappingOutput;
+        coverage: 'complete' | 'partial' | 'unknown';
+        candidateCheckpoint?: string;
+        nextPageToken?: string;
+        prunedEntityIds?: readonly string[];
+        resolvedQuarantines?: readonly string[];
+      }>
+    >
+  > {
     if (closed) {
       return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
+    const fence: EpochFenceInput = {
+      accessEpoch: params.accessEpoch,
+      generation: params.generation
+    };
     const res = await base.syncInstancePage(params);
     if (!res.ok) {
       if (base.broker.isAuthorized(params.subject, params.accessEpoch, params.generation)) {
-        store.saveSourceHealth({
-          subject: params.subject,
-          sourceInstanceId: params.binding.sourceInstanceId,
-          status: 'stale',
-          lastObservedAt: null,
-          reason: res.error.message ?? res.error.code,
-          updatedAt: nowIso()
-        });
+        try {
+          store.runInBusinessTransaction(() => {
+            assertSubjectFenceInDb(params.subject, fence, 'syncInstancePage:stale-health');
+            const priorHealth = store
+              .loadSourceHealth(params.subject)
+              .find(h => h.sourceInstanceId === params.binding.sourceInstanceId);
+            // Do not poison an unauthenticated source that has never had a successful sync
+            // with 'stale' ("unreachable with cached history").
+            if (res.error.code === 'unauthenticated' && !priorHealth?.lastObservedAt) {
+              return;
+            }
+            const at = nowIso();
+            store.saveSourceHealth({
+              subject: params.subject,
+              sourceInstanceId: params.binding.sourceInstanceId,
+              status: 'stale',
+              lastObservedAt: null,
+              reason: res.error.message ?? res.error.code,
+              updatedAt: at
+            });
+            revisionJournal.hydrate(params.subject, store.getCommitRevision(params.subject));
+          });
+        } catch {
+          /* ignore if revoked concurrently before stale health write */
+        }
       }
       return res;
     }
 
-    // Re-check authorization right before committing to durable storage.
     if (!base.broker.isAuthorized(params.subject, params.accessEpoch, params.generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Authorization revoked before durable commit' } };
     }
 
     const mapped = res.value.mapped;
-    const updatedAt = nowIso();
-    store.saveSourceHealth({
-      subject: params.subject,
-      sourceInstanceId: params.binding.sourceInstanceId,
-      status: 'fresh',
-      lastObservedAt: updatedAt,
-      reason: null,
-      updatedAt
-    });
-    const entities: PersistedSyncedEntityInput[] = [
-      ...(mapped.requirements ?? []).map(serializeEntity),
-      ...(mapped.tasks ?? []).map(serializeEntity),
-      ...(mapped.codeActivities ?? []).map(serializeEntity),
-      ...(mapped.deliveryRecords ?? []).map(serializeEntity),
-      ...(mapped.calendars ?? []).map(serializeEntity)
-    ];
-    const hints: PersistedSyncedLinkHintInput[] = (mapped.linkHints ?? []).map(serializeLinkHint);
-    const normalizedScopeKey = normalizeScopeKey(params.scopeKey);
-    const checkpoint: PersistedSourceCheckpoint | undefined = res.value.candidateCheckpoint
-      ? Object.freeze({
-          subject: params.subject,
-          sourceInstanceId: params.binding.sourceInstanceId,
-          capability: params.request.capabilityKey,
-          scopeKey: normalizedScopeKey,
-          cursor: res.value.candidateCheckpoint,
-          updatedAt
-        })
-      : undefined;
-
-    store.commitSyncBatch({
-      subject: params.subject,
-      entities,
-      hints,
-      ...(checkpoint ? { checkpoint } : {}),
-      updatedAt
-    });
-
     const state = getOrCreateSubjectState(params.subject);
+    const acceptedRequirements = (mapped.requirements ?? []).filter(r =>
+      shouldOverwriteEntity(state.engine.getEntity(r.kind, r.id), r)
+    );
+    const acceptedTasks = (mapped.tasks ?? []).filter(t =>
+      shouldOverwriteEntity(state.engine.getEntity(t.kind, t.id), t)
+    );
+    const acceptedCodeActivities = (mapped.codeActivities ?? []).filter(c =>
+      shouldOverwriteEntity(state.engine.getEntity(c.kind, c.id), c)
+    );
+    const acceptedDeliveryRecords = (mapped.deliveryRecords ?? []).filter(d =>
+      shouldOverwriteEntity(state.engine.getEntity(d.kind, d.id), d)
+    );
+    const acceptedCalendars = (mapped.calendars ?? []).filter(cal =>
+      shouldOverwriteEntity(state.calendars.get(cal.id), cal)
+    );
+    const acceptedDocuments = (mapped.documents ?? []).filter(doc => {
+      const id = doc.entityId || doc.id;
+      return Boolean(id) && shouldOverwriteDocOrDisc(
+        state.engine.getEntity('work.document', id!) as DocumentCandidate | undefined,
+        doc
+      );
+    });
+    const acceptedDiscussions = (mapped.discussions ?? []).filter(disc => {
+      const id = disc.entityId || disc.id;
+      return Boolean(id) && shouldOverwriteDocOrDisc(
+        state.engine.getEntity('work.discussion', id!) as DiscussionCandidate | undefined,
+        disc
+      );
+    });
+
+    const updatedAt = nowIso();
+    const entities: SyncedEntityInput[] = [
+      ...acceptedRequirements.map(serializeStandardEntity),
+      ...acceptedTasks.map(serializeStandardEntity),
+      ...acceptedCodeActivities.map(serializeStandardEntity),
+      ...acceptedDeliveryRecords.map(serializeStandardEntity),
+      ...acceptedCalendars.map(serializeStandardEntity),
+      ...acceptedDocuments.map(serializeDocOrDiscussion),
+      ...acceptedDiscussions.map(serializeDocOrDiscussion)
+    ];
+    const hints: SyncedLinkHintInput[] = (mapped.linkHints ?? []).map(serializeLinkHint);
+    const normalizedScopeKey = normalizeScopeKey(params.scopeKey);
+    const checkpoint: SourceCheckpointEntry | undefined =
+      res.value.candidateCheckpoint && !res.value.nextPageToken
+        ? Object.freeze({
+            subject: params.subject,
+            sourceInstanceId: params.binding.sourceInstanceId,
+            capability: params.request.capabilityKey,
+            scopeKey: normalizedScopeKey,
+            cursor: res.value.candidateCheckpoint,
+            updatedAt
+          })
+        : undefined;
+
+    // Stage in-memory graph update & compute post-sync schedule diffs before atomic DB commit;
+    // if fenced DB commit throws, roll back in-memory state cleanly.
     state.engine.ingest({
-      requirements: mapped.requirements,
-      tasks: mapped.tasks,
-      codeActivities: mapped.codeActivities,
-      deliveryRecords: mapped.deliveryRecords,
+      requirements: acceptedRequirements,
+      tasks: acceptedTasks,
+      codeActivities: acceptedCodeActivities,
+      deliveryRecords: acceptedDeliveryRecords,
+      documents: acceptedDocuments,
+      discussions: acceptedDiscussions,
       linkHints: mapped.linkHints
     });
-    for (const cal of mapped.calendars ?? []) {
+    for (const cal of acceptedCalendars) {
       state.calendars.set(cal.id, cal);
     }
+
+    const hasDiagnosticErrors = (mapped.diagnostics ?? []).length > 0;
+    const verifiedGroupCandidates = hasDiagnosticErrors
+      ? new Set<string>()
+      : collectVerifiedGroupKeysFromAccepted({
+          requirements: acceptedRequirements,
+          tasks: acceptedTasks,
+          codeActivities: acceptedCodeActivities,
+          deliveryRecords: acceptedDeliveryRecords,
+          calendars: acceptedCalendars,
+          documents: acceptedDocuments,
+          discussions: acceptedDiscussions
+        });
+
+    let committedRevision = 1;
+    const resolvedQuarantines: string[] = [];
+    try {
+      committedRevision = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(params.subject, fence, 'syncInstancePage:commit');
+
+        // J02-A: Resolve 'pending-verification' quarantines ONLY when post-upgrade sync delivers clean records for that groupKey.
+        if (verifiedGroupCandidates.size > 0) {
+          const currentQuarantines = store.loadQuarantines();
+          const transitions = evaluateKnowledgeGuardTransition(currentQuarantines, {
+            kind: 'post-upgrade-sync-verified',
+            verifiedGroups: verifiedGroupCandidates,
+            sourceInstanceId: params.binding.sourceInstanceId,
+            at: updatedAt
+          });
+          for (const t of transitions) {
+            if (
+              store.verifyAndResolveQuarantine(
+                t.groupKey,
+                updatedAt,
+                t.record.resolutionNote ?? undefined,
+                updatedAt
+              )
+            ) {
+              resolvedQuarantines.push(t.groupKey);
+            }
+          }
+        }
+
+        const nextRevPreview = store.getCommitRevision(params.subject) + 1;
+        const scheduleUpdates =
+          acceptedRequirements.length > 0 || acceptedTasks.length > 0 || resolvedQuarantines.length > 0
+            ? computePostSyncScheduleUpdates(params.subject, state, updatedAt, nextRevPreview)
+            : [];
+
+        return store.commitSyncWithHealthAndSchedule({
+          subject: params.subject,
+          sourceInstanceId: params.binding.sourceInstanceId,
+          entities,
+          hints,
+          ...(checkpoint ? { checkpoint } : {}),
+          health: {
+            subject: params.subject,
+            sourceInstanceId: params.binding.sourceInstanceId,
+            status: 'fresh',
+            lastObservedAt: updatedAt,
+            reason: null,
+            updatedAt
+          },
+          scheduleUpdates,
+          updatedAt
+        });
+      });
+    } catch (error) {
+      // Roll back staged in-memory mutations so a failed or fenced SQLite commit
+      // never leaves uncommitted entities/calendars in memory; next read re-hydrates from SQLite.
+      subjectStates.delete(params.subject);
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+
+    revisionJournal.hydrate(params.subject, committedRevision);
+
     if (mapped.linkHints && mapped.linkHints.length > 0) {
       let map = subjectExplicitHints.get(params.subject);
       if (!map) {
@@ -767,6 +1368,57 @@ export async function openPersistentAdapterFoundation(
       );
     }
 
+    const isCalendarReplaceWindow =
+      params.request.mode === 'replace-window' &&
+      (params.request.capabilityKey === 'calendar.read' ||
+        params.request.capabilityKey === 'calendar.subscribe') &&
+      params.reconcileBaseline !== false;
+    const shouldReconcile =
+      !res.value.nextPageToken &&
+      res.value.coverage === 'complete' &&
+      (params.request.mode === 'baseline' || params.request.mode === 'replace-window') &&
+      (params.reconcileBaseline === true || isCalendarReplaceWindow);
+
+    let prunedEntityIds: readonly string[] | undefined;
+    if (shouldReconcile) {
+      const targetKinds =
+        params.reconcileEntityKinds && params.reconcileEntityKinds.length > 0
+          ? params.reconcileEntityKinds
+          : isCalendarReplaceWindow && params.reconcileBaseline !== true
+            ? (['calendar.window'] as const)
+            : defaultEntityKindsForCapability(params.request.capabilityKey, mapped);
+      const retainedIds = [
+        ...(mapped.requirements ?? []).map(r => r.id),
+        ...(mapped.tasks ?? []).map(t => t.id),
+        ...(mapped.codeActivities ?? []).map(c => c.id),
+        ...(mapped.deliveryRecords ?? []).map(d => d.id),
+        ...(mapped.calendars ?? []).map(cal => cal.id),
+        ...(mapped.documents ?? []).map(doc => doc.entityId || doc.id || '').filter(Boolean),
+        ...(mapped.discussions ?? []).map(disc => disc.entityId || disc.id || '').filter(Boolean)
+      ];
+      const recRes = reconcileSourceBaseline({
+        subject: params.subject,
+        accessEpoch: params.accessEpoch,
+        generation: params.generation,
+        sourceInstanceId: params.binding.sourceInstanceId,
+        entityKinds: targetKinds,
+        retainEntityIds: retainedIds
+      });
+      if (recRes.ok && recRes.value.prunedEntityIds.length > 0) {
+        prunedEntityIds = recRes.value.prunedEntityIds;
+      }
+    }
+
+    if (prunedEntityIds || resolvedQuarantines.length > 0) {
+      return {
+        ok: true,
+        value: Object.freeze({
+          ...res.value,
+          ...(prunedEntityIds ? { prunedEntityIds } : {}),
+          ...(resolvedQuarantines.length > 0 ? { resolvedQuarantines: Object.freeze(resolvedQuarantines) } : {})
+        })
+      };
+    }
     return res;
   }
 
@@ -840,9 +1492,6 @@ export async function openPersistentAdapterFoundation(
     if (closed) {
       return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
-    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
-      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
-    }
     const valid = validateCustomLayerSpec(spec);
     if (!valid.ok) {
       return {
@@ -850,7 +1499,18 @@ export async function openPersistentAdapterFoundation(
         error: { code: 'invalid-data', message: valid.path ? `${valid.reason} at ${valid.path}` : valid.reason }
       };
     }
-    store.savePersonalLayer(subject, spec.layerId, JSON.stringify(spec), nowIso());
+    try {
+      store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'upsertPersonalLayer');
+        store.savePersonalLayer(subject, spec.layerId, JSON.stringify(spec), nowIso());
+        bumpSubjectCommitRevision(subject);
+      });
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
     return { ok: true, value: Object.freeze(spec) };
   }
 
@@ -863,10 +1523,20 @@ export async function openPersistentAdapterFoundation(
     if (closed) {
       return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     }
-    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
-      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    try {
+      const deleted = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'deletePersonalLayer');
+        const removed = store.deletePersonalLayer(subject, layerId);
+        if (removed) bumpSubjectCommitRevision(subject);
+        return removed;
+      });
+      return { ok: true, value: Object.freeze({ deleted }) };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
     }
-    return { ok: true, value: Object.freeze({ deleted: store.deletePersonalLayer(subject, layerId) }) };
   }
 
   function projectSubjectLayers(
@@ -900,7 +1570,7 @@ export async function openPersistentAdapterFoundation(
     sourceInstanceId: string,
     capability: string,
     scopeKey?: string
-  ): PersistedSourceCheckpoint | undefined {
+  ): SourceCheckpointEntry | undefined {
     ensureOpen();
     if (scopeKey !== undefined) {
       return checkpoints.get(
@@ -911,7 +1581,7 @@ export async function openPersistentAdapterFoundation(
       checkpointKey(subject, sourceInstanceId, capability, DEFAULT_CHECKPOINT_SCOPE_KEY)
     );
     if (defaultHit) return defaultHit;
-    const matches: PersistedSourceCheckpoint[] = [];
+    const matches: SourceCheckpointEntry[] = [];
     for (const cp of checkpoints.values()) {
       if (cp.subject === subject && cp.sourceInstanceId === sourceInstanceId && cp.capability === capability) {
         matches.push(cp);
@@ -920,9 +1590,9 @@ export async function openPersistentAdapterFoundation(
     return matches.length === 1 ? matches[0] : undefined;
   }
 
-  function listCheckpoints(subject?: string): readonly PersistedSourceCheckpoint[] {
+  function listCheckpoints(subject?: string): readonly SourceCheckpointEntry[] {
     ensureOpen();
-    const list: PersistedSourceCheckpoint[] = [];
+    const list: SourceCheckpointEntry[] = [];
     for (const cp of checkpoints.values()) {
       if (subject === undefined || cp.subject === subject) list.push(cp);
     }
@@ -945,7 +1615,7 @@ export async function openPersistentAdapterFoundation(
     })));
   }
 
-  function listAssetHistory(): readonly PersistedAssetHistoryRecord[] {
+  function listAssetHistory(): readonly AssetHistoryEntry[] {
     ensureOpen();
     return store.loadAssetHistory();
   }
@@ -958,16 +1628,64 @@ export async function openPersistentAdapterFoundation(
     return store.markDigestKnownBad(digest, markOptions);
   }
 
-  function quarantineGroup(groupKey: string, reason: string, feedbackId?: string): PersistedQuarantineRecord {
+  function archiveAssetManifest(record: ArchivedAssetManifestRecord): ArchivedAssetManifestRecord {
     ensureOpen();
-    const record: PersistedQuarantineRecord = Object.freeze({
-      groupKey,
-      reason,
-      feedbackId: feedbackId ?? null,
-      quarantinedAt: nowIso()
+    return store.archiveAssetManifest(record);
+  }
+
+  function loadArchivedAssetManifest(manifestDigest: string): ArchivedAssetManifestRecord | undefined {
+    ensureOpen();
+    return store.loadArchivedAssetManifest(manifestDigest);
+  }
+
+  function listArchivedAssetManifests(packageId?: string): readonly ArchivedAssetManifestRecord[] {
+    ensureOpen();
+    return store.listArchivedAssetManifests(packageId);
+  }
+
+  function quarantineGroup(
+    groupKey: string,
+    reason: string,
+    feedbackId?: string,
+    fence?: Readonly<{ subject: string; accessEpoch: string; generation: string }>
+  ): QuarantineRecordEntry {
+    ensureOpen();
+    return store.runInBusinessTransaction(() => {
+      if (fence) {
+        assertSubjectFenceInDb(
+          fence.subject,
+          { accessEpoch: fence.accessEpoch, generation: fence.generation },
+          'quarantineGroup'
+        );
+      }
+      return store.saveQuarantine({
+        groupKey,
+        reason,
+        feedbackId: feedbackId ?? null,
+        quarantinedAt: nowIso(),
+        status: 'active'
+      });
     });
-    store.saveQuarantine(record);
-    return record;
+  }
+
+  function markQuarantinePendingVerification(groupKey: string, pendingSince?: string): boolean {
+    ensureOpen();
+    return store.markQuarantinePendingVerification(groupKey, pendingSince ?? nowIso());
+  }
+
+  function verifyAndResolveQuarantine(
+    groupKey: string,
+    resolutionNote?: string,
+    verifiedBySync = false
+  ): boolean {
+    ensureOpen();
+    const at = nowIso();
+    return store.verifyAndResolveQuarantine(
+      groupKey,
+      at,
+      resolutionNote,
+      verifiedBySync ? at : null
+    );
   }
 
   function clearQuarantine(groupKey: string, resolutionNote?: string): boolean {
@@ -975,9 +1693,11 @@ export async function openPersistentAdapterFoundation(
     return store.clearQuarantine(groupKey, nowIso(), resolutionNote);
   }
 
-  function listQuarantines(): readonly PersistedQuarantineRecord[] {
+  function listQuarantines(
+    listOptions?: Readonly<{ includeResolved?: boolean }>
+  ): readonly QuarantineRecordEntry[] {
     ensureOpen();
-    return store.loadQuarantines();
+    return store.loadQuarantines(listOptions);
   }
 
   function upsertPerceptionRule(
@@ -985,12 +1705,9 @@ export async function openPersistentAdapterFoundation(
     accessEpoch: string,
     generation: string,
     rule: Readonly<{ ruleId: string; kind: string; target: string; value?: string; reason: string }>
-  ): AdapterResult<PersistedPerceptionRuleRecord> {
+  ): AdapterResult<PerceptionRuleEntry> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
-    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
-      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
-    }
-    const record: PersistedPerceptionRuleRecord = Object.freeze({
+    const record: PerceptionRuleEntry = Object.freeze({
       subject,
       ruleId: rule.ruleId,
       kind: rule.kind,
@@ -999,8 +1716,19 @@ export async function openPersistentAdapterFoundation(
       reason: rule.reason,
       confirmedAt: nowIso()
     });
-    store.savePerceptionRule(record);
-    return { ok: true, value: record };
+    try {
+      store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'upsertPerceptionRule');
+        store.savePerceptionRule(record);
+        bumpSubjectCommitRevision(subject);
+      });
+      return { ok: true, value: record };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
   }
 
   function deletePerceptionRule(
@@ -1010,17 +1738,27 @@ export async function openPersistentAdapterFoundation(
     ruleId: string
   ): AdapterResult<Readonly<{ deleted: boolean }>> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
-    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
-      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    try {
+      const deleted = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'deletePerceptionRule');
+        const removed = store.deletePerceptionRule(subject, ruleId);
+        if (removed) bumpSubjectCommitRevision(subject);
+        return removed;
+      });
+      return { ok: true, value: Object.freeze({ deleted }) };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
     }
-    return { ok: true, value: Object.freeze({ deleted: store.deletePerceptionRule(subject, ruleId) }) };
   }
 
   function listPerceptionRules(
     subject: string,
     accessEpoch: string,
     generation: string
-  ): AdapterResult<readonly PersistedPerceptionRuleRecord[]> {
+  ): AdapterResult<readonly PerceptionRuleEntry[]> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
@@ -1028,12 +1766,48 @@ export async function openPersistentAdapterFoundation(
     return { ok: true, value: store.loadPerceptionRules(subject) };
   }
 
-  function saveFeedbackRecord(record: PersistedFeedbackRecord): void {
+  function saveFeedbackRecord(record: FeedbackTriageEntry, fence?: EpochFenceInput): void {
     ensureOpen();
-    store.saveFeedback(record);
+    store.runInBusinessTransaction(() => {
+      assertSubjectFenceInDb(record.subject, fence, 'saveFeedbackRecord');
+      store.saveFeedback(record);
+      bumpSubjectCommitRevision(record.subject);
+    });
   }
 
-  function listFeedbackRecords(): readonly PersistedFeedbackRecord[] {
+  function submitFeedbackAtomic(params: Readonly<{
+    subject: string;
+    accessEpoch: string;
+    generation: string;
+    feedback: FeedbackTriageEntry;
+    perceptionRule?: PerceptionRuleEntry;
+    quarantine?: Omit<QuarantineRecordEntry, 'status'> & Readonly<{ status?: QuarantineRecordEntry['status'] }>;
+  }>): AdapterResult<Readonly<{ committedRevision: number }>> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    try {
+      const committedRevision = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(
+          params.subject,
+          { accessEpoch: params.accessEpoch, generation: params.generation },
+          'submitFeedbackAtomic'
+        );
+        store.commitFeedbackTriageAtomic({
+          feedback: params.feedback,
+          ...(params.perceptionRule ? { perceptionRule: params.perceptionRule } : {}),
+          ...(params.quarantine ? { quarantine: params.quarantine } : {})
+        });
+        return bumpSubjectCommitRevision(params.subject);
+      });
+      return { ok: true, value: Object.freeze({ committedRevision }) };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  function listFeedbackRecords(): readonly FeedbackTriageEntry[] {
     ensureOpen();
     return store.loadFeedback();
   }
@@ -1052,12 +1826,9 @@ export async function openPersistentAdapterFoundation(
       ref?: string;
       observedAt?: string;
     }>
-  ): AdapterResult<PersistedHostArtifactRecord> {
+  ): AdapterResult<HostArtifactEntry> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
-    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
-      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
-    }
-    const record: PersistedHostArtifactRecord = Object.freeze({
+    const record: HostArtifactEntry = Object.freeze({
       subject,
       artifactId: artifact.artifactId,
       sessionId: artifact.sessionId,
@@ -1068,15 +1839,26 @@ export async function openPersistentAdapterFoundation(
       ref: artifact.ref ?? null,
       observedAt: artifact.observedAt ?? nowIso()
     });
-    store.saveHostArtifact(record);
-    return { ok: true, value: record };
+    try {
+      store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'recordHostArtifact');
+        store.saveHostArtifact(record);
+        bumpSubjectCommitRevision(subject);
+      });
+      return { ok: true, value: record };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
   }
 
   function listHostArtifacts(
     subject: string,
     accessEpoch: string,
     generation: string
-  ): AdapterResult<readonly PersistedHostArtifactRecord[]> {
+  ): AdapterResult<readonly HostArtifactEntry[]> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
@@ -1084,21 +1866,132 @@ export async function openPersistentAdapterFoundation(
     return { ok: true, value: store.loadHostArtifacts(subject) };
   }
 
+  function saveSessionBinding(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    binding: Omit<SessionBindingRecord, 'subject' | 'updatedAt'> & Readonly<{ updatedAt?: string }>
+  ): AdapterResult<SessionBindingRecord> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    const record: SessionBindingRecord = Object.freeze({
+      sessionId: binding.sessionId,
+      subject,
+      targetKind: binding.targetKind,
+      targetId: binding.targetId ?? null,
+      requirementId: binding.requirementId ?? null,
+      workspacePath: binding.workspacePath ?? null,
+      status: binding.status,
+      confidence: binding.confidence,
+      payloadJson: binding.payloadJson,
+      updatedAt: binding.updatedAt ?? nowIso()
+    });
+    try {
+      store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'saveSessionBinding');
+        store.saveSessionBinding(record);
+      });
+      return { ok: true, value: record };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  function listSessionBindings(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly SessionBindingRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.loadSessionBindings(subject) };
+  }
+
+  function deleteSessionBinding(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    sessionId: string
+  ): AdapterResult<Readonly<{ deleted: boolean }>> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    try {
+      const deleted = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'deleteSessionBinding');
+        return store.deleteSessionBinding(subject, sessionId);
+      });
+      return { ok: true, value: Object.freeze({ deleted }) };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  function recordSeenReceipt(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    targetKey: string,
+    seenRevision?: number
+  ): AdapterResult<SeenReceiptRecord> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    try {
+      const saved = store.runInBusinessTransaction(() => {
+        assertSubjectFenceInDb(subject, { accessEpoch, generation }, 'recordSeenReceipt');
+        const rev = seenRevision ?? revisionJournal.currentRevision(subject);
+        return store.recordSeenReceipt({
+          subject,
+          targetKey,
+          seenRevision: rev,
+          seenAt: nowIso()
+        });
+      });
+      return { ok: true, value: saved };
+    } catch (error) {
+      if (error instanceof EpochFenceError) {
+        return { ok: false, error: { code: 'revoked', message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  function listSeenReceipts(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly SeenReceiptRecord[]> {
+    if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return { ok: true, value: store.loadSeenReceipts(subject) };
+  }
+
   function recordSourceHealth(
     subject: string,
     sourceInstanceId: string,
     status: 'fresh' | 'stale' | 'unknown',
-    reason?: string
+    reason?: string,
+    fence?: EpochFenceInput
   ): void {
     ensureOpen();
-    const at = nowIso();
-    store.saveSourceHealth({
-      subject,
-      sourceInstanceId,
-      status,
-      lastObservedAt: status === 'fresh' ? at : null,
-      reason: reason ?? null,
-      updatedAt: at
+    store.runInBusinessTransaction(() => {
+      assertSubjectFenceInDb(subject, fence, 'recordSourceHealth');
+      const at = nowIso();
+      store.saveSourceHealth({
+        subject,
+        sourceInstanceId,
+        status,
+        lastObservedAt: status === 'fresh' ? at : null,
+        reason: reason ?? null,
+        updatedAt: at
+      });
+      revisionJournal.hydrate(subject, store.getCommitRevision(subject));
     });
   }
 
@@ -1106,7 +1999,7 @@ export async function openPersistentAdapterFoundation(
     subject: string,
     accessEpoch: string,
     generation: string
-  ): AdapterResult<readonly PersistedSourceHealthRecord[]> {
+  ): AdapterResult<readonly SourceHealthEntry[]> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
@@ -1119,16 +2012,21 @@ export async function openPersistentAdapterFoundation(
     requirementId: string,
     originalPlan: string,
     currentPlan: string,
-    changesJson: string
+    changesJson: string,
+    fence?: EpochFenceInput
   ): void {
     ensureOpen();
-    store.saveScheduleHistory({
-      subject,
-      requirementId,
-      originalPlan,
-      currentPlan,
-      changesJson,
-      updatedAt: nowIso()
+    store.runInBusinessTransaction(() => {
+      assertSubjectFenceInDb(subject, fence, 'saveScheduleHistory');
+      store.saveScheduleHistory({
+        subject,
+        requirementId,
+        originalPlan,
+        currentPlan,
+        changesJson,
+        updatedAt: nowIso()
+      });
+      bumpSubjectCommitRevision(subject);
     });
   }
 
@@ -1136,7 +2034,7 @@ export async function openPersistentAdapterFoundation(
     subject: string,
     accessEpoch: string,
     generation: string
-  ): AdapterResult<readonly PersistedScheduleHistoryRecord[]> {
+  ): AdapterResult<readonly ScheduleHistoryEntry[]> {
     if (closed) return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
     if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
@@ -1155,6 +2053,8 @@ export async function openPersistentAdapterFoundation(
   const persistingBroker = Object.freeze({
     grant,
     revoke: revokeSubject,
+    getGrant,
+    listGrants,
     isAuthorized,
     setCredential,
     clearCredential,
@@ -1167,6 +2067,7 @@ export async function openPersistentAdapterFoundation(
 
   const persistingAssets = Object.freeze({
     installPackage: installAssetPackage,
+    stageInstall: stageAssetPackageInstall,
     unmountSystemPackage,
     getEnterprisePackage: base.assets.getEnterprisePackage,
     getSystemPackage: base.assets.getSystemPackage,
@@ -1177,11 +2078,13 @@ export async function openPersistentAdapterFoundation(
     pluginRegistry: base.pluginRegistry,
     broker: persistingBroker,
     assets: persistingAssets,
+    stageAssetPackageInstall,
     installAssetPackage,
     unmountSystemPackage,
     bindTopologyInstance,
     checkInstanceConnection,
     syncInstancePage,
+    reconcileSourceBaseline,
     querySubjectGraph,
     querySubjectCalendars,
     querySubjectAssets,
@@ -1194,24 +2097,37 @@ export async function openPersistentAdapterFoundation(
     isAuthorized,
     getGrant,
     listGrants,
+    getCommitRevision,
     setCredential,
     clearCredential,
     listCredentialStatus,
     getCheckpoint,
+    clearCheckpoint,
     listCheckpoints,
     listInstalledPackages,
     listAssetHistory,
     markDigestKnownBad,
+    archiveAssetManifest,
+    loadArchivedAssetManifest,
+    listArchivedAssetManifests,
     quarantineGroup,
+    markQuarantinePendingVerification,
+    verifyAndResolveQuarantine,
     clearQuarantine,
     listQuarantines,
     upsertPerceptionRule,
     deletePerceptionRule,
     listPerceptionRules,
     saveFeedbackRecord,
+    submitFeedbackAtomic,
     listFeedbackRecords,
     recordHostArtifact,
     listHostArtifacts,
+    saveSessionBinding,
+    listSessionBindings,
+    deleteSessionBinding,
+    recordSeenReceipt,
+    listSeenReceipts,
     recordSourceHealth,
     listSourceHealth,
     saveScheduleHistory,

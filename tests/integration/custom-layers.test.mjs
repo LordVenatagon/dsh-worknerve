@@ -13,6 +13,7 @@ import {
   computeManifestDigest,
   createConfluencePlugin,
   createGitLabPlugin,
+  createMattermostPlugin,
   openPersistentAdapterFoundation,
   planWorkshopUpdate
 } from '../../packages/worknerve/src/index.ts';
@@ -65,6 +66,17 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
           allowedHosts: ['cwiki.local'],
           allowedOperations: ['confluence.spaces.list', 'confluence.content.list'],
           scopeConfig: { limit: 5 }
+        },
+        {
+          instanceId: 'inst-mm',
+          sourceInstanceId: 'corp-mm',
+          pluginId: 'public.mattermost',
+          pluginVersion: '1.0.0',
+          label: 'Mattermost',
+          authMode: 'public',
+          allowedHosts: ['mm.local'],
+          allowedOperations: ['mattermost.system.ping', 'mattermost.channel.posts.list'],
+          scopeConfig: { channelId: 'ch-pay', channelName: 'pay-warroom', perPage: 10 }
         }
       ],
       semantics: [],
@@ -82,7 +94,17 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
           defaultVisible: true,
           order: 10,
           groupKey: 'custom-layers',
-          filter: { entityKinds: ['work.requirement'], resourceTypes: ['confluence.page'] }
+          filter: { entityKinds: ['work.document'], resourceTypes: ['confluence.page'] }
+        },
+        {
+          layerId: 'layer.discussions',
+          version: '1',
+          title: '企业协作讨论层',
+          presentation: 'side-feed',
+          defaultVisible: true,
+          order: 15,
+          groupKey: 'custom-layers',
+          filter: { entityKinds: ['work.discussion'], resourceTypes: ['mattermost.post'] }
         }
       ],
       fixtures: [],
@@ -107,7 +129,7 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
           defaultVisible: false,
           order: 20,
           groupKey: 'custom-layers',
-          filter: { entityKinds: ['work.requirement'], titleContains: '支付' }
+          filter: { entityKinds: ['work.document', 'work.discussion'], titleContains: '支付' }
         }
       ]
     });
@@ -146,6 +168,32 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
           }
         };
       }
+      if (req.operationKey === 'mattermost.channel.posts.list') {
+        return {
+          ok: true,
+          value: {
+            data: {
+              order: ['p-201', 'p-202'],
+              posts: {
+                'p-201': {
+                  id: 'p-201',
+                  user_id: 'u-1',
+                  username: 'zhou',
+                  create_at: Date.parse('2026-12-22T09:00:00Z'),
+                  message: '支付对账压测结论已同步至评审频道'
+                },
+                'p-202': {
+                  id: 'p-202',
+                  user_id: 'u-2',
+                  username: 'lin',
+                  create_at: Date.parse('2026-12-22T10:00:00Z'),
+                  message: '日常运维值班交接完成'
+                }
+              }
+            }
+          }
+        };
+      }
       return { ok: true, value: { data: { results: [] } } };
     };
 
@@ -153,7 +201,7 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
     const f1 = await openPersistentAdapterFoundation({
       businessDbPath: bizDb,
       credentialDbPath: credDb,
-      plugins: [createConfluencePlugin(), createGitLabPlugin()],
+      plugins: [createConfluencePlugin(), createMattermostPlugin(), createGitLabPlugin()],
       transport
     });
     try {
@@ -179,28 +227,51 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
       });
       assert.equal(synced.ok, true);
 
-      // Save personal custom layer filtering only "支付"
+      const mmBinding = f1.bindTopologyInstance(v1.value.manifest.topology[1], 'tasks.read');
+      assert.equal(mmBinding.ok, true);
+      const syncedMm = await f1.syncInstancePage({
+        subject: 'zhou',
+        accessEpoch: grant.accessEpoch,
+        generation: grant.generation,
+        binding: mmBinding.value,
+        request: { capabilityKey: 'tasks.read', mode: 'baseline', query: { channelId: 'ch-pay', channelName: 'pay-warroom', perPage: 10 } },
+        runId: 'run-2',
+        scopeKey: 'corp-mm',
+        signal: new AbortController().signal
+      });
+      assert.equal(syncedMm.ok, true);
+
+      // Save personal custom layer filtering both work.document and work.discussion containing "支付"
       const saved = f1.upsertPersonalLayer('zhou', grant.accessEpoch, grant.generation, {
         layerId: 'layer.my-pay',
         version: '1',
-        title: '我关注的支付文档',
+        title: '我关注的支付文档与讨论',
         presentation: 'side-feed',
         defaultVisible: true,
         order: 5,
         groupKey: 'personal',
-        filter: { entityKinds: ['work.requirement'], titleContains: '支付' }
+        filter: { entityKinds: ['work.document', 'work.discussion'], titleContains: '支付' }
       });
       assert.equal(saved.ok, true);
 
       const projected = f1.projectSubjectLayers('zhou', grant.accessEpoch, grant.generation);
       assert.equal(projected.ok, true);
-      assert.equal(projected.value.length, 2);
+      assert.equal(projected.value.length, 3);
       assert.equal(projected.value[0].layerId, 'layer.my-pay');
       assert.equal(projected.value[0].scope, 'personal');
-      assert.equal(projected.value[0].itemCount, 1);
+      assert.equal(projected.value[0].itemCount, 2);
+      assert.deepEqual(
+        projected.value[0].items.map(i => i.itemKind).sort(),
+        ['work.discussion', 'work.document']
+      );
       assert.equal(projected.value[1].layerId, 'layer.docs');
       assert.equal(projected.value[1].scope, 'enterprise');
       assert.equal(projected.value[1].itemCount, 2);
+      assert.ok(projected.value[1].items.every(i => i.itemKind === 'work.document'));
+      assert.equal(projected.value[2].layerId, 'layer.discussions');
+      assert.equal(projected.value[2].scope, 'enterprise');
+      assert.equal(projected.value[2].itemCount, 2);
+      assert.ok(projected.value[2].items.every(i => i.itemKind === 'work.discussion'));
     } finally {
       f1.close();
     }
@@ -209,7 +280,7 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
     const f2 = await openPersistentAdapterFoundation({
       businessDbPath: bizDb,
       credentialDbPath: credDb,
-      plugins: [createConfluencePlugin(), createGitLabPlugin()],
+      plugins: [createConfluencePlugin(), createMattermostPlugin(), createGitLabPlugin()],
       transport
     });
     try {
@@ -217,8 +288,9 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
       assert.ok(grant && grant.active);
       const projected = f2.projectSubjectLayers('zhou', grant.accessEpoch, grant.generation);
       assert.equal(projected.ok, true);
-      assert.equal(projected.value.length, 2);
+      assert.equal(projected.value.length, 3);
       assert.equal(projected.value[0].layerId, 'layer.my-pay');
+      assert.equal(projected.value[0].itemCount, 2);
 
       // Revoke zhou -> fail closed AND personal layer purged on re-grant!
       f2.revokeSubject('zhou');
@@ -226,9 +298,10 @@ test('Workshop custom layers: enterprise presets + personal SQLite overrides, st
       const newGrant = f2.grant('zhou');
       const afterRegrant = f2.projectSubjectLayers('zhou', newGrant.accessEpoch, newGrant.generation);
       assert.equal(afterRegrant.ok, true);
-      assert.equal(afterRegrant.value.length, 1, 'Personal layer of revoked subject must not resurrect');
-      assert.equal(afterRegrant.value[0].layerId, 'layer.docs');
+      assert.equal(afterRegrant.value.length, 2, 'Personal layer of revoked subject must not resurrect');
+      assert.deepEqual(afterRegrant.value.map(l => l.layerId), ['layer.docs', 'layer.discussions']);
       assert.equal(afterRegrant.value[0].itemCount, 0);
+      assert.equal(afterRegrant.value[1].itemCount, 0);
     } finally {
       f2.close();
     }

@@ -30,6 +30,7 @@ export type ReadMode = 'baseline' | 'incremental' | 'lookup' | 'replace-window';
 export type AdapterFailureCode =
   | 'unauthenticated'
   | 'forbidden'
+  | 'not-found'
   | 'rate-limited'
   | 'transient'
   | 'cursor-invalid'
@@ -166,6 +167,8 @@ export type NormalizedEntityKind =
   | 'work.defect'
   | 'work.incident'
   | 'work.change'
+  | 'work.document'
+  | 'work.discussion'
   | 'code.branch'
   | 'code.commit'
   | 'code.merge-request'
@@ -292,12 +295,55 @@ export type CalendarCandidate = Readonly<{
   groupKey: string;
 }>;
 
+export type DocumentCandidate = Readonly<{
+  kind: 'work.document';
+  entityId: string;
+  /** Optional uniform id alias when paired with NormalizedCandidate helpers. */
+  id?: string;
+  sourceInstanceId: string;
+  resourceType: string;
+  title: string;
+  summary?: string;
+  url?: string;
+  version?: string;
+  updatedAt?: string;
+  author?: string;
+  spaceKey?: string;
+  linkedEntityIds?: readonly string[];
+  rawMeta?: Readonly<Record<string, unknown>>;
+  source?: SourceRef;
+  evidenceRefs?: readonly string[];
+  groupKey?: string;
+}>;
+
+export type DiscussionCandidate = Readonly<{
+  kind: 'work.discussion';
+  entityId: string;
+  /** Optional uniform id alias when paired with NormalizedCandidate helpers. */
+  id?: string;
+  sourceInstanceId: string;
+  resourceType: string;
+  title: string;
+  body?: string;
+  url?: string;
+  occurredAt?: string;
+  author?: string;
+  channelName?: string;
+  linkedEntityIds?: readonly string[];
+  rawMeta?: Readonly<Record<string, unknown>>;
+  source?: SourceRef;
+  evidenceRefs?: readonly string[];
+  groupKey?: string;
+}>;
+
 export type NormalizedCandidate =
   | RequirementCandidate
   | TaskCandidate
   | CodeActivityCandidate
   | DeliveryRecordCandidate
-  | CalendarCandidate;
+  | CalendarCandidate
+  | DocumentCandidate
+  | DiscussionCandidate;
 
 export type MappingInput = Readonly<{
   observations: readonly RawObservation[];
@@ -319,6 +365,8 @@ export type MappingOutput = Readonly<{
   codeActivities?: readonly CodeActivityCandidate[];
   deliveryRecords?: readonly DeliveryRecordCandidate[];
   calendars?: readonly CalendarCandidate[];
+  documents?: readonly DocumentCandidate[];
+  discussions?: readonly DiscussionCandidate[];
   linkHints?: readonly LinkHint[];
   diagnostics?: readonly MappingDiagnostic[];
 }>;
@@ -515,6 +563,8 @@ export type CustomConnectorModuleSpec = Readonly<{
   groupKey: string;
 }>;
 
+export type CustomModuleSpec = CustomConnectorModuleSpec;
+
 /** Independent Holdout/Oracle validator case result attached to an enterprise adapter release. */
 export type AdapterValidationCaseResult = Readonly<{
   caseId: string;
@@ -572,7 +622,7 @@ export type FeedbackTriageRecord = Readonly<{
   groupKey?: string;
   summary: string;
   sanitizedDetail: string;
-  status: 'confirmed-local' | 'quarantined' | 'resolved';
+  status: 'open' | 'confirmed-local' | 'quarantined' | 'resolved';
   createdAt: string;
   resolvedAt?: string;
   resolutionNote?: string;
@@ -643,6 +693,128 @@ export type AssetRevisionImpact =
     }>;
 
 // ============================================================================
+// Domain DTO Types (Single Source of Truth replacing leaked Persisted*Record)
+// ============================================================================
+
+export type AssetHistoryEntry = Readonly<{
+  digest: string;
+  scope: AssetScope;
+  slotKey: string;
+  packageId: string;
+  packageVersion: string;
+  approvedBy: string;
+  approvedAt: string;
+  knownBad: boolean;
+  revoked: boolean;
+}>;
+
+export type FeedbackTriageEntry = Readonly<{
+  feedbackId: string;
+  subject: string;
+  category: string;
+  targetId: string | null;
+  groupKey: string | null;
+  summary: string;
+  sanitizedDetail: string;
+  status: 'open' | 'confirmed-local' | 'quarantined' | 'resolved';
+  createdAt: string;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+}>;
+
+export type HostArtifactEntry = Readonly<{
+  subject: string;
+  artifactId: string;
+  sessionId: string;
+  workspaceId: string | null;
+  targetId: string;
+  kind: 'branch' | 'commit' | 'pr' | 'files';
+  label: string;
+  ref: string | null;
+  observedAt: string;
+}>;
+
+export type PerceptionRuleEntry = Readonly<{
+  subject: string;
+  ruleId: string;
+  kind: string;
+  target: string;
+  value: string | null;
+  reason: string;
+  confirmedAt: string;
+}>;
+
+export type QuarantineStatus = 'active' | 'pending-verification' | 'resolved';
+
+export type QuarantineRecordEntry = Readonly<{
+  groupKey: string;
+  reason: string;
+  feedbackId: string | null;
+  quarantinedAt: string;
+  status: QuarantineStatus;
+  pendingSince?: string | null;
+  verifiedBySyncAt?: string | null;
+  resolvedAt?: string | null;
+  resolutionNote?: string | null;
+}>;
+
+export type ScheduleHistoryEntry = Readonly<{
+  subject: string;
+  requirementId: string;
+  originalPlan: string;
+  currentPlan: string;
+  changesJson: string;
+  updatedAt: string;
+}>;
+
+export type SourceCheckpointEntry = Readonly<{
+  subject: string;
+  sourceInstanceId: string;
+  capability: string;
+  scopeKey: string;
+  cursor: string;
+  updatedAt: string;
+}>;
+
+export type SourceHealthEntry = Readonly<{
+  subject: string;
+  sourceInstanceId: string;
+  status: 'fresh' | 'stale' | 'unknown';
+  lastObservedAt: string | null;
+  reason: string | null;
+  updatedAt: string;
+}>;
+
+export type SessionBindingRecord = Readonly<{
+  sessionId: string;
+  subject: string;
+  targetKind: 'requirement' | 'phase' | 'task' | 'portfolio' | 'unbound';
+  targetId: string | null;
+  requirementId: string | null;
+  workspacePath: string | null;
+  status: 'bound' | 'suggested' | 'cleared' | 'detached';
+  confidence: number;
+  payloadJson: string;
+  updatedAt: string;
+}>;
+
+export type ArchivedAssetManifestRecord = Readonly<{
+  packageId: string;
+  version: string;
+  manifestDigest: string;
+  manifestJson: string;
+  validationReportJson: string | null;
+  archivedAt: string;
+}>;
+
+export type SeenReceiptRecord = Readonly<{
+  subject: string;
+  targetKey: string;
+  seenRevision: number;
+  seenAt: string;
+}>;
+
+// ============================================================================
 // Pure Deterministic Validation & Canonicalization Helpers
 // ============================================================================
 
@@ -676,6 +848,36 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /^Bearer\s+[A-Za-z0-9._~+/=-]{8,}$/i,
   /^(?:ghp|gho|ghu|ghs|ghr|glpat)-[A-Za-z0-9_-]{12,}$/i
 ];
+
+export const SECRET_SCRUB_PATTERNS: readonly RegExp[] = Object.freeze([
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi,
+  /\b(?:ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp)[_-][A-Za-z0-9_-]{8,}/gi,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
+  /[a-z]+:\/\/[^/\s:@'"`]+:[^/\s@'"`]+@/gi,
+  /[?&](?:token|access_token|refresh_token|api_key|apikey|secret|password|passwd|key|sig|jwt)=[^&\s'"`]+/gi,
+  /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret|cookie|set-cookie|apikey|authorization)\s*[:=]\s*(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`|[^\s,;'"}]+)/gi
+]);
+
+/**
+ * Deterministically scrubs secret tokens, cookies, embedded URL credentials,
+ * private keys, and sensitive query parameters from diagnostic or feedback text.
+ */
+export function scrubSecretText(text: string): string {
+  if (typeof text !== 'string' || text.length === 0) return '';
+  let clean = text;
+  clean = clean.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, '[REDACTED]');
+  clean = clean.replace(/\b(?:ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp)[_-][A-Za-z0-9_-]{8,}/gi, '[REDACTED]');
+  clean = clean.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED]');
+  clean = clean.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----/g, '[REDACTED]');
+  clean = clean.replace(/([a-z]+:\/\/)[^/\s:@'"`]+:[^/\s@'"`]+@/gi, '$1[REDACTED]@');
+  clean = clean.replace(/([?&](?:token|access_token|refresh_token|api_key|apikey|secret|password|passwd|key|sig|jwt)=)[^&\s'"`]+/gi, '$1[REDACTED]');
+  clean = clean.replace(
+    /\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|token|password|passwd|secret|cookie|set-cookie|apikey|authorization)\s*[:=]\s*)(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`|[^\s,;'"}]+)/gi,
+    '$1[REDACTED]'
+  );
+  return clean;
+}
 
 export function isValidIdentifier(value: unknown): value is string {
   return typeof value === 'string' && IDENTIFIER_RE.test(value);

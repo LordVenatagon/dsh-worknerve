@@ -1264,9 +1264,16 @@ export async function apply(ctx) {
     approvedBy: 'maintainer-v2'
   });
   assert.equal(approveV2.status, 200, JSON.stringify(approveV2));
-  assert.ok(approveV2.body.data?.clearedQuarantines?.includes('billing'), JSON.stringify(approveV2.body));
+  // J02-A: upgrade transitions active quarantine to pending-verification until post-upgrade sync verifies real records
+  assert.ok(approveV2.body.data?.pendingQuarantines?.includes('billing'), JSON.stringify(approveV2.body));
+  const wsPendingVerify = (await apiGet('/__worknerve_next/workspace')).body.snapshot;
+  assert.equal(wsPendingVerify.requirements.some(r => r.id === 'BILL-2026-03'), false, 'BILL-2026-03 must remain hidden while pending post-upgrade verification');
+
+  const syncPostUpgrade = await apiPost('/__worknerve_enterprise/owner/sync', {});
+  assert.equal(syncPostUpgrade.status, 200, JSON.stringify(syncPostUpgrade));
+  assert.equal(syncPostUpgrade.body.data?.allOk, true, JSON.stringify(syncPostUpgrade.body));
   const wsRecovered = (await apiGet('/__worknerve_next/workspace')).body.snapshot;
-  assert.ok(wsRecovered.requirements.some(r => r.id === 'BILL-2026-03'), 'BILL-2026-03 must recover immediately after upgrade');
+  assert.ok(wsRecovered.requirements.some(r => r.id === 'BILL-2026-03'), 'BILL-2026-03 must recover after post-upgrade sync verifies billing group');
 
   // 8d) Dual-user strict isolation + `leaveSpace` atomic cleanup!
   const switchBob = await apiPost('/__worknerve_enterprise/switch-subject', { subject: 'bob', autoGrant: true });

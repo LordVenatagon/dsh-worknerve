@@ -1791,21 +1791,62 @@ export {
   type ProjectedContextAssets
 } from '../domains/integration/asset-registry.ts';
 export {
+  buildDeclarativeEndpoint,
+  buildSyncQueryForInstance,
+  compileDeclarativeEndpoints,
+  computeDynamicCalendarWindow,
   createConfluencePlugin,
   createGitHubPlugin,
   createGitLabPlugin,
   createICalendarPlugin,
   createJenkinsPlugin,
-  createMattermostPlugin
-} from '../domains/adapter/plugins/index.ts';
-export {
+  createJsonPortalPlugin,
+  createMattermostPlugin,
+  deriveBaseUrlFromTopology,
+  deriveEndpointsForTopologyInstance,
+  expandInstanceEndpoints,
+  expandPortalEndpoints,
+  expandSyncUnits,
+  parseStrictIcsWindow,
+  resolveConfiguredPortalPlugins,
+  type DeclarativeEndpointSpec,
+  type DeclarativeHttpEndpoint,
+  type DeclarativeInstanceEndpointSpec,
+  type DeclarativeScopeOperationSpec,
+  type DeclarativeTokenHeader,
+  type GitHubPluginOptions,
   type ICalendarPluginOptions,
   type IcsFeedParseOptions,
   type IcsFeedParseResult,
   type IcsFeedParser,
   type IcsParsedDay,
-  type IcsParsedEntry
-} from '../domains/adapter/plugins/icalendar.ts';
+  type IcsParsedEntry,
+  type JsonPortalPluginOptions,
+  type SyncQueryOptions,
+  type SyncUnitSpec
+} from '../domains/adapter/plugins/index.ts';
+export {
+  DEFAULT_CALENDAR_CADENCE_MS,
+  DEFAULT_MAX_PAGES_PER_UNIT,
+  DEFAULT_STANDARD_CADENCE_MS,
+  MAX_SYNC_BACKOFF_MS,
+  computeExponentialBackoffMs,
+  computeSourceCadenceMs,
+  createSyncScheduler,
+  entityKindsForSyncCapability,
+  isCalendarSource,
+  type ReconcileBaselineCallbackInput,
+  type RunScheduledSyncInput,
+  type RunScheduledSyncResult,
+  type SkippedSourceRecord,
+  type SourceSyncStateSnapshot,
+  type SyncPageCallbackInput,
+  type SyncPageCallbackOutput,
+  type SyncSchedulerOptions,
+  type SyncSchedulerService,
+  type SyncUnitRunResult,
+  type SyncedEntityCounts
+} from '../domains/adapter/sync-scheduler.ts';
 export {
   type CorrelationSnapshot,
   type MultiHopChain,
@@ -1819,24 +1860,70 @@ export {
 } from '../domains/adapter/layer-projector.ts';
 export {
   projectEnterpriseToNextGen,
+  type EnterpriseClockSkewWarning,
   type EnterpriseNextGenProjection,
   type EnterpriseScheduleHistoryEntry,
-  type ProjectEnterpriseToNextGenOptions
+  type ProjectEnterpriseToNextGenOptions,
+  type ProjectableCorrelationSnapshot
 } from '../domains/adapter/enterprise-nextgen-projector.ts';
 export {
   type BoundSourceInstance,
   type OpenPluginRegistry
 } from '../domains/adapter/plugin-registry.ts';
 export {
-  type PersistedAssetHistoryRecord,
-  type PersistedFeedbackRecord,
-  type PersistedHostArtifactRecord,
-  type PersistedPerceptionRuleRecord,
-  type PersistedQuarantineRecord,
-  type PersistedScheduleHistoryRecord,
-  type PersistedSourceCheckpoint,
-  type PersistedSourceHealthRecord
-} from '../infrastructure/adapter-foundation-store.ts';
+  analyzeEnterpriseAskMap,
+  buildAskMapLlmContext,
+  collectRequirementHostArtifacts,
+  matchEntityInPrompt,
+  type AskMapAction,
+  type AskMapBridgePort,
+  type AskMapDataSource,
+  type AskMapDirectSnapshotInput,
+  type AskMapHighlight,
+  type AskMapLlmPromptPayload,
+  type AskMapOutcome,
+  type AskMapRequest,
+  type AskMapResponse,
+  type AskMapRuntimeHealth,
+  type AskMapSuggestedWorkspace,
+  type MatchedAskEntity
+} from '../domains/context/ask-map-analyzer.ts';
+export {
+  DEFAULT_MAX_CONTEXT_CHARS,
+  formatPortfolioOverviewContext,
+  formatSnapshotContextForTarget,
+  resolveTargetLabelFromSnapshot,
+  truncateContextText,
+  type ContextStandardSummary,
+  type FormatPortfolioOverviewOptions
+} from '../domains/context/context-formatter.ts';
+export {
+  MAX_LINKS_PER_SESSION,
+  canResolveTargetInSnapshot,
+  createSessionBindingTransition,
+  sameBusinessTarget,
+  scoreSessionAgainstSnapshot,
+  type SessionBindingMutationAction,
+  type SessionBindingTransitionInput,
+  type SessionBindingTransitionResult,
+  type SessionSearchContextText,
+  type SessionTargetSuggestion,
+  type StoredSessionLink,
+  type TopologyRepoHint,
+  type WorkspaceGitClue
+} from '../domains/binding/session-matcher.ts';
+export {
+  evaluateKnowledgeGuardTransition,
+  isQuarantineBlocking,
+  triageFeedbackSubmission,
+  validateRollbackSafety,
+  type EvolutionRollbackCheckInput,
+  type EvolutionRollbackCheckResult,
+  type KnowledgeGuardEvent,
+  type QuarantineTransition,
+  type TriageFeedbackDecision,
+  type TriageFeedbackInput
+} from '../domains/evolution/index.ts';
 export {
   createUnifiedBusinessContext,
   type BusinessCapabilitiesReport,

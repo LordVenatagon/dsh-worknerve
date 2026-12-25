@@ -1,13 +1,16 @@
 import {
   ADAPTER_SDK_VERSION,
   type AdapterPlugin,
+  type DiscussionCandidate,
+  type LinkHint,
   type RawObservation,
   type SemanticMapper,
-  type SourceConnector,
-  type TaskCandidate
+  type SourceConnector
 } from '@worknerve/contracts/adapter-sdk';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
+
+const ENTITY_KEY_RE = /\b([A-Z][A-Z0-9]{1,15}(?:-\d{1,8}){1,2})\b/g;
 
 function asRecord(value: unknown): JsonRecord | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : undefined;
@@ -29,13 +32,25 @@ function sanitizePostSummary(message: string): string {
   return compact.length > 180 ? compact.slice(0, 177) + '...' : compact;
 }
 
+function extractLinkedEntityIds(message: string): readonly string[] {
+  const hits = new Set<string>();
+  const bounded = message.length > 16_384 ? message.slice(0, 16_384) : message;
+  ENTITY_KEY_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ENTITY_KEY_RE.exec(bounded)) !== null) {
+    const token = match[1];
+    if (token) hits.add(token);
+  }
+  return Object.freeze([...hits]);
+}
+
 /**
  * Official public Mattermost REST API v4 read-only plugin (ADR-0005).
  * Supports Auth-A (Bearer Personal Access Token), Auth-B (local browser
  * MMAUTHTOKEN session cookie), and Auth-C (public ping/version verification).
- * Emits raw discussion/mention tasks (`taskType: 'MATTERMOST_POST'`,
- * `completion: 'unknown'`) with zero hardcoded enterprise regexes so enterprise
- * correlation rules stitch mentions to requirements/todos cleanly.
+ * Maps channel posts strictly to first-class `DiscussionCandidate`
+ * (`kind: 'work.discussion'`) and NEVER fabricates `TaskCandidate` records
+ * from chat posts.
  */
 export function createMattermostPlugin(): AdapterPlugin {
   return Object.freeze({
@@ -80,7 +95,7 @@ export function createMattermostPlugin(): AdapterPlugin {
           ])
         }
       ]),
-      mapperVersion: 'mattermost-v4-map/1'
+      mapperVersion: 'mattermost-v4-discussion-map/2'
     }),
     connector: Object.freeze<SourceConnector>({
       async check(ctx, port) {
@@ -139,6 +154,7 @@ export function createMattermostPlugin(): AdapterPlugin {
             error: { code: 'invalid-data', message: 'Mattermost channelId is required in scopeConfig' }
           };
         }
+        const channelName = asString(req.query.channelName);
         const perPage = typeof req.query.perPage === 'number' && req.query.perPage > 0
           ? Math.min(50, Math.floor(req.query.perPage))
           : 20;
@@ -175,15 +191,25 @@ export function createMattermostPlugin(): AdapterPlugin {
               resourceScope: channelId,
               ...(rev ? { revision: rev } : {})
             }),
-            record: Object.freeze({ ...post, _channelId: channelId })
+            record: Object.freeze({
+              ...post,
+              _channelId: channelId,
+              ...(channelName ? { _channelName: channelName } : {})
+            })
           }));
         }
 
         const nextPostId = asString(body?.next_post_id);
+        const numericPage = Number(page);
+        const nextPageToken = nextPostId
+          ? String(Number.isFinite(numericPage) && numericPage >= 0 ? Math.floor(numericPage) + 1 : 1)
+          : undefined;
+
         return {
           ok: true,
           value: Object.freeze({
             observations: Object.freeze(observations),
+            ...(nextPageToken ? { nextPageToken } : {}),
             coverage: nextPostId ? 'partial' : 'complete',
             candidateCheckpoint: `mm:${channelId}:p${page}:${ctx.observedAt}`
           })
@@ -192,37 +218,91 @@ export function createMattermostPlugin(): AdapterPlugin {
     }),
     mapper: Object.freeze<SemanticMapper>({
       map(input) {
-        const tasks: TaskCandidate[] = [];
+        const discussions: DiscussionCandidate[] = [];
+        const linkHints: LinkHint[] = [];
+
         for (const obs of input.observations) {
           if (obs.source.resourceType !== 'mattermost.post') continue;
           const rec = asRecord(obs.record);
           const message = asString(rec?.message);
           if (!rec || !message) continue;
-          const shortId = obs.source.externalId.slice(0, 8);
-          const ownerRef = asString(rec.user_id);
-          const createAt = typeof rec.create_at === 'number' && Number.isFinite(rec.create_at)
-            ? new Date(rec.create_at).toISOString().slice(0, 10)
-            : undefined;
-          tasks.push(Object.freeze({
-            kind: 'work.task',
-            id: `${input.sourceInstanceId}:post:${obs.source.externalId}`,
-            displayId: `MM-${shortId}`,
-            taskType: 'MATTERMOST_POST',
+
+          const props = asRecord(rec.props);
+          const author =
+            asString(rec.username) ??
+            asString(props?.username) ??
+            asString(props?.override_username) ??
+            asString(rec.user_id);
+          const occurredAt =
+            typeof rec.create_at === 'number' && Number.isFinite(rec.create_at)
+              ? new Date(rec.create_at).toISOString()
+              : asString(rec.occurredAt) ?? obs.observedAt;
+          const channelId = asString(rec._channelId) ?? obs.source.resourceScope ?? 'channel';
+          const channelName =
+            asString(rec.channel_name) ??
+            asString(rec.channelName) ??
+            asString(rec._channelName) ??
+            channelId;
+          const url = asString(rec.url) ?? asString(rec.permalink) ?? obs.source.locator;
+          const entityId = `${input.sourceInstanceId}:post:${obs.source.externalId}`;
+          const evidenceRef = `mattermost:${input.sourceInstanceId}:${channelId}:${obs.source.externalId}`;
+          const linkedEntityIds = extractLinkedEntityIds(message);
+
+          discussions.push(Object.freeze({
+            kind: 'work.discussion',
+            entityId,
+            id: entityId,
+            sourceInstanceId: input.sourceInstanceId,
+            resourceType: 'mattermost.post',
             title: sanitizePostSummary(message),
-            state: Object.freeze({
-              phase: 'discussed',
-              completion: 'unknown',
-              sourceState: asString(rec.type) ?? 'post'
-            }),
-            ...(createAt ? { plannedDate: createAt } : {}),
-            ...(ownerRef ? { ownerRef } : {}),
+            body: message.trim(),
+            ...(url ? { url } : {}),
+            ...(occurredAt ? { occurredAt } : {}),
+            ...(author ? { author } : {}),
+            ...(channelName ? { channelName } : {}),
+            ...(linkedEntityIds.length > 0 ? { linkedEntityIds } : {}),
             source: obs.source,
-            evidenceRefs: Object.freeze([`mattermost:${input.sourceInstanceId}:${obs.source.resourceScope ?? 'channel'}:${obs.source.externalId}`]),
-            groupKey: 'mattermost-posts'
+            evidenceRefs: Object.freeze([evidenceRef]),
+            groupKey: 'mattermost-posts',
+            rawMeta: Object.freeze({
+              externalId: obs.source.externalId,
+              channelId,
+              ...(asString(rec.root_id) ? { rootId: asString(rec.root_id) } : {}),
+              groupKey: 'mattermost-posts'
+            })
           }));
+
+          for (const [idx, key] of linkedEntityIds.entries()) {
+            linkHints.push(Object.freeze({
+              hintId: `mattermost.post.req:${entityId}:${idx}:${key}`,
+              fromKind: 'work.discussion',
+              fromId: entityId,
+              sourceInstanceId: input.sourceInstanceId,
+              relationType: 'related_to',
+              targetKind: 'work.requirement',
+              matchMode: 'exact-display-id',
+              rawValue: key,
+              ruleId: 'mattermost.post.mention',
+              evidenceRef
+            }));
+            linkHints.push(Object.freeze({
+              hintId: `mattermost.post.task:${entityId}:${idx}:${key}`,
+              fromKind: 'work.discussion',
+              fromId: entityId,
+              sourceInstanceId: input.sourceInstanceId,
+              relationType: 'related_to',
+              targetKind: 'work.task',
+              matchMode: 'exact-display-id',
+              rawValue: key,
+              ruleId: 'mattermost.post.mention',
+              evidenceRef
+            }));
+          }
         }
+
         return Object.freeze({
-          ...(tasks.length > 0 ? { tasks: Object.freeze(tasks) } : {})
+          ...(discussions.length > 0 ? { discussions: Object.freeze(discussions) } : {}),
+          ...(linkHints.length > 0 ? { linkHints: Object.freeze(linkHints) } : {})
         });
       }
     })

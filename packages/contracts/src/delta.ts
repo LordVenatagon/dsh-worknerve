@@ -48,35 +48,55 @@ const COLLECTION_DEFINITION: Readonly<Record<DeltaCollection, string>> = {
 
 const REMOVAL_REASONS = new Set(['retire', 'retract', 'evict']);
 
-// The same frozen rc.2 schema/registry assets are validated by Ajv without
-// relaxation, coercion or field removal. This entry is Node-only.
-const ajv = new Ajv2020({ strict: true, strictTypes: false, ownProperties: true });
-// The frozen schema uses only date and date-time formats. Register exact
-// calendar/precision-aware validators instead of ajv-formats' looser regex
-// checks (for example year 0000 or leap-second 60 must fail like Python's
-// fromisoformat used by the public validate.py reference).
-ajv.addFormat('date', (value: string) => isValidProtocolDate(value));
-ajv.addFormat('date-time', (value: string) => parseExactInstant(value) !== undefined);
-const definitions = (schema as { $defs: Record<string, unknown> }).$defs;
-const definitionValidators = new Map<string, ReturnType<typeof ajv.compile>>();
-const fragmentValidators = new WeakMap<object, ReturnType<typeof ajv.compile>>();
+function createDeltaAjv(): Ajv2020 {
+  // The same frozen rc.2 schema/registry assets are validated by Ajv without
+  // relaxation, coercion or field removal. This entry is Node-only.
+  const instance = new Ajv2020({ strict: true, strictTypes: false, ownProperties: true });
+  // The frozen schema uses only date and date-time formats. Register exact
+  // calendar/precision-aware validators instead of ajv-formats' looser regex
+  // checks (for example year 0000 or leap-second 60 must fail like Python's
+  // fromisoformat used by the public validate.py reference).
+  instance.addFormat('date', (value: string) => isValidProtocolDate(value));
+  instance.addFormat('date-time', (value: string) => parseExactInstant(value) !== undefined);
+  return instance;
+}
+
+type CompiledDeltaValidator = ReturnType<Ajv2020['compile']>;
+
+let cachedAjv: Ajv2020 | undefined;
+let cachedDefinitions: Record<string, unknown> | undefined;
+let definitionValidators: Map<string, CompiledDeltaValidator> | undefined;
+let fragmentValidators: WeakMap<object, CompiledDeltaValidator> | undefined;
+
+function getAjv(): Ajv2020 {
+  if (!cachedAjv) cachedAjv = createDeltaAjv();
+  return cachedAjv;
+}
+
+function getDefinitions(): Record<string, unknown> {
+  if (!cachedDefinitions) {
+    cachedDefinitions = (schema as { $defs: Record<string, unknown> }).$defs;
+  }
+  return cachedDefinitions;
+}
 
 function hasProtocolDefinition(name: string): boolean {
-  return Object.hasOwn(definitions, name);
+  return Object.hasOwn(getDefinitions(), name);
 }
 
 function protocolDefinition(name: string): unknown {
   if (!hasProtocolDefinition(name)) throw new Error('Unknown rc.2 definition: ' + name);
-  return definitions[name];
+  return getDefinitions()[name];
 }
 
 function validateProtocolDefinition(name: string, value: unknown): boolean {
   if (!hasProtocolDefinition(name)) return false;
+  if (!definitionValidators) definitionValidators = new Map();
   let validator = definitionValidators.get(name);
   if (!validator) {
-    validator = ajv.compile({
+    validator = getAjv().compile({
       $schema: (schema as { $schema: string }).$schema,
-      $defs: definitions,
+      $defs: getDefinitions(),
       $ref: '#/$defs/' + name
     });
     definitionValidators.set(name, validator);
@@ -86,12 +106,13 @@ function validateProtocolDefinition(name: string, value: unknown): boolean {
 
 function validateProtocolFragment(fragment: unknown, value: unknown): boolean {
   if (!fragment || typeof fragment !== 'object' || Array.isArray(fragment)) return false;
+  if (!fragmentValidators) fragmentValidators = new WeakMap();
   let validator = fragmentValidators.get(fragment);
   if (!validator) {
     try {
-      validator = ajv.compile({
+      validator = getAjv().compile({
         $schema: (schema as { $schema: string }).$schema,
-        $defs: definitions,
+        $defs: getDefinitions(),
         ...(fragment as Record<string, unknown>)
       });
     } catch {
@@ -852,32 +873,40 @@ function entitySchema(): { properties: Record<string, SchemaObject>; oneOf: unkn
   return protocolDefinition('Entity') as { properties: Record<string, SchemaObject>; oneOf: unknown[] };
 }
 
-const builtInEntityTypes: ReadonlySet<string> = new Set(
-  entitySchema().oneOf.flatMap(branch => {
-    if (!isPlainObject(branch)) return [];
-    const properties = branch.properties as Record<string, unknown> | undefined;
-    const ref = properties?.ref as Record<string, unknown> | undefined;
-    const allOf = ref?.allOf as unknown[] | undefined;
-    const narrowed = allOf?.[1] as Record<string, unknown> | undefined;
-    const narrowedProperties = narrowed?.properties as Record<string, unknown> | undefined;
-    const type = narrowedProperties?.type as Record<string, unknown> | undefined;
-    return typeof type?.const === 'string' ? [type.const] : [];
-  })
-);
+let cachedBuiltInEntityTypes: ReadonlySet<string> | undefined;
+
+function getBuiltInEntityTypes(): ReadonlySet<string> {
+  if (!cachedBuiltInEntityTypes) {
+    cachedBuiltInEntityTypes = new Set(
+      entitySchema().oneOf.flatMap(branch => {
+        if (!isPlainObject(branch)) return [];
+        const properties = branch.properties as Record<string, unknown> | undefined;
+        const ref = properties?.ref as Record<string, unknown> | undefined;
+        const allOf = ref?.allOf as unknown[] | undefined;
+        const narrowed = allOf?.[1] as Record<string, unknown> | undefined;
+        const narrowedProperties = narrowed?.properties as Record<string, unknown> | undefined;
+        const type = narrowedProperties?.type as Record<string, unknown> | undefined;
+        return typeof type?.const === 'string' ? [type.const] : [];
+      })
+    );
+  }
+  return cachedBuiltInEntityTypes;
+}
 
 const extensionSchemas = new Map<string, SchemaObject>();
 
 function entityTypeSchema(entity: Record<string, unknown>): SchemaObject {
   const ref = entity.ref as Record<string, unknown>;
   const type = ref.type as string;
-  if (builtInEntityTypes.has(type)) {
+  const builtIn = getBuiltInEntityTypes();
+  if (builtIn.has(type)) {
     requireInvariant(!Object.hasOwn(entity, 'baseType') && !Object.hasOwn(entity, 'extensionVersion'),
       'core entity cannot carry extension fields');
     return protocolDefinition(type) as SchemaObject;
   }
   requireInvariant(type.startsWith('enterprise.'), 'unregistered entity type');
   const entry = RC02_EXTENSION_REGISTRY[type];
-  requireInvariant(entry && builtInEntityTypes.has(entry.baseType), 'unregistered entity type');
+  requireInvariant(entry && builtIn.has(entry.baseType), 'unregistered entity type');
   requireInvariant(entity.baseType === entry.baseType && entity.extensionVersion === entry.version,
     'extension version/base mismatch');
   const base = protocolDefinition(entry.baseType) as SchemaObject;

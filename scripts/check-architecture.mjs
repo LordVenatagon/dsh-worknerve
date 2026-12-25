@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, readdir } from 'node:fs/promises';
@@ -17,13 +17,31 @@ const enterpriseHostEntries = new Set([
   'dsh-plugin/src/backend/dsh-workshop-plugin.ts',
   'dsh-plugin/src/backend/cdp-browser-probe.ts'
 ]);
+const enterpriseHostPrefixes = [
+  'dsh-plugin/src/backend/enterprise-runtime/',
+  'dsh-plugin/src/backend/workshop-plugin/'
+];
+function isEnterpriseHostEntry(file) {
+  return enterpriseHostEntries.has(file) ||
+    enterpriseHostPrefixes.some(prefix => file.startsWith(prefix));
+}
 const enterpriseHostNodeBuiltins = new Set(['node:child_process', 'node:crypto', 'node:fs', 'node:module', 'node:os', 'node:path', 'node:url']);
 const coreRuntimeExports = new Set([
   'createManagedWorkNerveRuntime', 'createStructureProbe', 'createWorkNerveRuntime', 'decodeCanonicalSnapshot',
   'evaluateRecoveryGate', 'admitAtGate', 'RECOVERY_GATE_VERSION', 'createNextGenWorkspaceRuntime',
   'openPersistentAdapterFoundation', 'createScopedHttpTransport', 'createWorkshopSession',
   'assembleEnterpriseSubstrate', 'buildMemberOnboardingChecklist', 'rebindSubstrateForIntranet', 'planWorkshopUpdate', 'validateSafeRollback',
-  'computeManifestDigest', 'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'createGitHubPlugin', 'createMattermostPlugin', 'projectCustomLayers', 'projectEnterpriseToNextGen', 'createUnifiedBusinessContext'
+  'triageFeedbackSubmission', 'evaluateKnowledgeGuardTransition', 'isQuarantineBlocking', 'validateRollbackSafety',
+  'computeManifestDigest',
+  'createConfluencePlugin', 'createGitLabPlugin', 'createJenkinsPlugin', 'createICalendarPlugin', 'parseStrictIcsWindow', 'createGitHubPlugin', 'createMattermostPlugin',
+  'buildDeclarativeEndpoint', 'buildSyncQueryForInstance', 'compileDeclarativeEndpoints', 'computeDynamicCalendarWindow', 'createJsonPortalPlugin',
+  'deriveBaseUrlFromTopology', 'deriveEndpointsForTopologyInstance', 'expandInstanceEndpoints', 'expandPortalEndpoints', 'expandSyncUnits', 'resolveConfiguredPortalPlugins',
+  'DEFAULT_STANDARD_CADENCE_MS', 'DEFAULT_CALENDAR_CADENCE_MS', 'MAX_SYNC_BACKOFF_MS', 'DEFAULT_MAX_PAGES_PER_UNIT',
+  'isCalendarSource', 'computeSourceCadenceMs', 'computeExponentialBackoffMs', 'entityKindsForSyncCapability', 'createSyncScheduler',
+  'analyzeEnterpriseAskMap', 'buildAskMapLlmContext', 'collectRequirementHostArtifacts', 'matchEntityInPrompt',
+  'DEFAULT_MAX_CONTEXT_CHARS', 'truncateContextText', 'resolveTargetLabelFromSnapshot', 'formatSnapshotContextForTarget', 'formatPortfolioOverviewContext',
+  'MAX_LINKS_PER_SESSION', 'sameBusinessTarget', 'canResolveTargetInSnapshot', 'scoreSessionAgainstSnapshot', 'createSessionBindingTransition',
+  'projectCustomLayers', 'projectEnterpriseToNextGen', 'createUnifiedBusinessContext'
 ]);
 const coreTypeExports = new Set([
   'ManagedRecoveryOptions', 'ManagedRuntimeOptions', 'RuntimePorts',
@@ -32,7 +50,8 @@ const coreTypeExports = new Set([
   'SubmitBusinessFeedbackInput', 'SubmitBusinessFeedbackResult',
   'UnifiedBusinessContextService', 'UnifiedBusinessQueryOptions', 'UnifiedBusinessQueryResult',
   'ProjectCustomLayersInput', 'ProjectedLayerItem', 'ProjectedLayerView',
-  'EnterpriseNextGenProjection', 'EnterpriseScheduleHistoryEntry', 'ProjectEnterpriseToNextGenOptions',
+  'EnterpriseClockSkewWarning', 'EnterpriseNextGenProjection', 'EnterpriseScheduleHistoryEntry',
+  'ProjectEnterpriseToNextGenOptions', 'ProjectableCorrelationSnapshot',
   'InstalledPackageSummary', 'LocalCredentialStatusSummary', 'PersistentAdapterFoundation',
   'PersistentAdapterFoundationOptions', 'SubjectGrantInfo', 'StoredPersonalCredential',
   'HttpOperationEndpoint', 'ScopedHttpTransportOptions',
@@ -46,13 +65,24 @@ const coreTypeExports = new Set([
   'ReboundSubstrateCandidate', 'RollbackHistoryEntry', 'RollbackValidationResult',
   'WorkshopUpdatePlan', 'ExternalApprovalRecord', 'InstalledAssetPackage',
   'LayeredStandardEntry', 'ProjectedContextAssets',
-  'ICalendarPluginOptions', 'IcsFeedParseOptions', 'IcsFeedParseResult',
+  'EvolutionRollbackCheckInput', 'EvolutionRollbackCheckResult', 'KnowledgeGuardEvent',
+  'QuarantineTransition', 'TriageFeedbackDecision', 'TriageFeedbackInput',
+  'GitHubPluginOptions', 'ICalendarPluginOptions', 'IcsFeedParseOptions', 'IcsFeedParseResult',
   'IcsFeedParser', 'IcsParsedDay', 'IcsParsedEntry',
+  'DeclarativeEndpointSpec', 'DeclarativeHttpEndpoint', 'DeclarativeInstanceEndpointSpec',
+  'DeclarativeScopeOperationSpec', 'DeclarativeTokenHeader', 'JsonPortalPluginOptions',
+  'SyncQueryOptions', 'SyncUnitSpec',
+  'SourceSyncStateSnapshot', 'SkippedSourceRecord', 'SyncedEntityCounts', 'SyncUnitRunResult',
+  'SyncPageCallbackInput', 'SyncPageCallbackOutput', 'ReconcileBaselineCallbackInput',
+  'SyncSchedulerOptions', 'RunScheduledSyncInput', 'RunScheduledSyncResult', 'SyncSchedulerService',
+  'AskMapHighlight', 'AskMapAction', 'AskMapSuggestedWorkspace', 'AskMapRequest',
+  'AskMapResponse', 'AskMapOutcome', 'AskMapRuntimeHealth', 'AskMapDirectSnapshotInput',
+  'AskMapBridgePort', 'AskMapDataSource', 'AskMapLlmPromptPayload', 'MatchedAskEntity',
+  'ContextStandardSummary', 'FormatPortfolioOverviewOptions',
+  'SessionSearchContextText', 'WorkspaceGitClue', 'TopologyRepoHint', 'SessionTargetSuggestion',
+  'StoredSessionLink', 'SessionBindingMutationAction', 'SessionBindingTransitionInput', 'SessionBindingTransitionResult',
   'CorrelationSnapshot', 'MultiHopChain', 'ResolvedRelation',
-  'BoundSourceInstance', 'OpenPluginRegistry',
-  'PersistedAssetHistoryRecord', 'PersistedFeedbackRecord', 'PersistedHostArtifactRecord',
-  'PersistedPerceptionRuleRecord', 'PersistedQuarantineRecord', 'PersistedScheduleHistoryRecord',
-  'PersistedSourceCheckpoint', 'PersistedSourceHealthRecord'
+  'BoundSourceInstance', 'OpenPluginRegistry'
 ]);
 const sourcePattern = /\.[cm]?[jt]sx?$/;
 const dynamicLoaders = new Set(['require', 'createRequire', 'eval', 'Function']);
@@ -99,6 +129,31 @@ function allowsWorkspaceEdge(from, to) {
   return true;
 }
 
+const leanBackendPrefix = 'dsh-plugin/src/backend/enterprise-runtime/';
+const leanBackendFiles = new Set([
+  'dsh-plugin/src/backend/host.ts',
+  'dsh-plugin/src/backend/dsh-unified-host.ts',
+  'dsh-plugin/src/backend/live-enterprise-bindings.ts'
+]);
+const workshopOnlyPrefix = 'dsh-plugin/src/backend/workshop-plugin/';
+const workshopOnlyFiles = new Set([
+  'dsh-plugin/src/backend/adapter-packager.ts',
+  'dsh-plugin/src/backend/dsh-workshop-plugin.ts'
+]);
+
+function allowsBackendEdge(from, to) {
+  const isLeanSource = from.startsWith(leanBackendPrefix) || leanBackendFiles.has(from);
+  if (!isLeanSource) return true;
+  return !to.startsWith(workshopOnlyPrefix) && !workshopOnlyFiles.has(to);
+}
+
+const allowedKernelAreas = new Set([
+  'kernels/authorization',
+  'kernels/data',
+  'kernels/transaction',
+  'kernels/reactive'
+]);
+
 function allowsEdge(from, to) {
   const [src] = from.split('/');
   const [dst] = to.split('/');
@@ -112,7 +167,7 @@ function allowsEdge(from, to) {
       (origin === 'client' && dst === 'presentation')
     );
   }
-  if (src === 'dsh-plugin') return origin === target && allowsWorkspaceEdge(from, to);
+  if (src === 'dsh-plugin') return origin === target && allowsWorkspaceEdge(from, to) && allowsBackendEdge(from, to);
   if (src !== 'worknerve') return true;
   if (origin === target) return true;
 
@@ -122,8 +177,13 @@ function allowsEdge(from, to) {
     case 'composition':
       return target !== 'index.ts';
     case 'capabilities':
-      return target.startsWith('domains/') || target.startsWith('kernels/') || target === 'runtime';
+      return target.startsWith('domains/') || allowedKernelAreas.has(target) || target === 'runtime';
+    case 'infrastructure':
+      return allowedKernelAreas.has(target) || target.startsWith('domains/');
     default:
+      if (origin.startsWith('domains/')) {
+        return allowedKernelAreas.has(target);
+      }
       return false;
   }
 }
@@ -429,7 +489,7 @@ if (mode !== '--bundle-only') {
     const targets = [];
     for (const specifier of imports) {
       if (externalInputs.get(specifier)?.source === from) continue;
-      if (enterpriseHostEntries.has(from) && enterpriseHostNodeBuiltins.has(specifier)) continue;
+      if (isEnterpriseHostEntry(from) && enterpriseHostNodeBuiltins.has(specifier)) continue;
       const inputRule = policiesBySource.get(from);
       if (inputRule && Object.hasOwn(inputRule.runtimeImports, specifier)) continue;
       if (inputRule && Object.hasOwn(inputRule.assets, specifier)) {
@@ -463,5 +523,46 @@ if (mode !== '--source-only') {
       console.log(manifest.name + subpath.slice(1) + ' bundle: ' +
         Object.keys(graphs[subpath].inputs).length + ' source inputs');
     }
+  }
+
+  const dshHostFile = resolve(packages, 'dsh-plugin/dist/dsh/host.js');
+  const dshWorkshopHostFile = resolve(packages, 'dsh-plugin/dist/dsh-workshop/host.js');
+  const dshGraphFile = resolve(packages, 'dsh-plugin/dist/dsh/graph.json');
+  const forbiddenLeanHostMarkers = [
+    'adapter-packager.ts',
+    'workshop-plugin/cdp-explorer.ts',
+    'workshop-plugin/workshop-tools.ts',
+    'l2-hot-loader',
+    'dsh-workshop-plugin',
+    'stripTypeScriptTypes'
+  ];
+  if (existsSync(dshHostFile) && existsSync(dshWorkshopHostFile)) {
+    const leanHostCode = await readFile(dshHostFile, 'utf8');
+    for (const marker of forbiddenLeanHostMarkers) {
+      if (leanHostCode.includes(marker)) {
+        throw new Error('Forbidden Workshop artifact leaked into lean dist/dsh/host.js: ' + marker);
+      }
+    }
+    if (existsSync(dshGraphFile)) {
+      const rawGraph = JSON.parse(await readFile(dshGraphFile, 'utf8'));
+      const graphInputs = Array.isArray(rawGraph.hostInputs)
+        ? rawGraph.hostInputs
+        : Array.isArray(rawGraph.inputs)
+          ? rawGraph.inputs
+          : [];
+      for (const inputPath of graphInputs) {
+        const normalized = String(inputPath).replace(/\\/g, '/');
+        for (const marker of forbiddenLeanHostMarkers) {
+          if (normalized.includes(marker)) {
+            throw new Error('Forbidden Workshop input in dist/dsh/graph.json: ' + inputPath);
+          }
+        }
+      }
+    }
+    const workshopHostCode = await readFile(dshWorkshopHostFile, 'utf8');
+    if (workshopHostCode.trim().length === 0) {
+      throw new Error('Empty Workshop bundle at dist/dsh-workshop/host.js');
+    }
+    console.log('@worknerve/dsh-plugin dist/dsh/host.js physical split: lean everyday host verified');
   }
 }

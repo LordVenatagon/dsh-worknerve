@@ -658,7 +658,7 @@ export async function apply(ctx) {
     }
     await input.fill(secret);
     await card.locator(`[data-cred-save="${srcId}"]`).click();
-    await expect(card).toContainText(/已连接|✓ (就绪|已配置)/, { timeout: 10_000 });
+    await expect(card).toContainText(/正常|已连接|✓ (就绪|已配置)/, { timeout: 10_000 });
   }
 
   if (screenshotDir) {
@@ -762,15 +762,17 @@ export async function apply(ctx) {
   );
   console.log(`[5/6] In-conversation binding + context preview + automatic LLM context injection + 6 tools + 3 skills verified (${elapsed()})`);
 
-  // Step 5: Revoke access via unified Adapter popover -> verify Business Map clears AND next LLM turn stops injecting context (fail-closed!)
+  // Step 5: Revoke access via Layer 1 Connection popover -> Layer 2 Space Governance drawer -> verify Business Map clears AND next LLM turn stops injecting context (fail-closed!)
   await navBtn.click();
   await expect(mapApp).toBeVisible({ timeout: 10_000 });
   await mapApp.locator('button[data-open-workshop]').click();
   const revPop = page.locator('[data-workshop-studio]');
   await expect(revPop).toBeVisible({ timeout: 5_000 });
-  await revPop.locator('[data-adapter-governance] summary').click();
-  await revPop.locator('[data-leave-space]').click();
-  await revPop.locator('[data-confirm-leave-space]').click();
+  await revPop.locator('[data-open-space-drawer]').click();
+  const spaceDrawer = page.locator('[data-space-drawer]');
+  await expect(spaceDrawer).toBeVisible({ timeout: 5_000 });
+  await spaceDrawer.locator('[data-leave-space]').click();
+  await spaceDrawer.locator('[data-confirm-leave-space]').click();
   await expect(page.locator('[data-mp-state="revoked"]')).toBeVisible({ timeout: 10_000 });
 
   // Return to conversation -> send turn 3 -> verify context cleared!

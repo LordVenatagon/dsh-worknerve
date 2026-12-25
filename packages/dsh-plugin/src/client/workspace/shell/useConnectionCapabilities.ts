@@ -1,0 +1,900 @@
+// Shared data fetching, reachability, credential, PER-002, ED-07, and quarantine governance hook
+// for Layer 1 (`ConnectionPopover`) and Layer 2 (`SpaceGovernanceDrawer`).
+
+import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
+import { msg, tr } from '../i18n/locale.ts';
+
+export type CandidateSummary = {
+  fileName: string;
+  manifestPath: string;
+  packageId: string;
+  packageVersion: string;
+  digest: string;
+  topologyCount: number;
+  platforms: string[];
+  layerCount: number;
+  standardCount: number;
+  alreadyInstalled: boolean;
+};
+
+export type OnboardingItem = {
+  sourceInstanceId: string;
+  instanceId?: string;
+  pluginId: string;
+  label?: string;
+  authMode?: string;
+  authChannel: 'Auth-A' | 'Auth-B' | 'Auth-C' | string;
+  status?: 'ready' | 'action-required' | 'expired';
+  actionRequired?: string;
+  guidance?: string;
+};
+
+export type CustomModuleSummary = {
+  entry: string;
+  kind?: string;
+  pluginId?: string;
+  sha256?: string;
+  description?: string;
+};
+
+export type ValidationReportSummary = {
+  passed: boolean;
+  totalCases?: number;
+  passedCases?: number;
+  failedCases?: number;
+  summary?: string;
+  validatedAt?: string;
+  limitations?: string[];
+};
+
+export type AdapterDetails = {
+  packageId: string;
+  packageVersion: string;
+  digest: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  installedAt?: string;
+  installedPluginName?: string | null;
+  protocolVersion?: string;
+  sdkVersion?: string;
+  topology: Array<{
+    instanceId?: string;
+    sourceInstanceId: string;
+    pluginId: string;
+    pluginVersion?: string;
+    label: string;
+    environment?: string | null;
+    targetPlatformVersion?: string | null;
+    authMode: string;
+    allowedHosts: string[];
+    allowedOperations: string[];
+  }>;
+  correlationRules: Array<{
+    ruleId: string;
+    description: string;
+    fromKinds: string[];
+    targetKind: string;
+    relationType: string;
+    matchMode: string;
+    sourceField?: string;
+    pattern?: string | null;
+  }>;
+  standards: Array<{
+    standardId: string;
+    category: string;
+    title: string;
+    summary?: string;
+    rules: string[];
+  }>;
+  authorities?: Array<{
+    declarationId: string;
+    sourceInstanceId: string;
+    entityKind: string;
+    authoritativeFields: string[];
+  }>;
+  layers: Array<{
+    layerId: string;
+    title: string;
+    description?: string;
+    presentation: string;
+    defaultVisible?: boolean;
+  }>;
+  customModules?: CustomModuleSummary[];
+  validationReport?: ValidationReportSummary | null;
+};
+
+export type ReachabilityInfo = {
+  reachable: boolean;
+  statusCode?: number;
+  endpoint: string;
+  reason?: string;
+  checkedAt: string;
+};
+
+export type PerceptionRuleKind =
+  | 'mute-source'
+  | 'label-alias'
+  | 'pin-target'
+  | 'highlight-task-type'
+  | 'focus-filter';
+
+export type PerceptionRuleItem = {
+  ruleId: string;
+  kind: PerceptionRuleKind;
+  target: string;
+  value?: string;
+  updatedAt: string;
+};
+
+export type OpenFeedbackItem = {
+  feedbackId: string;
+  category: string;
+  summary: string;
+  groupKey?: string;
+  targetId?: string;
+  status: string;
+  createdAt: string;
+};
+
+export type QuarantineItem = {
+  groupKey: string;
+  reason: string;
+  status: 'active' | 'pending-verification' | 'resolved';
+  quarantinedAt?: string;
+  feedbackId?: string;
+};
+
+export type HostArtifactSummary = {
+  id: string;
+  sessionId?: string;
+  workspaceId?: string;
+  targetId: string;
+  kind: string;
+  label: string;
+  ref?: string;
+  observedAt: string;
+};
+
+export type CapabilitiesPayload = {
+  ok?: boolean;
+  workshopPluginActive?: boolean;
+  canRollback?: boolean;
+  previousApprovedVersion?: string;
+  reachability?: Record<string, ReachabilityInfo>;
+  installation?: {
+    installed: boolean;
+    enterprise?: { packageId: string; packageVersion: string; digest: string };
+    systemPackages?: Array<{ systemId: string; packageId: string; packageVersion: string; digest: string }>;
+  };
+  trust?: {
+    verified: boolean;
+    digest?: string;
+    approvedBy?: string;
+    approvedAt?: string;
+    knownBadCount: number;
+    canRollback?: boolean;
+  };
+  personalAuth?: Array<{
+    sourceInstanceId: string;
+    label: string;
+    authMode: 'token' | 'browser-session' | 'public' | string;
+    status: 'ready' | 'action-required' | 'expired';
+    expiresAt?: string;
+  }>;
+  runtimeHealth?: {
+    sources: Array<{
+      sourceInstanceId: string;
+      status: 'fresh' | 'stale' | 'unknown' | 'auth-expired';
+      lastObservedAt?: string;
+      lastSuccessAt?: string;
+      reason?: string;
+    }>;
+    quarantinedGroups: Array<{
+      groupKey: string;
+      reason: string;
+      status?: 'active' | 'pending-verification' | 'resolved';
+      feedbackId?: string;
+      quarantinedAt?: string;
+    }>;
+  };
+  openFeedback?: OpenFeedbackItem[];
+  perceptionRules?: PerceptionRuleItem[];
+  quarantines?: QuarantineItem[];
+  availableGroupKeys?: string[];
+  hostArtifacts?: HostArtifactSummary[];
+  personalPerceptionRulesCount?: number;
+  openFeedbackCount?: number;
+  adapterDetails?: Partial<AdapterDetails> | null;
+  currentSubject?: string;
+  availableSubjects?: string[];
+};
+
+export type OverviewPayload = {
+  ok: boolean;
+  authorized: boolean;
+  subject: string;
+  canRollback?: boolean;
+  workshopPluginActive?: boolean;
+  installedPluginName?: string | null;
+  artifactOutputDir?: string;
+  installed: {
+    packageId: string;
+    packageVersion: string;
+    digest: string;
+    approvedBy: string;
+    approvedAt: string;
+    topologyCount: number;
+  } | null;
+  adapterDetails?: AdapterDetails | null;
+  schedule?: {
+    intervalSec: number;
+    lastSyncAt?: string;
+    lastSyncOk?: boolean;
+    runCount: number;
+    inFlight: boolean;
+    expiredAuthSources: string[];
+  };
+  onboarding: OnboardingItem[];
+  layers: Array<{ layerId: string; title: string; scope: string; presentation: string; itemCount: number }>;
+  standards: Array<{ standardId: string; category: string; title: string; rules: string[] }>;
+  candidates: CandidateSummary[];
+};
+
+export type SourceRow = {
+  sourceInstanceId: string;
+  label: string;
+  pluginId: string;
+  authMode: string;
+  authChannel: string;
+  status: 'ready' | 'action-required' | 'expired';
+};
+
+export type HonestRowEvaluation =
+  | { kind: 'unreachable'; endpointLabel: string }
+  | { kind: 'needs-login'; expired: boolean }
+  | { kind: 'stale' }
+  | { kind: 'healthy' };
+
+export interface WorkshopStudioProps {
+  surfaceMode?: 'popover' | 'drawer';
+  workshopPluginActive?: boolean;
+  onClose: () => void;
+  onOpenSpaceDrawer?: () => void;
+  onGoToChat?: () => void;
+  onStartWorkshopChat?: () => void;
+  onSyncCompleted?: () => void;
+  checklistMode?: boolean;
+}
+
+export function extractEndpointHost(endpoint?: string): string {
+  const raw = (endpoint ?? '').trim();
+  if (!raw) return '';
+  try {
+    return new URL(raw).host || raw;
+  } catch {
+    return raw.replace(/^https?:\/\//i, '').split('/')[0] ?? raw;
+  }
+}
+
+export function humanizeEntityKind(raw: string): string {
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'requirement' || norm === 'requirements') return tr('需求', 'Requirement');
+  if (norm === 'task' || norm === 'tasks' || norm === 'linked_task' || norm === 'linked-task') return tr('任务', 'Task');
+  if (norm === 'standalone_task' || norm === 'standalone-task') return tr('独立待办', 'Standalone task');
+  if (norm === 'code_activity' || norm === 'code-activity' || norm === 'commit' || norm === 'merge_request') return tr('代码活动', 'Code activity');
+  if (norm === 'delivery_record' || norm === 'delivery-record' || norm === 'build' || norm === 'pipeline') return tr('构建与发布', 'Build & release');
+  if (norm === 'document' || norm === 'documents' || norm === 'doc') return tr('设计/文档', 'Document');
+  if (norm === 'discussion' || norm === 'message' || norm === 'thread') return tr('团队讨论', 'Discussion');
+  return raw;
+}
+
+export function humanizeAuthMode(authMode: string): string {
+  if (authMode === 'browser-session') return msg('浏览器会话');
+  if (authMode === 'public') return msg('公开只读');
+  return msg('个人只读凭据');
+}
+
+export function humanizePerceptionRuleKind(kind: PerceptionRuleKind): string {
+  switch (kind) {
+    case 'mute-source': return msg('静音数据源');
+    case 'label-alias': return msg('名称别名');
+    case 'pin-target': return msg('置顶关注');
+    case 'highlight-task-type': return msg('高亮任务类型');
+    case 'focus-filter': return msg('焦点过滤');
+  }
+}
+
+export function isJenkinsSource(item: Pick<SourceRow, 'pluginId' | 'sourceInstanceId' | 'label'>): boolean {
+  const plugin = (item.pluginId ?? '').toLowerCase();
+  const id = (item.sourceInstanceId ?? '').toLowerCase();
+  const label = (item.label ?? '').toLowerCase();
+  return plugin === 'public.jenkins' || plugin.includes('jenkins') || id.includes('jenkins') || label.includes('jenkins');
+}
+
+export function evaluateHonestSourceState(
+  item: SourceRow,
+  reachabilityMap: Record<string, ReachabilityInfo>,
+  runtimeSourceById: ReadonlyMap<
+    string,
+    { status: 'fresh' | 'stale' | 'unknown' | 'auth-expired'; lastObservedAt?: string; lastSuccessAt?: string; reason?: string }
+  >
+): HonestRowEvaluation {
+  const reach = reachabilityMap[item.sourceInstanceId];
+  if (reach && reach.reachable === false) {
+    const host = extractEndpointHost(reach.endpoint);
+    const endpointLabel = host
+      ? `${host} ${msg('服务未启动或不可达')}`
+      : (reach.reason || msg('服务未启动或不可达'));
+    return { kind: 'unreachable', endpointLabel };
+  }
+  if (item.authMode !== 'public' && (item.status === 'action-required' || item.status === 'expired')) {
+    return { kind: 'needs-login', expired: item.status === 'expired' };
+  }
+  const health = runtimeSourceById.get(item.sourceInstanceId);
+  const hasCachedHistory = Boolean(health?.lastObservedAt || health?.lastSuccessAt);
+  if (health?.status === 'stale' && hasCachedHistory) {
+    return { kind: 'stale' };
+  }
+  if (health?.status === 'auth-expired' && !hasCachedHistory) {
+    return { kind: 'healthy' };
+  }
+  return { kind: 'healthy' };
+}
+
+export function useConnectionCapabilities(
+  React: WorkbenchReact,
+  options: {
+    initialWorkshopPluginActive?: boolean;
+    onSyncCompleted?: () => void;
+  }
+) {
+  const { initialWorkshopPluginActive, onSyncCompleted } = options;
+  const [overview, setOverview] = React.useState<OverviewPayload | null>(null);
+  const [caps, setCaps] = React.useState<CapabilitiesPayload | null>(null);
+  const [freshReachOverride, setFreshReachOverride] = React.useState<Record<string, ReachabilityInfo> | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [refreshingReach, setRefreshingReach] = React.useState(false);
+  const [banner, setBanner] = React.useState<{ tone: 'info' | 'ok' | 'err'; text: string } | null>(null);
+  const [approver, setApprover] = React.useState('owner');
+  const [previewMap, setPreviewMap] = React.useState<Record<string, unknown>>({});
+  const [secretInputs, setSecretInputs] = React.useState<Record<string, string>>({});
+  const [expandedAuth, setExpandedAuth] = React.useState<Record<string, boolean>>({});
+  const mountedRef = React.useRef(true);
+  const sseRefreshInFlightRef = React.useRef(false);
+  const sseRefreshQueuedRef = React.useRef(false);
+
+  async function loadState(fresh = false) {
+    try {
+      const capUrl = fresh ? '/__worknerve_enterprise/capabilities?fresh=1' : '/__worknerve_enterprise/capabilities';
+      const requests: Array<Promise<Response | null>> = [
+        fetch(capUrl, { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
+        fetch('/__worknerve_enterprise/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+      ];
+      if (fresh) {
+        requests.push(
+          fetch('/__worknerve_enterprise/reachability?fresh=1', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+        );
+      }
+      const [capRes, ovRes, reachRes] = await Promise.all(requests);
+      const capData = capRes && capRes.ok ? ((await capRes.json()) as CapabilitiesPayload) : null;
+      const ovData = ovRes && ovRes.ok ? ((await ovRes.json()) as OverviewPayload) : null;
+      const reachData = reachRes && reachRes.ok ? ((await reachRes.json().catch(() => null)) as any) : null;
+      if (!mountedRef.current) return;
+      if (capData) {
+        setCaps(capData);
+        if (capData.reachability) setFreshReachOverride(null);
+      }
+      if (reachData && typeof reachData === 'object') {
+        const map = reachData.reachability && typeof reachData.reachability === 'object'
+          ? (reachData.reachability as Record<string, ReachabilityInfo>)
+          : undefined;
+        if (map) setFreshReachOverride(map);
+      }
+      if (ovData?.ok) {
+        setOverview(ovData);
+      } else if (!capData) {
+        setBanner({ tone: 'err', text: msg('无法读取平台连接状态，请确认插件已启用。') });
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('读取状态失败') });
+    }
+  }
+
+  const loadStateRef = React.useRef(loadState);
+  loadStateRef.current = loadState;
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    void loadStateRef.current(false);
+
+    if (typeof EventSource === 'undefined') {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
+
+    let source: EventSource | null = null;
+    const scheduleRefresh = () => {
+      if (!mountedRef.current) return;
+      if (sseRefreshInFlightRef.current) {
+        sseRefreshQueuedRef.current = true;
+        return;
+      }
+      sseRefreshInFlightRef.current = true;
+      void loadStateRef.current(true).finally(() => {
+        sseRefreshInFlightRef.current = false;
+        if (sseRefreshQueuedRef.current && mountedRef.current) {
+          sseRefreshQueuedRef.current = false;
+          scheduleRefresh();
+        }
+      });
+    };
+
+    try {
+      source = new EventSource('/__worknerve_enterprise/events');
+      const refreshEvents = [
+        'data-changed',
+        'sync',
+        'layers-changed',
+        'granted',
+        'revoked',
+        'subject-switched',
+        'credential-resolved',
+        'approval-resolved'
+      ];
+      for (const evName of refreshEvents) {
+        source.addEventListener(evName, scheduleRefresh);
+      }
+    } catch (err) {
+      void err;
+      source = null;
+    }
+
+    return () => {
+      mountedRef.current = false;
+      sseRefreshQueuedRef.current = false;
+      if (source) {
+        try {
+          source.close();
+        } catch (err) {
+          void err;
+        }
+      }
+    };
+  }, []);
+
+  async function refreshReachability() {
+    if (refreshingReach || busy) return;
+    setRefreshingReach(true);
+    try {
+      await loadState(true);
+      onSyncCompleted?.();
+    } finally {
+      setRefreshingReach(false);
+    }
+  }
+
+  async function postEnterprise(path: string, body: Record<string, unknown>, okMessage?: string, freshAfter = false) {
+    setBusy(true);
+    try {
+      const res = await fetch('/__worknerve_enterprise' + path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok !== false) {
+        if (okMessage) setBanner({ tone: 'ok', text: okMessage });
+        await loadState(freshAfter);
+        return data;
+      }
+      const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || `HTTP ${res.status}`;
+      setBanner({ tone: 'err', text: String(errMsg) });
+      return data;
+    } catch (err) {
+      setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('操作失败') });
+      return { ok: false };
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runDetectLocalAuth() {
+    const data = await postEnterprise('/detect-local-auth', { apply: true }, undefined, true);
+    if (!data || data.ok === false) return;
+    const matchedCount = typeof data.matchedCount === 'number' ? data.matchedCount : 0;
+    if (matchedCount > 0) {
+      setBanner({
+        tone: 'ok',
+        text: tr(
+          `已自动复用 ${matchedCount} 项本机登录凭据，后台正在同步`,
+          `Reused ${matchedCount} local credential(s); syncing in the background`
+        )
+      });
+      onSyncCompleted?.();
+    } else {
+      setBanner({ tone: 'info', text: msg('未检测到可用的本机凭据，请点击登录或粘贴个人凭据。') });
+    }
+  }
+
+  async function runConnectBatch(opts?: { allowUnreachableOverride?: boolean; sourceIds?: string[] }) {
+    const sourceIds = opts?.sourceIds?.filter(Boolean);
+    const payload: Record<string, unknown> = {
+      headed: true,
+      ...(opts?.allowUnreachableOverride ? { allowUnreachableOverride: true } : {}),
+      ...(sourceIds && sourceIds.length > 0 ? { sourceIds, sourceInstanceIds: sourceIds } : {})
+    };
+    const data = await postEnterprise('/connect-batch', payload, undefined, true);
+    if (!data || data.ok === false) return;
+    const connectedCount = typeof data.connectedCount === 'number' ? data.connectedCount : 0;
+    const pendingTokenCount = typeof data.pendingTokenCount === 'number' ? data.pendingTokenCount : 0;
+    const unreachableCount = typeof data.unreachableCount === 'number' ? data.unreachableCount : 0;
+    const results: Array<{ sourceInstanceId?: string; status?: string }> = Array.isArray(data.results) ? data.results : [];
+    setExpandedAuth(prev => {
+      const next = { ...prev };
+      for (const r of results) {
+        if (!r?.sourceInstanceId) continue;
+        if (r.status === 'needs-token') next[r.sourceInstanceId] = true;
+        else if (r.status === 'connected') next[r.sourceInstanceId] = false;
+      }
+      if (opts?.allowUnreachableOverride && sourceIds && connectedCount === 0) {
+        for (const id of sourceIds) next[id] = true;
+      }
+      return next;
+    });
+    if (connectedCount > 0 && pendingTokenCount === 0) {
+      setBanner({
+        tone: 'ok',
+        text: tr(
+          `已连接 ${connectedCount} 个平台，后台正在自动同步`,
+          `Connected ${connectedCount} platform(s); syncing automatically`
+        )
+      });
+    } else if (connectedCount > 0 && pendingTokenCount > 0) {
+      setBanner({
+        tone: 'info',
+        text: tr(
+          `已连接 ${connectedCount} 项，剩余 ${pendingTokenCount} 项请填写个人凭据`,
+          `Connected ${connectedCount}; ${pendingTokenCount} remaining need a personal token`
+        )
+      });
+    } else if (pendingTokenCount > 0) {
+      setBanner({
+        tone: 'info',
+        text: tr(
+          `有 ${pendingTokenCount} 个平台需填写个人凭据，已为你展开输入框`,
+          `${pendingTokenCount} platform(s) require a personal token below`
+        )
+      });
+    } else if (unreachableCount > 0 && !opts?.allowUnreachableOverride) {
+      setBanner({
+        tone: 'info',
+        text: tr(
+          `${unreachableCount} 个平台当前不可达，请确认对应服务已启动`,
+          `${unreachableCount} platform(s) are currently unreachable`
+        )
+      });
+    }
+    onSyncCompleted?.();
+  }
+
+  async function renewBrowserCookie(item: SourceRow) {
+    const res = await postEnterprise('/owner/renew-cookie', {
+      sourceInstanceId: item.sourceInstanceId,
+      headed: true
+    }, msg('已连接，后台正在自动同步最新数据'), true);
+    if (res?.ok !== false) {
+      setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
+      onSyncCompleted?.();
+    }
+  }
+
+  async function saveCredential(item: SourceRow) {
+    const inputVal = (secretInputs[item.sourceInstanceId] ?? '').trim();
+    if (!inputVal || busy) return;
+    const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
+    const res = await postEnterprise(
+      '/owner/credential',
+      isBrowserAuth
+        ? { sourceInstanceId: item.sourceInstanceId, mode: 'browser-session', cookieHeader: inputVal }
+        : { sourceInstanceId: item.sourceInstanceId, mode: 'token', secret: inputVal },
+      msg('已连接，后台正在自动同步最新数据'),
+      true
+    );
+    if (res?.ok !== false) {
+      setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: '' }));
+      setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
+      onSyncCompleted?.();
+    }
+  }
+
+  async function runPreview(manifestPath: string) {
+    const data = await postEnterprise('/owner/preview-candidate', { manifestPath }, msg('试跑预览完成，请核对下方映射样例后再批准。'));
+    if (data?.ok) {
+      setPreviewMap(prev => ({ ...prev, [manifestPath]: data.data ?? data }));
+    }
+  }
+
+  async function runApprove(manifestPath: string, digestVal: string) {
+    const who = approver.trim() || 'owner';
+    const data = await postEnterprise(
+      '/owner/approve-install',
+      { manifestPath, approvedDigest: digestVal, approvedBy: who, packageAsPlugin: true },
+      msg('已批准并生效，现在可完成各平台登录并自动同步。'),
+      true
+    );
+    if (data?.ok) onSyncCompleted?.();
+  }
+
+  async function submitFeedback(input: {
+    category: 'personal-preference' | 'enterprise-semantic-error';
+    summary: string;
+    targetId?: string;
+    groupKey?: string;
+    perceptionRule?: { kind: PerceptionRuleKind; target: string; value?: string };
+  }): Promise<boolean> {
+    const cleanedSummary = input.summary.trim();
+    if (!cleanedSummary || busy) return false;
+    const payload: Record<string, unknown> = {
+      category: input.category,
+      summary: cleanedSummary,
+      ...(input.targetId?.trim() ? { targetId: input.targetId.trim() } : {}),
+      ...(input.groupKey?.trim() ? { groupKey: input.groupKey.trim() } : {}),
+      ...(input.perceptionRule ? {
+        perceptionRule: {
+          kind: input.perceptionRule.kind,
+          target: input.perceptionRule.target.trim(),
+          ...(input.perceptionRule.value?.trim() ? { value: input.perceptionRule.value.trim() } : {})
+        }
+      } : {})
+    };
+    const okLabel = input.perceptionRule ? msg('已保存个人偏好规则。') : msg('已提交反馈并完成自动分流。');
+    const res = await postEnterprise('/feedback', payload, okLabel);
+    if (res?.ok !== false) {
+      onSyncCompleted?.();
+      return true;
+    }
+    return false;
+  }
+
+  async function deletePerceptionRule(ruleId: string): Promise<boolean> {
+    if (!ruleId || busy) return false;
+    const res = await postEnterprise('/perception-rules/delete', { ruleId }, msg('已删除个人偏好规则。'));
+    if (res?.ok !== false) {
+      onSyncCompleted?.();
+      return true;
+    }
+    return false;
+  }
+
+  async function recoverQuarantine(groupKey: string, note?: string): Promise<boolean> {
+    if (!groupKey || busy) return false;
+    const payload: Record<string, unknown> = {
+      groupKey,
+      ...(note?.trim() ? { note: note.trim() } : {})
+    };
+    const res = await postEnterprise('/quarantines/recover', payload, msg('已验证并解除分组隔离。'), true);
+    if (res?.ok !== false) {
+      onSyncCompleted?.();
+      return true;
+    }
+    return false;
+  }
+
+  async function switchSubject(nextSubject: string): Promise<boolean> {
+    const cleaned = nextSubject.trim();
+    if (!cleaned || busy) return false;
+    const res = await postEnterprise('/switch-subject', { subject: cleaned }, msg('已切换当前成员身份：') + cleaned, true);
+    if (res?.ok !== false) {
+      onSyncCompleted?.();
+      return true;
+    }
+    return false;
+  }
+
+  async function runRollback() {
+    const res = await postEnterprise('/rollback', {}, msg('已回滚至上一已批准的稳定版本。'), true);
+    if (res?.ok !== false) onSyncCompleted?.();
+  }
+
+  async function runLeaveSpace(subject: string): Promise<boolean> {
+    const res = await postEnterprise('/leave-space', { subject }, msg('已退出本机空间并清理缓存与凭据。'));
+    if (res?.ok !== false) {
+      onSyncCompleted?.();
+      return true;
+    }
+    return false;
+  }
+
+  const workshopPluginActive = caps?.workshopPluginActive ?? overview?.workshopPluginActive ?? initialWorkshopPluginActive;
+  const installedPkg = caps?.installation?.enterprise ?? overview?.installed ?? null;
+  const isInstalled = Boolean(caps?.installation?.installed ?? installedPkg);
+  const trust = caps?.trust;
+  const canRollback = Boolean(caps?.canRollback ?? trust?.canRollback ?? overview?.canRollback);
+  const currentSubject = caps?.currentSubject ?? overview?.subject ?? 'local-member';
+  const availableSubjects = Array.isArray(caps?.availableSubjects) && caps.availableSubjects.length > 0
+    ? caps.availableSubjects
+    : [currentSubject];
+  const reachabilityMap: Record<string, ReachabilityInfo> = {
+    ...(caps?.reachability ?? {}),
+    ...(freshReachOverride ?? {})
+  };
+  const runtimeSources = caps?.runtimeHealth?.sources ?? [];
+  const runtimeSourceById = new Map(runtimeSources.map(s => [s.sourceInstanceId, s]));
+  const expiredSet = new Set(overview?.schedule?.expiredAuthSources ?? []);
+
+  const rawDetails: Partial<AdapterDetails> | null =
+    (caps?.adapterDetails && Object.keys(caps.adapterDetails).length > 0 ? caps.adapterDetails : null)
+    ?? overview?.adapterDetails
+    ?? null;
+  const topology = rawDetails?.topology ?? overview?.adapterDetails?.topology ?? [];
+  const topologyPluginById = new Map(topology.map(t => [t.sourceInstanceId, t.pluginId]));
+  const topologyLabelById = new Map(topology.map(t => [t.sourceInstanceId, t.label]));
+  const onboardingById = new Map((overview?.onboarding ?? []).map(o => [o.sourceInstanceId, o]));
+
+  const sourceRows: SourceRow[] = [];
+  const seenSources = new Set<string>();
+  for (const pa of caps?.personalAuth ?? []) {
+    seenSources.add(pa.sourceInstanceId);
+    const ob = onboardingById.get(pa.sourceInstanceId);
+    sourceRows.push({
+      sourceInstanceId: pa.sourceInstanceId,
+      label: pa.label || ob?.label || topologyLabelById.get(pa.sourceInstanceId) || pa.sourceInstanceId,
+      pluginId: ob?.pluginId ?? topologyPluginById.get(pa.sourceInstanceId) ?? pa.authMode,
+      authMode: pa.authMode,
+      authChannel: ob?.authChannel ?? (pa.authMode === 'browser-session' ? 'Auth-B' : pa.authMode === 'public' ? 'Public' : 'Auth-A'),
+      status: expiredSet.has(pa.sourceInstanceId) ? 'expired' : pa.status
+    });
+  }
+  for (const ob of overview?.onboarding ?? []) {
+    if (seenSources.has(ob.sourceInstanceId)) continue;
+    seenSources.add(ob.sourceInstanceId);
+    const isExp = expiredSet.has(ob.sourceInstanceId) || ob.status === 'expired';
+    sourceRows.push({
+      sourceInstanceId: ob.sourceInstanceId,
+      label: ob.label || topologyLabelById.get(ob.sourceInstanceId) || ob.sourceInstanceId,
+      pluginId: ob.pluginId,
+      authMode: ob.authMode ?? (ob.authChannel === 'Auth-B' ? 'browser-session' : 'token'),
+      authChannel: ob.authChannel,
+      status: isExp ? 'expired' : ob.status === 'ready' || ob.authMode === 'public' ? 'ready' : 'action-required'
+    });
+  }
+  for (const topo of topology) {
+    if (seenSources.has(topo.sourceInstanceId)) continue;
+    seenSources.add(topo.sourceInstanceId);
+    sourceRows.push({
+      sourceInstanceId: topo.sourceInstanceId,
+      label: topo.label || topo.sourceInstanceId,
+      pluginId: topo.pluginId,
+      authMode: topo.authMode,
+      authChannel: topo.authMode === 'browser-session' ? 'Auth-B' : topo.authMode === 'public' ? 'Public' : 'Auth-A',
+      status: topo.authMode === 'public' ? 'ready' : 'action-required'
+    });
+  }
+
+  const actionableAuthCount = sourceRows.filter(item => {
+    const ev = evaluateHonestSourceState(item, reachabilityMap, runtimeSourceById);
+    return ev.kind === 'needs-login';
+  }).length;
+
+  const correlationRules = rawDetails?.correlationRules ?? overview?.adapterDetails?.correlationRules ?? [];
+  const standards = rawDetails?.standards ?? overview?.adapterDetails?.standards ?? [];
+  const authorities = rawDetails?.authorities ?? overview?.adapterDetails?.authorities ?? [];
+  const layers = rawDetails?.layers ?? overview?.adapterDetails?.layers ?? [];
+  const customModules = rawDetails?.customModules ?? [];
+  const validationReport = rawDetails?.validationReport ?? null;
+  const digest = installedPkg?.digest ?? trust?.digest ?? overview?.adapterDetails?.digest ?? '';
+  const installedPluginName = overview?.installedPluginName ?? rawDetails?.installedPluginName ?? null;
+
+  const candidates = overview?.candidates ?? [];
+  const pendingCandidates = candidates.filter(c => !c.alreadyInstalled);
+  const visibleCandidates = isInstalled ? pendingCandidates : candidates;
+
+  const perceptionRules: PerceptionRuleItem[] = Array.isArray(caps?.perceptionRules) ? caps.perceptionRules : [];
+  const openFeedback: OpenFeedbackItem[] = Array.isArray(caps?.openFeedback) ? caps.openFeedback : [];
+  const hostArtifacts: HostArtifactSummary[] = Array.isArray(caps?.hostArtifacts) ? caps.hostArtifacts : [];
+
+  const quarantines: QuarantineItem[] = (() => {
+    const byGroup = new Map<string, QuarantineItem>();
+    for (const q of caps?.quarantines ?? []) {
+      if (!q?.groupKey || q.status === 'resolved') continue;
+      byGroup.set(q.groupKey, {
+        groupKey: q.groupKey,
+        reason: q.reason,
+        status: q.status === 'pending-verification' ? 'pending-verification' : 'active',
+        quarantinedAt: q.quarantinedAt,
+        feedbackId: q.feedbackId
+      });
+    }
+    for (const q of caps?.runtimeHealth?.quarantinedGroups ?? []) {
+      if (!q?.groupKey || byGroup.has(q.groupKey) || q.status === 'resolved') continue;
+      byGroup.set(q.groupKey, {
+        groupKey: q.groupKey,
+        reason: q.reason,
+        status: q.status === 'pending-verification' ? 'pending-verification' : 'active',
+        quarantinedAt: q.quarantinedAt,
+        feedbackId: q.feedbackId
+      });
+    }
+    return [...byGroup.values()];
+  })();
+
+  const availableGroupKeys: string[] = (() => {
+    const keys = new Set<string>();
+    for (const k of caps?.availableGroupKeys ?? []) {
+      if (typeof k === 'string' && k.trim()) keys.add(k.trim());
+    }
+    for (const t of topology) {
+      if (t.sourceInstanceId) keys.add(t.sourceInstanceId);
+      if (t.pluginId) keys.add(t.pluginId);
+    }
+    for (const r of correlationRules) {
+      if (r.ruleId) keys.add(r.ruleId);
+    }
+    for (const q of quarantines) {
+      if (q.groupKey) keys.add(q.groupKey);
+    }
+    return [...keys];
+  })();
+
+  return {
+    overview,
+    caps,
+    busy,
+    refreshingReach,
+    banner,
+    setBanner,
+    approver,
+    setApprover,
+    previewMap,
+    secretInputs,
+    setSecretInputs,
+    expandedAuth,
+    setExpandedAuth,
+    workshopPluginActive,
+    installedPkg,
+    isInstalled,
+    trust,
+    canRollback,
+    currentSubject,
+    availableSubjects,
+    reachabilityMap,
+    runtimeSourceById,
+    sourceRows,
+    actionableAuthCount,
+    topology,
+    correlationRules,
+    standards,
+    authorities,
+    layers,
+    customModules,
+    validationReport,
+    digest,
+    installedPluginName,
+    visibleCandidates,
+    perceptionRules,
+    openFeedback,
+    quarantines,
+    availableGroupKeys,
+    hostArtifacts,
+    loadState,
+    refreshReachability,
+    runDetectLocalAuth,
+    runConnectBatch,
+    renewBrowserCookie,
+    saveCredential,
+    runPreview,
+    runApprove,
+    submitFeedback,
+    deletePerceptionRule,
+    recoverQuarantine,
+    switchSubject,
+    runRollback,
+    runLeaveSpace
+  };
+}

@@ -1,16 +1,111 @@
-// Standalone DSH Plugin entry for `@worknerve/dsh-workshop-plugin`.
+// Standalone DSH Plugin entry for `@worknerve/dsh-workshop-plugin` (ADR-0005, P1-4).
 // Independently installable & toggleable in DSH `插件 -> 已安装插件`:
-// registers the 3 bundled WorkNerve Workshop skills, zero-Playwright pure-CDP
-// browser exploration capability, L2 custom connector packaging & independent
-// validation, and the Workshop LLM tools onto the running `@worknerve/dsh-plugin`
-// (`worknerveEnterprise`) service.
+// physically owns and bundles:
+// - Zero-Playwright pure-CDP L0/L1/L2 browser exploration (`./workshop-plugin/cdp-explorer.ts`)
+// - L2 custom TS/ESM connector packaging & isolated Holdout validation (`./adapter-packager.ts`)
+// - Zero-restart L2 custom module transpilation & in-memory PluginRegistry hot-loader (`./workshop-plugin/l2-hot-loader.ts`)
+// - All 8 Workshop LLM tools including `worknerve_workshop_evolve` (`./workshop-plugin/workshop-tools.ts`)
+// - Bundled `skills/` (`worknerve-adapter-builder`, `worknerve-adapter-evolution`, `worknerve-member-onboarding`)
+//
+// Attaches cleanly onto `ctx.worknerveEnterprise.activateWorkshop(ctx, extension)` so
+// `@worknerve/dsh-plugin` (`dist/dsh/host.js`) remains a lean everyday workbench runtime.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  BASE_ENTERPRISE_ADAPTER_TEMPLATE,
+  listPackagedEnterprisePlugins,
+  packageEnterpriseAdapterPlugin,
+  registerPluginInDshProfile,
+  runIndependentAdapterValidator,
+  slugifyPackageId,
+  writeAdapterSdkNodeModulesShim
+} from './adapter-packager.ts';
+import { detectLocalBrowserExecutable } from './enterprise-runtime/auth-b-login.ts';
+import {
+  exploreTargetWithCdp,
+  summarizeWorkshopPortalProbe
+} from './workshop-plugin/cdp-explorer.ts';
+import {
+  compileAndLoadL2CustomModules,
+  hotRegisterL2CustomModules
+} from './workshop-plugin/l2-hot-loader.ts';
+import {
+  WORKSHOP_TOOL_NAMES,
+  createWorkshopTools,
+  registerWorkshopTools,
+  type DshWorkshopToolDefinition,
+  type WorkshopInlineApprovalRegistration,
+  type WorkshopPreviewCandidateOptions,
+  type WorkshopToolsDeps
+} from './workshop-plugin/workshop-tools.ts';
 
 export const name = '@worknerve/dsh-workshop-plugin';
 export const inject = ['worknerveEnterprise'];
+
+export type WorkshopCdpExplorerApi = Readonly<{
+  detectLocalBrowserExecutable: typeof detectLocalBrowserExecutable;
+  exploreTargetWithCdp: typeof exploreTargetWithCdp;
+  summarizeWorkshopPortalProbe: typeof summarizeWorkshopPortalProbe;
+}>;
+
+export type WorkshopPackagerApi = Readonly<{
+  BASE_ENTERPRISE_ADAPTER_TEMPLATE: typeof BASE_ENTERPRISE_ADAPTER_TEMPLATE;
+  slugifyPackageId: typeof slugifyPackageId;
+  registerPluginInDshProfile: typeof registerPluginInDshProfile;
+  listPackagedEnterprisePlugins: typeof listPackagedEnterprisePlugins;
+  runIndependentAdapterValidator: typeof runIndependentAdapterValidator;
+  packageEnterpriseAdapterPlugin: typeof packageEnterpriseAdapterPlugin;
+  writeAdapterSdkNodeModulesShim: typeof writeAdapterSdkNodeModulesShim;
+}>;
+
+export type WorkshopL2HotLoaderApi = Readonly<{
+  compileAndLoadL2CustomModules: typeof compileAndLoadL2CustomModules;
+  hotRegisterL2CustomModules: typeof hotRegisterL2CustomModules;
+}>;
+
+export type WorkshopExtension = Readonly<{
+  pluginName: string;
+  packageRootDir: string;
+  packageVersion?: string;
+  skillsDir?: string;
+  cliScriptPath?: string;
+  toolNames: readonly string[];
+  cdpExplorer: WorkshopCdpExplorerApi;
+  packager: WorkshopPackagerApi;
+  l2HotLoader: WorkshopL2HotLoaderApi;
+  createWorkshopTools: typeof createWorkshopTools;
+  registerWorkshopTools: typeof registerWorkshopTools;
+}>;
+
+export type {
+  DshWorkshopToolDefinition,
+  WorkshopInlineApprovalRegistration,
+  WorkshopPreviewCandidateOptions,
+  WorkshopToolsDeps
+};
+
+const workshopCdpExplorerApi: WorkshopCdpExplorerApi = Object.freeze({
+  detectLocalBrowserExecutable,
+  exploreTargetWithCdp,
+  summarizeWorkshopPortalProbe
+});
+
+const workshopPackagerApi: WorkshopPackagerApi = Object.freeze({
+  BASE_ENTERPRISE_ADAPTER_TEMPLATE,
+  slugifyPackageId,
+  registerPluginInDshProfile,
+  listPackagedEnterprisePlugins,
+  runIndependentAdapterValidator,
+  packageEnterpriseAdapterPlugin,
+  writeAdapterSdkNodeModulesShim
+});
+
+const workshopL2HotLoaderApi: WorkshopL2HotLoaderApi = Object.freeze({
+  compileAndLoadL2CustomModules,
+  hotRegisterL2CustomModules
+});
 
 function readPackageVersion(packageRootDir: string): string | undefined {
   const pkgJsonPath = join(packageRootDir, 'package.json');
@@ -25,22 +120,32 @@ function readPackageVersion(packageRootDir: string): string | undefined {
   }
 }
 
-export async function apply(ctx: any) {
-  const packageRootDir = dirname(fileURLToPath(import.meta.url));
+export function createWorkshopExtension(explicitPackageRootDir?: string): WorkshopExtension {
+  const packageRootDir = explicitPackageRootDir ?? dirname(fileURLToPath(import.meta.url));
   const skillsDir = join(packageRootDir, 'skills');
   const cliScriptPath = join(packageRootDir, 'worknerve-enterprise.mjs');
   const packageVersion = readPackageVersion(packageRootDir);
 
-  const runtime = ctx?.worknerveEnterprise;
-  if (!runtime || typeof runtime.activateWorkshop !== 'function') {
-    return;
-  }
-
-  runtime.activateWorkshop(ctx, {
+  return Object.freeze({
     pluginName: name,
     packageRootDir,
     ...(packageVersion ? { packageVersion } : {}),
     ...(existsSync(skillsDir) ? { skillsDir } : {}),
-    ...(existsSync(cliScriptPath) ? { cliScriptPath } : {})
+    ...(existsSync(cliScriptPath) ? { cliScriptPath } : {}),
+    toolNames: WORKSHOP_TOOL_NAMES,
+    cdpExplorer: workshopCdpExplorerApi,
+    packager: workshopPackagerApi,
+    l2HotLoader: workshopL2HotLoaderApi,
+    createWorkshopTools,
+    registerWorkshopTools
   });
+}
+
+export async function apply(ctx: any): Promise<void> {
+  const runtime = ctx?.worknerveEnterprise;
+  if (!runtime || typeof runtime.activateWorkshop !== 'function') {
+    return;
+  }
+  const extension = createWorkshopExtension();
+  await runtime.activateWorkshop(ctx, extension);
 }

@@ -1,14 +1,19 @@
 // Unified Single-Backbone Business Context Service (ADR-0005 §6, T03 PER-002, T04, T05, T06 / ED-07).
-// Operates directly on the single SQLite WAL PersistentAdapterFoundation — eliminating
-// dual-database flattening and synthetic requirement shells.
+// Operates directly on the single SQLite WAL PersistentAdapterFoundation — enforcing
+// CQRS pure reads (`queryWorkspace` never writes or bumps revisions) and J02-A quarantine governance.
 
 import {
   canonicalStableJson,
   type AdapterResult,
   type FeedbackTriageCategory,
+  type FeedbackTriageEntry,
   type FeedbackTriageRecord,
+  type PerceptionRuleEntry,
   type PersonalPerceptionRule,
   type PersonalPerceptionRuleKind,
+  type QuarantineRecordEntry,
+  type QuarantineStatus,
+  type SeenReceiptRecord,
   type TrustedAssetPackageManifest
 } from '@worknerve/contracts/adapter-sdk';
 import {
@@ -17,12 +22,20 @@ import {
   type NextGenDeadline,
   type NextGenHostArtifact,
   type NextGenMapLayer,
+  type NextGenNotice,
+  type NextGenRequirement,
   type NextGenWorkspaceSnapshot
 } from '@worknerve/contracts/nextgen';
 import {
   projectEnterpriseToNextGen,
-  type EnterpriseScheduleHistoryEntry
+  type EnterpriseScheduleHistoryEntry,
+  type ProjectEnterpriseToNextGenOptions
 } from '../domains/adapter/enterprise-nextgen-projector.ts';
+import {
+  evaluateKnowledgeGuardTransition,
+  isQuarantineBlocking,
+  triageFeedbackSubmission
+} from '../domains/evolution/index.ts';
 import type { ExternalApprovalRecord } from '../domains/integration/asset-registry.ts';
 import type { PersistentAdapterFoundation } from './persistent-adapter-foundation.ts';
 
@@ -36,6 +49,8 @@ export type UnifiedBusinessQueryResult = Readonly<{
   snapshot: NextGenWorkspaceSnapshot;
   mapLayers: readonly NextGenMapLayer[];
   viewerPersonId?: string;
+  unread?: readonly NextGenNotice[];
+  unreadCount?: number;
 }>;
 
 export type BusinessTraverseOptions = Readonly<{
@@ -79,6 +94,7 @@ export type BusinessEvidenceResult = Readonly<{
   title: string;
   groupKey?: string;
   quarantined: boolean;
+  quarantineStatus?: QuarantineStatus;
   quarantineReason?: string;
   sourceInstanceId?: string;
   sourceHealth: 'fresh' | 'stale' | 'unknown';
@@ -129,6 +145,8 @@ export type BusinessCapabilitiesReport = Readonly<{
     quarantinedGroups: readonly Readonly<{
       groupKey: string;
       reason: string;
+      status: QuarantineStatus;
+      pendingSince?: string;
       feedbackId?: string;
       quarantinedAt: string;
     }>[];
@@ -163,6 +181,7 @@ export type InstallWithRollbackResult =
       packageId: string;
       packageVersion: string;
       digest: string;
+      pendingQuarantines: readonly string[];
       clearedQuarantines: readonly string[];
     }>
   | Readonly<{
@@ -174,37 +193,6 @@ export type InstallWithRollbackResult =
     }>;
 
 export type UnifiedBusinessContextService = ReturnType<typeof createUnifiedBusinessContext>;
-
-const SECRET_SCRUB_PATTERNS: readonly RegExp[] = [
-  /Bearer\s+[A-Za-z0-9._~+/=-]{6,}/gi,
-  /(?:ghp|gho|ghu|ghs|ghr|glpat)-[A-Za-z0-9_-]{8,}/gi,
-  /(?:token|password|passwd|secret|cookie|apikey|api_key|authorization)\s*[:=]\s*[^\s,;]+/gi,
-  /[a-z]+:\/\/[^/\s:@]+:[^/\s@]+@/gi
-];
-
-function sanitizeFeedbackDetail(raw: string): string {
-  let clean = raw.trim().slice(0, 1000);
-  for (const pattern of SECRET_SCRUB_PATTERNS) {
-    clean = clean.replace(pattern, '[REDACTED]');
-  }
-  return clean;
-}
-
-function classifyFeedbackCategory(input: SubmitBusinessFeedbackInput): FeedbackTriageCategory {
-  if (input.category) return input.category;
-  if (input.perceptionRule) return 'personal-preference';
-  const text = `${input.summary} ${input.detail ?? ''}`.toLowerCase();
-  if (/偏好|静音|隐藏|置顶|别名|只看|mute|pin|alias|personal|preference/.test(text)) {
-    return 'personal-preference';
-  }
-  if (/关联|错绑|链接|分支|correlat|link/.test(text)) {
-    return 'correlation-error';
-  }
-  if (/漂移|字段|升级|版本|drift|schema/.test(text)) {
-    return 'mapping-drift';
-  }
-  return 'enterprise-semantic-error';
-}
 
 function fastStableDigest(input: string): string {
   // Deterministic 64-bit FNV-1a pair encoded as hex (zero external deps, pure synchronous).
@@ -245,19 +233,8 @@ export function createUnifiedBusinessContext(
   options?: Readonly<{ nowIso?: () => string }>
 ) {
   const nowIso = options?.nowIso ?? (() => new Date().toISOString());
-  const subjectVersionSeq = new Map<string, number>();
 
-  function toPersonalRules(
-    rows: readonly Readonly<{
-      subject: string;
-      ruleId: string;
-      kind: string;
-      target: string;
-      value: string | null;
-      reason: string;
-      confirmedAt: string;
-    }>[]
-  ): readonly PersonalPerceptionRule[] {
+  function toPersonalRules(rows: readonly PerceptionRuleEntry[]): readonly PersonalPerceptionRule[] {
     return Object.freeze(
       rows.map(r =>
         Object.freeze({
@@ -273,18 +250,16 @@ export function createUnifiedBusinessContext(
     );
   }
 
-  function toHostArtifacts(
-    rows: readonly Readonly<{
-      artifactId: string;
-      sessionId: string;
-      workspaceId: string | null;
-      targetId: string;
-      kind: 'branch' | 'commit' | 'pr' | 'files';
-      label: string;
-      ref: string | null;
-      observedAt: string;
-    }>[]
-  ): readonly NextGenHostArtifact[] {
+  function toHostArtifacts(rows: readonly Readonly<{
+    artifactId: string;
+    sessionId: string;
+    workspaceId: string | null;
+    targetId: string;
+    kind: 'branch' | 'commit' | 'pr' | 'files';
+    label: string;
+    ref: string | null;
+    observedAt: string;
+  }>[]): readonly NextGenHostArtifact[] {
     return Object.freeze(
       rows.map(r =>
         Object.freeze({
@@ -301,6 +276,12 @@ export function createUnifiedBusinessContext(
     );
   }
 
+  /**
+   * Pure CQRS read query (P0-3):
+   * - Performs ZERO SQLite writes (`saveScheduleHistory` runs atomically on write/sync commits).
+   * - Derives `version` and `sourceRevision` deterministically from persisted `foundation.getCommitRevision(subject)`.
+   * - Fails closed (`scheduleCoverage: 'unknown'` + explicit warning) if any `schedule_history.changesJson` row is corrupted.
+   */
   function queryWorkspace(
     subject: string,
     accessEpoch: string,
@@ -324,18 +305,26 @@ export function createUnifiedBusinessContext(
     if (!healthRes.ok) return healthRes;
     const schedRes = foundation.listScheduleHistory(subject, accessEpoch, generation);
     if (!schedRes.ok) return schedRes;
+    const seenRes = foundation.listSeenReceipts(subject, accessEpoch, generation);
+    if (!seenRes.ok) return seenRes;
 
     const priorScheduleHistory = new Map<string, EnterpriseScheduleHistoryEntry>();
+    const corruptedScheduleIds = new Set<string>();
     for (const row of schedRes.value) {
       try {
-        const changes = JSON.parse(row.changesJson) as NextGenChange[];
+        const parsed = JSON.parse(row.changesJson);
+        if (!Array.isArray(parsed)) {
+          corruptedScheduleIds.add(row.requirementId);
+          continue;
+        }
         priorScheduleHistory.set(row.requirementId, Object.freeze({
           originalPlan: row.originalPlan,
           currentPlan: row.currentPlan,
-          changes: Object.freeze(Array.isArray(changes) ? changes : [])
+          changes: Object.freeze(parsed as NextGenChange[])
         }));
       } catch {
-        // Ignore corrupted schedule entry rather than crashing read projection.
+        // Fail closed on corrupted schedule_history JSON — NEVER swallow and overwrite!
+        corruptedScheduleIds.add(row.requirementId);
       }
     }
 
@@ -345,60 +334,90 @@ export function createUnifiedBusinessContext(
       enterprisePkg?.manifest.calendarPolicy?.businessTimeZone ??
       'Asia/Singapore';
     const observedAt = queryOptions?.nowIso ?? nowIso();
-    const version = (subjectVersionSeq.get(subject) ?? 0) + 1;
-    subjectVersionSeq.set(subject, version);
+    const version = foundation.getCommitRevision(subject);
 
-    const quarantines = foundation.listQuarantines();
+    const quarantines = foundation.listQuarantines().filter(isQuarantineBlocking);
     const hostArtifacts = toHostArtifacts(artifactsRes.value);
     const personalPerceptionRules = toPersonalRules(rulesRes.value);
+    const seenReceipts = new Map<string, number>();
+    const upsertSeen = (key: string, rev: number): void => {
+      const prev = seenReceipts.get(key);
+      if (prev === undefined || rev > prev) {
+        seenReceipts.set(key, rev);
+      }
+    };
+    for (const r of seenRes.value) {
+      upsertSeen(r.targetKey, r.seenRevision);
+      const atMatch = /^(.+)@(\d+)$/.exec(r.targetKey);
+      if (atMatch) {
+        const parsedRev = Number(atMatch[2]);
+        upsertSeen(
+          atMatch[1],
+          Number.isFinite(parsedRev) ? Math.max(r.seenRevision, parsedRev) : r.seenRevision
+        );
+      }
+    }
+
+    const projectorOptions: ProjectEnterpriseToNextGenOptions = {
+      sourceRevision: version,
+      observedAt,
+      businessTimeZone,
+      subjectPersonId: queryOptions?.subjectPersonId ?? subject,
+      priorScheduleHistory,
+      quarantinedGroups: quarantines.map(q => ({
+        groupKey: q.groupKey,
+        reason: q.reason,
+        ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}),
+        quarantinedAt: q.quarantinedAt
+      })),
+      sourceHealth: healthRes.value.map(h => ({
+        source: h.sourceInstanceId,
+        status: h.status,
+        ...(h.lastObservedAt ? { lastObservedAt: h.lastObservedAt } : {}),
+        ...(h.reason ? { reason: h.reason } : {})
+      })),
+      personalPerceptionRules,
+      hostArtifacts,
+      ruleVersion: enterprisePkg
+        ? `${enterprisePkg.manifest.packageId}@${enterprisePkg.manifest.packageVersion}`
+        : undefined,
+      seenReceipts
+    };
 
     const projected = projectEnterpriseToNextGen(
       graphRes.value,
       calRes.value,
       layersRes.value,
-      {
-        sourceRevision: version,
-        observedAt,
-        businessTimeZone,
-        subjectPersonId: queryOptions?.subjectPersonId ?? subject,
-        priorScheduleHistory,
-        quarantinedGroups: quarantines.map(q => ({
-          groupKey: q.groupKey,
-          reason: q.reason,
-          ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}),
-          quarantinedAt: q.quarantinedAt
-        })),
-        sourceHealth: healthRes.value.map(h => ({
-          source: h.sourceInstanceId,
-          status: h.status,
-          ...(h.lastObservedAt ? { lastObservedAt: h.lastObservedAt } : {}),
-          ...(h.reason ? { reason: h.reason } : {})
-        })),
-        personalPerceptionRules,
-        hostArtifacts,
-        ruleVersion: enterprisePkg
-          ? `${enterprisePkg.manifest.packageId}@${enterprisePkg.manifest.packageVersion}`
-          : undefined
-      }
+      projectorOptions
     );
 
-    // Persist updated requirement schedule histories directly in enterprise-adapter.sqlite.
-    for (const req of projected.snapshot.requirements) {
-      const prior = priorScheduleHistory.get(req.id);
-      if (!prior || prior.currentPlan !== req.currentPlan || prior.changes.length !== req.changes.length) {
-        foundation.saveScheduleHistory(
-          subject,
-          req.id,
-          req.originalPlan,
-          req.currentPlan,
-          JSON.stringify(req.changes)
-        );
-      }
-    }
+    const requirements: readonly NextGenRequirement[] =
+      corruptedScheduleIds.size === 0
+        ? projected.snapshot.requirements
+        : Object.freeze(
+            projected.snapshot.requirements.map(req => {
+              if (!corruptedScheduleIds.has(req.id)) return req;
+              const warning = '排期变更历史记录损坏，已按 fail-closed 降级为排期覆盖未知 (scheduleCoverage=unknown)';
+              return Object.freeze({
+                ...req,
+                coverage: 'partial' as const,
+                scheduleCoverage: 'unknown' as const,
+                changes: Object.freeze([]),
+                limitations: Object.freeze(
+                  req.limitations.includes(warning) ? [...req.limitations] : [...req.limitations, warning]
+                )
+              });
+            })
+          );
 
-    const today = localDateOf(projected.snapshot.observedAt, businessTimeZone);
+    const baseSnapshot =
+      requirements === projected.snapshot.requirements
+        ? projected.snapshot
+        : Object.freeze({ ...projected.snapshot, requirements });
+
+    const today = localDateOf(baseSnapshot.observedAt, businessTimeZone);
     const deadlines: NextGenDeadline[] = [];
-    for (const req of projected.snapshot.requirements) {
+    for (const req of baseSnapshot.requirements) {
       if (req.lifecycle === 'completed') continue;
       const days = daysBetween(today, req.currentPlan);
       deadlines.push(
@@ -413,41 +432,42 @@ export function createUnifiedBusinessContext(
       );
     }
 
-    const totalPhases = projected.snapshot.requirements.reduce((sum, r) => sum + r.phases.length, 0);
-    const totalLinkedTasks = projected.snapshot.requirements.reduce(
+    const totalPhases = baseSnapshot.requirements.reduce((sum, r) => sum + r.phases.length, 0);
+    const totalLinkedTasks = baseSnapshot.requirements.reduce(
       (sum, r) => sum + r.phases.reduce((ps, p) => ps + p.tasks.length, 0),
       0
     );
-    const standaloneCount = projected.snapshot.standaloneTasks?.length ?? 0;
+    const standaloneCount = baseSnapshot.standaloneTasks?.length ?? 0;
 
-    const digest = fastStableDigest(canonicalStableJson(projected.snapshot));
+    const digest = fastStableDigest(canonicalStableJson(baseSnapshot));
     const workspaceSnapshot: NextGenWorkspaceSnapshot = Object.freeze({
-      ...projected.snapshot,
+      ...baseSnapshot,
       schema: 'worknerve.nextgen.workspace.v1',
       version,
       digest,
       command: 'unified-business-context.query',
-      committedAt: projected.snapshot.observedAt,
+      committedAt: baseSnapshot.observedAt,
       stats: Object.freeze({
-        requirements: projected.snapshot.requirements.length,
-        activeRequirements: projected.snapshot.requirements.filter(r => r.lifecycle === 'active').length,
-        completedRequirements: projected.snapshot.requirements.filter(r => r.lifecycle === 'completed').length,
+        requirements: baseSnapshot.requirements.length,
+        activeRequirements: baseSnapshot.requirements.filter(r => r.lifecycle === 'active').length,
+        completedRequirements: baseSnapshot.requirements.filter(r => r.lifecycle === 'completed').length,
         phases: totalPhases,
         tasks: totalLinkedTasks + standaloneCount,
         standaloneTasks: standaloneCount,
-        people: projected.snapshot.people.length,
-        documents: projected.snapshot.documents.length,
-        systems: projected.snapshot.systems.length,
-        events: projected.snapshot.events.length,
-        evidence: projected.snapshot.evidence.length,
-        agentActivities: projected.snapshot.agentActivities.length,
-        edges: projected.snapshot.edges.length
+        people: baseSnapshot.people.length,
+        documents: baseSnapshot.documents.length,
+        systems: baseSnapshot.systems.length,
+        events: baseSnapshot.events.length,
+        evidence: baseSnapshot.evidence.length,
+        agentActivities: baseSnapshot.agentActivities.length,
+        edges: baseSnapshot.edges.length
       }),
       outlook: Object.freeze({
         date: today,
         deadlines: Object.freeze(deadlines),
         clock: 'system'
-      })
+      }),
+      ...(projected.unread !== undefined ? { unread: projected.unread } : {})
     });
 
     return {
@@ -455,7 +475,10 @@ export function createUnifiedBusinessContext(
       value: Object.freeze({
         snapshot: workspaceSnapshot,
         mapLayers: projected.mapLayers,
-        ...(projected.viewerPersonId ? { viewerPersonId: projected.viewerPersonId } : {})
+        ...(projected.viewerPersonId ? { viewerPersonId: projected.viewerPersonId } : {}),
+        ...(projected.unread !== undefined
+          ? { unread: projected.unread, unreadCount: projected.unreadCount ?? projected.unread.length }
+          : {})
       })
     };
   }
@@ -480,7 +503,9 @@ export function createUnifiedBusinessContext(
     const allowedRelTypes = traverseOptions?.relationTypes?.length
       ? new Set(traverseOptions.relationTypes)
       : undefined;
-    const quarantinedSet = new Set(foundation.listQuarantines().map(q => q.groupKey));
+    const quarantinedSet = new Set(
+      foundation.listQuarantines().filter(isQuarantineBlocking).map(q => q.groupKey)
+    );
     const snap = graphRes.value;
 
     type EntityMeta = { id: string; kind: string; title: string; state?: string; source?: string; groupKey?: string };
@@ -518,6 +543,22 @@ export function createUnifiedBusinessContext(
       register(
         { id: d.id, kind: d.kind, title: `${d.jobName} (${d.status})`, state: d.status, source: d.source.sourceInstanceId, groupKey: d.groupKey },
         [d.source.externalId]
+      );
+    }
+    for (const doc of snap.documents) {
+      const id = doc.entityId || doc.id;
+      if (!id) continue;
+      register(
+        { id, kind: doc.kind, title: doc.title, source: doc.source?.sourceInstanceId ?? doc.sourceInstanceId, groupKey: doc.groupKey },
+        [doc.source?.externalId]
+      );
+    }
+    for (const disc of snap.discussions) {
+      const id = disc.entityId || disc.id;
+      if (!id) continue;
+      register(
+        { id, kind: disc.kind, title: disc.title, source: disc.source?.sourceInstanceId ?? disc.sourceInstanceId, groupKey: disc.groupKey },
+        [disc.source?.externalId]
       );
     }
 
@@ -640,7 +681,9 @@ export function createUnifiedBusinessContext(
     const snap = graphRes.value;
     const target = entityId.trim();
     const healthBySource = new Map(healthRes.value.map(h => [h.sourceInstanceId, h]));
-    const quarantines = new Map(foundation.listQuarantines().map(q => [q.groupKey, q]));
+    const quarantines = new Map(
+      foundation.listQuarantines().filter(isQuarantineBlocking).map(q => [q.groupKey, q])
+    );
     const enterprisePkg = foundation.assets.getEnterprisePackage();
     const ruleVersion = enterprisePkg
       ? `${enterprisePkg.manifest.packageId}@${enterprisePkg.manifest.packageVersion}`
@@ -704,6 +747,42 @@ export function createUnifiedBusinessContext(
         }
       }
     }
+    if (!found) {
+      for (const doc of snap.documents) {
+        const id = doc.entityId || doc.id;
+        if (id === target || doc.source?.externalId === target) {
+          found = {
+            id: id!,
+            kind: doc.kind,
+            title: doc.title,
+            groupKey: doc.groupKey ?? 'documents',
+            sourceInstanceId: doc.source?.sourceInstanceId ?? doc.sourceInstanceId,
+            evidenceRefs: doc.evidenceRefs ?? (doc.url ? [doc.url] : []),
+            observedAt: doc.updatedAt ?? nowIso(),
+            fields: ['title', 'version', 'updatedAt', 'author']
+          };
+          break;
+        }
+      }
+    }
+    if (!found) {
+      for (const disc of snap.discussions) {
+        const id = disc.entityId || disc.id;
+        if (id === target || disc.source?.externalId === target) {
+          found = {
+            id: id!,
+            kind: disc.kind,
+            title: disc.title,
+            groupKey: disc.groupKey ?? 'discussions',
+            sourceInstanceId: disc.source?.sourceInstanceId ?? disc.sourceInstanceId,
+            evidenceRefs: disc.evidenceRefs ?? (disc.url ? [disc.url] : []),
+            observedAt: disc.occurredAt ?? nowIso(),
+            fields: ['title', 'occurredAt', 'author', 'channelName']
+          };
+          break;
+        }
+      }
+    }
 
     if (!found) {
       return { ok: false, error: { code: 'invalid-data', message: `Entity not found: ${entityId}` } };
@@ -756,7 +835,7 @@ export function createUnifiedBusinessContext(
         title: found.title,
         groupKey: found.groupKey,
         quarantined: Boolean(q),
-        ...(q ? { quarantineReason: q.reason } : {}),
+        ...(q ? { quarantineStatus: q.status, quarantineReason: q.reason } : {}),
         sourceInstanceId: found.sourceInstanceId,
         sourceHealth: h?.status ?? 'fresh',
         ...(h?.reason ? { sourceHealthReason: h.reason } : {}),
@@ -825,18 +904,23 @@ export function createUnifiedBusinessContext(
       });
     });
 
-    const quarantines = foundation.listQuarantines().map(q =>
-      Object.freeze({
-        groupKey: q.groupKey,
-        reason: q.reason,
-        ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}),
-        quarantinedAt: q.quarantinedAt
-      })
-    );
+    const quarantines = foundation
+      .listQuarantines()
+      .filter(isQuarantineBlocking)
+      .map(q =>
+        Object.freeze({
+          groupKey: q.groupKey,
+          reason: q.reason,
+          status: q.status,
+          ...(q.pendingSince ? { pendingSince: q.pendingSince } : {}),
+          ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}),
+          quarantinedAt: q.quarantinedAt
+        })
+      );
 
     const openFeedbackCount = foundation
       .listFeedbackRecords()
-      .filter(f => f.status === 'quarantined').length;
+      .filter(f => f.status === 'quarantined' || f.status === 'open').length;
 
     return {
       ok: true,
@@ -885,6 +969,10 @@ export function createUnifiedBusinessContext(
     };
   }
 
+  /**
+   * Atomically triages and commits PER-002 personal perception rules or ED-07
+   * enterprise semantic quarantines alongside `feedback_triage` in ONE transaction.
+   */
   function submitFeedback(
     subject: string,
     accessEpoch: string,
@@ -894,37 +982,47 @@ export function createUnifiedBusinessContext(
     if (!foundation.isAuthorized(subject, accessEpoch, generation)) {
       return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
     }
-    const category = classifyFeedbackCategory(input);
+
+    let inferredGroupKey: string | undefined;
+    if (!input.groupKey && input.targetId) {
+      const ev = evidence(subject, accessEpoch, generation, input.targetId);
+      if (ev.ok && ev.value.groupKey) inferredGroupKey = ev.value.groupKey;
+    }
+
+    const decision = triageFeedbackSubmission({
+      ...input,
+      ...(inferredGroupKey ? { inferredGroupKey } : {})
+    });
+
     const createdAt = nowIso();
     const feedbackId = `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const sanitizedDetail = sanitizeFeedbackDetail(input.detail ?? input.summary);
 
-    if (category === 'personal-preference') {
+    if (decision.kind === 'personal-rule') {
       const ruleId = `per-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      const ruleKind: PersonalPerceptionRuleKind = input.perceptionRule?.kind ?? 'focus-filter';
-      const ruleTarget = (input.perceptionRule?.target ?? input.targetId ?? 'default').trim();
-      const ruleRes = foundation.upsertPerceptionRule(subject, accessEpoch, generation, {
+      const ruleEntry: PerceptionRuleEntry = Object.freeze({
+        subject,
         ruleId,
-        kind: ruleKind,
-        target: ruleTarget,
-        value: input.perceptionRule?.value,
-        reason: sanitizedDetail
+        kind: decision.ruleKind,
+        target: decision.ruleTarget,
+        value: decision.ruleValue ?? null,
+        reason: decision.sanitizedDetail,
+        confirmedAt: createdAt
       });
-      if (!ruleRes.ok) return ruleRes;
 
       const feedback: FeedbackTriageRecord = Object.freeze({
         feedbackId,
         subject,
-        category,
+        category: decision.category,
         ...(input.targetId ? { targetId: input.targetId } : {}),
-        summary: input.summary.trim().slice(0, 200),
-        sanitizedDetail,
+        summary: decision.sanitizedSummary,
+        sanitizedDetail: decision.sanitizedDetail,
         status: 'confirmed-local',
         createdAt,
         resolvedAt: createdAt,
-        resolutionNote: `已按个人感知规则 (PER-002) 仅对当前主体生效: ${ruleKind}(${ruleTarget})`
+        resolutionNote: decision.resolutionNote
       });
-      foundation.saveFeedbackRecord({
+
+      const feedbackEntry: FeedbackTriageEntry = Object.freeze({
         feedbackId: feedback.feedbackId,
         subject: feedback.subject,
         category: feedback.category,
@@ -938,14 +1036,23 @@ export function createUnifiedBusinessContext(
         resolutionNote: feedback.resolutionNote ?? null
       });
 
+      const commitRes = foundation.submitFeedbackAtomic({
+        subject,
+        accessEpoch,
+        generation,
+        feedback: feedbackEntry,
+        perceptionRule: ruleEntry
+      });
+      if (!commitRes.ok) return commitRes;
+
       const appliedPersonalRule: PersonalPerceptionRule = Object.freeze({
-        ruleId: ruleRes.value.ruleId,
-        subject: ruleRes.value.subject,
-        kind: ruleKind,
-        target: ruleRes.value.target,
-        ...(ruleRes.value.value !== null ? { value: ruleRes.value.value } : {}),
-        reason: ruleRes.value.reason,
-        confirmedAt: ruleRes.value.confirmedAt
+        ruleId: ruleEntry.ruleId,
+        subject: ruleEntry.subject,
+        kind: decision.ruleKind,
+        target: ruleEntry.target,
+        ...(ruleEntry.value !== null ? { value: ruleEntry.value } : {}),
+        reason: ruleEntry.reason,
+        confirmedAt: ruleEntry.confirmedAt
       });
 
       return {
@@ -954,33 +1061,64 @@ export function createUnifiedBusinessContext(
       };
     }
 
-    // ED-07 Enterprise semantic / mapping / correlation discrepancy -> KnowledgeGuard local quarantine.
-    let groupKey = input.groupKey?.trim();
-    if (!groupKey && input.targetId) {
-      const ev = evidence(subject, accessEpoch, generation, input.targetId);
-      if (ev.ok && ev.value.groupKey) groupKey = ev.value.groupKey;
-    }
-    if (!groupKey) groupKey = 'enterprise-semantic';
+    if (decision.kind === 'record-only') {
+      const feedback: FeedbackTriageRecord = Object.freeze({
+        feedbackId,
+        subject,
+        category: decision.category,
+        ...(input.targetId ? { targetId: input.targetId } : {}),
+        summary: decision.sanitizedSummary,
+        sanitizedDetail: decision.sanitizedDetail,
+        status: 'open',
+        createdAt
+      });
 
-    foundation.quarantineGroup(groupKey, `${category}: ${sanitizedDetail}`, feedbackId);
+      const feedbackEntry: FeedbackTriageEntry = Object.freeze({
+        feedbackId: feedback.feedbackId,
+        subject: feedback.subject,
+        category: feedback.category,
+        targetId: feedback.targetId ?? null,
+        groupKey: null,
+        summary: feedback.summary,
+        sanitizedDetail: feedback.sanitizedDetail,
+        status: feedback.status,
+        createdAt: feedback.createdAt,
+        resolvedAt: null,
+        resolutionNote: null
+      });
+
+      const commitRes = foundation.submitFeedbackAtomic({
+        subject,
+        accessEpoch,
+        generation,
+        feedback: feedbackEntry
+      });
+      if (!commitRes.ok) return commitRes;
+
+      return {
+        ok: true,
+        value: Object.freeze({ feedback })
+      };
+    }
 
     const feedback: FeedbackTriageRecord = Object.freeze({
       feedbackId,
       subject,
-      category,
+      category: decision.category,
       ...(input.targetId ? { targetId: input.targetId } : {}),
-      groupKey,
-      summary: input.summary.trim().slice(0, 200),
-      sanitizedDetail,
+      groupKey: decision.groupKey,
+      summary: decision.sanitizedSummary,
+      sanitizedDetail: decision.sanitizedDetail,
       status: 'quarantined',
       createdAt
     });
-    foundation.saveFeedbackRecord({
+
+    const feedbackEntry: FeedbackTriageEntry = Object.freeze({
       feedbackId: feedback.feedbackId,
       subject: feedback.subject,
       category: feedback.category,
       targetId: feedback.targetId ?? null,
-      groupKey,
+      groupKey: decision.groupKey,
       summary: feedback.summary,
       sanitizedDetail: feedback.sanitizedDetail,
       status: feedback.status,
@@ -989,35 +1127,109 @@ export function createUnifiedBusinessContext(
       resolutionNote: null
     });
 
+    const commitRes = foundation.submitFeedbackAtomic({
+      subject,
+      accessEpoch,
+      generation,
+      feedback: feedbackEntry,
+      quarantine: {
+        groupKey: decision.groupKey,
+        reason: decision.quarantineReason,
+        feedbackId,
+        quarantinedAt: createdAt,
+        status: 'active'
+      }
+    });
+    if (!commitRes.ok) return commitRes;
+
     return {
       ok: true,
       value: Object.freeze({
         feedback,
-        quarantinedGroupKey: groupKey
+        quarantinedGroupKey: decision.groupKey
       })
     };
   }
 
-  function recoverQuarantinedGroup(groupKey: string, resolutionNote?: string): boolean {
-    return foundation.clearQuarantine(groupKey, resolutionNote);
+  function listFeedbackRecords(
+    filter?: Readonly<{ status?: FeedbackTriageEntry['status']; openOnly?: boolean }>
+  ): readonly FeedbackTriageEntry[] {
+    const all = foundation.listFeedbackRecords();
+    if (!filter) return all;
+    return Object.freeze(
+      all.filter(item => {
+        if (filter.openOnly && item.status !== 'quarantined' && item.status !== 'open') return false;
+        if (filter.status && item.status !== filter.status) return false;
+        return true;
+      })
+    );
   }
 
+  function deletePerceptionRule(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    ruleId: string
+  ): AdapterResult<Readonly<{ deleted: boolean }>> {
+    return foundation.deletePerceptionRule(subject, accessEpoch, generation, ruleId);
+  }
+
+  function recoverQuarantinedGroup(groupKey: string, resolutionNote?: string): boolean {
+    return foundation.verifyAndResolveQuarantine(
+      groupKey,
+      resolutionNote ?? `Explicitly recovered at ${nowIso()}`,
+      false
+    );
+  }
+
+  function listQuarantines(
+    filter?: Readonly<{ includeResolved?: boolean }>
+  ): readonly QuarantineRecordEntry[] {
+    return foundation.listQuarantines(filter);
+  }
+
+  function recordSeenReceipt(
+    subject: string,
+    accessEpoch: string,
+    generation: string,
+    targetKey: string,
+    seenRevision?: number
+  ): AdapterResult<SeenReceiptRecord> {
+    return foundation.recordSeenReceipt(subject, accessEpoch, generation, targetKey, seenRevision);
+  }
+
+  function listSeenReceipts(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<readonly SeenReceiptRecord[]> {
+    return foundation.listSeenReceipts(subject, accessEpoch, generation);
+  }
+
+  /**
+   * Stages & verifies candidate package via `verifyAfterInstall` BEFORE committing to SQLite
+   * or mutating live `base.assets` (P0-2). On commit, enforces J02-A (`STRUCTURE.md` §13.6.1):
+   * transitions matching active quarantines to `'pending-verification'` rather than clearing
+   * them prematurely before post-upgrade sync/replay verifies real records.
+   */
   async function installWithRollback(
     manifest: TrustedAssetPackageManifest,
     approval: ExternalApprovalRecord,
-    verifyAfterInstall?: (installed: Readonly<{ packageId: string; packageVersion: string; digest: string }>) => Promise<Readonly<{ ok: true } | { ok: false; reason: string }>>
+    verifyAfterInstall?: (
+      installed: Readonly<{ packageId: string; packageVersion: string; digest: string }>
+    ) => Promise<Readonly<{ ok: true } | { ok: false; reason: string }>>
   ): Promise<InstallWithRollbackResult> {
     const previous = foundation.listInstalledPackages().find(p => p.scope === 'enterprise');
-    const installRes = await foundation.installAssetPackage(manifest, approval);
-    if (!installRes.ok) {
+    const staged = await foundation.stageAssetPackageInstall(manifest, approval);
+    if (!staged.ok) {
       return Object.freeze({
         ok: false,
         rolledBack: false,
-        reason: installRes.error.message ?? installRes.error.code
+        reason: staged.error.message ?? staged.error.code
       });
     }
 
-    const digest = installRes.value.installed.digest;
+    const digest = staged.value.digest;
     if (verifyAfterInstall) {
       let verifyResult: Readonly<{ ok: true } | { ok: false; reason: string }>;
       try {
@@ -1031,41 +1243,44 @@ export function createUnifiedBusinessContext(
       }
 
       if (!verifyResult.ok) {
-        // Mark failed digest known-bad so it can never be re-installed, then atomically restore previous good package.
+        // Staged package never polluted SQLite installed_assets or live base.assets;
+        // permanently tombstone bad digest so it can never be installed later.
         foundation.markDigestKnownBad(digest, { revoked: true });
-        let restoredVersion: string | undefined;
-        if (previous) {
-          const rollbackRes = await foundation.installAssetPackage(previous.manifest, {
-            approvedDigest: previous.digest,
-            approvedBy: previous.approvedBy,
-            approvedAt: previous.approvedAt
-          });
-          if (rollbackRes.ok) restoredVersion = previous.packageVersion;
-        }
         return Object.freeze({
           ok: false,
-          rolledBack: Boolean(restoredVersion),
-          ...(restoredVersion ? { restoredPackageVersion: restoredVersion } : {}),
+          rolledBack: Boolean(previous),
+          ...(previous ? { restoredPackageVersion: previous.packageVersion } : {}),
           markedKnownBadDigest: digest,
           reason: `升级验证失败已自动回滚并标记失信摘要: ${verifyResult.reason}`
         });
       }
     }
 
-    // Automatically clear KnowledgeGuard quarantines whose groupKey is addressed by a mapping-correction upgrade.
-    const clearedQuarantines: string[] = [];
-    const activeQuarantines = foundation.listQuarantines();
-    const manifestGroups = new Set<string>([
+    const committed = staged.value.commit();
+    const at = nowIso();
+
+    const addressedGroups = new Set<string>([
       ...manifest.semantics.map(s => s.groupKey),
       ...manifest.correlationRules.map(r => r.groupKey),
       ...manifest.authorities.map(a => a.groupKey),
-      ...(manifest.customModules ?? []).map(m => m.groupKey)
+      ...(manifest.customModules ?? []).map(m => m.groupKey),
+      ...(committed.revisionImpact?.affectedGroups ?? [])
     ]);
-    for (const q of activeQuarantines) {
-      if (manifestGroups.has(q.groupKey) || installRes.value.revisionImpact?.affectedGroups.includes(q.groupKey)) {
-        if (foundation.clearQuarantine(q.groupKey, `Resolved by ${manifest.packageId}@${manifest.packageVersion} (${digest})`)) {
-          clearedQuarantines.push(q.groupKey);
-        }
+
+    const activeQuarantines = foundation.listQuarantines();
+    const transitions = evaluateKnowledgeGuardTransition(activeQuarantines, {
+      kind: 'package-installed',
+      packageId: manifest.packageId,
+      packageVersion: manifest.packageVersion,
+      digest,
+      addressedGroups,
+      at
+    });
+
+    const pendingQuarantines: string[] = [];
+    for (const t of transitions) {
+      if (foundation.markQuarantinePendingVerification(t.groupKey, at)) {
+        pendingQuarantines.push(t.groupKey);
       }
     }
 
@@ -1074,12 +1289,12 @@ export function createUnifiedBusinessContext(
       packageId: manifest.packageId,
       packageVersion: manifest.packageVersion,
       digest,
-      clearedQuarantines: Object.freeze(clearedQuarantines)
+      pendingQuarantines: Object.freeze(pendingQuarantines),
+      clearedQuarantines: Object.freeze([])
     });
   }
 
   function leaveSpace(subject: string): void {
-    subjectVersionSeq.delete(subject);
     foundation.revokeSubject(subject);
   }
 
@@ -1089,7 +1304,12 @@ export function createUnifiedBusinessContext(
     evidence,
     capabilities,
     submitFeedback,
+    listFeedbackRecords,
+    deletePerceptionRule,
     recoverQuarantinedGroup,
+    listQuarantines,
+    recordSeenReceipt,
+    listSeenReceipts,
     installWithRollback,
     leaveSpace
   });

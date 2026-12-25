@@ -12,7 +12,7 @@ import {
   readRequirementReadUnit,
   sourceCommandIdentity
 } from './synthetic-source.ts';
-import type { EnterpriseWorkbenchBridge } from './enterprise-workshop-host.ts';
+import type { EnterpriseWorkbenchBridge } from './enterprise-runtime/runtime-host.ts';
 import { analyzeEnterpriseAskMap, createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { registerNextGenRoutes } from './nextgen-host.ts';
@@ -228,6 +228,7 @@ export async function installWorkbenchWithEnterprise(
   const bindingListeners = new Set<() => void>();
   const bridgeEventListeners = new Set<(event: string, data: object) => void>();
   const workspaceListeners = new Set<() => void>();
+  const seenListeners = new Set<(receipt: string) => void>();
   const notifyBindings = () => { for (const fn of bindingListeners) fn(); };
 
   const native = ctx.sessions && ctx.workspaceRegistry
@@ -236,6 +237,10 @@ export async function installWorkbenchWithEnterprise(
 
   const unsubscribeEnterprise = enterprise.subscribe(event => {
     if (stopping) return;
+    if (event.kind === 'seen') {
+      for (const fn of seenListeners) fn(event.receipt);
+      return;
+    }
     if (event.kind === 'credential-request') {
       for (const fn of bridgeEventListeners) fn('credential-request', event.prompt);
       return;
@@ -273,6 +278,7 @@ export async function installWorkbenchWithEnterprise(
     bindingListeners.clear();
     bridgeEventListeners.clear();
     workspaceListeners.clear();
+    seenListeners.clear();
     if (trace) console.log('WORKNERVE_NEXTGEN_RELEASED');
   });
 
@@ -406,12 +412,14 @@ export async function installWorkbenchWithEnterprise(
     if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
     const queried = enterprise.queryUnifiedWorkspace();
     if (!queried.ok) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const workshop = enterprise.getWorkshopOverview();
     return send(response, {
       status: 'ok',
       enterpriseMode: true,
+      workshopPluginActive: workshop.workshopPluginActive,
       consoleUrl: enterprise.consoleUrl,
       subject: enterprise.getSubject(),
-      workshop: enterprise.getWorkshopOverview(),
+      workshop,
       layers: queried.result.mapLayers
     });
   });
@@ -420,12 +428,14 @@ export async function installWorkbenchWithEnterprise(
     const allowed = admit(request);
     if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
     if (request.method !== 'GET') return send(response, { status: 'unavailable', reason: 'method-not-allowed' }, 405);
+    const workshop = enterprise.getWorkshopOverview();
     return send(response, {
       status: 'ok',
       enterpriseMode: true,
+      workshopPluginActive: workshop.workshopPluginActive,
       authorized: enterprise.isAuthorized(),
       subject: enterprise.getSubject(),
-      installed: Boolean(enterprise.getWorkshopOverview().installedPackageId)
+      installed: Boolean(workshop.installedPackageId)
     });
   });
 
@@ -546,10 +556,16 @@ export async function installWorkbenchWithEnterprise(
     if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { ok: false, reason: 'forbidden' }, 403);
     if (!enterprise.isAuthorized()) return send(response, { ok: false, reason: 'grant-required' }, 403);
     const body = await readJson(request);
-    if (typeof body.workspaceId !== 'string' || !body.target || !native) {
+    const list = Array.isArray(body.targets)
+      ? body.targets
+      : Array.isArray(body.extraTargets)
+        ? body.extraTargets
+        : [];
+    const primary = body.target ?? list[0];
+    if (typeof body.workspaceId !== 'string' || !primary || !native) {
       return send(response, { ok: false }, 400);
     }
-    const ok = native.registerPendingBind(body.workspaceId, body.target as any);
+    const ok = native.registerPendingBind(body.workspaceId, primary as any, list as any);
     return send(response, { ok }, ok ? 200 : 400);
   });
 
@@ -605,6 +621,7 @@ export async function installWorkbenchWithEnterprise(
       bindingListeners.delete(onBindingsChanged);
       bridgeEventListeners.delete(onBridgeEvent);
       workspaceListeners.delete(onWorkspaceChanged);
+      seenListeners.delete(onSeenReceipt);
       if (ended) return;
       ended = true;
       streams.delete(closeStream);
@@ -639,6 +656,9 @@ export async function installWorkbenchWithEnterprise(
     };
 
     const onBindingsChanged = () => write('changed', {});
+    const onSeenReceipt = (receipt: string) => {
+      if (receipt) write('seen', { type: 'seen', receipt });
+    };
     const onBridgeEvent = (ev: string, payload: object) => {
       write(ev, payload);
       if (ev === 'closed') closeStream();
@@ -677,6 +697,7 @@ export async function installWorkbenchWithEnterprise(
       }
     } else {
       workspaceListeners.add(onWorkspaceChanged);
+      seenListeners.add(onSeenReceipt);
       pushSnapshot(false);
     }
   });
@@ -700,8 +721,40 @@ export async function installWorkbenchWithEnterprise(
         return send(response, { ok: true, ...result });
       }
       if (action === 'seen') {
-        if (!enterprise.isAuthorized() || typeof body.receipt !== 'string') return send(response, { ok: false }, 400);
-        return send(response, { ok: true });
+        if (!enterprise.isAuthorized()) return send(response, { ok: false }, 403);
+        const rawReceipt = typeof body.receipt === 'string' && body.receipt.trim().length > 0 ? body.receipt.trim() : undefined;
+        const directTargetKey = typeof body.targetKey === 'string' && body.targetKey.trim().length > 0 ? body.targetKey.trim() : undefined;
+        const directRevision = typeof body.revision === 'number' && Number.isFinite(body.revision) ? Math.floor(body.revision) : undefined;
+        let targetKey = directTargetKey;
+        let revision = directRevision;
+        if (!targetKey && rawReceipt) {
+          const atMatch = /^(.+)@(\d+)$/.exec(rawReceipt);
+          if (atMatch) {
+            targetKey = atMatch[1]!.trim();
+            revision = Number(atMatch[2]);
+          } else {
+            targetKey = rawReceipt;
+          }
+        }
+        if (!targetKey) return send(response, { ok: false }, 400);
+        const subject = enterprise.getSubject();
+        const recorded = enterprise.recordSeenReceipt(subject, targetKey, revision);
+        if (!recorded.ok) return send(response, { ok: false }, 403);
+        const queried = enterprise.queryUnifiedWorkspace(subject);
+        return send(response, {
+          ok: true,
+          receipt: rawReceipt ?? (recorded.seenRevision !== undefined ? `${targetKey}@${recorded.seenRevision}` : targetKey),
+          ...(recorded.seenRevision !== undefined ? { seenRevision: recorded.seenRevision } : {}),
+          result: queried.ok
+            ? {
+                status: 'ok',
+                version: queried.result.snapshot.version,
+                sourceRevision: queried.result.snapshot.sourceRevision,
+                digest: queried.result.snapshot.digest
+              }
+            : { status: 'ok' },
+          ...(queried.ok ? { snapshot: queried.result.snapshot } : {})
+        });
       }
       if (action === 'next') {
         if (!enterprise.isAuthorized()) return send(response, { ok: false }, 403);

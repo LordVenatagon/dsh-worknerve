@@ -1,13 +1,16 @@
 import {
   ADAPTER_SDK_VERSION,
   type AdapterPlugin,
+  type DocumentCandidate,
+  type LinkHint,
   type RawObservation,
-  type RequirementCandidate,
   type SemanticMapper,
   type SourceConnector
 } from '@worknerve/contracts/adapter-sdk';
 
 type JsonRecord = Readonly<Record<string, unknown>>;
+
+const ENTITY_KEY_RE = /\b([A-Z][A-Z0-9]{1,15}(?:-\d{1,8}){1,2})\b/g;
 
 function asRecord(value: unknown): JsonRecord | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : undefined;
@@ -15,6 +18,73 @@ function asRecord(value: unknown): JsonRecord | undefined {
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function stripHtmlTags(raw: string): string {
+  return raw
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractBodyPlainText(rec: JsonRecord): string | undefined {
+  const body = asRecord(rec.body);
+  const rawHtml =
+    asString(asRecord(body?.storage)?.value) ??
+    asString(asRecord(body?.view)?.value) ??
+    asString(asRecord(body?.export_view)?.value) ??
+    asString(rec.bodyText);
+  if (!rawHtml) return undefined;
+  const stripped = stripHtmlTags(rawHtml);
+  return stripped.length > 0 ? stripped : undefined;
+}
+
+function extractSummary(rec: JsonRecord, plainBody: string | undefined): string | undefined {
+  const rawExcerpt = asString(rec.excerpt) ?? asString(rec.summary);
+  const candidate = rawExcerpt ? stripHtmlTags(rawExcerpt) : plainBody;
+  if (!candidate) return undefined;
+  return candidate.length > 240 ? `${candidate.slice(0, 237)}...` : candidate;
+}
+
+function resolvePageUrl(rec: JsonRecord, locator: string | undefined): string | undefined {
+  const links = asRecord(rec._links);
+  const base = asString(links?.base);
+  const webui = asString(links?.webui) ?? locator;
+  if (base && webui) {
+    if (/^https?:\/\//i.test(webui)) return webui;
+    const normalizedBase = base.replace(/\/+$/, '');
+    const normalizedWeb = webui.startsWith('/') ? webui : `/${webui}`;
+    return `${normalizedBase}${normalizedWeb}`;
+  }
+  return webui ?? asString(rec.url);
+}
+
+function extractLinkedEntityIds(
+  sources: readonly (string | undefined)[],
+  selfDisplayId: string
+): readonly string[] {
+  const hits = new Set<string>();
+  for (const text of sources) {
+    if (!text) continue;
+    const bounded = text.length > 16_384 ? text.slice(0, 16_384) : text;
+    ENTITY_KEY_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = ENTITY_KEY_RE.exec(bounded)) !== null) {
+      const token = match[1];
+      if (token && token !== selfDisplayId) {
+        hits.add(token);
+      }
+    }
+  }
+  return Object.freeze([...hits]);
 }
 
 function extractConfluenceList(payload: unknown): Readonly<{
@@ -46,7 +116,8 @@ function extractConfluenceList(payload: unknown): Readonly<{
  * Supports Confluence Server / Data Center (`/rest/api`) and Cloud (`/wiki/rest/api`)
  * across Auth-A (Bearer PAT / Basic), Auth-B (local browser SSO cookie), and
  * Auth-C (public read-only knowledge spaces such as Apache CWiki).
- * Never fabricates requirement completion from wiki pages (`completion: 'unknown'`).
+ * Maps wiki pages strictly to first-class `DocumentCandidate` (`kind: 'work.document'`)
+ * and NEVER fabricates `RequirementCandidate` records from wiki pages.
  */
 export function createConfluencePlugin(): AdapterPlugin {
   return Object.freeze({
@@ -81,7 +152,7 @@ export function createConfluencePlugin(): AdapterPlugin {
           operationKeys: Object.freeze(['confluence.spaces.list', 'confluence.content.list'])
         }
       ]),
-      mapperVersion: 'confluence-rest-v1-map/1'
+      mapperVersion: 'confluence-rest-v1-doc-map/2'
     }),
     connector: Object.freeze<SourceConnector>({
       async check(ctx, port) {
@@ -158,39 +229,100 @@ export function createConfluencePlugin(): AdapterPlugin {
     }),
     mapper: Object.freeze<SemanticMapper>({
       map(input) {
-        const requirements: RequirementCandidate[] = [];
+        const documents: DocumentCandidate[] = [];
+        const linkHints: LinkHint[] = [];
+
         for (const obs of input.observations) {
           if (obs.source.resourceType !== 'confluence.page') continue;
           const rec = asRecord(obs.record);
           const title = asString(rec?.title);
           if (!rec || !title) continue;
+
           const spaceKey = asString(rec._spaceKey) ?? obs.source.resourceScope ?? 'GLOBAL';
           const status = asString(rec.status) ?? 'current';
-          const version = asRecord(rec.version);
-          const by = asRecord(version?.by);
-          const ownerRef = asString(by?.username) ?? asString(by?.displayName);
-          const when = asString(version?.when);
-          // Wiki/spec pages never prove delivery completion on their own.
-          const completion = status === 'trashed' || status === 'historical' ? 'cancelled' : 'unknown';
-          requirements.push(Object.freeze({
-            kind: 'work.requirement',
-            id: `${input.sourceInstanceId}:page:${obs.source.externalId}`,
-            displayId: `${spaceKey}-${obs.source.externalId}`,
+          if (status === 'trashed') continue;
+
+          const versionRec = asRecord(rec.version);
+          const by = asRecord(versionRec?.by);
+          const author =
+            asString(by?.username) ??
+            asString(by?.displayName) ??
+            asString(by?.publicName) ??
+            asString(rec.author);
+          const updatedAt =
+            asString(versionRec?.when) ??
+            asString(asRecord(asRecord(rec.history)?.lastUpdated)?.when) ??
+            obs.observedAt;
+          const version =
+            obs.source.revision ??
+            (typeof versionRec?.number === 'number' ? String(versionRec.number) : undefined);
+          const plainBody = extractBodyPlainText(rec);
+          const summary = extractSummary(rec, plainBody);
+          const url = resolvePageUrl(rec, obs.source.locator);
+          const displayId = `${spaceKey}-${obs.source.externalId}`;
+          const entityId = `${input.sourceInstanceId}:page:${obs.source.externalId}`;
+          const evidenceRef = `confluence:${input.sourceInstanceId}:${spaceKey}:${obs.source.externalId}`;
+          const linkedEntityIds = extractLinkedEntityIds(
+            [title, summary, plainBody, url],
+            displayId
+          );
+
+          documents.push(Object.freeze({
+            kind: 'work.document',
+            entityId,
+            id: entityId,
+            sourceInstanceId: input.sourceInstanceId,
+            resourceType: 'confluence.page',
             title,
-            state: Object.freeze({
-              phase: 'documented',
-              completion,
-              sourceState: status
-            }),
-            ...(when ? { actualDate: when.slice(0, 10) } : {}),
-            ...(ownerRef ? { ownerRef } : {}),
+            ...(summary ? { summary } : {}),
+            ...(url ? { url } : {}),
+            ...(version ? { version } : {}),
+            ...(updatedAt ? { updatedAt } : {}),
+            ...(author ? { author } : {}),
+            spaceKey,
+            ...(linkedEntityIds.length > 0 ? { linkedEntityIds } : {}),
             source: obs.source,
-            evidenceRefs: Object.freeze([`confluence:${input.sourceInstanceId}:${spaceKey}:${obs.source.externalId}`]),
-            groupKey: 'confluence-pages'
+            evidenceRefs: Object.freeze([evidenceRef]),
+            groupKey: 'confluence-pages',
+            rawMeta: Object.freeze({
+              externalId: obs.source.externalId,
+              displayId,
+              status,
+              groupKey: 'confluence-pages'
+            })
           }));
+
+          for (const [idx, key] of linkedEntityIds.entries()) {
+            linkHints.push(Object.freeze({
+              hintId: `confluence.page.req:${entityId}:${idx}:${key}`,
+              fromKind: 'work.document',
+              fromId: entityId,
+              sourceInstanceId: input.sourceInstanceId,
+              relationType: 'related_to',
+              targetKind: 'work.requirement',
+              matchMode: 'exact-display-id',
+              rawValue: key,
+              ruleId: 'confluence.page.mention',
+              evidenceRef
+            }));
+            linkHints.push(Object.freeze({
+              hintId: `confluence.page.task:${entityId}:${idx}:${key}`,
+              fromKind: 'work.document',
+              fromId: entityId,
+              sourceInstanceId: input.sourceInstanceId,
+              relationType: 'related_to',
+              targetKind: 'work.task',
+              matchMode: 'exact-display-id',
+              rawValue: key,
+              ruleId: 'confluence.page.mention',
+              evidenceRef
+            }));
+          }
         }
+
         return Object.freeze({
-          ...(requirements.length > 0 ? { requirements: Object.freeze(requirements) } : {})
+          ...(documents.length > 0 ? { documents: Object.freeze(documents) } : {}),
+          ...(linkHints.length > 0 ? { linkHints: Object.freeze(linkHints) } : {})
         });
       }
     })

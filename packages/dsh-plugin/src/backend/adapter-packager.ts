@@ -22,8 +22,11 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
   ADAPTER_SDK_VERSION,
+  SECRET_SCRUB_PATTERNS,
+  STANDARD_ADAPTER_CAPABILITIES,
   canonicalStableJson,
   findForbiddenSecretPath,
+  scrubSecretText,
   validateAssetPackageManifest,
   type AdapterValidationCaseResult,
   type AdapterValidationReport,
@@ -128,50 +131,70 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
   ]
 });
 
-const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const SAFE_RELATIVE_ENTRY_RE = /^[A-Za-z0-9._/-]+\.(?:mjs|js|ts)$/;
+export const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+export const SAFE_RELATIVE_ENTRY_RE = /^[A-Za-z0-9._/-]+\.(?:mjs|js|ts)$/;
 
-const SOURCE_SECRET_PATTERNS: readonly Readonly<{ name: string; re: RegExp }>[] = [
-  {
-    name: 'hardcoded-secret-assignment',
-    re: /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|pat|password|passwd|client[_-]?secret|private[_-]?key|cookie|authorization)\b\s*[:=]\s*['"`][^'"`\r\n]{6,}['"`]/i
-  },
-  {
-    name: 'bearer-token-literal',
-    re: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i
-  },
-  {
-    name: 'platform-pat-prefix',
-    re: /\b(?:ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp)-[A-Za-z0-9_-]{10,}/
-  },
-  {
-    name: 'private-key-block',
-    re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/
-  },
-  {
-    name: 'embedded-url-credentials',
-    re: /[a-z]+:\/\/[^/\s:@'"`]+:[^/\s@'"`]+@/i
-  },
-  {
-    name: 'query-string-secret',
-    re: /[?&](?:token|access_token|api_key|apikey|secret|password|sig)=[^&\s'"`]+/i
-  }
-];
+// Quoted string literal credential assignment in JS/TS source (avoids false positives on
+// dynamic code expressions like `const token = req.pageToken` while catching hardcoded literals).
+const HARDCODED_QUOTED_SECRET_ASSIGNMENT_RE =
+  /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|pat|password|passwd|client[_-]?secret|private[_-]?key|cookie|authorization)\b\s*[:=]\s*['"`][^'"`\r\n]{6,}['"`]/i;
 
-function computeSha256Digest(content: string): string {
+export function computeSha256Digest(content: string): string {
   return `sha256:${createHash('sha256').update(content, 'utf8').digest('hex')}`;
 }
 
-function scanCustomSourceForSecrets(source: string): string | undefined {
+export function scanCustomSourceForSecrets(source: string): string | undefined {
   const pathHit = findForbiddenSecretPath(source);
   if (pathHit) return `forbidden-secret-pattern:${pathHit}`;
-  for (const rule of SOURCE_SECRET_PATTERNS) {
-    if (rule.re.test(source)) return `forbidden-source-secret:${rule.name}`;
+
+  if (HARDCODED_QUOTED_SECRET_ASSIGNMENT_RE.test(source)) {
+    return 'forbidden-source-secret:hardcoded-secret-assignment';
+  }
+
+  for (const rawPattern of SECRET_SCRUB_PATTERNS) {
+    // Skip the unquoted generic `key = expr` text-scrubber pattern for JS/TS AST code
+    // (covered accurately above by HARDCODED_QUOTED_SECRET_ASSIGNMENT_RE).
+    if (rawPattern.source.includes('set-cookie') && rawPattern.source.includes('[:=]')) {
+      continue;
+    }
+    const nonStateful = new RegExp(rawPattern.source, rawPattern.flags.replace(/g/g, ''));
+    if (nonStateful.test(source)) {
+      return 'forbidden-source-secret:shared-secret-pattern';
+    }
+  }
+
+  return undefined;
+}
+
+const ALLOWED_CUSTOM_MODULE_IMPORTS = new Set([
+  '@worknerve/contracts/adapter-sdk',
+  '@worknerve/contracts/adapter-sdk.ts'
+]);
+
+const IMPORT_FROM_SPECIFIER_RE = /\b(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+const DYNAMIC_LOADER_IN_SOURCE_RE = /\b(?:import|eval|Function)\s*\(|\bcreateRequire\b/;
+
+/**
+ * Verifies that compiled ESM source for an L2 custom module contains zero
+ * dynamic code execution and imports ONLY the pure `@worknerve/contracts/adapter-sdk`
+ * constants/helpers shim (never `node:fs`, `node:child_process`, `node:http`, etc.).
+ */
+export function scanCustomModuleImports(compiledEsmSource: string): string | undefined {
+  if (DYNAMIC_LOADER_IN_SOURCE_RE.test(compiledEsmSource)) {
+    return 'forbidden-dynamic-loader';
+  }
+  IMPORT_FROM_SPECIFIER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = IMPORT_FROM_SPECIFIER_RE.exec(compiledEsmSource)) !== null) {
+    const specifier = match[1]?.trim() ?? '';
+    if (!ALLOWED_CUSTOM_MODULE_IMPORTS.has(specifier)) {
+      return `forbidden-module-import:${specifier}`;
+    }
   }
   return undefined;
 }
 
-function normalizeConnectorRelPath(entry: string): string {
+export function normalizeConnectorRelPath(entry: string): string {
   const normalized = entry.replace(/\\/g, '/').replace(/^\.\//, '');
   if (!normalized || normalized.startsWith('/') || normalized.includes('..') || !SAFE_RELATIVE_ENTRY_RE.test(normalized)) {
     throw new Error(`Unsafe custom module entry path: ${entry}`);
@@ -186,7 +209,7 @@ function normalizeConnectorRelPath(entry: string): string {
   return relPath;
 }
 
-function ensureContainedPath(rootDir: string, relPath: string): string {
+export function ensureContainedPath(rootDir: string, relPath: string): string {
   const canonicalRoot = resolve(rootDir);
   const fullPath = resolve(canonicalRoot, relPath);
   if (fullPath !== canonicalRoot && !fullPath.startsWith(canonicalRoot + sep)) {
@@ -195,28 +218,112 @@ function ensureContainedPath(rootDir: string, relPath: string): string {
   return fullPath;
 }
 
-function isTypeScriptCustomModule(mod: CustomConnectorModuleSpec): boolean {
+export function isTypeScriptCustomModule(mod: CustomConnectorModuleSpec): boolean {
   return mod.language === 'ts' || mod.entry.toLowerCase().endsWith('.ts');
 }
 
-function compileCustomModuleToEsm(mod: CustomConnectorModuleSpec, source: string): string {
-  if (!isTypeScriptCustomModule(mod)) {
-    return source;
-  }
-  const compiled = stripTypeScriptTypes(source, { mode: 'strip' });
+export function compileCustomModuleToEsm(mod: CustomConnectorModuleSpec, source: string): string {
+  const compiled = isTypeScriptCustomModule(mod)
+    ? stripTypeScriptTypes(source, { mode: 'strip' })
+    : source;
   const compiledSecretHit = scanCustomSourceForSecrets(compiled);
   if (compiledSecretHit) {
     throw new Error(`Forbidden secret detected in compiled custom module ${mod.moduleId}: ${compiledSecretHit}`);
   }
+  const forbiddenImportHit = scanCustomModuleImports(compiled);
+  if (forbiddenImportHit) {
+    throw new Error(`Forbidden import or loader in custom module ${mod.moduleId}: ${forbiddenImportHit}`);
+  }
   return compiled;
 }
 
-function verifyCustomModulesForPackaging(
+/**
+ * Emits a tiny, zero-dependency local `node_modules/@worknerve/contracts` ESM
+ * shim inside `targetRootDir` so L2 custom modules using value imports such as
+ * `import { ADAPTER_SDK_VERSION } from '@worknerve/contracts/adapter-sdk'`
+ * resolve cleanly inside isolated `os.tmpdir()` validator/hot-loader
+ * subprocesses and standalone packaged `@worknerve-enterprise/<slug>` directories.
+ */
+export function writeAdapterSdkNodeModulesShim(targetRootDir: string): void {
+  const contractsDir = ensureContainedPath(targetRootDir, 'node_modules/@worknerve/contracts');
+  mkdirSync(contractsDir, { recursive: true });
+
+  writeFileSync(
+    join(contractsDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: '@worknerve/contracts',
+        version: '0.1.0',
+        private: true,
+        type: 'module',
+        exports: {
+          './adapter-sdk': './adapter-sdk.mjs',
+          './adapter-sdk.ts': './adapter-sdk.mjs'
+        }
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+
+  const shimSource = `// Auto-generated pure zero-dependency @worknerve/contracts/adapter-sdk runtime shim.
+export const ADAPTER_SDK_VERSION = ${JSON.stringify(ADAPTER_SDK_VERSION)};
+export const STANDARD_ADAPTER_CAPABILITIES = Object.freeze(${JSON.stringify([...STANDARD_ADAPTER_CAPABILITIES])});
+
+const IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,95}$/;
+const CAPABILITY_RE = /^[a-z][a-z0-9_.-]{1,63}$/;
+const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+const HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[1-9]\\d{0,4})?$/i;
+
+export const SECRET_SCRUB_PATTERNS = Object.freeze([
+  /Bearer\\s+[A-Za-z0-9._~+/=-]{6,}/gi,
+  /(?:ghp|gho|ghu|ghs|ghr|glpat)-[A-Za-z0-9_-]{8,}/gi,
+  /(?:token|password|passwd|secret|cookie|apikey|api_key|authorization)\\s*[:=]\\s*[^\\s,;]+/gi,
+  /[a-z]+:\\/\\/[^/\\s:@]+:[^/\\s@]+@/gi
+]);
+
+export function scrubSecretText(text) {
+  let out = String(text ?? '');
+  for (const pattern of SECRET_SCRUB_PATTERNS) {
+    out = out.replace(pattern, '[REDACTED]');
+  }
+  return out;
+}
+
+export function isValidIdentifier(value) {
+  return typeof value === 'string' && IDENTIFIER_RE.test(value);
+}
+
+export function isValidCapabilityKey(value) {
+  return typeof value === 'string' && CAPABILITY_RE.test(value);
+}
+
+export function isValidSha256Digest(value) {
+  return typeof value === 'string' && SHA256_DIGEST_RE.test(value);
+}
+
+export function isValidAllowedHost(value) {
+  return typeof value === 'string' && HOST_RE.test(value);
+}
+`;
+
+  writeFileSync(join(contractsDir, 'adapter-sdk.mjs'), shimSource, 'utf8');
+}
+
+export type VerifiedCustomModuleArtifact = Readonly<{
+  spec: CustomConnectorModuleSpec;
+  relPath: string;
+  source: string;
+  compiledSha256: string;
+}>;
+
+export function verifyCustomModulesForPackaging(
   customModules: readonly CustomConnectorModuleSpec[] | undefined,
   customModulesSource: Readonly<Record<string, string>> | undefined
-): readonly Readonly<{ spec: CustomConnectorModuleSpec; relPath: string; source: string }>[] {
+): readonly VerifiedCustomModuleArtifact[] {
   if (!customModules || customModules.length === 0) return [];
-  const verified: Array<Readonly<{ spec: CustomConnectorModuleSpec; relPath: string; source: string }>> = [];
+  const verified: VerifiedCustomModuleArtifact[] = [];
   const seenPaths = new Set<string>();
 
   for (const mod of customModules) {
@@ -248,7 +355,12 @@ function verifyCustomModulesForPackaging(
       );
     }
     seenPaths.add(relPath);
-    verified.push(Object.freeze({ spec: mod, relPath, source: runnableSource }));
+    verified.push(Object.freeze({
+      spec: mod,
+      relPath,
+      source: runnableSource,
+      compiledSha256: computeSha256Digest(runnableSource)
+    }));
   }
 
   return verified;
@@ -533,6 +645,8 @@ function countOutputItems(output) {
   return (
     (Array.isArray(output.requirements) ? output.requirements.length : 0) +
     (Array.isArray(output.tasks) ? output.tasks.length : 0) +
+    (Array.isArray(output.documents) ? output.documents.length : 0) +
+    (Array.isArray(output.discussions) ? output.discussions.length : 0) +
     (Array.isArray(output.codeActivities) ? output.codeActivities.length : 0) +
     (Array.isArray(output.deliveryRecords) ? output.deliveryRecords.length : 0) +
     (Array.isArray(output.calendars) ? output.calendars.length : 0)
@@ -807,7 +921,7 @@ main().catch((err) => {
 `;
 }
 
-function buildMinimalCleanEnv(nodeExec: string): NodeJS.ProcessEnv {
+export function buildMinimalCleanEnv(nodeExec: string): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = { NODE_ENV: 'validation' };
   for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP']) {
     const val = process.env[key];
@@ -934,6 +1048,13 @@ export async function runIndependentAdapterValidator(
 
   const tempDir = mkdtempSync(join(tmpdir(), 'worknerve-validator-'));
   try {
+    // Emit pure local `@worknerve/contracts/adapter-sdk` shim so L2 TS/ESM modules
+    // using value imports (e.g. `import { ADAPTER_SDK_VERSION } from '@worknerve/contracts/adapter-sdk'`)
+    // never crash with ERR_MODULE_NOT_FOUND inside the isolated subprocess.
+    if (verifiedModules.length > 0) {
+      writeAdapterSdkNodeModulesShim(tempDir);
+    }
+
     for (const mod of verifiedModules) {
       const outPath = ensureContainedPath(tempDir, mod.relPath);
       mkdirSync(dirname(outPath), { recursive: true });
@@ -993,9 +1114,10 @@ export async function runIndependentAdapterValidator(
     });
 
     if (runResult.timedOut || runResult.code !== 0) {
+      const safeStderr = scrubSecretText(runResult.stderr.trim()).slice(0, 400);
       const errDetail = runResult.timedOut
         ? `Independent validator subprocess timed out after ${timeoutMs}ms`
-        : `Independent validator subprocess failed (code=${runResult.code}): ${runResult.stderr.trim().slice(0, 400)}`;
+        : `Independent validator subprocess failed (code=${runResult.code}): ${safeStderr}`;
       const failedCasesList: AdapterValidationCaseResult[] = [
         ...preflightCases,
         Object.freeze({
@@ -1080,13 +1202,20 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
   const pluginDir = resolve(params.adaptersRootDir, slug);
   mkdirSync(pluginDir, { recursive: true });
 
-  // Clean stale connectors directory before writing current verified modules
+  // Clean stale connectors and shim directories before writing current verified modules
   const connectorsDir = join(pluginDir, 'connectors');
   rmSync(connectorsDir, { recursive: true, force: true });
+  rmSync(join(pluginDir, 'node_modules'), { recursive: true, force: true });
+
+  const compiledModuleDigests: Record<string, string> = {};
+  if (verifiedCustomModules.length > 0) {
+    writeAdapterSdkNodeModulesShim(pluginDir);
+  }
   for (const mod of verifiedCustomModules) {
     const targetPath = ensureContainedPath(pluginDir, mod.relPath);
     mkdirSync(dirname(targetPath), { recursive: true });
     writeFileSync(targetPath, mod.source, 'utf8');
+    compiledModuleDigests[mod.relPath] = mod.compiledSha256;
   }
 
   const platforms = [...new Set(params.manifest.topology.map(t => t.label || t.pluginId))].slice(0, 6).join(' / ');
@@ -1150,7 +1279,8 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
       {
         approvedDigest: params.approvedDigest,
         approvedBy: params.approvedBy,
-        approvedAt: params.approvedAt
+        approvedAt: params.approvedAt,
+        ...(Object.keys(compiledModuleDigests).length > 0 ? { compiledModuleDigests } : {})
       },
       null,
       2

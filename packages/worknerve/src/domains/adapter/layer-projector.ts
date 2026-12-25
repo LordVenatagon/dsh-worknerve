@@ -201,6 +201,104 @@ function evaluateLayerItems(
         })) break;
       }
     }
+
+    // 4b) Documents (work.document) & Discussions (work.discussion)
+    if (
+      !filter.standaloneOnly &&
+      !filter.linkedOnly &&
+      !filter.taskTypes?.length &&
+      !filter.completionStates?.length &&
+      !filter.phases?.length &&
+      !filter.deliveryStatuses?.length
+    ) {
+      for (const doc of snapshot.documents ?? []) {
+        if (!wantsKind(filter, doc.kind)) continue;
+        const docId = doc.entityId || doc.id;
+        if (!docId) continue;
+        const sourceInstanceId = doc.source?.sourceInstanceId ?? doc.sourceInstanceId;
+        const resourceType = doc.source?.resourceType ?? doc.resourceType;
+        const groupKey =
+          doc.groupKey ?? (typeof doc.rawMeta?.groupKey === 'string' ? doc.rawMeta.groupKey : undefined);
+        const displayId =
+          typeof doc.rawMeta?.displayId === 'string' ? doc.rawMeta.displayId : doc.source?.externalId;
+        const locator = doc.source?.locator ?? doc.url;
+        if (!matchesStringSet(filter.sourceInstanceIds, sourceInstanceId)) continue;
+        if (!matchesStringSet(filter.resourceTypes, resourceType)) continue;
+        if (!matchesStringSet(filter.groupKeys, groupKey)) continue;
+        if (!matchesStringSet(filter.ownerRefs, doc.author)) continue;
+        if (!matchesTitle(filter.titleContains, `${displayId ?? ''} ${doc.title} ${doc.summary ?? ''}`)) continue;
+        if (
+          !pushBounded({
+            itemKind: doc.kind,
+            id: docId,
+            ...(displayId ? { displayId } : {}),
+            title: doc.title,
+            ...(doc.updatedAt ? { date: doc.updatedAt.slice(0, 10) } : {}),
+            ...(doc.version ? { status: `v${doc.version.replace(/^v/i, '')}` } : {}),
+            sourceInstanceId,
+            resourceType,
+            ...(groupKey ? { groupKey } : {}),
+            ...(locator ? { locator } : {}),
+            ...(doc.spaceKey || doc.author
+              ? {
+                  meta: Object.freeze({
+                    ...(doc.spaceKey ? { spaceKey: doc.spaceKey } : {}),
+                    ...(doc.author ? { author: doc.author } : {})
+                  })
+                }
+              : {})
+          })
+        )
+          break;
+      }
+
+      for (const disc of snapshot.discussions ?? []) {
+        if (!wantsKind(filter, disc.kind)) continue;
+        const discId = disc.entityId || disc.id;
+        if (!discId) continue;
+        const sourceInstanceId = disc.source?.sourceInstanceId ?? disc.sourceInstanceId;
+        const resourceType = disc.source?.resourceType ?? disc.resourceType;
+        const groupKey =
+          disc.groupKey ?? (typeof disc.rawMeta?.groupKey === 'string' ? disc.rawMeta.groupKey : undefined);
+        const displayId =
+          typeof disc.rawMeta?.displayId === 'string' ? disc.rawMeta.displayId : disc.source?.externalId;
+        const locator = disc.source?.locator ?? disc.url;
+        if (!matchesStringSet(filter.sourceInstanceIds, sourceInstanceId)) continue;
+        if (!matchesStringSet(filter.resourceTypes, resourceType)) continue;
+        if (!matchesStringSet(filter.groupKeys, groupKey)) continue;
+        if (!matchesStringSet(filter.ownerRefs, disc.author)) continue;
+        if (
+          !matchesTitle(
+            filter.titleContains,
+            `${displayId ?? ''} ${disc.title} ${disc.body ?? ''} ${disc.channelName ?? ''}`
+          )
+        )
+          continue;
+        if (
+          !pushBounded({
+            itemKind: disc.kind,
+            id: discId,
+            ...(displayId ? { displayId } : {}),
+            title: disc.title,
+            ...(disc.occurredAt ? { date: disc.occurredAt.slice(0, 10) } : {}),
+            ...(disc.channelName ? { status: disc.channelName } : {}),
+            sourceInstanceId,
+            resourceType,
+            ...(groupKey ? { groupKey } : {}),
+            ...(locator ? { locator } : {}),
+            ...(disc.channelName || disc.author
+              ? {
+                  meta: Object.freeze({
+                    ...(disc.channelName ? { channelName: disc.channelName } : {}),
+                    ...(disc.author ? { author: disc.author } : {})
+                  })
+                }
+              : {})
+          })
+        )
+          break;
+      }
+    }
   }
 
   // 5) Calendar Days (overlay bands: freeze windows, statutory holidays, workdays)

@@ -1,0 +1,647 @@
+// Authenticated `/__worknerve_enterprise/*` HTTP/SSE Router (ADR-0005).
+// Resolves `subject` explicitly per request (`resolveRequestSubject`) to eliminate
+// closure-global `activeSubject` races, and contains ZERO empty `catch {}` blocks.
+
+import { unlinkSync } from 'node:fs';
+import type { AdapterValidationReport, SourceTopologyInstance, TrustedAssetPackageManifest } from '@worknerve/contracts/adapter-sdk';
+import type { NextGenHostArtifact } from '@worknerve/contracts/nextgen';
+import { computeManifestDigest, type PersistentAdapterFoundation, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type UnifiedBusinessContextService } from '@worknerve/core/structure';
+import type { createEnterpriseAssetLifecycle } from './asset-lifecycle.ts';
+import type { HostFsOps, HostPathOps, SourceReachabilityEntry } from './local-auth-detector.ts';
+import type { createEnterpriseSyncRunner } from './sync-runner.ts';
+
+export const enterpriseBasePath = '/__worknerve_enterprise';
+export const SAFE_SUBJECT_RE = /^[A-Za-z0-9._:@-]{1,64}$/;
+export type CredentialPromptPayload = Readonly<{ requestId: string; sourceInstanceId: string; label: string; pluginId: string; authMode: string; authChannel: string; allowedHosts: readonly string[]; reason?: string }>;
+export type ApprovalRequestPayload = Readonly<{ type: 'approval-request'; approvalId: string; packageId: string; packageVersion: string; digest: string; validationReport?: AdapterValidationReport; topologyCount: number; standardsCount: number; customModulesCount: number; limitations: readonly string[] }>;
+export type EnterpriseBridgeEvent =
+  | Readonly<{ kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked' | 'subject-switched'; subject: string }>
+  | Readonly<{ kind: 'seen'; subject: string; receipt: string }>
+  | Readonly<{ kind: 'credential-request'; subject: string; prompt: CredentialPromptPayload }>
+  | Readonly<{ kind: 'credential-resolved'; subject: string; requestId: string }>
+  | Readonly<{ kind: 'approval-request'; subject: string; request: ApprovalRequestPayload }>
+  | Readonly<{ kind: 'approval-resolved'; subject: string; approvalId: string; approved: boolean }>;
+export type PendingApprovalEntry = {
+  request: ApprovalRequestPayload; manifest: TrustedAssetPackageManifest; manifestPath?: string;
+  customModulesSource?: Readonly<Record<string, string>>; validationReport?: AdapterValidationReport;
+  resolve: (result: Readonly<{ ok: boolean; approved: boolean; packaged?: unknown; reason?: string }>) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+const asRecord = (v: unknown): Readonly<Record<string, unknown>> | undefined =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Readonly<Record<string, unknown>>) : undefined;
+const asNonEmptyString = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+
+export function parseSeenReceiptSpec(body: Readonly<Record<string, unknown>>): Readonly<{ targetKey: string; revision?: number; receipt: string }> | undefined {
+  const directKey = asNonEmptyString(body.targetKey);
+  const directRev = typeof body.revision === 'number' && Number.isFinite(body.revision) ? Math.floor(body.revision) : undefined;
+  if (directKey) {
+    return Object.freeze({
+      targetKey: directKey,
+      ...(directRev !== undefined ? { revision: directRev } : {}),
+      receipt: directRev !== undefined ? `${directKey}@${directRev}` : directKey
+    });
+  }
+  const rawReceipt = asNonEmptyString(body.receipt);
+  if (!rawReceipt) return undefined;
+  const atMatch = /^(.+)@(\d+)$/.exec(rawReceipt);
+  if (atMatch) {
+    return Object.freeze({ targetKey: atMatch[1]!.trim(), revision: Number(atMatch[2]), receipt: rawReceipt });
+  }
+  return Object.freeze({ targetKey: rawReceipt, receipt: rawReceipt });
+}
+
+export function resolveRequestSubject(
+  request: any,
+  body: Readonly<Record<string, unknown>> | undefined,
+  defaultSubject: string
+): string {
+  const fromBody = asNonEmptyString(body?.subject);
+  if (fromBody && SAFE_SUBJECT_RE.test(fromBody)) return fromBody;
+  const fromHeader = asNonEmptyString(request?.headers?.['x-worknerve-subject']);
+  if (fromHeader && SAFE_SUBJECT_RE.test(fromHeader)) return fromHeader;
+  try {
+    const reqUrl = new URL(request?.url ?? '/', 'http://127.0.0.1');
+    const fromQuery = asNonEmptyString(reqUrl.searchParams.get('subject'));
+    if (fromQuery && SAFE_SUBJECT_RE.test(fromQuery)) return fromQuery;
+  } catch (err) {
+    void err; // malformed relative request.url falls back safely to defaultSubject
+  }
+  return defaultSubject;
+}
+
+function renderOwnerConsoleHtml(): string {
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>WorkNerve 企业工作坊 · 可信本地运维台</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;margin:20px;background:#0f172a;color:#e2e8f0}h1{font-size:20px;margin:0 0 8px}.sub{color:#94a3b8;font-size:13px;margin-bottom:18px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}.card{background:#1e2330;border:1px solid #334155;border-radius:10px;padding:14px}.card h2{font-size:15px;margin:0 0 10px;color:#38bdf8}input,button{font:inherit;font-size:13px;border-radius:6px;padding:6px 10px}input{background:#0f172a;color:#f8fafc;border:1px solid #475569}button{background:#2563eb;color:#fff;border:none;cursor:pointer}button.sec{background:#334155}button.danger{background:#dc2626}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}.item{border-top:1px solid #334155;padding:8px 0;font-size:13px}.badge{display:inline-block;padding:2px 6px;border-radius:4px;font-size:11px;background:#334155}.badge.ok{background:#166534}.badge.warn{background:#92400e}.badge.err{background:#991b1b}pre{background:#020617;padding:10px;border-radius:6px;overflow:auto;max-height:220px;font-size:12px}</style></head>
+<body><h1>WorkNerve 企业工作坊 · 可信本地审批与凭据台</h1>
+<div class="sub">仅对本机 Owner 开放 · 所有凭据直存独立 SQLite · 批准安装自动热生效，无需重启 DSH</div>
+<div class="row"><button id="btn-refresh" class="sec">刷新状态</button><button id="btn-check">实时探测 Check</button><button id="btn-sync">立即只读同步 Sync</button><button id="btn-grant" class="sec">授权当前主体</button><button id="btn-revoke" class="danger">立即撤销授权</button><span style="margin-left:auto">后台增量同步(秒, 0=关): <input id="sched-sec" type="number" min="0" value="0" style="width:72px"/> <button id="btn-sched" class="sec">应用调度</button></span></div>
+<div class="grid"><section class="card"><h2>1. 工作坊待审批候选包</h2><div class="row">审批人：<input id="approver" value="owner-local"/></div><div id="candidates">加载中...</div></section><section class="card"><h2>2. 本地凭据绑定与 Auth-B 一键续期</h2><div id="onboarding">加载中...</div></section><section class="card"><h2>3. 自定义工作台图层</h2><div id="layers">加载中...</div></section><section class="card"><h2>4. 实时状态与操作回执</h2><pre id="out">准备就绪</pre></section></div>
+<script>
+const BASE=${JSON.stringify(enterpriseBasePath)},out=document.getElementById('out');
+const getJson=p=>fetch(BASE+p,{credentials:'same-origin'}).then(r=>r.json());
+async function postOwner(p,b){const r=await fetch(BASE+'/owner'+p,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-worknerve-owner-action':'1'},body:JSON.stringify(b||{})});const d=await r.json();out.textContent=JSON.stringify(d,null,2);await refreshAll();return d;}
+async function refreshAll(){const [st,met,ob,ly]=await Promise.all([getJson('/status'),getJson('/metrics'),getJson('/onboarding'),getJson('/layers')]);document.getElementById('sched-sec').value=st.syncSchedule?.intervalSec??0;const candEl=document.getElementById('candidates'),arts=met.metrics?.producedArtifacts??[];candEl.innerHTML=arts.length===0?'<div class="item">暂无工作坊新产出的候选包</div>':'';for(const a of arts){const div=document.createElement('div');div.className='item';div.innerHTML='<div><b>'+a.packageId+'@'+a.packageVersion+'</b></div><div style="font-size:11px;color:#94a3b8;word-break:break-all">'+a.digest+'</div>';const row=document.createElement('div');row.className='row';const b1=document.createElement('button');b1.className='sec';b1.textContent='试跑预览';b1.onclick=()=>postOwner('/preview-candidate',{manifestPath:a.manifestPath});const b2=document.createElement('button');b2.textContent='批准并热安装';b2.onclick=()=>postOwner('/approve-install',{manifestPath:a.manifestPath,approvedDigest:a.digest,approvedBy:document.getElementById('approver').value});row.append(b1,b2);div.append(row);candEl.append(div);}
+const obEl=document.getElementById('onboarding'),items=ob.ok?(ob.checklist?.items??[]):[],exp=new Set(st.syncSchedule?.expiredAuthSources??[]);obEl.innerHTML=items.length===0?'<div class="item">尚未安装企业基板</div>':'';for(const it of items){const div=document.createElement('div');div.className='item';div.innerHTML='<b>'+it.sourceInstanceId+'</b> <span class="badge '+(it.status==='ready'?'ok':'warn')+'">'+it.authChannel+'/'+it.status+'</span>'+(exp.has(it.sourceInstanceId)?' <span class="badge err">会话已过期</span>':'');const row=document.createElement('div');row.className='row';if(it.authChannel==='Auth-A'){const inp=document.createElement('input');inp.type='password';inp.placeholder='输入个人 Token (仅存本地)';const btn=document.createElement('button');btn.textContent='保存 Token';btn.onclick=()=>postOwner('/credential',{sourceInstanceId:it.sourceInstanceId,mode:'token',secret:inp.value});row.append(inp,btn);}else if(it.authChannel==='Auth-B'){const btn=document.createElement('button');btn.textContent='拉起浏览器重新登录续期 Cookie';btn.onclick=()=>postOwner('/renew-cookie',{sourceInstanceId:it.sourceInstanceId,headed:true});row.append(btn);}div.append(row);obEl.append(div);}
+const lyEl=document.getElementById('layers'),layers=ly.ok?(ly.layers??[]):[];lyEl.innerHTML=layers.length===0?'<div class="item">暂无图层数据</div>':'';for(const l of layers){const div=document.createElement('div');div.className='item';div.innerHTML='<b>'+l.title+'</b> <span class="badge">'+l.scope+'/'+l.presentation+'</span> · 命中 <b>'+l.itemCount+'</b> 项';lyEl.append(div);}}
+document.getElementById('btn-refresh').onclick=refreshAll;document.getElementById('btn-check').onclick=()=>postOwner('/check',{});document.getElementById('btn-sync').onclick=()=>postOwner('/sync',{});document.getElementById('btn-grant').onclick=()=>postOwner('/grant',{});document.getElementById('btn-revoke').onclick=()=>postOwner('/revoke',{});document.getElementById('btn-sched').onclick=()=>postOwner('/schedule',{intervalSec:Number(document.getElementById('sched-sec').value)||0});refreshAll();
+</script></body></html>`;
+}
+
+export type EnterpriseHttpRouterDeps = Readonly<{
+  foundation: PersistentAdapterFoundation; businessContext: UnifiedBusinessContextService;
+  lifecycle: ReturnType<typeof createEnterpriseAssetLifecycle>; syncRunner: ReturnType<typeof createEnterpriseSyncRunner>;
+  topologyBySource: ReadonlyMap<string, SourceTopologyInstance>; artifactOutputDir: string; fsOps: HostFsOps; pathOps: HostPathOps;
+  getDefaultSubject: () => string; setDefaultSubject: (subject: string) => void; addKnownSubject: (subject: string) => void;
+  listAvailableSubjects: () => readonly string[]; getActiveGrant: (subject: string) => SubjectGrantInfo | undefined;
+  isWorkshopActive: () => boolean; getActiveToolNames: () => readonly string[];
+  getSkillsInfo: () => Readonly<{ verified: boolean; skills: readonly Readonly<{ name: string; description: string; [k: string]: unknown }>[]; errors: readonly string[] }>;
+  getBaseTemplate: () => unknown; buildStatusPayload: (subject: string) => Readonly<Record<string, unknown>>;
+  buildOnboardingPayload: (subject: string) => any; readAuthorizedAssets: (subject: string) => any;
+  readAuthorizedGraph: (subject: string) => any; readAuthorizedLayers: (subject: string) => any;
+  listHostArtifacts: (subject: string) => readonly NextGenHostArtifact[];
+  recordSeenReceipt: (subject: string, targetKey: string, revision?: number, receipt?: string) => Readonly<{ ok: boolean; seenRevision?: number; error?: string }>;
+  checkTopologyReachability: (opts?: Readonly<{ force?: boolean }>) => Promise<Readonly<Record<string, SourceReachabilityEntry>>>;
+  handleOperatorCommand: (cmd: string, payload: unknown) => Promise<any>; leaveSpaceAsync: (subject: string) => Promise<void>;
+  snapshotMetrics: () => Readonly<Record<string, unknown>>;
+  pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
+  pendingApprovalRequests: Map<string, PendingApprovalEntry>;
+  resolvePendingCredentialPrompt: (requestId: string | undefined, sourceInstanceId: string, outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>) => boolean;
+  bridgeListeners: Set<(event: EnterpriseBridgeEvent) => void>; notifyBridge: (event: EnterpriseBridgeEvent) => void;
+  logError: (context: string, err: unknown) => void;
+}>;
+
+export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRouterDeps): void {
+  function admit(request: any): Readonly<{ ok: true }> | Readonly<{ ok: false; status: number }> {
+    try {
+      const admission = ctx.connection.admit(request);
+      if ('rejection' in admission || !admission.peer) {
+        return { ok: false, status: typeof admission.rejection === 'number' ? admission.rejection : 403 };
+      }
+      const principal = admission.peer.principal;
+      return principal && principal.kind === 'owner' ? { ok: true } : { ok: false, status: 403 };
+    } catch (err) {
+      deps.logError('connection.admit', err);
+      return { ok: false, status: 401 };
+    }
+  }
+
+  function sendJson(response: any, data: object, status = 200): void {
+    if (response.destroyed) return;
+    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify(data));
+  }
+
+  async function readBoundedJsonBody(request: any, maxBytes = 256 * 1024): Promise<Readonly<Record<string, unknown>>> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of request) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) throw new Error('Request body too large');
+      chunks.push(buf);
+    }
+    if (total === 0) return {};
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return asRecord(parsed) ?? {};
+  }
+
+  const registerGetRoute = (path: string, handler: (request: any, response: any, subject: string) => Promise<void> | void) => {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path,
+      handler: async (request: any, response: any) => {
+        try {
+          const allowed = admit(request);
+          if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+          if (request.method !== 'GET') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+          const subject = resolveRequestSubject(request, undefined, deps.getDefaultSubject());
+          await handler(request, response, subject);
+        } catch (err) {
+          deps.logError(`GET ${path}`, err);
+          if (!response.destroyed) sendJson(response, { ok: false, code: 'unavailable', error: err instanceof Error ? err.message : 'unavailable' }, 503);
+        }
+      }
+    }));
+  };
+
+  const registerPostRoute = (path: string, requireOwnerHeader: boolean, handler: (body: Readonly<Record<string, unknown>>, response: any, subject: string) => Promise<void> | void) => {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact', path,
+      handler: async (request: any, response: any) => {
+        try {
+          const allowed = admit(request);
+          if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+          if (request.method !== 'POST') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+          if (requireOwnerHeader && request.headers?.['x-worknerve-owner-action'] !== '1') {
+            return sendJson(response, { ok: false, code: 'forbidden', error: 'Missing X-WorkNerve-Owner-Action header' }, 403);
+          }
+          const secFetch = request.headers?.['sec-fetch-site'];
+          if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
+            return sendJson(response, { ok: false, code: 'forbidden', error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' }, 403);
+          }
+          const originHeader = request.headers?.origin, host = request.headers?.host;
+          if (!requireOwnerHeader && typeof originHeader === 'string' && originHeader.length > 0) {
+            const okOrigin = originHeader === 'http://' + host || originHeader === 'https://' + host || /^(?:app|dsh|electron|file):\/\//i.test(originHeader) || (originHeader === 'null' && (request.headers?.['x-worknerve-owner-action'] === '1' || request.headers?.['x-worknerve-control'] === '1'));
+            if (!okOrigin) return sendJson(response, { ok: false, code: 'forbidden', error: 'Origin mismatch rejected' }, 403);
+          }
+          const body = await readBoundedJsonBody(request);
+          await handler(body, response, resolveRequestSubject(request, body, deps.getDefaultSubject()));
+        } catch (err) {
+          deps.logError(`POST ${path}`, err);
+          if (!response.destroyed) sendJson(response, { ok: false, code: 'invalid-data', error: err instanceof Error ? err.message : 'Request failed' }, 400);
+        }
+      }
+    }));
+  };
+  const registerEnterprisePostRoute = (path: string, handler: (body: Readonly<Record<string, unknown>>, response: any, subject: string) => Promise<void> | void) => registerPostRoute(path, false, handler);
+  const registerOwnerPostRoute = (path: string, handler: (body: Readonly<Record<string, unknown>>, response: any, subject: string) => Promise<void> | void) => registerPostRoute(path, true, handler);
+
+  function buildCapabilitiesHttpPayload(subject: string, reachability: Readonly<Record<string, SourceReachabilityEntry>>) {
+    const grant = deps.getActiveGrant(subject);
+    const adapterDetails = deps.lifecycle.buildAdapterDetailsPayload();
+    const installed = deps.foundation.listInstalledPackages();
+    const enterprisePkg = installed.find(p => p.scope === 'enterprise');
+    const systemPkgs = installed.filter(p => p.scope === 'system');
+    const history = deps.foundation.listAssetHistory();
+    const knownBadCount = history.filter(h => h.knownBad || h.revoked).length;
+    const canRollback = deps.lifecycle.hasValidRollbackTarget();
+    const sourceSyncStates = deps.syncRunner.buildSourceSyncStatesPayload(subject);
+    const workshopPluginActive = deps.isWorkshopActive();
+    const availableGroupKeys = deps.lifecycle.collectAvailableGroupKeys();
+    const quarantines = deps.businessContext.listQuarantines({ includeResolved: false }).map(q => Object.freeze({
+      groupKey: q.groupKey, reason: q.reason, status: q.status, quarantinedAt: q.quarantinedAt,
+      ...(q.feedbackId ? { feedbackId: q.feedbackId } : {}), ...(q.pendingSince ? { pendingSince: q.pendingSince } : {})
+    }));
+    const openFeedback = deps.businessContext.listFeedbackRecords({ openOnly: true }).map(f => Object.freeze({
+      feedbackId: f.feedbackId, category: f.category, summary: f.summary, status: f.status, createdAt: f.createdAt,
+      ...(f.groupKey ? { groupKey: f.groupKey } : {}), ...(f.targetId ? { targetId: f.targetId } : {})
+    }));
+
+    if (!grant) {
+      return Object.freeze({
+        ok: true, authorized: false, currentSubject: subject, availableSubjects: deps.listAvailableSubjects(),
+        workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys,
+        openFeedback, perceptionRules: Object.freeze([]), quarantines: Object.freeze(quarantines),
+        hostArtifacts: Object.freeze([]), sources: Object.freeze([]),
+        installation: Object.freeze({
+          installed: Boolean(enterprisePkg),
+          ...(enterprisePkg ? { enterprise: Object.freeze({ packageId: enterprisePkg.packageId, packageVersion: enterprisePkg.packageVersion, digest: enterprisePkg.digest }) } : {}),
+          systemPackages: Object.freeze(systemPkgs.map(s => Object.freeze({ systemId: s.systemId ?? s.slotKey, packageId: s.packageId, packageVersion: s.packageVersion, digest: s.digest })))
+        }),
+        trust: Object.freeze({
+          verified: Boolean(enterprisePkg),
+          ...(enterprisePkg ? { digest: enterprisePkg.digest, approvedBy: enterprisePkg.approvedBy, approvedAt: enterprisePkg.approvedAt } : {}),
+          knownBadCount, canRollback
+        }),
+        personalAuth: Object.freeze([]),
+        runtimeHealth: Object.freeze({ sources: Object.freeze([]), quarantinedGroups: Object.freeze(quarantines) }),
+        personalPerceptionRulesCount: 0, openFeedbackCount: openFeedback.length, adapterDetails
+      });
+    }
+
+    const capRes = deps.businessContext.capabilities(subject, grant.accessEpoch, grant.generation);
+    if (!capRes.ok) {
+      return Object.freeze({
+        ok: false, authorized: false, currentSubject: subject, availableSubjects: deps.listAvailableSubjects(),
+        workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys, error: capRes.error
+      });
+    }
+    const rulesRes = deps.foundation.listPerceptionRules(subject, grant.accessEpoch, grant.generation);
+    const perceptionRules = rulesRes.ok
+      ? rulesRes.value.map(r => Object.freeze({
+          ruleId: r.ruleId, kind: r.kind, target: r.target, updatedAt: r.confirmedAt,
+          ...(r.value !== null ? { value: r.value } : {})
+        }))
+      : [];
+    const expiredSet = new Set(deps.syncRunner.snapshotSyncSchedule().expiredAuthSources);
+    const sources = capRes.value.personalAuth.map(pa => {
+      const inst = deps.topologyBySource.get(pa.sourceInstanceId);
+      const reach = reachability[pa.sourceInstanceId];
+      return Object.freeze({
+        sourceInstanceId: pa.sourceInstanceId, label: pa.label, pluginId: inst?.pluginId ?? pa.authMode,
+        authMode: pa.authMode, status: expiredSet.has(pa.sourceInstanceId) ? ('expired' as const) : pa.status,
+        reachable: reach ? reach.reachable : true,
+        ...(pa.expiresAt ? { expiresAt: pa.expiresAt } : {}),
+        ...(reach?.reason ? { reason: reach.reason } : {})
+      });
+    });
+
+    return Object.freeze({
+      ok: true, authorized: true, ...capRes.value, adapterDetails, currentSubject: subject,
+      availableSubjects: deps.listAvailableSubjects(), workshopPluginActive, canRollback,
+      reachability, sourceSyncStates, availableGroupKeys,
+      openFeedback: Object.freeze(openFeedback),
+      perceptionRules: Object.freeze(perceptionRules),
+      quarantines: Object.freeze(quarantines),
+      hostArtifacts: deps.listHostArtifacts(subject),
+      sources: Object.freeze(sources)
+    });
+  }
+
+  const jsonRoute = (path: string, read: (subject: string) => any, failStatus = 403) =>
+    registerGetRoute(path, (_req, res, subject) => {
+      const r = read(subject);
+      sendJson(res, r.ok ? r : { ok: false, code: r.error.code, error: r.error.message }, r.ok ? 200 : failStatus);
+    });
+  registerGetRoute(`${enterpriseBasePath}/status`, (_req, res, subject) => sendJson(res, deps.buildStatusPayload(subject), 200));
+  registerGetRoute(`${enterpriseBasePath}/skills`, (_req, res) => { const sk = deps.getSkillsInfo(); sendJson(res, { ok: true, verified: sk.verified, skills: sk.skills, errors: sk.errors }, 200); });
+  jsonRoute(`${enterpriseBasePath}/assets`, deps.readAuthorizedAssets);
+  jsonRoute(`${enterpriseBasePath}/graph`, deps.readAuthorizedGraph);
+  jsonRoute(`${enterpriseBasePath}/layers`, deps.readAuthorizedLayers);
+  jsonRoute(`${enterpriseBasePath}/onboarding`, deps.buildOnboardingPayload, 404);
+  registerGetRoute(`${enterpriseBasePath}/candidates`, async (_req, res) => sendJson(res, { ok: true, artifactOutputDir: deps.artifactOutputDir, candidates: await deps.lifecycle.discoverCandidateManifests() }, 200));
+  registerGetRoute(`${enterpriseBasePath}/adapter-details`, (_req, res) => sendJson(res, { ok: true, workshopPluginActive: deps.isWorkshopActive(), installedPluginName: deps.lifecycle.getInstalledPluginName() ?? null, adapter: deps.lifecycle.buildAdapterDetailsPayload(), baseTemplate: deps.getBaseTemplate() }, 200));
+  registerGetRoute(`${enterpriseBasePath}/overview`, async (_req, res, subject) => {
+    const authorized = Boolean(deps.getActiveGrant(subject));
+    const pkg = deps.foundation.assets.getEnterprisePackage();
+    const onboarding = authorized ? deps.buildOnboardingPayload(subject) : undefined;
+    const layersRes = authorized ? deps.readAuthorizedLayers(subject) : undefined;
+    const assetsRes = authorized ? deps.readAuthorizedAssets(subject) : undefined;
+    const sched = deps.syncRunner.snapshotSyncSchedule();
+    const workshopPluginActive = deps.isWorkshopActive();
+    const sk = deps.getSkillsInfo();
+    sendJson(res, {
+      ok: true, authorized, subject, workshopPluginActive, canRollback: deps.lifecycle.hasValidRollbackTarget(),
+      installedPluginName: deps.lifecycle.getInstalledPluginName() ?? null, artifactOutputDir: deps.artifactOutputDir,
+      installed: pkg ? { packageId: pkg.manifest.packageId, packageVersion: pkg.manifest.packageVersion, digest: pkg.digest, approvedBy: pkg.approval.approvedBy, approvedAt: pkg.approval.approvedAt, topologyCount: pkg.manifest.topology.length } : null,
+      adapterDetails: deps.lifecycle.buildAdapterDetailsPayload(),
+      schedule: { intervalSec: sched.intervalSec, ...(sched.lastSyncAt ? { lastSyncAt: sched.lastSyncAt } : {}), ...(sched.lastSyncOk !== undefined ? { lastSyncOk: sched.lastSyncOk } : {}), runCount: sched.runCount, inFlight: sched.inFlight, expiredAuthSources: [...sched.expiredAuthSources] },
+      skills: { verified: workshopPluginActive && sk.verified, items: workshopPluginActive ? sk.skills.map(s => ({ name: s.name, description: s.description })) : [] },
+      tools: deps.getActiveToolNames(),
+      onboarding: onboarding?.ok ? onboarding.checklist.items : [],
+      layers: layersRes?.ok ? layersRes.layers.map((l: any) => ({ layerId: l.layerId, title: l.title, scope: l.scope, presentation: l.presentation, itemCount: l.items.length })) : [],
+      standards: assetsRes?.ok ? assetsRes.assets.standards.map((s: any) => ({ standardId: s.standard.standardId, category: s.standard.category, title: s.standard.title, rules: s.standard.rules })) : [],
+      candidates: await deps.lifecycle.discoverCandidateManifests()
+    }, 200);
+  });
+  const isFresh = (req: any) => { const u = new URL(req.url ?? '/', 'http://127.0.0.1'); return u.searchParams.get('fresh') === '1' || u.searchParams.get('force') === '1'; };
+  registerGetRoute(`${enterpriseBasePath}/reachability`, async (req, res) => sendJson(res, { ok: true, reachability: await deps.checkTopologyReachability({ force: isFresh(req) }) }, 200));
+  registerGetRoute(`${enterpriseBasePath}/capabilities`, async (req, res, subject) => sendJson(res, buildCapabilitiesHttpPayload(subject, await deps.checkTopologyReachability({ force: isFresh(req) })), 200));
+  registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => sendJson(res, { ok: true, metrics: deps.snapshotMetrics() }, 200));
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/perception-rules/delete`, async (body, res, subject) => {
+    const grant = deps.getActiveGrant(subject);
+    if (!grant) return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+    const ruleId = asNonEmptyString(body.ruleId);
+    if (!ruleId) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'ruleId is required' } }, 400);
+    const delRes = deps.businessContext.deletePerceptionRule(subject, grant.accessEpoch, grant.generation, ruleId);
+    if (!delRes.ok) return sendJson(res, { ok: false, error: delRes.error }, delRes.error.code === 'revoked' ? 403 : 400);
+    if (delRes.value.deleted) deps.notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+    sendJson(res, { ok: true, deleted: delRes.value.deleted }, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/quarantines/recover`, async (body, res, subject) => {
+    const grant = deps.getActiveGrant(subject);
+    if (!grant) return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+    const groupKey = asNonEmptyString(body.groupKey);
+    if (!groupKey) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'groupKey is required' } }, 400);
+    const recovered = deps.businessContext.recoverQuarantinedGroup(groupKey, asNonEmptyString(body.note));
+    if (recovered) deps.notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+    sendJson(res, { ok: true, groupKey, recovered }, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/seen`, async (body, res, subject) => {
+    const parsed = parseSeenReceiptSpec(body);
+    if (!parsed) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'targetKey or receipt is required' } }, 400);
+    const recorded = deps.recordSeenReceipt(subject, parsed.targetKey, parsed.revision, parsed.receipt);
+    if (!recorded.ok) return sendJson(res, { ok: false, error: { code: 'revoked', message: recorded.error ?? 'Subject not authorized' } }, 403);
+    sendJson(res, { ok: true, targetKey: parsed.targetKey, seenRevision: recorded.seenRevision, receipt: parsed.receipt }, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/feedback`, async (body, res, subject) => {
+    const grant = deps.getActiveGrant(subject);
+    if (!grant) return sendJson(res, { ok: false, error: { code: 'revoked', message: 'Subject not authorized' } }, 403);
+    const summary = asNonEmptyString(body.summary);
+    if (!summary) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'summary is required' } }, 400);
+    const rawRule = asRecord(body.perceptionRule);
+    const input: SubmitBusinessFeedbackInput = Object.freeze({
+      summary,
+      ...(asNonEmptyString(body.detail) ? { detail: asNonEmptyString(body.detail) } : {}),
+      ...(asNonEmptyString(body.category) ? { category: asNonEmptyString(body.category) as SubmitBusinessFeedbackInput['category'] } : {}),
+      ...(asNonEmptyString(body.targetId) ? { targetId: asNonEmptyString(body.targetId) } : {}),
+      ...(asNonEmptyString(body.groupKey) ? { groupKey: asNonEmptyString(body.groupKey) } : {}),
+      ...(rawRule && asNonEmptyString(rawRule.kind) && asNonEmptyString(rawRule.target)
+        ? { perceptionRule: Object.freeze({ kind: asNonEmptyString(rawRule.kind) as NonNullable<SubmitBusinessFeedbackInput['perceptionRule']>['kind'], target: asNonEmptyString(rawRule.target)!, ...(asNonEmptyString(rawRule.value) ? { value: asNonEmptyString(rawRule.value) } : {}) }) }
+        : {})
+    });
+    const result = deps.businessContext.submitFeedback(subject, grant.accessEpoch, grant.generation, input);
+    if (!result.ok) return sendJson(res, { ok: false, error: result.error }, result.error.code === 'revoked' ? 403 : 400);
+    deps.notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+    sendJson(res, { ok: true, ...result.value }, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/switch-subject`, async (body, res) => {
+    const nextSubject = asNonEmptyString(body.subject);
+    if (!nextSubject || !SAFE_SUBJECT_RE.test(nextSubject)) {
+      return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Valid subject identifier is required' } }, 400);
+    }
+    deps.setDefaultSubject(nextSubject);
+    deps.addKnownSubject(nextSubject);
+    if (body.autoGrant === true && !deps.getActiveGrant(nextSubject)) deps.foundation.grant(nextSubject);
+    const authorized = Boolean(deps.getActiveGrant(nextSubject));
+    if (authorized) deps.syncRunner.ensureAutoBackgroundSync(nextSubject, { runNow: false });
+    deps.notifyBridge(Object.freeze({ kind: 'subject-switched', subject: nextSubject }));
+    sendJson(res, { ok: true, currentSubject: nextSubject, authorized, availableSubjects: deps.listAvailableSubjects() }, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/leave-space`, async (_body, res, subject) => {
+    await deps.leaveSpaceAsync(subject);
+    sendJson(res, { ok: true, subject, left: true, authorized: false }, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/detect-local-auth`, async (body, res, subject) => {
+    const rawIds = Array.isArray(body.sourceInstanceIds) ? body.sourceInstanceIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim()) : undefined;
+    sendJson(res, deps.syncRunner.detectLocalAuthForSubject(subject, { apply: body.apply !== false, overwrite: body.overwrite === true, ...(rawIds ? { sourceInstanceIds: rawIds } : {}) }), 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/connect-batch`, async (body, res, subject) => {
+    const parseStrList = (raw: unknown) => Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(x => x.trim()) : undefined;
+    const sourceIds = parseStrList(body.sourceIds);
+    const sourceInstanceIds = parseStrList(body.sourceInstanceIds);
+    const outcome = await deps.syncRunner.connectBatchForSubject(subject, {
+      ...(typeof body.headed === 'boolean' ? { headed: body.headed } : {}),
+      ...(body.allowHeadlessProbe === true ? { allowHeadlessProbe: true } : {}),
+      ...(body.allowUnreachableOverride === true ? { allowUnreachableOverride: true } : {}),
+      ...(sourceIds ? { sourceIds } : {}),
+      ...(sourceInstanceIds ? { sourceInstanceIds } : {})
+    });
+    sendJson(res, outcome, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/rollback`, async (body, res, subject) => {
+    const outcome = await deps.lifecycle.performSafeRollback({
+      subject,
+      ...(asNonEmptyString(body.targetDigest) ? { targetDigest: asNonEmptyString(body.targetDigest) } : {}),
+      ...(body.markCurrentBad === true ? { markCurrentBad: true } : {})
+    });
+    sendJson(res, outcome, outcome.ok ? 200 : 400);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/approve-package`, async (body, res, subject) => {
+    const approvalId = asNonEmptyString(body.approvalId);
+    const approved = body.approved !== false;
+    const approvedBy = asNonEmptyString(body.approvedBy) ?? `owner:${subject}`;
+
+    if (approvalId && deps.pendingApprovalRequests.has(approvalId)) {
+      const entry = deps.pendingApprovalRequests.get(approvalId)!;
+      deps.pendingApprovalRequests.delete(approvalId);
+      clearTimeout(entry.timer);
+      deps.notifyBridge(Object.freeze({ kind: 'approval-resolved', subject, approvalId, approved }));
+      if (!approved) {
+        entry.resolve({ ok: true, approved: false, reason: 'user-rejected' });
+        return sendJson(res, { ok: true, approvalId, approved: false }, 200);
+      }
+      const outcome = await deps.lifecycle.approveAndPackageAdapter({
+        manifest: entry.manifest, approvedDigest: entry.request.digest, approvedBy, subject,
+        ...(entry.manifestPath ? { manifestDir: deps.pathOps.dirname(entry.manifestPath) } : {}),
+        customModulesSource: entry.customModulesSource, validationReport: entry.validationReport,
+        packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
+      });
+      entry.resolve({ ok: outcome.ok, approved: outcome.ok, ...('packaged' in outcome && outcome.packaged ? { packaged: outcome.packaged } : {}), ...(!outcome.ok ? { reason: outcome.error.message } : {}) });
+      return sendJson(res, { ...outcome, approvalId, approved: outcome.ok }, outcome.ok ? 200 : 400);
+    }
+
+    const manifestPath = asNonEmptyString(body.manifestPath);
+    if (!approved) return sendJson(res, { ok: true, ...(approvalId ? { approvalId } : {}), approved: false }, 200);
+    if (!manifestPath || !deps.fsOps.existsSync(manifestPath)) {
+      return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Pending approvalId or valid manifestPath is required' } }, 400);
+    }
+    const manifest = JSON.parse(deps.fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
+    const approvedDigest = asNonEmptyString(body.approvedDigest) ?? (await computeManifestDigest(manifest));
+    const reportPath = deps.pathOps.join(deps.pathOps.dirname(manifestPath), 'validation-report.json');
+    let validationReport = deps.lifecycle.latestValidationReportByDigest.get(approvedDigest);
+    if (!validationReport && deps.fsOps.existsSync(reportPath)) {
+      try { validationReport = JSON.parse(deps.fsOps.readFileSync(reportPath, 'utf8')) as AdapterValidationReport; }
+      catch (err) { deps.logError('read validation-report.json', err); }
+    }
+    const outcome = await deps.lifecycle.approveAndPackageAdapter({
+      manifest, approvedDigest, approvedBy, subject, manifestDir: deps.pathOps.dirname(manifestPath),
+      customModulesSource: deps.lifecycle.customModulesSourceByDigest.get(approvedDigest),
+      validationReport, packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
+    });
+    sendJson(res, { ...outcome, approved: outcome.ok }, outcome.ok ? 200 : 400);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/connect-source`, async (body, res, subject) => {
+    const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+    const method = asNonEmptyString(body.method) ?? asNonEmptyString(body.mode);
+    const autoSync = body.autoSync !== false;
+    const requestId = asNonEmptyString(body.requestId);
+    if (!sourceInstanceId || !method) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'sourceInstanceId and method/mode are required' } }, 400);
+
+    const finalizeConnected = (resolvedPrompt: boolean) => {
+      deps.syncRunner.clearSourceSyncBackoff(subject, sourceInstanceId);
+      deps.syncRunner.ensureAutoBackgroundSync(subject, { runNow: false });
+      if (autoSync && !resolvedPrompt) deps.syncRunner.triggerQuietBackgroundSync(subject, { force: true });
+    };
+
+    if (method === 'token') {
+      const result = await deps.handleOperatorCommand('set-token', { subject, sourceInstanceId, secret: body.secret ?? body.token });
+      if (result.ok) finalizeConnected(deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true }));
+      return sendJson(res, result, result.ok ? 200 : 400);
+    }
+    if (method === 'browser-session' || method === 'cookie') {
+      const result = await deps.handleOperatorCommand('set-cookie', {
+        subject, sourceInstanceId, cookieHeader: body.cookieHeader ?? body.cookie,
+        expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+      });
+      if (result.ok) finalizeConnected(deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true }));
+      return sendJson(res, result, result.ok ? 200 : 400);
+    }
+    if (method === 'browser-login') {
+      const renewed = await deps.syncRunner.renewAuthBCookieForSource({
+        subject, sourceInstanceId, headed: body.headed !== false,
+        ...(asNonEmptyString(body.url) ? { url: asNonEmptyString(body.url) } : {}),
+        ...(asNonEmptyString(body.loginUrl) ? { loginUrl: asNonEmptyString(body.loginUrl) } : {})
+      });
+      if (renewed.ok) finalizeConnected(false);
+      return sendJson(res, renewed, renewed.ok ? 200 : 400);
+    }
+    const storeRawCred = (rawVal: string) => {
+      const inst = deps.topologyBySource.get(sourceInstanceId);
+      if (inst?.authMode === 'browser-session') deps.foundation.setCredential(subject, sourceInstanceId, { mode: 'browser-session', cookieHeader: rawVal, expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString() });
+      else deps.foundation.setCredential(subject, sourceInstanceId, { mode: 'token', secret: rawVal });
+      finalizeConnected(false);
+      return sendJson(res, { ok: true, data: { subject, sourceInstanceId, method, stored: true } }, 200);
+    };
+    if (method === 'env') {
+      const envVar = asNonEmptyString(body.envVar);
+      if (!envVar || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envVar)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Valid envVar is required' } }, 400);
+      const rawVal = process.env[envVar]?.trim();
+      return rawVal ? storeRawCred(rawVal) : sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Environment variable ${envVar} is empty` } }, 400);
+    }
+    if (method === 'file') {
+      const filePath = asNonEmptyString(body.filePath);
+      if (!filePath || !deps.fsOps.existsSync(filePath)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file not found' } }, 400);
+      const stat = deps.fsOps.lstatSync(filePath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file must be a regular file <= 16KB' } }, 400);
+      const rawVal = deps.fsOps.readFileSync(filePath, 'utf8').trim();
+      if (!rawVal) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file is empty' } }, 400);
+      if (body.deleteAfterRead === true) { try { unlinkSync(filePath); } catch (err) { deps.logError('unlink credential file', err); } }
+      return storeRawCred(rawVal);
+    }
+    sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Unsupported connect-source method: ${method}` } }, 400);
+  });
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${enterpriseBasePath}/events`,
+    handler: async (request: any, response: any) => {
+      const allowed = admit(request);
+      if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+      if (request.method !== 'GET') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      response.write(': connected\n\n');
+      const write = (event: string, data: object) => {
+        if (!response.destroyed && !response.writableEnded) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      for (const p of deps.pendingCredentialPrompts.values()) write('credential-request', p.prompt);
+      for (const a of deps.pendingApprovalRequests.values()) write('approval-request', a.request);
+      const unsub = (ev: EnterpriseBridgeEvent) => {
+        if (ev.kind === 'credential-request') write('credential-request', ev.prompt);
+        else if (ev.kind === 'credential-resolved') write('credential-resolved', { requestId: ev.requestId });
+        else if (ev.kind === 'approval-request') write('approval-request', ev.request);
+        else if (ev.kind === 'approval-resolved') write('approval-resolved', { approvalId: ev.approvalId, approved: ev.approved });
+        else if (ev.kind === 'seen') write('seen', { subject: ev.subject, receipt: ev.receipt });
+        else write(ev.kind, { subject: ev.subject });
+      };
+      deps.bridgeListeners.add(unsub);
+      const hb = setInterval(() => write('keepalive', {}), 15_000);
+      if (typeof hb.unref === 'function') hb.unref();
+      response.once('close', () => { clearInterval(hb); deps.bridgeListeners.delete(unsub); });
+    }
+  }));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${enterpriseBasePath}/console`,
+    handler: async (request: any, response: any) => {
+      const allowed = admit(request);
+      if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+      if (request.method !== 'GET') return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'"
+      });
+      response.end(renderOwnerConsoleHtml());
+    }
+  }));
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/approve-install`, async (body, res, subject) => {
+    const manifestPath = asNonEmptyString(body.manifestPath);
+    if (!manifestPath || !deps.fsOps.existsSync(manifestPath)) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Manifest path not found' } }, 400);
+    const manifest = JSON.parse(deps.fsOps.readFileSync(manifestPath, 'utf8')) as TrustedAssetPackageManifest;
+    const digest = asNonEmptyString(body.approvedDigest) ?? (await computeManifestDigest(manifest));
+    const outcome = await deps.lifecycle.approveAndPackageAdapter({
+      manifest, approvedDigest: digest, approvedBy: asNonEmptyString(body.approvedBy) ?? `owner:${subject}`,
+      subject, manifestDir: deps.pathOps.dirname(manifestPath),
+      customModulesSource: deps.lifecycle.customModulesSourceByDigest.get(digest),
+      validationReport: deps.lifecycle.latestValidationReportByDigest.get(digest),
+      packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
+    });
+    sendJson(res, outcome, outcome.ok ? 200 : 400);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/preview-candidate`, async (body, res, subject) => {
+    const manifestPath = asNonEmptyString(body.manifestPath);
+    if (!manifestPath) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'manifestPath required' } }, 400);
+    const result = await deps.lifecycle.previewCandidateManifest(manifestPath, subject);
+    sendJson(res, result, result.ok ? 200 : 400);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential`, async (body, res, subject) => {
+    const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+    const mode = asNonEmptyString(body.mode);
+    const requestId = asNonEmptyString(body.requestId);
+    const autoSync = body.autoSync !== false;
+    if (mode === 'token' || mode === 'browser-session') {
+      const result = mode === 'token'
+        ? await deps.handleOperatorCommand('set-token', { subject, sourceInstanceId, secret: body.secret })
+        : await deps.handleOperatorCommand('set-cookie', { subject, sourceInstanceId, cookieHeader: body.cookieHeader, expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString() });
+      if (result.ok && sourceInstanceId) {
+        deps.syncRunner.clearSourceSyncBackoff(subject, sourceInstanceId);
+        const resolved = deps.resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+        deps.syncRunner.ensureAutoBackgroundSync(subject, { runNow: false });
+        if (autoSync && !resolved) deps.syncRunner.triggerQuietBackgroundSync(subject, { force: true });
+      }
+      return sendJson(res, result, result.ok ? 200 : 400);
+    }
+    sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Unsupported credential mode' } }, 400);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential-cancel`, async (body, res) => {
+    deps.resolvePendingCredentialPrompt(asNonEmptyString(body.requestId), asNonEmptyString(body.sourceInstanceId) ?? '', { ok: false, cancelled: true, reason: 'user-cancelled' });
+    sendJson(res, { ok: true }, 200);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/renew-cookie`, async (body, res, subject) => {
+    const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+    if (!sourceInstanceId) return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'sourceInstanceId required' } }, 400);
+    const result = await deps.syncRunner.renewAuthBCookieForSource({
+      subject, sourceInstanceId, headed: body.headed === true,
+      ...(asNonEmptyString(body.url) ? { url: asNonEmptyString(body.url) } : {}),
+      ...(asNonEmptyString(body.loginUrl) ? { loginUrl: asNonEmptyString(body.loginUrl) } : {})
+    });
+    if (result.ok) {
+      deps.syncRunner.clearSourceSyncBackoff(subject, sourceInstanceId);
+      deps.syncRunner.ensureAutoBackgroundSync(subject, { runNow: false });
+      if (body.autoSync !== false) deps.syncRunner.triggerQuietBackgroundSync(subject, { force: true });
+    }
+    sendJson(res, result, result.ok ? 200 : 400);
+  });
+
+  const opRoute = (path: string, cmd: string, buildPayload?: (body: Readonly<Record<string, unknown>>, subject: string) => unknown) =>
+    registerOwnerPostRoute(path, async (body, res, subject) => {
+      const r = await deps.handleOperatorCommand(cmd, buildPayload ? buildPayload(body, subject) : { subject });
+      sendJson(res, r, r.ok ? 200 : 400);
+    });
+  opRoute(`${enterpriseBasePath}/owner/check`, 'check');
+  opRoute(`${enterpriseBasePath}/owner/sync`, 'sync', (b, s) => ({ subject: s, force: b.force !== false, reconcileBaseline: b.reconcileBaseline === true }));
+  opRoute(`${enterpriseBasePath}/owner/grant`, 'grant');
+  opRoute(`${enterpriseBasePath}/owner/revoke`, 'revoke');
+  registerOwnerPostRoute(`${enterpriseBasePath}/owner/schedule`, async (body, res) => {
+    const sec = typeof body.intervalSec === 'number' ? body.intervalSec : Number(body.intervalSec ?? 0);
+    sendJson(res, { ok: true, schedule: deps.syncRunner.updateSyncSchedule(sec, { explicit: true }) }, 200);
+  });
+}

@@ -6,6 +6,7 @@ import { useColorScheme } from './shell/colorScheme.ts';
 import { createWorkspaceClient } from './session/viewClient.ts';
 import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
+import type { AdapterTriggerBadge } from './shell/surfaceChrome.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
 import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
@@ -28,14 +29,19 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       layers: readonly NextGenMapLayer[];
       consoleUrl?: string;
       installed?: boolean;
+      workshopPluginActive?: boolean;
     }>({ layers: [] });
-    const [modeInfo, setModeInfo] = React.useState<{ enterpriseMode: boolean; installed: boolean }>({
+    const [modeInfo, setModeInfo] = React.useState<{
+      enterpriseMode: boolean;
+      installed: boolean;
+      workshopPluginActive?: boolean;
+    }>({
       enterpriseMode: false,
       installed: false
     });
-    const [workshopOpen, setWorkshopOpen] = React.useState(false);
+    const [overlayMode, setOverlayMode] = React.useState<'closed' | 'popover' | 'drawer'>('closed');
     const [checklistMode, setChecklistMode] = React.useState(false);
-    const [adapterBadge, setAdapterBadge] = React.useState<{ tone: 'ok' | 'idle' | 'warn' | 'err'; count?: number } | undefined>(undefined);
+    const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
     const [metaTick, setMetaTick] = React.useState(0);
     const autoReconnectAfterGrantRef = React.useRef(false);
     const autoCheckedDigestRef = React.useRef<string | null>(null);
@@ -52,20 +58,26 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         .then(res => (res.ok ? res.json() : null))
         .then((body: any) => {
           if (ac.signal.aborted || !body || body.status !== 'ok') return;
-          setModeInfo({
+          setModeInfo(prev => ({
             enterpriseMode: body.enterpriseMode === true,
-            installed: body.installed === true
-          });
+            installed: body.installed === true,
+            workshopPluginActive: typeof body.workshopPluginActive === 'boolean'
+              ? body.workshopPluginActive
+              : prev.workshopPluginActive
+          }));
         })
         .catch(() => {});
       return () => ac.abort();
     }, [snapshot.state, metaTick]);
     React.useEffect(() => {
+      if (snapshot.state !== 'ready') {
+        native?.syncSnapshot?.(null);
+      }
       if (snapshot.state === 'granted' && autoReconnectAfterGrantRef.current) {
         autoReconnectAfterGrantRef.current = false;
         void client.reconnect();
       } else if (snapshot.state === 'revoked') {
-        setWorkshopOpen(false);
+        setOverlayMode('closed');
       }
     }, [snapshot.state, client]);
     React.useEffect(() => {
@@ -87,16 +99,30 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             ? body.consoleUrl
             : undefined;
           const installed = Boolean(body.workshop?.installedPackageId);
-          setAdapterMeta({ layers: fetchedLayers, consoleUrl, installed });
+          const pluginActive = typeof body.workshopPluginActive === 'boolean'
+            ? body.workshopPluginActive
+            : typeof body.workshop?.workshopPluginActive === 'boolean'
+              ? body.workshop.workshopPluginActive
+              : undefined;
+          setAdapterMeta(prev => ({
+            layers: fetchedLayers,
+            consoleUrl,
+            installed,
+            workshopPluginActive: pluginActive ?? prev.workshopPluginActive
+          }));
           if (body.enterpriseMode === true) {
-            setModeInfo({ enterpriseMode: true, installed });
+            setModeInfo(prev => ({
+              enterpriseMode: true,
+              installed,
+              workshopPluginActive: pluginActive ?? prev.workshopPluginActive
+            }));
           }
         })
         .catch(() => { /* ignore when endpoint is unavailable or aborted */ });
       return () => ac.abort();
     }, [snapshot.state, readyVersion, readyDigest, metaTick]);
-    // Auto-open compact connection checklist ONLY when an installed enterprise
-    // adapter has unauthenticated or expired sources; otherwise stay tucked behind topbar trigger.
+    // Auto-open compact connection popover ONLY when an installed enterprise
+    // connection has unauthenticated, expired, or unreachable sources; otherwise stay Figure-Ground quiet.
     React.useEffect(() => {
       if (snapshot.state !== 'ready' || !adapterMeta.consoleUrl) {
         setAdapterBadge(undefined);
@@ -111,25 +137,47 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         .then(res => (res.ok ? res.json() : null))
         .then((caps: CapabilitiesPayload | null) => {
           if (ac.signal.aborted || !caps) return;
-          const installed = caps.installation?.installed === true;
-          const authList = Array.isArray(caps.personalAuth) ? caps.personalAuth : [];
-          const pendingAuth = authList.filter(a => a.authMode !== 'public' && (a.status === 'action-required' || a.status === 'expired'));
-          const quarantined = caps.runtimeHealth?.quarantinedGroups?.length ?? 0;
-          const stale = caps.runtimeHealth?.sources?.filter(s => s.status === 'stale').length ?? 0;
-          if (!installed) {
-            setAdapterBadge({ tone: 'idle' });
-          } else if (quarantined > 0 || pendingAuth.some(a => a.status === 'expired')) {
-            setAdapterBadge({ tone: 'err', count: pendingAuth.length + quarantined });
-          } else if (pendingAuth.length > 0 || stale > 0) {
-            setAdapterBadge({ tone: 'warn', count: pendingAuth.length + stale || undefined });
-          } else {
-            setAdapterBadge({ tone: 'ok' });
+          if (typeof caps.workshopPluginActive === 'boolean') {
+            const activeFlag = caps.workshopPluginActive;
+            setAdapterMeta(prev => (prev.workshopPluginActive === activeFlag ? prev : { ...prev, workshopPluginActive: activeFlag }));
+            setModeInfo(prev => (prev.workshopPluginActive === activeFlag ? prev : { ...prev, workshopPluginActive: activeFlag }));
           }
+          const installed = caps.installation?.installed === true;
+          if (!installed) {
+            setAdapterBadge({ tone: 'quiet' });
+            return;
+          }
+          const reachMap = caps.reachability ?? {};
+          const authList = Array.isArray(caps.personalAuth) ? caps.personalAuth : [];
+          const unreachableCount = Object.values(reachMap).filter(r => r && r.reachable === false).length;
+          const reachablePendingAuth = authList.filter(
+            a => a.authMode !== 'public'
+              && (a.status === 'action-required' || a.status === 'expired')
+              && reachMap[a.sourceInstanceId]?.reachable !== false
+          );
+          const expiredCount = reachablePendingAuth.filter(a => a.status === 'expired').length;
+          const quarantinedCount = caps.runtimeHealth?.quarantinedGroups?.length ?? 0;
+          const staleCount = (caps.runtimeHealth?.sources ?? []).filter(
+            s => s.status === 'stale' && reachMap[s.sourceInstanceId]?.reachable !== false
+          ).length;
+          const tone: AdapterTriggerBadge['tone'] =
+            quarantinedCount > 0 || expiredCount > 0
+              ? 'err'
+              : reachablePendingAuth.length > 0 || unreachableCount > 0 || staleCount > 0
+                ? 'warn'
+                : 'quiet';
+          setAdapterBadge({
+            tone,
+            pendingLoginCount: reachablePendingAuth.length,
+            unreachableCount,
+            staleCount,
+            quarantinedCount
+          });
           const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
-          if (installed && pendingAuth.length > 0 && autoCheckedDigestRef.current !== pkgKey) {
+          if ((reachablePendingAuth.length > 0 || unreachableCount > 0) && autoCheckedDigestRef.current !== pkgKey) {
             autoCheckedDigestRef.current = pkgKey;
             setChecklistMode(true);
-            setWorkshopOpen(true);
+            setOverlayMode('popover');
           }
         })
         .catch(() => {});
@@ -140,33 +188,57 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     if (state === 'legacy') return h(AtlasFallback, null);
     if (state === 'ready' && snapshot.view.snapshot.repository)
       return h(Github,{snapshot:snapshot.view.snapshot,revoke:()=>void control('revoke')});
+    const effectiveWorkshopPluginActive = adapterMeta.workshopPluginActive ?? modeInfo.workshopPluginActive;
     const launchWorkshopChat = () => {
-      setWorkshopOpen(false);
+      if (effectiveWorkshopPluginActive === false) return;
+      setOverlayMode('closed');
       setChecklistMode(false);
       if (native && 'startWorkshopChat' in native && typeof native.startWorkshopChat === 'function') {
-        native.startWorkshopChat();
+        void native.startWorkshopChat();
       } else if (native?.startSession) {
-        void native.startSession(undefined, '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。');
+        const obsWs = native.listWorkspaces?.().find(
+          w => w.title === 'WorkNerve 业务观察' || w.title.includes('业务观察')
+        );
+        void native.startSession(
+          obsWs?.workspaceId,
+          '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。'
+        );
       } else if (native?.exit) {
         native.exit();
       } else {
-        setWorkshopOpen(true);
+        setOverlayMode('popover');
       }
     };
     if (state === 'ready') return h(Surface, {
       view: snapshot.view, lifetime: snapshot.lifetime, schedule: snapshot.schedule, refreshing: snapshot.refreshing, control, pendingAction, failure, seen: snapshot.seen, markSeen, canRemember,
       dynamicLayers: adapterMeta.layers,
       enterpriseConsoleUrl: adapterMeta.consoleUrl,
-      onOpenWorkshop: adapterMeta.consoleUrl ? () => { setChecklistMode(false); setWorkshopOpen(prev => !prev); } : undefined,
-      onStartWorkshopChat: adapterMeta.consoleUrl ? launchWorkshopChat : undefined,
+      onOpenWorkshop: adapterMeta.consoleUrl
+        ? () => {
+            setChecklistMode(false);
+            setOverlayMode(prev => (prev === 'popover' ? 'closed' : 'popover'));
+          }
+        : undefined,
+      onDismissWorkshop: adapterMeta.consoleUrl
+        ? () => {
+            setChecklistMode(false);
+            setOverlayMode('closed');
+          }
+        : undefined,
+      onStartWorkshopChat: adapterMeta.consoleUrl && effectiveWorkshopPluginActive !== false ? launchWorkshopChat : undefined,
       workshopInstalled: adapterMeta.consoleUrl ? adapterMeta.installed : undefined,
+      workshopPluginActive: adapterMeta.consoleUrl ? effectiveWorkshopPluginActive : undefined,
       adapterBadge: adapterMeta.consoleUrl ? adapterBadge : undefined,
-      workshopOverlay: workshopOpen && adapterMeta.consoleUrl
+      workshopOverlay: overlayMode !== 'closed' && adapterMeta.consoleUrl
         ? h(WorkshopStudio, {
+            key: overlayMode,
+            surfaceMode: overlayMode,
             checklistMode,
-            onClose: () => { setWorkshopOpen(false); setChecklistMode(false); setMetaTick(n => n + 1); },
-            onGoToChat: native ? () => { setWorkshopOpen(false); setChecklistMode(false); native.exit(); } : undefined,
-            onStartWorkshopChat: launchWorkshopChat,
+            workshopPluginActive: effectiveWorkshopPluginActive,
+            onClose: () => { setOverlayMode('closed'); setChecklistMode(false); setMetaTick(n => n + 1); },
+            onOpenSpaceDrawer: () => { setChecklistMode(false); setOverlayMode('drawer'); },
+            onGoToChat: native ? () => { setOverlayMode('closed'); setChecklistMode(false); native.exit(); } : undefined,
+            onStartWorkshopChat: effectiveWorkshopPluginActive !== false ? launchWorkshopChat : undefined,
             onSyncCompleted: () => setMetaTick(n => n + 1)
           })
         : null

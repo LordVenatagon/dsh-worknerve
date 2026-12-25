@@ -665,7 +665,7 @@ try {
   await page.getByRole('button', { name: '需求动态', exact: true }).click();
   const mapApp = page.locator('[data-mp-app]');
   await expect(mapApp).toBeVisible({ timeout: 15_000 });
-  await expect(mapApp.locator('button.wn-sync')).toContainText('Adapter');
+  await expect(mapApp.locator('button.wn-sync')).toContainText('连接');
   await expect(mapApp).not.toContainText('演示变化');
   await expect(mapApp.locator('.wn-mine-demo')).toHaveCount(0);
 
