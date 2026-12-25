@@ -311,9 +311,11 @@ export async function apply(ctx) {
               rawHasBizContext: raw.includes('<worknerve-business-context'),
               rawHasWorkshopContext: raw.includes('<worknerve-workshop-context'),
               rawHasBundledSkills:
+                raw.includes('worknerve-adapter-init') &&
                 raw.includes('worknerve-platform-inspector') &&
                 raw.includes('worknerve-adapter-builder') &&
-                raw.includes('worknerve-adapter-evolution'),
+                raw.includes('worknerve-adapter-evolution') &&
+                raw.includes('worknerve-member-onboarding'),
               latestRuntimeHasBizContext: latestRuntime.includes('<worknerve-business-context'),
               latestRuntimeHasPayReq: latestRuntime.includes('PAY-2026-01') && latestRuntime.includes('支付渠道自动切流与对账闭环'),
               latestRuntimeCleared: runtimeSnapshots.length >= 2 && !latestRuntime.includes('<worknerve-business-context'),
@@ -821,8 +823,8 @@ export async function apply(ctx) {
 
   const t4 = await waitCalls(4);
   const wsCall = t4.calls[3];
-  assert.ok(wsCall.toolNames.includes('worknerve_workshop_discover'), `Workshop workspace MUST expose worknerve_workshop_discover, got: ${wsCall.toolNames.join(',')}`);
-  assert.equal(wsCall.workshopToolNames.length, 8, `Workshop workspace MUST expose all 8 worknerve_workshop_* tools, got: ${wsCall.workshopToolNames.join(',')}`);
+  assert.ok(wsCall.toolNames.includes('worknerve_workshop_discover') && wsCall.toolNames.includes('worknerve_workshop_workflow'), `Workshop workspace MUST expose worknerve_workshop_discover & worknerve_workshop_workflow, got: ${wsCall.toolNames.join(',')}`);
+  assert.equal(wsCall.workshopToolNames.length, 9, `Workshop workspace MUST expose all 9 worknerve_workshop_* tools, got: ${wsCall.workshopToolNames.join(',')}`);
   assert.equal(wsCall.rawHasWorkshopContext, true, 'Workshop workspace MUST inject <worknerve-workshop-context>');
   assert.equal(wsCall.rawHasBundledSkills, true, 'Workshop workspace MUST include deferred bundled skills index');
 

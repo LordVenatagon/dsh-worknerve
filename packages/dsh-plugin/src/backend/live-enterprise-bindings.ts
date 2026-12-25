@@ -449,7 +449,9 @@ export function createLiveEnterpriseBindings(
     return undefined;
   }
 
-  void ensureObservationWorkspace();
+  if (enterprise.getWorkshopOverview?.()?.installedPackageId) {
+    void ensureObservationWorkspace();
+  }
 
 
   function member(s: NativeAddress): boolean {

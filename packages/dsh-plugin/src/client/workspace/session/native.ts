@@ -5,6 +5,14 @@ import type {
 } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { icon } from '../shell/ui.ts';
+import {
+  subscribeEnterpriseEvents,
+  type WorkshopWorkflowChoice,
+  type WorkshopWorkflowResponse,
+  type WorkshopWorkflowStage,
+  type WorkshopWorkflowState,
+  type WorkshopWorkflowStepItem
+} from '../shell/useConnectionCapabilities.ts';
 
 export type SessionBindTarget = Readonly<{
   kind: 'requirement' | 'phase' | 'task';
@@ -29,6 +37,200 @@ const OBSERVATION_WORKSPACE_TITLE = 'WorkNerve 业务观察';
 const SNOOZE_STORAGE_KEY = 'worknerve.prospectiveSnooze.v1';
 const SNOOZE_TTL_MS = 3_600_000;
 const memorySnoozeMap = new Map<string, number>();
+
+const WORKSHOP_WORKFLOW_STEPS: ReadonlyArray<{
+  stage: Exclude<WorkshopWorkflowStage, 'COMPLETED'>;
+  stepNumber: 1 | 2 | 3 | 4 | 5 | 6;
+  label: string;
+}> = [
+  { stage: 'S0_DISCOVER', stepNumber: 1, label: '发现与选择平台' },
+  { stage: 'S1_PROBE', stepNumber: 2, label: '探测平台字段' },
+  { stage: 'S2_AUTHOR', stepNumber: 3, label: '编排 Adapter 配置' },
+  { stage: 'S3_DRY_RUN', stepNumber: 4, label: '试跑预览验证' },
+  { stage: 'S4_APPROVE', stepNumber: 5, label: '人工审批热安装' },
+  { stage: 'S5_MEMBER_VERIFY', stepNumber: 6, label: '成员登录点亮地图' }
+];
+
+const WORKSHOP_STAGE_ORDER: Readonly<Record<WorkshopWorkflowStage, number>> = {
+  S0_DISCOVER: 1,
+  S1_PROBE: 2,
+  S2_AUTHOR: 3,
+  S3_DRY_RUN: 4,
+  S4_APPROVE: 5,
+  S5_MEMBER_VERIFY: 6,
+  COMPLETED: 7
+};
+
+const WORKSHOP_WORKFLOW_SSE_EVENTS = new Set([
+  'data-changed',
+  'sync',
+  'workflow-changed',
+  'workshop-workflow',
+  'approval-resolved',
+  'credential-resolved',
+  'granted',
+  'revoked',
+  'subject-switched'
+]);
+
+function resolveWorkflowSteps(wf: WorkshopWorkflowState): readonly WorkshopWorkflowStepItem[] {
+  if (Array.isArray(wf.steps) && wf.steps.length === 6) return wf.steps;
+  const current = WORKSHOP_STAGE_ORDER[wf.stage] ?? wf.stepNumber ?? 1;
+  return WORKSHOP_WORKFLOW_STEPS.map(s => ({
+    stage: s.stage,
+    stepNumber: s.stepNumber,
+    label: s.label,
+    status: s.stepNumber < current ? 'done' : s.stepNumber === current ? 'current' : 'pending'
+  }));
+}
+
+function defaultChoicesForWorkflow(wf: WorkshopWorkflowState): readonly WorkshopWorkflowChoice[] {
+  if (Array.isArray(wf.nextChoices) && wf.nextChoices.length > 0) {
+    return wf.nextChoices.slice(0, 3);
+  }
+  if (wf.stage === 'S0_DISCOVER') {
+    return [
+      {
+        id: 'start-init',
+        label: '开始引导初始化',
+        prompt: '请按 worknerve-adapter-init 开始引导初始化，先探测本机环境与可用平台。',
+        recommended: true
+      },
+      {
+        id: 'check-progress',
+        label: '查看当前进度',
+        prompt: '查看当前 Adapter 初始化进度与可选平台。'
+      }
+    ];
+  }
+  if (wf.stage === 'S5_MEMBER_VERIFY') {
+    return [
+      {
+        id: 'check-auth',
+        label: '检查登录状态',
+        prompt: '请检查当前各数据源的个人登录状态与可达性，指导完成成员登录。'
+      },
+      {
+        id: 'adjust-adapter',
+        label: '调整平台配置',
+        prompt: '我想回到编排阶段调整已配置的企业数据源或映射规则。'
+      }
+    ];
+  }
+  return [
+    {
+      id: 'resume-init',
+      label: '继续上次进度',
+      prompt: '请根据当前工作流检查点继续 Adapter 初始化下一步，并给出编号选项。',
+      recommended: true
+    },
+    {
+      id: 'step-back',
+      label: '回到上一步',
+      prompt: '请回到上一步重新核对并调整当前 Adapter 配置。'
+    }
+  ];
+}
+
+type StarterChipItem = Readonly<{
+  id: string;
+  label: string;
+  prompt?: string;
+  primary: boolean;
+  kind: 'open-map' | 'prompt';
+}>;
+
+function buildWorkshopStarterChips(wf: WorkshopWorkflowState): readonly StarterChipItem[] {
+  const rawChoices = defaultChoicesForWorkflow(wf);
+  if (wf.stage === 'S5_MEMBER_VERIFY') {
+    const secondary = rawChoices
+      .filter(c => c.id !== 'open-map-login' && c.label !== '打开业务地图登录')
+      .slice(0, 2)
+      .map(c => ({
+        id: c.id || c.label,
+        label: term(c.label),
+        prompt: c.prompt,
+        primary: false,
+        kind: 'prompt' as const
+      }));
+    return [
+      {
+        id: 'open-map-login',
+        label: msg('打开业务地图登录'),
+        primary: true,
+        kind: 'open-map' as const
+      },
+      ...secondary
+    ];
+  }
+  const hasExplicitRecommended = rawChoices.some(c => c.recommended === true);
+  return rawChoices.slice(0, 3).map((c, idx) => ({
+    id: c.id || `choice-${idx + 1}`,
+    label: term(c.label),
+    prompt: c.prompt,
+    primary: hasExplicitRecommended ? c.recommended === true : idx === 0,
+    kind: 'prompt' as const
+  }));
+}
+
+function tryPopulateActiveComposer(prompt: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const cleaned = prompt.trim();
+  if (!cleaned) return false;
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(
+    '[data-composer-input="true"], textarea[data-composer-input], [contenteditable="true"][role="textbox"]'
+  ));
+  const el = candidates.find(node => {
+    if (!node.isConnected) return false;
+    if (node.closest('dialog') || node.closest('.wn')) return false;
+    const rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+    return !rect || (rect.width > 0 && rect.height > 0);
+  });
+  if (!el) return false;
+  try {
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, cleaned);
+      else el.value = cleaned;
+      el.focus();
+      el.setSelectionRange?.(cleaned.length, cleaned.length);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return el.value === cleaned;
+    }
+    if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+      el.focus();
+      const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+      if (sel && typeof document.createRange === 'function') {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      const inserted = typeof document.execCommand === 'function'
+        ? document.execCommand('insertText', false, cleaned)
+        : false;
+      const probe = cleaned.slice(0, Math.min(12, cleaned.length));
+      if (inserted && (el.textContent ?? '').includes(probe)) {
+        return true;
+      }
+      el.textContent = cleaned;
+      if (sel && typeof document.createRange === 'function') {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return (el.textContent ?? '').trim() === cleaned;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 function makeSnoozeKey(targetId: string, revision: string | number): string {
   return `${targetId}@${revision}`;
@@ -220,6 +422,212 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const a = sessions.subscribe(listener), b = spaces.subscribe(listener);
     return () => { a(); b(); };
   };
+
+  function resolveSessionWorkspace(sessionId?: string): { workspaceId?: string; cwd?: string; status?: string } {
+    if (!sessionId) return {};
+    try {
+      const wsSnap = spaces.getSnapshot();
+      const items = wsSnap && (wsSnap.phase === undefined || wsSnap.phase === 'ready') && Array.isArray(wsSnap.items)
+        ? wsSnap.items
+        : [];
+      let match = items.find((w: any) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sessionId));
+      const sessObj = sessions?.getSnapshot?.()?.byId?.[sessionId] as any;
+      if (!match && sessObj?.workspaceId) {
+        match = items.find((w: any) => String(w?.workspaceId ?? w?.id ?? '') === String(sessObj.workspaceId));
+      }
+      const folderPath = typeof match?.path === 'string' && match.path
+        ? match.path
+        : typeof match?.cwd === 'string' && match.cwd
+          ? match.cwd
+          : typeof sessObj?.path === 'string' && sessObj.path
+            ? sessObj.path
+            : typeof sessObj?.cwd === 'string' && sessObj.cwd
+              ? sessObj.cwd
+              : undefined;
+      const workspaceId = match?.workspaceId ?? match?.id ?? sessObj?.workspaceId;
+      const status = typeof sessObj?.status === 'string' ? sessObj.status : undefined;
+      return {
+        ...(workspaceId ? { workspaceId: String(workspaceId) } : {}),
+        ...(folderPath ? { cwd: folderPath } : {}),
+        ...(status ? { status } : {})
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  function populateWorkshopPrompt(workspaceId: string | undefined, prompt: string) {
+    const cleaned = prompt.trim();
+    if (!cleaned) return;
+    if (tryPopulateActiveComposer(cleaned)) return;
+    if (workspaceId) {
+      ctx.uiWorkspace?.startSession?.(workspaceId, { prompt: cleaned, whenDraftExists: 'replace' });
+    }
+  }
+
+  const workflowCache = new Map<string, WorkshopWorkflowResponse | null>();
+  const workflowInFlight = new Map<string, Promise<void>>();
+  const workflowListeners = new Set<() => void>();
+  let workflowVersion = 0;
+  let workflowSseUnsub: (() => void) | null = null;
+  const activeWorkflowCwds = new Map<string, { count: number; workspaceId?: string }>();
+
+  function notifyWorkflowListeners() {
+    workflowVersion += 1;
+    for (const fn of [...workflowListeners]) fn();
+  }
+
+  function fetchWorkshopWorkflow(cwd: string, workspaceId?: string, force = false): Promise<void> {
+    const cleanCwd = cwd.trim();
+    if (!cleanCwd) return Promise.resolve();
+    const existing = workflowInFlight.get(cleanCwd);
+    if (existing && !force) return existing;
+    const params = new URLSearchParams({ cwd: cleanCwd });
+    if (workspaceId) params.set('workspaceId', workspaceId);
+    const task = fetch('/__worknerve_enterprise/workshop/workflow?' + params.toString(), {
+      credentials: 'same-origin',
+      cache: 'no-store'
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then((data: WorkshopWorkflowResponse | null) => {
+        workflowCache.set(cleanCwd, data && typeof data === 'object' ? data : null);
+        notifyWorkflowListeners();
+      })
+      .catch(() => {
+        if (!workflowCache.has(cleanCwd)) {
+          workflowCache.set(cleanCwd, null);
+          notifyWorkflowListeners();
+        }
+      })
+      .finally(() => {
+        if (workflowInFlight.get(cleanCwd) === task) {
+          workflowInFlight.delete(cleanCwd);
+        }
+      });
+    workflowInFlight.set(cleanCwd, task);
+    return task;
+  }
+
+  async function mutateWorkshopWorkflow(
+    cwd: string | undefined,
+    workspaceId: string | undefined,
+    action: 'rewind' | 'reset'
+  ): Promise<boolean> {
+    const cleanCwd = cwd?.trim();
+    if (!cleanCwd && !workspaceId) return false;
+    try {
+      const res = await fetch('/__worknerve_enterprise/workshop/workflow', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        cache: 'no-store',
+        body: JSON.stringify({
+          ...(cleanCwd ? { cwd: cleanCwd } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          action
+        })
+      });
+      if (!res.ok) return false;
+      const data = (await res.json().catch(() => null)) as WorkshopWorkflowResponse | null;
+      if (cleanCwd && data && typeof data === 'object' && typeof data.trusted === 'boolean') {
+        workflowCache.set(cleanCwd, data);
+        notifyWorkflowListeners();
+      } else if (cleanCwd) {
+        await fetchWorkshopWorkflow(cleanCwd, workspaceId, true);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function ensureWorkflowSseSubscription() {
+    if (workflowSseUnsub || activeWorkflowCwds.size === 0) return;
+    workflowSseUnsub = subscribeEnterpriseEvents(ev => {
+      let shouldRefresh = WORKSHOP_WORKFLOW_SSE_EVENTS.has(ev.type);
+      if (!shouldRefresh && ev.type === 'message' && typeof ev.data === 'string') {
+        try {
+          const parsed = JSON.parse(ev.data);
+          if (parsed && typeof parsed.type === 'string' && WORKSHOP_WORKFLOW_SSE_EVENTS.has(parsed.type)) {
+            shouldRefresh = true;
+          }
+        } catch { /* ignore */ }
+      }
+      if (!shouldRefresh) return;
+      for (const [cwdKey, meta] of [...activeWorkflowCwds.entries()]) {
+        void fetchWorkshopWorkflow(cwdKey, meta.workspaceId, true);
+      }
+    });
+  }
+
+  function releaseWorkflowSseIfIdle() {
+    if (activeWorkflowCwds.size === 0 && workflowSseUnsub) {
+      const unsub = workflowSseUnsub;
+      workflowSseUnsub = null;
+      unsub();
+    }
+  }
+
+  const subscribeWorkflowStore = (listener: () => void) => {
+    workflowListeners.add(listener);
+    return () => { workflowListeners.delete(listener); };
+  };
+
+  function useWorkshopWorkflow(sessionId?: string) {
+    const wsKey = React.useSyncExternalStore(subscribe, () => {
+      const info = resolveSessionWorkspace(sessionId);
+      return JSON.stringify([info.workspaceId ?? '', info.cwd ?? '', info.status ?? '']);
+    });
+    const [workspaceId, cwd, sessionStatus] = JSON.parse(wsKey) as [string, string, string];
+    const resolvedWsId = workspaceId || undefined;
+    const resolvedCwd = cwd || undefined;
+    const prevStatusRef = React.useRef<string>(sessionStatus);
+    React.useSyncExternalStore(subscribeWorkflowStore, () => workflowVersion);
+
+    React.useEffect(() => {
+      if (!resolvedCwd) return;
+      const entry = activeWorkflowCwds.get(resolvedCwd);
+      if (entry) {
+        entry.count += 1;
+        if (resolvedWsId) entry.workspaceId = resolvedWsId;
+      } else {
+        activeWorkflowCwds.set(resolvedCwd, { count: 1, workspaceId: resolvedWsId });
+      }
+      ensureWorkflowSseSubscription();
+      void fetchWorkshopWorkflow(resolvedCwd, resolvedWsId, false);
+      return () => {
+        const cur = activeWorkflowCwds.get(resolvedCwd);
+        if (cur) {
+          cur.count -= 1;
+          if (cur.count <= 0) activeWorkflowCwds.delete(resolvedCwd);
+        }
+        releaseWorkflowSseIfIdle();
+      };
+    }, [resolvedCwd, resolvedWsId]);
+
+    React.useEffect(() => {
+      const prev = prevStatusRef.current;
+      prevStatusRef.current = sessionStatus;
+      if (resolvedCwd && prev === 'running' && sessionStatus !== 'running') {
+        void fetchWorkshopWorkflow(resolvedCwd, resolvedWsId, true);
+      }
+    }, [resolvedCwd, resolvedWsId, sessionStatus]);
+
+    const data = resolvedCwd ? (workflowCache.get(resolvedCwd) ?? null) : null;
+    const activeWorkflow = data?.trusted === true && data.workflow && data.workflow.stage !== 'COMPLETED'
+      ? data.workflow
+      : null;
+
+    return {
+      workspaceId: data?.workspaceId ?? resolvedWsId,
+      cwd: data?.cwd ?? resolvedCwd,
+      data,
+      workflow: activeWorkflow
+    };
+  }
   const button = (label: string, click: () => void, attrs = {}) =>
     h('button', { type: 'button', onClick: click, ...attrs }, label);
 
@@ -591,11 +999,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     );
   }
 
-  async function openWorkshopWorkspace(opts?: WorkshopOpenOptions) {
+  async function openWorkshopWorkspace(opts?: WorkshopOpenOptions): Promise<boolean> {
     const wsList = listDshWorkspaces();
     const cleanedPrompt = opts?.prompt?.trim();
     const sessionOpts = cleanedPrompt ? { prompt: cleanedPrompt, whenDraftExists: 'replace' as const } : undefined;
-    let endpointUnavailable = false;
     try {
       const res = await fetch('/__worknerve_enterprise/workshop/open-workspace', {
         method: 'POST',
@@ -611,31 +1018,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           ...(wsList.length > 0 ? { workspaces: wsList } : {})
         })
       });
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data && data.ok === true && typeof data.workspaceId === 'string' && data.workspaceId) {
-          await waitForWorkspaceVisible(spaces, data.workspaceId);
-          exit();
-          ctx.uiWorkspace?.startSession?.(data.workspaceId, sessionOpts);
-          return;
-        }
-        return;
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok === true && typeof data.workspaceId === 'string' && data.workspaceId) {
+        await waitForWorkspaceVisible(spaces, data.workspaceId);
+        exit();
+        ctx.uiWorkspace?.startSession?.(data.workspaceId, sessionOpts);
+        return true;
       }
-      if (res.status === 404 || res.status === 501 || res.status === 503) {
-        endpointUnavailable = true;
-      } else {
-        return;
-      }
+      return false;
     } catch {
-      endpointUnavailable = true;
+      return false;
     }
-    if (!endpointUnavailable) return;
-    const obsWorkspaceId = await resolveObservationWorkspaceId();
-    if (obsWorkspaceId) {
-      await waitForWorkspaceVisible(spaces, obsWorkspaceId);
-    }
-    exit();
-    ctx.uiWorkspace?.startSession?.(obsWorkspaceId, sessionOpts);
   }
 
   async function startWorkshopChat(opts?: WorkshopOpenOptions) {
@@ -923,6 +1317,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
     useLanguage(React);
+    const { workspaceId: wfWorkspaceId, cwd: wfCwd, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
+    const [wfBusy, setWfBusy] = React.useState(false);
     const [brief, setBrief] = React.useState<SessionBriefPayload | null>(null);
     const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
     const [recognitions, setRecognitions] = React.useState<SessionRecognitionItem[]>([]);
@@ -999,6 +1395,90 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       es.addEventListener('changed', () => { if (alive) void load(); });
       return () => { alive = false; es.close(); };
     }, [sessionId, tick]);
+
+    if (activeWorkflow) {
+      const steps = resolveWorkflowSteps(activeWorkflow);
+      const chips = buildWorkshopStarterChips(activeWorkflow);
+      const visibleTargets = (activeWorkflow.selectedTargets ?? []).filter(
+        t => t && t.status !== 'excluded' && typeof t.label === 'string' && t.label.trim().length > 0
+      );
+      const dryRun = activeWorkflow.lastDryRunSummary;
+      const runAction = async (action: 'rewind' | 'reset') => {
+        if (wfBusy) return;
+        setWfBusy(true);
+        try {
+          await mutateWorkshopWorkflow(wfCwd, wfWorkspaceId, action);
+        } finally {
+          setWfBusy(false);
+        }
+      };
+      return h('div', {
+        className: 'wn-brief wn-wf-brief',
+        'data-workshop-workflow-brief': activeWorkflow.stage
+      },
+        h('style', null, styles),
+        h('div', { className: 'wn-brief-head between' },
+          h('strong', { className: 'wn-brief-title' },
+            `${msg('Adapter 初始化引导')} · ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`),
+          h('span', {
+            className: 'wn-brief-pill ok',
+            'data-workshop-workflow-stage': activeWorkflow.stage
+          }, term(activeWorkflow.stageLabel))),
+        h('ol', { className: 'wn-wf-steps', 'aria-label': msg('Adapter 初始化引导') },
+          steps.map(step =>
+            h('li', {
+              key: step.stage,
+              className: 'wn-wf-step',
+              'data-workshop-step': step.stage,
+              'data-step-state': step.status
+            },
+              h('span', { className: 'wn-wf-step-mark', 'aria-hidden': 'true' },
+                step.status === 'done' ? '✓' : step.status === 'current' ? '•' : String(step.stepNumber)),
+              h('span', { className: 'wn-wf-step-label' }, `${step.stepNumber}. ${term(step.label)}`)))),
+        visibleTargets.length > 0 && h('div', { className: 'wn-brief-block', 'data-workshop-selected-targets': '' },
+          h('small', { className: 'wn-brief-label' }, msg('已选平台')),
+          h('div', { className: 'wn-wf-targets' },
+            visibleTargets.map(target =>
+              h('span', {
+                key: `${target.label}:${target.platform ?? ''}`,
+                className: 'wn-wf-target-tag' + (target.status === 'probed' ? ' probed' : ''),
+                'data-workshop-target-tag': target.label
+              }, target.label + (target.status === 'probed' ? ` · ${msg('已探测')}` : ''))))),
+        dryRun && h('div', { className: 'wn-brief-block', 'data-workshop-dry-run': dryRun.ok ? 'ok' : 'warn' },
+          h('small', { className: 'wn-brief-muted' },
+            `${msg('试跑预览')} · ${dryRun.ok ? msg('通过') : msg('待调整')} (${dryRun.requirementCount} ${msg('需求')} · ${dryRun.taskCount} ${msg('任务')} · ${dryRun.documentCount} ${msg('文档')})`)),
+        chips.length > 0 && h('div', { className: 'wn-brief-block wn-wf-choices', 'data-workshop-brief-choices': '' },
+          h('small', { className: 'wn-brief-label' }, msg('下一步操作')),
+          chips.map(chip =>
+            h('button', {
+              key: chip.id,
+              type: 'button',
+              className: chip.primary ? 'wn-wf-btn wn-wf-btn-primary' : 'wn-wf-btn',
+              disabled: wfBusy,
+              'data-workshop-brief-choice': chip.id,
+              ...(chip.primary ? { 'data-workshop-primary-chip': '' } : {}),
+              onClick: () => {
+                if (chip.kind === 'open-map') {
+                  ctx.layout.selectPanel('worknerve');
+                } else if (chip.prompt) {
+                  populateWorkshopPrompt(wfWorkspaceId, chip.prompt);
+                }
+              }
+            }, chip.label))),
+        h('div', { className: 'wn-brief-actions wn-wf-footer' },
+          activeWorkflow.stepNumber > 1 && h('button', {
+            type: 'button',
+            disabled: wfBusy,
+            'data-workshop-action': 'rewind',
+            onClick: () => void runAction('rewind')
+          }, msg('回到上一步')),
+          h('button', {
+            type: 'button',
+            disabled: wfBusy,
+            'data-workshop-action': 'reset',
+            onClick: () => void runAction('reset')
+          }, msg('重新开始'))));
+    }
 
     if (!sessionId || !brief) {
       return h('div', { className: 'wn-brief', 'data-business-brief': 'empty' },
@@ -1342,6 +1822,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function Header({ sessionId }: { sessionId: string }) {
     useLanguage(React);
+    const { workspaceId: wfWorkspaceId, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
     const [enabled, show] = React.useState(false);
     const [expanded, expand] = React.useState(false);
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
@@ -1508,12 +1989,39 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       }
     }
 
-    if (!enabled) return null;
+    if (!enabled && !activeWorkflow) return null;
     const valReport = approvalPrompt?.validationReport;
     const valPassed = valReport?.passed !== false;
+    const starterChips = activeWorkflow ? buildWorkshopStarterChips(activeWorkflow) : [];
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
-      button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
+      activeWorkflow && h('span', {
+        className: 'wn-wf-bar',
+        role: 'region',
+        'aria-label': msg('Adapter 初始化引导'),
+        'data-workshop-workflow-bar': activeWorkflow.stage
+      },
+        h('span', {
+          className: 'wn-wf-badge',
+          'data-workshop-workflow-stage': activeWorkflow.stage
+        }, `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps} · ${term(activeWorkflow.stageLabel)}`),
+        h('span', { className: 'wn-wf-chips' },
+          starterChips.map(chip =>
+            h('button', {
+              key: chip.id,
+              type: 'button',
+              className: chip.primary ? 'wn-wf-chip primary' : 'wn-wf-chip',
+              'data-workshop-starter-chip': chip.id,
+              ...(chip.primary ? { 'data-workshop-primary-chip': '' } : {}),
+              onClick: () => {
+                if (chip.kind === 'open-map') {
+                  ctx.layout.selectPanel('worknerve');
+                } else if (chip.prompt) {
+                  populateWorkshopPrompt(wfWorkspaceId, chip.prompt);
+                }
+              }
+            }, chip.label)))),
+      enabled && button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
       h('dialog', { ref: dialog, 'aria-label': msg('业务关联'), onClose: () => expand(false), className: 'wn-link-dialog' },
         h('div', { className: 'wn-link-caption' }, h('strong', null, msg('业务关联')), button(msg('关闭'), () => dialog.current?.close())),
         expanded && h(Panel, { sessionId }),
@@ -1624,7 +2132,39 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 }
 
 const styles = `
-.wn-native { display:flex; align-items:center; flex:none }
+.wn-native,.wn-brief { --wn-accent:var(--accent,#0b7a6b); --wn-on-accent:var(--on-accent,#ffffff) }
+[data-theme="dark"] .wn-native,[data-theme="dark"] .wn-brief,.dark .wn-native,.dark .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22) }
+@media (prefers-color-scheme:dark) {
+  :root:not([data-theme="light"]) .wn-native,:root:not([data-theme="light"]) .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22) }
+}
+.wn-native { display:flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0; max-width:100% }
+.wn-wf-bar { display:inline-flex; align-items:center; gap:5px; flex:0 1 auto; min-width:0; max-width:100%; overflow:hidden; padding:2px 4px; border-radius:8px; background:color-mix(in srgb,var(--wn-accent) 7%,transparent); border:1px solid color-mix(in srgb,var(--wn-accent) 20%,transparent) }
+.wn-wf-badge { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 4px; font-size:11.5px; font-weight:600; color:var(--wn-accent); font-variant-numeric:tabular-nums }
+.wn-wf-chips { display:inline-flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0; overflow:hidden }
+.wn-native button.wn-wf-chip { flex:0 1 auto; min-width:0; max-width:168px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:550; line-height:1.35; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:transparent; color:inherit }
+.wn-native button.wn-wf-chip:hover { background:color-mix(in srgb,currentColor 8%,transparent) }
+.wn-native button.wn-wf-chip.primary { background:var(--wn-accent); border-color:var(--wn-accent); color:var(--wn-on-accent) }
+.wn-native button.wn-wf-chip.primary:hover { background:var(--wn-accent); color:var(--wn-on-accent); filter:brightness(.94) }
+.wn-wf-brief { min-width:0; max-width:100%; overflow-wrap:anywhere }
+.wn-wf-steps { list-style:none; margin:0; padding:0; display:grid; gap:5px }
+.wn-wf-step { display:flex; align-items:center; gap:7px; min-width:0; font-size:12px; line-height:1.4; color:inherit }
+.wn-wf-step[data-step-state="done"] { opacity:.76 }
+.wn-wf-step[data-step-state="pending"] { opacity:.55 }
+.wn-wf-step[data-step-state="current"] { font-weight:600; opacity:1 }
+.wn-wf-step-mark { flex:none; width:17px; height:17px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:650; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 20%,transparent) }
+.wn-wf-step[data-step-state="done"] .wn-wf-step-mark { border-color:color-mix(in srgb,var(--wn-accent) 40%,transparent); background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent) }
+.wn-wf-step[data-step-state="current"] .wn-wf-step-mark { border-color:var(--wn-accent); background:var(--wn-accent); color:var(--wn-on-accent) }
+.wn-wf-step-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.wn-wf-targets { display:flex; flex-wrap:wrap; gap:5px }
+.wn-wf-target-tag { display:inline-flex; align-items:center; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:2px 7px; border-radius:5px; font-size:11px; font-weight:550; background:color-mix(in srgb,currentColor 7%,transparent) }
+.wn-wf-target-tag.probed { background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent) }
+.wn-wf-choices { display:grid; gap:5px }
+.wn-wf-btn { width:100%; box-sizing:border-box; padding:5px 9px; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:transparent; color:inherit; cursor:pointer; text-align:left; font-family:inherit; font-size:12px; font-weight:550; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.wn-wf-btn:hover:not(:disabled) { background:color-mix(in srgb,currentColor 7%,transparent) }
+.wn-wf-btn:disabled { opacity:.5; cursor:not-allowed }
+.wn-wf-btn-primary { border-color:var(--wn-accent); background:var(--wn-accent); color:var(--wn-on-accent) }
+.wn-wf-btn-primary:hover:not(:disabled) { background:var(--wn-accent); color:var(--wn-on-accent); filter:brightness(.94) }
+.wn-wf-footer { justify-content:flex-start }
 .wn-native button,.wn .wn-binding button { color:inherit; background:transparent; cursor:pointer; text-align:left; padding:6px 9px; font-family:inherit; font-size:13px; font-weight:500; line-height:1.5; border:0; border-radius:7px; }
 .wn-link-panel { margin:4px 0 12px; }
 .wn .wn-binding { background:var(--accent-bg); color:var(--text); padding:10px; border-radius:10px; }

@@ -8,11 +8,17 @@ import {
   ADAPTER_SDK_VERSION,
   findForbiddenSecretPath
 } from '../../packages/contracts/src/adapter-sdk.ts';
+import { BUNDLED_WORKNERVE_SKILLS } from '../../packages/dsh-plugin/src/backend/enterprise-workshop-host.ts';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const skillsRoot = resolve(repoRoot, 'packages', 'dsh-plugin', 'skills');
 
 const EXPECTED_SKILLS = [
+  {
+    name: 'worknerve-adapter-init',
+    role: 'init',
+    reference: null
+  },
   {
     name: 'worknerve-platform-inspector',
     role: 'inspector',
@@ -27,6 +33,11 @@ const EXPECTED_SKILLS = [
     name: 'worknerve-adapter-evolution',
     role: 'evolution',
     reference: 'references/updates-and-dual-network.md'
+  },
+  {
+    name: 'worknerve-member-onboarding',
+    role: 'onboarding',
+    reference: 'references/member-connection-and-perception.md'
   }
 ];
 
@@ -66,14 +77,26 @@ function extractRelativeMarkdownLinks(markdown) {
 async function readSkillBundle(spec) {
   const dir = resolve(skillsRoot, spec.name);
   const skillPath = resolve(dir, 'SKILL.md');
-  const refPath = resolve(dir, spec.reference);
-  const [skillStat, refStat, skillText, refText] = await Promise.all([
+  const [skillStat, skillText] = await Promise.all([
     lstat(skillPath),
-    lstat(refPath),
-    readFile(skillPath, 'utf8'),
-    readFile(refPath, 'utf8')
+    readFile(skillPath, 'utf8')
   ]);
   assert.equal(skillStat.isSymbolicLink(), false, `${skillPath} must not be a symlink`);
+  if (!spec.reference) {
+    return {
+      dir,
+      skillPath,
+      refPath: null,
+      skillText,
+      refText: '',
+      combined: skillText
+    };
+  }
+  const refPath = resolve(dir, spec.reference);
+  const [refStat, refText] = await Promise.all([
+    lstat(refPath),
+    readFile(refPath, 'utf8')
+  ]);
   assert.equal(refStat.isSymbolicLink(), false, `${refPath} must not be a symlink`);
   return {
     dir,
@@ -85,7 +108,13 @@ async function readSkillBundle(spec) {
   };
 }
 
-test('all 3 WorkNerve Workshop SKILL.md files and progressive-disclosure references exist with valid YAML frontmatter and concise structure', async () => {
+test('all 5 WorkNerve Workshop SKILL.md files (with worknerve-adapter-init first) and progressive-disclosure references exist with valid YAML frontmatter and concise structure', async () => {
+  assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 5);
+  assert.equal(BUNDLED_WORKNERVE_SKILLS[0], 'worknerve-adapter-init');
+  assert.deepEqual(
+    [...BUNDLED_WORKNERVE_SKILLS],
+    EXPECTED_SKILLS.map(s => s.name)
+  );
   for (const spec of EXPECTED_SKILLS) {
     const bundle = await readSkillBundle(spec);
     const { frontmatter, body } = parseFrontmatter(bundle.skillText, bundle.skillPath);
@@ -114,20 +143,22 @@ test('all 3 WorkNerve Workshop SKILL.md files and progressive-disclosure referen
     assert.match(body, /^##\s+Scope/m, `${spec.name}/SKILL.md missing Scope section`);
     assert.match(body, /^##\s+Hard Safety Boundaries/m, `${spec.name}/SKILL.md missing Hard Safety Boundaries section`);
 
-    const links = extractRelativeMarkdownLinks(bundle.skillText);
-    assert.ok(
-      links.includes(spec.reference),
-      `${spec.name}/SKILL.md must link to ${spec.reference}`
-    );
+    if (spec.reference) {
+      const links = extractRelativeMarkdownLinks(bundle.skillText);
+      assert.ok(
+        links.includes(spec.reference),
+        `${spec.name}/SKILL.md must link to ${spec.reference}`
+      );
+    }
   }
 });
 
-test('all referenced relative paths across all 3 Skills and references resolve strictly inside each skill directory', async () => {
+test('all referenced relative paths across all 5 Skills and references resolve strictly inside each skill directory', async () => {
   for (const spec of EXPECTED_SKILLS) {
     const bundle = await readSkillBundle(spec);
     const files = [
       { path: bundle.skillPath, text: bundle.skillText },
-      { path: bundle.refPath, text: bundle.refText }
+      ...(bundle.refPath ? [{ path: bundle.refPath, text: bundle.refText }] : [])
     ];
 
     for (const file of files) {
@@ -150,7 +181,11 @@ test('all referenced relative paths across all 3 Skills and references resolve s
 test('zero secret or credential patterns appear in any Workshop Skill or reference file', async () => {
   for (const spec of EXPECTED_SKILLS) {
     const bundle = await readSkillBundle(spec);
-    for (const [label, text] of [['SKILL.md', bundle.skillText], [spec.reference, bundle.refText]]) {
+    const entries = [
+      ['SKILL.md', bundle.skillText],
+      ...(spec.reference ? [[spec.reference, bundle.refText]] : [])
+    ];
+    for (const [label, text] of entries) {
       for (const { label: patLabel, re } of SECRET_PATTERNS) {
         assert.equal(
           re.test(text),
@@ -162,17 +197,25 @@ test('zero secret or credential patterns appear in any Workshop Skill or referen
   }
 });
 
-test('explicit safety boundaries are documented across all 3 Workshop Skills', async () => {
-  const inspector = await readSkillBundle(EXPECTED_SKILLS[0]);
-  const builder = await readSkillBundle(EXPECTED_SKILLS[1]);
-  const evolution = await readSkillBundle(EXPECTED_SKILLS[2]);
+test('explicit safety boundaries are documented across all 5 Workshop Skills', async () => {
+  const init = await readSkillBundle(EXPECTED_SKILLS[0]);
+  const inspector = await readSkillBundle(EXPECTED_SKILLS[1]);
+  const builder = await readSkillBundle(EXPECTED_SKILLS[2]);
+  const evolution = await readSkillBundle(EXPECTED_SKILLS[3]);
+  const onboarding = await readSkillBundle(EXPECTED_SKILLS[4]);
 
-  // No self-approval across all 3 Skills
-  for (const [name, bundle] of [['inspector', inspector], ['builder', builder], ['evolution', evolution]]) {
+  // No self-approval across workflow/authoring/evolution Skills
+  for (const [name, bundle] of [['init', init], ['inspector', inspector], ['builder', builder], ['evolution', evolution]]) {
     assert.match(bundle.combined, /no self-approval|never self-approve/i, `${name} must prohibit self-approval`);
     assert.match(bundle.combined, /Auth-B/i, `${name} must address Auth-B cookie boundary`);
     assert.match(bundle.combined, /cookie/i, `${name} must mention cookie isolation`);
   }
+  assert.match(init.combined, /worknerve_workshop_workflow/);
+  assert.match(init.combined, /S0_DISCOVER[\s\S]*S1_PROBE[\s\S]*S2_AUTHOR[\s\S]*S3_DRY_RUN[\s\S]*S4_APPROVE[\s\S]*S5_MEMBER_VERIFY/);
+  assert.match(onboarding.combined, /Auth-B/i);
+  assert.match(onboarding.combined, /worknerve_connect_source/);
+  assert.match(onboarding.combined, /PER-002/);
+  assert.match(onboarding.combined, /leaveSpace/);
 
   // L2 write guard and readOnly: true boundary
   assert.match(inspector.combined, /L2-write-guard|L2 write guard/i);
@@ -191,7 +234,7 @@ test('explicit safety boundaries are documented across all 3 Workshop Skills', a
 });
 
 test('Inspector Skill covers business-goal inspection, Auth-A/B/C, L0-L2 browser exploration, POST queries, offline bundle, and grouped questions', async () => {
-  const inspector = await readSkillBundle(EXPECTED_SKILLS[0]);
+  const inspector = await readSkillBundle(EXPECTED_SKILLS[1]);
 
   assert.match(inspector.combined, /business.*goal|consumption goal/i);
   assert.match(inspector.combined, /Auth-A/i);
@@ -211,7 +254,7 @@ test('Inspector Skill covers business-goal inspection, Auth-A/B/C, L0-L2 browser
 });
 
 test('Builder Skill covers public plugins, targetPlatformVersion, custom SDK Connector/Mapper, 6-layer zero-secret substrate, and holdout verification', async () => {
-  const builder = await readSkillBundle(EXPECTED_SKILLS[1]);
+  const builder = await readSkillBundle(EXPECTED_SKILLS[2]);
 
   assert.match(builder.combined, /public\.gitlab/);
   assert.match(builder.combined, /public\.jenkins/);
@@ -235,7 +278,7 @@ test('Builder Skill covers public plugins, targetPlatformVersion, custom SDK Con
 });
 
 test('Evolution Skill covers all 4 update scenarios and dual-network offline upgrade + safe rollback workflow', async () => {
-  const evolution = await readSkillBundle(EXPECTED_SKILLS[2]);
+  const evolution = await readSkillBundle(EXPECTED_SKILLS[3]);
 
   // (1) Platform upgrade / field drift -> mapping-correction + KnowledgeGuard
   assert.match(evolution.combined, /mapping-correction/);

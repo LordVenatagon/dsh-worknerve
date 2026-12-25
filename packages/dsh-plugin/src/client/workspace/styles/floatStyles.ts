@@ -190,6 +190,10 @@ export const floatStyles = `
 .wn .wn-welcome-cta {
   margin-top: 0; padding: 8px 18px; border-radius: 8px;
   font-size: 13px; font-weight: 560;
+  color: var(--on-accent, var(--paper));
+}
+.wn .wn-welcome-cta:hover:not(:disabled) {
+  color: var(--on-accent, var(--paper));
 }
 .wn .wn-welcome-secondary {
   padding: 8px 14px; border-radius: 8px;

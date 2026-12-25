@@ -11,7 +11,7 @@ import { createSurface } from './shell/surface.ts';
 import type { ApplyCandidateResult } from './shell/SetupTargetCard.ts';
 import type { AdapterTriggerBadge } from './shell/surfaceChrome.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
-import { subscribeEnterpriseEvents } from './shell/useConnectionCapabilities.ts';
+import { subscribeEnterpriseEvents, type WorkshopWorkflowSummary } from './shell/useConnectionCapabilities.ts';
 import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
 import { floatStyles } from './styles/floatStyles.ts';
@@ -51,6 +51,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [overlayMode, setOverlayMode] = React.useState<'closed' | 'popover' | 'drawer'>('closed');
     const [checklistMode, setChecklistMode] = React.useState(false);
     const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
+    const [workshopWorkflow, setWorkshopWorkflow] = React.useState<WorkshopWorkflowSummary | undefined>(undefined);
     const [stageBAwaitingSync, setStageBAwaitingSync] = React.useState(false);
     const [metaTick, setMetaTick] = React.useState(0);
     const autoReconnectAfterGrantRef = React.useRef(false);
@@ -179,6 +180,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     React.useEffect(() => {
       if (!isEnterpriseReady) {
         setAdapterBadge(undefined);
+        setWorkshopWorkflow(undefined);
         setCapabilitiesLoadedForInstalled(null);
         return;
       }
@@ -205,6 +207,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           const installed = caps.installation?.installed === true;
           setAdapterMeta(prev => (prev.installed === installed ? prev : { ...prev, installed }));
           setModeInfo(prev => (prev.installed === installed ? prev : { ...prev, installed }));
+          setWorkshopWorkflow(caps.workshopWorkflow ?? undefined);
           if (!installed) {
             setAdapterBadge({ tone: 'quiet' });
             setCapabilitiesLoadedForInstalled(false);
@@ -338,16 +341,8 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         native.openWorkshopPanel(forwardedOpts);
       } else if (native && 'startWorkshopChat' in native && typeof native.startWorkshopChat === 'function') {
         void native.startWorkshopChat(forwardedOpts);
-      } else if (native?.startSession) {
-        const obsWs = native.listWorkspaces?.().find(
-          w => w.title === 'WorkNerve 业务观察' || w.title.includes('业务观察')
-        );
-        void native.startSession(
-          forwardedOpts?.workspaceId ?? obsWs?.workspaceId,
-          forwardedOpts?.prompt ?? '请先调用 worknerve_workshop_discover 查看基础企业 Adapter 模板和当前已安装配置，告诉我我们可以从哪些平台开始按公司实际情况改造。'
-        );
-      } else if (native?.exit) {
-        native.exit();
+      } else if (native?.startSession && forwardedOpts?.workspaceId) {
+        void native.startSession(forwardedOpts.workspaceId, forwardedOpts.prompt ?? '');
       } else {
         setOverlayMode('popover');
       }
@@ -382,6 +377,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       activeViewerKeyRef.current = undefined;
       autoCheckedDigestRef.current = null;
       setAdapterBadge(undefined);
+      setWorkshopWorkflow(undefined);
       setCapabilitiesLoadedForInstalled(null);
       setAdapterMetaLoaded(false);
       setSyncStatusLoaded(false);
@@ -397,6 +393,8 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       return subscribeEnterpriseEvents(ev => {
         if (ev.type === 'subject-switched') {
           handleSubjectSwitchedRef.current();
+        } else if (ev.type === 'workflow-changed' || ev.type === 'workshop-workflow') {
+          setMetaTick(n => n + 1);
         }
       });
     }, [isEnterpriseReady]);
@@ -479,6 +477,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         onSetupApplied: effectiveConsoleUrl ? handleSetupApplied : undefined,
         workshopInstalled: effectiveConsoleUrl ? effectiveInstalled : undefined,
         workshopPluginActive: effectiveConsoleUrl ? effectiveWorkshopPluginActive : undefined,
+        workshopWorkflow: effectiveConsoleUrl ? workshopWorkflow : undefined,
         adapterBadge: effectiveConsoleUrl ? adapterBadge : undefined,
         workshopOverlay: overlayMode !== 'closed' && effectiveConsoleUrl
           ? h(WorkshopStudio, {

@@ -8,14 +8,14 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, AskMapSetupPlatformItem, NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
 import { analyzeSetupIntent, assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, buildSetupAssemblyInput, compileDeclarativeEndpoints, createConfluencePlugin, createGitHubPlugin, createGitLabPlugin, createICalendarPlugin, createJenkinsPlugin, createMattermostPlugin, createUnifiedBusinessContext, deriveBaseUrlFromTopology, evaluateKnowledgeGuardTransition, openPersistentAdapterFoundation, planWorkshopUpdate, projectCustomLayers, projectEnterpriseToNextGen, resolveConfiguredPortalPlugins, validateSafeRollback, type BoundSourceInstance, type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseOptions, type BusinessTraverseResult, type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type HttpOperationEndpoint, type LocalCliProbeStatus, type MemberLocalCapabilities, type MemberOnboardingChecklist, type ParsedPlatformHint, type PersistentAdapterFoundation, type ProjectedContextAssets, type RollbackHistoryEntry, type RollbackValidationResult, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult, type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult, type WorkshopUpdatePlan } from '@worknerve/core/structure';
 import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import type { AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, type DynamicWorkshopBridge, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry, type WorkshopRepoCandidateSummary, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
@@ -28,7 +28,7 @@ export const sourcesStatusTool = 'worknerve_sources_status';
 export const connectSourceTool = 'worknerve_connect_source';
 export const ENTERPRISE_OFFLINE_PROVIDER = 'worknerve-enterprise-tape';
 export const ENTERPRISE_OFFLINE_MODEL = 'fixed-responses';
-export const BUNDLED_WORKNERVE_SKILLS = Object.freeze(['worknerve-platform-inspector', 'worknerve-adapter-builder', 'worknerve-adapter-evolution', 'worknerve-member-onboarding'] as const);
+export const BUNDLED_WORKNERVE_SKILLS = Object.freeze(['worknerve-adapter-init', 'worknerve-platform-inspector', 'worknerve-adapter-builder', 'worknerve-adapter-evolution', 'worknerve-member-onboarding'] as const);
 
 export type BundledSkillName = (typeof BUNDLED_WORKNERVE_SKILLS)[number];
 export type EnterpriseIntentAction = 'status' | 'skills' | 'standards' | 'todo' | 'layers' | 'onboarding' | 'check' | 'sync' | 'help';
@@ -136,9 +136,92 @@ export type EnterpriseWorkshopHostDeps = Readonly<{
 export type AttachEnterpriseWorkshopOptions = Readonly<{ suppressReadyLog?: boolean; businessDbPath?: string; credentialDbPath?: string; defaultSubject?: string; llmMode?: 'live' | 'offline'; role?: 'workbench' | 'unified'; skillsDir?: string; artifactOutputDir?: string; cliScriptPath?: string; nodeExecutablePath?: string; syncIntervalSec?: number; trace?: boolean }>;
 
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const MAX_WORKFLOW_JSON_BYTES = 64 * 1024;
+const MAX_WORKFLOW_HISTORY_ENTRIES = 12;
 const DEFAULT_WORKSHOP_WORKSPACE_TITLE = 'WorkNerve Adapter 工作坊';
 const WORKSHOP_MARKER_FILE = 'worknerve-adapter.workspace.json';
 const WORKSHOP_MARKER_SCHEMA_VERSION = 'worknerve.workshop-workspace/v1';
+const WORKSHOP_WORKFLOW_DIR = '.worknerve';
+const WORKSHOP_WORKFLOW_FILE = 'workflow.json';
+const WORKSHOP_WORKFLOW_SCHEMA_VERSION = 'worknerve.workshop-workflow/v1';
+
+type LeanWorkflowStage =
+  | 'S0_DISCOVER'
+  | 'S1_PROBE'
+  | 'S2_AUTHOR'
+  | 'S3_DRY_RUN'
+  | 'S4_APPROVE'
+  | 'S5_MEMBER_VERIFY'
+  | 'COMPLETED';
+
+const LEAN_STAGE_ORDER: readonly LeanWorkflowStage[] = Object.freeze([
+  'S0_DISCOVER', 'S1_PROBE', 'S2_AUTHOR', 'S3_DRY_RUN', 'S4_APPROVE', 'S5_MEMBER_VERIFY', 'COMPLETED'
+]);
+const LEAN_ACTIVE_STEPS: readonly Readonly<{ stage: Exclude<LeanWorkflowStage, 'COMPLETED'>; stepNumber: 1 | 2 | 3 | 4 | 5 | 6; label: string }>[] = Object.freeze([
+  Object.freeze({ stage: 'S0_DISCOVER', stepNumber: 1, label: '发现与选择平台' }),
+  Object.freeze({ stage: 'S1_PROBE', stepNumber: 2, label: '探测平台字段' }),
+  Object.freeze({ stage: 'S2_AUTHOR', stepNumber: 3, label: '编排 Adapter 配置' }),
+  Object.freeze({ stage: 'S3_DRY_RUN', stepNumber: 4, label: '试跑预览验证' }),
+  Object.freeze({ stage: 'S4_APPROVE', stepNumber: 5, label: '人工审批热安装' }),
+  Object.freeze({ stage: 'S5_MEMBER_VERIFY', stepNumber: 6, label: '成员登录点亮地图' })
+]);
+const LEAN_STAGE_META: Readonly<Record<LeanWorkflowStage, Readonly<{ stepNumber: 1 | 2 | 3 | 4 | 5 | 6; stageLabel: string; rank: number }>>> = Object.freeze({
+  S0_DISCOVER: Object.freeze({ stepNumber: 1, stageLabel: '发现与选择平台', rank: 0 }),
+  S1_PROBE: Object.freeze({ stepNumber: 2, stageLabel: '探测平台字段', rank: 1 }),
+  S2_AUTHOR: Object.freeze({ stepNumber: 3, stageLabel: '编排 Adapter 配置', rank: 2 }),
+  S3_DRY_RUN: Object.freeze({ stepNumber: 4, stageLabel: '试跑预览验证', rank: 3 }),
+  S4_APPROVE: Object.freeze({ stepNumber: 5, stageLabel: '人工审批热安装', rank: 4 }),
+  S5_MEMBER_VERIFY: Object.freeze({ stepNumber: 6, stageLabel: '成员登录点亮地图', rank: 5 }),
+  COMPLETED: Object.freeze({ stepNumber: 6, stageLabel: '已完成', rank: 6 })
+});
+
+function leanDefaultChoices(
+  stage: LeanWorkflowStage
+): readonly Readonly<{ id: string; label: string; prompt: string; recommended?: boolean }>[] {
+  switch (stage) {
+    case 'S0_DISCOVER':
+      return Object.freeze([
+        Object.freeze({ id: 'discover-start', label: '开始引导初始化', prompt: '请按 worknerve-adapter-init 扫描并发现可接入的研发平台，给出编号选项。', recommended: true }),
+        Object.freeze({ id: 'discover-url', label: '输入公司平台地址', prompt: '我想直接提供公司研发平台地址（GitLab / Jenkins / 需求门户）开始配置。' }),
+        Object.freeze({ id: 'discover-template', label: '试用基础企业模板', prompt: '请基于内置基础企业模板开始初始化 Adapter 配置。' })
+      ]);
+    case 'S1_PROBE':
+      return Object.freeze([
+        Object.freeze({ id: 'probe-run', label: '探测已选平台字段', prompt: '请继续探测已选平台的只读接口与字段结构，并给出下一步选项。', recommended: true }),
+        Object.freeze({ id: 'probe-author', label: '进入配置编排', prompt: '平台字段已确认，请进入第 3 步编排 6 层零凭据 Adapter 配置。' }),
+        Object.freeze({ id: 'probe-more', label: '补充其他平台', prompt: '我想回到平台选择补充或排除其他研发平台。' })
+      ]);
+    case 'S2_AUTHOR':
+      return Object.freeze([
+        Object.freeze({ id: 'author-dry-run', label: '立即试跑预览', prompt: '请对当前编排的 Adapter 候选配置执行只读试跑预览验证。', recommended: true }),
+        Object.freeze({ id: 'author-tune', label: '微调字段与状态映射', prompt: '我想微调当前 Adapter 的需求字段、状态语义或关联规则映射。' }),
+        Object.freeze({ id: 'author-layer', label: '添加自定义图层', prompt: '请帮我为当前 Adapter 添加一个声明式自定义业务图层。' })
+      ]);
+    case 'S3_DRY_RUN':
+      return Object.freeze([
+        Object.freeze({ id: 'dryrun-approve', label: '发起人工审批安装', prompt: '试跑结果确认无误，请发起本机人工审批卡片准备热安装。', recommended: true }),
+        Object.freeze({ id: 'dryrun-rewind', label: '回退微调映射', prompt: '试跑结果需要调整，请回到第 3 步微调映射后再试跑。' }),
+        Object.freeze({ id: 'dryrun-detail', label: '查看试跑样本详情', prompt: '请展示本次试跑各数据源的样本字段映射与告警详情。' })
+      ]);
+    case 'S4_APPROVE':
+      return Object.freeze([
+        Object.freeze({ id: 'approve-verify', label: '检查审批与登录状态', prompt: '我已完成审批确认，请检查安装结果并引导成员凭据登录。', recommended: true }),
+        Object.freeze({ id: 'approve-reopen', label: '重新发起审批卡片', prompt: '请为当前候选 Adapter 重新发起本机人工审批确认卡片。' }),
+        Object.freeze({ id: 'approve-rewind', label: '回退修改配置', prompt: '暂不安装，请回到配置编排阶段继续修改草稿。' })
+      ]);
+    case 'S5_MEMBER_VERIFY':
+      return Object.freeze([
+        Object.freeze({ id: 'verify-open-map', label: '打开业务地图登录', prompt: '请检查待登录数据源并协助完成本地只读凭据接入与首次同步。', recommended: true }),
+        Object.freeze({ id: 'verify-detect-auth', label: '检测本机已有凭据', prompt: '请检测各数据源连通状态，协助复用本机凭据并触发首次同步。' }),
+        Object.freeze({ id: 'verify-evolve', label: '继续补充或演进配置', prompt: '我想在已安装 Adapter 基础上继续补充数据源或调整映射规则。' })
+      ]);
+    case 'COMPLETED':
+      return Object.freeze([
+        Object.freeze({ id: 'completed-evolve', label: '演进或新增数据源', prompt: '请检查当前已安装的企业 Adapter 状态，协助新增数据源或演进规则。', recommended: true }),
+        Object.freeze({ id: 'completed-status', label: '查看连接与同步状态', prompt: '请调用只读状态工具查看各数据源连接与同步健康度。' })
+      ]);
+  }
+}
 const UNAVAILABLE_TURN_REPLY = '本轮未取得企业工作坊只读凭单。请在当前会话发送「状态」「技能」「规范」「待办」「引导」「检查连接」或「同步」。';
 const asRecord = (v: unknown): Readonly<Record<string, unknown>> | undefined => v && typeof v === 'object' && !Array.isArray(v) ? (v as Readonly<Record<string, unknown>>) : undefined;
 const asNonEmptyString = (v: unknown): string | undefined => typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
@@ -865,6 +948,266 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       });
     };
 
+    const isValidLeanStage = (v: unknown): v is LeanWorkflowStage =>
+      typeof v === 'string' && Object.hasOwn(LEAN_STAGE_META, v);
+
+    const scrubLeanField = (raw: unknown, maxChars = 160): string | undefined => {
+      const s = asNonEmptyString(raw);
+      if (!s) return undefined;
+      const scrubbed = scrubSecretText(s).replace(/[\r\n\t]+/g, ' ').trim();
+      if (!scrubbed) return undefined;
+      const pts = Array.from(scrubbed);
+      return pts.length <= maxChars ? pts.join('') : pts.slice(0, maxChars).join('');
+    };
+
+    const sanitizeLeanBaseUrl = (rawUrl: unknown): string | undefined => {
+      const str = asNonEmptyString(rawUrl);
+      if (!str) return undefined;
+      try {
+        const u = new URL(str);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+        u.username = ''; u.password = ''; u.search = ''; u.hash = '';
+        const formatted = u.pathname === '/' ? u.origin : `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+        const scrubbed = scrubSecretText(formatted);
+        return findForbiddenSecretPath(scrubbed) ? undefined : scrubLeanField(scrubbed, 160);
+      } catch {
+        if (str.includes('@') || str.includes('?') || str.includes('#')) return undefined;
+        const scrubbed = scrubSecretText(str);
+        return /^[A-Za-z0-9._:/-]+$/.test(scrubbed) && !findForbiddenSecretPath(scrubbed) ? scrubLeanField(scrubbed, 120) : undefined;
+      }
+    };
+
+    const normalizeLeanWorkflowRecord = (rec: Readonly<Record<string, unknown>>, fallbackUpdatedAt = new Date(0).toISOString()) => {
+      const stage: LeanWorkflowStage = isValidLeanStage(rec.stage) ? rec.stage : 'S0_DISCOVER';
+      const meta = LEAN_STAGE_META[stage];
+      const targets: Array<Readonly<{ label: string; platform?: string; baseUrl?: string; status: 'selected' | 'probed' | 'excluded' }>> = [];
+      const seenTargets = new Set<string>();
+      if (Array.isArray(rec.selectedTargets)) {
+        for (const it of rec.selectedTargets) {
+          const r = asRecord(it);
+          const label = scrubLeanField(r?.label, 64);
+          if (!label || seenTargets.has(label.toLowerCase())) continue;
+          seenTargets.add(label.toLowerCase());
+          const platform = scrubLeanField(r?.platform, 64);
+          const baseUrl = sanitizeLeanBaseUrl(r?.baseUrl);
+          const st = r?.status === 'probed' || r?.status === 'excluded' ? r.status : ('selected' as const);
+          targets.push(Object.freeze({ label, ...(platform ? { platform } : {}), ...(baseUrl ? { baseUrl } : {}), status: st }));
+          if (targets.length >= 16) break;
+        }
+      }
+      const excluded: string[] = [];
+      const seenExcluded = new Set<string>();
+      if (Array.isArray(rec.excludedTargets)) {
+        for (const it of rec.excludedTargets) {
+          const c = scrubLeanField(it, 64);
+          if (!c || seenExcluded.has(c.toLowerCase())) continue;
+          seenExcluded.add(c.toLowerCase());
+          excluded.push(c);
+          if (excluded.length >= 16) break;
+        }
+      }
+      const candidateManifestPath = scrubLeanField(rec.candidateManifestPath, 260);
+      const dryRaw = asRecord(rec.lastDryRunSummary);
+      const clampInt = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(100_000, Math.floor(v)) : 0);
+      const lastDryRunSummary =
+        dryRaw && typeof dryRaw.ok === 'boolean'
+          ? Object.freeze({
+              ok: dryRaw.ok,
+              requirementCount: clampInt(dryRaw.requirementCount),
+              taskCount: clampInt(dryRaw.taskCount),
+              documentCount: clampInt(dryRaw.documentCount),
+              checkedAt: scrubLeanField(dryRaw.checkedAt, 48) ?? fallbackUpdatedAt
+            })
+          : undefined;
+      let nextChoices = leanDefaultChoices(stage);
+      if (Array.isArray(rec.nextChoices) && rec.nextChoices.length >= 2) {
+        const custom: Array<Readonly<{ id: string; label: string; prompt: string; recommended?: boolean }>> = [];
+        for (const it of rec.nextChoices) {
+          const cr = asRecord(it);
+          const lbl = scrubLeanField(cr?.label, 13);
+          const prm = scrubLeanField(cr?.prompt, 240);
+          if (!lbl || !prm) continue;
+          const id = scrubLeanField(cr?.id, 48)?.replace(/[^A-Za-z0-9._-]+/g, '-') || `choice-${custom.length + 1}`;
+          custom.push(Object.freeze({ id, label: lbl, prompt: prm, ...(cr?.recommended === true ? { recommended: true } : {}) }));
+          if (custom.length >= 4) break;
+        }
+        if (custom.length >= 2) {
+          if (!custom.some(c => c.recommended === true)) custom[0] = Object.freeze({ ...custom[0]!, recommended: true });
+          nextChoices = Object.freeze(custom);
+        }
+      }
+      const history: Array<Readonly<{ stage: LeanWorkflowStage; note: string; at: string }>> = [];
+      if (Array.isArray(rec.history)) {
+        for (const it of rec.history) {
+          const hr = asRecord(it);
+          if (!hr || !isValidLeanStage(hr.stage)) continue;
+          history.push(Object.freeze({
+            stage: hr.stage,
+            note: scrubLeanField(hr.note, 160) ?? hr.stage,
+            at: scrubLeanField(hr.at, 48) ?? fallbackUpdatedAt
+          }));
+        }
+      }
+      const normalized = Object.freeze({
+        schemaVersion: WORKSHOP_WORKFLOW_SCHEMA_VERSION,
+        stage,
+        stepNumber: meta.stepNumber,
+        totalSteps: 6 as const,
+        stageLabel: meta.stageLabel,
+        updatedAt: scrubLeanField(rec.updatedAt, 48) ?? fallbackUpdatedAt,
+        ...(rec.rewound === true ? { rewound: true } : {}),
+        selectedTargets: Object.freeze(targets),
+        excludedTargets: Object.freeze(excluded),
+        ...(candidateManifestPath && !findForbiddenSecretPath(candidateManifestPath) ? { candidateManifestPath } : {}),
+        ...(lastDryRunSummary ? { lastDryRunSummary } : {}),
+        nextChoices,
+        history: Object.freeze(history.slice(-MAX_WORKFLOW_HISTORY_ENTRIES))
+      });
+      return findForbiddenSecretPath(normalized) ? undefined : normalized;
+    };
+
+    const resolveLeanWorkflowPaths = (canonicalRoot: string, forWrite: boolean) => {
+      if (!canonicalRoot || !isAbsolute(canonicalRoot) || hasRawParentTraversal(canonicalRoot)) {
+        if (forWrite) throw new Error('Invalid workshop workspace path');
+        return undefined;
+      }
+      const dotDir = pathOps.resolve(canonicalRoot, WORKSHOP_WORKFLOW_DIR);
+      if (!isCanonicalPathContained(canonicalRoot, dotDir, pathOps.sep)) {
+        if (forWrite) throw new Error('Workflow directory escapes workspace');
+        return undefined;
+      }
+      if (fsOps.existsSync(dotDir)) {
+        const dst = fsOps.lstatSync(dotDir);
+        if (dst.isSymbolicLink() || !dst.isDirectory()) {
+          if (forWrite) throw new Error('Refusing symlinked .worknerve directory');
+          return undefined;
+        }
+      }
+      const workflowFile = pathOps.resolve(dotDir, WORKSHOP_WORKFLOW_FILE);
+      if (!isCanonicalPathContained(dotDir, workflowFile, pathOps.sep)) {
+        if (forWrite) throw new Error('Workflow file escapes .worknerve');
+        return undefined;
+      }
+      if (fsOps.existsSync(workflowFile)) {
+        const fst = fsOps.lstatSync(workflowFile);
+        if (fst.isSymbolicLink() || !fst.isFile()) {
+          if (forWrite) throw new Error('Refusing symlinked workflow.json');
+          return undefined;
+        }
+        if (!forWrite && fst.size > MAX_WORKFLOW_JSON_BYTES) return undefined;
+      }
+      return Object.freeze({ dotDir, workflowFile });
+    };
+
+    const readLeanWorkflowState = (canonicalCwd: string) => {
+      if (!fsOps.existsSync(canonicalCwd)) return undefined;
+      try {
+        const paths = resolveLeanWorkflowPaths(canonicalCwd, false);
+        if (!paths || !fsOps.existsSync(paths.workflowFile)) return undefined;
+        const rawText = fsOps.readFileSync(paths.workflowFile, 'utf8');
+        if (Buffer.byteLength(rawText, 'utf8') > MAX_WORKFLOW_JSON_BYTES) return undefined;
+        const parsed = asRecord(JSON.parse(scrubSecretText(rawText)));
+        if (!parsed || (parsed.schemaVersion !== undefined && parsed.schemaVersion !== WORKSHOP_WORKFLOW_SCHEMA_VERSION)) {
+          return undefined;
+        }
+        return normalizeLeanWorkflowRecord(parsed);
+      } catch {
+        return undefined;
+      }
+    };
+
+    const writeLeanWorkflowState = (canonicalCwd: string, rec: Readonly<Record<string, unknown>>) => {
+      const paths = resolveLeanWorkflowPaths(canonicalCwd, true)!;
+      const normalized = normalizeLeanWorkflowRecord(rec, nowIso());
+      if (!normalized) throw new Error('Refusing to persist workflow state failing zero-secret validation');
+      const serialized = scrubSecretText(JSON.stringify(normalized, null, 2) + '\n');
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_WORKFLOW_JSON_BYTES) {
+        throw new Error(`Workflow state exceeds ${MAX_WORKFLOW_JSON_BYTES} byte limit`);
+      }
+      if (findForbiddenSecretPath(JSON.parse(serialized))) {
+        throw new Error('Refusing to write workflow.json containing secret pattern');
+      }
+      mkdirSync(paths.dotDir, { recursive: true });
+      if (fsOps.lstatSync(paths.dotDir).isSymbolicLink()) throw new Error('Refusing symlinked .worknerve directory');
+      if (fsOps.existsSync(paths.workflowFile) && fsOps.lstatSync(paths.workflowFile).isSymbolicLink()) {
+        throw new Error('Refusing symlinked workflow.json');
+      }
+      writeFileSync(paths.workflowFile, serialized, 'utf8');
+      return normalized;
+    };
+
+    const reconcileLeanWorkflowState = (
+      persisted: ReturnType<typeof normalizeLeanWorkflowRecord> | undefined,
+      facts: Readonly<{ installed: boolean; hasManifestOnDisk: boolean; hasSyncedBusinessData: boolean; pendingLoginCount: number }>
+    ) => {
+      const persistedStage: LeanWorkflowStage = persisted?.stage ?? 'S0_DISCOVER';
+      const explicitlyRewound = persisted?.rewound === true;
+      let effectiveStage: LeanWorkflowStage = persistedStage;
+      if (facts.installed && facts.hasSyncedBusinessData) {
+        if (!explicitlyRewound) effectiveStage = 'COMPLETED';
+      } else if (facts.installed && !facts.hasSyncedBusinessData) {
+        if (!explicitlyRewound) effectiveStage = 'S5_MEMBER_VERIFY';
+      } else {
+        if (persistedStage === 'S5_MEMBER_VERIFY' || persistedStage === 'COMPLETED') {
+          effectiveStage = persisted?.lastDryRunSummary
+            ? 'S3_DRY_RUN'
+            : facts.hasManifestOnDisk || Boolean(persisted?.candidateManifestPath)
+              ? 'S2_AUTHOR'
+              : 'S0_DISCOVER';
+        } else if (persistedStage === 'S0_DISCOVER' && facts.hasManifestOnDisk && !explicitlyRewound) {
+          effectiveStage = persisted?.lastDryRunSummary ? 'S3_DRY_RUN' : 'S2_AUTHOR';
+        }
+      }
+      const meta = LEAN_STAGE_META[effectiveStage];
+      const selectedTargets = persisted?.selectedTargets ?? Object.freeze([]);
+      const excludedTargets = persisted?.excludedTargets ?? Object.freeze([]);
+      const history = persisted?.history ?? Object.freeze([]);
+      const nextChoices = persisted && effectiveStage === persistedStage ? persisted.nextChoices : leanDefaultChoices(effectiveStage);
+      const hasProgress =
+        effectiveStage !== 'S0_DISCOVER' ||
+        selectedTargets.length > 0 ||
+        excludedTargets.length > 0 ||
+        Boolean(persisted?.candidateManifestPath) ||
+        Boolean(persisted?.lastDryRunSummary) ||
+        history.length > 0 ||
+        facts.hasManifestOnDisk;
+      const steps =
+        effectiveStage === 'COMPLETED'
+          ? Object.freeze(LEAN_ACTIVE_STEPS.map(s => Object.freeze({ ...s, status: 'done' as const })))
+          : Object.freeze(
+              LEAN_ACTIVE_STEPS.map(s =>
+                Object.freeze({
+                  ...s,
+                  status: s.stepNumber < meta.stepNumber ? ('done' as const) : s.stepNumber === meta.stepNumber ? ('current' as const) : ('pending' as const)
+                })
+              )
+            );
+      return Object.freeze({
+        schemaVersion: WORKSHOP_WORKFLOW_SCHEMA_VERSION,
+        stage: effectiveStage,
+        persistedStage,
+        stepNumber: meta.stepNumber,
+        totalSteps: 6 as const,
+        stageLabel: meta.stageLabel,
+        hasProgress,
+        updatedAt: persisted?.updatedAt ?? new Date(0).toISOString(),
+        ...(explicitlyRewound ? { rewound: true } : {}),
+        selectedTargets,
+        excludedTargets,
+        ...(persisted?.candidateManifestPath ? { candidateManifestPath: persisted.candidateManifestPath } : {}),
+        ...(persisted?.lastDryRunSummary ? { lastDryRunSummary: persisted.lastDryRunSummary } : {}),
+        nextChoices,
+        history,
+        steps,
+        facts: Object.freeze({
+          installed: facts.installed,
+          hasManifestOnDisk: facts.hasManifestOnDisk,
+          hasSyncedBusinessData: facts.hasSyncedBusinessData,
+          pendingLoginCount: facts.pendingLoginCount
+        })
+      });
+    };
+
     const cookieKey = (subject: string, host: string) => `${subject}::${host.toLowerCase()}`;
     const clearSubjectCookies = (subject: string) => {
       const pfx = `${subject}::`;
@@ -1025,6 +1368,329 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const g = closed ? undefined : getActiveGrant(subject);
       const r = g ? foundation.listHostArtifacts(subject, g.accessEpoch, g.generation) : undefined;
       return r?.ok ? Object.freeze(r.value.map(x => Object.freeze({ id: x.artifactId, sessionId: x.sessionId, ...(x.workspaceId ? { workspaceId: x.workspaceId } : {}), targetId: x.targetId, kind: x.kind, label: x.label, ...(x.ref ? { ref: x.ref } : {}), observedAt: x.observedAt }))) : Object.freeze([]);
+    };
+
+    const computeSubjectWorkflowRuntimeFacts = (workspaceCwd: string | undefined, subject = activeSubject) => {
+      const pkg = foundation.assets.getEnterprisePackage();
+      const installed = Boolean(pkg);
+      const hasManifestOnDisk = Boolean(
+        workspaceCwd && fsOps.existsSync(workspaceCwd) && fsOps.existsSync(pathOps.join(workspaceCwd, 'manifest.json'))
+      );
+      let hasSyncedBusinessData = false;
+      const grant = getActiveGrant(subject);
+      if (pkg && grant) {
+        const gr = foundation.querySubjectGraph(subject, grant.accessEpoch, grant.generation);
+        if (gr.ok) {
+          const snap = gr.value;
+          hasSyncedBusinessData =
+            snap.requirements.length > 0 ||
+            snap.tasks.length > 0 ||
+            snap.standaloneTasks.length > 0 ||
+            snap.codeActivities.length > 0 ||
+            snap.deliveryRecords.length > 0 ||
+            (snap.documents?.length ?? 0) > 0 ||
+            (snap.discussions?.length ?? 0) > 0;
+        }
+        if (!hasSyncedBusinessData) {
+          const cr = foundation.querySubjectCalendars(subject, grant.accessEpoch, grant.generation);
+          if (cr.ok && cr.value.length > 0) hasSyncedBusinessData = true;
+        }
+      }
+      let pendingLoginCount = 0;
+      if (pkg) {
+        const ob = buildOnboardingPayload(subject);
+        const expiredSet = new Set(syncRunner.snapshotSyncSchedule().expiredAuthSources);
+        if (ob.ok) {
+          pendingLoginCount = ob.checklist.items.filter(
+            it => it.status === 'action-required' || expiredSet.has(it.sourceInstanceId)
+          ).length;
+        }
+      }
+      return Object.freeze({
+        installed,
+        installedAdapter: pkg
+          ? Object.freeze({
+              packageId: pkg.manifest.packageId,
+              packageVersion: pkg.manifest.packageVersion,
+              digest: pkg.digest,
+              topologyCount: pkg.manifest.topology.length,
+              platforms: Object.freeze([...new Set(pkg.manifest.topology.map(t => t.pluginId))])
+            })
+          : null,
+        hasManifestOnDisk,
+        hasSyncedBusinessData,
+        pendingLoginCount
+      });
+    };
+
+    const resolvePrimaryWorkshopCwdForSummary = (): string => {
+      const boundList = foundation.listWorkshopWorkspaces();
+      const sorted = [...boundList]
+        .filter(b => isTrustedWorkshopWorkspaceCwd(b.workspacePath))
+        .sort((a, b) => {
+          const hasWfA = fsOps.existsSync(pathOps.join(a.workspacePath, WORKSHOP_WORKFLOW_DIR, WORKSHOP_WORKFLOW_FILE)) ? 4 : 0;
+          const hasWfB = fsOps.existsSync(pathOps.join(b.workspacePath, WORKSHOP_WORKFLOW_DIR, WORKSHOP_WORKFLOW_FILE)) ? 4 : 0;
+          const scoreA = hasWfA + (a.mode === 'bound-repo' ? 2 : 1);
+          const scoreB = hasWfB + (b.mode === 'bound-repo' ? 2 : 1);
+          return scoreB - scoreA;
+        });
+      if (sorted[0]) {
+        const checked = canonicalizeExistingDirectoryCwd(sorted[0].workspacePath);
+        if (checked.ok) return checked.canonicalCwd;
+      }
+      if (fsOps.existsSync(defaultWorkshopDir)) {
+        const checked = canonicalizeExistingDirectoryCwd(defaultWorkshopDir);
+        if (checked.ok) return checked.canonicalCwd;
+      }
+      return pathOps.resolve(defaultWorkshopDir);
+    };
+
+    const getCapabilitiesWorkshopWorkflow = (subject = activeSubject): WorkshopWorkflowSummaryHttpPayload => {
+      const primaryCwd = resolvePrimaryWorkshopCwdForSummary();
+      const trusted = isTrustedWorkshopWorkspaceCwd(primaryCwd);
+      const persisted = trusted ? readLeanWorkflowState(primaryCwd) : undefined;
+      const facts = computeSubjectWorkflowRuntimeFacts(trusted ? primaryCwd : undefined, subject);
+      const reconciled = reconcileLeanWorkflowState(persisted, facts);
+      return Object.freeze({
+        stage: reconciled.stage,
+        stepNumber: reconciled.stepNumber,
+        totalSteps: 6 as const,
+        stageLabel: reconciled.stageLabel,
+        hasProgress: reconciled.hasProgress
+      });
+    };
+
+    const resolveTrustedHttpWorkflowWorkspace = (
+      input: Readonly<{ cwd?: string; workspaceId?: string }>,
+      ensureDefaultOnDisk: boolean
+    ): Readonly<{ trusted: false }> | Readonly<{ trusted: true; cwd: string; workspaceId?: string }> => {
+      const rawCwd = input.cwd?.trim();
+      const rawWsId = input.workspaceId?.trim();
+      if (!rawCwd && !rawWsId) return Object.freeze({ trusted: false as const });
+      if (rawCwd && (!isAbsolute(rawCwd) || hasRawParentTraversal(rawCwd) || !isTrustedWorkshopWorkspaceCwd(rawCwd))) {
+        return Object.freeze({ trusted: false as const });
+      }
+      const registryList = listRegistryWorkspaces();
+      const byId = rawWsId ? registryList.find(w => w && String(w.id ?? '') === rawWsId) : undefined;
+      if (rawWsId && !rawCwd && !byId) return Object.freeze({ trusted: false as const });
+      if (byId) {
+        const byIdCwd = asNonEmptyString(byId.cwd ?? byId.path);
+        if (!byIdCwd || !isTrustedWorkshopWorkspaceCwd(byIdCwd)) return Object.freeze({ trusted: false as const });
+        if (rawCwd && normalizeWorkshopWorkspacePath(pathOps.resolve(rawCwd)) !== normalizeWorkshopWorkspacePath(pathOps.resolve(byIdCwd))) {
+          return Object.freeze({ trusted: false as const });
+        }
+      }
+      const candidateCwd = rawCwd ?? asNonEmptyString(byId?.cwd ?? byId?.path);
+      if (!candidateCwd || !isTrustedWorkshopWorkspaceCwd(candidateCwd)) {
+        return Object.freeze({ trusted: false as const });
+      }
+      let canonicalCwd: string;
+      if (fsOps.existsSync(candidateCwd)) {
+        const checked = canonicalizeExistingDirectoryCwd(candidateCwd);
+        if (!checked.ok) return Object.freeze({ trusted: false as const });
+        canonicalCwd = checked.canonicalCwd;
+      } else {
+        if (ensureDefaultOnDisk) {
+          const createdDir = ensureDefaultWorkshopDir();
+          const checked = canonicalizeExistingDirectoryCwd(createdDir);
+          if (!checked.ok) return Object.freeze({ trusted: false as const });
+          canonicalCwd = checked.canonicalCwd;
+        } else {
+          canonicalCwd = pathOps.resolve(candidateCwd);
+        }
+      }
+      const normCanonical = normalizeWorkshopWorkspacePath(canonicalCwd);
+      const matchedWs =
+        byId ??
+        registryList.find(w => w && normalizeWorkshopWorkspacePath(String(w.cwd ?? w.path ?? '')) === normCanonical);
+      return Object.freeze({
+        trusted: true as const,
+        cwd: canonicalCwd,
+        ...(matchedWs?.id !== undefined ? { workspaceId: String(matchedWs.id) } : {})
+      });
+    };
+
+    const getWorkshopWorkflowPayload = (
+      input: Readonly<{ cwd?: string; workspaceId?: string; subject: string }>
+    ): WorkshopWorkflowHttpPayload => {
+      if (closed) return Object.freeze({ ok: true as const, status: 'ok' as const, trusted: false as const, workflow: null });
+      const resolved = resolveTrustedHttpWorkflowWorkspace(input, false);
+      if (!resolved.trusted) {
+        return Object.freeze({ ok: true as const, status: 'ok' as const, trusted: false as const, workflow: null });
+      }
+      const persisted = readLeanWorkflowState(resolved.cwd);
+      const facts = computeSubjectWorkflowRuntimeFacts(resolved.cwd, input.subject);
+      const reconciled = reconcileLeanWorkflowState(persisted, facts);
+      return Object.freeze({
+        ok: true as const,
+        status: 'ok' as const,
+        trusted: true as const,
+        ...(resolved.workspaceId ? { workspaceId: resolved.workspaceId } : {}),
+        cwd: resolved.cwd,
+        installed: facts.installed,
+        workflow: reconciled
+      });
+    };
+
+    const mutateWorkshopWorkflowPayload = (
+      input: Readonly<{
+        cwd?: string;
+        workspaceId?: string;
+        action: 'rewind' | 'reset';
+        targetStage?: string;
+        note?: string;
+        subject: string;
+      }>
+    ) => {
+      if (closed) {
+        return Object.freeze({
+          ok: false as const,
+          status: 503,
+          error: Object.freeze({ code: 'unavailable', message: 'Host closed' })
+        });
+      }
+      const resolved = resolveTrustedHttpWorkflowWorkspace(input, true);
+      if (!resolved.trusted) {
+        return Object.freeze({
+          ok: false as const,
+          status: 403,
+          error: Object.freeze({ code: 'forbidden', message: 'Workspace is not a trusted WorkNerve Adapter Workshop workspace' })
+        });
+      }
+      try {
+        const factsBefore = computeSubjectWorkflowRuntimeFacts(resolved.cwd, input.subject);
+        const existing = readLeanWorkflowState(resolved.cwd);
+        const at = nowIso();
+        let nextPersisted: ReturnType<typeof normalizeLeanWorkflowRecord> | undefined;
+
+        if (input.action === 'reset') {
+          const paths = resolveLeanWorkflowPaths(resolved.cwd, true)!;
+          if (!factsBefore.installed && !factsBefore.hasManifestOnDisk) {
+            if (fsOps.existsSync(paths.workflowFile)) unlinkSync(paths.workflowFile);
+            nextPersisted = undefined;
+          } else {
+            nextPersisted = writeLeanWorkflowState(resolved.cwd, {
+              stage: 'S0_DISCOVER',
+              updatedAt: at,
+              rewound: true,
+              selectedTargets: [],
+              excludedTargets: [],
+              nextChoices: leanDefaultChoices('S0_DISCOVER'),
+              history: [{ stage: 'S0_DISCOVER', note: scrubLeanField(input.note, 160) ?? 'Reset onboarding workflow', at }]
+            });
+          }
+        } else {
+          const reconciledBefore = reconcileLeanWorkflowState(existing, factsBefore);
+          const currentStage = reconciledBefore.stage;
+          const currentRank = LEAN_STAGE_META[currentStage].rank;
+          let targetStage: LeanWorkflowStage;
+          if (isValidLeanStage(input.targetStage) && LEAN_STAGE_META[input.targetStage].rank < currentRank) {
+            targetStage = input.targetStage;
+          } else if (currentStage === 'COMPLETED' || currentStage === 'S5_MEMBER_VERIFY') {
+            targetStage = 'S4_APPROVE';
+          } else {
+            targetStage = LEAN_STAGE_ORDER[Math.max(0, currentRank - 1)] ?? 'S0_DISCOVER';
+          }
+          nextPersisted = writeLeanWorkflowState(resolved.cwd, {
+            ...(existing ?? {}),
+            stage: targetStage,
+            updatedAt: at,
+            rewound: true,
+            selectedTargets: existing?.selectedTargets ?? [],
+            excludedTargets: existing?.excludedTargets ?? [],
+            nextChoices: leanDefaultChoices(targetStage),
+            history: [
+              ...(existing?.history ?? []),
+              { stage: targetStage, note: scrubLeanField(input.note, 160) ?? `Rewound from ${currentStage} to ${targetStage}`, at }
+            ].slice(-MAX_WORKFLOW_HISTORY_ENTRIES)
+          });
+        }
+
+        const factsAfter = computeSubjectWorkflowRuntimeFacts(resolved.cwd, input.subject);
+        const reconciled = reconcileLeanWorkflowState(nextPersisted, factsAfter);
+        return Object.freeze({
+          ok: true as const,
+          payload: Object.freeze({
+            ok: true as const,
+            status: 'ok' as const,
+            trusted: true as const,
+            ...(resolved.workspaceId ? { workspaceId: resolved.workspaceId } : {}),
+            cwd: resolved.cwd,
+            installed: factsAfter.installed,
+            workflow: reconciled
+          })
+        });
+      } catch (err) {
+        return Object.freeze({
+          ok: false as const,
+          status: 400,
+          error: Object.freeze({
+            code: 'invalid-data',
+            message: err instanceof Error ? err.message : 'Failed to update workflow state'
+          })
+        });
+      }
+    };
+
+    const advanceWorkshopWorkflowOnInstall = (manifest: TrustedAssetPackageManifest, explicitWorkspaceCwd?: string): void => {
+      const candidateCwds: string[] = [];
+      if (explicitWorkspaceCwd && fsOps.existsSync(explicitWorkspaceCwd) && isTrustedWorkshopWorkspaceCwd(explicitWorkspaceCwd)) {
+        const checked = canonicalizeExistingDirectoryCwd(explicitWorkspaceCwd);
+        if (checked.ok) candidateCwds.push(checked.canonicalCwd);
+      } else {
+        const primary = resolvePrimaryWorkshopCwdForSummary();
+        if (fsOps.existsSync(primary) && isTrustedWorkshopWorkspaceCwd(primary)) {
+          const hasExistingProgress =
+            fsOps.existsSync(pathOps.join(primary, WORKSHOP_WORKFLOW_DIR, WORKSHOP_WORKFLOW_FILE)) ||
+            fsOps.existsSync(pathOps.join(primary, 'manifest.json'));
+          if (hasExistingProgress) candidateCwds.push(primary);
+        }
+      }
+      if (candidateCwds.length === 0) return;
+      const at = nowIso();
+      const incomingTargets = manifest.topology.map(inst => {
+        const baseUrl = sanitizeLeanBaseUrl(asRecord(inst.scopeConfig)?.baseUrl);
+        return Object.freeze({
+          label: inst.label || inst.sourceInstanceId,
+          platform: inst.pluginId,
+          ...(baseUrl ? { baseUrl } : {}),
+          status: 'selected' as const
+        });
+      });
+      for (const wsCwd of candidateCwds) {
+        try {
+          const existing = readLeanWorkflowState(wsCwd);
+          const mergedByKey = new Map<string, any>();
+          for (const t of existing?.selectedTargets ?? []) mergedByKey.set(t.label.toLowerCase(), t);
+          for (const t of incomingTargets) {
+            const prev = mergedByKey.get(t.label.toLowerCase());
+            mergedByKey.set(t.label.toLowerCase(), {
+              ...t,
+              ...(prev?.baseUrl && !t.baseUrl ? { baseUrl: prev.baseUrl } : {}),
+              status: prev?.status === 'probed' ? 'probed' : 'selected'
+            });
+          }
+          writeLeanWorkflowState(wsCwd, {
+            ...(existing ?? {}),
+            stage: 'S5_MEMBER_VERIFY',
+            updatedAt: at,
+            rewound: false,
+            selectedTargets: [...mergedByKey.values()],
+            excludedTargets: existing?.excludedTargets ?? [],
+            nextChoices: leanDefaultChoices('S5_MEMBER_VERIFY'),
+            history: [
+              ...(existing?.history ?? []),
+              {
+                stage: 'S5_MEMBER_VERIFY',
+                note: `Approved and installed ${manifest.packageId}@${manifest.packageVersion}`,
+                at
+              }
+            ].slice(-MAX_WORKFLOW_HISTORY_ENTRIES)
+          });
+        } catch {
+          /* ignore non-fatal checkpoint sync failure */
+        }
+      }
     };
     const recordSeenReceipt = (subject: string | undefined, targetKey: string, revision?: number, explicitReceipt?: string) => {
       if (closed) return Object.freeze({ ok: false, error: 'Host closed' });
@@ -1443,6 +2109,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       }
 
       lifecycle.deleteStagedSetupCandidate(digest);
+      advanceWorkshopWorkflowOnInstall(manifest);
       await syncRunner.detectLocalAuthForSubject(targetSubject, { apply: true, overwrite: false });
       syncRunner.ensureAutoBackgroundSync(targetSubject, { runNow: true, force: true });
       notifyBridge(Object.freeze({ kind: 'data-changed', subject: targetSubject }));
@@ -1554,6 +2221,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           }
           lifecycle.archiveApprovedManifest(manifest, { approvedDigest: installed.value.installed.digest, approvedBy, approvedAt }, lifecycle.latestValidationReportByDigest.get(installed.value.installed.digest));
           const rebindResult = await lifecycle.rebindInstalledPackagesAsync();
+          advanceWorkshopWorkflowOnInstall(manifest);
           syncRunner.ensureAutoBackgroundSync(activeSubject, { runNow: false });
           notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
           const rec = installed.value.installed;
@@ -1640,6 +2308,10 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       listHostArtifacts, recordSeenReceipt, checkTopologyReachability: reachabilityChecker.checkTopologyReachability,
       handleOperatorCommand, leaveSpaceAsync, applyStagedSetupCandidate,
       listWorkshopWorkspacesPayload, openWorkshopWorkspace, bindWorkshopWorkspace,
+      getCapabilitiesWorkshopWorkflow, getWorkshopWorkflowPayload, mutateWorkshopWorkflowPayload,
+      onAdapterApprovedAndInstalled: ({ manifest: approvedManifest, workspaceCwd }) => {
+        advanceWorkshopWorkflowOnInstall(approvedManifest, workspaceCwd);
+      },
       snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
       resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
@@ -1965,6 +2637,10 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
                 return Object.freeze({ ok: true, groupKey, recovered });
               }
             },
+            getWorkflowFacts: (wsCwd: string) => computeSubjectWorkflowRuntimeFacts(wsCwd, activeSubject),
+            onWorkflowChanged: () => {
+              notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
+            },
             ...(shouldRegisterNativeCommandTool
               ? { executeNativeCommand: (cmd: EnterpriseIntentAction) => executeNativeCommand({ action: cmd }) }
               : {}),
@@ -2057,6 +2733,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
                     const quarantines = businessContext
                       .listQuarantines({ includeResolved: false })
                       .map(q => Object.freeze({ groupKey: q.groupKey, status: q.status, reason: q.reason }));
+                    const wfFacts = computeSubjectWorkflowRuntimeFacts(cwd, activeSubject);
                     return extension.workspaceScope.buildWorkshopWorkspacePromptContext({
                       workspaceCwd: cwd,
                       installedAdapter: pkg
@@ -2072,7 +2749,9 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
                       openFeedbackCount: openFbCount,
                       quarantines,
                       skillsDir: activeSkillsDiscovery.rootPath ?? extension.skillsDir,
-                      skillNames: activeSkillsDiscovery.skills.map(s => s.name)
+                      skillNames: activeSkillsDiscovery.skills.map(s => s.name),
+                      hasSyncedBusinessData: wfFacts.hasSyncedBusinessData,
+                      pendingLoginCount: wfFacts.pendingLoginCount
                     });
                   }
                 });

@@ -865,8 +865,8 @@ export async function apply(ctx) {
   );
   const probeTelemetry = await (await context.request.get(`${origin}/__full_control`)).json();
   const workshopProbeCall = probeTelemetry.calls.slice(probeCallsBefore).at(-1);
-  assert.ok(workshopProbeCall?.toolNames.includes('worknerve_workshop_probe_browser'), 'Workshop workspace must expose worknerve_workshop_probe_browser');
-  assert.equal(workshopProbeCall?.workshopToolNames?.length, 8, `Expected all 8 workshop tools in Workshop workspace, got: ${workshopProbeCall?.workshopToolNames?.join(',')}`);
+  assert.ok(workshopProbeCall?.toolNames.includes('worknerve_workshop_probe_browser') && workshopProbeCall?.toolNames.includes('worknerve_workshop_workflow'), 'Workshop workspace must expose worknerve_workshop_probe_browser & worknerve_workshop_workflow');
+  assert.equal(workshopProbeCall?.workshopToolNames?.length, 9, `Expected all 9 workshop tools in Workshop workspace, got: ${workshopProbeCall?.workshopToolNames?.join(',')}`);
   assert.equal(workshopProbeCall?.rawHasWorkshopContext, true, 'Workshop workspace must inject <worknerve-workshop-context>');
   assert.equal(probeOut.ok, true, `Pure-CDP probe failed: ${JSON.stringify(probeOut)}`);
   const probeStr = JSON.stringify(probeOut);

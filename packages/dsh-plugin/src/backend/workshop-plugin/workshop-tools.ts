@@ -50,8 +50,23 @@ import {
   compileAndLoadL2CustomModules,
   type LoadedL2CustomPlugin
 } from './l2-hot-loader.ts';
+import {
+  WORKSHOP_WORKFLOW_STAGE_ORDER,
+  isValidWorkshopWorkflowStage,
+  mutateWorkshopWorkflowState,
+  readWorkshopWorkflowState,
+  reconcileWorkshopWorkflowState,
+  sanitizeWorkflowBaseUrl,
+  type ReconciledWorkshopWorkflowState,
+  type WorkshopWorkflowChoice,
+  type WorkshopWorkflowDryRunSummary,
+  type WorkshopWorkflowFacts,
+  type WorkshopWorkflowMutationInput,
+  type WorkshopWorkflowTarget
+} from './workshop-workspace-scope.ts';
 
 export const enterpriseWorkshopTool = 'worknerve_enterprise_workshop';
+export const workshopWorkflowTool = 'worknerve_workshop_workflow';
 export const workshopDiscoverTool = 'worknerve_workshop_discover';
 export const workshopProbePortalTool = 'worknerve_workshop_probe_portal';
 export const workshopProbeBrowserTool = 'worknerve_workshop_probe_browser';
@@ -62,6 +77,7 @@ export const workshopDefineLayerTool = 'worknerve_workshop_define_layer';
 export const workshopEvolveTool = 'worknerve_workshop_evolve';
 
 export const WORKSHOP_TOOL_NAMES = Object.freeze([
+  workshopWorkflowTool,
   workshopDiscoverTool,
   workshopProbePortalTool,
   workshopProbeBrowserTool,
@@ -240,6 +256,9 @@ export type WorkshopToolsDeps = Readonly<{
     cmd: 'status' | 'skills' | 'standards' | 'todo' | 'layers' | 'onboarding' | 'check' | 'sync'
   ) => Promise<string>;
   assertWorkspaceAllowed?: (exec: any) => WorkshopWorkspaceGuardResult;
+  defaultWorkshopCwd?: string;
+  getWorkflowFacts?: (workspaceCwd: string) => WorkshopWorkflowFacts;
+  onWorkflowChanged?: (workspaceCwd: string, workflow: ReconciledWorkshopWorkflowState) => void;
 }>;
 
 export type DshWorkshopToolDefinition = Readonly<{
@@ -361,6 +380,259 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
     });
   };
 
+  const resolveActiveWorkflowCwd = (): string | undefined =>
+    activeExecutionWorkspaceCwd ?? (!deps.assertWorkspaceAllowed ? deps.defaultWorkshopCwd : undefined);
+
+  const readWorkflowFactsForCwd = (workspaceCwd: string): WorkshopWorkflowFacts => {
+    if (deps.getWorkflowFacts) {
+      return deps.getWorkflowFacts(workspaceCwd);
+    }
+    const pkg = deps.getInstalledEnterprisePackage();
+    return Object.freeze({
+      installedAdapter: pkg
+        ? Object.freeze({
+            packageId: pkg.manifest.packageId,
+            packageVersion: pkg.manifest.packageVersion,
+            digest: pkg.digest,
+            topologyCount: pkg.manifest.topology.length
+          })
+        : null,
+      hasManifestOnDisk: existsSync(join(workspaceCwd, 'manifest.json')),
+      hasSyncedBusinessData: false,
+      pendingLoginCount: 0
+    });
+  };
+
+  const autoCheckpointWorkflow = (
+    mutation: Omit<WorkshopWorkflowMutationInput, 'nowIso' | 'installed' | 'hasManifestOnDisk'>
+  ): void => {
+    const cwd = resolveActiveWorkflowCwd();
+    if (!cwd || !existsSync(cwd)) return;
+    try {
+      const facts = readWorkflowFactsForCwd(cwd);
+      const persisted = mutateWorkshopWorkflowState(cwd, {
+        ...mutation,
+        nowIso,
+        installed: Boolean(facts.installedAdapter),
+        hasManifestOnDisk: facts.hasManifestOnDisk
+      });
+      const reconciled = reconcileWorkshopWorkflowState(persisted, readWorkflowFactsForCwd(cwd));
+      deps.onWorkflowChanged?.(cwd, reconciled);
+    } catch {
+      /* auto-checkpoint is non-fatal if synthetic test workspace is read-only */
+    }
+  };
+
+  // 0. `worknerve_workshop_workflow`
+  const workflowDef: DshWorkshopToolDefinition = Object.freeze({
+    name: workshopWorkflowTool,
+    host: 'independent',
+    description:
+      'Read or persist zero-secret Stage A / Evolution onboarding workflow checkpoints (.worknerve/workflow.json) in the active trusted Workshop workspace, automatically reconciled against objective runtime truth (installed adapter, manifest.json on disk, synced business data). Supports action="get" | "update" | "rewind" | "reset".',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['get', 'update', 'rewind', 'reset'],
+          description: 'Workflow checkpoint operation.'
+        },
+        stage: {
+          type: 'string',
+          enum: [...WORKSHOP_WORKFLOW_STAGE_ORDER],
+          description: 'Target stage for update or explicit target stage for rewind.'
+        },
+        selectedTargets: {
+          type: 'array',
+          description: 'Zero-secret selected/probed/excluded platform targets (URL credentials stripped automatically).',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              platform: { type: 'string' },
+              baseUrl: { type: 'string' },
+              status: { type: 'string', enum: ['selected', 'probed', 'excluded'] }
+            },
+            required: ['label'],
+            additionalProperties: false
+          }
+        },
+        excludedTargets: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Platform labels explicitly excluded by the user.'
+        },
+        candidateManifestPath: {
+          type: 'string',
+          description: 'Optional candidate manifest.json path.'
+        },
+        lastDryRunSummary: {
+          type: 'object',
+          properties: {
+            ok: { type: 'boolean' },
+            requirementCount: { type: 'number' },
+            taskCount: { type: 'number' },
+            documentCount: { type: 'number' },
+            checkedAt: { type: 'string' }
+          },
+          required: ['ok'],
+          additionalProperties: false
+        },
+        nextChoices: {
+          type: 'array',
+          description: '2-4 concise numbered choices (< 14 chars label; Option 1 recommended).',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              prompt: { type: 'string' },
+              recommended: { type: 'boolean' }
+            },
+            required: ['label', 'prompt'],
+            additionalProperties: false
+          }
+        },
+        note: {
+          type: 'string',
+          description: 'Concise zero-secret checkpoint history note.'
+        }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    output: {
+      schema: { type: 'string' },
+      render: renderStringToolOutput
+    },
+    async execute(args: unknown) {
+      const startedAt = Date.now();
+      const rec = asRecord(args);
+      const action = asNonEmptyString(rec?.action);
+      if (!action || !['get', 'update', 'rewind', 'reset'].includes(action)) {
+        recordMetric(workshopWorkflowTool, startedAt, false, 'invalid action');
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'invalid-data', message: 'action must be one of: get, update, rewind, reset' }
+        });
+      }
+      const cwd = resolveActiveWorkflowCwd();
+      if (!cwd || !existsSync(cwd)) {
+        recordMetric(workshopWorkflowTool, startedAt, false, 'missing trusted workspace cwd');
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'forbidden', message: 'Active trusted WorkNerve Adapter Workshop workspace CWD is required' }
+        });
+      }
+
+      try {
+        if (action === 'get') {
+          const persisted = readWorkshopWorkflowState(cwd);
+          const reconciled = reconcileWorkshopWorkflowState(persisted, readWorkflowFactsForCwd(cwd));
+          recordMetric(workshopWorkflowTool, startedAt, true, `get ${reconciled.stage}`);
+          return JSON.stringify({
+            ok: true,
+            action: 'get',
+            workspaceCwd: cwd,
+            persistedExists: Boolean(persisted),
+            workflow: reconciled
+          });
+        }
+
+        const requestedStage =
+          rec?.stage !== undefined
+            ? (isValidWorkshopWorkflowStage(rec.stage) ? rec.stage : undefined)
+            : undefined;
+        if (rec?.stage !== undefined && !requestedStage) {
+          recordMetric(workshopWorkflowTool, startedAt, false, 'invalid stage');
+          return JSON.stringify({
+            ok: false,
+            error: { code: 'invalid-data', message: `Invalid workflow stage: ${String(rec.stage)}` }
+          });
+        }
+
+        const factsBefore = readWorkflowFactsForCwd(cwd);
+        const rawTargets: WorkshopWorkflowTarget[] | undefined = Array.isArray(rec?.selectedTargets)
+          ? rec.selectedTargets
+              .map(t => asRecord(t))
+              .filter((t): t is Readonly<Record<string, unknown>> => Boolean(t && asNonEmptyString(t.label)))
+              .map(t => ({
+                label: asNonEmptyString(t.label)!,
+                ...(asNonEmptyString(t.platform) ? { platform: asNonEmptyString(t.platform)! } : {}),
+                ...(sanitizeWorkflowBaseUrl(t.baseUrl) ? { baseUrl: sanitizeWorkflowBaseUrl(t.baseUrl)! } : {}),
+                status: (t.status === 'probed' || t.status === 'excluded' ? t.status : 'selected') as WorkshopWorkflowTarget['status']
+              }))
+          : undefined;
+
+        const rawExcluded: string[] | undefined = Array.isArray(rec?.excludedTargets)
+          ? rec.excludedTargets.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : undefined;
+
+        const rawDryRunRecord = asRecord(rec?.lastDryRunSummary);
+        const rawDryRun: WorkshopWorkflowDryRunSummary | undefined =
+          rawDryRunRecord && typeof rawDryRunRecord.ok === 'boolean'
+            ? {
+                ok: rawDryRunRecord.ok,
+                requirementCount: typeof rawDryRunRecord.requirementCount === 'number' ? rawDryRunRecord.requirementCount : 0,
+                taskCount: typeof rawDryRunRecord.taskCount === 'number' ? rawDryRunRecord.taskCount : 0,
+                documentCount: typeof rawDryRunRecord.documentCount === 'number' ? rawDryRunRecord.documentCount : 0,
+                checkedAt: asNonEmptyString(rawDryRunRecord.checkedAt) ?? nowIso()
+              }
+            : undefined;
+
+        const rawChoices: WorkshopWorkflowChoice[] | undefined = Array.isArray(rec?.nextChoices)
+          ? rec.nextChoices
+              .map((c, idx) => {
+                const cr = asRecord(c);
+                const label = asNonEmptyString(cr?.label);
+                const prompt = asNonEmptyString(cr?.prompt);
+                if (!label || !prompt) return undefined;
+                return {
+                  id: asNonEmptyString(cr?.id) ?? `choice-${idx + 1}`,
+                  label,
+                  prompt,
+                  ...(cr?.recommended === true ? { recommended: true } : {})
+                };
+              })
+              .filter((c): c is WorkshopWorkflowChoice => Boolean(c))
+          : undefined;
+
+        const persisted = mutateWorkshopWorkflowState(cwd, {
+          action: action as 'update' | 'rewind' | 'reset',
+          ...(requestedStage ? { stage: requestedStage } : {}),
+          ...(rawTargets !== undefined ? { selectedTargets: rawTargets } : {}),
+          ...(rawExcluded !== undefined ? { excludedTargets: rawExcluded } : {}),
+          ...(asNonEmptyString(rec?.candidateManifestPath)
+            ? { candidateManifestPath: asNonEmptyString(rec?.candidateManifestPath)! }
+            : {}),
+          ...(rawDryRun ? { lastDryRunSummary: rawDryRun } : {}),
+          ...(rawChoices ? { nextChoices: rawChoices } : {}),
+          ...(asNonEmptyString(rec?.note) ? { note: asNonEmptyString(rec?.note)! } : {}),
+          nowIso,
+          installed: Boolean(factsBefore.installedAdapter),
+          hasManifestOnDisk: factsBefore.hasManifestOnDisk
+        });
+
+        const reconciled = reconcileWorkshopWorkflowState(persisted, readWorkflowFactsForCwd(cwd));
+        deps.onWorkflowChanged?.(cwd, reconciled);
+        recordMetric(workshopWorkflowTool, startedAt, true, `${action} -> ${reconciled.stage}`);
+        return JSON.stringify({
+          ok: true,
+          action,
+          workspaceCwd: cwd,
+          workflow: reconciled
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        recordMetric(workshopWorkflowTool, startedAt, false, msg.slice(0, 120));
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'invalid-data', message: msg }
+        });
+      }
+    }
+  });
+
   // 1. `worknerve_workshop_discover`
   const discoverDef: DshWorkshopToolDefinition = Object.freeze({
     name: workshopDiscoverTool,
@@ -441,6 +713,12 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         },
         bundledSkills: deps.getBundledSkillNames()
       };
+      autoCheckpointWorkflow({
+        action: 'update',
+        stage: 'S0_DISCOVER',
+        advanceOnly: true,
+        note: `Discovered ${plugins.length} SDK plugins`
+      });
       recordMetric(workshopDiscoverTool, startedAt, true, `${plugins.length} plugins`);
       return JSON.stringify(payload);
     }
@@ -495,6 +773,22 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           ...(asNonEmptyString(rec?.version) ? { version: asNonEmptyString(rec?.version)! } : {}),
           ...(rec?.headed === true ? { headed: true } : {})
         });
+        const probeHost = String(summary.targetOriginHost ?? sanitizeWorkflowBaseUrl(url) ?? 'portal');
+        autoCheckpointWorkflow({
+          action: 'update',
+          stage: 'S1_PROBE',
+          advanceOnly: true,
+          mergeTargets: true,
+          selectedTargets: [
+            {
+              label: asNonEmptyString(rec?.label) ?? probeHost,
+              platform: 'portal',
+              ...(sanitizeWorkflowBaseUrl(url) ? { baseUrl: sanitizeWorkflowBaseUrl(url)! } : {}),
+              status: 'probed'
+            }
+          ],
+          note: `Probed portal ${probeHost}`
+        });
         recordMetric(workshopProbePortalTool, startedAt, true, String(summary.targetOriginHost ?? url));
         return JSON.stringify(summary);
       } catch (error) {
@@ -542,6 +836,22 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
             ? { readProbes: rec.readProbes.filter((x): x is string => typeof x === 'string') }
             : {}),
           headed: rec?.mode === 'headed-login'
+        });
+        const probeHost = String(summary.targetOriginHost ?? sanitizeWorkflowBaseUrl(url) ?? 'browser-target');
+        autoCheckpointWorkflow({
+          action: 'update',
+          stage: 'S1_PROBE',
+          advanceOnly: true,
+          mergeTargets: true,
+          selectedTargets: [
+            {
+              label: probeHost,
+              platform: 'browser-portal',
+              ...(sanitizeWorkflowBaseUrl(url) ? { baseUrl: sanitizeWorkflowBaseUrl(url)! } : {}),
+              status: 'probed'
+            }
+          ],
+          note: `Probed browser target ${probeHost}`
         });
         recordMetric(workshopProbeBrowserTool, startedAt, true, String(summary.targetOriginHost ?? url));
         return JSON.stringify(summary);
@@ -1217,6 +1527,26 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         });
       }
 
+      autoCheckpointWorkflow({
+        action: 'update',
+        stage: approvalId ? 'S4_APPROVE' : 'S2_AUTHOR',
+        advanceOnly: true,
+        mergeTargets: true,
+        selectedTargets: finalManifest.topology.map(inst => {
+          const cfgUrl = sanitizeWorkflowBaseUrl(asRecord(inst.scopeConfig)?.baseUrl);
+          return {
+            label: inst.label || inst.sourceInstanceId,
+            platform: inst.pluginId,
+            ...(cfgUrl ? { baseUrl: cfgUrl } : {}),
+            status: 'selected' as const
+          };
+        }),
+        candidateManifestPath: manifestPath,
+        note: approvalId
+          ? `Assembled ${packageId}@${packageVersion} and requested human approval`
+          : `Assembled candidate ${packageId}@${packageVersion}`
+      });
+
       return JSON.stringify({
         ok: true,
         status: approvalId ? 'pending-approval' : 'candidate-unapproved',
@@ -1353,6 +1683,26 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
         validationReport
       });
 
+      autoCheckpointWorkflow({
+        action: 'update',
+        stage: approvalId ? 'S4_APPROVE' : 'S2_AUTHOR',
+        advanceOnly: true,
+        mergeTargets: true,
+        selectedTargets: manifest.topology.map(inst => {
+          const cfgUrl = sanitizeWorkflowBaseUrl(asRecord(inst.scopeConfig)?.baseUrl);
+          return {
+            label: inst.label || inst.sourceInstanceId,
+            platform: inst.pluginId,
+            ...(cfgUrl ? { baseUrl: cfgUrl } : {}),
+            status: 'selected' as const
+          };
+        }),
+        ...(manifestPath ? { candidateManifestPath: manifestPath } : {}),
+        note: approvalId
+          ? `Validated ${manifest.packageId}@${manifest.packageVersion} and requested human approval`
+          : `Validated candidate ${manifest.packageId}@${manifest.packageVersion}`
+      });
+
       recordMetric(
         workshopBuildAdapterTool,
         startedAt,
@@ -1445,6 +1795,34 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
           ...(loadedL2.length > 0 ? { customPlugins: loadedL2.map(item => item.plugin) } : {}),
           ...(Object.keys(inlineSource).length > 0 ? { customModulesSource: inlineSource } : {})
         });
+        if (result.ok) {
+          let requirementCount = 0;
+          let taskCount = 0;
+          let documentCount = 0;
+          let allSourcesOk = result.data.sources.length > 0;
+          for (const src of result.data.sources) {
+            const sRec = asRecord(src);
+            if (sRec?.checkOk === false) allSourcesOk = false;
+            const samples = asRecord(sRec?.samples);
+            if (Array.isArray(samples?.requirements)) requirementCount += samples.requirements.length;
+            if (Array.isArray(samples?.tasks)) taskCount += samples.tasks.length;
+            if (Array.isArray(samples?.documents)) documentCount += samples.documents.length;
+          }
+          autoCheckpointWorkflow({
+            action: 'update',
+            stage: 'S3_DRY_RUN',
+            advanceOnly: true,
+            candidateManifestPath: manifestPath,
+            lastDryRunSummary: {
+              ok: allSourcesOk || requirementCount + taskCount + documentCount > 0,
+              requirementCount,
+              taskCount,
+              documentCount,
+              checkedAt: nowIso()
+            },
+            note: `Dry-run previewed ${result.data.sources.length} sources (req=${requirementCount}, task=${taskCount}, doc=${documentCount})`
+          });
+        }
         recordMetric(
           workshopPreviewCandidateTool,
           startedAt,
@@ -2006,6 +2384,7 @@ export function createWorkshopTools(deps: WorkshopToolsDeps): readonly DshWorksh
   });
 
   const tools: DshWorkshopToolDefinition[] = [
+    workflowDef,
     discoverDef,
     probePortalDef,
     probeBrowserDef,

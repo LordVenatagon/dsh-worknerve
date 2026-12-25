@@ -376,7 +376,7 @@ test('Safeguard 2: explicit foundation.bindWorkshopWorkspace persists across SQL
   }
 });
 
-test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty prompt in pay-core; all 8 tools + compact <400-token context in trusted Workshop)', async () => {
+test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty prompt in pay-core; all 9 tools + compact <400-token context in trusted Workshop)', async () => {
   const root = makeTempDir('wn-ws-scope-s34-');
   let ctx;
   try {
@@ -453,9 +453,10 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
     assert.deepEqual(
       workshopToolKeys,
       [...WORKSHOP_TOOL_NAMES].sort(),
-      'Trusted Adapter Workshop workspace must receive all 8 worknerve_workshop_* tools'
+      'Trusted Adapter Workshop workspace must receive all 9 worknerve_workshop_* tools'
     );
-    assert.equal(workshopToolKeys.length, 8);
+    assert.equal(workshopToolKeys.length, 9);
+    assert.equal(workshopToolKeys.includes('worknerve_workshop_workflow'), true);
 
     // Fail-closed runtime guard: executing a workshop tool with an untrusted exec agent MUST fail closed
     const discoverTool = workshopAgent._tools.get('worknerve_workshop_discover');
@@ -465,7 +466,9 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
     const blockedMsg = typeof blockedExec.error === 'string' ? blockedExec.error : String(blockedExec.error?.message ?? JSON.stringify(blockedExec.error));
     assert.match(blockedMsg, /trusted WorkNerve Adapter Workshop/i);
 
-    // 5) Trusted Workshop workspace gets compact <worknerve-workshop-context> (< 400 tokens, 4 deferred SKILL.md paths, zero secrets)
+    // 5) Trusted Workshop workspace gets compact <worknerve-workshop-context> (< 400 tokens, 5 deferred SKILL.md paths with worknerve-adapter-init first, zero secrets)
+    assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 5);
+    assert.equal(BUNDLED_WORKNERVE_SKILLS[0], 'worknerve-adapter-init');
     const promptText = promptSpec.text({ agent: workshopAgent });
     assert.ok(promptText.startsWith('<worknerve-workshop-context mode="adapter-workshop">'), promptText);
     assert.ok(promptText.endsWith('</worknerve-workshop-context>'), promptText);
@@ -477,6 +480,10 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
         `Workshop context must include deferred SKILL.md path for ${skillName}`
       );
     }
+    assert.ok(
+      promptText.indexOf('worknerve-adapter-init/SKILL.md') < promptText.indexOf('worknerve-platform-inspector/SKILL.md'),
+      'worknerve-adapter-init/SKILL.md must appear first in deferred skills index'
+    );
 
     // Verify secret scrubbing on buildWorkshopWorkspacePromptContext directly
     const scrubbedCtx = buildWorkshopWorkspacePromptContext({

@@ -155,9 +155,99 @@ export type HostArtifactSummary = {
   observedAt: string;
 };
 
+export type WorkshopWorkflowStage =
+  | 'S0_DISCOVER'
+  | 'S1_PROBE'
+  | 'S2_AUTHOR'
+  | 'S3_DRY_RUN'
+  | 'S4_APPROVE'
+  | 'S5_MEMBER_VERIFY'
+  | 'COMPLETED';
+
+export type WorkshopWorkflowTarget = {
+  label: string;
+  platform?: string;
+  baseUrl?: string;
+  status: 'selected' | 'probed' | 'excluded' | string;
+};
+
+export type WorkshopWorkflowChoice = {
+  id: string;
+  label: string;
+  prompt: string;
+  recommended?: boolean;
+};
+
+export type WorkshopWorkflowDryRunSummary = {
+  ok: boolean;
+  requirementCount: number;
+  taskCount: number;
+  documentCount: number;
+  checkedAt: string;
+};
+
+export type WorkshopWorkflowHistoryEntry = {
+  stage: WorkshopWorkflowStage;
+  note: string;
+  at: string;
+};
+
+export type WorkshopWorkflowStepItem = {
+  stage: Exclude<WorkshopWorkflowStage, 'COMPLETED'>;
+  stepNumber: 1 | 2 | 3 | 4 | 5 | 6;
+  label: string;
+  status: 'done' | 'current' | 'pending';
+};
+
+export type WorkshopWorkflowState = {
+  schemaVersion?: string;
+  stage: WorkshopWorkflowStage;
+  persistedStage?: WorkshopWorkflowStage;
+  stepNumber: number;
+  totalSteps: number;
+  stageLabel: string;
+  updatedAt?: string;
+  hasProgress?: boolean;
+  rewound?: boolean;
+  selectedTargets?: readonly WorkshopWorkflowTarget[];
+  excludedTargets?: readonly string[];
+  candidateManifestPath?: string;
+  lastDryRunSummary?: WorkshopWorkflowDryRunSummary | null;
+  nextChoices?: readonly WorkshopWorkflowChoice[];
+  history?: readonly WorkshopWorkflowHistoryEntry[];
+  steps?: readonly WorkshopWorkflowStepItem[];
+  facts?: {
+    installed: boolean;
+    hasManifestOnDisk: boolean;
+    hasSyncedBusinessData: boolean;
+    pendingLoginCount: number;
+  };
+};
+
+export type WorkshopWorkflowSummary = {
+  stage: WorkshopWorkflowStage;
+  stepNumber: number;
+  totalSteps: number;
+  stageLabel: string;
+  hasProgress: boolean;
+  workspaceId?: string;
+  cwd?: string;
+};
+
+export type WorkshopWorkflowResponse = {
+  status?: string;
+  ok?: boolean;
+  trusted: boolean;
+  workspaceId?: string;
+  cwd?: string;
+  installed?: boolean;
+  workflow: WorkshopWorkflowState | null;
+};
+
 export type CapabilitiesPayload = {
   ok?: boolean;
   workshopPluginActive?: boolean;
+  workshopWorkflow?: WorkshopWorkflowSummary | null;
   canRollback?: boolean;
   previousApprovedVersion?: string;
   reachability?: Record<string, ReachabilityInfo>;
@@ -350,7 +440,9 @@ const ENTERPRISE_SSE_REFRESH_EVENTS = [
   'revoked',
   'subject-switched',
   'credential-resolved',
-  'approval-resolved'
+  'approval-resolved',
+  'workflow-changed',
+  'workshop-workflow'
 ] as const;
 
 const ENTERPRISE_SSE_EVENTS = ['message', ...ENTERPRISE_SSE_REFRESH_EVENTS] as const;

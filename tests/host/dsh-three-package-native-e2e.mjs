@@ -271,7 +271,12 @@ export async function apply(ctx) {
               at: Date.now(),
               toolNames,
               workshopToolNames: toolNames.filter(n => n.startsWith('worknerve_workshop_')),
-              rawHasBundledSkills: raw.includes('worknerve-platform-inspector') && raw.includes('worknerve-adapter-builder'),
+              rawHasBundledSkills:
+                raw.includes('worknerve-adapter-init') &&
+                raw.includes('worknerve-platform-inspector') &&
+                raw.includes('worknerve-adapter-builder') &&
+                raw.includes('worknerve-adapter-evolution') &&
+                raw.includes('worknerve-member-onboarding'),
               rawHasWorkshopContext: raw.includes('<worknerve-workshop-context'),
               latestRuntimeHasBizContext: latestRuntime.includes('<worknerve-business-context'),
               latestRuntimeSnippet: latestRuntime.slice(0, 1400)
@@ -686,13 +691,14 @@ export async function apply(ctx) {
   const afterWorkshopCall = await waitControl(b => b.calls.length > beforeWorkshopCalls);
   const wsCall = afterWorkshopCall.calls.at(-1);
   assert.ok(
-    wsCall.toolNames.includes('worknerve_workshop_discover'),
-    `Workshop workspace MUST expose worknerve_workshop_discover, got: ${wsCall.toolNames.join(',')}`
+    wsCall.toolNames.includes('worknerve_workshop_discover') &&
+      wsCall.toolNames.includes('worknerve_workshop_workflow'),
+    `Workshop workspace MUST expose worknerve_workshop_discover & worknerve_workshop_workflow, got: ${wsCall.toolNames.join(',')}`
   );
   assert.equal(
     wsCall.workshopToolNames.length,
-    8,
-    `Workshop workspace MUST expose all 8 worknerve_workshop_* tools, got: ${wsCall.workshopToolNames.join(',')}`
+    9,
+    `Workshop workspace MUST expose all 9 worknerve_workshop_* tools, got: ${wsCall.workshopToolNames.join(',')}`
   );
   assert.equal(
     wsCall.rawHasWorkshopContext,
@@ -704,7 +710,7 @@ export async function apply(ctx) {
     true,
     'Workshop workspace MUST include deferred bundled skills index'
   );
-  console.log(`[5b/6] Strict workspace isolation verified: Adapter 工作坊 workspace has empty composer + all 8 workshop tools + <worknerve-workshop-context> (${elapsed()})`);
+  console.log(`[5b/6] Strict workspace isolation verified: Adapter 工作坊 workspace has empty composer + all 9 workshop tools + <worknerve-workshop-context> (${elapsed()})`);
 
   // Step 6: Restart DSH on same DSH_HOME -> verify ALL 3 independent plugins show up in DSH `插件 -> 已安装插件`!
   await browser.close();

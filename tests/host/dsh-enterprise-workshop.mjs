@@ -645,6 +645,8 @@ try {
     assert.deepEqual(skillNames, [
       'worknerve-adapter-builder',
       'worknerve-adapter-evolution',
+      'worknerve-adapter-init',
+      'worknerve-member-onboarding',
       'worknerve-platform-inspector'
     ]);
 

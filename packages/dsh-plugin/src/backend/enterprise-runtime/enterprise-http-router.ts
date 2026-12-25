@@ -44,6 +44,24 @@ export type WorkshopWorkspacesHttpPayload = Readonly<{
   boundWorkspaces: readonly WorkshopBoundWorkspaceSummary[];
   candidates: readonly WorkshopRepoCandidateSummary[];
 }>;
+export type WorkshopWorkflowSummaryHttpPayload = Readonly<{
+  stage: string;
+  stepNumber: number;
+  totalSteps: 6;
+  stageLabel: string;
+  hasProgress: boolean;
+}>;
+export type WorkshopWorkflowHttpPayload =
+  | Readonly<{ ok: true; status: 'ok'; trusted: false; workflow: null }>
+  | Readonly<{
+      ok: true;
+      status: 'ok';
+      trusted: true;
+      workspaceId?: string;
+      cwd: string;
+      installed: boolean;
+      workflow: Readonly<Record<string, unknown>>;
+    }>;
 
 const asRecord = (v: unknown): Readonly<Record<string, unknown>> | undefined =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Readonly<Record<string, unknown>>) : undefined;
@@ -138,6 +156,23 @@ export type EnterpriseHttpRouterDeps = Readonly<{
     | Readonly<{ ok: true; workspace: WorkshopWorkspaceRecord; workspaceId?: string }>
     | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>
   >;
+  getCapabilitiesWorkshopWorkflow: (subject: string) => WorkshopWorkflowSummaryHttpPayload | null;
+  getWorkshopWorkflowPayload: (input: Readonly<{ cwd?: string; workspaceId?: string; subject: string }>) => WorkshopWorkflowHttpPayload;
+  mutateWorkshopWorkflowPayload: (input: Readonly<{
+    cwd?: string;
+    workspaceId?: string;
+    action: 'rewind' | 'reset';
+    targetStage?: string;
+    note?: string;
+    subject: string;
+  }>) =>
+    | Readonly<{ ok: true; payload: WorkshopWorkflowHttpPayload }>
+    | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
+  onAdapterApprovedAndInstalled?: (params: Readonly<{
+    manifest: TrustedAssetPackageManifest;
+    workspaceCwd?: string;
+    subject: string;
+  }>) => void;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
@@ -199,13 +234,39 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     }));
   };
 
+  const isLoopbackHostname = (hostname: string): boolean => {
+    const norm = hostname.trim().toLowerCase();
+    return norm === '127.0.0.1' || norm === 'localhost' || norm === '[::1]' || norm === '::1';
+  };
+
+  const isLoopbackEquivalentOriginAndHost = (originHeader: string, hostHeader: string): boolean => {
+    try {
+      const originUrl = new URL(originHeader);
+      if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+      if (originUrl.username || originUrl.password) return false;
+      const hostUrl = new URL(`${originUrl.protocol}//${hostHeader.trim()}`);
+      if (hostUrl.username || hostUrl.password || hostUrl.pathname !== '/' || hostUrl.search || hostUrl.hash) {
+        return false;
+      }
+      if (!isLoopbackHostname(originUrl.hostname) || !isLoopbackHostname(hostUrl.hostname)) {
+        return false;
+      }
+      const defaultPort = originUrl.protocol === 'https:' ? '443' : '80';
+      const originPort = originUrl.port || defaultPort;
+      const hostPort = hostUrl.port || defaultPort;
+      return originPort === hostPort;
+    } catch {
+      return false;
+    }
+  };
+
   const verifyPostCsrfAndOrigin = (
     request: any,
     requireOwnerHeader: boolean
   ): Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }> => {
     const hasOwnerHeader = request.headers?.['x-worknerve-owner-action'] === '1';
     const hasControlHeader = request.headers?.['x-worknerve-control'] === '1';
-    if (!hasOwnerHeader && !hasControlHeader) {
+    if (requireOwnerHeader ? !hasOwnerHeader : (!hasOwnerHeader && !hasControlHeader)) {
       return {
         ok: false,
         error: requireOwnerHeader
@@ -223,6 +284,11 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
         }
         return { ok: true };
       }
+      // Loopback host equivalence (`127.0.0.1` <-> `localhost` <-> `[::1]` on exact same port)
+      // when X-WorkNerve-Owner-Action / X-WorkNerve-Control custom header is verified.
+      if (typeof host === 'string' && host.length > 0 && isLoopbackEquivalentOriginAndHost(originHeader, host)) {
+        return { ok: true };
+      }
       if (typeof secFetch === 'string' && secFetch === 'cross-site') {
         return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
       }
@@ -232,6 +298,16 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       return { ok: false, error: 'Origin mismatch rejected' };
     }
     if (typeof secFetch === 'string' && secFetch !== 'same-origin' && secFetch !== 'none') {
+      const referer = request.headers?.referer;
+      if (typeof referer === 'string' && typeof host === 'string' && host.length > 0) {
+        try {
+          if (isLoopbackEquivalentOriginAndHost(new URL(referer).origin, host)) {
+            return { ok: true };
+          }
+        } catch {
+          /* ignore malformed referer */
+        }
+      }
       return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
     }
     return { ok: true };
@@ -282,12 +358,15 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       ...(f.groupKey ? { groupKey: f.groupKey } : {}), ...(f.targetId ? { targetId: f.targetId } : {})
     }));
 
+    const workshopWorkflow = deps.getCapabilitiesWorkshopWorkflow(subject);
+
     if (!grant) {
       return Object.freeze({
         ok: true, authorized: false, currentSubject: subject, availableSubjects: deps.listAvailableSubjects(),
         workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys,
         openFeedback, perceptionRules: Object.freeze([]), quarantines: Object.freeze(quarantines),
         hostArtifacts: Object.freeze([]), sources: Object.freeze([]),
+        ...(workshopWorkflow ? { workshopWorkflow } : {}),
         installation: Object.freeze({
           installed: Boolean(enterprisePkg),
           ...(enterprisePkg ? { enterprise: Object.freeze({ packageId: enterprisePkg.packageId, packageVersion: enterprisePkg.packageVersion, digest: enterprisePkg.digest }) } : {}),
@@ -308,7 +387,9 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     if (!capRes.ok) {
       return Object.freeze({
         ok: false, authorized: false, currentSubject: subject, availableSubjects: deps.listAvailableSubjects(),
-        workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys, error: capRes.error
+        workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys,
+        ...(workshopWorkflow ? { workshopWorkflow } : {}),
+        error: capRes.error
       });
     }
     const rulesRes = deps.foundation.listPerceptionRules(subject, grant.accessEpoch, grant.generation);
@@ -335,6 +416,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       ok: true, authorized: true, ...capRes.value, adapterDetails, currentSubject: subject,
       availableSubjects: deps.listAvailableSubjects(), workshopPluginActive, canRollback,
       reachability, sourceSyncStates, availableGroupKeys,
+      ...(workshopWorkflow ? { workshopWorkflow } : {}),
       openFeedback: Object.freeze(openFeedback),
       perceptionRules: Object.freeze(perceptionRules),
       quarantines: Object.freeze(quarantines),
@@ -384,6 +466,79 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
   registerGetRoute(`${enterpriseBasePath}/capabilities`, async (req, res, subject) => sendJson(res, buildCapabilitiesHttpPayload(subject, await deps.checkTopologyReachability({ force: isFresh(req) })), 200));
   registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => sendJson(res, { ok: true, metrics: deps.snapshotMetrics() }, 200));
   registerGetRoute(`${enterpriseBasePath}/workshop/workspaces`, (_req, res) => sendJson(res, deps.listWorkshopWorkspacesPayload(), 200));
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${enterpriseBasePath}/workshop/workflow`,
+    handler: async (request: any, response: any) => {
+      try {
+        const allowed = admit(request);
+        if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+
+        if (request.method === 'GET') {
+          const subject = resolveRequestSubject(request, undefined, deps.getDefaultSubject());
+          let cwd: string | undefined;
+          let workspaceId: string | undefined;
+          try {
+            const reqUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
+            cwd = asNonEmptyString(reqUrl.searchParams.get('cwd'));
+            workspaceId = asNonEmptyString(reqUrl.searchParams.get('workspaceId'));
+          } catch {
+            /* malformed query fails closed below */
+          }
+          const payload = deps.getWorkshopWorkflowPayload({
+            ...(cwd ? { cwd } : {}),
+            ...(workspaceId ? { workspaceId } : {}),
+            subject
+          });
+          return sendJson(response, payload, 200);
+        }
+
+        if (request.method === 'POST') {
+          const csrfCheck = verifyPostCsrfAndOrigin(request, true);
+          if (!csrfCheck.ok) {
+            return sendJson(response, { ok: false, code: 'forbidden', error: csrfCheck.error }, 403);
+          }
+          const body = await readBoundedJsonBody(request);
+          const subject = resolveRequestSubject(request, body, deps.getDefaultSubject());
+          const rawAction = asNonEmptyString(body.action);
+          if (rawAction !== 'rewind' && rawAction !== 'reset') {
+            return sendJson(
+              response,
+              { ok: false, error: { code: 'invalid-data', message: 'action must be "rewind" or "reset"' } },
+              400
+            );
+          }
+          const workspaceId = asNonEmptyString(body.workspaceId);
+          const cwd = asNonEmptyString(body.cwd) ?? asNonEmptyString(body.workspacePath);
+          const targetStage = asNonEmptyString(body.targetStage) ?? asNonEmptyString(body.stage);
+          const note = asNonEmptyString(body.note);
+          const outcome = deps.mutateWorkshopWorkflowPayload({
+            ...(cwd ? { cwd } : {}),
+            ...(workspaceId ? { workspaceId } : {}),
+            action: rawAction,
+            ...(targetStage ? { targetStage } : {}),
+            ...(note ? { note } : {}),
+            subject
+          });
+          if (!outcome.ok) {
+            return sendJson(response, { ok: false, trusted: false, error: outcome.error }, outcome.status);
+          }
+          deps.notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+          return sendJson(response, outcome.payload, 200);
+        }
+
+        return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+      } catch (err) {
+        deps.logError(`${String(request?.method ?? 'HTTP')} ${enterpriseBasePath}/workshop/workflow`, err);
+        const status = request?.method === 'POST' ? 400 : 503;
+        const code = request?.method === 'POST' ? 'invalid-data' : 'unavailable';
+        if (!response.destroyed) {
+          sendJson(response, { ok: false, code, error: err instanceof Error ? err.message : code }, status);
+        }
+      }
+    }
+  }));
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/workshop/open-workspace`, async (body, res) => {
     const workspaceId = asNonEmptyString(body.workspaceId);
@@ -558,6 +713,13 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
         customModulesSource: entry.customModulesSource, validationReport: entry.validationReport,
         packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
       });
+      if (outcome.ok) {
+        deps.onAdapterApprovedAndInstalled?.({
+          manifest: entry.manifest,
+          ...(activeWsCwd ? { workspaceCwd: activeWsCwd } : {}),
+          subject
+        });
+      }
       entry.resolve({ ok: outcome.ok, approved: outcome.ok, ...('packaged' in outcome && outcome.packaged ? { packaged: outcome.packaged } : {}), ...(!outcome.ok ? { reason: outcome.error.message } : {}) });
       return sendJson(res, { ...outcome, approvalId, approved: outcome.ok }, outcome.ok ? 200 : 400);
     }
@@ -582,6 +744,13 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       customModulesSource: deps.lifecycle.customModulesSourceByDigest.get(approvedDigest),
       validationReport, packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
     });
+    if (outcome.ok) {
+      deps.onAdapterApprovedAndInstalled?.({
+        manifest,
+        ...(explicitWsCwd ? { workspaceCwd: explicitWsCwd } : {}),
+        subject
+      });
+    }
     sendJson(res, { ...outcome, approved: outcome.ok }, outcome.ok ? 200 : 400);
   });
 
@@ -692,6 +861,13 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       validationReport: deps.lifecycle.latestValidationReportByDigest.get(digest),
       packageAsPlugin: body.packageAsPlugin !== false, registerInProfile: body.registerInProfile !== false
     });
+    if (outcome.ok) {
+      deps.onAdapterApprovedAndInstalled?.({
+        manifest,
+        ...(ownerWsCwd ? { workspaceCwd: ownerWsCwd } : {}),
+        subject
+      });
+    }
     sendJson(res, outcome, outcome.ok ? 200 : 400);
   });
 

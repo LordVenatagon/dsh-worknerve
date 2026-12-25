@@ -51,6 +51,7 @@ import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
 import { createOmniBar, type ExternalPromptSignal, type OmniMapAction } from './omniBar.ts';
 import type { ApplyCandidateResult } from './SetupTargetCard.ts';
 import { createStageBLoginCard } from './StageBLoginCard.ts';
+import type { WorkshopWorkflowSummary } from './useConnectionCapabilities.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
@@ -88,6 +89,7 @@ interface Props {
   externalPromptSignal?: ExternalPromptSignal;
   workshopInstalled?: boolean;
   workshopPluginActive?: boolean;
+  workshopWorkflow?: WorkshopWorkflowSummary;
   workshopOverlay?: unknown;
   adapterBadge?: AdapterTriggerBadge;
   showStageBOnboarding?: boolean;
@@ -116,7 +118,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp, enterpriseEmptyPending, viewerKey, activeViewerKeyRef }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopWorkflow, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp, enterpriseEmptyPending, viewerKey, activeViewerKeyRef }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -710,13 +712,24 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                     'data-workshop-plugin-inactive': ''
                   }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）')),
                 h('div', { className: 'wn-welcome-actions' },
-                  workshopPluginActive !== false && h('button', {
-                    type: 'button',
-                    className: 'wn-primary wn-welcome-cta',
-                    'data-open-workshop-panel': '',
-                    'data-start-workshop-chat': '',
-                    onClick: () => handleOpenWorkshopPanel()
-                  }, msg('打开 Adapter 工作坊工作区')),
+                  workshopPluginActive !== false && (() => {
+                    const hasWorkflowResume = Boolean(
+                      workshopWorkflow?.hasProgress && workshopWorkflow.stage !== 'COMPLETED'
+                    );
+                    const ctaLabel = hasWorkflowResume && workshopWorkflow
+                      ? (language === 'en'
+                          ? `Resume Adapter Setup (Step ${workshopWorkflow.stepNumber}/${workshopWorkflow.totalSteps})`
+                          : `继续 Adapter 初始化（步骤 ${workshopWorkflow.stepNumber}/${workshopWorkflow.totalSteps}）`)
+                      : msg('打开 Adapter 工作坊工作区');
+                    return h('button', {
+                      type: 'button',
+                      className: 'wn-primary wn-welcome-cta',
+                      'data-open-workshop-panel': '',
+                      'data-start-workshop-chat': '',
+                      ...(hasWorkflowResume && workshopWorkflow ? { 'data-workshop-resume-stage': workshopWorkflow.stage } : {}),
+                      onClick: () => handleOpenWorkshopPanel()
+                    }, ctaLabel);
+                  })(),
                   handleOpenWorkshop && h('button', {
                     type: 'button',
                     className: 'wn-welcome-secondary',
