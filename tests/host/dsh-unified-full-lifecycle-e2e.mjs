@@ -1027,6 +1027,8 @@ export async function apply(ctx) {
   const omniInput = page.locator('[data-omni-input]').first();
   await expect(omniInput).toBeVisible({ timeout: 10_000 });
   await omniInput.fill('帮我检查 pay-core 代码改动并跑单测');
+  await page.locator('[data-omni-send]').first().click();
+  await expect(page.locator('[data-omni-reply]').first()).toBeVisible({ timeout: 10_000 });
   const routePill = page.locator('[data-omni-route-pill]').first();
   await expect(routePill).toHaveAttribute('data-route-intent', 'code-execution', { timeout: 10_000 });
   await expect(routePill).toContainText('pay-core', { timeout: 10_000 });
@@ -1041,13 +1043,34 @@ export async function apply(ctx) {
   await expect(page.locator('body')).toContainText('FULL_E2E_OK', { timeout: 10_000 });
   await page.waitForTimeout(200);
 
+  // Also start a brand-new UNBOUND ordinary session in `pay-core` so 4D recognition discovers `PAY-2026-01` purely from the real git branch!
+  await page.getByRole('button', { name: '新建会话' }).first().click();
+  const unboundComposer = page.locator('[data-composer-input="true"]').first();
+  await expect(unboundComposer).toBeVisible({ timeout: 10_000 });
+  const wsSwitchBtn = page.getByRole('button', { name: '选择工作区' }).first();
+  if (await wsSwitchBtn.isVisible().catch(() => false)) {
+    const label = (await wsSwitchBtn.textContent()) ?? '';
+    if (!label.includes('pay-core')) {
+      await wsSwitchBtn.click();
+      await page.getByRole('menuitem', { name: /pay-core/ }).first().click().catch(async () => {
+        await page.getByText('pay-core').first().click();
+      });
+    }
+  }
+  const callsBeforeUnbound = (await (await context.request.get(`${origin}/__full_control`)).json()).calls.length;
+  await unboundComposer.click();
+  await page.keyboard.type('查看当前分支改动情况');
+  await page.keyboard.press('Enter');
+  await waitControl(b => b.calls.length > callsBeforeUnbound);
+  await page.waitForTimeout(200);
+
   // Query 4D Global Session Recognition!
   const recogRes = await apiGet('/__worknerve_next/session-recognition');
   assert.equal(recogRes.status, 200, JSON.stringify(recogRes));
   const gitHit = (recogRes.body.items ?? []).find(
-    it => it.gitBranch === 'feat/PAY-2026-01-settlement' && it.suggestedTarget?.id === 'PAY-2026-01'
+    it => it.gitBranch === 'feat/PAY-2026-01-settlement' && it.suggestedTarget?.id === 'PAY-2026-01' && it.alreadyBound === false
   );
-  assert.ok(gitHit, `Expected 4D git-branch session recognition hit, got: ${JSON.stringify(recogRes.body)}`);
+  assert.ok(gitHit, `Expected unbound 4D git-branch session recognition hit, got: ${JSON.stringify(recogRes.body)}`);
   assert.equal(gitHit.alreadyBound, false, '4D recognition must NEVER silently auto-bind before user confirmation');
   assert.ok(gitHit.reasons.some(r => r.includes('feat/PAY-2026-01-settlement')));
 

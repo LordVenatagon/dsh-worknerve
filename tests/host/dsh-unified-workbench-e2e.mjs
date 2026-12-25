@@ -619,17 +619,19 @@ try {
   await expect(page.locator('[data-mp-app]')).toContainText('PAY-2026-01 渠道切流容灾设计文档');
   await page.keyboard.press('Escape');
 
-  const connBtn = mapApp.locator('button.wn-sync');
+  // Unified single Adapter entry (duplicate 企业数据 dropdown removed!)
+  const connBtn = mapApp.locator('button[data-open-workshop]');
+  await expect(connBtn).toContainText('Adapter');
   await connBtn.click();
-  const dataDialog = page.locator('[data-pane].pop-data');
-  await expect(dataDialog).toBeVisible({ timeout: 5_000 });
-  await expect(dataDialog).toContainText('企业 Adapter');
-  const consoleLink = dataDialog.locator('[data-enterprise-console]');
-  await expect(consoleLink).toHaveAttribute('href', '/__worknerve_enterprise/console');
-  console.log(`[6/7] Ctrl+K search + Inspector + Connection Owner Console link verified (${elapsed()})`);
+  const adapterPop = page.locator('[data-workshop-studio]');
+  await expect(adapterPop).toBeVisible({ timeout: 5_000 });
+  await expect(adapterPop).toContainText('corp.unified.workbench.substrate');
+  console.log(`[6/7] Ctrl+K search + Inspector + unified Adapter popover verified (${elapsed()})`);
 
-  // Step 7: Click Revoke from Workbench UI -> fail-closed across BOTH NextGen & Enterprise Workshop, then re-grant!
-  await dataDialog.locator('#mp-revoke-btn').click();
+  // Step 7: Trigger LeaveSpace/Revoke from unified Adapter popover -> fail-closed across BOTH NextGen & Enterprise Workshop, then re-grant!
+  await adapterPop.locator('[data-adapter-governance] summary').click();
+  await adapterPop.locator('[data-leave-space]').click();
+  await adapterPop.locator('[data-confirm-leave-space]').click();
   const revokedPanel = page.locator('[data-mp-state="revoked"]');
   await expect(revokedPanel).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('body')).not.toContainText('支付渠道自动切流与对账闭环');
@@ -641,22 +643,17 @@ try {
   assert.equal(gRes.status(), 403, 'Enterprise graph must fail closed on revoke');
   assert.equal(lRes.status(), 403, 'Adapter layers must fail closed on revoke');
 
-  // Re-grant -> reconnect -> live sync from workbench UI -> verifies atomic purge & credential wipe + full recovery!
+  // Re-grant -> reconnect -> public sources auto-sync in background while authenticated sources stay fail-closed!
   await revokedPanel.locator('[data-mp-grant]').click();
   const grantedPanel = page.locator('[data-mp-state="granted"]');
   await expect(grantedPanel).toBeVisible({ timeout: 10_000 });
   await grantedPanel.locator('[data-mp-reconnect]').click();
   await expect(mapApp).toBeVisible({ timeout: 10_000 });
-  await expect(mapApp.locator('button.wn-sync')).toContainText('企业数据');
-  // Revocation also wiped personal credentials; clicking "同步企业数据源" syncs public sources immediately
-  // while authenticated sources stay fail-closed until credentials are re-bound.
-  await mapApp.locator('button.wn-sync').click();
-  await expect(dataDialog).toBeVisible({ timeout: 5_000 });
-  await dataDialog.locator('#mp-next-btn').click();
+  await expect(mapApp.locator('button[data-open-workshop]')).toContainText('Adapter');
   await expect(mapApp).toContainText('PAY-2026-01 渠道切流容灾设计文档', { timeout: 10_000 });
   await expect(mapApp).not.toContainText('支付渠道自动切流与对账闭环');
 
-  // Re-bind personal credentials via Owner Console API & sync again -> full authenticated recovery!
+  // Re-bind personal credentials via API -> automatic background sync recovers authenticated requirements with ZERO manual sync click!
   const rebindRes = await page.evaluate(async () => {
     const r = await fetch('/__worknerve_enterprise/owner/credential', {
       method: 'POST',
@@ -666,11 +663,8 @@ try {
     return r.status;
   });
   assert.equal(rebindRes, 200);
-  await mapApp.locator('button.wn-sync').click();
-  await expect(dataDialog).toBeVisible({ timeout: 5_000 });
-  await dataDialog.locator('#mp-next-btn').click();
   await expect(mapApp).toContainText('支付渠道自动切流与对账闭环', { timeout: 15_000 });
-  console.log(`[7/7] Atomic fail-closed revocation, credential wipe, re-grant & live re-sync verified (${elapsed()})`);
+  console.log(`[7/7] Atomic fail-closed revocation, credential wipe, re-grant & automatic background re-sync verified (${elapsed()})`);
 
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join(' | ')}`);
   assert.equal(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join(' | ')}`);

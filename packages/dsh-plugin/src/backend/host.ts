@@ -13,7 +13,7 @@ import {
   sourceCommandIdentity
 } from './synthetic-source.ts';
 import type { EnterpriseWorkbenchBridge } from './enterprise-workshop-host.ts';
-import { createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
+import { analyzeEnterpriseAskMap, createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { registerNextGenRoutes } from './nextgen-host.ts';
 
@@ -481,6 +481,35 @@ export async function installWorkbenchWithEnterprise(
     if (!native) return send(response, { ok: false, confirmedCount: 0, results: [] }, 400);
     const outcome = await native.confirmRecognitions(list as any);
     return send(response, outcome, outcome.ok ? 200 : 400);
+  });
+
+  // In-Place Map Q&A + Synchronized Map Reaction (`POST /__worknerve_next/ask-map`)
+  register(nextBase + '/ask-map', async (request: any, response: any) => {
+    const allowed = admit(request);
+    if (!allowed.ok) return send(response, { status: 'unavailable', reason: 'unauthorized' }, allowed.status);
+    if (request.method !== 'POST' || !sameOriginOrLocalOwner(request)) return send(response, { status: 'unavailable', reason: 'forbidden' }, 403);
+    if (!enterprise.isAuthorized()) return send(response, { status: 'unavailable', reason: 'grant-required' }, 403);
+    const body = await readJson(request);
+    const prompt = typeof body.prompt === 'string'
+      ? body.prompt
+      : typeof body.text === 'string'
+        ? body.text
+        : '';
+    const focusedReqId = typeof body.focusedReqId === 'string' && body.focusedReqId.trim().length > 0
+      ? body.focusedReqId.trim()
+      : undefined;
+    const locale = body.locale === 'en' ? 'en' : 'zh';
+    const outcome = native
+      ? await native.askMap({ prompt, ...(focusedReqId ? { focusedReqId } : {}), locale })
+      : analyzeEnterpriseAskMap(enterprise, { prompt, ...(focusedReqId ? { focusedReqId } : {}), locale }, null);
+    if (!outcome.ok) {
+      return send(
+        response,
+        { status: 'unavailable', reason: outcome.reason === 'revoked' ? 'grant-required' : 'unavailable' },
+        403
+      );
+    }
+    return send(response, outcome, 200);
   });
 
   // Two-Tier Workspace Routing (`observation` -> WorkNerve 业务观察; `code-execution` -> matched project repo)

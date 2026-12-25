@@ -665,7 +665,7 @@ try {
   await page.getByRole('button', { name: '需求动态', exact: true }).click();
   const mapApp = page.locator('[data-mp-app]');
   await expect(mapApp).toBeVisible({ timeout: 15_000 });
-  await expect(mapApp.locator('button.wn-sync')).toContainText('企业数据');
+  await expect(mapApp.locator('button.wn-sync')).toContainText('Adapter');
   await expect(mapApp).not.toContainText('演示变化');
   await expect(mapApp.locator('.wn-mine-demo')).toHaveCount(0);
 
@@ -680,9 +680,8 @@ try {
 
   // === ROUND 2: Live Reschedule + New Blocker + New Incident INC-901 + Hotfix MR + Confluence v2 ===
   round = 2;
-  // Trigger sync directly from the Workbench UI connection menu (no page reload!)
-  await mapApp.locator('button.wn-sync').click();
-  await page.locator('[data-pane].pop-data #mp-next-btn').click();
+  // Background sync propagates reschedule + new incident live via SSE (zero manual UI sync button!)
+  assert.equal((await ownerPost('/owner/sync', {})).status, 200);
   // Wait for SSE to advance the workspace & show reschedule + new incident live
   await expect(mapApp).toContainText('改期 1', { timeout: 15_000 });
   const ws2 = (await getJson('/__worknerve_next/workspace')).body.snapshot;

@@ -468,40 +468,43 @@ export async function apply(ctx) {
   await navBtn.click();
   await page.locator('[data-mp-grant]').click();
 
+  // First-run centered Atlas welcome canvas shows 1-click primary CTA with ZERO copy-paste prompt cards!
+  await expect(page.locator('[data-start-workshop-chat]').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-mp-app]')).not.toContainText('一键复制对话构建指令');
+
+  // Open calm 340px Adapter popover from single unified topbar trigger
+  await page.locator('[data-open-workshop]').first().click();
   const drawer = page.locator('[data-workshop-studio]');
   await expect(drawer).toBeVisible({ timeout: 15_000 });
-  // Must have ZERO copy-paste prompt cards!
-  await expect(drawer).not.toContainText('一键复制对话构建指令');
-  await expect(drawer.locator('[data-start-workshop-chat]')).toBeVisible();
-
-  await drawer.locator('[data-studio-tab="adapter"]').click();
   const candCard = drawer.locator('[data-candidate-pkg="enterprise.acme.native"]');
   await expect(candCard).toBeVisible({ timeout: 10_000 });
   await candCard.locator('[data-studio-approve="enterprise.acme.native"]').click();
 
-  // Verify 3rd independent DSH plugin `@worknerve-enterprise/acme-native` was packaged & registered in profile!
+  // Expand transparent Adapter contents disclosure & verify 3rd independent DSH plugin `@worknerve-enterprise/acme-native`
+  await drawer.locator('summary', { hasText: '查看 Adapter 包含的能力与规则' }).click();
   const installedPluginBadge = drawer.locator('[data-installed-plugin-badge]');
   await expect(installedPluginBadge).toContainText('@worknerve-enterprise/acme-native', { timeout: 10_000 });
   assert.equal(existsSync(join(profileDir, 'node_modules', '@worknerve-enterprise', 'acme-native', 'host.js')), true);
 
-  // Verify transparent Adapter contents view
-  await drawer.locator('[data-studio-tab="adapter"]').click();
   const detailsCard = drawer.locator('[data-adapter-details-card]');
   await expect(detailsCard).toContainText('自研需求门户');
   await expect(detailsCard).toContainText('代码提交/分支编号关联需求');
   await expect(detailsCard).toContainText('支付核心仓提交必须包含需求编号');
   await expect(detailsCard).toContainText('支付交付证据层');
 
-  // Bind portal-main Auth-B cookie in Tab 1 UI
-  await drawer.locator('[data-studio-tab="sources"]').click();
+  // Bind portal-main Auth-B cookie inline (expand login row -> save -> auto-syncs in background!)
   const portalCard = drawer.locator('[data-source-card="portal-main"]');
-  await portalCard.locator('[data-cred-input="portal-main"]').fill(PORTAL_COOKIE);
+  const portalInput = portalCard.locator('[data-cred-input="portal-main"]');
+  if (!(await portalInput.isVisible().catch(() => false))) {
+    await portalCard.getByRole('button', { name: /登录|已过期|已连接/ }).first().click();
+  }
+  await portalInput.fill(PORTAL_COOKIE);
   await portalCard.locator('[data-cred-save="portal-main"]').click();
-  await expect(portalCard).toContainText(/✓ (就绪|已配置)/, { timeout: 10_000 });
+  await expect(portalCard).toContainText(/已连接|✓ (就绪|已配置)/, { timeout: 10_000 });
   console.log(`[2/6] Approved & packaged 3rd independent DSH plugin @worknerve-enterprise/acme-native + transparent contents verified (${elapsed()})`);
 
   // Step 3: Return to chat -> test ALL 3 conversational credential channels (env, file+delete, inline masked prompt dialog!)
-  await drawer.locator('[data-studio-go-chat]').click();
+  await page.locator('[data-exit-workspace]').first().click();
   const composer = page.locator('[data-composer-input="true"]').first();
   await expect(composer).toBeVisible({ timeout: 10_000 });
 
@@ -576,7 +579,7 @@ export async function apply(ctx) {
   await expect(briefBound).toBeVisible({ timeout: 10_000 });
   await expect(briefBound).toContainText('支付渠道自动切流与对账闭环');
   await expect(briefBound).toContainText('TASK-PAY-101');
-  await expect(briefBound).toContainText('已自动注入本会话上下文');
+  await expect(briefBound).toContainText('已自动注入上下文');
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, 'native-right-sidebar-brief.png') });
   }

@@ -59,6 +59,1091 @@ const OBSERVATION_WORKSPACE_TITLE = 'WorkNerve 业务观察';
 const MAX_CONTEXT_CHARS = 7500;
 const MAX_LINKS_PER_SESSION = 16;
 
+export type AskMapHighlight = Readonly<{
+  kind: 'requirement' | 'task' | 'standalone-task' | 'document' | 'event';
+  id: string;
+  requirementId?: string;
+  title: string;
+  badge?: string;
+}>;
+
+export type AskMapAction =
+  | Readonly<{
+      kind: 'focus-target';
+      target: Readonly<{
+        kind: 'requirement' | 'task' | 'phase' | 'document' | 'event';
+        id: string;
+        req?: string;
+      }>;
+      openInspector?: boolean;
+      label: string;
+    }>
+  | Readonly<{ kind: 'apply-scope'; scope: 'risk' | 'mine' | 'recent'; label: string }>
+  | Readonly<{ kind: 'apply-filter'; filter: 'active' | 'completed' | 'all'; label: string }>
+  | Readonly<{ kind: 'open-standalone'; taskId?: string; label: string }>
+  | Readonly<{ kind: 'reset'; label: string }>
+  | Readonly<{ kind: 'none' }>;
+
+export type AskMapSuggestedWorkspace = Readonly<{
+  intent: 'observation' | 'code-execution';
+  workspaceId: string;
+  workspaceTitle: string;
+  workspacePath?: string;
+  reason: string;
+  alternatives: readonly Readonly<{ id: string; title: string; path?: string }>[];
+}>;
+
+export type AskMapRequest = Readonly<{
+  prompt: string;
+  focusedReqId?: string;
+  locale?: 'zh' | 'en';
+}>;
+
+export type AskMapResponse = Readonly<{
+  ok: true;
+  answer: string;
+  highlights: readonly AskMapHighlight[];
+  mapAction: AskMapAction;
+  suggestedWorkspace: AskMapSuggestedWorkspace | null;
+  dataQualityNote?: string;
+}>;
+
+export type AskMapOutcome =
+  | AskMapResponse
+  | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }>;
+
+const ASK_RISK_RE = /(?:风险|延期|超期|逾期|阻塞|卡住|告警|滞后|失败|blocked|risk|overdue|delay|late|stuck|blocker)/i;
+const ASK_STANDALONE_RE = /(?:待办|独立任务|独立待办|运维|值班|杂项|todo|to-do|standalone)/i;
+const ASK_MINE_RE = /(?:我的|我负责|与我有关|指派给我|my\s+work|my\s+task|assigned\s+to\s+me|\bmine\b)/i;
+const ASK_RECENT_RE = /(?:改期|变化|最近|近期|动态|更新|变动|reschedul|change|recent|update|latest)/i;
+const ASK_RESET_RE = /(?:重置|复位|清除筛选|恢复默认|reset|clear\s+filter)/i;
+const ASK_COMPLETED_RE = /(?:已完成|已完结|已上线|completed|finished)/i;
+const ASK_ALL_RE = /(?:全部|全图|所有需求|show\s+all|\ball\b)/i;
+const ASK_ACTIVE_RE = /(?:进行中|在研|活跃需求|active\s+requirements?)/i;
+const ASK_FOCUSED_REF_RE = /(?:这个需求|当前需求|当前聚焦|这条需求|this\s+requirement|current\s+requirement)/i;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/;
+
+function taskStateLabel(state: string, isEn: boolean): string {
+  if (isEn) return state;
+  switch (state) {
+    case 'active': return '进行中';
+    case 'blocked': return '阻塞';
+    case 'done': return '已完成';
+    case 'ready': return '就绪';
+    case 'planned': return '待开始';
+    case 'cancelled': return '已取消';
+    default: return '未知';
+  }
+}
+
+function lifecycleLabel(lifecycle: string, isEn: boolean): string {
+  if (isEn) return lifecycle === 'completed' ? 'completed' : 'active';
+  return lifecycle === 'completed' ? '已完成' : '进行中';
+}
+
+function buildAskMapDataQualityNote(
+  snapshot: NextGenWorkspaceSnapshot,
+  capabilities: ReturnType<EnterpriseWorkbenchBridge['getCapabilities']>,
+  isEn: boolean
+): string | undefined {
+  const staleMap = new Map<string, { source: string; reason: string; lastObservedAt?: string }>();
+  const quarantinedMap = new Map<string, { groupKey: string; reason: string }>();
+
+  for (const s of snapshot.dataQuality?.staleSources ?? []) {
+    staleMap.set(s.source, {
+      source: s.source,
+      reason: s.reason,
+      ...(s.lastObservedAt ? { lastObservedAt: s.lastObservedAt } : {})
+    });
+  }
+  for (const q of snapshot.dataQuality?.quarantinedGroups ?? []) {
+    quarantinedMap.set(q.groupKey, { groupKey: q.groupKey, reason: q.reason });
+  }
+  if (capabilities.ok) {
+    const health = capabilities.value.runtimeHealth;
+    for (const s of health?.sources ?? []) {
+      if (s.status === 'stale' && !staleMap.has(s.sourceInstanceId)) {
+        staleMap.set(s.sourceInstanceId, {
+          source: s.sourceInstanceId,
+          reason: s.reason ?? (isEn ? 'source sync delayed' : '同步滞后'),
+          ...(s.lastObservedAt ? { lastObservedAt: s.lastObservedAt } : {})
+        });
+      }
+    }
+    for (const q of health?.quarantinedGroups ?? []) {
+      if (!quarantinedMap.has(q.groupKey)) {
+        quarantinedMap.set(q.groupKey, { groupKey: q.groupKey, reason: q.reason });
+      }
+    }
+  }
+
+  const parts: string[] = [];
+  if (staleMap.size > 0) {
+    const items = [...staleMap.values()].map(s =>
+      isEn
+        ? `${s.source} (${s.reason}${s.lastObservedAt ? `, last sync ${s.lastObservedAt.slice(0, 16)}` : ''})`
+        : `${s.source}（${s.reason}${s.lastObservedAt ? `，上次同步 ${s.lastObservedAt.slice(0, 16)}` : ''}）`
+    );
+    parts.push(
+      isEn
+        ? `Stale data warning: ${items.join('; ')}. Existing facts are preserved and may lag behind live systems.`
+        : `数据新鲜度提示：${items.join('；')}，当前保留既有事实，结论可能略有滞后。`
+    );
+  }
+  if (quarantinedMap.size > 0) {
+    const items = [...quarantinedMap.values()].map(q =>
+      isEn ? `${q.groupKey} (${q.reason})` : `${q.groupKey}（${q.reason}）`
+    );
+    parts.push(
+      isEn
+        ? `Quarantined rules: ${items.join('; ')}. Affected fields are excluded until reviewed.`
+        : `局部隔离提示：规则组 ${items.join('；')}，受影响字段已暂停采信。`
+    );
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesEntityId(promptLower: string, rawId: string): boolean {
+  const idLower = rawId.trim().toLowerCase();
+  if (idLower.length < 2) return false;
+  if (/[-_.:]/.test(idLower) && idLower.length >= 3) {
+    return promptLower.includes(idLower);
+  }
+  return new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(idLower)}(?:$|[^a-z0-9_])`, 'i').test(promptLower);
+}
+
+function matchesEntityTitle(promptLower: string, rawTitle: string): number {
+  const cleanTitle = rawTitle.trim().toLowerCase();
+  if (cleanTitle.length < 3) return 0;
+  if (promptLower.includes(cleanTitle)) return 90 + Math.min(20, cleanTitle.length);
+  const tokens = cleanTitle
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .split(' ')
+    .map(t => t.trim())
+    .filter(t => t.length >= 4);
+  let matchedChars = 0;
+  for (const tok of tokens) {
+    if (promptLower.includes(tok)) matchedChars += tok.length;
+  }
+  if (matchedChars >= 4) return 45 + Math.min(35, matchedChars * 2);
+  return 0;
+}
+
+type MatchedAskEntity =
+  | { kind: 'requirement'; id: string; requirementId: string; title: string; score: number }
+  | { kind: 'task'; id: string; requirementId: string; title: string; score: number }
+  | { kind: 'standalone-task'; id: string; title: string; score: number }
+  | { kind: 'document'; id: string; requirementId?: string; title: string; score: number };
+
+function matchEntityInPrompt(
+  snapshot: NextGenWorkspaceSnapshot,
+  prompt: string,
+  focusedReqId?: string
+): MatchedAskEntity | undefined {
+  const promptLower = prompt.trim().toLowerCase();
+  if (!promptLower) return undefined;
+  const candidates: MatchedAskEntity[] = [];
+
+  for (const req of snapshot.requirements) {
+    let score = 0;
+    if (matchesEntityId(promptLower, req.id)) score = Math.max(score, 120 + req.id.length);
+    score = Math.max(score, matchesEntityTitle(promptLower, req.title));
+    if (score > 0) {
+      candidates.push({ kind: 'requirement', id: req.id, requirementId: req.id, title: req.title, score });
+    }
+    for (const phase of req.phases) {
+      for (const task of phase.tasks) {
+        let tScore = 0;
+        if (matchesEntityId(promptLower, task.id)) tScore = Math.max(tScore, 125 + task.id.length);
+        if (task.reference?.number && matchesEntityId(promptLower, task.reference.number)) {
+          tScore = Math.max(tScore, 118 + task.reference.number.length);
+        }
+        tScore = Math.max(tScore, matchesEntityTitle(promptLower, task.title));
+        if (tScore > 0) {
+          candidates.push({ kind: 'task', id: task.id, requirementId: req.id, title: task.title, score: tScore });
+        }
+      }
+    }
+  }
+
+  for (const st of snapshot.standaloneTasks ?? []) {
+    let sScore = 0;
+    if (matchesEntityId(promptLower, st.id)) sScore = Math.max(sScore, 125 + st.id.length);
+    if (st.reference?.number && matchesEntityId(promptLower, st.reference.number)) {
+      sScore = Math.max(sScore, 118 + st.reference.number.length);
+    }
+    sScore = Math.max(sScore, matchesEntityTitle(promptLower, st.title));
+    if (sScore > 0) {
+      candidates.push({ kind: 'standalone-task', id: st.id, title: st.title, score: sScore });
+    }
+  }
+
+  for (const doc of snapshot.documents) {
+    let dScore = 0;
+    if (matchesEntityId(promptLower, doc.id)) dScore = Math.max(dScore, 122 + doc.id.length);
+    dScore = Math.max(dScore, matchesEntityTitle(promptLower, doc.title));
+    if (dScore > 0) {
+      const linkedReq = snapshot.requirements.find(r => doc.links.includes(r.id))?.id;
+      candidates.push({
+        kind: 'document',
+        id: doc.id,
+        ...(linkedReq ? { requirementId: linkedReq } : {}),
+        title: doc.title,
+        score: dScore
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  if (candidates.length > 0) return candidates[0];
+
+  if (focusedReqId && ASK_FOCUSED_REF_RE.test(prompt)) {
+    const req = snapshot.requirements.find(r => r.id === focusedReqId);
+    if (req) {
+      return { kind: 'requirement', id: req.id, requirementId: req.id, title: req.title, score: 80 };
+    }
+  }
+  return undefined;
+}
+
+function getTodayDate(snapshot: NextGenWorkspaceSnapshot): string {
+  if (snapshot.outlook?.date && ISO_DATE_RE.test(snapshot.outlook.date)) {
+    return snapshot.outlook.date.slice(0, 10);
+  }
+  return snapshot.observedAt.slice(0, 10);
+}
+
+function deadlineForRequirement(snapshot: NextGenWorkspaceSnapshot, reqId: string) {
+  return snapshot.outlook?.deadlines.find(d => d.requirementId === reqId && d.kind === 'delivery')
+    ?? snapshot.outlook?.deadlines.find(d => d.requirementId === reqId);
+}
+
+function isRequirementOverdue(
+  snapshot: NextGenWorkspaceSnapshot,
+  req: NextGenWorkspaceSnapshot['requirements'][number],
+  todayDate: string
+): Readonly<{ overdue: boolean; days?: number }> {
+  if (req.lifecycle !== 'active') return { overdue: false };
+  const dl = deadlineForRequirement(snapshot, req.id);
+  if (dl) return { overdue: dl.state === 'overdue', days: dl.days };
+  if (ISO_DATE_RE.test(req.currentPlan) && req.currentPlan.slice(0, 10) < todayDate) {
+    return { overdue: true };
+  }
+  return { overdue: false };
+}
+
+export function analyzeEnterpriseAskMap(
+  enterprise: EnterpriseWorkbenchBridge,
+  input: AskMapRequest,
+  suggestedWorkspace: AskMapSuggestedWorkspace | null
+): AskMapOutcome {
+  if (!enterprise.isAuthorized()) {
+    return Object.freeze({ ok: false as const, reason: 'revoked' as const });
+  }
+  const queried = enterprise.queryUnifiedWorkspace();
+  if (!queried.ok) {
+    return Object.freeze({ ok: false as const, reason: queried.reason });
+  }
+
+  const snapshot = queried.result.snapshot;
+  const capabilities = enterprise.getCapabilities();
+  const overview = enterprise.getWorkshopOverview();
+  const isEn = input.locale === 'en';
+  const prompt = String(input.prompt ?? '').trim();
+  const dataQualityNote = buildAskMapDataQualityNote(snapshot, capabilities, isEn);
+  const peopleById = new Map(snapshot.people.map(p => [p.id, p.name]));
+  const ownerNames = (ids: readonly string[]) =>
+    ids.length > 0 ? ids.map(id => peopleById.get(id) ?? id).join('、') : (isEn ? 'unassigned' : '未分配');
+
+  const finalize = (
+    lines: readonly string[],
+    highlights: readonly AskMapHighlight[],
+    mapAction: AskMapAction
+  ): AskMapResponse =>
+    Object.freeze({
+      ok: true as const,
+      answer: lines.filter(Boolean).slice(0, 5).join('\n'),
+      highlights: Object.freeze(highlights.slice(0, 6)),
+      mapAction,
+      suggestedWorkspace,
+      ...(dataQualityNote ? { dataQualityNote } : {})
+    });
+
+  // 0) No enterprise adapter installed yet -> plain-language onboarding guidance (zero jargon!)
+  const isInstalled =
+    Boolean(overview.installedPackageId) ||
+    (capabilities.ok && capabilities.value.installation.installed);
+  if (!isInstalled && snapshot.requirements.length === 0 && (snapshot.standaloneTasks ?? []).length === 0) {
+    return finalize(
+      isEn
+        ? [
+            'No enterprise data is connected yet, so the map does not have live requirements or tasks.',
+            'Click "开始构建企业 Adapter" to connect your internal tools and start syncing automatically.'
+          ]
+        : [
+            '当前尚未接入企业数据，地图中还没有可查看的需求与待办进展。',
+            '点击「开始构建企业 Adapter」，连接内部工具后系统会自动同步最新进展。'
+          ],
+      [],
+      Object.freeze({ kind: 'none' as const })
+    );
+  }
+
+  const todayDate = getTodayDate(snapshot);
+  const allStandalone = snapshot.standaloneTasks ?? [];
+  const openStandalone = allStandalone.filter(t => t.state !== 'done' && t.state !== 'cancelled');
+
+  // 1) Specific Requirement / Task / Standalone Task / Document mention
+  const matched = matchEntityInPrompt(snapshot, prompt, input.focusedReqId);
+  if (matched) {
+    if (matched.kind === 'requirement') {
+      const req = snapshot.requirements.find(r => r.id === matched.id)!;
+      const allTasks = req.phases.flatMap(p => p.tasks.map(t => ({ phaseTitle: p.title, task: t })));
+      const blockedTasks = allTasks.filter(x => x.task.state === 'blocked');
+      const activeTasks = allTasks.filter(x => x.task.state === 'active' || x.task.state === 'ready');
+      const doneTasks = allTasks.filter(x => x.task.state === 'done');
+      const overdue = isRequirementOverdue(snapshot, req, todayDate);
+      const events = snapshot.events
+        .filter(ev => ev.requirementId === req.id || ev.objectId === req.id)
+        .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+      const hostArtifacts = (snapshot.hostArtifacts ?? []).filter(a => a.targetId === req.id);
+      const docs = snapshot.documents.filter(d => d.links.includes(req.id));
+
+      const lines: string[] = [];
+      if (isEn) {
+        lines.push(
+          `${req.id} · ${req.title} (${lifecycleLabel(req.lifecycle, true)}): current plan ${req.currentPlan}, original ${req.originalPlan}` +
+          `${req.changes.length > 0 ? `, rescheduled ${req.changes.length}x` : ', no reschedules'}` +
+          `${overdue.overdue ? ' [OVERDUE]' : ''}.`
+        );
+        lines.push(
+          `Tasks (${allTasks.length}): ${activeTasks.length} active, ${blockedTasks.length} blocked, ${doneTasks.length} done.` +
+          (blockedTasks.length > 0 ? ` Blocked: ${blockedTasks.slice(0, 2).map(b => `${b.task.id} ${b.task.title}`).join('; ')}.` : '')
+        );
+        if (events.length > 0) {
+          lines.push(`Recent activity: ${events.slice(0, 2).map(e => `[${e.type}] ${e.label}`).join('; ')}.`);
+        }
+        if (hostArtifacts.length > 0) {
+          lines.push(`Local host trace (not official completion): ${hostArtifacts.slice(-2).map(a => a.label).join('; ')}.`);
+        }
+      } else {
+        lines.push(
+          `【${req.id}】${req.title}（${lifecycleLabel(req.lifecycle, false)}${overdue.overdue ? '·已超期' : ''}）：当前计划 ${req.currentPlan}，原始计划 ${req.originalPlan}${
+            req.changes.length > 0 ? `，累计改期 ${req.changes.length} 次` : '，未改期'
+          }。`
+        );
+        const taskSummary =
+          allTasks.length > 0
+            ? `任务共 ${allTasks.length} 项：进行中 ${activeTasks.length}、阻塞 ${blockedTasks.length}、已完成 ${doneTasks.length}` +
+              (blockedTasks.length > 0
+                ? `；阻塞项：${blockedTasks.slice(0, 2).map(b => `${b.task.title}（${ownerNames(b.task.ownerIds)}）`).join('、')}`
+                : activeTasks.length > 0
+                  ? `；当前推进：${activeTasks.slice(0, 2).map(a => `${a.task.title}（${ownerNames(a.task.ownerIds)}）`).join('、')}`
+                  : '')
+            : '当前需求下暂无已拆分的任务节点';
+        lines.push(`${taskSummary}。`);
+        if (req.changes.length > 0) {
+          const lastChange = req.changes[req.changes.length - 1];
+          lines.push(
+            `最近改期：${lastChange.prior} → ${lastChange.next}${lastChange.occurredAt ? `（${lastChange.occurredAt.slice(0, 10)}）` : ''}${
+              lastChange.basis?.label ? ` · ${lastChange.basis.label}` : ''
+            }。`
+          );
+        }
+        if (events.length > 0) {
+          lines.push(`近期代码/交付动态：${events.slice(0, 2).map(e => `[${e.type}] ${e.label}`).join('；')}。`);
+        }
+        if (hostArtifacts.length > 0) {
+          lines.push(`本机执行痕迹（仅本地参考）：${hostArtifacts.slice(-2).map(a => a.label).join('；')}。`);
+        }
+      }
+
+      const highlights: AskMapHighlight[] = [
+        Object.freeze({
+          kind: 'requirement',
+          id: req.id,
+          requirementId: req.id,
+          title: req.title,
+          badge: overdue.overdue ? (isEn ? 'Overdue' : '已超期') : lifecycleLabel(req.lifecycle, isEn)
+        }),
+        ...blockedTasks.slice(0, 2).map(b =>
+          Object.freeze({
+            kind: 'task' as const,
+            id: b.task.id,
+            requirementId: req.id,
+            title: b.task.title,
+            badge: taskStateLabel(b.task.state, isEn)
+          })
+        ),
+        ...activeTasks.slice(0, 2).map(a =>
+          Object.freeze({
+            kind: 'task' as const,
+            id: a.task.id,
+            requirementId: req.id,
+            title: a.task.title,
+            badge: taskStateLabel(a.task.state, isEn)
+          })
+        ),
+        ...docs.slice(0, 1).map(d =>
+          Object.freeze({
+            kind: 'document' as const,
+            id: d.id,
+            requirementId: req.id,
+            title: d.title,
+            badge: d.version
+          })
+        ),
+        ...events.slice(0, 1).map(ev =>
+          Object.freeze({
+            kind: 'event' as const,
+            id: ev.id,
+            requirementId: req.id,
+            title: ev.label,
+            badge: ev.type
+          })
+        )
+      ];
+
+      return finalize(
+        lines,
+        highlights,
+        Object.freeze({
+          kind: 'focus-target' as const,
+          target: Object.freeze({ kind: 'requirement' as const, id: req.id }),
+          openInspector: false,
+          label: isEn ? `Focused ${req.title}` : `已聚焦 ${req.title}`
+        })
+      );
+    }
+
+    if (matched.kind === 'task') {
+      const req = snapshot.requirements.find(r => r.id === matched.requirementId)!;
+      const phase = req.phases.find(p => p.tasks.some(t => t.id === matched.id))!;
+      const task = phase.tasks.find(t => t.id === matched.id)!;
+      const events = snapshot.events
+        .filter(ev => ev.objectId === task.id || ev.requirementId === req.id)
+        .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+      const hostArtifacts = (snapshot.hostArtifacts ?? []).filter(a => a.targetId === task.id || a.targetId === req.id);
+
+      const lines = isEn
+        ? [
+            `Task ${task.id} · ${task.title} (${taskStateLabel(task.state, true)}), under ${req.id} ${req.title} / ${phase.title}.`,
+            `Owner: ${ownerNames(task.ownerIds)}; planned: ${task.plannedDate ?? 'unknown'}${task.actualDate ? `, actual: ${task.actualDate}` : ''}.`,
+            ...(events.length > 0 ? [`Recent activity: ${events.slice(0, 2).map(e => `[${e.type}] ${e.label}`).join('; ')}.`] : []),
+            ...(hostArtifacts.length > 0 ? [`Local host trace: ${hostArtifacts.slice(-1)[0].label}.`] : [])
+          ]
+        : [
+            `任务【${task.id}】${task.title}（${taskStateLabel(task.state, false)}），隶属需求 ${req.id} · ${req.title}（阶段：${phase.title}）。`,
+            `负责人：${ownerNames(task.ownerIds)}；计划日期：${task.plannedDate ?? '未知'}${task.actualDate ? `，实际完成：${task.actualDate}` : ''}。`,
+            `所属需求当前计划 ${req.currentPlan}（原始 ${req.originalPlan}${req.changes.length > 0 ? `，改期 ${req.changes.length} 次` : ''}）。`,
+            ...(events.length > 0 ? [`近期关联动态：${events.slice(0, 2).map(e => `[${e.type}] ${e.label}`).join('；')}。`] : []),
+            ...(hostArtifacts.length > 0 ? [`本机执行痕迹：${hostArtifacts.slice(-1)[0].label}。`] : [])
+          ];
+
+      const highlights: AskMapHighlight[] = [
+        Object.freeze({
+          kind: 'task',
+          id: task.id,
+          requirementId: req.id,
+          title: task.title,
+          badge: taskStateLabel(task.state, isEn)
+        }),
+        Object.freeze({
+          kind: 'requirement',
+          id: req.id,
+          requirementId: req.id,
+          title: req.title,
+          badge: req.currentPlan
+        }),
+        ...events.slice(0, 2).map(e =>
+          Object.freeze({ kind: 'event' as const, id: e.id, requirementId: req.id, title: e.label, badge: e.type })
+        )
+      ];
+
+      return finalize(
+        lines,
+        highlights,
+        Object.freeze({
+          kind: 'focus-target' as const,
+          target: Object.freeze({ kind: 'task' as const, id: task.id, req: req.id }),
+          openInspector: false,
+          label: isEn ? `Focused ${task.title}` : `已聚焦 ${task.title}`
+        })
+      );
+    }
+
+    if (matched.kind === 'standalone-task') {
+      const st = allStandalone.find(t => t.id === matched.id)!;
+      const hostArtifacts = (snapshot.hostArtifacts ?? []).filter(a => a.targetId === st.id);
+      const lines = isEn
+        ? [
+            `Standalone task ${st.id} · ${st.title} (${taskStateLabel(st.state, true)}${st.taskType ? `, ${st.taskType}` : ''}).`,
+            `Owner: ${ownerNames(st.ownerIds)}; planned: ${st.plannedDate ?? 'unknown'}${st.actualDate ? `, actual: ${st.actualDate}` : ''}.`,
+            ...(hostArtifacts.length > 0 ? [`Local host trace: ${hostArtifacts.slice(-1)[0].label}.`] : [])
+          ]
+        : [
+            `独立待办【${st.id}】${st.title}（${taskStateLabel(st.state, false)}${st.taskType ? ` · ${st.taskType}` : ''}）。`,
+            `负责人：${ownerNames(st.ownerIds)}；计划日期：${st.plannedDate ?? '未知'}${st.actualDate ? `，实际完成：${st.actualDate}` : ''}。`,
+            ...(hostArtifacts.length > 0 ? [`本机执行痕迹：${hostArtifacts.slice(-1)[0].label}。`] : [])
+          ];
+      return finalize(
+        lines,
+        [
+          Object.freeze({
+            kind: 'standalone-task',
+            id: st.id,
+            title: st.title,
+            badge: taskStateLabel(st.state, isEn)
+          })
+        ],
+        Object.freeze({
+          kind: 'open-standalone' as const,
+          taskId: st.id,
+          label: isEn ? `Opened standalone task ${st.title}` : `已打开独立待办 ${st.title}`
+        })
+      );
+    }
+
+    // Document match
+    const doc = snapshot.documents.find(d => d.id === matched.id)!;
+    const linkedReqs = snapshot.requirements.filter(r => doc.links.includes(r.id));
+    const lines = isEn
+      ? [
+          `Document ${doc.id} · ${doc.title} (${doc.kind} ${doc.version}${doc.updatedAt ? `, updated ${doc.updatedAt.slice(0, 10)}` : ''}).`,
+          linkedReqs.length > 0
+            ? `Linked requirements: ${linkedReqs.slice(0, 3).map(r => `${r.id} ${r.title}`).join('; ')}.`
+            : 'No linked requirements found in current authorized view.'
+        ]
+      : [
+          `文档【${doc.id}】${doc.title}（${doc.kind} · ${doc.version}${doc.updatedAt ? `，更新于 ${doc.updatedAt.slice(0, 10)}` : ''}）。`,
+          linkedReqs.length > 0
+            ? `关联需求：${linkedReqs.slice(0, 3).map(r => `${r.id} ${r.title}`).join('、')}。`
+            : '当前视图中未找到与该文档直接关联的需求。'
+        ];
+    const highlights: AskMapHighlight[] = [
+      Object.freeze({
+        kind: 'document',
+        id: doc.id,
+        ...(linkedReqs[0] ? { requirementId: linkedReqs[0].id } : {}),
+        title: doc.title,
+        badge: doc.version
+      }),
+      ...linkedReqs.slice(0, 3).map(r =>
+        Object.freeze({ kind: 'requirement' as const, id: r.id, requirementId: r.id, title: r.title, badge: r.currentPlan })
+      )
+    ];
+    return finalize(
+      lines,
+      highlights,
+      Object.freeze({
+        kind: 'focus-target' as const,
+        target: Object.freeze({
+          kind: 'document' as const,
+          id: doc.id,
+          ...(linkedReqs[0] ? { req: linkedReqs[0].id } : {})
+        }),
+        openInspector: false,
+        label: isEn ? `Focused ${doc.title}` : `已聚焦 ${doc.title}`
+      })
+    );
+  }
+
+  // Compute portfolio risk metrics once (used by risk & overview branches)
+  const overdueReqs = snapshot.requirements
+    .map(r => ({ req: r, ...isRequirementOverdue(snapshot, r, todayDate) }))
+    .filter(x => x.overdue);
+  const blockedPhaseTasks = snapshot.requirements.flatMap(r =>
+    r.phases.flatMap(p =>
+      p.tasks
+        .filter(t => t.state === 'blocked')
+        .map(t => ({ req: r, task: t }))
+    )
+  );
+  const blockedStandalone = allStandalone.filter(
+    t =>
+      t.state === 'blocked' ||
+      (t.state !== 'done' && t.state !== 'cancelled' && t.plannedDate && ISO_DATE_RE.test(t.plannedDate) && t.plannedDate.slice(0, 10) < todayDate)
+  );
+
+  // 2) Risk / overdue / blocked / delay queries
+  if (ASK_RISK_RE.test(prompt)) {
+    const lines: string[] = [];
+    const highlights: AskMapHighlight[] = [];
+    if (overdueReqs.length === 0 && blockedPhaseTasks.length === 0 && blockedStandalone.length === 0) {
+      const rescheduled = snapshot.requirements.filter(r => r.lifecycle === 'active' && r.changes.length > 0);
+      if (isEn) {
+        lines.push('No overdue requirements or blocked tasks in the current authorized view.');
+        if (rescheduled.length > 0) {
+          lines.push(`Watchlist: ${rescheduled.length} active requirement(s) were rescheduled (${rescheduled.slice(0, 2).map(r => `${r.id} → ${r.currentPlan}`).join(', ')}).`);
+        }
+      } else {
+        lines.push('当前已授权视图中暂无超期需求或阻塞任务。');
+        if (rescheduled.length > 0) {
+          lines.push(`重点关注：有 ${rescheduled.length} 个进行中需求发生过改期（${rescheduled.slice(0, 2).map(r => `${r.id} 现计划 ${r.currentPlan}`).join('、')}）。`);
+        }
+      }
+      for (const r of rescheduled.slice(0, 4)) {
+        highlights.push(Object.freeze({ kind: 'requirement', id: r.id, requirementId: r.id, title: r.title, badge: isEn ? `${r.changes.length}x rescheduled` : `改期 ${r.changes.length} 次` }));
+      }
+    } else {
+      if (isEn) {
+        lines.push(
+          `Risk overview: ${overdueReqs.length} overdue requirement(s), ${blockedPhaseTasks.length} blocked task(s), ${blockedStandalone.length} blocked/overdue standalone todo(s).`
+        );
+        if (overdueReqs.length > 0) {
+          lines.push(`Overdue: ${overdueReqs.slice(0, 3).map(x => `${x.req.id} ${x.req.title} (plan ${x.req.currentPlan})`).join('; ')}.`);
+        }
+        if (blockedPhaseTasks.length > 0) {
+          lines.push(`Blocked tasks: ${blockedPhaseTasks.slice(0, 3).map(x => `${x.task.id} ${x.task.title} [${x.req.id}]`).join('; ')}.`);
+        }
+        if (blockedStandalone.length > 0) {
+          lines.push(`Standalone risks: ${blockedStandalone.slice(0, 2).map(t => `${t.id} ${t.title}`).join('; ')}.`);
+        }
+      } else {
+        lines.push(
+          `当前风险汇总：超期需求 ${overdueReqs.length} 个、阻塞任务 ${blockedPhaseTasks.length} 项${blockedStandalone.length > 0 ? `、风险独立待办 ${blockedStandalone.length} 项` : ''}。`
+        );
+        if (overdueReqs.length > 0) {
+          lines.push(`超期需求：${overdueReqs.slice(0, 3).map(x => `${x.req.id} ${x.req.title}（计划 ${x.req.currentPlan}）`).join('、')}。`);
+        }
+        if (blockedPhaseTasks.length > 0) {
+          lines.push(`阻塞任务：${blockedPhaseTasks.slice(0, 3).map(x => `${x.task.title}（${x.req.id} · ${ownerNames(x.task.ownerIds)}）`).join('、')}。`);
+        }
+        if (blockedStandalone.length > 0) {
+          lines.push(`独立待办风险：${blockedStandalone.slice(0, 2).map(t => `${t.id} ${t.title}`).join('、')}。`);
+        }
+      }
+      for (const x of overdueReqs.slice(0, 3)) {
+        highlights.push(Object.freeze({ kind: 'requirement', id: x.req.id, requirementId: x.req.id, title: x.req.title, badge: isEn ? 'Overdue' : '已超期' }));
+      }
+      for (const x of blockedPhaseTasks.slice(0, 3)) {
+        highlights.push(Object.freeze({ kind: 'task', id: x.task.id, requirementId: x.req.id, title: x.task.title, badge: isEn ? 'Blocked' : '阻塞' }));
+      }
+      for (const st of blockedStandalone.slice(0, 2)) {
+        highlights.push(Object.freeze({ kind: 'standalone-task', id: st.id, title: st.title, badge: st.state === 'blocked' ? (isEn ? 'Blocked' : '阻塞') : (isEn ? 'Overdue' : '超期') }));
+      }
+    }
+    return finalize(
+      lines,
+      highlights,
+      Object.freeze({
+        kind: 'apply-scope' as const,
+        scope: 'risk' as const,
+        label: isEn ? 'Highlighted risks & blockers' : '已高亮风险与阻塞'
+      })
+    );
+  }
+
+  // 3) Standalone todo queries
+  if (ASK_STANDALONE_RE.test(prompt)) {
+    const lines: string[] = [];
+    if (allStandalone.length === 0) {
+      lines.push(
+        isEn
+          ? 'There are currently no standalone tasks in the authorized view.'
+          : '当前已授权视图中暂无独立待办任务。'
+      );
+    } else {
+      const doneCount = allStandalone.length - openStandalone.length;
+      if (isEn) {
+        lines.push(`Standalone todos: ${openStandalone.length} open, ${doneCount} done (${allStandalone.length} total).`);
+        for (const st of openStandalone.slice(0, 3)) {
+          lines.push(`- ${st.id} ${st.title} [${taskStateLabel(st.state, true)}${st.plannedDate ? `, due ${st.plannedDate}` : ''}]`);
+        }
+      } else {
+        lines.push(`独立待办共 ${allStandalone.length} 项：未完成 ${openStandalone.length} 项，已完成 ${doneCount} 项。`);
+        for (const st of openStandalone.slice(0, 3)) {
+          lines.push(`- ${st.id} ${st.title}（${taskStateLabel(st.state, false)}${st.plannedDate ? ` · 计划 ${st.plannedDate}` : ''}）`);
+        }
+      }
+    }
+    const highlights: AskMapHighlight[] = (openStandalone.length > 0 ? openStandalone : allStandalone)
+      .slice(0, 6)
+      .map(st =>
+        Object.freeze({
+          kind: 'standalone-task' as const,
+          id: st.id,
+          title: st.title,
+          badge: st.plannedDate ? `${taskStateLabel(st.state, isEn)} · ${st.plannedDate}` : taskStateLabel(st.state, isEn)
+        })
+      );
+    return finalize(
+      lines,
+      highlights,
+      Object.freeze({
+        kind: 'open-standalone' as const,
+        ...(openStandalone[0] ? { taskId: openStandalone[0].id } : {}),
+        label: isEn ? 'Opened standalone todos' : '已打开独立待办'
+      })
+    );
+  }
+
+  // 4) My work queries
+  if (ASK_MINE_RE.test(prompt)) {
+    const subject = enterprise.getSubject();
+    const viewerIds = new Set<string>([subject.toLowerCase()]);
+    if (queried.result.viewerPersonId) viewerIds.add(queried.result.viewerPersonId.toLowerCase());
+    for (const p of snapshot.people) {
+      if (
+        p.id.toLowerCase() === subject.toLowerCase() ||
+        p.name.toLowerCase() === subject.toLowerCase() ||
+        (queried.result.viewerPersonId && p.id.toLowerCase() === queried.result.viewerPersonId.toLowerCase())
+      ) {
+        viewerIds.add(p.id.toLowerCase());
+        viewerIds.add(p.name.toLowerCase());
+      }
+    }
+    const isMine = (ownerIds: readonly string[]) =>
+      ownerIds.some(oid => {
+        const low = oid.toLowerCase();
+        const nameLow = (peopleById.get(oid) ?? '').toLowerCase();
+        return viewerIds.has(low) || (nameLow && viewerIds.has(nameLow));
+      });
+
+    const myTasks = snapshot.requirements.flatMap(r =>
+      r.phases.flatMap(p => p.tasks.filter(t => isMine(t.ownerIds)).map(t => ({ req: r, task: t })))
+    );
+    const myStandalone = allStandalone.filter(st => isMine(st.ownerIds));
+    const myReqIds = new Set(myTasks.map(x => x.req.id));
+    const openMyTasks = myTasks.filter(x => x.task.state !== 'done' && x.task.state !== 'cancelled');
+    const openMyStandalone = myStandalone.filter(st => st.state !== 'done' && st.state !== 'cancelled');
+
+    const lines: string[] = [];
+    if (myTasks.length === 0 && myStandalone.length === 0) {
+      lines.push(
+        isEn
+          ? `No tasks directly assigned to ${subject} in the current view.`
+          : `当前视图中暂未找到直接指派给 ${subject} 的任务或独立待办。`
+      );
+    } else if (isEn) {
+      lines.push(
+        `Assigned to ${subject}: ${openMyTasks.length} open requirement task(s) across ${myReqIds.size} requirement(s), plus ${openMyStandalone.length} open standalone todo(s).`
+      );
+      for (const x of openMyTasks.slice(0, 3)) {
+        lines.push(`- ${x.task.id} ${x.task.title} [${x.req.id}, ${taskStateLabel(x.task.state, true)}]`);
+      }
+      if (openMyTasks.length < 3) {
+        for (const st of openMyStandalone.slice(0, 3 - openMyTasks.length)) {
+          lines.push(`- ${st.id} ${st.title} [standalone, ${taskStateLabel(st.state, true)}]`);
+        }
+      }
+    } else {
+      lines.push(
+        `与 ${subject} 相关：${myReqIds.size} 个需求下有 ${openMyTasks.length} 项待完成任务，另有 ${openMyStandalone.length} 项未完成独立待办。`
+      );
+      for (const x of openMyTasks.slice(0, 3)) {
+        lines.push(`- ${x.task.title}（${x.req.id} · ${taskStateLabel(x.task.state, false)}${x.task.plannedDate ? ` · ${x.task.plannedDate}` : ''}）`);
+      }
+      if (openMyTasks.length < 3) {
+        for (const st of openMyStandalone.slice(0, 3 - openMyTasks.length)) {
+          lines.push(`- ${st.title}（独立待办 · ${taskStateLabel(st.state, false)}${st.plannedDate ? ` · ${st.plannedDate}` : ''}）`);
+        }
+      }
+    }
+
+    const highlights: AskMapHighlight[] = [
+      ...(openMyTasks.length > 0 ? openMyTasks : myTasks).slice(0, 4).map(x =>
+        Object.freeze({
+          kind: 'task' as const,
+          id: x.task.id,
+          requirementId: x.req.id,
+          title: x.task.title,
+          badge: taskStateLabel(x.task.state, isEn)
+        })
+      ),
+      ...(openMyStandalone.length > 0 ? openMyStandalone : myStandalone).slice(0, 2).map(st =>
+        Object.freeze({
+          kind: 'standalone-task' as const,
+          id: st.id,
+          title: st.title,
+          badge: taskStateLabel(st.state, isEn)
+        })
+      )
+    ];
+
+    return finalize(
+      lines,
+      highlights,
+      Object.freeze({
+        kind: 'apply-scope' as const,
+        scope: 'mine' as const,
+        label: isEn ? 'Filtered to my work' : '已筛选与我有关'
+      })
+    );
+  }
+
+  // 5) Recent changes / reschedules / updates queries
+  if (ASK_RECENT_RE.test(prompt)) {
+    const rescheduled = [...snapshot.requirements]
+      .filter(r => r.changes.length > 0)
+      .sort((a, b) => {
+        const aAt = a.changes[a.changes.length - 1]?.occurredAt ?? '';
+        const bAt = b.changes[b.changes.length - 1]?.occurredAt ?? '';
+        return bAt.localeCompare(aAt);
+      });
+    const recentEvents = [...snapshot.events]
+      .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
+      .slice(0, 4);
+
+    const lines: string[] = [];
+    if (isEn) {
+      lines.push(`Recent updates: ${rescheduled.length} rescheduled requirement(s) and ${snapshot.events.length} observed event(s).`);
+      for (const r of rescheduled.slice(0, 2)) {
+        const last = r.changes[r.changes.length - 1];
+        lines.push(`- Rescheduled: ${r.id} ${r.title} (${last.prior} → ${last.next})`);
+      }
+      for (const ev of recentEvents.slice(0, 2)) {
+        lines.push(`- [${ev.type}] ${ev.label}${ev.at ? ` (${ev.at.slice(0, 10)})` : ''}`);
+      }
+    } else {
+      lines.push(`近期动态汇总：共有 ${rescheduled.length} 个需求发生改期，累计观测到 ${snapshot.events.length} 条代码/交付事件。`);
+      for (const r of rescheduled.slice(0, 2)) {
+        const last = r.changes[r.changes.length - 1];
+        lines.push(`- 改期：${r.id} ${r.title}（${last.prior} → ${last.next}）`);
+      }
+      for (const ev of recentEvents.slice(0, 2)) {
+        lines.push(`- [${ev.type}] ${ev.label}${ev.at ? `（${ev.at.slice(0, 10)}）` : ''}`);
+      }
+    }
+
+    const highlights: AskMapHighlight[] = [
+      ...rescheduled.slice(0, 3).map(r =>
+        Object.freeze({
+          kind: 'requirement' as const,
+          id: r.id,
+          requirementId: r.id,
+          title: r.title,
+          badge: isEn ? `${r.changes.length}x rescheduled` : `改期 ${r.changes.length} 次`
+        })
+      ),
+      ...recentEvents.slice(0, 3).map(ev =>
+        Object.freeze({
+          kind: 'event' as const,
+          id: ev.id,
+          ...(ev.requirementId ? { requirementId: ev.requirementId } : {}),
+          title: ev.label,
+          badge: ev.type
+        })
+      )
+    ];
+
+    return finalize(
+      lines,
+      highlights,
+      Object.freeze({
+        kind: 'apply-scope' as const,
+        scope: 'recent' as const,
+        label: isEn ? 'Highlighted recent changes' : '已高亮近期变化'
+      })
+    );
+  }
+
+  // 6) Completed / all / active / reset queries
+  if (ASK_RESET_RE.test(prompt)) {
+    const activeCount = snapshot.requirements.filter(r => r.lifecycle === 'active').length;
+    const completedCount = snapshot.requirements.length - activeCount;
+    return finalize(
+      isEn
+        ? [
+            'Resetting map view to the default overview.',
+            `Portfolio: ${activeCount} active requirement(s), ${completedCount} completed, ${openStandalone.length} open standalone todo(s).`
+          ]
+        : [
+            '已为你恢复地图默认视角并清除临时筛选。',
+            `当前共有进行中需求 ${activeCount} 个、已完成 ${completedCount} 个，未完成独立待办 ${openStandalone.length} 项。`
+          ],
+      snapshot.requirements.slice(0, 4).map(r =>
+        Object.freeze({ kind: 'requirement' as const, id: r.id, requirementId: r.id, title: r.title, badge: r.currentPlan })
+      ),
+      Object.freeze({
+        kind: 'reset' as const,
+        label: isEn ? 'Reset map view' : '已重置地图视图'
+      })
+    );
+  }
+
+  if (ASK_COMPLETED_RE.test(prompt) && !ASK_ALL_RE.test(prompt)) {
+    const completedReqs = snapshot.requirements.filter(r => r.lifecycle === 'completed');
+    const lines = isEn
+      ? [
+          `Completed requirements: ${completedReqs.length} of ${snapshot.requirements.length}.`,
+          ...(completedReqs.length > 0
+            ? [`Items: ${completedReqs.slice(0, 4).map(r => `${r.id} ${r.title}`).join('; ')}.`]
+            : ['No completed requirements in the current authorized view.'])
+        ]
+      : [
+          `已完成需求共 ${completedReqs.length} 个（总计 ${snapshot.requirements.length} 个）。`,
+          ...(completedReqs.length > 0
+            ? [`包括：${completedReqs.slice(0, 4).map(r => `${r.id} ${r.title}`).join('、')}。`]
+            : ['当前视图中暂无已完结的需求。'])
+        ];
+    return finalize(
+      lines,
+      completedReqs.slice(0, 6).map(r =>
+        Object.freeze({ kind: 'requirement' as const, id: r.id, requirementId: r.id, title: r.title, badge: isEn ? 'Completed' : '已完成' })
+      ),
+      Object.freeze({
+        kind: 'apply-filter' as const,
+        filter: 'completed' as const,
+        label: isEn ? 'Filtered to completed' : '已筛选已完成需求'
+      })
+    );
+  }
+
+  if (ASK_ALL_RE.test(prompt)) {
+    const activeCount = snapshot.requirements.filter(r => r.lifecycle === 'active').length;
+    const completedCount = snapshot.requirements.length - activeCount;
+    return finalize(
+      isEn
+        ? [
+            `Showing all ${snapshot.requirements.length} requirement(s): ${activeCount} active, ${completedCount} completed, plus ${allStandalone.length} standalone todo(s).`,
+            ...(snapshot.requirements.length > 0
+              ? [`Highlights: ${snapshot.requirements.slice(0, 3).map(r => `${r.id} ${r.title}`).join('; ')}.`]
+              : [])
+          ]
+        : [
+            `已切换至全图视图：共 ${snapshot.requirements.length} 个需求（进行中 ${activeCount}、已完成 ${completedCount}），以及 ${allStandalone.length} 项独立待办。`,
+            ...(snapshot.requirements.length > 0
+              ? [`主要需求：${snapshot.requirements.slice(0, 3).map(r => `${r.id} ${r.title}`).join('、')}。`]
+              : [])
+          ],
+      snapshot.requirements.slice(0, 6).map(r =>
+        Object.freeze({ kind: 'requirement' as const, id: r.id, requirementId: r.id, title: r.title, badge: lifecycleLabel(r.lifecycle, isEn) })
+      ),
+      Object.freeze({
+        kind: 'apply-filter' as const,
+        filter: 'all' as const,
+        label: isEn ? 'Showing all requirements' : '已显示全部需求'
+      })
+    );
+  }
+
+  if (ASK_ACTIVE_RE.test(prompt)) {
+    const activeReqs = snapshot.requirements.filter(r => r.lifecycle === 'active');
+    return finalize(
+      isEn
+        ? [
+            `Active requirements: ${activeReqs.length} of ${snapshot.requirements.length}.`,
+            ...(activeReqs.length > 0
+              ? [`Items: ${activeReqs.slice(0, 4).map(r => `${r.id} ${r.title} (${r.currentPlan})`).join('; ')}.`]
+              : ['No active requirements right now.'])
+          ]
+        : [
+            `进行中需求共 ${activeReqs.length} 个（总计 ${snapshot.requirements.length} 个）。`,
+            ...(activeReqs.length > 0
+              ? [`包括：${activeReqs.slice(0, 4).map(r => `${r.id} ${r.title}（${r.currentPlan}）`).join('、')}。`]
+              : ['当前没有进行中的需求。'])
+          ],
+      activeReqs.slice(0, 6).map(r =>
+        Object.freeze({ kind: 'requirement' as const, id: r.id, requirementId: r.id, title: r.title, badge: r.currentPlan })
+      ),
+      Object.freeze({
+        kind: 'apply-filter' as const,
+        filter: 'active' as const,
+        label: isEn ? 'Filtered to active' : '已筛选进行中需求'
+      })
+    );
+  }
+
+  // 7) General Overview / Status queries (default fallback grounded strictly in snapshot)
+  const activeReqs = snapshot.requirements.filter(r => r.lifecycle === 'active');
+  const completedReqs = snapshot.requirements.filter(r => r.lifecycle === 'completed');
+
+  // Pick the most urgent active requirement (overdue first, then earliest deadline / currentPlan)
+  const sortedActive = [...activeReqs].sort((a, b) => {
+    const aDl = deadlineForRequirement(snapshot, a.id);
+    const bDl = deadlineForRequirement(snapshot, b.id);
+    const aDays = aDl ? aDl.days : (ISO_DATE_RE.test(a.currentPlan) ? Math.floor((Date.parse(a.currentPlan) - Date.parse(todayDate)) / 86_400_000) : 9999);
+    const bDays = bDl ? bDl.days : (ISO_DATE_RE.test(b.currentPlan) ? Math.floor((Date.parse(b.currentPlan) - Date.parse(todayDate)) / 86_400_000) : 9999);
+    return aDays - bDays;
+  });
+  const mostUrgent = sortedActive[0];
+
+  const lines: string[] = [];
+  if (snapshot.requirements.length === 0 && allStandalone.length === 0) {
+    lines.push(
+      isEn
+        ? 'Your enterprise adapter is connected, but no synced requirements or standalone todos are visible yet.'
+        : '企业数据源已接入，当前尚未同步到需求或独立待办记录。'
+    );
+    if (overview.expiredAuthSources.length > 0) {
+      lines.push(
+        isEn
+          ? `Sources requiring login/credential update: ${overview.expiredAuthSources.join(', ')}.`
+          : `以下数据源需要更新凭据或重新登录：${overview.expiredAuthSources.join('、')}。`
+      );
+    }
+  } else if (isEn) {
+    lines.push(
+      `Portfolio summary: ${activeReqs.length} active requirement(s), ${completedReqs.length} completed, ${openStandalone.length} open standalone todo(s).`
+    );
+    lines.push(
+      `Risks: ${overdueReqs.length} overdue requirement(s), ${blockedPhaseTasks.length} blocked task(s).`
+    );
+    if (mostUrgent) {
+      lines.push(`Nearest deadline: ${mostUrgent.id} ${mostUrgent.title} (plan ${mostUrgent.currentPlan}).`);
+    }
+  } else {
+    lines.push(
+      `当前整体进度：进行中需求 ${activeReqs.length} 个、已完成 ${completedReqs.length} 个，未完成独立待办 ${openStandalone.length} 项。`
+    );
+    lines.push(
+      overdueReqs.length > 0 || blockedPhaseTasks.length > 0
+        ? `风险提示：超期需求 ${overdueReqs.length} 个、阻塞任务 ${blockedPhaseTasks.length} 项，建议优先跟进。`
+        : '整体节奏正常，当前无超期需求或阻塞任务。'
+    );
+    if (mostUrgent) {
+      lines.push(
+        `近期最紧迫需求：【${mostUrgent.id}】${mostUrgent.title}（当前计划 ${mostUrgent.currentPlan}${
+          mostUrgent.changes.length > 0 ? `，改期 ${mostUrgent.changes.length} 次` : ''
+        }）。`
+      );
+    }
+  }
+
+  const highlights: AskMapHighlight[] = [
+    ...sortedActive.slice(0, 4).map(r => {
+      const ov = isRequirementOverdue(snapshot, r, todayDate);
+      return Object.freeze({
+        kind: 'requirement' as const,
+        id: r.id,
+        requirementId: r.id,
+        title: r.title,
+        badge: ov.overdue ? (isEn ? 'Overdue' : '已超期') : r.currentPlan
+      });
+    }),
+    ...openStandalone.slice(0, 2).map(st =>
+      Object.freeze({
+        kind: 'standalone-task' as const,
+        id: st.id,
+        title: st.title,
+        badge: taskStateLabel(st.state, isEn)
+      })
+    )
+  ];
+
+  const mapAction: AskMapAction = mostUrgent
+    ? Object.freeze({
+        kind: 'focus-target' as const,
+        target: Object.freeze({ kind: 'requirement' as const, id: mostUrgent.id }),
+        openInspector: false,
+        label: isEn ? `Focused ${mostUrgent.title}` : `已聚焦 ${mostUrgent.title}`
+      })
+    : openStandalone.length > 0
+      ? Object.freeze({
+          kind: 'open-standalone' as const,
+          taskId: openStandalone[0].id,
+          label: isEn ? 'Opened standalone todos' : '已打开独立待办'
+        })
+      : Object.freeze({ kind: 'none' as const });
+
+  return finalize(lines, highlights, mapAction);
+}
+
 const CODE_EXECUTION_INTENT_RE =
   /(?:修改|重构|编写|写代码|实现|修复|排查代码|检查.*代码|调试|提交|合入|拉分支|切分支|跑测试|运行测试|构建|编译|单测|改代码|加功能|探针代码|代码仓|源码|文件|函数|接口实现|报错堆栈|lint\b|typecheck\b|git\b|branch\b|commit\b|diff\b|pr\b|mr\b|fix\b|bugfix\b|refactor\b|implement\b|edit\s+file|patch\b|debug\b|build\b|test\b|deploy\b|repo\b)/i;
 
@@ -1936,6 +3021,42 @@ export function createLiveEnterpriseBindings(
     });
   }
 
+  async function askMap(input: AskMapRequest): Promise<AskMapOutcome> {
+    if (stopped || !enterprise.isAuthorized()) {
+      return Object.freeze({ ok: false as const, reason: 'revoked' as const });
+    }
+    const queried = enterprise.queryUnifiedWorkspace();
+    if (!queried.ok) {
+      return Object.freeze({ ok: false as const, reason: queried.reason });
+    }
+    const promptText = String(input.prompt ?? '').trim();
+    const matched = matchEntityInPrompt(queried.result.snapshot, promptText, input.focusedReqId);
+    const suggestion = await suggestWorkspace({
+      prompt: promptText,
+      ...(matched
+        ? {
+            targetId: matched.id,
+            targetTitle: matched.title,
+            targetKind: matched.kind,
+            ...('requirementId' in matched && matched.requirementId ? { requirementId: matched.requirementId } : {})
+          }
+        : input.focusedReqId
+          ? { requirementId: input.focusedReqId }
+          : {})
+    });
+    const suggestedWorkspace: AskMapSuggestedWorkspace | null = suggestion && suggestion.workspaceId
+      ? Object.freeze({
+          intent: suggestion.intent,
+          workspaceId: suggestion.workspaceId,
+          workspaceTitle: suggestion.workspaceTitle,
+          ...(suggestion.workspacePath ? { workspacePath: suggestion.workspacePath } : {}),
+          reason: suggestion.reason,
+          alternatives: suggestion.alternatives
+        })
+      : null;
+    return analyzeEnterpriseAskMap(enterprise, input, suggestedWorkspace);
+  }
+
   return {
     handle,
     reset,
@@ -1943,6 +3064,7 @@ export function createLiveEnterpriseBindings(
     listBindableTargets,
     getSessionBrief,
     suggestWorkspace,
+    askMap,
     scanSessionRecognitions,
     confirmRecognitions,
     observeSessionHostArtifacts,

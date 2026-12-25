@@ -1,15 +1,16 @@
-// Persistent Bottom Unified Omni-Bar for WorkNerve Workbench.
-// Dual-mode floating command surface anchored at the bottom of the map:
-//   1. Instant local search & locate across requirements, first-class standaloneTasks,
-//      phases, tasks, documents, people, systems, events, and evidence (Ctrl+K).
-//   2. Seamless native DSH session launch with Two-Tier Workspace Routing
-//      (`observation` -> dedicated `WorkNerve 业务观察` workspace vs
-//       `code-execution` -> matched real local project folder) + auto-bind.
+// Unified Topbar Ask/Locate Capsule + Right-Lane Non-Blocking Map Brief Card for WorkNerve.
+// Resting state: 32px single-row capsule inside `.wn-head` (`0px²` canvas occlusion, zero bottom bar).
+// Dual-mode interaction:
+//   1. Instant `Ctrl+K` local search & locate across requirements, standaloneTasks,
+//      phases, tasks, documents, people, systems, events, and evidence (`#wn-results` anchored under topbar).
+//   2. In-place Business Context Q&A via `POST /__worknerve_next/ask-map`, docking a calm
+//      Atlas brief reply card in the Right Reading Lane (`top: 148px; right: 14px`) below the Date Ruler
+//      while synchronizing the map camera/scope in real time, with 1-click escalation to full DSH chat.
 
 import type { BusinessTarget, NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, term } from '../i18n/locale.ts';
-import { kinds, keyOf, taskState, type Place, type Target, type View } from '../domain/data.ts';
+import { kinds, keyOf, taskState, type Filter, type Place, type Target, type View } from '../domain/data.ts';
 import { icon } from './ui.ts';
 import type { NativeUI } from '../session/native.ts';
 
@@ -31,6 +32,31 @@ type RoutingSuggestion = Readonly<{
   alternatives: readonly WorkspaceAlternative[];
 }>;
 
+export type OmniHighlight = Readonly<{
+  kind: 'requirement' | 'task' | 'standalone-task' | 'document' | 'event';
+  id: string;
+  requirementId?: string;
+  title: string;
+  badge?: string;
+}>;
+
+export type OmniMapAction =
+  | { kind: 'focus-target'; target: { kind: 'requirement' | 'task' | 'phase' | 'document' | 'event'; id: string; req?: string }; openInspector?: boolean; label: string }
+  | { kind: 'apply-scope'; scope: 'risk' | 'mine' | 'recent'; label: string }
+  | { kind: 'apply-filter'; filter: Filter; label: string }
+  | { kind: 'open-standalone'; taskId?: string; label: string }
+  | { kind: 'reset'; label: string }
+  | { kind: 'none' };
+
+type AskMapReply = Readonly<{
+  question: string;
+  answer: string;
+  highlights: readonly OmniHighlight[];
+  mapAction: OmniMapAction;
+  suggestedWorkspace: RoutingSuggestion | null;
+  dataQualityNote?: string;
+}>;
+
 type OmniEntry =
   | { entryKind: 'place'; key: string; place: Place; localHit: boolean }
   | { entryKind: 'standalone'; key: string; task: NextGenStandaloneTask };
@@ -42,9 +68,18 @@ export interface OmniBarProps {
   language: string;
   native?: NativeUI;
   searchMenuOpen: boolean;
+  popoverOpen?: boolean;
+  rightLaneBlocked?: boolean;
+  hidden?: boolean;
   focusSignal: number;
   onVisit: (target: Target & { snippet?: string }) => void;
   onOpenStandalone: (taskId?: string) => void;
+  onMapAction?: (action: OmniMapAction) => void;
+}
+
+export interface OmniBarParts {
+  capsule: unknown;
+  overlay: unknown;
 }
 
 function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
@@ -65,12 +100,11 @@ function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
       workspaceId: raw.workspaceId,
       workspaceTitle: String(raw.workspaceTitle || (intent === 'observation' ? 'WorkNerve 业务观察' : raw.workspaceId)),
       ...(typeof raw.workspacePath === 'string' ? { workspacePath: raw.workspacePath } : {}),
-      reason: String(raw.reason || (intent === 'observation' ? '业务查询与总结默认进入独立观察空间，不污染代码仓库' : '匹配本地代码工作区')),
+      reason: String(raw.reason || (intent === 'observation' ? '业务查询默认进入独立观察空间，不污染代码仓库' : '匹配本地代码工作区')),
       ...(typeof raw.observationWorkspaceId === 'string' ? { observationWorkspaceId: raw.observationWorkspaceId } : {}),
       alternatives
     };
   }
-  // Legacy fallback shape: { matchedWorkspaceId, candidates: [{ workspaceId, title, cwd, reasons }] }
   if (Array.isArray(raw.candidates) && raw.candidates.length > 0) {
     const top = raw.candidates.find((c: any) => c.workspaceId === raw.matchedWorkspaceId) ?? raw.candidates[0];
     if (!top?.workspaceId) return null;
@@ -91,109 +125,166 @@ function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
   return null;
 }
 
-function buildContextTarget(entry: OmniEntry | undefined, focusedReq: string | undefined, v: View): {
-  target?: BusinessTarget;
-  targetId?: string;
-  targetTitle?: string;
-  targetKind?: string;
-} {
-  if (entry?.entryKind === 'place') {
-    const p = entry.place;
-    if (p.kind === 'requirement') {
-      return {
-        target: { kind: 'requirement', id: p.id, requirementId: p.id },
-        targetId: p.id,
-        targetTitle: p.title,
-        targetKind: 'requirement'
-      };
-    }
-    if ((p.kind === 'phase' || p.kind === 'task') && p.req) {
-      return {
-        target: { kind: p.kind, id: p.id, requirementId: p.req },
-        targetId: p.id,
-        targetTitle: p.title,
-        targetKind: p.kind
-      };
-    }
-    if (p.req) {
-      const req = v.req.get(p.req);
-      return {
-        target: { kind: 'requirement', id: p.req, requirementId: p.req },
-        targetId: p.req,
-        targetTitle: req?.title ?? p.title,
-        targetKind: 'requirement'
-      };
-    }
-  }
-  if (entry?.entryKind === 'standalone') {
+const NL_QUESTION_RE = /[?？]|什么|哪些|进展|进度|风险|阻塞|卡住|延期|超期|改期|怎么|为什么|帮我|查看|汇总|总结|概览|总览|待办|我的|变化|动态|重置|全图|检查|分析|排查|代码|单测|\b(what|how|why|which|risk|blocked|overdue|delay|status|summary|progress|overview|my|mine|todo|standalone|recent|change|reset|check|test|fix)\b/i;
+
+function looksLikeQuestion(text: string, entries: readonly OmniEntry[]): boolean {
+  if (!text) return false;
+  if (entries.length === 0) return true;
+  const exactIdHit = entries.some(e =>
+    (e.entryKind === 'place' && e.place.id.toLowerCase() === text.toLowerCase()) ||
+    (e.entryKind === 'standalone' && e.task.id.toLowerCase() === text.toLowerCase())
+  );
+  if (exactIdHit) return false;
+  return NL_QUESTION_RE.test(text);
+}
+
+function buildFallbackAskReply(prompt: string, v: View, language: string): AskMapReply {
+  const active = v.rows.filter(r => r.r.lifecycle !== 'completed');
+  const blocked = v.filtered('blocked');
+  const late = v.filtered('late');
+  const standaloneCount = v.snapshot.standaloneTasks?.length ?? 0;
+  const isEn = language === 'en';
+  if (/风险|阻塞|超期|延期|卡住|risk|blocked|overdue/i.test(prompt)) {
+    const highlights: OmniHighlight[] = [...late, ...blocked].slice(0, 4).map(r => ({
+      kind: 'requirement',
+      id: r.r.id,
+      requirementId: r.r.id,
+      title: r.r.title,
+      badge: r.late ? (isEn ? 'Overdue' : '超期') : (isEn ? 'Blocked' : '受阻')
+    }));
     return {
-      targetId: entry.task.id,
-      targetTitle: entry.task.title,
-      targetKind: 'standalone-task'
+      question: prompt,
+      answer: isEn
+        ? `Found ${late.length} overdue and ${blocked.length} blocked requirement(s) in the current view.`
+        : `当前视图共有 ${late.length} 项超期需求、${blocked.length} 项存在受阻任务的需求。`,
+      highlights,
+      mapAction: { kind: 'apply-scope', scope: 'risk', label: isEn ? 'Highlighted risks & blockers' : '已高亮风险与阻塞' },
+      suggestedWorkspace: null
     };
   }
-  if (focusedReq) {
-    const req = v.req.get(focusedReq);
-    return {
-      target: { kind: 'requirement', id: focusedReq, requirementId: focusedReq },
-      targetId: focusedReq,
-      targetTitle: req?.title ?? focusedReq,
-      targetKind: 'requirement'
-    };
+  const first = active[0];
+  return {
+    question: prompt,
+    answer: isEn
+      ? `Currently tracking ${active.length} active requirement(s) and ${standaloneCount} standalone task(s).`
+      : `当前共跟踪 ${active.length} 项进行中需求、${standaloneCount} 项独立待办，${late.length} 项超期、${blocked.length} 项受阻。`,
+    highlights: active.slice(0, 3).map(r => ({
+      kind: 'requirement',
+      id: r.r.id,
+      requirementId: r.r.id,
+      title: r.r.title,
+      badge: r.r.currentPlan
+    })),
+    mapAction: first
+      ? { kind: 'focus-target', target: { kind: 'requirement', id: first.r.id, req: first.r.id }, openInspector: false, label: (isEn ? 'Focused · ' : '地图已聚焦 · ') + first.r.title }
+      : { kind: 'none' },
+    suggestedWorkspace: null
+  };
+}
+
+function targetFromReply(reply: AskMapReply | null, focusedReq: string | undefined, v: View): BusinessTarget | undefined {
+  if (reply?.mapAction.kind === 'focus-target') {
+    const t = reply.mapAction.target;
+    if (t.kind === 'requirement') return { kind: 'requirement', id: t.id, requirementId: t.id };
+    if ((t.kind === 'task' || t.kind === 'phase') && t.req) {
+      return { kind: t.kind, id: t.id, requirementId: t.req };
+    }
+    if (t.req) return { kind: 'requirement', id: t.req, requirementId: t.req };
   }
-  return {};
+  const firstHl = reply?.highlights.find(h => h.kind === 'requirement' || (h.kind === 'task' && h.requirementId));
+  if (firstHl?.kind === 'requirement') {
+    return { kind: 'requirement', id: firstHl.id, requirementId: firstHl.id };
+  }
+  if (firstHl?.kind === 'task' && firstHl.requirementId) {
+    return { kind: 'task', id: firstHl.id, requirementId: firstHl.requirementId };
+  }
+  if (focusedReq && v.req.has(focusedReq)) {
+    return { kind: 'requirement', id: focusedReq, requirementId: focusedReq };
+  }
+  return undefined;
 }
 
 export function createOmniBar(React: WorkbenchReact) {
   const h = React.createElement;
 
-  return function OmniBar({
+  const upArrowIcon = () => h('svg', {
+    width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none',
+    stroke: 'currentColor', strokeWidth: 2.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+    'aria-hidden': true
+  },
+    h('line', { x1: 12, y1: 19, x2: 12, y2: 5 }),
+    h('polyline', { points: '6 11 12 5 18 11' }));
+
+  return function useOmniBar({
     v,
     search,
     focusedReq,
     language,
     native,
     searchMenuOpen,
+    popoverOpen = false,
+    rightLaneBlocked = false,
+    hidden = false,
     focusSignal,
     onVisit,
-    onOpenStandalone
-  }: OmniBarProps) {
+    onOpenStandalone,
+    onMapAction
+  }: OmniBarProps): OmniBarParts {
     const inputRef = React.useRef<HTMLInputElement | null>(null);
-    const rootRef = React.useRef<HTMLDivElement | null>(null);
+    const capsuleRef = React.useRef<HTMLDivElement | null>(null);
+    const overlayRef = React.useRef<HTMLDivElement | null>(null);
+    const askAbortRef = React.useRef<AbortController | null>(null);
     const [query, setQuery] = React.useState('');
     const [open, setOpen] = React.useState(false);
     const [cursor, setCursor] = React.useState(0);
+    const [userNavigated, setUserNavigated] = React.useState(false);
+    const [asking, setAsking] = React.useState(false);
+    const [pendingQuestion, setPendingQuestion] = React.useState<string | null>(null);
+    const [reply, setReply] = React.useState<AskMapReply | null>(null);
     const [wsMenuOpen, setWsMenuOpen] = React.useState(false);
-    const [routing, setRouting] = React.useState<RoutingSuggestion | null>(null);
     const [overrideWsId, setOverrideWsId] = React.useState<string | null>(null);
     const [launching, setLaunching] = React.useState(false);
     const [statusNote, setStatusNote] = React.useState<string | null>(null);
 
-    // External Ctrl+K / topbar trigger focuses the Omni-Bar and opens results.
+    // External Ctrl+K / topbar trigger focuses the topbar Ask/Locate capsule.
     React.useEffect(() => {
-      if (focusSignal <= 0) return;
+      if (focusSignal <= 0 || hidden) return;
       setOpen(true);
       setWsMenuOpen(false);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
       });
-    }, [focusSignal]);
+    }, [focusSignal, hidden]);
 
-    // Close dropdown when clicking outside the Omni-Bar.
+    // Right-lane mutual exclusion: auto-dismiss brief reply card when AdapterPopover or Inspector opens.
+    React.useEffect(() => {
+      if (!rightLaneBlocked) return;
+      askAbortRef.current?.abort();
+      setAsking(false);
+      setPendingQuestion(null);
+      setReply(null);
+      setWsMenuOpen(false);
+      setOpen(false);
+    }, [rightLaneBlocked]);
+
+    // Cleanup in-flight ask request on unmount.
+    React.useEffect(() => () => { askAbortRef.current?.abort(); }, []);
+
+    // Dismiss transient locate dropdown / workspace picker when clicking outside.
     React.useEffect(() => {
       if (!open && !wsMenuOpen) return;
       const onPointerDown = (e: PointerEvent) => {
-        if (rootRef.current && e.target instanceof Node && !rootRef.current.contains(e.target)) {
-          setOpen(false);
-          setWsMenuOpen(false);
-        }
+        if (!(e.target instanceof Node)) return;
+        if (capsuleRef.current?.contains(e.target)) return;
+        if (overlayRef.current?.contains(e.target)) return;
+        setOpen(false);
+        setWsMenuOpen(false);
       };
       document.addEventListener('pointerdown', onPointerDown, true);
       return () => document.removeEventListener('pointerdown', onPointerDown, true);
     }, [open, wsMenuOpen]);
 
-    // Compute unified matches: local map objects + first-class standaloneTasks.
     const trimmed = query.trim();
     const standaloneTasks = v.snapshot.standaloneTasks ?? [];
     const entries: OmniEntry[] = (() => {
@@ -218,7 +309,6 @@ export function createOmniBar(React: WorkbenchReact) {
       }
       const orderedPlaces = focusedReq ? [...inScope, ...others] : rawPlaces;
 
-      // Match first-class standaloneTasks cleanly alongside requirements/tasks.
       const matchedStandalone = standaloneTasks.filter(t => {
         if (!terms.length) return true;
         const hay = [
@@ -238,13 +328,12 @@ export function createOmniBar(React: WorkbenchReact) {
         return terms.every(tok => hay.includes(tok));
       });
 
-      // Exact ID matches for standalone tasks bubble to top.
       for (const t of matchedStandalone) {
         if (terms.length > 0 && terms.includes(t.id.toLowerCase())) {
           out.push({ entryKind: 'standalone', key: 'standalone/' + t.id, task: t });
         }
       }
-      for (const p of orderedPlaces.slice(0, 24)) {
+      for (const p of orderedPlaces.slice(0, 18)) {
         out.push({ entryKind: 'place', key: keyOf(p), place: p, localHit: isInFocusedReq(p) });
       }
       for (const t of matchedStandalone) {
@@ -252,51 +341,119 @@ export function createOmniBar(React: WorkbenchReact) {
           out.push({ entryKind: 'standalone', key: 'standalone/' + t.id, task: t });
         }
       }
-      return out.slice(0, 28);
+      return out.slice(0, 22);
     })();
 
     const safeCursor = entries.length > 0 ? Math.min(cursor, entries.length - 1) : -1;
     const selectedEntry = safeCursor >= 0 ? entries[safeCursor] : undefined;
-    const contextInfo = buildContextTarget(selectedEntry, focusedReq, v);
 
-    // Debounced Two-Tier Workspace Routing suggestion.
-    React.useEffect(() => {
-      if (!native) return;
+    function activateEntry(entry: OmniEntry) {
+      setOpen(false);
+      setWsMenuOpen(false);
+      setReply(null);
+      setPendingQuestion(null);
+      if (entry.entryKind === 'standalone') {
+        onOpenStandalone(entry.task.id);
+      } else {
+        onVisit(entry.place);
+      }
+    }
+
+    function activateHighlight(item: OmniHighlight) {
+      if (item.kind === 'standalone-task') {
+        onOpenStandalone(item.id);
+        return;
+      }
+      onVisit({
+        kind: item.kind,
+        id: item.id,
+        ...(item.requirementId ? { req: item.requirementId } : {})
+      });
+    }
+
+    async function askMap(promptText: string) {
+      const q = promptText.trim();
+      if (!q) return;
+      askAbortRef.current?.abort();
       const ac = new AbortController();
-      const timer = window.setTimeout(() => {
-        const wsList = native.listWorkspaces?.() ?? [];
-        void fetch('/__worknerve_next/suggest-workspace', {
+      askAbortRef.current = ac;
+      setOpen(false);
+      setWsMenuOpen(false);
+      setStatusNote(null);
+      setOverrideWsId(null);
+      setAsking(true);
+      setPendingQuestion(q);
+
+      try {
+        const res = await fetch('/__worknerve_next/ask-map', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', 'X-WorkNerve-Control': '1' },
           cache: 'no-store',
           signal: ac.signal,
           body: JSON.stringify({
-            prompt: trimmed,
-            ...(contextInfo.targetId ? { targetId: contextInfo.targetId } : {}),
-            ...(contextInfo.targetTitle ? { targetTitle: contextInfo.targetTitle } : {}),
-            ...(contextInfo.targetKind ? { targetKind: contextInfo.targetKind } : {}),
-            ...(contextInfo.target?.requirementId ? { requirementId: contextInfo.target.requirementId } : {}),
-            ...(contextInfo.target?.kind === 'task' ? { taskId: contextInfo.target.id } : {}),
-            text: trimmed,
-            workspaces: wsList
+            prompt: q,
+            ...(focusedReq ? { focusedReqId: focusedReq } : {}),
+            locale: language === 'en' ? 'en' : 'zh',
+            ...(native?.listWorkspaces ? { workspaces: native.listWorkspaces() } : {})
           })
-        })
-          .then(res => (res.ok ? res.json() : null))
-          .then(body => {
-            if (ac.signal.aborted) return;
-            const parsed = normalizeRoutingResponse(body);
-            if (parsed) setRouting(parsed);
-          })
-          .catch(() => { /* fallback gracefully to local workspaces */ });
-      }, trimmed ? 200 : 60);
-      return () => {
-        clearTimeout(timer);
-        ac.abort();
-      };
-    }, [native, trimmed, contextInfo.targetId, contextInfo.targetKind]);
+        });
+        if (ac.signal.aborted) return;
+        if (!res.ok) {
+          const fallback = buildFallbackAskReply(q, v, language);
+          setReply(fallback);
+          onMapAction?.(fallback.mapAction);
+          setQuery('');
+          return;
+        }
+        const body = await res.json().catch(() => null);
+        if (ac.signal.aborted) return;
+        if (body && typeof body.answer === 'string') {
+          const mapAction: OmniMapAction = body.mapAction && typeof body.mapAction.kind === 'string'
+            ? body.mapAction
+            : { kind: 'none' };
+          const rawQualityNote = typeof body.dataQualityNote === 'string' && body.dataQualityNote.trim()
+            ? body.dataQualityNote.trim()
+            : undefined;
+          let cleanAnswer = body.answer.trim();
+          if (rawQualityNote) {
+            const deduped = cleanAnswer
+              .split('\n')
+              .filter((line: string) => line.trim() !== rawQualityNote)
+              .join('\n')
+              .trim();
+            if (deduped) cleanAnswer = deduped;
+          }
+          const parsedReply: AskMapReply = {
+            question: q,
+            answer: cleanAnswer,
+            highlights: Array.isArray(body.highlights) ? body.highlights : [],
+            mapAction,
+            suggestedWorkspace: normalizeRoutingResponse(body.suggestedWorkspace),
+            ...(rawQualityNote ? { dataQualityNote: rawQualityNote } : {})
+          };
+          setReply(parsedReply);
+          onMapAction?.(mapAction);
+          setQuery('');
+        } else {
+          setStatusNote(msg('暂未收到回复，请重试。'));
+        }
+      } catch {
+        if (ac.signal.aborted) return;
+        const fallback = buildFallbackAskReply(q, v, language);
+        setReply(fallback);
+        onMapAction?.(fallback.mapAction);
+        setQuery('');
+      } finally {
+        if (!ac.signal.aborted) {
+          setAsking(false);
+          setPendingQuestion(null);
+        }
+      }
+    }
 
-    // Build combined workspace list for dropdown override.
+    // Build combined workspace list for the quiet footer escalation switcher.
+    const routing = reply?.suggestedWorkspace ?? null;
     const localWs = native?.listWorkspaces?.() ?? [];
     const allWorkspaces: WorkspaceAlternative[] = (() => {
       const byId = new Map<string, WorkspaceAlternative>();
@@ -345,34 +502,18 @@ export function createOmniBar(React: WorkbenchReact) {
       ? msg('已手动指定目标工作区')
       : routing?.reason ?? msg('查询与总结默认路由至 WorkNerve 业务观察空间，避免污染代码仓库');
 
-    const routePillText = isObservationRoute
-      ? `👁 ${activeWorkspace?.title || 'WorkNerve 业务观察'}`
-      : `📁 ${activeWorkspace?.title || msg('项目工作区')}`;
-
-    function activateEntry(entry: OmniEntry) {
-      setOpen(false);
-      setWsMenuOpen(false);
-      if (entry.entryKind === 'standalone') {
-        onOpenStandalone(entry.task.id);
-      } else {
-        onVisit(entry.place);
-      }
-    }
-
-    async function launchSession() {
+    async function continueInFullChat() {
       if (!native?.startSession || launching) return;
-      const promptText = trimmed || (contextInfo.targetTitle ? `请帮我查看 ${contextInfo.targetId ?? ''} ${contextInfo.targetTitle} 的当前进展与风险` : '');
-      if (!promptText) {
-        setStatusNote(msg('请先输入问题或选择一个业务对象'));
-        inputRef.current?.focus();
-        return;
-      }
+      const promptText = reply?.question || trimmed;
+      if (!promptText) return;
       setLaunching(true);
       setStatusNote(null);
       try {
-        await native.startSession(activeWorkspace?.id, promptText, contextInfo.target);
+        const target = targetFromReply(reply, focusedReq, v);
+        await native.startSession(activeWorkspace?.id, promptText, target);
         setOpen(false);
         setWsMenuOpen(false);
+        setReply(null);
         setQuery('');
       } catch {
         setStatusNote(msg('发起会话失败，请确认 DSH 会话服务可用。'));
@@ -381,98 +522,166 @@ export function createOmniBar(React: WorkbenchReact) {
       }
     }
 
-    const canLaunch = Boolean(native?.startSession) && (trimmed.length > 0 || Boolean(contextInfo.targetId));
-
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         e.stopPropagation();
         setOpen(true);
+        setWsMenuOpen(false);
         inputRef.current?.select();
         return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setOpen(false);
-        setWsMenuOpen(false);
+        if (wsMenuOpen) { setWsMenuOpen(false); return; }
+        if (open) { setOpen(false); return; }
+        if (reply || asking) {
+          askAbortRef.current?.abort();
+          setAsking(false);
+          setPendingQuestion(null);
+          setReply(null);
+          return;
+        }
         inputRef.current?.blur();
         return;
       }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setOpen(true);
-        if (entries.length > 0) setCursor(i => Math.min(entries.length - 1, i + 1));
+        if (entries.length > 0) {
+          setUserNavigated(true);
+          setCursor(i => Math.min(entries.length - 1, i + 1));
+        }
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         setOpen(true);
-        if (entries.length > 0) setCursor(i => Math.max(0, i - 1));
+        if (entries.length > 0) {
+          setUserNavigated(true);
+          setCursor(i => Math.max(0, i - 1));
+        }
         return;
       }
       if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         e.stopPropagation();
-        if (e.ctrlKey || e.metaKey) {
-          void launchSession();
+        if (!trimmed) {
+          if (open && selectedEntry) activateEntry(selectedEntry);
           return;
         }
-        // Seamless dual mode: locate exact match when highlighted, otherwise start chat!
-        if (selectedEntry && (entries.length > 0)) {
-          activateEntry(selectedEntry);
-        } else if (trimmed.length > 0 && native?.startSession) {
-          void launchSession();
+        if ((e.ctrlKey || e.metaKey) && native?.startSession) {
+          void askMap(trimmed);
+          return;
         }
+        if (userNavigated && selectedEntry) {
+          activateEntry(selectedEntry);
+          return;
+        }
+        if (!looksLikeQuestion(trimmed, entries) && selectedEntry) {
+          activateEntry(selectedEntry);
+          return;
+        }
+        void askMap(trimmed);
       }
     };
 
-    const showDropdown = open && !searchMenuOpen;
+    const showLocateDropdown = !hidden && open && !searchMenuOpen && !popoverOpen && entries.length > 0 && !asking && !(reply && !trimmed);
+    const showReplyCard = !hidden && !showLocateDropdown && !searchMenuOpen && !popoverOpen && !rightLaneBlocked && (asking || Boolean(reply));
+    const actionLabel = reply?.mapAction && reply.mapAction.kind !== 'none' ? reply.mapAction.label : null;
 
-    return h('div', {
-      ref: rootRef,
-      className: 'wn-omni-anchor' + (open ? ' is-open' : ''),
+    // Allow Escape anywhere on the map to dismiss transient dropdown / docked reply card cleanly.
+    React.useEffect(() => {
+      if (hidden || popoverOpen || rightLaneBlocked) return;
+      if (!wsMenuOpen && !showLocateDropdown && !asking && !reply) return;
+      const onDocKeyDown = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return;
+        if (inputRef.current && e.target === inputRef.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (wsMenuOpen) { setWsMenuOpen(false); return; }
+        if (showLocateDropdown) { setOpen(false); return; }
+        askAbortRef.current?.abort();
+        setAsking(false);
+        setPendingQuestion(null);
+        setReply(null);
+      };
+      document.addEventListener('keydown', onDocKeyDown, true);
+      return () => document.removeEventListener('keydown', onDocKeyDown, true);
+    }, [hidden, popoverOpen, rightLaneBlocked, wsMenuOpen, showLocateDropdown, asking, reply]);
+
+    if (hidden) return { capsule: null, overlay: null };
+
+    const capsuleClass = (searchMenuOpen ? 'wn-ask-capsule' : 'wn-ask-capsule wn-finder')
+      + (open ? ' is-open' : '')
+      + (trimmed ? ' has-query' : '');
+
+    const capsule = h('div', {
+      ref: capsuleRef,
+      className: capsuleClass,
       'data-omni-bar': '',
+      'data-native': '',
+      onClick: (e: MouseEvent) => {
+        if (e.target === e.currentTarget || (e.target instanceof Element && e.target.closest('.wn-ask-icon'))) {
+          setOpen(true);
+          setWsMenuOpen(false);
+          requestAnimationFrame(() => inputRef.current?.focus());
+        }
+      }
+    },
+      h('span', { className: 'wn-ask-icon', 'aria-hidden': true }, icon(h, trimmed ? 'agent' : 'search', 14)),
+      h('input', {
+        ref: inputRef,
+        type: 'text',
+        role: 'combobox',
+        className: 'wn-ask-input',
+        'data-omni-input': '',
+        value: query,
+        placeholder: msg('提问或定位需求、风险…'),
+        'aria-label': msg('搜索业务对象'),
+        'aria-expanded': showLocateDropdown,
+        'aria-controls': !searchMenuOpen ? 'wn-results' : undefined,
+        'aria-activedescendant': showLocateDropdown && safeCursor >= 0 ? 'wn-omni-' + safeCursor : undefined,
+        onFocus: () => { setOpen(true); setWsMenuOpen(false); },
+        onChange: (e: { target: HTMLInputElement }) => {
+          setQuery(e.target.value);
+          setCursor(0);
+          setUserNavigated(false);
+          setOpen(true);
+          setStatusNote(null);
+        },
+        onKeyDown
+      }),
+      !trimmed
+        ? h('kbd', { className: 'wn-ask-kbd', 'aria-hidden': true }, 'Ctrl K')
+        : [
+            query && h('button', {
+              key: 'clear',
+              type: 'button',
+              className: 'wn-ask-clear',
+              'aria-label': msg('清空'),
+              onClick: () => { setQuery(''); setCursor(0); setUserNavigated(false); inputRef.current?.focus(); }
+            }, icon(h, 'close', 12)),
+            h('button', {
+              key: 'send',
+              type: 'button',
+              className: 'wn-ask-send active',
+              disabled: asking,
+              'aria-label': msg('发送提问'),
+              'data-omni-send': '',
+              onClick: () => void askMap(trimmed)
+            }, upArrowIcon())
+          ]);
+
+    const hasOverlay = showLocateDropdown || showReplyCard || Boolean(statusNote);
+    const overlay = hasOverlay && h('div', {
+      ref: overlayRef,
+      className: 'wn-omni-layer',
       'data-native': ''
     },
-      // Workspace routing dropdown (inline override)
-      wsMenuOpen && allWorkspaces.length > 0 && h('div', {
-        className: 'wn-omni-ws-menu',
-        role: 'menu',
-        'data-omni-workspace-menu': ''
-      },
-        h('div', { className: 'wn-omni-ws-head' },
-          h('strong', null, msg('选择会话路由工作区')),
-          overrideWsId && h('button', {
-            type: 'button',
-            className: 'wn-omni-ws-reset',
-            onClick: () => { setOverrideWsId(null); setWsMenuOpen(false); }
-          }, msg('恢复自动路由'))),
-        h('small', { className: 'wn-omni-ws-reason' }, routeReason),
-        allWorkspaces.map(ws => {
-          const isObs = Boolean(
-            (routing?.observationWorkspaceId && ws.id === routing.observationWorkspaceId) ||
-            ws.title.includes('业务观察')
-          );
-          const selected = activeWorkspace?.id === ws.id;
-          return h('button', {
-            key: ws.id,
-            type: 'button',
-            role: 'menuitemradio',
-            'aria-checked': selected,
-            'data-omni-ws-option': ws.id,
-            className: 'wn-omni-ws-opt' + (selected ? ' active' : ''),
-            onClick: () => { setOverrideWsId(ws.id); setWsMenuOpen(false); }
-          },
-            h('span', { className: 'wn-omni-ws-icon' }, isObs ? '👁' : '📁'),
-            h('span', { className: 'wn-omni-ws-meta' },
-              h('strong', null, ws.title),
-              ws.path && h('small', null, ws.path)),
-            selected && icon(h, 'check', 14));
-        })),
-
-      // Search & Locate + Direct Chat preview dropdown
-      showDropdown && h('div', { className: 'wn-omni-drop', 'data-omni-dropdown': '' },
+      // Quiet Instant Locate Dropdown anchored cleanly below the topbar capsule
+      showLocateDropdown && h('div', { className: 'wn-omni-drop', 'data-omni-dropdown': '' },
         h('div', {
           role: 'listbox',
           id: 'wn-results',
@@ -499,10 +708,10 @@ export function createOmniBar(React: WorkbenchReact) {
                 'aria-selected': active,
                 'data-omni-item': t.id,
                 'data-omni-standalone': '',
-                onMouseEnter: () => setCursor(idx),
+                onMouseEnter: () => { setCursor(idx); setUserNavigated(true); },
                 onClick: () => activateEntry(entry)
               },
-                icon(h, 'task', 16),
+                icon(h, 'task', 15),
                 h('span', { className: 'wn-omni-item-body' },
                   h('strong', null, `${t.id} · ${t.title}`),
                   h('small', null, sub)),
@@ -517,10 +726,10 @@ export function createOmniBar(React: WorkbenchReact) {
               'aria-selected': active,
               'data-omni-item': item.id,
               'data-local-context': entry.localHit ? 'true' : undefined,
-              onMouseEnter: () => setCursor(idx),
+              onMouseEnter: () => { setCursor(idx); setUserNavigated(true); },
               onClick: () => activateEntry(entry)
             },
-              icon(h, item.kind, 16),
+              icon(h, item.kind, 15),
               h('span', { className: 'wn-omni-item-body' },
                 h('strong', null,
                   item.title,
@@ -528,77 +737,107 @@ export function createOmniBar(React: WorkbenchReact) {
                 h('small', null, item.subtitle),
                 item.snippet && h('small', { className: 'wn-result-snippet' }, item.snippet)),
               h('em', { className: 'wn-omni-kind' }, term(kinds[item.kind])));
-          }),
-          entries.length === 0 && trimmed.length > 0 && h('div', { className: 'wn-omni-empty' },
-            h('span', null, msg('未命中本地对象 — 按 Enter 或点击「发起会话」直接向 Agent 提问')))),
+          }))),
 
-        native && h('div', { className: 'wn-omni-drop-foot' },
-          h('small', { className: 'wn-omni-route-sub', 'data-omni-route-reason': '' },
-            `${routePillText} · ${routeReason}`),
-          h('small', { className: 'wn-omni-hints' },
-            entries.length > 0 ? msg('↵ 定位 · Ctrl+↵ 发起会话 · Esc 收起') : msg('↵ 发起会话 · Esc 收起')))),
+      // In-Place Map Brief Reply Card docked in the Right Reading Lane below the Date Ruler
+      showReplyCard && h('section', {
+        className: 'wn-omni-reply',
+        role: 'region',
+        'data-omni-reply': '',
+        'aria-label': pendingQuestion || reply?.question || msg('业务地图')
+      },
+        h('header', { className: 'wn-omni-reply-head' },
+          h('span', { className: 'wn-omni-reply-q' }, pendingQuestion || reply?.question),
+          actionLabel && h('span', {
+            className: 'wn-omni-reply-action',
+            'data-omni-map-action': reply?.mapAction.kind
+          }, actionLabel),
+          h('button', {
+            type: 'button',
+            className: 'wn-omni-reply-close',
+            'aria-label': msg('关闭'),
+            'data-omni-reply-close': '',
+            onClick: () => {
+              askAbortRef.current?.abort();
+              setAsking(false);
+              setPendingQuestion(null);
+              setReply(null);
+              setWsMenuOpen(false);
+            }
+          }, icon(h, 'close', 14))),
 
-      // Main floating Omni-Bar pill
-      h('div', { className: searchMenuOpen ? 'wn-omni' : 'wn-omni wn-finder' },
-        icon(h, 'search', 16),
-        h('input', {
-          ref: inputRef,
-          type: 'text',
-          role: 'combobox',
-          className: 'wn-omni-input',
-          'data-omni-input': '',
-          value: query,
-          placeholder: focusedReq
-            ? (language === 'en'
-                ? `Search ${focusedReq} or ask Agent anything… (Ctrl K)`
-                : `搜索 ${focusedReq} / 独立待办，或直接输入问题发起会话…`)
-            : msg('搜索需求、独立待办、文档，或直接输入问题发起会话…'),
-          'aria-label': msg('搜索业务对象'),
-          'aria-expanded': showDropdown,
-          'aria-controls': !searchMenuOpen ? 'wn-results' : undefined,
-          'aria-activedescendant': showDropdown && safeCursor >= 0 ? 'wn-omni-' + safeCursor : undefined,
-          onFocus: () => { setOpen(true); setWsMenuOpen(false); },
-          onChange: (e: { target: HTMLInputElement }) => {
-            setQuery(e.target.value);
-            setCursor(0);
-            setOpen(true);
-            setStatusNote(null);
+        h('div', { className: 'wn-omni-reply-body' },
+          asking
+            ? h('div', { className: 'wn-omni-reply-loading' }, msg('正在结合业务地图分析…'))
+            : reply && [
+                h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, reply.answer),
+                reply.dataQualityNote && h('small', { key: 'dq', className: 'wn-omni-reply-quality' }, reply.dataQualityNote),
+                reply.highlights.length > 0 && h('div', { key: 'hl', className: 'wn-omni-chips' },
+                  reply.highlights.map(item =>
+                    h('button', {
+                      key: `${item.kind}:${item.id}`,
+                      type: 'button',
+                      className: 'wn-omni-chip',
+                      'data-omni-highlight': item.id,
+                      onClick: () => activateHighlight(item)
+                    },
+                      h('span', null, item.title),
+                      item.badge && h('small', null, item.badge))))
+              ]),
+
+        !asking && reply && native?.startSession && h('footer', { className: 'wn-omni-reply-foot' },
+          wsMenuOpen && allWorkspaces.length > 0 && h('div', {
+            className: 'wn-omni-ws-menu',
+            role: 'menu',
+            'data-omni-workspace-menu': ''
           },
-          onKeyDown
-        }),
-        query && h('button', {
-          type: 'button',
-          className: 'wn-omni-clear',
-          'aria-label': msg('清空'),
-          onClick: () => { setQuery(''); setCursor(0); inputRef.current?.focus(); }
-        }, icon(h, 'close', 13)),
-
-        // Two-Tier Workspace Routing Pill
-        native && h('button', {
-          type: 'button',
-          className: 'wn-omni-route ' + (isObservationRoute ? 'obs' : 'code'),
-          'data-omni-route-pill': '',
-          'data-route-intent': isObservationRoute ? 'observation' : 'code-execution',
-          'aria-expanded': wsMenuOpen,
-          'data-tip': routeReason,
-          title: routeReason,
-          onClick: () => { setWsMenuOpen(prev => !prev); setOpen(false); }
-        },
-          h('span', { className: 'wn-omni-route-label' }, routePillText),
-          icon(h, 'chevron-down', 12)),
-
-        // Launch Native DSH Session button
-        native && h('button', {
-          type: 'button',
-          className: 'wn-omni-send',
-          disabled: launching || !canLaunch,
-          'data-omni-launch': '',
-          'data-tip': msg('按路由工作区发起真实 DSH 会话并自动关联上下文 (Ctrl+Enter)'),
-          onClick: () => void launchSession()
-        }, launching ? msg('发起中…') : msg('发起会话')),
-
-        !open && !query && h('kbd', { className: 'wn-omni-kbd' }, 'Ctrl K')),
+            h('div', { className: 'wn-omni-ws-head' },
+              h('strong', null, msg('选择会话路由工作区')),
+              overrideWsId && h('button', {
+                type: 'button',
+                className: 'wn-omni-ws-reset',
+                onClick: () => { setOverrideWsId(null); setWsMenuOpen(false); }
+              }, msg('恢复自动路由'))),
+            h('small', { className: 'wn-omni-ws-reason' }, routeReason),
+            allWorkspaces.map(ws => {
+              const selected = activeWorkspace?.id === ws.id;
+              return h('button', {
+                key: ws.id,
+                type: 'button',
+                role: 'menuitemradio',
+                'aria-checked': selected,
+                'data-omni-ws-option': ws.id,
+                className: 'wn-omni-ws-opt' + (selected ? ' active' : ''),
+                onClick: () => { setOverrideWsId(ws.id); setWsMenuOpen(false); }
+              },
+                h('span', { className: 'wn-omni-ws-meta' },
+                  h('strong', null, ws.title),
+                  ws.path && h('small', null, ws.path)),
+                selected && icon(h, 'check', 14));
+            })),
+          h('button', {
+            type: 'button',
+            className: 'wn-omni-route-inline',
+            'data-omni-route-pill': '',
+            'data-route-intent': isObservationRoute ? 'observation' : 'code-execution',
+            'aria-expanded': wsMenuOpen,
+            'data-tip': routeReason,
+            onClick: () => setWsMenuOpen(prev => !prev)
+          },
+            h('span', { className: 'wn-omni-route-label' }, activeWorkspace?.title || 'WorkNerve 业务观察'),
+            allWorkspaces.length > 1 && icon(h, 'chevron-down', 12)),
+          h('button', {
+            type: 'button',
+            className: 'wn-omni-continue',
+            disabled: launching,
+            'data-omni-launch': '',
+            onClick: () => void continueInFullChat()
+          },
+            launching ? msg('发起中…') : msg('在完整会话中继续'),
+            !launching && icon(h, 'external', 12)))),
 
       statusNote && h('div', { className: 'wn-omni-note', role: 'status' }, statusNote));
+
+    return { capsule, overlay };
   };
 }

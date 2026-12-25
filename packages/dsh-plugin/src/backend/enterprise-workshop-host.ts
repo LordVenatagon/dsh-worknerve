@@ -485,6 +485,7 @@ export type EnterpriseWorkshopHostDeps = Readonly<{
   defaultSubject?: string;
   llmMode?: 'offline' | 'live';
   role?: 'workbench' | 'unified';
+  syncIntervalSec?: number;
   trace?: boolean;
   endpointsConfig?: unknown;
   plugins: readonly AdapterPlugin[];
@@ -1897,6 +1898,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     let opCounter = 0;
     let projectionRevision = 0;
     let dataEpoch = 0;
+    let closed = false;
     const cachedWorkspaceBySubject = new Map<string, { dataEpoch: number; generation: string; result: UnifiedBusinessQueryResult }>();
     const bridgeListeners = new Set<(event: EnterpriseBridgeEvent) => void>();
     const dataRootDir = pathOps.dirname(deps.businessDbPath);
@@ -2165,8 +2167,49 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     }
 
     // Controlled non-reentrant background incremental sync scheduler + expired-auth tracker.
+    const DEFAULT_AUTO_SYNC_INTERVAL_SEC = 120;
+    const autoSyncPolicy = (() => {
+      const rawAuto = process.env.WORKNERVE_AUTO_SYNC_SEC;
+      if (typeof rawAuto === 'string' && rawAuto.trim().length > 0) {
+        const parsed = Number(rawAuto.trim());
+        if (Number.isFinite(parsed) && parsed <= 0) {
+          return Object.freeze({ intervalSec: 0, disabledByEnv: true });
+        }
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return Object.freeze({
+            intervalSec: Math.max(1, Math.min(86_400, Math.floor(parsed))),
+            disabledByEnv: false
+          });
+        }
+      }
+      const rawLegacy = process.env.WORKNERVE_ENTERPRISE_SYNC_INTERVAL_SEC;
+      if (typeof rawLegacy === 'string' && rawLegacy.trim().length > 0) {
+        const parsed = Number(rawLegacy.trim());
+        if (Number.isFinite(parsed) && parsed <= 0) {
+          return Object.freeze({ intervalSec: 0, disabledByEnv: true });
+        }
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return Object.freeze({
+            intervalSec: Math.max(1, Math.min(86_400, Math.floor(parsed))),
+            disabledByEnv: false
+          });
+        }
+      }
+      if (typeof deps.syncIntervalSec === 'number' && Number.isFinite(deps.syncIntervalSec)) {
+        if (deps.syncIntervalSec <= 0) {
+          return Object.freeze({ intervalSec: 0, disabledByEnv: true });
+        }
+        return Object.freeze({
+          intervalSec: Math.max(1, Math.min(86_400, Math.floor(deps.syncIntervalSec))),
+          disabledByEnv: false
+        });
+      }
+      return Object.freeze({ intervalSec: DEFAULT_AUTO_SYNC_INTERVAL_SEC, disabledByEnv: false });
+    })();
+
     const syncSchedule = {
       intervalSec: 0,
+      userConfigured: false,
       timer: undefined as ReturnType<typeof setInterval> | undefined,
       inFlight: false,
       runCount: 0,
@@ -2174,6 +2217,15 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       lastSyncOk: undefined as boolean | undefined,
       expiredAuthSources: [] as string[]
     };
+    let syncQueue: Promise<unknown> = Promise.resolve();
+    const queuedBackgroundSyncSubjects = new Set<string>();
+    const pendingBackgroundSyncTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    function runSerializedSync<T>(fn: () => Promise<T>): Promise<T> {
+      const next = syncQueue.then(fn, fn);
+      syncQueue = next.then(() => undefined, () => undefined);
+      return next;
+    }
 
     function snapshotSyncSchedule() {
       return Object.freeze({
@@ -2187,7 +2239,10 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       });
     }
 
-    function updateSyncSchedule(intervalSec: number) {
+    function updateSyncSchedule(intervalSec: number, options?: Readonly<{ explicit?: boolean }>) {
+      if (options?.explicit === true) {
+        syncSchedule.userConfigured = true;
+      }
       if (syncSchedule.timer !== undefined) {
         clearInterval(syncSchedule.timer);
         syncSchedule.timer = undefined;
@@ -2205,6 +2260,39 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
         if (typeof syncSchedule.timer.unref === 'function') syncSchedule.timer.unref();
       }
       return snapshotSyncSchedule();
+    }
+
+    function triggerQuietBackgroundSync(subject = activeSubject): boolean {
+      if (closed || !getActiveGrant(subject) || bindingsByInstance.size === 0) return false;
+      if (queuedBackgroundSyncSubjects.has(subject)) return true;
+      queuedBackgroundSyncSubjects.add(subject);
+      const timer = setTimeout(() => {
+        pendingBackgroundSyncTimers.delete(timer);
+        queuedBackgroundSyncSubjects.delete(subject);
+        if (closed || !getActiveGrant(subject) || bindingsByInstance.size === 0) return;
+        void runSyncForSubject(subject).catch(() => undefined);
+      }, 0);
+      pendingBackgroundSyncTimers.add(timer);
+      if (typeof timer.unref === 'function') timer.unref();
+      return true;
+    }
+
+    function ensureAutoBackgroundSync(
+      subject = activeSubject,
+      options?: Readonly<{ runNow?: boolean }>
+    ): void {
+      if (closed || bindingsByInstance.size === 0 || !getActiveGrant(subject)) return;
+      if (
+        !syncSchedule.userConfigured &&
+        !autoSyncPolicy.disabledByEnv &&
+        syncSchedule.intervalSec === 0 &&
+        autoSyncPolicy.intervalSec > 0
+      ) {
+        updateSyncSchedule(autoSyncPolicy.intervalSec, { explicit: false });
+      }
+      if (options?.runNow === true && !autoSyncPolicy.disabledByEnv) {
+        triggerQuietBackgroundSync(subject);
+      }
     }
 
     const artifactOutputDir = deps.artifactOutputDir
@@ -2385,7 +2473,7 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
       requestId: string | undefined,
       sourceInstanceId: string,
       outcome: Readonly<{ ok: boolean; cancelled?: boolean; reason?: string }>
-    ) {
+    ): boolean {
       let matchedId = requestId;
       if (!matchedId) {
         for (const [id, entry] of pendingCredentialPrompts.entries()) {
@@ -2395,13 +2483,14 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
           }
         }
       }
-      if (!matchedId) return;
+      if (!matchedId) return false;
       const entry = pendingCredentialPrompts.get(matchedId);
-      if (!entry) return;
+      if (!entry) return false;
       pendingCredentialPrompts.delete(matchedId);
       clearTimeout(entry.timer);
       notifyBridge(Object.freeze({ kind: 'credential-resolved', subject: activeSubject, requestId: matchedId }));
       entry.resolve(outcome);
+      return true;
     }
 
     function registerBundledSkillsOnCtx(targetCtx: any, discovery: BundledSkillsDiscovery) {
@@ -2710,109 +2799,126 @@ export function createEnterpriseWorkshopHost(deps: EnterpriseWorkshopHostDeps) {
     }
 
     async function runSyncForSubject(subject = activeSubject) {
-      const grant = getActiveGrant(subject);
-      if (!grant) {
-        return {
-          ok: false as const,
-          error: { code: 'revoked', message: `Subject ${subject} is revoked or not authorized` }
-        };
-      }
-      if (bindingsByInstance.size === 0) {
-        return {
-          ok: false as const,
-          error: { code: 'not-installed', message: 'No bound topology instances available to sync' }
-        };
-      }
-      const { controller: ac, release } = createScopedAbortController();
-      const results: Array<Readonly<Record<string, unknown>>> = [];
-      syncSchedule.inFlight = true;
-      try {
-        for (const [sourceInstanceId, bindings] of bindingsByInstance.entries()) {
-          const inst = topologyBySource.get(sourceInstanceId);
-          if (!inst) continue;
-          for (const binding of bindings) {
-            const capKey = binding.capability.key;
-            const units = expandSyncUnits(inst, capKey);
-            for (const unit of units) {
-              const runId = `sync-${++opCounter}-${unit.scopeKey}-${capKey}`;
-              const res = await foundation.syncInstancePage({
-                subject,
-                accessEpoch: grant.accessEpoch,
-                generation: grant.generation,
-                binding,
-                request: {
-                  capabilityKey: capKey,
-                  mode: 'baseline',
-                  query: unit.query
-                },
-                runId,
-                scopeKey: unit.scopeKey,
-                signal: ac.signal
-              });
-              if (res.ok) {
-                results.push(Object.freeze({
-                  sourceInstanceId,
+      return runSerializedSync(async () => {
+        if (closed) {
+          return {
+            ok: false as const,
+            error: { code: 'unavailable', message: 'Host closed' }
+          };
+        }
+        const grant = getActiveGrant(subject);
+        if (!grant) {
+          return {
+            ok: false as const,
+            error: { code: 'revoked', message: `Subject ${subject} is revoked or not authorized` }
+          };
+        }
+        if (bindingsByInstance.size === 0) {
+          return {
+            ok: false as const,
+            error: { code: 'not-installed', message: 'No bound topology instances available to sync' }
+          };
+        }
+        const { controller: ac, release } = createScopedAbortController();
+        const results: Array<Readonly<Record<string, unknown>>> = [];
+        syncSchedule.inFlight = true;
+        try {
+          for (const [sourceInstanceId, bindings] of bindingsByInstance.entries()) {
+            if (closed) break;
+            const inst = topologyBySource.get(sourceInstanceId);
+            if (!inst) continue;
+            for (const binding of bindings) {
+              if (closed) break;
+              const capKey = binding.capability.key;
+              const units = expandSyncUnits(inst, capKey);
+              for (const unit of units) {
+                if (closed) break;
+                const runId = `sync-${++opCounter}-${unit.scopeKey}-${capKey}`;
+                const res = await foundation.syncInstancePage({
+                  subject,
+                  accessEpoch: grant.accessEpoch,
+                  generation: grant.generation,
+                  binding,
+                  request: {
+                    capabilityKey: capKey,
+                    mode: 'baseline',
+                    query: unit.query
+                  },
+                  runId,
                   scopeKey: unit.scopeKey,
-                  capability: capKey,
-                  ok: true,
-                  coverage: res.value.coverage,
-                  ...(res.value.candidateCheckpoint ? { candidateCheckpoint: res.value.candidateCheckpoint } : {}),
-                  counts: Object.freeze({
-                    requirements: res.value.mapped.requirements?.length ?? 0,
-                    tasks: res.value.mapped.tasks?.length ?? 0,
-                    codeActivities: res.value.mapped.codeActivities?.length ?? 0,
-                    deliveryRecords: res.value.mapped.deliveryRecords?.length ?? 0,
-                    calendars: res.value.mapped.calendars?.length ?? 0
-                  })
-                }));
-              } else {
-                results.push(Object.freeze({
-                  sourceInstanceId,
-                  scopeKey: unit.scopeKey,
-                  capability: capKey,
-                  ok: false,
-                  error: res.error
-                }));
+                  signal: ac.signal
+                });
+                if (res.ok) {
+                  results.push(Object.freeze({
+                    sourceInstanceId,
+                    scopeKey: unit.scopeKey,
+                    capability: capKey,
+                    ok: true,
+                    coverage: res.value.coverage,
+                    ...(res.value.candidateCheckpoint ? { candidateCheckpoint: res.value.candidateCheckpoint } : {}),
+                    counts: Object.freeze({
+                      requirements: res.value.mapped.requirements?.length ?? 0,
+                      tasks: res.value.mapped.tasks?.length ?? 0,
+                      codeActivities: res.value.mapped.codeActivities?.length ?? 0,
+                      deliveryRecords: res.value.mapped.deliveryRecords?.length ?? 0,
+                      calendars: res.value.mapped.calendars?.length ?? 0
+                    })
+                  }));
+                } else {
+                  results.push(Object.freeze({
+                    sourceInstanceId,
+                    scopeKey: unit.scopeKey,
+                    capability: capKey,
+                    ok: false,
+                    error: res.error
+                  }));
+                }
               }
             }
           }
+        } finally {
+          syncSchedule.inFlight = false;
+          release();
         }
-      } finally {
-        syncSchedule.inFlight = false;
-        release();
-      }
-      const graphRes = readAuthorizedGraph(subject);
-      const checkpoints = foundation.listCheckpoints(subject);
-      const allOk = results.every(r => r.ok === true);
-      syncSchedule.runCount += 1;
-      syncSchedule.lastSyncAt = nowIso();
-      syncSchedule.lastSyncOk = allOk;
-      const expired = new Set<string>();
-      for (const r of results) {
-        if (r.ok === false && asRecord(r.error)?.code === 'unauthenticated') {
-          expired.add(String(r.sourceInstanceId));
+        if (closed) {
+          return {
+            ok: false as const,
+            error: { code: 'unavailable', message: 'Host closed' }
+          };
         }
-      }
-      syncSchedule.expiredAuthSources = [...expired].sort();
-      notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
-      return {
-        ok: true as const,
-        subject,
-        allOk,
-        results: Object.freeze(results),
-        checkpoints: Object.freeze(checkpoints),
-        ...(graphRes.ok ? {
-          summary: Object.freeze({
-            requirements: graphRes.graph.requirements.length,
-            standaloneTasks: graphRes.graph.standaloneTasks.length,
-            linkedTasks: graphRes.graph.linkedTasks.length,
-            codeActivities: graphRes.graph.codeActivities.length,
-            deliveryRecords: graphRes.graph.deliveryRecords.length,
-            multiHopChains: graphRes.graph.multiHopChains.length,
-            candidateAmbiguities: graphRes.graph.candidateAmbiguities.length
-          })
-        } : {})
-      };
+        const graphRes = readAuthorizedGraph(subject);
+        const checkpoints = foundation.listCheckpoints(subject);
+        const allOk = results.every(r => r.ok === true);
+        syncSchedule.runCount += 1;
+        syncSchedule.lastSyncAt = nowIso();
+        syncSchedule.lastSyncOk = allOk;
+        const expired = new Set<string>();
+        for (const r of results) {
+          if (r.ok === false && asRecord(r.error)?.code === 'unauthenticated') {
+            expired.add(String(r.sourceInstanceId));
+          }
+        }
+        syncSchedule.expiredAuthSources = [...expired].sort();
+        notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+        return {
+          ok: true as const,
+          subject,
+          allOk,
+          results: Object.freeze(results),
+          checkpoints: Object.freeze(checkpoints),
+          ...(graphRes.ok ? {
+            summary: Object.freeze({
+              requirements: graphRes.graph.requirements.length,
+              standaloneTasks: graphRes.graph.standaloneTasks.length,
+              linkedTasks: graphRes.graph.linkedTasks.length,
+              codeActivities: graphRes.graph.codeActivities.length,
+              deliveryRecords: graphRes.graph.deliveryRecords.length,
+              multiHopChains: graphRes.graph.multiHopChains.length,
+              candidateAmbiguities: graphRes.graph.candidateAmbiguities.length
+            })
+          } : {})
+        };
+      });
     }
 
     async function executeNativeCommand(choice: EnterpriseIntent): Promise<string> {
@@ -4096,6 +4202,7 @@ refreshAll();
         params.validationReport
       );
       rebindInstalledPackages();
+      ensureAutoBackgroundSync(activeSubject, { runNow: false });
       notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
 
       let packaged: PackagedAdapterResult | undefined;
@@ -4177,6 +4284,9 @@ refreshAll();
         foundation.grant(nextSubject);
       }
       const authorized = Boolean(getActiveGrant(nextSubject));
+      if (authorized) {
+        ensureAutoBackgroundSync(nextSubject, { runNow: false });
+      }
       notifyBridge(Object.freeze({ kind: 'subject-switched', subject: nextSubject }));
       sendJson(res, {
         ok: true,
@@ -4355,14 +4465,128 @@ refreshAll();
       sendJson(res, result, result.ok ? 200 : 400);
     });
 
+    registerEnterprisePostRoute(`${enterpriseBasePath}/connect-source`, async (body, res) => {
+      const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
+      const method = asNonEmptyString(body.method) ?? asNonEmptyString(body.mode);
+      const autoSync = body.autoSync !== false;
+      const requestId = asNonEmptyString(body.requestId);
+      if (!sourceInstanceId || !method) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'sourceInstanceId and method/mode are required' } }, 400);
+      }
+      if (method === 'token') {
+        const result = await handleOperatorCommand('set-token', {
+          subject: activeSubject,
+          sourceInstanceId,
+          secret: body.secret ?? body.token
+        });
+        if (result.ok) {
+          syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+          const resolvedPrompt = resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+          ensureAutoBackgroundSync(activeSubject, { runNow: false });
+          if (autoSync && !resolvedPrompt) triggerQuietBackgroundSync(activeSubject);
+        }
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (method === 'browser-session' || method === 'cookie') {
+        const result = await handleOperatorCommand('set-cookie', {
+          subject: activeSubject,
+          sourceInstanceId,
+          cookieHeader: body.cookieHeader ?? body.cookie,
+          expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+        });
+        if (result.ok) {
+          syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+          const resolvedPrompt = resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+          ensureAutoBackgroundSync(activeSubject, { runNow: false });
+          if (autoSync && !resolvedPrompt) triggerQuietBackgroundSync(activeSubject);
+        }
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (method === 'browser-login') {
+        const renewed = await renewAuthBCookieForSource({
+          subject: activeSubject,
+          sourceInstanceId,
+          ...(asNonEmptyString(body.url) ? { url: asNonEmptyString(body.url) } : {}),
+          ...(asNonEmptyString(body.loginUrl) ? { loginUrl: asNonEmptyString(body.loginUrl) } : {}),
+          headed: body.headed !== false
+        });
+        if (renewed.ok) {
+          syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+          ensureAutoBackgroundSync(activeSubject, { runNow: false });
+          if (autoSync) triggerQuietBackgroundSync(activeSubject);
+        }
+        return sendJson(res, renewed, renewed.ok ? 200 : 400);
+      }
+      if (method === 'env') {
+        const envVar = asNonEmptyString(body.envVar);
+        const inst = topologyBySource.get(sourceInstanceId);
+        if (!envVar || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(envVar)) {
+          return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Valid envVar is required' } }, 400);
+        }
+        const rawVal = process.env[envVar]?.trim();
+        if (!rawVal) {
+          return sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Environment variable ${envVar} is empty` } }, 400);
+        }
+        if (inst?.authMode === 'browser-session') {
+          foundation.setCredential(activeSubject, sourceInstanceId, {
+            mode: 'browser-session',
+            cookieHeader: rawVal,
+            expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+          });
+        } else {
+          foundation.setCredential(activeSubject, sourceInstanceId, { mode: 'token', secret: rawVal });
+        }
+        syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+        ensureAutoBackgroundSync(activeSubject, { runNow: false });
+        if (autoSync) triggerQuietBackgroundSync(activeSubject);
+        return sendJson(res, { ok: true, data: { subject: activeSubject, sourceInstanceId, method, stored: true } }, 200);
+      }
+      if (method === 'file') {
+        const filePath = asNonEmptyString(body.filePath);
+        const inst = topologyBySource.get(sourceInstanceId);
+        if (!filePath || !fsOps.existsSync(filePath)) {
+          return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file not found' } }, 400);
+        }
+        const stat = fsOps.lstatSync(filePath);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024) {
+          return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file must be a regular file <= 16KB' } }, 400);
+        }
+        const rawVal = fsOps.readFileSync(filePath, 'utf8').trim();
+        if (!rawVal) {
+          return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'Credential file is empty' } }, 400);
+        }
+        if (inst?.authMode === 'browser-session') {
+          foundation.setCredential(activeSubject, sourceInstanceId, {
+            mode: 'browser-session',
+            cookieHeader: rawVal,
+            expiresAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString()
+          });
+        } else {
+          foundation.setCredential(activeSubject, sourceInstanceId, { mode: 'token', secret: rawVal });
+        }
+        if (body.deleteAfterRead === true) {
+          try { unlinkSync(filePath); } catch { /* ignore */ }
+        }
+        syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+        ensureAutoBackgroundSync(activeSubject, { runNow: false });
+        if (autoSync) triggerQuietBackgroundSync(activeSubject);
+        return sendJson(res, { ok: true, data: { subject: activeSubject, sourceInstanceId, method, stored: true } }, 200);
+      }
+      sendJson(res, { ok: false, error: { code: 'invalid-data', message: `Unsupported connect-source method: ${method}` } }, 400);
+    });
+
     registerOwnerPostRoute(`${enterpriseBasePath}/owner/credential`, async (body, res) => {
       const sourceInstanceId = asNonEmptyString(body.sourceInstanceId);
       const mode = asNonEmptyString(body.mode);
       const requestId = asNonEmptyString(body.requestId);
+      const autoSync = body.autoSync !== false;
       if (mode === 'token') {
         const result = await handleOperatorCommand('set-token', { subject: activeSubject, sourceInstanceId, secret: body.secret });
         if (result.ok && sourceInstanceId) {
-          resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+          syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+          const resolvedPrompt = resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+          ensureAutoBackgroundSync(activeSubject, { runNow: false });
+          if (autoSync && !resolvedPrompt) triggerQuietBackgroundSync(activeSubject);
         }
         return sendJson(res, result, result.ok ? 200 : 400);
       }
@@ -4374,7 +4598,10 @@ refreshAll();
           expiresAt: asNonEmptyString(body.expiresAt) ?? new Date(Date.now() + 8 * 3600 * 1000).toISOString()
         });
         if (result.ok && sourceInstanceId) {
-          resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+          syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+          const resolvedPrompt = resolvePendingCredentialPrompt(requestId, sourceInstanceId, { ok: true });
+          ensureAutoBackgroundSync(activeSubject, { runNow: false });
+          if (autoSync && !resolvedPrompt) triggerQuietBackgroundSync(activeSubject);
         }
         return sendJson(res, result, result.ok ? 200 : 400);
       }
@@ -4398,6 +4625,11 @@ refreshAll();
         ...(asNonEmptyString(body.loginUrl) ? { loginUrl: asNonEmptyString(body.loginUrl) } : {}),
         headed: body.headed === true
       });
+      if (result.ok) {
+        syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+        ensureAutoBackgroundSync(activeSubject, { runNow: false });
+        if (body.autoSync !== false) triggerQuietBackgroundSync(activeSubject);
+      }
       sendJson(res, result, result.ok ? 200 : 400);
     });
 
@@ -4423,13 +4655,13 @@ refreshAll();
 
     registerOwnerPostRoute(`${enterpriseBasePath}/owner/schedule`, async (body, res) => {
       const sec = typeof body.intervalSec === 'number' ? body.intervalSec : Number(body.intervalSec ?? 0);
-      sendJson(res, { ok: true, schedule: updateSyncSchedule(sec) }, 200);
+      sendJson(res, { ok: true, schedule: updateSyncSchedule(sec, { explicit: true }) }, 200);
     });
 
-    const initialSyncSec = Number(process.env.WORKNERVE_ENTERPRISE_SYNC_INTERVAL_SEC ?? '0');
-    if (Number.isFinite(initialSyncSec) && initialSyncSec > 0) {
-      updateSyncSchedule(initialSyncSec);
-    }
+    // Automatically start quiet background refresh interval and run one quiet startup sync
+    // when an enterprise adapter is already installed and the active subject has a grant
+    // (unless disabled via WORKNERVE_AUTO_SYNC_SEC=0 or overridden by schedule).
+    ensureAutoBackgroundSync(activeSubject, { runNow: true });
 
     registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => {
       sendJson(res, { ok: true, metrics: snapshotMetrics() }, 200);
@@ -4591,6 +4823,8 @@ refreshAll();
               recordToolMetric(connectSourceTool, startedAt, false, renewed.error.message);
               return JSON.stringify({ ok: false, error: renewed.error.message });
             }
+            syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            ensureAutoBackgroundSync(activeSubject, { runNow: false });
             const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
             recordToolMetric(connectSourceTool, startedAt, true, `browser-login ${sourceInstanceId}`);
             return JSON.stringify({
@@ -4623,6 +4857,7 @@ refreshAll();
               foundation.setCredential(activeSubject, sourceInstanceId, { mode: 'token', secret: rawVal });
             }
             syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            ensureAutoBackgroundSync(activeSubject, { runNow: false });
             const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
             recordToolMetric(connectSourceTool, startedAt, true, `env ${sourceInstanceId}`);
             return JSON.stringify({
@@ -4668,6 +4903,7 @@ refreshAll();
               } catch { /* ignore */ }
             }
             syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            ensureAutoBackgroundSync(activeSubject, { runNow: false });
             const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
             recordToolMetric(connectSourceTool, startedAt, true, `file ${sourceInstanceId}`);
             return JSON.stringify({
@@ -4708,6 +4944,7 @@ refreshAll();
               return JSON.stringify({ ...outcome, ok: false, sourceInstanceId, method });
             }
             syncSchedule.expiredAuthSources = syncSchedule.expiredAuthSources.filter(s => s !== sourceInstanceId);
+            ensureAutoBackgroundSync(activeSubject, { runNow: false });
             const synced = autoSync ? await runSyncForSubject(activeSubject) : undefined;
             recordToolMetric(connectSourceTool, startedAt, true, `prompt ${sourceInstanceId}`);
             return JSON.stringify({
@@ -5832,6 +6069,7 @@ refreshAll();
             latestValidationReportByDigest.get(installed.value.installed.digest)
           );
           rebindInstalledPackages();
+          ensureAutoBackgroundSync(activeSubject, { runNow: false });
           notifyBridge(Object.freeze({ kind: 'data-changed', subject: activeSubject }));
           const instRecord = installed.value.installed;
           return {
@@ -5855,6 +6093,7 @@ refreshAll();
           }
           const granted = foundation.grant(targetSubject);
           activeSubject = targetSubject;
+          ensureAutoBackgroundSync(targetSubject, { runNow: false });
           notifyBridge(Object.freeze({ kind: 'granted', subject: targetSubject }));
           return {
             ok: true as const,
@@ -5998,7 +6237,7 @@ refreshAll();
 
         case 'set-sync-schedule': {
           const sec = typeof payload.intervalSec === 'number' ? payload.intervalSec : Number(payload.intervalSec ?? 0);
-          return { ok: true as const, data: updateSyncSchedule(sec) };
+          return { ok: true as const, data: updateSyncSchedule(sec, { explicit: true }) };
         }
 
         case 'standards': {
@@ -6063,7 +6302,6 @@ refreshAll();
       }
     }
 
-    let closed = false;
     function closeHost() {
       if (closed) return;
       closed = true;
@@ -6071,6 +6309,11 @@ refreshAll();
         clearInterval(syncSchedule.timer);
         syncSchedule.timer = undefined;
       }
+      for (const timer of pendingBackgroundSyncTimers) {
+        clearTimeout(timer);
+      }
+      pendingBackgroundSyncTimers.clear();
+      queuedBackgroundSyncSubjects.clear();
       for (const controller of activeControllers) {
         try { controller.abort(); } catch { /* ignore abort errors on close */ }
       }
@@ -6236,6 +6479,9 @@ refreshAll();
           foundation.grant(subject);
         }
         const authorized = Boolean(getActiveGrant(subject));
+        if (authorized) {
+          ensureAutoBackgroundSync(subject, { runNow: false });
+        }
         notifyBridge(Object.freeze({ kind: 'subject-switched', subject }));
         return { ok: true, subject, authorized };
       },
@@ -6332,6 +6578,7 @@ refreshAll();
         foundation.grant(subject);
         activeSubject = subject;
         knownSubjects.add(subject);
+        ensureAutoBackgroundSync(subject, { runNow: false });
         notifyBridge(Object.freeze({ kind: 'granted', subject }));
         return { ok: true };
       },
@@ -6413,6 +6660,7 @@ refreshAll();
         });
         if (res.ok) {
           installedAdapterPluginName = input.pluginName;
+          ensureAutoBackgroundSync(activeSubject, { runNow: true });
         }
         return res;
       },
@@ -6610,6 +6858,7 @@ export async function attachEnterpriseWorkshop(
     defaultSubject,
     llmMode,
     ...(applyOptions?.role ? { role: applyOptions.role } : {}),
+    ...(typeof applyOptions?.syncIntervalSec === 'number' ? { syncIntervalSec: applyOptions.syncIntervalSec } : {}),
     trace,
     endpointsConfig,
     plugins: [

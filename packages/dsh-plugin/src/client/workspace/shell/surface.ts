@@ -48,7 +48,7 @@ import { useCameraViewport } from './useCameraViewport.ts';
 import { useScenePersistence } from './useScenePersistence.ts';
 import { useReadingSurface } from './useReadingSurface.ts';
 import { useSurfaceKeyboard } from './useSurfaceKeyboard.ts';
-import { createOmniBar } from './omniBar.ts';
+import { createOmniBar, type OmniMapAction } from './omniBar.ts';
 
 // The public demo uses its own switch for both CSS and camera motion.
 // Native panels keep the OS preference and the separate reminder switch.
@@ -77,9 +77,10 @@ interface Props {
   dynamicLayers?: readonly NextGenMapLayer[];
   enterpriseConsoleUrl?: string;
   onOpenWorkshop?: () => void;
+  onStartWorkshopChat?: () => void;
   workshopInstalled?: boolean;
   workshopOverlay?: unknown;
-  adapterBadge?: { tone: 'ok' | 'warn' | 'err'; count?: number };
+  adapterBadge?: { tone: 'ok' | 'idle' | 'warn' | 'err'; count?: number };
 }
 
 export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native?: import('../session/native.ts').NativeUI,
@@ -87,7 +88,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
   const h = React.createElement;
   const LanguagePicker = createLanguagePicker(React);
   const RecordWindow = createRecordWindow(React);
-  const OmniBar = createOmniBar(React);
+  const useOmniBar = createOmniBar(React);
   const layout = React.useLayoutEffect ?? React.useEffect;
   type Session = ReturnType<typeof createObservation>;
   type ReadyProps = Props & {
@@ -101,7 +102,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, workshopInstalled, workshopOverlay, adapterBadge }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onStartWorkshopChat, workshopInstalled, workshopOverlay, adapterBadge }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -147,7 +148,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [dockedReader, setDockedReader] = React.useState(true);
     const [omniFocusSignal, setOmniFocusSignal] = React.useState(0);
     const [highlightedStandaloneId, setHighlightedStandaloneId] = React.useState<string | undefined>(undefined);
-    const showOmniBar = !replay && Boolean(enterpriseConsoleUrl || native);
+    const showEnterpriseWelcome = Boolean(enterpriseConsoleUrl)
+      && workshopInstalled === false
+      && v.snapshot.requirements.length === 0
+      && (v.snapshot.standaloneTasks?.length ?? 0) === 0;
+    const showOmniBar = !replay && Boolean(enterpriseConsoleUrl || native) && !showEnterpriseWelcome && !nav.handset;
     const focusOmniBar = () => {
       if (menu) menuSet(null);
       setOmniFocusSignal(n => n + 1);
@@ -472,7 +477,74 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const activeFilter = filters.find(f => f[0] === c.filter);
     const phone = nav.handset;
     const playButton = () => enterpriseConsoleUrl ? null : renderPlayButton({ h, v, status, schedule, playing, simulate });
-    const connection = renderConnectionButton({ h, phone, menu, toggle, status, schedule, playing, enterprise: !!enterpriseConsoleUrl });
+    // In enterprise mode, hide the duplicate `企业数据` dropdown so only one unified Atlas `Adapter` button appears.
+    const connection = enterpriseConsoleUrl
+      ? null
+      : renderConnectionButton({ h, phone, menu, toggle, status, schedule, playing, enterprise: false });
+    const handleOmniMapAction = (action: OmniMapAction) => {
+      if (!action || action.kind === 'none') return;
+      if (action.kind === 'focus-target') {
+        const target: Target = {
+          kind: action.target.kind,
+          id: action.target.id,
+          ...(action.target.req ? { req: action.target.req } : {})
+        };
+        visit(target);
+        if (action.openInspector) open(target);
+        return;
+      }
+      if (action.kind === 'apply-scope') {
+        if (action.scope === 'mine') {
+          if (mine) {
+            setWorkScope('mine');
+            session.applyPreset('my-delivery');
+          } else {
+            session.filter('active');
+          }
+        } else if (action.scope === 'risk') {
+          setWorkScope(undefined);
+          session.applyPreset('risks');
+        } else if (action.scope === 'recent') {
+          setWorkScope(undefined);
+          session.applyPreset('changes-review');
+        }
+        return;
+      }
+      if (action.kind === 'apply-filter') {
+        setWorkScope(undefined);
+        session.filter(action.filter);
+        return;
+      }
+      if (action.kind === 'open-standalone') {
+        setHighlightedStandaloneId(action.taskId);
+        menuSet('standalone');
+        return;
+      }
+      if (action.kind === 'reset') {
+        setWorkScope(undefined);
+        session.applyPreset('auto');
+        session.filter('all');
+        session.reset();
+      }
+    };
+    const omni = useOmniBar({
+      v,
+      search: (q: string) => session.search(q),
+      focusedReq,
+      language,
+      native,
+      searchMenuOpen: menu === 'search',
+      popoverOpen: menu !== null,
+      rightLaneBlocked: Boolean(workshopOverlay) || details.length > 0,
+      hidden: !showOmniBar,
+      focusSignal: omniFocusSignal,
+      onVisit: (target: Target & { snippet?: string }) => visit(target),
+      onOpenStandalone: (taskId?: string) => {
+        setHighlightedStandaloneId(taskId);
+        menuSet('standalone');
+      },
+      onMapAction: handleOmniMapAction
+    });
     const scenesOn = !replay || replay.allowScenes === true;
     const sceneList = scenesOn ? manager.list() : [];
     // Nothing local to one scene may leak into the next: panes, tips, return
@@ -493,7 +565,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const primary = renderPrimaryHeader({ scenes, h, v, nav, session, language, phone, menu, toggle, local, whole, scoped, scopeName,
       setWorkScope, activeFilter, mine, unread, changes, showSummary, native, flush, LanguagePicker, choice, dark, switchTheme,
       indexOpen, setIndex, rootWidth: () => root.current?.clientWidth ?? 0, connection, playButton, onOpenWorkshop, adapterBadge,
-      ...(showOmniBar ? { onFocusOmni: focusOmniBar } : {}) });
+      ...(showOmniBar ? { onFocusOmni: focusOmniBar, omniCapsule: omni.capsule } : {}),
+      ...(showEnterpriseWelcome ? { hideSearch: true } : {}) });
     const toolbar = renderToolbar({ h, v, nav, session, toggle, open, visit });
     const minimap = renderMinimap({ h, nav, pr, overview });
     const legend = renderLegend({ h, v, nav, session, toggle, phone, local, whole, records, indexOpen, zoomAxis, setZoomAxis,
@@ -517,23 +590,6 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
       'data-viewer': mine?.personId ?? '', 'data-viewer-binding': mine?.binding ?? '',
       'data-filter': c.filter, 'data-work-scope': workScope ?? '', 'data-motion': motion && foreground },
       h('style', null, replayMotion === undefined ? nativeSheet : replayMotion ? replaySheet : stillSheet), primary, renderSceneStrip(h, scenes),
-      enterpriseConsoleUrl && workshopInstalled === false && onOpenWorkshop && h('div', {
-        className: 'wn-workshop-hint',
-        'data-workshop-setup-banner': '',
-        style: {
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
-          padding: '7px 14px', fontSize: '12.5px',
-          background: 'color-mix(in srgb, var(--accent, #2465bd) 10%, var(--paper, #fff))',
-          borderBottom: '1px solid color-mix(in srgb, var(--accent, #2465bd) 24%, transparent)'
-        }
-      },
-        h('span', null, msg('尚未安装企业 Adapter：点击「打开工作坊」复制对话构建指令，或试跑审批候选基板并绑定只读凭据。')),
-        h('button', {
-          type: 'button',
-          className: 'wn-primary',
-          'data-banner-open-workshop': '',
-          onClick: onOpenWorkshop
-        }, msg('打开工作坊'))),
       summaryStrip(ui, scope, highlight, focus, phone ? () => toggle('digest') : undefined),
       h('div', { className: 'wn-content' + (local || whole ? ' exploring' : '') },
         timeline && h('i', { 'data-rail-size': '', 'aria-hidden': true }),
@@ -550,25 +606,34 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
         !detail && !menu && !(timeline || nav.inlineRows || local || whole) && preview(ui, tip),
         scoped && h('div', { className: 'wn-pinch-return', 'aria-hidden': true },
           icon(h, 'map', 17), h('span', null, msg('继续捏拢返回上一级')), h('b', null, msg('松开返回上一级'))),
-        !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
-          msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
+        showEnterpriseWelcome
+          ? h('div', { className: 'wn-welcome', 'data-enterprise-welcome': '' },
+              h('div', { className: 'wn-status wn-welcome-inner', role: 'status' },
+                h('b', null, 'WorkNerve'),
+                h('h2', null, msg('接入你的企业研发空间')),
+                h('p', null, msg('通过对话探索需求、代码与发布平台，自动沉淀为可复用的企业 Adapter；连接后数据将在后台自动保持更新。')),
+                h('div', { className: 'wn-welcome-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-primary',
+                    'data-start-workshop-chat': '',
+                    onClick: () => {
+                      if (onStartWorkshopChat) onStartWorkshopChat();
+                      else if (onOpenWorkshop) onOpenWorkshop();
+                    }
+                  }, msg('开始构建企业 Adapter')),
+                  onOpenWorkshop && h('button', {
+                    type: 'button',
+                    className: 'wn-welcome-link',
+                    'data-open-workshop-status': '',
+                    onClick: onOpenWorkshop
+                  }, msg('已有团队 Adapter 包？查看状态')))))
+          : !scoped && !nav.visible.length && h('div', { className: 'wn-status', role: 'status' },
+              msg(workScope ? '这个工作视角下没有任务。' : '当前筛选没有需求'))))),
       legend, detail && inspector(ui, detail, previous, close,
         details.length > 1 ? msg('返回上个对象') : fromRecords ? msg('返回') + term(headings[summary.kind]) : undefined, visit,
         matchQuery ? { index: docIndex, count: docCount, step: stepMatch } : undefined),
-      showOmniBar && h(OmniBar, {
-        v,
-        search: (q: string) => session.search(q),
-        focusedReq,
-        language,
-        native,
-        searchMenuOpen: menu === 'search',
-        focusSignal: omniFocusSignal,
-        onVisit: (target: Target & { snippet?: string }) => visit(target),
-        onOpenStandalone: (taskId?: string) => {
-          setHighlightedStandaloneId(taskId);
-          menuSet('standalone');
-        }
-      }),
+      omni.overlay,
       menu && h('div', { className: 'wn-shade', onClick: close }), popover,
       failure && h('div', { role: 'alert', className: 'wn-failure' }, failure),
       // Mounted in the app root so its coordinates match the intent engine and

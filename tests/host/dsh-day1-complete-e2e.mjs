@@ -421,20 +421,17 @@ export async function apply(ctx) {
 
   const onboardingPanel = page.locator('[data-mp-state="revoked"]');
   await expect(onboardingPanel).toBeVisible({ timeout: 15_000 });
-  await expect(onboardingPanel).toContainText('欢迎使用 WorkNerve 企业工作台');
+  await expect(onboardingPanel).toContainText('启用本机业务地图工作区');
   await expect(onboardingPanel).not.toContainText('恢复合成授权');
 
   // Verify right-hand pane geometry (NEVER full-screen covering left sidebar!)
   const onboardingBox = await onboardingPanel.boundingBox();
   assert.ok(onboardingBox && onboardingBox.x >= 200, `Expected right-hand pane x>=200, got ${JSON.stringify(onboardingBox)}`);
 
-  // One-click activate workspace -> opens compact Adapter & Connection popover (heavy 4-step studio removed)
+  // One-click activate workspace -> serene centered Atlas welcome canvas!
   await onboardingPanel.locator('[data-mp-grant]').click();
-  const studio = page.locator('[data-workshop-studio]');
-  await expect(studio).toBeVisible({ timeout: 15_000 });
-  await expect(studio).toContainText('企业 Adapter 与连接');
-  await expect(studio).toContainText('Adapter 透明总览');
-  console.log(`[2/6] Day-1 onboarding -> one-click entry into compact Adapter popover verified (${elapsed()})`);
+  await expect(page.locator('[data-start-workshop-chat]').first()).toBeVisible({ timeout: 15_000 });
+  console.log(`[2/6] Day-1 onboarding -> serene centered welcome canvas verified (${elapsed()})`);
 
   // Step 2: Assemble a real zero-secret candidate manifest via `assembleEnterpriseSubstrate`
   //         into `<DSH_HOME>/worknerve/workshop-artifacts` (exact same path & schema
@@ -626,9 +623,10 @@ export async function apply(ctx) {
   assert.equal(assembled.ok, true, `assembleEnterpriseSubstrate failed: ${JSON.stringify(assembled)}`);
   await writeFile(join(artifactDir, 'enterprise-acme-day1-1.0.0.json'), JSON.stringify(assembled.value.manifest, null, 2));
 
-  // Switch to Adapter tab -> refresh -> dry-run preview -> approve & hot-install!
-  await studio.locator('[data-studio-tab="adapter"]').click();
-  await studio.getByRole('button', { name: '刷新' }).click();
+  // Open calm Adapter popover -> dry-run preview -> approve & hot-install!
+  await page.locator('[data-open-workshop]').first().click();
+  const studio = page.locator('[data-workshop-studio]');
+  await expect(studio).toBeVisible({ timeout: 10_000 });
   const candCard = studio.locator('[data-candidate-pkg="enterprise.acme.day1"]');
   await expect(candCard).toBeVisible({ timeout: 10_000 });
 
@@ -641,11 +639,11 @@ export async function apply(ctx) {
   }
 
   await candCard.locator('[data-studio-approve="enterprise.acme.day1"]').click();
-  // Auto-switches to sources checklist tab!
   await expect(studio.locator('[data-source-card="gitlab-main"]')).toBeVisible({ timeout: 10_000 });
   console.log(`[3/6] Auto-discovered candidate -> dry-run preview -> human approval hot-install verified (${elapsed()})`);
 
   // Step 3: Bind Auth-B cookie for self-built portal + Auth-A tokens for GitLab, Jenkins, Confluence, Mattermost!
+  // Saving credentials automatically triggers background sync (ZERO manual sync button needed)!
   for (const [srcId, secret] of [
     ['portal-main', PORTAL_COOKIE],
     ['gitlab-main', GITLAB_TOKEN],
@@ -654,13 +652,14 @@ export async function apply(ctx) {
     ['mattermost-main', MM_TOKEN]
   ]) {
     const card = studio.locator(`[data-source-card="${srcId}"]`);
-    await card.locator(`[data-cred-input="${srcId}"]`).fill(secret);
+    const input = card.locator(`[data-cred-input="${srcId}"]`);
+    if (!(await input.isVisible().catch(() => false))) {
+      await card.getByRole('button', { name: /登录|已过期|已连接/ }).first().click();
+    }
+    await input.fill(secret);
     await card.locator(`[data-cred-save="${srcId}"]`).click();
-    await expect(card).toContainText(/✓ (就绪|已配置)/, { timeout: 10_000 });
+    await expect(card).toContainText(/已连接|✓ (就绪|已配置)/, { timeout: 10_000 });
   }
-
-  await studio.locator('[data-studio-sync]').click();
-  await expect(studio.locator('[data-studio-banner]')).toContainText('同步完成', { timeout: 15_000 });
 
   if (screenshotDir) {
     await page.screenshot({ path: join(screenshotDir, 'day1-workshop-sources.png') });
@@ -763,12 +762,16 @@ export async function apply(ctx) {
   );
   console.log(`[5/6] In-conversation binding + context preview + automatic LLM context injection + 6 tools + 3 skills verified (${elapsed()})`);
 
-  // Step 5: Revoke access -> verify Business Map clears AND next LLM turn stops injecting context (fail-closed!)
+  // Step 5: Revoke access via unified Adapter popover -> verify Business Map clears AND next LLM turn stops injecting context (fail-closed!)
   await navBtn.click();
   await expect(mapApp).toBeVisible({ timeout: 10_000 });
-  await mapApp.locator('button.wn-sync').click();
-  await page.locator('[data-pane].pop-data #mp-revoke-btn').click();
-  await expect(page.locator('[data-mp-state="revoked"]')).toContainText('企业数据访问已暂停', { timeout: 10_000 });
+  await mapApp.locator('button[data-open-workshop]').click();
+  const revPop = page.locator('[data-workshop-studio]');
+  await expect(revPop).toBeVisible({ timeout: 5_000 });
+  await revPop.locator('[data-adapter-governance] summary').click();
+  await revPop.locator('[data-leave-space]').click();
+  await revPop.locator('[data-confirm-leave-space]').click();
+  await expect(page.locator('[data-mp-state="revoked"]')).toBeVisible({ timeout: 10_000 });
 
   // Return to conversation -> send turn 3 -> verify context cleared!
   await page.locator('[data-exit-workspace]').click();

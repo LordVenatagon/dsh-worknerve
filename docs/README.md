@@ -17,6 +17,7 @@
 | 决策、理论工作流、T-DoD、资产治理 | [DEVELOPMENT-GOVERNANCE](DEVELOPMENT-GOVERNANCE.md) |
 | 第一代发布门槛 | [FIRST-RELEASE-GATES](FIRST-RELEASE-GATES.md) |
 | 共享架构图（可维护原源） | [中文](architecture/README.md) / [English](architecture/README.en.md) |
+| **统一前端视觉与交互设计语言（v2.0）** | [FRONTEND-DESIGN-LANGUAGE](FRONTEND-DESIGN-LANGUAGE.md)（认知心理学 6 项公理、唯一共享 Tokens、5 类标准构件与提交自检门禁，融合 Atlas 4.5.6 与 NextGen V2） |
 | Atlas 产品体验及历史基线 | [现行体验替代原则](PRODUCT-ROADMAP.md#atlas-产品体验基线的替代原则accepted2026-12-09)、[P2 验收映射](FIRST-RELEASE-GATES.md)；历史只读 [Atlas 4.5.6 设计语言](../baseline/DSH-Handoff-4.5.6/01-Frontend-Design-Language.md)、[前端交接](../baseline/DSH-Handoff-4.5.6/02-Phase-2-Engineering-Handoff.md) |
 | 当前协议候选及参考 | [S1 rc.2](../reference/S1-RC02-05/)、[SIM02](../reference/S2-SIM02/)；参考资产不等于生产实现 |
 
