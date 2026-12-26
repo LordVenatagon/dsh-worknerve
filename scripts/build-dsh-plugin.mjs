@@ -117,7 +117,7 @@ await writeFile(resolve(workshop, 'package.json'), JSON.stringify({
 // Kept strictly isolated from dist/dsh and dist/workshop while bundling the
 // real enterprise-workshop-host.ts entry (SQLite/WAL foundation, audited
 // ical.js parser, public platform plugins, authenticated DSH routes, native
-// turn tool, operator IPC bridge) and the 3 bundled WorkNerve product skills.
+// turn tool, operator IPC bridge) and the 6 bundled WorkNerve product skills.
 const enterpriseOut = resolve(plugin, 'dist/enterprise-workshop');
 await rm(enterpriseOut, { recursive: true, force: true });
 await mkdir(enterpriseOut, { recursive: true });
@@ -177,7 +177,7 @@ await build({
 await writeFile(resolve(workshopPluginOut, 'package.json'), JSON.stringify({
   name: '@worknerve/dsh-workshop-plugin',
   version: '0.1.0',
-  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立无头工作区插件：仅在可信 Adapter 工作坊工作区激活、内置基础企业模板、4 个工作坊与成员接入技能、纯 CDP 只读探测、L2 热加载与独立企业 Adapter 制品打包）',
+  description: 'DSH WorkNerve 企业 Adapter 构建工作坊（独立无头工作区插件：仅在可信 Adapter 工作坊工作区激活、内置基础企业模板、6 个工作坊、规范提炼与成员接入技能、纯 CDP 只读探测、L2 热加载与独立企业 Adapter 制品打包）',
   license: 'Apache-2.0',
   private: true,
   type: 'module',

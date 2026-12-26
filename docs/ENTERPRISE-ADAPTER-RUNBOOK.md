@@ -1,6 +1,6 @@
 # WorkNerve 企业级 Adapter 与安装版 DSH 工作坊操作手册
 
-本手册面向企业级 Adapter 维护者与首次接入成员，覆盖外网离线备包、内网重绑定、自研无文档平台授权浏览器探索、真实安装版 DSH（`D:\tools\dsh`）启动与实测、重启恢复、撤权验证以及 4 类演化更新与安全回滚边界。架构边界详见 [ADR-0005](adr/0005-enterprise-adapter-foundation-and-workshop.md)。
+本手册面向企业级 Adapter 维护者与首次接入成员，覆盖外网离线备包、内网重绑定、自研无文档平台授权浏览器探索、真实安装版 DSH（`<本机获准 DSH 安装目录>`）启动与实测、重启恢复、撤权验证以及 4 类演化更新与安全回滚边界。架构边界详见 [ADR-0005](adr/0005-enterprise-adapter-foundation-and-workshop.md)。
 
 > [!IMPORTANT]
 > 所有命令均在 **Windows PowerShell 5.1** 下执行；使用 `pnpm.cmd`，浏览器探索默认无头（`headless: true`），`start-dsh` 仅使用隔离 `--state` 目录与独立 `DSH_HOME`，绝不读写日常 DSH 配置目录。个人 Token、SSO Cookie、私有日历 URL 仅保存在本机隔离数据库或本机私有文件中，绝不进入共享制品、日志或外部模型。
@@ -9,17 +9,17 @@
 
 ## 1. 前置条件
 
-在仓库根目录执行依赖安装与正式产物构建（生成 `packages/dsh-plugin/dist/enterprise-workshop` 及内置 3 项产品 Skill）：
+在仓库根目录执行依赖安装与正式产物构建（生成独立无头工作坊插件 `packages/dsh-plugin/dist/dsh-workshop`、历史兼容入口 `packages/dsh-plugin/dist/enterprise-workshop` 及内置 6 项工作坊与成员接入 Skill）：
 
 ```powershell
 pnpm.cmd install --frozen-lockfile
 pnpm.cmd build
 ```
 
-配置已授权安装的 DSH Desktop 根目录（验证环境示例为 `D:\tools\dsh`，目录下需存在 `DeepSeek Harness.exe`）：
+配置已授权安装的 DSH Desktop 根目录（示例为 `<本机获准 DSH 安装目录>`，目录下需存在 `DeepSeek Harness.exe`）：
 
 ```powershell
-$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+$env:WORKNERVE_DSH_DESKTOP_ROOT = '<本机获准 DSH 安装目录>'
 ```
 
 查看统一命令行帮助：
@@ -105,7 +105,7 @@ node scripts/worknerve-enterprise.mjs probe-browser `
 ### 4.1 启动隔离安装版 DSH Web Host
 
 ```powershell
-$env:WORKNERVE_DSH_DESKTOP_ROOT = 'D:\tools\dsh'
+$env:WORKNERVE_DSH_DESKTOP_ROOT = '<本机获准 DSH 安装目录>'
 node scripts/worknerve-enterprise.mjs start-dsh `
   --state D:\worknerve-local\enterprise-state `
   --endpoints .\intranet\endpoints.json `
@@ -134,7 +134,7 @@ WorkNerve 企业工作坊 URL: http://127.0.0.1:<port>/?token=...
 在 `start-dsh` 启动后的同一终端内逐行输入以下命令（所有授权、安装、凭据写入均走受信任终端 IPC，聊天文本或模型参数绝不能越权执行）：
 
 ```text
-# 1. 查看当前宿主与内置 3 项 Skill 状态
+# 1. 查看当前宿主与内置 6 项工作坊与成员接入 Skill 状态
 status
 
 # 2. 按外部人工锁定摘要安装重绑定后的企业基板（拒绝自批准或篡改摘要；摘要直接取自 digest.sha256，格式为 sha256:...）
@@ -166,7 +166,7 @@ standards zhou
 
 在浏览器打开 `WorkNerve 企业工作坊 URL`，点击「继续」进入默认工作区原生会话，可直接发送以下只读指令（工具 `worknerve_enterprise_workshop`）：
 - `状态` / `进度`：查看已安装企业基板版本/摘要、内置 Skill 数量、实例绑定与持久化游标。
-- `技能`：列出打包内置的 3 项 WorkNerve 产品 Skill（`worknerve-platform-inspector`、`worknerve-adapter-builder`、`worknerve-adapter-evolution`）。
+- `技能`：列出打包内置的 6 项工作坊与成员接入 Skill（`worknerve-adapter-init`、`worknerve-platform-inspector`、`worknerve-adapter-builder`、`worknerve-standards-curator`、`worknerve-adapter-evolution`、`worknerve-member-onboarding`；随无头插件 `dist/dsh-workshop` 及兼容包 `dist/enterprise-workshop` 分发）。
 - `规范`：按当前授权读取 `TrustedAssetRegistry` 投影的全企业 Git 提交/分支规范与企业封网日历优先级。
 - `引导`：查看按当前企业基板清单生成的成员接入待办项。
 - `检查连接`：触发真实 `check()` 探测各实例服务端版本、字段能力与漂移提示。

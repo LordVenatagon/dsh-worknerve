@@ -108,9 +108,73 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const [workshopWs, setWorkshopWs] = React.useState<WorkshopWorkspacesState | null>(null);
     const [bindingCwd, setBindingCwd] = React.useState<string | null>(null);
     const panelRef = React.useRef<HTMLElement | null>(null);
+    const closeBtnRef = React.useRef<HTMLButtonElement | null>(null);
     const pullSourceInputRef = React.useRef<HTMLInputElement | null>(null);
+    const restoreFocusRef = React.useRef<HTMLElement | null>(null);
+    const skipFocusRestoreOnUnmountRef = React.useRef(false);
     const autoFocusedPullRef = React.useRef(false);
     const mountedRef = React.useRef(true);
+
+    const findDrawerTrigger = (): HTMLElement | null => {
+      if (typeof document === 'undefined') return null;
+      for (const sel of [
+        '.wn [data-stageb-open-drawer]',
+        '.wn [data-open-workshop-status]',
+        '.wn [data-open-workshop]',
+        '.wn #wn-search'
+      ]) {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (el && el.isConnected && el.getClientRects().length > 0) return el;
+      }
+      return null;
+    };
+
+    React.useEffect(() => {
+      if (typeof document === 'undefined') return;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (
+        active &&
+        active !== document.body &&
+        active.matches('[data-open-workshop], [data-stageb-open-drawer], [data-open-workshop-status], [data-open-workshop-menu]')
+      ) {
+        restoreFocusRef.current = active;
+      } else {
+        restoreFocusRef.current = findDrawerTrigger();
+      }
+      requestAnimationFrame(() => {
+        if (!mountedRef.current || !panelRef.current) return;
+        const cur = document.activeElement;
+        if (!cur || !panelRef.current.contains(cur)) {
+          closeBtnRef.current?.focus({ preventScroll: true });
+        }
+      });
+      return () => {
+        if (skipFocusRestoreOnUnmountRef.current) return;
+        const target = restoreFocusRef.current;
+        requestAnimationFrame(() => {
+          const cur = document.activeElement;
+          if (cur && cur !== document.body && cur !== document.documentElement && cur.isConnected) return;
+          const candidate = target && target.isConnected && target.getClientRects().length > 0
+            ? target
+            : findDrawerTrigger();
+          candidate?.focus({ preventScroll: true });
+        });
+      };
+    }, []);
+
+    const onCloseRef = React.useRef(onClose);
+    onCloseRef.current = onClose;
+
+    const closeDrawerAndRestoreFocus = () => {
+      const target = restoreFocusRef.current;
+      onCloseRef.current();
+      requestAnimationFrame(() => {
+        const candidate = target && target.isConnected && target.getClientRects().length > 0
+          ? target
+          : findDrawerTrigger();
+        candidate?.focus({ preventScroll: true });
+      });
+    };
 
     async function loadWorkshopWorkspaces(signal?: AbortSignal) {
       try {
@@ -195,11 +259,11 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
         if (e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        closeDrawerAndRestoreFocus();
       };
       document.addEventListener('keydown', onKeyDown, true);
       return () => document.removeEventListener('keydown', onKeyDown, true);
-    }, [onClose]);
+    }, []);
 
     const hasLoadedConnectionState = Boolean(state.caps || state.overview);
     React.useEffect(() => {
@@ -298,6 +362,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
           h('input', {
             type: 'password',
             value: inputVal,
+            'aria-label': `${item.label} ${isBrowserAuth ? tr('会话 Cookie Header', 'Session Cookie Header') : jenkinsHint ? msg('用户名:API Token') : msg('个人只读凭据')}`,
             placeholder: isBrowserAuth
               ? msg('或粘贴 Cookie Header…')
               : jenkinsHint
@@ -326,6 +391,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
           h('input', {
             type: 'text',
             value: state.approver,
+            'aria-label': msg('审批人'),
             placeholder: msg('审批人'),
             'data-studio-approver': '',
             style: { maxWidth: '120px', flex: '0 1 120px' },
@@ -373,6 +439,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
             type: 'text',
             value: pullSource,
             disabled: state.pullStaging || state.pullApproving || state.busy,
+            'aria-label': tr('企业连接包来源地址', 'Enterprise connection package source'),
             placeholder: msg('输入包名（如 @worknerve-enterprise/corp-pay）、Git 地址或本地目录…'),
             'data-pull-source-input': '',
             onChange: (e: any) => {
@@ -400,6 +467,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
               type: 'url',
               value: pullRegistry,
               disabled: state.pullStaging || state.pullApproving || state.busy,
+              'aria-label': tr('内网 npm Registry 地址', 'Internal npm registry URL'),
               placeholder: msg('内网 npm Registry 地址（可选，如 https://npm.corp.internal）'),
               'data-pull-registry-input': '',
               onChange: (e: any) => {
@@ -520,9 +588,10 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       h('header', { className: 'wn-sd-head' },
         h('h2', null, msg('空间与连接管理')),
         h('button', {
+          ref: closeBtnRef,
           type: 'button',
           className: 'wn-ap-close',
-          onClick: onClose,
+          onClick: closeDrawerAndRestoreFocus,
           'data-space-drawer-close': '',
           'aria-label': msg('关闭')
         }, icon(h, 'close', 16))),
@@ -629,6 +698,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 h('input', {
                   type: 'text',
                   value: customSubject,
+                  'aria-label': msg('切换到其他账号…'),
                   placeholder: msg('切换到其他账号…'),
                   'data-subject-input': '',
                   onChange: (e: any) => setCustomSubject(e.target.value),
@@ -927,6 +997,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                     'data-start-workshop-chat': '',
                     ...(primaryWorkshopWs ? { 'data-open-workshop-workspace': primaryWorkshopWs.workspacePath } : {}),
                     onClick: () => {
+                      skipFocusRestoreOnUnmountRef.current = true;
                       if (primaryWorkshopWs && onStartWorkshopChat) {
                         onStartWorkshopChat({ cwd: primaryWorkshopWs.cwd, workspaceId: primaryWorkshopWs.workspaceId });
                       } else {
@@ -956,6 +1027,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                       disabled: state.busy || Boolean(bindingCwd),
                       'data-open-workshop-workspace': ws.workspacePath,
                       onClick: () => {
+                        skipFocusRestoreOnUnmountRef.current = true;
                         if (onStartWorkshopChat) {
                           onStartWorkshopChat({ cwd: ws.cwd, workspaceId: ws.workspaceId });
                         } else {
@@ -1058,6 +1130,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                       key: 'target',
                       type: 'text',
                       value: perTarget,
+                      'aria-label': msg('作用目标（数据源 / 编号 / 任务类型）'),
                       placeholder: msg('作用目标（数据源 / 编号 / 任务类型）'),
                       'data-per002-target': '',
                       onChange: (e: any) => setPerTarget(e.target.value)
@@ -1066,6 +1139,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                       key: 'value',
                       type: 'text',
                       value: perValue,
+                      'aria-label': msg('目标值或别名（可选）'),
                       placeholder: msg('目标值或别名（可选）'),
                       'data-per002-value': '',
                       onChange: (e: any) => setPerValue(e.target.value)
@@ -1074,6 +1148,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                       key: 'summary',
                       type: 'text',
                       value: feedbackSummary,
+                      'aria-label': msg('补充说明（可选）'),
                       placeholder: msg('补充说明（可选）'),
                       'data-adapter-feedback-summary': '',
                       onChange: (e: any) => setFeedbackSummary(e.target.value)
@@ -1127,6 +1202,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                       key: 'summary',
                       type: 'text',
                       value: feedbackSummary,
+                      'aria-label': tr('语义或映射异常说明', 'Semantic or mapping issue description'),
                       placeholder: msg('例如：日期字段映射到验收日而非交付日…'),
                       'data-adapter-feedback-summary': '',
                       onChange: (e: any) => setFeedbackSummary(e.target.value)

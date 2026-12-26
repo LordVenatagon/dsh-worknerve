@@ -1308,4 +1308,12 @@ export const floatStyles = `
 .wn .wn-link-panel .wn-anomaly-copy:hover:not(:disabled) {
   background: var(--accent); color: var(--on-accent, var(--paper)); border-color: var(--accent);
 }
+@media (prefers-reduced-motion: reduce) {
+  .wn :is([data-layer-preview], .wn-omni-reply, .wn-omni-drop, .wn-adapter-pop, .wn-space-drawer) {
+    animation: none;
+  }
+  .wn :is(.wn-head .wn-ask-capsule, .wn-ask-icon, .wn-ask-send, .wn-ask-hint-chip, .wn-adapter-trigger svg, .wn-stageb-ready-summary > summary::before, .wn-sd-cap-fold > summary::after, .wn-sd-tech > summary::after, .wn-sd-registry-details > summary::before) {
+    transition: none;
+  }
+}
 `;

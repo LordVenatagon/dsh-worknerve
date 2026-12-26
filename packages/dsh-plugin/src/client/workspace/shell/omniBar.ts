@@ -710,7 +710,9 @@ export function createOmniBar(React: WorkbenchReact) {
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
     const askAbortRef = React.useRef<AbortController | null>(null);
     const mountedRef = React.useRef(true);
+    const lastFocusSignalRef = React.useRef(0);
     const lastExternalSignalRef = React.useRef(0);
+    const suppressFocusOpenRef = React.useRef(false);
     const [query, setQuery] = React.useState('');
     const [open, setOpen] = React.useState(false);
     const [cursor, setCursor] = React.useState(0);
@@ -744,6 +746,8 @@ export function createOmniBar(React: WorkbenchReact) {
     // External Ctrl+K / topbar trigger focuses the topbar Ask/Locate capsule.
     React.useEffect(() => {
       if (focusSignal <= 0 || hidden) return;
+      if (lastFocusSignalRef.current === focusSignal) return;
+      lastFocusSignalRef.current = focusSignal;
       setOpen(true);
       setWsMenuOpen(false);
       requestAnimationFrame(() => {
@@ -1223,7 +1227,18 @@ export function createOmniBar(React: WorkbenchReact) {
     const actionLabel = reply?.mapAction && reply.mapAction.kind !== 'none' ? reply.mapAction.label : null;
     const openWorkshopAction = onEscalateWorkshop ?? (native?.openWorkshopPanel ? () => native.openWorkshopPanel() : undefined);
 
-    // Allow Escape anywhere on the map to dismiss transient dropdown / docked reply card cleanly.
+    const restoreInputFocus = () => {
+      suppressFocusOpenRef.current = true;
+      requestAnimationFrame(() => {
+        inputRef.current?.focus({ preventScroll: true });
+        requestAnimationFrame(() => {
+          suppressFocusOpenRef.current = false;
+        });
+      });
+    };
+
+    // Allow Escape anywhere on the map to dismiss transient dropdown / docked reply card cleanly
+    // and restore focus to the triggering control instead of dropping focus to document.body.
     React.useEffect(() => {
       if (hidden || popoverOpen || rightLaneBlocked) return;
       if (!wsMenuOpen && !showLocateDropdown && !asking && !reply) return;
@@ -1232,12 +1247,23 @@ export function createOmniBar(React: WorkbenchReact) {
         if (inputRef.current && e.target === inputRef.current) return;
         e.preventDefault();
         e.stopPropagation();
-        if (wsMenuOpen) { setWsMenuOpen(false); return; }
-        if (showLocateDropdown) { setOpen(false); return; }
+        if (wsMenuOpen) {
+          setWsMenuOpen(false);
+          requestAnimationFrame(() => {
+            overlayRef.current?.querySelector<HTMLElement>('[data-omni-route-pill]')?.focus({ preventScroll: true });
+          });
+          return;
+        }
+        if (showLocateDropdown) {
+          setOpen(false);
+          restoreInputFocus();
+          return;
+        }
         askAbortRef.current?.abort();
         setAsking(false);
         setPendingQuestion(null);
         setReply(null);
+        restoreInputFocus();
       };
       document.addEventListener('keydown', onDocKeyDown, true);
       return () => document.removeEventListener('keydown', onDocKeyDown, true);
@@ -1266,6 +1292,7 @@ export function createOmniBar(React: WorkbenchReact) {
       h('span', { className: 'wn-ask-icon', 'aria-hidden': true }, icon(h, trimmed ? 'agent' : 'search', 14)),
       h('input', {
         ref: inputRef,
+        id: !searchMenuOpen ? 'wn-search' : undefined,
         type: 'text',
         role: 'combobox',
         className: 'wn-ask-input',
@@ -1277,7 +1304,14 @@ export function createOmniBar(React: WorkbenchReact) {
         'aria-expanded': showLocateDropdown,
         'aria-controls': !searchMenuOpen ? 'wn-results' : undefined,
         'aria-activedescendant': showLocateDropdown && safeCursor >= 0 ? 'wn-omni-' + safeCursor : undefined,
-        onFocus: () => { setOpen(true); setWsMenuOpen(false); },
+        onFocus: () => {
+          if (suppressFocusOpenRef.current) {
+            suppressFocusOpenRef.current = false;
+            return;
+          }
+          setOpen(true);
+          setWsMenuOpen(false);
+        },
         onChange: (e: { target: HTMLInputElement }) => {
           setQuery(e.target.value);
           setCursor(0);
@@ -1430,6 +1464,7 @@ export function createOmniBar(React: WorkbenchReact) {
               setLayerSavedState(null);
               setLayerError(null);
               setWsMenuOpen(false);
+              restoreInputFocus();
             }
           }, icon(h, 'close', 14))),
 

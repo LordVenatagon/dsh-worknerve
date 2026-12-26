@@ -1643,6 +1643,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               h('input', {
                 type: 'search',
                 value: pickerQuery,
+                'aria-label': msg('搜索需求 ID、任务编号或标题…'),
                 placeholder: msg('搜索需求 ID、任务编号或标题…'),
                 'data-bind-search': '',
                 className: 'wn-picker-input',
@@ -1922,6 +1923,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         h('input', {
           type: 'text',
           value: promptText,
+          'aria-label': tr('新建关联会话初始问题', 'Initial prompt for new linked session'),
           placeholder: msg('直接输入问题开启会话（可选），回车创建…'),
           'data-new-session-prompt': '',
           className: 'wn-picker-input',
@@ -2187,6 +2189,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               className: 'wn-picker-input',
               value: anomalySummary,
               disabled: anomalyBusy,
+              'aria-label': tr('映射异常说明', 'Mapping issue description'),
               placeholder: msg('简述看到的问题（自动脱敏，不含凭据）…'),
               'data-anomaly-summary': '',
               onChange: (e: any) => setAnomalySummary(e.target.value),
@@ -2703,6 +2706,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           h('input', {
             type: 'text',
             value: fbSummary,
+            'aria-label': tr('反馈说明', 'Feedback description'),
             placeholder: fbCat === 'personal-preference' ? msg('例如：静音某提醒或修改别名…') : msg('例如：映射字段或日期解释错误…'),
             'data-feedback-summary': '',
             className: 'wn-picker-input',
@@ -2711,6 +2715,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           fbCat === 'enterprise-semantic-error' && h('input', {
             type: 'text',
             value: fbGroupKey,
+            'aria-label': msg('受影响分组'),
             placeholder: msg('可选 groupKey（触发局部隔离）'),
             'data-feedback-group': '',
             className: 'wn-picker-input',
@@ -2758,6 +2763,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         h('input', {
           type: 'search',
           value: query,
+          'aria-label': msg('搜索编号或标题…'),
           placeholder: msg('搜索编号或标题…'),
           'data-brief-search': '',
           className: 'wn-picker-input',
@@ -3088,6 +3094,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           h('input', {
             type: 'password',
             value: credVal,
+            'aria-label': `${credPrompt.label} ${msg('个人只读凭据')}`,
             placeholder: credPrompt.authMode === 'browser-session' ? msg('粘贴会话 Cookie Header…') : msg('粘贴只读 PAT / API Token…'),
             'data-inline-cred-input': '',
             className: 'wn-picker-input',
@@ -3131,6 +3138,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           h('input', {
             type: 'text',
             value: approverName,
+            'aria-label': msg('审批人标识（可选，默认当前成员）'),
             placeholder: msg('审批人标识（可选，默认当前成员）'),
             'data-inline-approval-approver': '',
             className: 'wn-picker-input',
@@ -3433,8 +3441,8 @@ const styles = `
 .wn-wf-btn { width:100%; box-sizing:border-box; padding:5px 9px; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 11%,transparent); background:transparent; color:color-mix(in srgb,currentColor 82%,transparent); cursor:pointer; text-align:left; font-family:inherit; font-size:12px; font-weight:450; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:background .14s ease,border-color .14s ease,color .14s ease }
 .wn-wf-btn:hover:not(:disabled) { background:color-mix(in srgb,currentColor 5.5%,transparent); border-color:color-mix(in srgb,currentColor 17%,transparent); color:inherit }
 .wn-wf-btn:disabled { opacity:.5; cursor:not-allowed }
-.wn-wf-btn-primary { border-color:color-mix(in srgb,var(--wn-accent) 32%,transparent); background:color-mix(in srgb,var(--wn-accent) 10%,transparent); color:var(--wn-accent); font-weight:600 }
-.wn-wf-btn-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-accent) 16%,transparent); border-color:color-mix(in srgb,var(--wn-accent) 44%,transparent); color:var(--wn-accent) }
+.wn-wf-btn-primary { border-color:color-mix(in srgb,var(--wn-accent) 32%,transparent); background:color-mix(in srgb,var(--wn-accent) 8%,transparent); color:color-mix(in srgb,var(--wn-accent) 90%,currentColor); font-weight:600 }
+.wn-wf-btn-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-accent) 14%,transparent); border-color:color-mix(in srgb,var(--wn-accent) 44%,transparent); color:color-mix(in srgb,var(--wn-accent) 92%,currentColor) }
 .wn-wf-footer { justify-content:flex-start; gap:12px }
 .wn-native button,.wn .wn-binding button { color:inherit; background:transparent; cursor:pointer; text-align:left; padding:6px 9px; font-family:inherit; font-size:13px; font-weight:500; line-height:1.5; border:0; border-radius:7px; }
 .wn-link-panel { margin:4px 0 12px; }

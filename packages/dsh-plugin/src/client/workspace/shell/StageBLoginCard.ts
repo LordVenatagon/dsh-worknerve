@@ -8,7 +8,7 @@
 // sources connect or the user chooses to enter the map.
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
-import { msg } from '../i18n/locale.ts';
+import { msg, tr } from '../i18n/locale.ts';
 import {
   evaluateHonestSourceState,
   isJenkinsSource,
@@ -253,6 +253,7 @@ export function createStageBLoginCard(React: WorkbenchReact) {
             type: 'password',
             className: 'wn-stageb-input',
             value: inputVal,
+            'aria-label': `${item.label} ${isBrowserAuth ? tr('会话 Cookie Header', 'Session Cookie Header') : jenkinsHint ? msg('用户名:API Token') : msg('个人只读凭据')}`,
             placeholder: isBrowserAuth
               ? msg('或粘贴 Cookie Header…')
               : jenkinsHint

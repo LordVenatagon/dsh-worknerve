@@ -5,9 +5,9 @@ export const stylesForMotion = (reducedMotion: string) => `
 .wn {
   --paper: #ffffff; --canvas: #f8fafb; --rail: #f4f6f9; --wash: #edf1f5;
   --line: #dde4ec; --fine: #eaf0f5; --grid: #eef2f6; --weekend: #f4f7fa;
-  --text: #111827; --body: #334155; --muted: #64748b; --subtle: #94a3b8;
+  --text: #111827; --body: #334155; --muted: #526072; --subtle: #94a3b8;
   --accent: #0b7a6b; --on-accent: #ffffff; --accent-bg: #e7f5f2; --accent-line: #a7d9cf;
-  --warning: #b45309; --warn-bg: #fef3e2; --danger: #c0392b; --red-bg: #fdeceb;
+  --warning: #a14807; --warn-bg: #fef3e2; --danger: #c0392b; --red-bg: #fdeceb;
   --blue: #3b6399; --purple: #6b5b9e; --route: var(--accent);
   --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 11px; --float-radius: 11px; --float-z: 40;
   --shadow: 0 12px 32px rgba(15,23,42,.10), 0 2px 6px rgba(15,23,42,.05);
