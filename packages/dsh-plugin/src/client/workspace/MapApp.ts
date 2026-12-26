@@ -74,7 +74,6 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const hasSyncedReadyData = snapshot.state === 'ready' && (
       snapshot.view.snapshot.requirements.length > 0
       || (snapshot.view.snapshot.standaloneTasks?.length ?? 0) > 0
-      || (snapshot.view.snapshot.documents?.length ?? 0) > 0
     );
     React.useEffect(() => {
       const prev = prevSnapshotStateRef.current;
@@ -249,8 +248,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           const pkgKey = caps.installation?.enterprise?.digest ?? caps.installation?.enterprise?.packageId ?? 'installed';
           const snapNow = snapshot.view.snapshot;
           const emptyForStageB = snapNow.requirements.length === 0
-            && (snapNow.standaloneTasks?.length ?? 0) === 0
-            && (snapNow.documents?.length ?? 0) === 0;
+            && (snapNow.standaloneTasks?.length ?? 0) === 0;
           if (suppressAutoPopoverOnceRef.current || emptyForStageB) {
             suppressAutoPopoverOnceRef.current = false;
             autoCheckedDigestRef.current = pkgKey;
@@ -417,8 +415,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       setModeInfo(prev => ({ ...prev, installed: true }));
       const emptyNow = snapshot.state === 'ready'
         && snapshot.view.snapshot.requirements.length === 0
-        && (snapshot.view.snapshot.standaloneTasks?.length ?? 0) === 0
-        && (snapshot.view.snapshot.documents?.length ?? 0) === 0;
+        && (snapshot.view.snapshot.standaloneTasks?.length ?? 0) === 0;
       if (result.needsLoginSourceIds.length > 0 && !emptyNow) {
         suppressAutoPopoverOnceRef.current = false;
         setChecklistMode(true);
@@ -487,8 +484,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       const hasInstalledEnterprise = effectiveInstalled === true;
       const installedCapsLoaded = capabilitiesLoadedForInstalled === true;
       const hasNoSyncedBusinessData = snap.requirements.length === 0
-        && (snap.standaloneTasks?.length ?? 0) === 0
-        && (snap.documents?.length ?? 0) === 0;
+        && (snap.standaloneTasks?.length ?? 0) === 0;
       const showEnterpriseWelcome = isEnterpriseMode
         && effectiveInstalled === false
         && snap.requirements.length === 0

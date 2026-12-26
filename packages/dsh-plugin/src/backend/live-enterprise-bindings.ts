@@ -415,6 +415,28 @@ export function createLiveEnterpriseBindings(
     return res.ok ? res.result.snapshot : undefined;
   }
 
+  function findExistingObservationWorkspace(): Readonly<{ id: string; title: string; cwd: string }> | undefined {
+    if (stopped || !ctx.workspaceRegistry || typeof ctx.workspaceRegistry.list !== 'function') return undefined;
+    const list = ctx.workspaceRegistry.list() as any[];
+    const existing = list.find((w: any) => {
+      if (!w) return false;
+      const wTitle = String(w.title ?? '');
+      if (wTitle === OBSERVATION_WORKSPACE_TITLE) return true;
+      if (observationWorkspaceIdCache && String(w.id) === observationWorkspaceIdCache) return true;
+      const wCwd = String(w.cwd ?? w.path ?? '');
+      return Boolean(wCwd && normalizePathForCompare(wCwd).endsWith('/observation-workspace'));
+    });
+    if (existing) {
+      observationWorkspaceIdCache = String(existing.id);
+      return Object.freeze({
+        id: String(existing.id),
+        title: String(existing.title ?? OBSERVATION_WORKSPACE_TITLE),
+        cwd: String(existing.cwd ?? existing.path ?? '')
+      });
+    }
+    return undefined;
+  }
+
   async function ensureObservationWorkspace(): Promise<Readonly<{ id: string; title: string; cwd: string }> | undefined> {
     if (stopped || !ctx.workspaceRegistry || typeof ctx.workspaceRegistry.list !== 'function') return undefined;
     const obsDir = enterprise.ensureObservationWorkspaceDir();
@@ -447,10 +469,6 @@ export function createLiveEnterpriseBindings(
       } catch { /* non-fatal if workspaceRegistry is read-only */ }
     }
     return undefined;
-  }
-
-  if (enterprise.getWorkshopOverview?.()?.installedPackageId) {
-    void ensureObservationWorkspace();
   }
 
 
@@ -1175,10 +1193,14 @@ export function createLiveEnterpriseBindings(
     prompt?: string; text?: string; targetId?: string; targetTitle?: string; targetKind?: string;
     requirementId?: string; taskId?: string;
     workspaces?: readonly Readonly<{ workspaceId: string; title: string; cwd?: string }>[];
+    createObservationIfMissing?: boolean;
   }>) {
-    const obsWs = await ensureObservationWorkspace();
-    const obsId = obsWs?.id ?? observationWorkspaceIdCache ?? null;
-    const obsPath = obsWs?.cwd ?? enterprise.ensureObservationWorkspaceDir();
+    const shouldCreateObservation = input.createObservationIfMissing !== false;
+    const obsWs = shouldCreateObservation
+      ? await ensureObservationWorkspace()
+      : findExistingObservationWorkspace();
+    const obsId = obsWs?.id ?? (shouldCreateObservation ? (observationWorkspaceIdCache ?? null) : null);
+    const obsPath = obsWs?.cwd ?? (shouldCreateObservation ? enterprise.ensureObservationWorkspaceDir() : '');
     const serverWsById = new Map<string, any>();
     for (const w of (ctx.workspaceRegistry?.list?.() ?? [])) if (w?.id) serverWsById.set(String(w.id), w);
     const rawList = input.workspaces && input.workspaces.length > 0
@@ -1230,7 +1252,7 @@ export function createLiveEnterpriseBindings(
 
     const candidates: Array<{ workspaceId: string; title: string; cwd: string; score: number; isObservation: boolean; reasons: string[] }> = [];
     for (const ws of allWorkspaces.values()) {
-      const isObservation = ws.id === obsId || ws.title === OBSERVATION_WORKSPACE_TITLE || normalizePathForCompare(ws.path) === normalizePathForCompare(obsPath);
+      const isObservation = (obsId !== null && ws.id === obsId) || ws.title === OBSERVATION_WORKSPACE_TITLE || Boolean(obsPath && normalizePathForCompare(ws.path) === normalizePathForCompare(obsPath));
       const folderBase = ws.path ? ws.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() ?? '' : '';
       const git = !isObservation && ws.path ? enterprise.inspectWorkspaceGit(ws.path) : { isGitRepo: false };
       const wsTokens = [ws.title.toLowerCase(), folderBase, (git.repoName ?? '').toLowerCase()]
@@ -1263,8 +1285,14 @@ export function createLiveEnterpriseBindings(
     } else {
       intent = 'observation';
       const obs = obsId ? allWorkspaces.get(obsId) : undefined;
-      const fallback = obs ?? [...allWorkspaces.values()][0];
-      chosen = fallback ? { workspaceId: fallback.id, title: fallback.title, cwd: fallback.path } : { workspaceId: '', title: OBSERVATION_WORKSPACE_TITLE, cwd: obsPath };
+      if (obs) {
+        chosen = { workspaceId: obs.id, title: obs.title, cwd: obs.path };
+      } else if (!shouldCreateObservation) {
+        chosen = { workspaceId: '', title: OBSERVATION_WORKSPACE_TITLE, cwd: obsPath };
+      } else {
+        const fallback = [...allWorkspaces.values()][0];
+        chosen = fallback ? { workspaceId: fallback.id, title: fallback.title, cwd: fallback.path } : { workspaceId: '', title: OBSERVATION_WORKSPACE_TITLE, cwd: obsPath };
+      }
       reason = isWorkshopIntent
         ? '企业工作坊/适配器配置对话路由至专用「WorkNerve 业务观察」工作区'
         : isStandaloneTarget
@@ -1296,8 +1324,8 @@ export function createLiveEnterpriseBindings(
       });
       if (setupOutcome.handled) {
         if (!setupOutcome.ok) return Object.freeze({ ok: false as const, reason: setupOutcome.reason });
-        const suggestion = await suggestWorkspace({ prompt: promptText });
-        const suggestedWorkspace: AskMapSuggestedWorkspace | null = suggestion && suggestion.workspaceId
+        const suggestion = await suggestWorkspace({ prompt: promptText, createObservationIfMissing: false });
+        const suggestedWorkspace: AskMapSuggestedWorkspace | null = suggestion && (suggestion.workspaceId || suggestion.intent === 'observation')
           ? Object.freeze({
               intent: suggestion.intent, workspaceId: suggestion.workspaceId, workspaceTitle: suggestion.workspaceTitle,
               ...(suggestion.workspacePath ? { workspacePath: suggestion.workspacePath } : {}),
@@ -1335,11 +1363,12 @@ export function createLiveEnterpriseBindings(
     const matched = matchEntityInPrompt(snapshot, promptText, input.focusedReqId);
     const suggestion = await suggestWorkspace({
       prompt: promptText,
+      createObservationIfMissing: false,
       ...(matched
         ? { targetId: matched.id, targetTitle: matched.title, targetKind: matched.kind, ...('requirementId' in matched && matched.requirementId ? { requirementId: matched.requirementId } : {}) }
         : input.focusedReqId ? { requirementId: input.focusedReqId } : {})
     });
-    const suggestedWorkspace: AskMapSuggestedWorkspace | null = suggestion && suggestion.workspaceId
+    const suggestedWorkspace: AskMapSuggestedWorkspace | null = suggestion && (suggestion.workspaceId || suggestion.intent === 'observation')
       ? Object.freeze({
           intent: suggestion.intent, workspaceId: suggestion.workspaceId, workspaceTitle: suggestion.workspaceTitle,
           ...(suggestion.workspacePath ? { workspacePath: suggestion.workspacePath } : {}),

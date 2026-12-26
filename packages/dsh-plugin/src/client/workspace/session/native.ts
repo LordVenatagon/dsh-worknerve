@@ -178,7 +178,7 @@ function tryPopulateActiveComposer(prompt: string): boolean {
   const cleaned = prompt.trim();
   if (!cleaned) return false;
   const candidates = Array.from(document.querySelectorAll<HTMLElement>(
-    '[data-composer-input="true"], textarea[data-composer-input], [contenteditable="true"][role="textbox"]'
+    '[data-composer-input="true"], [data-composer-input], textarea[data-composer-input], [contenteditable="true"][role="textbox"]'
   ));
   const el = candidates.find(node => {
     if (!node.isConnected) return false;
@@ -606,14 +606,236 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     return () => { workflowListeners.delete(listener); };
   };
 
-  function useWorkshopWorkflow(sessionId?: string) {
-    const wsKey = React.useSyncExternalStore(subscribe, () => {
-      const info = resolveSessionWorkspace(sessionId);
-      return JSON.stringify([info.workspaceId ?? '', info.cwd ?? '', info.status ?? '']);
-    });
-    const [workspaceId, cwd, sessionStatus] = JSON.parse(wsKey) as [string, string, string];
-    const resolvedWsId = workspaceId || undefined;
-    const resolvedCwd = cwd || undefined;
+  const mountedHeaderSessions = new Map<string, number>();
+  const headerMountListeners = new Set<() => void>();
+  let headerMountVersion = 0;
+  function notifyHeaderMount() {
+    headerMountVersion += 1;
+    for (const fn of [...headerMountListeners]) fn();
+  }
+  const subscribeHeaderMount = (listener: () => void) => {
+    headerMountListeners.add(listener);
+    return () => { headerMountListeners.delete(listener); };
+  };
+
+  type BoundWorkshopWorkspaceSummary = Readonly<{
+    workspaceId?: string;
+    cwd: string;
+    label?: string;
+  }>;
+  let boundWorkspacesCache: readonly BoundWorkshopWorkspaceSummary[] = [];
+  let boundWorkspacesLoaded = false;
+  let boundWorkspacesInFlight: Promise<void> | null = null;
+  const boundWorkspacesListeners = new Set<() => void>();
+  let boundWorkspacesVersion = 0;
+  function notifyBoundWorkspaces() {
+    boundWorkspacesVersion += 1;
+    for (const fn of [...boundWorkspacesListeners]) fn();
+  }
+  const subscribeBoundWorkspaces = (listener: () => void) => {
+    boundWorkspacesListeners.add(listener);
+    return () => { boundWorkspacesListeners.delete(listener); };
+  };
+  function fetchBoundWorkshopWorkspaces(force = false): Promise<void> {
+    if (boundWorkspacesInFlight && !force) return boundWorkspacesInFlight;
+    if (boundWorkspacesLoaded && !force) return Promise.resolve();
+    const task = fetch('/__worknerve_enterprise/workshop/workspaces', {
+      credentials: 'same-origin',
+      cache: 'no-store'
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then((data: any) => {
+        boundWorkspacesLoaded = true;
+        if (data && data.ok !== false && Array.isArray(data.boundWorkspaces)) {
+          boundWorkspacesCache = data.boundWorkspaces
+            .filter((w: any) => w && (typeof w.cwd === 'string' || typeof w.workspacePath === 'string'))
+            .map((w: any) => ({
+              ...(typeof w.workspaceId === 'string' && w.workspaceId ? { workspaceId: w.workspaceId } : {}),
+              cwd: typeof w.cwd === 'string' && w.cwd ? w.cwd : String(w.workspacePath),
+              ...(typeof w.label === 'string' && w.label ? { label: w.label } : {})
+            }));
+          notifyBoundWorkspaces();
+        }
+      })
+      .catch(() => {
+        boundWorkspacesLoaded = true;
+      })
+      .finally(() => {
+        if (boundWorkspacesInFlight === task) boundWorkspacesInFlight = null;
+      });
+    boundWorkspacesInFlight = task;
+    return task;
+  }
+
+  function resolveWorkspaceEntry(wsId?: string): { workspaceId?: string; cwd?: string } {
+    if (!wsId) return {};
+    try {
+      const wsSnap = spaces?.getSnapshot?.();
+      const items = wsSnap && (wsSnap.phase === undefined || wsSnap.phase === 'ready') && Array.isArray(wsSnap.items)
+        ? wsSnap.items
+        : [];
+      const match = items.find((w: any) => String(w?.workspaceId ?? w?.id ?? '') === String(wsId));
+      const folderPath = typeof match?.path === 'string' && match.path
+        ? match.path
+        : typeof match?.cwd === 'string' && match.cwd
+          ? match.cwd
+          : undefined;
+      if (match || folderPath) {
+        return {
+          workspaceId: String(match?.workspaceId ?? match?.id ?? wsId),
+          ...(folderPath ? { cwd: folderPath } : {})
+        };
+      }
+      const bound = boundWorkspacesCache.find(b => b.workspaceId === wsId);
+      if (bound) return { workspaceId: wsId, cwd: bound.cwd };
+      return { workspaceId: wsId };
+    } catch {
+      return { workspaceId: wsId };
+    }
+  }
+
+  function isSessionPreTurn1Draft(sessionId?: string): boolean {
+    if (!sessionId) return true;
+    if ((mountedHeaderSessions.get(sessionId) ?? 0) > 0) return false;
+    try {
+      const sessObj = sessions?.getSnapshot?.()?.byId?.[sessionId] as any;
+      if (!sessObj) return false;
+      const metaBlank = sessObj?.projectionValues?.sessionListMetadata?.blank;
+      return sessObj.blank === true
+        && metaBlank !== false
+        && sessObj.running !== true
+        && sessObj.status !== 'running';
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveDraftWorkspaceFromDom(): { workspaceId?: string; cwd?: string } {
+    if (typeof document === 'undefined') return {};
+    try {
+      const wsSnap = spaces?.getSnapshot?.();
+      const items: any[] = wsSnap && (wsSnap.phase === undefined || wsSnap.phase === 'ready') && Array.isArray(wsSnap.items)
+        ? wsSnap.items
+        : [];
+      const candidates = new Map<string, { workspaceId?: string; cwd?: string }>();
+      for (const w of items) {
+        const title = typeof w?.title === 'string' ? w.title.trim() : '';
+        const folderPath = typeof w?.path === 'string' && w.path ? w.path : typeof w?.cwd === 'string' && w.cwd ? w.cwd : undefined;
+        const wsId = w?.workspaceId ?? w?.id;
+        if (title && (wsId || folderPath)) {
+          candidates.set(title, {
+            ...(wsId ? { workspaceId: String(wsId) } : {}),
+            ...(folderPath ? { cwd: folderPath } : {})
+          });
+        }
+      }
+      for (const b of boundWorkspacesCache) {
+        const baseName = b.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+        const entry = { ...(b.workspaceId ? { workspaceId: b.workspaceId } : {}), cwd: b.cwd };
+        if (b.label && !candidates.has(b.label)) candidates.set(b.label, entry);
+        if (baseName && !candidates.has(baseName)) candidates.set(baseName, entry);
+      }
+      if (candidates.size === 0) return {};
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>(
+        'main button, [role="main"] button, [data-composer-card] button, button[aria-haspopup]'
+      ));
+      for (const btn of buttons) {
+        if (!btn.isConnected || btn.closest('.wn') || btn.closest('aside') || btn.closest('nav')) continue;
+        const text = (btn.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (!text || text.length > 96) continue;
+        const direct = candidates.get(text);
+        if (direct) return direct;
+      }
+    } catch { /* ignore DOM fallback failures */ }
+    return {};
+  }
+
+  function resolveDraftWorkspaceTarget(props: { sessionId?: string; workspaceId?: string }): { workspaceId?: string; cwd?: string } {
+    if (props.workspaceId) {
+      return resolveWorkspaceEntry(props.workspaceId);
+    }
+    if (props.sessionId) {
+      const bySession = resolveSessionWorkspace(props.sessionId);
+      if (bySession.workspaceId || bySession.cwd) {
+        return {
+          ...(bySession.workspaceId ? { workspaceId: bySession.workspaceId } : {}),
+          ...(bySession.cwd ? { cwd: bySession.cwd } : {})
+        };
+      }
+    }
+    try {
+      const uiWs = ctx.uiWorkspace;
+      const activeSnap = typeof uiWs?.activeWorkspace?.getSnapshot === 'function'
+        ? uiWs.activeWorkspace.getSnapshot()
+        : undefined;
+      if (typeof activeSnap === 'string' && activeSnap) {
+        return resolveWorkspaceEntry(activeSnap);
+      }
+      if (activeSnap && typeof activeSnap === 'object') {
+        const id = activeSnap.workspaceId ?? activeSnap.id;
+        const cwd = typeof activeSnap.cwd === 'string' && activeSnap.cwd
+          ? activeSnap.cwd
+          : typeof activeSnap.path === 'string' && activeSnap.path
+            ? activeSnap.path
+            : undefined;
+        if (id || cwd) {
+          const fromSpaces = id ? resolveWorkspaceEntry(String(id)) : {};
+          return {
+            ...(id ? { workspaceId: String(id) } : fromSpaces.workspaceId ? { workspaceId: fromSpaces.workspaceId } : {}),
+            ...(cwd ? { cwd } : fromSpaces.cwd ? { cwd: fromSpaces.cwd } : {})
+          };
+        }
+      }
+      const draftId = typeof uiWs?.draftWorkspaceId === 'string' && uiWs.draftWorkspaceId
+        ? uiWs.draftWorkspaceId
+        : typeof uiWs?.draftWorkspaceId?.getSnapshot === 'function'
+          ? uiWs.draftWorkspaceId.getSnapshot()
+          : undefined;
+      if (typeof draftId === 'string' && draftId) {
+        return resolveWorkspaceEntry(draftId);
+      }
+      const blankSession = Object.values(sessions?.getSnapshot?.()?.byId ?? {}).find(
+        (s: any) => s && s.blank === true && (s.retainedBy?.mainView ?? 0) > 0
+      ) as { id?: string } | undefined;
+      if (blankSession?.id) {
+        const byBlank = resolveSessionWorkspace(blankSession.id);
+        if (byBlank.workspaceId || byBlank.cwd) {
+          return {
+            ...(byBlank.workspaceId ? { workspaceId: byBlank.workspaceId } : {}),
+            ...(byBlank.cwd ? { cwd: byBlank.cwd } : {})
+          };
+        }
+      }
+      const wsSnap = spaces?.getSnapshot?.() as any;
+      const selectedId = wsSnap?.activeWorkspaceId ?? wsSnap?.selectedWorkspaceId ?? wsSnap?.currentWorkspaceId;
+      if (typeof selectedId === 'string' && selectedId) {
+        return resolveWorkspaceEntry(selectedId);
+      }
+      const items = wsSnap && (wsSnap.phase === undefined || wsSnap.phase === 'ready') && Array.isArray(wsSnap.items)
+        ? wsSnap.items
+        : [];
+      const activeItem = items.find((w: any) => w?.active === true || w?.selected === true);
+      if (activeItem) {
+        const wsId = activeItem.workspaceId ?? activeItem.id;
+        const cwd = typeof activeItem.path === 'string' && activeItem.path
+          ? activeItem.path
+          : typeof activeItem.cwd === 'string' && activeItem.cwd
+            ? activeItem.cwd
+            : undefined;
+        return {
+          ...(wsId ? { workspaceId: String(wsId) } : {}),
+          ...(cwd ? { cwd } : {})
+        };
+      }
+    } catch { /* ignore store lookup errors */ }
+    return resolveDraftWorkspaceFromDom();
+  }
+
+  function useWorkshopWorkflowTarget(
+    resolvedWsId: string | undefined,
+    resolvedCwd: string | undefined,
+    sessionStatus = ''
+  ) {
     const prevStatusRef = React.useRef<string>(sessionStatus);
     React.useSyncExternalStore(subscribeWorkflowStore, () => workflowVersion);
 
@@ -657,6 +879,15 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       data,
       workflow: activeWorkflow
     };
+  }
+
+  function useWorkshopWorkflow(sessionId?: string) {
+    const wsKey = React.useSyncExternalStore(subscribe, () => {
+      const info = resolveSessionWorkspace(sessionId);
+      return JSON.stringify([info.workspaceId ?? '', info.cwd ?? '', info.status ?? '']);
+    });
+    const [workspaceId, cwd, sessionStatus] = JSON.parse(wsKey) as [string, string, string];
+    return useWorkshopWorkflowTarget(workspaceId || undefined, cwd || undefined, sessionStatus);
   }
   const button = (label: string, click: () => void, attrs = {}) =>
     h('button', { type: 'button', onClick: click, ...attrs }, label);
@@ -2027,6 +2258,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const approvalDialog = React.useRef<HTMLDialogElement | null>(null);
 
     React.useEffect(() => {
+      if (!sessionId) return;
+      mountedHeaderSessions.set(sessionId, (mountedHeaderSessions.get(sessionId) ?? 0) + 1);
+      notifyHeaderMount();
+      return () => {
+        const next = (mountedHeaderSessions.get(sessionId) ?? 1) - 1;
+        if (next <= 0) mountedHeaderSessions.delete(sessionId);
+        else mountedHeaderSessions.set(sessionId, next);
+        notifyHeaderMount();
+      };
+    }, [sessionId]);
+
+    React.useEffect(() => {
       let controller: AbortController | undefined;
       const probe = () => {
         controller?.abort();
@@ -2298,6 +2541,97 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               onClick: () => void submitInlineApproval(false)
             }, msg('拒绝'))))));
   }
+
+  const subscribeDraftStores = (listener: () => void) => {
+    const unsubBase = subscribe(listener);
+    const unsubActiveWs = typeof ctx.uiWorkspace?.activeWorkspace?.subscribe === 'function'
+      ? ctx.uiWorkspace.activeWorkspace.subscribe(listener)
+      : undefined;
+    return () => {
+      unsubBase();
+      try { unsubActiveWs?.(); } catch { /* ignore */ }
+    };
+  };
+
+  function DraftWorkshopStarter(props: { sessionId?: string; workspaceId?: string } = {}) {
+    useLanguage(React);
+    const sessionId = typeof props?.sessionId === 'string' && props.sessionId ? props.sessionId : undefined;
+    const propWorkspaceId = typeof props?.workspaceId === 'string' && props.workspaceId ? props.workspaceId : undefined;
+    React.useSyncExternalStore(subscribeHeaderMount, () => headerMountVersion);
+    React.useSyncExternalStore(subscribeBoundWorkspaces, () => boundWorkspacesVersion);
+    const draftStateKey = React.useSyncExternalStore(subscribeDraftStores, () => {
+      const isDraft = isSessionPreTurn1Draft(sessionId);
+      if (!isDraft) return '0||';
+      const target = resolveDraftWorkspaceTarget({ sessionId, workspaceId: propWorkspaceId });
+      return JSON.stringify([1, target.workspaceId ?? '', target.cwd ?? '']);
+    });
+    const [isDraftFlag, rawWsId, rawCwd] = draftStateKey === '0||'
+      ? [0, '', ''] as [number, string, string]
+      : (JSON.parse(draftStateKey) as [number, string, string]);
+    const isDraft = isDraftFlag === 1;
+    const resolvedWsId = isDraft && rawWsId ? rawWsId : undefined;
+    const resolvedCwd = isDraft && rawCwd ? rawCwd : undefined;
+
+    React.useEffect(() => {
+      if (isDraft && !resolvedCwd) {
+        void fetchBoundWorkshopWorkspaces(false);
+      }
+    }, [isDraft, resolvedCwd]);
+
+    const { workspaceId: wfWorkspaceId, data: wfData, workflow: activeWorkflow } = useWorkshopWorkflowTarget(
+      isDraft ? resolvedWsId : undefined,
+      isDraft ? resolvedCwd : undefined,
+      ''
+    );
+
+    if (!isDraft || !wfData?.trusted || !activeWorkflow || activeWorkflow.stage === 'COMPLETED') {
+      return null;
+    }
+
+    const starterChips = buildWorkshopStarterChips(activeWorkflow);
+    const primaryChip = starterChips.find(c => c.primary) ?? starterChips[0];
+
+    return h('span', {
+      className: 'wn-native wn-wf-bar',
+      role: 'region',
+      'aria-label': msg('Adapter 初始化引导'),
+      'data-workshop-draft-bar': activeWorkflow.stage
+    },
+      h('style', null, styles),
+      h('span', {
+        className: 'wn-wf-badge',
+        'data-workshop-workflow-stage': activeWorkflow.stage
+      }, `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`),
+      primaryChip && h('button', {
+        type: 'button',
+        className: 'wn-wf-chip primary',
+        'data-workshop-draft-chip': primaryChip.id,
+        'data-workshop-starter-chip': primaryChip.id,
+        'data-workshop-primary-chip': '',
+        onClick: () => {
+          if (primaryChip.kind === 'open-map') {
+            ctx.layout.selectPanel('worknerve');
+          } else if (primaryChip.prompt) {
+            populateWorkshopPrompt(wfWorkspaceId, primaryChip.prompt);
+          }
+        }
+      }, primaryChip.label));
+  }
+
+  ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+    name: 'conversation.input.left',
+    id: 'worknerve-workshop-draft-starter',
+    inject: (owner: any) => (
+      typeof owner === 'string'
+        ? { sessionId: owner }
+        : owner && typeof owner === 'object'
+          ? {
+              ...(typeof owner.sessionId === 'string' ? { sessionId: owner.sessionId } : {}),
+              ...(typeof owner.workspaceId === 'string' ? { workspaceId: owner.workspaceId } : {})
+            }
+          : {}
+    )
+  }, DraftWorkshopStarter));
 
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'worknerve-links', inject: (sessionId: string) => ({ sessionId })
