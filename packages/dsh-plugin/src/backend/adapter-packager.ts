@@ -143,6 +143,177 @@ export const BASE_ENTERPRISE_ADAPTER_TEMPLATE = Object.freeze({
   evidenceRefs: []
 });
 
+export const WORKNERVE_ADAPTER_SDK_VERSION = '1.0.0' as const;
+
+export type AdapterSdkCompatibilityResult = Readonly<{
+  compatible: boolean;
+  requiredRange: string;
+  hostVersion: string;
+  reason?: string;
+}>;
+
+type ParsedSemVer = Readonly<{
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease?: string;
+}>;
+
+const SEMVER_CORE_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function parseSemVerStrict(raw: string): ParsedSemVer | undefined {
+  const m = SEMVER_CORE_RE.exec(raw.trim());
+  if (!m) return undefined;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return undefined;
+  }
+  return Object.freeze({
+    major,
+    minor,
+    patch,
+    ...(m[4] ? { prerelease: m[4] } : {})
+  });
+}
+
+function compareSemVerCore(a: ParsedSemVer, b: ParsedSemVer): number {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (a.prerelease === b.prerelease) return 0;
+  if (!a.prerelease && b.prerelease) return 1;
+  if (a.prerelease && !b.prerelease) return -1;
+  return String(a.prerelease).localeCompare(String(b.prerelease));
+}
+
+function matchesSingleSdkComparator(token: string, host: ParsedSemVer): boolean | undefined {
+  if (token === '*') return true;
+  if (token.startsWith('^')) {
+    const req = parseSemVerStrict(token.slice(1));
+    if (!req) return undefined;
+    if (compareSemVerCore(host, req) < 0) return false;
+    if (req.major > 0) return host.major === req.major;
+    if (req.minor > 0) return host.major === 0 && host.minor === req.minor;
+    return host.major === 0 && host.minor === 0 && host.patch === req.patch;
+  }
+  if (token.startsWith('~')) {
+    const req = parseSemVerStrict(token.slice(1));
+    if (!req) return undefined;
+    if (compareSemVerCore(host, req) < 0) return false;
+    return host.major === req.major && host.minor === req.minor;
+  }
+  if (token.startsWith('>=')) {
+    const req = parseSemVerStrict(token.slice(2));
+    if (!req) return undefined;
+    return compareSemVerCore(host, req) >= 0;
+  }
+  if (token.startsWith('<=')) {
+    const req = parseSemVerStrict(token.slice(2));
+    if (!req) return undefined;
+    return compareSemVerCore(host, req) <= 0;
+  }
+  if (token.startsWith('>')) {
+    const req = parseSemVerStrict(token.slice(1));
+    if (!req) return undefined;
+    return compareSemVerCore(host, req) > 0;
+  }
+  if (token.startsWith('<')) {
+    const req = parseSemVerStrict(token.slice(1));
+    if (!req) return undefined;
+    return compareSemVerCore(host, req) < 0;
+  }
+  const exact = parseSemVerStrict(token);
+  if (!exact) return undefined;
+  if (exact.prerelease === 'draft' && !host.prerelease) {
+    return host.major === exact.major && host.minor === exact.minor && host.patch === exact.patch;
+  }
+  return compareSemVerCore(host, exact) === 0;
+}
+
+/**
+ * Pure zero-dependency SemVer compatibility check for Enterprise Adapter packages
+ * against the installed `@worknerve/dsh-plugin` host SDK version.
+ * Supports `*`, exact `x.y.z`, `^x.y.z`, `~x.y.z`, `>=x.y.z` (and space-separated bounds).
+ */
+export function checkAdapterSdkCompatibility(
+  requiredRange: string | undefined,
+  hostVersion: string = WORKNERVE_ADAPTER_SDK_VERSION
+): AdapterSdkCompatibilityResult {
+  const cleanHostRaw = typeof hostVersion === 'string' && hostVersion.trim().length > 0
+    ? hostVersion.trim()
+    : WORKNERVE_ADAPTER_SDK_VERSION;
+  const normalizedHostForParse = cleanHostRaw.endsWith('-draft')
+    ? cleanHostRaw.slice(0, -'-draft'.length)
+    : cleanHostRaw;
+  const parsedHost = parseSemVerStrict(normalizedHostForParse);
+  const rawRange = typeof requiredRange === 'string' ? requiredRange.trim() : '';
+  const effectiveRange = rawRange.length > 0 ? rawRange : '*';
+
+  if (!parsedHost) {
+    return Object.freeze({
+      compatible: false,
+      requiredRange: effectiveRange,
+      hostVersion: cleanHostRaw,
+      reason: `Adapter 需要更高版本的 @worknerve/dsh-plugin SDK (要求 ${effectiveRange}，当前 ${cleanHostRaw})，请先升级主插件`
+    });
+  }
+
+  if (effectiveRange === '*') {
+    return Object.freeze({
+      compatible: true,
+      requiredRange: effectiveRange,
+      hostVersion: cleanHostRaw
+    });
+  }
+
+  const tokens = effectiveRange.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return Object.freeze({
+      compatible: true,
+      requiredRange: '*',
+      hostVersion: cleanHostRaw
+    });
+  }
+
+  for (const token of tokens) {
+    const verdict = matchesSingleSdkComparator(token, parsedHost);
+    if (verdict === undefined) {
+      return Object.freeze({
+        compatible: false,
+        requiredRange: effectiveRange,
+        hostVersion: cleanHostRaw,
+        reason: `Adapter 需要更高版本的 @worknerve/dsh-plugin SDK (无效范围 ${effectiveRange}，当前 ${cleanHostRaw})，请先升级主插件`
+      });
+    }
+    if (!verdict) {
+      return Object.freeze({
+        compatible: false,
+        requiredRange: effectiveRange,
+        hostVersion: cleanHostRaw,
+        reason: `Adapter 需要更高版本的 @worknerve/dsh-plugin SDK (要求 ${effectiveRange}，当前 ${cleanHostRaw})，请先升级主插件`
+      });
+    }
+  }
+
+  return Object.freeze({
+    compatible: true,
+    requiredRange: effectiveRange,
+    hostVersion: cleanHostRaw
+  });
+}
+
+export const PACKAGED_ADAPTER_FILES = Object.freeze([
+  'index.mjs',
+  'host.js',
+  'cordis.patch.yml',
+  'manifest.json',
+  'approval.json',
+  'validation-report.json',
+  'connectors'
+] as const);
+
 export const JS_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 export const SAFE_RELATIVE_ENTRY_RE = /^[A-Za-z0-9._/-]+\.(?:mjs|js|ts)$/;
 
@@ -464,6 +635,9 @@ export async function apply(ctx) {
   const root = dirname(fileURLToPath(import.meta.url));
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
   const approval = JSON.parse(readFileSync(join(root, 'approval.json'), 'utf8'));
+  const pkgPath = join(root, 'package.json');
+  const pkgJson = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, 'utf8')) : undefined;
+  const worknerveSdkRange = typeof pkgJson?.worknerveSdkRange === 'string' ? pkgJson.worknerveSdkRange : undefined;
   const reportPath = join(root, 'validation-report.json');
   const validationReport = existsSync(reportPath)
     ? JSON.parse(readFileSync(reportPath, 'utf8'))
@@ -474,6 +648,7 @@ ${registerCalls ? `\n${registerCalls}\n` : ''}
     pluginDir: root,
     manifest,
     approval,
+    ...(worknerveSdkRange ? { worknerveSdkRange } : {}),
     ...(validationReport ? { validationReport } : {})
   });
 }
@@ -1213,6 +1388,9 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
   profileDir?: string;
   customModulesSource?: Readonly<Record<string, string>>;
   validationReport?: AdapterValidationReport;
+  worknerveSdkRange?: string;
+  publishConfig?: Readonly<Record<string, unknown>>;
+  publishable?: boolean;
 }>): PackagedAdapterResult {
   const secretHit = findForbiddenSecretPath(params.manifest);
   if (secretHit) {
@@ -1227,6 +1405,19 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
     if (reportSecret) {
       throw new Error(`Forbidden secret in validationReport at ${reportSecret}`);
     }
+  }
+  if (params.publishConfig) {
+    const publishSecret = findForbiddenSecretPath(params.publishConfig);
+    if (publishSecret) {
+      throw new Error(`Forbidden secret in publishConfig at ${publishSecret}`);
+    }
+  }
+  const resolvedSdkRange =
+    typeof params.worknerveSdkRange === 'string' && params.worknerveSdkRange.trim().length > 0
+      ? params.worknerveSdkRange.trim()
+      : '^1.0.0';
+  if (findForbiddenSecretPath(resolvedSdkRange)) {
+    throw new Error('Forbidden secret in worknerveSdkRange');
   }
 
   const verifiedCustomModules = verifyCustomModulesForPackaging(
@@ -1284,10 +1475,15 @@ export function packageEnterpriseAdapterPlugin(params: Readonly<{
         version: params.manifest.packageVersion,
         description,
         license: 'Apache-2.0',
-        private: true,
+        private: !params.publishable,
         type: 'module',
         main: './index.mjs',
+        worknerveSdkRange: resolvedSdkRange,
+        files: [...PACKAGED_ADAPTER_FILES],
         exports: exportsMap,
+        ...(params.publishConfig && typeof params.publishConfig === 'object' && !Array.isArray(params.publishConfig)
+          ? { publishConfig: params.publishConfig }
+          : {}),
         dsh: {
           bundle: { patch: './cordis.patch.yml' }
         }

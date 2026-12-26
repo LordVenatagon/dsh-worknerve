@@ -1,3 +1,4 @@
+import type { CustomLayerPresentation, CustomLayerSpec } from '@worknerve/contracts/adapter-sdk';
 import { createManagedWorkNerveRuntime } from '@worknerve/core/structure';
 import type {
   NextGenCalendarSubscription,
@@ -16,6 +17,11 @@ import type { EnterpriseWorkbenchBridge } from './enterprise-runtime/runtime-hos
 import { analyzeEnterpriseAskMap, createLiveEnterpriseBindings } from './live-enterprise-bindings.ts';
 import type { NativeTrial } from './native-agent.ts';
 import { registerNextGenRoutes } from './nextgen-host.ts';
+import {
+  parsePersonalLayerIntent,
+  type AskMapLayerCard,
+  type PersonalLayerSourceLabel
+} from './personal-layer-parser.ts';
 
 // Formal DSH Host entry for the WorkNerve synthetic requirements workbench.
 // The installed DSH Web Host loads this module through the Loader; every HTTP
@@ -208,6 +214,201 @@ function buildTaskQueryResult(snapshot: NextGenWorkspaceSnapshot, taskId: string
     };
   }
   return { status: 'unavailable' as const, reason: 'not-found' as const };
+}
+
+type PersonalLayerBridgeSummary = Readonly<{
+  layerId: string;
+  title: string;
+  spec?: CustomLayerSpec;
+  hitCount?: number;
+  sampleTitles?: readonly string[];
+}>;
+
+type PersonalLayerBridgePreviewResult = Readonly<
+  | { ok: true; layerId?: string; title?: string; spec?: CustomLayerSpec; hitCount: number; sampleTitles: readonly string[] }
+  | { ok: false; error: Readonly<{ code: string; message?: string }> }
+>;
+
+type PersonalLayerBridgeCapable = EnterpriseWorkbenchBridge & Readonly<{
+  listPersonalLayers?: (subject?: string) => readonly PersonalLayerBridgeSummary[];
+  previewPersonalLayer?: (spec: CustomLayerSpec, subject?: string) => PersonalLayerBridgePreviewResult;
+}>;
+
+function layerPresentationLabel(presentation: CustomLayerPresentation, locale: 'zh' | 'en'): string {
+  if (locale === 'en') {
+    switch (presentation) {
+      case 'badge-alert': return 'Alert badge';
+      case 'overlay-band': return 'Overlay band';
+      case 'side-feed': return 'Side feed';
+      case 'timeline-track': return 'Timeline track';
+    }
+  }
+  switch (presentation) {
+    case 'badge-alert': return '异常角标';
+    case 'overlay-band': return '叠加带';
+    case 'side-feed': return '侧边动态';
+    case 'timeline-track': return '时间轴轨';
+  }
+}
+
+function tryHandlePersonalLayerAskMap(
+  enterprise: EnterpriseWorkbenchBridge,
+  prompt: string,
+  locale: 'zh' | 'en'
+): Readonly<{ status: 200; payload: object }> | Readonly<{ status: 403; payload: object }> | null {
+  if (!prompt.trim() || !parsePersonalLayerIntent(prompt)) return null;
+  if (!enterprise.isAuthorized()) return null;
+
+  const queried = enterprise.queryUnifiedWorkspace();
+  if (!queried.ok) {
+    return {
+      status: 403,
+      payload: { status: 'unavailable', reason: queried.reason === 'revoked' ? 'grant-required' : 'unavailable' }
+    };
+  }
+
+  const bridge = enterprise as PersonalLayerBridgeCapable;
+  const sourceLabels: PersonalLayerSourceLabel[] = [];
+  const seenSourceIds = new Set<string>();
+  for (const hint of enterprise.getTopologyHints()) {
+    if (!seenSourceIds.has(hint.sourceInstanceId)) {
+      seenSourceIds.add(hint.sourceInstanceId);
+      sourceLabels.push({ id: hint.sourceInstanceId, label: hint.label, pluginId: hint.pluginId });
+    }
+  }
+  for (const sys of queried.result.snapshot.systems ?? []) {
+    if (sys.id && !seenSourceIds.has(sys.id)) {
+      seenSourceIds.add(sys.id);
+      sourceLabels.push({ id: sys.id, label: sys.name || sys.id });
+    }
+  }
+
+  const existingPersonalLayers = typeof bridge.listPersonalLayers === 'function'
+    ? bridge.listPersonalLayers()
+    : [];
+  const viewerPersonId = queried.result.viewerPersonId ?? enterprise.getSubject();
+
+  const intent = parsePersonalLayerIntent(prompt, {
+    viewerPersonId,
+    sourceLabels,
+    existingPersonalLayers: existingPersonalLayers.map(l => ({ layerId: l.layerId, title: l.title }))
+  });
+  if (!intent) return null;
+
+  if (intent.action === 'create') {
+    if (typeof bridge.previewPersonalLayer !== 'function') return null;
+    const preview = bridge.previewPersonalLayer(intent.spec);
+    if (!preview.ok) {
+      if (preview.error.code === 'revoked') {
+        return { status: 403, payload: { status: 'unavailable', reason: 'grant-required' } };
+      }
+      const errMsg = locale === 'en'
+        ? `Could not preview personal layer "${intent.spec.title}": ${preview.error.message ?? preview.error.code}.`
+        : `个人图层「${intent.spec.title}」预览未通过校验：${preview.error.message ?? preview.error.code}。`;
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          mode: 'map',
+          answer: errMsg,
+          highlights: [],
+          mapAction: { kind: 'none' },
+          suggestedWorkspace: null,
+          carryOverSummary: errMsg,
+          appliedScope: 'personal-layer',
+          answerSource: 'deterministic'
+        }
+      };
+    }
+
+    const finalSpec = preview.spec ?? intent.spec;
+    const hitCount = typeof preview.hitCount === 'number' && Number.isFinite(preview.hitCount) ? Math.max(0, Math.floor(preview.hitCount)) : 0;
+    const sampleTitles = Array.isArray(preview.sampleTitles)
+      ? preview.sampleTitles.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 4)
+      : [];
+    const presLabel = layerPresentationLabel(finalSpec.presentation, locale);
+    const answer = hitCount > 0
+      ? locale === 'en'
+        ? `Drafted personal layer "${finalSpec.title}" (${presLabel}) matching ${hitCount} authorized item(s) right now. Confirm in the card to save and light up the map.`
+        : `已草拟个人图层「${finalSpec.title}」（${presLabel}），在当前已授权数据中实时命中 ${hitCount} 条记录。点击下方「保存并点亮图层」即可生效。`
+      : locale === 'en'
+        ? `Drafted personal layer "${finalSpec.title}" (${presLabel}), and 0 authorized items match right now (no facts fabricated). You can still save it so future matching data lights up automatically.`
+        : `已草拟个人图层「${finalSpec.title}」（${presLabel}），当前已授权数据中暂命中 0 条记录（未编造任何数据）。你仍可保存该图层，待后续数据到达时自动点亮。`;
+
+    const layerCard: AskMapLayerCard = {
+      action: 'create',
+      spec: finalSpec,
+      hitCount,
+      sampleTitles
+    };
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        mode: 'map',
+        answer,
+        layerCard,
+        highlights: [],
+        mapAction: { kind: 'none' },
+        suggestedWorkspace: null,
+        carryOverSummary: answer,
+        appliedScope: 'personal-layer',
+        answerSource: 'deterministic'
+      }
+    };
+  }
+
+  // Delete intent: match against existing personal layers for 1-click confirmation
+  if (intent.matchedLayer) {
+    const full = existingPersonalLayers.find(l => l.layerId === intent.matchedLayer!.layerId);
+    const layerCard: AskMapLayerCard = {
+      action: 'delete',
+      layerId: intent.matchedLayer.layerId,
+      title: intent.matchedLayer.title,
+      ...(full?.spec ? { spec: full.spec } : {}),
+      ...(typeof full?.hitCount === 'number' ? { hitCount: full.hitCount } : {})
+    };
+    const answer = locale === 'en'
+      ? `Found personal layer "${layerCard.title}" (${layerCard.layerId}). Click "Confirm Delete Layer" in the card to remove it (shared enterprise layers and source facts are unaffected).`
+      : `已匹配个人图层「${layerCard.title}」（${layerCard.layerId}）。请在卡片点击「确认删除图层」完成移除（不会影响企业共享图层或原始事实）。`;
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        mode: 'map',
+        answer,
+        layerCard,
+        highlights: [],
+        mapAction: { kind: 'none' },
+        suggestedWorkspace: null,
+        carryOverSummary: answer,
+        appliedScope: 'personal-layer',
+        answerSource: 'deterministic'
+      }
+    };
+  }
+
+  const notFoundAnswer = existingPersonalLayers.length === 0
+    ? locale === 'en'
+      ? 'You currently have no saved personal custom layers to delete.'
+      : '当前没有已保存的个人自定义图层可供删除。你可以直接输入「建一个 Jenkins 失败构建图层」来新建。'
+    : locale === 'en'
+      ? `No personal layer matched "${intent.targetQuery || 'target'}". Saved personal layers: ${existingPersonalLayers.map(l => `"${l.title}" (${l.layerId})`).join(', ')}.`
+      : `未找到名为「${intent.targetQuery || '目标'}」的个人图层。当前已保存的个人图层：${existingPersonalLayers.map(l => `「${l.title}」(${l.layerId})`).join('、')}。`;
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      mode: 'map',
+      answer: notFoundAnswer,
+      highlights: [],
+      mapAction: { kind: 'none' },
+      suggestedWorkspace: null,
+      carryOverSummary: notFoundAnswer,
+      appliedScope: 'personal-layer',
+      answerSource: 'deterministic'
+    }
+  };
 }
 
 /**
@@ -515,6 +716,10 @@ export async function installWorkbenchWithEnterprise(
       ? body.focusedReqId.trim()
       : undefined;
     const locale = body.locale === 'en' ? 'en' : 'zh';
+    const personalLayerOutcome = tryHandlePersonalLayerAskMap(enterprise, prompt, locale);
+    if (personalLayerOutcome) {
+      return send(response, personalLayerOutcome.payload, personalLayerOutcome.status);
+    }
     if (native) {
       const outcome = await native.askMap({ prompt, ...(focusedReqId ? { focusedReqId } : {}), locale });
       if (!outcome.ok) {

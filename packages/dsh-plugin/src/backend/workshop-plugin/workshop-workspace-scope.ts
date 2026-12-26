@@ -41,8 +41,74 @@ export const SKILL_INDEX_HINTS: Readonly<Record<string, string>> = Object.freeze
   'worknerve-platform-inspector': 'L0/L1/L2 read-only portal & API probing',
   'worknerve-adapter-builder': '6-layer zero-secret manifest & L2 TS/ESM connector authoring',
   'worknerve-adapter-evolution': 'ED-07 triage, KnowledgeGuard recovery, intranet rebind & rollback',
-  'worknerve-member-onboarding': 'Auth-A/B/C zero-secret local credential onboarding'
+  'worknerve-member-onboarding': 'Auth-A/B/C zero-secret local credential onboarding',
+  'worknerve-standards-curator': 'Distill enterprise rules & docLinks from Wiki/URLs into Layer 4 standards'
 });
+
+const DEFAULT_ADAPTER_REPO_GITIGNORE =
+  [
+    '# WorkNerve local workflow state, isolated databases & build outputs (zero secrets in Git)',
+    '.worknerve/',
+    'node_modules/',
+    '*.sqlite*',
+    '.env*',
+    'dist/',
+    '.DS_Store',
+    'Thumbs.db'
+  ].join('\n') + '\n';
+
+const REQUIRED_ADAPTER_PACKAGE_FILES = [
+  'manifest.json',
+  WORKSHOP_MARKER_FILE,
+  'connectors',
+  'README.md'
+] as const;
+
+const DEFAULT_CHECK_MANIFEST_SCRIPT = [
+  'node -e "',
+  "const fs=require('node:fs');",
+  "const m=JSON.parse(fs.readFileSync('manifest.json','utf8'));",
+  "if(!m||typeof m!=='object'||Array.isArray(m)||!m.packageId||!m.packageVersion||!Array.isArray(m.topology)){throw new Error('Invalid manifest.json structure');}",
+  "const badKeys=new Set(['token','accesstoken','refreshtoken','apitoken','pat','password','passwd','secret','clientsecret','cookie','cookies','setcookie','authorization','privatekey','credential','credentials']);",
+  "const badVals=[new RegExp('^[a-z]+://[^/ :@]+:[^/ @]+@','i'),new RegExp('[?&](token|access_token|api_key|apikey|secret|password|sig)=[^& ]+','i'),new RegExp('^Bearer +[A-Za-z0-9._~+/=-]{8,}','i'),new RegExp('^(ghp|gho|ghu|ghs|ghr|glpat)[_-][A-Za-z0-9_-]{12,}','i'),new RegExp('-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')];",
+  'const walk=(v,p)=>{',
+  "if(typeof v==='string'){for(const r of badVals){if(r.test(v))throw new Error('Forbidden secret value at '+p);}return;}",
+  "if(!v||typeof v!=='object')return;",
+  "if(Array.isArray(v)){v.forEach((x,i)=>walk(x,p+'['+i+']'));return;}",
+  "for(const k of Object.keys(v)){const nk=k.toLowerCase().replace(/[_-]/g,'');if(badKeys.has(nk))throw new Error('Forbidden secret key at '+p+'.'+k);walk(v[k],p+'.'+k);}",
+  '};',
+  "walk(m,'manifest');",
+  "console.log('manifest.json OK ('+m.packageId+'@'+m.packageVersion+')');",
+  '"'
+].join('');
+
+function buildDefaultAdapterRepoReadme(pkgName: string, packageId: string): string {
+  return (
+    [
+      `# ${pkgName}`,
+      '',
+      `WorkNerve 企业研发连接包（\`${packageId}\`），采用 6 层零凭据声明式架构（\`manifest.json\` 与可选只读 \`connectors/*\`）。`,
+      '',
+      '## 1. 本地工作坊迭代',
+      '',
+      '- 在 DSH 中将本仓库目录绑定为受信任的 **WorkNerve Adapter 工作坊** 工作区，即可通过对话完成平台字段探测、映射编排、自定义图层预览及本机人工审批热安装。',
+      '- 提交代码前可运行零依赖静态校验：',
+      '  ```bash',
+      '  npm run check:manifest',
+      '  ```',
+      '',
+      '## 2. 零凭据 Git 红线',
+      '',
+      '- 本仓库仅存放零凭据配置与只读连接器代码（`readOnly: true`）。',
+      '- **严禁提交**个人 PAT / API Token、密码、带鉴权参数的私有 URL、Auth-B 浏览器 SSO Cookie、`.env*`、`.worknerve/` 本地检查点或 `*.sqlite*` 数据库。成员个人凭据仅保存在各自本机隔离凭据库中。',
+      '',
+      '## 3. 内网 Git / npm 分发与团队接入',
+      '',
+      '- **内网 Git 仓库分发**：推送至团队内网 GitLab / GitHub 仓库后，成员在 WorkNerve 工作台「空间治理 -> 安装 / 更新团队企业连接包」粘贴仓库地址即可拉取、核验 SHA-256 摘要并人工确认安装。',
+      `- **内网 npm 源分发**：在 \`package.json\` 中设置 \`"private": false\` 并配置 \`"publishConfig": { "registry": "https://npm.corp.internal/" }\` 后发布，成员输入 \`${pkgName}\` 即可一键拉取核验。`
+    ].join('\n') + '\n'
+  );
+}
 
 export type WorkshopWorkflowStage =
   | 'S0_DISCOVER'
@@ -1174,9 +1240,9 @@ export function mutateWorkshopWorkflowState(
 }
 
 /**
- * Builds a compact (<480 tokens; typically ~350 tokens) `<worknerve-workshop-context>` prompt
+ * Builds a compact (<450 tokens; typically ~370 tokens) `<worknerve-workshop-context>` prompt
  * block for trusted Adapter Workshop workspaces, including reconciled `.worknerve/workflow.json`
- * checkpoint state and a deferred metadata index pointing to the 5 bundled `SKILL.md` paths.
+ * checkpoint state and a deferred metadata index pointing to up to 6 bundled `SKILL.md` paths.
  */
 export function buildWorkshopWorkspacePromptContext(input: WorkshopPromptContextInput): string {
   const cleanCwd = normalizeWorkspacePath(input.workspaceCwd);
@@ -1232,8 +1298,8 @@ export function buildWorkshopWorkspacePromptContext(input: WorkshopPromptContext
   ];
   const cleanSkillsRoot = input.skillsDir ? input.skillsDir.replace(/\\/g, '/').replace(/\/+$/, '') : '';
   const skillsHeader = cleanSkillsRoot
-    ? `Deferred Skills Index (root=${cleanSkillsRoot}; read <root>/<skill>/SKILL.md on demand):`
-    : 'Deferred Skills Index (read SKILL.md on demand when relevant):';
+    ? `Deferred Skills Index (root=${cleanSkillsRoot}; read <root>/<skill>/SKILL.md):`
+    : 'Deferred Skills Index (read SKILL.md on demand):';
   const skillIndexLines = orderedSkillNames.slice(0, 6).map(skillName => {
     const hint = SKILL_INDEX_HINTS[skillName] ?? 'WorkNerve Adapter Workshop skill';
     return `  - ${skillName}/SKILL.md: ${hint}`;
@@ -1241,10 +1307,10 @@ export function buildWorkshopWorkspacePromptContext(input: WorkshopPromptContext
 
   const block = [
     '<worknerve-workshop-context mode="adapter-workshop">',
-    `Workspace: ${cleanCwd} (trusted WorkNerve Adapter Workshop; worknerve_workshop_* tools active; zero secrets; human approval required to install).`,
+    `Workspace: ${cleanCwd} (trusted WorkNerve Adapter Workshop; worknerve_workshop_* active; zero secrets; human approval required).`,
     `Installed Adapter: ${adapterLine}`,
     `Workspace Files: ${summarizeWorkspaceFiles(input.workspaceCwd)}`,
-    `Local CLI Hosts (zero secrets): ${hostsLine}`,
+    `Local CLI Hosts: ${hostsLine}`,
     `Governance: ${govLine}`,
     wfLine1,
     wfLine2,
@@ -1258,9 +1324,11 @@ export function buildWorkshopWorkspacePromptContext(input: WorkshopPromptContext
 }
 
 /**
- * Repo-First source sync: writes clean zero-secret `manifest.json`, `package.json`
- * (`"worknerveAdapter": true`), `worknerve-adapter.workspace.json`, and `connectors/*`
- * into the bound Workshop workspace directory (zero SQLite / zero `node_modules` pollution).
+ * Repo-First source sync: writes clean zero-secret `manifest.json`, Git publishing scaffold
+ * (`.gitignore`, starter `README.md`, publish-ready `package.json` with `"worknerveAdapter": true`,
+ * `"worknerveSdkRange": "^1.0.0"`, `files`, and `scripts["check:manifest"]`),
+ * `worknerve-adapter.workspace.json`, and `connectors/*` into the bound Workshop workspace
+ * directory (zero SQLite / zero `node_modules` pollution).
  */
 export function syncAdapterSourcesToWorkspace(
   workspaceCwd: string,
@@ -1291,23 +1359,82 @@ export function syncAdapterSourcesToWorkspace(
     writeFileSync(dst, content, 'utf8');
   };
 
+  const writeSafeFileIfAbsent = (relPath: string, content: string) => {
+    const dst = resolve(canonicalRoot, relPath);
+    if (dst !== canonicalRoot && !dst.startsWith(canonicalRoot + sep)) {
+      throw new Error(`Path escapes workshop workspace: ${relPath}`);
+    }
+    if (existsSync(dst)) {
+      if (lstatSync(dst).isSymbolicLink()) {
+        throw new Error(`Refusing symlink file in workshop workspace: ${relPath}`);
+      }
+      return;
+    }
+    mkdirSync(dirname(dst), { recursive: true });
+    writeFileSync(dst, content, 'utf8');
+  };
+
   writeSafeFile('manifest.json', JSON.stringify(manifest, null, 2) + '\n');
   writeWorkshopWorkspaceMarker(canonicalRoot, manifest.packageId);
 
   const existingPkg = readSafeJsonObject(join(canonicalRoot, 'package.json')) ?? {};
   const existingName = asNonEmptyString(existingPkg.name);
-  const nextPkg = {
+  const pkgName =
+    existingName && existingName.startsWith('@worknerve-enterprise/')
+      ? existingName
+      : `@worknerve-enterprise/${slugifyPackageId(manifest.packageId)}`;
+
+  const mergedFiles: string[] = [...REQUIRED_ADAPTER_PACKAGE_FILES];
+  if (Array.isArray(existingPkg.files)) {
+    for (const entry of existingPkg.files) {
+      const cleanEntry = asNonEmptyString(entry);
+      if (cleanEntry && !mergedFiles.includes(cleanEntry)) {
+        mergedFiles.push(cleanEntry);
+      }
+    }
+  }
+
+  const existingScripts =
+    existingPkg.scripts && typeof existingPkg.scripts === 'object' && !Array.isArray(existingPkg.scripts)
+      ? (existingPkg.scripts as Readonly<Record<string, unknown>>)
+      : {};
+  const mergedScripts: Record<string, string> = {};
+  for (const [k, v] of Object.entries(existingScripts)) {
+    if (typeof v === 'string' && v.trim().length > 0) {
+      mergedScripts[k] = v;
+    }
+  }
+  if (!mergedScripts['check:manifest']) {
+    mergedScripts['check:manifest'] = DEFAULT_CHECK_MANIFEST_SCRIPT;
+  }
+
+  const existingPublishConfig =
+    existingPkg.publishConfig &&
+    typeof existingPkg.publishConfig === 'object' &&
+    !Array.isArray(existingPkg.publishConfig)
+      ? existingPkg.publishConfig
+      : undefined;
+
+  const nextPkg: Record<string, unknown> = {
     ...existingPkg,
-    name:
-      existingName && existingName.startsWith('@worknerve-enterprise/')
-        ? existingName
-        : `@worknerve-enterprise/${slugifyPackageId(manifest.packageId)}`,
+    name: pkgName,
     version: manifest.packageVersion,
-    private: existingPkg.private !== undefined ? existingPkg.private : true,
+    private: existingPkg.private === false ? false : true,
     type: 'module',
-    worknerveAdapter: true
+    worknerveAdapter: true,
+    worknerveSdkRange: asNonEmptyString(existingPkg.worknerveSdkRange) ?? '^1.0.0',
+    files: mergedFiles,
+    ...(existingPublishConfig ? { publishConfig: existingPublishConfig } : {}),
+    scripts: mergedScripts
   };
+  const pkgSecretHit = findForbiddenSecretPath(nextPkg);
+  if (pkgSecretHit) {
+    throw new Error(`Refusing to sync package.json with secret at ${pkgSecretHit}`);
+  }
   writeSafeFile('package.json', JSON.stringify(nextPkg, null, 2) + '\n');
+
+  writeSafeFileIfAbsent('.gitignore', DEFAULT_ADAPTER_REPO_GITIGNORE);
+  writeSafeFileIfAbsent('README.md', buildDefaultAdapterRepoReadme(pkgName, manifest.packageId));
 
   if (customModulesSource) {
     for (const [rawEntry, source] of Object.entries(customModulesSource)) {

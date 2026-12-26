@@ -315,7 +315,8 @@ export async function apply(ctx) {
                 raw.includes('worknerve-platform-inspector') &&
                 raw.includes('worknerve-adapter-builder') &&
                 raw.includes('worknerve-adapter-evolution') &&
-                raw.includes('worknerve-member-onboarding'),
+                raw.includes('worknerve-member-onboarding') &&
+                raw.includes('worknerve-standards-curator'),
               latestRuntimeHasBizContext: latestRuntime.includes('<worknerve-business-context'),
               latestRuntimeHasPayReq: latestRuntime.includes('PAY-2026-01') && latestRuntime.includes('支付渠道自动切流与对账闭环'),
               latestRuntimeCleared: runtimeSnapshots.length >= 2 && !latestRuntime.includes('<worknerve-business-context'),

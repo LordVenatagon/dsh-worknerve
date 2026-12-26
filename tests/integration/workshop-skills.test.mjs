@@ -38,6 +38,11 @@ const EXPECTED_SKILLS = [
     name: 'worknerve-member-onboarding',
     role: 'onboarding',
     reference: 'references/member-connection-and-perception.md'
+  },
+  {
+    name: 'worknerve-standards-curator',
+    role: 'standards-curator',
+    reference: null
   }
 ];
 
@@ -108,8 +113,8 @@ async function readSkillBundle(spec) {
   };
 }
 
-test('all 5 WorkNerve Workshop SKILL.md files (with worknerve-adapter-init first) and progressive-disclosure references exist with valid YAML frontmatter and concise structure', async () => {
-  assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 5);
+test('all 6 WorkNerve Workshop SKILL.md files (with worknerve-adapter-init first) and progressive-disclosure references exist with valid YAML frontmatter and concise structure', async () => {
+  assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 6);
   assert.equal(BUNDLED_WORKNERVE_SKILLS[0], 'worknerve-adapter-init');
   assert.deepEqual(
     [...BUNDLED_WORKNERVE_SKILLS],
@@ -153,7 +158,7 @@ test('all 5 WorkNerve Workshop SKILL.md files (with worknerve-adapter-init first
   }
 });
 
-test('all referenced relative paths across all 5 Skills and references resolve strictly inside each skill directory', async () => {
+test('all referenced relative paths across all 6 Skills and references resolve strictly inside each skill directory', async () => {
   for (const spec of EXPECTED_SKILLS) {
     const bundle = await readSkillBundle(spec);
     const files = [
@@ -197,19 +202,23 @@ test('zero secret or credential patterns appear in any Workshop Skill or referen
   }
 });
 
-test('explicit safety boundaries are documented across all 5 Workshop Skills', async () => {
+test('explicit safety boundaries are documented across all 6 Workshop Skills', async () => {
   const init = await readSkillBundle(EXPECTED_SKILLS[0]);
   const inspector = await readSkillBundle(EXPECTED_SKILLS[1]);
   const builder = await readSkillBundle(EXPECTED_SKILLS[2]);
   const evolution = await readSkillBundle(EXPECTED_SKILLS[3]);
   const onboarding = await readSkillBundle(EXPECTED_SKILLS[4]);
+  const curator = await readSkillBundle(EXPECTED_SKILLS[5]);
 
-  // No self-approval across workflow/authoring/evolution Skills
-  for (const [name, bundle] of [['init', init], ['inspector', inspector], ['builder', builder], ['evolution', evolution]]) {
+  // No self-approval across workflow/authoring/evolution/curation Skills
+  for (const [name, bundle] of [['init', init], ['inspector', inspector], ['builder', builder], ['evolution', evolution], ['curator', curator]]) {
     assert.match(bundle.combined, /no self-approval|never self-approve/i, `${name} must prohibit self-approval`);
     assert.match(bundle.combined, /Auth-B/i, `${name} must address Auth-B cookie boundary`);
     assert.match(bundle.combined, /cookie/i, `${name} must mention cookie isolation`);
   }
+  assert.match(curator.combined, /readOnly:\s*true/);
+  assert.match(curator.combined, /findForbiddenSecretPath/);
+  assert.match(curator.combined, /standard-refresh/);
   assert.match(init.combined, /worknerve_workshop_workflow/);
   assert.match(init.combined, /S0_DISCOVER[\s\S]*S1_PROBE[\s\S]*S2_AUTHOR[\s\S]*S3_DRY_RUN[\s\S]*S4_APPROVE[\s\S]*S5_MEMBER_VERIFY/);
   assert.match(onboarding.combined, /Auth-B/i);

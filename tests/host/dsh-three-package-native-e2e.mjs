@@ -276,7 +276,8 @@ export async function apply(ctx) {
                 raw.includes('worknerve-platform-inspector') &&
                 raw.includes('worknerve-adapter-builder') &&
                 raw.includes('worknerve-adapter-evolution') &&
-                raw.includes('worknerve-member-onboarding'),
+                raw.includes('worknerve-member-onboarding') &&
+                raw.includes('worknerve-standards-curator'),
               rawHasWorkshopContext: raw.includes('<worknerve-workshop-context'),
               latestRuntimeHasBizContext: latestRuntime.includes('<worknerve-business-context'),
               latestRuntimeSnippet: latestRuntime.slice(0, 1400)

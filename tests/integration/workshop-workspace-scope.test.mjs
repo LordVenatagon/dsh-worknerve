@@ -466,8 +466,8 @@ test('Safeguard 3 & 4: strict per-agent tool scoping (0 workshop tools & empty p
     const blockedMsg = typeof blockedExec.error === 'string' ? blockedExec.error : String(blockedExec.error?.message ?? JSON.stringify(blockedExec.error));
     assert.match(blockedMsg, /trusted WorkNerve Adapter Workshop/i);
 
-    // 5) Trusted Workshop workspace gets compact <worknerve-workshop-context> (< 400 tokens, 5 deferred SKILL.md paths with worknerve-adapter-init first, zero secrets)
-    assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 5);
+    // 5) Trusted Workshop workspace gets compact <worknerve-workshop-context> (< 400 tokens, 6 deferred SKILL.md paths with worknerve-adapter-init first, zero secrets)
+    assert.equal(BUNDLED_WORKNERVE_SKILLS.length, 6);
     assert.equal(BUNDLED_WORKNERVE_SKILLS[0], 'worknerve-adapter-init');
     const promptText = promptSpec.text({ agent: workshopAgent });
     assert.ok(promptText.startsWith('<worknerve-workshop-context mode="adapter-workshop">'), promptText);

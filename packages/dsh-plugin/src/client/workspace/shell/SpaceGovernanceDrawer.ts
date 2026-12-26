@@ -12,6 +12,7 @@ import {
   evaluateHonestSourceState,
   humanizeAuthMode,
   humanizeEntityKind,
+  humanizeLayerPresentation,
   humanizePerceptionRuleKind,
   isJenkinsSource,
   useConnectionCapabilities,
@@ -89,6 +90,8 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const [feedbackGroupKey, setFeedbackGroupKey] = React.useState('');
     const [confirmLeave, setConfirmLeave] = React.useState(false);
     const [customSubject, setCustomSubject] = React.useState('');
+    const [pullSource, setPullSource] = React.useState('');
+    const [pullRegistry, setPullRegistry] = React.useState('');
     const [workshopWs, setWorkshopWs] = React.useState<WorkshopWorkspacesState | null>(null);
     const [bindingCwd, setBindingCwd] = React.useState<string | null>(null);
     const panelRef = React.useRef<HTMLElement | null>(null);
@@ -513,6 +516,129 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
 
           state.isInstalled && h('small', { className: 'wn-ap-muted' }, msg('连接后自动在后台同步并静默续期')),
 
+          h('div', { className: 'wn-sd-pull-box', 'data-install-from-source': '' },
+            h('div', { className: 'wn-sd-pull-head' },
+              h('h4', null, msg('安装 / 更新团队企业连接包'))),
+            h('div', { className: 'wn-ap-cred-row' },
+              h('input', {
+                type: 'text',
+                value: pullSource,
+                disabled: state.pullStaging || state.pullApproving || state.busy,
+                placeholder: msg('输入包名（如 @worknerve-enterprise/corp-pay）、Git 地址或本地目录…'),
+                'data-pull-source-input': '',
+                onChange: (e: any) => {
+                  setPullSource(e.target.value);
+                  if (state.stagedPull || state.pullError) state.clearStagedPull();
+                },
+                onKeyDown: (e: any) => {
+                  if (e.key === 'Enter' && !e.isComposing && pullSource.trim()) {
+                    e.preventDefault();
+                    void state.stageInstallFromSource({ source: pullSource, registry: pullRegistry });
+                  }
+                }
+              }),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn primary',
+                disabled: !pullSource.trim() || state.pullStaging || state.pullApproving || state.busy,
+                'data-pull-stage-btn': '',
+                onClick: () => void state.stageInstallFromSource({ source: pullSource, registry: pullRegistry })
+              }, state.pullStaging ? msg('核验中…') : msg('拉取并核验'))),
+            h('details', { className: 'wn-sd-registry-details' },
+              h('summary', { 'data-pull-registry-toggle': '' }, msg('内网 npm Registry（可选）')),
+              h('div', { className: 'wn-sd-registry-row' },
+                h('input', {
+                  type: 'url',
+                  value: pullRegistry,
+                  disabled: state.pullStaging || state.pullApproving || state.busy,
+                  placeholder: msg('内网 npm Registry 地址（可选，如 https://npm.corp.internal）'),
+                  'data-pull-registry-input': '',
+                  onChange: (e: any) => {
+                    setPullRegistry(e.target.value);
+                    if (state.stagedPull || state.pullError) state.clearStagedPull();
+                  }
+                }))),
+            state.pullError && h('div', {
+              className: 'wn-setup-error',
+              role: 'alert',
+              'data-pull-error': ''
+            }, state.pullError),
+            state.stagedPull && (() => {
+              const sp = state.stagedPull;
+              const digestShort = sp.digest.replace(/^sha256:/i, '').slice(0, 12);
+              const valPassed = sp.validationReport ? sp.validationReport.passed : true;
+              const canInstall = sp.sdkCheck.compatible && valPassed;
+              return h('div', {
+                className: 'wn-sd-staged-card',
+                'data-staged-pull-card': sp.packageId
+              },
+                h('div', { className: 'wn-sd-staged-top' },
+                  h('strong', { 'data-staged-pull-pkg': '' }, `${sp.packageId}@${sp.packageVersion}`),
+                  h('code', {
+                    className: 'wn-ap-mono',
+                    title: sp.digest,
+                    'data-staged-pull-digest': ''
+                  }, `SHA-256 · ${digestShort}`)),
+                h('div', { className: 'wn-sd-staged-badges' },
+                  sp.sdkCheck.compatible
+                    ? h('span', {
+                        className: 'wn-sd-badge ok',
+                        'data-staged-sdk-status': 'compatible'
+                      }, tr(`SDK 兼容 (${sp.sdkCheck.requiredRange})`, `SDK compatible (${sp.sdkCheck.requiredRange})`))
+                    : h('span', {
+                        className: 'wn-sd-badge err',
+                        'data-staged-sdk-status': 'incompatible'
+                      }, msg('SDK 版本不兼容')),
+                  h('span', {
+                    className: 'wn-sd-badge ' + (valPassed ? 'ok' : 'err'),
+                    'data-staged-validation-status': valPassed ? 'passed' : 'failed'
+                  },
+                    (valPassed ? msg('独立验证通过') : msg('独立验证未通过')) +
+                    (typeof sp.validationReport?.totalCases === 'number'
+                      ? ` (${sp.validationReport.passedCases ?? 0}/${sp.validationReport.totalCases})`
+                      : ''))),
+                !sp.sdkCheck.compatible && h('div', {
+                  className: 'wn-setup-error',
+                  role: 'alert',
+                  'data-staged-sdk-warning': ''
+                },
+                  sp.sdkCheck.reason || tr(
+                    `当前宿主 SDK (${sp.sdkCheck.hostVersion}) 不满足连接包要求 (${sp.sdkCheck.requiredRange})，已禁用安装，请先升级主插件。`,
+                    `Host SDK (${sp.sdkCheck.hostVersion}) does not satisfy package requirement (${sp.sdkCheck.requiredRange}). Upgrade @worknerve/dsh-plugin first.`
+                  )),
+                !valPassed && h('div', {
+                  className: 'wn-setup-error',
+                  role: 'alert',
+                  'data-staged-validation-warning': ''
+                }, sp.validationReport?.summary || msg('独立验证未通过，已阻止安装。')),
+                h('small', {
+                  className: 'wn-ap-muted',
+                  'data-staged-sources-diff': ''
+                }, tr(
+                  `新增待登录数据源 ${sp.newSourceIds.length} 个 · 保留已有凭据 ${sp.preservedSourceIds.length} 个`,
+                  `${sp.newSourceIds.length} new source(s) · ${sp.preservedSourceIds.length} preserved credential(s)`
+                )),
+                h('div', { className: 'wn-sd-staged-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-ap-btn primary',
+                    disabled: !canInstall || state.pullApproving || state.busy,
+                    'data-pull-approve-btn': '',
+                    onClick: () => {
+                      void state.approveStagedPull().then(ok => {
+                        if (ok) setPullSource('');
+                      });
+                    }
+                  }, state.pullApproving ? msg('安装中…') : msg('确认安装生效')),
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-ap-btn',
+                    disabled: state.pullApproving,
+                    'data-pull-cancel-btn': '',
+                    onClick: () => state.clearStagedPull()
+                  }, msg('取消'))));
+            })()),
+
           h('div', { className: 'wn-sd-leave', 'data-adapter-governance': '' },
             !confirmLeave
               ? h('button', {
@@ -653,6 +779,41 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
               onClick: () => void state.runRollback()
             }, msg('回滚至上一稳定版本')),
             state.isInstalled && !state.canRollback && h('small', { className: 'wn-ap-muted' }, msg('当前无上一已批准版本可回滚')))),
+
+        // -------------------------------------------------------------------
+        // Section 2.5 · 我的个人图层 ([data-personal-layers-section])
+        // -------------------------------------------------------------------
+        h('section', { className: 'wn-sd-section', 'data-personal-layers-section': '' },
+          h('div', { className: 'wn-sd-sec-head' },
+            h('h3', null, state.personalLayers.length > 0
+              ? `${msg('我的个人图层')} (${state.personalLayers.length})`
+              : msg('我的个人图层')),
+            h('span', { className: 'wn-sd-badge' }, msg('仅本机生效'))),
+          state.personalLayers.length === 0
+            ? h('small', { className: 'wn-ap-muted' }, msg('暂无个人图层。可在顶部提问栏直接输入如「建一个受阻任务图层」按需生成。'))
+            : h('div', { className: 'wn-sd-personal-layers' },
+                state.personalLayers.map(layer =>
+                  h('div', {
+                    key: layer.layerId,
+                    className: 'wn-sd-rule-row',
+                    'data-personal-layer-row': layer.layerId
+                  },
+                    h('div', { className: 'wn-sd-row-main' },
+                      h('div', { className: 'wn-ap-row' },
+                        h('strong', null, layer.title),
+                        h('span', { className: 'wn-sd-badge' }, humanizeLayerPresentation(layer.presentation)),
+                        h('span', {
+                          className: 'wn-sd-badge' + (layer.hitCount > 0 ? ' ok' : ''),
+                          'data-personal-layer-hits': String(layer.hitCount)
+                        }, `${msg('当前命中 ')}${layer.hitCount}${msg(' 条')}`)),
+                      layer.description && h('small', null, layer.description)),
+                    h('button', {
+                      type: 'button',
+                      className: 'wn-ap-text-btn wn-sd-quiet-del',
+                      disabled: state.busy || state.deletingLayerId === layer.layerId,
+                      'data-delete-personal-layer-row': layer.layerId,
+                      onClick: () => void state.deletePersonalLayer(layer.layerId)
+                    }, state.deletingLayerId === layer.layerId ? msg('删除中…') : msg('删除')))))),
 
         // -------------------------------------------------------------------
         // Section 3 · 演进、审批与反馈（闭环 PER-002 / ED-07 / KnowledgeGuard）

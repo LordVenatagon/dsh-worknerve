@@ -636,7 +636,7 @@ try {
       );
     }
 
-    // 2) Open authenticated DSH Web in headless Chrome & verify 3 bundled skills
+    // 2) Open authenticated DSH Web in headless Chrome & verify 6 bundled skills
     await openAuthenticatedWeb();
     const skillsRes = await getAuthJson('/__worknerve_enterprise/skills', 200);
     assert.equal(skillsRes.ok, true);
@@ -647,7 +647,8 @@ try {
       'worknerve-adapter-evolution',
       'worknerve-adapter-init',
       'worknerve-member-onboarding',
-      'worknerve-platform-inspector'
+      'worknerve-platform-inspector',
+      'worknerve-standards-curator'
     ]);
 
     // 3) Operator terminal: install rebound substrate -> grant zhou -> onboarding -> credentials -> check zhou
@@ -713,6 +714,7 @@ try {
     await expect(skillsReply.last()).toContainText('worknerve-platform-inspector');
     await expect(skillsReply.last()).toContainText('worknerve-adapter-builder');
     await expect(skillsReply.last()).toContainText('worknerve-adapter-evolution');
+    await expect(skillsReply.last()).toContainText('worknerve-standards-curator');
 
     await sendChat('规范');
     const standardsReply = page.getByText(/企业规范与策略/);

@@ -8,18 +8,20 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, validateAssetPackageManifest, type AdapterPlugin, type AdapterValidationReport, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, validateAssetPackageManifest, validateCustomLayerSpec, type AdapterPlugin, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, AskMapSetupPlatformItem, NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
 import { analyzeSetupIntent, assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, buildSetupAssemblyInput, compileDeclarativeEndpoints, createConfluencePlugin, createGitHubPlugin, createGitLabPlugin, createICalendarPlugin, createJenkinsPlugin, createMattermostPlugin, createUnifiedBusinessContext, deriveBaseUrlFromTopology, evaluateKnowledgeGuardTransition, openPersistentAdapterFoundation, planWorkshopUpdate, projectCustomLayers, projectEnterpriseToNextGen, resolveConfiguredPortalPlugins, validateSafeRollback, type BoundSourceInstance, type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseOptions, type BusinessTraverseResult, type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type HttpOperationEndpoint, type LocalCliProbeStatus, type MemberLocalCapabilities, type MemberOnboardingChecklist, type ParsedPlatformHint, type PersistentAdapterFoundation, type ProjectedContextAssets, type RollbackHistoryEntry, type RollbackValidationResult, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult, type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult, type WorkshopUpdatePlan } from '@worknerve/core/structure';
 import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
 import type { AuthBCapturedHostCookies } from './auth-b-login.ts';
-import { createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, type DynamicWorkshopBridge, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { checkAdapterSdkCompatibility, createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type DynamicWorkshopBridge, type InstallFromSourceInput, type InstallFromSourceResult, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
 import { createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
-export { enterpriseBasePath, summarizeCorrelationGraph, type ApprovalRequestPayload, type BatchConnectResultItem, type CredentialPromptPayload, type EnterpriseBridgeEvent, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type MultiHopChainSummary, type PersistedSessionBindingRecord, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+export { checkAdapterSdkCompatibility, enterpriseBasePath, summarizeCorrelationGraph, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CredentialPromptPayload, type EnterpriseBridgeEvent, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type PersistedSessionBindingRecord, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+
+export type PersonalLayerSummaryItem = PersonalLayerHttpSummaryItem;
 
 export const name = 'worknerve-enterprise-workshop';
 export const inject = ['connection', 'connection.authentication', 'loader', 'webServer', 'agentLoop', 'agents', 'sessions', 'tools', 'sessionPersistence', 'workspaceRegistry', 'llm'];
@@ -28,7 +30,7 @@ export const sourcesStatusTool = 'worknerve_sources_status';
 export const connectSourceTool = 'worknerve_connect_source';
 export const ENTERPRISE_OFFLINE_PROVIDER = 'worknerve-enterprise-tape';
 export const ENTERPRISE_OFFLINE_MODEL = 'fixed-responses';
-export const BUNDLED_WORKNERVE_SKILLS = Object.freeze(['worknerve-adapter-init', 'worknerve-platform-inspector', 'worknerve-adapter-builder', 'worknerve-adapter-evolution', 'worknerve-member-onboarding'] as const);
+export const BUNDLED_WORKNERVE_SKILLS = Object.freeze(['worknerve-adapter-init', 'worknerve-platform-inspector', 'worknerve-adapter-builder', 'worknerve-adapter-evolution', 'worknerve-member-onboarding', 'worknerve-standards-curator'] as const);
 
 export type BundledSkillName = (typeof BUNDLED_WORKNERVE_SKILLS)[number];
 export type EnterpriseIntentAction = 'status' | 'skills' | 'standards' | 'todo' | 'layers' | 'onboarding' | 'check' | 'sync' | 'help';
@@ -93,6 +95,35 @@ export type EnterpriseWorkbenchBridge = Readonly<{
   loadSessionBindings(subject?: string): readonly PersistedSessionBindingRecord[];
   saveSessionBindings(subject: string, records: readonly PersistedSessionBindingRecord[]): void;
   clearSessionBindings(subject: string): void;
+  listPersonalLayers(subject?: string): readonly PersonalLayerSummaryItem[];
+  previewPersonalLayer(spec: CustomLayerSpec, subject?: string): Readonly<
+    | { ok: true; layerId: string; title: string; spec: CustomLayerSpec; hitCount: number; sampleTitles: readonly string[] }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
+  savePersonalLayer(spec: CustomLayerSpec, subject?: string): Readonly<
+    | { ok: true; layer: PersonalLayerSummaryItem; hitCount: number; sampleTitles: readonly string[] }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
+  deletePersonalLayer(layerId: string, subject?: string): Readonly<
+    | { ok: true; layerId: string; deleted: boolean }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
+  listPersonalLayersForSubject(subject?: string): Readonly<
+    | { ok: true; layers: readonly PersonalLayerSummaryItem[] }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
+  previewPersonalLayerForSubject(subject: string | undefined, spec: CustomLayerSpec): Readonly<
+    | { ok: true; layerId: string; title: string; spec: CustomLayerSpec; hitCount: number; sampleTitles: readonly string[] }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
+  savePersonalLayerForSubject(subject: string | undefined, spec: CustomLayerSpec): Readonly<
+    | { ok: true; layer: PersonalLayerSummaryItem; hitCount: number; sampleTitles: readonly string[] }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
+  deletePersonalLayerForSubject(subject: string | undefined, layerId: string): Readonly<
+    | { ok: true; layerId: string; deleted: boolean }
+    | { ok: false; error: Readonly<{ code: string; message?: string }> }
+  >;
 }>;
 
 export type BundledSkillFrontmatter = Readonly<{ name: string; description: string; role?: string; sdkVersion?: string; assetRevision?: string; metadata: Readonly<Record<string, string>> }>;
@@ -1274,7 +1305,21 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       foundation, businessContext, basePlugins: deps.plugins, compiledEndpoints, liveEndpoints,
       topologyBySource, bindingsByInstance, adaptersRootDir, artifactOutputDir, browserProfilesRootDir,
       dataRootDir, nodeExecutablePath: deps.nodeExecutablePath, fsOps, pathOps, nowIso,
-      getDefaultSubject: () => activeSubject, getActiveGrant, getWorkshopExtension: () => activeWorkshopExtension,
+      getDefaultSubject: () => activeSubject, getActiveGrant,
+      ensureSubjectGranted: targetSubject => {
+        if (isExplicitlyRevoked(targetSubject)) {
+          return Object.freeze({ ok: false as const, message: `Subject ${targetSubject} is explicitly revoked` });
+        }
+        if (!getActiveGrant(targetSubject)) {
+          foundation.grant(targetSubject);
+          activeSubject = targetSubject;
+          knownSubjects.add(targetSubject);
+          notifyBridge(Object.freeze({ kind: 'granted', subject: targetSubject }));
+        }
+        return Object.freeze({ ok: true as const });
+      },
+      getExpiredAuthSources: () => new Set(syncRunner ? syncRunner.snapshotSyncSchedule().expiredAuthSources : []),
+      getWorkshopExtension: () => activeWorkshopExtension,
       createScopedAbortController, readCachedCookie: (s, h) => capturedCookiesByHost.get(cookieKey(s, h)),
       invalidateReachability: reachabilityChecker.invalidate,
       ensureAutoBackgroundSync: (s, o) => syncRunner?.ensureAutoBackgroundSync(s, o),
@@ -1368,6 +1413,141 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       const g = closed ? undefined : getActiveGrant(subject);
       const r = g ? foundation.listHostArtifacts(subject, g.accessEpoch, g.generation) : undefined;
       return r?.ok ? Object.freeze(r.value.map(x => Object.freeze({ id: x.artifactId, sessionId: x.sessionId, ...(x.workspaceId ? { workspaceId: x.workspaceId } : {}), targetId: x.targetId, kind: x.kind, label: x.label, ...(x.ref ? { ref: x.ref } : {}), observedAt: x.observedAt }))) : Object.freeze([]);
+    };
+
+    const computePersonalLayerHits = (subject: string, grant: SubjectGrantInfo, spec: CustomLayerSpec): Readonly<{ hitCount: number; sampleTitles: readonly string[] }> => {
+      const gr = foundation.querySubjectGraph(subject, grant.accessEpoch, grant.generation);
+      const cr = foundation.querySubjectCalendars(subject, grant.accessEpoch, grant.generation);
+      if (!gr.ok || !cr.ok) return Object.freeze({ hitCount: 0, sampleTitles: Object.freeze([]) });
+      const projected = projectCustomLayers({
+        enterpriseLayers: [],
+        personalLayers: [spec],
+        snapshot: gr.value,
+        calendars: cr.value,
+        maxItemsPerLayer: 500
+      })[0];
+      if (!projected) return Object.freeze({ hitCount: 0, sampleTitles: Object.freeze([]) });
+      const sampleTitles: string[] = [];
+      for (const item of projected.items) {
+        const label = (item.title || item.displayId || item.id).trim();
+        if (label && !sampleTitles.includes(label)) {
+          sampleTitles.push(label);
+          if (sampleTitles.length >= 4) break;
+        }
+      }
+      return Object.freeze({ hitCount: projected.itemCount, sampleTitles: Object.freeze(sampleTitles) });
+    };
+
+    const toPersonalLayerSummaryItem = (subject: string, grant: SubjectGrantInfo, spec: CustomLayerSpec): PersonalLayerSummaryItem => {
+      const { hitCount, sampleTitles } = computePersonalLayerHits(subject, grant, spec);
+      return Object.freeze({
+        layerId: spec.layerId,
+        title: spec.title,
+        ...(spec.description ? { description: spec.description } : {}),
+        presentation: spec.presentation,
+        defaultVisible: spec.defaultVisible,
+        order: spec.order,
+        filter: spec.filter,
+        spec,
+        hitCount,
+        sampleTitles
+      });
+    };
+
+    const listPersonalLayersForSubject = (subject = activeSubject): Readonly<
+      | { ok: true; layers: readonly PersonalLayerSummaryItem[] }
+      | { ok: false; error: Readonly<{ code: string; message?: string }> }
+    > => {
+      if (closed) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      const g = getActiveGrant(subject);
+      if (!g) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'revoked', message: `Subject ${subject} is not authorized` }) });
+      const listed = foundation.listPersonalLayers(subject, g.accessEpoch, g.generation);
+      if (!listed.ok) return Object.freeze({ ok: false as const, error: listed.error });
+      const sorted = [...listed.value].sort((a, b) => (a.order - b.order) || a.layerId.localeCompare(b.layerId));
+      return Object.freeze({
+        ok: true as const,
+        layers: Object.freeze(sorted.map(spec => toPersonalLayerSummaryItem(subject, g, spec)))
+      });
+    };
+
+    const previewPersonalLayerForSubject = (subject: string | undefined, spec: CustomLayerSpec): Readonly<
+      | { ok: true; layerId: string; title: string; spec: CustomLayerSpec; hitCount: number; sampleTitles: readonly string[] }
+      | { ok: false; error: Readonly<{ code: string; message?: string }> }
+    > => {
+      const subj = subject ?? activeSubject;
+      if (closed) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      const g = getActiveGrant(subj);
+      if (!g) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'revoked', message: `Subject ${subj} is not authorized` }) });
+      const secretHit = findForbiddenSecretPath(spec);
+      if (secretHit) {
+        return Object.freeze({
+          ok: false as const,
+          error: Object.freeze({ code: 'invalid-data', message: `Forbidden secret in custom layer spec at ${secretHit}` })
+        });
+      }
+      const valid = validateCustomLayerSpec(spec);
+      if (!valid.ok) {
+        return Object.freeze({
+          ok: false as const,
+          error: Object.freeze({ code: 'invalid-data', message: valid.path ? `${valid.reason} at ${valid.path}` : valid.reason })
+        });
+      }
+      const { hitCount, sampleTitles } = computePersonalLayerHits(subj, g, spec);
+      return Object.freeze({
+        ok: true as const,
+        layerId: spec.layerId,
+        title: spec.title,
+        spec,
+        hitCount,
+        sampleTitles
+      });
+    };
+
+    const savePersonalLayerForSubject = (subject: string | undefined, spec: CustomLayerSpec): Readonly<
+      | { ok: true; layer: PersonalLayerSummaryItem; hitCount: number; sampleTitles: readonly string[] }
+      | { ok: false; error: Readonly<{ code: string; message?: string }> }
+    > => {
+      const subj = subject ?? activeSubject;
+      if (closed) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      const g = getActiveGrant(subj);
+      if (!g) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'revoked', message: `Subject ${subj} is not authorized` }) });
+      const secretHit = findForbiddenSecretPath(spec);
+      if (secretHit) {
+        return Object.freeze({
+          ok: false as const,
+          error: Object.freeze({ code: 'invalid-data', message: `Forbidden secret in custom layer spec at ${secretHit}` })
+        });
+      }
+      const valid = validateCustomLayerSpec(spec);
+      if (!valid.ok) {
+        return Object.freeze({
+          ok: false as const,
+          error: Object.freeze({ code: 'invalid-data', message: valid.path ? `${valid.reason} at ${valid.path}` : valid.reason })
+        });
+      }
+      const saved = foundation.upsertPersonalLayer(subj, g.accessEpoch, g.generation, spec);
+      if (!saved.ok) return Object.freeze({ ok: false as const, error: saved.error });
+      const layer = toPersonalLayerSummaryItem(subj, g, saved.value);
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject: subj }));
+      return Object.freeze({ ok: true as const, layer, hitCount: layer.hitCount, sampleTitles: layer.sampleTitles });
+    };
+
+    const deletePersonalLayerForSubject = (subject: string | undefined, layerId: string): Readonly<
+      | { ok: true; layerId: string; deleted: boolean }
+      | { ok: false; error: Readonly<{ code: string; message?: string }> }
+    > => {
+      const subj = subject ?? activeSubject;
+      if (closed) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'unavailable', message: 'Host closed' }) });
+      const g = getActiveGrant(subj);
+      if (!g) return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'revoked', message: `Subject ${subj} is not authorized` }) });
+      const cleanId = typeof layerId === 'string' ? layerId.trim() : '';
+      if (!cleanId || findForbiddenSecretPath(cleanId)) {
+        return Object.freeze({ ok: false as const, error: Object.freeze({ code: 'invalid-data', message: 'Valid layerId is required' }) });
+      }
+      const del = foundation.deletePersonalLayer(subj, g.accessEpoch, g.generation, cleanId);
+      if (!del.ok) return Object.freeze({ ok: false as const, error: del.error });
+      if (del.value.deleted) notifyBridge(Object.freeze({ kind: 'data-changed', subject: subj }));
+      return Object.freeze({ ok: true as const, layerId: cleanId, deleted: del.value.deleted });
     };
 
     const computeSubjectWorkflowRuntimeFacts = (workspaceCwd: string | undefined, subject = activeSubject) => {
@@ -2197,6 +2377,13 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
           if (secretHit) return err('invalid-data', `Forbidden secret in manifest at ${secretHit}`);
           const valid = validateAssetPackageManifest(manifest);
           if (!valid.ok) return err('invalid-data', valid.path ? `${valid.reason} at ${valid.path}` : valid.reason);
+          const sdkCheck = checkAdapterSdkCompatibility(asNonEmptyString(payload.worknerveSdkRange) ?? manifest.sdkVersion);
+          if (!sdkCheck.compatible) {
+            return err(
+              'incompatible-sdk',
+              sdkCheck.reason ?? `Adapter 需要更高版本的 @worknerve/dsh-plugin SDK (要求 ${sdkCheck.requiredRange}，当前 ${sdkCheck.hostVersion})，请先升级主插件`
+            );
+          }
           const installed = await foundation.installAssetPackage(manifest, { approvedDigest, approvedBy, approvedAt });
           if (!installed.ok) return { ok: false as const, error: installed.error };
           const at = nowIso();
@@ -2312,6 +2499,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       onAdapterApprovedAndInstalled: ({ manifest: approvedManifest, workspaceCwd }) => {
         advanceWorkshopWorkflowOnInstall(approvedManifest, workspaceCwd);
       },
+      listPersonalLayersForSubject, previewPersonalLayerForSubject, savePersonalLayerForSubject, deletePersonalLayerForSubject,
       snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
       resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
@@ -2544,7 +2732,18 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       inspectWorkspaceGit: gitInspector.inspectWorkspaceGit, inspectWorkspaceGitActivity: gitInspector.inspectWorkspaceGitActivity,
       ensureObservationWorkspaceDir: lifecycle.ensureObservationWorkspaceDir,
       saveSessionBinding: lifecycle.saveSessionBinding, listSessionBindings: lifecycle.listSessionBindings, deleteSessionBinding: lifecycle.deleteSessionBinding,
-      loadSessionBindings: lifecycle.loadSessionBindings, saveSessionBindings: lifecycle.saveSessionBindings, clearSessionBindings: lifecycle.clearSessionBindings
+      loadSessionBindings: lifecycle.loadSessionBindings, saveSessionBindings: lifecycle.saveSessionBindings, clearSessionBindings: lifecycle.clearSessionBindings,
+      listPersonalLayers: (subject = activeSubject) => {
+        const res = listPersonalLayersForSubject(subject);
+        return res.ok ? res.layers : Object.freeze([]);
+      },
+      previewPersonalLayer: (spec, subject = activeSubject) => previewPersonalLayerForSubject(subject, spec),
+      savePersonalLayer: (spec, subject = activeSubject) => savePersonalLayerForSubject(subject, spec),
+      deletePersonalLayer: (layerId, subject = activeSubject) => deletePersonalLayerForSubject(subject, layerId),
+      listPersonalLayersForSubject,
+      previewPersonalLayerForSubject,
+      savePersonalLayerForSubject,
+      deletePersonalLayerForSubject
     });
 
     const runtimeService = Object.freeze({
@@ -2810,20 +3009,15 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         lifecycle.rebindInstalledPackages();
         return { ok: true as const, pluginId: plugin.manifest.pluginId, pluginVersion: plugin.manifest.pluginVersion };
       },
-      async registerAdapterPlugin(input: Readonly<{ pluginName: string; pluginDir?: string; manifest: TrustedAssetPackageManifest; approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>; customPlugins?: readonly AdapterPlugin[]; validationReport?: AdapterValidationReport }>) {
+      async registerAdapterPlugin(input: Readonly<{ pluginName: string; pluginDir?: string; manifest: TrustedAssetPackageManifest; approval: Readonly<{ approvedDigest: string; approvedBy: string; approvedAt: string }>; customPlugins?: readonly AdapterPlugin[]; validationReport?: AdapterValidationReport; worknerveSdkRange?: string }>) {
         if (closed) return { ok: false as const };
-        for (const cp of input.customPlugins ?? []) {
-          if (cp?.manifest?.pluginId && !foundation.pluginRegistry.resolve(cp.manifest.pluginId, cp.manifest.pluginVersion)) foundation.pluginRegistry.register(cp);
-        }
-        if (input.validationReport) lifecycle.latestValidationReportByDigest.set(input.approval.approvedDigest, input.validationReport);
-        const res = await handleOperatorCommand('install-substrate', { manifest: input.manifest, approvedDigest: input.approval.approvedDigest, approvedBy: input.approval.approvedBy, approvedAt: input.approval.approvedAt });
-        if (res.ok) {
-          lifecycle.setInstalledPluginName(input.pluginName);
-          await lifecycle.rebindInstalledPackagesAsync(input.pluginDir);
-          syncRunner.ensureAutoBackgroundSync(activeSubject, { runNow: true });
-        }
-        return res;
+        return lifecycle.registerAdapterPlugin(input, p => handleOperatorCommand('install-substrate', p));
       },
+      listPersonalLayersForSubject,
+      previewPersonalLayerForSubject,
+      savePersonalLayerForSubject,
+      deletePersonalLayerForSubject,
+      installFromSource: lifecycle.installFromSource,
       getAdapterDetails: lifecycle.buildAdapterDetailsPayload,
       bridge
     });

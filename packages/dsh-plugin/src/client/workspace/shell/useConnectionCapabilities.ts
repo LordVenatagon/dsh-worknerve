@@ -1,6 +1,7 @@
 // Shared data fetching, reachability, credential, PER-002, ED-07, and quarantine governance hook
 // for Layer 1 (`ConnectionPopover`) and Layer 2 (`SpaceGovernanceDrawer`).
 
+import type { CustomLayerFilter, CustomLayerPresentation, CustomLayerSpec } from '@worknerve/contracts/adapter-sdk';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, tr } from '../i18n/locale.ts';
 
@@ -153,6 +154,51 @@ export type HostArtifactSummary = {
   label: string;
   ref?: string;
   observedAt: string;
+};
+
+export type PersonalLayerRow = {
+  layerId: string;
+  title: string;
+  description?: string;
+  presentation: CustomLayerPresentation | string;
+  defaultVisible?: boolean;
+  order?: number;
+  filter?: CustomLayerFilter;
+  spec?: CustomLayerSpec;
+  hitCount: number;
+  sampleTitles: readonly string[];
+};
+
+export type StagedPullSdkCheck = {
+  compatible: boolean;
+  requiredRange: string;
+  hostVersion: string;
+  reason?: string;
+};
+
+export type StagedPullSourceItem = {
+  sourceInstanceId: string;
+  pluginId?: string;
+  label?: string;
+  authMode?: string;
+  allowedHosts?: readonly string[];
+  credentialPreserved?: boolean;
+  needsLogin?: boolean;
+};
+
+export type StagedPullCandidate = {
+  source: string;
+  registry?: string;
+  sourceKind?: string;
+  digest: string;
+  packageId: string;
+  packageVersion: string;
+  topologyCount: number;
+  sources: readonly StagedPullSourceItem[];
+  sdkCheck: StagedPullSdkCheck;
+  validationReport?: ValidationReportSummary | null;
+  newSourceIds: readonly string[];
+  preservedSourceIds: readonly string[];
 };
 
 export type WorkshopWorkflowStage =
@@ -395,6 +441,16 @@ export function humanizePerceptionRuleKind(kind: PerceptionRuleKind): string {
   }
 }
 
+export function humanizeLayerPresentation(presentation: string | undefined): string {
+  switch (presentation) {
+    case 'timeline-track': return msg('时间轴轨');
+    case 'overlay-band': return msg('叠加带');
+    case 'side-feed': return msg('侧边动态');
+    case 'badge-alert': return msg('异常角标');
+    default: return msg('时间轴轨');
+  }
+}
+
 export function isJenkinsSource(item: Pick<SourceRow, 'pluginId' | 'sourceInstanceId' | 'label'>): boolean {
   const plugin = (item.pluginId ?? '').toLowerCase();
   const id = (item.sourceInstanceId ?? '').toLowerCase();
@@ -457,9 +513,29 @@ const enterpriseEventSubscribers = new Set<EnterpriseEventSubscriber>();
 
 function dispatchEnterpriseEvent(event: Event): void {
   const messageEvent = event as MessageEvent;
+  const propagateMetaRefresh = messageEvent.type === 'data-changed' || messageEvent.type === 'layers-changed';
+  const syntheticMetaEvent = propagateMetaRefresh
+    ? ({ type: 'workflow-changed', data: messageEvent.data ?? '{}' } as MessageEvent)
+    : null;
   for (const subscriber of [...enterpriseEventSubscribers]) {
     try {
       subscriber.onMessage(messageEvent);
+      if (syntheticMetaEvent) {
+        subscriber.onMessage(syntheticMetaEvent);
+      }
+    } catch {
+      /* isolate subscriber errors */
+    }
+  }
+}
+
+export function notifyEnterpriseLayersChanged(): void {
+  const layersEv = { type: 'layers-changed', data: '{}' } as MessageEvent;
+  const workflowEv = { type: 'workflow-changed', data: '{}' } as MessageEvent;
+  for (const subscriber of [...enterpriseEventSubscribers]) {
+    try {
+      subscriber.onMessage(layersEv);
+      subscriber.onMessage(workflowEv);
     } catch {
       /* isolate subscriber errors */
     }
@@ -527,6 +603,12 @@ export function useConnectionCapabilities(
   const [previewMap, setPreviewMap] = React.useState<Record<string, unknown>>({});
   const [secretInputs, setSecretInputs] = React.useState<Record<string, string>>({});
   const [expandedAuth, setExpandedAuth] = React.useState<Record<string, boolean>>({});
+  const [personalLayers, setPersonalLayers] = React.useState<readonly PersonalLayerRow[]>([]);
+  const [deletingLayerId, setDeletingLayerId] = React.useState<string | null>(null);
+  const [stagedPull, setStagedPull] = React.useState<StagedPullCandidate | null>(null);
+  const [pullStaging, setPullStaging] = React.useState(false);
+  const [pullApproving, setPullApproving] = React.useState(false);
+  const [pullError, setPullError] = React.useState<string | null>(null);
   const mountedRef = React.useRef(true);
   const detectingLocalAuthRef = React.useRef(false);
   const savingSetRef = React.useRef<Set<string>>(new Set());
@@ -538,16 +620,18 @@ export function useConnectionCapabilities(
       const capUrl = fresh ? '/__worknerve_enterprise/capabilities?fresh=1' : '/__worknerve_enterprise/capabilities';
       const requests: Array<Promise<Response | null>> = [
         fetch(capUrl, { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
-        fetch('/__worknerve_enterprise/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+        fetch('/__worknerve_enterprise/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
+        fetch('/__worknerve_enterprise/personal-layers', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
       ];
       if (fresh) {
         requests.push(
           fetch('/__worknerve_enterprise/reachability?fresh=1', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
         );
       }
-      const [capRes, ovRes, reachRes] = await Promise.all(requests);
+      const [capRes, ovRes, plRes, reachRes] = await Promise.all(requests);
       const capData = capRes && capRes.ok ? ((await capRes.json()) as CapabilitiesPayload) : null;
       const ovData = ovRes && ovRes.ok ? ((await ovRes.json()) as OverviewPayload) : null;
+      const plData = plRes && plRes.ok ? ((await plRes.json().catch(() => null)) as any) : null;
       const reachData = reachRes && reachRes.ok ? ((await reachRes.json().catch(() => null)) as any) : null;
       if (!mountedRef.current) return;
       if (capData) {
@@ -559,6 +643,38 @@ export function useConnectionCapabilities(
           ? (reachData.reachability as Record<string, ReachabilityInfo>)
           : undefined;
         if (map) setFreshReachOverride(map);
+      }
+      if (plData && typeof plData === 'object' && plData.ok !== false && Array.isArray(plData.layers)) {
+        const rows: PersonalLayerRow[] = plData.layers
+          .filter((item: any) => item && typeof item === 'object')
+          .map((item: any) => {
+            const specObj = item.spec && typeof item.spec === 'object' ? (item.spec as CustomLayerSpec) : undefined;
+            const layerId = String(item.layerId ?? specObj?.layerId ?? '').trim();
+            const title = String(item.title ?? specObj?.title ?? layerId).trim();
+            const descRaw = item.description ?? specObj?.description;
+            const description = typeof descRaw === 'string' && descRaw.trim() ? descRaw.trim() : undefined;
+            const presentation = String(item.presentation ?? specObj?.presentation ?? 'timeline-track');
+            const hitCount = typeof item.hitCount === 'number' && Number.isFinite(item.hitCount)
+              ? Math.max(0, Math.floor(item.hitCount))
+              : 0;
+            const sampleTitles: readonly string[] = Array.isArray(item.sampleTitles)
+              ? item.sampleTitles.filter((t: unknown) => typeof t === 'string' && t.trim()).map((t: string) => t.trim())
+              : [];
+            return {
+              layerId,
+              title,
+              ...(description ? { description } : {}),
+              presentation,
+              ...(typeof item.defaultVisible === 'boolean' ? { defaultVisible: item.defaultVisible } : {}),
+              ...(typeof item.order === 'number' ? { order: item.order } : {}),
+              ...(item.filter && typeof item.filter === 'object' ? { filter: item.filter as CustomLayerFilter } : {}),
+              ...(specObj ? { spec: specObj } : {}),
+              hitCount,
+              sampleTitles
+            };
+          })
+          .filter((r: PersonalLayerRow) => r.layerId.length > 0);
+        setPersonalLayers(rows);
       }
       if (ovData?.ok) {
         setOverview(ovData);
@@ -895,6 +1011,8 @@ export function useConnectionCapabilities(
   async function switchSubject(nextSubject: string): Promise<boolean> {
     const cleaned = nextSubject.trim();
     if (!cleaned || busy) return false;
+    setStagedPull(null);
+    setPullError(null);
     const res = await postEnterprise('/switch-subject', { subject: cleaned }, msg('已切换当前成员身份：') + cleaned, true);
     if (res?.ok !== false) {
       onSyncCompleted?.();
@@ -909,12 +1027,174 @@ export function useConnectionCapabilities(
   }
 
   async function runLeaveSpace(subject: string): Promise<boolean> {
+    setStagedPull(null);
+    setPullError(null);
     const res = await postEnterprise('/leave-space', { subject }, msg('已退出本机空间并清理缓存与凭据。'));
     if (res?.ok !== false) {
+      setPersonalLayers([]);
       onSyncCompleted?.();
       return true;
     }
     return false;
+  }
+
+  async function deletePersonalLayer(layerId: string): Promise<boolean> {
+    const cleaned = layerId.trim();
+    if (!cleaned || busy || deletingLayerId) return false;
+    setDeletingLayerId(cleaned);
+    try {
+      const res = await fetch('/__worknerve_enterprise/personal-layers', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify({ action: 'delete', layerId: cleaned })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok !== false) {
+        if (mountedRef.current) {
+          setPersonalLayers(prev => prev.filter(l => l.layerId !== cleaned));
+          setBanner({ tone: 'ok', text: msg('已删除个人图层。') });
+        }
+        await loadState(true);
+        notifyEnterpriseLayersChanged();
+        if (mountedRef.current) onSyncCompleted?.();
+        return true;
+      }
+      if (mountedRef.current) {
+        const errMsg = data?.error?.message || data?.error || data?.reason || msg('删除个人图层失败，请稍后重试。');
+        setBanner({ tone: 'err', text: String(errMsg) });
+      }
+      return false;
+    } catch (err) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('删除个人图层失败，请稍后重试。') });
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setDeletingLayerId(null);
+    }
+  }
+
+  async function stageInstallFromSource(input: { source: string; registry?: string }): Promise<boolean> {
+    const cleanedSource = input.source.trim();
+    const cleanedRegistry = input.registry?.trim() || undefined;
+    if (!cleanedSource || pullStaging || pullApproving || busy) return false;
+    setPullStaging(true);
+    setPullError(null);
+    setStagedPull(null);
+    try {
+      const res = await fetch('/__worknerve_enterprise/install-from-source', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify({
+          source: cleanedSource,
+          ...(cleanedRegistry ? { registry: cleanedRegistry } : {}),
+          approve: false
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!mountedRef.current) return false;
+      if (!res.ok || !data || data.ok === false || typeof data.digest !== 'string' || typeof data.packageId !== 'string') {
+        const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || msg('拉取或校验企业连接包失败。');
+        setPullError(String(errMsg));
+        return false;
+      }
+      const rawSdk = data.sdkCheck && typeof data.sdkCheck === 'object' ? data.sdkCheck : {};
+      const sdkCheck: StagedPullSdkCheck = {
+        compatible: rawSdk.compatible !== false,
+        requiredRange: typeof rawSdk.requiredRange === 'string' && rawSdk.requiredRange ? rawSdk.requiredRange : '*',
+        hostVersion: typeof rawSdk.hostVersion === 'string' && rawSdk.hostVersion ? rawSdk.hostVersion : '1.0.0',
+        ...(typeof rawSdk.reason === 'string' && rawSdk.reason ? { reason: rawSdk.reason } : {})
+      };
+      const validationReport: ValidationReportSummary | null =
+        data.validationReport && typeof data.validationReport === 'object'
+          ? (data.validationReport as ValidationReportSummary)
+          : null;
+      const sources: readonly StagedPullSourceItem[] = Array.isArray(data.sources) ? data.sources : [];
+      const newSourceIds: readonly string[] = Array.isArray(data.newSourceIds) ? data.newSourceIds.map(String) : [];
+      const preservedSourceIds: readonly string[] = Array.isArray(data.preservedSourceIds) ? data.preservedSourceIds.map(String) : [];
+      const topologyCount = typeof data.topologyCount === 'number' ? data.topologyCount : sources.length;
+      setStagedPull({
+        source: cleanedSource,
+        ...(cleanedRegistry ? { registry: cleanedRegistry } : {}),
+        ...(typeof data.sourceKind === 'string' ? { sourceKind: data.sourceKind } : {}),
+        digest: data.digest,
+        packageId: data.packageId,
+        packageVersion: String(data.packageVersion ?? '0.0.0'),
+        topologyCount,
+        sources,
+        sdkCheck,
+        validationReport,
+        newSourceIds,
+        preservedSourceIds
+      });
+      return true;
+    } catch (err) {
+      if (mountedRef.current) {
+        setPullError(err instanceof Error ? err.message : msg('拉取或校验企业连接包失败。'));
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setPullStaging(false);
+    }
+  }
+
+  async function approveStagedPull(): Promise<boolean> {
+    if (!stagedPull || pullApproving || pullStaging || busy) return false;
+    if (!stagedPull.sdkCheck.compatible || (stagedPull.validationReport && !stagedPull.validationReport.passed)) {
+      return false;
+    }
+    setPullApproving(true);
+    setPullError(null);
+    try {
+      const res = await fetch('/__worknerve_enterprise/install-from-source', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify({
+          source: stagedPull.source,
+          ...(stagedPull.registry ? { registry: stagedPull.registry } : {}),
+          approve: true,
+          expectedDigest: stagedPull.digest,
+          approvedBy: approver.trim() || currentSubject || 'owner'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!mountedRef.current) return false;
+      if (!res.ok || !data || data.ok === false) {
+        const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || msg('安装企业连接包失败。');
+        setPullError(String(errMsg));
+        return false;
+      }
+      setStagedPull(null);
+      setBanner({ tone: 'ok', text: msg('企业连接包已安装生效，正在后台自动同步。') });
+      await loadState(true);
+      notifyEnterpriseLayersChanged();
+      if (mountedRef.current) onSyncCompleted?.();
+      return true;
+    } catch (err) {
+      if (mountedRef.current) {
+        setPullError(err instanceof Error ? err.message : msg('安装企业连接包失败。'));
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setPullApproving(false);
+    }
+  }
+
+  function clearStagedPull() {
+    setStagedPull(null);
+    setPullError(null);
   }
 
   const workshopPluginActive = caps?.workshopPluginActive ?? overview?.workshopPluginActive ?? initialWorkshopPluginActive;
@@ -1093,6 +1373,12 @@ export function useConnectionCapabilities(
     quarantines,
     availableGroupKeys,
     hostArtifacts,
+    personalLayers,
+    deletingLayerId,
+    stagedPull,
+    pullStaging,
+    pullApproving,
+    pullError,
     loadState,
     refreshReachability,
     runDetectLocalAuth,
@@ -1106,6 +1392,10 @@ export function useConnectionCapabilities(
     recoverQuarantine,
     switchSubject,
     runRollback,
-    runLeaveSpace
+    runLeaveSpace,
+    deletePersonalLayer,
+    stageInstallFromSource,
+    approveStagedPull,
+    clearStagedPull
   };
 }

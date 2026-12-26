@@ -7,12 +7,14 @@
 //      Atlas brief reply card in the Right Reading Lane (`top: 148px; right: 14px`) below the Date Ruler
 //      while synchronizing the map camera/scope in real time, with 1-click escalation to full DSH chat.
 
+import type { CustomLayerSpec } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, NextGenStandaloneTask } from '@worknerve/contracts/nextgen';
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, term } from '../i18n/locale.ts';
 import { kinds, keyOf, taskState, type Filter, type Place, type Target, type View } from '../domain/data.ts';
 import { icon } from './ui.ts';
 import { createSetupTargetCard, type ApplyCandidateResult } from './SetupTargetCard.ts';
+import { humanizeLayerPresentation, notifyEnterpriseLayersChanged } from './useConnectionCapabilities.ts';
 import {
   isTargetAlertSnoozed,
   snoozeTargetAlert,
@@ -62,11 +64,28 @@ export type ExternalPromptSignal = Readonly<{
   autoRun?: boolean;
 }>;
 
+export type AskMapLayerCard =
+  | Readonly<{
+      action: 'create';
+      spec: CustomLayerSpec;
+      hitCount: number;
+      sampleTitles: readonly string[];
+    }>
+  | Readonly<{
+      action: 'delete';
+      layerId: string;
+      title: string;
+      spec?: CustomLayerSpec;
+      hitCount?: number;
+      sampleTitles?: readonly string[];
+    }>;
+
 type AskMapReply = Readonly<{
   question: string;
   mode?: 'setup' | 'map';
   answer: string;
   setupCard?: AskMapSetupCard;
+  layerCard?: AskMapLayerCard;
   highlights: readonly OmniHighlight[];
   mapAction: OmniMapAction;
   suggestedWorkspace: RoutingSuggestion | null;
@@ -93,6 +112,7 @@ export interface OmniBarProps {
   onOpenStandalone: (taskId?: string) => void;
   onMapAction?: (action: OmniMapAction) => void;
   onSetupApplied?: (result: ApplyCandidateResult) => void;
+  onPersonalLayerChanged?: () => void;
   onOpenWorkshop?: () => void;
   onEscalateWorkshop?: () => void;
 }
@@ -210,6 +230,49 @@ function localizeAskAnswer(answer: string, lang: string): string {
     return `Diagnosed ${m[1]} source(s): ${m[2]} ready, ${m[3]} need sign-in, ${m[4]} unreachable.`;
   }
   return answer;
+}
+
+function parseLayerCard(raw: unknown): AskMapLayerCard | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, any>;
+  if (obj.action === 'create') {
+    const spec = obj.spec;
+    if (!spec || typeof spec !== 'object' || typeof spec.layerId !== 'string' || typeof spec.title !== 'string') {
+      return undefined;
+    }
+    const hitCount = typeof obj.hitCount === 'number' && Number.isFinite(obj.hitCount)
+      ? Math.max(0, Math.floor(obj.hitCount))
+      : 0;
+    const sampleTitles: readonly string[] = Array.isArray(obj.sampleTitles)
+      ? obj.sampleTitles.filter((t: unknown) => typeof t === 'string' && t.trim()).map((t: string) => t.trim())
+      : [];
+    return {
+      action: 'create',
+      spec: spec as CustomLayerSpec,
+      hitCount,
+      sampleTitles
+    };
+  }
+  if (obj.action === 'delete' && typeof obj.layerId === 'string' && obj.layerId.trim()) {
+    const layerId = obj.layerId.trim();
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : layerId;
+    const spec = obj.spec && typeof obj.spec === 'object' ? (obj.spec as CustomLayerSpec) : undefined;
+    const hitCount = typeof obj.hitCount === 'number' && Number.isFinite(obj.hitCount)
+      ? Math.max(0, Math.floor(obj.hitCount))
+      : undefined;
+    const sampleTitles: readonly string[] | undefined = Array.isArray(obj.sampleTitles)
+      ? obj.sampleTitles.filter((t: unknown) => typeof t === 'string' && t.trim()).map((t: string) => t.trim())
+      : undefined;
+    return {
+      action: 'delete',
+      layerId,
+      title,
+      ...(spec ? { spec } : {}),
+      ...(hitCount !== undefined ? { hitCount } : {}),
+      ...(sampleTitles ? { sampleTitles } : {})
+    };
+  }
+  return undefined;
 }
 
 const FIRST_ASK_DONE_KEY = 'worknerve.firstAskDone.v1';
@@ -348,7 +411,7 @@ export function buildRealDataAskHints(v: View, lang?: string): readonly RealData
   return hints.slice(0, 3);
 }
 
-const NL_QUESTION_RE = /https?:\/\/|[?？]|什么|哪些|进展|进度|风险|阻塞|卡住|延期|超期|改期|怎么|为什么|帮我|查看|汇总|总结|概览|总览|待办|我的|变化|动态|重置|全图|检查|分析|排查|代码|单测|接入|连接|扫描|探测|模板|新增|添加|调整|平台|配置|\b(what|how|why|which|risk|blocked|overdue|delay|status|summary|progress|overview|my|mine|todo|standalone|recent|change|reset|check|test|fix|connect|scan|setup|template|gitlab|jenkins|confluence|mattermost)\b/i;
+const NL_QUESTION_RE = /https?:\/\/|[?？]|什么|哪些|进展|进度|风险|阻塞|卡住|延期|超期|改期|怎么|为什么|帮我|查看|汇总|总结|概览|总览|待办|我的|变化|动态|重置|全图|检查|分析|排查|代码|单测|接入|连接|扫描|探测|模板|新增|添加|调整|平台|配置|图层|新建|创建|建一个|删除|移除|\b(what|how|why|which|risk|blocked|overdue|delay|status|summary|progress|overview|my|mine|todo|standalone|recent|change|reset|check|test|fix|connect|scan|setup|template|gitlab|jenkins|confluence|mattermost|layer|layers|create|add|delete|remove)\b/i;
 
 function looksLikeQuestion(text: string, entries: readonly OmniEntry[]): boolean {
   if (!text) return false;
@@ -507,6 +570,7 @@ export function createOmniBar(React: WorkbenchReact) {
     onOpenStandalone,
     onMapAction,
     onSetupApplied,
+    onPersonalLayerChanged,
     onOpenWorkshop,
     onEscalateWorkshop
   }: OmniBarProps): OmniBarParts {
@@ -514,6 +578,7 @@ export function createOmniBar(React: WorkbenchReact) {
     const capsuleRef = React.useRef<HTMLDivElement | null>(null);
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
     const askAbortRef = React.useRef<AbortController | null>(null);
+    const mountedRef = React.useRef(true);
     const lastExternalSignalRef = React.useRef(0);
     const [query, setQuery] = React.useState('');
     const [open, setOpen] = React.useState(false);
@@ -527,6 +592,9 @@ export function createOmniBar(React: WorkbenchReact) {
     const [launching, setLaunching] = React.useState(false);
     const [statusNote, setStatusNote] = React.useState<string | null>(null);
     const [snoozeVersion, setSnoozeVersion] = React.useState(0);
+    const [layerMutating, setLayerMutating] = React.useState(false);
+    const [layerSavedState, setLayerSavedState] = React.useState<'saved' | 'deleted' | null>(null);
+    const [layerError, setLayerError] = React.useState<string | null>(null);
     const [firstAskDone, setFirstAskDone] = React.useState<boolean>(readStickyFlag(FIRST_ASK_DONE_KEY));
     const [firstEscalateDone, setFirstEscalateDone] = React.useState<boolean>(readStickyFlag(FIRST_ESCALATE_DONE_KEY));
     const statusTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -590,9 +658,13 @@ export function createOmniBar(React: WorkbenchReact) {
     }, [rightLaneBlocked]);
 
     // Cleanup in-flight ask request on unmount.
-    React.useEffect(() => () => {
-      askAbortRef.current?.abort();
-      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    React.useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        askAbortRef.current?.abort();
+        if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      };
     }, []);
 
     // Dismiss transient locate dropdown / workspace picker when clicking outside.
@@ -708,6 +780,9 @@ export function createOmniBar(React: WorkbenchReact) {
       setWsMenuOpen(false);
       setStatusNote(null);
       setOverrideWsId(null);
+      setLayerMutating(false);
+      setLayerSavedState(null);
+      setLayerError(null);
       setAsking(true);
       setPendingQuestion(q);
 
@@ -735,7 +810,8 @@ export function createOmniBar(React: WorkbenchReact) {
         const rawSetupCard = body && body.setupCard && typeof body.setupCard === 'object' && typeof body.setupCard.kind === 'string'
           ? (body.setupCard as AskMapSetupCard)
           : undefined;
-        if (body && (typeof body.answer === 'string' || rawSetupCard)) {
+        const rawLayerCard = body ? parseLayerCard(body.layerCard) : undefined;
+        if (body && (typeof body.answer === 'string' || rawSetupCard || rawLayerCard)) {
           const mapAction: OmniMapAction = body.mapAction && typeof body.mapAction.kind === 'string'
             ? body.mapAction
             : { kind: 'none' };
@@ -759,6 +835,7 @@ export function createOmniBar(React: WorkbenchReact) {
             ...(mode ? { mode } : {}),
             answer: cleanAnswer,
             ...(rawSetupCard ? { setupCard: rawSetupCard } : {}),
+            ...(rawLayerCard ? { layerCard: rawLayerCard } : {}),
             highlights: Array.isArray(body.highlights) ? body.highlights : [],
             mapAction,
             suggestedWorkspace: normalizeRoutingResponse(body.suggestedWorkspace),
@@ -860,6 +937,51 @@ export function createOmniBar(React: WorkbenchReact) {
       statusTimerRef.current = setTimeout(() => {
         setStatusNote(prev => prev === msg('已暂缓 1 小时（有新版本变化时自动恢复提醒）') ? null : prev);
       }, 2800);
+    }
+
+    async function handleLayerCardMutation(card: AskMapLayerCard) {
+      if (layerMutating || layerSavedState !== null) return;
+      setLayerMutating(true);
+      setLayerError(null);
+      const isCreate = card.action === 'create';
+      const fallbackErr = isCreate
+        ? msg('保存个人图层失败，请稍后重试。')
+        : msg('删除个人图层失败，请稍后重试。');
+      try {
+        const res = await fetch('/__worknerve_enterprise/personal-layers', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-WorkNerve-Owner-Action': '1',
+            'X-WorkNerve-Control': '1'
+          },
+          cache: 'no-store',
+          body: JSON.stringify(
+            isCreate
+              ? { action: 'save', spec: card.spec }
+              : { action: 'delete', layerId: card.layerId }
+          )
+        });
+        const data = await res.json().catch(() => null);
+        if (!mountedRef.current) return;
+        if (!res.ok || !data || data.ok === false) {
+          const errText = data?.error?.message || data?.error || data?.reason || fallbackErr;
+          setLayerError(term(String(errText)));
+          return;
+        }
+        setLayerSavedState(isCreate ? 'saved' : 'deleted');
+        notifyEnterpriseLayersChanged();
+        onPersonalLayerChanged?.();
+      } catch {
+        if (mountedRef.current) {
+          setLayerError(fallbackErr);
+        }
+      } finally {
+        if (mountedRef.current) {
+          setLayerMutating(false);
+        }
+      }
     }
 
     async function continueInFullChat() {
@@ -1153,7 +1275,7 @@ export function createOmniBar(React: WorkbenchReact) {
             className: 'wn-omni-reply-action',
             'data-omni-map-action': reply?.mapAction.kind
           }, term(actionLabel)),
-          !asking && reply && !reply.setupCard && h('button', {
+          !asking && reply && !reply.setupCard && !reply.layerCard && h('button', {
             type: 'button',
             className: 'wn-omni-snooze',
             'data-omni-snooze': '',
@@ -1201,6 +1323,86 @@ export function createOmniBar(React: WorkbenchReact) {
                     onOpenConnections: onOpenWorkshop,
                     onEscalate: openWorkshopAction ?? (native?.startSession ? () => void continueInFullChat() : undefined)
                   }),
+                  reply.layerCard && (() => {
+                    const card = reply.layerCard;
+                    const isCreate = card.action === 'create';
+                    const layerId = isCreate ? card.spec.layerId : card.layerId;
+                    const layerTitle = isCreate ? card.spec.title : card.title;
+                    const presentation = isCreate ? card.spec.presentation : card.spec?.presentation;
+                    const badgeLabel = presentation ? humanizeLayerPresentation(presentation) : msg('个人图层');
+                    const description = isCreate ? card.spec.description : card.spec?.description;
+                    const hitCount = isCreate ? card.hitCount : card.hitCount;
+                    const samples = (card.sampleTitles ?? []).slice(0, 3);
+                    return h('div', {
+                      key: `layer-card:${card.action}:${layerId}`,
+                      className: 'wn-omni-layer-card',
+                      'data-omni-layer-card': card.action,
+                      'data-omni-layer-id': layerId
+                    },
+                      h('div', { className: 'wn-omni-layer-head' },
+                        h('div', { className: 'wn-omni-layer-title-wrap' },
+                          icon(h, 'layers', 14),
+                          h('strong', { className: 'wn-omni-layer-title' }, layerTitle)),
+                        h('span', {
+                          className: 'wn-omni-layer-badge',
+                          'data-omni-layer-presentation': presentation ?? 'personal'
+                        }, badgeLabel)),
+                      typeof hitCount === 'number' && h('div', { className: 'wn-omni-layer-meta' },
+                        h('span', {
+                          className: 'wn-omni-layer-hits' + (hitCount === 0 ? ' zero' : ''),
+                          'data-omni-layer-hits': String(hitCount)
+                        }, `${msg('当前命中 ')}${hitCount}${msg(' 条')}`)),
+                      description && h('small', { className: 'wn-omni-layer-desc' }, description),
+                      isCreate && card.hitCount === 0 && h('div', {
+                        className: 'wn-omni-layer-zero',
+                        'data-omni-layer-zero-hit': ''
+                      }, msg('当前条件下暂未命中，仍可保存待后续数据到达')),
+                      samples.length > 0 && h('div', { className: 'wn-omni-layer-samples' },
+                        samples.map((sample, idx) =>
+                          h('span', {
+                            key: `${idx}:${sample}`,
+                            className: 'wn-omni-layer-sample',
+                            title: sample,
+                            'data-omni-layer-sample': ''
+                          }, sample))),
+                      layerError && h('div', {
+                        className: 'wn-setup-error',
+                        role: 'alert',
+                        'data-omni-layer-error': ''
+                      }, layerError),
+                      h('div', { className: 'wn-omni-layer-foot' },
+                        layerSavedState === 'saved'
+                          ? h('div', {
+                              className: 'wn-omni-layer-done ok',
+                              role: 'status',
+                              'data-omni-layer-saved': ''
+                            },
+                              icon(h, 'complete', 14),
+                              h('span', null, msg('已保存并点亮个人图层，可在顶部「图层」开关')))
+                          : layerSavedState === 'deleted'
+                            ? h('div', {
+                                className: 'wn-omni-layer-done',
+                                role: 'status',
+                                'data-omni-layer-deleted': ''
+                              },
+                                icon(h, 'check', 14),
+                                h('span', null, msg('已从本机移除该个人图层')))
+                            : isCreate
+                              ? h('button', {
+                                  type: 'button',
+                                  className: 'wn-ap-btn primary wn-omni-layer-cta',
+                                  disabled: layerMutating,
+                                  'data-save-personal-layer': layerId,
+                                  onClick: () => void handleLayerCardMutation(card)
+                                }, layerMutating ? msg('保存中…') : msg('保存并点亮图层'))
+                              : h('button', {
+                                  type: 'button',
+                                  className: 'wn-ap-btn danger-solid wn-omni-layer-cta',
+                                  disabled: layerMutating,
+                                  'data-delete-personal-layer': layerId,
+                                  onClick: () => void handleLayerCardMutation(card)
+                                }, layerMutating ? msg('处理中…') : msg('确认删除图层'))));
+                  })(),
                   reply.dataQualityNote && h('small', { key: 'dq', className: 'wn-omni-reply-quality' }, reply.dataQualityNote),
                   visibleHighlights.length > 0 && h('div', { key: 'hl', className: 'wn-omni-chips' },
                     visibleHighlights.map(item =>
@@ -1245,7 +1447,7 @@ export function createOmniBar(React: WorkbenchReact) {
             msg('前往 Adapter 工作坊'),
             icon(h, 'external', 12))),
 
-        !asking && reply && !reply.setupCard && native?.startSession && h('footer', {
+        !asking && reply && !reply.setupCard && !reply.layerCard && native?.startSession && h('footer', {
           className: 'wn-omni-reply-foot' + (!escalateHintDismissed ? ' has-escalate-hint' : '')
         },
           wsMenuOpen && allWorkspaces.length > 0 && h('div', {

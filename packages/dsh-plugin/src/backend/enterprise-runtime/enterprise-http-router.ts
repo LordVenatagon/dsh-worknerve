@@ -2,15 +2,27 @@
 // Resolves `subject` explicitly per request (`resolveRequestSubject`) to eliminate
 // closure-global `activeSubject` races, and contains ZERO empty `catch {}` blocks.
 
-import type { AdapterValidationReport, SourceTopologyInstance, TrustedAssetPackageManifest, WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { NextGenHostArtifact } from '@worknerve/contracts/nextgen';
 import { computeManifestDigest, type PersistentAdapterFoundation, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type UnifiedBusinessContextService } from '@worknerve/core/structure';
-import type { createEnterpriseAssetLifecycle } from './asset-lifecycle.ts';
+import type { createEnterpriseAssetLifecycle, PullSourceKind } from './asset-lifecycle.ts';
 import type { HostFsOps, HostPathOps, SourceReachabilityEntry } from './local-auth-detector.ts';
 import type { createEnterpriseSyncRunner } from './sync-runner.ts';
 
 export const enterpriseBasePath = '/__worknerve_enterprise';
 export const SAFE_SUBJECT_RE = /^[A-Za-z0-9._:@-]{1,64}$/;
+export type PersonalLayerHttpSummaryItem = Readonly<{
+  layerId: string;
+  title: string;
+  description?: string;
+  presentation: CustomLayerPresentation;
+  defaultVisible: boolean;
+  order: number;
+  filter: CustomLayerFilter;
+  spec: CustomLayerSpec;
+  hitCount: number;
+  sampleTitles: readonly string[];
+}>;
 export type CredentialPromptPayload = Readonly<{ requestId: string; sourceInstanceId: string; label: string; pluginId: string; authMode: string; authChannel: string; allowedHosts: readonly string[]; reason?: string }>;
 export type ApprovalRequestPayload = Readonly<{ type: 'approval-request'; approvalId: string; packageId: string; packageVersion: string; digest: string; validationReport?: AdapterValidationReport; topologyCount: number; standardsCount: number; customModulesCount: number; limitations: readonly string[] }>;
 export type EnterpriseBridgeEvent =
@@ -173,6 +185,18 @@ export type EnterpriseHttpRouterDeps = Readonly<{
     workspaceCwd?: string;
     subject: string;
   }>) => void;
+  listPersonalLayersForSubject: (subject: string) =>
+    | Readonly<{ ok: true; layers: readonly PersonalLayerHttpSummaryItem[] }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  previewPersonalLayerForSubject: (subject: string, spec: CustomLayerSpec) =>
+    | Readonly<{ ok: true; layerId: string; title: string; spec: CustomLayerSpec; hitCount: number; sampleTitles: readonly string[] }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  savePersonalLayerForSubject: (subject: string, spec: CustomLayerSpec) =>
+    | Readonly<{ ok: true; layer: PersonalLayerHttpSummaryItem; hitCount: number; sampleTitles: readonly string[] }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  deletePersonalLayerForSubject: (subject: string, layerId: string) =>
+    | Readonly<{ ok: true; layerId: string; deleted: boolean }>
+    | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
@@ -466,6 +490,133 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
   registerGetRoute(`${enterpriseBasePath}/capabilities`, async (req, res, subject) => sendJson(res, buildCapabilitiesHttpPayload(subject, await deps.checkTopologyReachability({ force: isFresh(req) })), 200));
   registerGetRoute(`${enterpriseBasePath}/metrics`, (_req, res) => sendJson(res, { ok: true, metrics: deps.snapshotMetrics() }, 200));
   registerGetRoute(`${enterpriseBasePath}/workshop/workspaces`, (_req, res) => sendJson(res, deps.listWorkshopWorkspacesPayload(), 200));
+
+  const handleGetPersonalLayers = (_req: any, res: any, subject: string) => {
+    const listed = deps.listPersonalLayersForSubject(subject);
+    if (!listed.ok) {
+      return sendJson(res, { ok: false, error: listed.error }, listed.error.code === 'revoked' ? 403 : 400);
+    }
+    sendJson(res, { ok: true, subject, layers: listed.layers }, 200);
+  };
+
+  const handlePostPersonalLayers = async (body: Readonly<Record<string, unknown>>, res: any, subject: string) => {
+    const secretHit = findForbiddenSecretPath(body);
+    if (secretHit) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: `Forbidden secret in personal layer payload at ${secretHit}` } },
+        400
+      );
+    }
+    const action = asNonEmptyString(body.action) ?? (body.spec || body.layer ? 'save' : undefined);
+    if (action === 'preview') {
+      const rawSpec = (asRecord(body.spec) ?? asRecord(body.layer)) as unknown as CustomLayerSpec | undefined;
+      if (!rawSpec) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'spec is required for preview' } }, 400);
+      }
+      const preview = deps.previewPersonalLayerForSubject(subject, rawSpec);
+      if (!preview.ok) {
+        return sendJson(res, { ok: false, error: preview.error }, preview.error.code === 'revoked' ? 403 : 400);
+      }
+      return sendJson(res, { ...preview, action: 'preview' as const }, 200);
+    }
+    if (action === 'save') {
+      const rawSpec = (asRecord(body.spec) ?? asRecord(body.layer)) as unknown as CustomLayerSpec | undefined;
+      if (!rawSpec) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'spec is required for save' } }, 400);
+      }
+      const saved = deps.savePersonalLayerForSubject(subject, rawSpec);
+      if (!saved.ok) {
+        return sendJson(res, { ok: false, error: saved.error }, saved.error.code === 'revoked' ? 403 : 400);
+      }
+      return sendJson(res, { ok: true, action: 'save', saved: true, layer: saved.layer, hitCount: saved.hitCount, sampleTitles: saved.sampleTitles }, 200);
+    }
+    if (action === 'delete') {
+      const layerId = asNonEmptyString(body.layerId);
+      if (!layerId) {
+        return sendJson(res, { ok: false, error: { code: 'invalid-data', message: 'layerId is required for delete' } }, 400);
+      }
+      const deleted = deps.deletePersonalLayerForSubject(subject, layerId);
+      if (!deleted.ok) {
+        return sendJson(res, { ok: false, error: deleted.error }, deleted.error.code === 'revoked' ? 403 : 400);
+      }
+      return sendJson(res, { ok: true, action: 'delete', layerId: deleted.layerId, deleted: deleted.deleted }, 200);
+    }
+    return sendJson(
+      res,
+      { ok: false, error: { code: 'invalid-data', message: 'action must be "preview", "save", or "delete"' } },
+      400
+    );
+  };
+
+  const registerUnifiedPersonalLayersRoute = (routePath: string) => {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path: routePath,
+      handler: async (request: any, response: any) => {
+        try {
+          const allowed = admit(request);
+          if (!allowed.ok) return sendJson(response, { ok: false, code: 'unauthorized' }, allowed.status);
+          if (request.method === 'GET') {
+            const subject = resolveRequestSubject(request, undefined, deps.getDefaultSubject());
+            return handleGetPersonalLayers(request, response, subject);
+          }
+          if (request.method === 'POST') {
+            const csrfCheck = verifyPostCsrfAndOrigin(request, false);
+            if (!csrfCheck.ok) {
+              return sendJson(response, { ok: false, code: 'forbidden', error: csrfCheck.error }, 403);
+            }
+            const body = await readBoundedJsonBody(request);
+            const subject = resolveRequestSubject(request, body, deps.getDefaultSubject());
+            return await handlePostPersonalLayers(body, response, subject);
+          }
+          return sendJson(response, { ok: false, code: 'method-not-allowed' }, 405);
+        } catch (err) {
+          deps.logError(`${String(request?.method ?? 'HTTP')} ${routePath}`, err);
+          const status = request?.method === 'POST' ? 400 : 503;
+          const code = request?.method === 'POST' ? 'invalid-data' : 'unavailable';
+          if (!response.destroyed) sendJson(response, { ok: false, code, error: err instanceof Error ? err.message : code }, status);
+        }
+      }
+    }));
+  };
+
+  registerUnifiedPersonalLayersRoute(`${enterpriseBasePath}/personal-layers`);
+  registerUnifiedPersonalLayersRoute('/__worknerve_next/personal-layers');
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/install-from-source`, async (body, res, subject) => {
+    const rawKind = asNonEmptyString(body.kind);
+    if (rawKind && rawKind !== 'auto' && rawKind !== 'local-dir' && rawKind !== 'git-url' && rawKind !== 'npm-package') {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'kind must be "auto", "local-dir", "git-url", or "npm-package"' } },
+        400
+      );
+    }
+    const source = asNonEmptyString(body.source);
+    const registry = asNonEmptyString(body.registry);
+    const expectedDigest = asNonEmptyString(body.expectedDigest);
+    const approvedBy = asNonEmptyString(body.approvedBy);
+    const outcome = await deps.lifecycle.installFromSource({
+      ...(source ? { source } : {}),
+      ...(rawKind ? { kind: rawKind as PullSourceKind } : {}),
+      ...(registry ? { registry } : {}),
+      approve: body.approve === true,
+      ...(expectedDigest ? { expectedDigest } : {}),
+      ...(approvedBy ? { approvedBy } : {}),
+      subject
+    });
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    if ('installed' in outcome && outcome.installed) {
+      const activePkg = deps.foundation.assets.getEnterprisePackage();
+      if (activePkg) {
+        deps.onAdapterApprovedAndInstalled?.({ manifest: activePkg.manifest, subject });
+      }
+    }
+    sendJson(res, outcome, 200);
+  });
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

@@ -5,6 +5,7 @@
 // --text, --body, --muted, --accent, --accent-bg, --accent-line, --shadow, 11px radius).
 export const floatStyles = `
 .wn { overflow: clip; overflow-x: clip }
+.wn[data-theme=dark] { --on-accent: #010302 }
 .wn .wn-head { min-width: 0; max-width: 100% }
 .wn [data-layer-preview] {
   position: absolute; z-index: var(--float-z, 40); pointer-events: none; overflow: hidden; padding: 10px 13px;
@@ -773,9 +774,9 @@ export const floatStyles = `
 .wn .wn-ap-btn:hover:not(:disabled) { background: var(--wash); color: var(--text) }
 .wn .wn-ap-btn.full { width: 100%; justify-content: center }
 .wn .wn-ap-btn.primary {
-  border-color: transparent; background: var(--accent); color: var(--paper);
+  border-color: transparent; background: var(--accent); color: var(--on-accent, var(--paper));
 }
-.wn .wn-ap-btn.primary:hover:not(:disabled) { background: var(--accent); color: var(--paper); filter: brightness(.94) }
+.wn .wn-ap-btn.primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent, var(--paper)); filter: brightness(.94) }
 .wn .wn-ap-btn.danger { border-color: color-mix(in srgb, var(--danger) 32%, transparent); color: var(--danger) }
 .wn .wn-ap-btn.danger:hover:not(:disabled) { background: var(--red-bg); color: var(--danger) }
 .wn .wn-ap-btn.danger-solid { border-color: transparent; background: var(--danger); color: var(--paper) }
@@ -963,4 +964,129 @@ export const floatStyles = `
   padding: 2px 6px; border-radius: 5px; font-size: 11.5px; color: var(--accent);
 }
 .wn .wn-omni-snoozed-note button:hover { background: var(--accent-bg) }
+
+/* In-Place Topbar Personal Custom Layer Preview / Save / Delete Card ([data-omni-layer-card]) */
+.wn .wn-omni-layer-card {
+  display: grid; gap: 9px; padding: 11px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--canvas); color: var(--text);
+  min-width: 0; max-width: 100%; overflow: hidden;
+}
+.wn .wn-omni-layer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.wn .wn-omni-layer-title-wrap {
+  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto;
+}
+.wn .wn-omni-layer-title-wrap svg { flex: none; color: var(--accent) }
+.wn .wn-omni-layer-title {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-omni-layer-badge {
+  flex: none; display: inline-flex; align-items: center;
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 560;
+  color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line);
+  white-space: nowrap;
+}
+.wn .wn-omni-layer-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.wn .wn-omni-layer-hits {
+  font-size: 12px; font-weight: 560; color: var(--body); font-variant-numeric: tabular-nums;
+}
+.wn .wn-omni-layer-hits.zero { color: var(--warning) }
+.wn .wn-omni-layer-desc {
+  font-size: 11.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere;
+}
+.wn .wn-omni-layer-zero {
+  padding: 6px 9px; border-radius: 7px;
+  background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warning) 26%, var(--fine));
+  color: var(--warning); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.wn .wn-omni-layer-samples {
+  display: flex; flex-wrap: wrap; gap: 5px; min-width: 0;
+}
+.wn .wn-omni-layer-sample {
+  display: inline-flex; align-items: center; max-width: 100%; min-width: 0;
+  padding: 2px 8px; border-radius: 6px; border: 1px solid var(--fine);
+  background: var(--paper); color: var(--body); font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-omni-layer-foot {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; min-width: 0;
+}
+.wn .wn-omni-layer-cta {
+  justify-content: center;
+}
+.wn .wn-omni-layer-cta.primary {
+  color: var(--on-accent, var(--paper));
+}
+.wn .wn-omni-layer-cta.primary:hover:not(:disabled) {
+  color: var(--on-accent, var(--paper));
+}
+.wn .wn-omni-layer-done {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+  padding: 6px 9px; border-radius: 7px; border: 1px solid var(--fine);
+  background: var(--paper); color: var(--body); font-size: 12px; line-height: 1.4;
+}
+.wn .wn-omni-layer-done.ok {
+  background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent);
+}
+.wn .wn-omni-layer-done span {
+  min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere;
+}
+
+/* Layer 2 Drawer · Member One-Click Pull-from-Source & Personal Layers List */
+.wn .wn-sd-pull-box {
+  display: grid; gap: 9px; padding: 12px 14px; border-radius: 9px;
+  background: var(--canvas); border: 1px solid var(--fine); min-width: 0; max-width: 100%;
+}
+.wn .wn-sd-pull-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+}
+.wn .wn-sd-pull-head h4 {
+  margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wn .wn-sd-registry-details {
+  min-width: 0;
+}
+.wn .wn-sd-registry-details > summary {
+  cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 520; color: var(--muted); user-select: none;
+}
+.wn .wn-sd-registry-details > summary::-webkit-details-marker { display: none }
+.wn .wn-sd-registry-details > summary::before {
+  content: '›'; font-size: 13px; line-height: 1; color: var(--muted); transition: transform 120ms ease;
+}
+.wn .wn-sd-registry-details[open] > summary::before { transform: rotate(90deg) }
+.wn .wn-sd-registry-details > summary:hover { color: var(--text) }
+.wn .wn-sd-registry-row {
+  display: flex; padding-top: 7px; min-width: 0;
+}
+.wn .wn-sd-staged-card {
+  display: grid; gap: 8px; padding: 10px 12px; border-radius: 8px;
+  background: var(--paper); border: 1px solid var(--line); min-width: 0; max-width: 100%;
+}
+.wn .wn-sd-staged-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.wn .wn-sd-staged-top strong {
+  font-size: 12.5px; font-weight: 600; color: var(--text); min-width: 0; overflow-wrap: anywhere;
+}
+.wn .wn-sd-staged-badges {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
+}
+.wn .wn-sd-staged-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px;
+}
+.wn .wn-sd-personal-layers {
+  display: grid; gap: 6px; min-width: 0;
+}
+.wn .wn-sd-quiet-del {
+  flex: none; color: var(--muted);
+}
+.wn .wn-sd-quiet-del:hover:not(:disabled) {
+  color: var(--danger); background: var(--red-bg);
+}
 `;
