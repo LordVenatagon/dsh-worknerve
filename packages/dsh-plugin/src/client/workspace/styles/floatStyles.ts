@@ -275,7 +275,7 @@ export const floatStyles = `
   color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line);
 }
 .wn .wn-stageb-login-btn:hover:not(:disabled) {
-  background: var(--accent); color: var(--paper); border-color: var(--accent);
+  background: var(--accent); color: var(--on-accent, var(--paper)); border-color: var(--accent);
 }
 .wn .wn-stageb-override {
   flex: none; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 500;
@@ -302,10 +302,10 @@ export const floatStyles = `
 }
 .wn .wn-stageb-save-btn {
   flex: none; padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 560;
-  border: 1px solid transparent; background: var(--accent); color: var(--paper);
+  border: 1px solid transparent; background: var(--accent); color: var(--on-accent, var(--paper));
 }
 .wn .wn-stageb-save-btn:hover:not(:disabled) {
-  background: var(--accent); color: var(--paper); filter: brightness(.94);
+  background: var(--accent); color: var(--on-accent, var(--paper)); filter: brightness(.94);
 }
 .wn .wn-stageb-save-btn:disabled { opacity: .48; cursor: default }
 .wn .wn-stageb-hint {
@@ -868,8 +868,19 @@ export const floatStyles = `
 .wn .wn-sd-source:first-child { border-top: 0 }
 .wn .wn-sd-source-actions { display: inline-flex; align-items: center; gap: 6px; flex: none }
 .wn .wn-sd-leave {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding-top: 6px;
+  display: grid; gap: 8px; padding-top: 6px; min-width: 0; max-width: 100%;
+}
+.wn .wn-sd-danger-triggers {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.wn .wn-sd-danger-confirm {
+  display: grid; gap: 9px; padding: 11px 12px; border-radius: 8px;
+  background: var(--red-bg); border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--fine));
+  min-width: 0; max-width: 100%;
+}
+.wn .wn-sd-danger-note {
+  margin: 0; font-size: 12px; line-height: 1.5; color: var(--danger); font-weight: 520;
+  overflow-wrap: anywhere;
 }
 .wn .wn-sd-cap-block {
   display: grid; gap: 6px; padding: 12px 14px; border-radius: 9px;
@@ -1088,5 +1099,90 @@ export const floatStyles = `
 }
 .wn .wn-sd-quiet-del:hover:not(:disabled) {
   color: var(--danger); background: var(--red-bg);
+}
+
+/* Batch 2 · Honest TLS/CA Diagnostics, Viewer Identity Picker & Inspector Anomaly Form */
+.wn [data-tls-ca-warning] {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 1px 7px; border-radius: 5px; font-size: 11.5px; font-weight: 600;
+  color: var(--warning); background: var(--warn-bg);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--fine));
+  white-space: nowrap;
+}
+.wn .wn-stageb-identity {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 11px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--canvas);
+  min-width: 0; max-width: 100%;
+}
+.wn .wn-stageb-identity-label {
+  flex: none; font-size: 12px; font-weight: 560; color: var(--body); white-space: nowrap;
+}
+.wn .wn-stageb-select {
+  flex: 1 1 150px; min-width: 0; padding: 5px 8px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--paper); color: var(--text);
+  font-size: 12px; line-height: 1.35;
+}
+.wn .wn-stageb-select:focus-visible {
+  outline: none; border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.wn .wn-sd-identity {
+  display: grid; gap: 8px; padding: 12px 14px; border-radius: 9px;
+  background: var(--canvas); border: 1px solid var(--fine);
+  min-width: 0; max-width: 100%;
+}
+.wn .wn-sd-identity-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.wn .wn-sd-identity-title {
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+}
+.wn .wn-sd-identity-status-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.wn .wn-sd-identity-unmatched {
+  font-size: 12px; line-height: 1.45; color: var(--warning); overflow-wrap: anywhere;
+}
+.wn .wn-link-panel .wn-picker-input {
+  width: 100%; min-width: 0; padding: 6px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--paper); color: var(--text); font-size: 12px;
+}
+.wn .wn-link-panel .wn-picker-input:focus-visible {
+  outline: none; border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.wn .wn-link-panel .wn-anomaly-toggle {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; padding: 6px 10px; border-radius: 8px;
+  border: 1px dashed var(--line); background: transparent; color: var(--muted); opacity: 1;
+  font-size: 12px; font-weight: 520;
+}
+.wn .wn-link-panel .wn-anomaly-toggle:hover:not(:disabled) {
+  background: var(--wash); color: var(--text); border-style: solid;
+}
+.wn .wn-link-panel .wn-anomaly-form {
+  display: grid; gap: 7px; padding: 9px 10px; border-radius: 9px;
+  border: 1px solid var(--fine); background: var(--canvas); min-width: 0; max-width: 100%;
+}
+.wn .wn-link-panel .wn-anomaly-submit {
+  flex: none; padding: 6px 11px; border-radius: 7px;
+  background: var(--accent); color: var(--on-accent, var(--paper));
+  font-size: 12px; font-weight: 560;
+}
+.wn .wn-link-panel .wn-anomaly-submit:hover:not(:disabled) {
+  background: var(--accent); color: var(--on-accent, var(--paper)); filter: brightness(.94);
+}
+.wn .wn-link-panel .wn-anomaly-done {
+  display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px;
+  background: var(--accent-bg); border: 1px solid var(--accent-line); color: var(--text);
+}
+.wn .wn-link-panel .wn-anomaly-copy {
+  justify-self: start; padding: 4px 9px; border-radius: 6px;
+  border: 1px solid var(--accent-line); background: var(--paper); color: var(--accent);
+  font-size: 11.5px; font-weight: 560;
+}
+.wn .wn-link-panel .wn-anomaly-copy:hover:not(:disabled) {
+  background: var(--accent); color: var(--on-accent, var(--paper)); border-color: var(--accent);
 }
 `;

@@ -1327,6 +1327,10 @@ export async function openPersistentAdapterFoundation(
         return store.commitSyncWithHealthAndSchedule({
           subject: params.subject,
           sourceInstanceId: params.binding.sourceInstanceId,
+          capability: params.request.capabilityKey,
+          scopeKey: normalizedScopeKey,
+          mode: params.request.mode,
+          hasMorePages: Boolean(res.value.nextPageToken),
           entities,
           hints,
           ...(checkpoint ? { checkpoint } : {}),
@@ -1776,6 +1780,26 @@ export async function openPersistentAdapterFoundation(
     });
   }
 
+  function recordFeedbackTriage(
+    record: FeedbackTriageEntry,
+    fence?: EpochFenceInput
+  ): FeedbackTriageEntry {
+    ensureOpen();
+    const frozen: FeedbackTriageEntry = Object.freeze({ ...record });
+    store.runInBusinessTransaction(() => {
+      const isAnonymizedSubject =
+        !frozen.subject || frozen.subject.startsWith('[') || frozen.subject === 'anonymous';
+      if (fence || !isAnonymizedSubject) {
+        assertSubjectFenceInDb(frozen.subject, fence, 'recordFeedbackTriage');
+      }
+      store.saveFeedback(frozen);
+      if (!isAnonymizedSubject && base.broker.getGrant(frozen.subject)?.active === true) {
+        bumpSubjectCommitRevision(frozen.subject);
+      }
+    });
+    return frozen;
+  }
+
   function submitFeedbackAtomic(params: Readonly<{
     subject: string;
     accessEpoch: string;
@@ -2068,6 +2092,95 @@ export async function openPersistentAdapterFoundation(
     return store.isTrustedWorkshopWorkspace(workspacePath);
   }
 
+  function getSubjectViewerIdentity(
+    subject: string
+  ): Readonly<{ personId: string; displayName?: string; confirmedAt: string }> | undefined {
+    ensureOpen();
+    return store.getSubjectViewerIdentity(subject);
+  }
+
+  function setSubjectViewerIdentity(
+    subject: string,
+    personId: string,
+    displayName?: string
+  ): Readonly<{ personId: string; displayName?: string; confirmedAt: string }> {
+    ensureOpen();
+    return store.setSubjectViewerIdentity(subject, personId, displayName, nowIso());
+  }
+
+  function clearSubjectViewerIdentity(subject: string): boolean {
+    ensureOpen();
+    return store.clearSubjectViewerIdentity(subject);
+  }
+
+  function getSubjectBaselineState(
+    subject: string,
+    accessEpoch: string,
+    generation: string
+  ): AdapterResult<Readonly<{ baselineRevision: number; baselineEntityKeys: ReadonlySet<string> }>> {
+    if (closed) {
+      return { ok: false, error: { code: 'cancelled', message: 'Persistent adapter foundation is closed' } };
+    }
+    if (!base.broker.isAuthorized(subject, accessEpoch, generation)) {
+      return { ok: false, error: { code: 'revoked', message: 'Subject revoked or stale epoch' } };
+    }
+    return {
+      ok: true,
+      value: Object.freeze({
+        baselineRevision: store.getBaselineRevision(subject),
+        baselineEntityKeys: store.loadSubjectBaselineEntityKeys(subject)
+      })
+    };
+  }
+
+  function resetLocalSubjectData(
+    subject: string
+  ): Readonly<{
+    clearedCredentials: number;
+    clearedEntities: number;
+    clearedLayers: number;
+    clearedSeen: number;
+    clearedIdentity: boolean;
+  }> {
+    ensureOpen();
+    const syncCounts = store.inspectSubjectSyncResetCounts(subject);
+    const clearedLayers = store.loadPersonalLayers(subject).length;
+    const clearedCredentials = store.deleteSubjectCredentials(subject);
+
+    const prev = base.broker.getGrant(subject);
+    const nextEpoch = (prev?.accessEpochNumber ?? 0) + 1;
+    const nextGen = (prev?.generationNumber ?? 0) + 1;
+
+    // Atomically revokes subject_grants and purges synced_entities, synced_link_hints,
+    // source_checkpoints, source_baseline_markers, source_health, schedule_history,
+    // seen_receipts, subject_revisions, subject_viewer_identities, personal_custom_layers,
+    // personal_perception_rules, session_bindings, host_artifacts (preserving installed_assets).
+    store.revokeSubjectAtomic(subject, nextEpoch, nextGen);
+
+    base.revokeSubject(subject);
+    base.broker.hydrateGrant(subject, false, nextEpoch, nextGen);
+    revisionJournal.clear(subject);
+    subjectCredentialMeta.delete(subject);
+    const state = subjectStates.get(subject);
+    if (state) {
+      state.engine.clear();
+      state.calendars.clear();
+      subjectStates.delete(subject);
+    }
+    subjectExplicitHints.delete(subject);
+    for (const [key, cp] of checkpoints.entries()) {
+      if (cp.subject === subject) checkpoints.delete(key);
+    }
+
+    return Object.freeze({
+      clearedCredentials,
+      clearedEntities: syncCounts.entityCount,
+      clearedLayers,
+      clearedSeen: syncCounts.seenCount,
+      clearedIdentity: syncCounts.hadViewerIdentity
+    });
+  }
+
   function close(): void {
     if (closed) return;
     closed = true;
@@ -2145,6 +2258,7 @@ export async function openPersistentAdapterFoundation(
     deletePerceptionRule,
     listPerceptionRules,
     saveFeedbackRecord,
+    recordFeedbackTriage,
     submitFeedbackAtomic,
     listFeedbackRecords,
     recordHostArtifact,
@@ -2162,6 +2276,11 @@ export async function openPersistentAdapterFoundation(
     unbindWorkshopWorkspace,
     listWorkshopWorkspaces,
     isTrustedWorkshopWorkspace,
+    getSubjectViewerIdentity,
+    setSubjectViewerIdentity,
+    clearSubjectViewerIdentity,
+    getSubjectBaselineState,
+    resetLocalSubjectData,
     close
   });
 }

@@ -286,7 +286,10 @@ function tryHandlePersonalLayerAskMap(
   const existingPersonalLayers = typeof bridge.listPersonalLayers === 'function'
     ? bridge.listPersonalLayers()
     : [];
-  const viewerPersonId = queried.result.viewerPersonId ?? enterprise.getSubject();
+  const confirmedIdentity = typeof enterprise.getConfirmedViewerIdentity === 'function'
+    ? enterprise.getConfirmedViewerIdentity(enterprise.getSubject())
+    : undefined;
+  const viewerPersonId = confirmedIdentity?.personId ?? queried.result.viewerPersonId ?? enterprise.getSubject();
 
   const intent = parsePersonalLayerIntent(prompt, {
     viewerPersonId,
@@ -600,9 +603,27 @@ export async function installWorkbenchWithEnterprise(
       return send(response, { status: 'unavailable', reason: 'grant-required' } satisfies NextGenViewerResult, 403);
     }
     const subject = enterprise.getSubject();
+    const people = queried.result.snapshot.people;
+    const confirmed = typeof enterprise.getConfirmedViewerIdentity === 'function'
+      ? enterprise.getConfirmedViewerIdentity(subject)
+      : undefined;
+    if (confirmed?.personId) {
+      const matchedPerson = people.find(p => p.id === confirmed.personId);
+      if (matchedPerson || people.length === 0) {
+        const displayName = confirmed.displayName || matchedPerson?.name || confirmed.personId;
+        const confirmedViewer: NextGenViewer & Readonly<{ confirmed: true }> = {
+          personId: matchedPerson ? matchedPerson.id : confirmed.personId,
+          binding: 'enterprise-subject',
+          label: displayName,
+          confirmed: true,
+          ...(native ? { nativeSession: true } : {})
+        };
+        return send(response, { status: 'ok', viewer: confirmedViewer } satisfies NextGenViewerResult);
+      }
+    }
     const personId = queried.result.viewerPersonId
-      ?? queried.result.snapshot.people.find(p => p.id === subject || p.name === subject)?.id
-      ?? queried.result.snapshot.people[0]?.id
+      ?? people.find(p => p.id === subject || p.name === subject)?.id
+      ?? people[0]?.id
       ?? subject;
     const viewer: NextGenViewer = {
       personId,

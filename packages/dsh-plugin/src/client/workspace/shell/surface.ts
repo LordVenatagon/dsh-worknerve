@@ -82,6 +82,7 @@ interface Props {
   onOpenWorkshop?: () => void;
   onOpenConnectionDrawer?: () => void;
   onStageBSyncCompleted?: () => void;
+  onViewerIdentityChanged?: () => void;
   onDismissWorkshop?: () => void;
   onStartWorkshopChat?: (opts?: { cwd?: string; workspaceId?: string; prompt?: string }) => void;
   onEscalateWorkshopChat?: () => void;
@@ -118,7 +119,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     temporary: Set<string>;
     setUnread: (update: Set<string> | ((old: Set<string>) => Set<string>)) => void;
   };
-  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopWorkflow, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp, enterpriseEmptyPending, viewerKey, activeViewerKeyRef }: ReadyProps) {
+  function ReadySurface({ view: _sourceView, lifetime: _lifetime, v, session, manager, choice, language, setZone, pending, temporary, setUnread, replay, control: send, canRemember, pendingAction, refreshing, schedule, failure, seen, markSeen, enterpriseConsoleUrl, onOpenWorkshop, onOpenConnectionDrawer, onStageBSyncCompleted, onViewerIdentityChanged, onDismissWorkshop, onStartWorkshopChat, onEscalateWorkshopChat, onSetupApplied, externalPromptSignal, workshopInstalled, workshopPluginActive, workshopWorkflow, workshopOverlay, adapterBadge, showStageBOnboarding: showStageBOnboardingProp, enterpriseEmptyPending, viewerKey, activeViewerKeyRef }: ReadyProps) {
     const root = React.useRef<HTMLElement | null>(null);
     const plane = React.useRef<HTMLElement | null>(null);
     const canvas = React.useRef<HTMLCanvasElement | null>(null);
@@ -741,7 +742,8 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                 h(StageBLoginCard, {
                   workshopPluginActive,
                   onOpenDrawer: handleOpenConnectionDrawer,
-                  onSyncCompleted: onStageBSyncCompleted
+                  onSyncCompleted: onStageBSyncCompleted,
+                  onViewerIdentityChanged
                 }))
             : showEnterprisePending
               ? h('div', { className: 'wn-status', role: 'status', 'data-enterprise-empty-pending': '' },
@@ -822,9 +824,25 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const [temporary, setUnread] = React.useState<Set<string>>(new Set());
     const first = manager.active;
     if (first?.camera && first.camera.view !== v) {
+      const beforeView = first.camera.view;
       const before = first.camera.world.today.readings;
-      if (manager.replace(v, false) === 'done' && manager.active?.camera && before.all !== manager.active.camera.world.today.readings.all)
-        pending.current = changesSince(before, manager.active.camera.world.today.readings, temporary);
+      const wasEmptyInitial = before.all.length === 0
+        || (beforeView.rows.length === 0
+          && beforeView.snapshot.requirements.length === 0
+          && (beforeView.snapshot.standaloneTasks?.length ?? 0) === 0
+          && (beforeView.snapshot.documents?.length ?? 0) === 0);
+      if (manager.replace(v, false) === 'done' && manager.active?.camera) {
+        const after = manager.active.camera.world.today.readings;
+        if (wasEmptyInitial) {
+          // First-Sync Silent Baseline ("历史不伪实时"):
+          // Transitioning from an empty initial snapshot (or Stage B -> Stage C)
+          // into the first populated snapshot establishes a calm silent baseline
+          // rather than triggering an unread / breathing burst.
+          pending.current = null;
+        } else if (before.all !== after.all) {
+          pending.current = changesSince(before, after, temporary);
+        }
+      }
     }
     const session = manager.active;
     if (manager.status !== 'ready' || !session || session.status !== 'ready') {

@@ -1,12 +1,14 @@
 // Adapter Sync Domain SQLite Repository (synced_entities, synced_link_hints,
 // source_checkpoints, source_health, schedule_history, seen_receipts, subject_revisions).
 
-import type {
-  NormalizedEntityKind,
-  ScheduleHistoryEntry,
-  SeenReceiptRecord,
-  SourceCheckpointEntry,
-  SourceHealthEntry
+import {
+  canonicalStableJson,
+  type NormalizedEntityKind,
+  type ReadMode,
+  type ScheduleHistoryEntry,
+  type SeenReceiptRecord,
+  type SourceCheckpointEntry,
+  type SourceHealthEntry
 } from '@worknerve/contracts/adapter-sdk';
 import { runSqliteTransaction } from '../kernels/transaction/index.ts';
 import type { SqliteRepoDatabaseLike } from './integration-asset-repo.ts';
@@ -36,6 +38,19 @@ export type SyncedEntityRecord = Readonly<{
   sourceInstanceId: string;
   payloadJson: string;
   updatedAt: string;
+  isBaseline?: boolean;
+}>;
+
+export type SubjectViewerIdentityRecord = Readonly<{
+  personId: string;
+  displayName?: string;
+  confirmedAt: string;
+}>;
+
+export type SubjectSyncResetCounts = Readonly<{
+  entityCount: number;
+  seenCount: number;
+  hadViewerIdentity: boolean;
 }>;
 
 export type SyncedLinkHintInput = Readonly<{
@@ -60,6 +75,10 @@ export type SyncBatchInput = Readonly<{
 export type AtomicSyncCommitInput = Readonly<{
   subject: string;
   sourceInstanceId: string;
+  capability?: string;
+  scopeKey?: string;
+  mode?: ReadMode;
+  hasMorePages?: boolean;
   entities: readonly SyncedEntityInput[];
   hints: readonly SyncedLinkHintInput[];
   checkpoint?: SourceCheckpointInput;
@@ -116,6 +135,20 @@ export function normalizeCheckpointScopeKey(scopeKey: string | undefined): strin
   return trimmed.length > 0 ? trimmed : DEFAULT_CHECKPOINT_SCOPE_KEY;
 }
 
+export function computeEntityBaselineFingerprint(payloadJson: string): string {
+  try {
+    const parsed = JSON.parse(payloadJson) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const clone: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+      delete clone.observedAt;
+      return canonicalStableJson(clone);
+    }
+  } catch {
+    // Fall back to raw JSON string if unparseable.
+  }
+  return payloadJson;
+}
+
 export function initAdapterSyncSchema(businessDb: SqliteRepoDatabaseLike): void {
   businessDb.exec(`
     CREATE TABLE IF NOT EXISTS source_checkpoints (
@@ -135,6 +168,8 @@ export function initAdapterSyncSchema(businessDb: SqliteRepoDatabaseLike): void 
       source_instance_id TEXT NOT NULL,
       payload_json TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      is_baseline INTEGER NOT NULL DEFAULT 0,
+      baseline_fingerprint TEXT,
       PRIMARY KEY (subject, entity_kind, entity_id)
     ) STRICT;
 
@@ -176,7 +211,25 @@ export function initAdapterSyncSchema(businessDb: SqliteRepoDatabaseLike): void 
     CREATE TABLE IF NOT EXISTS subject_revisions (
       subject TEXT PRIMARY KEY,
       commit_revision INTEGER NOT NULL,
+      baseline_revision INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS source_baseline_markers (
+      subject TEXT NOT NULL,
+      source_instance_id TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      scope_key TEXT NOT NULL DEFAULT 'default',
+      baseline_revision INTEGER NOT NULL,
+      completed_at TEXT NOT NULL,
+      PRIMARY KEY (subject, source_instance_id, capability, scope_key)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS subject_viewer_identities (
+      subject TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL,
+      display_name TEXT,
+      confirmed_at TEXT NOT NULL
     ) STRICT;
   `);
 
@@ -200,6 +253,29 @@ export function initAdapterSyncSchema(businessDb: SqliteRepoDatabaseLike): void 
         FROM source_checkpoints_legacy;
         DROP TABLE source_checkpoints_legacy;
       `);
+    });
+  }
+
+  const entCols = businessDb.prepare('PRAGMA table_info(synced_entities)').all() as Row[];
+  if (entCols.length > 0) {
+    const hasIsBaseline = entCols.some(col => col.name === 'is_baseline');
+    const hasBaselineFp = entCols.some(col => col.name === 'baseline_fingerprint');
+    if (!hasIsBaseline || !hasBaselineFp) {
+      runSqliteTransaction(businessDb, () => {
+        if (!hasIsBaseline) {
+          businessDb.exec('ALTER TABLE synced_entities ADD COLUMN is_baseline INTEGER NOT NULL DEFAULT 0;');
+        }
+        if (!hasBaselineFp) {
+          businessDb.exec('ALTER TABLE synced_entities ADD COLUMN baseline_fingerprint TEXT;');
+        }
+      });
+    }
+  }
+
+  const revCols = businessDb.prepare('PRAGMA table_info(subject_revisions)').all() as Row[];
+  if (revCols.length > 0 && !revCols.some(col => col.name === 'baseline_revision')) {
+    runSqliteTransaction(businessDb, () => {
+      businessDb.exec('ALTER TABLE subject_revisions ADD COLUMN baseline_revision INTEGER NOT NULL DEFAULT 0;');
     });
   }
 }
@@ -239,12 +315,30 @@ export function createAdapterSyncRepo(
   `);
 
   const upsertEntityStmt = businessDb.prepare(`
-    INSERT INTO synced_entities (subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO synced_entities (
+      subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at, is_baseline, baseline_fingerprint
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(subject, entity_kind, entity_id) DO UPDATE SET
       source_instance_id = excluded.source_instance_id,
       payload_json = excluded.payload_json,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      is_baseline = CASE
+        WHEN excluded.is_baseline = 1 THEN 1
+        WHEN synced_entities.is_baseline = 1
+          AND synced_entities.baseline_fingerprint IS NOT NULL
+          AND synced_entities.baseline_fingerprint = excluded.baseline_fingerprint
+        THEN 1
+        ELSE 0
+      END,
+      baseline_fingerprint = CASE
+        WHEN excluded.is_baseline = 1 THEN excluded.baseline_fingerprint
+        WHEN synced_entities.is_baseline = 1
+          AND synced_entities.baseline_fingerprint IS NOT NULL
+          AND synced_entities.baseline_fingerprint = excluded.baseline_fingerprint
+        THEN synced_entities.baseline_fingerprint
+        ELSE NULL
+      END
   `);
 
   const upsertLinkHintStmt = businessDb.prepare(`
@@ -255,16 +349,27 @@ export function createAdapterSyncRepo(
   `);
 
   const selectAllEntitiesStmt = businessDb.prepare(`
-    SELECT subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at
+    SELECT subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at, is_baseline
     FROM synced_entities
     ORDER BY subject ASC, entity_kind ASC, entity_id ASC
   `);
 
   const selectSubjectEntitiesStmt = businessDb.prepare(`
-    SELECT subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at
+    SELECT subject, entity_kind, entity_id, source_instance_id, payload_json, updated_at, is_baseline
     FROM synced_entities
     WHERE subject = ?
     ORDER BY entity_kind ASC, entity_id ASC
+  `);
+
+  const selectSubjectBaselineEntityKeysStmt = businessDb.prepare(`
+    SELECT entity_kind, entity_id
+    FROM synced_entities
+    WHERE subject = ? AND is_baseline = 1
+    ORDER BY entity_kind ASC, entity_id ASC
+  `);
+
+  const countSubjectEntitiesStmt = businessDb.prepare(`
+    SELECT COUNT(*) AS c FROM synced_entities WHERE subject = ?
   `);
 
   const selectAllLinkHintsStmt = businessDb.prepare(`
@@ -373,16 +478,26 @@ export function createAdapterSyncRepo(
     DELETE FROM seen_receipts WHERE subject = ?
   `);
 
+  const countSubjectSeenReceiptsStmt = businessDb.prepare(`
+    SELECT COUNT(*) AS c FROM seen_receipts WHERE subject = ?
+  `);
+
   const bumpSubjectRevisionStmt = businessDb.prepare(`
-    INSERT INTO subject_revisions (subject, commit_revision, updated_at)
-    VALUES (?, 1, ?)
+    INSERT INTO subject_revisions (subject, commit_revision, baseline_revision, updated_at)
+    VALUES (?, 1, 0, ?)
     ON CONFLICT(subject) DO UPDATE SET
       commit_revision = subject_revisions.commit_revision + 1,
       updated_at = excluded.updated_at
   `);
 
   const selectSubjectRevisionStmt = businessDb.prepare(`
-    SELECT commit_revision FROM subject_revisions WHERE subject = ?
+    SELECT commit_revision, baseline_revision FROM subject_revisions WHERE subject = ?
+  `);
+
+  const setSubjectBaselineRevisionIfUnsetStmt = businessDb.prepare(`
+    UPDATE subject_revisions
+    SET baseline_revision = ?
+    WHERE subject = ? AND baseline_revision = 0
   `);
 
   const selectAllSubjectRevisionsStmt = businessDb.prepare(`
@@ -391,6 +506,44 @@ export function createAdapterSyncRepo(
 
   const deleteSubjectRevisionStmt = businessDb.prepare(`
     DELETE FROM subject_revisions WHERE subject = ?
+  `);
+
+  const selectBaselineMarkerStmt = businessDb.prepare(`
+    SELECT baseline_revision
+    FROM source_baseline_markers
+    WHERE subject = ? AND source_instance_id = ? AND capability = ? AND scope_key = ?
+  `);
+
+  const upsertBaselineMarkerStmt = businessDb.prepare(`
+    INSERT INTO source_baseline_markers (
+      subject, source_instance_id, capability, scope_key, baseline_revision, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(subject, source_instance_id, capability, scope_key) DO UPDATE SET
+      baseline_revision = excluded.baseline_revision,
+      completed_at = excluded.completed_at
+  `);
+
+  const deleteSubjectBaselineMarkersStmt = businessDb.prepare(`
+    DELETE FROM source_baseline_markers WHERE subject = ?
+  `);
+
+  const selectSubjectViewerIdentityStmt = businessDb.prepare(`
+    SELECT subject, person_id, display_name, confirmed_at
+    FROM subject_viewer_identities
+    WHERE subject = ?
+  `);
+
+  const upsertSubjectViewerIdentityStmt = businessDb.prepare(`
+    INSERT INTO subject_viewer_identities (subject, person_id, display_name, confirmed_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(subject) DO UPDATE SET
+      person_id = excluded.person_id,
+      display_name = excluded.display_name,
+      confirmed_at = excluded.confirmed_at
+  `);
+
+  const deleteSubjectViewerIdentityStmt = businessDb.prepare(`
+    DELETE FROM subject_viewer_identities WHERE subject = ?
   `);
 
   function bumpCommitRevision(subject: string, updatedAt: string): number {
@@ -406,6 +559,22 @@ export function createAdapterSyncRepo(
     ensureOpen();
     const row = selectSubjectRevisionStmt.get(subject) as Row | undefined;
     return row ? asInteger(row.commit_revision, 'commit_revision') : 1;
+  }
+
+  function getBaselineRevision(subject: string): number {
+    ensureOpen();
+    const row = selectSubjectRevisionStmt.get(subject) as Row | undefined;
+    return row ? asInteger(row.baseline_revision, 'baseline_revision') : 0;
+  }
+
+  function loadSubjectBaselineEntityKeys(subject: string): ReadonlySet<string> {
+    ensureOpen();
+    const rows = selectSubjectBaselineEntityKeysStmt.all(subject) as Row[];
+    const keys = new Set<string>();
+    for (const row of rows) {
+      keys.add(`${asEntityKind(row.entity_kind)}:${asString(row.entity_id, 'entity_id')}`);
+    }
+    return keys;
   }
 
   function loadAllCommitRevisions(): Readonly<Record<string, number>> {
@@ -473,17 +642,27 @@ export function createAdapterSyncRepo(
     ensureOpen();
     if (entities.length === 0) return;
     runSqliteTransaction(businessDb, () => {
+      const priorCountRow = countSubjectEntitiesStmt.get(subject) as Row | undefined;
+      const isInitial = (priorCountRow ? asInteger(priorCountRow.c, 'c') : 0) === 0;
       for (const entity of entities) {
+        const fp = computeEntityBaselineFingerprint(entity.payloadJson);
         upsertEntityStmt.run(
           subject,
           entity.entityKind,
           entity.entityId,
           entity.sourceInstanceId,
           entity.payloadJson,
-          updatedAt
+          updatedAt,
+          isInitial ? 1 : 0,
+          fp
         );
       }
       bumpSubjectRevisionStmt.run(subject, updatedAt);
+      if (isInitial) {
+        const revRow = selectSubjectRevisionStmt.get(subject) as Row | undefined;
+        const commitRev = revRow ? asInteger(revRow.commit_revision, 'commit_revision') : 1;
+        setSubjectBaselineRevisionIfUnsetStmt.run(commitRev, subject);
+      }
     });
   }
 
@@ -504,14 +683,19 @@ export function createAdapterSyncRepo(
     ensureOpen();
     if (batch.entities.length === 0 && batch.hints.length === 0 && !batch.checkpoint) return;
     runSqliteTransaction(businessDb, () => {
+      const priorCountRow = countSubjectEntitiesStmt.get(batch.subject) as Row | undefined;
+      const isInitial = (priorCountRow ? asInteger(priorCountRow.c, 'c') : 0) === 0;
       for (const entity of batch.entities) {
+        const fp = computeEntityBaselineFingerprint(entity.payloadJson);
         upsertEntityStmt.run(
           batch.subject,
           entity.entityKind,
           entity.entityId,
           entity.sourceInstanceId,
           entity.payloadJson,
-          batch.updatedAt
+          batch.updatedAt,
+          isInitial ? 1 : 0,
+          fp
         );
       }
       for (const hint of batch.hints) {
@@ -528,16 +712,31 @@ export function createAdapterSyncRepo(
         );
       }
       bumpSubjectRevisionStmt.run(batch.subject, batch.updatedAt);
+      if (isInitial && batch.entities.length > 0) {
+        const revRow = selectSubjectRevisionStmt.get(batch.subject) as Row | undefined;
+        const commitRev = revRow ? asInteger(revRow.commit_revision, 'commit_revision') : 1;
+        setSubjectBaselineRevisionIfUnsetStmt.run(commitRev, batch.subject);
+      }
     });
   }
 
   /**
    * Atomically commits synced_entities, synced_link_hints, source_checkpoints,
-   * source_health, schedule_history, and subject commit revision in ONE SQLite transaction.
+   * source_health, schedule_history, First-Sync Silent Baseline markers,
+   * and subject commit revision in ONE SQLite transaction.
    */
   function commitSyncWithHealthAndSchedule(input: AtomicSyncCommitInput): number {
     ensureOpen();
     return runSqliteTransaction(businessDb, () => {
+      const priorCountRow = countSubjectEntitiesStmt.get(input.subject) as Row | undefined;
+      const priorEntityCount = priorCountRow ? asInteger(priorCountRow.c, 'c') : 0;
+      const capability = input.capability ?? input.checkpoint?.capability;
+      const scopeKey = normalizeCheckpointScopeKey(input.scopeKey ?? input.checkpoint?.scopeKey);
+      const hasStreamBaseline = capability
+        ? Boolean(selectBaselineMarkerStmt.get(input.subject, input.sourceInstanceId, capability, scopeKey))
+        : priorEntityCount > 0;
+      const isInitialBaseline = !hasStreamBaseline && input.mode !== 'incremental';
+
       upsertSourceHealthStmt.run(
         input.health.subject,
         input.health.sourceInstanceId,
@@ -547,13 +746,16 @@ export function createAdapterSyncRepo(
         input.health.updatedAt
       );
       for (const entity of input.entities) {
+        const fp = computeEntityBaselineFingerprint(entity.payloadJson);
         upsertEntityStmt.run(
           input.subject,
           entity.entityKind,
           entity.entityId,
           entity.sourceInstanceId,
           entity.payloadJson,
-          input.updatedAt
+          input.updatedAt,
+          isInitialBaseline ? 1 : 0,
+          fp
         );
       }
       for (const hint of input.hints) {
@@ -581,7 +783,24 @@ export function createAdapterSyncRepo(
       }
       bumpSubjectRevisionStmt.run(input.subject, input.updatedAt);
       const row = selectSubjectRevisionStmt.get(input.subject) as Row | undefined;
-      return row ? asInteger(row.commit_revision, 'commit_revision') : 1;
+      const commitRev = row ? asInteger(row.commit_revision, 'commit_revision') : 1;
+
+      const postCountRow = countSubjectEntitiesStmt.get(input.subject) as Row | undefined;
+      const postEntityCount = postCountRow ? asInteger(postCountRow.c, 'c') : 0;
+      if (priorEntityCount === 0 && postEntityCount > 0) {
+        setSubjectBaselineRevisionIfUnsetStmt.run(commitRev, input.subject);
+      }
+      if (isInitialBaseline && capability && !input.hasMorePages && postEntityCount > 0) {
+        upsertBaselineMarkerStmt.run(
+          input.subject,
+          input.sourceInstanceId,
+          capability,
+          scopeKey,
+          commitRev,
+          input.updatedAt
+        );
+      }
+      return commitRev;
     });
   }
 
@@ -650,7 +869,8 @@ export function createAdapterSyncRepo(
       entityId: asString(row.entity_id, 'entity_id'),
       sourceInstanceId: asString(row.source_instance_id, 'source_instance_id'),
       payloadJson: asString(row.payload_json, 'payload_json'),
-      updatedAt: asString(row.updated_at, 'updated_at')
+      updatedAt: asString(row.updated_at, 'updated_at'),
+      isBaseline: asInteger(row.is_baseline ?? 0, 'is_baseline') !== 0
     })));
 
     const linkHints = Object.freeze(hintRows.map(row => Object.freeze({
@@ -668,6 +888,7 @@ export function createAdapterSyncRepo(
       deleteSubjectEntitiesStmt.run(subject);
       deleteSubjectLinkHintsStmt.run(subject);
       deleteSubjectCheckpointsStmt.run(subject);
+      deleteSubjectBaselineMarkersStmt.run(subject);
     });
   }
 
@@ -769,19 +990,83 @@ export function createAdapterSyncRepo(
     })));
   }
 
+  function getSubjectViewerIdentity(subject: string): SubjectViewerIdentityRecord | undefined {
+    ensureOpen();
+    const row = selectSubjectViewerIdentityStmt.get(subject) as Row | undefined;
+    if (!row) return undefined;
+    const displayName = asNullableString(row.display_name, 'display_name');
+    return Object.freeze({
+      personId: asString(row.person_id, 'person_id'),
+      ...(displayName !== null && displayName.length > 0 ? { displayName } : {}),
+      confirmedAt: asString(row.confirmed_at, 'confirmed_at')
+    });
+  }
+
+  function setSubjectViewerIdentity(
+    subject: string,
+    personId: string,
+    displayName: string | undefined,
+    confirmedAt: string
+  ): SubjectViewerIdentityRecord {
+    ensureOpen();
+    const normalizedPersonId = personId.trim();
+    if (!normalizedPersonId) {
+      throw new Error('Viewer identity personId must be non-empty');
+    }
+    const normalizedDisplayName =
+      typeof displayName === 'string' && displayName.trim().length > 0 ? displayName.trim() : undefined;
+    runSqliteTransaction(businessDb, () => {
+      upsertSubjectViewerIdentityStmt.run(
+        subject,
+        normalizedPersonId,
+        normalizedDisplayName ?? null,
+        confirmedAt
+      );
+    });
+    return Object.freeze({
+      personId: normalizedPersonId,
+      ...(normalizedDisplayName !== undefined ? { displayName: normalizedDisplayName } : {}),
+      confirmedAt
+    });
+  }
+
+  function clearSubjectViewerIdentity(subject: string): boolean {
+    ensureOpen();
+    return runSqliteTransaction(businessDb, () => {
+      const res = deleteSubjectViewerIdentityStmt.run(subject);
+      return Number(res.changes) > 0;
+    });
+  }
+
+  function inspectSubjectSyncResetCounts(subject: string): SubjectSyncResetCounts {
+    ensureOpen();
+    const entityRow = countSubjectEntitiesStmt.get(subject) as Row | undefined;
+    const seenRow = countSubjectSeenReceiptsStmt.get(subject) as Row | undefined;
+    const identityRow = selectSubjectViewerIdentityStmt.get(subject) as Row | undefined;
+    return Object.freeze({
+      entityCount: entityRow ? asInteger(entityRow.c, 'c') : 0,
+      seenCount: seenRow ? asInteger(seenRow.c, 'c') : 0,
+      hadViewerIdentity: Boolean(identityRow)
+    });
+  }
+
   function purgeSubjectSyncData(subject: string): void {
     deleteSubjectEntitiesStmt.run(subject);
     deleteSubjectLinkHintsStmt.run(subject);
     deleteSubjectCheckpointsStmt.run(subject);
+    deleteSubjectBaselineMarkersStmt.run(subject);
     deleteSubjectSourceHealthStmt.run(subject);
     deleteSubjectScheduleHistoryStmt.run(subject);
     deleteSubjectSeenReceiptsStmt.run(subject);
     deleteSubjectRevisionStmt.run(subject);
+    deleteSubjectViewerIdentityStmt.run(subject);
   }
 
   return Object.freeze({
     bumpCommitRevision,
     getCommitRevision,
+    getBaselineRevision,
+    loadSubjectBaselineEntityKeys,
     loadAllCommitRevisions,
     saveCheckpoint,
     deleteCheckpoint,
@@ -800,6 +1085,10 @@ export function createAdapterSyncRepo(
     loadScheduleHistory,
     recordSeenReceipt,
     loadSeenReceipts,
+    getSubjectViewerIdentity,
+    setSubjectViewerIdentity,
+    clearSubjectViewerIdentity,
+    inspectSubjectSyncResetCounts,
     purgeSubjectSyncData
   });
 }

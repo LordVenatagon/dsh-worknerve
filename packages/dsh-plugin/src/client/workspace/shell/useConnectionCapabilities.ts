@@ -104,12 +104,39 @@ export type AdapterDetails = {
   validationReport?: ValidationReportSummary | null;
 };
 
-export type ReachabilityInfo = {
+export type ReachabilityDiagnosticKind =
+  | 'ok'
+  | 'tls-untrusted-ca'
+  | 'network-unreachable'
+  | 'dns-failed'
+  | 'timeout'
+  | 'auth-401';
+
+export type SourceReachabilityEntry = {
   reachable: boolean;
   statusCode?: number;
+  latencyMs?: number;
   endpoint: string;
   reason?: string;
+  failureKind?: 'invalid-url' | 'tls' | 'timeout' | 'network';
+  diagnosticKind?: ReachabilityDiagnosticKind;
   checkedAt: string;
+};
+
+export type ReachabilityInfo = SourceReachabilityEntry;
+
+export type ViewerIdentityCandidate = {
+  id: string;
+  name: string;
+  role?: string;
+};
+
+export type ViewerIdentityState = {
+  matched: boolean;
+  confirmed: boolean;
+  currentPersonId?: string;
+  currentDisplayName?: string;
+  candidates: readonly ViewerIdentityCandidate[];
 };
 
 export type PerceptionRuleKind =
@@ -292,6 +319,7 @@ export type WorkshopWorkflowResponse = {
 
 export type CapabilitiesPayload = {
   ok?: boolean;
+  authorized?: boolean;
   workshopPluginActive?: boolean;
   workshopWorkflow?: WorkshopWorkflowSummary | null;
   canRollback?: boolean;
@@ -341,6 +369,7 @@ export type CapabilitiesPayload = {
   personalPerceptionRulesCount?: number;
   openFeedbackCount?: number;
   adapterDetails?: Partial<AdapterDetails> | null;
+  viewerIdentity?: ViewerIdentityState | null;
   currentSubject?: string;
   availableSubjects?: string[];
 };
@@ -386,7 +415,12 @@ export type SourceRow = {
 };
 
 export type HonestRowEvaluation =
-  | { kind: 'unreachable'; endpointLabel: string }
+  | {
+      kind: 'unreachable';
+      endpointLabel: string;
+      diagnosticKind?: ReachabilityDiagnosticKind;
+      isTlsUntrustedCa: boolean;
+    }
   | { kind: 'needs-login'; expired: boolean }
   | { kind: 'stale' }
   | { kind: 'healthy' };
@@ -400,6 +434,7 @@ export interface WorkshopStudioProps {
   onStartWorkshopChat?: (opts?: { cwd?: string; workspaceId?: string; prompt?: string }) => void;
   onSyncCompleted?: () => void;
   onSubjectSwitched?: () => void;
+  onViewerIdentityChanged?: () => void;
   checklistMode?: boolean;
 }
 
@@ -468,11 +503,24 @@ export function evaluateHonestSourceState(
 ): HonestRowEvaluation {
   const reach = reachabilityMap[item.sourceInstanceId];
   if (reach && reach.reachable === false) {
+    if (reach.diagnosticKind === 'tls-untrusted-ca') {
+      return {
+        kind: 'unreachable',
+        endpointLabel: msg('HTTPS 自签证书不受信任 · 请通过 NODE_EXTRA_CA_CERTS 或系统根证书信任企业 CA'),
+        diagnosticKind: 'tls-untrusted-ca',
+        isTlsUntrustedCa: true
+      };
+    }
     const host = extractEndpointHost(reach.endpoint);
     const endpointLabel = host
       ? `${host} ${msg('服务未启动或不可达')}`
       : (reach.reason || msg('服务未启动或不可达'));
-    return { kind: 'unreachable', endpointLabel };
+    return {
+      kind: 'unreachable',
+      endpointLabel,
+      ...(reach.diagnosticKind ? { diagnosticKind: reach.diagnosticKind } : {}),
+      isTlsUntrustedCa: false
+    };
   }
   if (item.authMode !== 'public' && (item.status === 'action-required' || item.status === 'expired')) {
     return { kind: 'needs-login', expired: item.status === 'expired' };
@@ -495,6 +543,7 @@ const ENTERPRISE_SSE_REFRESH_EVENTS = [
   'granted',
   'revoked',
   'subject-switched',
+  'viewer-identity-changed',
   'credential-resolved',
   'approval-resolved',
   'workflow-changed',
@@ -535,6 +584,19 @@ export function notifyEnterpriseLayersChanged(): void {
   for (const subscriber of [...enterpriseEventSubscribers]) {
     try {
       subscriber.onMessage(layersEv);
+      subscriber.onMessage(workflowEv);
+    } catch {
+      /* isolate subscriber errors */
+    }
+  }
+}
+
+export function notifyEnterpriseViewerIdentityChanged(): void {
+  const identityEv = { type: 'viewer-identity-changed', data: '{}' } as MessageEvent;
+  const workflowEv = { type: 'workflow-changed', data: '{}' } as MessageEvent;
+  for (const subscriber of [...enterpriseEventSubscribers]) {
+    try {
+      subscriber.onMessage(identityEv);
       subscriber.onMessage(workflowEv);
     } catch {
       /* isolate subscriber errors */
@@ -588,9 +650,10 @@ export function useConnectionCapabilities(
   options: {
     initialWorkshopPluginActive?: boolean;
     onSyncCompleted?: () => void;
+    onViewerIdentityChanged?: () => void;
   }
 ) {
-  const { initialWorkshopPluginActive, onSyncCompleted } = options;
+  const { initialWorkshopPluginActive, onSyncCompleted, onViewerIdentityChanged } = options;
   const [overview, setOverview] = React.useState<OverviewPayload | null>(null);
   const [caps, setCaps] = React.useState<CapabilitiesPayload | null>(null);
   const [freshReachOverride, setFreshReachOverride] = React.useState<Record<string, ReachabilityInfo> | null>(null);
@@ -609,29 +672,28 @@ export function useConnectionCapabilities(
   const [pullStaging, setPullStaging] = React.useState(false);
   const [pullApproving, setPullApproving] = React.useState(false);
   const [pullError, setPullError] = React.useState<string | null>(null);
+  const [confirmingIdentity, setConfirmingIdentity] = React.useState(false);
   const mountedRef = React.useRef(true);
   const detectingLocalAuthRef = React.useRef(false);
   const savingSetRef = React.useRef<Set<string>>(new Set());
   const sseRefreshInFlightRef = React.useRef(false);
   const sseRefreshQueuedRef = React.useRef(false);
 
-  async function loadState(fresh = false) {
+  async function loadState(fresh = false, opts?: { skipPersonalLayers?: boolean }) {
     try {
       const capUrl = fresh ? '/__worknerve_enterprise/capabilities?fresh=1' : '/__worknerve_enterprise/capabilities';
       const requests: Array<Promise<Response | null>> = [
         fetch(capUrl, { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
-        fetch('/__worknerve_enterprise/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
-        fetch('/__worknerve_enterprise/personal-layers', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+        fetch('/__worknerve_enterprise/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
       ];
       if (fresh) {
         requests.push(
           fetch('/__worknerve_enterprise/reachability?fresh=1', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
         );
       }
-      const [capRes, ovRes, plRes, reachRes] = await Promise.all(requests);
+      const [capRes, ovRes, reachRes] = await Promise.all(requests);
       const capData = capRes && capRes.ok ? ((await capRes.json()) as CapabilitiesPayload) : null;
       const ovData = ovRes && ovRes.ok ? ((await ovRes.json()) as OverviewPayload) : null;
-      const plData = plRes && plRes.ok ? ((await plRes.json().catch(() => null)) as any) : null;
       const reachData = reachRes && reachRes.ok ? ((await reachRes.json().catch(() => null)) as any) : null;
       if (!mountedRef.current) return;
       if (capData) {
@@ -644,6 +706,26 @@ export function useConnectionCapabilities(
           : undefined;
         if (map) setFreshReachOverride(map);
       }
+      if (ovData?.ok) {
+        setOverview(ovData);
+      } else if (!capData) {
+        setBanner({ tone: 'err', text: msg('无法读取平台连接状态，请确认插件已启用。') });
+      }
+      const isAuthorized =
+        !opts?.skipPersonalLayers
+        && (capData?.authorized === true || ovData?.authorized === true)
+        && capData?.authorized !== false
+        && ovData?.authorized !== false;
+      if (!isAuthorized) {
+        setPersonalLayers([]);
+        return;
+      }
+      const plRes = await fetch('/__worknerve_enterprise/personal-layers', {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      }).catch(() => null);
+      const plData = plRes && plRes.ok ? ((await plRes.json().catch(() => null)) as any) : null;
+      if (!mountedRef.current) return;
       if (plData && typeof plData === 'object' && plData.ok !== false && Array.isArray(plData.layers)) {
         const rows: PersonalLayerRow[] = plData.layers
           .filter((item: any) => item && typeof item === 'object')
@@ -675,11 +757,6 @@ export function useConnectionCapabilities(
           })
           .filter((r: PersonalLayerRow) => r.layerId.length > 0);
         setPersonalLayers(rows);
-      }
-      if (ovData?.ok) {
-        setOverview(ovData);
-      } else if (!capData) {
-        setBanner({ tone: 'err', text: msg('无法读取平台连接状态，请确认插件已启用。') });
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -749,7 +826,11 @@ export function useConnectionCapabilities(
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.ok !== false) {
         if (okMessage) setBanner({ tone: 'ok', text: okMessage });
-        await loadState(freshAfter);
+        const revokedAfterAction = data?.authorized === false || data?.left === true;
+        if (revokedAfterAction && mountedRef.current) {
+          setPersonalLayers([]);
+        }
+        await loadState(freshAfter, revokedAfterAction ? { skipPersonalLayers: true } : undefined);
         return data;
       }
       const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || `HTTP ${res.status}`;
@@ -1031,11 +1112,87 @@ export function useConnectionCapabilities(
     setPullError(null);
     const res = await postEnterprise('/leave-space', { subject }, msg('已退出本机空间并清理缓存与凭据。'));
     if (res?.ok !== false) {
-      setPersonalLayers([]);
+      if (mountedRef.current) setPersonalLayers([]);
       onSyncCompleted?.();
       return true;
     }
     return false;
+  }
+
+  async function resetLocalData(): Promise<boolean> {
+    setStagedPull(null);
+    setPullError(null);
+    const res = await postEnterprise(
+      '/reset-local-data',
+      { confirm: 'RESET_LOCAL_DATA' },
+      msg('已重置本机个人凭据与浏览器会话，已安装的企业连接包保持保留。'),
+      true
+    );
+    if (res?.ok !== false) {
+      if (mountedRef.current) {
+        setPersonalLayers([]);
+        setSecretInputs({});
+        setExpandedAuth({});
+      }
+      onSyncCompleted?.();
+      return true;
+    }
+    return false;
+  }
+
+  async function confirmViewerIdentity(personId: string | null): Promise<boolean> {
+    if (busy || confirmingIdentity) return false;
+    const cleaned = typeof personId === 'string' && personId.trim() ? personId.trim() : null;
+    setConfirmingIdentity(true);
+    try {
+      const res = await fetch('/__worknerve_enterprise/viewer-identity', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WorkNerve-Owner-Action': '1'
+        },
+        body: JSON.stringify({ personId: cleaned })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok !== false) {
+        const returnedVi = data?.viewerIdentity && typeof data.viewerIdentity === 'object'
+          ? (data.viewerIdentity as ViewerIdentityState)
+          : (typeof data?.matched === 'boolean' && Array.isArray(data?.candidates)
+              ? (data as ViewerIdentityState)
+              : null);
+        if (mountedRef.current) {
+          if (returnedVi) {
+            setCaps(prev => (prev ? { ...prev, viewerIdentity: returnedVi } : { ok: true, viewerIdentity: returnedVi }));
+          }
+          setBanner({
+            tone: 'ok',
+            text: cleaned
+              ? msg('已确认我的业务身份，「我的工作」视角已同步更新。')
+              : msg('已清除手动指定的业务身份。')
+          });
+        }
+        await loadState(false);
+        notifyEnterpriseViewerIdentityChanged();
+        if (mountedRef.current) {
+          onViewerIdentityChanged?.();
+          onSyncCompleted?.();
+        }
+        return true;
+      }
+      if (mountedRef.current) {
+        const errMsg = data?.error?.message || data?.error || data?.reason || data?.code || `HTTP ${res.status}`;
+        setBanner({ tone: 'err', text: String(errMsg) });
+      }
+      return false;
+    } catch (err) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'err', text: err instanceof Error ? err.message : msg('操作失败') });
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setConfirmingIdentity(false);
+    }
   }
 
   async function deletePersonalLayer(layerId: string): Promise<boolean> {
@@ -1330,10 +1487,36 @@ export function useConnectionCapabilities(
 
   const savingSourceId: string | null = Object.keys(savingBySource).find(id => savingBySource[id]) ?? null;
 
+  const viewerIdentity: ViewerIdentityState | null = (() => {
+    const raw = caps?.viewerIdentity;
+    if (!raw || typeof raw !== 'object') return null;
+    const candidates: ViewerIdentityCandidate[] = Array.isArray(raw.candidates)
+      ? raw.candidates
+          .filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim().length > 0)
+          .map((c: any) => ({
+            id: String(c.id).trim(),
+            name: typeof c.name === 'string' && c.name.trim() ? c.name.trim() : String(c.id).trim(),
+            ...(typeof c.role === 'string' && c.role.trim() ? { role: c.role.trim() } : {})
+          }))
+      : [];
+    return {
+      matched: raw.matched === true,
+      confirmed: raw.confirmed === true,
+      ...(typeof raw.currentPersonId === 'string' && raw.currentPersonId.trim()
+        ? { currentPersonId: raw.currentPersonId.trim() }
+        : {}),
+      ...(typeof raw.currentDisplayName === 'string' && raw.currentDisplayName.trim()
+        ? { currentDisplayName: raw.currentDisplayName.trim() }
+        : {}),
+      candidates
+    };
+  })();
+
   return {
     overview,
     caps,
     busy,
+    confirmingIdentity,
     detectingLocalAuth,
     savingSourceId,
     savingBySource,
@@ -1354,6 +1537,7 @@ export function useConnectionCapabilities(
     canRollback,
     currentSubject,
     availableSubjects,
+    viewerIdentity,
     reachabilityMap,
     runtimeSourceById,
     sourceRows,
@@ -1393,6 +1577,8 @@ export function useConnectionCapabilities(
     switchSubject,
     runRollback,
     runLeaveSpace,
+    resetLocalData,
+    confirmViewerIdentity,
     deletePersonalLayer,
     stageInstallFromSource,
     approveStagedPull,

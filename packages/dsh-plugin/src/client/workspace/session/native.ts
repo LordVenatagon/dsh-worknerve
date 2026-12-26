@@ -314,6 +314,36 @@ function humanizeProvenanceField(field: string): string {
   return field;
 }
 
+type DataAnomalyCategory = 'wrong-status' | 'missing-item' | 'wrong-link' | 'stale-data' | 'other';
+
+async function copyTextSafely(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fallback to execCommand copy below */ }
+  try {
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function' && document.body) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const copied = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+      document.body.removeChild(ta);
+      return copied;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
 type Choice = NativeAddress & { title: string };
 type Preview = { operation: BindingAction | 'discard'; ticket: string; target?: BindingLabel };
 type BindingReply = { ok: boolean; page?: BindingPage; ticket?: string; receipt?: object };
@@ -1123,7 +1153,18 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
   }
 
   function Inspector({ target }: { target: BusinessTarget }) {
+    useLanguage(React);
     const [expanded, toggle] = React.useState(false);
+    const [anomalyOpen, setAnomalyOpen] = React.useState(false);
+    const [anomalyCategory, setAnomalyCategory] = React.useState<DataAnomalyCategory>('wrong-status');
+    const [anomalySummary, setAnomalySummary] = React.useState('');
+    const [anomalyBusy, setAnomalyBusy] = React.useState(false);
+    const [anomalyError, setAnomalyError] = React.useState<string | null>(null);
+    const [anomalyResult, setAnomalyResult] = React.useState<{
+      feedbackId: string;
+      copyableSummary: string;
+    } | null>(null);
+    const [anomalyCopyState, setAnomalyCopyState] = React.useState<'idle' | 'copied' | 'failed'>('idle');
     const liveSnap = React.useSyncExternalStore(subscribeSnapshot, getLiveSnapshot);
     const [fetchedSnap, setFetchedSnap] = React.useState<NextGenWorkspaceSnapshot | null>(null);
 
@@ -1191,6 +1232,87 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
     const uniqueProvSources = [...new Set(matchedProvenance.map(p => p.entry.source).filter(Boolean))];
 
+    const resolvedTargetMeta = (() => {
+      let title: string | undefined;
+      let sourceName: string | undefined = uniqueProvSources[0];
+      if (snap) {
+        if (target.kind === 'requirement') {
+          title = snap.requirements.find(r => r.id === target.id)?.title;
+        } else if (target.kind === 'phase') {
+          const req = snap.requirements.find(r => r.id === target.requirementId);
+          title = req?.phases.find(p => p.id === target.id)?.title;
+        } else if (target.kind === 'task') {
+          for (const req of snap.requirements) {
+            for (const ph of req.phases) {
+              const tk = ph.tasks.find(t => t.id === target.id);
+              if (tk) {
+                title = tk.title;
+                if (!sourceName && tk.reference?.source) sourceName = tk.reference.source;
+                break;
+              }
+            }
+            if (title) break;
+          }
+          if (!title && Array.isArray(snap.standaloneTasks)) {
+            const st = snap.standaloneTasks.find(t => t.id === target.id);
+            if (st) {
+              title = st.title;
+              if (!sourceName) sourceName = st.reference?.source ?? st.sourceInstanceId;
+            }
+          }
+        }
+      }
+      return { title, sourceName };
+    })();
+
+    async function submitDataAnomaly() {
+      const cleaned = anomalySummary.trim();
+      if (!cleaned || anomalyBusy) return;
+      setAnomalyBusy(true);
+      setAnomalyError(null);
+      setAnomalyCopyState('idle');
+      try {
+        const res = await fetch('/__worknerve_enterprise/feedback/report', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-WorkNerve-Owner-Action': '1'
+          },
+          cache: 'no-store',
+          body: JSON.stringify({
+            targetKind: target.kind,
+            targetId: target.id,
+            ...(resolvedTargetMeta.title ? { targetTitle: resolvedTargetMeta.title } : {}),
+            category: anomalyCategory,
+            summary: cleaned,
+            ...(resolvedTargetMeta.sourceName ? { sourceName: resolvedTargetMeta.sourceName } : {})
+          })
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && data.ok !== false) {
+          const feedbackId = typeof data.feedbackId === 'string' && data.feedbackId ? data.feedbackId : 'recorded';
+          const copyableSummary = typeof data.copyableSummary === 'string' && data.copyableSummary.trim()
+            ? data.copyableSummary
+            : `[WorkNerve] ${target.kind}/${target.id} (${anomalyCategory})`;
+          setAnomalySummary('');
+          setAnomalyResult({ feedbackId, copyableSummary });
+        } else {
+          setAnomalyError(msg('提交失败，请重试。'));
+        }
+      } catch {
+        setAnomalyError(msg('提交失败，请重试。'));
+      } finally {
+        setAnomalyBusy(false);
+      }
+    }
+
+    async function copyAnomalySummary() {
+      if (!anomalyResult?.copyableSummary) return;
+      const ok = await copyTextSafely(anomalyResult.copyableSummary);
+      setAnomalyCopyState(ok ? 'copied' : 'failed');
+    }
+
     return h('section', { className: 'wn-link-panel' },
       h('style', null, styles),
       h('button', { type: 'button', className: 'wn-locate', 'aria-expanded': expanded, 'data-associate': target.id,
@@ -1248,7 +1370,76 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
                   entry.ruleVersion.includes('@') || /^v/i.test(entry.ruleVersion)
                     ? entry.ruleVersion
                     : `v${entry.ruleVersion}`),
-                entry.conflict && h('span', { className: 'wn-prov-conflict' }, entry.conflict)))))));
+                entry.conflict && h('span', { className: 'wn-prov-conflict' }, entry.conflict)))))),
+      h('div', { className: 'wn-anomaly-wrap' },
+        h('button', {
+          type: 'button',
+          className: 'wn-anomaly-toggle',
+          'aria-expanded': anomalyOpen,
+          'data-report-data-anomaly': target.id,
+          onClick: () => {
+            setAnomalyOpen(v => !v);
+            setAnomalyError(null);
+          }
+        }, msg('反馈映射异常'), icon(h, anomalyOpen ? 'chevron-up' : 'chevron-down', 14)),
+        anomalyOpen && h('div', { className: 'wn-anomaly-form', 'data-anomaly-form': target.id },
+          h('select', {
+            className: 'wn-picker-input wn-anomaly-select',
+            value: anomalyCategory,
+            disabled: anomalyBusy,
+            'aria-label': msg('异常类别'),
+            'data-anomaly-category': '',
+            onChange: (e: any) => setAnomalyCategory(e.target.value as DataAnomalyCategory)
+          },
+            h('option', { value: 'wrong-status' }, msg('状态映射有误')),
+            h('option', { value: 'missing-item' }, msg('漏同步关联任务')),
+            h('option', { value: 'wrong-link' }, msg('关系连线错误')),
+            h('option', { value: 'stale-data' }, msg('数据未更新')),
+            h('option', { value: 'other' }, msg('其他'))),
+          h('div', { className: 'wn-anomaly-row' },
+            h('input', {
+              type: 'text',
+              className: 'wn-picker-input',
+              value: anomalySummary,
+              disabled: anomalyBusy,
+              placeholder: msg('简述看到的问题（自动脱敏，不含凭据）…'),
+              'data-anomaly-summary': '',
+              onChange: (e: any) => setAnomalySummary(e.target.value),
+              onKeyDown: (e: any) => {
+                if (e.key === 'Enter' && anomalySummary.trim() && !anomalyBusy) {
+                  e.preventDefault();
+                  void submitDataAnomaly();
+                }
+              }
+            }),
+            h('button', {
+              type: 'button',
+              className: 'wn-anomaly-submit',
+              disabled: anomalyBusy || !anomalySummary.trim(),
+              'data-anomaly-submit': '',
+              onClick: () => void submitDataAnomaly()
+            }, anomalyBusy ? msg('提交中…') : msg('提交反馈'))),
+          anomalyError && h('small', {
+            className: 'wn-anomaly-err',
+            role: 'status',
+            'data-anomaly-error': ''
+          }, anomalyError),
+          anomalyResult && h('div', {
+            className: 'wn-anomaly-done',
+            role: 'status',
+            'data-anomaly-status': anomalyResult.feedbackId
+          },
+            h('span', { className: 'wn-anomaly-done-text' }, msg('已记录反馈，可复制脱敏摘要发给维护者')),
+            h('button', {
+              type: 'button',
+              className: 'wn-anomaly-copy',
+              'data-anomaly-copy': '',
+              ...(anomalyCopyState === 'copied' ? { 'data-anomaly-copied': '' } : {}),
+              onClick: () => void copyAnomalySummary()
+            }, anomalyCopyState === 'copied' ? msg('已复制脱敏摘要') : msg('复制脱敏摘要')),
+            anomalyCopyState === 'failed' && h('div', { className: 'wn-anomaly-fallback' },
+              h('small', { className: 'wn-brief-muted' }, msg('复制失败，请手动复制下方摘要')),
+              h('pre', { className: 'wn-ctx-pre', 'data-anomaly-summary-preview': '' }, anomalyResult.copyableSummary))))));
   }
 
   type HostArtifactItem = {
@@ -2260,4 +2451,20 @@ const styles = `
 .wn-prov-src { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; opacity:.8 }
 .wn-prov-row-sub { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; opacity:.68; font-variant-numeric:tabular-nums }
 .wn-prov-conflict { color:var(--warning,#b45309); opacity:1 }
+.wn-anomaly-wrap { margin-top:8px; display:grid; gap:6px; font-size:12px }
+.wn-anomaly-toggle { display:inline-flex; align-items:center; justify-content:space-between; gap:6px; width:100%; box-sizing:border-box; padding:6px 9px; border-radius:8px; border:1px dashed color-mix(in srgb,currentColor 14%,transparent); background:transparent; color:inherit; opacity:.72; cursor:pointer; font-family:inherit; font-size:12px; font-weight:500; text-align:left }
+.wn-anomaly-toggle:hover { opacity:.96; background:color-mix(in srgb,currentColor 4%,transparent) }
+.wn-anomaly-form { display:grid; gap:6px; padding:9px 10px; border-radius:9px; border:1px solid color-mix(in srgb,currentColor 10%,transparent); background:color-mix(in srgb,currentColor 2.5%,transparent) }
+.wn-anomaly-select { font-family:inherit; font-size:12px }
+.wn-anomaly-select option { background:var(--panel,Canvas); color:var(--text,CanvasText) }
+.wn-anomaly-row { display:flex; gap:6px; align-items:center; min-width:0 }
+.wn-anomaly-row .wn-picker-input { flex:1 1 auto; min-width:0 }
+.wn-anomaly-submit { flex:none; padding:5px 10px; border-radius:7px; border:0; background:var(--accent,#0b7a6b); color:var(--on-accent,var(--paper,#fff)); cursor:pointer; font-family:inherit; font-size:12px; font-weight:560 }
+.wn-anomaly-submit:disabled { opacity:.5; cursor:not-allowed }
+.wn-anomaly-err { color:var(--danger,#c0392b); font-size:11.5px }
+.wn-anomaly-done { display:grid; gap:6px; padding:7px 9px; border-radius:8px; background:color-mix(in srgb,var(--accent,#0b7a6b) 8%,transparent); border:1px solid color-mix(in srgb,var(--accent,#0b7a6b) 20%,transparent) }
+.wn-anomaly-done-text { font-size:11.5px; line-height:1.45; color:inherit }
+.wn-anomaly-copy { justify-self:start; padding:4px 9px; border-radius:6px; border:1px solid color-mix(in srgb,var(--accent,#0b7a6b) 34%,transparent); background:transparent; color:var(--accent,#0b7a6b); cursor:pointer; font-family:inherit; font-size:11.5px; font-weight:560 }
+.wn-anomaly-copy:hover { background:color-mix(in srgb,var(--accent,#0b7a6b) 10%,transparent) }
+.wn-anomaly-fallback { display:grid; gap:4px }
 `;

@@ -5,7 +5,7 @@
 import type { CodeActivityCandidate, DeliveryRecordCandidate, DiscussionCandidate, DocumentCandidate, LinkHint, NormalizedEntityKind, RequirementCandidate, SourceTopologyInstance, TaskCandidate } from '@worknerve/contracts/adapter-sdk';
 import { buildSyncQueryForInstance, computeDynamicCalendarWindow, createSyncScheduler, deriveBaseUrlFromTopology, expandInstanceEndpoints, expandSyncUnits, type BoundSourceInstance, type CorrelationSnapshot, type MultiHopChain, type PersistentAdapterFoundation, type ResolvedRelation, type SourceSyncStateSnapshot, type StoredPersonalCredential, type SubjectGrantInfo } from '@worknerve/core/structure';
 import { detectLocalBrowserExecutable, isBrowserProfileTombstoned, launchInteractiveAuthBLogin, resolveBrowserProfileDir, silentRefreshBrowserCookies, type AuthBCapturedHostCookies } from './auth-b-login.ts';
-import { detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type LocalAuthDetectionItem, type SourceReachabilityEntry } from './local-auth-detector.ts';
+import { classifySourceNetworkError, detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type LocalAuthDetectionItem, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry } from './local-auth-detector.ts';
 
 export { buildSyncQueryForInstance, computeDynamicCalendarWindow, expandInstanceEndpoints, expandSyncUnits };
 export type { SourceSyncStateSnapshot };
@@ -191,15 +191,21 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
           subject, accessEpoch: grant.accessEpoch, generation: grant.generation, binding: primary,
           runId: `check-${++checkOpCounter}-${sourceInstanceId}`, scopeKey: sourceInstanceId, signal: ac.signal
         });
+        const probeHost = deps.topologyBySource.get(sourceInstanceId)?.allowedHosts[0] ?? sourceInstanceId;
+        const diagnosticKind: SourceReachabilityDiagnosticKind = res.ok
+          ? 'ok'
+          : res.error.code === 'unauthenticated'
+            ? 'auth-401'
+            : classifySourceNetworkError(res.error.message, probeHost).diagnosticKind;
         results.push(res.ok
           ? Object.freeze({
               sourceInstanceId, instanceId: primary.instanceId, pluginId: primary.plugin.manifest.pluginId,
-              ok: true, status: res.value.status, versionDrift: res.value.versionDrift === true,
+              ok: true, status: res.value.status, diagnosticKind, versionDrift: res.value.versionDrift === true,
               ...(res.value.serverVersion ? { serverVersion: res.value.serverVersion } : {}),
               ...(res.value.targetPlatformVersion ? { targetPlatformVersion: res.value.targetPlatformVersion } : {}),
               ...(res.value.limitations ? { limitations: res.value.limitations } : {})
             })
-          : Object.freeze({ sourceInstanceId, instanceId: primary.instanceId, pluginId: primary.plugin.manifest.pluginId, ok: false, error: res.error }));
+          : Object.freeze({ sourceInstanceId, instanceId: primary.instanceId, pluginId: primary.plugin.manifest.pluginId, ok: false, diagnosticKind, error: res.error }));
       }
     } finally { release(); }
     return { ok: true as const, subject, allOk: results.every(r => r.ok === true), results: Object.freeze(results) };
@@ -669,6 +675,75 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
     return Object.freeze({ ok: true, connectedCount, unreachableCount, pendingTokenCount, results: Object.freeze(orderedResults) });
   }
 
+  function resetSubjectSyncBackoffs(subject = deps.getDefaultSubject()): readonly string[] {
+    const resetIds: string[] = [];
+    for (const sourceInstanceId of deps.topologyBySource.keys()) {
+      scheduler.clearSourceBackoff(subject, sourceInstanceId);
+      resetIds.push(sourceInstanceId);
+    }
+    return Object.freeze(resetIds);
+  }
+
+  function stopSubjectBackgroundSync(subject = deps.getDefaultSubject()): void {
+    queuedBackgroundSyncSubjects.delete(subject);
+    if (subject === deps.getDefaultSubject()) {
+      if (scheduleTimer !== undefined) {
+        clearInterval(scheduleTimer);
+        scheduleTimer = undefined;
+      }
+      userConfiguredSchedule = false;
+      scheduler.setIntervalSec(0);
+    }
+    scheduler.clearSubjectState(subject);
+  }
+
+  async function recoverNetworkForSubject(
+    subject = deps.getDefaultSubject(),
+    options?: Readonly<{ priorReachability?: Readonly<Record<string, SourceReachabilityEntry>> }>
+  ) {
+    const priorStates = buildSourceSyncStatesPayload(subject);
+    const grant = deps.getActiveGrant(subject);
+    const priorHealthRes = grant
+      ? deps.foundation.listSourceHealth(subject, grant.accessEpoch, grant.generation)
+      : undefined;
+    const priorStaleSet = new Set(
+      (priorHealthRes?.ok ? priorHealthRes.value : [])
+        .filter(h => h.status === 'stale')
+        .map(h => h.sourceInstanceId)
+    );
+    const priorReach = options?.priorReachability ?? {};
+
+    resetSubjectSyncBackoffs(subject);
+    const reachability = await deps.checkTopologyReachability({ force: true });
+
+    const recoveredSourceIds: string[] = [];
+    for (const sourceInstanceId of deps.topologyBySource.keys()) {
+      const nowReachable = reachability[sourceInstanceId]?.reachable === true;
+      if (!nowReachable) continue;
+      const priorState = priorStates[sourceInstanceId];
+      const wasUnreachableOrFailing =
+        priorReach[sourceInstanceId]?.reachable === false ||
+        (priorState?.consecutiveFailures ?? 0) > 0 ||
+        Boolean(priorState?.inBackoff) ||
+        (priorReach[sourceInstanceId] === undefined && priorStaleSet.has(sourceInstanceId));
+      if (wasUnreachableOrFailing) {
+        recoveredSourceIds.push(sourceInstanceId);
+      }
+    }
+
+    if (recoveredSourceIds.length > 0 && !deps.isClosed() && deps.getActiveGrant(subject)) {
+      ensureAutoBackgroundSync(subject, { runNow: false });
+      triggerQuietBackgroundSync(subject, { force: true });
+      deps.notifyDataChanged(subject);
+    }
+
+    return Object.freeze({
+      ok: true as const,
+      reachability,
+      recoveredSourceIds: Object.freeze(recoveredSourceIds)
+    });
+  }
+
   function dispose(): void {
     if (scheduleTimer !== undefined) { clearInterval(scheduleTimer); scheduleTimer = undefined; }
     for (const timer of pendingBackgroundSyncTimers) clearTimeout(timer);
@@ -678,7 +753,8 @@ export function createEnterpriseSyncRunner(deps: EnterpriseSyncRunnerDeps) {
 
   return Object.freeze({
     scheduler, snapshotSyncSchedule, buildSourceSyncStatesPayload, clearSourceSyncBackoff,
-    clearSubjectSourceSyncState, updateSyncSchedule, triggerQuietBackgroundSync, ensureAutoBackgroundSync,
+    clearSubjectSourceSyncState, resetSubjectSyncBackoffs, stopSubjectBackgroundSync, recoverNetworkForSubject,
+    updateSyncSchedule, triggerQuietBackgroundSync, ensureAutoBackgroundSync,
     runCheckForSubject, runSyncForSubject, renewAuthBCookieForSource, detectLocalAuthForSubject,
     connectBatchForSubject, dispose
   });

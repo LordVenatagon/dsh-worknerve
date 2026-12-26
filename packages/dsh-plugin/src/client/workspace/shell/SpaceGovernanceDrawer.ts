@@ -76,11 +76,13 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     onGoToChat,
     onStartWorkshopChat,
     onSyncCompleted,
-    onSubjectSwitched
+    onSubjectSwitched,
+    onViewerIdentityChanged
   }: WorkshopStudioProps) {
     const state = useConnectionCapabilities(React, {
       initialWorkshopPluginActive,
-      onSyncCompleted
+      onSyncCompleted,
+      onViewerIdentityChanged
     });
     const [feedbackCategory, setFeedbackCategory] = React.useState<'personal-preference' | 'enterprise-semantic-error'>('personal-preference');
     const [perKind, setPerKind] = React.useState<PerceptionRuleKind>('mute-source');
@@ -89,6 +91,8 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const [feedbackSummary, setFeedbackSummary] = React.useState('');
     const [feedbackGroupKey, setFeedbackGroupKey] = React.useState('');
     const [confirmLeave, setConfirmLeave] = React.useState(false);
+    const [confirmResetLocal, setConfirmResetLocal] = React.useState(false);
+    const [selectedPersonId, setSelectedPersonId] = React.useState('');
     const [customSubject, setCustomSubject] = React.useState('');
     const [pullSource, setPullSource] = React.useState('');
     const [pullRegistry, setPullRegistry] = React.useState('');
@@ -200,6 +204,8 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       setFeedbackSummary('');
       setFeedbackGroupKey('');
       setConfirmLeave(false);
+      setConfirmResetLocal(false);
+      setSelectedPersonId('');
       const ok = await state.switchSubject(cleaned);
       if (ok) {
         clearSceneStorage();
@@ -341,6 +347,13 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const canSubmitFeedback = feedbackCategory === 'personal-preference'
       ? Boolean(perTarget.trim() || feedbackSummary.trim())
       : Boolean(feedbackSummary.trim());
+    const vi = state.viewerIdentity;
+    const effectivePersonId = (() => {
+      if (!vi || vi.candidates.length === 0) return '';
+      if (selectedPersonId && vi.candidates.some(c => c.id === selectedPersonId)) return selectedPersonId;
+      if (vi.currentPersonId && vi.candidates.some(c => c.id === vi.currentPersonId)) return vi.currentPersonId;
+      return vi.candidates[0]?.id ?? '';
+    })();
 
     return h('aside', {
       ref: panelRef,
@@ -418,6 +431,53 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 }
               }, msg('切换')))),
 
+          vi && vi.candidates.length > 0 && h('div', {
+            className: 'wn-sd-identity',
+            'data-viewer-identity-section': ''
+          },
+            h('div', { className: 'wn-sd-identity-head' },
+              h('strong', { className: 'wn-sd-identity-title' }, msg('我的业务身份')),
+              vi.matched && h('span', {
+                className: 'wn-sd-badge ok',
+                'data-viewer-identity-status': vi.confirmed ? 'confirmed' : 'matched'
+              }, vi.confirmed ? msg('已确认本人') : msg('已自动匹配'))),
+            vi.matched
+              ? h('div', { className: 'wn-sd-identity-status-row' },
+                  h('small', {
+                    className: 'wn-ap-muted',
+                    'data-viewer-identity-current': vi.currentPersonId ?? ''
+                  }, `${msg('当前绑定：')}${vi.currentDisplayName || vi.currentPersonId || ''}`),
+                  vi.confirmed && h('button', {
+                    type: 'button',
+                    className: 'wn-ap-text-btn',
+                    disabled: state.busy || state.confirmingIdentity,
+                    'data-clear-viewer-identity': '',
+                    onClick: () => {
+                      setSelectedPersonId('');
+                      void state.confirmViewerIdentity(null);
+                    }
+                  }, msg('恢复自动匹配')))
+              : h('small', {
+                  className: 'wn-sd-identity-unmatched',
+                  'data-viewer-identity-unmatched': ''
+                }, msg('未自动匹配，请选择本人以启用「我的工作」')),
+            h('div', { className: 'wn-ap-cred-row' },
+              h('select', {
+                value: effectivePersonId,
+                disabled: state.busy || state.confirmingIdentity,
+                'aria-label': msg('我的业务身份'),
+                'data-viewer-identity-select': '',
+                onChange: (e: any) => setSelectedPersonId(String(e.target.value ?? ''))
+              }, vi.candidates.map(c =>
+                h('option', { key: c.id, value: c.id }, c.role ? `${c.name} · ${c.role}` : c.name))),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn primary',
+                disabled: state.busy || state.confirmingIdentity || !effectivePersonId,
+                'data-confirm-viewer-identity': '',
+                onClick: () => void state.confirmViewerIdentity(effectivePersonId)
+              }, msg('确认身份')))),
+
           state.isInstalled && state.sourceRows.length > 0 && h('div', { className: 'wn-sd-batch-row' },
             h('button', {
               type: 'button',
@@ -461,10 +521,20 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                         h('div', { className: 'wn-ap-source-meta' },
                           h('strong', null, item.label),
                           evaluation.kind === 'unreachable'
-                            ? h('small', { className: 'wn-ap-source-sub warn' }, evaluation.endpointLabel)
+                            ? h('small', {
+                                className: 'wn-ap-source-sub warn',
+                                ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
+                              }, evaluation.endpointLabel)
                             : h('small', { className: 'wn-ap-source-sub' }, humanizeAuthMode(item.authMode))),
                         h('div', { className: 'wn-sd-source-actions' },
-                          evaluation.kind === 'unreachable' && h('span', { className: 'wn-ap-state-text warn' }, msg('不可达')),
+                          evaluation.kind === 'unreachable' && (
+                            evaluation.isTlsUntrustedCa
+                              ? h('span', {
+                                  className: 'wn-ap-state-text warn',
+                                  'data-tls-ca-warning': item.sourceInstanceId
+                                }, msg('证书未受信任'))
+                              : h('span', { className: 'wn-ap-state-text warn' }, msg('不可达'))
+                          ),
                           evaluation.kind === 'stale' && h('span', { className: 'wn-ap-state-text warn' }, msg('暂不可达 · 保留历史')),
                           evaluation.kind === 'healthy' && h('span', { className: 'wn-ap-state-text' }, isPublic ? msg('免凭据') : msg('正常')),
                           !isPublic && evaluation.kind === 'unreachable' && h('button', {
@@ -640,35 +710,78 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
             })()),
 
           h('div', { className: 'wn-sd-leave', 'data-adapter-governance': '' },
-            !confirmLeave
-              ? h('button', {
-                  type: 'button',
-                  className: 'wn-ap-btn danger',
-                  disabled: state.busy,
-                  'data-leave-space': '',
-                  onClick: () => setConfirmLeave(true)
-                }, msg('离开当前企业空间'))
-              : h('div', { className: 'wn-ap-row' },
-                  h('button', {
-                    type: 'button',
-                    className: 'wn-ap-btn danger-solid',
-                    disabled: state.busy,
-                    'data-confirm-leave-space': '',
-                    onClick: () => {
-                      void state.runLeaveSpace(state.currentSubject).then(ok => {
-                        if (ok) {
-                          clearSceneStorage();
-                          clearRowGroupCache();
-                          setConfirmLeave(false);
-                        }
-                      });
+            !confirmLeave && !confirmResetLocal && h('div', { className: 'wn-sd-danger-triggers' },
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn danger',
+                disabled: state.busy,
+                'data-leave-space': '',
+                onClick: () => {
+                  setConfirmResetLocal(false);
+                  setConfirmLeave(true);
+                }
+              }, msg('离开当前企业空间')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn danger',
+                disabled: state.busy,
+                'data-reset-local-data-trigger': '',
+                onClick: () => {
+                  setConfirmLeave(false);
+                  setConfirmResetLocal(true);
+                }
+              }, msg('重置本机凭据与会话'))),
+            confirmLeave && h('div', { className: 'wn-ap-row' },
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn danger-solid',
+                disabled: state.busy,
+                'data-confirm-leave-space': '',
+                onClick: () => {
+                  void state.runLeaveSpace(state.currentSubject).then(ok => {
+                    if (ok) {
+                      clearSceneStorage();
+                      clearRowGroupCache();
+                      setConfirmLeave(false);
                     }
-                  }, msg('确认退出并清理本机数据')),
-                  h('button', {
-                    type: 'button',
-                    className: 'wn-ap-btn',
-                    onClick: () => setConfirmLeave(false)
-                  }, msg('取消'))))),
+                  });
+                }
+              }, msg('确认退出并清理本机数据')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                onClick: () => setConfirmLeave(false)
+              }, msg('取消'))),
+            confirmResetLocal && h('div', {
+              className: 'wn-sd-danger-confirm',
+              role: 'alert',
+              'data-reset-local-data-confirm': ''
+            },
+              h('p', { className: 'wn-sd-danger-note' },
+                msg('将清空本机所有个人 Token、Cookie 与浏览器登录态，保留已安装的企业连接包')),
+              h('div', { className: 'wn-ap-row' },
+                h('button', {
+                  type: 'button',
+                  className: 'wn-ap-btn danger-solid',
+                  disabled: state.busy,
+                  'data-confirm-reset-local-data': '',
+                  onClick: () => {
+                    void state.resetLocalData().then(ok => {
+                      if (ok) {
+                        clearSceneStorage();
+                        clearRowGroupCache();
+                        setConfirmResetLocal(false);
+                      }
+                    });
+                  }
+                }, msg('确认彻底重置')),
+                h('button', {
+                  type: 'button',
+                  className: 'wn-ap-btn',
+                  disabled: state.busy,
+                  'data-cancel-reset-local-data': '',
+                  onClick: () => setConfirmResetLocal(false)
+                }, msg('取消')))))),
 
         // -------------------------------------------------------------------
         // Section 2 · 当前企业能力（透明视图） ([data-adapter-details-card])

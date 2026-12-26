@@ -16,6 +16,8 @@ import { createGithubWorkspace } from './map/github.ts';
 import { styles } from './styles/styles.ts';
 import { floatStyles } from './styles/floatStyles.ts';
 
+const NETWORK_RECOVERY_COOLDOWN_MS = 15_000;
+
 export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown, theme?: ThemeBridge, native?: NativeUI,
   layers?: readonly NextGenMapLayer[]) {
   const h = React.createElement;
@@ -62,6 +64,10 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const syncBaselineRunCountRef = React.useRef(0);
     const lastKnownSyncRunCountRef = React.useRef(0);
     const syncWaitStartedAtRef = React.useRef(0);
+    const adapterBadgeRef = React.useRef<AdapterTriggerBadge | undefined>(adapterBadge);
+    adapterBadgeRef.current = adapterBadge;
+    const lastNetworkRecoveryAtRef = React.useRef(0);
+    const networkRecoveryInFlightRef = React.useRef(false);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
@@ -319,6 +325,65 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         clearTimeout(timer);
       };
     }, [isEnterpriseReady, effectiveInstalledForSync, hasSyncedReadyData, stageBAwaitingSync, metaTick]);
+    // Automatic VPN / Intranet Network Recovery: quietly re-probe and resume sync when
+    // the browser comes back online or becomes visible with unreachable/stale sources (>= 15s cooldown).
+    const canAutoNetworkRecovery = isEnterpriseReady && effectiveInstalledForSync === true;
+    React.useEffect(() => {
+      if (!canAutoNetworkRecovery) return;
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (typeof window.addEventListener !== 'function' || typeof document.addEventListener !== 'function') return;
+      let cancelled = false;
+      let activeController: AbortController | null = null;
+      const runNetworkRecovery = (trigger: 'online' | 'visibilitychange') => {
+        if (cancelled || networkRecoveryInFlightRef.current) return;
+        if (trigger === 'visibilitychange') {
+          if (document.visibilityState !== 'visible') return;
+          const badge = adapterBadgeRef.current;
+          const hasDegraded = (badge?.unreachableCount ?? 0) > 0 || (badge?.staleCount ?? 0) > 0;
+          if (!hasDegraded) return;
+        }
+        const now = Date.now();
+        if (now - lastNetworkRecoveryAtRef.current < NETWORK_RECOVERY_COOLDOWN_MS) return;
+        lastNetworkRecoveryAtRef.current = now;
+        networkRecoveryInFlightRef.current = true;
+        const ac = new AbortController();
+        activeController = ac;
+        void fetch('/__worknerve_enterprise/network-recovery', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-WorkNerve-Owner-Action': '1'
+          },
+          cache: 'no-store',
+          signal: ac.signal,
+          body: JSON.stringify({ trigger })
+        })
+          .then(res => (res.ok ? res.json().catch(() => null) : null))
+          .then((body: any) => {
+            if (cancelled || ac.signal.aborted || !body || body.ok === false) return;
+            const recovered = Array.isArray(body.recoveredSourceIds) ? body.recoveredSourceIds : [];
+            if (recovered.length > 0) {
+              setMetaTick(n => n + 1);
+            }
+          })
+          .catch(() => { /* quiet background recovery; never surface noisy errors */ })
+          .finally(() => {
+            if (activeController === ac) activeController = null;
+            networkRecoveryInFlightRef.current = false;
+          });
+      };
+      const onOnline = () => runNetworkRecovery('online');
+      const onVisibilityChange = () => runNetworkRecovery('visibilitychange');
+      window.addEventListener('online', onOnline);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      return () => {
+        cancelled = true;
+        activeController?.abort();
+        window.removeEventListener('online', onOnline);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      };
+    }, [canAutoNetworkRecovery]);
     const { state, failure, pendingAction } = snapshot;
     const { control, markSeen, canRemember } = client;
     if (state === 'legacy') return h(AtlasFallback, null);
@@ -388,11 +453,19 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     };
     const handleSubjectSwitchedRef = React.useRef(handleSubjectSwitched);
     handleSubjectSwitchedRef.current = handleSubjectSwitched;
+    const handleViewerIdentityChanged = () => {
+      setMetaTick(n => n + 1);
+      void client.reconnect();
+    };
+    const handleViewerIdentityChangedRef = React.useRef(handleViewerIdentityChanged);
+    handleViewerIdentityChangedRef.current = handleViewerIdentityChanged;
     React.useEffect(() => {
       if (!isEnterpriseReady) return;
       return subscribeEnterpriseEvents(ev => {
         if (ev.type === 'subject-switched') {
           handleSubjectSwitchedRef.current();
+        } else if (ev.type === 'viewer-identity-changed') {
+          handleViewerIdentityChangedRef.current();
         } else if (ev.type === 'workflow-changed' || ev.type === 'workshop-workflow') {
           setMetaTick(n => n + 1);
         }
@@ -466,6 +539,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
             }
           : undefined,
         onStageBSyncCompleted: effectiveConsoleUrl ? handleStageBSyncCompleted : undefined,
+        onViewerIdentityChanged: effectiveConsoleUrl ? handleViewerIdentityChanged : undefined,
         onDismissWorkshop: effectiveConsoleUrl
           ? () => {
               setChecklistMode(false);
@@ -492,7 +566,8 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
                 ? openWorkshopPanel
                 : undefined,
               onSyncCompleted: () => setMetaTick(n => n + 1),
-              onSubjectSwitched: handleSubjectSwitched
+              onSubjectSwitched: handleSubjectSwitched,
+              onViewerIdentityChanged: handleViewerIdentityChanged
             })
           : null
       });

@@ -26,12 +26,66 @@ export type PersonalLayerHttpSummaryItem = Readonly<{
 export type CredentialPromptPayload = Readonly<{ requestId: string; sourceInstanceId: string; label: string; pluginId: string; authMode: string; authChannel: string; allowedHosts: readonly string[]; reason?: string }>;
 export type ApprovalRequestPayload = Readonly<{ type: 'approval-request'; approvalId: string; packageId: string; packageVersion: string; digest: string; validationReport?: AdapterValidationReport; topologyCount: number; standardsCount: number; customModulesCount: number; limitations: readonly string[] }>;
 export type EnterpriseBridgeEvent =
-  | Readonly<{ kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked' | 'subject-switched'; subject: string }>
+  | Readonly<{
+      kind: 'data-changed' | 'layers-changed' | 'granted' | 'revoked' | 'subject-switched' | 'viewer-identity-changed';
+      subject: string;
+    }>
   | Readonly<{ kind: 'seen'; subject: string; receipt: string }>
   | Readonly<{ kind: 'credential-request'; subject: string; prompt: CredentialPromptPayload }>
   | Readonly<{ kind: 'credential-resolved'; subject: string; requestId: string }>
   | Readonly<{ kind: 'approval-request'; subject: string; request: ApprovalRequestPayload }>
   | Readonly<{ kind: 'approval-resolved'; subject: string; approvalId: string; approved: boolean }>;
+
+export type ViewerIdentityCandidateHttpItem = Readonly<{
+  id: string;
+  name: string;
+  role?: string;
+}>;
+
+export type ViewerIdentityHttpPayload = Readonly<{
+  matched: boolean;
+  confirmed: boolean;
+  currentPersonId?: string;
+  currentDisplayName?: string;
+  candidates: readonly ViewerIdentityCandidateHttpItem[];
+}>;
+
+export type EverydayAnomalyFeedbackCategory =
+  | 'wrong-status'
+  | 'missing-item'
+  | 'wrong-link'
+  | 'stale-data'
+  | 'other';
+
+export type EverydayFeedbackReportHttpInput = Readonly<{
+  targetKind: string;
+  targetId: string;
+  targetTitle?: string;
+  category: EverydayAnomalyFeedbackCategory;
+  summary: string;
+  sourceName?: string;
+}>;
+
+export type EverydayFeedbackReportHttpResult =
+  | Readonly<{ ok: true; feedbackId: string; copyableSummary: string }>
+  | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
+
+export type NetworkRecoveryHttpResult =
+  | Readonly<{
+      ok: true;
+      reachability: Readonly<Record<string, SourceReachabilityEntry>>;
+      recoveredSourceIds: readonly string[];
+    }>
+  | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
+
+export type ResetLocalDataHttpResult = Readonly<{
+  ok: true;
+  reset: true;
+  clearedCredentials: number;
+  clearedEntities: number;
+  clearedLayers: number;
+  clearedBrowserProfile: boolean;
+}>;
 export type PendingApprovalEntry = {
   request: ApprovalRequestPayload; manifest: TrustedAssetPackageManifest; manifestPath?: string; workspaceCwd?: string;
   customModulesSource?: Readonly<Record<string, string>>; validationReport?: AdapterValidationReport;
@@ -197,6 +251,19 @@ export type EnterpriseHttpRouterDeps = Readonly<{
   deletePersonalLayerForSubject: (subject: string, layerId: string) =>
     | Readonly<{ ok: true; layerId: string; deleted: boolean }>
     | Readonly<{ ok: false; error: Readonly<{ code: string; message?: string }> }>;
+  buildViewerIdentityPayload: (subject: string) => ViewerIdentityHttpPayload;
+  setViewerIdentityForSubject: (
+    subject: string,
+    personId: string | null
+  ) =>
+    | Readonly<{ ok: true; viewerIdentity: ViewerIdentityHttpPayload }>
+    | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
+  recoverNetworkForSubject: (subject: string) => Promise<NetworkRecoveryHttpResult>;
+  submitEverydayFeedbackReport: (
+    subject: string,
+    input: EverydayFeedbackReportHttpInput
+  ) => EverydayFeedbackReportHttpResult;
+  resetLocalDataForSubject: (subject: string) => Promise<ResetLocalDataHttpResult>;
   snapshotMetrics: () => Readonly<Record<string, unknown>>;
   pendingCredentialPrompts: ReadonlyMap<string, { prompt: CredentialPromptPayload }>;
   pendingApprovalRequests: Map<string, PendingApprovalEntry>;
@@ -279,7 +346,8 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       const originPort = originUrl.port || defaultPort;
       const hostPort = hostUrl.port || defaultPort;
       return originPort === hostPort;
-    } catch {
+    } catch (err) {
+      void err;
       return false;
     }
   };
@@ -328,8 +396,8 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
           if (isLoopbackEquivalentOriginAndHost(new URL(referer).origin, host)) {
             return { ok: true };
           }
-        } catch {
-          /* ignore malformed referer */
+        } catch (err) {
+          void err; /* ignore malformed referer */
         }
       }
       return { ok: false, error: requireOwnerHeader ? 'Cross-origin owner action rejected' : 'Cross-origin action rejected' };
@@ -383,11 +451,13 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     }));
 
     const workshopWorkflow = deps.getCapabilitiesWorkshopWorkflow(subject);
+    const viewerIdentity = deps.buildViewerIdentityPayload(subject);
 
     if (!grant) {
       return Object.freeze({
         ok: true, authorized: false, currentSubject: subject, availableSubjects: deps.listAvailableSubjects(),
         workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys,
+        viewerIdentity,
         openFeedback, perceptionRules: Object.freeze([]), quarantines: Object.freeze(quarantines),
         hostArtifacts: Object.freeze([]), sources: Object.freeze([]),
         ...(workshopWorkflow ? { workshopWorkflow } : {}),
@@ -412,6 +482,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       return Object.freeze({
         ok: false, authorized: false, currentSubject: subject, availableSubjects: deps.listAvailableSubjects(),
         workshopPluginActive, canRollback, reachability, sourceSyncStates, availableGroupKeys,
+        viewerIdentity,
         ...(workshopWorkflow ? { workshopWorkflow } : {}),
         error: capRes.error
       });
@@ -440,6 +511,7 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
       ok: true, authorized: true, ...capRes.value, adapterDetails, currentSubject: subject,
       availableSubjects: deps.listAvailableSubjects(), workshopPluginActive, canRollback,
       reachability, sourceSyncStates, availableGroupKeys,
+      viewerIdentity,
       ...(workshopWorkflow ? { workshopWorkflow } : {}),
       openFeedback: Object.freeze(openFeedback),
       perceptionRules: Object.freeze(perceptionRules),
@@ -634,8 +706,8 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
             const reqUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
             cwd = asNonEmptyString(reqUrl.searchParams.get('cwd'));
             workspaceId = asNonEmptyString(reqUrl.searchParams.get('workspaceId'));
-          } catch {
-            /* malformed query fails closed below */
+          } catch (err) {
+            void err; /* malformed query fails closed below */
           }
           const payload = deps.getWorkshopWorkflowPayload({
             ...(cwd ? { cwd } : {}),
@@ -765,6 +837,96 @@ export function registerEnterpriseHttpRoutes(ctx: any, deps: EnterpriseHttpRoute
     if (!result.ok) return sendJson(res, { ok: false, error: result.error }, result.error.code === 'revoked' ? 403 : 400);
     deps.notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
     sendJson(res, { ok: true, ...result.value }, 200);
+  });
+
+  const VALID_ANOMALY_CATEGORIES = new Set<EverydayAnomalyFeedbackCategory>([
+    'wrong-status',
+    'missing-item',
+    'wrong-link',
+    'stale-data',
+    'other'
+  ]);
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/feedback/report`, async (body, res, subject) => {
+    const rawTargetKind = asNonEmptyString(body.targetKind) ?? 'entity';
+    const rawTargetId = typeof body.targetId === 'string' ? body.targetId.trim() : '';
+    const rawSummary = typeof body.summary === 'string' ? body.summary.trim() : '';
+    const rawCategory = asNonEmptyString(body.category);
+    if (!rawTargetId || !rawSummary) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'targetId and summary are required' } },
+        400
+      );
+    }
+    if (!rawCategory || !VALID_ANOMALY_CATEGORIES.has(rawCategory as EverydayAnomalyFeedbackCategory)) {
+      return sendJson(
+        res,
+        {
+          ok: false,
+          error: {
+            code: 'invalid-data',
+            message: 'category must be one of "wrong-status", "missing-item", "wrong-link", "stale-data", or "other"'
+          }
+        },
+        400
+      );
+    }
+    const outcome = deps.submitEverydayFeedbackReport(subject, {
+      targetKind: rawTargetKind,
+      targetId: rawTargetId,
+      ...(asNonEmptyString(body.targetTitle) ? { targetTitle: asNonEmptyString(body.targetTitle) } : {}),
+      category: rawCategory as EverydayAnomalyFeedbackCategory,
+      summary: rawSummary,
+      ...(asNonEmptyString(body.sourceName) ? { sourceName: asNonEmptyString(body.sourceName) } : {})
+    });
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    sendJson(res, outcome, 200);
+  });
+
+  registerEnterprisePostRoute(`${enterpriseBasePath}/network-recovery`, async (_body, res, subject) => {
+    const outcome = await deps.recoverNetworkForSubject(subject);
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    sendJson(res, outcome, 200);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/viewer-identity`, async (body, res, subject) => {
+    if (!Object.hasOwn(body, 'personId') || (body.personId !== null && typeof body.personId !== 'string')) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'personId must be a string or null' } },
+        400
+      );
+    }
+    const personId = body.personId === null ? null : body.personId.trim();
+    if (personId !== null && personId.length === 0) {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'personId must be a non-empty string or null' } },
+        400
+      );
+    }
+    const outcome = deps.setViewerIdentityForSubject(subject, personId);
+    if (!outcome.ok) {
+      return sendJson(res, { ok: false, error: outcome.error }, outcome.status);
+    }
+    sendJson(res, { ok: true, viewerIdentity: outcome.viewerIdentity }, 200);
+  });
+
+  registerOwnerPostRoute(`${enterpriseBasePath}/reset-local-data`, async (body, res, subject) => {
+    if (body.confirm !== 'RESET_LOCAL_DATA') {
+      return sendJson(
+        res,
+        { ok: false, error: { code: 'invalid-data', message: 'Confirmation { confirm: "RESET_LOCAL_DATA" } is required' } },
+        400
+      );
+    }
+    const outcome = await deps.resetLocalDataForSubject(subject);
+    sendJson(res, outcome, 200);
   });
 
   registerEnterprisePostRoute(`${enterpriseBasePath}/switch-subject`, async (body, res) => {

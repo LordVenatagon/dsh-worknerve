@@ -16,6 +16,7 @@ export interface StageBLoginCardProps {
   workshopPluginActive?: boolean;
   onOpenDrawer?: () => void;
   onSyncCompleted?: () => void;
+  onViewerIdentityChanged?: () => void;
 }
 
 export function createStageBLoginCard(React: WorkbenchReact) {
@@ -24,12 +25,15 @@ export function createStageBLoginCard(React: WorkbenchReact) {
   return function StageBLoginCard({
     workshopPluginActive,
     onOpenDrawer,
-    onSyncCompleted
+    onSyncCompleted,
+    onViewerIdentityChanged
   }: StageBLoginCardProps) {
     const state = useConnectionCapabilities(React, {
       initialWorkshopPluginActive: workshopPluginActive,
-      onSyncCompleted
+      onSyncCompleted,
+      onViewerIdentityChanged
     });
+    const [selectedPersonId, setSelectedPersonId] = React.useState('');
     const autoDetectAttemptedRef = React.useRef(false);
 
     // Silently probe & reuse local CLI credentials (`gh` / `glab` / `git`) once on mount
@@ -87,6 +91,14 @@ export function createStageBLoginCard(React: WorkbenchReact) {
     };
 
     const initialLoading = !state.caps && !state.overview && state.sourceRows.length === 0;
+    const vi = state.viewerIdentity;
+    const showIdentityPrompt = Boolean(vi && vi.candidates.length > 0 && !vi.matched);
+    const effectivePersonId = (() => {
+      if (!vi || vi.candidates.length === 0) return '';
+      if (selectedPersonId && vi.candidates.some(c => c.id === selectedPersonId)) return selectedPersonId;
+      if (vi.currentPersonId && vi.candidates.some(c => c.id === vi.currentPersonId)) return vi.currentPersonId;
+      return vi.candidates[0]?.id ?? '';
+    })();
 
     return h('div', {
       className: 'wn-status wn-welcome-inner wn-stageb-card',
@@ -128,10 +140,18 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                     h('div', { className: 'wn-stageb-source-meta' },
                       h('strong', { className: 'wn-stageb-source-name' }, item.label),
                       evaluation.kind === 'unreachable' &&
-                        h('small', { className: 'wn-stageb-sub warn' }, evaluation.endpointLabel)),
+                        h('small', {
+                          className: 'wn-stageb-sub warn',
+                          ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
+                        }, evaluation.endpointLabel)),
                     evaluation.kind === 'unreachable'
                       ? h('div', { className: 'wn-stageb-actions' },
-                          h('span', { className: 'wn-stageb-state warn' }, msg('不可达')),
+                          evaluation.isTlsUntrustedCa
+                            ? h('span', {
+                                className: 'wn-stageb-state warn',
+                                'data-tls-ca-warning': item.sourceInstanceId
+                              }, msg('证书未受信任'))
+                            : h('span', { className: 'wn-stageb-state warn' }, msg('不可达')),
                           !isPublic && h('button', {
                             type: 'button',
                             className: 'wn-stageb-override',
@@ -179,6 +199,32 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                               isPublic ? msg('免凭据') : msg('正常'))),
                   showForm && renderInlineCredentialForm(item, isBrowserAuth));
               })),
+
+      showIdentityPrompt && vi && h('div', {
+        className: 'wn-stageb-identity',
+        'data-viewer-identity-section': '',
+        'data-stageb-identity-picker': ''
+      },
+        h('span', {
+          className: 'wn-stageb-identity-label',
+          title: msg('未自动匹配，请选择本人以启用「我的工作」')
+        }, msg('确认我的业务身份')),
+        h('select', {
+          className: 'wn-stageb-select',
+          value: effectivePersonId,
+          disabled: state.busy || state.confirmingIdentity,
+          'aria-label': msg('确认我的业务身份'),
+          'data-viewer-identity-select': '',
+          onChange: (e: any) => setSelectedPersonId(String(e.target.value ?? ''))
+        }, vi.candidates.map(c =>
+          h('option', { key: c.id, value: c.id }, c.role ? `${c.name} · ${c.role}` : c.name))),
+        h('button', {
+          type: 'button',
+          className: 'wn-stageb-login-btn',
+          disabled: state.busy || state.confirmingIdentity || !effectivePersonId,
+          'data-confirm-viewer-identity': '',
+          onClick: () => void state.confirmViewerIdentity(effectivePersonId)
+        }, msg('确认身份'))),
 
       (state.actionableAuthCount >= 1 || Boolean(onOpenDrawer)) && h('div', { className: 'wn-stageb-foot' },
         state.actionableAuthCount >= 1 && h('button', {

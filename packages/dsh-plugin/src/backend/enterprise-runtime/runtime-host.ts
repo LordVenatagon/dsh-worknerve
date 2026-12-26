@@ -8,18 +8,24 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, validateAssetPackageManifest, validateCustomLayerSpec, type AdapterPlugin, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
+import { findForbiddenSecretPath, isValidSha256Digest, normalizeWorkshopWorkspacePath, scrubSecretText, validateAssetPackageManifest, validateCustomLayerSpec, type AdapterPlugin, type AdapterValidationReport, type CustomLayerFilter, type CustomLayerPresentation, type CustomLayerSpec, type FeedbackTriageEntry, type SessionBindingRecord, type SourceTopologyInstance, type TrustedAssetPackageManifest, type WorkshopWorkspaceRecord } from '@worknerve/contracts/adapter-sdk';
 import type { AskMapSetupCard, AskMapSetupPlatformItem, NextGenHostArtifact, VerifiedSession } from '@worknerve/contracts/nextgen';
 import { analyzeSetupIntent, assembleEnterpriseSubstrate, buildMemberOnboardingChecklist, buildSetupAssemblyInput, compileDeclarativeEndpoints, createConfluencePlugin, createGitHubPlugin, createGitLabPlugin, createICalendarPlugin, createJenkinsPlugin, createMattermostPlugin, createUnifiedBusinessContext, deriveBaseUrlFromTopology, evaluateKnowledgeGuardTransition, openPersistentAdapterFoundation, planWorkshopUpdate, projectCustomLayers, projectEnterpriseToNextGen, resolveConfiguredPortalPlugins, validateSafeRollback, type BoundSourceInstance, type BusinessCapabilitiesReport, type BusinessEvidenceResult, type BusinessTraverseOptions, type BusinessTraverseResult, type EnterpriseNextGenProjection, type EnterpriseScheduleHistoryEntry, type HttpOperationEndpoint, type LocalCliProbeStatus, type MemberLocalCapabilities, type MemberOnboardingChecklist, type ParsedPlatformHint, type PersistentAdapterFoundation, type ProjectedContextAssets, type RollbackHistoryEntry, type RollbackValidationResult, type SubjectGrantInfo, type SubmitBusinessFeedbackInput, type SubmitBusinessFeedbackResult, type UnifiedBusinessContextService, type UnifiedBusinessQueryOptions, type UnifiedBusinessQueryResult, type WorkshopUpdatePlan } from '@worknerve/core/structure';
 import { parseIcsWithIcalJs } from '../icalendar.ts';
 import { registerTurnTool } from '../native-agent.ts';
-import type { AuthBCapturedHostCookies } from './auth-b-login.ts';
+import { purgeBrowserProfileSafe, resolveBrowserProfileDir, type AuthBCapturedHostCookies } from './auth-b-login.ts';
 import { checkAdapterSdkCompatibility, createEnterpriseAssetLifecycle, FORBIDDEN_APPROVER_RE, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type DynamicWorkshopBridge, type InstallFromSourceInput, type InstallFromSourceResult, type PersistedSessionBindingRecord } from './asset-lifecycle.ts';
-import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
-import { createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
+import { enterpriseBasePath, registerEnterpriseHttpRoutes, SAFE_SUBJECT_RE, type ApprovalRequestPayload, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type NetworkRecoveryHttpResult, type PendingApprovalEntry, type PersonalLayerHttpSummaryItem, type ResetLocalDataHttpResult, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopRepoCandidateSummary, type WorkshopWorkflowHttpPayload, type WorkshopWorkflowSummaryHttpPayload, type WorkshopWorkspacesHttpPayload } from './enterprise-http-router.ts';
+import { classifySourceNetworkError, createCompositeEnterpriseTransport, createReachabilityChecker, createWorkspaceGitInspector, defaultFsOps, defaultPathOps, detectSingleTokenSourceCredential, TLS_UNTRUSTED_CA_REASON, type BatchConnectResultItem, type HostFsOps, type HostPathOps, type LocalAuthDetectionItem, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type WorkspaceGitActivity, type WorkspaceGitInfo } from './local-auth-detector.ts';
 import { createEnterpriseSyncRunner, summarizeCorrelationGraph, type MultiHopChainSummary, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput } from './sync-runner.ts';
 
-export { checkAdapterSdkCompatibility, enterpriseBasePath, summarizeCorrelationGraph, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CredentialPromptPayload, type EnterpriseBridgeEvent, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type PersistedSessionBindingRecord, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+export { checkAdapterSdkCompatibility, classifySourceNetworkError, enterpriseBasePath, summarizeCorrelationGraph, TLS_UNTRUSTED_CA_REASON, WORKNERVE_ADAPTER_SDK_VERSION, type AdapterSdkCompatibilityResult, type ApprovalRequestPayload, type BatchConnectResultItem, type CredentialPromptPayload, type EnterpriseBridgeEvent, type EverydayAnomalyFeedbackCategory, type EverydayFeedbackReportHttpInput, type EverydayFeedbackReportHttpResult, type HostFsOps, type HostPathOps, type InstallFromSourceInput, type InstallFromSourceResult, type LocalAuthDetectionItem, type MultiHopChainSummary, type NetworkRecoveryHttpResult, type PersistedSessionBindingRecord, type ResetLocalDataHttpResult, type SourceReachabilityDiagnosticKind, type SourceReachabilityEntry, type SourceSyncStateSnapshot, type SummarizedCorrelationGraph, type ViewerIdentityCandidateHttpItem, type ViewerIdentityHttpPayload, type WorkshopProbePortalInput, type WorkspaceGitActivity, type WorkspaceGitInfo };
+
+export type ConfirmedSubjectViewerIdentity = Readonly<{
+  personId: string;
+  displayName?: string;
+  confirmedAt: string;
+}>;
 
 export type PersonalLayerSummaryItem = PersonalLayerHttpSummaryItem;
 
@@ -124,6 +130,15 @@ export type EnterpriseWorkbenchBridge = Readonly<{
     | { ok: true; layerId: string; deleted: boolean }
     | { ok: false; error: Readonly<{ code: string; message?: string }> }
   >;
+  getConfirmedViewerIdentity(subject?: string): ConfirmedSubjectViewerIdentity | undefined;
+  getViewerIdentity(subject?: string): ViewerIdentityHttpPayload;
+  setViewerIdentity(
+    personId: string | null,
+    subject?: string
+  ):
+    | Readonly<{ ok: true; viewerIdentity: ViewerIdentityHttpPayload }>
+    | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }>;
+  resetLocalData(subject?: string): Promise<ResetLocalDataHttpResult>;
 }>;
 
 export type BundledSkillFrontmatter = Readonly<{ name: string; description: string; role?: string; sdkVersion?: string; assetRevision?: string; metadata: Readonly<Record<string, string>> }>;
@@ -1249,7 +1264,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (subject) cachedWorkspaceBySubject.delete(subject); else cachedWorkspaceBySubject.clear();
     };
     const notifyBridge = (event: EnterpriseBridgeEvent) => {
-      if (event.kind === 'data-changed' || event.kind === 'layers-changed' || event.kind === 'granted' || event.kind === 'revoked' || event.kind === 'subject-switched' || event.kind === 'seen') {
+      if (event.kind === 'data-changed' || event.kind === 'layers-changed' || event.kind === 'granted' || event.kind === 'revoked' || event.kind === 'subject-switched' || event.kind === 'viewer-identity-changed' || event.kind === 'seen') {
         bumpDataEpoch(event.kind === 'subject-switched' ? undefined : event.subject);
       }
       for (const listener of [...bridgeListeners]) { try { listener(event); } catch (e) { void e; } }
@@ -1548,6 +1563,527 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       if (!del.ok) return Object.freeze({ ok: false as const, error: del.error });
       if (del.value.deleted) notifyBridge(Object.freeze({ kind: 'data-changed', subject: subj }));
       return Object.freeze({ ok: true as const, layerId: cleanId, deleted: del.value.deleted });
+    };
+
+    type Batch2FoundationMethods = Readonly<{
+      getSubjectViewerIdentity?: (
+        subject: string
+      ) => Readonly<{ personId: string; displayName?: string | null; confirmedAt: string }> | undefined;
+      setSubjectViewerIdentity?: (
+        subject: string,
+        personId: string,
+        displayName?: string
+      ) => Readonly<{ personId: string; displayName?: string | null; confirmedAt: string }>;
+      clearSubjectViewerIdentity?: (subject: string) => boolean;
+      resetLocalSubjectData?: (
+        subject: string
+      ) => Readonly<{
+        clearedCredentials: number;
+        clearedEntities: number;
+        clearedLayers: number;
+        clearedSeen?: number;
+        clearedIdentity?: boolean;
+      }>;
+      recordFeedbackTriage?: (record: FeedbackTriageEntry) => unknown;
+    }>;
+    const foundationExt = foundation as unknown as Batch2FoundationMethods;
+    const fallbackViewerIdentities = new Map<string, ConfirmedSubjectViewerIdentity>();
+
+    const queryWorkspaceCached = (
+      subject = activeSubject,
+      options?: UnifiedBusinessQueryOptions
+    ): Readonly<{ ok: true; result: UnifiedBusinessQueryResult }> | Readonly<{ ok: false; reason: 'revoked' | 'unavailable' }> => {
+      if (closed) return { ok: false as const, reason: 'unavailable' as const };
+      const g = getActiveGrant(subject);
+      if (!g) return { ok: false as const, reason: 'revoked' as const };
+      const cached = cachedWorkspaceBySubject.get(subject);
+      if (!options && cached && cached.dataEpoch === dataEpoch && cached.generation === g.generation) {
+        return { ok: true as const, result: cached.result };
+      }
+      const res = businessContext.queryWorkspace(subject, g.accessEpoch, g.generation, options);
+      if (!res.ok) return { ok: false as const, reason: 'revoked' as const };
+      if (!options) cachedWorkspaceBySubject.set(subject, { dataEpoch, generation: g.generation, result: res.value });
+      return { ok: true as const, result: res.value };
+    };
+
+    const getConfirmedViewerIdentity = (subject = activeSubject): ConfirmedSubjectViewerIdentity | undefined => {
+      if (closed || !getActiveGrant(subject)) return undefined;
+      const raw =
+        typeof foundationExt.getSubjectViewerIdentity === 'function'
+          ? foundationExt.getSubjectViewerIdentity(subject)
+          : fallbackViewerIdentities.get(subject);
+      if (!raw || typeof raw.personId !== 'string' || raw.personId.trim().length === 0) return undefined;
+      const displayName = typeof raw.displayName === 'string' && raw.displayName.trim().length > 0
+        ? raw.displayName.trim()
+        : undefined;
+      return Object.freeze({
+        personId: raw.personId.trim(),
+        ...(displayName ? { displayName } : {}),
+        confirmedAt: typeof raw.confirmedAt === 'string' && raw.confirmedAt ? raw.confirmedAt : nowIso()
+      });
+    };
+
+    const collectEligibleAuthorizedPeople = (
+      subject: string,
+      grant: SubjectGrantInfo,
+      snapshot: UnifiedBusinessQueryResult['snapshot'],
+      confirmedPersonId?: string
+    ) => {
+      const realActorRefsLower = new Set<string>();
+      const gr = foundation.querySubjectGraph(subject, grant.accessEpoch, grant.generation);
+      if (gr.ok) {
+        const pushActor = (raw: string | undefined) => {
+          if (typeof raw === 'string' && raw.trim().length > 0) realActorRefsLower.add(raw.trim().toLowerCase());
+        };
+        for (const r of gr.value.requirements) pushActor(r.ownerRef);
+        for (const t of gr.value.tasks) pushActor(t.ownerRef);
+        for (const t of gr.value.standaloneTasks) pushActor(t.ownerRef);
+        for (const d of gr.value.documents ?? []) pushActor(d.author);
+        for (const disc of gr.value.discussions ?? []) pushActor(disc.author);
+        for (const c of gr.value.codeActivities) pushActor(c.authorRef);
+      }
+      const referencedPersonIds = new Set<string>();
+      for (const req of snapshot.requirements) {
+        for (const phase of req.phases) {
+          for (const task of phase.tasks) {
+            for (const oid of task.ownerIds) referencedPersonIds.add(oid);
+          }
+        }
+      }
+      for (const st of snapshot.standaloneTasks ?? []) {
+        for (const oid of st.ownerIds) referencedPersonIds.add(oid);
+      }
+      for (const edge of snapshot.edges) {
+        referencedPersonIds.add(edge.from);
+        referencedPersonIds.add(edge.to);
+      }
+      const subjLower = subject.trim().toLowerCase();
+      return snapshot.people.filter(p => {
+        const nameLower = (p.name || '').trim().toLowerCase();
+        if (confirmedPersonId && p.id === confirmedPersonId) return true;
+        if (referencedPersonIds.has(p.id)) return true;
+        if (nameLower && realActorRefsLower.has(nameLower)) return true;
+        return Boolean(nameLower && nameLower !== subjLower);
+      });
+    };
+
+    const buildViewerIdentityPayload = (subject = activeSubject): ViewerIdentityHttpPayload => {
+      if (closed) {
+        return Object.freeze({ matched: false, confirmed: false, candidates: Object.freeze([]) });
+      }
+      const grant = getActiveGrant(subject);
+      if (!grant) {
+        return Object.freeze({ matched: false, confirmed: false, candidates: Object.freeze([]) });
+      }
+      const queried = queryWorkspaceCached(subject);
+      if (!queried.ok) {
+        return Object.freeze({ matched: false, confirmed: false, candidates: Object.freeze([]) });
+      }
+      const snapshot = queried.result.snapshot;
+      const confirmedRec = getConfirmedViewerIdentity(subject);
+      const confirmedInPeople = confirmedRec
+        ? snapshot.people.find(p => p.id === confirmedRec.personId)
+        : undefined;
+      const validConfirmed = Boolean(confirmedRec && (confirmedInPeople || snapshot.people.length === 0));
+      const eligiblePeople = collectEligibleAuthorizedPeople(
+        subject,
+        grant,
+        snapshot,
+        validConfirmed ? confirmedRec?.personId : undefined
+      );
+      const candidates: readonly ViewerIdentityCandidateHttpItem[] = Object.freeze(
+        eligiblePeople.map(p =>
+          Object.freeze({
+            id: p.id,
+            name: p.name || p.id,
+            ...(p.role ? { role: p.role } : {})
+          })
+        )
+      );
+
+      if (validConfirmed && confirmedRec) {
+        const displayName = confirmedRec.displayName || confirmedInPeople?.name || confirmedRec.personId;
+        return Object.freeze({
+          matched: true,
+          confirmed: true,
+          currentPersonId: confirmedRec.personId,
+          currentDisplayName: displayName,
+          candidates
+        });
+      }
+
+      const subjLower = subject.trim().toLowerCase();
+      const subjSlugId = `p-${subjLower.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`;
+      const autoMatched = eligiblePeople.find(p => {
+        const idLower = p.id.trim().toLowerCase();
+        const nameLower = (p.name || '').trim().toLowerCase();
+        return idLower === subjLower || nameLower === subjLower || idLower === subjSlugId;
+      });
+      if (autoMatched) {
+        return Object.freeze({
+          matched: true,
+          confirmed: false,
+          currentPersonId: autoMatched.id,
+          currentDisplayName: autoMatched.name || autoMatched.id,
+          candidates
+        });
+      }
+
+      return Object.freeze({
+        matched: false,
+        confirmed: false,
+        candidates
+      });
+    };
+
+    const setViewerIdentityForSubject = (
+      subject: string,
+      personId: string | null
+    ):
+      | Readonly<{ ok: true; viewerIdentity: ViewerIdentityHttpPayload }>
+      | Readonly<{ ok: false; status: number; error: Readonly<{ code: string; message: string }> }> => {
+      if (closed) {
+        return Object.freeze({
+          ok: false as const,
+          status: 503,
+          error: Object.freeze({ code: 'unavailable', message: 'Host closed' })
+        });
+      }
+      const grant = getActiveGrant(subject);
+      if (!grant) {
+        return Object.freeze({
+          ok: false as const,
+          status: 403,
+          error: Object.freeze({ code: 'revoked', message: `Subject ${subject} is not authorized` })
+        });
+      }
+
+      if (personId === null) {
+        if (typeof foundationExt.clearSubjectViewerIdentity === 'function') {
+          foundationExt.clearSubjectViewerIdentity(subject);
+        }
+        fallbackViewerIdentities.delete(subject);
+        notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+        notifyBridge(Object.freeze({ kind: 'viewer-identity-changed', subject }));
+        return Object.freeze({
+          ok: true as const,
+          viewerIdentity: buildViewerIdentityPayload(subject)
+        });
+      }
+
+      const cleanId = personId.trim();
+      if (!cleanId) {
+        return Object.freeze({
+          ok: false as const,
+          status: 400,
+          error: Object.freeze({ code: 'invalid-data', message: 'personId must be a non-empty string or null' })
+        });
+      }
+      const queried = queryWorkspaceCached(subject);
+      if (!queried.ok) {
+        return Object.freeze({
+          ok: false as const,
+          status: 403,
+          error: Object.freeze({ code: 'revoked', message: `Subject ${subject} is not authorized` })
+        });
+      }
+      const eligiblePeople = collectEligibleAuthorizedPeople(subject, grant, queried.result.snapshot);
+      const matchedPerson =
+        eligiblePeople.find(p => p.id === cleanId) ??
+        queried.result.snapshot.people.find(p => p.id === cleanId);
+      if (!matchedPerson) {
+        return Object.freeze({
+          ok: false as const,
+          status: 400,
+          error: Object.freeze({
+            code: 'invalid-data',
+            message: `Person "${cleanId}" does not exist in authorized workspace people`
+          })
+        });
+      }
+      const displayName = (matchedPerson.name || matchedPerson.id).trim();
+      if (typeof foundationExt.setSubjectViewerIdentity === 'function') {
+        foundationExt.setSubjectViewerIdentity(subject, matchedPerson.id, displayName);
+      } else {
+        fallbackViewerIdentities.set(
+          subject,
+          Object.freeze({ personId: matchedPerson.id, displayName, confirmedAt: nowIso() })
+        );
+      }
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+      notifyBridge(Object.freeze({ kind: 'viewer-identity-changed', subject }));
+      return Object.freeze({
+        ok: true as const,
+        viewerIdentity: buildViewerIdentityPayload(subject)
+      });
+    };
+
+    const ANOMALY_CATEGORY_META: Readonly<
+      Record<EverydayAnomalyFeedbackCategory, Readonly<{ zhLabel: string; ed07Category: string }>>
+    > = Object.freeze({
+      'wrong-status': Object.freeze({ zhLabel: '状态映射有误', ed07Category: 'enterprise-semantic-error' }),
+      'missing-item': Object.freeze({ zhLabel: '漏同步关联任务', ed07Category: 'mapping-drift' }),
+      'wrong-link': Object.freeze({ zhLabel: '关系连线错误', ed07Category: 'correlation-error' }),
+      'stale-data': Object.freeze({ zhLabel: '数据未更新', ed07Category: 'mapping-drift' }),
+      other: Object.freeze({ zhLabel: '其他', ed07Category: 'enterprise-semantic-error' })
+    });
+
+    const scrubFeedbackText = (raw: string | undefined, maxChars: number): string => {
+      if (typeof raw !== 'string') return '';
+      const urlSanitized = raw.replace(/https?:\/\/[^\s"'<>)`]+/gi, rawUrl => {
+        try {
+          const parsed = new URL(rawUrl);
+          parsed.username = '';
+          parsed.password = '';
+          for (const [k] of [...parsed.searchParams.entries()]) {
+            const norm = k.toLowerCase().replace(/[^a-z0-9]/g, '');
+            if (/(?:token|secret|password|passwd|cookie|authorization|privatekey|credential|apikey|sessionid|sig|key|auth|jwt|bearer|pat)/.test(norm)) {
+              parsed.searchParams.set(k, '[REDACTED]');
+            }
+          }
+          return parsed.toString();
+        } catch (err) {
+          void err;
+          return rawUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/i, '$1');
+        }
+      });
+      const scrubbed = scrubSecretText(urlSanitized).replace(/[\r\n\t]+/g, ' ').trim();
+      if (!scrubbed) return '';
+      const pts = Array.from(scrubbed);
+      return pts.length <= maxChars ? pts.join('') : pts.slice(0, maxChars).join('');
+    };
+
+    const submitEverydayFeedbackReport = (
+      subject: string,
+      input: EverydayFeedbackReportHttpInput
+    ): EverydayFeedbackReportHttpResult => {
+      if (closed) {
+        return Object.freeze({
+          ok: false as const,
+          status: 503,
+          error: Object.freeze({ code: 'unavailable', message: 'Host closed' })
+        });
+      }
+      const grant = getActiveGrant(subject);
+      if (!grant) {
+        return Object.freeze({
+          ok: false as const,
+          status: 403,
+          error: Object.freeze({ code: 'revoked', message: `Subject ${subject} is not authorized` })
+        });
+      }
+      const catMeta = ANOMALY_CATEGORY_META[input.category];
+      if (!catMeta) {
+        return Object.freeze({
+          ok: false as const,
+          status: 400,
+          error: Object.freeze({ code: 'invalid-data', message: 'Invalid anomaly feedback category' })
+        });
+      }
+
+      const cleanTargetKind = scrubFeedbackText(input.targetKind, 64);
+      const cleanTargetId = scrubFeedbackText(input.targetId, 160);
+      const cleanSummary = scrubFeedbackText(input.summary, 400);
+      const cleanTargetTitle = input.targetTitle ? scrubFeedbackText(input.targetTitle, 180) : '';
+      let cleanSourceName = input.sourceName ? scrubFeedbackText(input.sourceName, 120) : '';
+
+      if (!cleanTargetKind || !cleanTargetId || !cleanSummary) {
+        return Object.freeze({
+          ok: false as const,
+          status: 400,
+          error: Object.freeze({ code: 'invalid-data', message: 'targetKind, targetId, and summary must be non-empty' })
+        });
+      }
+
+      let inferredGroupKey: string | null = null;
+      const ev = businessContext.evidence(subject, grant.accessEpoch, grant.generation, cleanTargetId);
+      if (ev.ok) {
+        if (ev.value.groupKey) inferredGroupKey = scrubFeedbackText(ev.value.groupKey, 120) || null;
+        if (!cleanSourceName && ev.value.sourceInstanceId) {
+          const topo = topologyBySource.get(ev.value.sourceInstanceId);
+          cleanSourceName = scrubFeedbackText(topo?.label || ev.value.sourceInstanceId, 120);
+        }
+      }
+
+      const createdAt = nowIso();
+      const feedbackId = `fb-${globalThis.crypto.randomUUID().slice(0, 12)}`;
+      const pkg = foundation.assets.getEnterprisePackage();
+      const adapterRef = pkg
+        ? `${scrubFeedbackText(pkg.manifest.packageId, 80)}@${scrubFeedbackText(pkg.manifest.packageVersion, 40)} (${pkg.digest.slice(0, 19)})`
+        : 'uninstalled';
+
+      const sanitizedDetail = scrubSecretText(
+        [
+          `anomalyCategory=${input.category}`,
+          `targetKind=${cleanTargetKind}`,
+          `targetId=${cleanTargetId}`,
+          ...(cleanTargetTitle ? [`targetTitle=${cleanTargetTitle}`] : []),
+          ...(cleanSourceName ? [`source=${cleanSourceName}`] : []),
+          `adapter=${adapterRef}`,
+          `summary=${cleanSummary}`
+        ].join(' | ')
+      );
+
+      const entry: FeedbackTriageEntry = Object.freeze({
+        feedbackId,
+        subject: '[anonymous]',
+        category: catMeta.ed07Category,
+        targetId: cleanTargetId,
+        groupKey: inferredGroupKey,
+        summary: scrubSecretText(`[${catMeta.zhLabel}] ${cleanSummary}`).slice(0, 240),
+        sanitizedDetail,
+        status: 'open',
+        createdAt,
+        resolvedAt: null,
+        resolutionNote: null
+      });
+
+      if (typeof foundationExt.recordFeedbackTriage === 'function') {
+        foundationExt.recordFeedbackTriage(entry);
+      } else {
+        foundation.saveFeedbackRecord(entry);
+      }
+
+      const targetLine = cleanTargetTitle
+        ? `\`[${cleanTargetKind}]\` \`${cleanTargetId}\` — ${cleanTargetTitle}`
+        : `\`[${cleanTargetKind}]\` \`${cleanTargetId}\``;
+      const mdLines = [
+        `### WorkNerve 映射异常反馈 (\`${feedbackId}\`)`,
+        `- **Adapter**: \`${adapterRef}\``,
+        `- **异常类别**: ${catMeta.zhLabel} (\`${input.category}\` · ED-07 \`${catMeta.ed07Category}\`)`,
+        `- **目标对象**: ${targetLine}`,
+        ...(cleanSourceName ? [`- **数据来源**: \`${cleanSourceName}\``] : []),
+        ...(inferredGroupKey ? [`- **规则组**: \`${inferredGroupKey}\``] : []),
+        `- **问题描述**: ${cleanSummary}`,
+        `- **记录时间**: \`${createdAt}\``
+      ];
+      const copyableSummary = scrubSecretText(mdLines.join('\n'));
+
+      notifyBridge(Object.freeze({ kind: 'data-changed', subject }));
+      return Object.freeze({
+        ok: true as const,
+        feedbackId,
+        copyableSummary
+      });
+    };
+
+    const recoverNetworkForSubject = async (subject = activeSubject): Promise<NetworkRecoveryHttpResult> => {
+      if (closed) {
+        return Object.freeze({
+          ok: false as const,
+          status: 503,
+          error: Object.freeze({ code: 'unavailable', message: 'Host closed' })
+        });
+      }
+      if (isExplicitlyRevoked(subject)) {
+        return Object.freeze({
+          ok: false as const,
+          status: 403,
+          error: Object.freeze({ code: 'revoked', message: `Subject ${subject} is revoked` })
+        });
+      }
+      return syncRunner.recoverNetworkForSubject(subject, {
+        priorReachability: reachabilityChecker.getLastReachability()
+      });
+    };
+
+    const purgeSubjectBrowserProfileVerified = async (subject: string): Promise<boolean> => {
+      const root = pathOps.resolve(browserProfilesRootDir);
+      let profileDir: string;
+      try {
+        profileDir = resolveBrowserProfileDir(root, subject);
+      } catch (err) {
+        void err;
+        return false;
+      }
+      if (profileDir === root || !isCanonicalPathContained(root, profileDir, pathOps.sep)) {
+        return false;
+      }
+      try {
+        const rootStat = fsOps.lstatSync(root);
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+      } catch (err) {
+        void err;
+        return false;
+      }
+      let profileStat: ReturnType<HostFsOps['lstatSync']> | undefined;
+      try {
+        profileStat = fsOps.lstatSync(profileDir);
+      } catch (err) {
+        void err;
+        profileStat = undefined;
+      }
+      if (!profileStat) return false;
+      if (profileStat.isSymbolicLink() || !profileStat.isDirectory()) {
+        return false;
+      }
+      try {
+        const canonicalRoot = fsOps.realpathSync(root);
+        const canonicalProfile = fsOps.realpathSync(profileDir);
+        if (canonicalProfile === canonicalRoot || !isCanonicalPathContained(canonicalRoot, canonicalProfile, pathOps.sep)) {
+          return false;
+        }
+      } catch (err) {
+        void err;
+        return false;
+      }
+      const outcome = await purgeBrowserProfileSafe(root, subject);
+      return outcome.purged || outcome.tombstoned;
+    };
+
+    const resetLocalDataForSubject = async (subject = activeSubject): Promise<ResetLocalDataHttpResult> => {
+      syncRunner.stopSubjectBackgroundSync(subject);
+      for (const c of [...activeControllers]) {
+        try { c.abort(); } catch (e) { void e; }
+      }
+      clearSubjectCookies(subject);
+      fallbackViewerIdentities.delete(subject);
+      for (const [reqId, entry] of [...pendingCredentialPrompts.entries()]) {
+        pendingCredentialPrompts.delete(reqId);
+        clearTimeout(entry.timer);
+        notifyBridge(Object.freeze({ kind: 'credential-resolved', subject, requestId: reqId }));
+        entry.resolve({ ok: false, cancelled: true, reason: 'local-data-reset' });
+      }
+
+      let clearedCredentials = 0;
+      let clearedEntities = 0;
+      let clearedLayers = 0;
+      if (typeof foundationExt.resetLocalSubjectData === 'function') {
+        const counts = foundationExt.resetLocalSubjectData(subject);
+        clearedCredentials = counts.clearedCredentials;
+        clearedEntities = counts.clearedEntities;
+        clearedLayers = counts.clearedLayers;
+      } else {
+        const prevCreds = foundation.listCredentialStatus(subject);
+        clearedCredentials = Object.keys(prevCreds).length;
+        const g = getActiveGrant(subject);
+        if (g) {
+          const gr = foundation.querySubjectGraph(subject, g.accessEpoch, g.generation);
+          if (gr.ok) {
+            clearedEntities =
+              gr.value.requirements.length +
+              gr.value.tasks.length +
+              gr.value.codeActivities.length +
+              gr.value.deliveryRecords.length +
+              (gr.value.documents?.length ?? 0) +
+              (gr.value.discussions?.length ?? 0);
+          }
+          const lr = foundation.listPersonalLayers(subject, g.accessEpoch, g.generation);
+          if (lr.ok) clearedLayers = lr.value.length;
+        }
+        foundation.revokeSubject(subject);
+      }
+
+      const clearedBrowserProfile = await purgeSubjectBrowserProfileVerified(subject);
+      notifyBridge(Object.freeze({ kind: 'revoked', subject }));
+      return Object.freeze({
+        ok: true as const,
+        reset: true as const,
+        clearedCredentials,
+        clearedEntities,
+        clearedLayers,
+        clearedBrowserProfile
+      });
     };
 
     const computeSubjectWorkflowRuntimeFacts = (workspaceCwd: string | undefined, subject = activeSubject) => {
@@ -1881,7 +2417,15 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       notifyBridge(Object.freeze({ kind: 'seen', subject: subj, receipt: explicitReceipt ?? `${targetKey}@${res.value.seenRevision}` }));
       return Object.freeze({ ok: true, seenRevision: res.value.seenRevision });
     };
-    const leaveSpaceBase = (subject: string) => { businessContext.leaveSpace(subject); syncRunner.clearSubjectSourceSyncState(subject); clearSubjectCookies(subject); };
+    const leaveSpaceBase = (subject: string) => {
+      if (typeof foundationExt.clearSubjectViewerIdentity === 'function') {
+        try { foundationExt.clearSubjectViewerIdentity(subject); } catch (e) { void e; }
+      }
+      fallbackViewerIdentities.delete(subject);
+      businessContext.leaveSpace(subject);
+      syncRunner.clearSubjectSourceSyncState(subject);
+      clearSubjectCookies(subject);
+    };
     const leaveSpaceSync = (subject = activeSubject) => { leaveSpaceBase(subject); lifecycle.purgeSubjectBrowserProfileSync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
     const leaveSpaceAsync = async (subject = activeSubject) => { leaveSpaceBase(subject); await lifecycle.purgeSubjectBrowserProfileAsync(subject); notifyBridge(Object.freeze({ kind: 'revoked', subject })); };
 
@@ -2500,6 +3044,8 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
         advanceWorkshopWorkflowOnInstall(approvedManifest, workspaceCwd);
       },
       listPersonalLayersForSubject, previewPersonalLayerForSubject, savePersonalLayerForSubject, deletePersonalLayerForSubject,
+      buildViewerIdentityPayload, setViewerIdentityForSubject, recoverNetworkForSubject,
+      submitEverydayFeedbackReport, resetLocalDataForSubject,
       snapshotMetrics, pendingCredentialPrompts, pendingApprovalRequests,
       resolvePendingCredentialPrompt, bridgeListeners, notifyBridge,
       logError: (context, err) => { if (trace) log(`WORKNERVE_ENTERPRISE_ERR ${context}: ${err instanceof Error ? err.message : String(err)}`); }
@@ -2668,15 +3214,7 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       getAuthGeneration: (subject = activeSubject) => closed ? 0 : (getActiveGrant(subject)?.generationNumber ?? 0),
       runInPlaceSetupPrompt,
       queryUnifiedWorkspace(subject = activeSubject, options?: UnifiedBusinessQueryOptions) {
-        if (closed) return { ok: false as const, reason: 'unavailable' as const };
-        const g = getActiveGrant(subject);
-        if (!g) return { ok: false as const, reason: 'revoked' as const };
-        const cached = cachedWorkspaceBySubject.get(subject);
-        if (!options && cached && cached.dataEpoch === dataEpoch && cached.generation === g.generation) return { ok: true as const, result: cached.result };
-        const res = businessContext.queryWorkspace(subject, g.accessEpoch, g.generation, options);
-        if (!res.ok) return { ok: false as const, reason: 'revoked' as const };
-        if (!options) cachedWorkspaceBySubject.set(subject, { dataEpoch, generation: g.generation, result: res.value });
-        return { ok: true as const, result: res.value };
+        return queryWorkspaceCached(subject, options);
       },
       projectNextGen(subject = activeSubject, priorScheduleHistory?: ReadonlyMap<string, EnterpriseScheduleHistoryEntry>) {
         if (closed) return { ok: false as const, reason: 'unavailable' as const };
@@ -2743,7 +3281,11 @@ export function createEnterpriseRuntimeHost(deps: EnterpriseWorkshopHostDeps) {
       listPersonalLayersForSubject,
       previewPersonalLayerForSubject,
       savePersonalLayerForSubject,
-      deletePersonalLayerForSubject
+      deletePersonalLayerForSubject,
+      getConfirmedViewerIdentity,
+      getViewerIdentity: (subject = activeSubject) => buildViewerIdentityPayload(subject),
+      setViewerIdentity: (personId, subject = activeSubject) => setViewerIdentityForSubject(subject, personId),
+      resetLocalData: (subject = activeSubject) => resetLocalDataForSubject(subject)
     });
 
     const runtimeService = Object.freeze({

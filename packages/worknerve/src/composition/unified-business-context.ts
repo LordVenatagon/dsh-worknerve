@@ -307,6 +307,8 @@ export function createUnifiedBusinessContext(
     if (!schedRes.ok) return schedRes;
     const seenRes = foundation.listSeenReceipts(subject, accessEpoch, generation);
     if (!seenRes.ok) return seenRes;
+    const baselineRes = foundation.getSubjectBaselineState(subject, accessEpoch, generation);
+    if (!baselineRes.ok) return baselineRes;
 
     const priorScheduleHistory = new Map<string, EnterpriseScheduleHistoryEntry>();
     const corruptedScheduleIds = new Set<string>();
@@ -440,6 +442,116 @@ export function createUnifiedBusinessContext(
     const standaloneCount = baseSnapshot.standaloneTasks?.length ?? 0;
 
     const digest = fastStableDigest(canonicalStableJson(baseSnapshot));
+
+    // First-Sync Silent Baseline Guarantee ("历史不伪实时"):
+    // Suppress unread notices for untouched initial historical baseline items while
+    // surfacing genuinely new or updated post-baseline deltas and schedule changes.
+    let effectiveUnread: readonly NextGenNotice[] | undefined = projected.unread;
+    if (effectiveUnread !== undefined && baselineRes.value.baselineRevision > 0 && effectiveUnread.length > 0) {
+      const { baselineRevision, baselineEntityKeys } = baselineRes.value;
+      const quarantinedGroupSet = new Set(quarantines.map(q => q.groupKey));
+      const mutedSourceSet = new Set(
+        personalPerceptionRules
+          .filter(r => r.kind === 'mute-source' && r.target.trim().length > 0)
+          .map(r => r.target.trim().toLowerCase())
+      );
+      const isMuted = (src: string | undefined): boolean =>
+        Boolean(src && mutedSourceSet.has(src.trim().toLowerCase()));
+      const resolveGroup = (explicit: string | undefined, rawMeta: Readonly<Record<string, unknown>> | undefined): string | undefined => {
+        if (explicit && explicit.trim().length > 0) return explicit.trim();
+        const mg = rawMeta?.groupKey;
+        return typeof mg === 'string' && mg.trim().length > 0 ? mg.trim() : undefined;
+      };
+
+      const docBaselineFlags: boolean[] = [];
+      const eventBaselineFlags: boolean[] = [];
+      const evidenceBaselineFlags: boolean[] = [];
+      const projectedDocRawIds = new Set<string>();
+      const projectedDiscRawIds = new Set<string>();
+
+      for (const doc of graphRes.value.documents ?? []) {
+        const gk = resolveGroup(doc.groupKey, doc.rawMeta);
+        if ((gk && quarantinedGroupSet.has(gk)) || isMuted(doc.sourceInstanceId)) continue;
+        projectedDocRawIds.add(doc.entityId);
+        const rawId = doc.entityId || doc.id || '';
+        docBaselineFlags.push(baselineEntityKeys.has(`work.document:${rawId}`));
+      }
+      for (const disc of graphRes.value.discussions ?? []) {
+        const gk = resolveGroup(disc.groupKey, disc.rawMeta);
+        if ((gk && quarantinedGroupSet.has(gk)) || isMuted(disc.sourceInstanceId)) continue;
+        projectedDiscRawIds.add(disc.entityId);
+        const rawId = disc.entityId || disc.id || '';
+        eventBaselineFlags.push(baselineEntityKeys.has(`work.discussion:${rawId}`));
+      }
+      for (const code of graphRes.value.codeActivities) {
+        if (quarantinedGroupSet.has(code.groupKey) || isMuted(code.source.sourceInstanceId)) continue;
+        if (projectedDocRawIds.has(code.id) || projectedDiscRawIds.has(code.id)) continue;
+        const isBase = baselineEntityKeys.has(`${code.kind}:${code.id}`);
+        if (code.source.resourceType === 'wiki.page' || code.source.resourceType === 'confluence.page') {
+          docBaselineFlags.push(isBase);
+          continue;
+        }
+        eventBaselineFlags.push(isBase);
+        const isLegacyDisc =
+          code.source.resourceType === 'chat.message' || code.source.resourceType === 'mattermost.post';
+        if (projected.entityIdMap[code.id] && !isLegacyDisc) {
+          evidenceBaselineFlags.push(isBase);
+        }
+      }
+      for (const delivery of graphRes.value.deliveryRecords) {
+        if (quarantinedGroupSet.has(delivery.groupKey) || isMuted(delivery.source.sourceInstanceId)) continue;
+        const isBase = baselineEntityKeys.has(`${delivery.kind}:${delivery.id}`);
+        eventBaselineFlags.push(isBase);
+        if (projected.entityIdMap[delivery.id]) {
+          evidenceBaselineFlags.push(isBase);
+        }
+      }
+
+      const baselinedDocIds = new Set<string>();
+      for (let i = 0; i < baseSnapshot.documents.length && i < docBaselineFlags.length; i += 1) {
+        if (docBaselineFlags[i]) baselinedDocIds.add(baseSnapshot.documents[i]!.id);
+      }
+      const nonPersonalEvents = baseSnapshot.events.filter(ev => ev.source !== 'personal-perception');
+      const baselinedEventIds = new Set<string>();
+      for (let i = 0; i < nonPersonalEvents.length && i < eventBaselineFlags.length; i += 1) {
+        if (eventBaselineFlags[i]) baselinedEventIds.add(nonPersonalEvents[i]!.id);
+      }
+      const baselinedEvidenceIds = new Set<string>();
+      for (let i = 0; i < baseSnapshot.evidence.length && i < evidenceBaselineFlags.length; i += 1) {
+        if (evidenceBaselineFlags[i]) baselinedEvidenceIds.add(baseSnapshot.evidence[i]!.id);
+      }
+
+      effectiveUnread = Object.freeze(
+        effectiveUnread.filter(notice => {
+          if (notice.kind === 'document') return !baselinedDocIds.has(notice.id);
+          if (notice.kind === 'event') return !baselinedEventIds.has(notice.id);
+          if (notice.kind === 'evidence') return !baselinedEvidenceIds.has(notice.id);
+          if (notice.kind === 'change') {
+            const atMatch = /@(\d+)$/.exec(notice.receipt);
+            const rev = atMatch ? Number(atMatch[1]) : Number.POSITIVE_INFINITY;
+            return !(Number.isFinite(rev) && rev <= baselineRevision);
+          }
+          return true;
+        })
+      );
+    }
+
+    // Read-only Local Viewer Identity preference (NEVER mutates baseSnapshot.people or enterprise facts).
+    const confirmedViewer = queryOptions?.subjectPersonId
+      ? undefined
+      : foundation.getSubjectViewerIdentity(subject);
+    let effectiveViewerPersonId = projected.viewerPersonId;
+    if (confirmedViewer) {
+      const matchedPerson = baseSnapshot.people.find(
+        p => p.id === confirmedViewer.personId || p.name === confirmedViewer.personId
+      );
+      if (matchedPerson) {
+        effectiveViewerPersonId = matchedPerson.id;
+      } else if (baseSnapshot.people.length === 0) {
+        effectiveViewerPersonId = confirmedViewer.personId;
+      }
+    }
+
     const workspaceSnapshot: NextGenWorkspaceSnapshot = Object.freeze({
       ...baseSnapshot,
       schema: 'worknerve.nextgen.workspace.v1',
@@ -467,7 +579,7 @@ export function createUnifiedBusinessContext(
         deadlines: Object.freeze(deadlines),
         clock: 'system'
       }),
-      ...(projected.unread !== undefined ? { unread: projected.unread } : {})
+      ...(effectiveUnread !== undefined ? { unread: effectiveUnread } : {})
     });
 
     return {
@@ -475,9 +587,9 @@ export function createUnifiedBusinessContext(
       value: Object.freeze({
         snapshot: workspaceSnapshot,
         mapLayers: projected.mapLayers,
-        ...(projected.viewerPersonId ? { viewerPersonId: projected.viewerPersonId } : {}),
-        ...(projected.unread !== undefined
-          ? { unread: projected.unread, unreadCount: projected.unreadCount ?? projected.unread.length }
+        ...(effectiveViewerPersonId ? { viewerPersonId: effectiveViewerPersonId } : {}),
+        ...(effectiveUnread !== undefined
+          ? { unread: effectiveUnread, unreadCount: effectiveUnread.length }
           : {})
       })
     };

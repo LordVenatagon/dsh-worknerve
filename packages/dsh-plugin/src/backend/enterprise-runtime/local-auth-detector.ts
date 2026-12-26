@@ -31,6 +31,17 @@ export type HostPathOps = Readonly<{
 export const defaultFsOps: HostFsOps = Object.freeze({ existsSync, lstatSync, realpathSync, readdirSync, readFileSync });
 export const defaultPathOps: HostPathOps = Object.freeze({ resolve, join, dirname, sep });
 
+export type SourceReachabilityDiagnosticKind =
+  | 'ok'
+  | 'tls-untrusted-ca'
+  | 'network-unreachable'
+  | 'dns-failed'
+  | 'timeout'
+  | 'auth-401';
+
+export const TLS_UNTRUSTED_CA_REASON =
+  'HTTPS 自签证书不受信任（请通过 NODE_EXTRA_CA_CERTS 或系统根证书信任企业 CA）';
+
 export type SourceReachabilityEntry = Readonly<{
   reachable: boolean;
   statusCode?: number;
@@ -38,6 +49,7 @@ export type SourceReachabilityEntry = Readonly<{
   endpoint: string;
   reason?: string;
   failureKind?: 'invalid-url' | 'tls' | 'timeout' | 'network';
+  diagnosticKind: SourceReachabilityDiagnosticKind;
   checkedAt: string;
 }>;
 
@@ -166,7 +178,29 @@ export function runReadOnlyGhCli(
 }
 
 export function createCompositeEnterpriseTransport(endpoints: Readonly<Record<string, HttpOperationEndpoint>>) {
-  const httpTransport = createScopedHttpTransport({ endpoints, maxBytes: 4 * 1024 * 1024, timeoutMs: 20_000 });
+  const diagnosticsAwareFetch: typeof globalThis.fetch = async (input, init) => {
+    try {
+      return await globalThis.fetch(input, init);
+    } catch (err) {
+      let targetHost = 'unknown';
+      try {
+        const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        targetHost = new URL(rawUrl).host || 'unknown';
+      } catch (e) {
+        void e;
+      }
+      const classified = classifySourceNetworkError(err, targetHost);
+      const enriched = new Error(`[${classified.diagnosticKind}] ${classified.reason}`, { cause: err });
+      if (err instanceof Error && err.name) enriched.name = err.name;
+      throw enriched;
+    }
+  };
+  const httpTransport = createScopedHttpTransport({
+    endpoints,
+    maxBytes: 4 * 1024 * 1024,
+    timeoutMs: 20_000,
+    fetchImpl: diagnosticsAwareFetch
+  });
   return async (req: any, cred?: StoredPersonalCredential) => {
     const primaryHost = Array.isArray(req.allowedHosts) && typeof req.allowedHosts[0] === 'string' ? req.allowedHosts[0] : undefined;
     const token = cred?.mode === 'token' ? cred.secret : undefined;
@@ -513,16 +547,192 @@ export async function detectSingleTokenSourceCredential(
   return { matched: false, reason: '未在本机检测到已有凭据' };
 }
 
-function classifyFetchFailure(err: unknown, host: string): Readonly<{ reason: string; failureKind: 'tls' | 'timeout' | 'network' }> {
-  const msg = err instanceof Error ? `${err.name} ${err.message} ${String((err as { cause?: unknown }).cause ?? '')}` : String(err);
-  if (/cert|tls|ssl|self[-_ ]signed|unable to verify/i.test(msg)) return { reason: `服务未启动或不可达 (${host} · TLS 证书校验失败)`, failureKind: 'tls' };
-  if (/timeout|timed?\s*out|aborted/i.test(msg)) return { reason: `服务未启动或不可达 (${host} · 连接超时)`, failureKind: 'timeout' };
-  return { reason: `服务未启动或不可达 (${host})`, failureKind: 'network' };
+const TLS_UNTRUSTED_CA_CODES = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_UNTRUSTED',
+  'ERR_TLS_CERT_SIGNATURE_ALGORITHM_UNSUPPORTED'
+]);
+
+const DNS_FAILED_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'ENODATA', 'ESERVFAIL']);
+const TIMEOUT_FAILED_CODES = new Set([
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT'
+]);
+const NETWORK_UNREACHABLE_CODES = new Set([
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'UND_ERR_SOCKET'
+]);
+
+function collectNestedErrorSignals(err: unknown): Readonly<{
+  codes: ReadonlySet<string>;
+  names: ReadonlySet<string>;
+  combinedText: string;
+}> {
+  const codes = new Set<string>();
+  const names = new Set<string>();
+  const texts: string[] = [];
+  const visited = new Set<unknown>();
+
+  const walk = (node: unknown, depth: number): void => {
+    if (node === null || node === undefined || depth > 5 || visited.has(node)) return;
+    if (typeof node === 'string') {
+      if (node.trim()) texts.push(node.trim());
+      return;
+    }
+    if (typeof node !== 'object') {
+      texts.push(String(node));
+      return;
+    }
+    visited.add(node);
+    const rec = node as Record<string, unknown>;
+    if (typeof rec.code === 'string' && rec.code.trim()) {
+      const code = rec.code.trim().toUpperCase();
+      codes.add(code);
+      texts.push(code);
+    }
+    if (typeof rec.name === 'string' && rec.name.trim()) {
+      const nm = rec.name.trim();
+      names.add(nm);
+      texts.push(nm);
+    }
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      texts.push(rec.message.trim());
+    }
+    if ('cause' in rec && rec.cause !== undefined) {
+      walk(rec.cause, depth + 1);
+    }
+    if (Array.isArray(rec.errors)) {
+      for (const child of rec.errors) walk(child, depth + 1);
+    }
+  };
+
+  walk(err, 0);
+  return Object.freeze({
+    codes,
+    names,
+    combinedText: texts.join(' ')
+  });
 }
 
-export function createReachabilityChecker(params: Readonly<{ getTopology: () => Iterable<SourceTopologyInstance>; nowIso: () => string; ttlMs?: number }>) {
+export function classifySourceNetworkError(
+  err: unknown,
+  host = 'unknown'
+): Readonly<{
+  reason: string;
+  failureKind: 'tls' | 'timeout' | 'network';
+  diagnosticKind: Exclude<SourceReachabilityDiagnosticKind, 'ok'>;
+}> {
+  const { codes, names, combinedText } = collectNestedErrorSignals(err);
+
+  for (const code of codes) {
+    if (TLS_UNTRUSTED_CA_CODES.has(code)) {
+      return Object.freeze({
+        reason: TLS_UNTRUSTED_CA_REASON,
+        failureKind: 'tls',
+        diagnosticKind: 'tls-untrusted-ca'
+      });
+    }
+  }
+  if (
+    /\[tls-untrusted-ca\]|\b(?:UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID|UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?)\b|HTTPS 自签证书不受信任|self[-_ ]signed(?:\s+cert(?:ificate)?)?|unable to verify(?: the first| leaf)?(?: cert(?:ificate)?| signature)?|unable to get local issuer certificate|certificate has expired|hostname\/ip does not match certificate|cert(?:ificate)?\s+verify\s+failed|\b(?:tls|ssl)\b.*(?:cert|handshake|alert)/i.test(
+      combinedText
+    )
+  ) {
+    return Object.freeze({
+      reason: TLS_UNTRUSTED_CA_REASON,
+      failureKind: 'tls',
+      diagnosticKind: 'tls-untrusted-ca'
+    });
+  }
+
+  if (codes.has('UNAUTHENTICATED') || /\[auth-401\]|\bhttp\s*401\b|\breturned\s+401\b|\bunauthenticated\b/i.test(combinedText)) {
+    return Object.freeze({
+      reason: `凭据未授权或已过期 (${host} · HTTP 401)`,
+      failureKind: 'network',
+      diagnosticKind: 'auth-401'
+    });
+  }
+
+  for (const code of codes) {
+    if (DNS_FAILED_CODES.has(code)) {
+      return Object.freeze({
+        reason: `域名解析失败 (${host} · 请检查企业内网 DNS 或 VPN 连接)`,
+        failureKind: 'network',
+        diagnosticKind: 'dns-failed'
+      });
+    }
+  }
+  if (/\[dns-failed\]|\b(?:ENOTFOUND|EAI_AGAIN|EAI_FAIL|getaddrinfo)\b/i.test(combinedText)) {
+    return Object.freeze({
+      reason: `域名解析失败 (${host} · 请检查企业内网 DNS 或 VPN 连接)`,
+      failureKind: 'network',
+      diagnosticKind: 'dns-failed'
+    });
+  }
+
+  for (const code of codes) {
+    if (TIMEOUT_FAILED_CODES.has(code)) {
+      return Object.freeze({
+        reason: `服务未启动或不可达 (${host} · 连接超时)`,
+        failureKind: 'timeout',
+        diagnosticKind: 'timeout'
+      });
+    }
+  }
+  if (
+    names.has('TimeoutError') ||
+    names.has('AbortError') ||
+    /\[timeout\]|\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|UND_ERR_CONNECT_TIMEOUT|TimeoutError|AbortError)\b|timeout|timed?\s*out|aborted/i.test(
+      combinedText
+    )
+  ) {
+    return Object.freeze({
+      reason: `服务未启动或不可达 (${host} · 连接超时)`,
+      failureKind: 'timeout',
+      diagnosticKind: 'timeout'
+    });
+  }
+
+  for (const code of codes) {
+    if (NETWORK_UNREACHABLE_CODES.has(code)) {
+      return Object.freeze({
+        reason: `服务未启动或不可达 (${host})`,
+        failureKind: 'network',
+        diagnosticKind: 'network-unreachable'
+      });
+    }
+  }
+
+  return Object.freeze({
+    reason: `服务未启动或不可达 (${host})`,
+    failureKind: 'network',
+    diagnosticKind: 'network-unreachable'
+  });
+}
+
+export function createReachabilityChecker(params: Readonly<{
+  getTopology: () => Iterable<SourceTopologyInstance>;
+  nowIso: () => string;
+  ttlMs?: number;
+  fetchImpl?: typeof globalThis.fetch;
+}>) {
   const ttlMs = params.ttlMs ?? DEFAULT_REACHABILITY_TTL_MS;
   let cache: { expiresAtMs: number; signature: string; map: Readonly<Record<string, SourceReachabilityEntry>> } | undefined;
+  let lastKnownMap: Readonly<Record<string, SourceReachabilityEntry>> = Object.freeze({});
   let inFlight: Promise<Readonly<Record<string, SourceReachabilityEntry>>> | undefined;
 
   async function checkTopologyReachability(options?: Readonly<{ force?: boolean }>): Promise<Readonly<Record<string, SourceReachabilityEntry>>> {
@@ -533,6 +743,7 @@ export function createReachabilityChecker(params: Readonly<{ getTopology: () => 
     if (!force && cache && cache.expiresAtMs > Date.now() && cache.signature === sig) return cache.map;
     if (!force && inFlight) return inFlight;
 
+    const doFetch = params.fetchImpl ?? globalThis.fetch;
     const runProbe = async (): Promise<Readonly<Record<string, SourceReachabilityEntry>>> => {
       const entries = await Promise.all(
         instances.map(async (inst): Promise<readonly [string, SourceReachabilityEntry]> => {
@@ -541,27 +752,84 @@ export function createReachabilityChecker(params: Readonly<{ getTopology: () => 
           const fallbackHost = inst.allowedHosts[0] ?? 'unknown';
           if (inst.pluginId === 'public.github' && !inst.scopeConfig?.baseUrl) {
             const ghes = resolveGitHubEnterpriseHost(fallbackHost);
-            return [inst.sourceInstanceId, Object.freeze({ reachable: true, latencyMs: 0, endpoint: ghes ? `https://${fallbackHost}/api/v3` : 'https://api.github.com', checkedAt })];
+            return [
+              inst.sourceInstanceId,
+              Object.freeze({
+                reachable: true,
+                latencyMs: 0,
+                endpoint: ghes ? `https://${fallbackHost}/api/v3` : 'https://api.github.com',
+                diagnosticKind: 'ok',
+                checkedAt
+              })
+            ];
           }
           const baseUrl = deriveBaseUrlFromTopology(inst);
           if (!baseUrl) {
-            return [inst.sourceInstanceId, Object.freeze({ reachable: false, latencyMs: 0, endpoint: '', reason: `服务未启动或不可达 (${fallbackHost})`, failureKind: 'invalid-url', checkedAt })];
+            return [
+              inst.sourceInstanceId,
+              Object.freeze({
+                reachable: false,
+                latencyMs: 0,
+                endpoint: '',
+                reason: `服务未启动或不可达 (${fallbackHost})`,
+                failureKind: 'invalid-url',
+                diagnosticKind: 'network-unreachable',
+                checkedAt
+              })
+            ];
           }
           let parsed: URL;
           try { parsed = new URL(baseUrl); } catch (e) {
             void e;
-            return [inst.sourceInstanceId, Object.freeze({ reachable: false, latencyMs: 0, endpoint: baseUrl, reason: `服务未启动或不可达 (${fallbackHost})`, failureKind: 'invalid-url', checkedAt })];
+            return [
+              inst.sourceInstanceId,
+              Object.freeze({
+                reachable: false,
+                latencyMs: 0,
+                endpoint: baseUrl,
+                reason: `服务未启动或不可达 (${fallbackHost})`,
+                failureKind: 'invalid-url',
+                diagnosticKind: 'network-unreachable',
+                checkedAt
+              })
+            ];
           }
           const host = parsed.host || fallbackHost;
           const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
           const endpoint = `${parsed.origin}${cleanPath}`;
           try {
-            const res = await fetch(`${parsed.origin}${parsed.pathname || '/'}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(1200) });
+            const res = await doFetch(`${parsed.origin}${parsed.pathname || '/'}`, {
+              method: 'GET',
+              redirect: 'manual',
+              signal: AbortSignal.timeout(1200)
+            });
             try { await res.body?.cancel(); } catch (e) { void e; }
-            return [inst.sourceInstanceId, Object.freeze({ reachable: true, statusCode: res.status, latencyMs: Math.max(0, Date.now() - startedAt), endpoint, checkedAt })];
+            const diagnosticKind: SourceReachabilityDiagnosticKind = res.status === 401 ? 'auth-401' : 'ok';
+            return [
+              inst.sourceInstanceId,
+              Object.freeze({
+                reachable: true,
+                statusCode: res.status,
+                latencyMs: Math.max(0, Date.now() - startedAt),
+                endpoint,
+                diagnosticKind,
+                checkedAt
+              })
+            ];
           } catch (err) {
-            const classified = classifyFetchFailure(err, host);
-            return [inst.sourceInstanceId, Object.freeze({ reachable: false, latencyMs: Math.max(0, Date.now() - startedAt), endpoint, reason: classified.reason, failureKind: classified.failureKind, checkedAt })];
+            const classified = classifySourceNetworkError(err, host);
+            return [
+              inst.sourceInstanceId,
+              Object.freeze({
+                reachable: false,
+                latencyMs: Math.max(0, Date.now() - startedAt),
+                endpoint,
+                reason: classified.reason,
+                failureKind: classified.failureKind,
+                diagnosticKind: classified.diagnosticKind,
+                checkedAt
+              })
+            ];
           }
         })
       );
@@ -569,6 +837,7 @@ export function createReachabilityChecker(params: Readonly<{ getTopology: () => 
       for (const [id, entry] of entries) out[id] = entry;
       const frozen = Object.freeze(out);
       cache = { expiresAtMs: Date.now() + ttlMs, signature: sig, map: frozen };
+      lastKnownMap = frozen;
       return frozen;
     };
 
@@ -577,7 +846,11 @@ export function createReachabilityChecker(params: Readonly<{ getTopology: () => 
     try { return await promise; } finally { if (inFlight === promise) inFlight = undefined; }
   }
 
-  return Object.freeze({ checkTopologyReachability, invalidate: () => { cache = undefined; } });
+  return Object.freeze({
+    checkTopologyReachability,
+    getLastReachability: () => lastKnownMap,
+    invalidate: () => { cache = undefined; }
+  });
 }
 
 export function sanitizeGitRemoteUrl(rawUrl: string): string {

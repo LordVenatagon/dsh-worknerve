@@ -618,64 +618,78 @@ test('P0-5/P0-6: CQRS pure read, J02-A staged install & pending-verification qua
     evidenceRefs: [`ev-${version}`]
   });
 
+  let includePostBaselineDelta = false;
   const transport = async req => {
     if (req.sourceInstanceId === 'portal-main') {
+      const items = [
+        {
+          kind: 'work.requirement',
+          resourceType: 'requirement',
+          id: 'PAY-01',
+          displayId: 'PAY-01',
+          title: '核心支付清结算改造',
+          state: { phase: 'implementation', completion: 'not-complete', sourceState: 'OPEN' },
+          plannedDate: '2026-12-28',
+          ownerRef: 'zhou',
+          evidenceRefs: ['ev-pay-01'],
+          groupKey: 'payments'
+        },
+        {
+          kind: 'work.requirement',
+          resourceType: 'requirement',
+          id: 'OPS-01',
+          displayId: 'OPS-01',
+          title: '值班监控大盘治理',
+          state: { phase: 'operations', completion: 'not-complete', sourceState: 'OPEN' },
+          plannedDate: '2026-12-30',
+          ownerRef: 'zhou',
+          evidenceRefs: ['ev-ops-01'],
+          groupKey: 'ops'
+        },
+        {
+          kind: 'work.task',
+          resourceType: 'task',
+          id: 'TASK-OPS-1',
+          displayId: 'TASK-OPS-1',
+          taskType: 'ops-check',
+          title: '证书巡检子任务',
+          requirementRef: 'PAY-01',
+          state: { phase: 'operations', completion: 'not-complete', sourceState: 'OPEN' },
+          plannedDate: '2026-12-27',
+          ownerRef: 'zhou',
+          evidenceRefs: ['ev-task-ops-1'],
+          groupKey: 'ops'
+        },
+        {
+          kind: 'work.document',
+          resourceType: 'confluence.page',
+          id: 'doc-pay-1',
+          entityId: 'doc-pay-1',
+          title: 'PAY-01 架构设计说明',
+          version: '2',
+          updatedAt: '2026-12-23T08:00:00Z',
+          linkedEntityIds: ['PAY-01'],
+          evidenceRefs: ['ev-doc-1'],
+          groupKey: 'ops'
+        }
+      ];
+      if (includePostBaselineDelta) {
+        items.push({
+          kind: 'work.document',
+          resourceType: 'confluence.page',
+          id: 'doc-pay-delta-1',
+          entityId: 'doc-pay-delta-1',
+          title: 'PAY-01 联调变更补充说明',
+          version: '1',
+          updatedAt: '2026-12-24T12:30:00Z',
+          linkedEntityIds: ['PAY-01'],
+          evidenceRefs: ['ev-doc-delta-1'],
+          groupKey: 'ops'
+        });
+      }
       return {
         ok: true,
-        value: {
-          items: [
-            {
-              kind: 'work.requirement',
-              resourceType: 'requirement',
-              id: 'PAY-01',
-              displayId: 'PAY-01',
-              title: '核心支付清结算改造',
-              state: { phase: 'implementation', completion: 'not-complete', sourceState: 'OPEN' },
-              plannedDate: '2026-12-28',
-              ownerRef: 'zhou',
-              evidenceRefs: ['ev-pay-01'],
-              groupKey: 'payments'
-            },
-            {
-              kind: 'work.requirement',
-              resourceType: 'requirement',
-              id: 'OPS-01',
-              displayId: 'OPS-01',
-              title: '值班监控大盘治理',
-              state: { phase: 'operations', completion: 'not-complete', sourceState: 'OPEN' },
-              plannedDate: '2026-12-30',
-              ownerRef: 'zhou',
-              evidenceRefs: ['ev-ops-01'],
-              groupKey: 'ops'
-            },
-            {
-              kind: 'work.task',
-              resourceType: 'task',
-              id: 'TASK-OPS-1',
-              displayId: 'TASK-OPS-1',
-              taskType: 'ops-check',
-              title: '证书巡检子任务',
-              requirementRef: 'PAY-01',
-              state: { phase: 'operations', completion: 'not-complete', sourceState: 'OPEN' },
-              plannedDate: '2026-12-27',
-              ownerRef: 'zhou',
-              evidenceRefs: ['ev-task-ops-1'],
-              groupKey: 'ops'
-            },
-            {
-              kind: 'work.document',
-              resourceType: 'confluence.page',
-              id: 'doc-pay-1',
-              entityId: 'doc-pay-1',
-              title: 'PAY-01 架构设计说明',
-              version: '2',
-              updatedAt: '2026-12-23T08:00:00Z',
-              linkedEntityIds: ['PAY-01'],
-              evidenceRefs: ['ev-doc-1'],
-              groupKey: 'ops'
-            }
-          ]
-        }
+        value: { items }
       };
     }
     return {
@@ -755,6 +769,7 @@ test('P0-5/P0-6: CQRS pure read, J02-A staged install & pending-verification qua
     assert.equal(q1.value.snapshot.version, revBefore);
     assert.equal(q2.value.snapshot.version, revBefore);
     assert.equal(q1.value.snapshot.digest, q2.value.snapshot.digest);
+    assert.equal(q1.value.unreadCount, 0, 'First-Sync Silent Baseline must keep unreadCount === 0 after initial baseline sync');
 
     // 2) J02-A Quarantine + Staged installWithRollback rejection + pending-verification upgrade
     const fb = ubc.submitFeedback('zhou', grant.accessEpoch, grant.generation, {
@@ -834,9 +849,34 @@ test('P0-5/P0-6: CQRS pure read, J02-A staged install & pending-verification qua
     assert.equal(qAfterDel.ok, true);
     assert.equal(qAfterDel.value.snapshot.requirements.find(r => r.id === 'PAY-01')?.title, '核心支付清结算改造');
 
-    // 4) Persisted seenReceipts -> unread count drops to 0 and survives close/reopen
-    assert.ok((qAfterDel.value.unreadCount ?? 0) > 0, 'Expected unread notices before recording seenReceipts');
-    for (const notice of qAfterDel.value.unread ?? []) {
+    // 4) First-Sync Silent Baseline + Post-baseline delta unread + persisted seenReceipts across close/reopen
+    assert.equal(
+      qAfterDel.value.unreadCount,
+      0,
+      'First-Sync Silent Baseline must suppress unread notices for untouched initial baseline entities'
+    );
+
+    includePostBaselineDelta = true;
+    const portalInst = v3.topology.find(inst => inst.sourceInstanceId === 'portal-main');
+    assert.ok(portalInst, 'portal-main topology instance must exist');
+    const deltaBind = f1.bindTopologyInstance(portalInst, 'requirements.read');
+    assert.equal(deltaBind.ok, true);
+    const deltaSync = await f1.syncInstancePage({
+      subject: 'zhou',
+      accessEpoch: grant.accessEpoch,
+      generation: grant.generation,
+      binding: deltaBind.value,
+      request: { capabilityKey: 'requirements.read', mode: 'incremental', query: {} },
+      runId: 'run-portal-main-delta-1',
+      scopeKey: portalInst.sourceInstanceId,
+      signal: new AbortController().signal
+    });
+    assert.equal(deltaSync.ok, true);
+
+    const qDelta = ubc.queryWorkspace('zhou', grant.accessEpoch, grant.generation, { nowIso: fixedNow });
+    assert.equal(qDelta.ok, true);
+    assert.ok((qDelta.value.unreadCount ?? 0) > 0, 'Expected post-baseline delta to surface unread notices');
+    for (const notice of qDelta.value.unread ?? []) {
       const rec = ubc.recordSeenReceipt('zhou', grant.accessEpoch, grant.generation, notice.receipt);
       assert.equal(rec.ok, true);
     }
@@ -884,6 +924,9 @@ test('P0-5/P0-6: CQRS pure read, J02-A staged install & pending-verification qua
     const qReopened = ubc2.queryWorkspace('zhou', grant2.accessEpoch, grant2.generation, { nowIso: fixedNow });
     assert.equal(qReopened.ok, true);
     assert.equal(qReopened.value.unreadCount, 0, 'seenReceipts must persist across SQLite close/reopen');
+    const seenAfterReopen = f2.listSeenReceipts('zhou', grant2.accessEpoch, grant2.generation);
+    assert.equal(seenAfterReopen.ok, true);
+    assert.ok(seenAfterReopen.value.length > 0, 'Expected recorded seenReceipts to survive SQLite close/reopen');
 
     const archived = f2.loadArchivedAssetManifest(digestV3);
     assert.ok(archived);
