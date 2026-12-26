@@ -94,6 +94,14 @@
 
 [逻辑架构及业务数据流图](docs/architecture/README.md) · [Adapter 四平面](docs/architecture/zh/04-adapter-planes.svg) · [业务语义](docs/BUSINESS-SEMANTICS.md) · [领域契约导航](docs/README.md#2-理论专项)
 
+### DSH 双插件装配与渐进接入体验
+
+Phase-1 企业 Adapter 底座将日常消费与接入构建物理拆分为两套职责独立的 DSH 插件（详见 [ADR 0005](docs/adr/0005-enterprise-adapter-foundation-and-workshop.md) 与 [前端认知设计原则](docs/FRONTEND-DESIGN-LANGUAGE.md)）：
+
+- **`@worknerve/dsh-plugin`（精简日常工作台，`packages/dsh-plugin/dist/dsh`）**：承载「需求动态」共享时间地图、统一 Business Context 会话注入、跨平台观察者身份对齐（`subject_viewer_identities`）、从本地目录 / Git 仓库 / 内网 npm 拉取安装与升级零秘密企业连接包（`@worknerve-enterprise/<slug>`）、内网自签名证书（`NODE_EXTRA_CA_CERTS`）诊断恢复、脱敏异常反馈及**顶栏自然语言个人自定义图层**（无需安装工作坊插件，直接用自然语言按数据源、对象类型或状态筛选预览并持久化至本机 SQLite `personal_custom_layers`，按主体严格隔离且撤权即清理），零构建器与编译器冗余。
+- **`@worknerve/dsh-workshop-plugin`（可选无头工作坊，`packages/dsh-plugin/dist/dsh-workshop`）**：零 `client.js`、零独立工作坊 GUI 面板；仅在经 SQLite 白名单授权的受信任工作坊 DSH 工作区内按会话动态激活 9 项 `worknerve_workshop_*` 工具、紧凑工作流上下文与 6 项延迟加载技能（普通业务代码工作区零注入），支撑纯 CDP 本地只读探测、Repo-First Git 零秘密源码树同步、独立子进程 Holdout 验证与热安装。
+- **Stage A → B → C 渐进体验**：**Stage A**（空态一键进入受信任工作坊完成单锚点 6 步可恢复对话建包，或直达「空间与连接管理」从源拉取团队连接包）→ **Stage B**（免密源自动折叠就绪，多待配源连续登录保持原位稳定不闪跳）→ **Stage C**（首次同步遵循「历史不伪实时」静默基线，仅后续增量计入未读，回归日常时间轴观察、个人图层与原生会话协同）。
+
 ### 技术基线
 
 主线基础工程使用 TypeScript、Node 26、SQLite / node:sqlite、pnpm workspace + catalog，并用 Nx 构建、Syncpack 检查依赖。M1 切片使用 Effect 管理运行资源，并以 React 验证浏览器与宿主渲染。部署拓扑与后续宿主承诺仍以现行设计及 H1–5 验收为准。
@@ -117,6 +125,7 @@
 | 个人接入试用 | 在安装版 DSH Web 的[独立合成环境](packages/dsh-plugin/README.md#cedar-trial)中查验、安装和授权同一份变更台配置，核对两名成员的改期、附件及可选日历，演练升级、回退与重装。 |
 | 排期纠偏试用 | 在[隔离的 Cedar 变体](packages/dsh-plugin/README.md#schedule-review)中报告验收日和交付日混淆，核实后隔离旧解释。分开确认修订与恢复读取，在工作台和原绑定会话核对唯一一次正式改期。 |
 | 企业制品交接演练 | 将一次[已知平台的新组合](packages/dsh-plugin/README.md#package-trial)用留出样本核对后，交给两名成员分别安装和授权。在 DSH 工作台和关联会话核对同一改期及发布依据。只运行本机合成数据，无生产批准。 |
+| 企业 Adapter 底座与无头工作坊（Phase-1） | 开放 `@worknerve/contracts/adapter-sdk` 契约、精简日常插件 + 可选无头工作区隔离工作坊双包拆分、Repo-First Git 零秘密源码树与从源拉取升级、Stage A→B→C 渐进体验及顶栏自然语言个人图层已在本地模拟与隔离 DSH Web 宿主闭环验证。[ADR 0005](docs/adr/0005-enterprise-adapter-foundation-and-workshop.md) · [前端设计语言](docs/FRONTEND-DESIGN-LANGUAGE.md) |
 | DSH 宿主 | #50 历史证据覆盖独立浏览器合成 A/B 验证及真实 DSH Web 的合成装配、认证读取与卸载。Electron 专项获批准后置，未运行。[验证记录](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | 平台 SDK / executor、企业接入 | 依各自原有授权与验收门槛推进 |
 | 发布 | 尚未发布；#10 独立验收轨继续保持 |
@@ -129,7 +138,7 @@
 
 ```text
 packages/
-  contracts/          共享契约；当前开发者探针类型
+  contracts/          共享契约、NextGen 视图与开放 adapter-sdk 窄契约
   worknerve/src/      可信业务内核
     kernels/          data, transaction, authorization, reactive
     domains/          adapter, context, perception, binding,
@@ -139,14 +148,15 @@ packages/
     runtime/          运行生命周期
     infrastructure/   基础设施边界
   presentation/       表现层
-  dsh-plugin/src/     DSH 集成
-    backend/
-    client/
+  dsh-plugin/         DSH 双插件集成（构建产出 dist/dsh 与 dist/dsh-workshop）
+    skills/           随 dsh-workshop 分发的 6 项延迟加载工作坊技能
+    src/backend/
+    src/client/
   adapter-sdk/        受控边界，尚未激活
   adapter-executor/   受控边界，尚未激活
   public-adapters/    受控边界，尚未激活
-tests/                新结构与装配测试
-docs/                 现行设计、领域契约、治理及验收
+tests/                新结构、集成与宿主装配测试
+docs/                 现行设计、领域契约、ADR、治理及验收
 verification/legacy/ 历史验证与独立预期
 reference/            协议候选及参考验证
 baseline/             冻结基准与原型
@@ -183,7 +193,20 @@ node tests/pages/verify.mjs dist/pages/index.html
 
 [Pages 工作流](.github/workflows/pages.yml)在演示或相关产品源码合入 main 后重新构建，浏览器复验通过才部署到同一地址。`pnpm dev:browser` 仍用于独立的 R-101 基础验证。
 
-上述检查覆盖仓库内合成基础场景。真实 DSH 宿主探针按单独授权与环境条件运行。正式发布、生产接入与 #10 封存验收各依原有门禁。[DSH 探针入口](packages/dsh-plugin/README.md)
+构建完成后，可按需单跑 Phase-1 企业 Adapter 能力、双用户隔离与工作区工作坊集成回归，或在已获授权的本机隔离 `DSH_HOME` 中运行双插件 Stage A→B→C 真实 DSH Web 端到端模拟验证（自动清理临时目录，不触碰日常配置）：
+
+```sh
+pnpm test:integration
+node --test tests/integration/workshop-workspace-scope.test.mjs tests/integration/phase1-enterprise-capabilities.test.mjs tests/integration/phase1-multiuser-and-recovery.test.mjs
+```
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT = "<本机获准 DSH 安装目录>"
+node tests/host/dsh-day1-complete-e2e.mjs
+node tests/host/dsh-phase1-ux-flows-e2e.mjs
+```
+
+上述检查覆盖仓库内合成基础场景与本地模拟企业拓扑。真实 DSH 宿主探针按单独授权与环境条件运行。正式发布、生产接入与 #10 封存验收各依原有门禁。[DSH 探针入口](packages/dsh-plugin/README.md)
 
 **工程接手顺序：** [产品路线](docs/PRODUCT-ROADMAP.md) → [J06 现行设计](docs/architecture/software/README.md#j06) → 相关 DD / 领域契约 → [J04/J05 工程与验收](docs/architecture/software/ENGINEERING.md) → [AGENTS](AGENTS.md)、[GOV](docs/DEVELOPMENT-GOVERNANCE.md) 与实际获准 [Issue](https://github.com/LordVenatagon/dsh-worknerve/issues)。不需要默认阅读所有历史讨论。
 

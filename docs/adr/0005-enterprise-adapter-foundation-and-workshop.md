@@ -1,6 +1,6 @@
 # ADR 0005 · 企业级 Adapter 工程底座、开放 SDK、原生工作坊与系统级资产演进边界
 
-**2026-12-24，维护者交互会话确认方向并授权启动 Step 1 底座实施。** 本决定沿用 [T02 / ED-01～07](../ADAPTER-ENGINEERING-DESIGN.md)、[DD-08](../architecture/software/INTEGRATION-EVOLUTION.md#dd-08)、[T05 A03](../INTEGRATION-LIFECYCLE.md#t05-01--架构范围与跨层边界accepted-direction)、[PRODUCT-ROADMAP](../PRODUCT-ROADMAP.md) 与 [J06](../architecture/software/README.md#j06)，归档企业级 Adapter 公共内核、开放 SDK 契约、原生会话工作坊（含授权浏览器分层探索）及系统级 Adapter 边界的共识与分步路线。本文记录已确认的架构边界与设计决策，不代表真实企业平台或正式 FR/EP 验收通过。
+**2026-12-24，维护者交互会话确认方向并授权启动 Step 1 底座实施；2026-12-26，Phase-1 双插件物理拆分、无头工作区工作坊与日常工作台闭环实证归档（见 [§7](#7-phase-1-定型架构无头工作区工作坊与日常工作台闭环归档2026-12-26-维护者确认)）。** 本决定沿用 [T02 / ED-01～07](../ADAPTER-ENGINEERING-DESIGN.md)、[DD-08](../architecture/software/INTEGRATION-EVOLUTION.md#dd-08)、[T05 A03](../INTEGRATION-LIFECYCLE.md#t05-01--架构范围与跨层边界accepted-direction)、[PRODUCT-ROADMAP](../PRODUCT-ROADMAP.md) 与 [J06](../architecture/software/README.md#j06)，归档企业级 Adapter 公共内核、开放 SDK 契约、原生会话工作坊（含授权浏览器分层探索）及系统级 Adapter 边界的共识与分步路线。本文记录已确认的架构边界与设计决策，不代表真实企业平台或正式 FR/EP 验收通过。
 
 ## 1. 背景与目标
 
@@ -129,3 +129,61 @@
 8. **并行前端边界与统一视觉交互语言**：
    - 保持工作台地图画布核心渲染与手势模块（`map/`、`camera/`、`layers/`）最小改动，仅通过干净的契约扩展与外围壳层对接，保障与并行前端工作台会话平滑合流；
    - 固化全仓库唯一的认知心理学前端设计语言 [FRONTEND-DESIGN-LANGUAGE.md](../FRONTEND-DESIGN-LANGUAGE.md)（融合 Atlas 4.5.6 基线与 NextGen V2 Wave 5–7 认知空间场/统一透镜规范、单入口 `Adapter` + 后台自动同步、居中 `.wn-status` 首次引导与类 Skydive 极简原位联动输入栏），后续所有前端与插件界面统一遵循，不再各自重造风格。
+
+## 7. Phase-1 定型架构、无头工作区工作坊与日常工作台闭环归档（2026-12-26 维护者确认）
+
+- **状态（Status）**：Accepted & Verified（Phase-1 工程实现与本机隔离 DSH 宿主端到端实证定型；本节代表当前生效的权威实现契约，覆盖本地模拟与宿主闭环，不代表真实企业生产接入或正式 FR/EP 发布签收）。
+- **核心理由（Rationale）**：全员日常业务观察与低频 Adapter 研发演进在安全信任面、包体积与交互心智上高度异构。将工作坊物理拆分为纯无头、按受信任工作区隔离挂载的可选插件，并将个人图层、从源拉取更新、身份对齐与网络/证书诊断收口至精简日常插件，既确保日常运行态零构建器膨胀与普通代码仓零工具污染，又使企业 Adapter 同时具备标准 Git 源码仓可审查演进与自包含 DSH 插件分发能力。
+- **替代关系（Superseded Alternatives）**：
+  1. **替代临时独立工作坊前端面板（Standalone Workshop GUI Panel / `client.js`）**：早期迭代曾尝试为工作坊插件打包独立自定义前端面板与重型工作坊抽屉，实测暴露出与 DSH 原生会话动线割裂、造成「面板 vs 对话」双入口分裂且拖累客户端包体积的问题；现正式废除工作坊独立 `client.js` 与一切独立工作坊 GUI 面板，统一由纯无头 `@worknerve/dsh-workshop-plugin` 配合 `@worknerve/dsh-plugin` 在 DSH 原生对话插槽中的单锚点渐进引导承接。
+  2. **替代全局无差别暴露工作坊工具**：废除在宿主全局 `ctx.tools` 向所有工作区无差别暴露探测/构建工具的过渡做法，升级为基于 SQLite 白名单的按 Agent 动态挂载与执行期 `assertWorkspaceAllowed` 双重 fail-closed 门禁。
+  3. **替代 §5.1 中「日常个人图层依赖工作坊工具」的早期耦合假设**：日常自然语言个人自定义图层（`personal_custom_layers`）正式下沉为 `@worknerve/dsh-plugin` 原生日常能力，零工作坊插件依赖即可在顶栏直接预览与保存；工作坊中的 `worknerve_workshop_define_layer` 专职编排写入共享企业包 Layer 6 `layers` 的团队级预设图层。
+  4. **替代散落磁盘 JSON 状态文件**：废除 `package-history/*.json`、`session-bindings.json` 等文件级运行态胶水，统一持久化至 SQLite WAL（仅受信任工作坊工作区内保留 `.gitignore` 忽略的零秘密 `.worknerve/workflow.json` 6 步可恢复检查点，且每次读取均以客观运行态事实优先对账）。
+
+### 7.1 物理双插件拆分（Physical Two-Plugin Split）
+
+1. **精简日常底座 `@worknerve/dsh-plugin`（构建产物 `packages/dsh-plugin/dist/dsh/{host.js,client.js}`）**：
+   - 面向全员日常业务观察、成员凭据接入与原生会话上下文注入；宿主入口静态**零引入** `adapter-packager`、`cdp-explorer`、`workshop-tools`、`l2-hot-loader`，**零 Workshop 构建器 / Ajv 编排器 / TS 编译器体积膨胀**。
+   - 内置 SQLite WAL 持久化底座（`PersistentAdapterFoundation`）、公共平台只读插件、统一 `BusinessContextService`、成员日常只读工具（`worknerve_sources_status`、`worknerve_connect_source`）、从源拉取安装器与前端工作台 UI，仅暴露受控动态扩展挂载点 `ctx.worknerveEnterprise.activateWorkshop()`。
+2. **纯无头工作区隔离插件 `@worknerve/dsh-workshop-plugin`（构建产物 `packages/dsh-plugin/dist/dsh-workshop/{host.js,skills/}`）**：
+   - **零 `client.js`、零自定义工作坊 GUI 面板**；作为独立 DSH 插件按需安装、启停或卸载，卸载后丝毫不影响日常工作台与已安装企业连接包的正常运行。
+   - 物理独占零 Playwright 依赖的纯 CDP 本地浏览器 L0/L1/L2 只读探测器、L2 自定义 TS/ESM 连接器热转译器、独立无凭据子进程 Holdout 验证器、企业插件打包器以及 9 项工作坊工具与 6 项内置技能。
+
+### 7.2 零信任工作区隔离、按 Agent 工具注册与紧凑上下文
+
+1. **零信任 SQLite `workshop_workspaces` 白名单**：
+   - 仅默认创建的专属工作区 `WorkNerve Adapter 工作坊` 以及用户在「空间与连接管理」抽屉中显式确认绑定的本地 Adapter 仓库目录（写入规范化路径至 SQLite `workshop_workspaces` 表并维护零秘密标记 `worknerve-adapter.workspace.json`）具备工作坊信任资格。
+2. **按 Agent 动态注册 + 全量 9 工具 Fail-Closed `assertWorkspaceAllowed`**：
+   - 宿主监听 `agent/created` 与会话轮次启动事件，实时解析当前会话工作区路径；仅在命中受信任白名单时通过 `agent.ctx.tools.register` 向该会话实例挂载全部 **9 项 `worknerve_workshop_*` 工具**（`worknerve_workshop_workflow`、`worknerve_workshop_discover`、`worknerve_workshop_probe_portal`、`worknerve_workshop_probe_browser`、`worknerve_workshop_assemble_adapter`、`worknerve_workshop_build_adapter`、`worknerve_workshop_preview_candidate`、`worknerve_workshop_define_layer`、`worknerve_workshop_evolve`）。
+   - 全部 9 项工具在每次调用入口均强制执行 `assertWorkspaceAllowed` 二次校验（工作坊插件未激活、`workspaceRegistry` 缺失或工作区路径不在白名单内一律 fail-closed 阻断），确保普通业务代码仓库与日常 `WorkNerve 业务观察` 工作区 **0 工作坊工具暴露、0 上下文串扰**。
+3. **紧凑 `<worknerve-workshop-context>`（`< 400` tokens）与 6 项延迟加载技能**：
+   - 仅在受信任工作坊工作区内通过 `systemPrompt.context` 注入 `<worknerve-workshop-context>`（严格控制在 **`< 400` tokens**），携带与运行态对账后的 6 步工作流状态摘要及约 80 tokens 的延迟加载技能索引，Agent 按需读取完整 `SKILL.md`：
+     - `worknerve-adapter-init`：6 步可恢复循环初始化向导（`S0_DISCOVER` → `S1_PROBE` → `S2_AUTHOR` → `S3_DRY_RUN` → `S4_APPROVE` → `S5_MEMBER_VERIFY` → `COMPLETED`）；
+     - `worknerve-platform-inspector`：门户接口与本地浏览器 L0/L1/L2 只读结构探测；
+     - `worknerve-adapter-builder`：6 层零秘密 `manifest.json` 与 L2 TS/ESM 只读连接器编排；
+     - `worknerve-standards-curator`：从企业研发文档/Wiki 提炼 Layer 4 企业规范与 `docLinks`；
+     - `worknerve-adapter-evolution`：ED-07 异常分流、`KnowledgeGuard` 局部隔离纠偏、内网重绑定与安全回滚；
+     - `worknerve-member-onboarding`：Auth-A/B/C 零秘密个人凭据接入引导。
+
+### 7.3 双形态 Adapter 全生命周期（Repo-First Git 源码仓 + 自包含 DSH 插件包）
+
+1. **Repo-First Git 源码树形态**：
+   - `syncAdapterSourcesToWorkspace` 将工作坊编排产物同步为可直接提交至内网 Git 仓库的标准零秘密工程结构：自动维护 `.gitignore`（排除 `.worknerve/`、`*.sqlite*`、`.env*`、`node_modules/`、`dist/`）、`README.md`、`package.json`（写入 `worknerveSdkRange`、`files` 发布白名单及零依赖静态结构与秘密扫描脚本 `check:manifest`，并无损保留用户配置的 `publishConfig` 与 `private: false`）、`worknerve-adapter.workspace.json`、`manifest.json` 及可选 `connectors/*.ts`，任何内联秘密或非法路径在落盘前直接拒绝。
+2. **自包含 `@worknerve-enterprise/<slug>` DSH 插件制品与成员从源拉取（Pull-from-Source）**：
+   - **独立验证与本地 Profile 安全挂载**：经独立无凭据子进程 Holdout 验证与本机人工确认 SHA-256 摘要后，生成携带 `manifest.json`、`approval.json`、可选 `validation-report.json`、预编译 `connectors/*.mjs` 与零依赖 `@worknerve/contracts/adapter-sdk` 运行时垫片的自包含 DSH 插件包；通过 `link:` 与 `dsh.profile.bundles` 注册至当前 DSH Profile，并在 Windows 环境下通过 `lstatSync().isSymbolicLink()` 区分 `unlinkSync` / `rmdirSync` **安全解除 NTFS Junction**，严防 Electron/Windows 下递归 `rmSync` 穿透软链接误删源码目录。
+   - **SDK 兼容门禁（`checkAdapterSdkCompatibility`）**：安装与启动装载统一核验 `worknerveSdkRange`（支持 `^`、`~`、`>=` 等语义化版本约束），对不兼容主版本（如 `^2.0.0`）立即 fail-closed 拦截并给出明确升级提示。
+   - **成员零工作坊从源拉取安装（`POST /__worknerve_enterprise/install-from-source`）**：强制同源/CSRF 请求头校验，支持直接从**本地目录、内网 Git 仓库 URL 或内网 npm Registry** 拉取候选包；npm 拉取强制附加 `--ignore-scripts` 阻断第三方生命周期脚本，归档解包层执行严格的 **Tar-Slip 路径逃逸与符号链接拦截**；采用「先预演（stage 展示摘要、拓扑差异与验证报告）→ 后人工批准（approve）」两阶段闭环，兼容版本升级（如 `v1.0` → `v1.1`）自动保留同名 `sourceInstanceId` 已配置的本机个人凭据（`preservedSourceIds`）。
+
+### 7.4 日常工作台独立闭环能力（无需安装工作坊插件）
+
+1. **顶栏自然语言个人自定义图层（`personal_custom_layers`）**：顶栏 Omni-Bar 内置确定性中英双语意图解析（`parsePersonalLayerIntent`），输出结构化筛选条件摘要（零原始口语提示词回显），经 `GET/POST /__worknerve_enterprise/personal-layers` 完成预览、保存、列表与删除；数据按主体严格隔离在 SQLite `personal_custom_layers` 中，撤权时立即返回 403 fail-closed 并原子清理。
+2. **跨平台本地观察者身份对齐（`subject_viewer_identities`）**：通过 `POST /__worknerve_enterprise/viewer-identity` 将当前主体与跨平台人员身份显式确认绑定（持久化于 SQLite `subject_viewer_identities`，同步反映于 `capabilities.viewerIdentity` 与 `GET /__worknerve_next/viewer`，传入 `null` 可干净解绑），仅用于校准「我的工作」与个人注意力排序，绝不篡改企业事实快照。
+3. **内网 TLS / 自签名根证书诊断与 VPN 聚焦/在线恢复**：`classifySourceNetworkError` 自动识别内网自签名/私有根证书异常（`tls-untrusted-ca`，原位提示 `NODE_EXTRA_CA_CERTS` 信任配置）、DNS 故障、超时与 401 鉴权失效；结合窗口聚焦/网络在线事件与 `POST /__worknerve_enterprise/network-recovery` 重置退避状态，VPN 恢复后即刻重连可达数据源。
+4. **首次同步静默基线（First-Sync Silent Baseline ·「历史不伪实时」）**：新成员首次基线同步落盘的存量记录统一初始化为静默已读基线（`unreadCount === 0`），杜绝将企业历史存量伪造为实时未读轰炸；仅基线建立后的真实增量变更计入未读计数，并通过 `seen_receipts` 跨 SQLite 重启持久保持。
+5. **Inspector 脱敏 ED-07 异常反馈上报**：Inspector 原位提供数据异常反馈入口（`POST /__worknerve_enterprise/feedback/report`），在生成可复制摘要（`copyableSummary`）及写入 `feedback_triage` 前强制执行 `scrubSecretText`（剥离 `glpat-*`、`ghp_*`、`Bearer` 与 URL 内嵌凭据），按需联动 `KnowledgeGuard` 局部隔离受影响 `groupKey`。
+6. **两步确认本机数据重置（Two-Step Local Reset）**：`POST /__worknerve_enterprise/reset-local-data` 强制校验二次确认令牌 `RESET_LOCAL_DATA`，原子清空当前主体的个人凭据、已同步业务实体、个人自定义图层、已读回执、身份绑定及 Auth-B 隔离浏览器缓存并回落至撤权 fail-closed 状态，同时**完整保留已安装的企业 Adapter 插件包**以便安全重登或换号核验。
+
+### 7.5 影响范围与验证证据（Impact & Evidence）
+
+- **核心代码边界**：开放契约位于 [adapter-sdk.ts](../../packages/contracts/src/adapter-sdk.ts) 与 [nextgen.ts](../../packages/contracts/src/nextgen.ts)；SQLite 仓储与内核位于 `packages/worknerve/src/domains/{adapter,integration,perception,evolution}/`；日常精简宿主与工作坊无头插件分别位于 `packages/dsh-plugin/src/backend/enterprise-runtime/` 与 `packages/dsh-plugin/src/backend/workshop-plugin/`，由 [build-dsh-plugin.mjs](../../scripts/build-dsh-plugin.mjs) 物理分包构建；认知交互约定同步归档于 [FRONTEND-DESIGN-LANGUAGE.md](../FRONTEND-DESIGN-LANGUAGE.md)。
+- **自动化验证证据**：架构与依赖门禁（`pnpm check:deps`、`pnpm typecheck`、`pnpm architecture-check`、`pnpm build`）、集成回归套件（[tests/integration/](../../tests/integration/) 下的 `workshop-workspace-scope.test.mjs`、`workshop-skills.test.mjs`、`workshop-lifecycle.test.mjs`、`phase1-enterprise-capabilities.test.mjs`、`phase1-multiuser-and-recovery.test.mjs`）以及真实隔离 DSH Web 宿主端到端验证（[tests/host/](../../tests/host/) 下的 `dsh-day1-complete-e2e.mjs`、`dsh-phase1-ux-flows-e2e.mjs`）。

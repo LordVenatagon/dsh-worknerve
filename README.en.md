@@ -94,6 +94,14 @@ The authoritative runtime diagram, dependency DAG, transaction sequences, interf
 
 [Logical architecture and data flow](docs/architecture/README.en.md) · [Adapter planes](docs/architecture/en/04-adapter-planes.svg) · [Business semantics](docs/BUSINESS-SEMANTICS.md) · [Domain contracts](docs/README.md#2-理论专项)
 
+### Dual-plugin DSH setup and Stage A → B → C onboarding
+
+The Phase-1 enterprise Adapter foundation physically splits daily consumption from adapter authoring into two independent DSH plugins (see [ADR 0005](docs/adr/0005-enterprise-adapter-foundation-and-workshop.md) and [Frontend Cognitive Design Language](docs/FRONTEND-DESIGN-LANGUAGE.md)):
+
+- **`@worknerve/dsh-plugin` (lean everyday workbench, `packages/dsh-plugin/dist/dsh`)**: powers the shared timeline map, unified Business Context session injection, cross-platform viewer identity alignment (`subject_viewer_identities`), pull-from-source installation and upgrades of zero-secret enterprise adapter packages (`@worknerve-enterprise/<slug>` from a local directory, Git repository or intranet npm registry), intranet self-signed CA (`NODE_EXTRA_CA_CERTS`) diagnostics and recovery, scrubbed anomaly feedback, and **topbar natural-language Personal Custom Layers** (preview and persist personal map overlays by source, entity kind or status into subject-isolated SQLite `personal_custom_layers` without installing the Workshop plugin; cleared atomically on revocation)—carrying zero authoring or compiler bloat.
+- **`@worknerve/dsh-workshop-plugin` (optional headless workshop, `packages/dsh-plugin/dist/dsh-workshop`)**: ships zero `client.js` and zero custom GUI panels; dynamically activates the 9 `worknerve_workshop_*` tools, compact `< 400`-token workflow context and 6 deferred skills strictly inside SQLite-allowlisted trusted Workshop DSH workspaces (zero injection in ordinary code workspaces), supporting pure-CDP read-only probing, Repo-First Git zero-secret source trees, isolated subprocess Holdout validation and hot installation.
+- **Stage A → B → C progressive flow**: **Stage A** (one-click entry into a trusted Workshop workspace for single-anchor, resumable 6-step conversational adapter setup, or direct opening of Space & Connection Governance to pull an existing team package from source) → **Stage B** (ready public sources collapse cleanly while multi-source manual logins stay anchored in place with no rug-pull transition) → **Stage C** (initial sync establishes a First-Sync Silent Baseline so historical backlog never floods unread counts; daily use settles into calm timeline observation, personal custom layers and native DSH session collaboration).
+
 ### Technology baseline
 
 The foundation on main uses TypeScript, Node 26, SQLite / node:sqlite, and pnpm workspaces with a catalog. Nx builds the packages and Syncpack checks dependencies. The M1 slice uses Effect to manage runtime resources and React for browser and host rendering validation. Deployment topology and further host commitments remain subject to the current design and H1–5 acceptance gates.
@@ -117,6 +125,7 @@ See [STRUCTURE §12](docs/architecture/software/STRUCTURE.md) and [J04](docs/arc
 | Personal connections | [Try two isolated synthetic members](packages/dsh-plugin/README.md#cedar-trial) in installed DSH Web. Inspect and install the same change desk profile, grant access individually, compare schedule, attachment and calendar access, then exercise upgrade, rollback and reinstall. |
 | Schedule correction | In an [isolated Cedar trial](packages/dsh-plugin/README.md#schedule-review), report an acceptance date mistaken for a delivery date. Verify the error, isolate the old interpretation, approve a local correction and resume reading. Check the single actual schedule change in the workspace and the original linked session. |
 | Package handoff exercise | Check a [new combination for a known platform](packages/dsh-plugin/README.md#package-trial) against a held-out sample. Two members install the same data package and grant access separately. Verify the schedule change and audit reference in the DSH workspace and linked native sessions. Local synthetic data only, with no production approval. |
+| Enterprise Adapter foundation & headless workshop (Phase-1) | Open `@worknerve/contracts/adapter-sdk` contract, physical split into lean `@worknerve/dsh-plugin` + optional headless workspace-scoped `@worknerve/dsh-workshop-plugin`, Repo-First Git zero-secret source tree and pull-from-source upgrades, Stage A→B→C UX and topbar natural-language personal layers verified in local simulations and isolated DSH Web host E2E runs. [ADR 0005](docs/adr/0005-enterprise-adapter-foundation-and-workshop.md) · [Frontend design language](docs/FRONTEND-DESIGN-LANGUAGE.md) |
 | DSH host | The #50 evidence covers a standalone browser with synthetic A/B data and assembly, authenticated reads and unload on a real DSH Web host with a synthetic fixture. Electron-specific validation was approved for deferral and has not run. [Verification record](docs/reports/WN-M01-FOUNDATION-COVERAGE.md) |
 | Platform SDK / executor and enterprise integration | Their existing authorization and acceptance gates apply |
 | Release | Unreleased; #10 remains an independent acceptance track |
@@ -129,7 +138,7 @@ Actual directories on main, not a speculative layout.
 
 ```text
 packages/
-  contracts/          Shared contracts; developer probe type today
+  contracts/          Shared contracts, NextGen views and open adapter-sdk contract
   worknerve/src/      Trusted business core
     kernels/          data, transaction, authorization, reactive
     domains/          adapter, context, perception, binding,
@@ -139,14 +148,15 @@ packages/
     runtime/          Runtime lifecycle
     infrastructure/   Infrastructure boundary
   presentation/       Presentation
-  dsh-plugin/src/     DSH integration
-    backend/
-    client/
+  dsh-plugin/         Dual-plugin DSH integration (builds dist/dsh and dist/dsh-workshop)
+    skills/           6 deferred workshop skills bundled only into dist/dsh-workshop
+    src/backend/
+    src/client/
   adapter-sdk/        Gated boundary, not active
   adapter-executor/   Gated boundary, not active
   public-adapters/    Gated boundary, not active
-tests/                New structure and assembly tests
-docs/                 Current design, domain contracts and governance
+tests/                New structure, integration and host assembly tests
+docs/                 Current design, domain contracts, ADRs and governance
 verification/legacy/ Historical verification and independent oracles
 reference/            Candidate protocol and reference verification
 baseline/             Frozen baselines and prototype
@@ -183,7 +193,20 @@ node tests/pages/verify.mjs dist/pages/index.html
 
 The [Pages workflow](.github/workflows/pages.yml) rebuilds the demo when changes to its inputs or product sources land on main. It deploys to the same URL after browser checks pass. The separate R-101 foundation harness remains available through `pnpm dev:browser`.
 
-These checks cover the repository's synthetic foundation scenarios. Real DSH host probes require separate authorization and a suitable environment. Release, production integration and sealed #10 acceptance follow their existing gates. [DSH probe entry points](packages/dsh-plugin/README.md)
+After building, run the Phase-1 enterprise Adapter capability, multi-user isolation and workspace-scoped Workshop integration suites, or exercise the full dual-plugin Stage A→B→C simulation against an isolated temporary `DSH_HOME` on an authorized local DSH Web installation (cleans up temporary state automatically without touching daily profiles):
+
+```sh
+pnpm test:integration
+node --test tests/integration/workshop-workspace-scope.test.mjs tests/integration/phase1-enterprise-capabilities.test.mjs tests/integration/phase1-multiuser-and-recovery.test.mjs
+```
+
+```powershell
+$env:WORKNERVE_DSH_DESKTOP_ROOT = "<path-to-authorized-dsh-desktop>"
+node tests/host/dsh-day1-complete-e2e.mjs
+node tests/host/dsh-phase1-ux-flows-e2e.mjs
+```
+
+These checks cover the repository's synthetic foundation scenarios and local simulated enterprise topologies. Real DSH host probes require separate authorization and a suitable environment. Release, production integration and sealed #10 acceptance follow their existing gates. [DSH probe entry points](packages/dsh-plugin/README.md)
 
 **Engineering reading order:** [Product roadmap](docs/PRODUCT-ROADMAP.md) → [J06 current design](docs/architecture/software/README.md#j06) → relevant DD/domain contracts → [J04/J05 engineering and acceptance](docs/architecture/software/ENGINEERING.md) → [AGENTS](AGENTS.md), [GOV](docs/DEVELOPMENT-GOVERNANCE.md) and actual authorized [issues](https://github.com/LordVenatagon/dsh-worknerve/issues). Reading all historical discussions is not required.
 
