@@ -65,18 +65,19 @@ export type ParsedPersonalLayerIntent =
 type VendorDef = Readonly<{
   key: string;
   label: string;
+  enLabel: string;
   pluginHint: string;
   re: RegExp;
 }>;
 
 const VENDORS: readonly VendorDef[] = Object.freeze([
-  Object.freeze({ key: 'jenkins', label: 'Jenkins', pluginHint: 'jenkins', re: /\bjenkins\b/i }),
-  Object.freeze({ key: 'gitlab', label: 'GitLab', pluginHint: 'gitlab', re: /\bgitlab\b/i }),
-  Object.freeze({ key: 'github', label: 'GitHub', pluginHint: 'github', re: /\bgithub\b/i }),
-  Object.freeze({ key: 'confluence', label: 'Confluence', pluginHint: 'confluence', re: /\bconfluence\b|\bwiki\b|知识库/i }),
-  Object.freeze({ key: 'mattermost', label: 'Mattermost', pluginHint: 'mattermost', re: /\bmattermost\b/i }),
-  Object.freeze({ key: 'ical', label: '日历', pluginHint: 'ical', re: /\bical\b|\bicalendar\b|工作日历|企业日历/i }),
-  Object.freeze({ key: 'portal', label: '需求门户', pluginHint: 'portal', re: /需求平台|需求门户|待办平台|\bportal\b/i })
+  Object.freeze({ key: 'jenkins', label: 'Jenkins', enLabel: 'Jenkins', pluginHint: 'jenkins', re: /\bjenkins\b/i }),
+  Object.freeze({ key: 'gitlab', label: 'GitLab', enLabel: 'GitLab', pluginHint: 'gitlab', re: /\bgitlab\b/i }),
+  Object.freeze({ key: 'github', label: 'GitHub', enLabel: 'GitHub', pluginHint: 'github', re: /\bgithub\b/i }),
+  Object.freeze({ key: 'confluence', label: 'Confluence', enLabel: 'Confluence', pluginHint: 'confluence', re: /\bconfluence\b|\bwiki\b|知识库/i }),
+  Object.freeze({ key: 'mattermost', label: 'Mattermost', enLabel: 'Mattermost', pluginHint: 'mattermost', re: /\bmattermost\b/i }),
+  Object.freeze({ key: 'ical', label: '日历', enLabel: 'Calendar', pluginHint: 'ical', re: /\bical\b|\bicalendar\b|工作日历|企业日历/i }),
+  Object.freeze({ key: 'portal', label: '需求门户', enLabel: 'Portal', pluginHint: 'portal', re: /需求平台|需求门户|待办平台|\bportal\b/i })
 ]);
 
 const HOW_TO_QUESTION_RE =
@@ -362,6 +363,145 @@ function buildLayerTitle(
   return '个人自定义图层';
 }
 
+function isEnglishPrompt(text: string): boolean {
+  return !/[\p{Script=Han}]/u.test(text) && /[A-Za-z]/.test(text);
+}
+
+function buildFilterSummary(
+  filter: CustomLayerFilter,
+  matchedVendors: readonly VendorDef[],
+  matchedSourceLabels: readonly string[],
+  isEnglish: boolean
+): string {
+  const tokens: string[] = [];
+  const addToken = (token: string | undefined) => {
+    const trimmed = token?.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (tokens.some(existing => existing.toLowerCase() === key)) return;
+    tokens.push(trimmed);
+  };
+
+  if (filter.ownerRefs && filter.ownerRefs.length > 0) {
+    addToken(isEnglish ? 'Assigned to me' : '我负责');
+  }
+
+  if (matchedVendors.length > 0) {
+    for (const vendor of matchedVendors.slice(0, 2)) {
+      if (vendor.key === 'ical' && filter.calendarRoles && filter.calendarRoles.length > 0) continue;
+      addToken(isEnglish ? vendor.enLabel : vendor.label);
+    }
+  } else if (matchedSourceLabels.length > 0) {
+    for (const label of matchedSourceLabels.slice(0, 2)) {
+      addToken(label.slice(0, 24));
+    }
+  } else if (filter.sourceInstanceIds && filter.sourceInstanceIds.length > 0) {
+    for (const id of filter.sourceInstanceIds.slice(0, 2)) {
+      addToken(id.slice(0, 24));
+    }
+  }
+
+  if (filter.deliveryStatuses && filter.deliveryStatuses.length > 0) {
+    const statusMap: Record<DeliveryRecordCandidate['status'], readonly [string, string]> = {
+      failed: ['失败构建', 'Failed builds'],
+      aborted: ['中止构建', 'Aborted builds'],
+      running: ['运行中构建', 'Running builds'],
+      succeeded: ['成功构建', 'Succeeded builds'],
+      unknown: ['未知状态构建', 'Unknown builds']
+    };
+    for (const st of filter.deliveryStatuses) {
+      const pair = statusMap[st];
+      addToken(pair ? (isEnglish ? pair[1] : pair[0]) : st);
+    }
+  }
+
+  if (filter.phases && filter.phases.length > 0) {
+    for (const ph of filter.phases) {
+      addToken(ph === 'blocked' ? (isEnglish ? 'Blocked' : '受阻') : ph);
+    }
+  }
+
+  if (filter.completionStates && filter.completionStates.length > 0) {
+    const completionMap: Record<NormalizedState['completion'], readonly [string, string]> = {
+      'not-complete': ['未完成', 'Open'],
+      complete: ['已完成', 'Completed'],
+      cancelled: ['已取消', 'Cancelled'],
+      unknown: ['状态未知', 'Unknown status']
+    };
+    for (const cs of filter.completionStates) {
+      const pair = completionMap[cs];
+      addToken(pair ? (isEnglish ? pair[1] : pair[0]) : cs);
+    }
+  }
+
+  if (filter.standaloneOnly) {
+    addToken(isEnglish ? 'Standalone tasks' : '独立待办');
+  } else if (filter.linkedOnly) {
+    addToken(isEnglish ? 'Linked items' : '需求关联项');
+  }
+
+  if (filter.calendarRoles && filter.calendarRoles.length > 0) {
+    if (filter.calendarRoles.length >= 4) {
+      addToken(isEnglish ? 'Calendar windows' : '企业与法定日历');
+    } else {
+      const roleMap: Record<CalendarRole, readonly [string, string]> = {
+        'enterprise-freeze': ['封版窗口', 'Freeze windows'],
+        'enterprise-release': ['发版窗口', 'Release windows'],
+        'public-statutory': ['法定节假日', 'Statutory holidays'],
+        'enterprise-workday': ['企业工作日', 'Workdays'],
+        'personal-private': ['个人日程', 'Personal calendar']
+      };
+      for (const role of filter.calendarRoles) {
+        const pair = roleMap[role];
+        addToken(pair ? (isEnglish ? pair[1] : pair[0]) : role);
+      }
+    }
+  }
+
+  if (filter.entityKinds && filter.entityKinds.length > 0) {
+    const hasBuild = filter.entityKinds.includes('delivery.build');
+    const hasDeploy = filter.entityKinds.includes('delivery.deployment');
+    let addedDeliveryCombined = false;
+    const kindMap: Partial<Record<NormalizedEntityKind, readonly [string, string]>> = {
+      'work.document': ['文档', 'Documents'],
+      'work.discussion': ['讨论动态', 'Discussions'],
+      'code.merge-request': ['合并请求', 'Merge requests'],
+      'code.branch': ['代码分支', 'Branches'],
+      'code.commit': ['代码提交', 'Commits'],
+      'work.defect': ['缺陷', 'Defects'],
+      'work.incident': ['故障', 'Incidents'],
+      'delivery.build': ['构建', 'Builds'],
+      'delivery.deployment': ['部署', 'Deployments'],
+      'work.requirement': ['需求', 'Requirements'],
+      'work.task': ['任务', 'Tasks']
+    };
+    for (const ek of filter.entityKinds) {
+      if (hasBuild && hasDeploy && (ek === 'delivery.build' || ek === 'delivery.deployment')) {
+        if (!addedDeliveryCombined) {
+          addToken(isEnglish ? 'Builds & deployments' : '构建部署');
+          addedDeliveryCombined = true;
+        }
+        continue;
+      }
+      const pair = kindMap[ek];
+      addToken(pair ? (isEnglish ? pair[1] : pair[0]) : ek);
+    }
+  }
+
+  if (filter.titleContains) {
+    const kw = filter.titleContains.trim();
+    if (kw && !tokens.some(t => t.toLowerCase() === kw.toLowerCase())) {
+      addToken(isEnglish ? `Matches "${kw}"` : `含「${kw}」`);
+    }
+  }
+
+  const prefix = isEnglish ? 'Filter: ' : '筛选条件：';
+  if (tokens.length === 0) {
+    return `${prefix}${isEnglish ? 'All authorized items' : '全部已授权记录'}`;
+  }
+  return `${prefix}${tokens.slice(0, 5).join(' · ')}`.slice(0, 120);
+}
+
 export function parsePersonalLayerIntent(
   question: string,
   context?: PersonalLayerParserContext
@@ -562,11 +702,18 @@ export function parsePersonalLayerIntent(
   const candidateId = `personal-${slug}`;
   const layerId = isValidIdentifier(candidateId) ? candidateId : `personal-layer-${fnv1aHex(cleanQuestion)}`;
 
+  const description = buildFilterSummary(
+    filter,
+    matchedVendors,
+    matchedSourceLabels,
+    isEnglishPrompt(cleanQuestion)
+  );
+
   const spec: CustomLayerSpec = Object.freeze({
     layerId,
     version: '1',
     title,
-    description: `自然语言创建的个人图层（${cleanQuestion.slice(0, 80)}）`,
+    description,
     presentation,
     defaultVisible: true,
     order: 80,

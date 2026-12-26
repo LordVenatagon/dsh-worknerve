@@ -10,6 +10,12 @@ import type { NativeUI } from './session/native.ts';
 import { createSurface } from './shell/surface.ts';
 import type { ApplyCandidateResult } from './shell/SetupTargetCard.ts';
 import type { AdapterTriggerBadge } from './shell/surfaceChrome.ts';
+import {
+  getStageBBridgeState,
+  resetStageBSession,
+  setStageBSyncedItemCount,
+  subscribeStageBBridge
+} from './shell/StageBLoginCard.ts';
 import { createWorkshopStudio, type CapabilitiesPayload } from './shell/workshopStudio.ts';
 import { subscribeEnterpriseEvents, type WorkshopWorkflowSummary } from './shell/useConnectionCapabilities.ts';
 import { createGithubWorkspace } from './map/github.ts';
@@ -55,7 +61,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const [adapterBadge, setAdapterBadge] = React.useState<AdapterTriggerBadge | undefined>(undefined);
     const [workshopWorkflow, setWorkshopWorkflow] = React.useState<WorkshopWorkflowSummary | undefined>(undefined);
     const [stageBAwaitingSync, setStageBAwaitingSync] = React.useState(false);
+    const [stageBLockedForMultiSource, setStageBLockedForMultiSource] = React.useState(false);
     const [metaTick, setMetaTick] = React.useState(0);
+    const stageBBridge = React.useSyncExternalStore(subscribeStageBBridge, getStageBBridgeState);
+    const stageBLockedRef = React.useRef(false);
+    const wasStageBVisibleRef = React.useRef(false);
     const autoReconnectAfterGrantRef = React.useRef(false);
     const autoCheckedDigestRef = React.useRef<string | null>(null);
     const suppressAutoPopoverOnceRef = React.useRef(false);
@@ -69,18 +79,26 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
     const lastNetworkRecoveryAtRef = React.useRef(0);
     const networkRecoveryInFlightRef = React.useRef(false);
     React.useEffect(() => client.mount(location.hash === '#wnw-r101'), [client]);
+    React.useEffect(() => () => resetStageBSession(), []);
     const readyVersion = snapshot.state === 'ready' ? snapshot.view.snapshot.version : 0;
     const readyDigest = snapshot.state === 'ready' ? snapshot.view.snapshot.digest : '';
-    const hasSyncedReadyData = snapshot.state === 'ready' && (
-      snapshot.view.snapshot.requirements.length > 0
-      || (snapshot.view.snapshot.standaloneTasks?.length ?? 0) > 0
-    );
+    const syncedBusinessItemCount = snapshot.state === 'ready'
+      ? snapshot.view.snapshot.requirements.length + (snapshot.view.snapshot.standaloneTasks?.length ?? 0)
+      : 0;
+    const hasSyncedReadyData = syncedBusinessItemCount > 0;
+    React.useEffect(() => {
+      setStageBSyncedItemCount(syncedBusinessItemCount);
+    }, [syncedBusinessItemCount]);
     React.useEffect(() => {
       const prev = prevSnapshotStateRef.current;
       prevSnapshotStateRef.current = snapshot.state;
       if (prev === 'ready' && snapshot.state !== 'ready') {
         activeViewerKeyRef.current = undefined;
         clearRowGroupCache();
+        stageBLockedRef.current = false;
+        wasStageBVisibleRef.current = false;
+        setStageBLockedForMultiSource(false);
+        resetStageBSession();
         setAdapterMetaLoaded(false);
         setCapabilitiesLoadedForInstalled(null);
         setSyncStatusLoaded(false);
@@ -249,7 +267,7 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
           const snapNow = snapshot.view.snapshot;
           const emptyForStageB = snapNow.requirements.length === 0
             && (snapNow.standaloneTasks?.length ?? 0) === 0;
-          if (suppressAutoPopoverOnceRef.current || emptyForStageB) {
+          if (suppressAutoPopoverOnceRef.current || emptyForStageB || stageBLockedRef.current) {
             suppressAutoPopoverOnceRef.current = false;
             autoCheckedDigestRef.current = pkgKey;
           } else if ((reachablePendingAuth.length > 0 || unreachableCount > 0) && autoCheckedDigestRef.current !== pkgKey) {
@@ -438,6 +456,10 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
       clearRowGroupCache();
       activeViewerKeyRef.current = undefined;
       autoCheckedDigestRef.current = null;
+      stageBLockedRef.current = false;
+      wasStageBVisibleRef.current = false;
+      setStageBLockedForMultiSource(false);
+      resetStageBSession();
       setAdapterBadge(undefined);
       setWorkshopWorkflow(undefined);
       setCapabilitiesLoadedForInstalled(null);
@@ -489,7 +511,11 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         && effectiveInstalled === false
         && snap.requirements.length === 0
         && (snap.standaloneTasks?.length ?? 0) === 0;
-      const showStageBOnboarding = Boolean(
+      const effectivePendingLoginCount =
+        stageBBridge.cardMounted && stageBBridge.livePendingLoginCount !== null
+          ? stageBBridge.livePendingLoginCount
+          : (adapterBadge?.pendingLoginCount ?? 0);
+      const baseStageBOnboarding = Boolean(
         isEnterpriseMode
         && !showEnterpriseWelcome
         && hasInstalledEnterprise
@@ -497,11 +523,42 @@ export function createMapApp(React: WorkbenchReact, AtlasFallback: () => unknown
         && hasNoSyncedBusinessData
         && (
           !installedCapsLoaded
-          || (adapterBadge?.pendingLoginCount ?? 0) > 0
+          || effectivePendingLoginCount > 0
           || (adapterBadge?.unreachableCount ?? 0) > 0
           || stageBAwaitingSync
         )
       );
+      const shouldClearMultiSourceLock =
+        stageBBridge.enterMapRequested
+        || stageBBridge.batchConnectTriggered
+        || (installedCapsLoaded && effectivePendingLoginCount === 0 && stageBBridge.openInlineFormCount === 0);
+      const shouldLatchMultiSourceLock =
+        !shouldClearMultiSourceLock
+        && (baseStageBOnboarding || stageBLockedRef.current || stageBLockedForMultiSource)
+        && (effectivePendingLoginCount >= 2 || stageBBridge.openInlineFormCount > 0);
+      const activeMultiSourceLock = shouldClearMultiSourceLock
+        ? false
+        : (shouldLatchMultiSourceLock || stageBLockedRef.current || stageBLockedForMultiSource);
+      stageBLockedRef.current = activeMultiSourceLock;
+      if (activeMultiSourceLock !== stageBLockedForMultiSource) {
+        setStageBLockedForMultiSource(activeMultiSourceLock);
+      }
+      const keepStageBForMultiSource = Boolean(
+        isEnterpriseMode
+        && !showEnterpriseWelcome
+        && hasInstalledEnterprise
+        && !hasNoSyncedBusinessData
+        && activeMultiSourceLock
+        && (effectivePendingLoginCount >= 1 || stageBBridge.openInlineFormCount > 0)
+      );
+      const showStageBOnboarding = baseStageBOnboarding || keepStageBForMultiSource;
+      if (showStageBOnboarding) {
+        wasStageBVisibleRef.current = true;
+      } else if (wasStageBVisibleRef.current) {
+        wasStageBVisibleRef.current = false;
+        stageBLockedRef.current = false;
+        queueMicrotask(() => resetStageBSession());
+      }
       const enterpriseEmptyPending = Boolean(
         snapshot.view.rows.length === 0
         && hasNoSyncedBusinessData

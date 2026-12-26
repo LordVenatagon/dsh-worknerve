@@ -1,4 +1,4 @@
-import { language, msg, term, useLanguage } from '../i18n/locale.ts';
+import { language, msg, term, tr, useLanguage } from '../i18n/locale.ts';
 import type {
   BindingAction, BindingLabel, BindingPage, BusinessTarget, NativeActivity, NativeAddress,
   NextGenFieldProvenance, NextGenHostArtifact, NextGenWorkspaceSnapshot
@@ -163,14 +163,123 @@ function buildWorkshopStarterChips(wf: WorkshopWorkflowState): readonly StarterC
       ...secondary
     ];
   }
-  const hasExplicitRecommended = rawChoices.some(c => c.recommended === true);
-  return rawChoices.slice(0, 3).map((c, idx) => ({
+  const sliced = rawChoices.slice(0, 3);
+  const recIdx = sliced.findIndex(c => c.recommended === true);
+  const primaryIdx = recIdx >= 0 ? recIdx : 0;
+  return sliced.map((c, idx) => ({
     id: c.id || `choice-${idx + 1}`,
     label: term(c.label),
     prompt: c.prompt,
-    primary: hasExplicitRecommended ? c.recommended === true : idx === 0,
+    primary: idx === primaryIdx,
     kind: 'prompt' as const
   }));
+}
+
+function formatDraftActionLabel(chip: StarterChipItem): string {
+  if (
+    chip.id === 'discover-start' ||
+    chip.id === 'start-init' ||
+    chip.label === '开始引导初始化' ||
+    chip.label === 'Start guided setup'
+  ) {
+    return tr('开始引导', 'Start guide');
+  }
+  return chip.label;
+}
+
+function hasDomLayoutEngine(): boolean {
+  if (typeof document === 'undefined') return false;
+  const root = document.documentElement ?? document.body;
+  if (!root || typeof root.getBoundingClientRect !== 'function') return false;
+  const r = root.getBoundingClientRect();
+  return r.width > 0 || r.height > 0;
+}
+
+function isDomElementVisible(el: any): el is HTMLElement {
+  if (!el || typeof el !== 'object') return false;
+  if ('isConnected' in el && el.isConnected === false) return false;
+  if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) return false;
+  if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const st = window.getComputedStyle(el);
+      if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+    } catch { /* ignore non-Element test mocks */ }
+  }
+  if (hasDomLayoutEngine() && typeof el.getBoundingClientRect === 'function') {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+  }
+  return true;
+}
+
+function getAccessibleControlLabel(el: HTMLElement): string {
+  const ariaLabel = el.getAttribute?.('aria-label') ?? '';
+  const title = el.getAttribute?.('title') ?? '';
+  const labelledBy = (el.getAttribute?.('aria-labelledby') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(id => (typeof document !== 'undefined' ? document.getElementById?.(id)?.textContent ?? '' : ''))
+    .join(' ');
+  const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return `${ariaLabel} ${title} ${labelledBy} ${text.length <= 28 ? text : ''}`.trim();
+}
+
+function focusWorkshopBriefAnchor(briefEl: HTMLElement): void {
+  try {
+    briefEl.scrollIntoView?.({ block: 'nearest' });
+  } catch { /* ignore */ }
+  const primaryBtn = briefEl.querySelector?.<HTMLElement>(
+    '[data-workshop-primary-chip], [data-workshop-brief-choice]'
+  );
+  if (primaryBtn && typeof primaryBtn.focus === 'function') {
+    primaryBtn.focus();
+  }
+}
+
+function findWorkshopBriefSectionToggle(): HTMLElement | undefined {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return undefined;
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(
+    'aside button, aside [role="button"], aside summary, button, [role="button"], summary'
+  ));
+  return candidates.find(el => {
+    if (!isDomElementVisible(el)) return false;
+    if (el.closest?.('.wn-native') || el.closest?.('.wn') || el.closest?.('.wn-brief') || el.closest?.('dialog') || el.closest?.('nav')) {
+      return false;
+    }
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    return (
+      text === 'Adapter 初始化引导' ||
+      text === 'Adapter setup guide' ||
+      text === '需求简要' ||
+      text === 'Business brief'
+    );
+  });
+}
+
+function findNativeSessionPanelToggle(): HTMLElement | undefined {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return undefined;
+  const primaryPattern = /会话面板|Session\s*panel/i;
+  const fallbackPattern = /右侧面板|右侧栏|Right\s*panel|Right\s*sidebar|Context\s*panel/i;
+  const buttons = Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]'));
+  const isHostChromeControl = (btn: HTMLElement) =>
+    isDomElementVisible(btn) &&
+    !btn.closest?.('.wn-native') &&
+    !btn.closest?.('.wn') &&
+    !btn.closest?.('.wn-brief') &&
+    !btn.closest?.('dialog') &&
+    !btn.closest?.('nav') &&
+    !btn.closest?.('[data-composer-card]');
+
+  const direct = buttons.find(btn => isHostChromeControl(btn) && primaryPattern.test(getAccessibleControlLabel(btn)));
+  if (direct) return direct;
+
+  const attrToggle = Array.from(document.querySelectorAll<HTMLElement>(
+    '[data-panel-toggle="right"], [data-sidebar-toggle="right"], [data-testid*="session-panel" i], [data-testid*="right-panel" i]'
+  )).find(isHostChromeControl);
+  if (attrToggle) return attrToggle;
+
+  return buttons.find(btn => isHostChromeControl(btn) && fallbackPattern.test(getAccessibleControlLabel(btn)));
 }
 
 function tryPopulateActiveComposer(prompt: string): boolean {
@@ -188,8 +297,13 @@ function tryPopulateActiveComposer(prompt: string): boolean {
   });
   if (!el) return false;
   try {
-    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
-      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const isTextControl =
+      (typeof HTMLTextAreaElement !== 'undefined' && el instanceof HTMLTextAreaElement) ||
+      (typeof HTMLInputElement !== 'undefined' && el instanceof HTMLInputElement);
+    if (isTextControl) {
+      const proto = typeof HTMLTextAreaElement !== 'undefined' && el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
       if (setter) setter.call(el, cleaned);
       else el.value = cleaned;
@@ -213,6 +327,14 @@ function tryPopulateActiveComposer(prompt: string): boolean {
         : false;
       const probe = cleaned.slice(0, Math.min(12, cleaned.length));
       if (inserted && (el.textContent ?? '').includes(probe)) {
+        if (sel && !sel.isCollapsed && typeof document.createRange === 'function') {
+          const endRange = document.createRange();
+          endRange.selectNodeContents(el);
+          endRange.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(endRange);
+        }
+        if (document.activeElement !== el) el.focus();
         return true;
       }
       el.textContent = cleaned;
@@ -223,6 +345,7 @@ function tryPopulateActiveComposer(prompt: string): boolean {
         sel.removeAllRanges();
         sel.addRange(range);
       }
+      if (document.activeElement !== el) el.focus();
       el.dispatchEvent(new Event('input', { bubbles: true }));
       return (el.textContent ?? '').trim() === cleaned;
     }
@@ -492,6 +615,53 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     if (tryPopulateActiveComposer(cleaned)) return;
     if (workspaceId) {
       ctx.uiWorkspace?.startSession?.(workspaceId, { prompt: cleaned, whenDraftExists: 'replace' });
+    }
+  }
+
+  function openOrFocusWorkshopBriefDrawer(
+    workspaceId: string | undefined,
+    fallbackChip: StarterChipItem | undefined
+  ) {
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      const visibleBrief = document.querySelector('[data-workshop-workflow-brief]');
+      if (isDomElementVisible(visibleBrief)) {
+        focusWorkshopBriefAnchor(visibleBrief);
+        return;
+      }
+      const sectionToggle = findWorkshopBriefSectionToggle();
+      if (sectionToggle) {
+        sectionToggle.click();
+        setTimeout(() => {
+          const briefAfterExpand = document.querySelector('[data-workshop-workflow-brief]');
+          if (isDomElementVisible(briefAfterExpand)) focusWorkshopBriefAnchor(briefAfterExpand);
+        }, 80);
+        return;
+      }
+      const drawerToggle = findNativeSessionPanelToggle();
+      if (drawerToggle) {
+        drawerToggle.click();
+        setTimeout(() => {
+          const briefAfterOpen = document.querySelector('[data-workshop-workflow-brief]');
+          if (isDomElementVisible(briefAfterOpen)) {
+            focusWorkshopBriefAnchor(briefAfterOpen);
+            return;
+          }
+          const innerToggle = findWorkshopBriefSectionToggle();
+          if (innerToggle) {
+            innerToggle.click();
+            setTimeout(() => {
+              const briefFinal = document.querySelector('[data-workshop-workflow-brief]');
+              if (isDomElementVisible(briefFinal)) focusWorkshopBriefAnchor(briefFinal);
+            }, 80);
+          }
+        }, 120);
+        return;
+      }
+    }
+    if (fallbackChip?.kind === 'open-map') {
+      ctx.layout.selectPanel('worknerve');
+    } else if (fallbackChip?.prompt) {
+      populateWorkshopPrompt(workspaceId, fallbackChip.prompt);
     }
   }
 
@@ -1737,10 +1907,98 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     return tags;
   }
 
-  function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
+  function WorkshopGuideSection({ sessionId }: { sessionId?: string }) {
     useLanguage(React);
     const { workspaceId: wfWorkspaceId, cwd: wfCwd, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
     const [wfBusy, setWfBusy] = React.useState(false);
+
+    if (!activeWorkflow) return null;
+
+    const steps = resolveWorkflowSteps(activeWorkflow);
+    const chips = buildWorkshopStarterChips(activeWorkflow);
+    const visibleTargets = (activeWorkflow.selectedTargets ?? []).filter(
+      t => t && t.status !== 'excluded' && typeof t.label === 'string' && t.label.trim().length > 0
+    );
+    const dryRun = activeWorkflow.lastDryRunSummary;
+    const runAction = async (action: 'rewind' | 'reset') => {
+      if (wfBusy) return;
+      setWfBusy(true);
+      try {
+        await mutateWorkshopWorkflow(wfCwd, wfWorkspaceId, action);
+      } finally {
+        setWfBusy(false);
+      }
+    };
+
+    return h('div', {
+      className: 'wn-brief wn-wf-brief',
+      'data-workshop-workflow-brief': activeWorkflow.stage
+    },
+      h('style', null, styles),
+      h('div', { className: 'wn-brief-head between' },
+        h('strong', { className: 'wn-brief-title' },
+          tr(`步骤 ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`, `Step ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`))),
+      h('ol', { className: 'wn-wf-steps', 'aria-label': msg('Adapter 初始化引导') },
+        steps.map(step =>
+          h('li', {
+            key: step.stage,
+            className: 'wn-wf-step',
+            'data-workshop-step': step.stage,
+            'data-step-state': step.status
+          },
+            h('span', { className: 'wn-wf-step-mark', 'aria-hidden': 'true' },
+              step.status === 'done' ? '✓' : step.status === 'current' ? '•' : String(step.stepNumber)),
+            h('span', { className: 'wn-wf-step-label' }, `${step.stepNumber}. ${term(step.label)}`)))),
+      visibleTargets.length > 0 && h('div', { className: 'wn-brief-block', 'data-workshop-selected-targets': '' },
+        h('small', { className: 'wn-brief-label' }, msg('已选平台')),
+        h('div', { className: 'wn-wf-targets' },
+          visibleTargets.map(target =>
+            h('span', {
+              key: `${target.label}:${target.platform ?? ''}`,
+              className: 'wn-wf-target-tag' + (target.status === 'probed' ? ' probed' : ''),
+              'data-workshop-target-tag': target.label
+            }, target.label + (target.status === 'probed' ? ` · ${msg('已探测')}` : ''))))),
+      dryRun && h('div', { className: 'wn-brief-block', 'data-workshop-dry-run': dryRun.ok ? 'ok' : 'warn' },
+        h('small', { className: 'wn-brief-muted' },
+          `${msg('试跑预览')} · ${dryRun.ok ? msg('通过') : msg('待调整')} (${dryRun.requirementCount} ${msg('需求')} · ${dryRun.taskCount} ${msg('任务')} · ${dryRun.documentCount} ${msg('文档')})`)),
+      chips.length > 0 && h('div', { className: 'wn-brief-block wn-wf-choices', 'data-workshop-brief-choices': '' },
+        h('small', { className: 'wn-brief-label' }, msg('下一步操作')),
+        chips.map(chip =>
+          h('button', {
+            key: chip.id,
+            type: 'button',
+            className: chip.primary ? 'wn-wf-btn wn-wf-btn-primary' : 'wn-wf-btn',
+            disabled: wfBusy,
+            'data-workshop-brief-choice': chip.id,
+            ...(chip.primary ? { 'data-workshop-primary-chip': '' } : {}),
+            onClick: () => {
+              if (chip.kind === 'open-map') {
+                ctx.layout.selectPanel('worknerve');
+              } else if (chip.prompt) {
+                populateWorkshopPrompt(wfWorkspaceId, chip.prompt);
+              }
+            }
+          }, chip.label))),
+      h('div', { className: 'wn-brief-actions wn-wf-footer' },
+        activeWorkflow.stepNumber > 1 && h('button', {
+          type: 'button',
+          className: 'wn-wf-link',
+          disabled: wfBusy,
+          'data-workshop-action': 'rewind',
+          onClick: () => void runAction('rewind')
+        }, msg('回到上一步')),
+        h('button', {
+          type: 'button',
+          className: 'wn-wf-link',
+          disabled: wfBusy,
+          'data-workshop-action': 'reset',
+          onClick: () => void runAction('reset')
+        }, msg('重新开始'))));
+  }
+
+  function BusinessBriefSection({ sessionId }: { sessionId?: string }) {
+    useLanguage(React);
+    const { workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
     const [brief, setBrief] = React.useState<SessionBriefPayload | null>(null);
     const [bindables, setBindables] = React.useState<BindableTargetItem[]>([]);
     const [recognitions, setRecognitions] = React.useState<SessionRecognitionItem[]>([]);
@@ -1757,8 +2015,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const [snoozeTick, bumpSnooze] = React.useState(0);
     void snoozeTick;
 
+    const hasActiveWorkflow = Boolean(activeWorkflow);
+
     React.useEffect(() => {
-      if (!sessionId) return;
+      if (!sessionId || hasActiveWorkflow) return;
       let alive = true;
       const wsList = spaces.getSnapshot();
       const wsMatch = wsList?.phase === 'ready'
@@ -1816,91 +2076,9 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       const es = new EventSource(base + '/events?bindings=1');
       es.addEventListener('changed', () => { if (alive) void load(); });
       return () => { alive = false; es.close(); };
-    }, [sessionId, tick]);
+    }, [sessionId, tick, hasActiveWorkflow]);
 
-    if (activeWorkflow) {
-      const steps = resolveWorkflowSteps(activeWorkflow);
-      const chips = buildWorkshopStarterChips(activeWorkflow);
-      const visibleTargets = (activeWorkflow.selectedTargets ?? []).filter(
-        t => t && t.status !== 'excluded' && typeof t.label === 'string' && t.label.trim().length > 0
-      );
-      const dryRun = activeWorkflow.lastDryRunSummary;
-      const runAction = async (action: 'rewind' | 'reset') => {
-        if (wfBusy) return;
-        setWfBusy(true);
-        try {
-          await mutateWorkshopWorkflow(wfCwd, wfWorkspaceId, action);
-        } finally {
-          setWfBusy(false);
-        }
-      };
-      return h('div', {
-        className: 'wn-brief wn-wf-brief',
-        'data-workshop-workflow-brief': activeWorkflow.stage
-      },
-        h('style', null, styles),
-        h('div', { className: 'wn-brief-head between' },
-          h('strong', { className: 'wn-brief-title' },
-            `${msg('Adapter 初始化引导')} · ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`),
-          h('span', {
-            className: 'wn-brief-pill ok',
-            'data-workshop-workflow-stage': activeWorkflow.stage
-          }, term(activeWorkflow.stageLabel))),
-        h('ol', { className: 'wn-wf-steps', 'aria-label': msg('Adapter 初始化引导') },
-          steps.map(step =>
-            h('li', {
-              key: step.stage,
-              className: 'wn-wf-step',
-              'data-workshop-step': step.stage,
-              'data-step-state': step.status
-            },
-              h('span', { className: 'wn-wf-step-mark', 'aria-hidden': 'true' },
-                step.status === 'done' ? '✓' : step.status === 'current' ? '•' : String(step.stepNumber)),
-              h('span', { className: 'wn-wf-step-label' }, `${step.stepNumber}. ${term(step.label)}`)))),
-        visibleTargets.length > 0 && h('div', { className: 'wn-brief-block', 'data-workshop-selected-targets': '' },
-          h('small', { className: 'wn-brief-label' }, msg('已选平台')),
-          h('div', { className: 'wn-wf-targets' },
-            visibleTargets.map(target =>
-              h('span', {
-                key: `${target.label}:${target.platform ?? ''}`,
-                className: 'wn-wf-target-tag' + (target.status === 'probed' ? ' probed' : ''),
-                'data-workshop-target-tag': target.label
-              }, target.label + (target.status === 'probed' ? ` · ${msg('已探测')}` : ''))))),
-        dryRun && h('div', { className: 'wn-brief-block', 'data-workshop-dry-run': dryRun.ok ? 'ok' : 'warn' },
-          h('small', { className: 'wn-brief-muted' },
-            `${msg('试跑预览')} · ${dryRun.ok ? msg('通过') : msg('待调整')} (${dryRun.requirementCount} ${msg('需求')} · ${dryRun.taskCount} ${msg('任务')} · ${dryRun.documentCount} ${msg('文档')})`)),
-        chips.length > 0 && h('div', { className: 'wn-brief-block wn-wf-choices', 'data-workshop-brief-choices': '' },
-          h('small', { className: 'wn-brief-label' }, msg('下一步操作')),
-          chips.map(chip =>
-            h('button', {
-              key: chip.id,
-              type: 'button',
-              className: chip.primary ? 'wn-wf-btn wn-wf-btn-primary' : 'wn-wf-btn',
-              disabled: wfBusy,
-              'data-workshop-brief-choice': chip.id,
-              ...(chip.primary ? { 'data-workshop-primary-chip': '' } : {}),
-              onClick: () => {
-                if (chip.kind === 'open-map') {
-                  ctx.layout.selectPanel('worknerve');
-                } else if (chip.prompt) {
-                  populateWorkshopPrompt(wfWorkspaceId, chip.prompt);
-                }
-              }
-            }, chip.label))),
-        h('div', { className: 'wn-brief-actions wn-wf-footer' },
-          activeWorkflow.stepNumber > 1 && h('button', {
-            type: 'button',
-            disabled: wfBusy,
-            'data-workshop-action': 'rewind',
-            onClick: () => void runAction('rewind')
-          }, msg('回到上一步')),
-          h('button', {
-            type: 'button',
-            disabled: wfBusy,
-            'data-workshop-action': 'reset',
-            onClick: () => void runAction('reset')
-          }, msg('重新开始'))));
-    }
+    if (activeWorkflow) return null;
 
     if (!sessionId || !brief) {
       return h('div', { className: 'wn-brief', 'data-business-brief': 'empty' },
@@ -2244,7 +2422,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
   function Header({ sessionId }: { sessionId: string }) {
     useLanguage(React);
-    const { workspaceId: wfWorkspaceId, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
+    const { workspaceId: wfWorkspaceId, data: wfData, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
     const [enabled, show] = React.useState(false);
     const [expanded, expand] = React.useState(false);
     const [credPrompt, setCredPrompt] = React.useState<CredPrompt | null>(null);
@@ -2427,6 +2605,10 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     const valReport = approvalPrompt?.validationReport;
     const valPassed = valReport?.passed !== false;
     const starterChips = activeWorkflow ? buildWorkshopStarterChips(activeWorkflow) : [];
+    const primaryStarterChip = starterChips.find(c => c.primary) ?? starterChips[0];
+    const isWorkshopInstalled = wfData?.installed === true || wfData?.workflow?.facts?.installed === true;
+    const hideBusinessLink = Boolean(activeWorkflow) || (wfData?.trusted === true && !isWorkshopInstalled);
+    const showBusinessLink = enabled && !hideBusinessLink;
     return h('span', { className: 'wn-native' },
       h('style', null, styles),
       activeWorkflow && h('span', {
@@ -2435,27 +2617,17 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
         'aria-label': msg('Adapter 初始化引导'),
         'data-workshop-workflow-bar': activeWorkflow.stage
       },
-        h('span', {
-          className: 'wn-wf-badge',
-          'data-workshop-workflow-stage': activeWorkflow.stage
-        }, `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps} · ${term(activeWorkflow.stageLabel)}`),
-        h('span', { className: 'wn-wf-chips' },
-          starterChips.map(chip =>
-            h('button', {
-              key: chip.id,
-              type: 'button',
-              className: chip.primary ? 'wn-wf-chip primary' : 'wn-wf-chip',
-              'data-workshop-starter-chip': chip.id,
-              ...(chip.primary ? { 'data-workshop-primary-chip': '' } : {}),
-              onClick: () => {
-                if (chip.kind === 'open-map') {
-                  ctx.layout.selectPanel('worknerve');
-                } else if (chip.prompt) {
-                  populateWorkshopPrompt(wfWorkspaceId, chip.prompt);
-                }
-              }
-            }, chip.label)))),
-      enabled && button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
+        h('button', {
+          type: 'button',
+          className: 'wn-wf-status-pill',
+          'data-workshop-workflow-stage': activeWorkflow.stage,
+          'data-workshop-status-pill': activeWorkflow.stage,
+          title: tr('查看 Adapter 初始化进度与下一步操作', 'Open Adapter setup checklist & next actions'),
+          onClick: () => openOrFocusWorkshopBriefDrawer(wfWorkspaceId, primaryStarterChip)
+        },
+          h('span', { className: 'wn-wf-pill-text' },
+            `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps} · ${term(activeWorkflow.stageLabel)}`))),
+      showBusinessLink && button(msg('业务关联'), () => { expand(true); dialog.current?.showModal(); }, { 'aria-haspopup': 'dialog' }),
       h('dialog', { ref: dialog, 'aria-label': msg('业务关联'), onClose: () => expand(false), className: 'wn-link-dialog' },
         h('div', { className: 'wn-link-caption' }, h('strong', null, msg('业务关联')), button(msg('关闭'), () => dialog.current?.close())),
         expanded && h(Panel, { sessionId }),
@@ -2590,24 +2762,21 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
 
     const starterChips = buildWorkshopStarterChips(activeWorkflow);
     const primaryChip = starterChips.find(c => c.primary) ?? starterChips[0];
+    if (!primaryChip) return null;
+    const draftChipText = `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps} · ${formatDraftActionLabel(primaryChip)}`;
 
     return h('span', {
-      className: 'wn-native wn-wf-bar',
+      className: 'wn-native wn-draft-bar',
       role: 'region',
       'aria-label': msg('Adapter 初始化引导'),
       'data-workshop-draft-bar': activeWorkflow.stage
     },
       h('style', null, styles),
-      h('span', {
-        className: 'wn-wf-badge',
-        'data-workshop-workflow-stage': activeWorkflow.stage
-      }, `${msg('初始化')} ${activeWorkflow.stepNumber}/${activeWorkflow.totalSteps}`),
-      primaryChip && h('button', {
+      h('button', {
         type: 'button',
-        className: 'wn-wf-chip primary',
+        className: 'wn-draft-ghost-chip',
         'data-workshop-draft-chip': primaryChip.id,
-        'data-workshop-starter-chip': primaryChip.id,
-        'data-workshop-primary-chip': '',
+        'data-workshop-workflow-stage': activeWorkflow.stage,
         onClick: () => {
           if (primaryChip.kind === 'open-map') {
             ctx.layout.selectPanel('worknerve');
@@ -2615,7 +2784,8 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
             populateWorkshopPrompt(wfWorkspaceId, primaryChip.prompt);
           }
         }
-      }, primaryChip.label));
+      },
+        h('span', { className: 'wn-wf-pill-text' }, draftChipText)));
   }
 
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
@@ -2637,11 +2807,20 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     name: 'conversation.session.header.actions', id: 'worknerve-links', inject: (sessionId: string) => ({ sessionId })
   }, Header));
 
-  // Mount native `需求简要` section directly in DSH's right-hand context panel (right below `环境`).
+  // Mount mutually exclusive right-sidebar sections in DSH's context panel.
+  // DSH automatically hides a section + its title whenever its component returns `null`.
+  ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
+    name: 'conversation.session.panel.section',
+    id: 'worknerve-workshop-guide',
+    label: () => msg('Adapter 初始化引导'),
+    order: 48,
+    inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
+  }, WorkshopGuideSection));
+
   ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
     name: 'conversation.session.panel.section',
     id: 'worknerve-business-brief',
-    label: msg('需求简要'),
+    label: () => msg('需求简要'),
     order: 50,
     inject: (owner: any) => ({ sessionId: typeof owner === 'string' ? owner : owner?.sessionId })
   }, BusinessBriefSection));
@@ -2663,33 +2842,28 @@ const styles = `
   :root:not([data-theme="light"]) .wn-native,:root:not([data-theme="light"]) .wn-brief { --wn-accent:var(--accent,#45c4ab); --wn-on-accent:var(--on-accent,#161b22) }
 }
 .wn-native { display:flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0; max-width:100% }
-.wn-wf-bar { display:inline-flex; align-items:center; gap:5px; flex:0 1 auto; min-width:0; max-width:100%; overflow:hidden; padding:2px 4px; border-radius:8px; background:color-mix(in srgb,var(--wn-accent) 7%,transparent); border:1px solid color-mix(in srgb,var(--wn-accent) 20%,transparent) }
-.wn-wf-badge { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 4px; font-size:11.5px; font-weight:600; color:var(--wn-accent); font-variant-numeric:tabular-nums }
-.wn-wf-chips { display:inline-flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0; overflow:hidden }
-.wn-native button.wn-wf-chip { flex:0 1 auto; min-width:0; max-width:168px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:550; line-height:1.35; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:transparent; color:inherit }
-.wn-native button.wn-wf-chip:hover { background:color-mix(in srgb,currentColor 8%,transparent) }
-.wn-native button.wn-wf-chip.primary { background:var(--wn-accent); border-color:var(--wn-accent); color:var(--wn-on-accent) }
-.wn-native button.wn-wf-chip.primary:hover { background:var(--wn-accent); color:var(--wn-on-accent); filter:brightness(.94) }
+.wn-wf-bar,.wn-draft-bar { display:inline-flex; align-items:center; flex:0 1 auto; min-width:0; max-width:100%; padding:0; border:0; background:transparent }
+.wn-wf-pill-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .wn-wf-brief { min-width:0; max-width:100%; overflow-wrap:anywhere }
 .wn-wf-steps { list-style:none; margin:0; padding:0; display:grid; gap:5px }
 .wn-wf-step { display:flex; align-items:center; gap:7px; min-width:0; font-size:12px; line-height:1.4; color:inherit }
-.wn-wf-step[data-step-state="done"] { opacity:.76 }
-.wn-wf-step[data-step-state="pending"] { opacity:.55 }
+.wn-wf-step[data-step-state="done"] { opacity:.74 }
+.wn-wf-step[data-step-state="pending"] { opacity:.64 }
 .wn-wf-step[data-step-state="current"] { font-weight:600; opacity:1 }
-.wn-wf-step-mark { flex:none; width:17px; height:17px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:650; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 20%,transparent) }
-.wn-wf-step[data-step-state="done"] .wn-wf-step-mark { border-color:color-mix(in srgb,var(--wn-accent) 40%,transparent); background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent) }
-.wn-wf-step[data-step-state="current"] .wn-wf-step-mark { border-color:var(--wn-accent); background:var(--wn-accent); color:var(--wn-on-accent) }
+.wn-wf-step-mark { flex:none; width:17px; height:17px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:600; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 18%,transparent) }
+.wn-wf-step[data-step-state="done"] .wn-wf-step-mark { border-color:color-mix(in srgb,var(--wn-accent) 32%,transparent); background:color-mix(in srgb,var(--wn-accent) 9%,transparent); color:var(--wn-accent) }
+.wn-wf-step[data-step-state="current"] .wn-wf-step-mark { border-color:color-mix(in srgb,var(--wn-accent) 46%,transparent); background:color-mix(in srgb,var(--wn-accent) 14%,transparent); color:var(--wn-accent) }
 .wn-wf-step-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .wn-wf-targets { display:flex; flex-wrap:wrap; gap:5px }
 .wn-wf-target-tag { display:inline-flex; align-items:center; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:2px 7px; border-radius:5px; font-size:11px; font-weight:550; background:color-mix(in srgb,currentColor 7%,transparent) }
-.wn-wf-target-tag.probed { background:color-mix(in srgb,var(--wn-accent) 12%,transparent); color:var(--wn-accent) }
+.wn-wf-target-tag.probed { background:color-mix(in srgb,var(--wn-accent) 11%,transparent); color:var(--wn-accent) }
 .wn-wf-choices { display:grid; gap:5px }
-.wn-wf-btn { width:100%; box-sizing:border-box; padding:5px 9px; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:transparent; color:inherit; cursor:pointer; text-align:left; font-family:inherit; font-size:12px; font-weight:550; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.wn-wf-btn:hover:not(:disabled) { background:color-mix(in srgb,currentColor 7%,transparent) }
+.wn-wf-btn { width:100%; box-sizing:border-box; padding:5px 9px; border-radius:7px; border:1px solid color-mix(in srgb,currentColor 11%,transparent); background:transparent; color:color-mix(in srgb,currentColor 82%,transparent); cursor:pointer; text-align:left; font-family:inherit; font-size:12px; font-weight:450; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:background .14s ease,border-color .14s ease,color .14s ease }
+.wn-wf-btn:hover:not(:disabled) { background:color-mix(in srgb,currentColor 5.5%,transparent); border-color:color-mix(in srgb,currentColor 17%,transparent); color:inherit }
 .wn-wf-btn:disabled { opacity:.5; cursor:not-allowed }
-.wn-wf-btn-primary { border-color:var(--wn-accent); background:var(--wn-accent); color:var(--wn-on-accent) }
-.wn-wf-btn-primary:hover:not(:disabled) { background:var(--wn-accent); color:var(--wn-on-accent); filter:brightness(.94) }
-.wn-wf-footer { justify-content:flex-start }
+.wn-wf-btn-primary { border-color:color-mix(in srgb,var(--wn-accent) 32%,transparent); background:color-mix(in srgb,var(--wn-accent) 10%,transparent); color:var(--wn-accent); font-weight:600 }
+.wn-wf-btn-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-accent) 16%,transparent); border-color:color-mix(in srgb,var(--wn-accent) 44%,transparent); color:var(--wn-accent) }
+.wn-wf-footer { justify-content:flex-start; gap:12px }
 .wn-native button,.wn .wn-binding button { color:inherit; background:transparent; cursor:pointer; text-align:left; padding:6px 9px; font-family:inherit; font-size:13px; font-weight:500; line-height:1.5; border:0; border-radius:7px; }
 .wn-link-panel { margin:4px 0 12px; }
 .wn .wn-binding { background:var(--accent-bg); color:var(--text); padding:10px; border-radius:10px; }
@@ -2705,6 +2879,11 @@ const styles = `
 .wn-binding small { font-size:12px; opacity:.74; padding-left:8px }
 .wn-binding .wn-link-actions button:first-child { background:var(--accent,#0b7a6b); color:var(--on-accent,var(--paper,#fff)) }
 .wn-native button:hover,.wn .wn-binding button:hover { background:color-mix(in srgb,currentColor 7%,transparent) }
+.wn-native button.wn-wf-status-pill,.wn-native button.wn-draft-ghost-chip { display:inline-flex; align-items:center; gap:6px; flex:0 1 auto; min-width:0; box-sizing:border-box; border-radius:999px; font-size:12px; font-weight:500; line-height:1; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 12.5%,transparent); background:color-mix(in srgb,currentColor 2.8%,transparent); color:color-mix(in srgb,currentColor 74%,transparent); transition:background .14s ease,border-color .14s ease,color .14s ease }
+.wn-native button.wn-wf-status-pill { max-width:260px; height:26px; padding:0 10px }
+.wn-native button.wn-draft-ghost-chip { max-width:240px; height:28px; padding:0 11px }
+.wn-native button.wn-wf-status-pill:hover,.wn-native button.wn-draft-ghost-chip:hover { background:color-mix(in srgb,currentColor 6.5%,transparent); border-color:color-mix(in srgb,currentColor 19%,transparent); color:color-mix(in srgb,currentColor 92%,transparent) }
+.wn-native button.wn-wf-status-pill:focus-visible,.wn-native button.wn-draft-ghost-chip:focus-visible { outline:2px solid color-mix(in srgb,currentColor 26%,transparent); outline-offset:1px }
 .wn-binding .wn-link-actions button:first-child:hover { background:var(--accent,#0b7a6b); filter:brightness(.93) }
 .wn-binding button:disabled { opacity:.55; cursor:wait }
 .wn-auto-ctx { margin-top:6px; padding:8px 10px; border-radius:8px; background:color-mix(in srgb,var(--accent,#0b7a6b) 8%,transparent); border:1px solid color-mix(in srgb,var(--accent,#0b7a6b) 18%,transparent); display:grid; gap:5px }
@@ -2758,6 +2937,9 @@ const styles = `
 .wn-brief-actions { display:flex; gap:4px; flex-wrap:wrap; padding-top:6px; border-top:1px solid color-mix(in srgb,currentColor 8%,transparent) }
 .wn-brief-actions button,.wn-brief-pick button { padding:4px 8px; border-radius:6px; border:0; background:transparent; color:inherit; cursor:pointer; font-size:11.5px; opacity:.82 }
 .wn-brief-actions button:hover,.wn-brief-pick button:hover { opacity:1; background:color-mix(in srgb,currentColor 7%,transparent) }
+.wn-wf-brief .wn-wf-footer button.wn-wf-link { padding:2px 2px; border:0; border-radius:4px; background:transparent; color:color-mix(in srgb,currentColor 66%,transparent); font-size:11.5px; font-weight:450; opacity:1; text-decoration:none }
+.wn-wf-brief .wn-wf-footer button.wn-wf-link:hover:not(:disabled) { background:transparent; color:color-mix(in srgb,currentColor 88%,transparent); text-decoration:underline; text-underline-offset:3px }
+.wn-wf-brief .wn-wf-footer button.wn-wf-link:disabled { opacity:.42; cursor:not-allowed }
 .wn-brief-suggests { display:grid; gap:7px }
 .wn-brief-suggest { display:grid; gap:5px; padding:8px 9px; border-radius:8px; border:1px solid color-mix(in srgb,currentColor 9%,transparent); background:color-mix(in srgb,currentColor 2.5%,transparent) }
 .wn-brief-suggest .wn-new-sess-btn { justify-self:start; padding:4px 9px !important; font-size:11.5px }

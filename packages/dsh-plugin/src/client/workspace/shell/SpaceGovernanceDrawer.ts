@@ -1,7 +1,9 @@
 // Layer 2 · Spacious Independent Right-Side Governance Drawer (`[data-space-drawer]`, 460px).
-// Section 1: Connections & Account (status, local auth reuse, per-source connect/mute, intranet override, leave space).
-// Section 2: Enterprise Capabilities & Provenance Transparent View (capabilities, authorities, hostArtifacts, rollback).
-// Section 3: Closed-Loop PER-002 & ED-07 Evolution & KnowledgeGuard Quarantine Governance.
+// Reorganized into 3 calm cognitive chunks (Miller 7±2):
+//   Chunk 1 · 连接与身份: Source connections + compact `我的业务身份` & member selector.
+//   Chunk 2 · 我的个人图层与生效规范: Single-line personal layers + compact active standards & shared layers.
+//   Chunk 3 · 维护与高级操作: Deduplicated Workshop workspace entry (clean folder basename),
+//             package install/update from source, collapsible diagnostics/feedback, and danger zone.
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg, tr } from '../i18n/locale.ts';
@@ -67,6 +69,13 @@ function cleanQuarantineReason(reason: string | undefined): string {
   return reason.replace(/^(?:enterprise-semantic-error|enterprise-mapping-error)\s*[:：]\s*/i, '').trim() || reason;
 }
 
+function formatFolderBasename(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return rawPath;
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
 export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
   const h = React.createElement;
 
@@ -99,6 +108,8 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
     const [workshopWs, setWorkshopWs] = React.useState<WorkshopWorkspacesState | null>(null);
     const [bindingCwd, setBindingCwd] = React.useState<string | null>(null);
     const panelRef = React.useRef<HTMLElement | null>(null);
+    const pullSourceInputRef = React.useRef<HTMLInputElement | null>(null);
+    const autoFocusedPullRef = React.useRef(false);
     const mountedRef = React.useRef(true);
 
     async function loadWorkshopWorkspaces(signal?: AbortSignal) {
@@ -190,6 +201,13 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       return () => document.removeEventListener('keydown', onKeyDown, true);
     }, [onClose]);
 
+    const hasLoadedConnectionState = Boolean(state.caps || state.overview);
+    React.useEffect(() => {
+      if (autoFocusedPullRef.current || !hasLoadedConnectionState || state.isInstalled) return;
+      autoFocusedPullRef.current = true;
+      pullSourceInputRef.current?.focus({ preventScroll: true });
+    }, [hasLoadedConnectionState, state.isInstalled]);
+
     const startChatAction = onStartWorkshopChat ?? onGoToChat;
 
     async function handleSwitchSubject(nextSubject: string): Promise<boolean> {
@@ -215,6 +233,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       }
       return ok;
     }
+
     const mutedRuleBySource = new Map(
       state.perceptionRules
         .filter(r => r.kind === 'mute-source')
@@ -270,7 +289,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       return h('div', { className: 'wn-ap-cred-form' },
         isBrowserAuth && h('button', {
           type: 'button',
-          className: 'wn-ap-btn primary full',
+          className: 'wn-ap-btn full',
           disabled: state.busy || isRowSaving,
           'data-cred-renew-browser': item.sourceInstanceId,
           onClick: () => void state.renewBrowserCookie(item)
@@ -289,7 +308,7 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
           }),
           h('button', {
             type: 'button',
-            className: 'wn-ap-btn primary',
+            className: 'wn-ap-btn tonal',
             disabled: isRowSaving || !inputVal.trim(),
             'data-cred-save': item.sourceInstanceId,
             onClick: () => void state.saveCredential(item)
@@ -344,6 +363,131 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
             }, JSON.stringify(previewData, null, 2)));
         }));
 
+    const renderPullInstallBox = () =>
+      h('div', { className: 'wn-sd-pull-box', 'data-install-from-source': '' },
+        h('div', { className: 'wn-sd-pull-head' },
+          h('h4', null, msg('安装 / 更新团队企业连接包'))),
+        h('div', { className: 'wn-ap-cred-row' },
+          h('input', {
+            ref: pullSourceInputRef,
+            type: 'text',
+            value: pullSource,
+            disabled: state.pullStaging || state.pullApproving || state.busy,
+            placeholder: msg('输入包名（如 @worknerve-enterprise/corp-pay）、Git 地址或本地目录…'),
+            'data-pull-source-input': '',
+            onChange: (e: any) => {
+              setPullSource(e.target.value);
+              if (state.stagedPull || state.pullError) state.clearStagedPull();
+            },
+            onKeyDown: (e: any) => {
+              if (e.key === 'Enter' && !e.isComposing && pullSource.trim()) {
+                e.preventDefault();
+                void state.stageInstallFromSource({ source: pullSource, registry: pullRegistry });
+              }
+            }
+          }),
+          h('button', {
+            type: 'button',
+            className: 'wn-ap-btn tonal',
+            disabled: !pullSource.trim() || state.pullStaging || state.pullApproving || state.busy,
+            'data-pull-stage-btn': '',
+            onClick: () => void state.stageInstallFromSource({ source: pullSource, registry: pullRegistry })
+          }, state.pullStaging ? msg('核验中…') : msg('拉取并核验'))),
+        h('details', { className: 'wn-sd-registry-details' },
+          h('summary', { 'data-pull-registry-toggle': '' }, msg('内网 npm Registry（可选）')),
+          h('div', { className: 'wn-sd-registry-row' },
+            h('input', {
+              type: 'url',
+              value: pullRegistry,
+              disabled: state.pullStaging || state.pullApproving || state.busy,
+              placeholder: msg('内网 npm Registry 地址（可选，如 https://npm.corp.internal）'),
+              'data-pull-registry-input': '',
+              onChange: (e: any) => {
+                setPullRegistry(e.target.value);
+                if (state.stagedPull || state.pullError) state.clearStagedPull();
+              }
+            }))),
+        state.pullError && h('div', {
+          className: 'wn-setup-error',
+          role: 'alert',
+          'data-pull-error': ''
+        }, state.pullError),
+        state.stagedPull && (() => {
+          const sp = state.stagedPull;
+          const digestShort = sp.digest.replace(/^sha256:/i, '').slice(0, 12);
+          const valPassed = sp.validationReport ? sp.validationReport.passed : true;
+          const canInstall = sp.sdkCheck.compatible && valPassed;
+          return h('div', {
+            className: 'wn-sd-staged-card',
+            'data-staged-pull-card': sp.packageId
+          },
+            h('div', { className: 'wn-sd-staged-top' },
+              h('strong', { 'data-staged-pull-pkg': '' }, `${sp.packageId}@${sp.packageVersion}`),
+              h('code', {
+                className: 'wn-ap-mono',
+                title: sp.digest,
+                'data-staged-pull-digest': ''
+              }, `SHA-256 · ${digestShort}`)),
+            h('div', { className: 'wn-sd-staged-badges' },
+              sp.sdkCheck.compatible
+                ? h('span', {
+                    className: 'wn-sd-badge ok',
+                    'data-staged-sdk-status': 'compatible'
+                  }, tr(`SDK 兼容 (${sp.sdkCheck.requiredRange})`, `SDK compatible (${sp.sdkCheck.requiredRange})`))
+                : h('span', {
+                    className: 'wn-sd-badge err',
+                    'data-staged-sdk-status': 'incompatible'
+                  }, msg('SDK 版本不兼容')),
+              h('span', {
+                className: 'wn-sd-badge ' + (valPassed ? 'ok' : 'err'),
+                'data-staged-validation-status': valPassed ? 'passed' : 'failed'
+              },
+                (valPassed ? msg('独立验证通过') : msg('独立验证未通过')) +
+                (typeof sp.validationReport?.totalCases === 'number'
+                  ? ` (${sp.validationReport.passedCases ?? 0}/${sp.validationReport.totalCases})`
+                  : ''))),
+            !sp.sdkCheck.compatible && h('div', {
+              className: 'wn-setup-error',
+              role: 'alert',
+              'data-staged-sdk-warning': ''
+            },
+              sp.sdkCheck.reason || tr(
+                `当前宿主 SDK (${sp.sdkCheck.hostVersion}) 不满足连接包要求 (${sp.sdkCheck.requiredRange})，已禁用安装，请先升级主插件。`,
+                `Host SDK (${sp.sdkCheck.hostVersion}) does not satisfy package requirement (${sp.sdkCheck.requiredRange}). Upgrade @worknerve/dsh-plugin first.`
+              )),
+            !valPassed && h('div', {
+              className: 'wn-setup-error',
+              role: 'alert',
+              'data-staged-validation-warning': ''
+            }, sp.validationReport?.summary || msg('独立验证未通过，已阻止安装。')),
+            h('small', {
+              className: 'wn-ap-muted',
+              'data-staged-sources-diff': ''
+            }, tr(
+              `新增待登录数据源 ${sp.newSourceIds.length} 个 · 保留已有凭据 ${sp.preservedSourceIds.length} 个`,
+              `${sp.newSourceIds.length} new source(s) · ${sp.preservedSourceIds.length} preserved credential(s)`
+            )),
+            h('div', { className: 'wn-sd-staged-actions' },
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn primary',
+                disabled: !canInstall || state.pullApproving || state.busy,
+                'data-pull-approve-btn': '',
+                onClick: () => {
+                  void state.approveStagedPull().then(ok => {
+                    if (ok) setPullSource('');
+                  });
+                }
+              }, state.pullApproving ? msg('安装中…') : msg('确认安装生效')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn',
+                disabled: state.pullApproving,
+                'data-pull-cancel-btn': '',
+                onClick: () => state.clearStagedPull()
+              }, msg('取消'))));
+        })());
+
     const canSubmitFeedback = feedbackCategory === 'personal-preference'
       ? Boolean(perTarget.trim() || feedbackSummary.trim())
       : Boolean(feedbackSummary.trim());
@@ -354,6 +498,17 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
       if (vi.currentPersonId && vi.candidates.some(c => c.id === vi.currentPersonId)) return vi.currentPersonId;
       return vi.candidates[0]?.id ?? '';
     })();
+
+    const boundWorkspaces = workshopWs?.boundWorkspaces ?? [];
+    const candidateWorkspaces = workshopWs?.candidates ?? [];
+    const primaryWorkshopWs = boundWorkspaces[0];
+    const extraBoundWorkspaces = boundWorkspaces.slice(1);
+    const feedbackCount = state.perceptionRules.length + state.openFeedback.length;
+    const hasProvenanceMeta =
+      state.topology.length > 0 ||
+      state.authorities.length > 0 ||
+      state.correlationRules.length > 0 ||
+      state.hostArtifacts.length > 0;
 
     return h('aside', {
       ref: panelRef,
@@ -385,12 +540,24 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
         }, icon(h, 'close', 13))),
 
       h('div', { className: 'wn-sd-body' },
-        // -------------------------------------------------------------------
-        // Section 1 · 连接与账号
-        // -------------------------------------------------------------------
-        h('section', { className: 'wn-sd-section', 'data-space-section': 'connections' },
+        !state.isInstalled && h('section', {
+          className: 'wn-sd-section wn-sd-chunk',
+          'data-space-chunk': 'install',
+          'data-space-section': 'install'
+        },
+          renderPullInstallBox(),
+          renderCandidates(state.visibleCandidates)),
+
+        // ===================================================================
+        // Chunk 1 · 连接与身份
+        // ===================================================================
+        h('section', {
+          className: 'wn-sd-section wn-sd-chunk',
+          'data-space-chunk': 'connections',
+          'data-space-section': 'connections'
+        },
           h('div', { className: 'wn-sd-sec-head' },
-            h('h3', null, msg('连接与账号')),
+            h('h3', null, msg('连接与身份')),
             state.isInstalled && h('button', {
               type: 'button',
               className: 'wn-ap-text-btn',
@@ -399,68 +566,33 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
               onClick: () => void state.refreshReachability()
             }, icon(h, 'refresh', 13), msg('刷新连通状态'))),
 
-          h('div', { className: 'wn-sd-account' },
-            h('label', { className: 'wn-sd-account-row' },
-              h('span', null, msg('当前成员')),
-              h('select', {
-                value: state.currentSubject,
-                'data-subject-select': '',
-                disabled: state.busy,
-                onChange: (e: any) => void handleSwitchSubject(e.target.value)
-              }, state.availableSubjects.map(s => h('option', { key: s, value: s }, s)))),
-            h('div', { className: 'wn-ap-cred-row' },
-              h('input', {
-                type: 'text',
-                value: customSubject,
-                placeholder: msg('切换到其他账号…'),
-                'data-subject-input': '',
-                onChange: (e: any) => setCustomSubject(e.target.value),
-                onKeyDown: (e: any) => {
-                  if (e.key === 'Enter' && customSubject.trim()) {
-                    void handleSwitchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
-                  }
-                }
-              }),
-              h('button', {
-                type: 'button',
-                className: 'wn-ap-btn',
-                disabled: state.busy || !customSubject.trim(),
-                'data-subject-switch-btn': '',
-                onClick: () => {
-                  void handleSwitchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
-                }
-              }, msg('切换')))),
-
           vi && vi.candidates.length > 0 && h('div', {
             className: 'wn-sd-identity',
             'data-viewer-identity-section': ''
           },
             h('div', { className: 'wn-sd-identity-head' },
-              h('strong', { className: 'wn-sd-identity-title' }, msg('我的业务身份')),
-              vi.matched && h('span', {
-                className: 'wn-sd-badge ok',
-                'data-viewer-identity-status': vi.confirmed ? 'confirmed' : 'matched'
-              }, vi.confirmed ? msg('已确认本人') : msg('已自动匹配'))),
-            vi.matched
-              ? h('div', { className: 'wn-sd-identity-status-row' },
-                  h('small', {
-                    className: 'wn-ap-muted',
-                    'data-viewer-identity-current': vi.currentPersonId ?? ''
-                  }, `${msg('当前绑定：')}${vi.currentDisplayName || vi.currentPersonId || ''}`),
-                  vi.confirmed && h('button', {
-                    type: 'button',
-                    className: 'wn-ap-text-btn',
-                    disabled: state.busy || state.confirmingIdentity,
-                    'data-clear-viewer-identity': '',
-                    onClick: () => {
-                      setSelectedPersonId('');
-                      void state.confirmViewerIdentity(null);
-                    }
-                  }, msg('恢复自动匹配')))
-              : h('small', {
-                  className: 'wn-sd-identity-unmatched',
-                  'data-viewer-identity-unmatched': ''
-                }, msg('未自动匹配，请选择本人以启用「我的工作」')),
+              h('div', { className: 'wn-ap-row' },
+                h('strong', { className: 'wn-sd-identity-title' }, msg('我的业务身份')),
+                vi.matched && h('span', {
+                  className: 'wn-sd-badge ok',
+                  title: `${msg('当前绑定：')}${vi.currentDisplayName || vi.currentPersonId || ''}`,
+                  'data-viewer-identity-current': vi.currentPersonId ?? '',
+                  'data-viewer-identity-status': vi.confirmed ? 'confirmed' : 'matched'
+                }, vi.confirmed ? msg('已确认本人') : msg('已自动匹配'))),
+              vi.matched && vi.confirmed && h('button', {
+                type: 'button',
+                className: 'wn-ap-text-btn',
+                disabled: state.busy || state.confirmingIdentity,
+                'data-clear-viewer-identity': '',
+                onClick: () => {
+                  setSelectedPersonId('');
+                  void state.confirmViewerIdentity(null);
+                }
+              }, msg('恢复自动匹配'))),
+            !vi.matched && h('small', {
+              className: 'wn-sd-identity-unmatched',
+              'data-viewer-identity-unmatched': ''
+            }, msg('未自动匹配，请选择本人以启用「我的工作」')),
             h('div', { className: 'wn-ap-cred-row' },
               h('select', {
                 value: effectivePersonId,
@@ -472,20 +604,58 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                 h('option', { key: c.id, value: c.id }, c.role ? `${c.name} · ${c.role}` : c.name))),
               h('button', {
                 type: 'button',
-                className: 'wn-ap-btn primary',
-                disabled: state.busy || state.confirmingIdentity || !effectivePersonId,
+                className: !vi.matched || effectivePersonId !== (vi.currentPersonId ?? '') ? 'wn-ap-btn tonal' : 'wn-ap-btn',
+                disabled: state.busy
+                  || state.confirmingIdentity
+                  || !effectivePersonId
+                  || (vi.confirmed && effectivePersonId === vi.currentPersonId),
                 'data-confirm-viewer-identity': '',
                 onClick: () => void state.confirmViewerIdentity(effectivePersonId)
               }, msg('确认身份')))),
 
+          h('div', { className: 'wn-sd-account wn-sd-account-compact' },
+            h('div', { className: 'wn-sd-account-top' },
+              h('label', { className: 'wn-sd-account-row' },
+                h('span', null, msg('当前成员')),
+                h('select', {
+                  value: state.currentSubject,
+                  'data-subject-select': '',
+                  disabled: state.busy,
+                  onChange: (e: any) => void handleSwitchSubject(e.target.value)
+                }, state.availableSubjects.map(s => h('option', { key: s, value: s }, s))))),
+            h('details', { className: 'wn-sd-registry-details' },
+              h('summary', null, msg('切换其他成员')),
+              h('div', { className: 'wn-ap-cred-row wn-sd-registry-row' },
+                h('input', {
+                  type: 'text',
+                  value: customSubject,
+                  placeholder: msg('切换到其他账号…'),
+                  'data-subject-input': '',
+                  onChange: (e: any) => setCustomSubject(e.target.value),
+                  onKeyDown: (e: any) => {
+                    if (e.key === 'Enter' && customSubject.trim()) {
+                      void handleSwitchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
+                    }
+                  }
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'wn-ap-btn',
+                  disabled: state.busy || !customSubject.trim(),
+                  'data-subject-switch-btn': '',
+                  onClick: () => {
+                    void handleSwitchSubject(customSubject).then(ok => { if (ok) setCustomSubject(''); });
+                  }
+                }, msg('切换'))))),
+
           state.isInstalled && state.sourceRows.length > 0 && h('div', { className: 'wn-sd-batch-row' },
-            h('button', {
+            state.actionableAuthCount > 0 && h('button', {
               type: 'button',
               className: 'wn-ap-btn primary',
               disabled: state.busy,
               'data-connect-batch': '',
               onClick: () => void state.runConnectBatch()
-            }, state.actionableAuthCount > 0 ? `${msg('一键连接')} (${state.actionableAuthCount})` : msg('一键连接')),
+            }, `${msg('一键连接')} (${state.actionableAuthCount})`),
             h('button', {
               type: 'button',
               className: 'wn-ap-btn',
@@ -521,10 +691,20 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                         h('div', { className: 'wn-ap-source-meta' },
                           h('strong', null, item.label),
                           evaluation.kind === 'unreachable'
-                            ? h('small', {
-                                className: 'wn-ap-source-sub warn',
-                                ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
-                              }, evaluation.endpointLabel)
+                            ? evaluation.isTlsUntrustedCa
+                              ? h('div', {
+                                  className: 'wn-tls-meta',
+                                  'data-diagnostic-kind': 'tls-untrusted-ca'
+                                },
+                                  h('small', { className: 'wn-ap-source-sub warn' }, msg('企业自签 HTTPS 证书未受信任')),
+                                  h('details', { className: 'wn-tls-help' },
+                                    h('summary', null, msg('如何信任')),
+                                    h('p', { className: 'wn-tls-help-body' },
+                                      msg('在系统根证书中信任企业 CA，或设置环境变量 NODE_EXTRA_CA_CERTS 指向企业根证书 PEM 文件后重启工作台。'))))
+                              : h('small', {
+                                  className: 'wn-ap-source-sub warn',
+                                  ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
+                                }, evaluation.endpointLabel)
                             : h('small', { className: 'wn-ap-source-sub' }, humanizeAuthMode(item.authMode))),
                         h('div', { className: 'wn-sd-source-actions' },
                           evaluation.kind === 'unreachable' && (
@@ -558,7 +738,11 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                           }, isExpanded ? msg('收起') : msg('仍尝试登录')),
                           !isPublic && evaluation.kind !== 'unreachable' && h('button', {
                             type: 'button',
-                            className: evaluation.kind === 'needs-login' ? 'wn-ap-login-btn' : 'wn-ap-btn',
+                            className: isExpanded
+                              ? 'wn-ap-text-btn'
+                              : evaluation.kind === 'needs-login'
+                                ? 'wn-ap-btn tonal'
+                                : 'wn-ap-btn',
                             'data-source-login-btn': item.sourceInstanceId,
                             onClick: () => state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: !isExpanded }))
                           }, toggleLabel),
@@ -582,145 +766,451 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                           }, mutedRuleId ? msg('取消静音') : msg('静音此源')))),
                       !isPublic && isExpanded && renderInlineCredentialStrip(item, isBrowserAuth ? renewLabel : undefined));
                   }))
-            : h('small', { className: 'wn-ap-muted' }, msg('尚未配置企业平台连接，可通过对话快速探索并组装。')),
+            : h('small', { className: 'wn-ap-muted' }, msg('尚未配置企业平台连接，可通过对话快速探索并组装。'))),
 
-          state.isInstalled && h('small', { className: 'wn-ap-muted' }, msg('连接后自动在后台同步并静默续期')),
+        // ===================================================================
+        // Chunk 2 · 我的个人图层与生效规范 ([data-adapter-details-card])
+        // ===================================================================
+        h('section', {
+          className: 'wn-sd-section wn-sd-chunk',
+          'data-space-chunk': 'layers-standards',
+          'data-adapter-details-card': ''
+        },
+          h('div', { className: 'wn-sd-sec-head' },
+            h('h3', null, msg('我的个人图层与生效规范'))),
 
-          h('div', { className: 'wn-sd-pull-box', 'data-install-from-source': '' },
-            h('div', { className: 'wn-sd-pull-head' },
-              h('h4', null, msg('安装 / 更新团队企业连接包'))),
-            h('div', { className: 'wn-ap-cred-row' },
-              h('input', {
-                type: 'text',
-                value: pullSource,
-                disabled: state.pullStaging || state.pullApproving || state.busy,
-                placeholder: msg('输入包名（如 @worknerve-enterprise/corp-pay）、Git 地址或本地目录…'),
-                'data-pull-source-input': '',
-                onChange: (e: any) => {
-                  setPullSource(e.target.value);
-                  if (state.stagedPull || state.pullError) state.clearStagedPull();
-                },
-                onKeyDown: (e: any) => {
-                  if (e.key === 'Enter' && !e.isComposing && pullSource.trim()) {
-                    e.preventDefault();
-                    void state.stageInstallFromSource({ source: pullSource, registry: pullRegistry });
-                  }
-                }
-              }),
-              h('button', {
-                type: 'button',
-                className: 'wn-ap-btn primary',
-                disabled: !pullSource.trim() || state.pullStaging || state.pullApproving || state.busy,
-                'data-pull-stage-btn': '',
-                onClick: () => void state.stageInstallFromSource({ source: pullSource, registry: pullRegistry })
-              }, state.pullStaging ? msg('核验中…') : msg('拉取并核验'))),
-            h('details', { className: 'wn-sd-registry-details' },
-              h('summary', { 'data-pull-registry-toggle': '' }, msg('内网 npm Registry（可选）')),
-              h('div', { className: 'wn-sd-registry-row' },
-                h('input', {
-                  type: 'url',
-                  value: pullRegistry,
-                  disabled: state.pullStaging || state.pullApproving || state.busy,
-                  placeholder: msg('内网 npm Registry 地址（可选，如 https://npm.corp.internal）'),
-                  'data-pull-registry-input': '',
-                  onChange: (e: any) => {
-                    setPullRegistry(e.target.value);
-                    if (state.stagedPull || state.pullError) state.clearStagedPull();
-                  }
-                }))),
-            state.pullError && h('div', {
-              className: 'wn-setup-error',
-              role: 'alert',
-              'data-pull-error': ''
-            }, state.pullError),
-            state.stagedPull && (() => {
-              const sp = state.stagedPull;
-              const digestShort = sp.digest.replace(/^sha256:/i, '').slice(0, 12);
-              const valPassed = sp.validationReport ? sp.validationReport.passed : true;
-              const canInstall = sp.sdkCheck.compatible && valPassed;
-              return h('div', {
-                className: 'wn-sd-staged-card',
-                'data-staged-pull-card': sp.packageId
+          // Single-line personal layers block (`[data-personal-layers-section]`)
+          h('div', { className: 'wn-sd-cap-block', 'data-personal-layers-section': '' },
+            h('div', { className: 'wn-ap-row between' },
+              h('h4', { className: 'wn-sd-block-title' }, state.personalLayers.length > 0
+                ? `${msg('我的个人图层')} (${state.personalLayers.length})`
+                : msg('我的个人图层')),
+              h('span', { className: 'wn-sd-badge' }, msg('仅本机生效'))),
+            state.personalLayers.length === 0
+              ? h('small', { className: 'wn-ap-muted' }, msg('暂无个人图层。可在顶部提问栏直接输入如「建一个受阻任务图层」按需生成。'))
+              : h('div', { className: 'wn-sd-personal-layers' },
+                  state.personalLayers.map(layer =>
+                    h('div', {
+                      key: layer.layerId,
+                      className: 'wn-sd-layer-line',
+                      title: layer.description || layer.title,
+                      'data-personal-layer-row': layer.layerId
+                    },
+                      h('div', { className: 'wn-sd-layer-line-main' },
+                        h('strong', { className: 'wn-sd-layer-name' }, layer.title),
+                        h('span', { className: 'wn-sd-badge' }, humanizeLayerPresentation(layer.presentation)),
+                        h('span', {
+                          className: 'wn-sd-badge' + (layer.hitCount > 0 ? ' ok' : ''),
+                          'data-personal-layer-hits': String(layer.hitCount)
+                        }, `${msg('命中 ')}${layer.hitCount}${msg(' 条')}`)),
+                      h('button', {
+                        type: 'button',
+                        className: 'wn-ap-text-btn wn-sd-quiet-del',
+                        disabled: state.busy || state.deletingLayerId === layer.layerId,
+                        'data-delete-personal-layer-row': layer.layerId,
+                        onClick: () => void state.deletePersonalLayer(layer.layerId)
+                      }, state.deletingLayerId === layer.layerId ? msg('删除中…') : msg('删除')))))),
+
+          !state.isInstalled &&
+            state.topology.length === 0 &&
+            state.correlationRules.length === 0 &&
+            state.standards.length === 0 &&
+            state.layers.length === 0 &&
+            h('small', { className: 'wn-ap-muted' }, msg('接入企业平台后，此处将透明展示已启用平台、跨平台关联规则、企业规范与自定义图层。')),
+
+          // Compact summary of shared layers
+          state.layers.length > 0 && h('div', { className: 'wn-sd-compact-row' },
+            h('span', { className: 'wn-sd-compact-label' }, `${msg('共享图层')} (${state.layers.length})`),
+            h('div', { className: 'wn-ap-chips' },
+              state.layers.map(l => h('span', { key: l.layerId, className: 'wn-ap-chip' }, l.title)))),
+
+          // Compact expandable summary of active Enterprise Standards
+          state.standards.length > 0 && h('details', {
+            className: 'wn-sd-cap-fold',
+            'data-enterprise-standards': ''
+          },
+            h('summary', null,
+              h('span', { className: 'wn-sd-fold-title' }, `${msg('生效企业规范')} (${state.standards.length})`),
+              h('small', { className: 'wn-sd-fold-preview' }, state.standards.map(s => s.title).join(' · '))),
+            h('div', { className: 'wn-sd-fold-body' },
+              state.standards.map(s =>
+                h('div', { key: s.standardId, className: 'wn-ap-mini-row' },
+                  h('strong', null, s.title),
+                  h('small', { className: 'wn-ap-muted' }, s.rules.join('；')))))),
+
+          // Compact expandable provenance & correlation rules
+          hasProvenanceMeta && h('details', {
+            className: 'wn-sd-cap-fold',
+            'data-enterprise-provenance': ''
+          },
+            h('summary', null,
+              h('span', { className: 'wn-sd-fold-title' }, msg('平台映射与权威声明')),
+              h('small', { className: 'wn-sd-fold-preview' },
+                `${state.topology.length} ${msg('已接入平台')} · ${state.correlationRules.length} ${msg('跨平台关联规则')}`)),
+            h('div', { className: 'wn-sd-fold-body' },
+              state.topology.length > 0 && h('div', { className: 'wn-ap-kv' },
+                h('span', { className: 'wn-ap-kv-head' }, `${msg('已接入平台')} (${state.topology.length})`),
+                h('div', { className: 'wn-ap-mini-list' },
+                  state.topology.map(t =>
+                    h('div', { key: t.sourceInstanceId, className: 'wn-ap-mini-row' },
+                      h('strong', null, t.label || t.sourceInstanceId),
+                      h('small', { className: 'wn-ap-muted' },
+                        [humanizeAuthMode(t.authMode), t.allowedHosts.join(', ')].filter(Boolean).join(' · ')))))),
+              state.authorities.length > 0 && h('div', { className: 'wn-ap-kv', 'data-authority-declarations': '' },
+                h('span', { className: 'wn-ap-kv-head' }, `${msg('字段权威与来源声明')} (${state.authorities.length})`),
+                h('div', { className: 'wn-ap-mini-list' },
+                  state.authorities.map(a =>
+                    h('div', { key: a.declarationId, className: 'wn-ap-mini-row' },
+                      h('strong', null, `${humanizeEntityKind(a.entityKind)} · ${a.sourceInstanceId}`),
+                      h('small', { className: 'wn-ap-muted' }, a.authoritativeFields.join(', ')))))),
+              state.correlationRules.length > 0 && h('div', { className: 'wn-ap-kv' },
+                h('span', { className: 'wn-ap-kv-head' }, `${msg('跨平台关联规则')} (${state.correlationRules.length})`),
+                h('div', { className: 'wn-ap-mini-list' },
+                  state.correlationRules.map(r =>
+                    h('div', { key: r.ruleId, className: 'wn-ap-mini-row' },
+                      h('strong', null, r.description || r.ruleId),
+                      h('small', { className: 'wn-ap-muted' },
+                        `${r.fromKinds.map(humanizeEntityKind).join('、')} → ${humanizeEntityKind(r.targetKind)}`))))),
+              state.hostArtifacts.length > 0 && h('div', { className: 'wn-ap-kv', 'data-drawer-host-artifacts': '' },
+                h('div', { className: 'wn-ap-row between' },
+                  h('span', { className: 'wn-ap-kv-head' }, `${msg('本机执行痕迹')} (${state.hostArtifacts.length})`),
+                  h('span', { className: 'wn-sd-badge warn' }, msg('本机执行痕迹 · 非企业正式完成'))),
+                h('div', { className: 'wn-ap-mini-list' },
+                  state.hostArtifacts.slice(0, 8).map(art =>
+                    h('div', { key: art.id, className: 'wn-ap-mini-row' },
+                      h('strong', null, `[${art.kind}] ${art.label}`),
+                      h('small', { className: 'wn-ap-muted' }, [art.targetId, art.observedAt?.slice(0, 16).replace('T', ' ')].filter(Boolean).join(' · '))))))))),
+
+        // ===================================================================
+        // Chunk 3 · 维护与高级操作
+        // ===================================================================
+        h('section', {
+          className: 'wn-sd-section wn-sd-chunk',
+          'data-space-chunk': 'maintenance',
+          'data-space-section': 'evolution'
+        },
+          h('div', { className: 'wn-sd-sec-head' },
+            h('h3', null, msg('维护与高级操作'))),
+
+          // 1) Deduplicated single Workshop Workspace card (clean folder basename + tooltip)
+          state.workshopPluginActive === false
+            ? h('p', {
+                className: 'wn-ap-plugin-guide',
+                'data-workshop-plugin-inactive': ''
+              }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）'))
+            : h('div', {
+                className: 'wn-sd-workshop-card',
+                'data-workshop-workspaces': ''
               },
-                h('div', { className: 'wn-sd-staged-top' },
-                  h('strong', { 'data-staged-pull-pkg': '' }, `${sp.packageId}@${sp.packageVersion}`),
-                  h('code', {
-                    className: 'wn-ap-mono',
-                    title: sp.digest,
-                    'data-staged-pull-digest': ''
-                  }, `SHA-256 · ${digestShort}`)),
-                h('div', { className: 'wn-sd-staged-badges' },
-                  sp.sdkCheck.compatible
-                    ? h('span', {
-                        className: 'wn-sd-badge ok',
-                        'data-staged-sdk-status': 'compatible'
-                      }, tr(`SDK 兼容 (${sp.sdkCheck.requiredRange})`, `SDK compatible (${sp.sdkCheck.requiredRange})`))
-                    : h('span', {
-                        className: 'wn-sd-badge err',
-                        'data-staged-sdk-status': 'incompatible'
-                      }, msg('SDK 版本不兼容')),
-                  h('span', {
-                    className: 'wn-sd-badge ' + (valPassed ? 'ok' : 'err'),
-                    'data-staged-validation-status': valPassed ? 'passed' : 'failed'
-                  },
-                    (valPassed ? msg('独立验证通过') : msg('独立验证未通过')) +
-                    (typeof sp.validationReport?.totalCases === 'number'
-                      ? ` (${sp.validationReport.passedCases ?? 0}/${sp.validationReport.totalCases})`
-                      : ''))),
-                !sp.sdkCheck.compatible && h('div', {
-                  className: 'wn-setup-error',
-                  role: 'alert',
-                  'data-staged-sdk-warning': ''
+                h('div', {
+                  className: 'wn-sd-ws-main',
+                  ...(primaryWorkshopWs ? { 'data-bound-workshop-workspace': primaryWorkshopWs.workspacePath } : {})
                 },
-                  sp.sdkCheck.reason || tr(
-                    `当前宿主 SDK (${sp.sdkCheck.hostVersion}) 不满足连接包要求 (${sp.sdkCheck.requiredRange})，已禁用安装，请先升级主插件。`,
-                    `Host SDK (${sp.sdkCheck.hostVersion}) does not satisfy package requirement (${sp.sdkCheck.requiredRange}). Upgrade @worknerve/dsh-plugin first.`
-                  )),
-                !valPassed && h('div', {
-                  className: 'wn-setup-error',
-                  role: 'alert',
-                  'data-staged-validation-warning': ''
-                }, sp.validationReport?.summary || msg('独立验证未通过，已阻止安装。')),
-                h('small', {
-                  className: 'wn-ap-muted',
-                  'data-staged-sources-diff': ''
-                }, tr(
-                  `新增待登录数据源 ${sp.newSourceIds.length} 个 · 保留已有凭据 ${sp.preservedSourceIds.length} 个`,
-                  `${sp.newSourceIds.length} new source(s) · ${sp.preservedSourceIds.length} preserved credential(s)`
-                )),
-                h('div', { className: 'wn-sd-staged-actions' },
-                  h('button', {
+                  h('div', { className: 'wn-sd-ws-meta' },
+                    h('div', { className: 'wn-ap-row' },
+                      h('strong', null, primaryWorkshopWs?.label || msg('WorkNerve Adapter 工作坊')),
+                      h('span', { className: 'wn-sd-badge ok' },
+                        primaryWorkshopWs
+                          ? (primaryWorkshopWs.mode === 'bound-repo' ? msg('已绑定仓库') : msg('默认工作区'))
+                          : msg('专属工作区'))),
+                    primaryWorkshopWs
+                      ? h('code', {
+                          className: 'wn-sd-folder-name',
+                          title: primaryWorkshopWs.workspacePath
+                        }, formatFolderBasename(primaryWorkshopWs.workspacePath))
+                      : h('small', { className: 'wn-ap-muted' }, msg('演进平台连接、规范与共享图层'))),
+                  startChatAction && h('button', {
                     type: 'button',
-                    className: 'wn-ap-btn primary',
-                    disabled: !canInstall || state.pullApproving || state.busy,
-                    'data-pull-approve-btn': '',
+                    className: 'wn-ap-btn',
+                    disabled: state.busy || Boolean(bindingCwd),
+                    'data-open-workshop-panel': '',
+                    'data-start-workshop-chat': '',
+                    ...(primaryWorkshopWs ? { 'data-open-workshop-workspace': primaryWorkshopWs.workspacePath } : {}),
                     onClick: () => {
-                      void state.approveStagedPull().then(ok => {
-                        if (ok) setPullSource('');
-                      });
+                      if (primaryWorkshopWs && onStartWorkshopChat) {
+                        onStartWorkshopChat({ cwd: primaryWorkshopWs.cwd, workspaceId: primaryWorkshopWs.workspaceId });
+                      } else {
+                        startChatAction();
+                      }
                     }
-                  }, state.pullApproving ? msg('安装中…') : msg('确认安装生效')),
+                  }, msg('打开工作坊工作区'))),
+
+                extraBoundWorkspaces.map(ws =>
+                  h('div', {
+                    key: ws.workspacePath,
+                    className: 'wn-sd-rule-row',
+                    'data-bound-workshop-workspace': ws.workspacePath
+                  },
+                    h('div', { className: 'wn-sd-row-main' },
+                      h('div', { className: 'wn-ap-row' },
+                        h('strong', null, ws.label || formatFolderBasename(ws.workspacePath)),
+                        h('span', { className: 'wn-sd-badge ok' },
+                          ws.mode === 'bound-repo' ? msg('已绑定仓库') : msg('默认工作区')),
+                        h('code', {
+                          className: 'wn-sd-folder-name',
+                          title: ws.workspacePath
+                        }, formatFolderBasename(ws.workspacePath)))),
+                    startChatAction && h('button', {
+                      type: 'button',
+                      className: 'wn-ap-btn',
+                      disabled: state.busy || Boolean(bindingCwd),
+                      'data-open-workshop-workspace': ws.workspacePath,
+                      onClick: () => {
+                        if (onStartWorkshopChat) {
+                          onStartWorkshopChat({ cwd: ws.cwd, workspaceId: ws.workspaceId });
+                        } else {
+                          onGoToChat?.();
+                        }
+                      }
+                    }, msg('打开工作区')))),
+
+                candidateWorkspaces.length > 0
+                  ? h('div', { className: 'wn-sd-list-block' },
+                      h('small', { className: 'wn-ap-muted' }, msg('检测到本地 Adapter 仓库候选（需确认绑定后生效）')),
+                      candidateWorkspaces.map(cand =>
+                        h('div', {
+                          key: cand.cwd,
+                          className: 'wn-sd-rule-row',
+                          'data-workshop-candidate': cand.cwd
+                        },
+                          h('div', { className: 'wn-sd-row-main' },
+                            h('div', { className: 'wn-ap-row' },
+                              h('strong', null, cand.title || cand.packageId || formatFolderBasename(cand.cwd)),
+                              h('span', { className: 'wn-sd-badge' }, msg('候选仓库'))),
+                            h('small', { title: cand.cwd },
+                              [formatFolderBasename(cand.cwd), cand.reason].filter(Boolean).join(' · '))),
+                          h('button', {
+                            type: 'button',
+                            className: 'wn-ap-btn tonal',
+                            disabled: state.busy || bindingCwd === cand.cwd,
+                            'data-bind-workshop-workspace': cand.cwd,
+                            onClick: () => void bindWorkshopCandidate(cand)
+                          }, bindingCwd === cand.cwd ? msg('绑定中…') : msg('绑定为工作坊工作区')))))
+                  : workshopWs && h('small', {
+                      className: 'wn-ap-muted wn-sd-ws-hint',
+                      'data-workshop-bind-empty-hint': ''
+                    }, msg('如需绑定本地 Adapter Git 仓库，请先在 DSH 左侧栏添加该目录，随后即可在此处绑定。'))),
+
+          state.isInstalled && renderCandidates(state.visibleCandidates),
+
+          state.quarantines.length > 0 && h('div', { className: 'wn-ap-quarantine', 'data-quarantined-groups': '' },
+            h('strong', null, `${msg('KnowledgeGuard 局部隔离组')} (${state.quarantines.length})`),
+            h('small', { className: 'wn-ap-muted' }, msg('仅隔离受影响分组，其余健康数据正常展示。')),
+            state.quarantines.map(q => {
+              const isPendingVerify = q.status === 'pending-verification';
+              return h('div', {
+                key: q.groupKey,
+                className: 'wn-sd-quar-row',
+                'data-quarantine-group': q.groupKey
+              },
+                h('div', { className: 'wn-sd-row-main' },
+                  h('div', { className: 'wn-ap-row' },
+                    h('strong', null, q.groupKey),
+                    h('span', {
+                      className: 'wn-sd-badge ' + (isPendingVerify ? 'warn' : 'err'),
+                      'data-quarantine-status': q.status
+                    }, isPendingVerify ? msg('待重同步验证') : msg('隔离中'))),
+                  h('small', null, [cleanQuarantineReason(q.reason), q.quarantinedAt?.slice(0, 16).replace('T', ' ')].filter(Boolean).join(' · '))),
+                h('button', {
+                  type: 'button',
+                  className: 'wn-ap-btn',
+                  disabled: state.busy,
+                  'data-quarantine-recover': q.groupKey,
+                  onClick: () => void state.recoverQuarantine(q.groupKey)
+                }, msg('验证并解除隔离')));
+            })),
+
+          // 2) Install / Update Team Connection Package (`[data-install-from-source]`)
+          state.isInstalled && renderPullInstallBox(),
+
+          // 3) Collapsible Low-Frequency Preference Rules & Semantic Feedback (`.wn-drawer-advanced`)
+          h('details', { className: 'wn-drawer-advanced wn-sd-cap-fold' },
+            h('summary', null,
+              h('span', { className: 'wn-sd-fold-title' }, msg('偏好规则与语义反馈')),
+              feedbackCount > 0 && h('span', { className: 'wn-sd-badge' }, String(feedbackCount))),
+            h('div', { className: 'wn-sd-fold-body wn-sd-feedback-body', 'data-adapter-feedback-form': '' },
+              h('div', { className: 'wn-ap-seg' },
+                h('button', {
+                  type: 'button',
+                  className: feedbackCategory === 'personal-preference' ? 'active' : '',
+                  'data-feedback-tab': 'personal-preference',
+                  onClick: () => setFeedbackCategory('personal-preference')
+                }, msg('个人偏好 PER-002')),
+                h('button', {
+                  type: 'button',
+                  className: feedbackCategory === 'enterprise-semantic-error' ? 'active' : '',
+                  'data-feedback-tab': 'enterprise-semantic-error',
+                  onClick: () => setFeedbackCategory('enterprise-semantic-error')
+                }, msg('语义/映射异常 ED-07'))),
+
+              feedbackCategory === 'personal-preference'
+                ? [
+                    h('label', { key: 'kind-row', className: 'wn-sd-account-row' },
+                      h('span', null, msg('规则类型')),
+                      h('select', {
+                        value: perKind,
+                        'data-per002-kind': '',
+                        disabled: state.busy,
+                        onChange: (e: any) => setPerKind(e.target.value as PerceptionRuleKind)
+                      }, PER_002_KINDS.map(k =>
+                        h('option', { key: k, value: k }, humanizePerceptionRuleKind(k))))),
+                    h('input', {
+                      key: 'target',
+                      type: 'text',
+                      value: perTarget,
+                      placeholder: msg('作用目标（数据源 / 编号 / 任务类型）'),
+                      'data-per002-target': '',
+                      onChange: (e: any) => setPerTarget(e.target.value)
+                    }),
+                    h('input', {
+                      key: 'value',
+                      type: 'text',
+                      value: perValue,
+                      placeholder: msg('目标值或别名（可选）'),
+                      'data-per002-value': '',
+                      onChange: (e: any) => setPerValue(e.target.value)
+                    }),
+                    h('input', {
+                      key: 'summary',
+                      type: 'text',
+                      value: feedbackSummary,
+                      placeholder: msg('补充说明（可选）'),
+                      'data-adapter-feedback-summary': '',
+                      onChange: (e: any) => setFeedbackSummary(e.target.value)
+                    }),
+                    h('button', {
+                      key: 'submit',
+                      type: 'button',
+                      className: 'wn-ap-btn tonal',
+                      style: { justifySelf: 'start' },
+                      disabled: state.busy || !canSubmitFeedback,
+                      'data-adapter-feedback-submit': '',
+                      onClick: () => void handleFeedbackSubmit()
+                    }, msg('保存个人规则')),
+                    h('div', { key: 'rules-list', className: 'wn-sd-list-block', 'data-perception-rules': '' },
+                      h('div', { className: 'wn-sd-list-head' },
+                        h('span', null, `${msg('生效中的个人偏好规则')} (${state.perceptionRules.length})`)),
+                      state.perceptionRules.length === 0
+                        ? h('small', { className: 'wn-ap-muted' }, msg('当前暂无生效的个人偏好规则。'))
+                        : state.perceptionRules.map(rule =>
+                            h('div', {
+                              key: rule.ruleId,
+                              className: 'wn-sd-rule-row',
+                              'data-perception-rule': rule.ruleId
+                            },
+                              h('div', { className: 'wn-sd-row-main' },
+                                h('div', { className: 'wn-ap-row' },
+                                  h('span', { className: 'wn-sd-badge ok' }, humanizePerceptionRuleKind(rule.kind)),
+                                  h('strong', null, rule.target + (rule.value ? ` → ${rule.value}` : ''))),
+                                rule.updatedAt && h('small', null, rule.updatedAt.slice(0, 16).replace('T', ' '))),
+                              h('button', {
+                                type: 'button',
+                                className: 'wn-ap-text-btn wn-sd-quiet-del',
+                                disabled: state.busy,
+                                'data-delete-perception-rule': rule.ruleId,
+                                onClick: () => void state.deletePerceptionRule(rule.ruleId)
+                              }, msg('删除')))))
+                  ]
+                : [
+                    h('label', { key: 'group-row', className: 'wn-sd-account-row' },
+                      h('span', null, msg('受影响分组')),
+                      h('select', {
+                        value: feedbackGroupKey,
+                        'data-adapter-feedback-group': '',
+                        disabled: state.busy,
+                        onChange: (e: any) => setFeedbackGroupKey(e.target.value)
+                      },
+                        h('option', { value: '' }, msg('不指定分组（仅记录问题，不触发隔离）')),
+                        state.availableGroupKeys.map(gk =>
+                          h('option', { key: gk, value: gk }, gk)))),
+                    h('input', {
+                      key: 'summary',
+                      type: 'text',
+                      value: feedbackSummary,
+                      placeholder: msg('例如：日期字段映射到验收日而非交付日…'),
+                      'data-adapter-feedback-summary': '',
+                      onChange: (e: any) => setFeedbackSummary(e.target.value)
+                    }),
+                    h('button', {
+                      key: 'submit',
+                      type: 'button',
+                      className: 'wn-ap-btn tonal',
+                      style: { justifySelf: 'start' },
+                      disabled: state.busy || !canSubmitFeedback,
+                      'data-adapter-feedback-submit': '',
+                      onClick: () => void handleFeedbackSubmit()
+                    }, msg('提交反馈')),
+                    h('div', { key: 'fb-list', className: 'wn-sd-list-block', 'data-open-feedback-list': '' },
+                      h('div', { className: 'wn-sd-list-head' },
+                        h('span', null, `${msg('待处理的语义反馈')} (${state.openFeedback.length})`)),
+                      state.openFeedback.length === 0
+                        ? h('small', { className: 'wn-ap-muted' }, msg('当前暂无待处理的语义反馈。'))
+                        : state.openFeedback.map(fb =>
+                            h('div', {
+                              key: fb.feedbackId,
+                              className: 'wn-sd-fb-row',
+                              'data-open-feedback': fb.feedbackId
+                            },
+                              h('div', { className: 'wn-sd-row-main' },
+                                h('div', { className: 'wn-ap-row' },
+                                  h('span', {
+                                    className: 'wn-sd-badge ' + (fb.status === 'quarantined' ? 'err' : fb.status === 'resolved' ? 'ok' : 'warn')
+                                  }, humanizeFeedbackStatus(fb.status)),
+                                  fb.groupKey && h('span', { className: 'wn-sd-badge' }, fb.groupKey)),
+                                h('strong', null, fb.summary),
+                                fb.createdAt && h('small', null, fb.createdAt.slice(0, 16).replace('T', ' '))))))
+                  ])),
+
+          // 4) Collapsible Technical Verification & Rollback (`details.wn-sd-tech.wn-drawer-advanced`)
+          (state.isInstalled || Boolean(state.installedPluginName) || Boolean(state.digest) || Boolean(state.validationReport) || state.customModules.length > 0) &&
+            h('details', { className: 'wn-sd-tech wn-drawer-advanced' },
+              h('summary', null, msg('技术与校验信息')),
+              h('div', { className: 'wn-sd-tech-body' },
+                state.installedPluginName && h('div', { className: 'wn-ap-kv' },
+                  h('span', { className: 'wn-ap-kv-head' }, msg('独立插件包')),
+                  h('span', { className: 'wn-ap-chip', 'data-installed-plugin-badge': '' }, state.installedPluginName)),
+                state.installedPkg && h('div', { className: 'wn-ap-kv' },
+                  h('span', { className: 'wn-ap-kv-head' }, msg('包标识与版本')),
+                  h('code', { className: 'wn-ap-mono' }, `${state.installedPkg.packageId}@${state.installedPkg.packageVersion}`)),
+                state.digest && h('div', { className: 'wn-ap-kv' },
+                  h('span', { className: 'wn-ap-kv-head' }, 'SHA-256'),
+                  h('code', { className: 'wn-ap-mono', title: state.digest }, state.digest)),
+                state.trust?.approvedBy && h('small', { className: 'wn-ap-muted' },
+                  `${msg('审批人')}: ${state.trust.approvedBy}` +
+                  (state.trust.approvedAt ? ` · ${state.trust.approvedAt.slice(0, 10)}` : '')),
+                state.validationReport && h('div', {
+                  className: 'wn-ap-val' + (state.validationReport.passed ? '' : ' err'),
+                  'data-validation-report': ''
+                },
+                  h('strong', { className: 'wn-ap-val-head' },
+                    icon(h, state.validationReport.passed ? 'complete' : 'alert', 14),
+                    state.validationReport.passed ? msg('独立验证通过') : msg('独立验证未通过')),
+                  h('small', null,
+                    state.validationReport.summary ||
+                    (typeof state.validationReport.totalCases === 'number'
+                      ? `${state.validationReport.passedCases ?? 0}/${state.validationReport.totalCases}`
+                      : ''))),
+                state.customModules.length > 0 && h('div', { className: 'wn-ap-kv', 'data-custom-modules': '' },
+                  h('span', { className: 'wn-ap-kv-head' }, `${msg('自定义扩展模块')} (${state.customModules.length})`),
+                  h('div', { className: 'wn-ap-mini-list' },
+                    state.customModules.map(m =>
+                      h('div', { key: m.entry, className: 'wn-ap-mini-row' },
+                        h('strong', null, m.entry),
+                        h('small', { className: 'wn-ap-mono' }, [m.kind, m.pluginId].filter(Boolean).join(' · ')))))),
+                h('div', { className: 'wn-sd-rollback-row' },
                   h('button', {
                     type: 'button',
                     className: 'wn-ap-btn',
-                    disabled: state.pullApproving,
-                    'data-pull-cancel-btn': '',
-                    onClick: () => state.clearStagedPull()
-                  }, msg('取消'))));
-            })()),
+                    disabled: state.busy || !state.isInstalled || !state.canRollback,
+                    'data-adapter-rollback': '',
+                    title: !state.canRollback ? msg('当前无上一已批准版本可回滚') : undefined,
+                    onClick: () => void state.runRollback()
+                  }, msg('回滚至上一稳定版本')),
+                  state.isInstalled && !state.canRollback && h('small', { className: 'wn-ap-muted' }, msg('当前无上一已批准版本可回滚'))))),
 
+          // 5) Calm Danger Zone (`离开当前企业空间` / `重置本机凭据与会话`)
           h('div', { className: 'wn-sd-leave', 'data-adapter-governance': '' },
             !confirmLeave && !confirmResetLocal && h('div', { className: 'wn-sd-danger-triggers' },
-              h('button', {
-                type: 'button',
-                className: 'wn-ap-btn danger',
-                disabled: state.busy,
-                'data-leave-space': '',
-                onClick: () => {
-                  setConfirmResetLocal(false);
-                  setConfirmLeave(true);
-                }
-              }, msg('离开当前企业空间')),
               h('button', {
                 type: 'button',
                 className: 'wn-ap-btn danger',
@@ -730,7 +1220,17 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                   setConfirmLeave(false);
                   setConfirmResetLocal(true);
                 }
-              }, msg('重置本机凭据与会话'))),
+              }, msg('重置本机凭据与会话')),
+              h('button', {
+                type: 'button',
+                className: 'wn-ap-btn danger',
+                disabled: state.busy,
+                'data-leave-space': '',
+                onClick: () => {
+                  setConfirmResetLocal(false);
+                  setConfirmLeave(true);
+                }
+              }, msg('离开当前企业空间'))),
             confirmLeave && h('div', { className: 'wn-ap-row' },
               h('button', {
                 type: 'button',
@@ -781,392 +1281,6 @@ export function createSpaceGovernanceDrawer(React: WorkbenchReact) {
                   disabled: state.busy,
                   'data-cancel-reset-local-data': '',
                   onClick: () => setConfirmResetLocal(false)
-                }, msg('取消')))))),
-
-        // -------------------------------------------------------------------
-        // Section 2 · 当前企业能力（透明视图） ([data-adapter-details-card])
-        // -------------------------------------------------------------------
-        h('section', { className: 'wn-sd-section', 'data-adapter-details-card': '' },
-          h('div', { className: 'wn-sd-sec-head' },
-            h('h3', null, msg('当前企业能力'))),
-
-          !state.isInstalled &&
-            state.topology.length === 0 &&
-            state.correlationRules.length === 0 &&
-            state.standards.length === 0 &&
-            state.layers.length === 0 &&
-            h('small', { className: 'wn-ap-muted' }, msg('接入企业平台后，此处将透明展示已启用平台、跨平台关联规则、企业规范与自定义图层。')),
-
-          state.topology.length > 0 && h('div', { className: 'wn-sd-cap-block' },
-            h('h4', null, `${msg('已接入平台')} (${state.topology.length})`),
-            h('div', { className: 'wn-ap-mini-list' },
-              state.topology.map(t =>
-                h('div', { key: t.sourceInstanceId, className: 'wn-ap-mini-row' },
-                  h('strong', null, t.label || t.sourceInstanceId),
-                  h('small', { className: 'wn-ap-muted' },
-                    [humanizeAuthMode(t.authMode), t.allowedHosts.join(', ')].filter(Boolean).join(' · ')))))),
-
-          state.authorities.length > 0 && h('div', { className: 'wn-sd-cap-block', 'data-authority-declarations': '' },
-            h('h4', null, `${msg('字段权威与来源声明')} (${state.authorities.length})`),
-            h('div', { className: 'wn-ap-mini-list' },
-              state.authorities.map(a =>
-                h('div', { key: a.declarationId, className: 'wn-ap-mini-row' },
-                  h('strong', null, `${humanizeEntityKind(a.entityKind)} · ${a.sourceInstanceId}`),
-                  h('small', { className: 'wn-ap-muted' }, a.authoritativeFields.join(', ')))))),
-
-          state.correlationRules.length > 0 && h('div', { className: 'wn-sd-cap-block' },
-            h('h4', null, `${msg('跨平台关联规则')} (${state.correlationRules.length})`),
-            h('div', { className: 'wn-ap-mini-list' },
-              state.correlationRules.map(r =>
-                h('div', { key: r.ruleId, className: 'wn-ap-mini-row' },
-                  h('strong', null, r.description || r.ruleId),
-                  h('small', { className: 'wn-ap-muted' },
-                    `${r.fromKinds.map(humanizeEntityKind).join('、')} → ${humanizeEntityKind(r.targetKind)}`))))),
-
-          state.standards.length > 0 && h('div', { className: 'wn-sd-cap-block' },
-            h('h4', null, `${msg('生效企业规范')} (${state.standards.length})`),
-            h('div', { className: 'wn-ap-mini-list' },
-              state.standards.map(s =>
-                h('div', { key: s.standardId, className: 'wn-ap-mini-row' },
-                  h('strong', null, s.title),
-                  h('small', { className: 'wn-ap-muted' }, s.rules.join('；')))))),
-
-          state.layers.length > 0 && h('div', { className: 'wn-sd-cap-block' },
-            h('h4', null, `${msg('自定义图层')} (${state.layers.length})`),
-            h('div', { className: 'wn-ap-chips' },
-              state.layers.map(l => h('span', { key: l.layerId, className: 'wn-ap-chip' }, l.title)))),
-
-          state.hostArtifacts.length > 0 && h('div', { className: 'wn-sd-cap-block', 'data-drawer-host-artifacts': '' },
-            h('div', { className: 'wn-ap-row between' },
-              h('h4', null, `${msg('本机执行痕迹')} (${state.hostArtifacts.length})`),
-              h('span', { className: 'wn-sd-badge warn' }, msg('本机执行痕迹 · 非企业正式完成'))),
-            h('div', { className: 'wn-ap-mini-list' },
-              state.hostArtifacts.slice(0, 8).map(art =>
-                h('div', { key: art.id, className: 'wn-ap-mini-row' },
-                  h('strong', null, `[${art.kind}] ${art.label}`),
-                  h('small', { className: 'wn-ap-muted' }, [art.targetId, art.observedAt?.slice(0, 16).replace('T', ' ')].filter(Boolean).join(' · ')))))),
-
-          (state.isInstalled || Boolean(state.installedPluginName) || Boolean(state.digest) || Boolean(state.validationReport) || state.customModules.length > 0) &&
-            h('details', { className: 'wn-sd-tech' },
-              h('summary', null, msg('技术与校验信息')),
-              h('div', { className: 'wn-sd-tech-body' },
-                state.installedPluginName && h('div', { className: 'wn-ap-kv' },
-                  h('span', { className: 'wn-ap-kv-head' }, msg('独立插件包')),
-                  h('span', { className: 'wn-ap-chip', 'data-installed-plugin-badge': '' }, state.installedPluginName)),
-                state.installedPkg && h('div', { className: 'wn-ap-kv' },
-                  h('span', { className: 'wn-ap-kv-head' }, msg('包标识与版本')),
-                  h('code', { className: 'wn-ap-mono' }, `${state.installedPkg.packageId}@${state.installedPkg.packageVersion}`)),
-                state.digest && h('div', { className: 'wn-ap-kv' },
-                  h('span', { className: 'wn-ap-kv-head' }, 'SHA-256'),
-                  h('code', { className: 'wn-ap-mono', title: state.digest }, state.digest)),
-                state.trust?.approvedBy && h('small', { className: 'wn-ap-muted' },
-                  `${msg('审批人')}: ${state.trust.approvedBy}` +
-                  (state.trust.approvedAt ? ` · ${state.trust.approvedAt.slice(0, 10)}` : '')),
-                state.validationReport && h('div', {
-                  className: 'wn-ap-val' + (state.validationReport.passed ? '' : ' err'),
-                  'data-validation-report': ''
-                },
-                  h('strong', { className: 'wn-ap-val-head' },
-                    icon(h, state.validationReport.passed ? 'complete' : 'alert', 14),
-                    state.validationReport.passed ? msg('独立验证通过') : msg('独立验证未通过')),
-                  h('small', null,
-                    state.validationReport.summary ||
-                    (typeof state.validationReport.totalCases === 'number'
-                      ? `${state.validationReport.passedCases ?? 0}/${state.validationReport.totalCases}`
-                      : ''))),
-                state.customModules.length > 0 && h('div', { className: 'wn-ap-kv', 'data-custom-modules': '' },
-                  h('span', { className: 'wn-ap-kv-head' }, `${msg('自定义扩展模块')} (${state.customModules.length})`),
-                  h('div', { className: 'wn-ap-mini-list' },
-                    state.customModules.map(m =>
-                      h('div', { key: m.entry, className: 'wn-ap-mini-row' },
-                        h('strong', null, m.entry),
-                        h('small', { className: 'wn-ap-mono' }, [m.kind, m.pluginId].filter(Boolean).join(' · ')))))))),
-
-          h('div', { className: 'wn-sd-rollback-row' },
-            h('button', {
-              type: 'button',
-              className: 'wn-ap-btn',
-              disabled: state.busy || !state.isInstalled || !state.canRollback,
-              'data-adapter-rollback': '',
-              title: !state.canRollback ? msg('当前无上一已批准版本可回滚') : undefined,
-              onClick: () => void state.runRollback()
-            }, msg('回滚至上一稳定版本')),
-            state.isInstalled && !state.canRollback && h('small', { className: 'wn-ap-muted' }, msg('当前无上一已批准版本可回滚')))),
-
-        // -------------------------------------------------------------------
-        // Section 2.5 · 我的个人图层 ([data-personal-layers-section])
-        // -------------------------------------------------------------------
-        h('section', { className: 'wn-sd-section', 'data-personal-layers-section': '' },
-          h('div', { className: 'wn-sd-sec-head' },
-            h('h3', null, state.personalLayers.length > 0
-              ? `${msg('我的个人图层')} (${state.personalLayers.length})`
-              : msg('我的个人图层')),
-            h('span', { className: 'wn-sd-badge' }, msg('仅本机生效'))),
-          state.personalLayers.length === 0
-            ? h('small', { className: 'wn-ap-muted' }, msg('暂无个人图层。可在顶部提问栏直接输入如「建一个受阻任务图层」按需生成。'))
-            : h('div', { className: 'wn-sd-personal-layers' },
-                state.personalLayers.map(layer =>
-                  h('div', {
-                    key: layer.layerId,
-                    className: 'wn-sd-rule-row',
-                    'data-personal-layer-row': layer.layerId
-                  },
-                    h('div', { className: 'wn-sd-row-main' },
-                      h('div', { className: 'wn-ap-row' },
-                        h('strong', null, layer.title),
-                        h('span', { className: 'wn-sd-badge' }, humanizeLayerPresentation(layer.presentation)),
-                        h('span', {
-                          className: 'wn-sd-badge' + (layer.hitCount > 0 ? ' ok' : ''),
-                          'data-personal-layer-hits': String(layer.hitCount)
-                        }, `${msg('当前命中 ')}${layer.hitCount}${msg(' 条')}`)),
-                      layer.description && h('small', null, layer.description)),
-                    h('button', {
-                      type: 'button',
-                      className: 'wn-ap-text-btn wn-sd-quiet-del',
-                      disabled: state.busy || state.deletingLayerId === layer.layerId,
-                      'data-delete-personal-layer-row': layer.layerId,
-                      onClick: () => void state.deletePersonalLayer(layer.layerId)
-                    }, state.deletingLayerId === layer.layerId ? msg('删除中…') : msg('删除')))))),
-
-        // -------------------------------------------------------------------
-        // Section 3 · 演进、审批与反馈（闭环 PER-002 / ED-07 / KnowledgeGuard）
-        // -------------------------------------------------------------------
-        h('section', { className: 'wn-sd-section', 'data-space-section': 'evolution' },
-          h('div', { className: 'wn-sd-sec-head' },
-            h('h3', null, msg('演进、审批与反馈'))),
-
-          state.workshopPluginActive === false
-            ? h('p', {
-                className: 'wn-ap-plugin-guide',
-                'data-workshop-plugin-inactive': ''
-              }, msg('尚未启用工作坊插件（请在 DSH 插件中启用 @worknerve/dsh-workshop-plugin）'))
-            : startChatAction && h('button', {
-                type: 'button',
-                className: 'wn-ap-btn wn-sd-workshop-btn',
-                'data-open-workshop-panel': '',
-                'data-start-workshop-chat': '',
-                onClick: () => startChatAction()
-              }, icon(h, 'agent', 14), msg('打开 Adapter 工作坊工作区')),
-
-          state.workshopPluginActive !== false && workshopWs && h('div', {
-            className: 'wn-sd-cap-block',
-            'data-workshop-workspaces': ''
-          },
-            h('h4', null, msg('工作坊工作区')),
-            workshopWs.boundWorkspaces.length > 0
-              ? workshopWs.boundWorkspaces.map(ws =>
-                  h('div', {
-                    key: ws.workspacePath,
-                    className: 'wn-sd-rule-row',
-                    'data-bound-workshop-workspace': ws.workspacePath
-                  },
-                    h('div', { className: 'wn-sd-row-main' },
-                      h('div', { className: 'wn-ap-row' },
-                        h('strong', null, ws.label || ws.workspacePath),
-                        h('span', { className: 'wn-sd-badge ok' },
-                          ws.mode === 'bound-repo' ? msg('已绑定仓库') : msg('默认工作区'))),
-                      h('small', { title: ws.workspacePath }, ws.workspacePath)),
-                    startChatAction && h('button', {
-                      type: 'button',
-                      className: 'wn-ap-btn',
-                      disabled: state.busy || Boolean(bindingCwd),
-                      'data-open-workshop-workspace': ws.workspacePath,
-                      onClick: () => {
-                        if (onStartWorkshopChat) {
-                          onStartWorkshopChat({ cwd: ws.cwd, workspaceId: ws.workspaceId });
-                        } else {
-                          onGoToChat?.();
-                        }
-                      }
-                    }, msg('打开工作区'))))
-              : workshopWs.candidates.length === 0 &&
-                h('small', { className: 'wn-ap-muted' }, msg('尚未初始化工作坊工作区，点击上方按钮将自动创建专属工作区。')),
-            workshopWs.candidates.length === 0
-              ? h('small', {
-                  className: 'wn-ap-muted',
-                  'data-workshop-bind-empty-hint': ''
-                }, msg('如需绑定本地 Adapter Git 仓库，请先在 DSH 左侧栏添加该目录，随后即可在此处绑定。'))
-              : h('div', { className: 'wn-sd-list-block' },
-                  h('small', { className: 'wn-ap-muted' }, msg('检测到本地 Adapter 仓库候选（需确认绑定后生效）')),
-                  workshopWs.candidates.map(cand =>
-                    h('div', {
-                      key: cand.cwd,
-                      className: 'wn-sd-rule-row',
-                      'data-workshop-candidate': cand.cwd
-                    },
-                      h('div', { className: 'wn-sd-row-main' },
-                        h('div', { className: 'wn-ap-row' },
-                          h('strong', null, cand.title || cand.packageId || cand.cwd),
-                          h('span', { className: 'wn-sd-badge' }, msg('候选仓库'))),
-                        h('small', { title: cand.cwd }, [cand.cwd, cand.reason].filter(Boolean).join(' · '))),
-                      h('button', {
-                        type: 'button',
-                        className: 'wn-ap-btn primary',
-                        disabled: state.busy || bindingCwd === cand.cwd,
-                        'data-bind-workshop-workspace': cand.cwd,
-                        onClick: () => void bindWorkshopCandidate(cand)
-                      }, bindingCwd === cand.cwd ? msg('绑定中…') : msg('绑定为工作坊工作区')))))),
-
-          renderCandidates(state.visibleCandidates),
-
-          state.quarantines.length > 0 && h('div', { className: 'wn-ap-quarantine', 'data-quarantined-groups': '' },
-            h('strong', null, `${msg('KnowledgeGuard 局部隔离组')} (${state.quarantines.length})`),
-            h('small', { className: 'wn-ap-muted' }, msg('仅隔离受影响分组，其余健康数据正常展示。')),
-            state.quarantines.map(q => {
-              const isPendingVerify = q.status === 'pending-verification';
-              return h('div', {
-                key: q.groupKey,
-                className: 'wn-sd-quar-row',
-                'data-quarantine-group': q.groupKey
-              },
-                h('div', { className: 'wn-sd-row-main' },
-                  h('div', { className: 'wn-ap-row' },
-                    h('strong', null, q.groupKey),
-                    h('span', {
-                      className: 'wn-sd-badge ' + (isPendingVerify ? 'warn' : 'err'),
-                      'data-quarantine-status': q.status
-                    }, isPendingVerify ? msg('待重同步验证') : msg('隔离中'))),
-                  h('small', null, [cleanQuarantineReason(q.reason), q.quarantinedAt?.slice(0, 16).replace('T', ' ')].filter(Boolean).join(' · '))),
-                h('button', {
-                  type: 'button',
-                  className: 'wn-ap-btn',
-                  disabled: state.busy,
-                  'data-quarantine-recover': q.groupKey,
-                  onClick: () => void state.recoverQuarantine(q.groupKey)
-                }, msg('验证并解除隔离')));
-            })),
-
-          h('div', { className: 'wn-sd-feedback', 'data-adapter-feedback-form': '' },
-            h('div', { className: 'wn-ap-seg' },
-              h('button', {
-                type: 'button',
-                className: feedbackCategory === 'personal-preference' ? 'active' : '',
-                'data-feedback-tab': 'personal-preference',
-                onClick: () => setFeedbackCategory('personal-preference')
-              }, msg('个人偏好 PER-002')),
-              h('button', {
-                type: 'button',
-                className: feedbackCategory === 'enterprise-semantic-error' ? 'active' : '',
-                'data-feedback-tab': 'enterprise-semantic-error',
-                onClick: () => setFeedbackCategory('enterprise-semantic-error')
-              }, msg('语义/映射异常 ED-07'))),
-
-            feedbackCategory === 'personal-preference'
-              ? [
-                  h('label', { key: 'kind-row', className: 'wn-sd-account-row' },
-                    h('span', null, msg('规则类型')),
-                    h('select', {
-                      value: perKind,
-                      'data-per002-kind': '',
-                      disabled: state.busy,
-                      onChange: (e: any) => setPerKind(e.target.value as PerceptionRuleKind)
-                    }, PER_002_KINDS.map(k =>
-                      h('option', { key: k, value: k }, humanizePerceptionRuleKind(k))))),
-                  h('input', {
-                    key: 'target',
-                    type: 'text',
-                    value: perTarget,
-                    placeholder: msg('作用目标（数据源 / 编号 / 任务类型）'),
-                    'data-per002-target': '',
-                    onChange: (e: any) => setPerTarget(e.target.value)
-                  }),
-                  h('input', {
-                    key: 'value',
-                    type: 'text',
-                    value: perValue,
-                    placeholder: msg('目标值或别名（可选）'),
-                    'data-per002-value': '',
-                    onChange: (e: any) => setPerValue(e.target.value)
-                  }),
-                  h('input', {
-                    key: 'summary',
-                    type: 'text',
-                    value: feedbackSummary,
-                    placeholder: msg('补充说明（可选）'),
-                    'data-adapter-feedback-summary': '',
-                    onChange: (e: any) => setFeedbackSummary(e.target.value)
-                  }),
-                  h('button', {
-                    key: 'submit',
-                    type: 'button',
-                    className: 'wn-ap-btn primary',
-                    style: { justifySelf: 'start' },
-                    disabled: state.busy || !canSubmitFeedback,
-                    'data-adapter-feedback-submit': '',
-                    onClick: () => void handleFeedbackSubmit()
-                  }, msg('保存个人规则')),
-                  h('div', { key: 'rules-list', className: 'wn-sd-list-block', 'data-perception-rules': '' },
-                    h('div', { className: 'wn-sd-list-head' },
-                      h('span', null, `${msg('生效中的个人偏好规则')} (${state.perceptionRules.length})`)),
-                    state.perceptionRules.length === 0
-                      ? h('small', { className: 'wn-ap-muted' }, msg('当前暂无生效的个人偏好规则。'))
-                      : state.perceptionRules.map(rule =>
-                          h('div', {
-                            key: rule.ruleId,
-                            className: 'wn-sd-rule-row',
-                            'data-perception-rule': rule.ruleId
-                          },
-                            h('div', { className: 'wn-sd-row-main' },
-                              h('div', { className: 'wn-ap-row' },
-                                h('span', { className: 'wn-sd-badge ok' }, humanizePerceptionRuleKind(rule.kind)),
-                                h('strong', null, rule.target + (rule.value ? ` → ${rule.value}` : ''))),
-                              rule.updatedAt && h('small', null, rule.updatedAt.slice(0, 16).replace('T', ' '))),
-                            h('button', {
-                              type: 'button',
-                              className: 'wn-ap-btn danger',
-                              disabled: state.busy,
-                              'data-delete-perception-rule': rule.ruleId,
-                              onClick: () => void state.deletePerceptionRule(rule.ruleId)
-                            }, msg('删除')))))
-                ]
-              : [
-                  h('label', { key: 'group-row', className: 'wn-sd-account-row' },
-                    h('span', null, msg('受影响分组')),
-                    h('select', {
-                      value: feedbackGroupKey,
-                      'data-adapter-feedback-group': '',
-                      disabled: state.busy,
-                      onChange: (e: any) => setFeedbackGroupKey(e.target.value)
-                    },
-                      h('option', { value: '' }, msg('不指定分组（仅记录问题，不触发隔离）')),
-                      state.availableGroupKeys.map(gk =>
-                        h('option', { key: gk, value: gk }, gk)))),
-                  h('input', {
-                    key: 'summary',
-                    type: 'text',
-                    value: feedbackSummary,
-                    placeholder: msg('例如：日期字段映射到验收日而非交付日…'),
-                    'data-adapter-feedback-summary': '',
-                    onChange: (e: any) => setFeedbackSummary(e.target.value)
-                  }),
-                  h('button', {
-                    key: 'submit',
-                    type: 'button',
-                    className: 'wn-ap-btn primary',
-                    style: { justifySelf: 'start' },
-                    disabled: state.busy || !canSubmitFeedback,
-                    'data-adapter-feedback-submit': '',
-                    onClick: () => void handleFeedbackSubmit()
-                  }, msg('提交反馈')),
-                  h('div', { key: 'fb-list', className: 'wn-sd-list-block', 'data-open-feedback-list': '' },
-                    h('div', { className: 'wn-sd-list-head' },
-                      h('span', null, `${msg('待处理的语义反馈')} (${state.openFeedback.length})`)),
-                    state.openFeedback.length === 0
-                      ? h('small', { className: 'wn-ap-muted' }, msg('当前暂无待处理的语义反馈。'))
-                      : state.openFeedback.map(fb =>
-                          h('div', {
-                            key: fb.feedbackId,
-                            className: 'wn-sd-fb-row',
-                            'data-open-feedback': fb.feedbackId
-                          },
-                            h('div', { className: 'wn-sd-row-main' },
-                              h('div', { className: 'wn-ap-row' },
-                                h('span', {
-                                  className: 'wn-sd-badge ' + (fb.status === 'quarantined' ? 'err' : fb.status === 'resolved' ? 'ok' : 'warn')
-                                }, humanizeFeedbackStatus(fb.status)),
-                                fb.groupKey && h('span', { className: 'wn-sd-badge' }, fb.groupKey)),
-                              h('strong', null, fb.summary),
-                              fb.createdAt && h('small', null, fb.createdAt.slice(0, 16).replace('T', ' '))))))
-                ]))));
+                }, msg('取消'))))))));
   };
 }

@@ -1,7 +1,11 @@
 // Stage B · Member Day-1 Login Guidance Card (`[data-stage-b-onboarding]`).
 // Calm, zero-jargon, zero-emoji inline login scaffolding when an Enterprise Adapter
-// is installed, no business facts have synced yet, and >=1 source needs login or is unreachable.
-// Auto-dissolves the instant synced business facts arrive on the workspace stream.
+// is installed and >=1 source needs login or is unreachable.
+// Supports No-Rug-Pull multi-source sequential login: when >=2 sources are pending
+// (or an inline credential form is open) and the first saved source syncs facts,
+// Stage B stays calmly on screen with Row 1 updated to `已连接` and upgrades the
+// single primary CTA to `进入业务地图（已同步 N 项）` until all reachable pending
+// sources connect or the user chooses to enter the map.
 
 import type { WorkbenchReact } from '../../atlas/WorkbenchApp.ts';
 import { msg } from '../i18n/locale.ts';
@@ -9,6 +13,7 @@ import {
   evaluateHonestSourceState,
   isJenkinsSource,
   useConnectionCapabilities,
+  type HonestRowEvaluation,
   type SourceRow
 } from './useConnectionCapabilities.ts';
 
@@ -17,6 +22,110 @@ export interface StageBLoginCardProps {
   onOpenDrawer?: () => void;
   onSyncCompleted?: () => void;
   onViewerIdentityChanged?: () => void;
+}
+
+export interface StageBBridgeState {
+  readonly cardMounted: boolean;
+  readonly openInlineFormCount: number;
+  readonly livePendingLoginCount: number | null;
+  readonly batchConnectTriggered: boolean;
+  readonly enterMapRequested: boolean;
+  readonly syncedItemCount: number;
+}
+
+const INITIAL_STAGE_B_BRIDGE_STATE: StageBBridgeState = {
+  cardMounted: false,
+  openInlineFormCount: 0,
+  livePendingLoginCount: null,
+  batchConnectTriggered: false,
+  enterMapRequested: false,
+  syncedItemCount: 0
+};
+
+let bridgeState: StageBBridgeState = INITIAL_STAGE_B_BRIDGE_STATE;
+let mountedStageBCards = 0;
+const bridgeListeners = new Set<() => void>();
+
+type StageBSessionDraft = {
+  active: boolean;
+  autoDetectAttempted: boolean;
+  secretInputs: Record<string, string>;
+  expandedAuth: Record<string, boolean>;
+  seenActionableIds: Set<string>;
+};
+
+const sessionDraft: StageBSessionDraft = {
+  active: false,
+  autoDetectAttempted: false,
+  secretInputs: {},
+  expandedAuth: {},
+  seenActionableIds: new Set<string>()
+};
+
+function notifyStageBBridge(): void {
+  for (const listener of [...bridgeListeners]) {
+    try {
+      listener();
+    } catch {
+      /* isolate external store subscribers */
+    }
+  }
+}
+
+function updateStageBBridge(patch: Partial<StageBBridgeState>): void {
+  const next: StageBBridgeState = { ...bridgeState, ...patch };
+  if (
+    next.cardMounted === bridgeState.cardMounted &&
+    next.openInlineFormCount === bridgeState.openInlineFormCount &&
+    next.livePendingLoginCount === bridgeState.livePendingLoginCount &&
+    next.batchConnectTriggered === bridgeState.batchConnectTriggered &&
+    next.enterMapRequested === bridgeState.enterMapRequested &&
+    next.syncedItemCount === bridgeState.syncedItemCount
+  ) {
+    return;
+  }
+  bridgeState = next;
+  notifyStageBBridge();
+}
+
+export function subscribeStageBBridge(listener: () => void): () => void {
+  bridgeListeners.add(listener);
+  return () => {
+    bridgeListeners.delete(listener);
+  };
+}
+
+export function getStageBBridgeState(): StageBBridgeState {
+  return bridgeState;
+}
+
+export function setStageBSyncedItemCount(count: number): void {
+  const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  updateStageBBridge({ syncedItemCount: normalized });
+}
+
+export function resetStageBSession(): void {
+  sessionDraft.active = false;
+  sessionDraft.autoDetectAttempted = false;
+  sessionDraft.secretInputs = {};
+  sessionDraft.expandedAuth = {};
+  sessionDraft.seenActionableIds.clear();
+  updateStageBBridge({
+    cardMounted: mountedStageBCards > 0,
+    openInlineFormCount: 0,
+    livePendingLoginCount: null,
+    batchConnectTriggered: false,
+    enterMapRequested: false,
+    syncedItemCount: 0
+  });
+}
+
+function markStageBBatchConnect(triggered: boolean): void {
+  updateStageBBridge({ batchConnectTriggered: triggered });
+}
+
+function requestStageBEnterMap(): void {
+  updateStageBBridge({ enterMapRequested: true, batchConnectTriggered: false });
 }
 
 export function createStageBLoginCard(React: WorkbenchReact) {
@@ -33,16 +142,95 @@ export function createStageBLoginCard(React: WorkbenchReact) {
       onSyncCompleted,
       onViewerIdentityChanged
     });
+    const bridge = React.useSyncExternalStore(subscribeStageBBridge, getStageBBridgeState);
     const [selectedPersonId, setSelectedPersonId] = React.useState('');
-    const autoDetectAttemptedRef = React.useRef(false);
+    const restoredDraftRef = React.useRef(false);
 
-    // Silently probe & reuse local CLI credentials (`gh` / `glab` / `git`) once on mount
+    React.useEffect(() => {
+      mountedStageBCards += 1;
+      updateStageBBridge({ cardMounted: true });
+      return () => {
+        mountedStageBCards = Math.max(0, mountedStageBCards - 1);
+        if (mountedStageBCards === 0) {
+          updateStageBBridge({ cardMounted: false, openInlineFormCount: 0 });
+        }
+      };
+    }, []);
+
+    // Preserve unsaved multi-row draft inputs if viewerKey transitions mid-Stage-B,
+    // while wiping immediately via `resetStageBSession()` once Stage B exits.
+    React.useEffect(() => {
+      if (!restoredDraftRef.current) {
+        restoredDraftRef.current = true;
+        if (sessionDraft.active) {
+          const hasSavedExpanded = Object.keys(sessionDraft.expandedAuth).some(k => sessionDraft.expandedAuth[k]);
+          const hasSavedSecrets = Object.keys(sessionDraft.secretInputs).some(k => Boolean(sessionDraft.secretInputs[k]));
+          if (hasSavedExpanded) state.setExpandedAuth({ ...sessionDraft.expandedAuth });
+          if (hasSavedSecrets) state.setSecretInputs({ ...sessionDraft.secretInputs });
+          if (hasSavedExpanded || hasSavedSecrets) return;
+        }
+        sessionDraft.active = true;
+      }
+      sessionDraft.expandedAuth = { ...state.expandedAuth };
+      sessionDraft.secretInputs = { ...state.secretInputs };
+    }, [state.expandedAuth, state.secretInputs]);
+
+    // Silently probe & reuse local CLI credentials (`gh` / `glab` / `git`) once per Stage B session
     // without blocking interactive login buttons or surfacing a noisy banner when zero match.
     React.useEffect(() => {
-      if (autoDetectAttemptedRef.current) return;
-      autoDetectAttemptedRef.current = true;
+      if (sessionDraft.autoDetectAttempted) return;
+      sessionDraft.autoDetectAttempted = true;
       void state.runDetectLocalAuth({ silent: true });
     }, []);
+
+    const initialLoading = !state.caps && !state.overview && state.sourceRows.length === 0;
+
+    type EvaluatedRow = {
+      readonly item: SourceRow;
+      readonly isPublic: boolean;
+      readonly isBrowserAuth: boolean;
+      readonly evaluation: HonestRowEvaluation;
+      readonly isExpanded: boolean;
+      readonly showForm: boolean;
+    };
+
+    const evaluatedRows: readonly EvaluatedRow[] = state.sourceRows.map(item => {
+      const isPublic = item.authMode === 'public';
+      const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
+      const evaluation = evaluateHonestSourceState(item, state.reachabilityMap, state.runtimeSourceById);
+      if (evaluation.kind === 'needs-login' || evaluation.kind === 'unreachable' || evaluation.kind === 'stale') {
+        sessionDraft.seenActionableIds.add(item.sourceInstanceId);
+      }
+      const isExpanded = Boolean(state.expandedAuth[item.sourceInstanceId]);
+      const showForm = !isPublic && isExpanded && (evaluation.kind === 'needs-login' || evaluation.kind === 'unreachable');
+      return { item, isPublic, isBrowserAuth, evaluation, isExpanded, showForm };
+    });
+
+    const openInlineFormCount = evaluatedRows.filter(r => r.showForm).length;
+    const hasBatchConnectableRow = evaluatedRows.some(
+      r => r.evaluation.kind === 'needs-login' && (r.isBrowserAuth || !r.showForm)
+    );
+    const livePendingCount = initialLoading ? null : state.actionableAuthCount;
+
+    React.useEffect(() => {
+      updateStageBBridge({
+        openInlineFormCount,
+        livePendingLoginCount: livePendingCount
+      });
+    }, [openInlineFormCount, livePendingCount]);
+
+    // Partition rows: keep main list laser-focused on actionable sources (plus any source
+    // connected during this active Stage B session so it updates calmly in place to `已连接`
+    // without layout jump), while collapsing pre-ready / `免凭据` rows into a quiet 1-line summary.
+    const focusRows: EvaluatedRow[] = [];
+    const collapsedReadyRows: EvaluatedRow[] = [];
+    for (const row of evaluatedRows) {
+      if (row.evaluation.kind !== 'healthy' || sessionDraft.seenActionableIds.has(row.item.sourceInstanceId)) {
+        focusRows.push(row);
+      } else {
+        collapsedReadyRows.push(row);
+      }
+    }
 
     const renderInlineCredentialForm = (item: SourceRow, isBrowserAuth: boolean) => {
       const jenkinsHint = !isBrowserAuth && isJenkinsSource(item);
@@ -54,7 +242,11 @@ export function createStageBLoginCard(React: WorkbenchReact) {
           className: 'wn-stageb-login-btn',
           disabled: state.busy || isRowSaving,
           'data-cred-renew-browser': item.sourceInstanceId,
-          onClick: () => void state.renewBrowserCookie(item)
+          onClick: () => {
+            sessionDraft.seenActionableIds.add(item.sourceInstanceId);
+            markStageBBatchConnect(false);
+            void state.renewBrowserCookie(item);
+          }
         }, msg('浏览器一键登录')),
         h('div', { className: 'wn-stageb-cred-row' },
           h('input', {
@@ -68,10 +260,15 @@ export function createStageBLoginCard(React: WorkbenchReact) {
                 : msg('粘贴个人只读凭据 / API Token…'),
             'data-stageb-input': item.sourceInstanceId,
             'data-cred-input': item.sourceInstanceId,
-            onChange: (e: any) => state.setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: e.target.value })),
+            onChange: (e: any) => {
+              markStageBBatchConnect(false);
+              state.setSecretInputs(p => ({ ...p, [item.sourceInstanceId]: e.target.value }));
+            },
             onKeyDown: (e: KeyboardEvent) => {
               if (e.key === 'Enter' && inputVal.trim() && !isRowSaving) {
                 e.preventDefault();
+                sessionDraft.seenActionableIds.add(item.sourceInstanceId);
+                markStageBBatchConnect(false);
                 void state.saveCredential(item);
               }
             }
@@ -82,7 +279,11 @@ export function createStageBLoginCard(React: WorkbenchReact) {
             disabled: isRowSaving || !inputVal.trim(),
             'data-stageb-save': item.sourceInstanceId,
             'data-cred-save': item.sourceInstanceId,
-            onClick: () => void state.saveCredential(item)
+            onClick: () => {
+              sessionDraft.seenActionableIds.add(item.sourceInstanceId);
+              markStageBBatchConnect(false);
+              void state.saveCredential(item);
+            }
           }, isRowSaving ? msg('保存中…') : msg('保存并同步'))),
         jenkinsHint && h('small', {
           className: 'wn-stageb-hint',
@@ -90,7 +291,90 @@ export function createStageBLoginCard(React: WorkbenchReact) {
         }, msg('Jenkins 格式：用户名:API Token')));
     };
 
-    const initialLoading = !state.caps && !state.overview && state.sourceRows.length === 0;
+    const renderFocusRow = ({ item, isPublic, isBrowserAuth, evaluation, isExpanded, showForm }: EvaluatedRow) =>
+      h('div', {
+        key: item.sourceInstanceId,
+        className: 'wn-stageb-row',
+        role: 'listitem',
+        'data-stageb-source': item.sourceInstanceId
+      },
+        h('div', { className: 'wn-stageb-row-main' },
+          h('div', { className: 'wn-stageb-source-meta' },
+            h('strong', { className: 'wn-stageb-source-name' }, item.label),
+            evaluation.kind === 'unreachable' && (
+              evaluation.isTlsUntrustedCa
+                ? h('div', {
+                    className: 'wn-tls-meta',
+                    'data-diagnostic-kind': 'tls-untrusted-ca'
+                  },
+                    h('small', { className: 'wn-stageb-sub warn' }, msg('企业自签 HTTPS 证书未受信任')),
+                    h('details', { className: 'wn-tls-help' },
+                      h('summary', { 'data-tls-ca-help-toggle': item.sourceInstanceId }, msg('如何信任')),
+                      h('p', { className: 'wn-tls-help-body' },
+                        msg('在系统根证书中信任企业 CA，或设置环境变量 NODE_EXTRA_CA_CERTS 指向企业根证书 PEM 文件后重启工作台。'))))
+                : h('small', {
+                    className: 'wn-stageb-sub warn',
+                    ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
+                  }, evaluation.endpointLabel)
+            )),
+          evaluation.kind === 'unreachable'
+            ? h('div', { className: 'wn-stageb-actions' },
+                evaluation.isTlsUntrustedCa
+                  ? h('span', {
+                      className: 'wn-stageb-state warn',
+                      'data-tls-ca-warning': item.sourceInstanceId
+                    }, msg('证书未受信任'))
+                  : h('span', { className: 'wn-stageb-state warn' }, msg('不可达')),
+                !isPublic && h('button', {
+                  type: 'button',
+                  className: 'wn-stageb-override',
+                  disabled: Boolean(state.savingBySource[item.sourceInstanceId]),
+                  'data-stageb-override': item.sourceInstanceId,
+                  'data-try-login-anyway': item.sourceInstanceId,
+                  onClick: () => {
+                    if (isExpanded) {
+                      state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
+                      return;
+                    }
+                    markStageBBatchConnect(false);
+                    state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: true }));
+                    if (isBrowserAuth) {
+                      void state.runConnectBatch({
+                        allowUnreachableOverride: true,
+                        sourceIds: [item.sourceInstanceId]
+                      });
+                    }
+                  }
+                }, isExpanded ? msg('收起') : msg('仍尝试登录')))
+            : evaluation.kind === 'needs-login'
+              ? h('div', { className: 'wn-stageb-actions' },
+                  h('span', { className: 'wn-stageb-pill' },
+                    evaluation.expired ? msg('已过期') : msg('待登录')),
+                  h('button', {
+                    type: 'button',
+                    className: 'wn-stageb-login-btn' + (!isBrowserAuth && isExpanded ? ' is-open' : ''),
+                    disabled: isBrowserAuth ? state.busy : Boolean(state.savingBySource[item.sourceInstanceId]),
+                    'data-stageb-login': item.sourceInstanceId,
+                    onClick: () => {
+                      markStageBBatchConnect(false);
+                      if (isBrowserAuth) {
+                        sessionDraft.seenActionableIds.add(item.sourceInstanceId);
+                        void state.renewBrowserCookie(item);
+                        return;
+                      }
+                      state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: !isExpanded }));
+                    }
+                  }, !isBrowserAuth && isExpanded
+                    ? msg('收起')
+                    : evaluation.expired
+                      ? msg('重新登录')
+                      : msg('登录')))
+              : evaluation.kind === 'stale'
+                ? h('span', { className: 'wn-stageb-state warn' }, msg('暂不可达 · 保留历史'))
+                : h('span', { className: 'wn-stageb-state ok' },
+                    isPublic ? msg('免凭据') : msg('已连接'))),
+        showForm && renderInlineCredentialForm(item, isBrowserAuth));
+
     const vi = state.viewerIdentity;
     const showIdentityPrompt = Boolean(vi && vi.candidates.length > 0 && !vi.matched);
     const effectivePersonId = (() => {
@@ -99,6 +383,14 @@ export function createStageBLoginCard(React: WorkbenchReact) {
       if (vi.currentPersonId && vi.candidates.some(c => c.id === vi.currentPersonId)) return vi.currentPersonId;
       return vi.candidates[0]?.id ?? '';
     })();
+
+    const allCollapsedArePublic = collapsedReadyRows.length > 0 && collapsedReadyRows.every(r => r.isPublic);
+    const collapsedSummaryText = allCollapsedArePublic
+      ? `${msg('另有 ')}${collapsedReadyRows.length}${msg(' 个免凭据源已就绪')}`
+      : `${msg('另有 ')}${collapsedReadyRows.length}${msg(' 个数据源已就绪')}`;
+    const hasSyncedDataReady = bridge.syncedItemCount > 0;
+    const showBatchConnectCta = !hasSyncedDataReady && hasBatchConnectableRow;
+    const showFooter = hasSyncedDataReady || showBatchConnectCta || Boolean(onOpenDrawer);
 
     return h('div', {
       className: 'wn-status wn-welcome-inner wn-stageb-card',
@@ -118,87 +410,30 @@ export function createStageBLoginCard(React: WorkbenchReact) {
         'data-stageb-banner': ''
       }, h('span', null, state.banner.text)),
 
-      h('div', { className: 'wn-stageb-list', role: 'list' },
-        initialLoading
-          ? h('div', { className: 'wn-stageb-empty' }, msg('正在读取平台连接状态…'))
-          : state.sourceRows.length === 0
-            ? h('div', { className: 'wn-stageb-empty' }, msg('当前未声明需要连接的平台数据源。'))
-            : state.sourceRows.map(item => {
-                const isPublic = item.authMode === 'public';
-                const isBrowserAuth = item.authMode === 'browser-session' || item.authChannel === 'Auth-B';
-                const evaluation = evaluateHonestSourceState(item, state.reachabilityMap, state.runtimeSourceById);
-                const isExpanded = Boolean(state.expandedAuth[item.sourceInstanceId]);
-                const showForm = !isPublic && isExpanded && (evaluation.kind === 'needs-login' || evaluation.kind === 'unreachable');
+      (initialLoading || state.sourceRows.length === 0 || focusRows.length > 0) &&
+        h('div', { className: 'wn-stageb-list', role: 'list' },
+          initialLoading
+            ? h('div', { className: 'wn-stageb-empty' }, msg('正在读取平台连接状态…'))
+            : state.sourceRows.length === 0
+              ? h('div', { className: 'wn-stageb-empty' }, msg('当前未声明需要连接的平台数据源。'))
+              : focusRows.map(renderFocusRow)),
 
-                return h('div', {
-                  key: item.sourceInstanceId,
-                  className: 'wn-stageb-row',
-                  role: 'listitem',
-                  'data-stageb-source': item.sourceInstanceId
-                },
-                  h('div', { className: 'wn-stageb-row-main' },
-                    h('div', { className: 'wn-stageb-source-meta' },
-                      h('strong', { className: 'wn-stageb-source-name' }, item.label),
-                      evaluation.kind === 'unreachable' &&
-                        h('small', {
-                          className: 'wn-stageb-sub warn',
-                          ...(evaluation.diagnosticKind ? { 'data-diagnostic-kind': evaluation.diagnosticKind } : {})
-                        }, evaluation.endpointLabel)),
-                    evaluation.kind === 'unreachable'
-                      ? h('div', { className: 'wn-stageb-actions' },
-                          evaluation.isTlsUntrustedCa
-                            ? h('span', {
-                                className: 'wn-stageb-state warn',
-                                'data-tls-ca-warning': item.sourceInstanceId
-                              }, msg('证书未受信任'))
-                            : h('span', { className: 'wn-stageb-state warn' }, msg('不可达')),
-                          !isPublic && h('button', {
-                            type: 'button',
-                            className: 'wn-stageb-override',
-                            disabled: Boolean(state.savingBySource[item.sourceInstanceId]),
-                            'data-stageb-override': item.sourceInstanceId,
-                            'data-try-login-anyway': item.sourceInstanceId,
-                            onClick: () => {
-                              if (isExpanded) {
-                                state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: false }));
-                                return;
-                              }
-                              state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: true }));
-                              if (isBrowserAuth) {
-                                void state.runConnectBatch({
-                                  allowUnreachableOverride: true,
-                                  sourceIds: [item.sourceInstanceId]
-                                });
-                              }
-                            }
-                          }, isExpanded ? msg('收起') : msg('仍尝试登录')))
-                      : evaluation.kind === 'needs-login'
-                        ? h('div', { className: 'wn-stageb-actions' },
-                            h('span', { className: 'wn-stageb-pill' },
-                              evaluation.expired ? msg('已过期') : msg('待登录')),
-                            h('button', {
-                              type: 'button',
-                              className: 'wn-stageb-login-btn',
-                              disabled: isBrowserAuth ? state.busy : Boolean(state.savingBySource[item.sourceInstanceId]),
-                              'data-stageb-login': item.sourceInstanceId,
-                              onClick: () => {
-                                if (isBrowserAuth) {
-                                  void state.renewBrowserCookie(item);
-                                  return;
-                                }
-                                state.setExpandedAuth(p => ({ ...p, [item.sourceInstanceId]: !isExpanded }));
-                              }
-                            }, !isBrowserAuth && isExpanded
-                              ? msg('收起')
-                              : evaluation.expired
-                                ? msg('重新登录')
-                                : msg('登录')))
-                        : evaluation.kind === 'stale'
-                          ? h('span', { className: 'wn-stageb-state warn' }, msg('暂不可达 · 保留历史'))
-                          : h('span', { className: 'wn-stageb-state' },
-                              isPublic ? msg('免凭据') : msg('正常'))),
-                  showForm && renderInlineCredentialForm(item, isBrowserAuth));
-              })),
+      !initialLoading && collapsedReadyRows.length > 0 && h('details', {
+        className: 'wn-stageb-ready-summary',
+        open: focusRows.length === 0 ? true : undefined,
+        'data-stageb-ready-summary': ''
+      },
+        h('summary', { 'data-stageb-ready-toggle': '' }, collapsedSummaryText),
+        h('div', { className: 'wn-stageb-ready-list', role: 'list' },
+          collapsedReadyRows.map(({ item, isPublic }) =>
+            h('div', {
+              key: item.sourceInstanceId,
+              className: 'wn-stageb-ready-item',
+              role: 'listitem',
+              'data-stageb-source': item.sourceInstanceId
+            },
+              h('span', null, item.label),
+              h('span', null, isPublic ? msg('免凭据') : msg('正常')))))),
 
       showIdentityPrompt && vi && h('div', {
         className: 'wn-stageb-identity',
@@ -226,14 +461,24 @@ export function createStageBLoginCard(React: WorkbenchReact) {
           onClick: () => void state.confirmViewerIdentity(effectivePersonId)
         }, msg('确认身份'))),
 
-      (state.actionableAuthCount >= 1 || Boolean(onOpenDrawer)) && h('div', { className: 'wn-stageb-foot' },
-        state.actionableAuthCount >= 1 && h('button', {
-          type: 'button',
-          className: 'wn-primary wn-stageb-cta',
-          disabled: state.busy,
-          'data-stageb-connect-batch': '',
-          onClick: () => void state.runConnectBatch({ allowUnreachableOverride: false })
-        }, msg('一键连接可达平台')),
+      showFooter && h('div', { className: 'wn-stageb-foot' },
+        hasSyncedDataReady
+          ? h('button', {
+              type: 'button',
+              className: 'wn-primary wn-stageb-cta',
+              'data-stageb-enter-map': '',
+              onClick: () => requestStageBEnterMap()
+            }, `${msg('进入业务地图（已同步 ')}${bridge.syncedItemCount}${msg(' 项）')}`)
+          : showBatchConnectCta && h('button', {
+              type: 'button',
+              className: 'wn-primary wn-stageb-cta',
+              disabled: state.busy,
+              'data-stageb-connect-batch': '',
+              onClick: () => {
+                markStageBBatchConnect(true);
+                void state.runConnectBatch({ allowUnreachableOverride: false });
+              }
+            }, msg('一键连接可达平台')),
         onOpenDrawer && h('button', {
           type: 'button',
           className: 'wn-stageb-secondary',

@@ -171,8 +171,7 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
     const isEnterpriseMode = Boolean(enterpriseConsoleUrl);
     const hasInstalledEnterprise = workshopInstalled === true;
     const hasNoSyncedBusinessData = v.snapshot.requirements.length === 0
-      && (v.snapshot.standaloneTasks?.length ?? 0) === 0
-      && (v.snapshot.documents?.length ?? 0) === 0;
+      && (v.snapshot.standaloneTasks?.length ?? 0) === 0;
     const showEnterpriseWelcome = isEnterpriseMode
       && workshopInstalled === false
       && v.snapshot.requirements.length === 0
@@ -731,11 +730,11 @@ export function createSurface(React: WorkbenchReact, theme?: ThemeBridge, native
                       onClick: () => handleOpenWorkshopPanel()
                     }, ctaLabel);
                   })(),
-                  handleOpenWorkshop && h('button', {
+                  handleOpenConnectionDrawer && h('button', {
                     type: 'button',
                     className: 'wn-welcome-secondary',
                     'data-open-workshop-status': '',
-                    onClick: handleOpenWorkshop
+                    onClick: handleOpenConnectionDrawer
                   }, msg('已有团队连接包？查看连接')))))
           : showStageBOnboarding
             ? h('div', { className: 'wn-welcome', 'data-stage-b-welcome': '' },

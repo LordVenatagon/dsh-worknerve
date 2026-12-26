@@ -122,6 +122,13 @@ export interface OmniBarParts {
   overlay: unknown;
 }
 
+function formatWorkspacePathBasename(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return rawPath;
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
 function normalizeRoutingResponse(raw: any): RoutingSuggestion | null {
   if (!raw || typeof raw !== 'object') return null;
   if (typeof raw.workspaceId === 'string' && raw.workspaceId) {
@@ -230,6 +237,130 @@ function localizeAskAnswer(answer: string, lang: string): string {
     return `Diagnosed ${m[1]} source(s): ${m[2]} ready, ${m[3]} need sign-in, ${m[4]} unreachable.`;
   }
   return answer;
+}
+
+const LEGACY_RAW_PROMPT_ECHO_RE = /^自然语言创建的个人图层（/;
+
+function formatFilterSummaryFromSpec(filter: CustomLayerSpec['filter'] | undefined, isEn: boolean): string | null {
+  if (!filter || typeof filter !== 'object') return null;
+  const tokens: string[] = [];
+  const addToken = (token: string | undefined) => {
+    const trimmed = token?.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (tokens.some(existing => existing.toLowerCase() === key)) return;
+    tokens.push(trimmed);
+  };
+
+  if (filter.ownerRefs && filter.ownerRefs.length > 0) {
+    addToken(isEn ? 'Assigned to me' : '我负责');
+  }
+  if (filter.sourceInstanceIds && filter.sourceInstanceIds.length > 0) {
+    for (const id of filter.sourceInstanceIds.slice(0, 2)) addToken(id.slice(0, 24));
+  }
+  if (filter.deliveryStatuses && filter.deliveryStatuses.length > 0) {
+    const map: Record<string, readonly [string, string]> = {
+      failed: ['失败构建', 'Failed builds'],
+      aborted: ['中止构建', 'Aborted builds'],
+      running: ['运行中构建', 'Running builds'],
+      succeeded: ['成功构建', 'Succeeded builds'],
+      unknown: ['未知状态构建', 'Unknown builds']
+    };
+    for (const st of filter.deliveryStatuses) {
+      const pair = map[st];
+      addToken(pair ? (isEn ? pair[1] : pair[0]) : st);
+    }
+  }
+  if (filter.phases && filter.phases.length > 0) {
+    for (const ph of filter.phases) addToken(ph === 'blocked' ? (isEn ? 'Blocked' : '受阻') : ph);
+  }
+  if (filter.completionStates && filter.completionStates.length > 0) {
+    const map: Record<string, readonly [string, string]> = {
+      'not-complete': ['未完成', 'Open'],
+      complete: ['已完成', 'Completed'],
+      cancelled: ['已取消', 'Cancelled'],
+      unknown: ['状态未知', 'Unknown status']
+    };
+    for (const cs of filter.completionStates) {
+      const pair = map[cs];
+      addToken(pair ? (isEn ? pair[1] : pair[0]) : cs);
+    }
+  }
+  if (filter.standaloneOnly) {
+    addToken(isEn ? 'Standalone tasks' : '独立待办');
+  } else if (filter.linkedOnly) {
+    addToken(isEn ? 'Linked items' : '需求关联项');
+  }
+  if (filter.calendarRoles && filter.calendarRoles.length > 0) {
+    if (filter.calendarRoles.length >= 4) {
+      addToken(isEn ? 'Calendar windows' : '企业与法定日历');
+    } else {
+      const map: Record<string, readonly [string, string]> = {
+        'enterprise-freeze': ['封版窗口', 'Freeze windows'],
+        'enterprise-release': ['发版窗口', 'Release windows'],
+        'public-statutory': ['法定节假日', 'Statutory holidays'],
+        'enterprise-workday': ['企业工作日', 'Workdays'],
+        'personal-private': ['个人日程', 'Personal calendar']
+      };
+      for (const role of filter.calendarRoles) {
+        const pair = map[role];
+        addToken(pair ? (isEn ? pair[1] : pair[0]) : role);
+      }
+    }
+  }
+  if (filter.entityKinds && filter.entityKinds.length > 0) {
+    const hasBuild = filter.entityKinds.includes('delivery.build');
+    const hasDeploy = filter.entityKinds.includes('delivery.deployment');
+    let addedDelivery = false;
+    const map: Record<string, readonly [string, string]> = {
+      'work.document': ['文档', 'Documents'],
+      'work.discussion': ['讨论动态', 'Discussions'],
+      'code.merge-request': ['合并请求', 'Merge requests'],
+      'code.branch': ['代码分支', 'Branches'],
+      'code.commit': ['代码提交', 'Commits'],
+      'work.defect': ['缺陷', 'Defects'],
+      'work.incident': ['故障', 'Incidents'],
+      'delivery.build': ['构建', 'Builds'],
+      'delivery.deployment': ['部署', 'Deployments'],
+      'work.requirement': ['需求', 'Requirements'],
+      'work.task': ['任务', 'Tasks']
+    };
+    for (const ek of filter.entityKinds) {
+      if (hasBuild && hasDeploy && (ek === 'delivery.build' || ek === 'delivery.deployment')) {
+        if (!addedDelivery) {
+          addToken(isEn ? 'Builds & deployments' : '构建部署');
+          addedDelivery = true;
+        }
+        continue;
+      }
+      const pair = map[ek];
+      addToken(pair ? (isEn ? pair[1] : pair[0]) : ek);
+    }
+  }
+  if (filter.titleContains) {
+    const kw = filter.titleContains.trim();
+    if (kw && !tokens.some(t => t.toLowerCase() === kw.toLowerCase())) {
+      addToken(isEn ? `Matches "${kw}"` : `含「${kw}」`);
+    }
+  }
+
+  const prefix = isEn ? 'Filter: ' : '筛选条件：';
+  if (tokens.length === 0) {
+    return `${prefix}${isEn ? 'All authorized items' : '全部已授权记录'}`;
+  }
+  return `${prefix}${tokens.slice(0, 5).join(' · ')}`.slice(0, 120);
+}
+
+function formatLayerCardFilterSummary(spec: CustomLayerSpec | undefined, language: string): string | null {
+  if (!spec) return null;
+  const isEn = language === 'en';
+  const raw = typeof spec.description === 'string' ? spec.description.trim() : '';
+  const isLegacyEcho = LEGACY_RAW_PROMPT_ECHO_RE.test(raw);
+  const langMismatch = (isEn && raw.startsWith('筛选条件：')) || (!isEn && raw.startsWith('Filter: '));
+  if (raw && !isLegacyEcho && !langMismatch) {
+    return raw;
+  }
+  return formatFilterSummaryFromSpec(spec.filter, isEn);
 }
 
 function parseLayerCard(raw: unknown): AskMapLayerCard | undefined {
@@ -653,6 +784,9 @@ export function createOmniBar(React: WorkbenchReact) {
       setAsking(false);
       setPendingQuestion(null);
       setReply(null);
+      setLayerMutating(false);
+      setLayerSavedState(null);
+      setLayerError(null);
       setWsMenuOpen(false);
       setOpen(false);
     }, [rightLaneBlocked]);
@@ -1292,6 +1426,9 @@ export function createOmniBar(React: WorkbenchReact) {
               setAsking(false);
               setPendingQuestion(null);
               setReply(null);
+              setLayerMutating(false);
+              setLayerSavedState(null);
+              setLayerError(null);
               setWsMenuOpen(false);
             }
           }, icon(h, 'close', 14))),
@@ -1306,11 +1443,24 @@ export function createOmniBar(React: WorkbenchReact) {
                 const visibleHighlights = reply.highlights.filter(item =>
                   !isTargetAlertSnoozed(item.id, currentRevisionKey)
                 );
+                const isEn = language === 'en';
+                const replyLayerTitle = reply.layerCard
+                  ? (reply.layerCard.action === 'create' ? reply.layerCard.spec.title : reply.layerCard.title)
+                  : '';
+                const resolvedAnswer = reply.layerCard && layerSavedState === 'saved'
+                  ? (isEn
+                      ? `Personal layer "${replyLayerTitle}" is saved and active. Toggle it anytime in the top Layers menu.`
+                      : `个人图层「${replyLayerTitle}」已保存并点亮，可在顶部「图层」菜单随时开关。`)
+                  : reply.layerCard && layerSavedState === 'deleted'
+                    ? (isEn
+                        ? `Personal layer "${replyLayerTitle}" has been removed.`
+                        : `个人图层「${replyLayerTitle}」已移除。`)
+                    : localizeAskAnswer(reply.answer, language);
                 const showAnswerLine = Boolean(
-                  reply.answer && (!reply.setupCard || reply.answer !== reply.setupCard.headline)
+                  resolvedAnswer && (!reply.setupCard || resolvedAnswer !== reply.setupCard.headline)
                 );
                 return [
-                  showAnswerLine && h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, localizeAskAnswer(reply.answer, language)),
+                  showAnswerLine && h('p', { key: 'ans', className: 'wn-omni-reply-text', 'data-omni-answer': '' }, resolvedAnswer),
                   reply.setupCard && h(SetupTargetCard, {
                     key: 'setup-card',
                     setupCard: reply.setupCard,
@@ -1330,7 +1480,7 @@ export function createOmniBar(React: WorkbenchReact) {
                     const layerTitle = isCreate ? card.spec.title : card.title;
                     const presentation = isCreate ? card.spec.presentation : card.spec?.presentation;
                     const badgeLabel = presentation ? humanizeLayerPresentation(presentation) : msg('个人图层');
-                    const description = isCreate ? card.spec.description : card.spec?.description;
+                    const filterSummary = formatLayerCardFilterSummary(card.spec, language);
                     const hitCount = isCreate ? card.hitCount : card.hitCount;
                     const samples = (card.sampleTitles ?? []).slice(0, 3);
                     return h('div', {
@@ -1352,8 +1502,12 @@ export function createOmniBar(React: WorkbenchReact) {
                           className: 'wn-omni-layer-hits' + (hitCount === 0 ? ' zero' : ''),
                           'data-omni-layer-hits': String(hitCount)
                         }, `${msg('当前命中 ')}${hitCount}${msg(' 条')}`)),
-                      description && h('small', { className: 'wn-omni-layer-desc' }, description),
-                      isCreate && card.hitCount === 0 && h('div', {
+                      filterSummary && h('small', {
+                        className: 'wn-omni-layer-desc',
+                        'data-omni-layer-summary': '',
+                        title: filterSummary
+                      }, filterSummary),
+                      isCreate && card.hitCount === 0 && layerSavedState !== 'saved' && h('div', {
                         className: 'wn-omni-layer-zero',
                         'data-omni-layer-zero-hit': ''
                       }, msg('当前条件下暂未命中，仍可保存待后续数据到达')),
@@ -1378,7 +1532,7 @@ export function createOmniBar(React: WorkbenchReact) {
                               'data-omni-layer-saved': ''
                             },
                               icon(h, 'complete', 14),
-                              h('span', null, msg('已保存并点亮个人图层，可在顶部「图层」开关')))
+                              h('span', null, isEn ? 'Personal layer saved & active' : '已保存并点亮个人图层'))
                           : layerSavedState === 'deleted'
                             ? h('div', {
                                 className: 'wn-omni-layer-done',
@@ -1476,7 +1630,7 @@ export function createOmniBar(React: WorkbenchReact) {
               },
                 h('span', { className: 'wn-omni-ws-meta' },
                   h('strong', null, term(ws.title)),
-                  ws.path && h('small', null, ws.path)),
+                  ws.path && h('small', { title: ws.path }, formatWorkspacePathBasename(ws.path))),
                 selected && icon(h, 'check', 14));
             })),
           h('button', {

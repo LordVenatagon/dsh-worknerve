@@ -190,6 +190,12 @@ export function createConnectionPopover(React: WorkbenchReact) {
                   'data-start-workshop-chat': '',
                   onClick: handleOpenWorkshopAction
                 }, msg('打开 Adapter 工作坊工作区')),
+            onOpenSpaceDrawer && h('button', {
+              type: 'button',
+              className: 'wn-ap-btn full',
+              'data-popover-install-package': '',
+              onClick: onOpenSpaceDrawer
+            }, msg('安装团队连接包')),
             renderCandidates(state.visibleCandidates)),
 
           state.isInstalled && state.actionableAuthCount >= 1 && h('div', { className: 'wn-ap-batch', 'data-connect-batch-bar': '' },

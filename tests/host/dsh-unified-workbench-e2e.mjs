@@ -688,6 +688,16 @@ try {
     return r.status;
   });
   assert.equal(rebindRes, 200);
+  // Stage B No-Rug-Pull multi-source lock keeps Stage B open while 2 sources remain pending login,
+  // exposing `[data-stageb-enter-map]` once background sync lands synced items.
+  const enterMapBtn = mapApp.locator('[data-stageb-enter-map]');
+  await Promise.race([
+    enterMapBtn.waitFor({ state: 'visible', timeout: 15_000 }),
+    mapApp.getByText('支付渠道自动切流与对账闭环').first().waitFor({ state: 'visible', timeout: 15_000 })
+  ]).catch(() => {});
+  if (await enterMapBtn.isVisible().catch(() => false)) {
+    await enterMapBtn.click();
+  }
   await expect(mapApp).toContainText('支付渠道自动切流与对账闭环', { timeout: 15_000 });
   console.log(`[7/7] Atomic fail-closed revocation, credential wipe, re-grant & automatic background re-sync verified (${elapsed()})`);
 
