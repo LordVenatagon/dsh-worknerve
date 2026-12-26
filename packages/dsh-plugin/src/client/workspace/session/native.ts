@@ -37,6 +37,32 @@ const OBSERVATION_WORKSPACE_TITLE = 'WorkNerve 业务观察';
 const SNOOZE_STORAGE_KEY = 'worknerve.prospectiveSnooze.v1';
 const SNOOZE_TTL_MS = 3_600_000;
 const memorySnoozeMap = new Map<string, number>();
+const WORKSHOP_AUTO_OPEN_PREFIX = 'wn.workshopAutoOpened.';
+const memoryWorkshopAutoOpened = new Set<string>();
+
+function hasWorkshopPanelAutoOpened(sessionId: string): boolean {
+  if (!sessionId) return true;
+  if (memoryWorkshopAutoOpened.has(sessionId)) return true;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      if (window.sessionStorage.getItem(WORKSHOP_AUTO_OPEN_PREFIX + sessionId) === '1') {
+        memoryWorkshopAutoOpened.add(sessionId);
+        return true;
+      }
+    }
+  } catch { /* sessionStorage may be restricted in isolated test contexts */ }
+  return false;
+}
+
+function markWorkshopPanelAutoOpened(sessionId: string): void {
+  if (!sessionId) return;
+  memoryWorkshopAutoOpened.add(sessionId);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(WORKSHOP_AUTO_OPEN_PREFIX + sessionId, '1');
+    }
+  } catch { /* in-memory fallback remains active */ }
+}
 
 const WORKSHOP_WORKFLOW_STEPS: ReadonlyArray<{
   stage: Exclude<WorkshopWorkflowStage, 'COMPLETED'>;
@@ -275,27 +301,46 @@ function findNativeSessionPanelToggle(): HTMLElement | undefined {
   if (direct) return direct;
 
   const attrToggle = Array.from(document.querySelectorAll<HTMLElement>(
-    '[data-panel-toggle="right"], [data-sidebar-toggle="right"], [data-testid*="session-panel" i], [data-testid*="right-panel" i]'
+    '[data-session-panel-toggle], [data-panel-toggle="right"], [data-sidebar-toggle="right"], [data-testid*="session-panel" i], [data-testid*="right-panel" i]'
   )).find(isHostChromeControl);
   if (attrToggle) return attrToggle;
 
   return buttons.find(btn => isHostChromeControl(btn) && fallbackPattern.test(getAccessibleControlLabel(btn)));
 }
 
-function tryPopulateActiveComposer(prompt: string): boolean {
-  if (typeof document === 'undefined') return false;
+export type WorkshopPromptDispatchMode = 'send' | 'fill';
+
+export function inferWorkshopPromptMode(prompt: string): WorkshopPromptDispatchMode {
   const cleaned = prompt.trim();
-  if (!cleaned) return false;
+  if (!cleaned) return 'fill';
+  if (
+    /[：:]\s*$|\.{3,}\s*$|…\s*$/.test(cleaned) ||
+    /地址是[：:]\s*$|输入.*地址|粘贴.*链接|贴出.*链接|提供.*(?:URL|地址|链接)/i.test(cleaned)
+  ) {
+    return 'fill';
+  }
+  return 'send';
+}
+
+function findActiveComposerElement(): HTMLElement | null {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
   const candidates = Array.from(document.querySelectorAll<HTMLElement>(
     '[data-composer-input="true"], [data-composer-input], textarea[data-composer-input], [contenteditable="true"][role="textbox"]'
   ));
-  const el = candidates.find(node => {
+  return candidates.find(node => {
     if (!node.isConnected) return false;
-    if (node.closest('dialog') || node.closest('.wn')) return false;
+    if (node.closest?.('dialog') || node.closest?.('.wn')) return false;
+    if (node.getAttribute?.('aria-disabled') === 'true' || (node as HTMLInputElement).disabled) return false;
     const rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
-    return !rect || (rect.width > 0 && rect.height > 0);
-  });
-  if (!el) return false;
+    return !rect || !hasDomLayoutEngine() || (rect.width > 0 && rect.height > 0);
+  }) ?? null;
+}
+
+function populateActiveComposerElement(prompt: string): HTMLElement | null {
+  const cleaned = prompt.trim();
+  if (!cleaned) return null;
+  const el = findActiveComposerElement();
+  if (!el) return null;
   try {
     const isTextControl =
       (typeof HTMLTextAreaElement !== 'undefined' && el instanceof HTMLTextAreaElement) ||
@@ -311,11 +356,53 @@ function tryPopulateActiveComposer(prompt: string): boolean {
       el.setSelectionRange?.(cleaned.length, cleaned.length);
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return el.value === cleaned;
+      return el.value === cleaned ? el : null;
     }
     if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+      const probe = cleaned.slice(0, Math.min(12, cleaned.length));
+      const lex = (el as any).__lexicalEditor;
+      const isLexical = el.getAttribute('data-lexical-editor') === 'true' || Boolean(lex);
       el.focus();
       const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+      if (lex && typeof lex.update === 'function') {
+        try {
+          lex.update(() => {
+            const root = lex.getEditorState?.()?._nodeMap?.get?.('root');
+            if (root && typeof root.clear === 'function') {
+              root.clear();
+            } else if (root && typeof root.select === 'function' && typeof root.getChildrenSize === 'function') {
+              root.select(0, root.getChildrenSize());
+            }
+          }, { discrete: true });
+        } catch { /* ignore */ }
+      } else if ((el.textContent ?? '').length > 0) {
+        if (sel && typeof document.createRange === 'function') {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        try {
+          document.execCommand?.('selectAll');
+          document.execCommand?.('delete');
+        } catch { /* ignore */ }
+      }
+      if (typeof ClipboardEvent === 'function' && typeof DataTransfer === 'function') {
+        try {
+          const dt = new DataTransfer();
+          dt.setData('text/plain', cleaned);
+          const pasteEv = new ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true
+          });
+          const notCancelled = el.dispatchEvent(pasteEv);
+          if (!notCancelled || (el.textContent ?? '').includes(probe)) {
+            if (document.activeElement !== el) el.focus();
+            return el;
+          }
+        } catch { /* fallback to execCommand below */ }
+      }
       if (sel && typeof document.createRange === 'function') {
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -325,9 +412,8 @@ function tryPopulateActiveComposer(prompt: string): boolean {
       const inserted = typeof document.execCommand === 'function'
         ? document.execCommand('insertText', false, cleaned)
         : false;
-      const probe = cleaned.slice(0, Math.min(12, cleaned.length));
-      if (inserted && (el.textContent ?? '').includes(probe)) {
-        if (sel && !sel.isCollapsed && typeof document.createRange === 'function') {
+      if ((inserted && (el.textContent ?? '').includes(probe)) || isLexical) {
+        if (!isLexical && sel && typeof document.createRange === 'function') {
           const endRange = document.createRange();
           endRange.selectNodeContents(el);
           endRange.collapse(false);
@@ -335,9 +421,10 @@ function tryPopulateActiveComposer(prompt: string): boolean {
           sel.addRange(endRange);
         }
         if (document.activeElement !== el) el.focus();
-        return true;
+        return el;
       }
       el.textContent = cleaned;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
       if (sel && typeof document.createRange === 'function') {
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -346,13 +433,294 @@ function tryPopulateActiveComposer(prompt: string): boolean {
         sel.addRange(range);
       }
       if (document.activeElement !== el) el.focus();
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      return (el.textContent ?? '').trim() === cleaned;
+      return (el.textContent ?? '').trim().includes(probe) ? el : null;
     }
   } catch {
-    return false;
+    return null;
   }
-  return false;
+  return null;
+}
+
+function findComposerSendButton(composerEl: HTMLElement): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const liveEl = composerEl.isConnected ? composerEl : findActiveComposerElement();
+  const root: ParentNode =
+    liveEl?.closest?.('[data-composer-card], form') ??
+    liveEl?.parentElement ??
+    document;
+  const buttons = Array.from(root.querySelectorAll<HTMLElement>('button'));
+  const isUsable = (btn: HTMLElement): boolean => {
+    if (!isDomElementVisible(btn)) return false;
+    if ((btn as HTMLButtonElement).disabled) return false;
+    if (btn.getAttribute('aria-disabled') === 'true' || btn.hasAttribute('data-sending')) return false;
+    if (btn.closest?.('.wn-native') || btn.closest?.('.wn') || btn.closest?.('.wn-brief') || btn.closest?.('dialog')) {
+      return false;
+    }
+    const label = getAccessibleControlLabel(btn);
+    if (/停止|取消|正在发送|继续生成|Stop|Cancel|Sending|Continue/i.test(label)) return false;
+    return true;
+  };
+
+  const submitType = buttons.find(btn => isUsable(btn) && btn.getAttribute('type') === 'submit');
+  if (submitType) return submitType;
+
+  const labelledSend = buttons.find(btn => {
+    if (!isUsable(btn)) return false;
+    const label = `${btn.getAttribute('aria-label') ?? ''} ${btn.getAttribute('title') ?? ''}`.trim();
+    return /发送|Send|Submit/i.test(label);
+  });
+  if (labelledSend) return labelledSend;
+
+  if (liveEl?.closest?.('[data-composer-card]')) {
+    const arrowBtn = buttons.find(btn =>
+      isUsable(btn) &&
+      !btn.hasAttribute('aria-haspopup') &&
+      Boolean(btn.querySelector?.('svg path[d^="M8.3125"]'))
+    );
+    if (arrowBtn) return arrowBtn;
+
+    const trailingSvgButtons = buttons.filter(btn =>
+      isUsable(btn) &&
+      !btn.hasAttribute('aria-haspopup') &&
+      !btn.closest?.('[data-composer-overlay]') &&
+      (btn.textContent ?? '').trim() === '' &&
+      Boolean(btn.querySelector?.('svg'))
+    );
+    if (trailingSvgButtons.length > 0) {
+      return trailingSvgButtons[trailingSvgButtons.length - 1];
+    }
+  }
+  return null;
+}
+
+function scheduleComposerFrame(cb: () => void): void {
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => cb());
+  } else {
+    setTimeout(cb, 16);
+  }
+}
+
+function submitPopulatedComposer(initialEl: HTMLElement, maxFrames = 4): void {
+  let attempt = 0;
+  const step = () => {
+    attempt += 1;
+    const liveEl = initialEl.isConnected ? initialEl : findActiveComposerElement();
+    if (!liveEl) return;
+    const sendBtn = findComposerSendButton(liveEl);
+    if (sendBtn) {
+      sendBtn.click();
+      return;
+    }
+    if (attempt < maxFrames) {
+      scheduleComposerFrame(step);
+      return;
+    }
+    try {
+      liveEl.focus();
+      liveEl.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true
+      }));
+    } catch { /* ignore */ }
+  };
+  scheduleComposerFrame(step);
+}
+
+export type ExtractedTurnChoice = Readonly<{
+  id: string;
+  num: string;
+  label: string;
+  title: string;
+  prompt: string;
+  mode: WorkshopPromptDispatchMode;
+  primary: boolean;
+  recommended: boolean;
+}>;
+
+function stripEmojisAndCollapse(input: string): string {
+  return input
+    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function truncateChipLabel(text: string, maxChars = 28): string {
+  const clean = stripEmojisAndCollapse(text);
+  if (clean.length <= maxChars) return clean;
+  return clean.slice(0, maxChars - 1).trimEnd() + '…';
+}
+
+function resolveChatNodeTurn(node: any): number | undefined {
+  if (!node || typeof node !== 'object') return undefined;
+  if (typeof node.data?.turn === 'number') return node.data.turn;
+  const locTurn = node.location?.turn;
+  if (typeof locTurn === 'number') return locTurn;
+  if (locTurn && typeof locTurn.turn === 'number') return locTurn.turn;
+  if (typeof node.turn === 'number') return node.turn;
+  return undefined;
+}
+
+function extractTextFromBlocks(blocks: unknown): string {
+  if (!Array.isArray(blocks)) return '';
+  return blocks
+    .filter((b: any) => b && b.kind === 'text' && typeof b.text === 'string')
+    .map((b: any) => b.text)
+    .join('\n')
+    .trim();
+}
+
+function parseNumberedChoicesFromText(text: string): readonly ExtractedTurnChoice[] {
+  if (!text || !text.trim()) return [];
+  const lines = text.split(/\r?\n/);
+  const groups: Array<Array<{ num: number; rawBody: string }>> = [];
+  let currentGroup: Array<{ num: number; rawBody: string }> = [];
+  let inFence = false;
+
+  for (const rawLine of lines) {
+    if (/^\s*(?:```|~~~)/.test(rawLine)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^\s*(?:[-*•]\s*)?\*{0,2}([1-9]\d*)[.、)）]\*{0,2}\s+(.+?)\s*$/.exec(rawLine);
+    if (!m) continue;
+    const num = Number(m[1]);
+    const rawBody = m[2].trim();
+    if (!rawBody) continue;
+    if (num === 1) {
+      if (currentGroup.length > 0) groups.push(currentGroup);
+      currentGroup = [{ num: 1, rawBody }];
+    } else if (currentGroup.length > 0 && num === currentGroup[currentGroup.length - 1].num + 1) {
+      currentGroup.push({ num, rawBody });
+    }
+  }
+  if (currentGroup.length > 0) groups.push(currentGroup);
+
+  const validGroups = groups.filter(g => g[0]?.num === 1 && g.length >= 2 && g.length <= 4);
+  if (validGroups.length === 0) return [];
+  const chosen = validGroups[validGroups.length - 1];
+
+  const drafts = chosen.map(item => {
+    const cleanFull = stripEmojisAndCollapse(
+      item.rawBody
+        .replace(/\*\*/g, '')
+        .replace(/__/g, '')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/^\*+|\*+$/g, '')
+    );
+    const recommended = /(?:\(|（|\[)\s*(?:推荐|Recommended)\s*(?:\)|）|\])|(?:—|-|·)\s*推荐/i.test(cleanFull);
+    const withoutRec = cleanFull
+      .replace(/\s*(?:(?:\(|（|\[)\s*(?:推荐|Recommended)\s*(?:\)|）|\])|(?:—|-|·)\s*推荐)\s*/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    let shortPhrase = withoutRec || cleanFull;
+    const sepMatch = /^(.{2,}?)(?:[：:]|\s+(?:—|--|-)\s+)/.exec(shortPhrase);
+    if (sepMatch && sepMatch[1].trim().length >= 2) {
+      shortPhrase = sepMatch[1].trim();
+    }
+    const prefix = `${item.num}. `;
+    const maxBodyLen = Math.max(8, 28 - prefix.length);
+    if (shortPhrase.length > maxBodyLen) {
+      const parenMatch = /^(.{3,}?)\s*(?:（[^）]*）|\([^)]*\))\s*$/.exec(shortPhrase);
+      if (parenMatch && parenMatch[1].trim().length >= 3) {
+        shortPhrase = parenMatch[1].trim();
+      }
+    }
+    const promptPhrase = shortPhrase;
+    if (shortPhrase.length > maxBodyLen) {
+      shortPhrase = shortPhrase.slice(0, maxBodyLen - 1).trimEnd() + '…';
+    }
+    const chipLabel = truncateChipLabel(`${prefix}${shortPhrase}`, 28);
+    const fullTitle = `${prefix}${cleanFull}`;
+    const isPasteUrlChoice =
+      /(?:输入|贴出|粘贴|提供|填写|补充|给出).*(?:地址|链接|URL|域名|端点|endpoint)/i.test(cleanFull) ||
+      /[：:]\s*$/.test(withoutRec);
+    const mode: WorkshopPromptDispatchMode = isPasteUrlChoice ? 'fill' : 'send';
+    const prompt = isPasteUrlChoice
+      ? `${item.num}. 平台地址：`
+      : `${item.num}. ${promptPhrase || withoutRec}`;
+
+    return {
+      num: String(item.num),
+      label: chipLabel,
+      title: fullTitle,
+      prompt,
+      mode,
+      recommended
+    };
+  });
+
+  const recIdx = drafts.findIndex(d => d.recommended);
+  const primaryIdx = recIdx >= 0 ? recIdx : 0;
+  return drafts.map((d, idx) => ({
+    id: `turn-choice-${d.num}`,
+    num: d.num,
+    label: d.label,
+    title: d.title,
+    prompt: d.prompt,
+    mode: d.mode,
+    recommended: d.recommended,
+    primary: idx === primaryIdx
+  }));
+}
+
+export function extractNumberedTurnChoices(nodes: unknown, turnIndex: number): readonly ExtractedTurnChoice[] {
+  if (!nodes || typeof turnIndex !== 'number' || !Number.isFinite(turnIndex)) return [];
+  let nodeList: any[];
+  if (Array.isArray(nodes)) {
+    nodeList = nodes;
+  } else if (typeof (nodes as any).values === 'function') {
+    nodeList = Array.from((nodes as any).values());
+  } else if (typeof (nodes as any)[Symbol.iterator] === 'function') {
+    nodeList = Array.from(nodes as Iterable<any>);
+  } else {
+    return [];
+  }
+
+  const assistantEntries: Array<{ order: number; text: string }> = [];
+  let tailFallbackText = '';
+
+  for (let i = 0; i < nodeList.length; i += 1) {
+    const node = nodeList[i];
+    if (resolveChatNodeTurn(node) !== turnIndex) continue;
+    if (node.kind === 'assistant-step' || node.kind === 'assistant-message' || node.kind === 'assistant' || node.role === 'assistant') {
+      const text =
+        extractTextFromBlocks(node.data?.blocks ?? node.blocks) ||
+        (typeof node.data?.text === 'string' ? node.data.text.trim() : '') ||
+        (typeof node.text === 'string' ? node.text.trim() : '') ||
+        (typeof node.content === 'string' ? node.content.trim() : '');
+      if (text) {
+        const order = typeof node.data?.step === 'number'
+          ? node.data.step
+          : typeof node.anchorSeq === 'number'
+            ? node.anchorSeq
+            : i;
+        assistantEntries.push({ order, text });
+      }
+    } else if (node.kind === 'turn-tail' && node.data?.closing?.blocks) {
+      const closingText = extractTextFromBlocks(node.data.closing.blocks);
+      if (closingText) tailFallbackText = closingText;
+    }
+  }
+
+  assistantEntries.sort((a, b) => a.order - b.order);
+  for (let idx = assistantEntries.length - 1; idx >= 0; idx -= 1) {
+    const parsed = parseNumberedChoicesFromText(assistantEntries[idx].text);
+    if (parsed.length >= 2 && parsed.length <= 4) return parsed;
+  }
+  if (assistantEntries.length > 1) {
+    const combined = parseNumberedChoicesFromText(assistantEntries.map(e => e.text).join('\n'));
+    if (combined.length >= 2 && combined.length <= 4) return combined;
+  }
+  if (tailFallbackText) {
+    const parsedTail = parseNumberedChoicesFromText(tailFallbackText);
+    if (parsedTail.length >= 2 && parsedTail.length <= 4) return parsedTail;
+  }
+  return [];
 }
 
 function makeSnoozeKey(targetId: string, revision: string | number): string {
@@ -609,12 +977,28 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     }
   }
 
-  function populateWorkshopPrompt(workspaceId: string | undefined, prompt: string) {
+  function dispatchWorkshopPrompt(
+    prompt: string,
+    opts?: { mode?: WorkshopPromptDispatchMode; workspaceId?: string }
+  ) {
     const cleaned = prompt.trim();
     if (!cleaned) return;
-    if (tryPopulateActiveComposer(cleaned)) return;
-    if (workspaceId) {
-      ctx.uiWorkspace?.startSession?.(workspaceId, { prompt: cleaned, whenDraftExists: 'replace' });
+    const mode: WorkshopPromptDispatchMode = opts?.mode ?? inferWorkshopPromptMode(cleaned);
+    const composerEl = populateActiveComposerElement(cleaned);
+    if (composerEl) {
+      if (mode === 'send') {
+        submitPopulatedComposer(composerEl);
+      }
+      return;
+    }
+    if (opts?.workspaceId) {
+      ctx.uiWorkspace?.startSession?.(opts.workspaceId, { prompt: cleaned, whenDraftExists: 'replace' });
+      if (mode === 'send') {
+        setTimeout(() => {
+          const mounted = findActiveComposerElement();
+          if (mounted) submitPopulatedComposer(mounted);
+        }, 60);
+      }
     }
   }
 
@@ -661,7 +1045,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
     if (fallbackChip?.kind === 'open-map') {
       ctx.layout.selectPanel('worknerve');
     } else if (fallbackChip?.prompt) {
-      populateWorkshopPrompt(workspaceId, fallbackChip.prompt);
+      dispatchWorkshopPrompt(fallbackChip.prompt, { workspaceId });
     }
   }
 
@@ -1975,7 +2359,7 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
               if (chip.kind === 'open-map') {
                 ctx.layout.selectPanel('worknerve');
               } else if (chip.prompt) {
-                populateWorkshopPrompt(wfWorkspaceId, chip.prompt);
+                dispatchWorkshopPrompt(chip.prompt, { workspaceId: wfWorkspaceId });
               }
             }
           }, chip.label))),
@@ -2447,6 +2831,60 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
       };
     }, [sessionId]);
 
+    const hasActiveWorkflow = Boolean(activeWorkflow);
+    React.useEffect(() => {
+      if (!sessionId || !hasActiveWorkflow) return;
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+      if (hasWorkshopPanelAutoOpened(sessionId)) return;
+
+      let cancelled = false;
+      let innerTimer: ReturnType<typeof setTimeout> | undefined;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let retries = 0;
+
+      const attemptAutoOpen = () => {
+        if (cancelled || hasWorkshopPanelAutoOpened(sessionId)) return;
+        const visibleBrief = document.querySelector('[data-workshop-workflow-brief]');
+        if (isDomElementVisible(visibleBrief)) {
+          markWorkshopPanelAutoOpened(sessionId);
+          return;
+        }
+        const sectionToggle = findWorkshopBriefSectionToggle();
+        if (sectionToggle) {
+          markWorkshopPanelAutoOpened(sessionId);
+          sectionToggle.click();
+          return;
+        }
+        const drawerToggle = findNativeSessionPanelToggle();
+        if (drawerToggle && drawerToggle.getAttribute('aria-disabled') !== 'true') {
+          markWorkshopPanelAutoOpened(sessionId);
+          if (drawerToggle.getAttribute('aria-expanded') !== 'true') {
+            drawerToggle.click();
+          }
+          innerTimer = setTimeout(() => {
+            if (cancelled) return;
+            const briefAfterOpen = document.querySelector('[data-workshop-workflow-brief]');
+            if (isDomElementVisible(briefAfterOpen)) return;
+            const innerToggle = findWorkshopBriefSectionToggle();
+            if (innerToggle) innerToggle.click();
+          }, 120);
+          return;
+        }
+        if (retries < 4) {
+          retries += 1;
+          retryTimer = setTimeout(attemptAutoOpen, 150);
+        }
+      };
+
+      const settleTimer = setTimeout(attemptAutoOpen, 180);
+      return () => {
+        cancelled = true;
+        clearTimeout(settleTimer);
+        if (innerTimer !== undefined) clearTimeout(innerTimer);
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+      };
+    }, [sessionId, hasActiveWorkflow]);
+
     React.useEffect(() => {
       let controller: AbortController | undefined;
       const probe = () => {
@@ -2781,12 +3219,146 @@ export function createNativeUI(React: WorkbenchReact, ctx: any) {
           if (primaryChip.kind === 'open-map') {
             ctx.layout.selectPanel('worknerve');
           } else if (primaryChip.prompt) {
-            populateWorkshopPrompt(wfWorkspaceId, primaryChip.prompt);
+            dispatchWorkshopPrompt(primaryChip.prompt, { workspaceId: wfWorkspaceId });
           }
         }
       },
         h('span', { className: 'wn-wf-pill-text' }, draftChipText)));
   }
+
+  const useNoopChat = <T,>(selector: (snapshot: any) => T): T => selector(null);
+
+  function WorkshopTurnFollowups(props: {
+    sessionId?: string;
+    turn?: { turn?: number; status?: string } | null;
+    useChat?: <T>(selector: (snapshot: any) => T) => T;
+  } = {}) {
+    useLanguage(React);
+    const sessionId = typeof props?.sessionId === 'string' && props.sessionId ? props.sessionId : undefined;
+    const turnObj = props?.turn;
+    const turnNumber = typeof turnObj?.turn === 'number' ? turnObj.turn : -1;
+    const turnClosed = turnObj?.status === 'closed' && turnNumber >= 0;
+    const useChatHook = typeof props?.useChat === 'function' ? props.useChat : useNoopChat;
+
+    const chatStateKey = useChatHook((snapshot: any) => {
+      if (!turnClosed || !snapshot || typeof snapshot !== 'object') return '';
+      let maxTurn = -1;
+      const turnOrder = snapshot.timeline?.turnOrder;
+      if (Array.isArray(turnOrder)) {
+        for (const item of turnOrder) {
+          if (typeof item === 'number' && item > maxTurn) maxTurn = item;
+        }
+      }
+      const turnsCol = snapshot.turns ?? snapshot.timeline?.turns;
+      if (turnsCol) {
+        if (Array.isArray(turnsCol)) {
+          for (const item of turnsCol) {
+            const n = typeof item === 'number' ? item : typeof item?.turn === 'number' ? item.turn : -1;
+            if (n > maxTurn) maxTurn = n;
+          }
+        } else if (typeof turnsCol.keys === 'function') {
+          for (const k of turnsCol.keys()) {
+            const n = typeof k === 'number' ? k : typeof k?.turn === 'number' ? k.turn : -1;
+            if (n > maxTurn) maxTurn = n;
+          }
+        }
+      }
+      if (snapshot.nodes && typeof snapshot.nodes.values === 'function') {
+        for (const node of snapshot.nodes.values()) {
+          const n = resolveChatNodeTurn(node);
+          if (typeof n === 'number' && n > maxTurn) maxTurn = n;
+        }
+      } else if (Array.isArray(snapshot.nodes)) {
+        for (const node of snapshot.nodes) {
+          const n = resolveChatNodeTurn(node);
+          if (typeof n === 'number' && n > maxTurn) maxTurn = n;
+        }
+      }
+      if (maxTurn < 0 || turnNumber !== maxTurn) return '';
+      const extracted = extractNumberedTurnChoices(snapshot.nodes ?? [], turnNumber);
+      return '1|' + JSON.stringify(extracted);
+    });
+
+    const sessionRunning = React.useSyncExternalStore(subscribe, () => {
+      if (!sessionId) return false;
+      const sessObj = sessions?.getSnapshot?.()?.byId?.[sessionId] as any;
+      return Boolean(sessObj?.running === true || sessObj?.status === 'running');
+    });
+
+    const { workspaceId: wfWorkspaceId, data: wfData, workflow: activeWorkflow } = useWorkshopWorkflow(sessionId);
+
+    if (!turnClosed || sessionRunning || !chatStateKey || !wfData?.trusted || !activeWorkflow || activeWorkflow.stage === 'COMPLETED') {
+      return null;
+    }
+
+    const extracted = JSON.parse(chatStateKey.slice(2)) as readonly ExtractedTurnChoice[];
+    type FollowupChipRenderItem = Readonly<{
+      id: string;
+      label: string;
+      title: string;
+      primary: boolean;
+      kind: 'open-map' | 'prompt';
+      prompt?: string;
+      mode?: WorkshopPromptDispatchMode;
+    }>;
+
+    const renderItems: readonly FollowupChipRenderItem[] = extracted.length >= 2 && extracted.length <= 4
+      ? extracted.map(c => ({
+          id: c.id,
+          label: c.label,
+          title: c.title,
+          primary: c.primary,
+          kind: 'prompt' as const,
+          prompt: c.prompt,
+          mode: c.mode
+        }))
+      : buildWorkshopStarterChips(activeWorkflow).slice(0, 3).map(c => {
+          const fullLabel = stripEmojisAndCollapse(c.label);
+          return {
+            id: c.id,
+            label: truncateChipLabel(fullLabel, 28),
+            title: fullLabel,
+            primary: c.primary,
+            kind: c.kind,
+            ...(c.prompt ? { prompt: c.prompt, mode: inferWorkshopPromptMode(c.prompt) } : {})
+          };
+        });
+
+    if (renderItems.length === 0) return null;
+
+    return h('div', {
+      className: 'wn-native wn-turn-followups',
+      role: 'group',
+      'aria-label': msg('下一步操作'),
+      'data-workshop-turn-followups': activeWorkflow.stage,
+      'data-workshop-followup-turn': String(turnNumber)
+    },
+      h('style', null, styles),
+      renderItems.map(item =>
+        h('button', {
+          key: item.id,
+          type: 'button',
+          className: item.primary ? 'wn-followup-chip wn-followup-chip-primary' : 'wn-followup-chip',
+          title: item.title,
+          'data-workshop-followup-chip': item.id,
+          'data-workshop-followup-mode': item.kind === 'open-map' ? 'open-map' : (item.mode ?? 'send'),
+          ...(item.primary ? { 'data-workshop-primary-chip': '' } : {}),
+          onClick: () => {
+            if (item.kind === 'open-map') {
+              ctx.layout.selectPanel('worknerve');
+            } else if (item.prompt) {
+              dispatchWorkshopPrompt(item.prompt, { mode: item.mode, workspaceId: wfWorkspaceId });
+            }
+          }
+        },
+          h('span', { className: 'wn-wf-pill-text' }, item.label))));
+  }
+
+  ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail',
+    id: 'worknerve-workshop-followups',
+    order: 40
+  }, WorkshopTurnFollowups));
 
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left',
@@ -2884,6 +3456,12 @@ const styles = `
 .wn-native button.wn-draft-ghost-chip { max-width:240px; height:28px; padding:0 11px }
 .wn-native button.wn-wf-status-pill:hover,.wn-native button.wn-draft-ghost-chip:hover { background:color-mix(in srgb,currentColor 6.5%,transparent); border-color:color-mix(in srgb,currentColor 19%,transparent); color:color-mix(in srgb,currentColor 92%,transparent) }
 .wn-native button.wn-wf-status-pill:focus-visible,.wn-native button.wn-draft-ghost-chip:focus-visible { outline:2px solid color-mix(in srgb,currentColor 26%,transparent); outline-offset:1px }
+.wn-turn-followups { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:2px 0 6px; padding:0; width:100% }
+.wn-native button.wn-followup-chip { display:inline-flex; align-items:center; gap:5px; flex:0 1 auto; min-width:0; max-width:280px; height:28px; padding:0 11px; box-sizing:border-box; border-radius:999px; font-size:12px; font-weight:500; line-height:1; font-variant-numeric:tabular-nums; border:1px solid color-mix(in srgb,currentColor 14%,transparent); background:color-mix(in srgb,currentColor 3.2%,transparent); color:color-mix(in srgb,currentColor 84%,transparent); transition:background .14s ease,border-color .14s ease,color .14s ease }
+.wn-native button.wn-followup-chip:hover:not(:disabled) { background:color-mix(in srgb,currentColor 7%,transparent); border-color:color-mix(in srgb,currentColor 22%,transparent); color:inherit }
+.wn-native button.wn-followup-chip-primary { border-color:color-mix(in srgb,var(--wn-accent) 34%,transparent); background:color-mix(in srgb,var(--wn-accent) 10%,transparent); color:color-mix(in srgb,var(--wn-accent) 88%,currentColor); font-weight:600 }
+.wn-native button.wn-followup-chip-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--wn-accent) 16%,transparent); border-color:color-mix(in srgb,var(--wn-accent) 46%,transparent); color:color-mix(in srgb,var(--wn-accent) 92%,currentColor) }
+.wn-native button.wn-followup-chip:focus-visible { outline:2px solid color-mix(in srgb,var(--wn-accent) 42%,currentColor); outline-offset:1px }
 .wn-binding .wn-link-actions button:first-child:hover { background:var(--accent,#0b7a6b); filter:brightness(.93) }
 .wn-binding button:disabled { opacity:.55; cursor:wait }
 .wn-auto-ctx { margin-top:6px; padding:8px 10px; border-radius:8px; background:color-mix(in srgb,var(--accent,#0b7a6b) 8%,transparent); border:1px solid color-mix(in srgb,var(--accent,#0b7a6b) 18%,transparent); display:grid; gap:5px }
